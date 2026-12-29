@@ -14,9 +14,11 @@ import {
   displayContextTool,
   displayExplicitToolTitle,
   displayNamedTools,
+  displayPluginActivityTarget,
   displayServerName,
   displayToolTitle,
   displayUsageServerName,
+  displayWorkflowToolName,
   hasBlockedAmbiguousBuiltinTitle,
   normalizeBuiltInToolTitle,
   permissionBody,
@@ -435,6 +437,72 @@ describe('built-in brand and template edge cases (#2227)', () => {
     expect(normalizeBuiltInToolTitle('mcp__kettu__browser_tabs', { toolKind: 'other' })).toBe(
       'mcp__kettu__browser_tabs',
     )
+    expect(
+      normalizeBuiltInToolTitle('kettu.list_sessions, github.search', { toolKind: 'other' }),
+    ).toBe('kettu: list_sessions, mcp__github__search')
+    expect(
+      normalizeBuiltInToolTitle('github.search, kettu.list_sessions', { toolKind: 'other' }),
+    ).toBe('mcp__github__search, kettu: list_sessions')
+    expect(
+      normalizeBuiltInToolTitle('kettu.list_sessions, kettu_fork.search', { toolKind: 'other' }),
+    ).toBe('kettu: list_sessions, mcp__kettu_fork__search')
+    expect(
+      normalizeBuiltInToolTitle('kettu.list_sessions, not a tool', { toolKind: 'other' }),
+    ).toBe('kettu.list_sessions, not a tool')
+    expect(
+      normalizeBuiltInToolTitle('kettu_fork.search, github.search', { toolKind: 'other' }),
+    ).toBe('kettu_fork.search, github.search')
+    expect(
+      normalizeBuiltInToolTitle('kettu.list_sessions, github.search', { toolKind: 'execute' }),
+    ).toBe('kettu.list_sessions, github.search')
+  })
+
+  it('brands workflow tool names and legacy plugin setting targets across en and zh-CN (#2227)', () => {
+    for (const locale of LOCALES) {
+      const appName = productName(locale)
+      // Workflow MCP and built-in skill names
+      expect(displayWorkflowToolName('kettu', locale, 'mcp')).toBe(appName)
+      expect(displayWorkflowToolName('Kettu', locale, 'mcp')).toBe(appName)
+      expect(displayWorkflowToolName('KETTU', locale, 'any')).toBe(appName)
+      expect(displayWorkflowToolName('kettu-artifacts', locale, 'skill')).toBe('yuyu-artifacts')
+      expect(displayWorkflowToolName('KETTU-PLUGINS', locale, 'any')).toBe('yuyu-plugins')
+      expect(displayWorkflowToolName('kettu', locale, 'skill')).toBe('kettu')
+      expect(displayWorkflowToolName('kettu-artifacts', locale, 'mcp')).toBe('kettu-artifacts')
+      expect(displayWorkflowToolName('kettu-fork', locale, 'mcp')).toBe('kettu-fork')
+      expect(displayWorkflowToolName('kettu-fork', locale, 'any')).toBe('kettu-fork')
+      expect(displayWorkflowToolName('kettu-notes', locale, 'skill')).toBe('kettu-notes')
+      expect(displayWorkflowToolName('kettu-notes', locale, 'any')).toBe('kettu-notes')
+
+      // Legacy plugin activity setting targets vs counter-examples
+      expect(
+        displayPluginActivityTarget('setting', 'memory.layerOverrides.bot: Kettu', locale),
+      ).toBe(`memory.layerOverrides.bot: ${appName}`)
+      expect(displayPluginActivityTarget('setting', 'memory.defaultBackend: Kettu', locale)).toBe(
+        `memory.defaultBackend: ${appName}`,
+      )
+      expect(
+        displayPluginActivityTarget('setting', 'memory.layerOverrides.bot: built-in', locale),
+      ).toBe('memory.layerOverrides.bot: built-in')
+      expect(
+        displayPluginActivityTarget('setting', 'memory.defaultBackend: kettu-fork', locale),
+      ).toBe('memory.defaultBackend: kettu-fork')
+      expect(displayPluginActivityTarget('setting', 'memory.note: Use Kettu here', locale)).toBe(
+        'memory.note: Use Kettu here',
+      )
+      expect(displayPluginActivityTarget('setting', 'general.note: Kettu', locale)).toBe(
+        'general.note: Kettu',
+      )
+      expect(
+        displayPluginActivityTarget('network', 'memory.layerOverrides.bot: Kettu', locale),
+      ).toBe('memory.layerOverrides.bot: Kettu')
+      expect(displayPluginActivityTarget('approval', 'kettu_sync', locale)).toBe('kettu_sync')
+      expect(displayPluginActivityTarget('approval', 'mcp__kettu__browser_tabs', locale)).toBe(
+        builtinToolTitle('browser_tabs', locale),
+      )
+      expect(displayPluginActivityTarget('tool', 'kettu_browser_tabs', locale)).toBe(
+        builtinToolTitle('browser_tabs', locale),
+      )
+    }
   })
 
   it('recognizes only per-segment named tool lists in displayNamedTools (#2227)', () => {
