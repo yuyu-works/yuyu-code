@@ -128,4 +128,9 @@ struct AppActionBoundaryTests {
     #expect(!duplicate)
     #expect(attempts == ["first"])
   }
+
+  @Test func skipDoesNotRemoveAComputerFromALaterBatch() throws {
+    let skip = try source("Hosts/FleetUpdateModel", from: "func skip(host:", to: "await host.admin.confirmUpdate(")
+    #expect(skip.contains("batch.skip(hostId: host.id)"))
+  }
 }
