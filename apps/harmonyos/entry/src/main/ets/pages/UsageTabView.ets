@@ -1,4 +1,5 @@
 import { common } from '@kit.AbilityKit';
+import { i18n } from '@kit.LocalizationKit';
 import { usageExport } from '../components/UsageExport';
 import type { UsageFileFormat } from '../components/UsageExport';
 import { shareUsage } from '../components/UsageShare';
@@ -16,7 +17,7 @@ import { usageLimitsFullestLine, usageLimitsFullestShare } from '../state/UsageL
 import { formatBytes } from '../state/DeviceCache';
 import type { UsageCacheHost } from '../state/UsageFeed';
 import { usageFilterStrings } from '../theme/UsageFilterStrings';
-import { usageWords } from '../yuyu/parity/YuyuUsageText';
+import { usageLastRead } from '../yuyu/parity/YuyuUsageText';
 import { effectiveUsageRange, showUsageReading, usageLogMarks, usageLogStart, usageNeverCounted } from '../state/UsageFeed';
 import { DARK_PALETTE } from '../theme/Palette';
 import type { UsageLogStatus } from '../state/UsageTypes';
@@ -265,7 +266,7 @@ export struct UsageTabView {
   private hostNotice(host: UsageCacheHost): string {
     if (host.online && (host.error || host.cached)) return host.name + (host.readAt === null ?
       this.t(' · usage unavailable', ' · 暂时无法读取用量') :
-      ' · ' + usageWords(this.strings.language).cached + ' ' + this.readTime(host.readAt));
+      ' · ' + usageLastRead(host.readAt, Date.now(), this.strings.language, i18n.System.is24HourClock(), false));
     if (host.online) return host.name + this.t(' has not answered yet', ' 尚未回应');
     if (host.cacheMiss) {
       const words = usageFilterStrings(this.strings.language);
@@ -276,8 +277,8 @@ export struct UsageTabView {
     }
     if (host.readAt === null) return host.name + this.t(' is offline · its usage shows once it is back', ' 已离线，重新连接后可查看用量');
     const coverage = host.cachedRange ? ' · ' + UsageFormat.range(host.cachedRange, this.strings.language) : '';
-    return host.name + ' · ' + usageFilterStrings(this.strings.language).offline + ' · ' +
-      usageWords(this.strings.language).cached + ' ' + this.readTime(host.readAt) + coverage;
+    return host.name + ' · ' +
+      usageLastRead(host.readAt, Date.now(), this.strings.language, i18n.System.is24HourClock(), true) + coverage;
   }
 
   private allHostsValue(state: UsageState): string {

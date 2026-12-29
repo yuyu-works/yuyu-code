@@ -8,6 +8,7 @@ import { reportedPlans, UsageLimitsFeed } from '../main/ets/state/UsageLimitsFee
 import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
 import { UsageCalendar } from '../main/ets/state/UsageCalendar.ts';
 import * as usage from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
+import * as usageWords from '../main/ets/yuyu/parity/YuyuUsageText.ts';
 import * as model from '../main/ets/state/UsageLimitsModel.ts';
 import * as format from '../main/ets/state/UsageLimitsFormat.ts';
 
@@ -24,12 +25,35 @@ function card(extra = {}) {
     state: 'notYet', readAt: null, places: [host], targets: [host], subscription: plan('2026-12-25'), ...extra };
 }
 function pages(extra = {}) {
-  const parts = { ...model, ...format, ...subscriptions, ...subscriptionText,
+  const parts = { ...model, ...format, ...subscriptions, ...subscriptionText, ...usageWords,
+    i18n: { System: { is24HourClock: () => true } },
     scaledFont: size => size, usageLimitsColor: () => '', ...extra };
   Object.assign(parts, load('components/UsageSubscriptionRow.ets', parts));
   Object.assign(parts, load('components/UsageSubscriptionPanel.ets', parts));
   return { ...parts, ...load('components/UsageLimitsSection.ets', parts), ...load('components/UsageLimitsAccountPage.ets', parts) };
 }
+
+test('the plan heading and account detail use the computer that last read the limits', () => {
+  const at = new Date(2026, 11, 24, 14, 30).getTime();
+  const second = { ...host, hostId: 'two', hostName: 'Studio Mac', connected: false };
+  const item = card({ readAt: at, readOn: second.hostId, places: [host, second], state: 'ready',
+    limits: [{ window: 'weekly', label: '7d', usedPercent: 34, state: 'ok', observedAt: at }] });
+  const older = card({ id: 'old', key: 'old', readAt: at - 60000, readOn: host.hostId });
+  let hour24 = true;
+  const parts = pages({ i18n: { System: { is24HourClock: () => hour24 } } });
+  const list = open(parts.UsageLimitsSection, { ...props, cards: [older, item] });
+  const detail = open(parts.UsageLimitsAccountPage, { ...props, card: item, hostsCount: 2 });
+  assert.match(textOn(list), /已离线 · 上次读取 12-24 14:30/);
+  assert.match(textOn(detail), /Studio Mac · 已离线 · 上次读取 12-24 14:30/);
+  second.connected = true;
+  hour24 = false;
+  for (const view of [list, detail]) {
+    view.language = 'en';
+    view.now = at + 60000;
+    assert.match(textOn(view), /Last read 2:30 PM/);
+    assert.doesNotMatch(textOn(view), /Offline · Last read/);
+  }
+});
 
 test('a first read and its retry never claim there are no accounts', () => {
   let retries = 0;
