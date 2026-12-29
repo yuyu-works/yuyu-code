@@ -348,6 +348,21 @@ export function hasEditChanges(tool: ToolEntry, projectPath: string): boolean {
   }
 }
 
+// The command is in the body and its directory in the title. Other execution
+// arguments still need the full card.
+function onlyCommandDirectory(tool: ToolEntry): boolean {
+  if (tool.toolKind !== 'execute' || tool.commandInput?.endsWith('\n…')) return false
+  const fields = commandFields(tool.commandInput)
+  if (!fields || fields.command !== tool.rawInput || Object.keys(fields).length !== 2) return false
+  return Object.entries(fields).some(
+    ([key, value]) =>
+      isCommandDirectory(key, value) &&
+      !/[\r\n]/.test(value) &&
+      howShown(value, true) === 'whole' &&
+      maskCommand(value) === value,
+  )
+}
+
 /**
  * The option a notification's Allow once gives: a request's one-time allowing, only where the
  * notification's line (`requestText`) says all it allows. A question, a command of several steps,
@@ -364,7 +379,7 @@ export function allowOnceOption(
   if (
     !tool ||
     tool.question !== undefined ||
-    tool.commandInput != null ||
+    (tool.commandInput != null && !onlyCommandDirectory(tool)) ||
     tool.permission?.commandPreview !== undefined
   )
     return null

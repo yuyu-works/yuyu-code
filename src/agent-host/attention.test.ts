@@ -419,14 +419,23 @@ describe('a request in a notification', () => {
     expect(said(files('delete', '/work/app/a\u202e.ts')).allow).toBeNull()
   })
 
-  it('keeps command context out of notices and requires opening the request', () => {
+  // yuyu: the working directory now travels in the title, including to older clients.
+  it('keeps short commands actionable when the only extra field is the directory', () => {
     const permission = { requestId: 'r', options }
     const commandInput = JSON.stringify({ command: 'pwd', cwd: '/demo/sub' })
     const tool = { ...run('pwd'), commandInput, permission }
-    expect(allowOnceOption(tool, options, FOLDER)).toBeNull()
-    expect(liveQuickOptions(tool, options, undefined, false, FOLDER)).toEqual({
-      actionKind: 'execute',
-    })
+    expect(said(tool).allow).toBe('once')
+    const [, request] = permissionNotice(tool, permission, FOLDER)
+    expect(request.allow?.optionId).toBe('once')
+    expect(request.deny?.optionId).toBe('no')
+    for (const other of [
+      JSON.stringify({ command: 'different', cwd: '/demo/sub' }),
+      JSON.stringify({ command: 'pwd', cwd: '/demo/sub', environmentId: 'remote' }),
+      JSON.stringify({ command: 'pwd', cwd: '/demo/\u202esub' }),
+      commandInput + '\n…',
+    ]) {
+      expect(said({ ...tool, commandInput: other }).allow).toBeNull()
+    }
     const notice = workRequestNotice(
       {
         kind: 'bot_work_request',
@@ -446,7 +455,7 @@ describe('a request in a notification', () => {
       permission,
       FOLDER,
     )
-    expect(notice.request).toEqual({ id: 'r' })
+    expect(notice.request.allow?.optionId).toBe('once')
     expect(notice.body).not.toContain('/demo/sub')
     expect(commandRequestTitle(tool, FOLDER, 'Build')).toContain('/demo/sub')
     expect(commandRequestTitle(run('pwd'), FOLDER, 'Build')).toBe(FOLDER + ' · Build')
@@ -628,6 +637,12 @@ describe('a request in a notification', () => {
     const input = workRequestInput({ ...run('pnpm test'), projectPath: '/other/app' })
     expect(input.workProjectPath).toBe('/other/app')
     const target = { ...remote, ...input }
+    const subdir = {
+      ...target,
+      commandInput: JSON.stringify({ command: 'pnpm test', cwd: '/other/app/sub' }),
+    }
+    expect(workRequestTitle(subdir, FOLDER, 'Chat')).toBe('Builder · /other/app/sub · Chat')
+    expect(workRequestNotice(subdir, permission, FOLDER).request.allow?.optionId).toBe('once')
     const chat = 'Bot chat '.repeat(30)
     const title = workRequestTitle(target, FOLDER, chat).slice(0, MAX_TITLE)
     expect(title).toContain('Builder')
