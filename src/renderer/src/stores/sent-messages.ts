@@ -35,15 +35,15 @@ export function sendMessage({
     send: async (requestId, again) => {
       emitAppEvent({ kind: 'message-sent', sessionId, content })
       // An unanswered send being retried might already be in the thread.
-      const unshow = optimistic && !again ? showSending(sessionId, content) : null
-      const release = unshow ? null : suppressSuggestion(sessionId)
+      const placeholder = optimistic && !again ? showSending(sessionId, content) : null
+      const release = placeholder ? null : suppressSuggestion(sessionId)
       try {
         const reply = await host('sessions.queue', { sessionId, content, requestId })
         release?.(false)
-        if (reply.itemId) unshow?.()
+        placeholder?.answered(reply.itemId)
         return reply
       } catch (error) {
-        unshow?.({ restoreSuggestion: true })
+        placeholder?.cancel(true)
         release?.(true)
         throw error
       }

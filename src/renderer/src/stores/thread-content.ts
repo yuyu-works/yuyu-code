@@ -71,48 +71,35 @@ export function sameContent(a: readonly UserContent[], b: readonly UserContent[]
   return refsA.every((ref, i) => sameRef(ref, refsB[i]!))
 }
 
-// Snapshot clock correction ignores small differences, so allow the same drift on echoes.
-export const CLOCK_SKEW_MS = 2000
-
-/** What the window already knew when a message went out. */
+// These comparisons are for displaying an accepted message only. They cannot prove delivery.
 export interface SendPoint {
-  sentAt: number
-  after: string | null
-  empty: boolean
-  seen: ReadonlySet<string>
+  /** Entries already present at dispatch or used by another send while this one waited. */
+  seen: Set<string>
   /** Local windows send unmarked entries. Remote clients may not know their own id yet. */
   deviceId: string | null | undefined
 }
 
-/** A person sent this message from this client, after the message being checked went out. */
 export function matchesSend(
   point: SendPoint,
   content: readonly UserContent[],
   entry: Extract<ThreadEntry, { kind: 'user' }>,
-  follows: boolean,
 ): boolean {
   if (entry.from || entry.approval || entry.kettu || point.seen.has(entry.id)) return false
   if (point.deviceId === null ? entry.device : !entry.device) return false
   if (point.deviceId && entry.device?.id !== point.deviceId) return false
-  // Without a device id even a new entry after the old tail can predate the send.
-  const checkTime = !follows || point.deviceId === undefined
-  if (checkTime && (entry.at ?? 0) < point.sentAt - CLOCK_SKEW_MS) return false
   return sameContent(content, entry.content)
 }
 
-/** The latest matching host entry that has not already settled another send. */
 export function echoOf(
   state: ThreadState,
   point: SendPoint,
   content: readonly UserContent[],
-  taken?: ReadonlySet<string>,
 ): string | null {
-  const start = point.after === null ? -1 : state.order.indexOf(point.after)
-  for (let i = state.order.length - 1; i > start; i--) {
+  for (let i = state.order.length - 1; i >= 0; i--) {
     const id = state.order[i]!
     const entry = state.byId[id]
-    if (entry?.kind !== 'user' || isOptimisticSendingId(id) || taken?.has(id)) continue
-    if (matchesSend(point, content, entry, start >= 0 || point.empty)) return id
+    if (entry?.kind !== 'user' || isOptimisticSendingId(id)) continue
+    if (matchesSend(point, content, entry)) return id
   }
   return null
 }

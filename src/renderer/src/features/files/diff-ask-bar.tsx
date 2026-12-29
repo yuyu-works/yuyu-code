@@ -105,14 +105,14 @@ export function DiffAskBar({
     setError(null)
     const content: UserContent[] = [{ type: 'text', text }]
     const optimistic = availability.canSend && availability.mode === 'send'
-    let unshow: ReturnType<typeof showSending> | null = null
+    let placeholder: ReturnType<typeof showSending> | null = null
     void sendOnce({
       place: 'diff-ask',
       hostId: sessionHost(sessionId),
       scope: sessionId,
       sent: text,
       send: (requestId, again) => {
-        if (optimistic && !again) unshow = showSending(sessionId, content)
+        if (optimistic && !again) placeholder = showSending(sessionId, content)
         return host('sessions.queue', { sessionId, content, requestId })
       },
       onArrived: () => {
@@ -122,8 +122,8 @@ export function DiffAskBar({
       },
     })
       .then(({ itemId }) => {
+        placeholder?.answered(itemId)
         if (itemId) {
-          unshow?.()
           toast(t('floatingChat.queuedToast'))
         } else if (maximized) {
           toast(t('diff.askSent'))
@@ -132,7 +132,7 @@ export function DiffAskBar({
         onSent()
       })
       .catch((reason: unknown) => {
-        unshow?.({ restoreSuggestion: true })
+        placeholder?.cancel(true)
         setError(sendErrorMessage(reason))
       })
       .finally(() => {

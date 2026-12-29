@@ -291,6 +291,82 @@ describe('messages over a connection that loses answers', () => {
       expect(session.ids()).toEqual(['u1'])
     })
 
+    it('retires an accepted send from a saved page with a five second clock gap', async () => {
+      const session = await open()
+      await identifyLaptop()
+      await keepPage()
+      const message = session.send()
+      await message.answer()
+      const hostNow = NOW - 5_000
+      await session.reconnect({
+        ...snapshot(2, [before, sentEntry('ours', 'go on', hostNow)]),
+        hostNow,
+      })
+      expect(session.ids()).toEqual(['u1', 'ours'])
+    })
+
+    it('retires an accepted send when the reader loads its ordinary older page', async () => {
+      const session = await open()
+      await keepPage()
+      const message = session.send()
+      await session.reconnect({ ...snapshot(3, [sentEntry('later', 'other', NOW + 1)]), older: 2 })
+      await message.answer()
+      expect(session.ids()?.at(-1)).toMatch(/^sending-/)
+      const { loadOlder } = await import('./threads')
+      hostMock.mockResolvedValueOnce({
+        entries: [before, sentEntry('ours', 'go on', NOW)],
+        older: null,
+      })
+      await loadOlder(SESSION)
+      expect(session.ids()).toEqual(['u1', 'ours', 'later'])
+    })
+
+    it('retires only the answered request on a snapshot without a matching entry', async () => {
+      const session = await open()
+      const first = session.send()
+      const row = session.ids()?.at(-1)
+      const second = session.send()
+      await second.answer()
+      await session.reconnect(snapshot(2, [before, sentEntry('other', 'rewritten', NOW)]))
+      expect(session.ids()).toEqual(['u1', 'other', row])
+      await first.fail()
+    })
+
+    it('matches the answered request first when identical sends finish in reverse order', async () => {
+      const session = await open()
+      const first = session.send()
+      const row = session.ids()?.at(-1)
+      const second = session.send()
+      await second.answer()
+      session.patch(2, [{ op: 'entry.add', entry: sentEntry('ours', 'go on', NOW - 5_000) }])
+      expect(session.ids()).toEqual(['u1', 'ours', row])
+      await first.fail()
+      expect(session.ids()).toEqual(['u1', 'ours'])
+    })
+
+    it('removes just the row for a queued reply', async () => {
+      const session = await open()
+      const first = session.send()
+      const row = session.ids()?.at(-1)
+      const second = session.send()
+      await second.answer('q2')
+      expect(session.ids()).toEqual(['u1', row])
+      await first.fail()
+    })
+
+    it('uses a patch preceding both replies for only one accepted row', async () => {
+      const session = await open()
+      const first = session.send()
+      const row = session.ids()?.at(-1)
+      const second = session.send()
+      session.patch(2, [{ op: 'entry.add', entry: sentEntry('ours', 'go on', NOW) }])
+      await second.answer()
+      await first.answer()
+      expect(session.ids()).toEqual(['u1', 'ours', row])
+      session.patch(3, [{ op: 'entry.add', entry: sentEntry('next', 'go on', NOW) }])
+      expect(session.ids()).toEqual(['u1', 'ours', 'next'])
+    })
+
     it('keeps two attachments with distinct ids apart', async () => {
       const session = await open()
       const withFile = (id: string): UserContent[] => [
@@ -313,6 +389,7 @@ describe('messages over a connection that loses answers', () => {
         },
       ]
       const message = session.send(withFile('a'))
+      await message.answer()
       session.patch(2, [
         {
           op: 'entry.add',
@@ -320,7 +397,13 @@ describe('messages over a connection that loses answers', () => {
         },
       ])
       expect(session.ids()?.at(-1)).toMatch(/^sending-/)
-      await message.fail()
+      session.patch(3, [
+        {
+          op: 'entry.add',
+          entry: { kind: 'user', id: 'ours', content: withFile('a'), at: NOW, device: laptop },
+        },
+      ])
+      expect(session.ids()).toEqual(['u1', 'other', 'ours'])
     })
   })
 
@@ -346,9 +429,10 @@ describe('messages over a connection that loses answers', () => {
       } else {
         if (source === 'live patch') session.patch(2, [{ op: 'entry.add', entry: ours }])
         else await session.reconnect({ ...snapshot(2, [before, ours]), hostNow })
-        expect(session.ids()).toEqual(['u1', 'ours'])
+        expect(session.ids()?.at(-1)).toMatch(/^sending-/)
       }
       await message.fail()
+      if (source !== 'queue') expect(session.ids()).toEqual(['u1', 'ours'])
       hostAtMock.mockResolvedValue({ sent: true })
       await vi.advanceTimersByTimeAsync(2_000)
       expect(message.arrived).toHaveBeenCalledTimes(1)

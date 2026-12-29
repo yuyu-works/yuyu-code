@@ -8944,12 +8944,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       host.add('S', texts('e', 0, 100))
       const view = await shown('S', 1)
       const content = [{ type: 'text' as const, text: 'go on' }]
-      view.threads.showSending('S', content)
+      const placeholder = view.threads.showSending('S', content)
       expect(view.order().at(-1)).toMatch(/^sending-/)
 
       host.add('S', [{ kind: 'user', id: 'sent', content, at: Date.now() }, ...texts('new', 0, 90)])
       await view.reconnect()
       expect(view.order()).toContain('sent')
+      placeholder.answered(null)
       expect(view.order().filter((id) => id.startsWith('sending-'))).toEqual([])
       await view.readAll('after')
       expect(view.held()).toEqual(host.entries('S'))
@@ -8964,7 +8965,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         const view = await shown('S', 1)
         host.add('S', texts('missed', 0, pages * PAGE + 5))
         const content = [{ type: 'text' as const, text: 'go on' }]
-        view.threads.showSending('S', content)
+        const placeholder = view.threads.showSending('S', content)
         const device = { id: 'desktop', name: 'Laptop' }
         host.add('S', [
           { kind: 'user', id: 'sent', device, content, at: Date.now() },
@@ -8977,10 +8978,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         if (pages === 2) {
           expect(from).toEqual([100, 160, 220])
           expect(view.order()).toContain('sent')
+          placeholder.answered(null)
           expect(view.order().at(-1)).not.toMatch(/^sending-/)
         } else {
           expect(from).toEqual([100, 160, 220, 280])
           expect(view.order().at(-1)).toMatch(/^sending-/)
+          placeholder.answered(null)
           await view.readAll('after')
           expect(view.held()).toEqual(host.entries('S'))
         }
@@ -37748,10 +37751,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       })
 
-      const cancelSending = showSending(session.id, [{ type: 'text', text: 'follow-up' }])
+      const placeholder = showSending(session.id, [{ type: 'text', text: 'follow-up' }])
       const afterOrder = useThreadsStore.getState().replicas[session.id]?.state?.order ?? []
       expect(afterOrder.at(-1)).toMatch(/^sending-/)
-      cancelSending()
+      placeholder.cancel()
     })
   })
 

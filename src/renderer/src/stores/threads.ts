@@ -91,7 +91,6 @@ import {
 import { translateFinishedThought, useThoughtTranslationsStore } from './thought-translations'
 import { clearSessionContext } from './usage'
 import {
-  CLOCK_SKEW_MS,
   echoOf,
   matchesSend,
   isIdleStatus,
@@ -448,6 +447,7 @@ type UserEntry = Extract<ThreadEntry, { kind: 'user' }>
 /** A message sent from this window that the host has not put in the thread yet. */
 interface Sending extends SendPoint {
   entry: UserEntry
+  accepted: boolean
   /** The suggestion cleared optimistically when this send started, for failure rollback. */
   clearedSuggestion: string | null
   /** True once the host updates suggestion or leaves idle, preventing stale rollback. */
@@ -552,6 +552,8 @@ function refreshFailed(sessionId: string, error: unknown): void {
     error: errorMessage(error),
   })
 }
+
+const CLOCK_SKEW_MS = 2000
 
 // A smaller gap is the request's own delay or ordinary drift; correcting for it would only make the
 // turn's clocks step each time a session is opened.
@@ -1354,7 +1356,7 @@ export async function loadForJump(
       if (decision.kind === 'replace' && nextGap === null) pageBoundaries.delete(sessionId)
       setReplica(sessionId, {
         ...latest,
-        state: nextState,
+        state: settleSending(sessionId, nextState),
         older: window.older,
         loadingOlder: false,
         olderFailure: null,
@@ -1380,8 +1382,13 @@ async function findSendInGap(sessionId: string): Promise<void> {
     // Count even empty windows from older hosts against the same budget.
     if (!(await loadGap(sessionId, 'after', true, 1))) return
     if (windowEpochs.get(sessionId) !== epoch) return
-    const next = useThreadsStore.getState().replicas[sessionId]?.gap
-    if (!next || next.from <= gap.from) break
+    const next = useThreadsStore.getState().replicas[sessionId]
+    if (!next?.gap || next.gap.from <= gap.from) break
+    // Stop paging once every pending row has a possible replacement. Only its reply can accept it.
+    const state = next.state
+    if (state && sending.get(sessionId)?.every((item) => echoOf(state, item, item.entry.content))) {
+      break
+    }
   }
 }
 
@@ -1601,7 +1608,7 @@ function receivePage(sessionId: string, before: number, page: OlderPage): void {
   }
   setReplica(sessionId, {
     ...replica,
-    state: nextState,
+    state: settleSending(sessionId, nextState),
     older: page.older,
     loadingOlder: false,
     olderFailure: null,
@@ -2195,42 +2202,25 @@ function sendingDevice(sessionId: string): SendPoint['deviceId'] {
   return isWebClient() ? useWebHostStore.getState().host?.device.id : null
 }
 
-function sendPoint(sessionId: string): SendPoint {
+/** Each request owns one row. Its reply can race the host entry in either direction. */
+export function showSending(
+  sessionId: string,
+  content: UserContent[],
+): { answered(itemId: string | null): void; cancel(restoreSuggestion?: boolean): void } {
   const replica = useThreadsStore.getState().replicas[sessionId]
   const state = replica?.state
-  const order = state?.order
   const seen = new Set(state?.session.queue.map((item) => item.id))
   if (state) {
     for (const id of state.order) {
       if (state.byId[id]?.kind === 'user') seen.add(id)
     }
   }
-  const after = replica?.kept
-    ? null
-    : (order?.findLast((id) => isValidEntryId(id) && !isOptimisticSendingId(id)) ?? null)
-  return {
-    sentAt: Date.now() - (replica?.clockOffset ?? 0),
-    deviceId: sendingDevice(sessionId),
-    seen,
-    after,
-    empty: !replica?.kept && order !== undefined && after === null,
-  }
-}
-
-/**
- * Shows a message the user sent at the end of the session's thread at once and clears any stale
- * next-message suggestion on the replica. The host's own entry takes its place when it comes; the
- * returned function takes it away before that, for a send that failed or went to the queue.
- */
-export function showSending(
-  sessionId: string,
-  content: UserContent[],
-): (options?: { restoreSuggestion?: boolean }) => void {
-  const replica = useThreadsStore.getState().replicas[sessionId]
   const list = sending.get(sessionId) ?? []
   const item: Sending = {
     entry: { kind: 'user', id: `sending-${++sendingCount}`, content, at: Date.now() },
-    ...sendPoint(sessionId),
+    seen,
+    deviceId: sendingDevice(sessionId),
+    accepted: false,
     clearedSuggestion: replica?.state?.session.suggestion ?? null,
     suggestionSuperseded: false,
   }
@@ -2241,7 +2231,7 @@ export function showSending(
   entries.set(item.entry.id, performance.now())
   if (replica?.state)
     setReplica(sessionId, { ...replica, state: withSending(sessionId, replica.state) })
-  return (options) => {
+  const cancel = (restoreSuggestion = false) => {
     const kept = sending.get(sessionId)
     const at = kept?.indexOf(item) ?? -1
     if (!kept || at < 0) return
@@ -2250,7 +2240,7 @@ export function showSending(
     const current = useThreadsStore.getState().replicas[sessionId]
     if (current?.state) {
       let next = withoutEntry(current.state, item.entry.id)
-      if (options?.restoreSuggestion) {
+      if (restoreSuggestion) {
         next = withRestoredSuggestion(
           sessionId,
           next,
@@ -2260,6 +2250,20 @@ export function showSending(
       }
       setReplica(sessionId, { ...current, state: next })
     }
+  }
+  return {
+    cancel,
+    answered(itemId) {
+      if (itemId !== null) return cancel()
+      item.accepted = true
+      const current = useThreadsStore.getState().replicas[sessionId]?.state
+      const pending = sending.get(sessionId)
+      if (!current || !pending?.includes(item)) return
+      const echo = echoOf(current, item, content)
+      if (!echo) return
+      for (const other of pending) other.seen.add(echo)
+      cancel()
+    },
   }
 }
 
@@ -2294,11 +2298,14 @@ function matchBatchEchoes(batch: PatchBatch): MatchedEchoes {
     const patch = batch.patches[i]!
     if (patch.op !== 'entry.add' || patch.entry.kind !== 'user') continue
     const echo = patch.entry
-    const at = remaining.findIndex((item) => matchesSend(item, item.entry.content, echo, true))
+    const at = remaining.findIndex(
+      (item) => item.accepted && matchesSend(item, item.entry.content, echo),
+    )
     if (at < 0) continue
     const [gone] = remaining.splice(at, 1)
     if (gone) {
       entries.add(echo)
+      for (const other of remaining) other.seen.add(echo.id)
       settledIds.push(gone.entry.id)
       lastEchoIndex = i
     }
@@ -2331,14 +2338,14 @@ function applySettledSending(
   return withSending(sessionId, state)
 }
 
-/** Once more of the thread is read: the messages it holds already go, the others stay at its end. */
+/** A new host page supersedes accepted rows, even if the host changed their text. */
 function settleSending(sessionId: string, state: ThreadState): ThreadState {
-  const list = sending.get(sessionId) ?? []
-  const taken = new Set<string>()
+  const list = sending.get(sessionId)
+  if (!list) return state
   const kept = list.filter((item) => {
-    const echo = echoOf(state, item, item.entry.content, taken)
-    if (echo === null) return true
-    taken.add(echo)
+    if (!item.accepted) return true
+    const echo = echoOf(state, item, item.entry.content)
+    if (echo) for (const other of list) other.seen.add(echo)
     state = withoutEntry(state, item.entry.id)
     return false
   })
