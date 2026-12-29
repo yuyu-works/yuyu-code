@@ -129,12 +129,17 @@ export interface StoredList<T> {
   entries: T[]
 }
 
-/** What a list withdraws, by its number, and the digest of what that was once it was seen here. */
-export type StoredWithdrawal = WithdrawalEntry & { digestHex?: string }
+/**
+ * The digest can be filled in while absent. Null means the original was unseen before a
+ * restore, so the withdrawal must stay tied to its number.
+ */
+export type StoredWithdrawal = WithdrawalEntry & { digestHex?: string | null }
 
 export interface StoredOfflineTeamCache {
   /** What was last read, without invite links or safety codes. */
   detail: TeamDetailSnapshot
+  /** Signed chain sequence by resource digest, including versions no project has activated. */
+  resourceHeads?: Record<string, number>
   /** Keyed by `team` or a project id. */
   withdrawals: Record<string, StoredList<StoredWithdrawal>>
   /** Keyed by project id. */
