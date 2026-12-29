@@ -170,8 +170,9 @@ export struct YuyuOverviewFlowViews {
     for (const edge of this.chart.edges) if (edge.went) this.line(edge);
   }
 
-  private fill(step: TaskStepSummary): string {
-    if (step.state === 'needs_you' || step.state === 'running') return this.palette.attTint;
+  private fill(step: TaskStepSummary, node: boolean = false): string {
+    if (step.state === 'needs_you') return this.palette.attTint;
+    if (node && step.state === 'running') return this.palette.card;
     if (step.state === 'error') return this.palette.dangerTint;
     if (step.state === 'done') return this.palette.successTint;
     return this.palette.subtle;
@@ -185,15 +186,18 @@ export struct YuyuOverviewFlowViews {
   private Node(node: FlowNode) {
     Column({ space: 2 }) {
       Text(this.numberOnly(node) ? String(this.task.steps.findIndex(s => s.id === node.id) + 1) : overviewStepName(node.step))
-        .fontColor(this.palette.ink).fontWeight(600).fontSize(this.numberOnly(node) ? this.expanded ? 15 : 12 : 13);
+        .fontColor(this.palette.ink).fontWeight(node.step.state === 'not_reached' ? 400 : 600)
+        .fontSize(this.numberOnly(node) ? this.expanded ? 15 : 12 : 13);
       if (this.expanded && !this.numberOnly(node)) {
-        Text(overviewStepState(node.step, overviewWords(this.language))).fontColor(this.palette.ink2).fontSize(11);
+        Text(overviewStepState(node.step, overviewWords(this.language))).fontColor(this.palette.ink2).fontSize(11)
+          .fontWeight(node.step.state === 'running' ? 600 : 400);
       }
     }
     .justifyContent(FlexAlign.Center).width(node.width).height(node.height)
-    .padding({ left: 4, right: 4 }).backgroundColor(this.fill(node.step)).borderRadius(this.expanded ? 10 : 7)
-    .border({ width: this.selected === node.id ? 1.6 : 0.6,
-      color: this.selected === node.id ? this.palette.control : this.palette.lineStrong })
+    .padding({ left: 4, right: 4 }).backgroundColor(this.fill(node.step, true)).borderRadius(this.expanded ? 10 : 7)
+    .border({ width: this.selected === node.id ? 1.6 : node.step.state === 'running' ? 1.2 : 0.6,
+      color: this.selected === node.id ? this.palette.control :
+        node.step.state === 'running' ? this.palette.ink3 : this.palette.lineStrong })
     .position({ x: node.x, y: node.y }).accessibilityGroup(true)
     .accessibilityText(overviewStepName(node.step) + ' ' + stepCaption(node.step, this.language))
     .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(() => this.onStep(node.id));

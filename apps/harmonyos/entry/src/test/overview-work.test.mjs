@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
-import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as words from '../main/ets/yuyu/parity/YuyuOverviewText.ts';
 import { WorkflowNote, workflowNoteId } from '../main/ets/state/WorkflowNote.ts';
 import { sentMessage } from '../main/ets/state/PendingSend.ts';
@@ -98,6 +98,38 @@ test('the filter strip starts at the card edge and leaves refresh aligned when t
     const bar = all(work, 'Row').find(row => row.padding?.[0].left)?.padding[0];
     assert.equal(bar.left, cards.left);
     assert.equal(bar.right, cards.right);
+  }
+});
+
+test('only work that needs the user has the attention tint in rows, flat steps and graphs', () => {
+  const { page, store, scope } = fixture();
+  store.sessions = [session('a', 'build'), session('a', 'ask', { phase: 'needs_you',
+    status: 'awaiting_permission', pendingRequestCount: 1 })];
+  const steps = ['running', 'needs_you', 'not_reached'].map((state, i) => ({
+    id: String(i), name: ['Build', 'Review', 'Ship'][i], state, rounds: 1,
+  }));
+  const edges = [{ from: '0', outcome: 'Ready', to: ['1', '2'] }];
+  const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', scope);
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    const flat = open(scope.YuyuOverviewFlowViews, { palette, expanded: true, task: { steps } });
+    for (const view of [page({ palette }), flat]) {
+      const labels = textNodes(view);
+      const fill = label => labels.find(t => t.text === label).set.backgroundColor[0];
+      assert.equal(fill('Running'), palette.subtle);
+      assert.equal(fill('Needs you'), palette.attTint);
+    }
+    const graph = open(scope.YuyuOverviewFlowViews, { palette, expanded: true, task: { steps, edges } });
+    const node = name => all(graph, 'Column').find(c => c.accessibilityText?.[0].startsWith(name + ' '));
+    const active = node('Build');
+    const future = node('Ship');
+    assert.equal(active.backgroundColor[0], palette.card);
+    assert.equal(node('Review').backgroundColor[0], palette.attTint);
+    assert.equal(future.backgroundColor[0], palette.subtle);
+    assert.ok(active.border[0].width > future.border[0].width);
+    assert.equal(active.border[0].color, palette.ink3);
+    assert.equal(textNodes(graph).find(t => t.text === 'Build').set.fontWeight[0], 600);
+    graph.selected = '0';
+    assert.equal(node('Build').border[0].color, palette.control);
   }
 });
 

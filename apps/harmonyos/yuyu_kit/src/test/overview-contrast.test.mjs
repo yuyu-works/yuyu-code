@@ -69,11 +69,12 @@ for (const mode of ['LIGHT', 'DARK']) {
     check('missingText', 'codeBlock');
   });
 
-  test(mode + ' workflow arrows are visible both on cards and in the detail view', () => {
+  test(mode + ' workflow arrows and active borders are visible both on cards and in the detail view', () => {
     const { colors, check, palette } = contrast();
     const { YuyuOverviewFlowViews } = load('yuyu/parity/YuyuOverviewFlowViews.ets');
     const ctx = { setLineDash() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {} };
     const page = open(YuyuOverviewFlowViews, { palette, ctx, task: {} });
+    for (const background of ['card', 'desk', 'selected']) check('ink3', background, 3);
     for (const went of [false, true]) {
       page.line({ went, points: [{ x: 0, y: 0 }, { x: 9, y: 0 }] });
       colors.set('arrow', ctx.strokeStyle);

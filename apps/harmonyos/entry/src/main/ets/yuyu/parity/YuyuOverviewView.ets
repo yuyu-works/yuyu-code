@@ -413,8 +413,8 @@ export struct YuyuOverviewView {
   }
 
   private stateFill(item: OverviewWorkItem): string {
-    if (!item.online) return this.palette.subtle;
-    if (item.bucket === OverviewBucket.waiting || item.bucket === OverviewBucket.running) return this.palette.attTint;
+    if (!item.online || item.bucket === OverviewBucket.running) return this.palette.subtle;
+    if (item.bucket === OverviewBucket.waiting) return this.palette.attTint;
     if (item.bucket === OverviewBucket.stopped) return this.palette.dangerTint;
     return this.palette.successTint;
   }
