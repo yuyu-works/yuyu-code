@@ -52,6 +52,7 @@ import {
   revealFolderOnBotPage,
 } from '@renderer/features/bots/bot-open-targets'
 import {
+  deferFileRead,
   forgetFilePanel,
   hasUnsavedEdits,
   heldElsewhere,
@@ -1256,7 +1257,7 @@ export function rewatchFiles(hostId: string | null = null): void {
   for (const projectPath of watchers.keys()) {
     if (hostOfPath(projectPath) === hostId) {
       watchOnHost(projectPath)
-      refreshFiles(projectPath)
+      refreshFiles(projectPath, hostId)
       if (!useFilesStore.getState().byProject[projectPath] && !inFlight.has(projectPath)) {
         void loadFiles(projectPath)
       }
@@ -1265,7 +1266,7 @@ export function rewatchFiles(hostId: string | null = null): void {
   }
   for (const projectPath of activeSessions.keys()) {
     if (!refreshed.has(projectPath) && hostOfPath(projectPath) === hostId) {
-      refreshFiles(projectPath)
+      refreshFiles(projectPath, hostId)
       if (!useFilesStore.getState().byProject[projectPath] && !inFlight.has(projectPath)) {
         void loadFiles(projectPath)
       }
@@ -1709,7 +1710,11 @@ export function revealFolder(
 }
 
 /** Reads the file a tab shows, as when the tab is selected or comes back after a restart. */
-export function showOpenFile(projectPath: string, tab: Extract<DocTab, { kind: 'file' }>): void {
+export function showOpenFile(
+  projectPath: string,
+  tab: Extract<DocTab, { kind: 'file' }>,
+  selected = false,
+): void {
   const file = findFile(projectPath, tab.id)
   if (!file) {
     const resolved = !tab.agent
@@ -1723,11 +1728,11 @@ export function showOpenFile(projectPath: string, tab: Extract<DocTab, { kind: '
         ...(tab.agent && { agent: tab.agent }),
       },
     ])
-  } else if (!file.content && !file.error) {
+  } else if (!file.content && !file.error && fileReadGens.has(bufferKey(projectPath, tab.id))) {
     // Its first read is on its way.
     return
   }
-  void readOpenFile(projectPath, tab.id)
+  if (selected || !deferFileRead(projectPath, tab)) void readOpenFile(projectPath, tab.id)
 }
 
 const WINDOWS_ROOT_PATH = /^(?:[a-z]:(?:[\\/]|$)|\\\\)/i
@@ -2743,7 +2748,7 @@ export async function saveAll(): Promise<boolean> {
 }
 
 /** Lists the files and reads what the shown tab has again, after a change on disk or on focus. */
-export function refreshFiles(projectPath: string): void {
+export function refreshFiles(projectPath: string, openedHostId?: string | null): void {
   useFilesStore.setState((s) => ({
     refreshTick: { ...s.refreshTick, [projectPath]: (s.refreshTick[projectPath] ?? 0) + 1 },
   }))
@@ -2775,7 +2780,9 @@ export function refreshFiles(projectPath: string): void {
   for (const { owner, tab } of shown.values()) {
     // The working tree's side of a diff changes with the files.
     if (tab.kind === 'diff' && (tab.ref === null || tab.toWorkingTree)) void readDiff(owner, tab)
-    else if (tab.kind === 'file') void readOpenFile(owner, tab.id)
+    else if (tab.kind === 'file' && !deferFileRead(owner, tab, openedHostId)) {
+      void readOpenFile(owner, tab.id)
+    }
   }
   if (useFilesStore.getState().byProject[projectPath] || inFlight.has(projectPath)) {
     void loadFiles(projectPath, { queue: true })
