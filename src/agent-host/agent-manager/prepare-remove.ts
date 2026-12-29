@@ -10,7 +10,7 @@ const preparations = new WeakMap<Slot, symbol>()
 
 export interface PrepareRemoveDeps {
   cancelAgyLogin(agentId: AgentId): void
-  stopProcess(slot: Slot): Promise<void>
+  stopProcess(slot: Slot, stillRemoving: () => boolean): Promise<void>
   cancelAntigravityUsage(slot: Slot): Promise<void>
 }
 
@@ -54,20 +54,24 @@ async function settleWithin(promises: readonly Promise<unknown>[], ms: number): 
 export async function prepareSlotForRemoval(deps: PrepareRemoveDeps, slot: Slot): Promise<void> {
   const preparation = preparations.get(slot) ?? Symbol()
   preparations.set(slot, preparation)
+  const stillRemoving = (): boolean => preparations.get(slot) === preparation
   slot.removing = true
   deps.cancelAgyLogin(slot.id)
   if (slot.resetsRetry) {
     clearTimeout(slot.resetsRetry)
     slot.resetsRetry = null
   }
-  await Promise.allSettled([deps.stopProcess(slot), deps.cancelAntigravityUsage(slot)])
+  await Promise.allSettled([
+    deps.stopProcess(slot, stillRemoving),
+    deps.cancelAntigravityUsage(slot),
+  ])
   // A timed-out request may have been released or superseded while stopping.
-  if (preparations.get(slot) !== preparation) return
+  if (!stillRemoving()) return
   await settleWithin(inFlightRefreshes(slot), REFRESH_SETTLE_TIMEOUT_MS)
-  if (preparations.get(slot) !== preparation) return
+  if (!stillRemoving()) return
   // Stop once more in case an in-flight refresh raced a spawn right before `slot.removing` flipped.
   if (slot.launched || slot.starting || slot.stopping) {
-    await deps.stopProcess(slot).catch(() => {})
+    await deps.stopProcess(slot, stillRemoving).catch(() => {})
   }
 }
 
