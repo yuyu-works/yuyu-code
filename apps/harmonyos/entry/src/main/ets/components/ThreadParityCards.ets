@@ -16,6 +16,7 @@ import {
   wordedText,
   modelLine,
   originText,
+  rawSessionIdOf,
 } from '@yuyu/kit';
 import type {
   FromYuyuEvent,
@@ -29,9 +30,12 @@ import type {
   StepCheckData,
   StepCheckLine,
   StepCheckPickItem,
+  ThreadRefRecord,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { LiveAgent } from '../state/LiveSessions';
+import type { ThreadRefDirectory } from '../state/ThreadRefDirectory';
+import { unnamedWorkAskText, unknownEventText, workStallText } from '../yuyu/YuyuSessionText';
 import { BackgroundWait } from './BackgroundWait';
 import type { ThemePalette } from '../theme/Palette';
 import { formatRoutineDateTime } from '../theme/RoutineStrings';
@@ -303,19 +307,38 @@ export struct YuyuDividerRow {
 }
 
 // ============================================================================
-// 2b. YuyuEventLine: muted inline system event (work_asks / resumed / decision / inbox)
+// 2b. YuyuEventLine: muted inline system event (work / resumed / decision / inbox)
 // ============================================================================
 
 @Component
 export struct YuyuEventLine {
   @Prop event: FromYuyuEvent;
-  @Prop fallbackText: string = '';
+  @Prop senderTitle: string = '';
+  @Prop hostId: string = '';
+  threadRefs?: ThreadRefDirectory;
+  onOpenSession?: (fullSessionId: string) => void;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
 
+  private workRecord(): ThreadRefRecord | null {
+    const id = this.event.sessionId ?? '';
+    if (!id) return null;
+    const slash = id.indexOf('/');
+    const hostId = slash > 0 ? id.substring(0, slash) : (this.event.hostId ?? this.hostId);
+    return this.threadRefs?.find({ kind: 'session', id: rawSessionIdOf(id), hostId }) ?? null;
+  }
+
+  private workTarget(): string {
+    if (this.event.kind !== 'work_asks' && this.event.kind !== 'work_stall') return '';
+    const id = this.event.sessionId ?? '';
+    if (!id || id.includes('/')) return id;
+    const host = this.workRecord()?.hostId ?? this.event.hostId ?? this.hostId;
+    return host ? `${host}/${id}` : id;
+  }
+
   private iconName(): string {
-    if (this.event.kind === 'work_asks') return 'alert-circle';
+    if (this.event.kind === 'work_asks' || this.event.kind === 'work_stall') return 'alert-circle';
     if (this.event.kind === 'decision_answer') return 'check-circle';
     if (this.event.kind === 'decision_undo') return 'undo';
     if (this.event.kind === 'inbox_answer') return 'reply';
@@ -351,26 +374,25 @@ export struct YuyuEventLine {
       if (e.reason === 'released') return s.kettuResumedReleased;
       return s.kettuResumedTitle;
     }
+    if (e.kind === 'work_stall' && e.minutes !== undefined) {
+      const title = this.workRecord()?.session?.title.trim() || this.senderTitle.trim();
+      return workStallText(this.lang, title, e.minutes, e.hostName);
+    }
     if (e.kind === 'work_asks') {
-      const title = e.title ?? '';
-      const label = e.label ?? '';
+      const title = e.title?.trim() || this.senderTitle.trim();
+      const label = e.ask === 'permission' ? displayYuyuToolTitle(e.label ?? '', this.lang === 'zh-CN') : (e.label ?? '');
+      if (!title) return unnamedWorkAskText(this.lang, e.ask ?? '', label);
+      let template: string;
       if (e.ask === 'permission') {
-        const shownLabel = displayYuyuToolTitle(label, this.lang === 'zh-CN');
-        return shownLabel.length > 0
-          ? s.kettuWorkAsksPermission.replace('{title}', title).replace('{label}', shownLabel)
-          : s.kettuWorkAsksPermissionBare.replace('{title}', title);
+        template = label ? s.kettuWorkAsksPermission : s.kettuWorkAsksPermissionBare;
+      } else if (e.ask === 'question') {
+        template = label ? s.kettuWorkAsksQuestion : s.kettuWorkAsksQuestionBare;
+      } else if (e.ask === 'plan') {
+        template = s.kettuWorkAsksPlan;
+      } else {
+        template = label ? s.kettuWorkAsksElicitation : s.kettuWorkAsksElicitationBare;
       }
-      if (e.ask === 'question') {
-        return label.length > 0
-          ? s.kettuWorkAsksQuestion.replace('{title}', title).replace('{label}', label)
-          : s.kettuWorkAsksQuestionBare.replace('{title}', title);
-      }
-      if (e.ask === 'plan') {
-        return s.kettuWorkAsksPlan.replace('{title}', title);
-      }
-      return label.length > 0
-        ? s.kettuWorkAsksElicitation.replace('{title}', title).replace('{label}', label)
-        : s.kettuWorkAsksElicitationBare.replace('{title}', title);
+      return template.replace(/\{title\}|\{label\}/g, (key: string): string => key === '{title}' ? title : label);
     }
     if (e.kind === 'decision_answer') {
       const option = e.optionLabel ?? e.optionId ?? '';
@@ -397,7 +419,7 @@ export struct YuyuEventLine {
       const at = e.answeredAt;
       return at !== undefined && at > 0 ? `${line} · ${formatRoutineDateTime(at, this.lang)}` : line;
     }
-    return this.fallbackText.trim().length > 0 ? this.fallbackText.trim() : s.kettuResumedTitle;
+    return unknownEventText(this.lang);
   }
 
   build() {
@@ -411,7 +433,12 @@ export struct YuyuEventLine {
     }
     .width('100%')
     .padding({ top: 3, bottom: 3 })
-    .alignItems(VerticalAlign.Center);
+    .alignItems(VerticalAlign.Center)
+    .enabled(this.workTarget().length > 0 && this.onOpenSession !== undefined)
+    .onClick((): void => {
+      const target = this.workTarget();
+      if (target) this.onOpenSession?.(target);
+    });
   }
 }
 

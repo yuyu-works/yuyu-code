@@ -2074,13 +2074,19 @@ export function parseFromKettuEvent(raw: WireObject, carriedText?: string): From
   const fromObj = asObject(raw.from);
   const trimmedCarried = carriedText !== undefined && carriedText.trim().length > 0 ? carriedText : undefined;
   const hostName = asOptionalString(fromObj?.hostName);
+  const hostId = asOptionalString(fromObj?.hostId);
+  // An empty sender id marks a notice for this session. Never link it to a fallback sender.
+  const sessionId = asOptionalString(fromObj?.sessionId);
 
   const eventObj = asObject(fromObj?.event) ?? asObject(raw.event);
   if (eventObj !== undefined) {
     const rawKind = asString(eventObj.kind);
     if (rawKind.length === 0) return undefined;
     let kind: FromYuyuEventKind = 'other';
-    if (rawKind === 'work_asks' || rawKind === 'resumed' || rawKind === 'retried' ||
+    const minutes = asNumber(eventObj.minutes);
+    if (rawKind === 'work_stall' && minutes !== undefined && Number.isSafeInteger(minutes) && minutes >= 1) {
+      kind = 'work_stall';
+    } else if (rawKind === 'work_asks' || rawKind === 'resumed' || rawKind === 'retried' ||
       rawKind === 'file_access_reopened' || rawKind === 'file_access_allowed' ||
       rawKind === 'decision_answer' || rawKind === 'decision_undo' || rawKind === 'inbox_answer') {
       kind = rawKind;
@@ -2096,6 +2102,9 @@ export function parseFromKettuEvent(raw: WireObject, carriedText?: string): From
     const answer = parseDecisionAnswerKind(eventObj.answer);
     return {
       kind,
+      minutes: kind === 'work_stall' ? minutes : undefined,
+      sessionId,
+      hostId,
       reason: asOptionalString(eventObj.reason) ?? asOptionalString(fromObj?.reason) ?? asOptionalString(raw.reason),
       waiting,
       version: asOptionalString(eventObj.version),
@@ -2140,6 +2149,8 @@ export function parseFromKettuEvent(raw: WireObject, carriedText?: string): From
   }
   return {
     kind,
+    sessionId,
+    hostId,
     reason: asOptionalString(fromObj?.reason) ?? asOptionalString(raw.reason),
     hostName,
     carriedText: trimmedCarried,

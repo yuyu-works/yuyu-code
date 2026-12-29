@@ -379,7 +379,10 @@ export struct ThreadEntryView {
       } else if (this.row.entries[0].kind === 'user' && isKettuInlineEvent(kettuEventOf(this.row.entries[0]))) {
         YuyuEventLine({
           event: kettuEventOf(this.row.entries[0])!,
-          fallbackText: this.row.entries[0].text ?? '',
+          senderTitle: this.row.entries[0].fromSessionTitle ?? '',
+          hostId: this.hostId,
+          threadRefs: this.threadRefs,
+          onOpenSession: this.onOpenSession,
           palette: this.palette,
           lang: this.strings.language,
           textSizeIndex: this.textSizeIndex,
