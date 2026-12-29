@@ -909,7 +909,44 @@ describe('BotManager & BotTools', () => {
     },
   )
 
-  it.each(['dispatch', 'retry', 'removed'])(
+  it('keeps a running retry when another SSH wake finishes late', async () => {
+    const hostId = 'host-linux'
+    const bot = await manager.create({
+      name: 'Build',
+      handle: 'build',
+      agentId: 'codex',
+      grants: [{ kind: 'computer', hostId, level: 'read' }],
+    })
+    const { id } = await manager.dispatch({
+      botId: bot.id,
+      targetHostId: hostId,
+      projectPath: '/srv/api',
+      title: 'Review',
+      prompt: 'Review the API',
+    })
+    await manager.cancelRequest(id)
+    const wake = Promise.withResolvers<void>()
+    const started = Promise.withResolvers<void>()
+    let first = true
+    remoteHook = async (call) => {
+      if (call.kind === 'list_targets' && call.retryHostId === hostId && first) {
+        first = false
+        started.resolve()
+        await wake.promise
+      }
+      return undefined
+    }
+    const pending = manager.retryPending(id)
+    await started.promise
+    remoteTargets[0]!.online = true
+    const { sessionId, status } = await manager.retryPending(id)
+    wake.resolve()
+    expect(status).toBe('running')
+    expect(await pending).toMatchObject({ status, sessionId })
+    expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toHaveLength(1)
+  })
+
+  it.each(['dispatch', 'retry', 'retry-idle', 'removed'])(
     'rechecks the project after an explicit SSH wake, never during discovery (%s)',
     async (scenario) => {
       const hostId = 'host-linux'
@@ -984,7 +1021,7 @@ describe('BotManager & BotTools', () => {
       expect(actions).toContain('projects')
       actions.length = 0
       let waitingId: string | undefined
-      if (scenario === 'retry') {
+      if (scenario.startsWith('retry')) {
         host.connection = {
           state: 'offline',
           disconnected: true,
@@ -994,7 +1031,10 @@ describe('BotManager & BotTools', () => {
         expect(waiting.status).toBe('waiting_host')
         waitingId = waiting.id
       }
-      host.connection = { state: 'offline', sshFailure: { problem: 'failed' } }
+      host.connection =
+        scenario === 'retry-idle'
+          ? { state: 'offline', sshPaused: 'idle' }
+          : { state: 'offline', sshFailure: { problem: 'failed' } }
       await manager.listTargets(bot.id)
       if (waitingId) {
         const poller = manager as unknown as { reconcileWaitingHosts(): Promise<void> }

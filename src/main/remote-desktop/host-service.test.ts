@@ -7208,6 +7208,43 @@ describe('Remote Desktop handleAgentCall concurrent open coalescing and TOCTOU m
     }
   }
 
+  it('honors an owner disconnect while the first agent read waits for startup', async () => {
+    const { bridge, service } = createConcurrentAgentHarness()
+    const ready = createDeferred()
+    const start = bridge.ensureStarted.bind(bridge)
+    vi.spyOn(bridge, 'ensureStarted').mockImplementationOnce(async () => {
+      await ready.promise
+      return start()
+    })
+    const read = (turnId: string) =>
+      service.handleAgentCall(
+        'dev-office',
+        { ...AGENT_CALLER_A, turnId },
+        'computer_screen_snapshot',
+        {},
+      )
+    const open = bridge.openViewerStreams.bind(bridge)
+    vi.spyOn(bridge, 'openViewerStreams').mockImplementation(async (params) => {
+      const viewer = (await open(params)) as MockViewerHandle
+      attachAutoJpeg(viewer)
+      return viewer
+    })
+    try {
+      const pending = read('office:1')
+      expect(bridge.ensureStarted).toHaveBeenCalledOnce()
+      await service.disconnectByOwner()
+      ready.resolve()
+      expect((await pending).structuredContent?.code).toBe('stopped')
+      expect((await read('office:1')).structuredContent?.code).toBe('stopped')
+      expect(bridge.openViewerStreams).not.toHaveBeenCalled()
+      expect(service.getStatus().viewerCount).toBe(0)
+      expect((await read('office:2')).isError).not.toBe(true)
+    } finally {
+      ready.resolve()
+      await service.dispose()
+    }
+  })
+
   it('coalesces parallel same-key handleAgentCall opens without leaking orphan viewers, streams, or timers', async () => {
     const h = createConcurrentAgentHarness({ idleMs: 60_000 })
     const origOpen = h.bridge.openViewerStreams.bind(h.bridge)

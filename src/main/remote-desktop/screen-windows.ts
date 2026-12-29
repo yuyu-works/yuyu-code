@@ -137,7 +137,7 @@ export class ScreenWindows {
     if (!entry || entry.taken) return
     const hostId = entry.target.hostId
     broadcast('screen-window:open-failed', { hostId, requestId: entry.target.requestId, error })
-    this.close(hostId)
+    this.close(hostId, entry.target.requestId)
   }
 
   /** Relays the last decoded frame thumbnail in memory to the main window so the hub card shows it. */

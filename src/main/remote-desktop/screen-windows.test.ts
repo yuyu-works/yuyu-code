@@ -84,7 +84,7 @@ it.each([true, false])('shows a relay question before takeover (ready first: %s)
   expect(window.show).toHaveBeenCalledTimes(1)
 })
 
-it('cancels only the window opened by the matching request', () => {
+it.each(['cancel', 'failure'])('retires only the matching window on %s', (reason) => {
   const windows = new ScreenWindows({ systemLocale: 'en' })
   const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
   registerScreenWindowIpc(vi.fn(), (name, handler) => handlers.set(name, handler), windows)
@@ -101,7 +101,13 @@ it('cancels only the window opened by the matching request', () => {
   fake.create.mockReturnValueOnce(first).mockReturnValueOnce(second)
   const target = { hostId: 'a', hostName: 'A', mode: 'control', quality: 'auto', deferShow: true }
   send('screen-window:open', { ...target, requestId: 'first' })
-  send('screen-window:close', 'a', 'first')
+  if (reason === 'cancel') send('screen-window:close', 'a', 'first')
+  else {
+    windows.reportFailed(first.webContents as unknown as IpcMainEvent['sender'], {
+      code: 'failed',
+      message: 'Could not connect',
+    })
+  }
   send('screen-window:open', { ...target, requestId: 'second' })
   first.emit('closed')
   send('screen-window:close', 'a', 'first')

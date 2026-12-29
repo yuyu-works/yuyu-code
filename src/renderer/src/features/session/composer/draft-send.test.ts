@@ -73,6 +73,40 @@ afterEach(() => {
   vi.resetModules()
 })
 
+it('retries a failed SSH wake only for a new computer mention', async () => {
+  await openApp()
+  const { addDraftHostMention, restoreDraftHostMentions } = await import('./host-mentions')
+  const { useHostsStore } = await import('@renderer/stores/hosts')
+  const reconnect = vi.fn(async () => ({ ok: true }))
+  Object.assign(window.kettu.hosts, { reconnect })
+  const host = {
+    id: 'builder',
+    name: 'Builder',
+    platform: 'linux',
+    lastOnlineAt: null,
+    ssh: { startup: 'on_demand', target: 'dev@builder', port: 47821 },
+    connection: { state: 'offline', sshFailure: { problem: 'failed' } },
+  } as const
+  useHostsStore.setState({ kept: [host] })
+  const ref = {
+    hostId: null,
+    clientHostId: host.id,
+    name: host.name,
+    platform: host.platform,
+    status: 'standby',
+  } as const
+  restoreDraftHostMentions('s1', [{ kind: 'host', id: 'h1', ...ref }])
+  expect(reconnect).not.toHaveBeenCalled()
+  expect(addDraftHostMention('s2', '', ref)).not.toBeNull()
+  expect(reconnect).toHaveBeenCalledWith(host.id)
+  await vi.advanceTimersByTimeAsync(0)
+  useHostsStore.setState({
+    kept: [{ ...host, connection: { ...host.connection, disconnected: true } }],
+  })
+  addDraftHostMention('s3', '', ref)
+  expect(reconnect).toHaveBeenCalledOnce()
+})
+
 describe('a draft whose send timed out', () => {
   it('is cleared once the host has the message, if it was not touched', async () => {
     const { app, requestId } = await timedOutSend('Ship it')

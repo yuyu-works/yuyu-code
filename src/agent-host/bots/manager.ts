@@ -14790,8 +14790,10 @@ export class BotManager {
     }
     // Work that is over is handed in again: a computer that is away is waited for, as at first.
     if (request.targetHostId && BOT_TERMINAL_STATUSES.has(request.status)) {
+      const generation = this.requestGenerationOf(request.id)
       await retrySshWake(request.targetHostId, (call) => this.callRemote(call))
       assertNotReplaced(request)
+      if (this.disposed || this.requestGenerationOf(request.id) !== generation) return request
     }
     return this.restartPending(bot, request, {
       keepWaiting: BOT_TERMINAL_STATUSES.has(request.status),
@@ -14957,6 +14959,7 @@ export class BotManager {
       return this.launchRequest(bot, request)
     }
     const endedAt = request.endedAt
+    const generation = this.requestGenerationOf(request.id)
     const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus({
       skipWaitingTrigger: true,
     })
@@ -14969,6 +14972,7 @@ export class BotManager {
       allTargets,
       temporary,
     )
+    if (this.requestGenerationOf(request.id) !== generation) return request
     if (request.status === 'cancelled' && request.endedAt !== endedAt) return request
     this.moves.dispatchBot(bot.id, request.source)
     if (options.keepWaiting && this.requests.get(request.id) !== request) return request
