@@ -41,7 +41,7 @@ import { voiceVault } from '../state/VoiceVault';
 import { voiceText } from '../yuyu/YuyuVoiceText';
 import { showAppToast } from '../components/ToastOverlay';
 import { accountScopeKey, accountSession, initializeAccount, observeAccountState, refreshAccount } from '../state/AccountState';
-import { SecureAccountVault } from '../state/AccountVault';
+import { relayVault } from '../state/RelayVaultReader';
 import { botAvatarImageStore } from '../state/BotAvatarImageStore';
 import { initializeDeviceCache } from '../state/DeviceCacheStore';
 import { crashReports } from '../state/CrashReportStore';
@@ -156,7 +156,7 @@ export default class EntryAbility extends UIAbility {
     this.applyAppPreferredLanguage();
     initializeDeviceCache(this.context.cacheDir);
     initializeOwnRelayDiscovery(this.context);
-    accountSession.relayVault = SecureAccountVault.relayVault(this.context.cacheDir);
+    accountSession.relayVault = relayVault(this.context.cacheDir);
     initializeInstanceStore(this.context, this.context.filesDir, readManagedDevicePolicy());
     accountAvatarStore.ensureStorageInitialized();
     botAvatarImageStore.ensureStorageInitialized();

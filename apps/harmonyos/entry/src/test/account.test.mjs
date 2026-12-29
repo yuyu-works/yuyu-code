@@ -1597,7 +1597,7 @@ async function withRelay(extended = false) {
   const saved = {
     value: null,
     read(binding) {
-      if (binding !== this.binding) throw new Error('wrong login');
+      if (binding !== this.binding) throw new AccountError('relay_binding');
       return this.value;
     },
     write(binding, value) { this.binding = binding; this.value = value; },
@@ -1627,6 +1627,49 @@ async function withRelay(extended = false) {
   f.respond = null;
   return { f, saved, response };
 }
+
+test('a slow restore never blocks the first dial and cannot replace the new grant or a new login', async () => {
+  for (const action of ['newer', 'reject', 'leave']) {
+    const { f, saved, response } = await withRelay(true);
+    const pending = gate();
+    const before = saved.value;
+    let reads = 0;
+    saved.readAsync = () => { reads++; return pending.promise; };
+    const session = f.reopen();
+    assert.equal(session.hasRelayToken, false);
+    assert.equal(reads, 1);
+    if (action === 'newer') {
+      f.respond = req => ({ status: 200, body: JSON.stringify(req.path === '/api/oauth/token' ?
+        tokenBody : { ...response, token: 'kr1.new' }) });
+      assert.equal(await session.mainRelayCredential('', true), 'kr1.new');
+    } else if (action === 'reject') session.refuseRelayCredential(response.token);
+    else await session.signOut();
+    pending.resolve(before);
+    await tick();
+    assert.equal(session.usableRelayToken?.token, action === 'newer' ? 'kr1.new' : undefined);
+  }
+});
+
+test('a temporary vault failure retries after five seconds without deleting the sealed record', async () => {
+  const { f, saved, response } = await withRelay(true);
+  const read = saved.read;
+  let calls = 0;
+  saved.read = function (binding) {
+    if (++calls === 1) throw new AccountError('storage');
+    return read.call(this, binding);
+  };
+  const before = saved.value;
+  const session = f.reopen();
+  assert.equal(saved.value, before);
+  f.respond = () => ({ status: 503, body: '{}' });
+  f.now += 4999;
+  assert.equal(await session.relayToken(), null);
+  assert.equal(calls, 1);
+  f.now++;
+  assert.equal(await session.mainRelayCredential('', true), response.token);
+  assert.equal(calls, 2);
+  assert.equal(session.nodeToken('east'), response.nodeTokens.east.token);
+});
 
 test('a cold offline start restores ordinary grants up to their individual deadlines', async () => {
   const { f, saved, response } = await withRelay(true);
