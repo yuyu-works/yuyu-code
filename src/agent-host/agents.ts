@@ -673,7 +673,7 @@ export class AgentManager {
     return prepareSlotForRemoval(
       {
         cancelAgyLogin: (id) => this.agyLogin.cancel(id),
-        stopProcess: (target) => this.stopProcess(target),
+        stopProcess: (target, stillRemoving) => this.stopProcess(target, stillRemoving),
         cancelAntigravityUsage: (target) => this.usageLimits.cancelAntigravityUsage(target),
       },
       slot,
@@ -5627,11 +5627,8 @@ export class AgentManager {
     await this.stopProcess(slot)
   }
 
-  /**
-   * Stops the agent's process, after a start in progress settles. A quit does not wait for a
-   * start that has launched its process, up to 30 s of `initialize`: it stops that process now.
-   */
-  private async stopProcess(slot: Slot): Promise<void> {
+  /** On quit, stop a launched process immediately even if initialization is still pending. */
+  private async stopProcess(slot: Slot, stillRemoving?: () => boolean): Promise<void> {
     for (const timer of [slot.idleTimer, slot.progressTimer]) {
       if (timer) clearTimeout(timer)
     }
@@ -5640,10 +5637,13 @@ export class AgentManager {
     slot.unhealthyRestartPending = false
     slot.launchAbort?.abort()
     if (slot.stopping) await slot.stopping
+    if (stillRemoving?.() === false) return
     if (slot.starting && !(this.stopped && slot.launched)) await slot.starting.catch(() => {})
+    if (stillRemoving?.() === false) return
     // The hidden session that read the options goes before the agent does. Only its removal is
     // waited for, not a `session/new` still unanswered, whose late answer is removed anyway.
     if (slot.optionsRemoval) await settledWithin(slot.optionsRemoval, REMOVAL_WAIT_MS)
+    if (stillRemoving?.() === false) return
     const launched = slot.launched
     if (!launched) return
     slot.intentionalStop = true

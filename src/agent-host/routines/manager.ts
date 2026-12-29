@@ -231,7 +231,7 @@ export interface RoutineBotBridge {
   /** Which of the Bot's limits on work keeps a run from starting now; null when none does. */
   limitOf?(botId: string): Promise<RoutineWaitReason | null>
   slotReleased?(): void
-  hasSlot?(botId: string): boolean
+  hasSlot?(botId: string, starting: ReadonlySet<string>): boolean
   /** Records the started routine session inside the Bot's ledger so it appears under the Bot subtree. */
   recordRun(params: {
     botId: string
@@ -409,12 +409,19 @@ export class RoutinesManager {
       if (!live?.waitingChildren) return true
       if (live.intent || !this.isPresent(live.run.routineId)) return false
       const botId = live.botRecordPending?.botId
-      if (
-        this.workingCount() >= WORKING_RUNS ||
-        this.activeOf(live.run.routineId) ||
-        (botId && this.deps.bots?.hasSlot?.(botId) === false)
-      ) {
+      if (this.workingCount() >= WORKING_RUNS || this.activeOf(live.run.routineId)) {
         live.wakeReport = wake
+        return false
+      }
+      // A start can pass its limit check before its work appears in the Bot ledger.
+      const starting = new Set(this.botStartLocks.keys())
+      if (botId && this.deps.bots?.hasSlot?.(botId, starting) === false) {
+        live.wakeReport = wake
+        for (const done of this.botStartLocks.values()) {
+          void done.then(() => {
+            if (live.wakeReport === wake) this.wakeReports()
+          })
+        }
         return false
       }
       return true

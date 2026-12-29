@@ -545,8 +545,10 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
       this.status = 'stopped'
       return
     }
+    const now = this.now()
+    if (reason === 'move') this.policy.endRun(now)
     const decision: RestartDecision =
-      reason === 'move' ? { kind: 'restart', delayMs: 0 } : this.policy.crashed(this.now())
+      reason === 'move' ? { kind: 'restart', delayMs: 0 } : this.policy.crashed(now)
     if (decision.kind === 'give-up') {
       this.status = 'failed'
       this.config.log.error(

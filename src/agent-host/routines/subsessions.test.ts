@@ -327,6 +327,7 @@ async function createBotRoutineHarness(options?: {
   return {
     bots,
     routines,
+    routineSessions,
     bot,
     store,
     views,
@@ -506,6 +507,40 @@ describe('allowSubsessions Bot Routine lifecycle (#12918)', () => {
     endTurn(h, sid)
     await h.waitForRunSettled(run.id)
     expect(h.store.runs.get(run.id)?.status).toBe('succeeded')
+  })
+
+  it.each(['bot', 'host'])('counts a %s slot during startup', async (cap) => {
+    const h = await createBotRoutineHarness({ hostLimit: cap === 'host' ? 1 : null })
+    if (cap === 'bot') await h.bots.update(h.bot.id, { limits: { maxConcurrent: 1 } })
+    const first = await h.routines.runNow((await createReview(h, 'First')).id)
+    const parent = await h.waitForRunReady(first.id)
+    h.routines.hooks.turnStarted(parent)
+    endTurn(h, parent, true)
+    const creating = Promise.withResolvers<void>()
+    const proceed = Promise.withResolvers<void>()
+    const create = h.routineSessions.createRun
+    vi.spyOn(h.routineSessions, 'createRun').mockImplementationOnce(async (params) => {
+      creating.resolve()
+      await proceed.promise
+      return create(params)
+    })
+    const second = await h.routines.runNow((await createReview(h, 'Second')).id)
+    await creating.promise
+    const wake = vi.fn()
+    try {
+      expect(h.routines.hooks.canResume?.(parent, wake)).toBe(false)
+    } finally {
+      proceed.resolve()
+    }
+    const other = await h.waitForRunReady(second.id)
+    await h.settle()
+    expect(h.routines.hooks.canResume?.(parent, wake)).toBe(false)
+    wake.mockClear()
+    h.routines.hooks.turnStarted(other)
+    endTurn(h, other)
+    await h.waitForRunSettled(second.id)
+    expect(wake).toHaveBeenCalledOnce()
+    expect(h.routines.hooks.canResume?.(parent, wake)).toBe(true)
   })
 
   it('runs later periods and routes a late report to its original run', async () => {

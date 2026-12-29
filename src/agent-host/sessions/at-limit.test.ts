@@ -386,6 +386,7 @@ async function createHarness(opts: {
     completed: () => {},
   }
 
+  const ensureReady = vi.fn(async (id: AgentId) => runtimes.get(id))
   const sessions = new SessionManager({
     platform: 'darwin',
     limitAccount: opts.limitAccount ?? (() => null),
@@ -402,7 +403,7 @@ async function createHarness(opts: {
       authRequired: () => {},
       signedIn: () => {},
       sessionsChanged: () => {},
-      ensureReady: async (id: AgentId) => runtimes.get(id)!,
+      ensureReady,
       runtime: (id: AgentId) => runtimes.get(id) ?? null,
       status: (id: AgentId) => statusFor(id),
       statuses: () => [CLAUDE_ID, CLAUDE_ALT, CODEX_ID, AGY_ID].map(statusFor),
@@ -490,6 +491,7 @@ async function createHarness(opts: {
     errorAttentions,
     storedThreads,
     statusFor,
+    ensureReady,
     setLimits: (id: AgentId, limits: PlanLimit[]) => limitsByAgent.set(id, limits),
     failNext: (id: AgentId, ...errors: Error[]) => {
       const q = failQueues.get(id) ?? []
@@ -636,6 +638,67 @@ describe('per-agent atLimit host behavior', () => {
     account = 'first'
     h.sessions.updateLimitResets(h.statusFor(AGY_ID))
     expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(reset)
+  })
+
+  it('uses the account at quota failure when the user schedules a retry later', async () => {
+    vi.useFakeTimers()
+    let account = 'first'
+    const h = await createHarness({
+      limitAccount: () => account,
+      settings: { atLimit: { [AGY_ID]: { mode: 'stop' } } },
+    })
+    const s = await h.sessions.create({ agentId: AGY_ID, projectPath: h.repoDir })
+    h.failNext(
+      AGY_ID,
+      new AgentRequestError('agent_error', 'Request declined', null, { code: 'quota_exceeded' }),
+    )
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Check the quota' }])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.sessions.summary(s.id).lastTurn).toMatchObject({
+      reason: 'failed',
+      failureReason: 'usage_limit',
+      continuesAt: null,
+    })
+
+    account = 'second'
+    await h.sessions.planContinueNow(s.id)
+    h.advanceClock(5_000)
+    const reset = BASE_NOW + 5 * MIN
+    h.setLimits(AGY_ID, [{ ...reachedLimit(reset), observedAt: h.now() }])
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    const fallback = BASE_NOW + AT_LIMIT_FALLBACK_WAIT_MS
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(fallback)
+    account = 'first'
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(reset)
+    expect(h.planLimitNotices).toHaveLength(1)
+  })
+
+  it('uses a late quota reset after reconnecting fails before a prompt is sent', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({ limitAccount: () => 'first' })
+    const s = await h.sessions.create({ agentId: AGY_ID, projectPath: h.repoDir })
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'First turn' }])
+    await vi.advanceTimersByTimeAsync(0)
+    await h.sessions.close(s.id)
+    h.ensureReady.mockRejectedValueOnce(
+      new AgentRequestError('agent_error', 'Request declined', null, { code: 'quota_exceeded' }),
+    )
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Reconnect' }])
+    await vi.waitFor(() => {
+      expect(h.sessions.summary(s.id).lastTurn).toMatchObject({
+        reason: 'failed',
+        failureReason: 'usage_limit',
+        continuesAt: BASE_NOW + AT_LIMIT_FALLBACK_WAIT_MS,
+      })
+    })
+    expect(h.prompts).toHaveLength(1)
+    h.advanceClock(20_000)
+    const reset = BASE_NOW + 5 * MIN
+    h.setLimits(AGY_ID, [{ ...reachedLimit(reset), observedAt: h.now() }])
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(reset)
+    expect(h.planLimitNotices).toHaveLength(1)
   })
 
   it('moves only matching provisional timers and respects cancellation', async () => {
