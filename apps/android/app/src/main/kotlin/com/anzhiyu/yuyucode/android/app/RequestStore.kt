@@ -641,7 +641,10 @@ class RequestStore(
         }
         // A list can supply a waiting target before the first session.summary event.
         val last = askReads.lastRead(key)
-        if (!askReads.answered(key)) return
+        val answers = host.answers.of(sessionId)
+        val stillShown = answers.hidden.isNotEmpty() &&
+            _state.value.waitingRequestsFor(hostId, sessionId, answers, host.state.value.botRequests).isNotEmpty()
+        if (!askReads.answered(key, stillShown)) return
         val waiting = count ?: last?.waiting ?: return
         // Folder confirmations can need the user without contributing to permissionCount.
         if (waiting > 0 || summary?.isWaitingUser == true) {
@@ -1289,11 +1292,13 @@ internal class WaitingReads(private val answerSessions: MutableStateFlow<Set<Str
 
     /** Release old taps but keep the latest queued mark. True if no reader can do the refresh. */
     @Synchronized
-    fun answered(key: String): Boolean {
+    fun answered(key: String, stillShown: Boolean): Boolean {
         done.remove(key)
         val idle = key !in running
         if (!idle) outdated.add(key)
-        settle(key, false)
+        // Revoke earlier taps. A new tap on another visible card may join the follow-up
+        // read, but cannot send until the read succeeds and the card still matches.
+        if (stillShown) waiters.remove(key)?.complete(false) else settle(key, false)
         return idle
     }
 
