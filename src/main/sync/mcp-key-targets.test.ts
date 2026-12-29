@@ -945,6 +945,31 @@ describe('the values of a server that is not here yet', () => {
     expect(c.keys.contentsForHost().values[ID]).toBeUndefined()
   })
 
+  it.each(['before', 'after'])(
+    'restores a first install staged by 0.2.17 with a sync %s approval',
+    async (when) => {
+      const { gateway, a, b, settle } = await computers()
+      put(a, command(['serve']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, approving(b, gateway, 'dev-b').sync)
+      expect(b.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+      const file = join(b.device.dir, 'sync', 'acc', 'state.json')
+      const state = JSON.parse(await readFile(file, 'utf8')) as PersistedSyncState
+      for (const pending of Object.values(state.stagedExecutables)) delete pending.localMcp
+      for (const item of Object.values(state.items)) delete item.hadMcp
+      await writeFile(file, JSON.stringify(state))
+      const again = await restart(b, gateway)
+      expect(serverOf(again)).toBeUndefined()
+      gateway.requests.length = 0
+      if (when === 'before') await settle(again.sync, a.sync)
+      await again.approve()
+      await settle(a.sync, again.sync)
+      expect(gateway.writes('acc', 'secrets').filter((r) => r.startsWith('DELETE'))).toEqual([])
+      expect(sentBy(a)).toEqual(['serve', KEY])
+      expect(sentBy(again)).toEqual(['serve', KEY])
+    },
+  )
+
   it('stay in the cloud and arrive with it once it is approved', async () => {
     const { gateway, a, b } = await computers()
     put(b, command(['serve']))

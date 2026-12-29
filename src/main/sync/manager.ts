@@ -5397,6 +5397,7 @@ export class ConfigSyncManager {
   ): void {
     const { state, now } = round
     const { includeUnknown } = options
+    staging.noteServers(state, local, this.options.adapter)
     staging.recoverPendingInputs(state, local.exported)
     this.releaseHeld(state, local)
     settleAgreedBookmarks(
@@ -5468,7 +5469,6 @@ export class ConfigSyncManager {
         seen.add(itemId)
         this.reconcileItem(round, local, domain, itemId, value, includeUnknown)
       }
-      if (domain === 'secrets') staging.noteServers(state, local, this.options.adapter)
       for (const [key, entry] of Object.entries(state.items)) {
         const { itemId } = entry.record
         if (entry.record.domain !== domain || seen.has(itemId) || entry.record.deleted) continue
