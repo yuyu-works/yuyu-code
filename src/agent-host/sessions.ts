@@ -45646,6 +45646,12 @@ export class SessionManager {
     return delivery
   }
 
+  private releaseInterSession(live: Live, injected: boolean): void {
+    live.deliveringInterSession = false
+    if (!injected || live.turn || live.pendingInterSession.length > 0) return
+    if (this.isLiveCurrent(live.id, live)) this.notifyDroppedRoutineReport(live.id)
+  }
+
   /** Flushes pending inter-session reports/messages via idle turn start or live steering. */
   private async flushInterSession(live: Live): Promise<void> {
     clearBatchTimer(live)
@@ -45709,15 +45715,9 @@ export class SessionManager {
         `Could not steer inter-session batch into ${live.id}: ${(error as Error).message}`,
       )
     } finally {
-      live.deliveringInterSession = false
+      this.releaseInterSession(live, outcome === 'injected')
     }
-    if (live.pendingInterSession.length === 0) {
-      if (outcome === 'injected' && !live.turn && this.isLiveCurrent(live.id, live)) {
-        if (live.record.origin === 'routine')
-          this.deps.routine?.current?.childWorkSettled?.(live.id)
-      }
-      return
-    }
+    if (live.pendingInterSession.length === 0) return
     if (outcome === 'promptRequired') {
       if (canSend(live.thread.session.status)) this.drainInterSessionSync(live)
       else if (this.isIdleOmpWait(live)) await this.endOmpWaitForInterSession(live, batch[0]!)
@@ -45849,7 +45849,7 @@ export class SessionManager {
         steerReason = (error as Error).message
         this.deps.diagnostics.log('warn', `Could not send a session's message now: ${steerReason}`)
       } finally {
-        live.deliveringInterSession = false
+        this.releaseInterSession(live, outcome === 'injected')
       }
       if (outcome === 'injected' || outcome === 'held') {
         if (live.pendingInterSession.length > 0) this.scheduleInterSessionDelivery(live)
@@ -46064,7 +46064,7 @@ export class SessionManager {
           steerReason = (error as Error).message
           this.deps.diagnostics.log('warn', `Could not send a Bot's message now: ${steerReason}`)
         } finally {
-          live.deliveringInterSession = false
+          this.releaseInterSession(live, outcome === 'injected')
         }
         if (outcome === 'injected') {
           if (live.pendingInterSession.length > 0) this.scheduleInterSessionDelivery(live)
