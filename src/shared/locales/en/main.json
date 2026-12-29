@@ -159,6 +159,7 @@
     "testTitle": "Kettu",
     "testBody": "Notifications are on. This is how an agent that needs you will reach you.",
     "onHost": "{{host}} · {{title}}",
+    "directoryUnknown": "Working directory not provided · {{title}}",
     "fromPlugin": "{{plugin}} · {{title}}",
     "allowOnce": "Allow once",
     "open": "Open",

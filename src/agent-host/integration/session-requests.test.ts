@@ -775,7 +775,7 @@ it('routes notification answerPermission for bot_work through BotManager and sur
     title: expect.stringContaining('Mac · '),
     body: 'Wants to run rm -r out',
     parts: { kind: 'run', command: 'rm -r out' },
-    allowOnce: { requestId: 'req-command-title', optionId: 'allow-once' },
+    allowOnce: { requestId: 'req-command-title', optionId: 'allow-once', targetInTitle: true },
   })
 
   // Bot work edits omit allowOnce on notifications whether or not change contents are included.

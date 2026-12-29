@@ -6,6 +6,7 @@ import path from 'node:path'
 import { displayExplicitToolTitle, displayToolTitle } from '@shared/yuyu/tool-labels'
 import { isFullAccessMode } from '@shared/agents'
 import { commandOf, filesOf, howShown } from '@shared/asked-text'
+import { commandFields, isCommandDirectory } from '@shared/command-input'
 import { maskCommand } from '@shared/command-preview'
 import { requestFacts } from './plugin-runtime/hooks'
 import type { SessionEvents } from './sessions/deps'
@@ -437,6 +438,18 @@ export function permissionNotice(
   ]
 }
 
+export function commandRequestTitle(
+  tool: Pick<ToolEntry, 'toolKind' | 'commandInput'> | undefined,
+  project: string,
+  title: string,
+): string {
+  if (tool?.toolKind !== 'execute') return title
+  const fields = commandFields(tool.commandInput)
+  const cwd = fields && Object.entries(fields).find(([key, v]) => isCommandDirectory(key, v))?.[1]
+  const folder = typeof cwd === 'string' ? cwd : project
+  return folder ? `${markHidden(maskCommand(folder))} · ${title}` : title
+}
+
 /** Put the actual destination first, before the system truncates the chat title. */
 export function workRequestTitle(
   draft: Omit<BotWorkRequestEntry, 'id' | 'after'>,
@@ -444,8 +457,10 @@ export function workRequestTitle(
   title: string,
 ): string {
   const host = draft.workHostName || draft.workHostId
-  const folder = draft.workProjectPath || (!draft.workHostId && projectPath)
-  return [host, folder || t('attention.projectUnknown'), title]
+  const folder = draft.workProjectPath || (draft.workHostId ? '' : projectPath)
+  const target = folder || t('attention.projectUnknown')
+  const name = commandRequestTitle(draft, target, title)
+  return [host, draft.toolKind === 'execute' ? name : target + ' · ' + title]
     .filter((part): part is string => Boolean(part))
     .map(markHidden)
     .join(' · ')

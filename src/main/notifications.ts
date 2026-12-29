@@ -179,10 +179,18 @@ export function notifyAttention(
   }
   if (!settings.notifications[attentionSetting(message)]) return false
   const expiry = message.kind === 'subscription-expiry'
+  const missingDirectory =
+    host &&
+    message.kind === 'permission' &&
+    message.allowOnce &&
+    !message.allowOnce.targetInTitle &&
+    (!message.parts || message.parts.kind === 'run')
   const title = host
     ? t('notifications.onHost', {
         host: expiry ? expiryHostName(host.name) : host.name,
-        title: message.title,
+        title: missingDirectory
+          ? t('notifications.directoryUnknown', { title: message.title })
+          : message.title,
       })
     : message.title
   const command =

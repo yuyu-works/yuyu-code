@@ -464,6 +464,7 @@ import {
   changedFiles,
   extractExitCode,
   replySummary,
+  commandRequestTitle,
   permissionNotice,
   requestText,
   workRequestNotice,
@@ -40327,7 +40328,7 @@ export class SessionManager {
       this.deps.events.attention(
         live.id,
         'permission',
-        this.titleOf(live),
+        commandRequestTitle(tool, folder, this.titleOf(live)),
         ...permissionNotice(tool, tool?.permission ?? pending, folder),
       )
     }

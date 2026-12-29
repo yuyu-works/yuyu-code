@@ -682,6 +682,35 @@ describe('notification focus detection against auxiliary panel windows (#7516)',
     expect(mockPlay).toHaveBeenCalledWith('pop')
   })
 
+  it('notes a missing remote working directory without removing legacy command answers', () => {
+    FakeBrowserWindow.focused = null
+    const host = { id: 'remote', name: 'Box' }
+    const allowOnce = { requestId: 'req', optionId: 'once' }
+    const message = {
+      kind: 'permission' as const,
+      sessionId: 's1',
+      title: 'Build',
+      body: 'Run pnpm test',
+      allowOnce,
+    }
+    const settings = settingsWith({ permission: true, sound: false })
+    notifyAttention(message, settings, () => true, host)
+    expect(mockNotificationOptions[0]).toMatchObject({
+      title: 'Box · Working directory not provided · Build',
+      actions: expect.any(Array),
+    })
+    notifyAttention(
+      { ...message, title: '/app · Build', allowOnce: { ...allowOnce, targetInTitle: true } },
+      settings,
+      () => true,
+      host,
+    )
+    expect(mockNotificationOptions[1]).toMatchObject({
+      title: 'Box · /app · Build',
+      actions: expect.any(Array),
+    })
+  })
+
   it('omits Allow once action when notification body contains hidden chars or empty IDs', () => {
     FakeBrowserWindow.focused = null
 

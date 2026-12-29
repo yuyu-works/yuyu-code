@@ -15,6 +15,7 @@ import {
   endStaysQuiet,
   hasEditChanges,
   liveQuickOptions,
+  commandRequestTitle,
   permissionNotice,
   replySummary,
   requestMessage,
@@ -447,6 +448,8 @@ describe('a request in a notification', () => {
     )
     expect(notice.request).toEqual({ id: 'r' })
     expect(notice.body).not.toContain('/demo/sub')
+    expect(commandRequestTitle(tool, FOLDER, 'Build')).toContain('/demo/sub')
+    expect(commandRequestTitle(run('pwd'), FOLDER, 'Build')).toBe(FOLDER + ' · Build')
   })
 
   it('blocks Allow once and quickOptions on destructive or full-access prompts', () => {
