@@ -9,7 +9,12 @@ import { pageIsKept } from '@renderer/stores/kept-page'
 import { useThreadsStore } from '@renderer/stores/threads'
 import type { InboxRequestItem } from './requests-model'
 import { sendInboxNote } from './send-note'
-import { clearOptimisticRequest, refreshSessionRequests, requestHostOnline, useInboxRequestsStore } from './use-requests'
+import {
+  clearOptimisticRequest,
+  refreshSessionRequests,
+  requestHostOnline,
+  useInboxRequestsStore,
+} from './use-requests'
 
 export interface RequestUndoRecord {
   key: string
@@ -42,7 +47,8 @@ export async function undoRequest(record: RequestUndoRecord): Promise<boolean> {
   }
   try {
     if (record.isDecision && entryId) {
-      const live = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId] ??
+      const live =
+        useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId] ??
         useInboxRequestsStore.getState().bySession[sessionId]?.entries.find((e) => e.id === entryId)
       if (
         !decision ||

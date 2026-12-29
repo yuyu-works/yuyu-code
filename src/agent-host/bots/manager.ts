@@ -441,6 +441,7 @@ import {
 } from './manager-state'
 import {
   type TrackedWorkPermission,
+  HeldWorkAnswers,
   SETTLED_WORK_PERMISSIONS_KEPT,
   workPermissionKey,
   workRequestInput,
@@ -935,11 +936,8 @@ export class BotManager {
   /** Projects whose deliveries are being rechecked; true when asked again meanwhile. */
   private readonly deliveryRechecks = new Map<string, boolean>()
   private readonly lastWorkTurnEndedAt = new Map<string, number>()
-  /** Answers given to work that gave its slot up, held until it has a slot again, by request ID. */
-  private readonly heldAnswers = new Map<
-    string,
-    { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice }
-  >()
+  /** Work can give up one slot with several independent permission requests still open. */
+  private readonly heldAnswers = new HeldWorkAnswers()
   /** Bot memories outside sessions proposed, per Bot, until the user answers them. */
   private readonly memoryProposals = new BotMemoryProposals(
     () => this.saveRuntimeSoon(),
@@ -4791,49 +4789,46 @@ export class BotManager {
   private async resumeReleased(bot: Bot, request: BotRequest): Promise<void> {
     delete request.releasedAt
     const held = this.heldAnswers.get(request.id)
-    this.heldAnswers.delete(request.id)
     const escalated = [...this.workPermissions.values()].filter(
-      (item) => item.botRequestId === request.id && item.state === 'escalated',
+      (item) =>
+        item.botRequestId === request.id &&
+        item.workSessionId === request.sessionId &&
+        item.targetHostId === request.targetHostId &&
+        item.state === 'escalated',
     )
-    const tracked =
-      (held && escalated.find((item) => item.snapshot.requestId === held.requestId)) ??
-      (held ? undefined : escalated[0])
     const wokeAt = this.now()
     this.touchRequest(request, wokeAt)
-    if (tracked && held) {
-      request.status = 'running'
+    if (escalated.length) {
+      const waiting = escalated.some((item) => held?.get(item.snapshot.requestId)?.tracked !== item)
+      request.status = waiting ? 'waiting_user' : 'running'
+      if (waiting) request.waitingUserSince = wokeAt
       await this.persistRequests()
       this.syncMainDispatchCard(bot, request)
       this.emitRequest(request)
       await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
-      const guardInserted = !this.answeringWorkPermissions.has(held.requestId)
-      if (guardInserted) {
-        this.answeringWorkPermissions.set(held.requestId, held.device ?? null)
-      }
+      if (!held) return
       try {
-        await this.forwardAndSettleWorkPermissionAnswer(tracked, held.answer, held.device)
-      } catch (error) {
-        this.deps.log(
-          'warn',
-          `Could not hand a held answer to Bot work ${request.id}: ${String(error)}`,
+        await this.heldAnswers.deliver(
+          request,
+          held,
+          this.workPermissions,
+          () => !this.disposed && this.requests.get(request.id) === request,
+          async (id, { tracked, answer, device }) => {
+            const guardInserted = !this.answeringWorkPermissions.has(id)
+            if (guardInserted) this.answeringWorkPermissions.set(id, device ?? null)
+            try {
+              await this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device)
+            } finally {
+              if (guardInserted) await this.finishAnsweringWorkPermission(id)
+            }
+          },
         )
+      } catch (error) {
         await this.failResumed(bot, request, error)
-      } finally {
-        if (guardInserted) {
-          await this.finishAnsweringWorkPermission(held.requestId)
-        }
       }
       return
     }
-    if (tracked) {
-      request.status = 'waiting_user'
-      request.waitingUserSince = this.now()
-      await this.persistRequests()
-      this.syncMainDispatchCard(bot, request)
-      this.emitRequest(request)
-      await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
-      return
-    }
+    this.heldAnswers.delete(request.id)
     request.status = 'running'
     const priorTurnEndedAt = this.priorTurnEnd(request)
     this.wakeBoundaries.set(request.id, { wokeAt, priorTurnEndedAt })
@@ -8126,16 +8121,6 @@ export class BotManager {
     }
   }
 
-  /** 按权限 requestId 查询是否已有因槽位暂满而暂存的用户审批答案。 */
-  private findHeldAnswerByRequestId(
-    requestId: string,
-  ): { requestId: string; answer: BotWorkPermissionAnswer; device?: FromDevice } | null {
-    for (const held of this.heldAnswers.values()) {
-      if (held.requestId === requestId) return held
-    }
-    return null
-  }
-
   /** 构造携带抢先处理设备信息的重复审批幂等错误。 */
   private alreadyAnsweredError(device: FromDevice | null): HostError {
     return new HostError('not_found', t('session.waiting.permission.answered'), {
@@ -8153,18 +8138,18 @@ export class BotManager {
     const requestId = tracked.snapshot.requestId
     const bot = this.bots.get(tracked.botId)
     const req = this.requests.get(tracked.botRequestId)
+    const existingHeld = this.heldAnswers.get(tracked.botRequestId)?.get(requestId)
+    if (existingHeld?.tracked === tracked) {
+      throw this.alreadyAnsweredError(existingHeld.device ?? null)
+    }
     if (req && isReleased(req)) {
-      const existingHeld = this.heldAnswers.get(req.id)
-      if (existingHeld) {
-        throw this.alreadyAnsweredError(existingHeld.device ?? null)
-      }
       // 审批响应在槽位占满或 Bot 暂停时排队等待槽位；问答回复立即放行，由底层会话生成回答结果。
       // A routine's run never queues: its time limit runs on while the answer would wait.
       if (
         'optionId' in answer &&
         bot &&
         !tracked.snapshot.userOnly &&
-        (bot.paused || !this.hasConcurrencySlot(bot))
+        (bot.paused || this.heldAnswers.has(req.id) || !this.hasConcurrencySlot(bot))
       ) {
         const opt = tracked.snapshot.permission.options.find((o) => o.id === answer.optionId)
         if (!opt) {
@@ -8190,11 +8175,14 @@ export class BotManager {
           ...(answer.note && settledOpt.note ? { note: answer.note } : {}),
           ...(device ? { device } : {}),
         }
-        this.heldAnswers.set(req.id, {
-          requestId,
-          answer: heldAnswer,
-          ...(device ? { device } : {}),
-        })
+        const key = workPermissionKey(tracked.workSessionId, requestId)
+        if (this.workPermissions.get(key) !== tracked) {
+          throw notFound(t('session.waiting.permission.gone'))
+        }
+        if (!isReleased(req)) {
+          return this.forwardAndSettleWorkPermissionAnswer(tracked, heldAnswer, device)
+        }
+        this.heldAnswers.hold(tracked, heldAnswer, device)
         if (tracked.state === 'escalated' && tracked.escalatedSessionId) {
           this.deps.sessions.settleBotWorkRequestEntry?.(
             tracked.escalatedSessionId,
@@ -8205,12 +8193,14 @@ export class BotManager {
         if (req.status !== 'queued') await this.queueAgain(bot, req)
         return result
       }
-      delete req.releasedAt
-      req.status = 'waiting_user'
-      req.waitingUserSince = this.now()
-      this.touchRequest(req)
-      await this.persistRequests()
-      this.emitRequest(req)
+      if (!this.heldAnswers.has(req.id)) {
+        delete req.releasedAt
+        req.status = 'waiting_user'
+        req.waitingUserSince = this.now()
+        this.touchRequest(req)
+        await this.persistRequests()
+        this.emitRequest(req)
+      }
     }
     let effectiveAnswer: BotWorkPermissionAnswer = answer
     if ('optionId' in answer && answer.optionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) {
@@ -8241,7 +8231,7 @@ export class BotManager {
       const tracked = this.escalatedByRequestId.get(requestId)
       const bot = tracked ? this.bots.get(tracked.botId) : undefined
       if (!tracked || !bot) {
-        const held = this.findHeldAnswerByRequestId(requestId)
+        const held = this.heldAnswers.find(requestId)
         if (held) throw this.alreadyAnsweredError(held.device ?? null)
         // Nobody waits for it any more, so its card must not stay with buttons that do nothing.
         this.deps.sessions.settleBotWorkRequestEntry?.(chatSessionId, requestId, 'withdrawn')
@@ -8274,7 +8264,7 @@ export class BotManager {
       await this.load()
       const tracked = this.workPermissions.get(workPermissionKey(workSessionId, requestId))
       if (!tracked) {
-        const held = this.findHeldAnswerByRequestId(requestId)
+        const held = this.heldAnswers.find(requestId)
         if (held) throw this.alreadyAnsweredError(held.device ?? null)
         return null
       }
@@ -8464,6 +8454,7 @@ export class BotManager {
   ): void {
     const { requestId } = tracked.snapshot
     this.workPermissions.delete(key)
+    this.heldAnswers.forget(tracked)
     if (this.escalatedByRequestId.get(requestId) === tracked) {
       this.escalatedByRequestId.delete(requestId)
     }

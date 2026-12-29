@@ -2,7 +2,7 @@
 // Groups cross-host work by project, tracks quiet projects & idle sessions, folds subsessions
 // with waiting rollup, and builds the "While you were away" summary without per-row RPCs.
 
-import { useMemo } from 'react'
+import { useLayoutEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentInboxItem } from '@shared/agent-inbox'
 import { showsFailure, type SessionSummary } from '@shared/agent-host'
@@ -51,7 +51,7 @@ import {
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useViewStore } from '@renderer/stores/view'
-import type { OverviewFilterKind } from './overview-store'
+import { useOverviewUiStore, type OverviewFilterKind } from './overview-store'
 
 export type OverviewWorkKind = Exclude<OverviewFilterKind, 'all'>
 export type OverviewWorkState = 'wait' | 'cut' | 'run' | 'done' | 'idle'
@@ -852,6 +852,15 @@ export function useOverviewNavBadge(): {
     inboxWaiting: inbox.handOffs,
     inboxUnread: inbox.unread,
   }
+}
+
+/** Keep the sender and workflow projections out of the shell's initial imports. */
+export function OverviewBadgeSource() {
+  const { waiting, unread } = useOverviewNavBadge()
+  useLayoutEffect(() => {
+    useOverviewUiStore.setState({ navBadge: { waiting, unread } })
+  }, [waiting, unread])
+  return null
 }
 
 /** Full Overview projection for the main Overview page. */

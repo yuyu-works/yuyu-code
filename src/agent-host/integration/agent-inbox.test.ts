@@ -198,6 +198,35 @@ it('posts non-blocking inbox items via post_inbox, stores preview blobs, never i
   expect(Buffer.from(blobAfterRestart.bytes)).toEqual(PNG_1X1)
 })
 
+it('keeps an approval open while its session agent is disabled and delivers the retry once', async () => {
+  const { host, window, id } = await readySession()
+  const posted = await callMcpTool(host, id, 'post_inbox', {
+    kind: 'report',
+    renderKind: 'approval',
+    title: 'Proceed with the follow-up?',
+  })
+  const inboxId = String(posted.structuredContent?.id)
+  const settings = structuredClone(host.host['settings'])
+  await host.host.updateSettings({ ...settings, disabledAgents: ['fake-agent'] })
+  const approve = () => window.request('agentInbox.answer', { id: inboxId, answer: 'approve' })
+  await expect(approve()).rejects.toMatchObject({ code: 'unavailable' })
+  const open = await window.request('agentInbox.list', { status: 'open' })
+  expect(open.items.some((item) => item.id === inboxId)).toBe(true)
+  await host.host.updateSettings(settings)
+  await window.open(id)
+  await approve()
+  const answers = () =>
+    window.entries(id).filter(
+      (entry) =>
+        entry.kind === 'user' &&
+        entry.from?.event?.kind === 'inbox_answer' &&
+        entry.from.event.inboxId === inboxId,
+    )
+  await window.until(() => answers().length > 0)
+  await window.untilStatus(id, 'ready')
+  expect(answers()).toHaveLength(1)
+})
+
 it('enforces silent vs wake answering semantics and queues follow-ups during an active turn', async () => {
   const { host, window, id } = await readySession()
 

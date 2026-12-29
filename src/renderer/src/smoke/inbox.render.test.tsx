@@ -22,14 +22,16 @@ import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
-import { inboxUndoQueue, openInboxItem, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import {
-  buildInboxSenders,
   inboxSenderHostKey,
+  inboxUndoQueue,
+  openInboxItem,
   resolveItemSender,
-} from '@renderer/features/inbox/senders-model'
+  useInboxUiStore,
+} from '@renderer/features/inbox/inbox-store'
+import { buildInboxSenders } from '@renderer/features/inbox/senders-model'
 import { ActivityBar } from '@renderer/features/sidebar/activity-bar'
-import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
+import { OverviewBadgeSource, useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -238,7 +240,11 @@ describe.each(['en', 'zh-CN'] as const)('Inbox (%s)', (locale) => {
       unread: false,
     }
     const original = item.title
-    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null }, loaded: true })
+    useAgentInboxStore.setState({
+      byId: { [item.id]: item },
+      hosts: { [item.id]: null },
+      loaded: true,
+    })
     expect(openInboxItem(item.id)).toBe(true)
     const { container } = render(
       <TooltipProvider>
@@ -346,20 +352,26 @@ describe.each(['en', 'zh-CN'] as const)('Inbox (%s)', (locale) => {
 describe('Overview entry visibility, partial items, 6s undo, and auto-advance', () => {
   it('always keeps Overview entry visible in Activity bar and Classic nav even with zero messages', async () => {
     applyLanguage('en')
+    await settle()
     useSessionsStore.setState((s) => ({
       byId: {
-        ...s.byId,
         waiting: { ...s.byId['waiting']!, status: 'awaiting_permission', permissionCount: 1 },
       },
     }))
 
     function ClassicNavProbe() {
       const { nav } = useSidebarNav()
-      return <div data-testid="classic-nav">{nav?.map((item) => item.id).join(',')}</div>
+      return (
+        <div data-testid="classic-nav">
+          {nav?.map((item) => item.id).join(',')}
+          {nav?.find((item) => item.id === 'overview')?.end}
+        </div>
+      )
     }
 
     const { container } = render(
       <TooltipProvider delay={0}>
+        <OverviewBadgeSource />
         <ActivityBar />
         <ClassicNavProbe />
       </TooltipProvider>,
@@ -368,6 +380,14 @@ describe('Overview entry visibility, partial items, 6s undo, and auto-advance', 
 
     expect(container.querySelector('[data-ab-item="overview"]')).toBeTruthy()
     expect(screen.getByTestId('classic-nav').textContent).toContain('overview')
+    const badge = () =>
+      screen.getByTestId('classic-nav').querySelector('.kettu-overview-badge__pill')
+    expect(badge()?.textContent).toBe('1')
+    act(() => {
+      useSessionsStore.setState({ byId: {} })
+    })
+    await settle()
+    expect(badge()).toBeNull()
 
     act(() => {
       useAgentInboxStore.setState({
@@ -731,7 +751,9 @@ describe('Sidebar request bar', () => {
     )
     await settle()
     const detail = () => container.querySelector('[data-kettu-region="inbox-waiting-request"]')
-    expect(detail()?.querySelector('[data-kettu-region="inbox-request-error"]')?.textContent).toContain('Host busy')
+    expect(
+      detail()?.querySelector('[data-kettu-region="inbox-request-error"]')?.textContent,
+    ).toContain('Host busy')
     expect(detail()?.querySelector('[aria-busy="true"]')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await settle()
@@ -770,9 +792,9 @@ describe('Sidebar request bar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await settle()
     expect(load.mock.calls.map(([id]) => id).sort()).toEqual(['running', 'running', 'waiting'])
-    expect(container.querySelector('[data-kettu-region="inbox-waiting-request"]')?.textContent).toContain(
-      'Retry strategy for running?',
-    )
+    expect(
+      container.querySelector('[data-kettu-region="inbox-waiting-request"]')?.textContent,
+    ).toContain('Retry strategy for running?')
   })
 
   it('keeps a failed request visible and loads its question on Retry', async () => {
@@ -1081,7 +1103,14 @@ describe('Inbox message identity', () => {
 
   it('formats the live tool title after a reply before falling back to activity details', async () => {
     applyLanguage('en')
-    const item = { ...ITEMS[0]!, kind: 'report' as const, routineId: undefined, sender: undefined, items: undefined, unread: false }
+    const item = {
+      ...ITEMS[0]!,
+      kind: 'report' as const,
+      routineId: undefined,
+      sender: undefined,
+      items: undefined,
+      unread: false,
+    }
     useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
     useSessionsStore.setState((s) => ({
       byId: {
@@ -1138,9 +1167,13 @@ describe('Inbox message identity', () => {
         } else if (change === 'moved') {
           useAgentInboxStore.setState({ hosts: { [item.id]: 'studio' } })
         } else {
-          const updated: AgentInboxItem = change === 'answered'
-            ? { ...item, status: 'done' }
-            : { ...item, items: item.items!.map((sub) => ({ ...sub, title: 'A different task' })) }
+          const updated: AgentInboxItem =
+            change === 'answered'
+              ? { ...item, status: 'done' }
+              : {
+                  ...item,
+                  items: item.items!.map((sub) => ({ ...sub, title: 'A different task' })),
+                }
           useAgentInboxStore.setState({ byId: { [item.id]: updated } })
         }
         await inboxUndoQueue.flushNow()
@@ -1164,10 +1197,14 @@ describe('Inbox message identity', () => {
     fireEvent.click(screen.getByRole('radio', { name: /Fix now/ }))
     const button = screen.getByRole('button', { name: 'Send 1 now' })
     act(() => {
-      useAgentInboxStore.setState({ byId: { [item.id]: { ...item, context: 'Different instructions' } } })
+      useAgentInboxStore.setState({
+        byId: { [item.id]: { ...item, context: 'Different instructions' } },
+      })
       button.click()
     })
     expect(inboxUndoQueue.hasPendingWork).toBe(false)
-    expect(screen.getByRole('radio', { name: /Fix now/ }).getAttribute('aria-checked')).toBe('false')
+    expect(screen.getByRole('radio', { name: /Fix now/ }).getAttribute('aria-checked')).toBe(
+      'false',
+    )
   })
 })

@@ -36,7 +36,10 @@ function messageError({ latest, hostId, dueReminder }: InboxSenderRow): string |
 /** Check the displayed message both before clearing inputs and when Undo expires. */
 export function useMessageActions(sender: InboxSenderRow, draft: string) {
   const selectionSource = useMemo(
-    () => sender.latest?.items?.length ? JSON.stringify([sender.hostId, messageContents(sender.latest)]) : undefined,
+    () =>
+      sender.latest?.items?.length
+        ? JSON.stringify([sender.hostId, messageContents(sender.latest)])
+        : undefined,
     [sender.hostId, sender.latest],
   )
   return useMemo(() => {
@@ -44,9 +47,14 @@ export function useMessageActions(sender: InboxSenderRow, draft: string) {
     function canSend() {
       const ui = useInboxUiStore.getState()
       if (ui.busyBySender[key] || (ui.drafts[latest?.id ?? key] ?? '') !== draft) return false
-      if (ui.optimisticCommits.some(({ overlay }) =>
-        'itemId' in overlay ? overlay.itemId === latest?.id : overlay.reminderId === dueReminder?.id,
-      )) return false
+      if (
+        ui.optimisticCommits.some(({ overlay }) =>
+          'itemId' in overlay
+            ? overlay.itemId === latest?.id
+            : overlay.reminderId === dueReminder?.id,
+        )
+      )
+        return false
       const error = messageError(sender)
       if (error) toast(error, undefined, { tone: 'warning' })
       return !error

@@ -25,12 +25,15 @@ import { dismissAllAttentionNotices, noticeOf } from '@renderer/app/attention-no
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
-import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import {
+  inboxSenderHostKey,
+  inboxUndoQueue,
+  useInboxUiStore,
+} from '@renderer/features/inbox/inbox-store'
 import {
   _getInboxBadgeComputeCountForTests,
   buildInboxSenders,
   computeInboxBadge,
-  inboxSenderHostKey,
   useInboxBadge,
   useInboxSenders,
 } from '@renderer/features/inbox/senders-model'

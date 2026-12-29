@@ -424,7 +424,8 @@ export function optimisticallyClearedSessions(
     const summary = sessionsById[sessionId]
     if (!summary || bucket.dismissed.size < userWaitingCount(summary)) continue
     if (bucket.entries.some((e) => isEntryWaiting(e) && !isDismissed(e, bucket.dismissed))) continue
-    if (bucket.suggestions.some((s) => s.purpose === 'start' && s.answer.kind === 'waiting')) continue
+    if (bucket.suggestions.some((s) => s.purpose === 'start' && s.answer.kind === 'waiting'))
+      continue
     cleared.add(sessionId)
   }
   for (const [sessionId, answeredCount] of countBySession) {
@@ -520,7 +521,8 @@ export function isCurrentRequest(item: InboxEntryItem): boolean {
   if (!summary || summary.archivedAt != null || hostOfSession(summary) !== source) return false
   if (item.workSummary) {
     const work = useSessionsStore.getState().byId[item.workSummary.id]
-    if (!work || work.archivedAt != null || hostOfSession(work) !== hostOfSession(item.workSummary)) return false
+    if (!work || work.archivedAt != null || hostOfSession(work) !== hostOfSession(item.workSummary))
+      return false
   }
   if (!requestHostOnline(source) || !requestHostOnline(item.hostId)) return false
   const bucket = useInboxRequestsStore.getState().bySession[sessionId]

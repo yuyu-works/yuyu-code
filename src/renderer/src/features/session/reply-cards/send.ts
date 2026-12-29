@@ -5,17 +5,18 @@ import { rememberCard } from '@renderer/stores/reply-cards'
 import { sendSessionMessage } from '../send-with-switch'
 
 /**
- * Sends what the user pressed on a card as their message. The card folds to `shown` at once, and
- * opens again when the message did not go; it stays as it is when `shown` is null.
+ * Folds to the pending label until the host accepts the message, or to the answer
+ * immediately for cards without a pending label. A failed send reopens the card.
  */
 export function sendFromCard(
   sessionId: string,
   key: string,
   text: string,
   shown: string | null,
+  pending?: string,
 ): void {
   if (pageIsKept(sessionId)) return
-  if (shown !== null) rememberCard(key, { sent: shown, open: false })
+  if (shown !== null) rememberCard(key, { sent: pending ?? shown, open: false })
   // An answer such as "/api" is words, not one of the agent's commands.
   const said = text.startsWith('/') ? ` ${text}` : text
   sendSessionMessage({
@@ -27,8 +28,13 @@ export function sendFromCard(
     onArrived: () => {
       if (shown !== null) rememberCard(key, { sent: shown })
     },
-  }).catch((error: unknown) => {
-    rememberCard(key, { saving: undefined, ...(shown !== null ? { sent: undefined } : {}) })
-    toast(sendErrorMessage(error), undefined, { tone: 'warning' })
-  })
+  }).then(
+    () => {
+      if (pending && shown !== null) rememberCard(key, { sent: shown })
+    },
+    (error: unknown) => {
+      rememberCard(key, { saving: undefined, ...(shown !== null ? { sent: undefined } : {}) })
+      toast(sendErrorMessage(error), undefined, { tone: 'warning' })
+    },
+  )
 }

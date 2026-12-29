@@ -7,7 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { StopReason } from '@shared/thread'
 import type { AgentManager } from '../agents'
-import { type AgentConnection, type PromptBlock, type SessionTarget } from '../connection'
+import {
+  type AgentConnection,
+  AgentRequestError,
+  type PromptBlock,
+  type SessionTarget,
+} from '../connection'
 import { Diagnostics } from '../diagnostics'
 import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -1041,6 +1046,28 @@ describe('sub-session completion reports while stuck in waitingBackground (#1183
     })
     return { fx, routine, settledChecks }
   }
+
+  it('rechecks the routine when a child is stopped before its first turn at sign-in', async () => {
+    const { fx, routine, settledChecks } = await reportingRoutine()
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(1))
+    fx.fake.connection.newSession = async () => {
+      throw new AgentRequestError('auth_required', 'Sign in to Claude')
+    }
+    const child = await fx.sessions.startFromTool(routine.id, {
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      prompt: 'Review the change',
+      options: {},
+      report: true,
+    })
+    expect(fx.sessions.summary(child).status).toBe('auth_required')
+    fx.fake.prompts[0]?.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(fx.sessions.summary(routine.id).status).toBe('ready'))
+    expect(fx.sessions.hasOpenRoutineChildSessions(routine.id)).toBe(true)
+    await fx.sessions.stopFromTool(child)
+    expect(settledChecks).toEqual([{ sessionId: routine.id, openChildren: false }])
+    expect(fx.fake.prompts).toHaveLength(1)
+  })
 
   it('rechecks the idle routine once after each reporting child is stopped', async () => {
     const { fx, routine, settledChecks } = await reportingRoutine()

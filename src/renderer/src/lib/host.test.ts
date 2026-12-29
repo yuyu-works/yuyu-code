@@ -1533,6 +1533,10 @@ describe('remote Agent inbox routing and qualification', () => {
 
     forgetHostSessions(HOST_A)
     expect(agentInboxHost(remoteItem.id)).toBeNull()
+
+    // A late action receipt has no authority to put a disconnected computer back.
+    fromHost(HOST_A, 'agentInbox.answer', { item: structuredClone(remoteItem) })
+    expect(agentInboxHost(remoteItem.id)).toBeNull()
   })
 })
 

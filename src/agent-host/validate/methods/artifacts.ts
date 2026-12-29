@@ -265,6 +265,10 @@ export function artifactsValidators(
       }
       const selected = version(o, 'version')
       const expectedHead = o.expectedHead === undefined ? undefined : version(o, 'expectedHead')
+      // Older clients send only replace. A version-aware dialog must identify the disk copy.
+      if (replace && expectedHead !== undefined && confirmedStamp === undefined) {
+        throw invalidParams('Replacing a selected Office version requires confirmedStamp')
+      }
       if (expectedHead !== undefined && expectedHead < selected) {
         throw invalidParams('expectedHead cannot precede the selected version')
       }

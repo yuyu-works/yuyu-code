@@ -490,16 +490,8 @@ describe('unpushed tag detection and atomic push against real git repositories',
     ).rejects.toThrow()
   })
 
-  it('degrades cleanly to an empty tag list when ls-remote fails', async () => {
-    const fixture = await createRepoFixture()
-    cleanups.push(() => fixture.cleanup())
-
-    await writeFile(path.join(fixture.local, 'a.txt'), 'offline\n')
-    gitSync(fixture.local, 'add', '.')
-    gitSync(fixture.local, 'commit', '-q', '-m', 'Offline tagged commit')
-    gitSync(fixture.local, 'tag', 'v5.0.0')
-
-    const brokenExec: Exec = async (file, args, opts) => {
+  function withFailedTagLookup(exec: Exec): Exec {
+    return async (file, args, opts) => {
       if (file === 'git' && args[0] === 'ls-remote') {
         return {
           code: 128,
@@ -509,10 +501,41 @@ describe('unpushed tag detection and atomic push against real git repositories',
           message: 'exit 128',
         }
       }
-      return fixture.exec(file, args, opts)
+      return exec(file, args, opts)
     }
+  }
 
-    const tags = await readUnpushedTags(brokenExec, fixture.local, {
+  it('keeps a failed tag lookup distinct from a plain push with no candidates', async () => {
+    const fixture = await createRepoFixture()
+    cleanups.push(() => fixture.cleanup())
+    const { local, bare } = fixture
+    gitSync(local, 'config', 'push.followTags', 'true')
+    gitSync(local, 'commit', '--allow-empty', '-q', '-m', 'Local commit')
+    const service = createGitService(
+      { env: ENV, log: () => {} },
+      { exec: withFailedTagLookup(fixture.exec) },
+    )
+    cleanups.push(() => service.dispose())
+    expect(await service.pushTags(local, 'origin', 'main')).toEqual([])
+
+    gitSync(local, 'tag', '-a', 'private', '-m', 'Not selected')
+    await expect(service.pushTags(local, 'origin', 'main')).rejects.toThrow()
+    await service.push(local, { remote: 'origin', branch: 'main' })
+    const refs = bareRefs(bare)
+    expect(refs.get('refs/heads/main')).toBe(gitSync(local, 'rev-parse', 'HEAD'))
+    expect(refs.has('refs/tags/private')).toBe(false)
+  })
+
+  it('degrades cleanly to an empty tag list when ls-remote fails', async () => {
+    const fixture = await createRepoFixture()
+    cleanups.push(() => fixture.cleanup())
+
+    await writeFile(path.join(fixture.local, 'a.txt'), 'offline\n')
+    gitSync(fixture.local, 'add', '.')
+    gitSync(fixture.local, 'commit', '-q', '-m', 'Offline tagged commit')
+    gitSync(fixture.local, 'tag', 'v5.0.0')
+
+    const tags = await readUnpushedTags(withFailedTagLookup(fixture.exec), fixture.local, {
       branch: 'main',
       remote: 'origin',
       remoteBranch: 'main',

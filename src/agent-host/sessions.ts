@@ -224,11 +224,7 @@ import type {
   ComputerSetupOutcome,
   ComputerSetupStep,
 } from '@shared/computer-use'
-import {
-  normalizeUpdateResumeSessions,
-  type UpdateResumeFile,
-  type UpdateResumeSession,
-} from '@shared/update-resume'
+import type { UpdateResumeFile, UpdateResumeSession } from '@shared/update-resume'
 import type {
   AttentionRequest,
   BackgroundWork,
@@ -313,7 +309,7 @@ import { SERVICE_NAME } from './service-name'
 import { sliceTextAsTaskLog } from './acp/agy-task-log'
 import { SSH_APPROVAL_WAIT_MS, type SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import type { GenUiState } from '@shared/genui'
-import type { DecisionAnswer, DecisionAnswerKind } from '@shared/decision'
+import type { DecisionAnswer } from '@shared/decision'
 import type {
   DecisionCreateRequest,
   DecisionCreateResult,
@@ -362,8 +358,6 @@ import {
   type ProblemReportOutcome,
   type PlanItem,
   type QuestionAnswer,
-  type SessionInterrupted,
-  type SessionInterruptedReason,
   type SessionSnapshot,
   type QueuedComments,
   type SessionStatus,
@@ -1185,6 +1179,8 @@ import {
 import {
   fileAccessAllowedFrom,
   fileAccessReopenedFrom,
+  matchesReopenCard,
+  startupInterruptions,
   resentOnResume,
   RETRY_CONTINUE_PROMPT,
   retryContinueFrom,
@@ -1757,6 +1753,7 @@ export class SessionManager {
   })
   /** Running-session snapshot loaded from the prior host launch, consumed once at startup. */
   private previousRunning: RunningSessionsFile | null = null
+  private changedDuringRecovery?: Set<string>
   readonly runningTurns: RunningTurns
   /** Guards against double-click duplicate prompts while an interrupted session is resuming. */
   private readonly resumingInterrupted = new Set<string>()
@@ -6271,13 +6268,7 @@ export class SessionManager {
    * the undo grace window (`decisionUndoGraceMs`).
    */
   answerDecision(
-    params: {
-      sessionId: string
-      entryId: string
-      kind: DecisionAnswerKind
-      optionId?: string
-      note?: string
-    },
+    params: HostParams<'decisions.answer'>,
     portId?: string,
     device?: FromDevice,
   ): Promise<{ answeredAt: number; undoUntil: number }> {
@@ -6293,8 +6284,9 @@ export class SessionManager {
     entryId: string,
     portId?: string,
     device?: FromDevice,
+    shown?: Pick<HostParams<'decisions.undo'>, 'version' | 'answeredAt'>,
   ): Promise<{ dispatched: boolean }> {
-    return this.decisions.undoDecision(sessionId, entryId, portId, device)
+    return this.decisions.undoDecision(sessionId, entryId, portId, device, shown)
   }
 
   /** Number of waiting requests on `live` excluding non-blocking decision cards. */
@@ -11306,15 +11298,21 @@ export class SessionManager {
       try {
         const live = await this.revive(item.sessionId)
         const existing = live.thread.byId[item.entryId]
-        if (existing?.kind === 'file_access') {
-          this.emit(live, [
-            {
-              op: 'entry.update',
-              id: item.entryId,
-              changes: { outcome: 'granted', reopened: true },
-            },
-          ])
+        if (
+          this.stopped ||
+          live.closing ||
+          live.removing ||
+          this.isArchived(record) ||
+          this.isProjectArchived(record) ||
+          live.turn ||
+          (record.lastTurn?.endedAt ?? 0) > reopen.createdAt ||
+          !matchesReopenCard(item, existing)
+        ) {
+          continue
         }
+        this.emit(live, [
+          { op: 'entry.update', id: item.entryId, changes: { outcome: 'granted', reopened: true } },
+        ])
         this.clearInterrupted(item.sessionId, { save: false, touch: false })
         this.persist(live)
         const pathList = item.paths.join(', ')
@@ -11329,10 +11327,7 @@ export class SessionManager {
             kettu: true,
             from: fileAccessReopenedFrom(),
             source: 'answer',
-            madeAt:
-              existing?.kind === 'file_access'
-                ? localCardTime(live, existing.id, existing.at)
-                : undefined,
+            madeAt: localCardTime(live, existing.id, existing.at),
           },
         )
         resumed.push(item.sessionId)
@@ -38305,6 +38300,7 @@ export class SessionManager {
 
   /** Stops the running turn, for the user or, with `forMessage`, to send a message at once. */
   async cancel(sessionId: string, forMessage = false): Promise<void> {
+    this.changedDuringRecovery?.add(sessionId)
     const live = this.live.get(sessionId)
     // Nothing runs in a session that is not live.
     if (!live) return void this.recordOf(sessionId)
@@ -42644,6 +42640,17 @@ export class SessionManager {
         left.flatMap((child) => [child.id, ...this.descendants(child.id).map((item) => item.id)]),
       )
       const all = [...this.descendants(sessionId).filter((item) => !staying.has(item.id)), record]
+      for (const item of all) {
+        this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
+        await this.decisions.withdrawSessionDecisions(item.id)
+        this.projectGate.withdraw(item.id)
+      }
+      await this.closeAll(all, true)
+      try {
+        await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
+      } catch (error) {
+        if (!options?.withoutAgent) throw error
+      }
       this.deps.agentInbox?.resolveOpenForSessions?.(
         all.map((item) => item.id),
         {
@@ -42656,17 +42663,6 @@ export class SessionManager {
         label: AGENT_INBOX_ARCHIVED_LABEL,
         outcome: 'Session archived',
       })
-      for (const item of all) {
-        this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
-        await this.decisions.withdrawSessionDecisions(item.id)
-        this.projectGate.withdraw(item.id)
-      }
-      await this.closeAll(all, true)
-      try {
-        await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
-      } catch (error) {
-        if (!options?.withoutAgent) throw error
-      }
       let clearedAnyInterrupted = false
       const clearedDirtyIds: string[] = []
       for (const item of all) {
@@ -46528,40 +46524,23 @@ export class SessionManager {
     const descendants = cascade ? this.cascadeDescendants(sessionId) : []
     const subagentRecords = descendants.filter((item) => item.origin === 'subagent')
     const childSessionRecords = descendants.filter((item) => item.origin !== 'subagent')
-    const stoppedSessionIds = new Set<string>([
-      sessionId,
-      ...childSessionRecords.map((item) => item.id),
-    ])
+    const stoppedRecords = [...childSessionRecords, record]
+    const stoppedSessionIds = new Set(stoppedRecords.map((item) => item.id))
 
-    // Invalidate any in-flight report microtasks and drop already-queued completion reports for
-    // stopped sessions so a late report cannot wake the caller after `stop_session`.
+    // Invalidate in-flight reports before clearing anything that could wake a caller.
     const stoppedRetries = new Set<string>()
-    const droppedReports = new Set<string>()
     for (const id of stoppedSessionIds) {
       if (stopBotRetry(this.live.get(id))) stoppedRetries.add(id)
       this.reportStopEpoch.set(id, (this.reportStopEpoch.get(id) ?? 0) + 1)
-      const child = this.live.get(id)?.record ?? this.records.get(id)
-      for (const report of child?.pendingIdleReports ?? []) droppedReports.add(report.starterId)
-      this.idleReports.clearForStop(id)
     }
-    const starterIds = new Set<string>()
-    for (const item of [...childSessionRecords, record]) {
-      if (item.startedBy) starterIds.add(item.startedBy)
-      const itemLive = this.live.get(item.id)
-      if (itemLive?.turn) {
-        for (const target of this.turnReportTargets(itemLive, itemLive.turn)) {
-          starterIds.add(target.starterId)
-          droppedReports.add(target.starterId)
-        }
-      }
-    }
+    const { starterIds, droppedReports } = this.idleReports.collectForStop(stoppedRecords)
     for (const starterId of starterIds) {
       if (this.dropPendingReports(starterId, stoppedSessionIds, null)) droppedReports.add(starterId)
     }
 
     // Clear queued prompts and scheduled continuations first so stopping a turn never
     // immediately drains the next queued prompt.
-    for (const item of [...childSessionRecords, record]) {
+    for (const item of stoppedRecords) {
       const cleared = this.clearQueuedForStop(item.id, options.keepOwnQueued)
       if (cleared && item.startedBy) droppedReports.add(item.startedBy)
       clearedQueue += cleared
@@ -47260,10 +47239,6 @@ export class SessionManager {
     if (!this.reportableCallerOf(live, entryId)) return
     const list = (turn.reportEntryIds ??= [])
     if (!list.includes(entryId)) list.push(entryId)
-  }
-
-  private turnReportTargets(live: Live, turn: Turn): Array<{ starterId: string; entryId: string }> {
-    return this.idleReports.turnReportTargets(live, turn)
   }
 
   private reportTurn(
@@ -49831,80 +49806,51 @@ export class SessionManager {
   async reconcileInterruptedOnStartup(
     pendingUpdate?: UpdateResumeFile | null,
     replacesSilent = false,
+    lateUpdate?: Promise<UpdateResumeFile | null>,
   ): Promise<string[]> {
     if (this.stopped) return []
+    const changed = new Set<string>()
+    this.changedDuringRecovery = changed
+    try {
+      return await this.markInterrupted(changed, pendingUpdate, replacesSilent, lateUpdate)
+    } finally {
+      this.changedDuringRecovery = undefined
+    }
+  }
+
+  private async markInterrupted(
+    changed: Set<string>,
+    pendingUpdate: UpdateResumeFile | null | undefined,
+    replacesSilent: boolean,
+    lateUpdate?: Promise<UpdateResumeFile | null>,
+  ): Promise<string[]> {
     const previous = this.previousRunning
     this.previousRunning = null
     const restored = this.runningTurns.restore(previous)
     const now = this.now()
 
-    const candidates = new Map<string, SessionInterrupted>()
-    if (previous && previous.sessions.length > 0) {
-      const hostOnly = replacesSilent && !previous.gracefulShutdown
-      const reason: SessionInterruptedReason =
-        previous.gracefulShutdown || hostOnly ? 'restart' : 'crash'
-      const at = previous.updatedAt > 0 ? previous.updatedAt : now
-      for (const item of previous.sessions) {
-        const waitingBackground = !item.waitingForUser && item.waitingBackground === true
-        candidates.set(item.sessionId, {
-          at,
-          reason,
-          ...(item.waitingForUser ? { waitingForUser: true } : {}),
-          ...(waitingBackground ? { waitingBackground: true } : {}),
-          ...(item.scheduled ? { scheduled: true } : {}),
-          ...(hostOnly ? { hostOnly: true } : {}),
-        })
-      }
-    }
-
-    if (pendingUpdate) {
-      const updateAt = pendingUpdate.createdAt > 0 ? pendingUpdate.createdAt : now
-      const fromVersion = pendingUpdate.fromVersion || undefined
-      if (previous?.gracefulShutdown) {
-        for (const [id, existing] of candidates) {
-          candidates.set(id, {
-            ...existing,
-            at: updateAt,
-            reason: 'update',
-            ...(fromVersion ? { fromVersion } : {}),
-          })
+    const mark = (update?: UpdateResumeFile | null, late = false) => {
+      const candidates = startupInterruptions(previous, update, replacesSilent, now)
+      const marked: string[] = []
+      for (const [id, interrupted] of candidates) {
+        if (late && (interrupted.reason !== 'update' || changed.has(id))) continue
+        const record = this.records.get(id)
+        if (
+          !record ||
+          !isRecoverable(record) ||
+          this.isArchived(record) ||
+          this.isProjectArchived(record)
+        ) {
+          continue
         }
+        record.interrupted = interrupted
+        const live = this.live.get(id)
+        if (live) this.update(live, { interrupted: { ...interrupted } })
+        marked.push(id)
       }
-      for (const item of normalizeUpdateResumeSessions(pendingUpdate.sessions)) {
-        const existing = candidates.get(item.sessionId)
-        const waitingForUser = item.waitingForUser || existing?.waitingForUser === true
-        const waitingBackground =
-          !waitingForUser &&
-          (item.waitingBackground === true || existing?.waitingBackground === true)
-        candidates.set(item.sessionId, {
-          at: updateAt,
-          reason: 'update',
-          ...(waitingForUser ? { waitingForUser: true } : {}),
-          ...(waitingBackground ? { waitingBackground: true } : {}),
-          ...(item.scheduled || existing?.scheduled ? { scheduled: true } : {}),
-          ...(fromVersion ? { fromVersion } : {}),
-        })
-      }
+      return marked
     }
-
-    const marked: string[] = []
-    for (const [sessionId, interrupted] of candidates) {
-      const record = this.records.get(sessionId)
-      if (
-        !record ||
-        !isRecoverable(record) ||
-        this.isArchived(record) ||
-        this.isProjectArchived(record)
-      ) {
-        continue
-      }
-      record.interrupted = interrupted
-      const live = this.live.get(sessionId)
-      if (live) {
-        this.update(live, { interrupted: { ...interrupted } })
-      }
-      marked.push(sessionId)
-    }
+    let marked = mark(pendingUpdate)
 
     // Before the snapshot goes: what it held is only in the index from here on.
     if (marked.length > 0 || restored) {
@@ -49930,7 +49876,16 @@ export class SessionManager {
     }
 
     this.idleReports.flushAllOnStartup()
-    return marked
+    if (lateUpdate) {
+      const update = await lateUpdate
+      marked = update && !this.stopped ? mark(update, true) : []
+      if (marked.length) {
+        this.saveIndex()
+        await this.deps.file.flush()
+        for (const id of marked) this.touch(id)
+      }
+    }
+    return marked.filter((id) => !changed.has(id))
   }
 
   /** Clears any persisted interrupted-by-restart marker on a session. */
@@ -49938,6 +49893,7 @@ export class SessionManager {
     sessionId: string,
     options: { save?: boolean; touch?: boolean } = {},
   ): boolean {
+    this.changedDuringRecovery?.add(sessionId)
     this.dropFromUpdateAutoResumeQueue(sessionId)
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)

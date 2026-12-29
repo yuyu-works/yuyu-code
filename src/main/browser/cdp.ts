@@ -15,6 +15,7 @@ import {
 import {
   ControlWait,
   isControlStep,
+  type ControlOutcome,
   type ControlWaitOptions,
   type SurfaceControls,
 } from '@shared/control'
@@ -131,6 +132,7 @@ export interface BrowserCdpUploadContext {
 
 /** Optional coordination hooks for a single `BrowserCdp.call` execution. */
 export interface BrowserCdpCallOptions {
+  takeEarlyAnswer?: () => ControlOutcome | undefined
   /** Overrides the default bounded execution timeout for this call; `null` disables it. */
   timeoutMs?: number | null
   /** Whether the call is already paused waiting on the user (for example, an origin prompt). */
@@ -1102,7 +1104,9 @@ export class BrowserCdp {
     const target = siteOf(contents.getURL())
     let outcome
     try {
-      outcome = await this.deps.controls.ask(sessionId, { step, target, reason }, wait)
+      outcome =
+        options?.takeEarlyAnswer?.() ??
+        (await this.deps.controls.ask(sessionId, { step, target, reason }, wait))
     } catch (error) {
       throw failure(error)
     }

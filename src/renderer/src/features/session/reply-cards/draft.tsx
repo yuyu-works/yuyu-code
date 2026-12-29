@@ -33,7 +33,8 @@ export function Draft({
   const submit = () => {
     send(
       draftSubmitText(card, body, edited, draftName, t),
-      to ? t('cards.draft.sent') : t('cards.draft.used'),
+      to ? t(edited ? 'cards.draft.editRequested' : 'cards.draft.sent') : t('cards.draft.used'),
+      to ? t('cards.draft.asking') : undefined,
     )
   }
   const change = (how: string) => send(draftChangeText(how, body, edited, draftName, t), how)
@@ -111,6 +112,9 @@ export function Draft({
         </div>
       ) : null}
       {!card.done && body === '' && <WaitRows count={3} height={24} />}
+      {!plain && card.done && to && card.set.submit && (
+        <p className="text-hint text-secondary">{card.set.submit}</p>
+      )}
       {!plain && card.done && (
         <CardFooter
           hint={
@@ -130,7 +134,9 @@ export function Draft({
           </CardButton>
           {sessionId !== null && (
             <CardButton onClick={submit}>
-              {card.set.submit ?? (to ? t('cards.draft.send') : t('cards.draft.use'))}
+              {to
+                ? t(edited ? 'cards.draft.useEdit' : 'cards.draft.send')
+                : (card.set.submit ?? t('cards.draft.use'))}
             </CardButton>
           )}
         </CardFooter>

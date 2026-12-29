@@ -22,7 +22,7 @@ import {
   writeDraft,
 } from '@renderer/features/session/composer/drafts'
 import LegacySideChat from '@renderer/features/side-window/legacy-side'
-import { hideSide, loadSides, openSide } from '@renderer/features/side-window/side-actions'
+import { hideSide, keepSide, loadSides, openSide } from '@renderer/features/side-window/side-actions'
 import SideWindow from '@renderer/features/side-window/side-window'
 import { useLoadedSides } from '@renderer/features/side-window/use-sides'
 import { forgetSessionHost, markSessionLocal } from '@renderer/lib/host'
@@ -681,6 +681,28 @@ it('reconnects an open legacy draft to one blank side chat without sending', asy
   expect(sideDraft(main).text).toBe('unsent legacy text')
   expect(view.container.querySelector('details')?.textContent).toContain('unsent legacy text')
   expect(readDraft(id)).toBe('')
+})
+
+it('does not silently switch read-only access when keeping a side chat on an older host', async () => {
+  const main = 'pinned'
+  const id = 'side-draft'
+  markSessionLocal(id)
+  useSessionsStore.getState().upsert({
+    ...useSessionsStore.getState().byId[main]!,
+    id,
+    parentId: main,
+    status: 'running',
+    side: { of: main, access: 'read', readAt: 1 },
+  })
+  setSideWindow(main, {
+    open: true,
+    shown: id,
+    setup: { way: 'cached', readOnly: true, rereads: null },
+  })
+  const request = vi.fn(() => Promise.reject(new Error('Unexpected request')))
+  Object.assign(window.kettu, { agents: { request } })
+  await keepSide(main, id)
+  expect(request).not.toHaveBeenCalled()
 })
 
 it('disables write actions in the side-window menu when viewing kept history or an unsupported agent', async () => {

@@ -84,10 +84,8 @@ export function backgroundDomain(parts: () => PluginHostParts): PluginDomain {
       parts()
         .pluginHost.status()
         .find(({ id }) => id === pluginId)?.state ?? 'idle',
-    async wake(pluginId, wake) {
-      await parts().wake(pluginId, BACKGROUND_TRIGGER)
-      if (wake) await parts().pluginHost.deliverEvent(pluginId, PLUGIN_WAKE_EVENT, wake)
-    },
+    activate: (pluginId) => parts().wake(pluginId, BACKGROUND_TRIGGER),
+    deliver: (pluginId, wake) => parts().pluginHost.deliverEvent(pluginId, PLUGIN_WAKE_EVENT, wake),
     changed: () => parts().hub.broadcast({ type: 'plugins.changed' }),
     log: (message) => parts().log('warn', message),
   })

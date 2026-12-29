@@ -74,6 +74,10 @@ function setup(enabledDomains: ConfigSyncDomain[] = ['settings', 'commands-roles
       adapter,
       manager,
       wait: (ms: number) => void (clock += ms),
+      restart: async () => {
+        await device.manager.dispose()
+        device.manager = open()
+      },
       /** Starts the app again as an update of a version that kept nothing of what the cloud had. */
       update: async (check?: (groups: Record<string, StoredGroup>) => void) => {
         await device.manager.dispose()
@@ -1094,6 +1098,12 @@ describe('settings newer than 0.1.96 (#9593)', () => {
     expect(fields[choice]?.value).toBe('quickReply')
     const puts = vault.puts
     await a.sync()
+    expect(vault.puts).toBe(puts)
+    // yuyu: a restart must not replay the older computer's parent over the local choice.
+    await a.restart()
+    await a.sync()
+    expect(a.get(key)).toBe('quickReply')
+    expect((await cloud('general'))[key]?.value).toBe('steer')
     expect(vault.puts).toBe(puts)
   })
 

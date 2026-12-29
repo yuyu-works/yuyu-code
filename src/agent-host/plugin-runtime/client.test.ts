@@ -2577,6 +2577,43 @@ describe('plugin runtime log ring buffer and secret redaction', () => {
     }
   })
 
+  it('reports the same script retry time across the port until a busy file can be read', async () => {
+    let now = 1_000_000
+    let reads = 0
+    const service = createPluginService({
+      engine,
+      readScript: async () => {
+        if (++reads === 1) throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+        return 'exports.ready = () => true'
+      },
+      statScript: async () => ({ size: 26, mtimeMs: 100 }),
+      log: () => {},
+      now: () => now,
+    })
+    const client = new PluginHostClient({ want: () => {}, functions: {}, log: () => {} })
+    const [agentEnd, hostEnd] = pair()
+    service.connect(hostEnd)
+    const starting = client.start()
+    client.attach(agentEnd)
+    await starting
+    try {
+      client.register({ id: 'busy', scriptPath: '/busy.js', activation: ['background'] }, [])
+      const load = () => client.activate('busy', 'background')
+      const failure = { code: 'failed', scriptReadRetryAt: now + 5_000 }
+      await expect(load()).rejects.toMatchObject(failure)
+      now += 1_000
+      await expect(load()).rejects.toMatchObject(failure)
+      expect(reads).toBe(1)
+      now += 4_000
+      await load()
+      expect(await client.call('busy', 'ready', [])).toBe(true)
+      expect(reads).toBe(2)
+    } finally {
+      client.stop()
+      service.stop()
+    }
+  })
+
   it('clears host load-failure backoff on plugin update (unregister/register) and enable()', async () => {
     let source = `throw new Error('broken v1')`
     let reads = 0
