@@ -17,9 +17,9 @@
   "approvalStillClipped": "The computer still has only part of this request. Review it on that computer.",
   "botMoveBusy": "This Bot is already moving. Try again later.",
   "botMovePending": "“{{name}}” still has pending webhook calls ({{count}}). Let them finish before moving the Bot.",
-  "botMoveHistoryLimit": "Update Kettu on {{host}} before moving. This computer may be unable to keep the full work history of all Bots.",
-  "botMoveUpdate": "Update Kettu on {{host}} before moving. It may leave out these work records: {{ids}}.",
-  "botMoveUnread": "Kettu can’t read part of {{name}}’s work record, and moving it would lose that part, so it stays on this computer. If a newer version of Kettu wrote it, update Kettu here, then try again.",
+  "botMoveHistoryLimit": "Update Yuyu Code on {{host}} before moving. This computer may be unable to keep the full work history of all Bots.",
+  "botMoveUpdate": "Update Yuyu Code on {{host}} before moving. It may leave out these work records: {{ids}}.",
+  "botMoveUnread": "Yuyu Code can’t read part of {{name}}’s work record, and moving it would lose that part, so it stays on this computer. If a newer version of Yuyu Code wrote it, update Yuyu Code here, then try again.",
   "providers": {
     "sponsored": {
       "name": "Show sponsored providers",
@@ -1540,7 +1540,7 @@
       "waitsLead": "Project {{project}}: {{lead}}",
       "waitsLeads": "Project {{project}}: {{leads}}, each of them",
       "waitsNobody": "Project {{project}}: it has no lead, so your company’s IT decides what happens to it",
-      "waitsSince": "If the owner or a lead changed after the backup, it has to be the new one.",
+      "waitsSince": "Only people visible to this computer are listed here, but the server decides who must compare records. If the owner or a lead changed after the backup, it has to be the new one.",
       "waitTitle": "The server went back to a backup and doesn’t know you yet",
       "waitBody": "Your keys and what’s saved are still on this computer, so there’s no need to join again. The team comes back on its own once a colleague who joined earlier has compared the records on their computer.",
       "nothingMissing": "Compared. The server has every record.",

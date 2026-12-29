@@ -19,7 +19,6 @@
   "src/agent-host/bots/bot-work-reconciliation.test.ts": 3,
   "src/agent-host/bots/bots.test.ts": 30,
   "src/agent-host/bots/channels/channels.test.ts": 3,
-  "src/agent-host/bots/limit-continue.test.ts": 1,
   "src/agent-host/bots/manager.test.ts": 4,
   "src/agent-host/bots/personal-agent.test.ts": 1,
   "src/agent-host/bots/quiet-work.test.ts": 1,

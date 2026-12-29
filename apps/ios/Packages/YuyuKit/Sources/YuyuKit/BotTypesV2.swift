@@ -218,7 +218,7 @@ public enum BotGrant: Codable, Hashable, Sendable, Identifiable {
       if let name, !name.isEmpty { return name }
       return serverId
     case .mcpTool(let server, let tool, _):
-      if server == "kettu" { return YuyuBrand.toolTitle("kettu: \(tool)") }
+      if server == "kettu" { return YuyuBrand.builtinToolTitle(tool) }
       return server.isEmpty ? tool : "\(server) / \(tool)"
     case .unsupported:
       return ty("Unrecognized grant")

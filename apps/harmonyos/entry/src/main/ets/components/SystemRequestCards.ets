@@ -11,6 +11,7 @@
 import {
   approvalCardCopy,
   canUndoMcpChange,
+  displayYuyuToolTitle,
   folderTrustBodyText,
   folderTrustSettledText,
   folderTrustTitleText,
@@ -1473,7 +1474,7 @@ export struct PluginDenialLine {
       Column({ space: 2 }) {
         Text(requestStrings(this.lang).pluginDenied
           .replace('{plugin}', this.entry.plugin)
-          .replace('{request}', this.entry.request))
+          .replace('{request}', displayYuyuToolTitle(this.entry.request, this.lang === 'zh-CN', 'execute')))
           .fontSize(scaledFont(13.5, this.textSizeIndex))
           .fontColor(this.palette.danger)
           .maxLines(2);

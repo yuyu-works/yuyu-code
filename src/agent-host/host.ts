@@ -1,4 +1,5 @@
 // start.ts runs the host in the utility process or Node. Tests inject in-process fakes.
+import { isAppMcpName } from '@shared/yuyu/mcp-names' // yuyu: app names
 import { template } from '@shared/message-templates'
 import { githubReferenceOf } from '@shared/git'
 import type { ProjectFolderLink, ProjectLinkTarget } from '@shared/files'
@@ -5288,6 +5289,7 @@ export class AgentHost {
         pendingTargetAsks: (botId) => this.sessions.pendingBotTargetAsks(botId),
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
+        worktreeRepositories: (sessionId) => this.sessions.worktreeRepositories(sessionId),
         botWorktreeOf: (botId, sessionId) => this.sessions.botWorktreeOf(botId, sessionId),
         workOrigin: (sessionId) => this.sessions.workOrigin(sessionId),
         turnWorkOrigin: (sessionId) => this.sessions.turnWorkOrigin(sessionId),
@@ -8132,7 +8134,7 @@ export class AgentHost {
       differentKeys: [],
       existing: [],
       isNew: false,
-      nameConflict: !MARKET_NAME.test(name) || names.has(name) || name === 'kettu',
+      nameConflict: !MARKET_NAME.test(name) || names.has(name) || isAppMcpName(name), // yuyu: app names
     }))
   }
 
@@ -8141,7 +8143,8 @@ export class AgentHost {
     const selected = new Set<string>()
     const entries = choices.map(({ id, name, agents }) => {
       const draft = drafts?.get(id)
-      if (!draft || selected.has(id) || !MARKET_NAME.test(name) || name === 'kettu') {
+      if (!draft || selected.has(id) || !MARKET_NAME.test(name) || isAppMcpName(name)) {
+        // yuyu: app names
         throw new HostError(
           'invalid_params',
           'Review each MCP server and choose an available name.',

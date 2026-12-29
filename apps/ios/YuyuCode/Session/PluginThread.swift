@@ -16,7 +16,7 @@ struct PluginDenialLine: View {
         .accessibilityHidden(true)
       VStack(alignment: .leading, spacing: 2) {
         Text(
-          "\(Text(verbatim: entry.plugin).fontWeight(.medium).foregroundStyle(Palette.danger)) denied \(Text(verbatim: entry.request).font(Typography.mono(12.5, relativeTo: .footnote)))"
+          "\(Text(verbatim: entry.plugin).fontWeight(.medium).foregroundStyle(Palette.danger)) denied \(Text(verbatim: YuyuBrand.explicitToolTitle(entry.request)).font(Typography.mono(12.5, relativeTo: .footnote)))"
         )
         .lineLimit(2)
         if !entry.reason.isEmpty {

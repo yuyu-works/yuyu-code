@@ -7,7 +7,7 @@
 
 import { wordedText } from '../yuyu/HostMessage';
 import type { HostMessage } from '../yuyu/HostMessage';
-import { approvalToolTitle } from '../yuyu/YuyuBrand';
+import { approvalToolTitle, displayYuyuMcpToolName, displayYuyuServerName } from '../yuyu/YuyuBrand';
 import type { ConfigChoice, PermissionRequest, SessionConfig, SessionSummary, ThreadEntry, ToolKind } from './DomainModels';
 import type { FromDevice } from './ThreadRequestModels';
 import { standardBotLimits } from './BotLimits';
@@ -254,7 +254,7 @@ function pathLastComponent(rawPath: string): string {
   return last.length > 0 ? last : rawPath;
 }
 
-export function botGrantDisplayName(grant: BotGrant): string {
+export function botGrantDisplayName(grant: BotGrant, language: string = 'en'): string {
   if (grant.kind === 'project' || grant.kind === 'folder') {
     if (grant.name !== undefined && grant.name.length > 0) return grant.name;
     return pathLastComponent(grant.path);
@@ -264,7 +264,9 @@ export function botGrantDisplayName(grant: BotGrant): string {
     return grant.hostId ?? '';
   }
   if (grant.kind === 'mcp_tool') {
-    return grant.server.length > 0 ? `${grant.server} / ${grant.tool}` : grant.tool;
+    const server = displayYuyuServerName(grant.server, language.toLowerCase().startsWith('zh'));
+    const tool = displayYuyuMcpToolName(grant.server, grant.tool);
+    return server.length > 0 ? `${server} / ${tool}` : tool;
   }
   if (grant.name !== undefined && grant.name.length > 0) return grant.name;
   return grant.serverId;
@@ -1279,7 +1281,20 @@ export function botWorkRequestWaits(entry: BotWorkRequestEntry): boolean {
 }
 
 export function botWorkRequestTitle(entry: BotWorkRequestEntry, shown: string): string {
-  const title = entry.permission !== undefined ? approvalToolTitle(entry.permission, shown) : undefined;
+  let perm: PermissionRequest | undefined = entry.permission;
+  if (perm === undefined && entry.toolTitle.length > 0) {
+    perm = {
+      requestId: entry.id,
+      sessionId: entry.workSessionId,
+      actionKind: entry.toolKind === 'execute' ? 'execute' : (entry.toolKind === 'edit' ? 'edit' : 'review'),
+      title: entry.toolTitle,
+      titleMessage: entry.toolTitleMessage,
+      toolKind: entry.toolKind,
+      summary: '',
+      options: [],
+    };
+  }
+  const title = perm !== undefined ? approvalToolTitle(perm, shown) : undefined;
   if (title !== undefined) return title;
   return entry.toolTitle.length > 0 ? wordedText(entry.toolTitleMessage, entry.toolTitle, shown) : entry.workSessionTitle;
 }

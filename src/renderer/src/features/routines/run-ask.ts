@@ -7,8 +7,9 @@ import { pendingRequests, type PendingRequest } from '@shared/pending-requests'
 import type { RoutineView } from '@shared/routines'
 import { relativePath } from '@renderer/lib/format'
 import { hostAt, routineHost } from '@renderer/lib/host'
+import { displayServerName } from '@shared/yuyu/tool-labels'
 import { toolTitle } from '@renderer/lib/host-words'
-import { i18n } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { firstLine, routineState } from './model'
 
@@ -28,7 +29,10 @@ function toolAsk(request: Extract<PendingRequest, { kind: 'tool' }>, root: strin
   const { tool, permission } = request
   if (permission.plan) return i18n.t('routines:rows.ask.plan')
   if (permission.elicitation) {
-    return firstLine(permission.elicitation.message) || permission.elicitation.server
+    return (
+      firstLine(permission.elicitation.message) ||
+      displayServerName(permission.elicitation.server, currentLocale())
+    )
   }
   const question = permission.questions?.[0]?.question ?? tool.question
   if (question) return firstLine(question)

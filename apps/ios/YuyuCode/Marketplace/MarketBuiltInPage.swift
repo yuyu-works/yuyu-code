@@ -47,7 +47,7 @@ struct MarketBuiltInPage: View {
         HStack(spacing: 12) {
           MarketTile(art: .kettu, size: .discover)
           VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: server.title)
+            Text(verbatim: YuyuBrand.shownName)
               .font(Typography.scaled(16, .semibold, relativeTo: .callout))
               .foregroundStyle(Palette.ink)
             Text(
@@ -85,7 +85,7 @@ struct MarketBuiltInPage: View {
 
   private struct BuiltInRowModel: Identifiable {
     var id: String { name }
-    var displayName: String { name.replacingOccurrences(of: "kettu-", with: "yuyu-", options: .anchored) }
+    var displayName: String { YuyuBrand.builtinSkillName(name) }
     let name: String
     let description: String
     let enabled: Bool

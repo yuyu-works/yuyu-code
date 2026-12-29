@@ -473,7 +473,7 @@ struct AgentPage: View {
     let start = host.startOptions(of: agent.id, picks: [:], provider: provider)
     let model = host.modelTitle(start, provider: provider, agentId: agent.id)?.words
     let effort = start.first { $0.category == .thoughtLevel && !$0.isBoolean }.flatMap(\.chosenName)
-    let modes = ["claude-code", "codex"].contains(harness) && admin.settings != nil
+    let modes = admin.settings != nil && !modeChoices(agent).isEmpty
     let kettuOff = admin.settings?.mcp.kettu.off
     if model != nil || effort != nil || modes || kettuOff != nil {
       Section {
@@ -546,9 +546,8 @@ struct AgentPage: View {
 
   /// The agent's own modes from its cached options, Full access included.
   private func modeChoices(_ agent: AgentStatus) -> [ConfigOption.Choice] {
-    host.agentOptions.first { $0.agentId == agent.id }?.config.first {
-      $0.category == .mode && $0.type == "select" && !($0.choices ?? []).isEmpty
-    }?.choices ?? []
+    guard let entry = host.agentOptions.first(where: { $0.agentId == agent.id }) else { return [] }
+    return admin.settings?.startModeChoices(entry) ?? []
   }
 
   private static func modeIcon(_ value: String) -> ImageResource {

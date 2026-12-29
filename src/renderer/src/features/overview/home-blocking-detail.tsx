@@ -61,7 +61,7 @@ import { useOverviewAnswerObserver } from '@renderer/features/session/entries/an
 import { Entry } from '@renderer/features/session/entries/entry'
 import {
   answeredBy,
-  codeSpans,
+  plainOptionName,
   respondToPermission,
   toolLabel,
 } from '@renderer/features/session/entries/helpers'
@@ -155,12 +155,6 @@ function sessionAllowSwitchesToFullAccess(
     )
   }
   return true
-}
-
-function plainOptionName(name: string): string {
-  return codeSpans(name)
-    .map((part) => part.text)
-    .join('')
 }
 
 function buttonActionHint(target: EventTarget | null): 'allowed' | 'denied' | undefined {

@@ -10,7 +10,7 @@ import * as serverCopy from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts'
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { botAsksText, personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { pendingErrorMessage } from '../../../entry/src/main/ets/yuyu/YuyuPendingText.ts';
-import { extractPendingAsk } from '../../../entry/src/main/ets/state/BotHelpers.ts';
+import { extractPendingAsk, pendingBotAskDisplayHeadline } from '../../../entry/src/main/ets/state/BotHelpers.ts';
 import { all, controls, load, open, textOn } from './ets-page.mjs';
 
 const baseParts = {
@@ -39,6 +39,7 @@ const baseParts = {
   showsAskedAccess: () => false,
   submitDecisionAnswer: async () => {},
   interruptedWaitingWork: () => undefined,
+  pendingBotAskDisplayHeadline,
   personalAgentCopy,
   BotSourceBadge: () => {},
   BotAvatarView: () => {},

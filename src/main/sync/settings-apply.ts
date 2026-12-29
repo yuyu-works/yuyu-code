@@ -127,7 +127,7 @@ function validateCandidate(
 ): { ok: true; validated: SettingsPatch; merged: SettingsFile } | { ok: false; reason: string } {
   try {
     const validated = validateSettingsPatch(candidate)
-    const merged = mergeSettings(current, validated)
+    const merged = mergeSettings(current, validated, { synced: true }) // yuyu: match the sync write
     return { ok: true, validated, merged }
   } catch (error) {
     return { ok: false, reason: errorMessage(error) }

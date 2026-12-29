@@ -488,6 +488,7 @@ private struct RoutineWaitingResult<Header: View>: View {
             second: .init(title: quick.allow.title) { answer(quick.allow, wait: wait) }, height: 44
           )
           .disabled(checking)
+          .holdsAnswers(ofCards: [quick.answersId], asks: asks)
           .padding(.top, 8)
         } else {
           details { summary(ask) }

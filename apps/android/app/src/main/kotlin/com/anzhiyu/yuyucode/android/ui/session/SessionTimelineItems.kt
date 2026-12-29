@@ -3923,7 +3923,7 @@ internal fun PluginDenialCard(entry: PluginDenialEntry) {
             SelectionContainer(modifier = Modifier.weight(1f)) {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
-                        text = YuyuStrings.tf("%@ blocked %@", entry.plugin, entry.request),
+                        text = YuyuStrings.tf("%@ blocked %@", entry.plugin, pluginDenialDisplayRequest(entry.request)),
                         style = YuyuType.facts.copy(fontWeight = FontWeight.Medium),
                         color = colors.ink,
                     )

@@ -9,7 +9,7 @@ import Foundation
 
 /// Only names already identified as built-in get an alias on approval cards and summaries.
 private func builtinApprovalTitle(_ name: String) -> String {
-  "yuyu: \(YuyuBrand.builtinToolName(name))"
+  YuyuBrand.builtinToolTitle(name)
 }
 
 /// What a permission request asks about, as the computer sent it: the command to run, the file to
@@ -439,6 +439,11 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   /// Whether one line shows all of it, so a place with no more room may offer to allow it. The rule
   /// is the desktop's for its notifications: a command of one step, no longer than the line.
   public var isWholeInLine: Bool {
+    originalFitsLine && (text != nil || builtinName == nil || Self.fitsLine(line))
+  }
+
+  /// Batch membership follows the original request in every language.
+  var originalFitsLine: Bool {
     guard commandPreview == nil, contextKey == nil, !isIncomplete, !hasDiff else { return false }
     // Checked before trimming, which takes some characters that draw nothing for spaces.
     guard let told, VisibleText.marked(told) == told else { return false }
@@ -461,7 +466,11 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   /// when nobody can tell, which counts as not shown. A tool that takes no input has no more to show.
   public func allowsInOneStep(lineFits: Bool, cardShown: Bool?) -> Bool {
     guard contextKey == nil, !isCut else { return false }
-    guard let text else { return !isMissing || cardShown == true }
+    guard let text else {
+      if cardShown == true { return true }
+      if builtinName != nil && kind == .input { return lineFits && isWholeInLine }
+      return !isMissing
+    }
     if cardShown == true { return true }
     let line = name ?? preview
     return lineFits && isWholeInLine && VisibleText.marked(text) == text

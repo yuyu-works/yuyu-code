@@ -2,13 +2,14 @@
 // pages, writes it as Markdown and saves it, through the save dialog or as a browser download.
 
 import type { SessionSummary } from '@shared/agent-host'
-import type { AgentId, SessionView } from '@shared/thread'
+import type { AgentId, SessionView, SideChatStep } from '@shared/thread'
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { exportWith } from '@renderer/features/artifacts/menu-entries'
 import type { Exported } from '@renderer/features/slots/export-slot'
 import { fullTime } from '@renderer/lib/format'
 import { host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
-import { i18n } from '@renderer/lib/i18n'
+import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -69,11 +70,20 @@ function exportContext(summary: SessionSummary): ExportContext {
   }
 }
 
+export function sideChatStepLabel(step: SideChatStep): string {
+  return i18n.t(`session:sideChat.step.${step.kind}`, {
+    title:
+      step.kind === 'other'
+        ? displayToolTitle(step.title.replace(/^kettu ([a-z0-9_]+)$/, 'kettu: $1'), currentLocale())
+        : step.title,
+  })
+}
+
 function sideChatExportContext(hostId: string | null): SideChatExportContext {
   const t = i18n.t
   return {
     agentName: (id) => agentNameOf(id, hostId),
-    stepLabel: (step) => t(`session:sideChat.step.${step.kind}`, { title: step.title }),
+    stepLabel: sideChatStepLabel,
     words: {
       you: t('sidebar:export.you'),
       attachments: t('sidebar:export.attachments'),

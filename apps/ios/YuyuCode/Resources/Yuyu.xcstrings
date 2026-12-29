@@ -163,6 +163,24 @@
             "state": "translated",
             "value": "已完成 %lld 步。"
           }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Completed %lld step."
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Completed %lld steps."
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -1249,6 +1267,24 @@
             "state": "translated",
             "value": "%lld 个后台任务"
           }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld background task"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld background tasks"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -1596,6 +1632,24 @@
             "state": "translated",
             "value": "还有 %lld 天"
           }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld day left"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld days left"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -1672,6 +1726,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "%lld 天后到期"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Ends in %lld day"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Ends in %lld days"
+                }
+              }
+            }
           }
         }
       }
@@ -5079,10 +5151,16 @@
     "Change remote access, permissions, direct connections and relays on the host computer.": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change remote access, permissions, direct connections and relays on the computer."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在宿主电脑上更改远程访问开关、权限、直连和中继设置。"
+            "value": "请在电脑上更改远程访问开关、权限、直连和中继设置。"
           }
         }
       }
@@ -5090,10 +5168,16 @@
     "Change routing mode and manage relays on the host computer.": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Change routing mode and manage relays on the computer."
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "请在宿主电脑上更改路由模式和管理中继。"
+            "value": "请在电脑上更改路由模式和管理中继。"
           }
         }
       }
@@ -12168,6 +12252,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "PDF 预览 · 共 %lld 页"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "PDF preview · %lld page"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "PDF preview · %lld pages"
+                }
+              }
+            }
           }
         }
       }
@@ -19421,10 +19523,16 @@
     "•••••• · keychain": {
       "extractionState": "manual",
       "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "•••••• · secure storage"
+          }
+        },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "•••••• · 钥匙串"
+            "value": "•••••• · 系统安全存储"
           }
         }
       }
@@ -20881,6 +20989,34 @@
             "state": "translated",
             "value": "最近 %1$lld 次：%2$@"
           }
+        },
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Last %#@n@: %2$@"
+          },
+          "substitutions": {
+            "n": {
+              "argNum": 1,
+              "formatSpecifier": "lld",
+              "variations": {
+                "plural": {
+                  "one": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg run"
+                    }
+                  },
+                  "other": {
+                    "stringUnit": {
+                      "state": "translated",
+                      "value": "%arg runs"
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -20905,9 +21041,21 @@
       "extractionState": "manual",
       "localizations": {
         "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "%lld failed"
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld failed"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld failed"
+                }
+              }
+            }
           }
         },
         "zh-Hans": {
@@ -20942,6 +21090,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "跳过 %lld 次，额度快用完了"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Skipped %lld time, near the plan limit"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Skipped %lld times, near the plan limit"
+                }
+              }
+            }
           }
         }
       }
@@ -21462,6 +21628,24 @@
             "state": "translated",
             "value": "连着 %lld 次没跑成"
           }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Failed %lld time"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Failed %lld times in a row"
+                }
+              }
+            }
+          }
         }
       }
     },
@@ -21483,6 +21667,24 @@
           "stringUnit": {
             "state": "translated",
             "value": "有 %lld 件事等你点头"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld request needs your OK"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld requests need your OK"
+                }
+              }
+            }
           }
         }
       }
@@ -22833,6 +23035,28 @@
           "stringUnit": {
             "state": "translated",
             "value": "此账号不可用，请重选"
+          }
+        }
+      }
+    },
+    "Archiving stops what this session is running, and Undo does not bring it back.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "归档会停掉这个会话里正在运行的内容，撤销归档也无法恢复。"
+          }
+        }
+      }
+    },
+    "Stop and archive only this session": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "停止并只归档这个会话"
           }
         }
       }

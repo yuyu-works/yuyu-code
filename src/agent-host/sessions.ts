@@ -10,7 +10,7 @@ import {
 } from '@shared/message-templates'
 import type { BotMemoryReview } from './bots/memory-proposals'
 import { hasAllShownParts, partsOf, type ShownPart } from '@shared/yuyu/shown-parts'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { builtinToolName, displayServerName, displayToolTitle } from '@shared/yuyu/tool-labels'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { evaluateExistingWorktreeAccess } from './sessions/external-worktree-policy'
 import { isExistingWorktreeRequest } from '@shared/existing-worktree'
@@ -1073,6 +1073,8 @@ import {
   isFrozenPromptPrefixCompatible,
   isFolder,
   isExternalWorktreeRecord,
+  fetchSessionWorktreeRepositories,
+  sessionWorktreeRepositories,
   worktreeRepositories,
 } from './sessions/worktree-records'
 import {
@@ -8073,6 +8075,12 @@ export class SessionManager {
     return worktree.removed === undefined ? 'active' : 'removed'
   }
 
+  worktreeRepositories(sessionId: string): string[] | null {
+    return sessionWorktreeRepositories(
+      this.live.get(sessionId)?.record ?? this.records.get(sessionId),
+    )
+  }
+
   /**
    * The change a Bot work session made in its worktree: the branch it merges into, without the
    * remote's name, and the lines and files it changes against it; null without a worktree.
@@ -8196,26 +8204,21 @@ export class SessionManager {
       this.saveRecord(sessionId)
       return {}
     }
+    const fetchRepos = () =>
+      fetchSessionWorktreeRepositories(this.deps.git(), record, this.deps.platform, (level, msg) =>
+        this.deps.diagnostics.log(level, msg),
+      )
     if (op.op === 'recheck_gone') {
       const outcome = await this.recheckExternallyRemovedBotWorktree(sessionId, {
         ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
-        beforeInspect: async () => {
-          await this.deps
-            .git()
-            ?.fetch(record.projectPath)
-            .catch(() => {})
-        },
+        beforeInspect: fetchRepos,
       })
       return { result: outcome }
     }
     // A merge done on the remote shows once the project's remote is fetched. The home may ask again
     // for each of its ended work after a restart, so none is fetched for once its worktree is gone.
     const active = this.worktreeState(sessionId) === 'active'
-    if (op.why === 'merged' && active)
-      await this.deps
-        .git()
-        ?.fetch(record.projectPath)
-        .catch(() => {})
+    if (op.why === 'merged' && active) await fetchRepos()
     if (op.why !== 'merged' && record.botDelivery?.passedAt !== undefined) {
       return refusedDiscard(new DeliveryGoesOnError('reworked'))
     }
@@ -9660,7 +9663,7 @@ export class SessionManager {
     const notice = workRequestNotice(draft, permission, work ? workDir(work) : '')
     const localized =
       !notice.parts && !permission.questions?.length && draft.toolTitle
-        ? displayToolTitle(draft.toolTitle, currentLocale()) || draft.workSessionTitle
+        ? displayToolTitle(draft.toolTitle, currentLocale(), draft) || draft.workSessionTitle
         : notice.body
     const meta =
       notice.parts || (draft.toolTitleTemplate && !permission.questions?.length)
@@ -40308,10 +40311,7 @@ export class SessionManager {
         id: KETTU_ALLOW_BOT_MCP_OPTION_ID,
         name: t('permission.allowBotMcp'),
         kind: 'allow_always',
-        description: t('permission.allowBotMcpDescription', {
-          server: botMcpTool.server,
-          tool: botMcpTool.tool,
-        }),
+        description: botMcpAllowDescription(botMcpTool),
       }
       // Drop persistent harness-side `allow_always` options on Bot MCP requests so persistent
       // authorization always routes through Kettu's revocable Bot grants instead of writing
@@ -40471,7 +40471,7 @@ export class SessionManager {
         true,
         questions?.length || pending.command || !tool
           ? requestText(tool, workDir(live.record), questions)
-          : displayToolTitle(tool.title, currentLocale()),
+          : displayToolTitle(tool.title, currentLocale(), tool),
       )
       if (live.record.bot && !tellBot) this.askInBotChat(live, requestId, tool)
     } else if (live.record.origin === 'task' && this.deps.task?.current) {
@@ -50640,4 +50640,11 @@ function sameContextReport(a: ContextReport | undefined, b: ContextReport | unde
   const untimed = (report: ContextReport | undefined): unknown =>
     report && { ...report, breakdown: report.breakdown && { ...report.breakdown, observedAt: 0 } }
   return isDeepStrictEqual(untimed(a), untimed(b))
+}
+
+/** User-facing description for a Bot persistent MCP tool allow option; storage keeps raw ids. */
+export function botMcpAllowDescription(target: { server: string; tool: string }): string {
+  const server = displayServerName(target.server, currentLocale())
+  const tool = server !== target.server ? builtinToolName(target.tool) : target.tool
+  return t('permission.allowBotMcpDescription', { server, tool })
 }

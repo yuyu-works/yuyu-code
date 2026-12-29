@@ -218,7 +218,7 @@ for (const [key, en, zh] of [
   ['officialDescLocked', 'Unavailable for this account.', '此账号暂不可用。'],
   [
     'officialDescSignedOut',
-    'Sign in to a Yuyu Code account on this host to enable the official relay.',
+    'Sign in to a Yuyu Code account on this computer to enable the official relay.',
     '请先在此电脑登录鱼鱼 Code 账号以启用官方中继。',
   ],
   ['routeBadgeOfficial', 'Official relay', '官方中继'],
@@ -371,6 +371,77 @@ for (const [table, key, zh] of [
   ['WorkflowStrings', 'agentGuideNoneFound', '暂未检测到可用智能体'],
 ]) {
   OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:zh:${key}`, zh)
+}
+
+// Plain words for host jargon and cross-platform secure storage (aligned with desktop and iOS/Android).
+for (const [table, lang, key, value] of [
+  ['BotStrings', 'zh', 'homeComputer', '主电脑'],
+  ['BotStrings', 'en', 'hostLocation', 'Computer'],
+  ['BotStrings', 'zh', 'hostLocation', '所在电脑'],
+  [
+    'BotV2Strings',
+    'en',
+    'disconnectConfirmBody',
+    'Credentials are deleted from the system’s secure storage on {host} and this Bot stops receiving messages here.',
+  ],
+  [
+    'BotV2Strings',
+    'zh',
+    'disconnectConfirmBody',
+    '凭据将从 {host} 的系统安全存储中删除，该 Bot 不再从此处接收消息。',
+  ],
+  [
+    'BotV2Strings',
+    'en',
+    'rotateSecretFooter',
+    'Secrets are stored only in the system’s secure storage on {host} and shown once on creation or rotation.',
+  ],
+  [
+    'BotV2Strings',
+    'zh',
+    'rotateSecretFooter',
+    '密钥仅保存在 {host} 的系统安全存储中，仅在创建或轮换时展示一次。',
+  ],
+  [
+    'McpStrings',
+    'en',
+    'keysSubtitle',
+    'Stored securely in the system’s secure storage on this computer. Leave blank to keep existing value.',
+  ],
+  ['McpStrings', 'zh', 'keysSubtitle', '安全保存在此电脑的系统安全存储中。留空则保持现有值不变。'],
+  [
+    'ProjectStrings',
+    'en',
+    'terminalPermissionRequired',
+    'Only the owner of this computer can change these from here, unless they let paired devices use its terminal.',
+  ],
+  [
+    'ProjectStrings',
+    'zh',
+    'terminalPermissionRequired',
+    '仅这台电脑的拥有者可在此修改这些设置，除非允许配对设备使用该电脑终端。',
+  ],
+  [
+    'WorkbenchSwarmStrings',
+    'en',
+    'pluginUnavailableHost',
+    "The plugin service isn't running on {host}.",
+  ],
+  ['WorkbenchSwarmStrings', 'zh', 'pluginUnavailableHost', '{host} 上的插件服务未运行。'],
+  [
+    'RelayComboStrings',
+    'en',
+    'officialDescLocal',
+    'Disabled while local-only mode is active on this computer.',
+  ],
+  [
+    'RelayComboStrings',
+    'en',
+    'routeOverrideFollowDesc',
+    'Follows the computer’s relay priority order and failover rules.',
+  ],
+]) {
+  OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:${lang}:${key}`, value)
 }
 
 function hash16(text) {

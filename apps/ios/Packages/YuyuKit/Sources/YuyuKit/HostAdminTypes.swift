@@ -217,6 +217,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var autoUpdate: Bool?
     /// Post-turn auto-compaction threshold (`false` or `10...100`); nil uses the default (85%).
     public var autoCompactThreshold: AutoCompactThreshold?
+    /// The host can opt Pi into managed permission modes.
+    public var permissionModes: Bool?
 
     public init(
       binaryPath: String? = nil,
@@ -225,7 +227,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
       enabled: Bool? = nil,
       uninstalled: Bool? = nil,
       autoUpdate: Bool? = nil,
-      autoCompactThreshold: AutoCompactThreshold? = nil
+      autoCompactThreshold: AutoCompactThreshold? = nil,
+      permissionModes: Bool? = nil
     ) {
       self.binaryPath = binaryPath
       self.configDir = configDir
@@ -234,10 +237,11 @@ public struct HostSettings: Codable, Hashable, Sendable {
       self.uninstalled = uninstalled
       self.autoUpdate = autoUpdate
       self.autoCompactThreshold = autoCompactThreshold
+      self.permissionModes = permissionModes
     }
 
     private enum CodingKeys: String, CodingKey {
-      case binaryPath, configDir, hidden, enabled, uninstalled, autoUpdate, autoCompactThreshold
+      case binaryPath, configDir, hidden, enabled, uninstalled, autoUpdate, autoCompactThreshold, permissionModes
     }
 
     public init(from decoder: any Decoder) throws {
@@ -250,6 +254,7 @@ public struct HostSettings: Codable, Hashable, Sendable {
       autoUpdate = try c.decodeIfPresent(Bool.self, forKey: .autoUpdate)
       autoCompactThreshold =
         (try? c.decodeIfPresent(AutoCompactThreshold.self, forKey: .autoCompactThreshold)) ?? nil
+      permissionModes = try c.decodeIfPresent(Bool.self, forKey: .permissionModes)
     }
   }
 
@@ -603,6 +608,21 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var customModels: [String: [String]]?
 
     public static let workingStepLimits = Array(1...12)
+  }
+
+  /// Match startModeView and isStartMode: a session mode is not always a valid default.
+  public func startModeChoices(_ entry: AgentOptions) -> [ConfigOption.Choice] {
+    guard let choices = entry.config.first(where: { $0.category == .mode && $0.isSelect })?.choices else { return [] }
+    let harness = entry.agentId.prefix { $0 != "~" }
+    switch harness {
+    case "qoder", "qoder-cn":
+      return choices.filter { ["default", "acceptEdits", "auto", "yolo"].contains($0.value) }
+    case "pi" where agents["pi"]?.permissionModes == true,
+      "claude-code", "codex", "deepseek", "antigravity", "grok", "omp":
+      return choices.filter { (1...64).contains($0.value.utf16.count) }
+    default:
+      return []
+    }
   }
 }
 
