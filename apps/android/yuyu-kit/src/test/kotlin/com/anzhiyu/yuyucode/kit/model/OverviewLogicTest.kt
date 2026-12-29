@@ -31,8 +31,10 @@ class OverviewLogicTest {
         assertEquals(1800.0, modern.steps.last().effectiveRoundStartedAt)
         assertEquals(4, modern.sendBackLimit)
         assertEquals(2, modern.edges?.size)
-        assertTrue(modern.edges!!.last().isBack)
-        assertEquals("Retry", modern.edges.last().shownLabel)
+        val back = requireNotNull(modern.edges).last()
+        assertTrue(back.isBack)
+        assertEquals(1, back.takenCount)
+        assertEquals("Retry", back.shownLabel)
         val legacy = ModelJson.decodeFromString<TaskSummary>(
             """{"id":"t","projectPath":"/repo","title":"Build","workflowId":"wf","workflowName":"Test",
                 "steps":[{"id":"build","name":"Build","startedAt":1500}]}""",

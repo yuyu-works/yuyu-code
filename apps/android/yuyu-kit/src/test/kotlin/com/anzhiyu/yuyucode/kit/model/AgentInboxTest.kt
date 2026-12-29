@@ -12,7 +12,6 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -43,10 +42,11 @@ class AgentInboxTest {
         assertEquals(AgentInboxKind.DEFAULT_CHOSEN, item.kind)
         assertEquals("b", item.recommendedOption?.id)
         assertTrue(item.hasVisualPreviews)
-        assertEquals("source", item.options!![0].preview?.preferredImageBlob)
-        assertEquals(2, item.options[1].preview?.artifactVersion)
-        assertEquals(listOf("Higher contrast"), item.options[1].pros)
-        assertEquals("preview", item.options[2].preview?.preferredImageBlob)
+        val options = requireNotNull(item.options)
+        assertEquals("source", options[0].preview?.preferredImageBlob)
+        assertEquals(2, options[1].preview?.artifactVersion)
+        assertEquals(listOf("Higher contrast"), options[1].pros)
+        assertEquals("preview", options[2].preview?.preferredImageBlob)
         assertEquals(2, item.artifacts?.first()?.version)
         assertEquals(item, ModelJson.decodeFromString<AgentInboxItem>(ModelJson.encodeToString(item)))
     }
@@ -119,5 +119,187 @@ class AgentInboxTest {
         client.queue("s", listOf(UserContent.Text("Resume")), requestId = "r", unarchive = true)
         assertEquals(JsonPrimitive(true), channel.lastRequest!!.params["unarchive"])
         assertEquals(JsonPrimitive("r"), channel.lastRequest!!.params["requestId"])
+    }
+
+    private fun notice(id: String, at: Double = 0.0, waiting: Boolean = false) = AgentInboxItem(
+        id = id, sessionId = "s", title = "Report",
+        kind = if (waiting) AgentInboxKind.HAND_OFF else AgentInboxKind.REPORT,
+        renderKind = AgentInboxRenderKind.REPORT,
+        createdAt = at, updatedAt = at, unread = true,
+    )
+
+    @Test
+    fun approvalSubmissionPreservesDeclineSemanticsEvenWhenNoteEntered() {
+        val refused = AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.DECLINE, " Keep draft ")
+        assertEquals(AgentInboxAnswer.Decline, refused.answer)
+        assertEquals("Declined", refused.label)
+        assertFalse(refused.consumesNote)
+        val approved = AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.PRIMARY, " ")
+        assertEquals(AgentInboxAnswer.Approve, approved.answer)
+        assertEquals("Approved", approved.label)
+        assertFalse(approved.consumesNote)
+        val reply = AgentInboxApprovalSubmission.resolve(AgentInboxApprovalAction.PRIMARY, " Send me ")
+        assertEquals(AgentInboxAnswer.Response(text = "Send me"), reply.answer)
+        assertTrue(reply.consumesNote)
+        assertNull(reply.label)
+    }
+
+    @Test
+    fun approvalRPCSubmitsExactWirePayloadForDeclineWithNoteVsApproveAndSend() = runTest {
+        val channel = FixtureChannel().respondJson("agentInbox.answer", """{"item":$details}""")
+        val client = HostClient(channel)
+        for (action in listOf(AgentInboxApprovalAction.DECLINE, AgentInboxApprovalAction.PRIMARY)) {
+            val submission = AgentInboxApprovalSubmission.resolve(action, " Review ")
+            client.agentInboxAnswer("m", submission.answer, submission.label)
+        }
+        assertEquals(ModelJson.parseToJsonElement("""{"id":"m","answer":"decline","label":"Declined"}"""), channel.recorded.first().params)
+        assertEquals(ModelJson.parseToJsonElement("""{"id":"m","answer":{"text":"Review"}}"""), channel.lastRequest!!.params)
+    }
+
+    @Test
+    fun groupsBySenderAcrossComputersNewestFirstWithEarlierHistory() {
+        val first = applyAgentInboxList(AgentInboxStoreState(), "a", listOf(notice("old", 10.0), notice("latest", 20.0)), emptyList())
+        val second = applyAgentInboxList(first, "b", listOf(notice("old", 30.0)), emptyList())
+        val threads = second.senderThreads()
+        assertEquals(listOf("b", "a"), threads.map { it.hostId })
+        assertEquals("latest", threads.last().latest.id)
+        assertEquals("old", threads.last().earlier.single().id)
+        assertTrue(threads.all { it.supportsSenderActions })
+        assertEquals(2, threads.map { it.id }.distinct().size)
+        assertFalse("a" in removeAgentInboxHost(second, "a").mutedByHost)
+    }
+
+    @Test
+    fun tabDotPrioritizesWaitingHandOffOverUnreadAndIgnoresMutedSenders() {
+        val handOff = notice("wait", waiting = true).copy(botId = "b")
+        val report = notice("unread")
+        val state = applyAgentInboxList(AgentInboxStoreState(), "h", listOf(handOff, report), emptyList())
+        assertEquals(InboxTabDot.WAITING, state.tabDot())
+        val muted = applyAgentInboxEvent(state, "h", AgentInboxChangedPayload(muted = listOf(handOff.resolvedSender)))
+        assertEquals(InboxTabDot.UNREAD, muted.tabDot())
+        val read = applyAgentInboxEvent(muted, "h", AgentInboxChangedPayload(allRead = true))
+        assertEquals(InboxTabDot.NONE, read.tabDot())
+    }
+
+    @Test
+    fun olderHostFallbackGroupsByBotRoutineTaskSessionAndHidesSenderActions() {
+        val items = listOf(
+            notice("b", 4.0).copy(botId = "id"), notice("b2", 3.5).copy(botId = "id"),
+            notice("r", 3.0).copy(routineId = "id"), notice("t", 2.0).copy(taskId = "id"), notice("s", 1.0),
+        )
+        val threads = applyAgentInboxList(AgentInboxStoreState(), "h", items).senderThreads()
+        assertEquals(listOf("bot", "routine", "task", "session"), threads.map { it.sender.kind.rawValue })
+        assertTrue(threads.none { it.supportsSenderActions })
+        assertEquals(1, threads.first().earlier.size)
+    }
+
+    @Test
+    fun archivedMessagesSessionsAndTasksAreHiddenConsistentlyAcrossThreadsAndTabDot() {
+        val archived = notice("archive").copy(
+            status = AgentInboxStatus.DONE, done = AgentInboxDone(AgentInboxAnswer.Archive, 1.0, label = "Archived"),
+        )
+        val keep = archived.copy(done = archived.done!!.copy(label = "Handled in session"))
+        assertFalse(keep.isArchivedInInbox)
+        val state = applyAgentInboxList(AgentInboxStoreState(), "h", listOf(
+            archived, notice("in-task").copy(taskId = "t"), notice("via-step").copy(sessionId = "step"),
+            notice("in-session").copy(sessionId = "closed"), notice("in-thread").copy(
+                sender = AgentInboxSender(AgentInboxSenderKind.SESSION, "closed"),
+            ),
+        ))
+        val visible: (HostedAgentInboxItem) -> Boolean = {
+            InboxArchiveState.isVisibleInInbox(
+                it, { _, id -> id == "closed" }, { _, id -> id == "t" }, { _, id -> if (id == "step") "t" else null },
+            )
+        }
+        assertTrue(state.senderThreads(visible).isEmpty())
+        assertEquals(InboxTabDot.NONE, state.tabDot(visible))
+    }
+
+    @Test
+    fun detailReadTrackerHandlesForegroundBackgroundNewMessagesAndMarkAsUnread() {
+        val initial = applyAgentInboxList(AgentInboxStoreState(), "h", listOf(notice("initial"))).senderThreads().single()
+        val next = initial.copy(latest = notice("next", 1000.0))
+        val tracker = InboxDetailReadTracker()
+        assertFalse(tracker.shouldAutoMarkSenderRead(initial, true, false))
+        assertFalse(tracker.shouldAutoMarkSenderRead(initial, false, true))
+        assertTrue(tracker.shouldAutoMarkSenderRead(initial, true, true))
+        assertFalse(tracker.shouldAutoMarkSenderRead(initial, true, true))
+        tracker.didMarkUnread(initial.scopedSender, initial.latest.id)
+        assertFalse(tracker.shouldAutoMarkSenderRead(initial, true, true))
+        assertFalse(tracker.shouldAutoMarkSenderRead(next, true, false))
+        assertTrue(tracker.shouldAutoMarkSenderRead(next, true, true))
+        assertFalse(tracker.shouldAutoMarkSenderRead(next, true, true))
+        tracker.reset()
+        assertTrue(tracker.shouldAutoMarkSenderRead(next, true, true))
+    }
+
+    @Test
+    fun optionSelectionScopesPerMessageAndHandOffPreservesChosenOption() {
+        val a = AgentInboxOption("a", "First")
+        val b = AgentInboxOption("b", "Second", recommended = true)
+        val item = notice("m", waiting = true).copy(options = listOf(a, b))
+        val choice = AgentInboxOptionSelection()
+        assertEquals(b, choice.activeOption(item))
+        choice.select("a", "m")
+        assertEquals(a, choice.activeOption(item))
+        assertEquals(AgentInboxAnswer.Response(option = "a"), AgentInboxHandOffSubmission.resolve(item, choice.activeOption(item)).answer)
+        assertNull(choice.activeOption(item.copy(status = AgentInboxStatus.DONE)))
+        choice.sync("another")
+        assertNull(choice.optionId)
+        assertEquals(b, choice.activeOption(item))
+        assertEquals(AgentInboxAnswer.Approve, AgentInboxHandOffSubmission.resolve(item, null).answer)
+    }
+
+    @Test
+    fun autoArchiveSummaryVisibility() {
+        val auto = notice("auto").copy(autoArchiveSummary = true, sessionArchived = true, notDone = "Follow up")
+        val state = applyAgentInboxList(AgentInboxStoreState(), "h", listOf(auto, notice("hide")))
+        val remaining = state.senderThreads { InboxArchiveState.isVisibleInInbox(it, { _, _ -> true }) }.single()
+        assertEquals("auto", remaining.latest.id)
+        assertEquals("Follow up", remaining.latest.notDone)
+    }
+
+    @Test
+    fun inboxAttachmentResolverPRDedupAndFactLinks() {
+        val url = "https://github.com/acme/shop/pull/"
+        val item = notice("report").copy(
+            autoArchiveSummary = true, sessionArchived = true,
+            finished = AgentInboxFinished(18, 540000.0, listOf(
+                AgentInboxPullRequest("${url}218", "acme/shop", 218, "open"),
+                AgentInboxPullRequest("${url}219", "acme/shop", 219, "merged"),
+            )),
+            link = AgentInboxLink("PR #218", "${url}218"),
+            facts = listOf(
+                AgentInboxFact("Pull request #218", "acme/shop"),
+                AgentInboxFact("PR #219", "", url = "${url}219"),
+                AgentInboxFact("Preview", "", url = "https://preview.example.com/login"),
+                AgentInboxFact("Changed 3 files", "+24 -9"), AgentInboxFact("Build ready", ""),
+            ),
+        )
+        val summary = SessionSummary(
+            id = "s", agentId = "codex", projectPath = "/repo", status = SessionStatus.READY, archivedAt = 100.0,
+            prs = listOf(SessionPullRequest("${url}218", "acme", "shop", 218, "merged")),
+        )
+        val rows = InboxAttachmentResolver.resolve(item, summary, true)
+        val prs = rows.filterIsInstance<ResolvedInboxAttachmentItem.PullRequest>()
+        assertEquals(listOf(218, 219), prs.map { it.pr.number })
+        assertTrue(prs.all { it.pr.isMerged })
+        assertEquals("preview.example.com", rows.filterIsInstance<ResolvedInboxAttachmentItem.Link>().single().subtitle)
+        val facts = rows.filterIsInstance<ResolvedInboxAttachmentItem.Fact>()
+        assertEquals(listOf("+24 -9", ""), facts.map { it.value })
+        assertTrue(facts.all { it.opensSession })
+        assertTrue(InboxArchiveState.isSessionArchived(summary, item))
+        assertFalse(InboxArchiveState.isSessionArchived(summary.copy(archivedAt = null), item))
+        assertTrue(InboxArchiveState.isSessionArchived(null, item))
+    }
+
+    @Test
+    fun legacyUnarchiveFallbackBoundaries() {
+        fun fallback(code: String, reason: String) = LegacyUnarchiveFallback.shouldFallback(HostRpcException(code, reason))
+        assertTrue(fallback("restricted", "This session is archived"))
+        assertTrue(fallback("invalid_params", "Unknown param: unarchive"))
+        assertFalse(fallback("restricted", "This session's project is archived"))
+        assertFalse(fallback("restricted", "此会话所属的项目已归档。"))
+        assertFalse(fallback("offline", "Computer is offline"))
     }
 }

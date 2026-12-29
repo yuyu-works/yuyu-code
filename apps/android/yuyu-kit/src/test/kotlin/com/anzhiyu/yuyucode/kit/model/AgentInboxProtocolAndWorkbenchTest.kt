@@ -426,16 +426,8 @@ class AgentInboxProtocolAndWorkbenchTest {
     }
 
     // ------------------------------------------------------------------------
-    // 5. 3-tier decision grouping, smart landing tab, Bot deliveries & day buckets
+    // 5. 3-tier decision grouping, Bot deliveries & day buckets
     // ------------------------------------------------------------------------
-
-    @Test
-    fun `resolveDefaultOverviewTab lands on REVIEW when open items exist and PANORAMA when empty`() {
-        assertEquals(OverviewTab.REVIEW, resolveDefaultOverviewTab(3))
-        assertEquals(OverviewTab.REVIEW, resolveDefaultOverviewTab(1))
-        assertEquals(OverviewTab.PANORAMA, resolveDefaultOverviewTab(0))
-        assertEquals(OverviewTab.PANORAMA, resolveDefaultOverviewTab(-1))
-    }
 
     @Test
     fun `3-tier decision grouping partitions blocking, delivery, and failure accurately`() {
