@@ -14880,17 +14880,22 @@ export class SessionManager {
       case 'backgroundRunning': {
         const changed = live.background !== effect.running
         const listedChanged = live.backgroundListed !== effect.listed
+        const unnamed = effect.unnamed === true
+        const unnamedChanged = live.backgroundUnnamed !== unnamed
         const silentChanged = live.backgroundSilent
         live.background = effect.running
         live.backgroundListed = effect.listed
-        live.backgroundUnnamed = effect.unnamed === true
+        live.backgroundUnnamed = unnamed
         live.backgroundSilent = false
         this.refreshRelease(live)
         if (!live.replaying) {
           this.showStillRunning(live)
           this.syncRunningSnapshot()
         }
-        if ((changed || listedChanged || silentChanged) && this.underBot(live.id)) {
+        if (
+          (changed || listedChanged || unnamedChanged || silentChanged) &&
+          this.underBot(live.id)
+        ) {
           this.touch(live.id)
         }
         if (changed && !effect.running && !live.replaying) {
