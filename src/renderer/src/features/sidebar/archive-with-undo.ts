@@ -37,24 +37,35 @@ export function archiveWithUndo(
 }
 
 /**
- * Archives the sessions, with their sub-sessions, and workflow tasks picked in Activity's Completed
- * section, confirmed first when anything of theirs runs. One toast undoes them all. Resolves to
+ * Archives picked sessions and workflow tasks, confirming first when any of them run.
+ * Activity includes their sub-sessions. Overview only archives the rows the user picked.
+ * One toast undoes the successful operations. Resolves to
  * whether every one archived, so a selection the user kept or that failed stays picked.
  */
 export async function archivePickedWithUndo(
   sessionIds: readonly string[],
   taskIds: readonly string[],
+  includeSubSessions = true,
+  selection?: {
+    keep: (kind: 'session' | 'task', id: string) => boolean
+    archived: (sessions: readonly string[], tasks: readonly string[]) => void
+  },
 ): Promise<boolean> {
-  let subSessions = true
+  let subSessions = includeSubSessions
   if (sessionIds.length > 0) {
     try {
-      const answer = await confirmArchive(sessionIds, true)
+      const answer = await confirmArchive(sessionIds, includeSubSessions)
       if (!answer) return false
-      subSessions = answer.subSessions
+      subSessions = includeSubSessions && answer.subSessions
     } catch (error) {
       toast(errorMessage(error))
       return false
     }
+  }
+  if (selection) {
+    sessionIds = sessionIds.filter((id) => selection.keep('session', id))
+    taskIds = taskIds.filter((id) => selection.keep('task', id))
+    if (!sessionIds.length && !taskIds.length) return false
   }
   const { byId } = useSessionsStore.getState()
   const before = sessionIds.flatMap((id) => (byId[id] ? [byId[id]] : []))
@@ -83,6 +94,7 @@ export async function archivePickedWithUndo(
   ]
   const failure = errors.length > 0 ? errorMessage(errors[0]) : null
   const done = sessions.length + tasks.done.length
+  selection?.archived(sessions, tasks.done)
   if (done === 0) {
     if (failure) toast(failure)
     return failure === null

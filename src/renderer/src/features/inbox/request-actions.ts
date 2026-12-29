@@ -18,6 +18,7 @@ import {
 
 export interface RequestUndoRecord {
   key: string
+  instance: string
   sessionId: string
   entryId: string | null
   isDecision: boolean
@@ -63,7 +64,12 @@ export async function undoRequest(record: RequestUndoRecord): Promise<boolean> {
         toast(t('inbox.requests.expired'))
         return false
       }
-      await host('decisions.undo', { sessionId, entryId })
+      await host('decisions.undo', {
+        sessionId,
+        entryId,
+        version: decision.version,
+        answeredAt: decision.answeredAt,
+      })
       clearOptimisticRequest(record.key)
       refreshSessionRequests(sessionId)
     } else {
@@ -78,7 +84,11 @@ export async function undoRequest(record: RequestUndoRecord): Promise<boolean> {
   }
 }
 
-export function useRequestPause(current: InboxRequestItem | null) {
+export function useRequestPause(
+  current: InboxRequestItem | null,
+  message?: { identity: string; title: string },
+  { pauseOnMount = false }: { pauseOnMount?: boolean } = {},
+) {
   const ref = useRef<HTMLDivElement>(null)
   const [pause] = useState(() => new AnswerPause())
   // A host may replace a permission in place without changing the inbox selection.
@@ -95,23 +105,34 @@ export function useRequestPause(current: InboxRequestItem | null) {
   const identity =
     current?.source === 'entry'
       ? JSON.stringify([current.sessionId, current.entryId, requestId, entry])
-      : current?.key
+      : (current?.key ?? message?.identity)
   const previous = useRef(identity)
-  useLayoutEffect(() => () => pause.end(), [pause])
+  useLayoutEffect(() => {
+    // A keyed detail pane remounts on selection, even when the next request is already loaded.
+    if (pauseOnMount) previous.current = undefined
+    return () => pause.end()
+  }, [pause, pauseOnMount])
   useLayoutEffect(() => {
     const changed = previous.current !== identity
     previous.current = identity
     const card = ref.current
-    if (!changed || !card || !current) return
+    if (!changed) return
+    if (!card || (!current && !message)) {
+      pause.end()
+      return
+    }
     if (containsActiveElement(card) && !hasAriaOverlay(card)) card.focus({ preventScroll: true })
     card.scrollTo(0, 0)
     pause.start(card)
-    pause.say([current.subtitleSession, current.title].filter(Boolean).join(' · '))
+    if (current) pause.say([current.subtitleSession, current.title].filter(Boolean).join(' · '))
+    else if (message) pause.say(message.title)
   })
   // Retry only reads the failed request. Keep the pause on its replacement answers.
   const handlers = pauseHandlers(
     (target) =>
-      current?.source !== 'loading' || !target.closest('[data-kettu-region="inbox-request-error"]'),
+      !target.closest('.k-oi-from') &&
+      (current?.source !== 'loading' ||
+        !target.closest('[data-kettu-region="inbox-request-error"]')),
     pause,
   )
   return { ref, pause, handlers }

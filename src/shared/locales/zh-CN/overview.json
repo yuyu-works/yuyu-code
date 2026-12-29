@@ -141,6 +141,8 @@
       "pastDecisions": "你定过的",
       "notePlaceholder": "补一句…",
       "stepNotePlaceholder": "补一句给「{{step}}」这一步…",
+      "rerunStep": "重跑这一步",
+      "confirmRerun": "会重跑这一步。再点一次确认。",
       "stepRetriggerPlaceholder": "给「{{step}}」补充要求并重跑…",
       "promptExpand": "展开",
       "promptCollapse": "收起"
@@ -164,6 +166,7 @@
       "keepGoing": "继续做"
     },
     "toast": {
+      "roundChanged": "「{{names}}」的轮次已变，已跳过。请核对后再操作。",
       "sent": "已发送",
       "partialStopFailed": "停下了 {{done}}/{{total}} 件，未成功：{{names}}",
       "stopFailed": "停止失败（{{names}}）：{{error}}"
@@ -319,6 +322,8 @@
       "stoppedAt": "停在第 {{done}} 步，共 {{total}} 步"
     },
     "requests": {
+      "workTarget": "工作电脑 {{computer}} · {{project}}",
+      "unknownWorkProject": "项目未知",
       "needYou_other": "{{count}} 件等你",
       "moreInInbox_other": "另外 {{count}} 件在收件箱",
       "dialogLabel": "等你处理",
@@ -347,6 +352,7 @@
       "openTask": "打开工作流",
       "openRoutine": "打开定时任务",
       "retryLoad": "重试",
+      "noteFailed": "已作答，备注没送到。可以单独重试。",
       "loadFailed": "暂时无法读取请求详情",
       "toolKind": {
         "execute": "运行命令",
@@ -357,8 +363,6 @@
         "search": "搜索",
         "other": "执行操作"
       },
-      "undoPrompt": "撤回我刚才的决定，先暂停，不要继续。",
-      "undoneToast": "已告知会话撤回",
       "allowSessionMode": "这个会话都允许（可能切换到完全访问）",
       "answered": "这件事已经有人处理了。",
       "expired": "这条请求已过期。",

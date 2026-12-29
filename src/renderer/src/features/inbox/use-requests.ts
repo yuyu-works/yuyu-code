@@ -9,6 +9,7 @@ import type { ThreadEntry, ThreadState } from '@shared/thread'
 import type { WorkflowSuggestion } from '@shared/workflow'
 import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { decisionReopen } from '@renderer/features/session/composer/card-draft-sync'
 import { errorMessage, host, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -43,6 +44,13 @@ export interface OptimisticAnsweredRequest {
   sessionId: string
   requestKey: string
   entryId: string | null
+  decisionVersion?: number
+}
+
+function coversEntry(receipt: OptimisticAnsweredRequest | undefined, entry: ThreadEntry) {
+  if (!receipt) return false
+  if (receipt.decisionVersion === undefined) return true
+  return entry.kind === 'decision' && entry.version === receipt.decisionVersion
 }
 
 interface InboxRequestsStore {
@@ -129,7 +137,9 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
       }
       const liveKeys = new Set<string>()
       for (const entry of bucket.entries) {
-        if (isEntryWaiting(entry)) liveKeys.add(`${sessionId}:${entry.id}`)
+        const key = `${sessionId}:${entry.id}`
+        if (isEntryWaiting(entry) && coversEntry(s.answeredOptimistic[key], entry))
+          liveKeys.add(key)
       }
       for (const suggestion of bucket.suggestions) {
         if (suggestion.purpose === 'start' && suggestion.answer.kind === 'waiting') {
@@ -349,6 +359,7 @@ export function markRequestAnsweredOptimistic(
   sessionId: string,
   requestKey: string,
   entryId: string | null,
+  decisionVersion?: number,
 ): void {
   const prevTimer = optimisticTimers.get(requestKey)
   if (prevTimer !== undefined) clearTimeout(prevTimer)
@@ -360,7 +371,7 @@ export function markRequestAnsweredOptimistic(
   useInboxRequestsStore.setState((s) => ({
     answeredOptimistic: {
       ...s.answeredOptimistic,
-      [requestKey]: { sessionId, requestKey, entryId },
+      [requestKey]: { sessionId, requestKey, entryId, decisionVersion },
     },
   }))
 }
@@ -401,6 +412,37 @@ export function clearOptimisticRequestsForSession(sessionId: string): void {
     }
     return changed ? { answeredOptimistic: next } : s
   })
+}
+
+// A summary can still count the old request while its replacement is already in the thread.
+export function useClearedInboxSessions(sessionsById: Readonly<Record<string, SessionSummary>>) {
+  const answers = useInboxRequestsStore((s) => s.answeredOptimistic)
+  const buckets = useInboxRequestsStore((s) => s.bySession)
+  const cleared = useMemo(
+    () => optimisticallyClearedSessions(answers, sessionsById, buckets),
+    [answers, sessionsById, buckets],
+  )
+  const stillWaiting = useThreadsStore(
+    useShallow((s) =>
+      [...cleared].filter((id) => {
+        const state = s.replicas[id]?.state
+        return (
+          state &&
+          waitingEntriesOfReplica(state).some(
+            (entry) =>
+              !isDismissed(entry, buckets[id]?.dismissed) &&
+              !coversEntry(answers[`${id}:${entry.id}`], entry),
+          )
+        )
+      }),
+    ),
+  )
+  return useMemo(() => {
+    if (!stillWaiting.length) return cleared
+    const result = new Set(cleared)
+    for (const id of stillWaiting) result.delete(id)
+    return result
+  }, [cleared, stillWaiting])
 }
 
 /**
@@ -513,9 +555,47 @@ export function requestHostOnline(hostId: string | null): boolean {
   return isHostOnline(host?.connection)
 }
 
+/** Row selection survives a replacement, but a submission and its note belong to one card. */
+export function requestInstance(item: InboxRequestItem): string {
+  if (item.source !== 'entry') return item.key
+  const { entry, sessionId, entryId } = item
+  const permission =
+    entry.kind === 'tool' || entry.kind === 'bot_work_request' ? entry.permission : null
+  const revision =
+    entry.kind === 'decision'
+      ? [entry.version, decisionReopen(entry)]
+      : [permission?.requestId, permission?.version]
+  return JSON.stringify(['req', item.hostId, sessionId, entryId, entry.kind, ...revision])
+}
+
+function requestSnapshot({ sessionId, entryId, entry }: InboxEntryItem) {
+  const bucket = useInboxRequestsStore.getState().bySession[sessionId]
+  const live =
+    useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId] ??
+    bucket?.entries.find((candidate) => candidate.id === entryId)
+  const matches =
+    live === entry ||
+    (live &&
+      (live.kind !== 'decision' ||
+        entry.kind !== 'decision' ||
+        decisionReopen(live) === decisionReopen(entry)) &&
+      JSON.stringify(live) === JSON.stringify(entry))
+  return { live, matches, dismissed: bucket?.dismissed }
+}
+
+/** A receipt can outlive its card. A normal transition to answered still owns its undo. */
+export function requestWasReplaced(item: InboxEntryItem): boolean {
+  const { live, matches } = requestSnapshot(item)
+  if (!live || matches) return false
+  if (live.kind === 'decision' && item.entry.kind === 'decision') {
+    return live.version !== item.entry.version || isEntryWaiting(live)
+  }
+  return isEntryWaiting(live)
+}
+
 /** The request actually shown, checked again at the moment of the click. */
 export function isCurrentRequest(item: InboxEntryItem): boolean {
-  const { sessionId, entryId, entry } = item
+  const { sessionId } = item
   const source = hostOfSession(item.summary)
   const summary = useSessionsStore.getState().byId[sessionId]
   if (!summary || summary.archivedAt != null || hostOfSession(summary) !== source) return false
@@ -525,16 +605,8 @@ export function isCurrentRequest(item: InboxEntryItem): boolean {
       return false
   }
   if (!requestHostOnline(source) || !requestHostOnline(item.hostId)) return false
-  const bucket = useInboxRequestsStore.getState().bySession[sessionId]
-  const live =
-    useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId] ??
-    bucket?.entries.find((candidate) => candidate.id === entryId)
-  return Boolean(
-    live &&
-    isEntryWaiting(live) &&
-    !isDismissed(live, bucket?.dismissed) &&
-    (live === entry || JSON.stringify(live) === JSON.stringify(entry)),
-  )
+  const { live, matches, dismissed } = requestSnapshot(item)
+  return Boolean(live && matches && isEntryWaiting(live) && !isDismissed(live, dismissed))
 }
 
 export function refreshSessionRequests(sessionId: string): void {
@@ -760,7 +832,7 @@ export function useInboxRequests(
             workSummary,
           )
           if (!item || seenKeys.has(item.key)) continue
-          if (item.key in answeredOptimistic) {
+          if (coversEntry(answeredOptimistic[item.key], liveEntry)) {
             seenKeys.add(item.key)
             skippedOptimisticForSession++
             continue
@@ -805,7 +877,7 @@ export function useInboxRequests(
           if (entry.kind === 'bot_work_request' && workSummary?.archivedAt != null) continue
           const item = entryToInboxItem(entry, summary, bucket?.askedAt[entry.id], workSummary)
           if (!item) continue
-          if (item.key in answeredOptimistic) {
+          if (coversEntry(answeredOptimistic[item.key], entry)) {
             seenKeys.add(item.key)
             skippedOptimisticForSession++
             continue

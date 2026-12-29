@@ -1,18 +1,30 @@
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook } from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { sessionKey } from '@shared/session-keys'
 import { onHost } from '@renderer/lib/host-paths'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
-import type { BotWorkRequestEntry, PermissionOption, ToolEntry } from '@shared/thread'
+import type {
+  BotWorkRequestEntry,
+  DecisionEntry,
+  PermissionOption,
+  ToolEntry,
+} from '@shared/thread'
+import * as notifications from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
-import { RequestCardBody } from '@renderer/features/inbox/request-card'
+import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { EntryRequestBody, RequestCardBody } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem, type InboxEntryItem } from '@renderer/features/inbox/requests-model'
-import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
+import * as notes from '@renderer/features/inbox/send-note'
+import { useInboxNote } from '@renderer/features/inbox/use-inbox-note'
+import { resetInboxRequestsStore, useInboxRequests } from '@renderer/features/inbox/use-requests'
+import OverviewPage from '@renderer/features/overview/overview-page'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { pickAllowOption } from '@renderer/features/swarm/use-swarm-approvals'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { relativePath } from '@renderer/lib/format'
+import { followRemoteHosts } from '@renderer/lib/host'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { BotWorkRequestEntry as BotWorkRequestCard } from '@renderer/features/session/entries/bot-work-request-entry'
 import { PermissionEntry } from '@renderer/features/session/entries/permission-card'
@@ -23,7 +35,7 @@ import {
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { useViewStore } from '@renderer/stores/view'
+import { openOverview, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 vi.mock('@renderer/features/session/entries/use-diff-stats', () => ({
@@ -51,6 +63,8 @@ interface RespondParams {
 }
 
 let answers: { requestId: string; optionId: string }[]
+const approvalRpc = vi.fn<(method: string, params: unknown) => Promise<unknown>>()
+let decisions: unknown[]
 let answerTargets: { hostId: string | null; sessionId: string | undefined }[]
 let skipped = 0
 const later = (ms: number) => {
@@ -81,6 +95,7 @@ function queryOne<T extends Element>(container: HTMLElement, selector: string): 
 
 function makeToolItem(overrides: {
   id?: string
+  requestId?: string
   toolKind?: ToolEntry['toolKind']
   title?: string
   rawInput?: string
@@ -103,7 +118,7 @@ function makeToolItem(overrides: {
     ...(overrides.rawInput !== undefined ? { rawInput: overrides.rawInput } : {}),
     ...(overrides.commandInput ? { commandInput: overrides.commandInput } : {}),
     permission: {
-      requestId: `req-${id}`,
+      requestId: overrides.requestId ?? `req-${id}`,
       options: overrides.options,
       ...(overrides.risk ? { risk: overrides.risk } : {}),
       ...(overrides.reason ? { reason: overrides.reason } : {}),
@@ -196,15 +211,27 @@ function expectSessionOnly(container: HTMLElement) {
 beforeEach(async () => {
   await applyLanguage('en')
   answers = []
+  approvalRpc.mockReset().mockImplementation(async (method) => {
+    if (method === 'decisions.answer') return { answeredAt: Date.now() }
+    return undefined
+  })
+  decisions = []
   skipped = 0
   const realNow = performance.now.bind(performance)
   vi.spyOn(performance, 'now').mockImplementation(() => realNow() + skipped)
   answerTargets = []
   const request = (method: string, params: RespondParams, hostId: string | null = null) => {
+    if (method === 'decisions.answer') {
+      decisions.push(params)
+      return approvalRpc(method, params)
+    }
+    if (['sessions.queue', 'sessions.steer', 'sessions.sendNow'].includes(method)) {
+      return approvalRpc(method, params)
+    }
     if (method !== 'permissions.respond') return new Promise(() => {})
     answerTargets.push({ hostId, sessionId: params.sessionId })
     answers.push({ requestId: params.requestId, optionId: params.optionId })
-    return Promise.resolve(undefined)
+    return approvalRpc(method, params)
   }
   Object.defineProperty(window, 'kettu', {
     configurable: true,
@@ -238,6 +265,271 @@ afterEach(() => {
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
 })
 
+function formatReplica(session: SessionSummary, version = 1) {
+  const entry: DecisionEntry = {
+    kind: 'decision',
+    id: 'format',
+    format: 1,
+    version,
+    title: 'Pick a format for ' + session.id,
+    context: 'Storage format',
+    options: ['Text', 'Binary'].map((id) => ({
+      id,
+      label: id,
+      summary: id,
+      // yuyu: Exercise the direct pick, without a next step to confirm.
+      then: '',
+      preview: { kind: 'html' as const, htmlBlob: id },
+    })),
+    compare: 'side',
+    blocking: true,
+    status: 'waiting',
+    answer: null,
+    fallbackMarkdown: 'Pick a format',
+    after: null,
+    at: Date.now(),
+  }
+  return { status: 'ready', state: { order: [entry.id], byId: { [entry.id]: entry }, session } }
+}
+
+it('keeps overview notes with the decision version shown when they were typed', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const session = useSessionsStore.getState().byId[SESSION]!
+  const show = (version: number) => {
+    useThreadsStore.setState({ replicas: { [SESSION]: formatReplica(session, version) } as never })
+  }
+  show(1)
+  useOverviewUiStore.getState().resetForTests()
+  onTestFinished(() => {
+    useOverviewUiStore.getState().resetForTests()
+    useInboxUiStore.setState(useInboxUiStore.getInitialState())
+  })
+  openOverview()
+  const { container } = render(
+    <TooltipProvider>
+      <OverviewPage />
+    </TooltipProvider>,
+  )
+  await settle()
+  fireEvent.click(container.querySelector(`[data-overview-row="session:${SESSION}"]`)!)
+  await settle()
+  const field = () => container.querySelector<HTMLInputElement>('.k-ov-say input')!
+  fireEvent.change(field(), { target: { value: 'First version' } })
+  act(() => show(2))
+  await settle()
+  expect(field().value).toBe('')
+  fireEvent.change(field(), { target: { value: '  Second version  ' } })
+  later(ANSWER_PAUSE_MS + 50)
+  fireEvent.click(queryOne<HTMLButtonElement>(container, '.k-ib-opt')!)
+  await settle()
+  expect(decisions).toMatchObject([{ version: 2, note: 'Second version' }])
+})
+
+it('pauses an already loaded decision when switching overview sessions', async () => {
+  const now = vi.mocked(performance.now).mockReturnValue(1000)
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const waiting = useSessionsStore.getState().byId[SESSION]!
+  const sessions = [waiting, { ...waiting, id: 'second', title: 'Second session' }]
+  useSessionsStore.getState().setAll(sessions)
+  useThreadsStore.setState({
+    replicas: Object.fromEntries(sessions.map((s) => [s.id, formatReplica(s)])) as never,
+  })
+  useOverviewUiStore.getState().resetForTests()
+  onTestFinished(() => useOverviewUiStore.getState().resetForTests())
+  openOverview()
+  const { container } = render(
+    <TooltipProvider>
+      <OverviewPage />
+    </TooltipProvider>,
+  )
+  await settle()
+  const select = async (id: string) => {
+    fireEvent.click(container.querySelector(`[data-overview-row="session:${id}"]`)!)
+    await settle()
+    expect(container.textContent).toContain('Pick a format for ' + id)
+  }
+  await select(SESSION)
+  now.mockReturnValue(2000)
+  await select('second')
+  const pick = queryOne<HTMLButtonElement>(container, '.k-ib-opt')!
+  pick.focus()
+  now.mockReturnValue(2000 + ANSWER_PAUSE_MS - 1)
+  fireEvent.keyDown(pick, { key: '1' })
+  fireEvent.click(pick)
+  await settle()
+  expect(decisions).toEqual([])
+  now.mockReturnValue(2000 + ANSWER_PAUSE_MS)
+  fireEvent.click(pick)
+  await settle()
+  expect(decisions).toEqual([
+    { sessionId: 'second', entryId: 'format', version: 1, optionId: 'Text', kind: 'pick' },
+  ])
+})
+
+describe('Inbox answers and notes', () => {
+  const options: PermissionOption[] = [
+    { id: 'once', name: 'Allow once', kind: 'allow_once' },
+    { id: 'deny', name: 'Deny', kind: 'reject_once' },
+  ]
+
+  function showApproval(requestId: string, choices = options) {
+    return makeToolItem({
+      id: 'read-export',
+      requestId,
+      toolKind: 'read',
+      title: 'Read /shared/accounts.csv',
+      options: choices,
+      risk: 'safe',
+    })
+  }
+
+  async function openWaitingInbox() {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    useSessionsStore.getState().setAll([useSessionsStore.getState().byId[SESSION]!])
+    useOverviewUiStore.getState().resetForTests()
+    onTestFinished(() => {
+      useOverviewUiStore.getState().resetForTests()
+      useInboxUiStore.setState(useInboxUiStore.getInitialState())
+    })
+    openOverview()
+    useOverviewUiStore.getState().setTab('inbox')
+    useInboxUiStore.getState().selectInboxItem('session:' + SESSION, {
+      showAllClear: false,
+      narrowOpen: true,
+    })
+    const { container } = render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    later(ANSWER_PAUSE_MS + 50)
+    return {
+      note: () => container.querySelector<HTMLInputElement>('.k-ib-reply__input')!,
+      answer: (label: string) => fireEvent.click(button(container, label)!),
+      pick: () => fireEvent.click(queryOne<HTMLButtonElement>(container, '.k-ib-opt')!),
+    }
+  }
+
+  it('allows a revised decision while the earlier version is still sending', async () => {
+    const first = Promise.withResolvers<{ answeredAt: number }>()
+    approvalRpc.mockReturnValueOnce(first.promise)
+    const show = (version: number) => {
+      const replica = formatReplica(useSessionsStore.getState().byId[SESSION]!, version)
+      useThreadsStore.setState({ replicas: { [SESSION]: replica } as never })
+    }
+    show(1)
+    const { pick } = await openWaitingInbox()
+    pick()
+    expect(decisions).toMatchObject([{ version: 1 }])
+    act(() => show(2))
+    await settle()
+    later(ANSWER_PAUSE_MS + 50)
+    pick()
+    await act(async () => first.resolve({ answeredAt: Date.now() }))
+    expect(decisions).toMatchObject([{ version: 1 }, { version: 2 }])
+  })
+
+  it('accepts a replacement approval and preserves the next note across late receipts', async () => {
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    approvalRpc.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    showApproval('first')
+    const { answer, note } = await openWaitingInbox()
+    answer('Allow once')
+    expect(answers).toEqual([{ requestId: 'first', optionId: 'once' }])
+    act(() => {
+      showApproval('second')
+    })
+    await settle()
+    later(ANSWER_PAUSE_MS + 50)
+    answer('Deny')
+    expect.soft(answers).toEqual([
+      { requestId: 'first', optionId: 'once' },
+      { requestId: 'second', optionId: 'deny' },
+    ])
+    act(() => {
+      showApproval('third')
+    })
+    await settle()
+    fireEvent.change(note(), { target: { value: 'Keep this note' } })
+    await act(async () => second.resolve())
+    await act(async () => first.resolve())
+    expect(note().value).toBe('Keep this note')
+    expect(useInboxUiStore.getState().allClearShown).toBe(false)
+  })
+
+  it.each([
+    ['Allow once', 'once', 'sessions.steer'],
+    ['Deny', 'deny', 'sessions.sendNow'],
+  ])('retries only the queued note after %s succeeds', async (label, optionId, method) => {
+    const toast = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+    approvalRpc
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ itemId: 'queued' })
+      .mockRejectedValueOnce(new Error('Disconnected'))
+    showApproval('with-note')
+    const { answer, note } = await openWaitingInbox()
+    fireEvent.change(note(), { target: { value: '  Try another folder  ' } })
+    answer(label)
+    await settle()
+    const queued = { sessionId: SESSION, itemId: 'queued' }
+    const content = [{ type: 'text', text: 'Try another folder' }]
+    expect(approvalRpc.mock.calls).toMatchObject([
+      ['permissions.respond', { requestId: 'with-note', optionId }],
+      ['sessions.queue', { sessionId: SESSION, content }],
+      [method, queued],
+    ])
+    const retry = toast.mock.calls.find(([, , opts]) => opts?.duration === Infinity)?.[1]
+    expect(retry).toBeDefined()
+    retry!.onClick(document.createElement('button'))
+    await settle()
+    expect(approvalRpc.mock.calls.slice(3)).toEqual([[method, queued]])
+  })
+
+  it('retains a native rejection note until the answer succeeds', async () => {
+    vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+    approvalRpc.mockRejectedValueOnce(new Error('Disconnected'))
+    const item = showApproval('reject-note', [options[0]!, { ...options[1]!, note: true }])
+    const { answer, note } = await openWaitingInbox()
+    const { result } = renderHook(() => useInboxNote(item.summary, item))
+    fireEvent.change(note(), { target: { value: '  Use the local copy  ' } })
+    answer('Deny')
+    await settle()
+    expect(note().value).toBe('  Use the local copy  ')
+    answer('Deny')
+    await settle()
+    const params = { requestId: 'reject-note', optionId: 'deny', note: 'Use the local copy' }
+    expect(approvalRpc.mock.calls).toMatchObject([
+      ['permissions.respond', params],
+      ['permissions.respond', params],
+    ])
+    expect(result.current.draft).toBe('')
+  })
+
+  it('preserves a new edit with identical text when a note receipt arrives', async () => {
+    const item = showApproval('rewrite')
+    const receipt = Promise.withResolvers<void>()
+    vi.spyOn(notes, 'sendInboxNote').mockReturnValue(receipt.promise)
+    const { result } = renderHook(() => useInboxNote(item.summary, item))
+    act(() => result.current.setDraft('Use the local copy'))
+    let pending!: Promise<void>
+    act(() => {
+      pending = result.current.send()
+    })
+    act(() => {
+      result.current.setDraft('')
+      result.current.setDraft('Use the local copy')
+    })
+    await act(async () => {
+      receipt.resolve()
+      await pending
+    })
+    expect(result.current.draft).toBe('Use the local copy')
+    act(() => result.current.setDraft(''))
+  })
+})
+
 describe('Overview and session permission cards expose unshown rawInput before Allow', () => {
   const stdOptions: PermissionOption[] = [
     { id: 'once', name: 'Allow once', kind: 'allow_once' },
@@ -265,6 +557,64 @@ describe('Overview and session permission cards expose unshown rawInput before A
     await settle()
     fireEvent.keyDown(document.body, { key: 'Enter', metaKey: true })
     expectSessionOnly(container)
+  })
+
+  it('shows the target in the original tool title under a generic inbox heading', async () => {
+    const item = makeToolItem({
+      toolKind: 'read',
+      title: 'Read /shared/accounts.csv',
+      options: stdOptions,
+      risk: 'safe',
+    })
+    const entry = item.entry as ToolEntry
+    entry.description = 'Inspect the export'
+    const { container } = render(
+      <TooltipProvider>
+        <EntryRequestBody
+          item={item}
+          ts={i18n.getFixedT('en', 'session')}
+          preferToolNameHeading
+          onAnswered={() => {}}
+          onEnlargeDecision={() => {}}
+          onClose={() => {}}
+        />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(button(container, 'Allow once')).toBeDefined()
+    expect(allText(container)).toContain('/shared/accounts.csv')
+  })
+
+  it('keeps approval notes separate when a new request reuses the entry', async () => {
+    const first = makeToolItem({ id: 'notes', rawInput: 'pwd', options: stdOptions })
+    const entry = first.entry as ToolEntry
+    const second: InboxEntryItem = {
+      ...first,
+      entry: { ...entry, permission: { ...entry.permission!, requestId: 'replacement' } },
+    }
+    const receipt = Promise.withResolvers<void>()
+    const send = vi.spyOn(notes, 'sendInboxNote').mockReturnValue(receipt.promise)
+    const view = renderHook((item: InboxEntryItem) => useInboxNote(item.summary, item), {
+      initialProps: first,
+    })
+    act(() => view.result.current.setDraft('Try the other folder'))
+    let pending!: Promise<void>
+    act(() => {
+      pending = view.result.current.send()
+    })
+    expect(send).toHaveBeenCalledTimes(1)
+    view.rerender(second)
+    expect.soft(view.result.current.draft).toBe('')
+    expect.soft(view.result.current.sending).toBe(false)
+    act(() => view.result.current.setDraft('Try the other folder'))
+    await act(async () => {
+      receipt.resolve()
+      await pending
+    })
+    expect.soft(view.result.current.draft).toBe('Try the other folder')
+    act(() => view.result.current.setDraft(''))
+    view.rerender(first)
+    expect(view.result.current.draft).toBe('')
   })
 
   it('discloses every hidden path before granting and permits immediate denial', async () => {
@@ -942,6 +1292,24 @@ describe('Bot work request omitted edit changes notice', () => {
     await settle()
     expect(inbox.workSummary?.id).toBe(work.id)
     expectSessionOnly(container)
+  })
+
+  it('opens work on this computer forwarded by a remote Bot under its name for us', async () => {
+    followRemoteHosts((id) => id === 'studio' || id === 'build')
+    onTestFinished(() => followRemoteHosts(() => true))
+    const item = seedWorkRequest({ id: 'work-here', workHostId: 'us-on-studio' }, 'studio')
+    const sessions = [item.summary]
+    const { result } = renderHook(() => useInboxRequests('en', sessions))
+    await settle()
+    const inbox = result.current.find((request) => request.key === item.key)
+    if (inbox?.source !== 'entry') throw new Error('Missing forwarded request')
+    expect(inbox.workSummary?.id).toBe(WORK_SESSION)
+    expect(inbox.sessionId).toBe(sessionKey('studio', SESSION))
+    const { container } = renderBlocking(inbox)
+    await settle()
+    expectSessionOnly(container)
+    expect(inbox.hostId).toBeNull()
+    expect(inbox.agentHostId).toBeNull()
   })
 
   it('stays on the approval forwarded by A when B has no confirmed work summary', async () => {

@@ -21,6 +21,7 @@ import { hostReachable, unreachableText } from '@shared/host-reach'
 import type { ComputerUseView } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import { HostError } from '../errors'
+import type { Handlers } from '../rpc'
 import type { LogFn } from '../storage'
 import type { ComputerUse } from './service'
 import { ComputerToolError, extractComputerHost } from './tools'
@@ -41,6 +42,81 @@ export interface ComputerToolsRouterDeps {
   /** Publishes an outgoing remote-target hold so the calling host registers global stop shortcut. */
   held?(hold: ComputerHold | null): void
   log: LogFn
+}
+
+/** Incoming calls from a paired computer use the local window or the screen bridge directly. */
+export function remoteComputerHandlers(
+  deps: Pick<ComputerToolsRouterDeps, 'local' | 'bridge' | 'localHostName'>,
+): Pick<Handlers, 'computer.remoteCall' | 'computer.remoteControl'> {
+  return {
+    'computer.remoteCall': async ({ caller, tool, input }, { device }) => {
+      if (!device) {
+        throw new HostError(
+          'forbidden',
+          'computer.remoteCall is only available to paired computers.',
+        )
+      }
+      if (isComputerScreenToolName(tool)) {
+        const answer = await deps.bridge({
+          kind: 'remote_desktop_agent_call',
+          deviceId: device.id,
+          caller,
+          tool,
+          input,
+        })
+        if (!answer.ok) {
+          return {
+            content: [{ type: 'text' as const, text: answer.message }],
+            structuredContent: {
+              code: answer.code === 'conflict' ? 'busy' : 'unavailable',
+              message: answer.message,
+            },
+            isError: true,
+            hold: null,
+          }
+        }
+        return answer.data as RemoteComputerCallResult
+      }
+      if (!deps.local) {
+        const message = `Computer use is not available on “${deps.localHostName()}”: it runs only in the ${PRODUCT_NAME} desktop app.`
+        return {
+          content: [{ type: 'text' as const, text: message }],
+          structuredContent: { code: 'unavailable', message },
+          isError: true,
+          hold: null,
+        }
+      }
+      return deps.local.callRemote(device.id, caller, tool, input)
+    },
+    'computer.remoteControl': async ({ sourceSessionId, action }, { device }) => {
+      if (!device) {
+        throw new HostError(
+          'forbidden',
+          'computer.remoteControl is only available to paired computers.',
+        )
+      }
+      const windowHold = deps.local?.controlRemote(device.id, sourceSessionId, action) ?? null
+      const screenAnswer = await deps
+        .bridge({
+          kind: 'remote_desktop_agent_control',
+          deviceId: device.id,
+          sourceSessionId,
+          action,
+        })
+        .catch((error: unknown) => {
+          if (!windowHold) throw error
+          return null
+        })
+      if (!windowHold && screenAnswer && !screenAnswer.ok) {
+        throw new HostError('internal', screenAnswer.message)
+      }
+      const screenHold =
+        screenAnswer?.ok && typeof screenAnswer.data === 'object' && screenAnswer.data !== null
+          ? ((screenAnswer.data as { hold?: RemoteComputerHoldSnapshot | null }).hold ?? null)
+          : null
+      return { hold: windowHold ?? screenHold }
+    },
+  }
 }
 
 interface ActiveRemoteHold {

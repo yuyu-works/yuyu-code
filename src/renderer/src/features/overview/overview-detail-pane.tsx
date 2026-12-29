@@ -67,7 +67,10 @@ import { useOutputs } from '@renderer/features/sidebar/use-outputs'
 import { archiveTask, updateTask } from '@renderer/features/tasks/actions'
 import { latestRound } from '@renderer/features/tasks/model'
 import { StepNeedCards } from '@renderer/features/tasks/needs'
-import { errorMessage, host, hostAt, sessionHost, taskHost } from '@renderer/lib/host'
+import { removeStepAttachment } from '@renderer/features/tasks/step-attachments'
+import { retriggerStepWithDraft } from '@renderer/features/tasks/retrigger-step'
+import { StepDraftAttachments } from '@renderer/features/tasks/step-draft'
+import { errorMessage, host, sessionHost, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { useNow } from '@renderer/lib/use-now'
@@ -81,6 +84,7 @@ import { openArtifact, openRoutine, openSession, openTask } from '@renderer/stor
 import { useHostName } from '@renderer/stores/window-host'
 import { OverviewFlowGraph } from './overview-flow-graph'
 import type { OverviewWorkItem } from './overview-model'
+import { canReadOverview, useOverviewForeground } from './use-overview-foreground'
 
 const UNDO_DURATION_MS = 4_000
 
@@ -166,7 +170,9 @@ export function OverviewDetailPane({
 
   useEffect(() => () => clearUndo(), [clearUndo])
 
+  const lastSubmitted = useRef<string | null>(null)
   const recordAnswered = useCallback((record: RequestUndoRecord) => {
+    if (lastSubmitted.current !== record.instance) return
     if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current)
     setLastAnswered(record)
     undoTimerRef.current = setTimeout(() => {
@@ -185,9 +191,9 @@ export function OverviewDetailPane({
   // Lazily mark unread item as read once when opened in the detail pane.
   // Guarded by a per-mount ref so a failed RPC never re-triggers in a loop.
   const markedReadRef = useRef(false)
+  const inForeground = useOverviewForeground()
   useEffect(() => {
-    if (markedReadRef.current) return
-    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
+    if (markedReadRef.current || !inForeground || !canReadOverview()) return
     markedReadRef.current = true
     if (item.kind === 'flow' && item.activityTask?.task.unread) {
       void updateTask(item.id, { unread: false }).catch(() => {})
@@ -201,6 +207,7 @@ export function OverviewDetailPane({
       void useAgentInboxStore.getState().markRead(item.inboxSender.latest.id, false)
     }
   }, [
+    inForeground,
     item.key,
     item.kind,
     item.id,
@@ -233,12 +240,6 @@ export function OverviewDetailPane({
     item.kind === 'chat' || item.kind === 'bot'
       ? (item.activitySession?.node.summary ?? item.idleNode?.summary ?? null)
       : null
-  const {
-    draft: replyText,
-    setDraft: setReplyText,
-    sending,
-    send: handleSendNote,
-  } = useInboxNote(sessionSummary)
   const outputs = useOutputs(sessionSummary)
   const replica = useThreadsStore((s) =>
     sessionSummary ? s.replicas[sessionSummary.id] : undefined,
@@ -273,7 +274,20 @@ export function OverviewDetailPane({
     return requests.filter((req) => req.source !== 'task' && ids.has(req.sessionId))
   }, [item.kind, item.id, item.subsessions, item.routine, requests])
 
-  const { ref: requestRef, pause, handlers } = useRequestPause(matchingRequests[0] ?? null)
+  const primary = matchingRequests[0]
+  const noteRequest = primary?.source === 'entry' ? primary : undefined
+  const {
+    draft: replyText,
+    setDraft: setReplyText,
+    sending,
+    send: handleSendNote,
+  } = useInboxNote(noteRequest?.summary ?? sessionSummary, noteRequest)
+
+  const {
+    ref: requestRef,
+    pause,
+    handlers,
+  } = useRequestPause(matchingRequests[0] ?? null, undefined, { pauseOnMount: true })
 
   // Extract first user prompt and past decisions from live replica when available.
   const threadExtracts = useMemo(() => {
@@ -461,6 +475,7 @@ export function OverviewDetailPane({
             taskView={taskView}
             loading={taskLoading}
             activeStepId={activeStepId}
+            manualStep={selectedStepId === activeStepId}
             hostId={item.hostId}
             ended={item.ended}
             onSelectStep={onSelectStep}
@@ -489,8 +504,13 @@ export function OverviewDetailPane({
               key={matchingRequests[0]!.key}
               item={matchingRequests[0]!}
               ts={ts}
+              onSending={(sending, instance) => {
+                if (sending) lastSubmitted.current = instance
+              }}
               onAnswered={recordAnswered}
-              onAnswerFailed={(key) => setLastAnswered((prev) => (prev?.key === key ? null : prev))}
+              onAnswerFailed={(key) =>
+                setLastAnswered((prev) => (prev?.instance === key ? null : prev))
+              }
               onEnlargeDecision={(sessionId, entryId) => openDecisionCompare(sessionId, entryId)}
               onClose={onClose}
             />
@@ -978,6 +998,7 @@ function WorkflowDetailSection({
   taskView,
   loading,
   activeStepId,
+  manualStep,
   hostId,
   ended,
   onSelectStep,
@@ -986,6 +1007,7 @@ function WorkflowDetailSection({
   taskView: TaskView | undefined
   loading: boolean
   activeStepId: string | null
+  manualStep: boolean
   hostId: string | null
   ended: boolean
   onSelectStep: (stepId: string) => void
@@ -1058,13 +1080,14 @@ function WorkflowDetailSection({
         </div>
       )}
 
-      {taskView && inspectedStep && stepHasNeed && (
-        <div className="k-ov-flow-needs">
+      {taskView && inspectedStep && (
+        <div className="k-ov-flow-needs" hidden={!stepHasNeed}>
           <StepNeedCards
             view={taskView}
             stepId={inspectedStep.id}
+            pauseOnShow={manualStep && inspectedStep.id === activeStepId ? 'changes' : true}
             inlineDocumentPreview
-            onOpenArtifact={(artifactId) => openArtifact(artifactId)}
+            onOpenArtifact={openArtifact}
           />
         </div>
       )}
@@ -1206,6 +1229,12 @@ function WorkflowStepComposer({
   const draft = useTasksStore((s) =>
     activeStepId ? getTaskStepDraft(s.stepDrafts, task.id, activeStepId) : EMPTY_TASK_STEP_DRAFT,
   )
+  const queueDrafts = useRef(new Set<string>())
+  useEffect(() => {
+    if (!activeStepId) return
+    if (!draft.text.trim()) queueDrafts.current.delete(activeStepId)
+    else if (sendMode === 'queue') queueDrafts.current.add(activeStepId)
+  }, [activeStepId, draft.text, sendMode])
   const off = away || !view || !stepDef
   const canSend = !off && !sending && canSubmitTaskStepDraft(sendMode, draft)
 
@@ -1236,6 +1265,13 @@ function WorkflowStepComposer({
       targetStepId,
     )
     if (!canSubmitTaskStepDraft(targetSendMode, liveDraft)) return
+    if (
+      targetSendMode === 'retrigger' &&
+      (queueDrafts.current.delete(targetStepId) || sendMode === 'queue')
+    ) {
+      toast(t('overview.detail.confirmRerun'), undefined, { tone: 'warning' })
+      return
+    }
     const trimmed = sentText.trim()
     setSending(true)
     try {
@@ -1264,29 +1300,14 @@ function WorkflowStepComposer({
         clearSent()
         toast(t('overview.toast.sent'))
       } else {
-        const clearSent = () =>
-          useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
-            mode: 'all',
-            onlyIfTextEquals: sentText,
-            onlyIfTextVersion: sentTextVersion,
-          })
-        await sendOnce({
-          place: 'task-retrigger',
-          hostId: targetHostId,
-          scope: targetTaskId,
-          sent: [targetStepId, trimmed, []],
-          send: (requestId) =>
-            useTasksStore.getState().request(targetHostId, () =>
-              hostAt(targetHostId, 'tasks.retriggerStep', {
-                taskId: targetTaskId,
-                stepId: targetStepId,
-                ...(trimmed ? { text: trimmed } : {}),
-                requestId,
-              }),
-            ),
-          onArrived: clearSent,
-        })
-        clearSent()
+        const sent = await retriggerStepWithDraft(
+          targetHostId,
+          targetTaskId,
+          targetStepId,
+          liveDraft,
+          sentTextVersion,
+        )
+        if (!sent) return
         toast(t('tasks:workbench.retriggerSuccess', { step: stepLabel }), undefined, {
           tone: 'success',
         })
@@ -1299,42 +1320,63 @@ function WorkflowStepComposer({
   }
 
   return (
-    <div className="k-ov-say" data-testid="overview-flow-composer">
-      <input
-        type="text"
-        value={draft.text}
-        disabled={off || sending}
-        placeholder={placeholder}
-        aria-label={placeholder}
-        dir="auto"
-        onChange={(e) => {
-          if (!activeStepId) return
-          useTasksStore.getState().setStepDraftText(task.id, activeStepId, e.target.value)
-        }}
-        onBlur={() => ime.reset()}
-        onCompositionStart={() => ime.onCompositionStart()}
-        onCompositionEnd={() => ime.onCompositionEnd()}
-        onKeyDown={(e) => {
-          if (shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) && canSend) {
-            e.preventDefault()
-            void handleSend()
-          }
-        }}
-      />
-      {canStop && (
-        <button type="button" className="k-ov-stop-btn" onClick={onRequestStop}>
-          {t('overview.actions.stop')}
-        </button>
+    <div className="flex min-w-0 flex-col gap-1.5" data-testid="overview-flow-composer">
+      {draft.error && (
+        <p role="alert" className="text-xs text-danger">
+          {draft.error}
+        </p>
       )}
-      <button
-        type="button"
-        className="k-ov-send-btn"
-        disabled={!canSend}
-        aria-label={t('inbox.reply.send')}
-        onClick={() => void handleSend()}
-      >
-        <Icon icon={ArrowUp02Icon} size={15} stroke={2.2} />
-      </button>
+      {sendMode === 'retrigger' && activeStepId && (
+        <StepDraftAttachments
+          attachments={draft.attachments}
+          sending={sending}
+          onRemove={(item) => {
+            void removeStepAttachment(item, { hostId: targetHostId })
+            useTasksStore.getState().removeStepDraftAttachment(task.id, activeStepId, item.id)
+          }}
+        />
+      )}
+      <div className="k-ov-say">
+        <input
+          type="text"
+          value={draft.text}
+          disabled={off || sending}
+          placeholder={placeholder}
+          aria-label={placeholder}
+          dir="auto"
+          onChange={(e) => {
+            if (!activeStepId) return
+            useTasksStore.getState().setStepDraftText(task.id, activeStepId, e.target.value)
+          }}
+          onBlur={() => ime.reset()}
+          onCompositionStart={() => ime.onCompositionStart()}
+          onCompositionEnd={() => ime.onCompositionEnd()}
+          onKeyDown={(e) => {
+            if (shouldSubmitOnEnterKeyDown(e, { imeGuard: ime }) && canSend) {
+              e.preventDefault()
+              void handleSend()
+            }
+          }}
+        />
+        {canStop && (
+          <button type="button" className="k-ov-stop-btn" onClick={onRequestStop}>
+            {t('overview.actions.stop')}
+          </button>
+        )}
+        <button
+          type="button"
+          className="k-ov-send-btn k-ov-send-btn--step"
+          disabled={!canSend}
+          title={
+            sendMode === 'queue'
+              ? t('tasks:workbench.sendToStepHint', { step: stepLabel })
+              : t('tasks:workbench.retriggerHint', { step: stepLabel })
+          }
+          onClick={() => void handleSend()}
+        >
+          {sendMode === 'queue' ? t('tasks:workbench.sendToStep') : t('overview.detail.rerunStep')}
+        </button>
+      </div>
     </div>
   )
 }

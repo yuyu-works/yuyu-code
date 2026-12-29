@@ -7,6 +7,25 @@ const HOUR_MS = 60 * 60_000
 
 export type InboxLaterPresetId = 'oneHour' | 'tonight' | 'tomorrowMorning' | 'nextMonday'
 
+type InboxLaterLabelKey =
+  | 'inbox.later.oneHour'
+  | 'inbox.later.tonight'
+  | 'inbox.later.tomorrowMorning'
+  | 'inbox.later.nextMonday'
+
+export function laterPresetLabelKey(id: InboxLaterPresetId): InboxLaterLabelKey {
+  switch (id) {
+    case 'oneHour':
+      return 'inbox.later.oneHour'
+    case 'tonight':
+      return 'inbox.later.tonight'
+    case 'tomorrowMorning':
+      return 'inbox.later.tomorrowMorning'
+    case 'nextMonday':
+      return 'inbox.later.nextMonday'
+  }
+}
+
 export interface InboxLaterPreset {
   id: InboxLaterPresetId
   at: number

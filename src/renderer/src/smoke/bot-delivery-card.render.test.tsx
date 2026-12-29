@@ -3,7 +3,7 @@
 // - A historical PR number does not mean the pull request is still open
 // - No-rule deliveries (`rule: null`, no PR) keep all three actions
 
-import { cleanup, fireEvent, render, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotDelivery } from '@shared/bot-delivery'
 import type { BotRequest, BotView } from '@shared/bots'
@@ -134,10 +134,12 @@ function mountDeliveryCard(request: BotRequest, home: string | null = null, live
 
 // yuyu: both quiet and waiting controls live inside the protected card.
 function cardActions(request: BotRequest, waiting = false) {
-  mountDeliveryCard(request)
+  const view = mountDeliveryCard(request)
+  if (!waiting) expect(view.container.querySelector('[data-attn]')).toBeNull()
   const card = queryProtectedEntryControl(`entry-${request.id}`, '.ks-botcard')
-  expect(card?.hasAttribute('data-attn')).toBe(waiting)
-  return within(card!)
+  if (!card) throw new Error(`Missing protected delivery card for ${request.id}`)
+  expect(card.hasAttribute('data-attn')).toBe(waiting)
+  return within(card)
 }
 
 const STUCK_WITH_PR: BotDelivery = {
@@ -342,10 +344,13 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
       passedAt: 2_500,
     }
     delete reworked.passedInChat
-    const work = cardActions(makeRequest('r-reworked', 'delivered', reworked))
-    expect(work.queryByRole('button', { name: /Merge into main/i })).toBeNull()
-    expect(work.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
-    expect(work.queryByRole('button', { name: /Discard/i })).toBeNull()
-    expect(work.getByText(/Continued in chat/i)).toBeTruthy()
+    const reworkedCard = cardActions(makeRequest('r-reworked', 'delivered', reworked))
+    expect(screen.queryByRole('button', { name: /Merge into main/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Discard/i })).toBeNull()
+    expect(reworkedCard.queryByRole('button', { name: /Merge into main/i })).toBeNull()
+    expect(reworkedCard.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(reworkedCard.queryByRole('button', { name: /Discard/i })).toBeNull()
+    expect(reworkedCard.getByText(/Continued in chat/i)).toBeTruthy()
   })
 })

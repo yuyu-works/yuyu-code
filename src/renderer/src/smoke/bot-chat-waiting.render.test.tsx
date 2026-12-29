@@ -1,4 +1,4 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   AgentsApi,
@@ -25,6 +25,7 @@ import { entryToInboxItem, isEntryWaiting } from '@renderer/features/inbox/reque
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useRevealStore } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { resetSuggestionsStore } from '@renderer/stores/workflow-suggestions'
@@ -469,6 +470,28 @@ describe('ChatWaitingRow', () => {
       'Should we notify the release channel?',
     )
     expect(view.container.querySelector('.kbp-it__d')?.textContent).toBe('Release thread')
+
+    const { chatShown } = useBotsStore.getState()
+    const { target } = useRevealStore.getState()
+    try {
+      act(() => {
+        useBotsStore.getState().showChat(BOT_ID, 'other')
+        useRevealStore.setState({ target: null })
+      })
+      fireEvent.click(view.container.querySelector('.kbp-ask__acts button')!)
+      expect(useBotsStore.getState().chatShown[BOT_ID]).toBe('main')
+      const shown = { sessionId: SESSION_ID, entryId: 'direct-q-1' }
+      expect(useRevealStore.getState().target).toMatchObject(shown)
+
+      act(() => useRevealStore.setState({ target: null }))
+      fireEvent.keyDown(view.container.querySelector('.kbp-ask')!, { key: 'Enter' })
+      expect(useRevealStore.getState().target).toMatchObject(shown)
+    } finally {
+      act(() => {
+        useBotsStore.setState({ chatShown })
+        useRevealStore.setState({ target })
+      })
+    }
   })
 
   it('falls back to the chat title while loading, offline, or when reading fails', async () => {

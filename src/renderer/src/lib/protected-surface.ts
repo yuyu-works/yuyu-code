@@ -441,7 +441,10 @@ export function notifyProtectedSurfaceReveal(): void {
  * Returns the scroll anchor for `entryId` when its elevated protected surface is currently hidden
  * (e.g. `hideTopLayer` after scrolling out of view), or null when visible or not tracked.
  */
-export function findHiddenProtectedEntry(entryId: string, target?: HTMLElement): HTMLElement | null {
+export function findHiddenProtectedEntry(
+  entryId: string,
+  target?: HTMLElement,
+): HTMLElement | null {
   const escaped = CSS.escape(entryId)
   const entrySelector = `[data-entry-id="${escaped}"]`
   for (const surface of registeredSurfaces) {

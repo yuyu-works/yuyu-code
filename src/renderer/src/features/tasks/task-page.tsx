@@ -6,11 +6,8 @@ import {
   ArrowDown01Icon,
   ArrowUp02Icon,
   Attachment01Icon,
-  Cancel01Icon,
-  File01Icon,
   FlowIcon,
   GitBranchIcon,
-  Image01Icon,
   RefreshIcon,
   StopIcon,
 } from '@hugeicons/core-free-icons'
@@ -75,7 +72,7 @@ import { TITLE_FIELD, TITLE_NAME } from '@renderer/features/shell/title-name'
 import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { BAR_TITLE } from '@renderer/features/shell/top-bar-layout'
 import { useRenaming } from '@renderer/features/sidebar/use-renaming'
-import { host, hostAt, sessionHost, taskHost } from '@renderer/lib/host'
+import { host, sessionHost, taskHost } from '@renderer/lib/host'
 import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
@@ -93,9 +90,10 @@ import {
 } from '@renderer/stores/view'
 import { KeptWorktreesCard } from './kept-worktrees'
 import { Flowchart } from './flowchart'
+import { retriggerStepWithDraft } from './retrigger-step'
+import { StepDraftAttachments } from './step-draft'
 import { latestRound, needKey, progressText, stepTitle, workflowTitle } from './model'
 import {
-  ensureStepAttachmentsUploaded,
   readStepAttachments,
   removeStepAttachment,
   type StepAttachmentDraft,
@@ -901,54 +899,14 @@ function StepActionComposer({
         })
         clearSent()
       } else {
-        const currentDrafts = liveDraft.attachments
-        const submittedAttachmentIds = new Set(currentDrafts.map((item) => item.id))
-        let readyAttachments: StepAttachmentDraft['attachment'][] = []
-        if (currentDrafts.length > 0) {
-          const prepared = await ensureStepAttachmentsUploaded(currentDrafts, {
-            hostId: targetHostId,
-          })
-          if (useTasksStore.getState().summaries[targetTaskId]) {
-            useTasksStore
-              .getState()
-              .mergeStepDraftAttachments(targetTaskId, targetStepId, prepared.drafts)
-          }
-          if (!prepared.ok) {
-            if (useTasksStore.getState().summaries[targetTaskId]) {
-              useTasksStore.getState().setStepDraftError(targetTaskId, targetStepId, prepared.error)
-            }
-            return
-          }
-          readyAttachments = prepared.attachments
-        }
-        const clearSent = () =>
-          useTasksStore.getState().clearStepDraft(targetTaskId, targetStepId, {
-            mode: 'all',
-            onlyIfTextEquals: sentText,
-            onlyIfTextVersion: sentTextVersion,
-            onlyAttachmentIds: submittedAttachmentIds,
-          })
-        await sendOnce({
-          place: 'task-retrigger',
-          hostId: targetHostId,
-          scope: targetTaskId,
-          sent: [targetStepId, trimmed, readyAttachments],
-          send: (requestId) =>
-            useTasksStore.getState().request(targetHostId, () =>
-              hostAt(targetHostId, 'tasks.retriggerStep', {
-                taskId: targetTaskId,
-                stepId: targetStepId,
-                ...(trimmed ? { text: trimmed } : {}),
-                ...(readyAttachments.length > 0 ? { attachments: readyAttachments } : {}),
-                requestId,
-              }),
-            ),
-          onArrived: () => {
-            clearSent()
-            forgetError()
-          },
-        })
-        clearSent()
+        const sent = await retriggerStepWithDraft(
+          targetHostId,
+          targetTaskId,
+          targetStepId,
+          liveDraft,
+          sentTextVersion,
+        )
+        if (!sent) return
         toast(t('workbench.retriggerSuccess', { step: targetStepLabel }), undefined, {
           tone: 'success',
         })
@@ -978,44 +936,11 @@ function StepActionComposer({
           {error}
         </p>
       )}
-      {attachments.length > 0 && (
-        <div className="flex flex-wrap gap-1.5 px-1">
-          {attachments.map((item) => (
-            <span
-              key={item.id}
-              title={item.error}
-              className={cn(
-                'inline-flex max-w-full items-center gap-1 rounded-md px-2 py-0.5 text-[calc(11px*var(--ui-scale))]',
-                item.error
-                  ? 'border border-danger/40 bg-(--danger-tint) text-danger'
-                  : 'bg-subtle text-primary',
-              )}
-            >
-              <Glyph
-                icon={
-                  item.error
-                    ? Alert02Icon
-                    : item.attachment.kind === 'image'
-                      ? Image01Icon
-                      : File01Icon
-                }
-                size={11}
-                className={cn('shrink-0', item.error ? 'text-danger' : 'text-secondary')}
-              />
-              <span className="max-w-36 truncate">{item.attachment.name}</span>
-              <button
-                type="button"
-                aria-label={tc('attachments.remove', { name: item.attachment.name })}
-                disabled={sending}
-                onClick={() => handleRemoveAttachment(item)}
-                className="text-tertiary hover:text-danger disabled:opacity-45"
-              >
-                <Glyph icon={Cancel01Icon} size={10} />
-              </button>
-            </span>
-          ))}
-        </div>
-      )}
+      <StepDraftAttachments
+        attachments={attachments}
+        sending={sending}
+        onRemove={handleRemoveAttachment}
+      />
       <div data-kettu-region="composer" className="kettu-composer">
         <ThemeRegionBackground region="composer" />
         <input

@@ -174,7 +174,10 @@ describe('Inbox hand-off receipts', () => {
     expect(useAgentInboxStore.getState().hosts[item.id]).toBeUndefined()
   })
 
-  it('does not retry a legacy answer after another reply during restore', async () => {
+  it.each([
+    ['another reply', answered],
+    ['a replacement question', { ...item, title: 'Another question', updatedAt: 2 }],
+  ] as const)('does not retry a legacy answer after %s during restore', async (_, replacement) => {
     const store = useAgentInboxStore.getState()
     store.receive({ item: { ...item, sessionArchived: true } }, null)
     let attempts = 0
@@ -186,7 +189,7 @@ describe('Inbox hand-off receipts', () => {
         )
       }
       if (method === 'sessions.unarchive') {
-        store.receive({ item: answered }, null)
+        store.receive({ item: replacement }, null)
         return Promise.resolve()
       }
       return undefined
@@ -195,6 +198,28 @@ describe('Inbox hand-off receipts', () => {
       code: 'unavailable',
     })
     expect(attempts).toBe(1)
+    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(replacement)
+  })
+
+  it('accepts the retry receipt when restoring only refreshed the archive flag', async () => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item: { ...item, sessionArchived: true } }, null)
+    let attempts = 0
+    restoreKettu = installRequestInterceptor((method) => {
+      if (method === 'agentInbox.answer') {
+        if (++attempts === 2) return Promise.resolve({ item: answered })
+        return Promise.reject(
+          Object.assign(new Error('Session no longer available'), { code: 'unavailable' }),
+        )
+      }
+      if (method === 'sessions.unarchive') {
+        store.receive({ item: { ...item, updatedAt: 2, sessionArchived: false } }, null)
+        return Promise.resolve()
+      }
+      return undefined
+    })
+    await store.answer(item.id, { text: 'Their answer' })
+    expect(attempts).toBe(2)
     expect(useAgentInboxStore.getState().byId[item.id]).toEqual(answered)
   })
 

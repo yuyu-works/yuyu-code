@@ -6,12 +6,13 @@
 
 import '@renderer/features/inbox/inbox.css'
 import './overview.css'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   Archive03Icon,
   ArrowDown01Icon,
   CheckmarkCircle02Icon,
   Folder01Icon,
+  InboxIcon,
   StopCircleIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
@@ -31,6 +32,7 @@ import { useInboxSenders } from '@renderer/features/inbox/senders-model'
 import { useInboxRequests } from '@renderer/features/inbox/use-requests'
 import { useNarrowWindow } from '@renderer/features/shell/narrow'
 import { TopBar } from '@renderer/features/shell/top-bar'
+import { HostCardSlot } from '@renderer/features/slots/card-slot'
 import { archivePickedWithUndo } from '@renderer/features/sidebar/archive-with-undo'
 import { DeleteSessionDialog } from '@renderer/features/sidebar/session-menu'
 import { DeleteTasksDialog } from '@renderer/features/tasks/delete-task-dialog'
@@ -39,6 +41,7 @@ import { rowGlide } from '@renderer/lib/row-glide'
 import { useNow } from '@renderer/lib/use-now'
 import { OverviewAwayCard } from './overview-away-card'
 import { OverviewDetailPane } from './overview-detail-pane'
+import { sameOverviewRound } from './overview-round'
 import { useOverviewInboxModel } from './overview-inbox-model'
 import { OverviewInboxView } from './overview-inbox-view'
 import {
@@ -150,14 +153,29 @@ export default function OverviewPage() {
     return out
   }, [model.groups, foldedProjects, kind, idleExpanded, model.idleSessions])
 
-  const pickedItems = useMemo(
-    () =>
-      pickedKeys
-        .map((key) => model.byKey.get(key))
-        .filter((item): item is OverviewWorkItem => item !== undefined),
-    [pickedKeys, model.byKey],
-  )
+  // Filtering or folding after Select all must not leave hidden targets in the batch.
+  const pickedItems = useMemo(() => {
+    const picked = new Set(pickedKeys)
+    return selectableItems.filter((item) => picked.has(item.key))
+  }, [pickedKeys, selectableItems])
+  useEffect(() => {
+    if (!archivingBatch && pickedItems.length !== pickedKeys.length) {
+      setPicked(pickedItems.map((item) => item.key))
+    }
+  }, [archivingBatch, pickedItems, pickedKeys.length, setPicked])
   const pickedStoppable = useMemo(() => pickedItems.filter((item) => item.canStop), [pickedItems])
+  const visiblePicks = useRef(new Set<string>())
+  useLayoutEffect(() => {
+    visiblePicks.current = new Set(pickedItems.map((item) => item.key))
+  }, [pickedItems])
+  const clearSucceeded = (keys: readonly string[]) => {
+    const ui = useOverviewUiStore.getState()
+    if (!ui.pickMode || !keys.length) return
+    const succeeded = new Set(keys)
+    const remaining = ui.pickedKeys.filter((key) => !succeeded.has(key))
+    if (remaining.length) ui.setPicked(remaining)
+    else ui.exitPickMode()
+  }
   const pickedArchivable = useMemo(
     () => pickedItems.filter((item) => item.canArchive),
     [pickedItems],
@@ -243,8 +261,30 @@ export default function OverviewPage() {
         .filter((item) => item.kind !== 'flow')
         .map((item) => item.id)
       const taskIds = pickedArchivable.filter((item) => item.kind === 'flow').map((item) => item.id)
-      const allOk = await archivePickedWithUndo(sessionIds, taskIds)
-      if (allOk) exitPickMode()
+      // Child sessions in the detail list are not selectable rows.
+      const shown = new Map(pickedArchivable.map((item) => [item.key, item]))
+      const changed: string[] = []
+      await archivePickedWithUndo(sessionIds, taskIds, false, {
+        keep: (kind, id) => {
+          const item = shown.get(`${kind}:${id}`)
+          if (!item || !visiblePicks.current.has(item.key)) return false
+          if (sameOverviewRound(item)) return true
+          changed.push(item.title)
+          return false
+        },
+        archived: (sessions, tasks) =>
+          clearSucceeded([
+            ...sessions.map((id) => `session:${id}`),
+            ...tasks.map((id) => `task:${id}`),
+          ]),
+      })
+      if (changed.length) {
+        toast(
+          t('overview.toast.roundChanged', { names: changed.join(t('overview.away.sep')) }),
+          undefined,
+          { tone: 'warning' },
+        )
+      }
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
     } finally {
@@ -298,6 +338,14 @@ export default function OverviewPage() {
 
   const showQuietEmpty =
     model.groups.length === 0 && !(kind === 'chat' && model.idleSessions.length > 0)
+  const unread = Math.max(inboxModel.totalUnreadNewsCount, inboxBadge.unread)
+  const waiting = inboxModel.totalWaitingCount
+  const inboxHint =
+    waiting > 0
+      ? t('badge.waiting', { count: waiting })
+      : unread > 0
+        ? t('badge.unread', { count: unread })
+        : null
 
   return (
     <div className="k-ov-page" data-kettu-region="overview" data-narrow={narrow ? '' : undefined}>
@@ -319,7 +367,7 @@ export default function OverviewPage() {
                   <span>{t('overview.tabs.inbox')}</span>
                   {inboxModel.totalWaitingCount > 0 ? (
                     <span className="k-ov-seg__pill">{inboxModel.totalWaitingCount}</span>
-                  ) : inboxModel.totalUnreadNewsCount > 0 || inboxBadge.unread > 0 ? (
+                  ) : unread > 0 ? (
                     <i className="k-ov-dot" aria-label={t('inbox.status.unread')} />
                   ) : null}
                 </span>
@@ -474,10 +522,14 @@ export default function OverviewPage() {
                 {showQuietEmpty ? (
                   <div className="k-ov-empty" data-kettu-region="overview-empty">
                     <span className="k-ov-empty__icon" aria-hidden="true">
-                      <Icon icon={CheckmarkCircle02Icon} size={20} stroke={1.8} />
+                      <Icon
+                        icon={inboxHint ? InboxIcon : CheckmarkCircle02Icon}
+                        size={20}
+                        stroke={1.8}
+                      />
                     </span>
-                    <b>{t('overview.empty.title')}</b>
-                    <p>{t('overview.empty.body')}</p>
+                    <b>{inboxHint ? t('overview.tabs.inbox') : t('overview.empty.title')}</b>
+                    <p>{inboxHint ?? t('overview.empty.body')}</p>
                     {model.quietProjectsCount > 0 && (
                       <small>
                         {t('overview.quietProjects', { count: model.quietProjectsCount })}
@@ -600,6 +652,11 @@ export default function OverviewPage() {
                     )}
                   </>
                 )}
+                <HostCardSlot
+                  slot="overview.card"
+                  hosts={model.shownHostIds}
+                  card="mt-3 rounded-xl bg-(--ov-fill)"
+                />
               </div>
             </div>
           )}
@@ -671,9 +728,8 @@ export default function OverviewPage() {
         targets={stopTargets ?? []}
         open={stopTargets !== null && stopTargets.length > 0}
         onOpenChange={(open) => !open && setStopTargets(null)}
-        onSettled={() => {
-          if (pickMode) exitPickMode()
-        }}
+        isPicked={pickMode ? (key) => visiblePicks.current.has(key) : undefined}
+        onSettled={pickMode ? clearSucceeded : undefined}
       />
 
       {deleteTarget && deleteTarget.kind === 'flow' && deleteTarget.activityTask && (

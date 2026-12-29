@@ -1389,15 +1389,23 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
       retryDelay: () => 10,
     })
 
-    link.start()
-    await expect.poll(() => link.state.kind, { timeout: 5_000 }).toBe('connected')
-    expect(dials).toBe(2)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      link.start()
+      await vi.advanceTimersByTimeAsync(40 + 9)
+      expect(dials).toBe(1)
+      await vi.advanceTimersByTimeAsync(1)
+      // Let the real handshake finish without advancing the retry's 40 ms deadline.
+      await expect.poll(() => link.state.kind, { timeout: 5_000, interval: 0 }).toBe('connected')
+      expect(dials).toBe(2)
 
-    // Resolving the timed-out first dial late must close its transport immediately.
-    resolveLate(lateTransport)
-    await tick()
-    expect(lateClosed).toBe(1)
-    link.stop()
+      // Resolving the timed-out first dial late must close its transport immediately.
+      resolveLate(lateTransport)
+      await tick()
+      expect(lateClosed).toBe(1)
+    } finally {
+      link.stop()
+    }
   })
 
   it('keeps a foreground dial but supersedes stale attempts on network or route changes', async () => {

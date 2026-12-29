@@ -17,16 +17,19 @@ import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host, taskHost } from '@renderer/lib/host'
 import { useTasksStore } from '@renderer/stores/tasks'
 import type { OverviewWorkItem } from './overview-model'
+import { sameOverviewRound } from './overview-round'
 
 export function OverviewStopDialog({
   targets,
   open,
   onOpenChange,
+  isPicked,
   onSettled,
 }: {
   targets: readonly OverviewWorkItem[]
   open: boolean
   onOpenChange: (open: boolean) => void
+  isPicked?: (key: string) => boolean
   onSettled?: (succeededKeys: readonly string[]) => void
 }) {
   const { t } = useTranslation(['overview', 'common'])
@@ -56,10 +59,16 @@ export function OverviewStopDialog({
     if (busy || targets.length === 0) return
     setBusy(true)
     const succeeded: string[] = []
+    const changed: string[] = []
     const failed: { title: string; reason: string }[] = []
 
     await Promise.all(
       targets.map(async (item) => {
+        if (isPicked && !isPicked(item.key)) return
+        if (!sameOverviewRound(item)) {
+          changed.push(item.title)
+          return
+        }
         try {
           if (item.kind === 'flow') {
             await useTasksStore
@@ -79,11 +88,18 @@ export function OverviewStopDialog({
     onOpenChange(false)
     onSettled?.(succeeded)
 
+    if (changed.length) {
+      toast(
+        t('overview.toast.roundChanged', { names: changed.join(t('overview.away.sep')) }),
+        undefined,
+        { tone: 'warning' },
+      )
+    }
     if (failed.length > 0 && succeeded.length > 0) {
       toast(
         t('overview.toast.partialStopFailed', {
           done: succeeded.length,
-          total: targets.length,
+          total: succeeded.length + failed.length,
           names: failed.map((f) => f.title).join(t('overview.away.sep')),
         }),
         undefined,

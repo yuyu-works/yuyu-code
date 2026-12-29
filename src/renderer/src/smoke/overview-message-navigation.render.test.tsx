@@ -16,12 +16,19 @@ import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import * as narrow from '@renderer/features/shell/narrow'
 import * as bridge from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { setHostWindowHidden } from '@renderer/lib/page-visibility'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import * as sessions from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openOverview, openUsage, useViewStore } from '@renderer/stores/view'
+import {
+  closeSettings,
+  openOverview,
+  openSettings,
+  openUsage,
+  useViewStore,
+} from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 function summary(id: string, createdAt: number): AgentInboxItem {
@@ -204,11 +211,209 @@ it('returns to the list after the last reminder and reads new messages only in d
   const back = container.querySelector('.k-oi-from > button')
   if (back === null) throw new Error('Missing back button')
   fireEvent.click(back)
+  expect(container.querySelector('.k-oi-from')).toBeNull()
   await advance()
   expect(mark).not.toHaveBeenCalled()
   select()
   await advance()
   expect(mark).toHaveBeenCalledExactlyOnceWith(item.id, false)
+})
+
+it('drops clicks and Enter when a new hand-off replaces the visible message', async () => {
+  const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+  const initial: AgentInboxItem = {
+    ...summary('a', 3),
+    kind: 'hand_off',
+    renderKind: 'question',
+    autoArchiveSummary: undefined,
+    sessionArchived: false,
+  }
+  useAgentInboxStore.setState({ byId: { a: initial }, hosts: { a: null } })
+  expect(openInboxItem('a', null, initial.sessionId)).toBe(true)
+  const container = await renderOverview(1200)
+  const done = () => container.querySelector('[data-kettu-region="inbox-dock"] [data-kind="main"]')!
+  act(() => {
+    useAgentInboxStore.setState({ byId: { a: { ...initial, title: 'Replacement question' } } })
+  })
+  expect(container.querySelector('.k-ib-read__title')?.textContent).toBe('Replacement question')
+  expect(fireEvent.keyDown(done(), { key: 'Enter' })).toBe(false)
+  fireEvent.pointerDown(done())
+  now.mockReturnValue(1700)
+  fireEvent.click(done(), { detail: 1 })
+  expect(useInboxUiStore.getState().undoBanner).toBeNull()
+  fireEvent.click(done())
+  expect(useInboxUiStore.getState().undoBanner).not.toBeNull()
+})
+
+it('keeps the other choice while a partial Inbox answer is retried and acknowledged', async () => {
+  vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
+  const card: AgentInboxItem = {
+    ...summary('a', 3),
+    autoArchiveSummary: undefined,
+    sessionArchived: false,
+    kind: 'hand_off',
+    renderKind: 'question',
+    items: [
+      { id: 'one', title: 'First', choices: [{ id: 'left', title: 'Left' }] },
+      { id: 'two', title: 'Second', choices: [{ id: 'right', title: 'Right' }] },
+    ],
+  }
+  useAgentInboxStore.setState({ byId: { a: card }, hosts: { a: null } })
+  expect(openInboxItem('a', null, card.sessionId)).toBe(true)
+  const container = await renderOverview(1200)
+  const partial: AgentInboxItem = {
+    ...card,
+    items: [
+      card.items![0]!,
+      { ...card.items![1]!, answered: { choiceId: 'right', label: 'Right', at: 10 } },
+    ],
+    updatedAt: 10,
+  }
+  const answer = vi
+    .spyOn(useAgentInboxStore.getState(), 'answer')
+    .mockRejectedValueOnce(new Error('Offline'))
+    .mockImplementationOnce(async () => {
+      useAgentInboxStore.setState({ byId: { a: partial } })
+      return partial
+    })
+    .mockResolvedValueOnce({ ...partial, status: 'done' })
+  const pick = (name: string) => screen.getByRole('radio', { name })
+  const send = () => screen.getByRole('button', { name: 'Send 1 now' })
+  const flush = () => act(async () => inboxUndoQueue.flushNow())
+  const note = () => container.querySelector<HTMLInputElement>('.k-ib-reply__input')!
+  fireEvent.click(pick('Right'))
+  fireEvent.change(note(), { target: { value: 'Second note' } })
+  fireEvent.click(send())
+  await flush()
+  expect(pick('Right').getAttribute('aria-checked')).toBe('true')
+  expect(note().value).toBe('Second note')
+  fireEvent.click(send())
+  fireEvent.click(pick('Left'))
+  fireEvent.change(note(), { target: { value: 'First note' } })
+  expect(screen.getByRole('button', { name: 'Send answers' }).hasAttribute('disabled')).toBe(true)
+  await flush()
+  expect(answer.mock.calls.slice(0, 2)).toEqual([
+    ['a', { items: [{ itemId: 'two', choiceId: 'right' }], text: 'Second note' }],
+    ['a', { items: [{ itemId: 'two', choiceId: 'right' }], text: 'Second note' }],
+  ])
+  expect(container.querySelectorAll('[data-locked]')).toHaveLength(1)
+  expect(pick('Left').getAttribute('aria-checked')).toBe('true')
+  fireEvent.click(screen.getByRole('button', { name: 'Send answers' }))
+  await flush()
+  expect(answer).toHaveBeenLastCalledWith('a', {
+    items: [{ itemId: 'one', choiceId: 'left' }],
+    text: 'First note',
+  })
+})
+
+it('keeps reply text with its run when a host reuses a message id', async () => {
+  const initial: AgentInboxItem = {
+    ...summary('a', 3),
+    kind: 'failed',
+    autoArchiveSummary: undefined,
+    sessionArchived: false,
+    turnId: 'first',
+    context: 'First attempt',
+  }
+  useAgentInboxStore.setState({ byId: { a: initial }, hosts: { a: null } })
+  expect(openInboxItem('a', null, initial.sessionId)).toBe(true)
+  const container = await renderOverview(1200)
+  const input = () => container.querySelector<HTMLInputElement>('.k-ib-reply__input')!
+  const show = (item: AgentInboxItem) =>
+    act(() => useAgentInboxStore.setState({ byId: { a: item } }))
+  fireEvent.change(input(), { target: { value: 'Review the first failure' } })
+  show({ ...initial, unread: true, updatedAt: 9 })
+  expect(input().value).toBe('Review the first failure')
+  show({ ...initial, turnId: 'second', times: 2 })
+  expect(input().value).toBe('')
+  fireEvent.change(input(), { target: { value: 'Try again' } })
+  show({ ...initial, turnId: undefined, context: 'A different failure' })
+  expect(input().value).toBe('')
+  show(initial)
+  expect(input().value).toBe('Review the first failure')
+})
+
+it('reads a message once after an uninterrupted view in front', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const item = { ...summary('a', 3), unread: true }
+  useAgentInboxStore.setState({ byId: { a: item }, hosts: { a: null } })
+  const mark = vi.spyOn(useAgentInboxStore.getState(), 'markRead').mockImplementation(async () => {
+    // A failed host write restores the unread flag.
+    useAgentInboxStore.setState({ byId: { a: { ...item, unread: false } } })
+    await Promise.resolve()
+    useAgentInboxStore.setState({ byId: { a: { ...item } } })
+  })
+  const readSession = vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
+  expect(openInboxItem('a', null, item.sessionId)).toBe(true)
+  await renderOverview(1200)
+  vi.useFakeTimers()
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+  const setFocus = (value: boolean) => {
+    focus.mockReturnValue(value)
+    fireEvent(window, new Event(value ? 'focus' : 'blur'))
+  }
+  await advance(650)
+  setFocus(true)
+  await advance(350)
+  setFocus(false)
+  await advance(650)
+  setFocus(true)
+  visibility.mockReturnValue('hidden')
+  fireEvent(document, new Event('visibilitychange'))
+  await advance(650)
+  expect(mark).not.toHaveBeenCalled()
+  visibility.mockReturnValue('visible')
+  fireEvent(document, new Event('visibilitychange'))
+  await advance(350)
+  act(() => openSettings())
+  await advance(650)
+  expect(mark).not.toHaveBeenCalled()
+  expect(readSession).not.toHaveBeenCalled()
+
+  act(() => closeSettings())
+  await advance(599)
+  // Focus may already be lost when the timer runs, before blur reaches the component.
+  focus.mockReturnValue(false)
+  await advance(1)
+  expect(mark).not.toHaveBeenCalled()
+  setFocus(false)
+  setFocus(true)
+  await advance(600)
+  await advance(1800)
+  expect(mark).toHaveBeenCalledExactlyOnceWith(item.id, false)
+  expect(readSession).toHaveBeenCalledExactlyOnceWith(item.sessionId, false)
+})
+
+it('waits for the work detail to be in front before marking its report read', async () => {
+  seedStores()
+  await settle()
+  const session = sessions.useSessionsStore.getState().byId.finished!
+  sessions.useSessionsStore.getState().setAll([session])
+  const item = { ...summary('a', 3), sessionId: session.id, unread: true, sessionArchived: false }
+  useAgentInboxStore.setState({ byId: { a: item }, hosts: { a: null } })
+  const mark = vi.spyOn(useAgentInboxStore.getState(), 'markRead').mockResolvedValue(undefined)
+  const readSession = vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  openOverview()
+  useOverviewUiStore.getState().setTab('overview')
+  useOverviewUiStore.getState().selectItem('session:finished')
+  setHostWindowHidden(true)
+  try {
+    const container = await renderOverview(1200)
+    expect(container.querySelector('[data-kettu-region="overview-detail"]')).toBeTruthy()
+    expect(mark).not.toHaveBeenCalled()
+    expect(readSession).not.toHaveBeenCalled()
+    act(() => setHostWindowHidden(false))
+    expect(mark).toHaveBeenCalledExactlyOnceWith(item.id, false)
+    expect(readSession).toHaveBeenCalledExactlyOnceWith(session.id, false)
+  } finally {
+    act(() => setHostWindowHidden(false))
+  }
 })
 
 it('keeps a newly opened summary when the previous archive finishes late', async () => {
@@ -226,10 +431,24 @@ it('keeps a newly opened summary when the previous archive finishes late', async
   act(() => {
     expect(openInboxItem('c', null, 'session-c')).toBe(true)
   })
+  expect(container.querySelector('.k-ib-mine__status')).toBeNull()
+  const second = Promise.withResolvers<AgentInboxItem>()
+  const answer = vi.spyOn(useAgentInboxStore.getState(), 'answer').mockReturnValue(second.promise)
+  vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
+  const input = container.querySelector('.k-ib-reply__input')
+  const send = container.querySelector('.k-ib-reply__send')
+  if (!input || !send) throw new Error('Missing reply controls')
+  fireEvent.change(input, { target: { value: 'Continue' } })
+  fireEvent.click(send)
+  fireEvent.click(send)
+  expect(answer).toHaveBeenCalledExactlyOnceWith('c', { text: 'Continue' }, undefined)
+
   await act(async () => {
     pending.resolve({ ...summary('a', 3), status: 'done' })
   })
-  expect(container.querySelector('.k-ib-mine__status')).toBeNull()
+  await act(async () => {
+    second.resolve({ ...summary('c', 1), status: 'done' })
+  })
   expect(container.querySelector('.k-ib-read__title')?.textContent).toBe('Summary c')
 })
 

@@ -1,5 +1,10 @@
 import type { ExpiryItem } from '@shared/subscription-expiry'
-import { requestMessage, requestParts, requestText, workRequestAttention } from '../agent-host/attention'
+import {
+  requestMessage,
+  requestParts,
+  requestText,
+  workRequestAttention,
+} from '../agent-host/attention'
 import { expiryMessage } from '../agent-host/subscription-notices'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostActivitySnapshot } from '@shared/host-control'
@@ -117,31 +122,36 @@ describe('Notifier reminders', () => {
       send: (job) => jobs.push(job),
       mergeMs: 10,
     })
-    const [title, body, request, , meta] = workRequestAttention({
-      id: 'card',
-      kind: 'bot_work_request',
-      workSessionId: 'work',
-      workSessionTitle: 'Check',
-      workAgentId: 'codex',
-      workHostId: 'studio',
-      workHostName: 'Studio',
-      workProjectPath: '/app',
-      toolTitle: 'Run',
-      toolKind: 'execute',
-      locations: [],
-      rawInput: 'pwd',
-      commandInput: JSON.stringify({ command: 'pwd', cwd: '/app/sub' }),
-      permission: {
-        requestId: 'forwarded',
-        options: [
-          { id: 'once', name: 'Allow', kind: 'allow_once' },
-          { id: 'no', name: 'Deny', kind: 'reject_once' },
-        ],
+    const [title, body, request, , meta] = workRequestAttention(
+      {
+        id: 'card',
+        kind: 'bot_work_request',
+        workSessionId: 'work',
+        workSessionTitle: 'Check',
+        workAgentId: 'codex',
+        workHostId: 'studio',
+        workHostName: 'Studio',
+        workProjectPath: '/app',
+        toolTitle: 'Run',
+        toolKind: 'execute',
+        locations: [],
+        rawInput: 'pwd',
+        commandInput: JSON.stringify({ command: 'pwd', cwd: '/app/sub' }),
+        permission: {
+          requestId: 'forwarded',
+          options: [
+            { id: 'once', name: 'Allow', kind: 'allow_once' },
+            { id: 'no', name: 'Deny', kind: 'reject_once' },
+          ],
+        },
+        permissionResult: null,
+        after: null,
       },
-      permissionResult: null,
-      after: null,
-    }, 'Main')
-    notifier.attention(parseAttention({ kind: 'permission', sessionId: 'chat', title, body, request, ...meta })!)
+      'Main',
+    )
+    notifier.attention(
+      parseAttention({ kind: 'permission', sessionId: 'chat', title, body, request, ...meta })!,
+    )
     notifier.setWaiting({ chat: ['forwarded'] })
     vi.advanceTimersByTime(100)
     expect(jobs.find((job) => job.type === 'alert')).toMatchObject({

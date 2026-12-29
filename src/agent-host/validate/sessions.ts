@@ -35,6 +35,7 @@ import {
   isRecord,
   sessionId,
   PATH_CHARS,
+  optionalCardVersion,
   optionalString,
 } from './fields'
 import { asker } from './marketplace'
@@ -300,6 +301,7 @@ export function permissionResponseParams(params: unknown): HostParams<'permissio
     return {
       ...base,
       optionId: string(o, 'optionId', ID_CHARS),
+      ...optionalCardVersion(o),
       ...(o.note === undefined ? {} : { note: noteText(o.note) }),
     }
   }

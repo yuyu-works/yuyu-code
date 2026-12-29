@@ -19,19 +19,18 @@ export class WorkSlots {
   constructor(private readonly host: WorkSlotHost) {}
 
   /** A routine can keep its ledger row open between turns without occupying a slot. */
-  running(request: BotRequest): boolean {
-    if (!holdsBotSlot(request)) return false
-    return !(
+  waitingForChildren(request: BotRequest): boolean {
+    return (
       request.source.kind === 'routine' &&
       !request.parentRequestId &&
-      request.sessionId &&
+      !!request.sessionId &&
       this.host.routineWaitingForChildren(request.sessionId)
     )
   }
 
   holds(request: BotRequest): boolean {
     return (
-      this.running(request) ||
+      (holdsBotSlot(request) && !this.waitingForChildren(request)) ||
       this.host.launching.has(request.id) ||
       this.host.reserved.has(request.id)
     )

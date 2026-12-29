@@ -61,7 +61,7 @@ const fill = (label: string, value: string) => fireEvent.change(field(label), { 
 const away = () => go(() => openRoutines({ toList: true }))
 const press = (name: string) => go(() => fireEvent.click(screen.getByRole('button', { name })))
 
-beforeEach(async () => {
+beforeEach(() => {
   applyLanguage('en')
   seedStores()
   dropFormDrafts()
@@ -73,9 +73,14 @@ beforeEach(async () => {
     },
   }))
   guard = mountGuard()
+})
+
+// The first render loads the workbench's lazy pages. Exercise it inside each render test.
+async function mountWorkbench(): Promise<void> {
   render(<Root />, guard.rootOptions)
   await settle()
-})
+  guard.expectNoCrash('initial workbench')
+}
 
 afterEach(async () => {
   if (getUnsavedGuardSnapshot().pending) await act(() => answerUnsavedGuard('discard'))
@@ -102,6 +107,7 @@ function prefill(name: string): BotPrefillDraft {
 
 describe('New Bot', () => {
   it('keeps its fields for Back and for opening it again', async () => {
+    await mountWorkbench()
     await go(() => openBotEditor(null))
     fill('Name', 'Draft Check')
     fill('Role', 'Checks drafts. Every day.')
@@ -115,6 +121,7 @@ describe('New Bot', () => {
   })
 
   it('starts empty after Cancel', async () => {
+    await mountWorkbench()
     await go(() => openBotEditor(null))
     fill('Name', 'Draft Check')
     await press('Cancel')
@@ -123,6 +130,7 @@ describe('New Bot', () => {
   })
 
   it('starts empty after the Bot is made, and keeps a failed one', async () => {
+    await mountWorkbench()
     const made = useBotsStore.getState().byId['release-bot']!
     const create = vi.fn().mockRejectedValueOnce(new Error('no')).mockResolvedValueOnce(made)
     useBotsStore.setState({ create })
@@ -139,6 +147,7 @@ describe('New Bot', () => {
   })
 
   it('shows a draft only on the computer it was written for', async () => {
+    await mountWorkbench()
     await go(() => openBotEditor(null, { hostId: STUDIO }))
     fill('Name', 'On Studio')
     await go(() => openBotEditor(null, { hostId: BUILD }))
@@ -154,6 +163,7 @@ describe('New Bot', () => {
   })
 
   it('takes what an entry brings over a draft, and leaves the plain draft alone', async () => {
+    await mountWorkbench()
     await go(() => openBotEditor(null))
     fill('Name', 'Plain')
     await go(() => openBotEditor(null, { prefill: prefill('Brought') }))
@@ -170,6 +180,7 @@ describe('New Bot', () => {
   })
 
   it('keeps a newer New Bot draft and notifies with Open when a delayed create resolves (#11397)', async () => {
+    await mountWorkbench()
     const firstBot = {
       ...useBotsStore.getState().byId['release-bot']!,
       id: 'bot-first',
@@ -211,6 +222,7 @@ describe('New Bot', () => {
   })
 
   it('clears the stale Bot draft and stays on the current page when user navigated away (#11397)', async () => {
+    await mountWorkbench()
     const firstBot = {
       ...useBotsStore.getState().byId['release-bot']!,
       id: 'bot-away',
@@ -242,6 +254,7 @@ describe('New Bot', () => {
   })
 
   it('preserves in-place edits made while Bot creation is pending and lets the second submit create a new Bot (#11397)', async () => {
+    await mountWorkbench()
     const firstBot = {
       ...useBotsStore.getState().byId['release-bot']!,
       id: 'bot-one',
@@ -281,6 +294,7 @@ describe('New Bot', () => {
   })
 
   it('still runs avatar failure recovery and group filing when a delayed Bot create finishes after navigation (#11397)', async () => {
+    await mountWorkbench()
     const firstBot = {
       ...useBotsStore.getState().byId['release-bot']!,
       id: 'bot-followup',
@@ -334,6 +348,7 @@ describe('New Bot', () => {
 
 describe('New routine', () => {
   it('keeps its fields when New routine is pressed again, until Cancel', async () => {
+    await mountWorkbench()
     await go(() => openRoutine(null))
     fill('Routine name', 'Nightly')
     await away()
@@ -345,6 +360,7 @@ describe('New routine', () => {
   })
 
   it('takes an example anew each time it is chosen', async () => {
+    await mountWorkbench()
     act(() => useRoutinesStore.setState({ byId: {}, order: [] }))
     await away()
     const choose = () =>
@@ -362,6 +378,7 @@ describe('New routine', () => {
   })
 
   it('keeps a newer New routine draft and preserves drafts on failure when a delayed create resolves (#11397)', async () => {
+    await mountWorkbench()
     const firstRoutine = {
       ...useRoutinesStore.getState().byId['r-000000000001']!,
       id: 'routine-first',
@@ -452,6 +469,7 @@ describe('New routine', () => {
   })
 
   it('clears the stale routine draft and stays put with an Open toast when user navigated away (#11397)', async () => {
+    await mountWorkbench()
     const firstRoutine = {
       ...useRoutinesStore.getState().byId['r-000000000001']!,
       id: 'routine-away',
@@ -498,6 +516,7 @@ describe('New workflow', () => {
   }
 
   it('keeps the edits of each computer without asking, and still warns before closing', async () => {
+    await mountWorkbench()
     await go(() => openWorkflowEditor(null, STUDIO))
     const start = titleShown()
     await rename(start, 'On Studio')
@@ -516,6 +535,7 @@ describe('New workflow', () => {
   })
 
   it('starts anew once the workflow is saved', async () => {
+    await mountWorkbench()
     const entry = { id: 'kept', name: 'Kept', approval: 'approved', hash: 'a'.repeat(64) }
     const save = vi.fn().mockResolvedValue({ entry, problems: [] })
     const { agents } = window.kettu

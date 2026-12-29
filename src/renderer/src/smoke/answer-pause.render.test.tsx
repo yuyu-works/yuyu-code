@@ -126,10 +126,12 @@ beforeEach(async () => {
   projectMcpAnswers = []
   skipped = 0
   round += 1
-  const now = performance.now.bind(performance)
+  // Rendering a replacement can itself take longer than the pause on a busy runner.
+  // Measure the interval between inputs with later(), independent of rendering time.
+  const start = performance.now()
   // Wide enough for the list and the request side by side.
   vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
-  vi.spyOn(performance, 'now').mockImplementation(() => now() + skipped)
+  vi.spyOn(performance, 'now').mockImplementation(() => start + skipped)
   const request = (method: string, params: Record<string, string>) => {
     if (method === 'permissions.respond') {
       answers.push(params as { requestId: string; optionId: string })
