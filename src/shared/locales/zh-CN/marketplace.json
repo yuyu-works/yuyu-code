@@ -3583,7 +3583,6 @@
     },
     "notOnPlatform": "{{system}} 上用不了",
     "needYouCount_other": "{{count}} 件待处理",
-    "onComputerHeading_other": "{{name}} 上的 {{count}} 项",
     "otherNotHere": {
       "installItself": "到 {{name}} 上装"
     },

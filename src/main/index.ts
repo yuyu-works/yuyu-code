@@ -252,9 +252,9 @@ import { loadStoredDevices } from './remote-devices'
 import { ScreenWindows } from './remote-desktop/screen-windows'
 import { watchWindowDrag } from './remote-desktop/window-drag'
 import { RemoteHost } from './remote-host'
+import { deviceKeyStore } from './remote-device-key'
 import { RemoteOffers } from './remote-offer'
 import {
-  loadDeviceKey,
   loadIdentity,
   loadRelayKey,
   newIdentity,
@@ -2351,6 +2351,7 @@ async function start(): Promise<void> {
     hosts: remoteHost.hosts,
     plainTextKey: remoteHost.plainTextDeviceKey,
     keyFailed: remoteHost.deviceKeyFailed,
+    keyResettable: remoteHost.deviceKeyResettable,
     otherAccount: remoteHost.otherAccountHosts,
     ...(remoteHost.relayNodes ? { relayNodes: remoteHost.relayNodes } : {}),
   })
@@ -2776,7 +2777,7 @@ async function start(): Promise<void> {
     relayTokenReady: () => relayToken.ready(),
     relayUnauthorized: (token) => relayToken.unauthorized(token),
     nodeTokensMissing: () => relayToken.nodeTokensMissing(),
-    deviceKey: () => loadDeviceKey(userDataPath, identityCipher),
+    ...deviceKeyStore(userDataPath, identityCipher),
     devicePlatform: devicePlatformForRun,
     hostsKnown: async () => {
       const read = await readJsonFile(join(userDataPath, ...HOSTS_FILE))
