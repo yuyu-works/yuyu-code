@@ -41,6 +41,7 @@ import {
 import type { BotRemoteHandoffEvent, RemoteHostBots } from '@shared/bot-remote-handoff'
 import {
   botWorktreeForLevel,
+  capBotRoutinePermissionMode,
   grantLevelOfScope,
   grantLevelOfWorkflowPermission,
   isTrustedBotWorkSource,
@@ -336,37 +337,11 @@ export async function dispatchRemoteBotSession(params: {
   const { call, host, callHost } = params
   const hostLabel = host ? hostDisplayName(host) : call.hostId
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-  const isTrustedBotSource = call.bot.sourceKind === 'main' || call.bot.sourceKind === 'handoff'
-  const modeLevel =
-    isTrustedBotSource || call.bot.sourceKind === 'routine'
-      ? requestedModeGrantLevel(call.agentId, call.mode)
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  const isTrustedBotSource = call.bot.sourceKind === 'main' || call.bot.sourceKind === 'handoff'
-  const modeLevel = isTrustedBotSource ? requestedModeGrantLevel(call.agentId, call.mode) : null
-  const explicitReadOnly = modeLevel === 'read'
-  const rawOwnerTier = explicitReadOnly
-    ? null
-    : isTrustedBotSource
-      ? (call.permissionMode ?? null)
-=======
   const isTrustedBotSource =
-    call.from?.outside !== true && isTrustedBotWorkSource(call.bot.sourceKind)
+    (!call.from || !hasOutsideOrigin(call.from)) && isTrustedBotWorkSource(call.bot.sourceKind)
   const modeLevel = isTrustedBotSource ? requestedModeGrantLevel(call.agentId, call.mode) : null
   const explicitReadOnly = modeLevel === 'read'
-  const rawOwnerTier = explicitReadOnly
-    ? null
-    : isTrustedBotSource
-      ? (call.permissionMode ?? null)
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
-      : null
-  const explicitReadOnly = modeLevel === 'read'
-  const ownerTier = remoteBotPermissionMode(
-    call.bot.sourceKind,
-    call.scope,
-    call.permissionMode,
-    modeLevel,
-  )
+  const source = isTrustedBotSource ? call.bot.sourceKind : undefined
   const narrowedScopeLevel =
     modeLevel !== null
       ? minGrantLevel(
@@ -381,6 +356,17 @@ export async function dispatchRemoteBotSession(params: {
           web: explicitReadOnly ? true : call.scope.web,
         }
       : call.scope
+  // Only the shared gate can grant Full access. A limited routine preset must also
+  // fit the scope that the receiving host will enforce.
+  const limitedRoutine =
+    source === 'routine' &&
+    !explicitReadOnly &&
+    (call.permissionMode !== 'full-access' || call.scope.level === 'commands')
+  const ownerTier =
+    remoteBotPermissionMode(source, call.scope, call.permissionMode, modeLevel) ??
+    (limitedRoutine
+      ? capBotRoutinePermissionMode(call.permissionMode, grantLevelOfScope(effectiveScope.level))
+      : null)
   const needsScopeGuard = ownerTier !== 'full-access' && isRestrictedBotScope(effectiveScope)
   if (needsScopeGuard && !remoteHostSupportsSessionScope(host)) {
     return {
@@ -838,12 +824,8 @@ export async function archiveRemoteBotSession(params: {
     await callHost(call.hostId, 'sessions.toolArchive', {
       sessionId: call.sessionId,
       subSessions: true,
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       ...(call.ifUnused ? { ifUnused: true } : {}),
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
       ...(call.summary ? { summary: call.summary } : {}),
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     })
   } catch (error) {
     if (!isUnknownRemoteMethod(error, 'sessions.toolArchive')) throw error
