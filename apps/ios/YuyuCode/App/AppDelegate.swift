@@ -59,11 +59,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     -> UNNotificationPresentationOptions
   {
     let content = notification.request.content
-    if YuyuBrand.SUBSCRIPTION_DATES, let notice = PushNotice(userInfo: content.userInfo),
-      notice.kind == .subscriptionExpiry
-    {
+    if let notice = PushNotice(userInfo: content.userInfo), notice.kind == .subscriptionExpiry {
+      guard YuyuBrand.SUBSCRIPTION_NOTICES, notice.subscriptionReplay != true else { return [] }
       let model = NotificationsModel.shared
-      if notice.subscriptionReplay == true { return [] }
       if let host = model.host(signedAs: notice.host), model.states[host.id]?.choices.subscriptionExpiry == false {
         return []
       }
