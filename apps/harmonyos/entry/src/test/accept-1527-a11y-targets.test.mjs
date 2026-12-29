@@ -948,3 +948,18 @@ test('TaskScreen, RemoteAccessPage, NewBotPage, and TaskDocumentScreen grow fixe
   assert.ok(!td.includes("Button(documentWords(this.lang).sendReply)\n                  .height(36)"), 'TaskDocumentScreen reply button should grow with large text');
   assert.ok(!td.includes("Button(documentWords(this.lang).add)\n          .height(38)"), 'TaskDocumentScreen add comment button should grow with large text');
 });
+
+test('McpServerPage, ModelProvidersPage, HostMemoryPage, and HostPluginsSettingsPage inputs and save buttons grow with text', () => {
+  const mcp = readEts('pages/McpServerPage.ets');
+  assert.ok(!mcp.includes(".borderRadius(10)\n        .height(38)\n        .onChange((v: string): void => { this.toolQuery = v; });"), 'McpServerPage search tools input should grow');
+  assert.ok(!mcp.includes(".borderRadius(9)\n              .height(38)\n              .onChange((v: string): void => { this.editIdleMinutes = v; });"), 'McpServerPage idle minutes input should grow');
+
+  const mp = readEts('pages/ModelProvidersPage.ets');
+  assert.ok(!mp.includes(".layoutWeight(1)\n              .height(36)\n              .padding(0)"), 'ModelProvidersPage preset search input should grow');
+
+  const hm = readEts('pages/HostMemoryPage.ets');
+  assert.ok(!hm.includes("                    .height(36)\n                    .backgroundColor(Color.Transparent)\n                    .padding(0)"), 'HostMemoryPage search input should grow');
+
+  const hp = readEts('pages/HostPluginsSettingsPage.ets');
+  assert.ok(!hp.includes("Button(hostAdminStrings(this.strings.language).save)\n              .height(36)"), 'HostPluginsSettingsPage save buttons should grow');
+});

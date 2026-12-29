@@ -2139,7 +2139,8 @@ export struct McpServerPage {
         .backgroundColor(this.palette.card)
         .border({ width: 0.5, color: this.palette.line })
         .borderRadius(10)
-        .height(38)
+        .constraintSize({ minHeight: 40 })
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
         .onChange((v: string): void => { this.toolQuery = v; });
 
       Row({ space: 6 }) {
@@ -2244,7 +2245,8 @@ export struct McpServerPage {
         .backgroundColor(this.palette.card)
         .border({ width: 0.5, color: this.palette.line })
         .borderRadius(10)
-        .height(38)
+        .constraintSize({ minHeight: 40 })
+        .padding({ left: 10, right: 10, top: 6, bottom: 6 })
         .onChange((v: string): void => {
           this.callsQuery = v;
           void this.loadCalls();
@@ -2573,7 +2575,8 @@ export struct McpServerPage {
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
               .borderRadius(9)
-              .height(38)
+              .constraintSize({ minHeight: 40 })
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
               .onChange((v: string): void => { this.editIdleMinutes = v; });
           }
           .layoutWeight(1)
@@ -2589,7 +2592,8 @@ export struct McpServerPage {
               .fontColor(this.palette.ink)
               .backgroundColor(this.palette.subtle)
               .borderRadius(9)
-              .height(38)
+              .constraintSize({ minHeight: 40 })
+              .padding({ left: 10, right: 10, top: 6, bottom: 6 })
               .onChange((v: string): void => { this.editStartSeconds = v; });
           }
           .layoutWeight(1)
