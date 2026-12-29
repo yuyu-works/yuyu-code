@@ -316,6 +316,11 @@ function readRefusal(response: AccountResponse): TeamRequestError {
   const failure = readServiceFailure(response);
   const code = failure !== null && failure.error !== undefined ? failure.error : '';
   if (!SERVER_CODE_RE.test(code)) {
+    // A proxy may send only Retry-After. Keep the same status and timing as the retry gate.
+    if (response.status === 429) {
+      const retry = response.headers?.['retry-after'] ?? response.headers?.['Retry-After'];
+      return new TeamRequestError('offline', 'rate_limited', { retry }, 429);
+    }
     return notTheServer();
   }
   if (response.status === 401 || code === 'reauth_required') {

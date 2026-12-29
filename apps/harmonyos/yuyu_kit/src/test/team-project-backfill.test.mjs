@@ -52,8 +52,8 @@ test('a project peer supplies a replacement phone once, newest key first', async
   assert.deepEqual(phone.pauses, {});
 });
 
-for (const cached of [false, true]) {
-  test(`a project key read limit preserves progress and lets another fetch its keys (cached: ${cached})`, async () => {
+for (const [cached, headerOnly] of [[false, false], [true, false], [true, true]]) {
+  test(`a project key read limit preserves progress (cached: ${cached}, header only: ${headerOnly})`, async () => {
     const { world, phone, settlement, checkout } = await replacementPhone({ both: true, readBefore: cached });
     const project = () => phone.content.projects.find((p) => p.id === settlement.project);
     const before = cached ? structuredClone(project()) : null;
@@ -62,8 +62,9 @@ for (const cached of [false, true]) {
       path.includes(scope.project + '/devices/') && path.includes('/envelopes/from/');
     const sent = (scope) => uploads(world).filter(({ path }) => path.includes(scope.project)).length;
     world.seen.length = 0;
-    world.answer = async (request) => reads(settlement)(request)
-      ? reply(429, { error: 'rate_limited', retryAfter: 90 }) : null;
+    const limit = headerOnly ? reply(429, '', { 'Retry-After': '90' })
+      : reply(429, { error: 'rate_limited', retryAfter: 90 });
+    world.answer = async (request) => reads(settlement)(request) ? limit : null;
     await phone.sync.refresh();
     assert.equal(sent(checkout), 1);
     assert.equal(sent(settlement), 0);
@@ -75,6 +76,7 @@ for (const cached of [false, true]) {
     world.answer = null;
     phone.now += 30_000;
     await phone.sync.refresh();
+    if (cached) assert.deepEqual(project(), before);
     assert.equal((await progress()).nextDelivery, cursor);
     assert.equal(world.seen.filter(reads(settlement)).length, 1);
     assert.deepEqual([sent(settlement), sent(checkout)], [0, 1]);

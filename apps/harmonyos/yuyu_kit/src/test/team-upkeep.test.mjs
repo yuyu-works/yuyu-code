@@ -165,6 +165,22 @@ test('restoring during a local budget wait stops the final delivery and revocati
   assert.equal(world.seen.filter(isPost('chain')).length, 0);
 });
 
+for (const step of ['members', 'envelopes']) {
+  test(`a header-only rate limit on ${step} pauses a manual revocation`, async () => {
+    const { phone, world, own, conflict } = await shelvedApproval();
+    let lists = 0;
+    world.answer = async ({ path }) => {
+      if (step === 'members' && path.endsWith('/members') && ++lists === 2 ||
+        step === 'envelopes' && path.endsWith('/envelopes')) return reply(429, '', { 'retry-after': '90' });
+      return null;
+    };
+    assert.equal(await obstacleOf(phone.revoke(own)), 'too-often');
+    assert.equal(world.seen.filter(isPost('chain')).length, 0);
+    assert.equal(phone.team.deviceId, own.id);
+    assert.equal((await conflict()).attempts, 3);
+  });
+}
+
 test('revocation waits through rate limits and network loss on a shelved slot', async () => {
   const { phone, world, own, sent, conflict } = await shelvedApproval();
   for (const [answer, reason] of [
