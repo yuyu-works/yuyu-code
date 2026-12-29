@@ -591,6 +591,17 @@ export function applyStepDefaultPermissionFallback(
 ): TaskPermissionPolicy | null {
   const policy = normalizeStepPermissionPolicy(saved)
   if (fallback === null || policy?.level != null) return policy
+  // OpenCode's default Build agent can be inherited without a user mode selection.
+  if (
+    policy?.source === 'inherited' &&
+    policy.agentId &&
+    harnessOf(policy.agentId) === 'opencode' &&
+    policy.mode === 'build' &&
+    !policy.readOnly &&
+    !policy.ceiling
+  ) {
+    return fallback
+  }
   // A native choice without a portable rank can only fall back to an asking mode.
   const level = policy?.mode || policy?.readOnly ? 'ask' : policy?.ceiling
   if (!level) return fallback

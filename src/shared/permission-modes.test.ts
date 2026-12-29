@@ -416,6 +416,17 @@ describe('workflow step permission capture and resolution (#3312)', () => {
     expect(needsDefault).toBe(false)
   })
 
+  it('distinguishes the inherited OpenCode default from an explicit native choice', () => {
+    const target = explicitTaskPermission({ agentId: 'codex', mode: 'agent-full-access' })
+    const open = { agentId: 'opencode', mode: 'build', level: null } as const
+    const apply = (source: 'explicit' | 'inherited', mode: string = open.mode) =>
+      resolveStepEffectivePermission({ ...open, source, mode }, null, target, null)?.level
+    expect(apply('inherited')).toBe('full-access')
+    expect(apply('explicit')).toBe('ask')
+    expect(apply('inherited', 'plan')).toBe('ask')
+    expect(apply('explicit', 'unknown')).toBe('ask')
+  })
+
   it('uses a saved native choice for step approvals even without a portable level', () => {
     for (const mode of ['default', 'yolo', 'auto']) {
       const level = effectiveTaskPermissionLevel({
