@@ -170,6 +170,7 @@ import {
   BROWSER_FEATURE,
   COMMAND_REFS_FEATURE,
   IMAGE_REFS_FEATURE,
+  LONG_SHEET_FILTERS_FEATURE,
   PATCH_IMAGE_REFS_FEATURE,
   PLUGIN_AGENTS_FEATURE,
   PLUGIN_FRAMES_FEATURE,
@@ -3790,7 +3791,7 @@ class Pairing {
       options.client.kind === 'desktop' &&
       !!options.daemonAccount &&
       hello.account !== undefined
-    if (offerRollback) hello.features = [...(hello.features ?? []), PAIRING_ROLLBACK]
+    if (offerRollback) hello.features = [PAIRING_ROLLBACK, ...(hello.features ?? [])]
     const result = await dial({
       addresses: payload.addresses,
       connect: this.client.connect,
@@ -6588,7 +6589,6 @@ export class HostClient {
       type: 'hello',
       protocol: { min: MIN_PROTOCOL_VERSION, max: PROTOCOL_VERSION },
       client: this.options.client,
-      // Main runs the browser calls of the turns this computer sends; pages expand digested tools on demand.
       features: [
         ...(this.options.rdRelay ? [RD_RELAY_FEATURE] : []),
         ...(this.options.twoWay && canPairTwoWay(this.options.client) ? [TWO_WAY_FEATURE] : []),
@@ -6607,6 +6607,7 @@ export class HostClient {
         ...(SPONSOR_NODES && this.options.relay?.regions?.hostSponsors
           ? [SPONSORS_CHANNEL_FEATURE]
           : []),
+        LONG_SHEET_FILTERS_FEATURE, // yuyu: leave room for pairing rollback in the first 16.
       ],
     }
     const account = this.account()

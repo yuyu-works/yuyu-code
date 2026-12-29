@@ -4,6 +4,7 @@ import { hello } from './link'
 import {
   COMMAND_REFS_FEATURE,
   DEVICE_LIST_WATCH_FEATURE,
+  LONG_SHEET_FILTERS_FEATURE,
   parseClosing,
   parseHello,
   parseWelcome,
@@ -112,6 +113,27 @@ describe('structured-diff feature negotiation', () => {
       id,
       name: 'Legacy',
     })
+  })
+})
+
+describe('long sheet filter negotiation', () => {
+  it('only enables long filter values for a client that advertises them', () => {
+    const web = hello({ kind: 'web', version: '1.0.0', platform: 'macOS' })
+    const features = parseHello(web)?.features
+    expect(features).toContain(LONG_SHEET_FILTERS_FEATURE)
+    const device = { id: '1'.repeat(32), name: 'Web', kind: 'web' }
+    expect(parsePortDevice(portDeviceFromHello(device, features))?.longSheetFilters).toBe(true)
+    expect(portDeviceFromHello(device, [STRUCTURED_DIFF_FEATURE])).toEqual({
+      ...device,
+      structuredDiff: true,
+    })
+    expect(parsePortDevice({ ...device, longSheetFilters: 'yes' })).toEqual(device)
+  })
+
+  it('keeps existing features when a pairing hello has no room for long filters', () => {
+    const prior = Array.from({ length: 16 }, (_, i) => `feature-${i}`)
+    const features = [...prior, LONG_SHEET_FILTERS_FEATURE]
+    expect(parseHello({ ...HELLO, features })?.features).toEqual(prior)
   })
 })
 

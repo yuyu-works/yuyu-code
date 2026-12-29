@@ -2,6 +2,7 @@
 // the user's edits to it as the user's versions. Every artifact made from a type has it, and only
 // those do, so the only page that can ask is the type's viewer, the one HTML page they serve.
 
+import type { PortDevice } from '@shared/remote/device'
 import { isEditsClient } from '@shared/artifact-edits'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
 import {
@@ -17,6 +18,7 @@ import {
   type CapabilityHandler,
 } from '../runtime/dispatcher'
 import { ArtifactError, type ArtifactStore } from '../store'
+import { legacySheetText, needsLegacySheet } from './legacy-sheet'
 import { ContentError, type ArtifactTypes } from './registry'
 import { INLINE_FILE_BYTES } from '@shared/artifact-files'
 import { CONTENT_WRITE_FILES, ContentWriteError, writeContent } from './writes'
@@ -39,6 +41,7 @@ export class ContentCapabilityError extends CapabilityError {
 export interface ContentCapabilityDeps {
   store: ArtifactStore
   types: ArtifactTypes
+  deviceOf?: (portId: string) => PortDevice | null
 }
 
 function version(value: unknown, name: string): number {
@@ -119,13 +122,15 @@ export function contentCapability(deps: ContentCapabilityDeps): CapabilityHandle
     const entry = CONTENT_ENTRIES[found.type.name]
     const file = found.files.find((f) => f.path === entry)
     if (!file) throw new ContentCapabilityError('not_found', `The version has no ${entry}`)
+    const text = (await store.bytes(found, file)).toString('utf8')
+    const legacy = found.type.name === 'sheet' && needsLegacySheet(deps.deviceOf?.(ctx.client))
     return {
       type: found.type.name,
       format: found.type.format,
       version: found.version.version,
       head: found.artifact.head,
       entry,
-      text: (await store.bytes(found, file)).toString('utf8'),
+      text: legacy ? legacySheetText(text) : text,
       files: found.files.map((f) => ({ path: f.path, size: f.size })),
     }
   }
@@ -148,6 +153,7 @@ export function contentCapability(deps: ContentCapabilityDeps): CapabilityHandle
       id: ctx.artifactId,
       baseVersion,
       text: o.text,
+      legacySheet: needsLegacySheet(deps.deviceOf?.(ctx.client)),
       ...(files && { files }),
       ...(client !== undefined && { client }),
     })

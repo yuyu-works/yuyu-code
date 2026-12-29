@@ -408,7 +408,9 @@ export class RemoteArtifacts {
         log.warn(`Host ${hostId} sent no version of ${id} that can be shown`)
         return { kind: 'failed' }
       }
-      const name = hash(`${hostId}\0${id}\0${read.version}`)
+      // yuyu: Older viewers may have cached a preview without long filters for this version.
+      const suffix = read.type?.name === 'sheet' ? '\0long-filters' : ''
+      const name = hash(`${hostId}\0${id}\0${read.version}${suffix}`)
       const folder = path.join(this.deps.dir, name)
       return {
         kind: 'found',

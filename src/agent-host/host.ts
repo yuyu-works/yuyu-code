@@ -20,7 +20,13 @@ import type { TerminalCall, TerminalCallAnswer } from '@shared/terminal-agent'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
-import { changesFor, forCaller } from './artifacts/known-types'
+import {
+  changesFor,
+  contentForCaller,
+  fileForCaller,
+  forCaller,
+  proxyFileForCaller,
+} from './artifacts/known-types'
 import { officeFileLost, officeSummary } from './artifacts/office-summary'
 import { officeFormatOf, type OfficeSummary } from '@shared/artifact-office-file'
 import type nodeNet from 'node:net'
@@ -2888,7 +2894,11 @@ export class AgentHost {
           : { session: sessionId, current: () => this.sessions.runningTurn(sessionId) === turn }
       },
     })
-    registerContentCapability({ store: this.artifacts, types: this.artifactTypes })
+    registerContentCapability({
+      store: this.artifacts,
+      types: this.artifactTypes,
+      deviceOf: (portId) => this.hub.deviceOf(portId),
+    })
     const computer = options.computer ?? null
     this.computer = computer
       ? new ComputerUse({
@@ -14043,19 +14053,20 @@ export class AgentHost {
           throw personalAgentV1DisabledError()
         }
         if (hostId) {
-          return (await this.bots.proxyRemoteArtifact({
+          const read = (await this.bots.proxyRemoteArtifact({
             hostId,
             op: 'read',
             id,
             ...(version !== undefined ? { version } : {}),
             ...(sessionId !== undefined ? { sessionId } : {}),
           })) as ArtifactContent
+          return contentForCaller(read, device)
         }
         const [read, strict] = await Promise.all([
           artifacts.read(id, version === undefined ? {} : { version }),
           artifacts.isStrict(id),
         ])
-        return {
+        const content = {
           title: read.artifact.title,
           version: read.version.version,
           // A typed artifact's page is its type's viewer, which has no text of its own, and a
@@ -14074,34 +14085,17 @@ export class AgentHost {
             hash: file.hash,
           })),
         }
+        return contentForCaller(content, device)
       },
-      'artifacts.file': async ({ id, version, path, hostId, sessionId }) => {
+      'artifacts.file': async ({ id, version, path, hostId, sessionId }, { device }) => {
         if (!this.personalAgentV1 && (hostId !== undefined || sessionId !== undefined)) {
           throw personalAgentV1DisabledError()
         }
         if (hostId) {
-          const proxied = (await this.bots.proxyRemoteArtifact({
-            hostId,
-            op: 'file',
-            id,
-            version,
-            path,
-            ...(sessionId !== undefined ? { sessionId } : {}),
-          })) as { type: string; bytes: ArrayBuffer | Uint8Array }
-          const bytes =
-            proxied.bytes instanceof ArrayBuffer ? proxied.bytes : toArrayBuffer(proxied.bytes)
-          if (bytes.byteLength > DISK_FILE_BYTES) {
-            throw new HostError('unavailable', 'Remote artifact file exceeds maximum allowed size.')
-          }
-          return { type: proxied.type, bytes }
+          const source = { hostId, id, version, ...(sessionId !== undefined ? { sessionId } : {}) }
+          return proxyFileForCaller(this.bots, source, path, device)
         }
-        const found = await artifacts.read(id, { version })
-        const file = found.files.find((f) => f.path === path)
-        if (!file) throw new HostError('not_found', t('hostError.noArtifactFile', { path }))
-        return {
-          type: artifactFileType(path),
-          bytes: toArrayBuffer(await artifacts.bytes(found, file)),
-        }
+        return fileForCaller(artifacts, id, version, path, device)
       },
       'artifacts.content': async ({ id, version }, { device }) => {
         // A window has main's protocol; only a device's remote host serves the files from disk.

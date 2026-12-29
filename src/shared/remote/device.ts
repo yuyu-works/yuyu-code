@@ -124,6 +124,8 @@ export interface PortDevice {
   toolOutputAppend?: true
   /** The device natively consumes structured diff hunks (`STRUCTURED_DIFF_FEATURE`). */
   structuredDiff?: true
+  /** The device reads long sheet filter values (`LONG_SHEET_FILTERS_FEATURE`). */
+  longSheetFilters?: true
   /** The device draws the pages of plugins (`PLUGIN_PAGES_FEATURE`). */
   pluginPages?: true
   /** The device draws plugins' own pages in a frame (`PLUGIN_FRAMES_FEATURE`). */
@@ -192,6 +194,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     toolDigests,
     toolOutputAppend,
     structuredDiff,
+    longSheetFilters,
     pluginPages,
     pluginFrames,
     pluginAgents,
@@ -212,6 +215,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     ...(toolDigests === true ? { toolDigests } : {}),
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
     ...(structuredDiff === true ? { structuredDiff } : {}),
+    ...(longSheetFilters === true ? { longSheetFilters } : {}),
     ...(pluginPages === true ? { pluginPages } : {}),
     ...(pluginFrames === true ? { pluginFrames } : {}),
     ...(pluginAgents === true ? { pluginAgents } : {}),

@@ -3,6 +3,8 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { CANVAS_FILE } from '@shared/canvas-doc'
+import { parseWorkbook, workbookText, type Workbook } from '@shared/artifact-sheet'
+import { sheetCsv } from '@shared/sheet-csv'
 import { contentNamespace } from '@shared/artifact-runtime/content'
 import type { CapabilityTransport } from '@shared/artifact-runtime/capabilities'
 import type { ArtifactTypeName } from '@shared/artifact-types'
@@ -14,6 +16,7 @@ import { ArtifactTypes } from './types/registry'
 import { contentCapability } from './types/capability'
 import { writeContent } from './types/writes'
 import type { CapabilityContext } from './runtime/dispatcher'
+import { contentForCaller, fileForCaller, proxyFileForCaller } from './known-types'
 import { saveFirst } from './viewer-edits'
 
 const closers: (() => Promise<void>)[] = []
@@ -131,6 +134,120 @@ const book = (value: number) => JSON.stringify({ sheets: [{ name: 'Q4', cells: {
 const PAGE = '<!doctype html><html><head></head><body><h1>Before</h1></body></html>'
 const PARAMS =
   '<script type="application/json" data-kettu-params>{"size":{"type":"number","value":1,"min":0,"max":9}}</script>'
+
+describe('sheet filters in paired viewers', () => {
+  it('only adapts a forwarded workbook for a viewer that needs it', async () => {
+    const value = 'x'.repeat(256)
+    const raw = workbookText({
+      sheets: [
+        {
+          name: 'Orders',
+          cells: { A1: 'Name', A2: value, A3: 'other' },
+          filter: { range: 'A1:A3', columns: { A: { rules: [{ op: '=', value }] } } },
+        },
+      ],
+    })
+    const path = 'workbook.json'
+    const file = { path, type: 'application/json', size: raw.length, hash: 'stored' }
+    const source = { hostId: 'host', id: 'orders', version: 1 }
+    const read = {
+      title: 'Orders',
+      version: 1,
+      html: '',
+      type: { name: 'sheet' as const, format: 1 },
+      files: [file],
+    }
+    const web = { id: 'web', name: 'Web', kind: 'web' }
+    expect(contentForCaller(read, web).files[0]).not.toHaveProperty('hash')
+    expect(contentForCaller(read, null)).toBe(read)
+    const forwarded = async (sheet: boolean) =>
+      proxyFileForCaller(
+        {
+          proxyRemoteArtifact: async ({ op }) =>
+            op === 'read'
+              ? { ...read, type: sheet ? read.type : null }
+              : { type: file.type, bytes: Buffer.from(raw) },
+        },
+        source,
+        path,
+        web,
+      )
+    const preview = new TextDecoder().decode((await forwarded(true)).bytes)
+    expect(JSON.parse(preview).sheets[0]).toMatchObject({
+      hiddenRows: ['3'],
+      filter: { range: 'A1:A3' },
+    })
+    expect(preview.match(/x{256}/g)).toHaveLength(1)
+    expect(new TextDecoder().decode((await forwarded(false)).bytes)).toBe(raw)
+  })
+
+  it('lets older viewers read and edit cells without losing long filter criteria', async () => {
+    const { store, typed, textAt } = await fixture()
+    const long = 'x'.repeat(256)
+    const original: Workbook = {
+      sheets: [
+        {
+          name: 'Data',
+          cells: {
+            A1: 'Code',
+            A2: long,
+            A3: 'short',
+            A4: 'other',
+            A5: 'short',
+            A6: 'short',
+            B1: 'Key',
+            B2: 1,
+            B3: 1,
+            B4: 1,
+            B5: 1,
+            B6: 0,
+          },
+          hiddenRows: ['5'],
+          filter: {
+            range: 'A1:B6',
+            columns: { A: { values: ['short', long] }, B: { values: ['1'] } },
+          },
+        },
+      ],
+    }
+    const id = await typed('sheet', 'workbook.json', workbookText(original))
+    const peer = { id: 'peer', name: 'Laptop', kind: 'desktop' }
+    const handler = contentCapability({
+      store,
+      types: new ArtifactTypes(),
+      deviceOf: (port) => (port === 'old' ? peer : { ...peer, longSheetFilters: true }),
+    })
+    const viewer = (client: string) => {
+      const ctx = { artifactId: id, version: 1, client } as CapabilityContext
+      const transport = {
+        call: (_: string, op: string, args: unknown) => handler.call(ctx, op, args),
+      } as unknown as CapabilityTransport
+      return contentNamespace(handler.ops, transport)!
+    }
+    const old = viewer('old')
+    const current = viewer('new')
+    const { text } = await old.read(1)
+    const file = await fileForCaller(store, id, 1, 'workbook.json', peer)
+    expect(new TextDecoder().decode(file.bytes)).toBe(text)
+    const preview = parseWorkbook(text)
+    if ('problems' in preview) throw new Error(preview.problems.join(' '))
+    const first = preview.book.sheets[0]!
+    expect(first.filter?.columns).toEqual({ B: { values: ['1'] } })
+    expect(first.hiddenRows).toEqual(['4:5'])
+    expect(sheetCsv(preview.book, first)).toEqual(sheetCsv(original, original.sheets[0]!))
+    expect((await current.read(1)).text).toBe(workbookText(original))
+    first.cells.C1 = 'edit'
+    await old.write(1, workbookText(preview.book), [], 'window')
+    original.sheets[0]!.cells.C1 = 'edit'
+    expect(parseWorkbook(await textAt(id, 2, 'workbook.json'))).toEqual({ book: original })
+    delete first.hiddenRows
+    await expect(old.write(2, workbookText(preview.book))).rejects.toMatchObject({
+      code: 'unsupported',
+    })
+    await current.write(2, workbookText(preview.book))
+    expect((await current.read(3)).text).toBe(workbookText(preview.book))
+  })
+})
 
 describe('an export right after an edit in an open viewer', () => {
   it.each([
