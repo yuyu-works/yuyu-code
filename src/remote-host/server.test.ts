@@ -3116,7 +3116,11 @@ describe('ending a request of the account that was approved', () => {
 })
 
 describe('a device name', () => {
-  it('writes terminal closure before a slow phone rename finishes during shutdown', async () => {
+  function fileOptions(store: DeviceStore | ActivityLog): JsonFileOptions<unknown> {
+    return (store as unknown as { file: { options: JsonFileOptions<unknown> } }).file.options
+  }
+
+  async function renameWithOpenTerminal() {
     const t = await setup()
     const [port, terminal] = memoryPorts()
     t.server.options.openTerminalPort = async () => port
@@ -3130,27 +3134,50 @@ describe('a device name', () => {
     await device.send({ type: 'request', id: 1, method: 'terminals.create', params: {} })
     await expect.poll(() => t.activity.list(t.phone.id)[0]?.kind).toBe('terminal-opened')
     await t.devices.flush()
-    const { options } = (t.devices as unknown as { file: { options: JsonFileOptions<unknown> } })
-      .file
-    let writing = false
+    await t.activity.flush()
+    const options = fileOptions(t.devices)
+    const writing = Promise.withResolvers<void>()
     const release = Promise.withResolvers<void>()
     options.writeFile = async (file, contents) => {
-      writing = true
+      writing.resolve()
       await release.promise
       await writeFileAtomic(file, contents)
     }
-    let stopped: Promise<void> | undefined
+    await device.send({ type: 'rename', name: 'Pocket' })
+    await writing.promise
+    return { t, release: () => release.resolve() }
+  }
+
+  it('writes terminal closure and a quick phone rename together during shutdown', async () => {
+    const { t, release } = await renameWithOpenTerminal()
+    const write = vi.fn(writeFileAtomic)
+    fileOptions(t.activity).writeFile = write
+    const timer = setTimeout(release, 100)
     try {
-      await device.send({ type: 'rename', name: 'Pocket' })
-      await expect.poll(() => writing).toBe(true)
-      stopped = t.server.stop('remote_off')
+      await t.server.stop('remote_off')
+    } finally {
+      clearTimeout(timer)
+      release()
+      delete fileOptions(t.devices).writeFile
+      delete fileOptions(t.activity).writeFile
+    }
+    expect(write).toHaveBeenCalledOnce()
+    const events = (await ActivityLog.load(t.dir, () => {})).list(t.phone.id)
+    expect(events.filter((event) => event.kind === 'renamed')).toHaveLength(1)
+    expect(events.filter((event) => event.kind === 'terminal-closed')).toHaveLength(1)
+  })
+
+  it('writes terminal closure before a slow phone rename finishes during shutdown', async () => {
+    const { t, release } = await renameWithOpenTerminal()
+    const stopped = t.server.stop('remote_off')
+    try {
       await expect
         .poll(async () => (await ActivityLog.load(t.dir, () => {})).list(t.phone.id)[0])
         .toMatchObject({ kind: 'terminal-closed', projectPath: t.dir })
     } finally {
-      release.resolve()
-      await (stopped ?? t.server.stop('remote_off'))
-      delete options.writeFile
+      release()
+      await stopped
+      delete fileOptions(t.devices).writeFile
     }
     const devices = await DeviceStore.load(t.dir, () => {})
     expect(devices.get(t.phone.id)?.name).toBe('Pocket')
