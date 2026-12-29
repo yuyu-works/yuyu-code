@@ -352,9 +352,13 @@ export class HostInboxController {
         label: resolvedLabel,
         ...(text ? { note: text } : {}),
       }
-      // Answers carrying user text, a chosen option, or per-item decisions must reach the session;
-      // plain Done / approve still settles when the session is already gone.
-      const requireDelivery = typeof params.answer === 'object'
+      // An explicit approval asks the original session to continue. A plain Done can
+      // still close a hand-off, and a deleted session has nowhere to send a follow-up.
+      const requireDelivery =
+        typeof params.answer === 'object' ||
+        (params.answer === 'approve' &&
+          (open.kind === 'report' || open.renderKind === 'approval') &&
+          this.deps.sessions().has(open.sessionId))
       const rollback = requireDelivery ? this.deps.store.rollbackForAnswer(open) : undefined
       let delivered = false
       try {

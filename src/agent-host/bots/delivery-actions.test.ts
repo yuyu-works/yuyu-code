@@ -596,6 +596,48 @@ describe(
       expect(h.sessions.summary(w2.sessionId).archivedAt).not.toBeNull()
     })
 
+    it('allows cleanup but never restarts a delivery replaced by a retry in chat', async () => {
+      const { dir, repo } = await makeTempRepo()
+      const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: false })
+      const chat = await h.bots.ensureMainSession(h.bot.id)
+      const work = await h.finishCommittedWork('First attempt')
+      await h.bots.reportDelivery(work.sessionId, {
+        summary: 'Ready to deliver',
+        checks: [],
+        checksMs: null,
+        rule: null,
+        steps: [],
+      })
+      const original = async () =>
+        (await h.bots.workOf(h.bot.id)).find((item) => item.id === work.requestId)!
+      h.bots.onMainUserMessage(chat)
+      await vi.waitFor(async () => expect((await original()).delivery?.passedInChat).toBe(true))
+      const retry = await h.bots.dispatch({
+        botId: h.bot.id,
+        targetHostId: null,
+        projectPath: repo,
+        title: 'Second attempt',
+        prompt: 'Redo the change',
+        worktree: true,
+        source: { kind: 'main', sessionId: chat },
+        retryOf: work.requestId,
+      })
+      expect(await original()).toMatchObject({ supersededBy: retry.id, archivedAt: null })
+      const queue = vi.spyOn(h.sessions, 'queue')
+      for (const action of ['push_pr', 'merge', 'hold', 'continue'] as const) {
+        await expect(h.bots.deliveryAction(work.requestId, action)).rejects.toMatchObject({
+          code: 'conflict',
+        })
+      }
+      expect(queue.mock.calls.some(([id]) => id === work.sessionId)).toBe(false)
+      expect((await original()).delivery?.choice).toBeUndefined()
+      const shown = await h.sessions.inspectWorktree(work.sessionId)
+      await h.bots.deliveryAction(work.requestId, 'discard', shown)
+      expect(h.sessions.worktreeState(work.sessionId)).toBe('removed')
+      const jobs = await h.bots.workOf(h.bot.id)
+      expect(jobs.find((item) => item.id === retry.id)?.status).toBe('running')
+    })
+
     it('delivers the user note with bots.deliveryAction into a read-only bot_private work session without weakening assertUserWritable (#12188)', async () => {
       const { dir, repo } = await makeTempRepo()
       const h = await startHost(dir, repo, { autoArchiveFinishedBotWork: false })

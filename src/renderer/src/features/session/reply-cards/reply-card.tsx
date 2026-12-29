@@ -173,8 +173,8 @@ function usePlace(
     [memoryKey],
   )
   const send = useCallback(
-    (text: string, shown: string | null) => {
-      if (sessionId !== null) sendFromCard(sessionId, memoryKey, text, shown)
+    (text: string, shown: string | null, pending?: string) => {
+      if (sessionId !== null) sendFromCard(sessionId, memoryKey, text, shown, pending)
     },
     [sessionId, memoryKey],
   )
@@ -258,7 +258,7 @@ function CardSection({
   const place = usePlace(memoryKey, sessionId, entryId, box, large, page)
   const { memory, remember } = place
   const said = useSaidAfter(!plain && WAITS.has(card.type) ? sessionId : null, entryId)
-  const answer = plain ? null : (memory.sent ?? answerOf(card, said, t, draftName))
+  const answer = plain ? null : (memory.pending ?? memory.sent ?? answerOf(card, said, t, draftName))
   const folded = answer !== null && !memory.open && !large && !plain && card.done
   const [enlarged, setEnlarged] = useState(false)
   if (card.text) {
@@ -361,9 +361,10 @@ function Settled({
   onOpen: () => void
 }) {
   const { t } = useTranslation('session')
+  const { memory } = useCard()
   return (
     <div className="rc-settled">
-      <StateIcon state={answer === '' ? 'wait' : 'ok'} size={16} />
+      <StateIcon state={memory.pending ? 'run' : answer === '' ? 'wait' : 'ok'} size={16} />
       <span>{titleOf(card, t) ?? ''}</span>
       <b title={answer || undefined}>{answer || t('cards.passed')}</b>
       <button type="button" className="rc-more" aria-expanded={false} onClick={onOpen}>

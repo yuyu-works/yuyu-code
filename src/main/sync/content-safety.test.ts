@@ -31,6 +31,33 @@ const skill: MarketSkill = {
   on: true,
 }
 
+it('keeps a send choice made after the final read of an incoming batch', async () => {
+  const gateway = new FakeSyncGateway()
+  const a = await device()
+  const b = await device()
+  const options = { enabledDomains: ['settings'] as const }
+  const syncA = manager(a, gateway, 'dev-a', options)
+  await syncA.initializeNewKey()
+  await b.keys.saveKey('acc', (await a.keys.loadKey('acc'))!.masterKey)
+  const syncB = manager(b, gateway, 'dev-b', options)
+  a.settings.update({ general: { runningSend: 'queue' } })
+  await syncA.sync()
+  await syncB.sync()
+  a.settings.update({ general: { runningSend: 'steer' }, appearance: { zoom: 1.25 } })
+  await syncA.sync()
+  const apply = b.adapter.applyRemoteChanges.bind(b.adapter)
+  b.adapter.applyRemoteChanges = (batch) => {
+    b.adapter.applyRemoteChanges = apply
+    b.settings.update({ general: { runningSend: 'quickReply' } })
+    return apply(batch)
+  }
+  await syncB.sync()
+  expect(b.settings.get().general.runningSend).toBe('quickReply')
+  expect(b.settings.get().appearance.zoom).toBe(1.25)
+  await syncA.sync()
+  expect(a.settings.get().general.runningSend).toBe('quickReply')
+})
+
 describe('content that cannot be read', () => {
   it('keeps a command that grew too large on both sides, and syncs it once it shrinks', async () => {
     const gateway = new FakeSyncGateway()

@@ -22,7 +22,13 @@ import {
   writeDraft,
 } from '@renderer/features/session/composer/drafts'
 import LegacySideChat from '@renderer/features/side-window/legacy-side'
-import { hideSide, loadSides, openSide } from '@renderer/features/side-window/side-actions'
+import {
+  hideSide,
+  keepSide,
+  loadSides,
+  openSide,
+  pickNoticeSide,
+} from '@renderer/features/side-window/side-actions'
 import SideWindow from '@renderer/features/side-window/side-window'
 import { useLoadedSides } from '@renderer/features/side-window/use-sides'
 import { forgetSessionHost, markSessionLocal } from '@renderer/lib/host'
@@ -340,6 +346,21 @@ function exchange(question: string, answer: string): ThreadEntry[] {
     { kind: 'turn_end', id: 'end', stopReason: 'end_turn', durationMs: 1 },
   ]
 }
+
+it('selects a notified side chat only under its own host and parent', () => {
+  const base = useSessionsStore.getState().byId.pinned!
+  const parent = 'kettu-host:studio:pinned'
+  const side = 'kettu-host:studio:review'
+  const sessions = useSessionsStore.getState()
+  sessions.upsert({ ...base, id: parent })
+  sessions.upsert({ ...base, id: 'review', side: { of: 'pinned', access: 'read', readAt: 1 } })
+  sessions.upsert({ ...base, id: side, side: { of: 'other', access: 'read', readAt: 1 } })
+  pickNoticeSide(parent, 'review')
+  expect(sideWindowOf(parent).open).toBe(false)
+  sessions.upsert({ ...base, id: side, side: { of: parent, access: 'read', readAt: 1 } })
+  pickNoticeSide(parent, 'review')
+  expect(sideWindowOf(parent)).toMatchObject({ open: true, shown: side })
+})
 
 it('asks OpenCode in a side chat that follows the main chat permissions', async () => {
   const main = 'pinned'
@@ -681,6 +702,28 @@ it('reconnects an open legacy draft to one blank side chat without sending', asy
   expect(sideDraft(main).text).toBe('unsent legacy text')
   expect(view.container.querySelector('details')?.textContent).toContain('unsent legacy text')
   expect(readDraft(id)).toBe('')
+})
+
+it('does not silently switch read-only access when keeping a side chat on an older host', async () => {
+  const main = 'pinned'
+  const id = 'side-draft'
+  markSessionLocal(id)
+  useSessionsStore.getState().upsert({
+    ...useSessionsStore.getState().byId[main]!,
+    id,
+    parentId: main,
+    status: 'running',
+    side: { of: main, access: 'read', readAt: 1 },
+  })
+  setSideWindow(main, {
+    open: true,
+    shown: id,
+    setup: { way: 'cached', readOnly: true, rereads: null },
+  })
+  const request = vi.fn(() => Promise.reject(new Error('Unexpected request')))
+  Object.assign(window.kettu, { agents: { request } })
+  await keepSide(main, id)
+  expect(request).not.toHaveBeenCalled()
 })
 
 it('disables write actions in the side-window menu when viewing kept history or an unsupported agent', async () => {

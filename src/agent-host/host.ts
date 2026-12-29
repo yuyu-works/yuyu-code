@@ -940,6 +940,7 @@ export class AgentHost {
     send: (message) => this.options.send(message),
     log: (level, message) => this.diagnostics.log(level, message),
     lateDispatch: (late) => this.bots.onLateRemoteDispatchResult(late),
+    lateHandoff: (hostId, id, data) => this.bots.remoteHandoffs.onLateReceipt(hostId, id, data),
     lateBotTargets: (data) => this.bots.lateTargets(data),
     lateTargets: (data, hostsOnly) => this.dispatcher.lateTargets(data, hostsOnly),
     mainPaused: () => this.mainPaused(),
@@ -3144,6 +3145,7 @@ export class AgentHost {
       turnCeiling: (sessionId) => this.sessions.turnCeiling(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
+      childWorkSettled: (sessionId) => this.routines.settleWaitingRun(sessionId),
       createLocalSession: (params) => this.sessions.create({ ...params, source: 'session' }),
       log,
     })
@@ -4082,6 +4084,9 @@ export class AgentHost {
     })
     this.sessions = new SessionManager({
       runsHeld: () => this.runsHeld(),
+      canFinishRoutine: (id) =>
+        this.routines.waitingForChildren(id) &&
+        this.folderChange.state().current?.phase === 'waiting',
       platform,
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
@@ -4960,7 +4965,13 @@ export class AgentHost {
               title,
               body,
               ...(request?.allow && !main
-                ? { allowOnce: { requestId: request.id, optionId: request.allow.optionId } }
+                ? {
+                    allowOnce: {
+                      requestId: request.id,
+                      optionId: request.allow.optionId,
+                      ...(meta?.parts?.kind === 'run' ? { targetInTitle: true as const } : {}),
+                    },
+                  }
                 : {}),
               ...(request && !main ? { request } : {}),
               front: this.front(sessionId),
@@ -6206,21 +6217,28 @@ export class AgentHost {
         writeLog('warn', 'host', `Could not sync initial search index exclusions: ${String(error)}`)
       })
     if (!piPermissionModesEnabled(host.settings)) host.agentOptions.dropModeOption('pi')
-    const { value: interruptedIds } = await startup.bounded(
+    const interrupted = await startup.bounded(
       'interrupted-sessions',
       () =>
         host.sessions.reconcileInterruptedOnStartup(
-          pendingUpdateResume,
+          pendingUpdateResume.value,
           given.replacesSilent === true,
+          pendingUpdateResume.timedOut ? pendingUpdateResume.completion : undefined,
         ),
       {
+        // A slow marker has already used its startup budget.
+        timeoutMs: pendingUpdateResume.timedOut ? 0 : undefined,
         fallback: [] as string[],
         onError: (error) =>
           writeLog('warn', 'host', `Could not reconcile interrupted sessions: ${String(error)}`),
       },
     )
-    if (interruptedIds.length > 0) {
-      writeLog('info', 'host', `Flagged ${interruptedIds.length} interrupted session(s) on startup`)
+    if (interrupted.value.length > 0) {
+      writeLog(
+        'info',
+        'host',
+        `Flagged ${interrupted.value.length} interrupted session(s) on startup`,
+      )
     }
     const pendingFileAccessReopen = await readPendingFileAccessReopen(
       startup,
@@ -6390,7 +6408,7 @@ export class AgentHost {
       userDataPath,
       pre,
       providerRunsGate,
-      pendingFileAccessReopen,
+      pendingFileAccessReopen: pendingFileAccessReopen.completion,
       hooks: options.startup,
       log: startupLog,
       reconcileRoutines: () => host.routines.reconcileActiveRuns(),
@@ -6399,7 +6417,7 @@ export class AgentHost {
       },
       loadAutofix: () => host.autofix.load(),
       claimArtifactOwners: (owners) => host.artifacts.claimOwners(owners),
-      probeFileAccess: () => host.probeFileAccess(),
+      probeFileAccess: () => (host.stopping ? Promise.resolve('unknown') : host.probeFileAccess()),
       reconcileFileAccessReopen: (pending) =>
         host.sessions.reconcileFileAccessReopenOnStartup(pending, true),
     })
@@ -6428,10 +6446,14 @@ export class AgentHost {
         void host.sessions.importTitles.fill()
       },
       onWorktreesChecked: () => host.idleArchiver.start(),
-      ...(pendingUpdateResume && interruptedIds.length > 0
+      ...(pendingUpdateResume.value || pendingUpdateResume.timedOut
         ? {
             scheduleUpdateAutoResume: () =>
-              host.scheduleUpdateAutoResume(interruptedIds, worktreesChecked, agentsDetected),
+              host.scheduleUpdateAutoResume(
+                interrupted.completion,
+                worktreesChecked,
+                agentsDetected,
+              ),
           }
         : {}),
     })
@@ -8637,7 +8659,11 @@ export class AgentHost {
   ): Promise<McpCheck> {
     const going = this.mcpChecking.get(server.id)
     if (going) return going
+    const previous = this.mcpRouter.state(server)
     const changed = (check: McpCheck): McpCheck => {
+      if (check.state === 'connected' && previous.state === 'error') {
+        check = { ...check, sessionErrorAt: previous.at }
+      }
       this.mcpCheckStates.set(server.id, check)
       this.hub.broadcast({ type: 'market.mcpCheckChanged', serverId: server.id, check })
       if (MARKETPLACE_PEOPLE && check.state === 'connected') this.namedCounts.answered(server.id)
@@ -9894,17 +9920,18 @@ export class AgentHost {
    * `update-resume.json`, waiting until worktree and agent detection finish first.
    */
   private scheduleUpdateAutoResume(
-    interruptedIds: readonly string[],
+    interruptedIds: Promise<readonly string[]>,
     worktreesChecked: Promise<void>,
     agentsDetected: Promise<void>,
   ): void {
     this.updateResumePromise = Promise.all([
+      interruptedIds,
       worktreesChecked.catch(() => {}),
       agentsDetected.catch(() => {}),
     ])
-      .then(() => {
-        if (this.stopping) return
-        return this.sessions.autoResumeAfterUpdate(interruptedIds)
+      .then(([ids]) => {
+        if (this.stopping || !ids.length) return
+        return this.sessions.autoResumeAfterUpdate(ids)
       })
       .catch((error: unknown) => {
         this.diagnostics.log('warn', `Post-update auto-resume failed: ${String(error)}`)
@@ -11661,6 +11688,7 @@ export class AgentHost {
     }
     this.housekeeping.dispose()
     this.folderChange.dispose()
+    this.dispatcher.stopReconciliation()
     this.stopping ??= (async () => {
       for (const controller of this.activeWorkflowPlans.values()) controller.abort()
       this.activeWorkflowPlans.clear()
@@ -12329,8 +12357,8 @@ export class AgentHost {
         this.promoteGenUi(sessionId, entryId, state),
       'decisions.answer': (params, { portId, device }) =>
         this.sessions.answerDecision(params, portId, fromDevice(device)),
-      'decisions.undo': ({ sessionId, entryId }, { portId, device }) =>
-        this.sessions.undoDecision(sessionId, entryId, portId, fromDevice(device)),
+      'decisions.undo': (p, { portId, device }) =>
+        this.sessions.undoDecision(p.sessionId, p.entryId, portId, fromDevice(device), p),
       'agentInbox.list': (params, { portId }) => this.inboxController.list(params, portId),
       'agentInbox.answer': (params, { portId, device }) => {
         const open = this.agentInbox.requireAnswerable(params.id, params.answer)

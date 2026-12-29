@@ -2218,6 +2218,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         settingsPatch,
         preparedSettings.sourceKeysByPath,
         {
+          expectedRunningSend: batch.expectedRunningSend,
           onSettingFailed: (key, reason) => {
             const existing = settingOutcomes.find((o) => o.key === key)
             if (existing) {
@@ -2819,13 +2820,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           modelProviders: restoreDomains.has('optional'),
         }
 
-    const currentRaw = await this.readLocalInput()
-    const currentExported = exportPortableWorkspace(currentRaw, {
+    const currentExported = exportPortableWorkspace(await this.readLocalInput(), {
       optionalDomains: effectiveOptional,
     })
     // What the snapshot could not read then was on this computer all the same.
     const gapsNow = new SyncGaps(currentExported)
-    const gaps = [gapsNow, new SyncGaps(snapshotState)]
+    const gaps = [gapsNow, SyncGaps.fromSnapshot(snapshotState)]
     const snapshotRanges = new SyncRanges(snapshotState.readRanges)
     const currentRanges = new SyncRanges(currentExported.readRanges)
 
@@ -2854,6 +2854,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
     const batch: SyncApplyBatch = { settings, upserts: [], deletes: [] }
     const unread: SyncApplyItemOutcome[] = []
+    const blocked: SyncApplyItemOutcome[] = []
 
     for (const domain of CONFIG_SYNC_COLLECTION_DOMAINS) {
       if (!restoreDomains.has(domain)) continue
@@ -2911,16 +2912,21 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
         if (asked && !asked.has(refOf('upsert', domain, itemId))) continue
         if (!asked && !leavesOut && isAsNow(currentMap, itemId, value)) continue
+        if (gapsNow.blocksRestore(domain, itemId)) {
+          blocked.push({ domain, itemId, status: 'failed', reason: 'not_readable' })
+          continue
+        }
         batch.upserts.push({ domain, itemId, value, replaces: true })
       }
     }
 
     const result = await this.applyRemoteChanges(batch, snapshotState)
-    const lost = result.upserts?.filter(({ domain, itemId }) => {
+    const lost = (result.upserts ?? []).filter(({ domain, itemId }) => {
       const then = (snapshotState[domain] ?? {}) as Record<string, unknown>
       const now = (currentExported[domain] ?? {}) as Record<string, unknown>
       return !isAsNow(now, itemId, then[itemId])
     })
+    lost.push(...blocked)
     const deletes = [...(result.deletes ?? []), ...unread]
     assertSyncRollbackSucceeded({ settings: result.settings, upserts: lost, deletes }, { batch })
   }

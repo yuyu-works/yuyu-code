@@ -111,7 +111,7 @@ import { ContentCache } from './artifacts/content-cache'
 import type { BrowserOriginStore } from './browser/origins'
 import { computerHostOptions } from './computer-use'
 import { copyProtectedAttachmentInMain, fullDiskAccessStatus, pickAndCopyFile } from './file-access'
-import { saveFileAccessReopen } from '../agent-host/file-access/reopen'
+import { addFileAccessReopen } from '../agent-host/file-access/reopen'
 import type { AgentId } from '@shared/thread'
 import { GrantRequests } from './grant-requests'
 import { HostAckRequests } from './host-ack-requests'
@@ -195,7 +195,7 @@ export interface AgentHostDeps {
       | { kind: 'artifact'; artifactId: string; version: number; frame: string },
   ) => Promise<{ png: Buffer; width: number; height: number } | null>
   /** Relaunches Kettu to apply a newly granted macOS Full Disk Access permission. */
-  reopenForFileAccess?: () => boolean
+  reopenForFileAccess?: (save: () => Promise<void>) => boolean
   /** An agent's settings tool reads or changes the settings. */
   settingsCall?: (call: unknown) => SettingsCallAnswer | Promise<SettingsCallAnswer>
   /** An agent's extension tools list, install, or undo themes via ThemeStore. */
@@ -1793,21 +1793,24 @@ export class AgentHost {
       case 'host:file-access-reopen': {
         const { callId, sessionId, entryId, paths, access, source } = message
         if (!Number.isSafeInteger(callId)) break
-        void saveFileAccessReopen(app.getPath('userData'), [
-          { sessionId, entryId, paths, access, source },
-        ])
-          .then(() => {
-            const ok = this.deps.reopenForFileAccess?.() ?? false
-            this.host.post({ type: 'file-access-reopen-result', callId, ok })
+        const requestedAt = Date.now()
+        try {
+          const save = () =>
+            addFileAccessReopen(
+              app.getPath('userData'),
+              { sessionId, entryId, paths, access, source },
+              requestedAt,
+            )
+          const ok = this.deps.reopenForFileAccess?.(save) ?? false
+          this.host.post({ type: 'file-access-reopen-result', callId, ok })
+        } catch (error) {
+          this.host.post({
+            type: 'file-access-reopen-result',
+            callId,
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
           })
-          .catch((error: unknown) => {
-            this.host.post({
-              type: 'file-access-reopen-result',
-              callId,
-              ok: false,
-              error: error instanceof Error ? error.message : String(error),
-            })
-          })
+        }
         break
       }
       case 'host:resolve-proxy': {

@@ -29,7 +29,7 @@ import {
   openInboxRequest,
   useInboxUiStore,
 } from '@renderer/features/inbox/inbox-store'
-import { pickSide } from '@renderer/features/side-window/side-actions'
+import { pickNoticeSide } from '@renderer/features/side-window/side-actions'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
@@ -285,14 +285,7 @@ export function useAppCommands(): void {
               return
             }
             openSession(summary.id, summary.projectPath)
-            if (sideSessionId) {
-              const hostId = hostOfSession(summary)
-              const scopedSide = hostId ? sessionKey(hostId, sideSessionId) : sideSessionId
-              const resolvedSide = useSessionsStore.getState().byId[scopedSide]
-                ? scopedSide
-                : sideSessionId
-              pickSide(summary.id, resolvedSide)
-            }
+            if (sideSessionId) pickNoticeSide(summary.id, sideSessionId)
             if (entryId) {
               revealMessage({ sessionId: summary.id, entryId, pos: null })
               requestAnimationFrame(() =>
@@ -371,15 +364,18 @@ export function useAppCommands(): void {
     }
 
     // A notification with no host names this computer, even when a remote session has the same ID.
-    const openNoticeSession = (sessionId: string, hostId?: string) => {
+    const openNoticeSession = (sessionId: string, hostId?: string, sideSessionId?: string) => {
       coordinator.submit({
         kind: 'open-session',
         sessionId: rawSessionId(sessionId),
         hostId: hostId ?? hostOfSessionKey(sessionId) ?? 'self',
+        ...(sideSessionId ? { sideSessionId } : {}),
       })
     }
     const stopNoticeSessions = onAppEvent((event) => {
-      if (event.kind === 'open-notice-session') openNoticeSession(event.sessionId, event.hostId)
+      if (event.kind === 'open-notice-session') {
+        openNoticeSession(event.sessionId, event.hostId, event.sideSessionId)
+      }
     })
 
     let subscriptionClick = 0
@@ -422,7 +418,9 @@ export function useAppCommands(): void {
           runGitMenuAction(command.action)
           break
         case 'open-session':
-          coordinator.submit(command)
+          coordinator.submit(
+            command.sideSessionId && !command.hostId ? { ...command, hostId: 'self' } : command,
+          )
           if (command.reminderId) {
             const { reminderId: id } = command
             const sessionId = commandSessionId(command.sessionId, command.hostId)

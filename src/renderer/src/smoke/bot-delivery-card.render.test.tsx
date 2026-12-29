@@ -14,6 +14,7 @@ import { BotDeliveryEntry } from '@renderer/features/session/entries/bot-deliver
 import { applyLanguage } from '@renderer/lib/i18n'
 import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores } from './fixtures'
 
@@ -91,7 +92,7 @@ function makeRequest(id: string, status: BotRequest['status'], delivery: BotDeli
   } as unknown as BotRequest
 }
 
-function mountDeliveryCard(request: BotRequest) {
+function mountDeliveryCard(request: BotRequest, home: string | null = null) {
   const entryId = `entry-${request.id}`
   const entry: BotDeliveryThreadEntry = {
     id: entryId,
@@ -109,7 +110,7 @@ function mountDeliveryCard(request: BotRequest) {
   }
   useBotsStore.setState({
     byId: { [BOT_ID]: makeBot() },
-    homes: { [BOT_ID]: null },
+    homes: { [BOT_ID]: home },
     requestsById: { [request.id]: request },
   })
   useThreadsStore.setState({
@@ -222,6 +223,43 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
     expect(triaging.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
     expect(triaging.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
     expect(triaging.queryByRole('button', { name: /Discard/i })).toBeNull()
+  })
+
+  it.each(['running', 'delivered'] as const)(
+    'keeps actions on a %s delivery from an older Bot home',
+    (status) => {
+      const home = 'studio'
+      const paired = useHostsStore.getState().status!
+      useHostsStore.setState({
+        status: {
+          ...paired,
+          hosts: paired.hosts!.map((h) => (h.id === home ? { ...h, version: '0.2.17' } : h)),
+        },
+      })
+      // yuyu: older hosts publish the card before the work turn ends. Accept both chat markers.
+      const request = makeRequest('remote', status, {
+        ...STUCK_WITH_PR,
+        rule: null,
+        steps: [],
+        stoppedAt: undefined,
+        ...(status === 'delivered' ? { passedAt: 2_500, passedInChat: true as const } : {}),
+      })
+      mountDeliveryCard(request, home)
+      const card = within(queryProtectedEntryControl('entry-remote', '.ks-botcard')!)
+      expect(card.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
+      expect(card.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
+      expect(card.getByRole('button', { name: /Discard/i })).toBeTruthy()
+    },
+  )
+
+  it('keeps viewing and cleanup on a delivery replaced by a new attempt', () => {
+    const previous = makeRequest('previous', 'delivered', { ...STUCK_WITH_PR, passedInChat: true })
+    const card = cardActions({ ...previous, supersededBy: 'retry' })
+    expect(card.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(card.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
+    expect(card.getByRole('button', { name: /Discard/i })).toBeTruthy()
+    expect(card.getByRole('button', { name: /Open session/i })).toBeTruthy()
+    expect(card.getByRole('button', { name: /View changes/i })).toBeTruthy()
   })
 
   it('offers Push & open PR for both a historical PR and a rule-less card', () => {

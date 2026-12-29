@@ -198,6 +198,80 @@ it('posts non-blocking inbox items via post_inbox, stores preview blobs, never i
   expect(Buffer.from(blobAfterRestart.bytes)).toEqual(PNG_1X1)
 })
 
+// yuyu: Older clients send the same plain approval for all three card kinds.
+it.each(['report', 'hand_off', 'failed'])(
+  'keeps a %s approval open while the agent is disabled and delivers the retry once',
+  async (kind) => {
+    const { host, window, id } = await readySession()
+    const posted = await callMcpTool(host, id, 'post_inbox', {
+      kind,
+      renderKind: 'approval',
+      title: 'Proceed with the follow-up?',
+    })
+    const inboxId = String(posted.structuredContent?.id)
+    const settings = structuredClone(host.host['settings'])
+    await host.host.updateSettings({ ...settings, disabledAgents: ['fake-agent'] })
+    const approve = () => window.request('agentInbox.answer', { id: inboxId, answer: 'approve' })
+    await expect(approve()).rejects.toMatchObject({ code: 'unavailable' })
+    const open = await window.request('agentInbox.list', { status: 'open' })
+    expect(open.items.some((item) => item.id === inboxId)).toBe(true)
+    await host.host.updateSettings(settings)
+    await window.open(id)
+    await approve()
+    const answers = () =>
+      window.entries(id).filter(
+        (entry) =>
+          entry.kind === 'user' &&
+          entry.from?.event?.kind === 'inbox_answer' &&
+          entry.from.event.inboxId === inboxId,
+      )
+    await window.until(() => answers().length > 0)
+    await window.untilStatus(id, 'ready')
+    expect(answers()).toHaveLength(1)
+  },
+)
+
+it('restores an archived session for an explicit approval but not a plain Done', async () => {
+  const { host, window, id } = await readySession()
+  const handOff = await callMcpTool(host, id, 'post_inbox', {
+    kind: 'hand_off',
+    title: 'Check the document',
+  })
+  const posted = await callMcpTool(host, id, 'post_inbox', {
+    kind: 'report',
+    renderKind: 'approval',
+    title: 'Proceed with the follow-up?',
+  })
+  const inboxId = String(posted.structuredContent?.id)
+  await host.host.agentInbox.upsertAutoArchiveSummary({
+    sessionId: id,
+    kind: 'report',
+    title: 'Finished the draft',
+    taskTitle: 'Write a document',
+  })
+  await window.request('sessions.archive', { sessionId: id })
+  expect(host.host.agentInbox.get(inboxId)?.status).toBe('open')
+  const done = await window.request('agentInbox.answer', {
+    id: String(handOff.structuredContent?.id),
+    answer: 'approve',
+  })
+  expect(done.item.status).toBe('done')
+  const summary = async () => (await window.request('sessions.summary', { sessionId: id })).summary
+  expect((await summary())?.archivedAt).toEqual(expect.any(Number))
+
+  await window.request('agentInbox.answer', { id: inboxId, answer: 'approve' })
+  expect((await summary())?.archivedAt).toBeNull()
+  await window.open(id)
+  await window.untilEntry(
+    id,
+    (entry) =>
+      entry.kind === 'user' &&
+      entry.from?.event?.kind === 'inbox_answer' &&
+      entry.from.event.inboxId === inboxId,
+  )
+  await window.untilStatus(id, 'ready')
+})
+
 it('enforces silent vs wake answering semantics and queues follow-ups during an active turn', async () => {
   const { host, window, id } = await readySession()
 

@@ -3476,6 +3476,126 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     expect(h.forwardedAnswers).toEqual([])
   })
 
+  async function pausedApprovals() {
+    const h = createManagerHarness({}, { approvalReleaseMs: 0 })
+    await h.manager.load()
+    const bot = await h.manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const work = await h.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Parallel checks',
+      prompt: 'Check both',
+    })
+    const sessionId = work.sessionId!
+    for (const requestId of ['one', 'two']) {
+      await h.manager.onWorkPermissionRequested(
+        makePermissionSnapshot({
+          workSessionId: sessionId,
+          botId: bot.id,
+          requestId,
+          toolEntryId: 'tool-' + requestId,
+          permission: { requestId, options: ALLOW_AND_DENY, risky: true },
+        }),
+      )
+    }
+    const stored = async () => (await h.manager.workOf(bot.id)).find((r) => r.id === work.id)!
+    await vi.waitFor(async () => expect((await stored()).status).toBe('approval_timeout'))
+    await h.manager.setPaused(bot.id, true)
+    const chat = h.addedCards[0]!.mainSessionId
+    const phone = { id: 'phone', name: 'Phone' }
+    const allow = { optionId: 'allow-once' }
+    const deny = { optionId: 'reject-once' }
+    return { h, bot, work, sessionId, chat, phone, allow, deny, stored }
+  }
+
+  it('keeps a held answer queued when another card arrives', async () => {
+    const { h, bot, sessionId, chat, allow, deny, stored } = await pausedApprovals()
+    await h.manager.answerEscalatedWorkRequest(chat, 'one', allow)
+    await h.manager.onWorkPermissionRequested(
+      makePermissionSnapshot({
+        workSessionId: sessionId,
+        botId: bot.id,
+        requestId: 'three',
+        toolEntryId: 'tool-three',
+        permission: { requestId: 'three', options: ALLOW_AND_DENY, risky: true },
+      }),
+    )
+    expect((await stored()).status).toBe('queued')
+    await h.manager.answerWorkPermissionFromUser(sessionId, 'two', deny)
+    await h.manager.answerEscalatedWorkRequest(chat, 'three', allow)
+    await h.manager.setPaused(bot.id, false)
+    await vi.waitFor(() =>
+      expect(h.forwardedAnswers.map((item) => item.requestId)).toEqual(['one', 'two', 'three']),
+    )
+  })
+
+  it.each(['failed', 'settled', 'cancelled'] as const)(
+    'handles a late reply to one held card when the first answer is %s',
+    async (state) => {
+      const { h, bot, work, sessionId, chat, phone, allow, deny, stored } = await pausedApprovals()
+      await Promise.all([
+        h.manager.answerEscalatedWorkRequest(chat, 'one', allow, phone),
+        h.manager.answerWorkPermissionFromUser(sessionId, 'two', deny, { id: 'pad', name: 'Pad' }),
+      ])
+      const first = Promise.withResolvers<NonNullable<ToolEntry['permissionResult']>>()
+      const respond = vi.mocked(h.bridge.respondWorkPermission!)
+      respond.mockImplementationOnce(() => first.promise)
+      await h.manager.setPaused(bot.id, false)
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1))
+      expect(respond.mock.calls[0]![1]).toBe('one')
+      if (state === 'settled') {
+        await h.manager.onWorkPermissionSettled(sessionId, 'one', {
+          kind: 'allow_once',
+          optionId: 'allow-once',
+          device: phone,
+        })
+      }
+      if (state === 'cancelled') await h.manager.cancelRequest(work.id)
+      first.reject(new Error('Connection lost'))
+      if (state === 'cancelled') {
+        await vi.waitFor(() => expect(h.manager['answeringWorkPermissions'].size).toBe(0))
+        expect((await stored()).status).toBe('cancelled')
+        expect(respond).toHaveBeenCalledTimes(1)
+        return
+      }
+      await vi.waitFor(() =>
+        expect(h.forwardedAnswers).toEqual([{ sessionId, requestId: 'two', answer: deny }]),
+      )
+      if (state === 'failed') {
+        await vi.waitFor(() => expect(h.addedCards).toHaveLength(3))
+        expect(h.addedCards[2]!.entry.permission?.requestId).toBe('one')
+        await h.manager.answerEscalatedWorkRequest(chat, 'one', allow)
+      } else {
+        expect(h.addedCards).toHaveLength(2)
+      }
+      expect((await stored()).status).toBe('running')
+    },
+  )
+
+  it('holds separate answers from chat and work while a released job is paused', async () => {
+    const { h, bot, sessionId, chat, phone, allow, deny, stored } = await pausedApprovals()
+    await h.manager.answerEscalatedWorkRequest(chat, 'one', allow, phone)
+    await expect(
+      h.manager.answerWorkPermissionFromUser(sessionId, 'one', deny),
+    ).rejects.toMatchObject({ data: { reason: ALREADY_ANSWERED, device: phone } })
+    await h.manager.answerWorkPermissionFromUser(sessionId, 'two', deny)
+    expect(h.forwardedAnswers).toEqual([])
+    await h.manager.setPaused(bot.id, false)
+    await vi.waitFor(() =>
+      expect(h.forwardedAnswers).toEqual([
+        { sessionId, requestId: 'one', answer: allow },
+        { sessionId, requestId: 'two', answer: deny },
+      ]),
+    )
+    expect((await stored()).status).toBe('running')
+  })
+
   it.each(['card', 'session'])(
     "hands a late answer on the %s to a routine's run at once, its slot gone and its Bot paused",
     async (place) => {

@@ -27,13 +27,14 @@ export function Draft({
   const { to, cc, subject, kind = '' } = card.set
   const mono = /^(?:commit|提交)/i.test(kind)
   const edited = body.trim() !== written
-  const editable = !plain && card.done && sessionId !== null
-  const isEditing = !plain && editing
+  const editable = !plain && card.done && sessionId !== null && !memory.pending
+  const isEditing = editable && editing
 
   const submit = () => {
     send(
       draftSubmitText(card, body, edited, draftName, t),
-      to ? t('cards.draft.sent') : t('cards.draft.used'),
+      to ? t(edited ? 'cards.draft.editRequested' : 'cards.draft.sent') : t('cards.draft.used'),
+      to ? t('cards.draft.asking') : undefined,
     )
   }
   const change = (how: string) => send(draftChangeText(how, body, edited, draftName, t), how)
@@ -111,13 +112,21 @@ export function Draft({
         </div>
       ) : null}
       {!card.done && body === '' && <WaitRows count={3} height={24} />}
+      {!plain && card.done && to && card.set.submit && (
+        <p className="text-hint text-secondary">{card.set.submit}</p>
+      )}
       {!plain && card.done && (
         <CardFooter
           hint={
             sessionId !== null && (
               <span className="rc-tones">
                 {listOf(card.set.tone ?? t('cards.draft.tones')).map((how) => (
-                  <button key={how} type="button" onClick={() => change(how)}>
+                  <button
+                    key={how}
+                    type="button"
+                    disabled={!!memory.pending}
+                    onClick={() => change(how)}
+                  >
                     {how}
                   </button>
                 ))}
@@ -129,8 +138,11 @@ export function Draft({
             {copied ? t('cards.copied') : t('cards.copy')}
           </CardButton>
           {sessionId !== null && (
-            <CardButton onClick={submit}>
-              {card.set.submit ?? (to ? t('cards.draft.send') : t('cards.draft.use'))}
+            <CardButton onClick={submit} disabled={!!memory.pending}>
+              {memory.pending ??
+                (to
+                  ? t(edited ? 'cards.draft.useEdit' : 'cards.draft.send')
+                  : (card.set.submit ?? t('cards.draft.use')))}
             </CardButton>
           )}
         </CardFooter>

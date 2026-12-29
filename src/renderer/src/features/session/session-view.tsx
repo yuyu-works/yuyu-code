@@ -779,6 +779,7 @@ function SessionBody({
           restyled the whole thread for every word that changed. */}
       <div
         ref={sessionRootRef}
+        data-card-session={sessionId}
         className="ks-session relative flex h-full min-h-0 flex-col [contain:size_layout]"
         data-embedded={embedded || undefined}
         style={embedded ? ({ '--pane-gutter': `${gutter}px` } as CSSProperties) : undefined}

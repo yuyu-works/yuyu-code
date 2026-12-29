@@ -19,7 +19,7 @@ import {
   type PluginSetting,
   type PluginSettingValue,
 } from '@shared/plugin-settings'
-import type { PortablePluginItem } from './provider'
+import type { ExportedSyncItems, PortablePluginItem } from './provider'
 
 type CollectionDomain = Exclude<ConfigSyncDomain, 'settings'>
 
@@ -179,6 +179,20 @@ export class SyncGaps {
 
   addScope(scope: SyncUnavailableScope): void {
     this.scopes.add(scope)
+  }
+
+  /** Older snapshots do not say whether a missing folder had synced content. */
+  static fromSnapshot(snapshot: ExportedSyncItems): SyncGaps {
+    const gaps = new SyncGaps(snapshot)
+    for (const scope of snapshot.missingScopes ?? []) gaps.addScope(scope)
+    return gaps
+  }
+
+  /** A missing skill folder can be rebuilt. Oversized files exist only on this device. */
+  blocksRestore(domain: CollectionDomain, itemId: string): boolean {
+    if (domain === 'commands-roles') return this.has(domain, itemId)
+    if (domain !== 'skills') return false
+    return this.items.get(`${domain}\0${itemId}`)?.reason === 'too_large'
   }
 
   has(domain: CollectionDomain, itemId: string): boolean {

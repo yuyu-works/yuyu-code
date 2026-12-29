@@ -86,7 +86,10 @@ import { InboxOptionsList } from './inbox-options-list'
 import { useInboxUiStore, type InboxSubItemPick } from './inbox-store'
 import { inboxLaterPresets, type InboxLaterPresetId } from './later-presets'
 import { buildRoutineFailureRunSpecs } from './routine-runs-model'
-import { localizeAutoFailedInboxItem, localizeAutoFailedInboxTitle } from '@renderer/lib/turn-failure'
+import {
+  localizeAutoFailedInboxItem,
+  localizeAutoFailedInboxTitle,
+} from '@renderer/lib/turn-failure'
 import { useMessageActions } from './message-actions'
 import { sendInboxNote } from './send-note'
 import {
@@ -345,7 +348,8 @@ export function InboxSenderTopBar({
         before.selectedSenderKey === after.selectedSenderKey &&
         before.selectedInboxItemKey === after.selectedInboxItemKey &&
         before.pendingMessage === after.pendingMessage
-      ) onAfterRemove()
+      )
+        onAfterRemove()
       showToast(
         t('inbox.toast.removed', { name }),
         {
@@ -563,8 +567,12 @@ export function InboxMessageView({
     const target = { itemId, hostId: sender.hostId, sessionId }
     useInboxUiStore.setState(({ inboxToast }) => ({
       visibleMessage: target,
-      inboxToast: inboxToast?.itemId === itemId && inboxToast.sessionId === sessionId &&
-        inboxToast.hostId === sender.hostId ? null : inboxToast,
+      inboxToast:
+        inboxToast?.itemId === itemId &&
+        inboxToast.sessionId === sessionId &&
+        inboxToast.hostId === sender.hostId
+          ? null
+          : inboxToast,
     }))
     return () => {
       if (useInboxUiStore.getState().visibleMessage === target) {
@@ -889,7 +897,12 @@ export function InboxMessageView({
           if (factPr) {
             pushPrRow({ url: fact.url, repo: factPr.repo, number: factPr.number })
             if (fact.value && !factDuplicatesKnownPr(fact.label, fact.value, knownPrs)) {
-              rows.push({ key: `value:${i}`, icon: InformationCircleIcon, title: fact.label, detail: fact.value })
+              rows.push({
+                key: `value:${i}`,
+                icon: InformationCircleIcon,
+                title: fact.label,
+                detail: fact.value,
+              })
             }
             continue
           }
@@ -1803,7 +1816,9 @@ export function InboxMessageView({
               sessionId={latest.sessionId}
               picks={activePicks}
               disabled={busy}
-              onPick={(subId, pick) => setItemPick(messageKey, subId, pick && { ...pick, source: selectionSource })}
+              onPick={(subId, pick) =>
+                setItemPick(messageKey, subId, pick && { ...pick, source: selectionSource })
+              }
             />
           )}
 

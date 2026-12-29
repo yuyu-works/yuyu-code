@@ -28,10 +28,12 @@ function setUp(main: { flags: number | null } = { flags: RUNNING }) {
   const sent: Extract<HostToMain, { callId: number }>[] = []
   const lateBotTargets = vi.fn()
   const lateDispatch = vi.fn(async () => {})
+  const lateHandoff = vi.fn(async () => {})
   const calls = new BridgeCalls({
     send: (message) => sent.push(message as (typeof sent)[number]),
     log: () => {},
     lateDispatch,
+    lateHandoff,
     lateBotTargets,
     lateTargets: (data, hostsOnly) => dispatcher.lateTargets(data, hostsOnly),
     mainPaused: mainPausedCheck(
@@ -58,7 +60,7 @@ function setUp(main: { flags: number | null } = { flags: RUNNING }) {
     log: () => {},
     bridge: (call) => calls.callHost(call),
   })
-  return { sent, calls, dispatcher, lateBotTargets, lateDispatch }
+  return { sent, calls, dispatcher, lateBotTargets, lateDispatch, lateHandoff }
 }
 
 beforeEach(() => {
@@ -85,6 +87,40 @@ describe('BridgeCalls', () => {
     expect(lateBotTargets).not.toHaveBeenCalled()
     calls.botResult(sent[0]!.callId, { ok: true, data: ['all'] })
     expect(lateBotTargets).toHaveBeenCalledWith(['all'])
+  })
+
+  it('waits for a cold Bot handoff and adopts a late receipt once by request id', async () => {
+    const { sent, calls, lateHandoff, lateDispatch } = setUp()
+    const start = (requestId: string) =>
+      calls.callBots({
+        kind: 'agent_handoff',
+        hostId: 'laptop',
+        payload: {
+          requestId,
+          botId: 'bot-helper',
+          sourceSessionId: 'caller',
+          sourceHostId: 'local',
+          text: 'Check',
+          callerLevel: 'read',
+          origin: 'owner',
+          chain: [],
+          fromBotId: null,
+        },
+      })
+    const first = start('ho-first')
+    await vi.advanceTimersByTimeAsync(46_000)
+    const answer = { ok: true, data: { handoffId: 'ho-remote', botId: 'bot-helper' } } as const
+    calls.botResult(sent[0]!.callId, answer)
+    expect(await first).toEqual(answer)
+    expect(lateHandoff).not.toHaveBeenCalled()
+
+    const second = start('ho-second')
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(await second).toMatchObject({ ok: false, code: 'timeout' })
+    calls.botResult(sent[1]!.callId, answer)
+    calls.botResult(sent[1]!.callId, answer)
+    expect(lateHandoff).toHaveBeenCalledExactlyOnceWith('laptop', 'ho-second', answer.data)
+    expect(lateDispatch).not.toHaveBeenCalled()
   })
 
   it('takes a list that comes after its limit, so computers read right at once', async () => {

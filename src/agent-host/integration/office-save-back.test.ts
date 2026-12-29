@@ -23,6 +23,14 @@ it('passes the selected Office head and confirmed disk copy through the host', a
     window.request('artifacts.saveBack', { ...selected, expectedHead: 1, sync: false }),
   ).rejects.toMatchObject({ code: 'invalid_params' })
 
+  // A selected version alone never confirms replacement of the current disk copy.
+  const external = 'A,B\nexternal,edit\n'
+  await writeFile(file, external)
+  await expect(
+    window.request('artifacts.saveBack', { ...selected, replace: true }),
+  ).rejects.toMatchObject({ code: 'invalid_params' })
+  expect(await readFile(file, 'utf8')).toBe(external)
+
   await truncate(file, DISK_FILE_BYTES + 1)
   const { mtimeMs: mtime, size } = await stat(file)
   const confirmedStamp = { mtime, size }

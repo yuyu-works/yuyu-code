@@ -31,7 +31,9 @@ import {
 } from '@shared/bot-delivery'
 import { BOT_TERMINAL_STATUSES } from '@shared/bots'
 import { markHidden } from '@shared/hidden-text'
+import { hostIsSince } from '@shared/project-menu'
 import type { BotDeliveryEntry as Delivery } from '@shared/thread'
+import { SINCE_KETTU_0_2_0 } from '@shared/yuyu/kettu-version'
 import { Button } from '@renderer/components/ui/button'
 import {
   Popover,
@@ -54,12 +56,15 @@ import {
   sessionKeyForHost,
 } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useBotRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { answerDelivery } from '@renderer/features/bots/discard-work'
 import { openSession } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { TurnDots } from '../turn-dots'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
@@ -89,13 +94,20 @@ function DeliveryCard({
   const live = liveRequest?.delivery
   const botName = useBotsStore((s) => s.byId[entry.botId]?.name ?? '')
   const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
+  const paired = useHostsStore((s) => s.status?.hosts?.find((h) => h.id === botHome)?.version)
+  const web = useWebHostStore((s) => (isWeb && botHome === null ? s.host?.version : null))
   const [busy, setBusy] = useState(false)
   const delivery = live ?? entry.delivery
-  const activeWork = liveRequest !== undefined && !BOT_TERMINAL_STATUSES.has(liveRequest.status)
+  const replaced = Boolean(liveRequest?.supersededBy)
+  // Older homes accept a waiting card as soon as they publish it, before the turn ends.
+  const legacyChoice =
+    !hostIsSince(botHome === null ? web : paired, SINCE_KETTU_0_2_0) && botDeliveryWaits(live)
+  const activeWork =
+    !legacyChoice && liveRequest !== undefined && !BOT_TERMINAL_STATUSES.has(liveRequest.status)
   const empty = delivery.empty === true
   // Do not show waiting/stuck prompts while the work session is still actively running.
   const stuck = activeWork ? null : botDeliveryStuck(delivery)
-  const waits = activeWork ? false : botDeliveryWaits(delivery)
+  const waits = !activeWork && !replaced && botDeliveryWaits(delivery)
   const canAct = activeWork ? false : botDeliveryCanAct(delivery)
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
@@ -105,6 +117,7 @@ function DeliveryCard({
   const stepTarget = mergeTarget(mergeStep, delivery)
   const hasRetryTarget = canAct && !!stepTarget && !!delivery.base && stepTarget !== delivery.base
   const canHold =
+    !replaced &&
     !settled &&
     !passed &&
     delivery.triaging !== true &&
@@ -286,7 +299,7 @@ function DeliveryCard({
             ) : canAct ? (
               <>
                 <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
-                {(stuck || passed) && entry.sessionId && (
+                {(stuck || passed || replaced) && entry.sessionId && (
                   <Button variant="ghost" size="dialog" onClick={() => openWork()}>
                     <Glyph icon={ViewIcon} size={14} />
                     {t('delivery.openSession')}
@@ -302,36 +315,40 @@ function DeliveryCard({
                   <Glyph icon={Delete02Icon} size={14} />
                   {t('delivery.discard')}
                 </Button>
-                <Button
-                  variant="outline"
-                  size="dialog"
-                  disabled={kept || busy}
-                  onClick={() => run('push_pr')}
-                >
-                  <Glyph icon={GitPullRequestIcon} size={14} />
-                  {t('delivery.pushPr')}
-                </Button>
-                <span className="inline-flex min-w-0 max-w-full items-center gap-1">
-                  {delivery.base !== stepTarget && (
-                    <MergeTargetDetails
-                      target={delivery.base}
-                      source={hasRetryTarget ? 'retry' : undefined}
-                    />
-                  )}
-                  <DeliveryMergeButton
-                    size="dialog"
-                    className="min-w-0 shrink"
-                    disabled={kept || busy}
-                    onClick={() => run('merge')}
-                    base={delivery.base}
-                    icon={<Glyph icon={GitMergeIcon} size={14} />}
-                    label={
-                      delivery.base
-                        ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
-                        : t('delivery.mergeAny')
-                    }
-                  />
-                </span>
+                {!replaced && (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="dialog"
+                      disabled={kept || busy}
+                      onClick={() => run('push_pr')}
+                    >
+                      <Glyph icon={GitPullRequestIcon} size={14} />
+                      {t('delivery.pushPr')}
+                    </Button>
+                    <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                      {delivery.base !== stepTarget && (
+                        <MergeTargetDetails
+                          target={delivery.base}
+                          source={hasRetryTarget ? 'retry' : undefined}
+                        />
+                      )}
+                      <DeliveryMergeButton
+                        size="dialog"
+                        className="min-w-0 shrink"
+                        disabled={kept || busy}
+                        onClick={() => run('merge')}
+                        base={delivery.base}
+                        icon={<Glyph icon={GitMergeIcon} size={14} />}
+                        label={
+                          delivery.base
+                            ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
+                            : t('delivery.mergeAny')
+                        }
+                      />
+                    </span>
+                  </>
+                )}
               </>
             ) : passed ? (
               <>

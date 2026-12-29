@@ -96,7 +96,8 @@ export default function InboxToastHost() {
           dismiss(itemId)
           if (openInboxItem(itemId, hostId, sessionId)) return
           const session = useSessionsStore.getState().byId[sessionId]
-          if (session && hostOfSession(session) === hostId) openSession(sessionId, session.projectPath)
+          if (session && hostOfSession(session) === hostId)
+            openSession(sessionId, session.projectPath)
         }}
       >
         {t('inbox.actions.open')}
