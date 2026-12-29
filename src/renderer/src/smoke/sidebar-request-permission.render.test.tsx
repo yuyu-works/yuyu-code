@@ -936,7 +936,7 @@ it('60 summaries, two hosts: no bar commits for unrelated replica changes', asyn
       return [
         id,
         {
-          ...item().summary,
+          ...useSessionsStore.getState().byId[i < 2 ? 'waiting' : 'running']!,
           id,
           permissionCount: i < 2 ? 1 : 0,
           directPermissionCount: i < 2 ? 1 : 0,

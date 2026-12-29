@@ -173,15 +173,22 @@ describe('Inbox automatic advance', () => {
     'discards pending clicks and held keys on a replacement request (reduce motion=%s)',
     async (reduced) => {
       if (reduced) document.documentElement.dataset.reduceMotion = 'always'
+      useInboxUiStore.getState().setActiveRequestKey(`${SESSION}:c`)
       useInboxUiStore.getState().openRequestCard()
       const { rerender } = render(card('a', 'b', 'c'))
       await settle()
+      const command = () =>
+        [document.body, ...getProtectedOverlayRoots()]
+          .flatMap((root) => [...root.querySelectorAll('.k-ib-ask__code')])
+          .map((node) => node.textContent)
+      expect(command()).toEqual(['run a'])
       expect(button('Allow once')).toBeDefined()
       act(() => {
         waitFor('b', 'c')
         rerender(card('b', 'c'))
       })
       await settle()
+      expect(command()).toEqual(['run b'])
       click(button('Deny'))
       click(button('Allow once'))
       later(400)

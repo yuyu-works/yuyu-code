@@ -928,7 +928,7 @@ describe('Bot work request omitted edit changes notice', () => {
   }
 
   it('uses the work on B despite a local namesake and keeps approval in the session', async () => {
-    const hostB = 'b'.repeat(32)
+    const hostB = 'studio'
     const item = seedWorkRequest({ id: 'work-on-b', workHostId: hostB })
     const work = {
       ...useSessionsStore.getState().byId[WORK_SESSION]!,
@@ -945,15 +945,18 @@ describe('Bot work request omitted edit changes notice', () => {
   })
 
   it('stays on the approval forwarded by A when B has no confirmed work summary', async () => {
-    const hostA = 'a'.repeat(32)
-    const hostB = 'b'.repeat(32)
+    const hostA = 'studio'
+    const hostB = 'build'
     expect(useSessionsStore.getState().byId[sessionKey(hostB, WORK_SESSION)]).toBeUndefined()
     const item = seedWorkRequest({ id: 'work-a-to-b', workHostId: hostB }, hostA)
     useViewStore.setState({ main: { kind: 'overview' } })
     const { container } = renderBlocking(item)
     await settle()
     expect(item.projectPath).toBe(onHost(hostA, PROJECT))
-    expectSessionOnly(container)
+    expect(container.textContent).toContain('Build box is offline')
+    expect(button(container, 'Allow once')).toBeUndefined()
+    expect(useViewStore.getState().main.kind).toBe('overview')
+    expect(answers).toEqual([])
   })
 
   it('shows the worktree directory of a forwarded command in the session', async () => {

@@ -506,10 +506,11 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
     }),
 
   openRequestCard: (requestKey) =>
-    set((s) => ({
+    set({
       requestCardOpen: true,
-      activeRequestKey: requestKey !== undefined ? requestKey : s.activeRequestKey,
-    })),
+      activeRequestKey: requestKey ?? null,
+      pendingRequest: null,
+    }),
 
   setActiveRequestKey: (activeRequestKey) => set({ activeRequestKey, pendingRequest: null }),
 

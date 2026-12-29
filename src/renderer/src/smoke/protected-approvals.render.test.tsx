@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef } from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotGrantAsk } from '@shared/bots'
 import type { ToolEntry } from '@shared/thread'
 import type { TaskView } from '@shared/workflow'
@@ -21,6 +21,11 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
+
+vi.mock('@renderer/features/session/entries/use-diff-stats', () => ({
+  useDiffStats: () => {},
+  cachedStats: () => null,
+}))
 
 const SESSION = 'waiting'
 const PROJECT = '/Users/me/code/app'

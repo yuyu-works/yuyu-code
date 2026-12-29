@@ -32,7 +32,7 @@ import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useRemindersStore } from '@renderer/stores/reminders'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import * as sessions from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { openOverview, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
@@ -81,8 +81,12 @@ function makeDecisionHandOff(overrides: Partial<AgentInboxItem> = {}): AgentInbo
 
 beforeEach(() => {
   seedStores()
+  useOverviewUiStore.getState().resetForTests()
   inboxUndoQueue.clearForTest()
   useInboxUiStore.setState({
+    pendingMessage: null,
+    visibleMessage: null,
+    pendingRequest: null,
     selectedSenderKey: null,
     allClearShown: false,
     narrowOpened: false,
@@ -115,10 +119,9 @@ beforeEach(() => {
 
 afterEach(() => {
   inboxUndoQueue.clearForTest()
-  vi.restoreAllMocks()
   cleanup()
+  vi.restoreAllMocks()
   resetInboxRequestsStore()
-  useOverviewUiStore.setState(useOverviewUiStore.getInitialState())
   useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, loaded: false })
 })
 
@@ -128,7 +131,7 @@ describe('Overview hand_off decision options (#13471)', () => {
     async (locale) => {
       await applyLanguage(locale)
       vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
-      useSessionsStore.setState({ byId: {} })
+      sessions.useSessionsStore.setState({ byId: {} })
       const item = makeDecisionHandOff({
         sessionId: 'kettu-host:studio:running',
         unread: false,
@@ -137,7 +140,11 @@ describe('Overview hand_off decision options (#13471)', () => {
       useAgentInboxStore.setState({
         byId: { [item.id]: item, [other.id]: other },
         hosts: { [item.id]: 'studio', [other.id]: null },
+        loadedHosts: { local: true, studio: true },
+        supportsV2ByHost: { local: true, studio: true },
       })
+      // The commit also waits for the remote read receipt after sending the answer.
+      vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
       const answer = vi.spyOn(useAgentInboxStore.getState(), 'answer').mockResolvedValue({
         ...item,
         status: 'done',
@@ -179,7 +186,7 @@ describe('Inbox hand_off decision options (#13471)', () => {
   it.each(['en', 'zh-CN'] as const)(
     'renders clickable option buttons with recommended badge, summary, pros, and cons (%s)',
     async (locale) => {
-      applyLanguage(locale)
+      await applyLanguage(locale)
       const item = makeDecisionHandOff()
       useAgentInboxStore.setState({
         byId: { [item.id]: item },
@@ -217,7 +224,7 @@ describe('Inbox hand_off decision options (#13471)', () => {
   )
 
   it('sends the selected option (and optional note) back to the originating session via Undo commit', async () => {
-    applyLanguage('en')
+    await applyLanguage('en')
     const item = makeDecisionHandOff({ unread: false })
     useAgentInboxStore.setState({
       byId: { [item.id]: item },
@@ -302,7 +309,7 @@ describe('Inbox hand_off decision options (#13471)', () => {
   })
 
   it('shows answered decision options as read-only with the chosen option marked', async () => {
-    applyLanguage('en')
+    await applyLanguage('en')
     const answered = makeDecisionHandOff({
       status: 'done',
       unread: false,
@@ -454,7 +461,7 @@ describe('Inbox request bar answers', () => {
     resetInboxRequestsStore()
     useViewStore.setState({ main: { kind: 'session', sessionId: 'waiting' } })
     useTasksStore.setState({ summaries: {} })
-    const base = useSessionsStore.getState().byId.waiting!
+    const base = sessions.useSessionsStore.getState().byId.waiting!
     let hostEntries = entries
     const updateSummary = (next: ToolEntry[]) => {
       hostEntries = next
@@ -465,7 +472,7 @@ describe('Inbox request bar answers', () => {
         ...(next.length ? {} : { status: 'running' as const, attention: 'none' as const }),
       }
       observeInboxSessionSummary(summary)
-      useSessionsStore.setState({ byId: { waiting: summary } })
+      sessions.useSessionsStore.setState({ byId: { waiting: summary } })
     }
     updateSummary(entries)
     type HostRequest = (method: string, params: unknown) => Promise<unknown>
@@ -477,7 +484,9 @@ describe('Inbox request bar answers', () => {
       return new Promise<never>(() => {})
     })
     Object.defineProperty(window, 'kettu', {
-      value: { ...api, agents: { ...api.agents, request } },
+      value: new Proxy(api, {
+        get: (target, key) => (key === 'agents' ? { request } : Reflect.get(target, key)),
+      }),
       configurable: true,
     })
     const { container } = render(
@@ -590,10 +599,10 @@ describe('Inbox request bar answers', () => {
     expect(bar()).toBeNull()
     expect(screen.getByRole('button', { name: 'Ask to pause' })).toBeTruthy()
 
-    // A slow host still lists the second request after confirming only the first.
+    // The stale second request must not bring the answered session back to either count.
     act(() => updateSummary([second]))
     await settle()
-    expect(badge()).toBe('1')
+    expect(badge()).toBe('0')
     expect(useInboxRequestsStore.getState().bySession.waiting?.entries).toEqual([second])
     expect(bar()).toBeNull()
     expect(allow()).toBeUndefined()
