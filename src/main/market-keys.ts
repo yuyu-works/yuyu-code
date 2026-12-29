@@ -39,6 +39,7 @@ import {
 } from '@shared/marketplace'
 import { t, tEnglish } from './i18n'
 import { marketKeyVersion } from './market-key-version'
+import { MarketReplacementKeys, type DeviceEdit } from './market-replacement-keys'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
 import {
@@ -806,7 +807,8 @@ export class MarketKeys {
   /** The servers that lately began to send their keys elsewhere, by id. */
   private readonly moves = new Map<string, Move>()
   /** The device whose change of the settings is being made. */
-  private editor: string | undefined
+  private editor: DeviceEdit | undefined
+  private readonly replacements = new MarketReplacementKeys()
   /** The keys and sign-in of servers uninstalled lately, by id. */
   private readonly held = new Map<string, HeldServer>()
 
@@ -1307,6 +1309,7 @@ export class MarketKeys {
       put(targets, server.id, lists)
       const next = { ...this.contents, keys, targets }
       await this.commit(this.awaitsServers ? next : pruned(next, servers, this.known), true)
+      this.replacements.forget(server.id)
       if (movedInputs(server, spec, before, inputs).length > 0) this.move(server.id, true, from)
       return this.state()
     })
@@ -1314,7 +1317,7 @@ export class MarketKeys {
 
   /** Makes a change of the settings for the device `from`, which knows of it then. */
   editedBy<T>(from: string, edit: () => T): T {
-    this.editor = from
+    this.editor = { device: from, before: this.options.servers() }
     try {
       return edit()
     } finally {
@@ -1367,7 +1370,10 @@ export class MarketKeys {
     const targets: Targets = new Map(this.contents.targets)
     targets.set(serverId, new Map([...lists, ...Object.entries(given)]))
     const next = { ...this.contents, targets }
-    if (!sameContents(next, this.contents)) await this.commit(next, true)
+    if (!sameContents(next, this.contents)) {
+      await this.commit(next, true)
+      this.replacements.forget(serverId)
+    }
   }
 
   /**
@@ -1400,6 +1406,7 @@ export class MarketKeys {
         if (addedKeys) await this.save(this.contents)
         throw error
       }
+      for (const { server } of entries) this.replacements.forget(server.id)
       if (addedKeys) {
         this.contents = next
         this.options.changed(this.contentsForHost())
@@ -1439,6 +1446,7 @@ export class MarketKeys {
       }
       try {
         await this.commit(next, state !== null)
+        this.replacements.forget(serverId)
       } catch (error) {
         log.error(`Could not write ${this.options.file}`, error)
         // A clearing is in use already; a sign-in that could not be written is not.
@@ -1713,6 +1721,8 @@ export class MarketKeys {
       if (!sameContents(next, this.contents)) {
         await this.commit(next, true)
       }
+      for (const id of Object.keys(patch.mcpValues ?? {})) this.replacements.forget(id)
+      for (const id of Object.keys(patch.mcpOauth ?? {})) this.replacements.forget(id)
       for (const id of moved) this.move(id, true)
     })
   }
@@ -1723,7 +1733,8 @@ export class MarketKeys {
    */
   prune(): void {
     if (this.awaitsServers) return
-    const by = this.editor
+    const edit = this.editor
+    const published = this.options.servers()
     void this.run(async () => {
       const servers = this.options.servers()
       if (!servers) return
@@ -1732,8 +1743,9 @@ export class MarketKeys {
       if (stored.keys.size > 0 && stored.targets.size === 0) {
         this.contents = { ...stored, targets: firstTargets(stored.keys, servers) }
       }
-      this.noteMoves(servers, by)
+      this.noteMoves(servers, edit?.device)
       const next = pruned(this.withHeld(servers), servers, this.known)
+      if (published) this.replacements.prune(edit, published, servers, this.contents, next)
       this.hold(servers)
       if (!sameContents(next, stored)) await this.commit(next, false)
     }).catch((error: unknown) => {

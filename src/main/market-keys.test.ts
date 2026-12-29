@@ -1079,6 +1079,64 @@ describe('what the values of a server were given for', () => {
     expect(held(keys, notes)).toEqual([])
   })
 
+  it('restores the original inputs and approvals when a phone cancels an OAuth replacement', async () => {
+    servers = [at(ONE)]
+    const keys = await load()
+    await set(keys, TOKEN)
+    const replacement = { ...at(ONE), spec: linear.spec }
+    await change(keys, replacement, 'phone')
+    expect(keys.state()).toEqual({})
+    expect(given(keys, github)).toBeUndefined()
+    keys.prune()
+    await keys.flush()
+    await change(keys, at(ONE), 'phone')
+    expect(keys.state()[github.id]).toEqual(['Authorization'])
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+    expect((await load()).state()[github.id]).toEqual(['Authorization'])
+
+    await change(keys, at(TWO), 'desktop')
+    await change(keys, replacement, 'phone')
+    await change(keys, at(TWO), 'phone')
+    expect(held(keys, at(TWO))).toEqual(['Authorization'])
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+  })
+
+  it.each(['address', 'device', 'sync', 'edit', 'login', 'uninstall'])(
+    'does not revive replaced inputs after a different %s',
+    async (other) => {
+      servers = [at(ONE)]
+      const keys = await load()
+      await set(keys, TOKEN)
+      const replacement = { ...at(ONE), spec: linear.spec }
+      await change(keys, replacement, 'phone')
+      if (other === 'address') await change(keys, at(TWO), 'phone')
+      if (other === 'device') await change(keys, at(ONE), 'tablet')
+      if (other === 'sync') await keys.applySyncSecrets({ mcpValues: { [github.id]: null } })
+      if (other === 'edit') await change(keys, { ...replacement, on: false }, 'desktop')
+      if (other === 'login') await keys.setOAuth(github.id, SIGN_IN)
+      if (other === 'uninstall') await change(keys)
+      await change(keys, at(ONE), 'phone')
+      expect(given(keys, github)).toBeUndefined()
+      expect(keys.state()).toEqual({})
+    },
+  )
+
+  it('keeps a newer input saved during replacement instead of restoring the previous keys', async () => {
+    const original = at(ONE)
+    if (original.spec.type !== 'http' || linear.spec.type !== 'http') throw new Error()
+    const common = input('X-Other', true)
+    original.spec.headers.push(common)
+    const replacement = { ...original, spec: { ...linear.spec, headers: [common] } }
+    servers = [original]
+    const keys = await load()
+    await set(keys, TOKEN)
+    await change(keys, replacement, 'phone')
+    await keys.set({ serverId: github.id, values: { 'X-Other': 'updated' } }, 'phone')
+    await change(keys, original, 'phone')
+    expect(Object.keys(keys.values()[github.id] ?? {})).toEqual(['X-Other'])
+    expect(held(keys, original)).toEqual(['X-Other'])
+  })
+
   it('comes back with the values of an uninstalled server', async () => {
     servers = [at(ONE)]
     const keys = await load()
