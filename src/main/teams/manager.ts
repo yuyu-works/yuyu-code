@@ -993,9 +993,14 @@ function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }:
   if (!secrets || !lists) return
   const gone = (secrets.withdrawnContent ??= {})
   for (const [from, list] of Object.entries(lists.withdrawals)) {
+    // A replacement can already have the same number when only the lists went back.
+    const olderList = items.some(
+      (i) => i.kind === 'withdrawals' && (i.projectId ?? 'team') === from,
+    )
     list.entries = list.entries.filter((entry) => {
       const { reason, mode, scope, resourceId } = entry
-      if (!resourceRollback(items, resourceId, scope === 'team' ? null : from)) return true
+      const projectId = scope === 'team' ? null : from
+      if (!olderList && !resourceRollback(items, resourceId, projectId)) return true
       entry.digestHex ??= null
       if (!entry.digestHex) return true
       const name = `${from}:${entry.digestHex}`

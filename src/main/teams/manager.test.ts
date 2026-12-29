@@ -6225,6 +6225,43 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       },
     )
 
+    it('1 distinguishes a replacement when only the lists went back', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      const made = await owner.createProject({ teamId, name: 'B', enableProjectRecovery: false })
+      if (!made.ok) throw new Error('create failed')
+      const other = made.data.projectId
+      await useNewVersion(owner, content, 'original', projectId)
+      await stopVersion(owner, content, 2)
+      const computer = earlierCopy()
+
+      const skill = `team:3:${resourceId}`
+      const table = `proj:${projectId}:4:${projectId}`
+      const [original, activation] = lose(teamId, skill, table, `team:5:${teamId}`)
+      await syncAndAccept(owner, teamId)
+      await useNewVersion(owner, content, 'replacement', other)
+
+      // The computer last saw v2 and still sees v2, so no resource went back.
+      await computer.syncAllTeams()
+      const items = rolledBackItems(computer.snapshot().byTeamId[teamId]!)
+      expect(items.map((i) => i.kind).sort()).toEqual(['activations', 'withdrawals'])
+      expect((await goOn(computer, teamId)).ok).toBe(true)
+      expect(await computer.runContent(teamId, other)).toMatchObject({
+        resources: [{ resource: { version: 2, body: 'replacement' }, withdrawn: null }],
+      })
+
+      lose(teamId, skill, `proj:${other}:4:${other}`)
+      await syncAndAccept(computer, teamId)
+      original!()
+      activation!()
+      expect(await computer.runContent(teamId, projectId)).toMatchObject({
+        resources: [
+          { resource: { version: 2, body: 'original' }, withdrawn: { mode: 'security-stop' } },
+        ],
+      })
+    })
+
     it('1 keeps a team stop when its list is unread and the version number is reused', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const content = await teamWithContent(owner)
