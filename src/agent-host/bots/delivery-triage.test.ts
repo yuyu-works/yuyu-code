@@ -245,7 +245,7 @@ async function startPush() {
   }
   await report('running')
   const delivery = async () => (await mgr.workOf(bot.id, work.id))[0]!.delivery!
-  return { h, mgr, bot, work, main, finish, failPush, otherChat, delivery }
+  return { h, mgr, bot, work, main, finish, report, failPush, otherChat, delivery }
 }
 
 describe('Bot-first triage for stuck rule-based deliveries', () => {
@@ -769,6 +769,29 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     expect(recovered.delivery?.triaging).toBeUndefined()
     expect(botDeliveryStuck(recovered.delivery)).not.toBeNull()
     expect((await reloaded.get(bot.id)).needsYouCount).toBe(2)
+  })
+
+  it('returns a delivery when a rejected follow-up interrupts report scheduling', async () => {
+    const { h, mgr, bot, work, finish, report, delivery } = await startPush()
+    await report('failed')
+    const rejectSend = Promise.withResolvers<void>()
+    vi.mocked(h.bridge.sendMessage).mockImplementationOnce(async () => {
+      await rejectSend.promise
+      throw new Error('Cannot queue the follow-up')
+    })
+    let followUp: ReturnType<BotManager['sendToWorkSession']> | undefined
+    vi.mocked(h.bridge.upsertRequestCard!).mockImplementation(async (_, card) => {
+      if (card.kind === 'bot_delivery' && card.delivery.triaging) {
+        followUp ??= mgr.sendToWorkSession(work.id, 'Try again')
+      }
+    })
+    // The card is already visible when the report has yet to enter the chat queue.
+    await finish(work.sessionId!)
+    expect(followUp).toBeDefined()
+    rejectSend.resolve()
+    await expect(followUp).rejects.toThrow('Cannot queue')
+    expect(botDeliveryWaits(await delivery())).toBe(true)
+    expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
   })
 
   it('returns a delivery when its summary finishes during a rejected work message', async () => {

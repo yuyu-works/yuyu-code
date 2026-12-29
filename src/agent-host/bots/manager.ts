@@ -20750,7 +20750,6 @@ export class BotManager {
         !request.parentRequestId && this.canScheduleMainReport(bot, request)
       if (stuckOnFinish && willScheduleReport && request.delivery) {
         request.delivery = deliveryStartTriage(request.delivery)
-        this.deliveryTriage.markPending(request.id)
       }
       await this.persistRequests()
       if (!current()) return
@@ -21294,12 +21293,13 @@ export class BotManager {
 
   /** Coalesces near-simultaneous completions into one wakeup message to the Bot main thread. */
   private scheduleMainReport(bot: Bot, finished: BotRequest): boolean {
-    if (!this.canScheduleMainReport(bot, finished)) return false
+    if (!this.canScheduleMainReport(this.bots.get(bot.id) ?? bot, finished)) return false
     const list = this.pendingReports.get(bot.id) ?? []
     const existingIdx = list.findIndex((item) => item.id === finished.id)
     if (existingIdx >= 0) list[existingIdx] = finished
     else list.push(finished)
     this.pendingReports.set(bot.id, list)
+    if (finished.delivery?.triaging) this.deliveryTriage.markPending(finished.id)
     this.armReportTimer(bot.id)
     return true
   }
