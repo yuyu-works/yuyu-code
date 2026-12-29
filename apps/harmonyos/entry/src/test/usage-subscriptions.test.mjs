@@ -220,6 +220,43 @@ test('saves recheck membership, skip old, offline and other workspaces, and retr
   feed.close();
 });
 
+test('a failed subscription edit survives offline retries and only reaches the original account on reconnect', async () => {
+  const third = { id: 'three', name: 'Away', online: true };
+  let owner = 'original';
+  const { feed, cards } = setup(host => [agent({
+    id: 'claude-code~' + host, account: { ...account, id: host === third.id ? owner : 'original' },
+  })]);
+  feed.open([one, two, third]);
+  await feed.refresh();
+  const key = cards()[0].key;
+  const change = { day: '2027-01-20' };
+  const writes = [];
+  const write = async (host, id, patch) => { writes.push([host, id, patch]); };
+  const failed = await feed.saveSubscription(key, change, async host => {
+    if (host !== one.id) throw Error('offline');
+  });
+  assert.deepEqual(failed.map(place => place.hostId).sort(), ['three', 'two']);
+  feed.updateHosts([one, two, { ...third, online: false }]);
+  const remaining = await feed.saveSubscription(key, change, write, failed);
+  assert.deepEqual(writes, [['two', 'claude-code~two', change]]);
+  assert.deepEqual(remaining.map(place => place.hostId), ['three']);
+  const offline = await feed.saveSubscription(key, change, write, remaining);
+  assert.deepEqual(offline.map(place => place.hostId), ['three']);
+  assert.equal(writes.length, 1);
+
+  owner = 'different';
+  feed.updateHosts([one, two, third]);
+  await feed.saveSubscription(key, change, write, offline);
+  await tick();
+  assert.equal(writes.length, 1);
+  assert.equal(cards().length, 2);
+  owner = 'original';
+  await feed.refresh();
+  assert.deepEqual(await feed.saveSubscription(key, change, write, offline), []);
+  assert.deepEqual(writes, [['two', 'claude-code~two', change], ['three', 'claude-code~three', change]]);
+  feed.close();
+});
+
 test('workspace ids disambiguate identical labels and emails, and missing emails never merge', async () => {
   const { feed, cards } = setup(id => [
     agent({ account: { ...account, id }, limits: [window] }),

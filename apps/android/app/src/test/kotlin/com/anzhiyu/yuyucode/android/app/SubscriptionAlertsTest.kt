@@ -33,6 +33,15 @@ class SubscriptionAlertsTest {
         """{"type":"attention","attention":{"kind":"subscription-expiry","level":"soon",
            "key":"05665aa0d3cd7e41c1174681f424e0ac","title":"","body":"","items":[]}}""",
     ).jsonObject
+    private val batch = YuyuJson.parseToJsonElement(
+        """{"type":"attention","attention":{"kind":"subscription-expiry","level":"stopped",
+           "key":"0d3af03121b337c03ed73184ec7d3d9e","title":"2 accounts need your attention",
+           "body":"The subscription for An agent has stopped. An agent expires in 5 days.",
+           "items":[{"group":"ba0d56dec4d793cfa982cae995212a78","agentId":"codex","key":"7c6e5cc62ff684467c03506d3bfa1951"},
+                    {"group":"a51e59202f1db2ce0a47d16bfaef2979","agentId":"claude-code","key":"fcaede3c79b0bcf9f50a755c2b0e4918",
+                     "soon":{"date":{"day":"2030-01-02","source":"user"},"days":5,"weekKey":"fcaede3c79b0bcf9f50a755c2b0e4918"}}],
+           "keys":["7c6e5cc62ff684467c03506d3bfa1951","fcaede3c79b0bcf9f50a755c2b0e4918"]}}""",
+    )
     private val first = KnownHost("Studio", ByteArray(32) { 1 }, signingKey = ByteArray(32) { 2 })
     private val second = KnownHost("Studio", ByteArray(32) { 3 }, signingKey = ByteArray(32) { 4 })
     private val paired = PushHosts.fromKnownHosts(listOf(first, second))
@@ -158,15 +167,6 @@ class SubscriptionAlertsTest {
 
     @Test
     fun `a batch supersedes a pending single and deduplicates its members across computers`() = runBlocking {
-        val batch = YuyuJson.parseToJsonElement(
-            """{"type":"attention","attention":{"kind":"subscription-expiry","level":"stopped",
-               "key":"0d3af03121b337c03ed73184ec7d3d9e","title":"2 accounts need your attention",
-               "body":"The subscription for An agent has stopped. An agent expires in 5 days.",
-               "items":[{"group":"ba0d56dec4d793cfa982cae995212a78","agentId":"codex","key":"7c6e5cc62ff684467c03506d3bfa1951"},
-                        {"group":"a51e59202f1db2ce0a47d16bfaef2979","agentId":"claude-code","key":"fcaede3c79b0bcf9f50a755c2b0e4918",
-                         "soon":{"date":{"day":"2030-01-02","source":"user"},"days":5,"weekKey":"fcaede3c79b0bcf9f50a755c2b0e4918"}}],
-               "keys":["7c6e5cc62ff684467c03506d3bfa1951","fcaede3c79b0bcf9f50a755c2b0e4918"]}}""",
-        )
         val pending = CompletableDeferred<NotificationChoices>()
         val job = launch(start = CoroutineStart.UNDISPATCHED) {
             alerts.receive(first.id, stopped, { pending.await() }) { paired }
@@ -177,6 +177,25 @@ class SubscriptionAlertsTest {
         alerts.receive(second.id, stopped, { choices }) { paired }
         assertEquals(first.id, actions.single().first)
         assertNull(requireNotNull(actions.single().second).notice.agentId)
+    }
+
+    @Test
+    fun `renewing the stopped account withdraws the batch without alerting again for the remaining account`() = runBlocking {
+        val soon = YuyuJson.parseToJsonElement(
+            """{"type":"attention","attention":{"kind":"subscription-expiry","level":"soon",
+               "key":"fcaede3c79b0bcf9f50a755c2b0e4918","agentId":"claude-code",
+               "title":"An agent expires in 5 days","body":"The subscription ends on January 2.",
+               "items":[{"group":"a51e59202f1db2ce0a47d16bfaef2979","agentId":"claude-code","key":"fcaede3c79b0bcf9f50a755c2b0e4918",
+                         "soon":{"date":{"day":"2030-01-02","source":"user"},"days":5,"weekKey":"fcaede3c79b0bcf9f50a755c2b0e4918"}}]}}""",
+        )
+        repeat(2) { alerts.receive(first.id, batch, { choices }) { paired } }
+        val shown = requireNotNull(actions.single().second)
+        assertTrue(shown.immediate)
+        assertEquals(first.id, alerts.target(shown.notice, paired))
+
+        repeat(2) { alerts.receive(first.id, soon, { choices }) { paired } }
+        assertEquals(listOf(first.id to shown, first.id to null), actions)
+        assertNull(alerts.target(shown.notice, paired))
     }
 
     @Test

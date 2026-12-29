@@ -1,7 +1,8 @@
+import { i18n } from '@kit.LocalizationKit';
 import { formattedPlanPercent, shownPlanPercent, usageLimitsGroups, usageLimitsScope, usageLimitsSpendable, usageLimitsWindows } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsGroup, UsageLimitsPlace } from '../state/UsageLimitsModel';
 import { usageLimitsBalanceExpiry, usageLimitsBalanceLabel, usageLimitsDate, usageLimitsDuration,
-  usageLimitsMoney, usageLimitsReadAt, usageLimitsResetError, usageLimitsText,
+  usageLimitsMoney, usageLimitsResetError, usageLimitsText,
   usageLimitsShortName, usageLimitsWindowName } from '../state/UsageLimitsFormat';
 import { formatCountForLanguage } from '../state/LanguagePreferenceSync';
 import type { ThemePalette } from '../theme/Palette';
@@ -9,6 +10,7 @@ import { scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { SubscriptionAction } from './UsageSubscriptionRow';
 import { subscriptionReadTime } from '../state/UsageSubscriptionText';
+import { usagePlanRead } from '../yuyu/parity/YuyuUsageText';
 import { UsageSubscriptionPanel } from './UsageSubscriptionPanel';
 import type { SaveSubscription } from '../state/UsageSubscriptions';
 import { PageTitleBar } from './PageTitleBar';
@@ -50,13 +52,8 @@ export struct UsageLimitsAccountPage {
   }
 
   private readLine(): string {
-    if (this.card?.readAt === null || this.card?.readAt === undefined) return '';
-    const date = usageLimitsReadAt(this.card.readAt, this.now, this.language);
-    const host = this.card.places.find(place => place.hostId === this.card?.readOn);
-    if (this.hostsCount > 1 && host) {
-      return usageLimitsText(this.language, `Read ${date} on ${host.hostName}`, `${date} 由 ${host.hostName} 读取`);
-    }
-    return usageLimitsText(this.language, `Read ${date}`, `读取于 ${date}`);
+    if (this.card?.readAt == null) return '';
+    return usagePlanRead(this.card, this.now, this.language, i18n.System.is24HourClock(), this.hostsCount > 1);
   }
 
   private stopped(): boolean {
