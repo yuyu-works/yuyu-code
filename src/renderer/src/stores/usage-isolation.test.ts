@@ -41,7 +41,8 @@ vi.mock('./view', () => ({
 vi.mock('./hosts', () => ({
   isAway: () => false,
   otherHosts: () => [{ id: 'remote', connection: { state: away.remote ? 'offline' : 'online' } }],
-  shownHosts: () => [null, 'remote'],
+  shownHosts: (_: unknown, filter: string | null) =>
+    filter === 'remote' ? ['remote'] : [null, 'remote'],
   useHostsStore: { getState: () => ({}), subscribe: () => () => {} },
 }))
 
@@ -303,6 +304,17 @@ describe('usage changes across computers', () => {
       expect(hostAt).not.toHaveBeenCalled()
     },
   )
+
+  it('keeps the last tile of an offline computer when clearing the local record', async () => {
+    useUsageStore.setState({ hostFilter: 'remote' })
+    await loadUsagePage()
+    const previous = useUsageStore.getState().tile
+    expect(previous?.key).toBe('remote')
+    away.remote = true
+    await clearUsageRecord(null)
+    await loadUsagePage()
+    expect(useUsageStore.getState().tile).toEqual(previous)
+  })
 
   it('does not mark another computer fresh when its change is still pending', async () => {
     await vi.advanceTimersByTimeAsync(10_000)

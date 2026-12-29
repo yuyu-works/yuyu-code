@@ -1270,20 +1270,22 @@ export async function syncUsageHosts(hosts: readonly (string | null)[]): Promise
   await readEach(targets, (hostId) => syncUsage(hostId))
 }
 
-export async function reimportUsage(agentId: AgentId, hostId: string | null = null): Promise<void> {
+function invalidateUsageRecord(hostId: string | null): void {
   dirtyEpoch += 1
   pageReadAt = 0
   lastSyncedAt.delete(hostId ?? '')
-  keptTiles.clear()
+  keptTiles.delete(hostId ?? '')
+  keptTiles.delete(ALL_HOSTS)
+}
+
+export async function reimportUsage(agentId: AgentId, hostId: string | null = null): Promise<void> {
+  invalidateUsageRecord(hostId)
   await hostAt(hostId, 'usage.reimport', { agentId })
   flushUsageChanges(hostId)
 }
 
 export async function clearUsageRecord(hostId: string | null = null): Promise<void> {
-  dirtyEpoch += 1
-  pageReadAt = 0
-  lastSyncedAt.delete(hostId ?? '')
-  keptTiles.clear()
+  invalidateUsageRecord(hostId)
   await hostAt(hostId, 'usage.clearRecord', undefined)
   flushUsageChanges(hostId)
 }
