@@ -730,7 +730,7 @@ async function start(): Promise<void> {
         enabled: true,
         teams,
         userDataPath,
-        removeServer: (id) => instances.removeInstance(id),
+        removeServer: (id, account) => instances.removeInstance(id, account),
         ...teamConnections(instances),
         connectHost: (events) => agentHost.connectMain(events),
         tell: broadcast,

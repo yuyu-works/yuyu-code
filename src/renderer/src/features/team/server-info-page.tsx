@@ -141,10 +141,12 @@ export default function ServerInfoPage({ instanceId }: ServerInfoPageProps) {
   }
 
   const handleRemove = async () => {
+    if (!confirmRemove) return false
+    const page = useViewStore.getState().main
     setRemoving(true)
-    const ok = await removeSavedInstance(instance.id)
+    const ok = await removeSavedInstance(confirmRemove.instanceId, confirmRemove.myAccountId)
     setRemoving(false)
-    if (ok) {
+    if (ok && page === useViewStore.getState().main) {
       openNewSession(null, null)
     }
     return ok

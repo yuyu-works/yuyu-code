@@ -145,7 +145,19 @@ export function RemoveQuestion({
         return
       }
       const removed = result.ok && 'answer' in result.data && result.data.answer.ok
-      if (turn !== latest.current && !removed) return
+      if (turn !== latest.current && !removed) {
+        // A new sign-in closes the confirmation before its result can be shown inline.
+        if (
+          target.of === 'server' &&
+          result.ok &&
+          'failure' in result.data &&
+          result.data.failure === 'changed'
+        ) {
+          toast(t('leave.changed'), undefined, { tone: 'warning' })
+          void ask((client) => client.ackRemoval({ previewId }))
+        }
+        return
+      }
       if (!result.ok) {
         setFailure({ reason: result.code === 'preview_outdated' ? 'changed' : result })
       } else if ('failure' in result.data) {
@@ -161,7 +173,7 @@ export function RemoveQuestion({
       }
       void read()
     },
-    [preview, isStuck, canDelete, loses, knows, onAnswer, read],
+    [preview, isStuck, canDelete, loses, knows, onAnswer, read, t, target.of],
   )
   const dismiss = useEffectEvent((shown: Preview) => void remove('only', shown))
   useEffect(() => {

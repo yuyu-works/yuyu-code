@@ -26,7 +26,7 @@ interface Options {
   copies: CopyRunner
   teams(): readonly Team[]
   account(instanceId: string): string | null
-  remove(target: TeamRemovalTarget): Promise<LeaveMembershipResult>
+  remove(target: TeamRemovalTarget): Promise<LeaveMembershipResult | null>
 }
 
 interface Preview {

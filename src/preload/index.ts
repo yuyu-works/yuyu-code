@@ -459,7 +459,8 @@ const api: YuyuApi = {
           trustAndAdd: (input: Parameters<NonNullable<YuyuApi['instances']>['trustAndAdd']>[0]) =>
             invoke('instances:trust-and-add', input),
           switchInstance: (targetId: string) => invoke('instances:switch', targetId),
-          removeInstance: (instanceId: string) => invoke('instances:remove', instanceId),
+          removeInstance: (instanceId: string, myAccountId: string | null) =>
+            invoke('instances:remove', instanceId, myAccountId),
           signIn: (instanceId: string) => invoke('instances:sign-in', instanceId),
           cancelSignIn: (instanceId: string) => invoke('instances:cancel-sign-in', instanceId),
           signOut: (instanceId: string) => invoke('instances:sign-out', instanceId),

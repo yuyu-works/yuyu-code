@@ -975,6 +975,7 @@
       "removeKeysUnknown": "这台电脑上的团队密钥也会删掉。你要是团队所有者，先确认手上有团队恢复码，或者另一台已核准的设备。",
       "removeConfirm": "移除",
       "removeFailed": "没移除成功",
+      "removeAccountChanged": "登录账号已更换，请重新确认是否移除这台服务器。",
       "cleanupPending": "这台电脑上还有些服务器资料没清掉。下次启动或重新添加服务器前会接着清理。"
     },
     "invite": {
@@ -2244,7 +2245,7 @@
       "keptSome": "已退出。工作树已删除 {{deleted}} 个，跳过 {{kept}} 个，删除结果未知 {{unknown}} 个。另有 {{records}} 条运行记录未清理。",
       "removalReport": "工作树已删除 {{deleted}} 个，跳过 {{kept}} 个，删除结果未知 {{unknown}} 个。另有 {{records}} 条运行记录未清理。",
       "trashFailed_other": "有 {{count}} 个工作树没能移到回收站。",
-      "changed": "任务或工作树有变化。请再看一次，确认后再继续。",
+      "changed": "账号、任务或工作树有变化。请核对后重新确认。",
       "finishedTeam": "已从这台电脑移除团队。",
       "finishedServer": "已从列表中移除服务器。",
       "finishedMembership": "已退出团队或项目。",

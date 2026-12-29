@@ -1907,8 +1907,11 @@ export function registerIpcHandlers({
   handle('instances:switch', 1, (_, targetId) =>
     requireInstances().switchInstance(parseInstanceIdArg(targetId)),
   )
-  handle('instances:remove', 1, (_, instanceId) =>
-    requireInstances().removeInstance(parseInstanceIdArg(instanceId)),
+  handle('instances:remove', 2, (_, instanceId, myAccountId) =>
+    requireInstances().removeInstance(
+      parseInstanceIdArg(instanceId),
+      myAccountId === null ? null : parseBoundedStringArg(myAccountId, 'Account id', 128),
+    ),
   )
   handle('instances:sign-in', 1, (_, instanceId) =>
     requireInstances().signIn(parseInstanceIdArg(instanceId)),

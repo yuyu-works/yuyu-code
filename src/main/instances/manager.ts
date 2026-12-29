@@ -116,6 +116,8 @@ interface MemoryToken {
 
 interface PendingOidcSignIn {
   instanceId: string
+  /** A successful removal cancels this sign-in. A failed write lets it finish. */
+  removal?: Promise<void>
   /** Null until it listens. */
   loopback: Loopback | null
   /** Aborted by Cancel, and by whatever else ends the sign-in before it is done. */
@@ -1132,18 +1134,27 @@ export class InstanceManager {
    * Removes a saved company instance, then signs out of it and wipes its isolated account and cache
    * directory. Changes nothing when the removal cannot be saved.
    */
-  removeInstance(instanceId: string) {
+  async removeInstance(
+    instanceId: string,
+    myAccountId = this.accounts.get(instanceId)?.account?.id ?? null,
+  ) {
     // The same id can be added back while a second removal is waiting its turn.
     const target = this.instances.find((item) => item.id === instanceId)
-    return this.store.exclusive('registry', () => this.removeServer(target))
+    const { revoke, ...result } = await this.store.exclusive('registry', () =>
+      this.removeServer(target, myAccountId),
+    )
+    // A slow reply must not hold up another server or return an outdated snapshot.
+    await revoke?.()
+    return { ...result, snapshot: this.snapshot() }
   }
 
-  private async removeServer(target: SavedInstanceRecord | undefined) {
-    if (!target || target.managedLocked || !this.instances.includes(target)) {
-      return { ok: false, snapshot: this.snapshot() }
-    }
-
+  private async removeServer(target: SavedInstanceRecord | undefined, myAccountId: string | null) {
+    if (!target || target.managedLocked) return { ok: false }
     const instanceId = target.id
+    const current = this.accounts.get(instanceId)?.account?.id ?? null
+    if (!this.instances.includes(target) || current !== myAccountId) {
+      return { ok: false, code: 'account-changed' as const }
+    }
     const index = this.instances.indexOf(target)
     this.instances = this.instances.filter((item) => item !== target)
     const wasActive = this.activeInstanceId === instanceId
@@ -1154,9 +1165,13 @@ export class InstanceManager {
         : (this.instances[0]?.id ?? OFFICIAL_INSTANCE_ID)
     }
     const nextActiveId = this.activeInstanceId
+    const pending = this.pendingSignIns.get(instanceId)
+    const removal = this.cleanup.register(target)
+    if (pending) pending.removal = removal
     try {
-      await this.cleanup.register(target)
+      await removal
     } catch (error) {
+      if (pending) delete pending.removal
       this.instances = this.instances.toSpliced(index, 0, target)
       if (wasActive && this.activeInstanceId === nextActiveId) this.activeInstanceId = instanceId
       throw error
@@ -1167,11 +1182,10 @@ export class InstanceManager {
     // Before the request, which can take seconds the user may quit in.
     await this.store.remove(target.storageKey)
     await this.cleanup.finishInstallation(target)
-    if (token) await this.revokeTokenBestEffort(target, token)
     this.accounts.delete(instanceId)
     this.options.onPolicyOrInstanceChanged?.()
     this.emit()
-    return { ok: true, snapshot: this.snapshot() }
+    return { ok: true, revoke: token ? () => this.revokeTokenBestEffort(target, token) : undefined }
   }
 
   private setMemoryToken(instanceId: string, accessToken: string, expiresAt: number): void {
@@ -1755,6 +1769,8 @@ export class InstanceManager {
       }
 
       const meBody = await readJson(meResponse)
+      // Let removal cancel the callback or restore the server before committing the account.
+      if (pending.removal) await pending.removal.catch(() => {})
       if (!this.isWanted(pending)) return
       if (meResponse.status === 403 && meBody?.error === 'account_disabled') {
         fail(403, { failure: 'disabled', state: 'disabled' })

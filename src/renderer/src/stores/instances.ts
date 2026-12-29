@@ -236,14 +236,18 @@ export async function signOutInstance(instanceId: string): Promise<void> {
   }
 }
 
-export async function removeSavedInstance(instanceId: string): Promise<boolean> {
+export async function removeSavedInstance(
+  instanceId: string,
+  myAccountId: string | null,
+): Promise<boolean> {
   const api = window.kettu?.instances
   if (!api) return false
   clearFailure()
   try {
-    const res = await api.removeInstance(instanceId)
+    const res = await api.removeInstance(instanceId, myAccountId)
     applyInstancesSnapshot(res.snapshot)
-    if (!res.ok) showFailure('teamInstances.info.removeFailed')
+    if (res.code === 'account-changed') showFailure('teamInstances.info.removeAccountChanged')
+    else if (!res.ok) showFailure('teamInstances.info.removeFailed')
     return res.ok
   } catch (error) {
     console.warn('Could not remove server', error)
