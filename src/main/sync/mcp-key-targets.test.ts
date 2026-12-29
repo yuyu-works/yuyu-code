@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ConfigSyncDomain } from '@shared/config-sync'
 import type { MarketServer, McpSpec, McpValue } from '@shared/marketplace'
-import { heldKeys, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
+import { heldKeys, withoutTargets, type KeyTargets } from '@shared/yuyu/mcp-key-targets'
 import {
   heldKeyState,
   parseMarketKeys,
@@ -785,6 +785,49 @@ describe('the values of a server that is not here yet', () => {
       await again.approve()
       expect(again.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
       if (!existing) expect(sentBy(again)).toEqual(['new', KEY])
+    },
+  )
+
+  it.each(['rejection', 'upgrade'])(
+    'keeps inputs unknown to the installed command after %s',
+    async (event) => {
+      const { gateway, a, b, settle } = await computers()
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      const c = await host(gateway, 'dev-c', a, ALL)
+      const install = (spec: McpSpec) =>
+        a.device.settings.update({ marketplace: { mcp: [other, server(spec)] } })
+      install({ type: 'stdio', command: 'notes', args: ['old'], env: [] })
+      await settle(a.sync, sync)
+      await approve()
+      install(command(['new']))
+      await type(a, KEY, 'NOTES_KEY')
+      await settle(a.sync, sync, c.sync)
+      const [pending] = await sync.listPendingApprovals()
+      if (event === 'rejection') {
+        await sync.rejectExecutables([pending!.id])
+        await type(a, OTHER_KEY, 'NOTES_KEY')
+        await settle(a.sync, sync, c.sync)
+        await save(b, KEY)
+      } else {
+        // Earlier vaults saved undeclared inputs without a destination or a waiting list.
+        await b.keys.flush()
+        const file = marketKeysFile(b.device.dir)
+        const saved = JSON.parse(await readFile(file, 'utf8')) as {
+          contents: { waitingInputs?: unknown; keyTargets: Record<string, KeyTargets> }
+        }
+        delete saved.contents.waitingInputs
+        const targets = saved.contents.keyTargets[ID]!
+        targets.NOTES_KEY = withoutTargets(targets.NOTES_KEY!)
+        await writeFile(file, JSON.stringify(saved))
+      }
+      const again = await restart(b, gateway)
+      await save(again, OTHER_KEY)
+      await settle(again.sync, a.sync, c.sync)
+      expect(argsOf(again)).toEqual(['old'])
+      const expected = event === 'rejection' ? OTHER_KEY : KEY
+      expect(again.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(expected)
+      expect(sentBy(a)).toEqual(['new', expected])
+      expect(sentBy(c)).toEqual(['new', expected])
     },
   )
 

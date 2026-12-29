@@ -4427,7 +4427,7 @@ export class ConfigSyncManager {
         }),
     ]
 
-    const pendingMcpInputs = staging.pendingInputs(state)
+    const pendingMcpInputs = staging.pendingInputs(state, batch)
     const result = await this.applyLocally({
       ...batch,
       ...(pendingMcpInputs.size ? { pendingMcpInputs } : {}),

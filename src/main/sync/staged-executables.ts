@@ -5,7 +5,12 @@ import { SyncGaps } from './availability'
 import { approvalIdFor } from './gate'
 import type { LocalSyncAdapter, PersistedSyncState, SyncApplyBatch } from './manager'
 import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
-import type { ExportedSyncItems, LocalOriginals, PortableMcpItem } from './provider'
+import type {
+  ExportedSyncItems,
+  LocalOriginals,
+  PortableMcpItem,
+  PortableSecretItem,
+} from './provider'
 import { itemKey } from './rollback-keys'
 
 export interface StagedExecutableEntry {
@@ -62,13 +67,20 @@ export function reject(state: PersistedSyncState, id: string): void {
 }
 
 /** Names only. The vault keeps their values apart from the command waiting for approval. */
-export function pendingInputs(state: PersistedSyncState): Map<string, Set<string>> {
+export function pendingInputs(state: PersistedSyncState, batch: SyncApplyBatch) {
   const inputs = new Map<string, Set<string>>()
-  for (const { domain, itemId, value } of Object.values(state.stagedExecutables)) {
-    if (domain !== 'mcp') continue
-    const server = value as PortableMcpItem
-    if (server.kind !== 'server' || itemId !== `server:${server.id}`) continue
-    inputs.set(server.id, new Set(specInputs(server.spec).map(({ name }) => name)))
+  for (const { domain, value } of batch.upserts) {
+    if (domain !== 'secrets') continue
+    const item = value as PortableSecretItem
+    if (item?.kind !== 'mcp_values') continue
+    const id = `server:${item.serverId}`
+    const staged = state.stagedExecutables[`mcp:${id}`]?.value as PortableMcpItem | undefined
+    if (staged?.kind === 'server' && staged.id === item.serverId) {
+      inputs.set(item.serverId, new Set(specInputs(staged.spec).map(({ name }) => name)))
+    } else if (state.items[itemKey('mcp', id)]?.gated) {
+      // Rejection drops the command. Later values for it still belong to the other computers.
+      inputs.set(item.serverId, new Set(Object.keys(item.values)))
+    }
   }
   return inputs
 }

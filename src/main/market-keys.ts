@@ -669,10 +669,17 @@ function pruned(
   for (const server of servers) {
     const before = { keys: keys.get(server.id), targets: targets.get(server.id) }
     const declared = inputsOf(server.spec)
-    const pending = waiting?.get(server.id)?.filter((name) => !declared.has(name))
-    if (pending?.length) (next.waiting ??= new Map()).set(server.id, pending)
+    // Older vaults gave inputs ahead of their command no destination. On a cold
+    // start we have no previous declaration that would prove they were removed.
+    const pending = [...(before.keys?.keys() ?? [])].filter((name) => {
+      if (declared.has(name)) return false
+      if (waiting?.get(server.id)?.includes(name)) return true
+      const list = before.targets?.get(name)
+      return !known && list && list.length === withoutTargets(list).length
+    })
+    if (pending.length) (next.waiting ??= new Map()).set(server.id, pending)
     const kept = new Map(
-      [...(before.keys ?? [])].filter(([name]) => declared.has(name) || pending?.includes(name)),
+      [...(before.keys ?? [])].filter(([name]) => declared.has(name) || pending.includes(name)),
     )
     const previous = knownSpec(known, server.id)
     // What was here before its server came all at once, so each list holds beside the others.
