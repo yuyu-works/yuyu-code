@@ -4634,6 +4634,14 @@ export class ConfigSyncManager {
     const held = state.held?.[name]
     if (held === undefined) return false
     if (held === checksumOf(value)) return true
+    // Older clients exported only the parent. Its unchanged value is not a new choice.
+    if (held === null && name === 'general.runningSend.choice') {
+      const fields = state.settingsGroups.general?.fields
+      return (
+        fields?.['general.runningSend']?.value === value &&
+        runningSendFields(fields)[name]?.value === 'quickReply'
+      )
+    }
     // Noted by a version that did not export a missing value as a cleared one.
     if (held === null) return isClearedSetting(name, value)
     // Noted by a version that wrote the same choice differently.
@@ -5430,7 +5438,11 @@ export class ConfigSyncManager {
       }
       // The pull may settle what conflicts, and then needs to know what the user changed here.
       const heldPrefs = includeUnknown ? this.conflictedPreferences(state) : undefined
-      const send = runningSendFields(state.settingsGroups.general?.fields)
+      const send = runningSendFields(
+        state.held?.['general.runningSend.choice'] === null
+          ? undefined
+          : state.settingsGroups.general?.fields,
+      )
       for (const fieldKey of Object.keys(local.exported.settings)) {
         if (heldPrefs?.has(fieldKey)) continue
         const value = this.ownSetting(state, local, fieldKey)
