@@ -39,6 +39,7 @@ import {
   useOverviewUiStore,
 } from '@renderer/features/overview/overview-store'
 import * as teamTasks from '@renderer/features/team/tasks/tasks-nav'
+import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -50,6 +51,15 @@ import { useTasksStore } from '@renderer/stores/tasks'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { openNewSession, openOverview, openSession, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
+
+function answerClock() {
+  const now = performance.now.bind(performance)
+  let skipped = 0
+  vi.spyOn(performance, 'now').mockImplementation(() => now() + skipped)
+  return () => {
+    skipped += ANSWER_PAUSE_MS
+  }
+}
 
 function makeThreeWayTask(overrides?: Partial<TaskSummary>): TaskSummary {
   return {
@@ -1150,7 +1160,8 @@ describe('OverviewPage render smoke', () => {
       const option = document.querySelector<HTMLButtonElement>('.k-ib-opt')!
       vi.spyOn(document, 'hasFocus').mockReturnValue(true)
       option.focus()
-      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 650)))
+      const advancePastPause = answerClock()
+      advancePastPause()
 
       // #12923: held key repeat (`repeat: true`) MUST NOT answer the decision card.
       fireEvent.keyDown(option, { key: '1', repeat: true })
@@ -1666,12 +1677,13 @@ describe('OverviewPage render smoke', () => {
           .find((el) => el.textContent?.includes(label))
       expect(button('允许一次')).toBeUndefined()
       // Loading the request and revealing the command each replace the active controls.
-      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 650)))
+      const advancePastPause = answerClock()
+      advancePastPause()
       fireEvent.click(button('查看完整请求')!)
       expect(button('允许一次')).toBeDefined()
       fireEvent.click(button('允许一次')!)
       expect(calledMethods).not.toContain('permissions.respond')
-      await act(() => new Promise<void>((resolve) => setTimeout(resolve, 650)))
+      advancePastPause()
       fireEvent.click(button('允许一次')!)
       await settle()
       expect(button('撤销')).toBeUndefined()
