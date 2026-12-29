@@ -221,7 +221,7 @@ export default class EntryAbility extends UIAbility {
     void notificationController.refreshPermission();
     instanceStore.refreshPolicy();
     accountSession.setForeground(true);
-    void refreshAccount();
+    void refreshAccount().finally(voiceVault.afterForegroundCheck());
     void teamDesk()?.setInFront(true);
     relayRegions.setForeground(true);
   }

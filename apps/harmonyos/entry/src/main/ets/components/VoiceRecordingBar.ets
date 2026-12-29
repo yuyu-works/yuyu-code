@@ -12,6 +12,16 @@ import { voiceFailure, voiceText } from '../yuyu/YuyuVoiceText';
 import { YuyuIcon } from './YuyuIcon';
 import { showAppToast } from './ToastOverlay';
 
+async function saveInterrupted(keep: KeepVoice | undefined, message: string,
+  draft: VoiceDraft, text: string, owner: string): Promise<void> {
+  try {
+    if (draft.id && owner && await keep?.(owner, draft.id, draft.text, text)) return;
+  } catch {
+    // The original page may already be gone. Do not fall back to the selected editor.
+  }
+  showAppToast(message);
+}
+
 function issueMessage(language: string, issue: VoiceIssue): string {
   if (issue.kind === 'readError') return voiceText(language).readError;
   if (issue.kind === 'system') return voiceText(language).systemFailed;
@@ -110,7 +120,12 @@ export struct VoiceRecordingBar {
       AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false,
     draft: (): VoiceDraft => this.draft(),
     interrupted: (draft: VoiceDraft, text: string, owner: string): void => {
-      void this.saveInterrupted(draft, text, owner);
+      void saveInterrupted(this.keepVoice, voiceText(this.language).interrupted, draft, text, owner);
+    },
+    suspended: (draft: VoiceDraft, text: string): void => {
+      const keep = this.keepVoice;
+      const message = voiceText(this.language).interrupted;
+      voiceVault.suspend((owner: string): void => { void saveInterrupted(keep, message, draft, text, owner); });
     },
     insert: (text: string, caret: number): void => {
       this.insert(text, caret);
@@ -124,16 +139,6 @@ export struct VoiceRecordingBar {
     },
     changed: (): void => this.sync(),
   });
-
-  private async saveInterrupted(draft: VoiceDraft, text: string, owner: string): Promise<void> {
-    const message = voiceText(this.language).interrupted;
-    try {
-      if (draft.id && owner && await this.keepVoice?.(owner, draft.id, draft.text, text)) return;
-    } catch {
-      // The original page may already be gone. Do not fall back to the selected editor.
-    }
-    showAppToast(message);
-  }
 
   private sync(): void {
     this.phase = this.controller.phase;
@@ -300,7 +305,7 @@ export struct VoiceRecordingBar {
     .width('100%')
     .padding({ left: 8, right: 8, bottom: 8 })
     .onVisibleAreaChange([0], (visible: boolean): void => {
-      if (!visible) this.cancel();
+      if (!visible) this.controller.interrupt('background');
     });
   }
 }

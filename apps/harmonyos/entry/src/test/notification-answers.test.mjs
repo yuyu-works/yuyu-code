@@ -609,6 +609,7 @@ async function lockable(timeoutMs, { waiting = permission(), enabled = true } = 
 
   const Life = part('entryability/EntryAbility.ets', '  onNewWant(', '  onDestroy(', {
     ...names, securityLock: lock, accountSession: { completeSignIn: async () => false, setForeground() {} },
+    voiceVault: { afterForegroundCheck: () => () => {} },
     notificationController: app.controller, refreshAccount: async () => {}, relayRegions: { setForeground() {} },
     instanceStore: { refreshPolicy() {} }, teamDesk: () => undefined,
     inlineMathStore: { retryRetainedFailures() {} }, HOST_FOREGROUND_KEY: 'front', APP_INACTIVE_PRIVACY_KEY: 'veil',
