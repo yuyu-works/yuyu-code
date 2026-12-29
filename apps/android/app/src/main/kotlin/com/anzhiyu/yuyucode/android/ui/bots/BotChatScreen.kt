@@ -127,6 +127,7 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.SessionModel
+import com.anzhiyu.yuyucode.android.app.sendBotDraft
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
@@ -1514,7 +1515,7 @@ fun BotChatScreen(
         if (!hasPayload || activeUploading > 0 || preSessionState.sending) return
         if (sessionModel != null) {
             haptics.confirm()
-            sessionModel.send(steerNow = steerNow)
+            sessionModel.sendBotDraft(currentChat, steerNow)
             jumpToBottom(animated = true)
         } else {
             botComposer.sendFirstChatMessage(
