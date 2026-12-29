@@ -23,6 +23,8 @@ import { ProjectMcpAnswers } from '../project-mcp'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
+import { parseWorkflow } from '../workflow/format'
+import { buildRemoteCreateParams } from '../workflow/remote'
 import type { SessionEvents } from './deps'
 import { projectHooksFile, projectMcpFile, returnedFile, sessionsFile } from '../storage'
 
@@ -237,6 +239,69 @@ describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
       task: { taskId: 'task-1', stepId: 'check', roundId: 'round-2', stepName: 'Check' },
     })
     expect(await currentMode(sessions, step.id)).toBe('default')
+  })
+
+  it.each([
+    ['codebuddy', 'unknown', 'auto'],
+    ['opencode', 'build', 'auto'],
+    ['opencode', 'retired', null],
+  ] as const)(
+    'starts an unranked step safely for %s %s within %s',
+    async (agentId, mode, level) => {
+      const { sessions } = await setup({ opencode: ['build', 'plan'] })
+      const step = await sessions.createStep({
+        agentId: 'opencode',
+        projectPath: repo,
+        worktree: null,
+        prepare: false,
+        options: {},
+        permission: resolveStepEffectivePermission(
+          { source: 'explicit', level: null, agentId, mode },
+          null,
+          null,
+          level && { level },
+        ),
+        prompt: 'Check the file',
+        title: 'Check',
+        task: { taskId: 'task-1', stepId: 'check', roundId: 'round-2', stepName: 'Check' },
+      })
+      expect(await currentMode(sessions, step.id)).toBe('plan')
+    },
+  )
+
+  it('starts a remote step with the saved asking mode on a legacy CodeBuddy', async () => {
+    const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
+    const step = parseWorkflow(`format: 2
+name: Check
+steps:
+  - id: check
+    name: Check
+    prompt: Check the file
+    next: done
+    options:
+      permission: accept-edits
+`).workflow!.steps[0]!
+    const params = buildRemoteCreateParams({
+      step,
+      pick: { agentId: 'codebuddy', model: null, effort: null },
+      projectPath: repo,
+      permission: resolveStepEffectivePermission(
+        { source: 'explicit', level: null, agentId: 'codebuddy', mode: 'default' },
+        null,
+        null,
+        { level: 'accept-edits' },
+      ),
+      catalog: null,
+      promptText: step.prompt,
+      title: step.name,
+      selfHostId: 'local',
+      coordinatorName: 'Local',
+      originSessionId: 'origin',
+    })
+    const received = await sessions.create(params)
+    expect(await currentMode(sessions, received.id)).toBe('default')
+    const olderSender = await sessions.create({ ...params, options: {}, permissionMode: 'ask' })
+    expect(await currentMode(sessions, olderSender.id)).toBe('default')
   })
 
   it('ranks CodeBuddy modes, recognizes fullAccess, and maps scope asking mode', () => {

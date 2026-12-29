@@ -9,6 +9,7 @@ import {
   effectiveTaskPermissionLevel,
   explicitTaskPermission,
   isTaskPermissionPolicy,
+  needsStepDefaultPermissionFallback,
   narrowTaskPermissionPolicy,
   normalizeModeAlias,
   resolveInheritedParentMode,
@@ -396,6 +397,63 @@ describe('workflow step permission capture and resolution (#3312)', () => {
       }
     },
   )
+
+  it.each([
+    ['acceptEdits', null, 'workspace-write'],
+    ['acceptEdits', 'auto', 'workspace-write'],
+    ['acceptEdits', 'ask', 'read-only'],
+    ['default', 'accept-edits', 'read-only'],
+    ['unknown', 'auto', 'read-only'],
+    ['bypassPermissions', null, 'agent-full-access'],
+  ] as const)('maps a saved %s across agents before applying %s', (mode, level, expected) => {
+    const saved = { source: 'explicit', level: null, agentId: 'codebuddy', mode } as const
+    const needsDefault = needsStepDefaultPermissionFallback(saved, 'codex')
+    const fallback = needsDefault ? explicitTaskPermission({ permissionMode: 'full-access' }) : null
+    const policy = resolveStepEffectivePermission(saved, null, fallback, level && { level })
+    expect(resolveWorkflowStepPermission({ policy, targetAgentId: 'codex' }).mode?.value).toBe(
+      expected,
+    )
+    expect(needsDefault).toBe(false)
+  })
+
+  it('uses a saved native choice for step approvals even without a portable level', () => {
+    for (const mode of ['default', 'yolo', 'auto']) {
+      const level = effectiveTaskPermissionLevel({
+        agentId: 'kimi',
+        policy: { source: 'explicit', level: null, agentId: 'kimi', mode },
+      })
+      expect(level).toBe(mode === 'default' ? 'ask' : 'full-access')
+    }
+    expect(
+      effectiveTaskPermissionLevel({
+        agentId: 'opencode',
+        policy: {
+          source: 'explicit',
+          level: null,
+          agentId: 'opencode',
+          mode: 'retired',
+          ceiling: 'accept-edits',
+        },
+      }),
+    ).toBe('ask')
+  })
+
+  it('honors saved limits and explicit step overrides when restoring a native choice', () => {
+    const saved = {
+      source: 'explicit',
+      level: null,
+      agentId: 'qoder',
+      mode: 'yolo',
+      ceiling: 'ask',
+    } as const
+    const resolve = (override: 'full-access' | null) =>
+      resolveWorkflowStepPermission({
+        policy: resolveStepEffectivePermission(saved, override, null, { level: 'auto' }),
+        targetAgentId: 'codex',
+      }).mode?.value
+    expect(resolve(null)).toBe('read-only')
+    expect(resolve('full-access')).toBe('agent-full-access')
+  })
 
   it('bounds both native and substitute modes by the saved step ceiling', () => {
     const policy = {

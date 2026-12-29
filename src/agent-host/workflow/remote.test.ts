@@ -1,6 +1,74 @@
 import { describe, expect, it } from 'vitest'
 import type { HostBridgeTarget } from '@shared/host-dispatch'
-import { resolveRemoteProject } from './remote'
+import type { TaskPermissionPolicy } from '@shared/permission-modes'
+import type { AgentId } from '@shared/thread'
+import { parseWorkflow } from './format'
+import { buildRemoteCreateParams, resolveRemoteProject } from './remote'
+
+describe('remote workflow step permissions', () => {
+  const step = parseWorkflow(`format: 2
+name: Audit
+steps:
+  - id: check
+    name: Check
+    prompt: Check the file
+    next: done
+`).workflow!.steps[0]!
+
+  function create(agentId: AgentId, permission: TaskPermissionPolicy) {
+    return buildRemoteCreateParams({
+      step,
+      pick: { agentId, model: null, effort: null },
+      projectPath: '/repo',
+      permission,
+      catalog: null,
+      promptText: step.prompt,
+      title: step.name,
+      selfHostId: 'local',
+      coordinatorName: 'Local',
+      originSessionId: 'origin',
+    })
+  }
+
+  it.each([
+    ['codebuddy', 'default', 'accept-edits', 'ask', 'default'],
+    ['codebuddy', 'acceptEdits', 'auto', 'accept-edits', 'acceptEdits'],
+    ['codebuddy', 'acceptEdits', 'ask', 'ask', 'default'],
+    ['qoder', 'default', 'auto', 'ask', 'default'],
+    ['qoder-cn', 'acceptEdits', 'auto', 'accept-edits', 'acceptEdits'],
+  ] as const)('sends %s %s within %s', (agentId, mode, ceiling, permissionMode, value) => {
+    const params = create(agentId, { source: 'explicit', level: null, agentId, mode, ceiling })
+    expect(params.permissionMode).toBe(permissionMode)
+    expect(params.options).toEqual({ [agentId === 'codebuddy' ? 'mode' : '__mode']: value })
+  })
+
+  it('maps a saved native choice before sending a step to a different agent', () => {
+    const saved = { source: 'explicit', level: null, agentId: 'codebuddy' } as const
+    expect(create('codex', { ...saved, mode: 'acceptEdits' })).toMatchObject({
+      permissionMode: 'accept-edits',
+      options: { mode: 'workspace-write' },
+    })
+    for (const mode of ['default', 'unknown']) {
+      expect(create('codex', { ...saved, mode, ceiling: 'auto' })).toMatchObject({
+        permissionMode: 'ask',
+        options: { mode: 'read-only' },
+      })
+    }
+    expect(create('codex', { ...saved, mode: 'bypassPermissions', readOnly: true })).toMatchObject({
+      permissionMode: 'ask',
+      options: { mode: 'read-only' },
+    })
+    expect(create('deepseek', { ...saved, mode: 'auto' })).toMatchObject({
+      permissionMode: 'accept-edits',
+      options: { mode: 'workspace-write' },
+    })
+    const plan = { ...saved, agentId: 'opencode', mode: 'plan', ceiling: 'auto' } as const
+    expect(create('codex', plan)).toMatchObject({
+      permissionMode: 'ask',
+      options: { mode: 'read-only' },
+    })
+  })
+})
 
 function makeTarget(
   projects: HostBridgeTarget['projects'],

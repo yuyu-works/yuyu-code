@@ -10,7 +10,13 @@ import type {
   RemoteAgentCatalog,
 } from '@shared/host-dispatch'
 import type { FromSession } from '@shared/thread'
-import { resolveWorkflowStepPermission, type TaskPermissionPolicy } from '@shared/permission-modes'
+import {
+  explicitTaskPermission,
+  modeOptionIdFor,
+  normalizeStepPermissionPolicy,
+  resolveWorkflowStepPermission,
+  type TaskPermissionPolicy,
+} from '@shared/permission-modes'
 import {
   isLocalHostAlias,
   type BlockedReason,
@@ -21,6 +27,7 @@ import {
 import { fallbackOptionIds } from './host-agents'
 import type { TaskRecord } from './model'
 import { STEP_HARNESSES } from './picks'
+import { isSafeUnrankedMode } from '../started-mode'
 
 /** 跨机远端会话在引擎内存索引中的复合键，避免多台主机偶发 sessionId 冲突。 */
 export function remoteSessionKey(hostId: string, sessionId: string): string {
@@ -316,22 +323,26 @@ export function buildRemoteCreateParams(input: {
   from?: FromSession
 }): HostBridgeCreateSessionParams {
   const { step, pick, projectPath, permission, catalog, promptText, title } = input
-  // A ceiling alone must never grant full access on a paired host.
-  let portable = permission
-  if (permission?.level === null && (permission.ceiling || permission.readOnly)) {
-    const level = permission.readOnly ? 'ask' : permission.ceiling
-    portable =
-      level && level !== 'full-access'
-        ? { source: permission.source, level, ...(permission.readOnly ? { readOnly: true } : {}) }
-        : null
+  let portable = normalizeStepPermissionPolicy(permission)
+  if (portable?.level === null) {
+    // Only a ceiling without a saved choice uses the legacy ceiling-only wire format.
+    const level = portable.mode || portable.readOnly ? 'ask' : portable.ceiling
+    if (!level || level === 'full-access') portable = null
+    else if (portable.mode && isSafeUnrankedMode(portable.mode)) portable = { ...portable, level }
+    else portable = { source: portable.source, level }
   }
   const options = remoteSessionOptions(pick, portable, catalog)
+  // The target may offer a lower tier (e.g. workspace-write instead of Auto).
+  const mode = options[modeOptionIdFor(pick.agentId) ?? 'mode']
+  const matched =
+    typeof mode === 'string' ? explicitTaskPermission({ agentId: pick.agentId, mode }) : null
+  const permissionMode = matched?.level ?? portable?.level
   const tools = stepToolSet(step.tools)
   return {
     agentId: pick.agentId,
     projectPath,
     options,
-    ...(portable?.level ? { permissionMode: portable.level } : {}),
+    ...(permissionMode ? { permissionMode } : {}),
     ...(step.allowedPaths && step.allowedPaths.length > 0
       ? { allowedPaths: [...step.allowedPaths] }
       : {}),

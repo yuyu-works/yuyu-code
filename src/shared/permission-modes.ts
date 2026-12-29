@@ -527,6 +527,7 @@ export function narrowTaskPermissionPolicy(
     return {
       source: 'explicit',
       level: cap.level,
+      ...(base.source === 'explicit' && base.mode ? { agentId: base.agentId } : {}),
       ...(cap.readOnly ? { readOnly: true } : {}),
     }
   }
@@ -536,14 +537,42 @@ export function narrowTaskPermissionPolicy(
   return base
 }
 
+/** Recover a native choice saved before its harness was ranked, without changing the task. */
+export function normalizeStepPermissionPolicy(
+  policy: TaskPermissionPolicy | null,
+): TaskPermissionPolicy | null {
+  if (!policy || (!policy.mode && !policy.level)) return policy
+  const source = policy.agentId && harnessOf(policy.agentId)
+  let native: ModeRank | null = null
+  if (policy.mode) {
+    if (source && isRankedHarness(source)) native = permissionModeRank(source, policy.mode) ?? 1
+    else if (!source) native = 1
+    else if (isFullAccessMode(policy.mode, policy.agentId)) native = FULL_ACCESS_RANK
+  }
+  if (native === null && policy.level === null) return policy
+  const rank = Math.min(
+    native ?? FULL_ACCESS_RANK,
+    policy.level ? workflowPermissionRank(policy.level) : FULL_ACCESS_RANK,
+    policy.ceiling ? workflowPermissionRank(policy.ceiling) : FULL_ACCESS_RANK,
+    policy.readOnly ? 1 : FULL_ACCESS_RANK,
+  ) as ModeRank
+  const level = workflowPermissionForRank(rank)
+  if (native !== null && native > rank) {
+    const { mode: _mode, ...limited } = policy
+    return { ...limited, level }
+  }
+  return level === policy.level ? policy : { ...policy, level }
+}
+
 /**
  * Whether `policy` has no ranked level applicable to `targetAgentId` and should fall back to
  * `targetAgentId`'s configured default mode before applying any step ceiling.
  */
 export function needsStepDefaultPermissionFallback(
-  policy: TaskPermissionPolicy | null,
+  saved: TaskPermissionPolicy | null,
   targetAgentId: AgentId,
 ): boolean {
+  const policy = normalizeStepPermissionPolicy(saved)
   return (
     policy === null ||
     (policy.level === null &&
@@ -556,17 +585,18 @@ export function needsStepDefaultPermissionFallback(
  * `policy`, narrowing without ever widening beyond the agent default.
  */
 export function applyStepDefaultPermissionFallback(
-  policy: TaskPermissionPolicy | null,
+  saved: TaskPermissionPolicy | null,
   fallback: TaskPermissionPolicy | null,
 ): TaskPermissionPolicy | null {
-  if (fallback === null) return policy
-  const cap =
-    policy?.ceiling !== undefined
-      ? { level: policy.ceiling, ...(policy.readOnly ? { readOnly: true } : {}) }
-      : policy?.readOnly === true
-        ? { level: 'ask' as const, readOnly: true }
-        : null
-  return cap !== null ? narrowTaskPermissionPolicy(fallback, cap) : fallback
+  const policy = normalizeStepPermissionPolicy(saved)
+  if (fallback === null || policy?.level != null) return policy
+  // A native choice without a portable rank can only fall back to an asking mode.
+  const level = policy?.mode || policy?.readOnly ? 'ask' : policy?.ceiling
+  if (!level) return fallback
+  return narrowTaskPermissionPolicy(fallback, {
+    level,
+    ...(policy?.readOnly ? { readOnly: true } : {}),
+  })
 }
 
 /**
@@ -597,16 +627,17 @@ export function effectiveTaskPermissionLevel(input: {
   const harness = harnessOf(input.agentId)
   const effective = input.config ? effectiveModeOf(input.agentId, input.config) : null
   if (effective?.planning) return 'ask'
-  if (input.policy?.readOnly) return 'ask'
+  const policy = normalizeStepPermissionPolicy(input.policy ?? null)
+  if (policy?.readOnly || (policy?.mode && policy.level === null)) return 'ask'
   const baseLevel =
-    input.policy?.level ??
+    policy?.level ??
     (effective && isRankedHarness(harness)
       ? (() => {
           const rank = permissionModeRank(harness, effective.value)
           return rank !== null ? workflowPermissionForRank(rank) : null
         })()
       : null)
-  const ceiling = input.policy?.ceiling
+  const ceiling = policy?.ceiling
   if (baseLevel !== null) {
     if (
       ceiling !== undefined &&
@@ -722,7 +753,8 @@ export function resolveWorkflowStepPermission(input: {
   targetConfig?: readonly ConfigOption[]
   allowFullAccess?: boolean
 }): { mode: { optionId: string; value: string } | null; fullAccess: boolean } {
-  const { policy, targetAgentId, targetConfig, allowFullAccess = true } = input
+  const { targetAgentId, targetConfig, allowFullAccess = true } = input
+  const policy = normalizeStepPermissionPolicy(input.policy)
   if (!policy) return { mode: null, fullAccess: false }
 
   const targetHarness = harnessOf(targetAgentId)
@@ -738,25 +770,30 @@ export function resolveWorkflowStepPermission(input: {
         fullAccess: false,
       }
     }
-    // Older tasks can have a native mode that was not ranked when it was saved. A step
-    // ceiling limits both that choice and its replacement, but grants no mode by itself.
-    const native = sourceHarness === targetHarness ? policy.mode : undefined
-    const nativeRank = native === undefined ? null : permissionModeRank(targetHarness, native)
-    if (native === undefined && policy.level === null) return { mode: null, fullAccess: false }
-    const rank = Math.min(
-      native === undefined ? FULL_ACCESS_RANK : (nativeRank ?? 1),
-      policy.level === null ? FULL_ACCESS_RANK : workflowPermissionRank(policy.level),
-      policy.ceiling === undefined ? FULL_ACCESS_RANK : workflowPermissionRank(policy.ceiling),
-    ) as ModeRank
-    if (
-      native !== undefined &&
-      native !== PLAN_MODE &&
-      nativeRank === rank &&
-      (allowFullAccess || (!isFullAccessMode(native) && !isUnrestrictedSandboxMode(native))) &&
-      (!targetOption || isConfigValue(targetOption, native))
-    ) {
-      return { mode: { optionId, value: native }, fullAccess: isFullAccessMode(native) }
+    if (sourceHarness === targetHarness && policy.mode !== undefined && policy.mode !== PLAN_MODE) {
+      const rank = permissionModeRank(targetHarness, policy.mode)
+      if (rank !== null) {
+        const requiresFullAccess =
+          isFullAccessMode(policy.mode) || isUnrestrictedSandboxMode(policy.mode)
+        const allowedFull = !requiresFullAccess || allowFullAccess
+        if (allowedFull && (!targetOption || isConfigValue(targetOption, policy.mode))) {
+          return {
+            mode: { optionId, value: policy.mode },
+            fullAccess: isFullAccessMode(policy.mode),
+          }
+        }
+        const clamped = widestAllowedRankedMode(targetHarness, rank, allowFullAccess, targetOption)
+        return {
+          mode: clamped ? { optionId, value: clamped } : null,
+          fullAccess: clamped !== null && isFullAccessMode(clamped),
+        }
+      }
+      const fallback = widestAllowedRankedMode(targetHarness, 1, allowFullAccess, targetOption)
+      return { mode: fallback ? { optionId, value: fallback } : null, fullAccess: false }
     }
+
+    if (policy.level === null) return { mode: null, fullAccess: false }
+    const rank = workflowPermissionRank(policy.level)
     const mapped = widestAllowedRankedMode(targetHarness, rank, allowFullAccess, targetOption)
     return {
       mode: mapped ? { optionId, value: mapped } : null,
