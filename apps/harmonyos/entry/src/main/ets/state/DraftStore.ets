@@ -13,6 +13,7 @@ import { decodeDraft, draftOwnerOnServer, recoverDraft, withoutServerDraft } fro
 export type { HeldMessage, SessionDraft, SessionSwitchPick };
 
 let storage: preferences.Preferences | undefined;
+let discardCache: boolean = false;
 // A separate preferences file holds only generation decisions the draft file could not flush.
 let recovery: preferences.Preferences | undefined;
 let writes: Promise<void> = Promise.resolve();
@@ -182,6 +183,10 @@ export function initializeDrafts(context: common.Context, scope: string, state: 
   startupScope = scope;
   startupAccount = state.status === 'signedIn' && state.error !== 'storage' ? state.reading?.account.id ?? '' : '';
   try {
+    if (discardCache) {
+      preferences.removePreferencesFromCacheSync(context, 'kettu-session-drafts');
+      discardCache = false;
+    }
     storage = preferences.getPreferencesSync(context, { name: 'kettu-session-drafts' });
   } catch {
     storage = undefined;
@@ -357,18 +362,38 @@ export class PreferencesDraftStorage implements DraftStorage {
     });
   }
 
-  write(id: string, encoded: string | null): Promise<void> {
+  write(id: string, encoded: string | null, interrupted: boolean = false): Promise<void> {
     if (removals.has(hostPrefix(id))) return Promise.reject(new Error('Pairing removal in progress'));
     if (id.startsWith(NEW_SESSION_DRAFT_PREFIX) && legacyKey === undefined) {
       return Promise.reject(new Error('Session draft owner is unavailable'));
     }
     const write = writes.then(async (): Promise<void> => {
-      if (storage === undefined) throw new Error('Session draft storage is unavailable');
-      const key = id === legacyKey ? LEGACY_DRAFT : draftKey(storage, id);
-      if (encoded === null) storage.deleteSync(key);
-      else storage.putSync(key, encoded);
-      if (id === legacyKey && storage.hasSync(id)) storage.deleteSync(id);
-      await storage.flush();
+      const prefs = storage;
+      if (prefs === undefined) throw new Error('Session draft storage is unavailable');
+      const legacy = id === legacyKey;
+      const key = legacy ? LEGACY_DRAFT : draftKey(prefs, id);
+      const previous = interrupted ? this.record(key) : '';
+      const shadow = interrupted && legacy ? this.record(id) : '';
+      try {
+        if (encoded === null) prefs.deleteSync(key);
+        else prefs.putSync(key, encoded);
+        if (legacy && prefs.hasSync(id)) prefs.deleteSync(id);
+        await prefs.flush();
+      } catch (error) {
+        // A later flush can write every cached key. Roll back inside this slot of the writer.
+        if (interrupted) {
+          try {
+            if (previous) prefs.putSync(key, previous);
+            else prefs.deleteSync(key);
+            if (shadow) prefs.putSync(id, shadow);
+          } catch {
+            // Do not let another draft flush a cache we could not restore.
+            storage = undefined;
+            discardCache = true;
+          }
+        }
+        throw error as Error;
+      }
     });
     writes = write.catch((): void => {});
     return write;

@@ -159,3 +159,62 @@ test('server removal retires workflow notes and exclusive share drafts, includin
   assert.equal(store.drafts.load(share).text, '');
   assert.deepEqual(disk, keep);
 });
+
+for (const before of ['', 'already typed']) {
+  test('a failed voice flush restores the ' + (before ? 'previous' : 'missing') + ' key before a different account saves', async () => {
+    const disk = new Map(before ? [['h1/s', record(before)]] : []);
+    const prior = disk.get('h1/s');
+    const storage = device(disk);
+    const cache = new drafts.ComposerDrafts(new storage.PreferencesDraftStorage(), () => {});
+    cache.selectVoiceOwner(owner);
+    cache.open('h1/s');
+    storage.prefs.writeError = true;
+    const saving = cache.keepVoice(owner, 'h1/s', before, before + 'private');
+    cache.selectVoiceOwner(other);
+    assert.equal(await saving, false);
+    assert.equal(disk.get('h1/s'), prior);
+    storage.prefs.writeError = false;
+    cache.change(other, { text: 'other account' });
+    assert.ok(await cache.save(other));
+    assert.equal(JSON.parse(disk.get(other)).text, 'other account');
+    assert.equal(disk.get('h1/s'), prior);
+    cache.selectVoiceOwner(owner);
+    assert.equal(cache.load('h1/s').text, before);
+  });
+}
+
+test('a failed legacy voice flush restores both records before the next queued write', async () => {
+  const original = new Map([['new-session', record('legacy')], ['new-session.owner', owner], [owner, record('second')]]);
+  const disk = new Map(original);
+  const storage = device(disk);
+  const draftsOnDisk = new storage.PreferencesDraftStorage();
+  const flush = storage.prefs.flush;
+  storage.prefs.flush = async () => {
+    storage.prefs.flush = flush;
+    throw new Error('full');
+  };
+  const failed = draftsOnDisk.write(owner, record('private'), true);
+  const next = draftsOnDisk.write(other, record('saved'));
+  await assert.rejects(failed, /full/);
+  await next;
+  assert.deepEqual(disk, new Map([...original, [other, record('saved')]]));
+});
+
+test('a draft flush queued during an account change does not retry failed dictation', async () => {
+  const disk = new Map([[owner, record('before')]]);
+  const storage = device(disk);
+  const cache = new drafts.ComposerDrafts(new storage.PreferencesDraftStorage(), () => {});
+  const flush = storage.prefs.flush;
+  storage.prefs.flush = async () => {
+    storage.prefs.flush = flush;
+    throw new Error('full');
+  };
+  cache.selectVoiceOwner(owner);
+  cache.open(owner);
+  const saving = cache.keepVoice(owner, owner, 'before', 'before private');
+  cache.selectVoiceOwner(other);
+  const leaving = cache.save(owner);
+  assert.equal(await saving, false);
+  await leaving;
+  assert.equal(JSON.parse(disk.get(owner)).text, 'before');
+});

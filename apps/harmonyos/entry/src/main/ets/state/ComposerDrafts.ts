@@ -93,7 +93,7 @@ export interface DraftStorage {
   /** The saved draft, or '' without one. Throws if the record cannot be read. */
   read(id: string): string;
   /** Null removes the saved draft. */
-  write(id: string, encoded: string | null): Promise<void>;
+  write(id: string, encoded: string | null, interrupted?: boolean): Promise<void>;
   /** Retire this pairing before allowing its old records to be collected. */
   removePrefix(prefix: string): Promise<void>;
   /** Durable stores must isolate the old records before committing a local removal. */
@@ -487,6 +487,7 @@ export class ComposerDrafts {
   // Sessions and shares can have keys without an account. Only a draft with interrupted
   // dictation needs separate text for each owner. Keep the same storage and pairing generation.
   private readonly voices = new Map<string, Map<string, string>>();
+  private readonly voiceWrites = new Map<string, Promise<boolean>>();
   private voiceOwner: string = '';
   private readonly unread: Set<string> = new Set();
   private readonly automaticHosts: Set<string> = new Set();
@@ -610,7 +611,11 @@ export class ComposerDrafts {
     if (separate) this.voices.set(id, texts);
     const edited = withSessionChanges(draft, { text });
     this.drafts.set(id, edited);
-    if (await this.save(id)) return true;
+    const writing = this.save(id, true);
+    this.voiceWrites.set(id, writing);
+    const saved = await writing;
+    if (this.voiceWrites.get(id) === writing) this.voiceWrites.delete(id);
+    if (saved) return true;
     // A delayed failure must not roll back newer edits or publish text into the new account.
     if (this.drafts.get(id) === edited) this.drafts.set(id, draft);
     if (separate && texts.get(owner) === text) texts.set(owner, before);
@@ -890,7 +895,14 @@ export class ComposerDrafts {
     }
   }
 
-  async save(id: string): Promise<boolean> {
+  async save(id: string, interrupted: boolean = false): Promise<boolean> {
+    // Closing the old editor can request another flush before keepVoice has rolled back.
+    // Never take a second snapshot of its tentative text.
+    const voice = this.voiceWrites.get(id);
+    if (voice) {
+      await voice;
+      if (!this.dirty.has(id) && !this.timers.has(id)) return true;
+    }
     this.cancelTimer(id);
     if (this.removing(id)) return false;
     this.dirty.add(id);
@@ -908,7 +920,9 @@ export class ComposerDrafts {
         stored = withSessionChanges<StoredDraft>(draft, { text: '', voiceTexts });
       }
       const keep = draftHasContent(draft) || isFirstBotSend(id, draft.pending) || (texts?.size ?? 0) > 0;
-      await this.storage.write(id, keep ? JSON.stringify(stored) : null);
+      const encoded = keep ? JSON.stringify(stored) : null;
+      if (interrupted) await this.storage.write(id, encoded, true);
+      else await this.storage.write(id, encoded);
       if (this.drafts.get(id) === draft) this.dirty.delete(id);
       return true;
     } catch {
