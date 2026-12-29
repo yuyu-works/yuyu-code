@@ -31,6 +31,7 @@ private func makeServer(id: String, name: String) -> MarketServer {
     version: "1.0.0",
     spec: McpSpec(json: [
       "type": "http", "transport": "streamable-http", "url": .string("https://\(name).example.com/mcp"),
+      "headers": [],
     ]),
     agents: .all,
     on: true
@@ -43,7 +44,7 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
     name: name,
     description: "Skill \(name)",
     source: "catalog",
-    origin: "kettu/\(name)",
+    origin: "https://example.com/skills",
     version: "1.0.0",
     agents: .all,
     on: true
@@ -129,8 +130,8 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
 }
 
 @Test func editMarketSkillsUsesIncrementalSkillsEditWithoutFullListReplacement() async throws {
-  let existing = makeSkill(id: "catalog:alpha", name: "alpha")
-  let added = makeSkill(id: "catalog:beta", name: "beta")
+  let existing = makeSkill(id: "example/skills:alpha", name: "alpha")
+  let added = makeSkill(id: "example/skills:beta", name: "beta")
   let channel = MarketplaceEditChannel { method, params in
     #expect(method == "settings.update")
     let market = params["patch"]?["marketplace"]
@@ -151,8 +152,8 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
 }
 
 @Test func editMarketSkillsLegacyHostReadsAuthoritativeListBeforeMerging() async throws {
-  let existing = makeSkill(id: "catalog:existing", name: "existing")
-  let added = makeSkill(id: "catalog:added", name: "added")
+  let existing = makeSkill(id: "example/skills:existing", name: "existing")
+  let added = makeSkill(id: "example/skills:added", name: "added")
   var raw = try #require(try JSONValue(encoding: existing).objectValue)
   raw["displayName"] = "Keep this name"
   let original = JSONValue.object(raw)
@@ -179,7 +180,7 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
 }
 
 @Test func editMarketSkillsLegacyFallbackDoesNotWriteWhenFreshReadFails() async {
-  let added = makeSkill(id: "catalog:added", name: "added")
+  let added = makeSkill(id: "example/skills:added", name: "added")
   let channel = MarketplaceEditChannel { method, params in
     switch method {
     case "settings.update":
@@ -203,7 +204,7 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
 
 @Test func editMarketRemovesOnlyTheNamedItems() async throws {
   let kept = makeServer(id: "io.example/kept", name: "kept")
-  let added = makeSkill(id: "catalog:next", name: "next")
+  let added = makeSkill(id: "example/skills:next", name: "next")
   let channel = MarketplaceEditChannel { method, params in
     #expect(method == "settings.update")
     let market = params["patch"]?["marketplace"]
@@ -211,13 +212,13 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
       #expect(market == ["mcpEdit": ["remove": ["io.example/old"]]])
     } else {
       let put = try JSONValue(encoding: [added])
-      #expect(market == ["skillsEdit": ["put": put, "remove": ["catalog:old"]]])
+      #expect(market == ["skillsEdit": ["put": put, "remove": ["example/skills:old"]]])
     }
     return ["marketplace": ["mcp": try JSONValue(encoding: [kept]), "skills": try JSONValue(encoding: [added])]]
   }
   let client = HostClient(channel: channel)
   _ = try await client.editMarketServers(remove: ["io.example/old"])
-  _ = try await client.editMarketSkills(put: [added], remove: ["catalog:old"])
+  _ = try await client.editMarketSkills(put: [added], remove: ["example/skills:old"])
   #expect(channel.recorded.count == 2)
 }
 
@@ -243,7 +244,7 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
       throw HostRequestError(code: "invalid_params", message: #"Unknown setting "marketplace.skillsEdit""#)
     }
     await #expect(throws: DecodingError.self) {
-      try await HostClient(channel: channel).editMarketSkills(remove: ["catalog:old"])
+      try await HostClient(channel: channel).editMarketSkills(remove: ["example/skills:old"])
     }
     #expect(channel.recorded.map(\.method) == ["settings.update", "settings.get"])
   }
