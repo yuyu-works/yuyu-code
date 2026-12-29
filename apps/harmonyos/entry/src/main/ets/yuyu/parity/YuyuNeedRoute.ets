@@ -216,7 +216,8 @@ export struct YuyuNeedRoute {
     } else if (changedInbox(before, store.agentInboxState, id)) {
       source.phase = store.agentInboxState.loadedHosts[id] ? 'ready' : 'failed';
     } else {
-      const rows = Array.isArray(result) ? result : (result as RawInboxList | null)?.items;
+      const rows: Object[] | undefined = Array.isArray(result) ?
+        result as Object[] : (result as RawInboxList | null)?.items;
       const list = parseAgentInboxListResponse(result);
       if (!Array.isArray(rows) || rows.length !== list.items.length) {
         source.phase = 'failed';
