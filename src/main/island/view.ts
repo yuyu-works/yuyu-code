@@ -554,9 +554,15 @@ function planSignature(
   return { version, digest }
 }
 
+function optionScopeOf(text: string): string {
+  return createHash('sha256').update(text).digest('hex').slice(0, 32)
+}
+
 function approvalFacts(pending: PendingRequest): string {
   if (pending.kind === 'origin') return pending.origin
-  if (pending.kind === 'app') return pending.app
+  if (pending.kind === 'app') {
+    return JSON.stringify([pending.app, pending.appId, pending.appPath, pending.workSessionId])
+  }
   if (pending.kind !== 'tool') return ''
   const { tool, permission } = pending
   // Do not retain a reference into the live thread or depend on how the helper formats the call.
@@ -728,7 +734,7 @@ function buildRequest(
       }
       // Older helpers echo only the entry key and option ID. Scope even identical buttons to
       // their permission, keeping IDs short and stable across redraws and fresh reads.
-      const scope = createHash('sha256').update(requestId).digest('hex').slice(0, 32)
+      const scope = optionScopeOf(requestId)
       if (permission.questions) {
         const [first] = permission.questions
         if (!first || permission.questions.length > 1 || first.multiSelect || first.secret) {
@@ -1027,19 +1033,25 @@ function buildRequest(
       return make('origin', title, lines.length > 0 ? lines : [pending.origin], false, options)
     }
     case 'app': {
-      const text = pending.app.trim() ? pending.app : null
-      const lines = shortLines(pending.app)
+      const identity = pending.appPath || pending.appId
+      const detail = identity && identity !== pending.app ? pending.app + '\n' + identity : pending.app
+      const text = pending.app.trim() ? detail : null
+      const lines = shortLines(detail)
       const fits = lines.length <= MAX_REQUEST_LINES && fitsCard(lines, false)
       const shown = howShown(text, fits)
       const allowedDecisions = shown === 'whole' ? APP_DECISIONS : (['deny'] as const)
       const options = allowedDecisions.map((decision) => {
-        answers.set(decision, {
+        const id =
+          decision !== 'deny' && pending.appPath
+            ? decision + ':' + optionScopeOf(approvalFacts(pending))
+            : decision
+        answers.set(id, {
           method: 'computer.answerApp',
           params: { sessionId, entryId: pending.entryId, decision },
         })
         const style: IslandOptionStyle = decision === 'deny' ? 'deny' : 'normal'
         const label = islandT(`request.appDecision.${decision}`, { app: pending.app })
-        return { id: decision, label, style }
+        return { id, label, style }
       })
       const title =
         shown === 'whole'

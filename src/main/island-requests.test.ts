@@ -855,6 +855,31 @@ describe('a request on the island', () => {
     expect(sent.answers.size).toBe(2)
   })
 
+  it.each([undefined, 'work'])('checks app identity and path for session %s', (workSessionId) => {
+    const app = (appPath: string, appId = 'example') =>
+      pendingRequest({
+        kind: 'computer_app',
+        id: 'e1',
+        requestId: 1,
+        appName: 'Example',
+        appId,
+        appPath,
+        workSessionId,
+        decision: null,
+        after: null,
+      })!
+    const a = app('/work/Example')
+    const { card, sent } = build(a)
+    expect(card.lines).toContain('/work/Example')
+    expect(card.options).toHaveLength(3)
+    const always = card.options[1]!.id
+    expect(mayStillAnswer(sent, always, a)).toBe(true)
+    expect(mayStillAnswer(sent, always, app('/other/Example'))).toBe(false)
+    expect(mayStillAnswer(sent, always, app('/work/Example', 'other'))).toBe(false)
+    expect(build(app('/other/Example')).sent.answers.has(always)).toBe(false)
+    expect(build(app('/' + 'x'.repeat(300))).card.options.map((o) => o.style)).toEqual(['deny'])
+  })
+
   it('checks origin and app cards for hidden characters and validates mayStillAnswer', () => {
     const cleanOrigin = build({ kind: 'origin', entryId: 'e1', origin: 'https://example.com' })
     expect(cleanOrigin.card.options.map((o) => o.id)).toEqual(['session', 'project', 'deny'])
