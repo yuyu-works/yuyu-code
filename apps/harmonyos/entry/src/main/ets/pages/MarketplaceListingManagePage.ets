@@ -218,6 +218,8 @@ export struct MarketplaceListingManagePage {
         .width(34)
         .height(34)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+        .accessibilityText(this.ms().detailClose)
         .onClick((): void => {
           this.editSheetOpen = false;
         });
@@ -325,6 +327,8 @@ export struct MarketplaceListingManagePage {
         .width(34)
         .height(34)
         .backgroundColor(this.palette.subtle)
+        .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+        .accessibilityText(this.ms().detailClose)
         .onClick((): void => {
           this.filesSheetOpen = false;
         });

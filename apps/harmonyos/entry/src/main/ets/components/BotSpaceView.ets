@@ -308,6 +308,9 @@ export struct BotSpaceView {
           .borderRadius(17)
           .backgroundColor(this.palette.card)
           .border({ width: 0.5, color: this.palette.line })
+          .responseRegion({ x: -7, y: -7, width: 48, height: 48 })
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(botV2Strings(this.lang).close)
           .onClick((): void => { this.previewEntry = null; });
 
           Column({ space: 1 }) {
@@ -473,8 +476,8 @@ export struct BotSpaceView {
                 .placeholderColor(this.palette.faint)
                 .backgroundColor(Color.Transparent)
                 .layoutWeight(1)
-                .height(34)
-                .padding(0)
+                .constraintSize({ minHeight: 38 })
+                .padding({ top: 6, bottom: 6 })
                 .onChange((val: string): void => { this.searchQuery = val; });
               if (this.searchQuery.length > 0) {
                 Stack({ alignContent: Alignment.Center }) {
@@ -482,6 +485,9 @@ export struct BotSpaceView {
                 }
                 .width(24)
                 .height(24)
+                .responseRegion({ x: -12, y: -12, width: 48, height: 48 })
+                .accessibilityRole(AccessibilityRoleType.BUTTON)
+                .accessibilityText(botV2Strings(this.lang).close)
                 .onClick((): void => { this.searchQuery = ''; });
               }
             }

@@ -863,3 +863,21 @@ test('RoutinePage, GlobalSearchPage, PairingSheet, and BotChatPage expand hit ta
   const bcp = readEts('pages/BotChatPage.ets');
   assert.ok(bcp.includes(".responseRegion({ x: -8, y: -12, width: 48, height: 48 })\n              .accessibilityText(botV2Strings(this.lang()).allChats)"), 'BotChatPage chat switcher chevron should have 48x48 hit target and label');
 });
+
+test('Marketplace sheets and Bot memory/space/tasks views label close buttons and grow search inputs', () => {
+  for (const rel of ['pages/MarketplaceItemPage.ets', 'pages/MarketplaceYouPage.ets', 'pages/MarketplaceListingManagePage.ets']) {
+    const src = readEts(rel);
+    assert.ok(src.includes(".responseRegion({ x: -7, y: -7, width: 48, height: 48 })\n        .accessibilityText(this.ms().detailClose)"), `${rel} close buttons should have 48x48 hit target and detailClose label`);
+  }
+  const bm = readEts('components/BotMemoryView.ets');
+  assert.ok(!bm.includes(".layoutWeight(1)\n                  .height(34)\n                  .padding(0)"), 'BotMemoryView search input should not clip at height(34)');
+  assert.ok(bm.includes(".responseRegion({ x: -12, y: -12, width: 48, height: 48 })\n                  .accessibilityRole(AccessibilityRoleType.BUTTON)\n                  .accessibilityText(botV2Strings(this.lang).close)"), 'BotMemoryView clear search button should have 48x48 hit target and label');
+
+  const bs = readEts('components/BotSpaceView.ets');
+  assert.ok(!bs.includes(".layoutWeight(1)\n                .height(34)\n                .padding(0)"), 'BotSpaceView search input should not clip at height(34)');
+  assert.ok(bs.includes(".responseRegion({ x: -12, y: -12, width: 48, height: 48 })\n                .accessibilityRole(AccessibilityRoleType.BUTTON)\n                .accessibilityText(botV2Strings(this.lang).close)"), 'BotSpaceView clear search button should have 48x48 hit target and label');
+
+  const bt = readEts('components/BotTasksView.ets');
+  const closeRegions = (bt.match(/\.responseRegion\(\{ x: -9, y: -9, width: 48, height: 48 \}\)\n          \.accessibilityRole\(AccessibilityRoleType\.BUTTON\)\n          \.accessibilityText\(botV2Strings\(this\.lang\)\.close\)/g) || []).length;
+  assert.equal(closeRegions, 4, 'BotTasksView should label all 4 sheet close buttons with 48x48 hit targets');
+});
