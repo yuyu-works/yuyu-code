@@ -3959,6 +3959,8 @@ export class LiveSessions {
       primary.set(owner, paths);
     }
     const target = key(path);
+    const targetFolders = new Set<string>([target]);
+    for (const folder of primary.get(target) ?? []) targetFolders.add(folder);
     const owns = (projectPath: string, explicit: string = ''): boolean => {
       if (!projectPath) return false;
       const folder = key(projectPath);
@@ -3970,6 +3972,12 @@ export class LiveSessions {
     const belongs = (session: SessionSummary): boolean => {
       const raw = this.summaries.get(session.id) ?? this.removalParents.get(session.id);
       return !session.scratch && owns(session.projectPath, text(raw?.projectOwner));
+    };
+    const ignoreUnresolved = (session: SessionSummary): boolean => {
+      if (session.scratch) return true;
+      if (belongs(session) || !session.projectPath) return false;
+      const folder = key(session.projectPath);
+      return !targetFolders.has(folder) && (primary.has(folder) || folders.has(folder));
     };
     const all = this.allSummaries();
     const members: string[] = [];
@@ -3983,19 +3991,33 @@ export class LiveSessions {
       let root = session;
       if (root.origin === 'subagent') {
         const seen = new Set<string>();
+        let unresolved = false;
         while (root.origin === 'subagent' && root.parentId) {
-          if (seen.has(root.id)) return undefined;
+          if (seen.has(root.id)) {
+            unresolved = true;
+            break;
+          }
           seen.add(root.id);
           let parent = all.get(root.parentId);
           if (!parent) {
             const extra = this.removalParents.get(root.parentId);
-            if (!extra) return undefined;
+            if (!extra) {
+              unresolved = true;
+              break;
+            }
             parent = this.mapSummary(extra, false);
             // Visit only ancestors that the current list still refers to.
             all.set(parent.id, parent);
           }
-          if (parent.prepared) return undefined;
+          if (parent.prepared) {
+            unresolved = true;
+            break;
+          }
           root = parent;
+        }
+        if (unresolved) {
+          if (ignoreUnresolved(session)) continue;
+          return undefined;
         }
       }
       if (!belongs(session) && (root === session || !belongs(root))) continue;
