@@ -127,7 +127,8 @@ import Testing
     await channel.stop()
   }
 
-  @Test func updatingTheListKeepsTheDirectDial() async throws {
+  @Test(arguments: [false, true])
+  func updatingTheListKeepsTheDirectDial(selectWithdrawn: Bool) async throws {
     let path = Route(origin)
     let address = try #require(await path.host.addresses.first)
     let (_, access, _) = await path.prepare(reply: 0)
@@ -145,7 +146,8 @@ import Testing
     let control = Recorder(channel.messages())
     try await waitFor { path.gate.held == 1 }
     path.allowed.withLock { $0 = false }
-    await channel.accountChanged()
+    if selectWithdrawn { await channel.setRelayRoutePreference(.preferOwn(origin: origin)) }
+    await channel.companyRelaysChanged()
     path.gate.open()
     try await control.until { $0.states.last == .connected }
     #expect(await path.host.connections == 1)

@@ -56,7 +56,7 @@ import Testing
 
   private func connect(
     dataVia origin: String, revokeBeforeJoin: Bool = false, compare: Bool = false, standby: Bool = false,
-    alternate: String? = nil
+    alternate: String? = nil, signedOut: Bool = false, handshake: Latch? = nil
   ) async throws -> Connection {
     var company = ServerInstance(
       id: "company", instanceId: "7f3a21c9-4e82-4b10-9c3d-0123456789ab",
@@ -65,8 +65,9 @@ import Testing
       modules: ["account"], identityProviders: [], endpoints: InstanceEndpoints(account: "https://company.example.com"))
     company.policyFlags = InstancePolicyFlags(allowedRelayOrigins: [first, second])
     let current = Mutex(InstancePolicy.evaluate(instance: company, appVersion: "1.0.0"))
-    let owner = await AccountSetup().signedIn().pairingAccount
-    try #require(owner.id != nil)
+    let setup = AccountSetup()
+    let owner = signedOut ? setup.account().pairingAccount : await setup.signedIn().pairingAccount
+    try #require((owner.id == nil) == signedOut)
     let check = InstanceEgressGuard.relayCheck(
       instance: company, policy: { current.withLock { $0 } }, account: { owner })
     company.policyFlags = InstancePolicyFlags(allowedRelayOrigins: [first])
@@ -84,6 +85,7 @@ import Testing
     await host.useRelay(route)
     let relays = FakeRelays()
     relays.own(origin)
+    if let handshake { relays.set(.held(handshake), for: origin) }
     if let alternate { relays.own(alternate) }
     relays.online(route.id, host: host)
     let access = RemoteChannel.RelayAccess(
@@ -171,6 +173,40 @@ import Testing
     await comparison.value
     #expect(try await session.channel.request("echo", "direct") == "direct")
     #expect(session.control.reaches.count == 1)
+    await session.channel.stop()
+  }
+
+  @Test func changingTheCompanyListWhileSignedOutKeepsAnApprovedStandbyHandshake() async throws {
+    let handshake = Latch()
+    handshake.shut()
+    defer { handshake.open() }
+    let session = try await connect(dataVia: first, standby: true, signedOut: true, handshake: handshake)
+    try await waitFor { handshake.held == 1 }
+    let kept = try #require(session.relays.sockets.first)
+    session.revokeSecond()
+    await session.channel.companyRelaysChanged()
+    handshake.open()
+    try await waitFor { await session.channel.hasStandby }
+    #expect(!kept.isClosed)
+    #expect(session.relays.sockets.count == 1)
+    #expect(try await session.channel.request("echo", "direct") == "direct")
+    await session.channel.stop()
+  }
+
+  @Test func withdrawnManualChoiceKeepsAnApprovedStandbyHandshake() async throws {
+    let handshake = Latch()
+    handshake.shut()
+    defer { handshake.open() }
+    let session = try await connect(dataVia: first, standby: true, alternate: second, handshake: handshake)
+    try await waitFor { handshake.held == 1 }
+    let kept = try #require(session.relays.sockets.first)
+    session.revokeSecond()
+    await session.channel.setRelayRoutePreference(.preferOwn(origin: second))
+    handshake.open()
+    try await waitFor { await session.channel.hasStandby }
+    #expect(!kept.isClosed)
+    #expect(session.relays.connects.map(\.origin) == [first])
+    #expect(try await session.channel.request("echo", "direct") == "direct")
     await session.channel.stop()
   }
 

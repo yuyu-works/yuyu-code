@@ -505,7 +505,7 @@ final class AppModel {
       // Latch withdrawals before another discovery can restore the list, even for pending pairings.
       account.relayAccess.recheckCompanyRelays()
       pairingLinks.accountChanged()
-      allHosts.forEach { host in Task { await host.remote?.accountChanged() } }
+      allHosts.forEach { host in Task { await host.remote?.companyRelaysChanged() } }
     }
   }
 
