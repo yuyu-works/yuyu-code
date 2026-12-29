@@ -276,6 +276,39 @@ it('keeps a failed run draft out of the next alert for the same routine', async 
   expect(reply().value).toBe('')
 })
 
+it('does not mark a message read behind Settings', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  const mark = vi.spyOn(useAgentInboxStore.getState(), 'markRead').mockResolvedValue(undefined)
+  const sessionRead = vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
+  const item = { ...summary('a', 3), unread: true }
+  useAgentInboxStore.setState((s) => ({ byId: { ...s.byId, a: item } }))
+  expect(openInboxItem(item.id, null, item.sessionId)).toBe(true)
+  const settings = (open: boolean) =>
+    act(() => useViewStore.setState((s) => ({ settings: { ...s.settings, open } })))
+  await renderOverview(1200)
+  vi.useFakeTimers()
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+  focus.mockReturnValue(true)
+  act(() => {
+    window.dispatchEvent(new Event('focus'))
+  })
+  await advance(200)
+  settings(true)
+  try {
+    await advance(700)
+    expect(mark).not.toHaveBeenCalled()
+    expect(sessionRead).not.toHaveBeenCalled()
+  } finally {
+    settings(false)
+  }
+  await advance(650)
+  expect(mark).toHaveBeenCalledExactlyOnceWith(item.id, false)
+})
+
 it('commits only the second answer and leaves the first question open in Overview', async () => {
   vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
   const first = { id: 'one', title: 'First question', choices: [{ id: 'a', title: 'Pick A' }] }
@@ -336,7 +369,9 @@ it('sends to a second sender while the first archive is still in flight', async 
   useAgentInboxStore.setState({ supportsV2ByHost: { local: false } })
   const container = await renderOverview(1200)
   const pending = Promise.withResolvers<AgentInboxItem>()
-  const archive = vi.spyOn(useAgentInboxStore.getState(), 'archive').mockReturnValue(pending.promise)
+  const archive = vi
+    .spyOn(useAgentInboxStore.getState(), 'archive')
+    .mockReturnValue(pending.promise)
   const answer = vi.spyOn(useAgentInboxStore.getState(), 'answer').mockResolvedValue({
     ...summary('c', 1),
     status: 'done',
@@ -362,6 +397,56 @@ it('sends to a second sender while the first archive is still in flight', async 
   })
   expect(container.querySelector('.k-ib-read__title')?.textContent).toBe('Summary c')
   expect(answer).toHaveBeenCalledOnce()
+})
+
+it('reads only in the foreground and does not retry a slow failed read until leaving', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(false)
+  const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible')
+  const sessionRead = vi.spyOn(sessions, 'markSessionUnread').mockResolvedValue(undefined)
+  const item = { ...summary('a', 3), unread: true }
+  useAgentInboxStore.setState((s) => ({ byId: { ...s.byId, a: item } }))
+  expect(openInboxItem(item.id, null, item.sessionId)).toBe(true)
+  await renderOverview(1200)
+  vi.useFakeTimers()
+  const pending = Promise.withResolvers<{ item: AgentInboxItem }>()
+  const request = vi.spyOn(bridge, 'hostAt').mockReturnValue(pending.promise)
+  const advance = async (ms: number) => {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+  }
+  await advance(700)
+  expect(request).not.toHaveBeenCalled()
+  focus.mockReturnValue(true)
+  act(() => {
+    window.dispatchEvent(new Event('focus'))
+  })
+  await advance(300)
+  visibility.mockReturnValue('hidden')
+  act(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await advance(700)
+  expect(request).not.toHaveBeenCalled()
+  expect(sessionRead).not.toHaveBeenCalled()
+  visibility.mockReturnValue('visible')
+  act(() => {
+    document.dispatchEvent(new Event('visibilitychange'))
+  })
+  await advance(650)
+  expect(request).toHaveBeenCalledExactlyOnceWith(null, 'agentInbox.markRead', {
+    id: item.id,
+    unread: false,
+  })
+  expect(useAgentInboxStore.getState().byId.a?.unread).toBe(false)
+  await advance(1000)
+  await act(async () => {
+    pending.reject(new Error('Host offline'))
+  })
+  expect(useAgentInboxStore.getState().byId.a?.unread).toBe(true)
+  await advance(2100)
+  expect(request).toHaveBeenCalledOnce()
+  expect(sessionRead).toHaveBeenCalledExactlyOnceWith(item.sessionId, false)
 })
 
 it('keeps two safe permission requests separate without a bulk approval button', async () => {
