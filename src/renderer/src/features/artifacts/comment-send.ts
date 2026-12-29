@@ -102,7 +102,7 @@ export function sendThreads(
 
 /**
  * Retries a failed comment send operation without re-enqueueing when Phase 1 already succeeded,
- * and reusing the original `requestId` / `batchId` when Phase 1 failed on the same target session.
+ * keeping the request id on the same target even when a rejected batch needs a new id.
  */
 export function retrySendOperation(
   operation: CommentSendOperation,

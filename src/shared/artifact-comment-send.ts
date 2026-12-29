@@ -19,13 +19,13 @@ export interface CommentSendArtifact {
 export interface CommentSendOperation {
   readonly opId: string
   /** Optional batch id when targeting a host that supports comment batches (`bat_<ulid>`). */
-  readonly batchId: string | null
+  batchId: string | null
   readonly artifactId: string
   readonly project: string
   readonly target: string
   readonly note: string | null
   readonly text: string
-  readonly commentBatch: CommentBatchMessage | null
+  commentBatch: CommentBatchMessage | null
   readonly threadIds: readonly string[]
   readonly sentComments: readonly SentThreadScope[] | undefined
   readonly signature: string
@@ -207,6 +207,14 @@ export function createCommentSendCoordinator(
     if (pendingMarkSent.get(key) === op) pendingMarkSent.delete(key)
   }
 
+  // A stopped batch is terminal, including for late queue requests. Keep the send
+  // identity and the frozen selection, but give the next attempt its own batch.
+  function replaceStoppedBatch(op: CommentSendOperation): void {
+    op.batchStarted = false
+    op.batchId = transport.createBatchId?.() ?? null
+    if (op.commentBatch && op.batchId) op.commentBatch = { ...op.commentBatch, batchId: op.batchId }
+  }
+
   function createOperation(
     artifact: CommentSendArtifact,
     threads: readonly CommentThread[],
@@ -293,7 +301,7 @@ export function createCommentSendCoordinator(
                 })
                 .catch(() => null)
               if (reconciled?.status === 'stopped') {
-                operation.batchStarted = false
+                replaceStoppedBatch(operation)
               } else {
                 rememberPendingSync(operation)
               }
@@ -304,7 +312,7 @@ export function createCommentSendCoordinator(
             await transport
               .stopBatch({ id: operation.artifactId, batchId: startedBatchId })
               .catch(() => {})
-            operation.batchStarted = false
+            replaceStoppedBatch(operation)
           }
           throw new CommentSendError(operation, 'enqueue', reason)
         }

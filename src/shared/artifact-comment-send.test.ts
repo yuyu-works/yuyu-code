@@ -328,6 +328,47 @@ describe('createCommentSendCoordinator', () => {
 })
 
 describe('createCommentSendCoordinator with comment batches', () => {
+  it('retries a rejected send with a fresh batch and the original request and snapshot', async () => {
+    const stopped = new Set<string>()
+    const starts: string[] = []
+    const delivered: string[] = []
+    let seq = 0
+    const coordinator = createCommentSendCoordinator({
+      createOpId: () => 'original',
+      createBatchId: () => 'batch-' + ++seq,
+      supportsBatches: () => true,
+      formatPrompt: () => 'first',
+      formatBatchMessage: (artifact, _threads, batchId) => ({
+        batchId,
+        artifactId: artifact.id,
+        title: artifact.title,
+        items: [{ threadId: T1, n: 1, where: 'p', text: 'first' }],
+      }),
+      startBatch: async ({ batchId, sentComments }) => {
+        starts.push(batchId!)
+        expect(sentComments).toEqual([{ threadId: T1, comments: [{ n: 4, createdAt: 100 }] }])
+        return { id: batchId! }
+      },
+      stopBatch: async ({ batchId }) => stopped.add(batchId),
+      sendToSession: async (_project, _target, text, requestId, batch) => {
+        if (starts.length === 1) throw Object.assign(new Error('busy'), { code: 'busy' })
+        if (!stopped.has(batch!.batchId)) delivered.push([requestId, text, batch!.batchId].join('/'))
+        return 'sent'
+      },
+      markSent: async () => {},
+    })
+    const thread = makeThread(T1, [
+      { n: 4, author: { person: OWNER, session: null }, createdAt: 100, sentAt: null, body: 'first' },
+    ])
+    const op = coordinator.createOperation(ARTIFACT, [thread], 's1')
+    await expect(coordinator.execute(op)).rejects.toMatchObject({ code: 'busy' })
+    thread.comments[0]!.body = 'edited'
+    await expect(coordinator.retry(op, { nextTarget: 's1' })).resolves.toBe('sent')
+    expect(delivered).toEqual(['original/first/batch-2'])
+    expect(starts).toEqual(['batch-1', 'batch-2'])
+    expect(stopped.has('batch-1')).toBe(true)
+  })
+
   it('starts a comment batch before queueing, passes optional note, and rolls back on definite send failure', async () => {
     const events: string[] = []
     let failSend: Error | null = null
