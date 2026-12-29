@@ -131,6 +131,7 @@ object YuyuBrand {
     private val MCP_JOINED_NAME = Regex("""^kettu([_./])([a-z0-9_]+)$""")
     private val MCP_WRAPPED_PREFIX = Regex("""^mcp__?kettu_""")
     private val MCP_DOTTED_CALL = Regex("""^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$""")
+    private val SIDE_CHAT_KETTU_STEP = Regex("""^kettu ([a-z0-9_]+)$""")
 
     /** Display-only name of a built-in MCP tool; keep the original name for wire calls and matching. */
     fun builtinToolName(name: String): String = when (name) {
@@ -148,6 +149,107 @@ object YuyuBrand {
         if (server == MCP_SERVER) shownName(chinese) else server
 
     /**
+     * Canonical wire ids of the host's built-in skills, kept in sync with `BUILTIN_SKILL_GROUP`
+     * in `src/shared/yuyu-builtin.ts` and `tool-name-samples.json`.
+     */
+    val BUILTIN_SKILL_IDS: List<String> = listOf(
+        "kettu-artifacts",
+        "kettu-genui",
+        "kettu-sessions",
+        "kettu-workflows",
+        "kettu-browser",
+        "kettu-devices",
+        "kettu-terminals",
+        "kettu-computer-use",
+        "kettu-marketplace",
+        "kettu-settings",
+        "kettu-routines",
+        "kettu-mcp",
+        "kettu-bots",
+        "kettu-ssh",
+        "kettu-plugins",
+    )
+
+    private val BUILTIN_SKILL_DISPLAY_BY_KEY: Map<String, String> = buildMap {
+        for (id in BUILTIN_SKILL_IDS) {
+            val branded = builtinSkillName(id)
+            put(id, branded)
+            put(branded, branded)
+        }
+    }
+
+    /**
+     * Display-only name for skills already known to come from the host's built-in skill list
+     * (e.g. `MarketBuiltinScreen`). Rewrites any `kettu-` prefix to `yuyu-` so future upstream
+     * built-in skills are still branded automatically. For workflow references whose origin is
+     * unknown, use [workflowSkillName] instead.
+     */
+    fun builtinSkillName(name: String): String =
+        if (name.startsWith("kettu-")) "yuyu-" + name.removePrefix("kettu-") else name
+
+    /**
+     * True when [name] matches one of the known built-in skills in [BUILTIN_SKILL_IDS]
+     * (case-insensitive, accepting both `kettu-*` and `yuyu-*` spellings).
+     */
+    fun isBuiltinSkill(name: String): Boolean =
+        BUILTIN_SKILL_DISPLAY_BY_KEY.containsKey(name.lowercase())
+
+    /**
+     * Display-only skill name for workflow tool lists where the skill may come from a third party.
+     * Rewrites only known built-in skills in [BUILTIN_SKILL_IDS] (case-insensitive, `kettu-*` or
+     * `yuyu-*`) to their canonical `yuyu-*` name and leaves all other names verbatim.
+     */
+    fun workflowSkillName(name: String): String =
+        BUILTIN_SKILL_DISPLAY_BY_KEY[name.lowercase()] ?: name
+
+    /** True when a workflow MCP server entry names the built-in server (case-insensitive exact `kettu`). */
+    fun isBuiltinWorkflowServer(name: String): Boolean = name.equals(MCP_SERVER, ignoreCase = true)
+
+    /** Display-only MCP server name for workflow lists (case-insensitive exact `kettu`). */
+    fun workflowServerName(name: String, chinese: Boolean): String =
+        if (isBuiltinWorkflowServer(name)) shownName(chinese) else name
+
+    /**
+     * Display-only title for a side-chat step: renames Codex's `"kettu <tool>"` spelling only when
+     * [kind] is `"other"` and the whole title matches `^kettu ([a-z0-9_]+)$`, leaving commands and
+     * other titles verbatim.
+     */
+    fun displaySideChatStepTitle(kind: String, title: String, chinese: Boolean): String {
+        if (kind != "other") return title
+        val match = SIDE_CHAT_KETTU_STEP.matchEntire(title) ?: return title
+        return builtinToolTitle(match.groupValues[1], chinese)
+    }
+
+    /**
+     * Brands only unambiguous built-in tool names (`mcp__kettu__<tool>`, `kettu: <tool>`,
+     * `kettu：<tool>`). Mixed comma-separated lists keep third-party `mcp__<server>__<tool>`
+     * segments verbatim and return [title] unchanged if any segment is ambiguous or unrecognized,
+     * or if no segment names a built-in tool.
+     */
+    fun displayExplicitToolTitle(title: String, chinese: Boolean): String {
+        if (!title.contains(MCP_SERVER)) return title
+        val rawParts = title.split(',')
+        val names = ArrayList<String>(rawParts.size)
+        var branded = false
+        for (part in rawParts) {
+            val name = part.trim()
+            val builtinTool = parseStrictBuiltinTool(name)
+            if (builtinTool != null) {
+                names.add(builtinToolTitle(builtinTool, chinese))
+                branded = true
+                continue
+            }
+            val external = MCP_CLAUDE_NAME.matchEntire(name)
+            if (external != null && external.groupValues[1] != MCP_SERVER) {
+                names.add(name)
+                continue
+            }
+            return title
+        }
+        return if (branded) names.joinToString(", ") else title
+    }
+
+    /**
      * Display-only tool title: renames recognized built-in MCP spellings and (when [strict] is
      * false) ambiguous spellings or mixed dotted script call lists while leaving third-party names
      * and free text intact. Never use for tool dispatch, permission matching, or ids.
@@ -155,7 +257,7 @@ object YuyuBrand {
     fun displayToolTitle(title: String, chinese: Boolean, strict: Boolean = false): String {
         if (!title.contains(MCP_SERVER)) return title
         if (strict) {
-            return parseStrictBuiltinTool(title)?.let { builtinToolTitle(it, chinese) } ?: title
+            return displayExplicitToolTitle(title, chinese)
         }
         val rawParts = title.split(',')
         val directNames = ArrayList<String>(rawParts.size)

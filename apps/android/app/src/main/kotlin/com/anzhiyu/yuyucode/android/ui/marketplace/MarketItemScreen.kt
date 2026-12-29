@@ -108,6 +108,7 @@ import com.anzhiyu.yuyucode.kit.model.InstalledYuyuPlugin
 import com.anzhiyu.yuyucode.kit.model.YuyuThemeMode
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
 import com.anzhiyu.yuyucode.kit.model.MarketConnection
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.MarketServer
 import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.MarketThemeSummary
@@ -1668,11 +1669,15 @@ private fun buildBeforeYouInstallRows(
             val neededMcp = wf?.steps?.flatMap { it.tools.mcp }?.distinct().orEmpty()
             val neededSkills = wf?.steps?.flatMap { it.tools.skills }?.distinct().orEmpty()
             if (neededMcp.isNotEmpty() || neededSkills.isNotEmpty()) {
+                val zh = YuyuStrings.isChinese()
                 add(
                     BeforeInstallRow(
                         icon = YuyuIcon.Plug,
                         title = YuyuStrings.t("Uses tools from your library"),
-                        subtitle = (neededMcp + neededSkills).joinToString(", "),
+                        subtitle = (
+                            neededMcp.map { YuyuBrand.workflowServerName(it, zh) } +
+                                neededSkills.map { YuyuBrand.workflowSkillName(it) }
+                            ).joinToString(", "),
                     ),
                 )
             }
