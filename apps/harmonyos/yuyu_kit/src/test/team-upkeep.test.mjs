@@ -39,7 +39,7 @@ async function newInProject() {
   return team;
 }
 
-test('a key that enough others gave counts as given, and does not hold back the rest', async () => {
+test('a full slot waits separately while the approving phone delivers the rest', async () => {
   const team = await ownersPhone();
   const { world, phone, lin, chen, tang, chenComputer, settlement } = team;
   const givers = [chenComputer, await world.join(tang), await world.join(person('何佳'))];
@@ -51,10 +51,23 @@ test('a key that enough others gave counts as given, and does not hold back the 
   for (const { id } of givers) settlement.envelopes.push({ deviceId: row.deviceId, epoch: 2, senderDeviceId: id, envelope });
   await phone.sync.refresh();
   assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2, 2, 2, 3, 4]);
-  // That is all there was to do.
+  const { owed } = JSON.parse((await phone.store.read(world.teamId)).content).content;
+  const approval = owed.find((item) => item.deviceId === row.deviceId);
+  assert.equal(approval.done.includes(settlement.project), false);
+  assert.equal(approval.projects.find((p) => p.projectId === settlement.project).conflicts[0].epoch, 2);
+  // No immediate retry.
   world.seen.length = 0;
   await phone.sync.refresh();
   assert.deepEqual([world.seen.filter(isPost('envelopes')).length, settlement.state.members.has(hexOf(chen.id))], [0, true]);
+  for (let i = 0; i < 4; i++) {
+    phone.now += 60_000;
+    await phone.sync.refresh();
+  }
+  assert.equal(gifts(world, settlement), 2);
+  const final = JSON.parse((await phone.store.read(world.teamId)).content).content;
+  const kept = final.owed.find((item) => item.deviceId === row.deviceId);
+  assert.equal(kept.done.includes(settlement.project), false);
+  assert.equal(kept.projects.find((p) => p.projectId === settlement.project).conflicts[0].attempts, 3);
 });
 
 test('the approving phone defers project keys while a device is being removed', async () => {
@@ -209,6 +222,37 @@ test('what is there is sealed again only when everybody with the newest key may 
   await world.refresh(settlement, [chen]);
   await phone.sync.refresh();
   assert.deepEqual([isReadable(settlement), phone.pauses], [true, {}]);
+});
+
+test('unconfirmed membership pauses both kinds of delivery without a rekey task', async () => {
+  const team = await ownersPhone();
+  const { world, phone, settlement, lin, tang, chenComputer } = team;
+  const old = await world.join(tang);
+  await world.grant(settlement, tang);
+  await world.revoke(old);
+  await world.refresh(settlement);
+  const row = await askToJoin(world, lin);
+  await letIn(team, row);
+  const peer = await world.addDevice(tang, world.computer, { method: 4 });
+  const visitor = person('Visitor');
+  await world.join(visitor);
+  const before = world.anchors();
+  // The grant is beyond the anchor of its signer's revocation.
+  settlement.lead = chenComputer;
+  await world.grant(settlement, visitor);
+  await world.commit(world.team, world.computer, [fields(7, idBytes(chenComputer.id), 1)], {
+    rotate: (draft) => { draft.devices.get(hexOf(chenComputer.id)).revoked = true; }, anchors: before,
+  });
+  settlement.lead = world.computer;
+  await world.refresh(settlement);
+  const sent = () => world.seen.filter((r) => isPost('envelopes')(r) && r.path.includes(settlement.project))
+    .flatMap((r) => JSON.parse(r.body).envelopes.map((item) => item.deviceId));
+  assert.equal(world.rekeys.length, 0);
+  await phone.sync.refresh();
+  assert.deepEqual(sent(), []);
+  await world.takeOut(settlement, visitor);
+  await phone.sync.refresh();
+  assert.deepEqual(new Set(sent()), new Set([row.deviceId, peer.id]));
 });
 
 test('nor while the project waits for somebody to look at who is in it', async () => {

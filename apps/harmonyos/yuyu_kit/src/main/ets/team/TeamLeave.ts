@@ -183,6 +183,7 @@ export function clearLeftProject(work: TeamWork, id: string, confirmed: boolean)
   content.opened = Object.fromEntries(Object.entries(opened).filter((item): boolean => !item[0].startsWith(`${id}/`)));
   content.gone = content.gone.filter((device: TeamWaitingDevice): boolean => device.projectId !== id);
   content.toWrap = content.toWrap.filter((scope: string): boolean => scope !== id);
+  if (content.nextDelivery === id) content.nextDelivery = undefined;
   content.backfill = content.backfill?.filter((p: TeamProjectBackfill): boolean => p.projectId !== id);
   content.owed.forEach((owed): void => {
     owed.done = owed.done.filter((scope: string): boolean => scope !== id);

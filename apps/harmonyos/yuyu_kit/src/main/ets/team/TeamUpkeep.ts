@@ -5,13 +5,15 @@ import { bytesEqual, encodeHex } from '../crypto/BaseEncoding';
 import { TeamCryptoError } from '../crypto/TeamCbor';
 import { isActiveTeamMember, isProjectLead, isTeamManager, teamRecipientIds } from '../crypto/TeamChain';
 import type { TeamDevice, TeamPublication } from '../crypto/TeamChain';
-import { sealTeamEnvelope, teamDeviceId } from '../crypto/TeamHpke';
+import { sealTeamEnvelope, teamDeviceId, teamKeyCheck } from '../crypto/TeamHpke';
 import { evaluateTeamEffective, requiredTeamVersions } from '../crypto/TeamLocal';
 import { teamObjectDigest } from '../crypto/TeamObject';
 import type { TeamSignedRecord } from '../crypto/TeamSuite';
 import type { TeamSealedKey } from '../crypto/TeamWriter';
-import { teamHex } from './TeamContent';
-import type { TeamMissingKeys, TeamOwedKeys, TeamProject, TeamProjectBackfill, TeamSavedContent } from './TeamContent';
+import { emptyTeamLists, teamHex } from './TeamContent';
+import type {
+  TeamDeliveryConflict, TeamLists, TeamMissingKeys, TeamOwedKeys, TeamProject, TeamProjectBackfill, TeamSavedContent,
+} from './TeamContent';
 import { teamFaultOf } from './TeamFault';
 import { asTeamRequestError, MOST_TEAM_KEYS, MOST_TEAM_WRAPS, TeamRequestError } from './TeamHttp';
 import type { TeamApi, TeamDeviceRow, TeamPersonRow, TeamRekeyRow } from './TeamHttp';
@@ -31,7 +33,9 @@ export interface TeamUpkeepOptions {
   now: number;
   /** How the pass right before this ended. */
   end: TeamPassEnd;
-  rest: () => Promise<void>;
+  keep: () => Promise<boolean>;
+  /** When delivering before the resources, use the lists just read, not yesterday's view. */
+  lists?: TeamLists;
 }
 
 /**
@@ -40,13 +44,21 @@ export interface TeamUpkeepOptions {
  */
 export async function sealTeamKeys(
   record: TeamRecord, keys: Map<number, TeamSecret>, device: Pick<TeamDevice, 'id' | 'kem'>, from: number, to: number,
-  most: number = Infinity
+  most: number = Infinity, work?: TeamWork
 ): Promise<TeamSealedKey[]> {
   const sealed: TeamSealedKey[] = [];
   for (let epoch = to; epoch >= from && sealed.length < most; epoch--) {
     const key = keys.get(epoch);
     const check = record.keyChecks.get(epoch);
     if (key !== undefined && check !== undefined) {
+      // A verified local mismatch is specific to one epoch. A network or provider failure proves nothing.
+      if (work !== undefined && (key.bytes().length !== 32 ||
+        !bytesEqual(await teamKeyCheck(record.scope, epoch, key.bytes()), check))) {
+        keys.delete(epoch);
+        key.bytes().fill(0);
+        work.hasNewKeys = true;
+        continue;
+      }
       const envelope = await sealTeamEnvelope({ ...record.scope, epoch, recipient: device.id, check }, device.kem,
         key.bytes());
       sealed.push({ device: device.id, epoch, envelope });
@@ -101,7 +113,7 @@ async function discover(
 }
 
 /** Keep holes for keys that have not reached this phone, as well as epochs beyond the batch limit. */
-function delivered(progress: TeamProjectBackfill, sealed: TeamSealedKey[]): void {
+function removeFromBatch(progress: TeamProjectBackfill, sealed: TeamSealedKey[]): void {
   const epochs = new Map<string, number[]>();
   for (const key of sealed) {
     const id = encodeHex(key.device);
@@ -129,6 +141,16 @@ function delivered(progress: TeamProjectBackfill, sealed: TeamSealedKey[]): void
   progress.pending = left;
 }
 
+// A full slot can become available later. Retry it separately, at most twice after the first conflict.
+const MAX_CONFLICTS = 3;
+const RETRY_MS = 60_000;
+const SUBMIT_REQUESTS = 4;
+
+function hasRetry(progress: TeamProjectBackfill, now: number): boolean {
+  return progress.conflicts?.some((item: TeamDeliveryConflict): boolean =>
+    item.attempts < MAX_CONFLICTS && item.retryAt <= now) ?? false;
+}
+
 /** Whether the server will not take the same thing later either. */
 function isForGood({ status, trouble }: TeamRequestError): boolean {
   return trouble === 'refused' && status !== 409;
@@ -140,8 +162,9 @@ export class TeamUpkeep {
   private readonly work: TeamWork;
   private readonly now: number;
   private readonly end: TeamPassEnd;
-  private readonly rest: () => Promise<void>;
-  private rested = false;
+  private readonly keep: () => Promise<boolean>;
+  private readonly lists: TeamLists;
+  private stopped = false;
   private people: TeamPersonRow[] | null = null;
   private devices: TeamDeviceRow[] | null = null;
 
@@ -151,7 +174,8 @@ export class TeamUpkeep {
     this.work = options.work;
     this.now = options.now;
     this.end = options.end;
-    this.rest = options.rest;
+    this.keep = options.keep;
+    this.lists = options.lists ?? this.work.content?.lists ?? emptyTeamLists();
   }
 
   /** Does what there is to do, for a device that is in the team. */
@@ -169,16 +193,41 @@ export class TeamUpkeep {
       }
     }
     this.content.owed = owed;
-    if (this.end.content !== null && this.end.isTeamRead && !this.end.isBehind) {
-      for (const scope of this.end.writable) {
-        await this.isDone((): Promise<boolean> => this.backfill(scope, team));
-      }
-    }
     for (const scope of this.content.toWrap) {
       if (await this.isDone((): Promise<boolean> => this.wrapIn(scope, team))) {
         this.content.toWrap = this.content.toWrap.filter((other: string): boolean => other !== scope);
       }
     }
+  }
+
+  /** Leave room for the project record, one key page, both heads, rekeys and the upload. */
+  get canContinue(): boolean {
+    return !this.stopped && this.api.hasRoom(SUBMIT_REQUESTS + 2);
+  }
+
+  needsProject(scope: string, team: TeamRecord): boolean {
+    for (const item of this.content.owed) {
+      if (item.done.includes(scope)) continue;
+      const own = item.projects?.find((p: TeamProjectBackfill): boolean => p.projectId === scope);
+      if (own === undefined || own.pending.length > 0 || hasRetry(own, this.now)) return true;
+    }
+    const progress = this.content.backfill?.find((p: TeamProjectBackfill): boolean => p.projectId === scope);
+    return progress === undefined || progress.nextCommit < team.commits.length || progress.pending.length > 0 ||
+      hasRetry(progress, this.now);
+  }
+
+  /** A single gate for keys owed by this phone and for those it can supply for another phone. */
+  async deliverProject(scope: string, team: TeamRecord): Promise<void> {
+    if (!this.end.writable.has(scope) || !this.isReady(scope) || !this.isReady('')) return;
+    for (const owed of this.content.owed) {
+      const device = team.state.devices.get(teamHex(owed.deviceId));
+      if (device === undefined || device.revoked || owed.done.includes(scope) ||
+        encodeHex(team.commits[device.added].commit.signer) !== teamHex(this.own.id)) continue;
+      if (await this.isDone((): Promise<boolean> => this.handOver(scope, device, team, owed))) {
+        owed.done.push(scope);
+      }
+    }
+    if (!this.stopped) await this.isDone((): Promise<boolean> => this.backfill(scope, team));
   }
 
   /** The user can change it while something here waits, which puts another one in its place. */
@@ -212,10 +261,8 @@ export class TeamUpkeep {
       return false;
     }
     const scopes = ['', ...this.content.view.projects.map(({ id }: TeamProject): string => id)];
-    for (const scope of scopes) {
-      if (!owed.done.includes(scope) && await this.isDone((): Promise<boolean> => this.handOver(scope, device, team, owed))) {
-        owed.done.push(scope);
-      }
+    if (!owed.done.includes('') && await this.isDone((): Promise<boolean> => this.handOver('', device, team, owed))) {
+      owed.done.push('');
     }
     return !this.end.isTeamRead || scopes.some((scope: string): boolean => !owed.done.includes(scope));
   }
@@ -236,40 +283,33 @@ export class TeamUpkeep {
       return false;
     }
     const last = epochBefore(record, device.added);
-    if (scope.length > 0) {
-      // The approving device can itself be missing an older key. Keep just the unconfirmed ranges.
-      if (!this.end.writable.has(scope) || !this.allowed(device)) return false;
-      // A second grant cannot inherit the previous grant's unfinished deliveries.
-      const first = Math.max(since, record.state.members.get(this.me)?.epoch ?? Infinity);
-      if (first > last) return true;
-      const projects = owed.projects ?? [];
-      let progress = projects.find((p: TeamProjectBackfill): boolean => p.projectId === scope);
-      if (progress === undefined) {
-        progress = { projectId: scope, nextCommit: 0, pending: [{ device: encodeHex(device.id), first, last }] };
-        projects.push(progress);
-        owed.projects = projects;
-      }
-      const batch: TeamSealedKey[] = [];
-      for (const part of progress.pending) {
-        const from = Math.max(first, part.first);
-        const to = Math.min(last, part.last);
-        batch.push(...await sealTeamKeys(record, keys, device, from, to, MOST_TEAM_KEYS - batch.length));
-        if (batch.length === MOST_TEAM_KEYS) break;
-      }
-      if (batch.length > 0) await this.give(scope, batch, progress, true);
-      return progress.pending.length === 0;
+    if (scope.length > 0 && !this.allowed(device)) return false;
+    // A second grant cannot inherit the previous grant's unfinished deliveries.
+    const first = Math.max(since, record.state.members.get(this.me)?.epoch ?? Infinity);
+    if (first > last) return true;
+    const projects = owed.projects ?? [];
+    let progress = projects.find((p: TeamProjectBackfill): boolean => p.projectId === scope);
+    if (progress === undefined) {
+      progress = { projectId: scope, nextCommit: 0, pending: [{ device: encodeHex(device.id), first, last }] };
+      projects.push(progress);
+      owed.projects = projects;
     }
-    const sealed = await sealTeamKeys(record, keys, device, since, last);
-    for (let i = 0; i < sealed.length; i += MOST_TEAM_KEYS) {
-      await this.give(scope, sealed.slice(i, i + MOST_TEAM_KEYS));
+    const batch: TeamSealedKey[] = [];
+    for (const part of progress.pending) {
+      const from = Math.max(first, part.first);
+      const to = Math.min(last, part.last);
+      batch.push(...await sealTeamKeys(record, keys, device, from, to, MOST_TEAM_KEYS - batch.length, this.work));
+      if (batch.length === MOST_TEAM_KEYS) break;
     }
-    return true;
+    if (batch.length > 0) await this.give(scope, batch, progress, true);
+    await this.retryConflicts(progress, record, team);
+    return progress.pending.length === 0 && (progress.conflicts?.length ?? 0) === 0;
   }
 
   /** Unsigned lists can narrow eligibility before a signed removal reaches us. Never take keys from them. */
   private allowed(device: TeamDevice): boolean {
     const id = teamIdText(device.id);
-    const lists = this.content.lists;
+    const lists = this.lists;
     const row = (this.devices ?? lists.devices).find((d: TeamDeviceRow): boolean => d.deviceId === id);
     return row !== undefined && !row.isRevoked && row.kind === device.kind &&
       teamHex(row.accountId) === device.account && (this.people ?? lists.people).some((p: TeamPersonRow): boolean =>
@@ -300,7 +340,8 @@ export class TeamUpkeep {
     }
     await discover(progress, team, project, sender);
     const blocks = (row: TeamRekeyRow): boolean => row.projectId === '' || row.projectId === scope;
-    if (progress.pending.length === 0 || this.content.lists.rekeys.some(blocks) || !this.allowed(sender)) {
+    if ((progress.pending.length === 0 && !hasRetry(progress, this.now)) ||
+      this.lists.rekeys.some(blocks) || !this.allowed(sender)) {
       return false;
     }
     const keys = teamScopeKeys(this.work.saved.keys, scope).keys;
@@ -323,7 +364,7 @@ export class TeamUpkeep {
       }
       pending.push({ device: part.device, first, last: part.last });
       if (batch.length < MOST_TEAM_KEYS && this.allowed(device)) {
-        const sealed = await sealTeamKeys(project, keys, device, first, part.last, MOST_TEAM_KEYS - batch.length);
+        const sealed = await sealTeamKeys(project, keys, device, first, part.last, MOST_TEAM_KEYS - batch.length, this.work);
         batch.push(...sealed);
       }
     }
@@ -331,25 +372,36 @@ export class TeamUpkeep {
     if (batch.length > 0) {
       await this.give(scope, batch, progress);
     }
+    await this.retryConflicts(progress, project, team);
     return true;
   }
 
-  /** Keep the two head checks, pending removals and the upload together even on a long refresh. */
+  /** A full slot cannot keep returning a whole batch. Recheck its current grant before a separate retry. */
+  private async retryConflicts(progress: TeamProjectBackfill, record: TeamRecord, team: TeamRecord): Promise<void> {
+    const scope = progress.projectId;
+    const keys = teamScopeKeys(this.work.saved.keys, scope).keys;
+    for (const item of progress.conflicts ?? []) {
+      if (item.attempts >= MAX_CONFLICTS || item.retryAt > this.now || this.stopped) continue;
+      const device = team.state.devices.get(item.device);
+      if (device === undefined || device.revoked || device.kind > 2 || !this.allowed(device) ||
+        !isActiveTeamMember(record.state, team.state, device.account) ||
+        item.epoch < (record.state.members.get(device.account)?.epoch ?? Infinity) ||
+        item.epoch < (record.state.members.get(this.me)?.epoch ?? Infinity) ||
+        item.epoch > epochBefore(record, device.added)) continue;
+      const batch = await sealTeamKeys(record, keys, device, item.epoch, item.epoch, 1, this.work);
+      if (batch.length > 0) await this.give(scope, batch, progress, false, true);
+    }
+  }
+
+  /** Keep both head checks, pending removals and the upload together, also when retrying part of a batch. */
   private async maySend(scope: string, keys: TeamSealedKey[], split: boolean): Promise<boolean> {
     const team = this.work.records.get('');
     const project = this.work.records.get(scope);
     if (team === undefined || project === undefined || !this.end.isTeamRead || this.end.isBehind ||
-      !this.end.writable.has(scope) || project.state.recovering) return false;
-    const waited = await this.api.restBefore(split ? 1 : 4, async (): Promise<void> => {
-      // Do not hold the team's queue across multiple request windows.
-      if (this.rested) throw new TeamRequestError('later', 'enough');
-      this.rested = true;
-      await this.rest();
-    });
-    if (waited) {
-      // Account and device status can change without a new signed head.
-      this.people = [];
-      this.devices = [];
+      !this.end.writable.has(scope) || project.state.recovering ||
+      !this.api.hasRoom(SUBMIT_REQUESTS + (split ? 2 : 0))) return false;
+    if (split) {
+      // A concurrent suspension can precede its signed entry.
       this.people = await this.api.members(this.work.teamId);
       this.devices = await this.api.devices(this.work.teamId);
     }
@@ -361,39 +413,55 @@ export class TeamUpkeep {
       if (device === undefined || device.revoked || !this.allowed(device) ||
         !isActiveTeamMember(project.state, team.state, device.account)) return false;
     }
-    if (!split || waited) {
-      const blocks = (row: TeamRekeyRow): boolean => row.projectId === '' || row.projectId === scope;
-      if (this.content.lists.rekeys.some(blocks) || !await this.matches('', team) ||
-        !await this.matches(scope, project) || (await this.api.rekeys(this.work.teamId)).some(blocks)) return false;
-    }
+    const blocks = (row: TeamRekeyRow): boolean => row.projectId === '' || row.projectId === scope;
+    if (this.lists.rekeys.some(blocks) || !await this.matches('', team) ||
+      !await this.matches(scope, project) || (await this.api.rekeys(this.work.teamId)).some(blocks)) return false;
     return this.isReady('') && this.isReady(scope);
   }
 
-  /** The server takes all of the keys or none. When it has enough of one of them, the others still get there. */
+  /** A server conflict rejects the entire submission. Isolate its slot without crediting it as a receipt. */
   private async give(
-    scope: string, keys: TeamSealedKey[], progress?: TeamProjectBackfill, ownApproval: boolean = false,
+    scope: string, keys: TeamSealedKey[], progress: TeamProjectBackfill, ownApproval: boolean = false,
     split: boolean = false
   ): Promise<void> {
-    if (scope.length > 0 && !await this.maySend(scope, keys, split)) {
+    if (this.stopped || (scope.length > 0 && !await this.maySend(scope, keys, split))) {
       throw new TeamRequestError('later', 'changed');
     }
+    const first = keys[0];
+    const id = encodeHex(first.device);
+    const same = (item: TeamDeliveryConflict): boolean => item.device === id && item.epoch === first.epoch;
+    const previous = progress.conflicts?.find(same);
     try {
       await this.api.handOver(this.work.teamId, scope, this.own.id, keys);
+      if (previous !== undefined) {
+        progress.conflicts = progress.conflicts?.filter((item: TeamDeliveryConflict): boolean => !same(item));
+      }
     } catch (error) {
       const failure = asTeamRequestError(error);
-      const full = failure.status === 409 && failure.code === 'team_conflict';
-      if (full && keys.length > 1) {
-        const half = Math.ceil(keys.length / 2);
-        await this.give(scope, keys.slice(0, half), progress, ownApproval, true);
-        await this.give(scope, keys.slice(half), progress, ownApproval, true);
-        return;
-      } else if (!full && ((progress !== undefined && !ownApproval) || !isForGood(failure))) {
+      if (failure.status === 409 && failure.code === 'team_conflict') {
+        if (keys.length > 1) {
+          const half = Math.ceil(keys.length / 2);
+          await this.give(scope, keys.slice(0, half), progress, ownApproval, true);
+          await this.give(scope, keys.slice(half), progress, ownApproval, true);
+          return;
+        }
+        if (previous === undefined) {
+          const conflicts = progress.conflicts ?? [];
+          conflicts.push({ device: id, epoch: first.epoch, attempts: 1, retryAt: this.now + RETRY_MS });
+          progress.conflicts = conflicts;
+        } else {
+          previous.attempts++;
+          previous.retryAt = this.now + RETRY_MS;
+        }
+      } else if (!ownApproval || !isForGood(failure)) {
         throw failure;
       }
     }
-    // A later half may fail. Keep each receipt as it arrives, including a single full slot.
-    if (progress !== undefined) {
-      delivered(progress, keys);
+    // Write the receipt or isolated conflict before a second half or another project can start.
+    removeFromBatch(progress, keys);
+    if (!await this.keep()) {
+      this.stopped = true;
+      throw new TeamRequestError('later', 'save');
     }
   }
 

@@ -1434,14 +1434,14 @@ export class TeamSync {
   private async tend(
     teamId: string, api: TeamApi, listings: TeamListing[], current: () => boolean = (): boolean => true
   ): Promise<void> {
-    const end = await this.bring(teamId, api, listings, READ_ALL);
+    const end = await this.bring(teamId, api, listings, READ_ALL, current);
     const entry = this.entries.get(teamId);
     if (current() && end !== null && entry !== undefined &&
       entry.work.saved.keys.device !== null && this.isHere(entry)) {
       const { accountId } = this.place;
       await new TeamUpkeep({
         api, accountId, work: entry.work, now: this.now(), end,
-        rest: (): Promise<void> => this.wait(REST_MS),
+        keep: (): Promise<boolean> => this.keep(entry),
       }).run();
       await this.save(entry);
       if (current()) {
@@ -1452,7 +1452,7 @@ export class TeamSync {
 
   /** Brings one team up to date. Null when there was nothing to ask about it. */
   private async bring(
-    teamId: string, api: TeamApi, listings: TeamListing[], aim: TeamAim
+    teamId: string, api: TeamApi, listings: TeamListing[], aim: TeamAim, deliver?: () => boolean
   ): Promise<TeamPassEnd | null> {
     const listing = listings.find(({ id }: TeamListing): boolean => id === teamId) ?? null;
     const entry = await this.entry(teamId, listing?.name ?? '');
@@ -1518,7 +1518,7 @@ export class TeamSync {
     this.show();
     for (let look = 1; ; look++) {
       const pass = new TeamPass(this.place, api, this.signer, entry.work, {
-        ...aim, listing, isLast: look === MOST_LOOKS, now: this.now(),
+        ...aim, listing, deliver, isLast: look === MOST_LOOKS, now: this.now(),
         keep: (): Promise<boolean> => this.keep(entry),
       });
       const end = await pass.run();

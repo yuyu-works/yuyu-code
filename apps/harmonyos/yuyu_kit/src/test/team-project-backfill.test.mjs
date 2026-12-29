@@ -7,21 +7,24 @@ import { reply } from './company-server.mjs';
 import { Phone } from './team-phone.mjs';
 import { ADMIN, paymentsTeam, person } from './team-world.mjs';
 
-async function replacementPhone({ readBefore = false } = {}) {
-  const { world, chen, chenComputer, tang, checkout } = await paymentsTeam();
+async function replacementPhone({ readBefore = false, both = false } = {}) {
+  const { world, chen, chenComputer, tang, checkout, settlement } = await paymentsTeam();
   const admin = await world.join(person('Admin'), { role: ADMIN });
   const own = await world.addDevice(chen, chenComputer);
   const phone = new Phone(world, chen);
   await phone.holds(own);
   const old = await world.join(tang);
   await world.grant(checkout, tang);
+  if (both) await world.grant(settlement, tang);
   await world.revoke(old);
+  if (both) await world.refresh(settlement);
   await world.refresh(checkout);
   if (readBefore) await phone.sync.refresh();
   const replacement = await world.addDevice(tang, admin, { method: 4 });
   // The fixture normally supplies every key. This admin only has the team's keys.
   checkout.envelopes = checkout.envelopes.filter((row) => row.deviceId !== replacement.id);
-  return { world, phone, own, tang, checkout, replacement };
+  if (both) settlement.envelopes = settlement.envelopes.filter((row) => row.deviceId !== replacement.id);
+  return { world, phone, own, tang, checkout, replacement, settlement };
 }
 
 const isUpload = ({ method, path }) => method === 'POST' && path.endsWith('/envelopes');
@@ -49,26 +52,106 @@ test('a project peer supplies a replacement phone once, newest key first', async
   assert.deepEqual(phone.pauses, {});
 });
 
-test('a long refresh leaves room for delivery and rechecks suspensions after the break', async () => {
-  const { world, phone, tang } = await replacementPhone();
-  const bring = phone.sync.bring.bind(phone.sync);
-  // As if reading other projects left only two requests in every pass.
-  phone.sync.bring = async (teamId, api, ...args) => {
-    const end = await bring(teamId, api, ...args);
-    api.asked = TEAM_REQUEST_BUDGET - 2;
-    return end;
+test('delivery precedes resources and rotates across short passes, even over a restart', async () => {
+  const { world, phone, checkout, settlement } = await replacementPhone({ both: true });
+  // Leave only enough for one project per pass. The other project must get the next turn.
+  const limit = () => {
+    const create = phone.sync.refreshApi.bind(phone.sync);
+    phone.sync.refreshApi = (...args) => {
+      const api = create(...args);
+      const submit = api.handOver.bind(api);
+      api.handOver = async (...params) => {
+        try { await submit(...params); } finally { api.asked = TEAM_REQUEST_BUDGET - 2; }
+      };
+      return api;
+    };
   };
-  phone.meanwhile = async () => { world.suspended.add(tang.id); };
-  await phone.sync.refresh(false, true);
-  assert.deepEqual(epochs(world), []);
-  assert.ok(phone.waited.includes(60_000));
-  world.suspended.clear();
-  phone.meanwhile = async () => {};
-  await phone.sync.refresh(false, true);
+  limit();
+  world.answer = async (req) => isUpload(req) ? reply(409, { error: 'rekey_pending' }) : null;
+  await phone.sync.refresh();
+  assert.equal(uploads(world).length, 1);
+  const resource = world.seen.findIndex(({ path }) => path.endsWith('/resources'));
+  assert.ok(resource === -1 || world.seen.findIndex(isUpload) < resource);
+  assert.ok(!phone.waited.includes(60_000));
+  await phone.restart();
+  world.answer = null;
+  limit();
+  await phone.sync.refresh();
+  assert.equal(uploads(world).length, 2);
+  assert.deepEqual(new Set(uploads(world).map(({ path }) => path.split('/').at(-2))),
+    new Set([checkout.project, settlement.project]));
+  await phone.sync.refresh();
+  assert.equal(uploads(world).length, 3);
+});
+
+test('a mismatched local epoch is fetched again and never delays its neighbors', async () => {
+  const { world, phone, checkout } = await replacementPhone({ readBefore: true });
+  const keys = phone.sync.entries.get(world.teamId).work.saved.keys.scopes.get(checkout.project).keys;
+  keys.get(3).bytes().fill(0);
+  await phone.sync.refresh();
+  assert.deepEqual(epochs(world), [[4]]);
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.deepEqual(epochs(world), [[4], [3]]);
+  assert.deepEqual(phone.pauses, {});
+});
+
+test('a receipt reaches disk before the next half, and a conflict has a finite retry budget', async () => {
+  const { world, phone, checkout } = await replacementPhone();
+  const pending = async () => {
+    const saved = await phone.store.read(world.teamId);
+    return JSON.parse(saved.content).content.backfill.find((item) => item.projectId === checkout.project);
+  };
+  let onDisk;
+  world.answer = async (request) => {
+    if (!isUpload(request)) return null;
+    const batch = JSON.parse(request.body).envelopes;
+    if (batch.length === 1 && batch[0].epoch === 4) return null;
+    if (batch.length === 1 && !onDisk) onDisk = await pending();
+    return reply(409, { error: 'team_conflict' });
+  };
+  await phone.sync.refresh();
+  assert.deepEqual(epochs(world), [[4, 3], [4], [3]]);
+  assert.deepEqual(onDisk.pending.map(({ first, last }) => [first, last]), [[3, 3]]);
+  for (let i = 0; i < 5; i++) {
+    await phone.restart();
+    phone.now += 60_000;
+    await phone.sync.refresh();
+  }
+  assert.deepEqual(epochs(world), [[4, 3], [4], [3], [3], [3]]);
+  assert.equal((await pending()).conflicts[0].attempts, 3);
+});
+
+test('a failed receipt write stops delivery until the next pass', async () => {
+  const { world, phone } = await replacementPhone();
+  const write = phone.store.writeContent.bind(phone.store);
+  let failed = false;
+  phone.store.writeContent = async (...args) => {
+    if (!failed && uploads(world).length > 1) {
+      failed = true;
+      throw new Error('storage unavailable');
+    }
+    await write(...args);
+  };
+  world.answer = async (r) => isUpload(r) && JSON.parse(r.body).envelopes.length > 1
+    ? reply(409, { error: 'team_conflict' }) : null;
+  await phone.sync.refresh();
+  assert.equal(failed, true);
+  assert.deepEqual(epochs(world), [[4, 3], [4]]);
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.deepEqual(epochs(world), [[4, 3], [4], [3]]);
+});
+
+test('a split batch gets fresh checks before either half leaves', async () => {
+  const { world, phone, replacement } = await replacementPhone();
+  world.answer = async (request) => {
+    if (!isUpload(request)) return null;
+    if (uploads(world).length === 1) await world.revoke(replacement);
+    return reply(409, { error: 'team_conflict' });
+  };
+  await phone.sync.refresh();
   assert.deepEqual(epochs(world), [[4, 3]]);
-  const rests = phone.waited.length;
-  await phone.sync.refresh(false, true);
-  assert.equal(phone.waited.length, rests);
 });
 
 test('a later team approval is found, but keys from later project rotations are already there', async () => {
@@ -219,11 +302,12 @@ test('the signed records alone do not override suspensions, pending changes or m
   assert.deepEqual(epochs(world), [[4, 3]]);
 });
 
-test('the project can remove a recipient while the phone reads its contents', async () => {
+test('the project can remove a recipient between discovery and submission', async () => {
   const { world, phone, checkout, tang } = await replacementPhone();
+  let reads = 0;
   let changed = false;
   world.answer = async ({ path }) => {
-    if (!changed && path.endsWith(`/${checkout.project}/resources`)) {
+    if (path.includes(`/${checkout.project}/chain/from/`) && ++reads === 2) {
       await world.takeOut(checkout, tang);
       changed = true;
     }

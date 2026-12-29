@@ -573,6 +573,11 @@ export class TeamApi {
     return this.rest === null && this.isTooMuch;
   }
 
+  /** Whether this pass can finish a group of requests without waiting for another window. */
+  hasRoom(count: number): boolean {
+    return !this.givesUp || this.asked + count <= TEAM_REQUEST_BUDGET;
+  }
+
   /** Take the usual break before a group of requests so its last checks stay together. */
   async restBefore(count: number, rest: () => Promise<void>, recent: number = 0): Promise<boolean> {
     // The two counts overlap. Honor both the per-pass cap and the recent requests across passes.

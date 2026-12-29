@@ -307,7 +307,9 @@ test('somebody who has lost every device gets back what they could read, and not
   assert.deepEqual([next.team.approval, next.content.keyState, next.content.isFilling,
     next.content.projects.map(({ name, keyState }) => [name, keyState])],
   ['approved', 'open', false, [['结算服务', 'open'], ['收银台', 'open']]]);
-  const sent = world.seen.filter(isPost('envelopes')).map(({ body }) => JSON.parse(body).envelopes.map(({ epoch }) => epoch));
+  // Project delivery can precede team upkeep. Check the team request by its own path.
+  const sent = world.seen.filter(isPost(`${world.teamId}/envelopes`))
+    .map(({ body }) => JSON.parse(body).envelopes.map(({ epoch }) => epoch));
   const { deviceId } = world.request(requestId);
   for (const scope of [world.team, settlement, checkout]) {
     const { epoch } = scope.state.members.get(hexOf(chen.id));
