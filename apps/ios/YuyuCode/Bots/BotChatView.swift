@@ -790,6 +790,10 @@ struct BotChatView: View {
         })
     }
     if let sessionId = resolvedSessionId {
+      let model = host.session(sessionId)
+      if model.offersBotSideChat {
+        items.append(.row(String(localized: "Side chat"), icon: .sideChat) { model.sideChatOpen = true })
+      }
       items.append(
         .row(String(localized: "Copy session ID"), icon: .copy) {
           app.copySessionID(host.summary(sessionId)?.copyableID ?? sessionId)

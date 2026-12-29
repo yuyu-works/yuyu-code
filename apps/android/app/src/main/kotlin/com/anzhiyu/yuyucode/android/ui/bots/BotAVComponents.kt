@@ -1103,6 +1103,7 @@ fun BotChatSwitcherSheet(
     onSelectChat: (String) -> Unit,
     onNewChat: () -> Unit,
     onFindInChat: (() -> Unit)? = null,
+    onOpenSideChat: (() -> Unit)? = null,
     onOpenBotPage: () -> Unit,
     onRenameCurrent: () -> Unit,
     onSetDefaultCurrent: () -> Unit,
@@ -1327,6 +1328,18 @@ fun BotChatSwitcherSheet(
                             onClick = {
                                 onDismiss()
                                 onFindInChat()
+                            },
+                        )
+                        rows++
+                    }
+                    if (onOpenSideChat != null) {
+                        if (rows > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
+                        BotSwitcherActionRow(
+                            icon = YuyuIcon.SideChat,
+                            title = YuyuStrings.t("Open side chat"),
+                            onClick = {
+                                onDismiss()
+                                onOpenSideChat()
                             },
                         )
                         rows++

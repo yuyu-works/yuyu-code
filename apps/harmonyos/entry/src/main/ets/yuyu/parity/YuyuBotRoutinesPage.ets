@@ -37,6 +37,7 @@ export struct YuyuBotRoutinesPage {
   onAllRoutines: () => void = () => {};
 
   @State private busy: string[] = [];
+  @State private retrying: boolean = false;
   private visit: number = 0;
 
   aboutToAppear(): void {
@@ -49,6 +50,7 @@ export struct YuyuBotRoutinesPage {
   aboutToDisappear(): void {
     this.visit++;
     this.busy = [];
+    this.retrying = false;
   }
 
   private name(): string {
@@ -110,9 +112,28 @@ export struct YuyuBotRoutinesPage {
   private note(): string {
     if (!this.online()) return projectStrings(this.language).computerOffline;
     if (this.store.routinesUnsupportedByHost?.[this.hostId]) return routinesWords(this.language).unsupported;
+    if (this.retrying) return projectStrings(this.language).readingDots;
     if (this.store.routinesErrorByHost[this.hostId]) return routinesWords(this.language).failed;
     if (!this.store.routinesLoadedByHost[this.hostId] && !this.rows().length) return projectStrings(this.language).readingDots;
     return '';
+  }
+
+  private readFailed(): boolean {
+    return this.online() && !this.retrying && !this.store.routinesUnsupportedByHost?.[this.hostId] &&
+      !!this.store.routinesErrorByHost[this.hostId];
+  }
+
+  private async retry(): Promise<void> {
+    if (this.previewOnly || this.retrying || !this.online() || this.store.routinesUnsupportedByHost?.[this.hostId]) return;
+    const visit = this.visit;
+    const stamp = this.stamp();
+    const active = (): boolean => visit === this.visit && stamp === this.stamp() && this.online();
+    this.retrying = true;
+    try {
+      await this.store.refreshRoutines(this.hostId, undefined, active);
+    } finally {
+      if (visit === this.visit) this.retrying = false;
+    }
   }
 
   @Builder
@@ -157,7 +178,17 @@ export struct YuyuBotRoutinesPage {
       .padding({ left: BarSize.edge, right: BarSize.edge });
       Scroll() {
         Column({ space: 8 }) {
-          if (this.note()) {
+          if (this.readFailed()) {
+            Column({ space: 10 }) {
+              Text(routinesWords(this.language).failed).fontSize(scaledFont(14, this.textSizeIndex))
+                .fontColor(this.palette.ink2);
+              Button(stringsFor(this.language).retry).width('100%').constraintSize({ minHeight: 44 })
+                .backgroundColor(this.palette.control).fontColor(this.palette.onFill)
+                .onClick((): void => { void this.retry(); });
+            }.width('100%').padding(14).borderRadius(RoutineCardSize.radius)
+            .backgroundColor(this.palette.card).border({ width: 0.5, color: this.palette.line })
+            .alignItems(HorizontalAlign.Start);
+          } else if (this.note()) {
             Text(this.note()).fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2).padding(8);
           }
           ForEach(this.rows(), (row: Routine) => {

@@ -63,6 +63,7 @@ export struct YuyuRoutinesRoute {
   onNewRoutine: (hostId: string, example?: RoutineExample) => void = () => {};
   onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
+  onRepair: (hostId: string, projectPath: string | null) => void = () => {};
   onRunSession?: (hostId: string, sessionId: string) => void;
 
   @State private actionGeneration: number = 0;
@@ -376,7 +377,7 @@ export struct YuyuRoutinesRoute {
           onRefresh: (id: string) => this.refresh(id), onScopeChange: (id: string) => this.select(id),
           onReadHistory: (id: string, routineId: string) => { void this.read(id, routineId); },
           actionGeneration: this.actionGeneration, onLeave: this.onLeave, onAddComputer: () => this.open(), onNewRoutine: this.onNewRoutine,
-          onOpenRoutine: this.onOpenRoutine, onOpenSession: this.onOpenSession, onOpenRequest: (id, key) => this.open(id, key),
+          onOpenRoutine: this.onOpenRoutine, onOpenSession: this.onOpenSession, onRepair: this.onRepair, onOpenRequest: (id, key) => this.open(id, key),
           onRunNow: (host, id) => { void this.act('run', host, id); },
           onToggle: (host, id, enabled) => { void this.act('toggle', host, id, enabled); },
           onDuplicate: (host, id) => { void this.act('duplicate', host, id); },
