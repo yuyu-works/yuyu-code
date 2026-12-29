@@ -184,6 +184,34 @@ class OverviewWorkbenchModelTest {
     // ------------------------------------------------------------------------
 
     @Test
+    fun `a Bot delivery deduplicates only the same computer's thread entry`() {
+        val first = testHost("Studio", 10)
+        val second = testHost("Mini", 11)
+        val session = session("shared", status = SessionStatus.READY)
+        val request = BotRequest(
+            id = "delivery", botId = "bot-1", projectPath = "/work/app",
+            status = BotRequestStatus.Delivered,
+            delivery = BotDelivery(summary = "Ready", reportedAt = BASE_NOW_MS.toDouble()),
+        )
+        val a = HostUiState(
+            id = first.id, name = first.knownHost.name, linkVisual = HostLinkVisual.Online,
+            sessions = listOf(session), botRequests = listOf(request), loaded = true,
+        )
+        val b = a.copy(id = second.id, name = second.knownHost.name, botRequests = emptyList())
+        val groups = buildOverviewReviewGroups(
+            listOf(
+                botDeliveryWaitingEntry("a", request.id, first, a, session),
+                botDeliveryWaitingEntry("b", request.id, second, b, session),
+            ),
+            listOf(first to a, second to b), AgentInboxStoreState(), null, emptyMap(), BASE_NOW_MS,
+        )
+        assertEquals(2, groups.counts.delivery)
+        assertEquals(0, groups.counts.blocking)
+        first.stop()
+        second.stop()
+    }
+
+    @Test
     fun `orange entry badge counts strictly blocking items and ignores deliveries, inbox notices, and failures`() {
         val host = testHost("Studio", 10)
         val blockingSession = session("s-block", status = SessionStatus.AWAITING_PERMISSION)

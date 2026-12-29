@@ -319,14 +319,14 @@ internal fun buildOverviewReviewGroups(
         Triple(host, state, selectPendingBotWorktreeDeliveries(state.botRequests))
     }
     val pendingBotDeliveryIds = pendingDeliveriesByHost
-        .flatMap { (_, _, list) -> list.map { it.id } }
+        .flatMap { (host, _, list) -> list.map { host.id to it.id } }
         .toSet()
 
     // 1. Blocking waiting requests (excluding BotDelivery entries already represented below)
     val orderedBlocking = orderBlockingDecisionItems(
         items = scopedWaitingEntries.filter { entry ->
             val botDelId = (entry.request as? ThreadRequest.BotDelivery)?.entry?.requestId
-            botDelId == null || botDelId !in pendingBotDeliveryIds
+            botDelId == null || (entry.host.id to botDelId) !in pendingBotDeliveryIds
         },
         deferredAt = deferredBlocking,
         keyOf = { "blocking:${it.id}" },
