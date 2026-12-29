@@ -286,4 +286,51 @@ import Testing
     let removedProject = ShareChoices(hosts: [(mac, ([], [], agents, [:]), false)], previous: previous)
     #expect(removedProject.host(mac.id)?.projectAgents == [:])
   }
+
+  @Test func ordersPinnedProjectsBeforeRecentAndDropsMissingFolders() throws {
+    func makeProject(
+      _ path: String, name: String, openedAt: Double, pinnedAt: Double? = nil, missing: Bool = false
+    ) throws -> Project {
+      var json: JSONObject = [
+        "path": .string(path),
+        "name": .string(name),
+        "missing": .bool(missing),
+        "lastOpenedAt": .double(openedAt),
+      ]
+      if let pinnedAt { json["pinnedAt"] = .double(pinnedAt) }
+      return try JSONValue.object(json).decode(as: Project.self)
+    }
+
+    let pinnedSecond = try makeProject("/work/pinned-b", name: "Pinned B", openedAt: 10, pinnedAt: 2)
+    let pinnedFirst = try makeProject("/work/pinned-a", name: "Pinned A", openedAt: 20, pinnedAt: 1)
+    let recent = try makeProject("/work/recent", name: "Recent", openedAt: 500)
+    let older = try makeProject("/work/older", name: "Older", openedAt: 100)
+    let missingPinned = try makeProject("/work/gone", name: "Gone", openedAt: 999, pinnedAt: 0, missing: true)
+
+    let defaultOrder = ShareChoices.Host(
+      info: mac, projects: [older, pinnedSecond, recent, missingPinned, pinnedFirst])
+    #expect(
+      defaultOrder.projects.map(\.path) == [pinnedFirst.path, pinnedSecond.path, recent.path, older.path])
+
+    let customOrder = ShareChoices(
+      hosts: [
+        (
+          mac,
+          (
+            [older, pinnedFirst, recent, missingPinned, pinnedSecond],
+            [],
+            agents,
+            nil,
+            [:],
+            NoProject(pinnedProjectOrder: [pinnedSecond.path, pinnedFirst.path])
+          ),
+          false
+        )
+      ],
+      previous: nil,
+      accountId: nil)
+    #expect(
+      customOrder.host(mac.id)?.projects.map(\.path)
+        == [pinnedSecond.path, pinnedFirst.path, recent.path, older.path])
+  }
 }

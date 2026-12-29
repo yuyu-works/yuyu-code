@@ -448,7 +448,7 @@ extension AppModel {
       info: HostInfo,
       lists: (
         projects: [Project], sessions: [ShareChoices.Session], agents: [ShareChoices.Agent],
-        bots: [ShareChoices.Bot]?, projectAgents: [String: String]
+        bots: [ShareChoices.Bot]?, projectAgents: [String: String], noProject: NoProject?
       )?,
       offline: Bool
     )]
@@ -485,7 +485,9 @@ extension AppModel {
       let agents = host.agents.filter { host.hostSettings?.disabledAgents.contains($0.id) != true }
       let offered = ShareChoices.Agent.offered(agents, defaultAgent: host.hostSettings?.sessionDefault(in: agents))
       return (
-        host.info, (host.projects, sessions, offered, shareBots, ShareChoices.projectAgents(from: visible)), offline
+        host.info,
+        (host.projects, sessions, offered, shareBots, ShareChoices.projectAgents(from: visible), host.noProject),
+        offline
       )
     }
   }

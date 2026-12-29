@@ -40,10 +40,11 @@ public struct ShareChoices: Codable, Hashable, Sendable {
 
     public init(
       info: HostInfo, projects: [Project], agents: [Agent]? = nil, offline: Bool = false,
-      projectAgents: [String: String]? = nil
+      projectAgents: [String: String]? = nil, noProject: NoProject? = nil
     ) {
       self.info = info
-      self.projects = projects.filter { !$0.missing }.sorted { $0.lastOpenedAt > $1.lastOpenedAt }
+      self.projects = HomeProjectGrouping.newSessionProjects(
+        projects.filter { !$0.missing }, noProject: noProject)
       self.agents = agents
       self.offline = offline
       self.projectAgents = projectAgents
@@ -269,7 +270,30 @@ public struct ShareChoices: Codable, Hashable, Sendable {
   public init(
     hosts: [(
       info: HostInfo,
-      lists: (projects: [Project], sessions: [Session], agents: [Agent], bots: [Bot]?, projectAgents: [String: String])?,
+      lists: (
+        projects: [Project], sessions: [Session], agents: [Agent], bots: [Bot]?, projectAgents: [String: String]
+      )?,
+      offline: Bool
+    )],
+    previous: ShareChoices?, accountId: String?
+  ) {
+    self.init(
+      hosts: hosts.map { host in
+        (
+          host.info,
+          host.lists.map { ($0.projects, $0.sessions, $0.agents, $0.bots, $0.projectAgents, nil) },
+          host.offline
+        )
+      }, previous: previous, accountId: accountId)
+  }
+
+  public init(
+    hosts: [(
+      info: HostInfo,
+      lists: (
+        projects: [Project], sessions: [Session], agents: [Agent], bots: [Bot]?,
+        projectAgents: [String: String], noProject: NoProject?
+      )?,
       offline: Bool
     )],
     previous: ShareChoices?, accountId: String?
@@ -286,7 +310,7 @@ public struct ShareChoices: Codable, Hashable, Sendable {
         listed.append(
           Host(
             info: info, projects: lists.projects, agents: lists.agents, offline: offline,
-            projectAgents: projectAgents))
+            projectAgents: projectAgents, noProject: lists.noProject))
         sessions += lists.sessions
         if let hostBots = lists.bots {
           bots += hostBots.map { bot in
