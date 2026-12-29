@@ -253,7 +253,7 @@ internal class CheckRow(
 /** All there is about one request to be let in. */
 internal class DeviceRequestAnswer(
     val record: SignedRecord,
-    /** One of [PENDING], [APPROVED], [DECLINED] and [WITHDRAWN]. Any other means that it is over. */
+    /** Only a known status can settle an application or its withdrawal. */
     val status: String,
     val expiresAtMs: Long,
     val revealed: ByteArray?,
@@ -271,6 +271,8 @@ internal class DeviceRequestAnswer(
         const val APPROVED = "approved"
         const val DECLINED = "declined"
         const val WITHDRAWN = "withdrawn"
+        const val EXPIRED = "expired"
+        val statuses = setOf(PENDING, APPROVED, DECLINED, WITHDRAWN, EXPIRED)
     }
 }
 
@@ -569,7 +571,7 @@ internal class TeamApi(
     suspend fun request(team: String, id: String): DeviceRequestAnswer = get(requestPath(team, id)) { answer ->
         DeviceRequestAnswer(
             record = SignedRecord(answer.bytes("body"), answer.bytes("signature", 64)),
-            status = answer.text("status"),
+            status = answer.text("status").takeIf { it in DeviceRequestAnswer.statuses } ?: throw NotTheServiceException(),
             expiresAtMs = answer.time("expiresAt"),
             revealed = answer["revealedNonce"]?.takeUnless { it is JsonNull }?.let { answer.bytes("revealedNonce", 16) },
             checks = answer.rows("challenges").map { row ->

@@ -455,6 +455,10 @@ class TeamAskingTest {
         world.instead = { null }
         team.requests.remove(id)
         look()
+        assertEquals(id, request.id)
+        assertArrayEquals(keys.seed, kept!!.device.seed)
+        world.now += 60_000
+        look()
         assertOut(RequestEnd.EXPIRED)
     }
 
@@ -491,6 +495,9 @@ class TeamAskingTest {
             assertKept()
         }
         world.toNoName = null
+        look()
+        assertKept()
+        world.now += 60_000
         look()
         assertOut(RequestEnd.EXPIRED)
     }
@@ -641,6 +648,34 @@ class TeamAskingTest {
     }
 
     @Test
+    fun `an approval ahead of the records keeps its request through an unknown answer and restart`() = runTest {
+        settle()
+        val id = ask()
+        val seed = kept!!.device.seed
+        team.answerScan(codes!!.scan!!, laptop)
+        team.approve(id, by = laptop, method = 1)
+        val catchUp = team.records.loseFrom(team.records.rows.size - 1)
+        repeat(3) {
+            look()
+            assertEquals(TeamStanding.NOT_APPROVED, view.standing)
+            assertEquals(id, request.id)
+            assertArrayEquals(seed, kept!!.device.seed)
+        }
+        team.requests.getValue(id).outcome = "processing"
+        look()
+        assertEquals(TeamReach.UNREACHABLE, state.reach)
+        assertNull(view.lastRequest)
+        phone.restart()
+        phone.app.load()
+        assertEquals(id, request.id)
+        assertArrayEquals(seed, kept!!.device.seed)
+        team.requests.getValue(id).outcome = "approved"
+        catchUp()
+        look()
+        assertIn(id)
+    }
+
+    @Test
     fun `an approval waits while its request cannot be read`() = runTest {
         settle()
         val id = ask()
@@ -666,6 +701,11 @@ class TeamAskingTest {
         }
         assertEquals(setOf(id), team.requests.keys)
         world.instead = { null }
+        // The last answer asked this phone to wait a minute before looking again.
+        look()
+        assertEquals(id, request.id)
+        assertArrayEquals(keys.seed, kept!!.device.seed)
+        world.now += 60_000
         look()
         assertIn(id)
     }

@@ -279,7 +279,8 @@ internal class TeamAsking(
                 session.dropRequest(store, account)
                 Look.OVER
             }
-            else -> end(request, RequestEnd.EXPIRED)
+            DeviceRequestAnswer.EXPIRED -> end(request, RequestEnd.EXPIRED)
+            else -> throw TeamCallException.Unreachable()
         }
     }
 
