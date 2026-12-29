@@ -146,3 +146,70 @@ describe('Decision revisions', () => {
     })
   })
 })
+
+describe('Decision answer locks', () => {
+  it.each([false, true])('allows undo and a second pick after patches (full=%s)', async (full) => {
+    const answer = Promise.withResolvers<void>()
+    const revert = Promise.withResolvers<void>()
+    const respond = vi
+      .fn(() => Promise.resolve())
+      .mockReturnValueOnce(answer.promise)
+      .mockReturnValueOnce(revert.promise)
+    const request = open(full, respond)
+
+    pick()
+    show(decision(1, 1234))
+    await act(async () => answer.resolve())
+    undo()
+    expect(request).toHaveBeenCalledTimes(2)
+    show(decision(1))
+    await act(async () => revert.resolve())
+    fireEvent.click(document.querySelector('[data-answer-option="2"]')!)
+    await act(async () => pick())
+    expect(request).toHaveBeenLastCalledWith('decisions.answer', {
+      sessionId,
+      entryId,
+      version: 1,
+      kind: 'pick',
+      optionId: 'B',
+    })
+  })
+
+  it.each([false, true])('waits for a patch after an early receipt (full=%s)', async (full) => {
+    const request = open(full)
+    await act(async () => pick())
+    pick()
+    expect(request).toHaveBeenCalledTimes(1)
+    show(decision(1, 1234))
+    await act(async () => undo())
+    undo()
+    expect(request).toHaveBeenCalledTimes(2)
+    show(decision(1))
+    await act(async () => pick())
+    expect(request.mock.calls.map(([method]) => method)).toEqual([
+      'decisions.answer',
+      'decisions.undo',
+      'decisions.answer',
+    ])
+  })
+
+  it.each([false, true])('ignores an old failure after reopening (full=%s)', async (full) => {
+    const old = Promise.withResolvers<void>()
+    const current = Promise.withResolvers<void>()
+    const respond = vi
+      .fn(() => current.promise)
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(Promise.resolve())
+    const request = open(full, respond)
+    pick()
+    show(decision(1, 1234))
+    await act(async () => undo())
+    show(decision(1))
+    pick()
+    expect(request).toHaveBeenCalledTimes(3)
+    await act(async () => old.reject(new Error('Lost reply')))
+    pick()
+    expect(request).toHaveBeenCalledTimes(3)
+    await act(async () => current.resolve())
+  })
+})

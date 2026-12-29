@@ -45,6 +45,17 @@ import { optionShortTag } from './helpers'
 
 const glideOptions = rowGlide('.ks-dec__opt', '[data-picked="true"]')
 
+function useDecisionAnswer(sessionId: string, entry?: DecisionEntry) {
+  const identity = JSON.stringify([
+    sessionId,
+    entry?.id,
+    entry?.version,
+    entry?.status,
+    entry?.answer?.answeredAt,
+  ])
+  return useAnswering(sessionId, undefined, identity)
+}
+
 function primaryPickLabel(
   t: ReturnType<typeof useTranslation<'session'>>['t'],
   selected: DecisionOption | null,
@@ -113,7 +124,7 @@ export function DecisionFullCard({
 }: DecisionFullCardProps) {
   const { t } = useTranslation('session')
   const kept = useKeptPage(sessionId)
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send } = useDecisionAnswer(sessionId, entry)
 
   // Enlarged cards also accept global shortcuts outside the thread's capture handlers.
   const revision = useRef({ version: entry.version, until: 0 })
@@ -627,7 +638,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
     const raw = s.replicas[sessionId]?.state?.byId[entryId]
     return raw?.kind === 'decision' ? raw : undefined
   })
-  const { answering, error, away, send } = useAnswering(sessionId)
+  const { answering, error, away, send } = useDecisionAnswer(sessionId, entry)
 
   const storedSelection = useStoredDecisionSelection(sessionId, entryId)
   const [expandedSettled, setExpandedSettled] = useState(false)
