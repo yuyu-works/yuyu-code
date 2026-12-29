@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.account
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.DisposableHandle
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -166,6 +167,7 @@ class YuyuAccount(
     company: CompanySession? = null,
     private val log: (String) -> Unit = {},
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val companyAllowsCloudVoice: () -> Boolean = { false },
 ) {
     /** 兼容静态 [AccountClientInfo] 构造入口。 */
     constructor(
@@ -280,12 +282,38 @@ class YuyuAccount(
     private var dirtyStored: Boolean = false
 
     /** 每次切换账号、取消或登出递增，用于丢弃过期并发请求的返回结果。 */
-    class Session internal constructor(val generation: Long) {
+    class Session internal constructor(
+        val generation: Long,
+        private val companyAllowsCloudVoice: (() -> Boolean)? = null,
+    ) {
         internal val ended = CompletableDeferred<Unit>()
         val isCurrent: Boolean get() = !ended.isCompleted
+
+        @Volatile private var cloudVoiceEnded = CompletableDeferred<Unit>()
+        val allowsCloudVoice: Boolean
+            get() = isCurrent && !cloudVoiceEnded.isCompleted && companyAllowsCloudVoice?.invoke() != false
+
+        fun onCloudVoiceEnd(stop: () -> Unit): DisposableHandle = cloudVoiceEnded.invokeOnCompletion { stop() }
+
+        /** Stop existing streams. A later policy change can allow a new stream under the same login. */
+        @Synchronized
+        fun recheckCloudVoicePolicy() {
+            if (companyAllowsCloudVoice?.invoke() != false || cloudVoiceEnded.isCompleted) return
+            val previous = cloudVoiceEnded
+            cloudVoiceEnded = CompletableDeferred()
+            previous.complete(Unit)
+        }
+
+        /** Leaving a server stops speech even when its sign-in stays on this phone. */
+        @Synchronized
+        fun endCloudVoice() { cloudVoiceEnded.complete(Unit) }
     }
 
-    private val activeSession = MutableStateFlow(Session(0L))
+    private fun newSession(generation: Long, signedIn: Boolean) =
+        Session(generation, if (service.isSelfHosted && signedIn) companyAllowsCloudVoice else null)
+
+    private val _status = MutableStateFlow(loadLocked())
+    private val activeSession = MutableStateFlow(newSession(0L, _status.value is AccountStatus.SignedIn))
     val sessions = activeSession.asStateFlow()
 
     // A profile refresh can replace the account without a new sign-in.
@@ -297,11 +325,12 @@ class YuyuAccount(
 
     private val generation get() = activeSession.value.generation
 
-    private fun advanceSession(signingOut: Boolean = false) {
+    private fun advanceSession(signingOut: Boolean = false, signedIn: Boolean = false) {
         val old = activeSession.value
         old.ended.complete(Unit)
+        old.endCloudVoice()
         if (signingOut) runCatching { store.clearVoiceInput() }
-        activeSession.value = Session(old.generation + 1L)
+        activeSession.value = newSession(old.generation + 1L, signedIn)
     }
 
     /** Identity of the login, including sign-out followed by a return to the same account. */
@@ -321,8 +350,6 @@ class YuyuAccount(
     private var clientMetadataSyncUnsupportedGen: Long? = null
     private var clientMetadataSyncVersion: Long = 0L
     private var lastSyncedClient: AccountClient? = null
-
-    private val _status = MutableStateFlow(loadLocked())
 
     /** 当前账号状态流。 */
     val status: StateFlow<AccountStatus>
@@ -376,7 +403,7 @@ class YuyuAccount(
         isUnread = false
         val found = loadLocked()
         if (found == AccountStatus.PlainSignedOut) return
-        advanceSession()
+        advanceSession(signedIn = found is AccountStatus.SignedIn)
         setStatusLocked(found)
         followLocked()
     }
@@ -1362,7 +1389,7 @@ class YuyuAccount(
         attempt = null
         isUnread = false
         val before = stored?.account?.profile?.id
-        advanceSession(signingOut = before != null && before != account.profile.id)
+        advanceSession(signingOut = before != null && before != account.profile.id, signedIn = true)
         stored = kept
         dirtyStored = false
         access = if (given.renewable == null) CachedAccess(tokens.accessToken, tokens.accessExpiresAtMs) else null
@@ -1413,7 +1440,7 @@ class YuyuAccount(
             if (view.signIn == null || view.account == null) return forgetStateLocked(view.ended)
             if (view.signIn != renewed) {
                 renewing = view.signIn
-                advanceSession()
+                advanceSession(signedIn = true)
                 resetClientMetadataSyncLocked()
                 stored = AccountStore.Stored(account = view.account)
                 setStatusLocked(AccountStatus.SignedIn(view.account))
@@ -1490,7 +1517,7 @@ class YuyuAccount(
                         else -> null
                     }
                 } else {
-                    advanceSession(signingOut = false)
+                    advanceSession(signedIn = _status.value is AccountStatus.SignedIn)
                     access = null
                     refreshing = null
                     resetClientMetadataSyncLocked()

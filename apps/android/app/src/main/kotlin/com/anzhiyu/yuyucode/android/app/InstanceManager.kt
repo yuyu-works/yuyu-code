@@ -465,6 +465,7 @@ class InstanceManager(
             nowMs = nowMs,
             instanceKey = instance.key,
             canSignIn = { policyProvider().canSignIn },
+            companyAllowsCloudVoice = { policyProvider().allowOfficialWebLinks },
             discover = { InstanceDiscoveryClient.fetch(immutableInstance.origin, guardedAccountFetcher) },
             company = stores.companySession,
             log = log,

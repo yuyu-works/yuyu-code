@@ -1517,6 +1517,10 @@ function brandTable(source) {
     ],
     ['Your Bots', '你的 Bot'],
     [
+      'Your company’s settings don’t allow cloud speech recognition.',
+      '公司的设置不允许使用云端语音识别。',
+    ],
+    [
       'These projects will still have members. Counts include you.',
       '以下项目在你退出后仍有其他成员。当前人数包含你本人。',
     ],

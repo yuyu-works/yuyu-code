@@ -1,10 +1,16 @@
 package com.anzhiyu.yuyucode.kit.voice
 
 import com.anzhiyu.yuyucode.kit.account.AccountClientInfo
+import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.AccountProfile
+import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.account.AccountStatus
 import com.anzhiyu.yuyucode.kit.account.AccountStore
 import com.anzhiyu.yuyucode.kit.account.AccountTest.FakeAccountServer
+import com.anzhiyu.yuyucode.kit.account.SignedInAccount
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
+import com.anzhiyu.yuyucode.kit.instance.InstanceMode
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import java.io.ByteArrayOutputStream
@@ -13,6 +19,8 @@ import java.nio.ByteBuffer
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -107,6 +115,93 @@ class VolcengineAsrProtocolTest {
             assertEquals("true", request[key].toString())
         }
         assertTrue(server.closed)
+    }
+
+    @Test
+    fun companySpeechStaysOfflineUntilSignOut() = runBlocking {
+        val store = AccountStore(MemorySecretStore())
+        store.write(AccountStore.Stored(
+            account = SignedInAccount(AccountProfile("employee", ""), "self-hosted", instanceId = "company"),
+            accessToken = "fake-only",
+            accessExpiresAtMs = System.currentTimeMillis() + 600_000L,
+        ))
+        val account = YuyuAccount(
+            service = AccountService(
+                baseUrl = "https://company.example",
+                instanceMode = InstanceMode.SELF_HOSTED,
+                expectedInstanceId = "company",
+                fetcher = AccountHttpFetcher { AccountHttpResponse(200, ByteArray(0)) },
+            ),
+            store = store,
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            instanceKey = "company",
+        )
+        assertTrue(account.status.value is AccountStatus.SignedIn)
+        val server = FakeServer()
+        fun client() = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
+        val owner = account.sessions.value
+        assertFalse(owner.allowsCloudVoice)
+        val blocked = runCatching { client().start(onPartial = {}, account = owner) }
+        val checked = runCatching { client().test(owner) }
+        assertTrue(checked.exceptionOrNull() is CancellationException)
+        assertTrue(owner.isCurrent)
+        assertEquals(0, server.connections)
+        assertTrue(blocked.exceptionOrNull() is CancellationException)
+        assertTrue(server.frames.isEmpty())
+        account.signOut()
+        assertTrue(account.status.value is AccountStatus.SignedOut)
+        val local = client()
+        local.start(onPartial = {}, account = account.sessions.value)
+        assertEquals(1, server.connections)
+        local.cancel()
+    }
+
+    @Test
+    fun onlyCloudSpeechStopsWhenTheCompanyChangesItsPolicy() = runBlocking {
+        var allowed = true
+        val owner = YuyuAccount.Session(0) { allowed }
+        val server = FakeServer()
+        val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
+        client.start(onPartial = {}, account = owner)
+        allowed = false
+        owner.recheckCloudVoicePolicy()
+        assertTrue(server.cancelled)
+        assertFalse(owner.allowsCloudVoice)
+        assertTrue(owner.isCurrent)
+        allowed = true
+        assertTrue(owner.allowsCloudVoice)
+    }
+
+    @Test
+    fun switchingServersStopsSpeechAndTestWithoutSigningOut() = runBlocking {
+        val auth = FakeAccountServer()
+        val account = YuyuAccount(
+            service = auth.service(),
+            store = AccountStore(MemorySecretStore()),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+        )
+        assertTrue(account.signIn { auth.approve(it) } is AccountStatus.SignedIn)
+        val owner = account.sessions.value
+        val stream = FakeServer()
+        val check = FakeServer()
+        val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), stream)
+        client.start(onPartial = {}, account = owner)
+        client.append(ByteArray(6400))
+        val testing = async(start = CoroutineStart.UNDISPATCHED) {
+            VolcengineAsrClient(credentials, VolcenginePolishOptions(), check).test(owner)
+        }
+        assertEquals(listOf(1, 2), check.frames.map { it.sequence })
+        owner.endCloudVoice()
+        assertTrue(stream.cancelled)
+        assertTrue(check.cancelled)
+        assertTrue(owner.isCurrent)
+        assertFalse(owner.allowsCloudVoice)
+        assertTrue(account.status.value is AccountStatus.SignedIn)
+        client.append(ByteArray(6400))
+        assertTrue(runCatching { client.finish() }.exceptionOrNull() is CancellationException)
+        assertTrue(runCatching { testing.await() }.exceptionOrNull() is CancellationException)
+        assertEquals(listOf(1, 2), stream.frames.map { it.sequence })
+        assertEquals(listOf(1, 2), check.frames.map { it.sequence })
     }
 
     @Test
@@ -230,8 +325,10 @@ class VolcengineAsrProtocolTest {
         private lateinit var upgrade: Request
         var cancelled = false
         var closed = false
+        var connections = 0
 
         override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
+            connections++
             upgrade = request
             this.listener = listener
             val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(101).message("").build()

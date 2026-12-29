@@ -31,6 +31,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,6 +77,7 @@ import kotlinx.coroutines.withContext
 private fun label(en: String, zh: String) = if (YuyuStrings.isChinese()) zh else en
 
 private fun issueText(issue: VoiceIssue?) = when (issue) {
+    VoiceIssue.CLOUD_BLOCKED -> YuyuStrings.t("Your company’s settings don’t allow cloud speech recognition.")
     VoiceIssue.PERMISSION -> label(
         "Allow microphone access in Android settings to dictate.", "请在系统设置中允许访问麦克风，才能使用语音输入。",
     )
@@ -105,6 +107,7 @@ internal class VoiceInput(
 ) {
     var requestPermission by mutableStateOf(false)
     var waitingForGrant = false
+    private var systemAfterGrant = false
     var storageError by mutableStateOf(false)
     private var loading by mutableStateOf<Job?>(null)
 
@@ -121,9 +124,15 @@ internal class VoiceInput(
             controller.start(language, false)
             return
         }
+        val owner = app.account.sessions.value
+        if (!owner.allowsCloudVoice) {
+            controller.start(language, true)
+            return
+        }
+        val secrets = app.voiceSecrets
         loading = scope.launch {
             val credentials = try {
-                withContext(Dispatchers.IO) { app.voiceSecrets.load() }
+                withContext(Dispatchers.IO) { secrets.load() }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -132,18 +141,25 @@ internal class VoiceInput(
                 return@launch
             }
             loading = null
+            if (app.account.sessions.value !== owner) return@launch
             controller.start(language, true, credentials, app.voicePolish())
         }
     }
 
     /** Starts listening, after asking for the microphone where that is still needed. */
-    fun startOrAsk(context: Context) {
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            start()
+    fun startOrAsk(context: Context, systemOnce: Boolean = false) {
+        if ((!systemOnce && !sample && app?.voiceInputUsesVolcengine() == true && !app.account.sessions.value.allowsCloudVoice) ||
+            context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            start(systemOnce)
         } else {
+            // The first permission request can follow an offer to use on-device recognition.
+            systemAfterGrant = systemOnce
             requestPermission = true
         }
     }
+
+    fun permissionGranted() = start(systemAfterGrant)
 
     fun interrupt() {
         loading?.cancel()
@@ -156,6 +172,7 @@ internal class VoiceInput(
         loading = null
         requestPermission = false
         waitingForGrant = false
+        systemAfterGrant = false
         storageError = false
         controller.cancel()
     }
@@ -167,10 +184,11 @@ internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (St
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(onResult)
-    val session = app?.account?.sessions?.collectAsState()?.value
-    val voice = remember(app, isSample, session?.generation) {
+    val account = app?.account
+    val session = key(account) { account?.sessions?.collectAsState()?.value }
+    val voice = remember(app, isSample, session) {
         val controller = VoiceInputController(context, scope, session) { text, send ->
-            if (session?.isCurrent != false) current(text, send)
+            if (session?.isCurrent != false && app?.account?.sessions?.value === session) current(text, send)
         }
         VoiceInput(app, isSample, scope, controller)
     }
@@ -179,7 +197,7 @@ internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (St
         if (voice.waitingForGrant && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) {
-            voice.start()
+            voice.permissionGranted()
         }
     }
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -252,7 +270,7 @@ internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (St
                             val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
                             runCatching { context.startActivity(intent) }
                         }
-                        fallback -> voice.start(systemOnce = true)
+                        fallback -> voice.startOrAsk(context, systemOnce = true)
                         settings -> {
                             voice.cancel()
                             app?.navigateTo(AppRoute.YouPage(YouSubPage.VoiceInput))

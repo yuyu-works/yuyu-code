@@ -1686,6 +1686,9 @@ class AppModel(val context: Context) {
         val isPolicyNew = previous != current
         syncInstanceRegistryState()
         if (isPolicyNew) {
+            if (previous.allowOfficialWebLinks && !current.allowOfficialWebLinks) {
+                activeScope.account.sessions.value.recheckCloudVoicePolicy()
+            }
             rebuildVisibleHosts()
             val relayChanged = previous.allowedRelayOrigins != current.allowedRelayOrigins ||
                 previous.hasServerRelayList != current.hasServerRelayList || previous.blocks != current.blocks
@@ -1775,6 +1778,7 @@ class AppModel(val context: Context) {
             previousScope.clearRoutineDrafts()
         }
         notifications.retainTypedAnswers(emptySet())
+        previousScope.account.sessions.value.endCloudVoice()
         activeScope = nextScope
         typedAnswers = answerInbox(nextScope)
         botReplyCatchUp = replyTracker(nextScope)
