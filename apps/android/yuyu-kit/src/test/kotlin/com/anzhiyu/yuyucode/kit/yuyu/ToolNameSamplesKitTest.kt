@@ -297,4 +297,64 @@ class ToolNameSamplesKitTest {
             assertEquals("github", YuyuBrand.displayServerName("github", chinese))
         }
     }
+
+    @Test
+    fun `builtinSkillName and workflowServerName rename only built-in identifiers`() {
+        inBothLanguages { chinese, appName ->
+            assertEquals("yuyu-artifacts", YuyuBrand.builtinSkillName("kettu-artifacts"))
+            assertEquals("my-kettu-tool", YuyuBrand.builtinSkillName("my-kettu-tool"))
+            assertEquals("code-review", YuyuBrand.builtinSkillName("code-review"))
+
+            assertEquals(appName, YuyuBrand.workflowServerName("kettu", chinese))
+            assertEquals(appName, YuyuBrand.workflowServerName("Kettu", chinese))
+            assertEquals("kettu-fork", YuyuBrand.workflowServerName("kettu-fork", chinese))
+            assertEquals("github", YuyuBrand.workflowServerName("github", chinese))
+        }
+    }
+
+    @Test
+    fun `displayToolTitle strict mode supports explicit comma-separated tool lists`() {
+        inBothLanguages { chinese, appName ->
+            val sep = if (chinese) "：" else ": "
+            assertEquals(
+                "$appName${sep}list_sessions, mcp__github__list_issues",
+                YuyuBrand.displayToolTitle("mcp__kettu__list_sessions, mcp__github__list_issues", chinese, strict = true),
+            )
+            assertEquals(
+                "$appName${sep}read_guide, $appName${sep}call_tool",
+                YuyuBrand.displayToolTitle("mcp__kettu__read_kettu_guide, kettu: call_kettu_tool", chinese, strict = true),
+            )
+            for (verbatim in listOf(
+                "mcp__kettu__list_sessions, kettu_sync",
+                "mcp__kettu__list_sessions, kettu/log",
+                "kettu/log",
+                "kettu_sync",
+                "echo kettu: x",
+                "mcp__github__list_issues",
+                "mcp__github__kettu_search",
+                "mcp__github__kettu_search,  mcp__github__other",
+            )) {
+                assertEquals(verbatim, YuyuBrand.displayToolTitle(verbatim, chinese, strict = true))
+            }
+        }
+    }
+
+    @Test
+    fun `displaySideChatStepTitle renames only Codex built-in other steps`() {
+        inBothLanguages { chinese, appName ->
+            val sep = if (chinese) "：" else ": "
+            assertEquals(
+                "$appName${sep}read_guide",
+                YuyuBrand.displaySideChatStepTitle("other", "kettu read_kettu_guide", chinese),
+            )
+            assertEquals(
+                "$appName${sep}list_sessions",
+                YuyuBrand.displaySideChatStepTitle("other", "kettu list_sessions", chinese),
+            )
+            assertEquals("kettu status", YuyuBrand.displaySideChatStepTitle("run", "kettu status", chinese))
+            assertEquals("kettu log", YuyuBrand.displaySideChatStepTitle("read", "kettu log", chinese))
+            assertEquals("kettu status --short", YuyuBrand.displaySideChatStepTitle("other", "kettu status --short", chinese))
+            assertEquals("github list_issues", YuyuBrand.displaySideChatStepTitle("other", "github list_issues", chinese))
+        }
+    }
 }

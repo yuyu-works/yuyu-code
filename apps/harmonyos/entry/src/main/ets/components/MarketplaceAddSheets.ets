@@ -7,6 +7,7 @@
 import { PluginRiskLabel } from './PluginRiskLabel';
 import { marketControls } from '../yuyu/YuyuMarketText';
 import {
+  displayBuiltinSkillName,
   formatMemoryLayerList,
   groupPluginAllowances,
   listPluginPermissions,
@@ -1690,7 +1691,7 @@ export struct MarketplaceBuiltInSheet {
                   }
                   Row({ space: 12 }) {
                     Column({ space: 2 }) {
-                      Text(sk.name)
+                      Text(displayBuiltinSkillName(sk.name))
                         .fontSize(scaledFont(14.5, this.textSizeIndex))
                         .fontWeight(FontWeight.Medium)
                         .fontColor(sk.disabledByGroup ? this.palette.ink3 : this.palette.ink);
