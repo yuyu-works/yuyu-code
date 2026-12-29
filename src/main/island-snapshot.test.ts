@@ -1285,3 +1285,30 @@ describe('IslandBridge snapshot integration across platforms', () => {
     })
   })
 })
+
+it.each(['kettu_notes_add', 'kettu_tidy__sort', 'mcp_kettu_notes_add', 'mcp__kettu_notes_add'])(
+  'keeps the activity identifier %s',
+  (title) => {
+    const session = makeSession({
+      id: 'tool',
+      agentId: 'opencode',
+      status: 'running',
+      phase: 'execute',
+      activity: { entryId: 'call', toolKind: 'other', title, detail: null, startedAt: NOW },
+    })
+    const snapshot = buildIslandSnapshot({
+      appVersion: '0.1.64',
+      now: NOW,
+      quotaDisplayMode: 'used',
+      hosts: [
+        makeHostInput({
+          id: 'local',
+          name: 'Local',
+          platform: 'darwin',
+          sessions: new Map([[session.id, session]]),
+        }),
+      ],
+    })
+    expect(snapshot.activeSessions[0]?.activity).toBe(title)
+  },
+)

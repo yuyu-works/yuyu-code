@@ -46,6 +46,7 @@ import {
 import { cutText } from '@shared/whole-text'
 import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
+import { hasUnlistedJoinedTool } from '@shared/yuyu/joined-tools'
 import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
 import { templateText, unbrandedTemplateText } from '@shared/template-text'
@@ -354,7 +355,11 @@ function commandWithDirectory(raw: string): string | null {
 }
 
 /** An MCP tool as the thread names it: Kettu's own by what it does, another's as `server: tool`. */
-function mcpName(title: string, mcpTool?: { server: string; tool: string } | null): string | null {
+function mcpName(
+  title: string,
+  mcpTool?: { server: string; tool: string } | null,
+  forLayout = false,
+): string | null {
   const call =
     mcpTool && mcpTool.server.trim() && mcpTool.tool.trim()
       ? { server: mcpTool.server, tool: mcpTool.tool }
@@ -362,9 +367,11 @@ function mcpName(title: string, mcpTool?: { server: string; tool: string } | nul
   if (!call) {
     // Recognize MCP calls with mainline's per-segment parser (excluding dotted script lists)
     // so display branding never reclassifies commands or mixed lists or alters approval buttons.
-    const display = displayNamedTools(title, locale())
-    return display === null || display === title ? null : display
+    const display = displayNamedTools(title, locale(), true)
+    if (display === null || display === title) return null
+    return forLayout ? display : displayToolTitle(title, locale())
   }
+  if (!forLayout && !mcpTool && hasUnlistedJoinedTool(title)) return title
   if (call.server !== KETTU_SERVER) {
     return islandT('line.mcp', { server: call.server, tool: call.tool })
   }
@@ -676,6 +683,10 @@ function wholeLineBudget(lines: readonly string[]): number {
   return lines.reduce((sum, line) => sum + line.length + 1, 0)
 }
 
+function wholeRequestBudget(card: BuiltRequest): number {
+  return card.request.whole ? wholeLineBudget(card.request.lines) + (card.unbrandedDelta ?? 0) : 0
+}
+
 /**
  * A request as the island shows it, with the calls its options make. `room` is how long a text may
  * be to go whole, 0 for a helper that draws only a few lines.
@@ -687,6 +698,7 @@ function buildRequest(
   projectPath: string,
   askedAt: number | null,
   room: number,
+  forLayout = false,
 ): BuiltRequest {
   const key = `${rowKey}#${pending.entryId}`
   const answers = new Map<string, HostAnswer>()
@@ -760,7 +772,7 @@ function buildRequest(
       const identity = permission.mcpTool ?? permission.displayMcpTool
       const hasBlankMcpTool =
         identity !== undefined && (!identity.server.trim() || !identity.tool.trim())
-      const mcp = hasBlankMcpTool ? null : mcpName(tool.title, identity)
+      const mcp = hasBlankMcpTool ? null : mcpName(tool.title, identity, forLayout)
       const unresolvedMcp = !identity && !mcpCallOf(tool.title) && isMcpToolDisplay(tool)
       const mcpCmd = mcp ? mcpCommand(tool.rawInput) : null
       const executeJsonArgs =
@@ -1483,17 +1495,33 @@ export function buildView(
         pending.kind === 'tool' && pending.workSessionId
           ? (state.sessions.get(pending.workSessionId)?.projectPath ?? summary.projectPath)
           : summary.projectPath
-      const built = buildRequest(
+      const args = [
         pending,
         summary.id,
         row.key,
         requestProject,
         waiting.askedAt[pending.entryId] ?? null,
         Math.min(room, MAX_WHOLE_CHARS),
-      )
-      if (built.request.whole) {
-        room -= wholeLineBudget(built.request.lines) + (built.unbrandedDelta ?? 0)
+      ] as const
+      const built = buildRequest(...args)
+      let used = wholeRequestBudget(built)
+      if (pending.kind === 'tool' && hasUnlistedJoinedTool(pending.tool.title)) {
+        // A shorter label must fit both layouts, including the space left for later cards.
+        const original = buildRequest(...args, true)
+        used = Math.max(used, wholeRequestBudget(original))
+        for (const [id, answer] of built.answers) {
+          if (
+            answerAllowsRequest(answer, pending) &&
+            !sameHostAnswer(answer, original.answers.get(id))
+          ) {
+            built.answers.delete(id)
+          }
+        }
+        built.request.options = built.request.options.filter((option) =>
+          built.answers.has(option.id),
+        )
       }
+      room -= used
       const granting = new Set<string>()
       for (const [id, answer] of built.answers) {
         if (!answerAllowsRequest(answer, pending)) continue

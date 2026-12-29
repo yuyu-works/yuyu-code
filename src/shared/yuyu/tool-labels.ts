@@ -4,6 +4,7 @@ import type { PluginActivityKind } from '../plugin-activity'
 import type { ToolKind } from '../thread'
 import { BUILTIN_SKILL_GROUP, builtinSkillName } from '../yuyu-builtin'
 import { productName } from './brand-text'
+import { hasUnlistedJoinedTool, joinedToolName } from './joined-tools'
 
 const BUILTIN_SKILLS: ReadonlySet<string> = new Set(Object.keys(BUILTIN_SKILL_GROUP))
 
@@ -139,6 +140,7 @@ export function normalizeBuiltInToolTitle(
 ): string {
   if (!title.includes(KETTU_SERVER)) return title
   if (!allowsAmbiguousToolTitle(context.toolKind, context.rawInput)) return title
+  if (hasUnlistedJoinedTool(title)) return title
   const parts = title.split(',')
   const out: string[] = []
   let changed = false
@@ -148,7 +150,8 @@ export function normalizeBuiltInToolTitle(
       out.push(name)
       continue
     }
-    const call = mcpCallOf(name) ?? mcpCallOf(name.replace(/^mcp__?kettu_/, 'kettu: '))
+    const joined = joinedToolName(name)
+    const call = joined ? { server: KETTU_SERVER, tool: joined } : mcpCallOf(name)
     if (call?.server === KETTU_SERVER) {
       out.push(`${KETTU_SERVER}: ${call.tool}`)
       changed = true
@@ -202,6 +205,7 @@ function normalizeDottedToolList(title: string): string | null {
 export function displayExplicitToolTitle(title: string, locale: string): string {
   if (!title.includes(KETTU_SERVER)) return title
   const parts = title.split(',')
+  if (hasUnlistedJoinedTool(title)) return title
   const names: string[] = []
   let branded = false
   for (const part of parts) {
@@ -248,12 +252,20 @@ function displayDottedToolList(title: string, locale: string): string | null {
  * built-in alias), matching mainline's tool recognition without dotted-list fallback. Returns
  * null when any segment cannot be parsed as a named tool call.
  */
-export function displayNamedTools(title: string, locale: string): string | null {
+export function displayNamedTools(
+  title: string,
+  locale: string,
+  forLayout = false,
+): string | null {
+  if (!forLayout && hasUnlistedJoinedTool(title)) return title
   if (!title.includes(KETTU_SERVER)) return null
   const names: string[] = []
   for (const part of title.split(',')) {
     const name = part.trim()
-    const call = mcpCallOf(name) ?? mcpCallOf(name.replace(/^mcp__?kettu_/, 'kettu: '))
+    const joined = joinedToolName(name)
+    const call =
+      mcpCallOf(name) ??
+      (forLayout || joined ? mcpCallOf(name.replace(/^mcp__?kettu_/, 'kettu: ')) : null)
     if (call?.server === KETTU_SERVER) names.push(builtinToolTitle(call.tool, locale))
     else if (call || builtinToolName(name) !== name) names.push(builtinToolName(name))
     else return null
@@ -279,6 +291,7 @@ export function displayActivityText(
   locale: string,
 ): string | undefined {
   if (activity?.detail?.trim()) return activity.detail
+  if (activity && hasUnlistedJoinedTool(activity.title)) return activity.title
   const title = activity?.title.trim()
   if (!title) return undefined
   const allowsAmbiguous = allowsAmbiguousToolTitle(activity?.toolKind)

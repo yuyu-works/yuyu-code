@@ -5,6 +5,8 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { ThreadEntry, ToolEntry } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import samples from '@shared/yuyu/tool-name-samples.json'
+import { mcpLabel } from '@renderer/features/session/entries/mcp-tools'
 import { RunGroup } from '@renderer/features/session/entries/run-group'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -187,4 +189,22 @@ describe('the line of a run that goes on (#9853)', () => {
     }
     expect({ commits, parents }).toEqual(before)
   })
+})
+
+it.each(['en', 'zh-CN'] as const)('labels joined tools in %s', async (locale) => {
+  await applyLanguage(locale)
+  for (const title of samples.flatOthers) {
+    const label = mcpLabel({ title }, '/repo')
+    expect(label?.verb ?? label?.target, title).toBe(title)
+  }
+  for (const start of ['kettu_', 'mcp_kettu_', 'mcp__kettu_']) {
+    expect(mcpLabel({ title: start + 'tidy__sort' }, '/repo')).toMatchObject({
+      verb: 'tidy',
+      target: 'sort',
+    })
+  }
+  expect(mcpLabel({ title: 'kettu_list_sessions' }, '/repo')?.verb).toBe(
+    locale === 'en' ? 'List sessions' : '列出会话',
+  )
+  expect(mcpLabel({ title: 'kettu: notes_add' }, '/repo')?.verb).toBe('notes_add')
 })

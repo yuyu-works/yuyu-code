@@ -16,6 +16,7 @@ import { mkdir, open, rename, unlink } from 'node:fs/promises'
 import { basename, dirname, join } from 'node:path'
 import type { SessionActivity, SessionSummary } from '@shared/agent-host'
 import { KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
+import { hasUnlistedJoinedTool, joinedToolName } from '@shared/yuyu/joined-tools'
 import { builtinToolTitle } from '@shared/yuyu/tool-labels'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
 import type { LimitView } from '@shared/plan-limits'
@@ -292,7 +293,9 @@ function safeFileToolActivity(
 }
 
 function safeMcpActivity(title: string): string | null {
-  const call = mcpCallOf(title)
+  const joined = joinedToolName(title.trim())
+  if (joined && hasUnlistedJoinedTool(title)) return sanitizeText(title, MAX_ACTIVITY_CHARS)
+  const call = mcpCallOf(title) ?? (joined ? { server: KETTU_SERVER, tool: joined } : null)
   if (!call) return null
   const server = sanitizeIdent(call.server)
   const tool = sanitizeIdent(call.tool)
