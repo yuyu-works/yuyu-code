@@ -1,3 +1,5 @@
+import { createConcurrencyQueue, type ConcurrencyQueue } from '@renderer/lib/async-queue'
+
 // Secondary observer watch-pool policy kept apart from the user's `watched` LRU list so visible
 // subagent cards never evict user conversations or consume their hot-switch slots.
 
@@ -8,6 +10,27 @@ export const KEEP_OBSERVED_DESKTOP = 16
 export const MAX_KEEP_OBSERVED_DESKTOP = 24
 export const KEEP_OBSERVED_WEB = 4
 export const MAX_KEEP_OBSERVED_WEB = 6
+
+const refreshQueues = new Map<string | null, { queue: ConcurrencyQueue; users: number }>()
+
+/** Share slots across reconnects and retries on one host only, including queued attempts. */
+export async function enqueueRefresh(
+  hostId: string | null,
+  read: () => Promise<void>,
+): Promise<void> {
+  let pool = refreshQueues.get(hostId)
+  if (!pool) {
+    pool = { queue: createConcurrencyQueue(3), users: 0 }
+    refreshQueues.set(hostId, pool)
+  }
+  pool.users++
+  try {
+    await pool.queue.enqueue(read).promise
+  } finally {
+    pool.users--
+    if (pool.users === 0) refreshQueues.delete(hostId)
+  }
+}
 
 /** Picks excess observer-pool sessions to evict, preferring off-screen then idle entries first. */
 export function pickObservedDrops(

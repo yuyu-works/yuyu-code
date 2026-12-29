@@ -5,7 +5,12 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { firstLineSelectionRect } from '@shared/selection-anchor'
 import type { FilePassage } from './file-quote'
-import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
+import {
+  PassageActions,
+  type PassageAgent,
+  type PassageAt,
+  type PassageComment,
+} from './passage-actions'
 import { cn } from '@renderer/lib/utils'
 
 /** Chromium's `getSelection` on a shadow root, which the DOM types leave out. */
@@ -31,7 +36,7 @@ export default function SelectionActions({
   canComment: boolean
   queued: boolean
   onSelect?: (passage: FilePassage | null) => void
-  onComment: (passage: FilePassage, note: string) => Promise<void>
+  onComment: PassageComment
   onAsk: (passage: FilePassage) => void
   /** The box is as tall as what it holds, instead of filling the stage. */
   flow?: boolean

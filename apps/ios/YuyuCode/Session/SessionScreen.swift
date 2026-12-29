@@ -1986,7 +1986,7 @@ struct SessionScreen: View {
       }
     }
     if summary.origin == .botWork {
-      if canRetry, let retry = model.botWorkRetry, retry.failure != .summary, !model.retrying {
+      if canRetry, let retry = model.botWorkRetry, retry.allowsSameAccountRetry, !model.retrying {
         items.append(.row(retry.actionTitle, icon: .refresh) { model.retryBotWork(retry) })
       }
     } else if canRetry {

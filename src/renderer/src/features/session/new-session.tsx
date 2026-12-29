@@ -298,6 +298,7 @@ import {
   useStartRole,
   type RoleNotice,
 } from './new-session/role-choice'
+import { useSuggestedModelLabel } from '@renderer/features/agents/suggested-model'
 import { usePreparedCommands } from './new-session/use-prepared-commands'
 import { resolveStartConfig } from './new-session/use-start-config'
 import { openTask } from './new-session/open-task'
@@ -1215,6 +1216,7 @@ function DraftComposer({
   const {
     commands: reported,
     loading: commandsLoading,
+    failed: commandsFailed,
     retry: retryCommands,
   } = usePreparedCommands(hostId, agentId)
   const opening = useAgentOptionsStore((s) => {
@@ -1244,7 +1246,9 @@ function DraftComposer({
         ? 'chooseProject'
         : opening || commandsLoading
           ? 'loading'
-          : null
+          : commandsFailed
+            ? 'failed'
+            : null
   const stash = usePromptStash({ box, hostId, disabled: submitting })
   const displacedRef = useRef<DisplacedTargetDraft | null>(null)
   const restoreStashedRef = useRef(stash.restoreEntry)
@@ -2643,6 +2647,7 @@ function RoleNotices({
   notices: RoleNotice[]
 }) {
   const { t } = useTranslation('session')
+  const modelLabel = useSuggestedModelLabel(hostId)
   const { agent } = role.suggests
   const lines = [
     ...(agent && !suggestedAgent(agents, agent)
@@ -2657,7 +2662,10 @@ function RoleNotices({
     ...notices.map((notice) =>
       t(`newSession.role.notice.${notice.kind}`, {
         role: role.title,
-        wanted: notice.wanted,
+        wanted:
+          notice.kind === 'model'
+            ? (modelLabel(agentId, notice.wanted) ?? notice.wanted)
+            : notice.wanted,
         actual: notice.actual,
         agent: agentName(agentId, hostId),
       }),

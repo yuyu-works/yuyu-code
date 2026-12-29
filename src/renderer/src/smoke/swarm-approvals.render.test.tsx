@@ -2,11 +2,19 @@ import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import type { SwarmSnapshot } from '@shared/swarm'
-import type { PermissionOption, ThreadEntry, ToolEntry } from '@shared/thread'
+import type {
+  PermissionOption,
+  SshExecEntry,
+  SshExecPhase,
+  ThreadEntry,
+  ToolEntry,
+} from '@shared/thread'
 import { createRef } from 'react'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotSwarmDrawer } from '@renderer/features/bots/bot-swarm-drawer'
+import { resetInboxRequestsStore } from '@renderer/features/overview/use-inbox-requests'
 import { SwarmPane } from '@renderer/features/swarm/swarm-pane'
+import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
 import { pickAllowOption } from '@renderer/features/swarm/use-swarm-approvals'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
@@ -210,6 +218,7 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  resetInboxRequestsStore()
   useThreadsStore.setState({ replicas: {} })
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
 })
@@ -736,5 +745,81 @@ describe('Swarm multiline pretty-printed JSON read approvals', () => {
     expect(why).toBeDefined()
     expect(why.textContent).toBe('Line one\nLine two')
     expect(why.textContent).not.toContain('↵')
+  })
+})
+
+describe('Swarm approvals reconcile host requests with local replicas in both arrival orders', () => {
+  function makeSshExec(id: string, command: string, phase: SshExecPhase): SshExecEntry {
+    return {
+      kind: 'ssh_exec',
+      id,
+      targets: [
+        { id: 'srv-1', alias: 'web-1', endpoint: 'ops@web-1.example', tier: 'standard' },
+        { id: 'srv-2', alias: 'web-2', endpoint: 'ops@web-2.example', tier: 'standard' },
+      ],
+      command,
+      hasProduction: false,
+      highRiskMatches: [],
+      defaultCanary: true,
+      canaryTargetAlias: 'web-1',
+      fullAccessOverride: false,
+      expiresAt: null,
+      phase,
+      outcome: null,
+      after: null,
+    }
+  }
+
+  function mockWorkerRequests(entries: ThreadEntry[]) {
+    const request = (method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.requests' && params.sessionId === WORKER_ID) {
+        return Promise.resolve({
+          entries,
+          askedAt: Object.fromEntries(entries.map((entry, idx) => [entry.id, 1_000 + idx * 100])),
+          suggestions: [],
+        })
+      }
+      return new Promise(() => {})
+    }
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: new Proxy(kettu, {
+        get: (known, key) => (key === 'agents' ? { request } : Reflect.get(known, key)),
+      }),
+    })
+  }
+
+  it('includes host pending_rollout ssh_exec when worker replica is stale at canary_running alongside another approval', async () => {
+    const tool = makeTool({ id: 'tool-1', rawInput: 'git status' })
+    const staleCanary = makeSshExec('ssh-1', 'systemctl restart api', 'canary_running')
+    const freshRollout = makeSshExec('ssh-1', 'systemctl restart api', 'pending_rollout')
+    seedSwarm({ [WORKER_ID]: [tool, staleCanary] })
+    mockWorkerRequests([tool, freshRollout])
+
+    const { container } = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
+    await settle()
+
+    const titles = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(titles).toHaveLength(2)
+    expect(titles.some((text) => text?.includes('systemctl restart api'))).toBe(true)
+  })
+
+  it('prefers newer local worker replica over stale host pending ssh_exec', async () => {
+    const tool = makeTool({ id: 'tool-1', rawInput: 'git status' })
+    const stalePending = makeSshExec('ssh-1', 'systemctl restart api', 'pending_exec')
+    const liveCanary = makeSshExec('ssh-1', 'systemctl restart api', 'canary_running')
+    seedSwarm({ [WORKER_ID]: [tool, liveCanary] })
+    mockWorkerRequests([tool, stalePending])
+
+    const { container } = render(<SwarmThreadApprovals sessionId={COORD_ID} />)
+    await settle()
+
+    const titles = [...container.querySelectorAll('.ksw-approval-row__req')].map(
+      (el) => el.textContent,
+    )
+    expect(titles).toHaveLength(1)
+    expect(titles.some((text) => text?.includes('systemctl restart api'))).toBe(false)
   })
 })

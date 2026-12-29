@@ -2,7 +2,7 @@ import { EditorView } from '@codemirror/view'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import type { BotWorkspaceEntry } from '@shared/bots'
+import { botChats, type BotWorkspaceEntry } from '@shared/bots'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { BotSpacePreview } from '@renderer/features/bots/bot-panel-views'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -100,6 +100,56 @@ it('names the lines of code, and sends a comment to the Bot chat', async () => {
   expect(sent).toContain('bot-main')
   expect(sent).toContain('retry.ts#L2')
   expect(sent).toContain('Why two?')
+})
+
+it('keeps a rejected comment when the previous Bot chat confirms the same draft', async () => {
+  const { byId, chatShown, showChat } = useBotsStore.getState()
+  const bot = byId[BOT_ID]!
+  const main = botChats(bot)[0]!
+  const other = { ...main, id: 'other', kind: 'user' as const, sessionId: 'finished' }
+  useBotsStore.setState({ byId: { [BOT_ID]: { ...bot, chats: [main, other] } } })
+  showChat(BOT_ID, main.id)
+  await open('plan.md', 'Ship the beta on Friday.\n')
+  await select('beta')
+  fireEvent.click(screen.getByRole('button', { name: 'Comment' }))
+  const box = screen.getByRole<HTMLTextAreaElement>('textbox', { name: /comment/i })
+  fireEvent.change(box, { target: { value: 'Why Friday?' } })
+
+  const receipt = Promise.withResolvers<{ sent: boolean }>()
+  const sends: { sessionId: string; requestId: string }[] = []
+  const request = vi.fn(async (method: string, params: (typeof sends)[number]) => {
+    if (method === 'sessions.checkSend') return receipt.promise
+    if (method !== 'sessions.queue') return
+    sends.push(params)
+    if (params.sessionId === 'bot-main') {
+      throw Object.assign(new Error('Lost reply'), { code: 'timeout' })
+    }
+    throw new Error('Comment rejected')
+  })
+  const { agents } = window.kettu
+  Object.assign(window.kettu, { agents: { request } })
+  try {
+    fireEvent.click(screen.getByRole('button', { name: /^Comment/ }))
+    const retry = await screen.findByRole('button', { name: /^Retry/ })
+    expect(request).toHaveBeenCalledWith('sessions.checkSend', {
+      scope: 'bot-main',
+      requestId: sends[0]!.requestId,
+    })
+    act(() => showChat(BOT_ID, other.id))
+    expect(screen.getByRole('textbox', { name: /comment/i })).toBe(box)
+    await act(async () => void fireEvent.click(retry))
+    expect(sends.map((send) => send.sessionId)).toEqual(['bot-main', 'finished'])
+    expect(sends[1]!.requestId).not.toBe(sends[0]!.requestId)
+    expect(screen.getByRole('alert').textContent).toContain('Comment rejected')
+    await act(async () => receipt.resolve({ sent: true }))
+    expect(screen.getByRole('textbox', { name: /comment/i })).toBe(box)
+    expect(box.value).toBe('Why Friday?')
+    expect(screen.getByRole('alert').textContent).toContain('Comment rejected')
+    expect(screen.getByRole('button', { name: /^Retry/ })).toBeTruthy()
+  } finally {
+    Object.assign(window.kettu, { agents })
+    act(() => useBotsStore.setState({ byId, chatShown }))
+  }
 })
 
 it('asks in a chat with no message yet, which takes no comment', async () => {

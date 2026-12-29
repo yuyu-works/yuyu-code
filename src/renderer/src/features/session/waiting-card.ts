@@ -1,4 +1,4 @@
-import type { ThreadEntry } from '@shared/thread'
+import { isSshExecWaiting, type ThreadEntry } from '@shared/thread'
 import type { PermissionConfirmKey } from '@renderer/components/affect/permission-request'
 import { ANSWER_PAUSE_MS, type AnswerPause } from '@renderer/lib/answer-pause'
 import {
@@ -38,8 +38,7 @@ function* waiting(sessionId: string): Generator<ThreadEntry> {
       (entry?.kind === 'bot_target_access' && entry.outcome === null) ||
       (entry?.kind === 'bot_ssh_access' && entry.outcome === null) ||
       (entry?.kind === 'ssh_access' && entry.outcome === null) ||
-      (entry?.kind === 'ssh_exec' &&
-        (entry.phase === 'pending_exec' || entry.phase === 'pending_rollout')) ||
+      (entry?.kind === 'ssh_exec' && isSshExecWaiting(entry)) ||
       (entry?.kind === 'genui' && entry.status === 'waiting') ||
       (entry?.kind === 'decision' && entry.status === 'waiting') ||
       (entry?.kind === 'bot_channel_reply' && entry.state === 'waiting')

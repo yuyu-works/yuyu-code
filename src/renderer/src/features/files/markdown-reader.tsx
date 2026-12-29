@@ -96,7 +96,12 @@ import {
 } from './markdown-reader-html-images'
 import { buildSafeHtmlBlock, resolveMarkdownAnchor } from './markdown-reader-safe-html'
 import { MarkdownFindBar } from './markdown-find-bar'
-import { PassageActions, type PassageAgent, type PassageAt } from './passage-actions'
+import {
+  PassageActions,
+  type PassageAgent,
+  type PassageAt,
+  type PassageComment,
+} from './passage-actions'
 
 const codec = new DocumentCodec({ inlineImages: true, readOnlyTaskItems: true })
 
@@ -294,7 +299,7 @@ export default function MarkdownReader({
   queued: boolean
   /** The passage selected, for the pane's own reference button and shortcut. */
   onSelect: (passage: FilePassage | null) => void
-  onComment: (passage: FilePassage, note: string) => Promise<void>
+  onComment: PassageComment
   onAsk: (passage: FilePassage) => void
   /** Opens a workspace-internal file/folder reference in the right-side Files pane. */
   onOpenFile?: (target: ResolvedMarkdownFileLink) => void

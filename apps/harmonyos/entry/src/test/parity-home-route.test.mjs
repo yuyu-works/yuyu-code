@@ -11,6 +11,7 @@ import { blockActions, homeCan, homeTarget, homeView, lineActions } from '../mai
 import * as homeModel from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import { homeWords } from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import * as listModel from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
+import * as projectModel from '../main/ets/yuyu/parity/YuyuProjectModel.ts';
 import { fixture, host, helper, summary, project } from './home-route-fixture.mjs';
 import { workflowParts } from './workflow-parts.mjs';
 
@@ -453,7 +454,7 @@ test('Home totals include each pin exactly once across the three scopes, even in
 function homeTab(extra, language = 'en') {
   const setup = fixture('Home', extra);
   const { parts, props, record, view } = setup;
-  const deps = { ...projectToolsText, ...parts, ...load('components/PinPlaceSheet.ets', parts), yuyuBotOrderStrings, botListWords, emptyInstanceSnapshot: () => ({}),
+  const deps = { ...projectToolsText, ...projectModel, ...parts, ...load('components/PinPlaceSheet.ets', parts), yuyuBotOrderStrings, botListWords, emptyInstanceSnapshot: () => ({}),
     EditProjectSheet: props => { view.editor = props; },
     ...load('theme/HomeNewSessionStrings.ets'), PersistentStorage: { persistProp() {} } };
   const { YuyuHomeRoute } = load('yuyu/parity/YuyuHomeRoute.ets', deps);
@@ -679,7 +680,7 @@ function homeProjectEditor() {
   };
   tab.cardAction({ hostId: 'a', path: project.path }, 'editProject');
   textOn(tab);
-  const { EditProjectSheet } = load('components/EditProjectSheet.ets', parts);
+  const { EditProjectSheet } = load('components/EditProjectSheet.ets', { ...parts, ...projectModel });
   const form = open(EditProjectSheet, view.editor);
   form.nameDraft = 'Changed';
   return { ...setup, client, requests, form };
@@ -705,14 +706,15 @@ test('Home project editor stops after a lock during the folder read, even after 
   }
 });
 
-test('Home project editor keeps the original owner, connection and project through send', async () => {
-  for (const change of ['pairing', 'client', 'account', 'connection', 'removed', 'send']) {
-    const { form, requests, scope, store, client, parts } = homeProjectEditor();
+test('Home project editor keeps the original owner, pairing and live project through send', async () => {
+  for (const change of ['pairing', 'owner', 'account', 'connection', 'removed', 'archived', 'send']) {
+    const { form, requests, scope, store, parts } = homeProjectEditor();
     if (change === 'pairing') store.hostPairingKey = () => 'other';
-    if (change === 'client') store.clients.set('a', { ...client });
+    if (change === 'owner') scope.server = 'two';
     if (change === 'account') parts.accountSession.sessionGeneration++;
     if (change === 'connection') scope.generation++;
     if (change === 'removed') store.hostProjectsByHost.a = [];
+    if (change === 'archived') store.hostProjectsByHost.a = [{ ...project, archivedAt: 1 }];
     const saving = form.save();
     assert.equal(requests.length, change === 'send' ? 1 : 0, change);
     if (change === 'send') {
@@ -724,5 +726,182 @@ test('Home project editor keeps the original owner, connection and project throu
       requests[0].resolve({});
     }
     await saving;
+  }
+});
+
+
+
+test('#2334: Home project editor saves after reconnect or unlock once list arrives, and blocks in place when gone', async () => {
+  function openHomeEditor() {
+    const setup = homeProjectEditor();
+    const toasts = [];
+    let dismissed = false;
+    let saved = false;
+    let removeRequested = false;
+    setup.store.showToast = (message) => toasts.push(message);
+    const { EditProjectSheet } = load('components/EditProjectSheet.ets', {
+      ...setup.parts,
+      ...projectModel,
+      ...load('theme/HomeNewSessionStrings.ets', setup.parts),
+    });
+    const form = open(EditProjectSheet, {
+      ...setup.view.editor,
+      onSaved: () => { saved = true; },
+      onRequestRemove: () => { removeRequested = true; },
+      onDismiss: () => {
+        dismissed = true;
+        setup.view.editor.onDismiss();
+      },
+    });
+    form.nameDraft = 'Unsaved draft';
+    return {
+      ...setup,
+      form,
+      toasts,
+      get dismissed() { return dismissed; },
+      get saved() { return saved; },
+      get removeRequested() { return removeRequested; },
+    };
+  }
+
+  // 1. Open, edit name, disconnect, reconnect (list pending: Save dimmed, no error), list arrives -> Save succeeds.
+  {
+    const f = openHomeEditor();
+    f.store.hosts = [{ ...host('a'), signal: 'offline' }];
+    textOn(f.tab);
+    const offlineText = textOn(f.form);
+    assert.notEqual(f.tab.editTarget, null);
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    assert.equal(f.form.canSave(), false);
+    assert.ok(offlineText.includes(f.parts.projectStrings('en').computerOffline));
+    assert.ok(!offlineText.includes(projectModel.projectChangedText(false)));
+    assert.deepEqual(f.toasts, []);
+
+    // Reconnect with new connection generation and fresh client, before project list arrives.
+    f.scope.generation++;
+    f.store.clients.set('a', { ...f.client });
+    f.store.homeListReads = { 'a/projects': 'ready' };
+    f.store.hosts = [host('a')];
+    textOn(f.tab);
+    const waiting = textOn(f.form);
+    assert.equal(f.form.canSave(), false);
+    assert.ok(!waiting.includes(projectModel.projectChangedText(false)));
+    await f.form.save();
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.form.errorMessage, '');
+
+    // Project list arrives for the new connection with the project still active -> Save lights up and succeeds.
+    f.store.hostProjectsByHost = { a: [{ ...project }] };
+    f.store.projectsLoadedHosts = { a: true };
+    f.store.homeListReads = { 'a/projects': 'ready' };
+    textOn(f.tab);
+    textOn(f.form);
+    assert.equal(f.form.canSave(), true);
+    const saving = f.form.save();
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests[0].method, 'projects.update');
+    assert.deepEqual(f.requests[0].params, { path: '/code', name: 'Unsaved draft' });
+    f.requests[0].resolve({});
+    await saving;
+    assert.equal(f.saved, true);
+    assert.equal(f.dismissed, true);
+    assert.equal(f.form.errorMessage, '');
+    assert.deepEqual(f.toasts, []);
+  }
+
+  // 2. Lock -> unlock (and background -> foreground): sheet & draft survive, Save succeeds after unlock.
+  {
+    const f = openHomeEditor();
+    f.store.foreground = false;
+    textOn(f.tab);
+    assert.notEqual(f.tab.editTarget, null);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    assert.ok(!textOn(f.form).includes(projectModel.projectChangedText(false)));
+    f.store.foreground = true;
+    f.scope.locked = true;
+    f.parts.securityLock.lockCount++;
+    textOn(f.tab);
+    assert.notEqual(f.tab.editTarget, null);
+    assert.equal(f.form.canSave(), false);
+    assert.ok(!textOn(f.form).includes(projectModel.projectChangedText(false)));
+
+    f.scope.locked = false;
+    textOn(f.tab);
+    textOn(f.form);
+    assert.equal(f.form.canSave(), true);
+    const saving = f.form.save();
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests[0].method, 'projects.update');
+    assert.deepEqual(f.requests[0].params, { path: '/code', name: 'Unsaved draft' });
+    f.requests[0].resolve({});
+    await saving;
+    assert.equal(f.saved, true);
+    assert.equal(f.dismissed, true);
+    assert.deepEqual(f.toasts, []);
+  }
+
+  // 3. Reconnect and list arrives without the project: sheet & text stay, Save/Rescan/Remove all blocked in place.
+  {
+    const f = openHomeEditor();
+    f.store.hosts = [{ ...host('a'), signal: 'offline' }];
+    textOn(f.form);
+    f.scope.generation++;
+    f.store.hosts = [host('a')];
+    textOn(f.form);
+    assert.equal(f.form.canSave(), false);
+    assert.ok(!textOn(f.form).includes(projectModel.projectChangedText(false)));
+
+    f.store.hostProjectsByHost = { a: [] };
+    f.store.projectsLoadedHosts = { a: true };
+    f.store.homeListReads = { 'a/projects': 'ready' };
+    textOn(f.tab);
+    const gone = textOn(f.form);
+    assert.notEqual(f.tab.editTarget, null);
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    assert.equal(f.form.canSave(), false);
+    assert.ok(gone.includes(projectModel.projectChangedText(false)));
+    assert.deepEqual(f.toasts, []);
+
+    const saveBtn = controls(f.form).find((c) => c.label === 'Save');
+    if (saveBtn) saveBtn.press();
+    await f.form.save();
+    await f.form.rescan();
+    const removeBtn = controls(f.form).find((c) => c.label === f.parts.projectStrings('en').removeProjectEllipsis);
+    if (removeBtn) removeBtn.press();
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.removeRequested, false);
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+  }
+
+  // 4. Pairing change shows in-sheet error without dismissing; mid-save disconnect keeps offline notice without dismissing.
+  {
+    const f = openHomeEditor();
+    f.store.hostPairingKey = () => 'other';
+    assert.equal(f.form.canSave(), false);
+    await f.form.save();
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.form.errorMessage, projectModel.projectChangedText(false));
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    assert.deepEqual(f.toasts, []);
+  }
+  {
+    const f = openHomeEditor();
+    f.form.foldersDraft.push('/new');
+    const saving = f.form.save();
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests[0].method, 'projects.list');
+    f.store.hosts = [{ ...host('a'), signal: 'offline' }];
+    f.requests[0].resolve({ projects: [project] });
+    await saving;
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    const shown = textOn(f.form);
+    assert.ok(shown.includes(f.parts.projectStrings('en').computerOffline));
+    assert.ok(!shown.includes(projectModel.projectChangedText(false)));
   }
 });

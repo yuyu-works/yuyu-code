@@ -23,7 +23,7 @@ import { projectStrings } from '../theme/ProjectStrings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { securityLock } from '../state/SecurityLockStore';
-import { discoveredRepositories, repositoryKey } from '../yuyu/parity/YuyuProjectModel';
+import { discoveredRepositories, projectChangedText, repositoryKey } from '../yuyu/parity/YuyuProjectModel';
 import type { ProjectEditStart } from '../yuyu/parity/YuyuProjectModel';
 import { rpcFailureWords } from '../yuyu/YuyuServerCopy';
 import { HostFolderBrowser } from './HostFolderBrowser';
@@ -96,7 +96,7 @@ function extraFolders(project: Project): string[] {
 @Component
 export struct EditProjectSheet {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('syncProjectListState') store: AppStore;
   @Prop hostId: string = '';
   @Prop project: Project;
   @Prop palette: ThemePalette;
@@ -123,8 +123,21 @@ export struct EditProjectSheet {
   @State private errorMessage: string = '';
   @State private iconPickerOpen: boolean = false;
   @State private folderBrowserOpen: boolean = false;
+  private openedArchivedAt: number | undefined = undefined;
+  private openedPairingKey: string = '';
+  private openedOwner: string = '';
+  private seenGeneration: number = 0;
+  private seenProjectsRef: Project[] | undefined = undefined;
+  private projectListReady: boolean = false;
 
   aboutToAppear(): void {
+    this.openedArchivedAt = this.project.archivedAt;
+    this.openedPairingKey = this.store.hostPairingKey(this.hostId);
+    this.openedOwner = this.store.workflowOwner();
+    this.seenGeneration = this.store.hostConnectionGeneration(this.hostId);
+    this.seenProjectsRef = this.store.hostProjectsByHost[this.hostId];
+    this.projectListReady = this.store.projectsLoadedHosts[this.hostId] === true ||
+      this.store.projectFor(this.hostId, this.project.path) !== undefined;
     this.openedName = this.project.customName === true ? this.project.name : '';
     this.nameDraft = this.openedName;
     this.iconDraft = this.project.icon;
@@ -191,16 +204,94 @@ export struct EditProjectSheet {
     return discoveredRepositories(this.project, this.discoveredRepos, this.foldersDraft, this.ignoredDraft);
   }
 
+  private syncProjectListState(): void {
+    const gen = this.store.hostConnectionGeneration(this.hostId);
+    const listRef = this.store.hostProjectsByHost[this.hostId];
+    if (gen !== this.seenGeneration) {
+      this.seenGeneration = gen;
+      if (listRef !== this.seenProjectsRef) {
+        this.seenProjectsRef = listRef;
+        this.projectListReady = listRef !== undefined;
+      } else {
+        this.projectListReady = false;
+      }
+      return;
+    }
+    if (!this.projectListReady && listRef !== this.seenProjectsRef) {
+      this.seenProjectsRef = listRef;
+      this.projectListReady = listRef !== undefined;
+    }
+  }
+
+  private projectListArrived(): boolean {
+    this.syncProjectListState();
+    return this.projectListReady && this.store.homeListReads[this.hostId + '/projects'] !== 'reading';
+  }
+
+  private projectUnavailable(): boolean {
+    this.syncProjectListState();
+    if (!this.hostOnline() || !this.store.cardForeground() || securityLock.snapshot().locked) {
+      return false;
+    }
+    if (this.store.hostPairingKey(this.hostId) !== this.openedPairingKey ||
+      this.store.workflowOwner() !== this.openedOwner) {
+      return true;
+    }
+    if (!this.projectListReady || this.store.homeListReads[this.hostId + '/projects'] === 'reading') {
+      return false;
+    }
+    const live = this.store.projectFor(this.hostId, this.project.path);
+    return live === undefined || live.archivedAt !== this.openedArchivedAt;
+  }
+
+  private canSubmitNow(): boolean {
+    if (!this.hostOnline() || securityLock.snapshot().locked) return false;
+    if (!this.projectListArrived()) return false;
+    if (this.store.workflowOwner() !== this.openedOwner ||
+      this.store.hostPairingKey(this.hostId) !== this.openedPairingKey) {
+      return false;
+    }
+    const live = this.store.projectFor(this.hostId, this.project.path);
+    if (live === undefined || live.archivedAt !== this.openedArchivedAt) {
+      return false;
+    }
+    return this.canSubmit === undefined || this.canSubmit();
+  }
+
+  private canSave(): boolean {
+    return this.isDirty() && !this.saving && this.canSubmitNow();
+  }
+
+  private shownErrorMessage(): string {
+    if (!this.hostOnline()) return '';
+    if (this.projectUnavailable()) return projectChangedText(this.lang() === 'zh-CN');
+    return this.errorMessage;
+  }
+
+  private rejectBlocked(): boolean {
+    if (this.canSubmitNow()) return false;
+    if (this.projectUnavailable() || (this.hostOnline() && this.projectListArrived() && !securityLock.snapshot().locked)) {
+      this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
+    }
+    return true;
+  }
+
   private async rescan(): Promise<void> {
-    const current = this.canSubmit;
-    if (this.rescanning || !this.hostOnline() || (current && !current())) return;
+    if (this.rescanning || !this.hostOnline()) return;
+    if (this.rejectBlocked()) return;
     this.rescanning = true;
     this.errorMessage = '';
+    const hostId = this.hostId;
+    const generation = this.store.hostConnectionGeneration(hostId);
+    const locks = securityLock.lockCount;
+    const current = (): boolean => this.canSubmitNow() && this.hostId === hostId &&
+      this.store.hostConnectionGeneration(hostId) === generation &&
+      securityLock.lockCount === locks;
     const params: ProjectRescanParams = { path: this.project.path };
     try {
       const raw = await this.store.requestHost(this.hostId, 'projects.rescan', params, undefined, current,
-        current ? 'noReplay' : undefined);
-      if (current && !current()) return;
+        this.canSubmit ? 'noReplay' : undefined);
+      if (!current()) return;
       if (raw !== null && typeof raw === 'object') {
         const res = raw as RawRescanResponse;
         const proj = res.project;
@@ -263,17 +354,19 @@ export struct EditProjectSheet {
   }
 
   private async save(): Promise<void> {
-    const allowed = this.canSubmit;
-    if (this.saving || !this.hostOnline() || (allowed && !allowed())) return;
+    if (this.saving || !this.hostOnline()) return;
+    if (this.rejectBlocked()) return;
     this.saving = true;
     this.errorMessage = '';
     // Only what was changed here goes out, so the rest stays as it is on the computer.
     const hostId = this.hostId;
     const generation = this.store.hostConnectionGeneration(hostId);
+    const locks = securityLock.lockCount;
     const params: ProjectUpdateParams = { path: this.project.path };
     let base: Project | undefined;
-    const current = (): boolean => (!allowed || allowed()) && this.hostId === hostId && this.project.path === params.path &&
+    const current = (): boolean => this.canSubmitNow() && this.hostId === hostId && this.project.path === params.path &&
       this.store.hostConnectionGeneration(hostId) === generation &&
+      securityLock.lockCount === locks &&
       (base === undefined || this.store.projectFor(hostId, params.path) === base);
     if (this.nameEdited()) {
       const trimmedName = this.nameDraft.trim();
@@ -295,11 +388,15 @@ export struct EditProjectSheet {
             withEdits(this.openedIgnored, this.ignoredDraft, base.ignoreRepositories ?? []);
         }
       }
-      if (allowed && !allowed()) return;
-      if (!current()) throw new Error('');
+      if (!this.hostOnline()) {
+        this.errorMessage = '';
+        return;
+      }
+      if (this.rejectBlocked()) return;
+      if (!current()) return;
       await this.store.requestHost(hostId, 'projects.update', params, undefined, current, 'noReplay');
       await this.store.refreshHostProjects(hostId);
-      if (allowed && !allowed()) return;
+      if (!this.canSubmitNow()) return;
       this.onSaved();
       this.onDismiss();
     } catch (error) {
@@ -353,11 +450,11 @@ export struct EditProjectSheet {
             Text(projectStrings(this.lang()).save)
               .fontSize(scaledFont(15, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.isDirty() && this.hostOnline() && !this.saving ? this.palette.control : this.palette.disabled);
+              .fontColor(this.canSave() ? this.palette.control : this.palette.disabled);
           }
           .padding({ top: 4, bottom: 4, left: 8 })
           .onClick((): void => {
-            if (this.isDirty() && this.hostOnline() && !this.saving) {
+            if (this.canSave()) {
               void this.save();
             }
           });
@@ -382,10 +479,10 @@ export struct EditProjectSheet {
               .backgroundColor(this.palette.subtle);
             }
 
-            if (this.errorMessage.length > 0) {
+            if (this.shownErrorMessage().length > 0) {
               Row({ space: 8 }) {
                 YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });
-                Text(this.errorMessage)
+                Text(this.shownErrorMessage())
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontColor(this.palette.dangerStrong)
                   .layoutWeight(1);
@@ -701,7 +798,8 @@ export struct EditProjectSheet {
               .fontColor(this.palette.dangerStrong)
               .backgroundColor(this.palette.dangerTint)
               .onClick((): void => {
-                if (this.canSubmit && !this.canSubmit()) return;
+                if (!this.hostOnline()) return;
+                if (this.rejectBlocked()) return;
                 this.onDismiss();
                 this.onRequestRemove();
               });

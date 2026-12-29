@@ -110,7 +110,7 @@ test('a model-only role keeps the compatible prepared effort out of the model ca
   assert.deepEqual(page.effectiveConfig().map(o => o.value), ['b', 'low']);
   await page.start();
   assert.deepEqual(app.calls[0].params.options, { engine: 'b', depth: 'low' });
-  assert.equal(app.calls[0].params.role, user.ref);
+  assert.equal(app.calls[0].params.role, 'user:' + user.ref);
 });
 
 for (const remove of ['clear', 'uninstall']) {
@@ -193,7 +193,7 @@ test('switching roles keeps an applicable manual effort off the preparation', as
   assert.deepEqual(page.effectiveConfig().map(o => o.value), ['a', 'medium']);
   await page.start();
   assert.equal(app.calls[0].method, 'sessions.create');
-  assert.equal(app.calls[0].params.role, 'another');
+  assert.equal(app.calls[0].params.role, 'user:another');
   assert.deepEqual(app.calls[0].params.options, { engine: 'a', depth: 'medium' });
 });
 
