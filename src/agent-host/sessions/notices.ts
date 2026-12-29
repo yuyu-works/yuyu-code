@@ -427,7 +427,12 @@ export class AtLimitController {
   }
 
   clearSession(sessionId: string): void {
-    this.clearTurn(sessionId)
+    this.nonLimitFailedTurns.delete(sessionId)
+    this.clearContinuation(sessionId)
+  }
+
+  clearContinuation(sessionId: string): void {
+    this.clearTimer(sessionId)
     this.continueRetries.delete(sessionId)
     this.retryTold.delete(sessionId)
   }
@@ -898,7 +903,7 @@ export class AtLimitController {
         if (before == null) continue
         record.lastTurn = { ...turn, continuesAt: null }
         delete record.lastTurn.continuePaused
-        this.clearSession(record.id)
+        this.clearContinuation(record.id)
       } else if (before != null || this.planContinue(record) !== 'waiting') {
         continue
       }

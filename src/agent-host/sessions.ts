@@ -31722,7 +31722,7 @@ export class SessionManager {
       // 用户主动发起新一轮消息时清除此前取消自动继续的限额窗口签名。
       delete live.record.cancelledLimit
       delete live.record.manualContinue
-      this.atLimit.clearSession(live.id)
+      this.atLimit.clearContinuation(live.id)
     } else if (
       byAgent &&
       !live.record.cancelledLimit &&
@@ -37407,7 +37407,7 @@ export class SessionManager {
       // The turn that set it may be among those taken out.
       delete live.record.ownSince
       this.clearUnseenError(live.id, live.record, false)
-      this.atLimit.clearSession(live.id)
+      this.atLimit.clearContinuation(live.id)
       live.setAside = [...aside, ...(live.setAside ?? [])].sort((a, b) => a.pos - b.pos)
       live.setAsideDirty = true
       if (aside[0]) live.cutAt = Math.min(live.cutAt ?? aside[0].pos, aside[0].pos)
