@@ -28,7 +28,7 @@ import {
   type PluginActivityKind,
 } from '@shared/plugin-activity'
 import type { InstalledYuyuPlugin } from '@shared/plugins'
-import { displayExplicitToolTitle, displayToolTitle } from '@shared/yuyu/tool-labels'
+import { displayPluginActivityTarget } from '@shared/yuyu/tool-labels'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   exactCount,
@@ -228,11 +228,8 @@ function Entries({ group }: { group: Group }) {
           name:
             entry.target === PLUGIN_ACTIVITY_OTHERS
               ? t('activity.others')
-              : (entry.kind === 'approval'
-                  ? displayExplicitToolTitle(entry.target, currentLocale())
-                  : entry.kind === 'tool'
-                    ? displayToolTitle(entry.target, currentLocale())
-                    : entry.target) || t('activity.unnamed'),
+              : displayPluginActivityTarget(entry.kind, entry.target, currentLocale()) ||
+                t('activity.unnamed'),
         }))}
       />
       {left > 0 && (

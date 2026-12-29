@@ -1,7 +1,11 @@
 import type { SessionActivity } from '../agent-host'
 import { KETTU_SERVER, mcpCallOf, parseJsonToolInput } from '../mcp-call'
+import type { PluginActivityKind } from '../plugin-activity'
 import type { ToolKind } from '../thread'
+import { BUILTIN_SKILL_GROUP, builtinSkillName } from '../yuyu-builtin'
 import { productName } from './brand-text'
+
+const BUILTIN_SKILLS: ReadonlySet<string> = new Set(Object.keys(BUILTIN_SKILL_GROUP))
 
 // Only for display. Permission matching and tool dispatch need the original spelling.
 export function builtinToolName(name: string): string {
@@ -22,6 +26,27 @@ export function displayServerName(server: string, locale: string): string {
 /** A server in usage/context lists, where Codex may hold the built-in server under `kettu-kettu(-N)`. */
 export function displayUsageServerName(server: string, locale: string): string {
   return /^kettu(?:-kettu(?:-\d+)?)?$/.test(server) ? productName(locale) : server
+}
+
+/**
+ * Formats an MCP server or skill name shown in workflow requirements, step summaries, and
+ * missing-tool notices. Exact `kettu` (case-insensitive) formats as the app name for MCP, and
+ * known built-in `kettu-*` skills (in `BUILTIN_SKILL_GROUP`, case-insensitive) format via
+ * `builtinSkillName`; third-party names like `kettu-fork` or `kettu-notes` stay verbatim.
+ */
+export function displayWorkflowToolName(
+  name: string,
+  locale: string,
+  kind: 'mcp' | 'skill' | 'any' = 'any',
+): string {
+  const lower = name.toLowerCase()
+  if ((kind === 'mcp' || kind === 'any') && lower === KETTU_SERVER) {
+    return productName(locale)
+  }
+  if ((kind === 'skill' || kind === 'any') && BUILTIN_SKILLS.has(lower)) {
+    return builtinSkillName(lower)
+  }
+  return name
 }
 
 /** A Bot MCP tool grant as lists and cards show it; keys and revocations keep the original ids. */
@@ -138,9 +163,35 @@ export function normalizeBuiltInToolTitle(
       out.push(name)
       continue
     }
-    return title
+    return normalizeDottedToolList(title) ?? title
   }
   return changed ? out.join(', ') : title
+}
+
+const LOWER_TOOL_NAME = /^[a-z0-9_]+$/
+
+function normalizeDottedToolList(title: string): string | null {
+  const parts = title.split(',').map((part) => part.trim())
+  const prefix = KETTU_SERVER + '.'
+  if (
+    !parts.some((part) => part.startsWith(prefix)) ||
+    !parts.every((part) => DOTTED_TOOL.test(part))
+  ) {
+    return null
+  }
+  return parts
+    .map((part) => {
+      const dot = part.indexOf('.')
+      const server = part.slice(0, dot)
+      const tool = part.slice(dot + 1)
+      if (server === KETTU_SERVER) {
+        return LOWER_TOOL_NAME.test(tool)
+          ? `${KETTU_SERVER}: ${tool}`
+          : `mcp__${KETTU_SERVER}__${tool}`
+      }
+      return `mcp__${server}__${tool}`
+    })
+    .join(', ')
 }
 
 /**
@@ -256,4 +307,25 @@ export function permissionBody(body: string, locale?: string): string {
     }
   }
   return displayExplicitToolTitle(body, locale ?? (body.includes('：') ? 'zh-CN' : 'en'))
+}
+
+const LEGACY_BUILTIN_MEMORY_SETTING = /^(memory\..*): Kettu$/
+
+/**
+ * Formats a recorded plugin activity target for display: approvals use explicit-only tool
+ * branding, tool calls use standard tool branding, and legacy `memory.*: Kettu` setting records
+ * brand the trailing built-in memory label while leaving all other setting records untouched.
+ */
+export function displayPluginActivityTarget(
+  kind: PluginActivityKind,
+  target: string,
+  locale: string,
+): string {
+  if (kind === 'approval') return displayExplicitToolTitle(target, locale)
+  if (kind === 'tool') return displayToolTitle(target, locale)
+  if (kind === 'setting') {
+    const match = LEGACY_BUILTIN_MEMORY_SETTING.exec(target)
+    if (match) return `${match[1]}: ${productName(locale)}`
+  }
+  return target
 }

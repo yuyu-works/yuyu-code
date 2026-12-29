@@ -3,9 +3,11 @@
 // and sends the events OpenCode 2.3.2 sent for the same work.
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import type { Platform } from '@shared/platform'
 import {
   AgentRequestError,
+  permissionToolIdentity,
   RewindPointMissingError,
   type McpServer,
   type PermissionAnswer,
@@ -1831,6 +1833,90 @@ describe('permission requests', () => {
     expect(await offered('shell', ['*'])).toBe(false)
     expect(await offered('edit', ['*'])).toBe(true)
     expect(thread.asked).toHaveLength(7)
+  })
+
+  it('attaches display-only mcpTool only when configured servers uniquely identify built-in kettu (#2227)', async () => {
+    const httpServer = (name: string) => ({
+      name,
+      type: 'http' as const,
+      url: `http://127.0.0.1:9999/${name}`,
+      headers: [],
+    })
+    const askWith = async (
+      servers: ReturnType<typeof httpServer>[] | undefined,
+      action: string,
+      save: string[] = ['*'],
+      answerId: 'allow-always' | 'reject' = 'allow-always',
+    ) => {
+      const setup = await connect()
+      const { id, thread } = await session(
+        setup,
+        servers === undefined ? {} : { mcpServers: servers },
+      )
+      thread.answer = () => ({ optionId: answerId })
+      setup.server.push({
+        type: 'permission.asked',
+        data: { id: 'per_mcp', sessionID: id, action, resources: ['*'], save },
+      })
+      await settle()
+      return {
+        asked: thread.asked.at(-1)!,
+        posts: setup.server.posts(/\/permission\//),
+        sessionId: id,
+      }
+    }
+
+    // 1. Built-in `kettu` uniquely matches and suffix is in KETTU_TOOLS -> attaches mcpTool,
+    // which maps to displayMcpTool only (never Bot mcpTool grant), leaving options & reply intact.
+    const own = await askWith([httpServer('kettu'), httpServer('github')], 'kettu_list_sessions')
+    expect(own.asked.mcpTool).toEqual({ server: 'kettu', tool: 'list_sessions' })
+    expect(
+      resolveBotMcpToolTarget({
+        mcpTool: own.asked.mcpTool,
+        title: 'kettu_list_sessions',
+        toolKind: 'other',
+      }),
+    ).toBeNull()
+    expect(permissionToolIdentity(own.asked, null)).toEqual({
+      displayMcpTool: { server: 'kettu', tool: 'list_sessions' },
+    })
+    expect(own.asked.options).toEqual([
+      { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+      { id: 'allow-always', name: 'Always allow `*`', kind: 'allow_always' },
+      { id: 'reject', name: 'Deny', kind: 'reject_once' },
+    ])
+    expect(own.posts).toEqual([
+      {
+        method: 'POST',
+        path: `/api/session/${own.sessionId}/permission/per_mcp/reply`,
+        body: { decision: 'always' },
+      },
+    ])
+
+    // 2. Third-party server named `kettu_sync` calling `foo` -> not attached.
+    const syncServer = await askWith([httpServer('kettu_sync')], 'kettu_sync_foo')
+    expect(syncServer.asked.mcpTool).toBeUndefined()
+
+    // 3. Unknown tool not in KETTU_TOOLS -> not attached.
+    const unknownTool = await askWith([httpServer('kettu')], 'kettu_not_a_builtin_tool')
+    expect(unknownTool.asked.mcpTool).toBeUndefined()
+
+    // 4. Two configured servers match (`kettu` and `kettu_browser`) -> ambiguous, not attached.
+    const ambiguous = await askWith(
+      [httpServer('kettu'), httpServer('kettu_browser')],
+      'kettu_browser_tabs',
+    )
+    expect(ambiguous.asked.mcpTool).toBeUndefined()
+
+    // 5. Server list unavailable -> not attached.
+    const noList = await askWith(undefined, 'kettu_list_sessions')
+    expect(noList.asked.mcpTool).toBeUndefined()
+
+    // 6. Third-party server -> not attached, options & reply unchanged.
+    const thirdParty = await askWith([httpServer('kettu'), httpServer('github')], 'github_search')
+    expect(thirdParty.asked.mcpTool).toBeUndefined()
+    expect(thirdParty.asked.options).toEqual(own.asked.options)
+    expect(thirdParty.posts[0]?.body).toEqual({ decision: 'always' })
   })
 
   it('answers once, and denies with what the user wrote', async () => {
