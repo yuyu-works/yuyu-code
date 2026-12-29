@@ -5,6 +5,72 @@ import YuyuKit
 @Suite struct RoutineListPlanTests {
   private typealias Plan = RoutineListPlan
 
+  private static func repoFile(_ relative: String) throws -> String {
+    let iosRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+    return try String(contentsOf: iosRoot.appendingPathComponent(relative), encoding: .utf8)
+  }
+
+  @Test func routineCardsDefaultOnInDebugAndRelease() {
+    #expect(Plan.cardsEnabled(isDebug: false))
+    #expect(Plan.cardsEnabled(isDebug: false, arguments: ["-routineCards", "NO"]))
+    #expect(Plan.cardsEnabled(isDebug: true))
+    #expect(Plan.cardsEnabled(isDebug: true, arguments: ["-routineCards", "YES"]))
+    #expect(Plan.cardsEnabled(isDebug: true, arguments: ["-routineCards"]))
+    #expect(!Plan.cardsEnabled(isDebug: true, arguments: ["-routineCards", "NO"]))
+    #expect(!Plan.cardsEnabled(isDebug: true, arguments: ["-routineCards", "YES", "-routineCards", "NO"]))
+    #expect(Plan.cardsEnabled(isDebug: true, arguments: ["-routineCards", "NO", "-routineCards", "YES"]))
+  }
+
+  @Test func releaseBuildsUseNewRoutinePages() throws {
+    let source = try Self.repoFile("YuyuCode/Routines/Cards/RoutineCards.swift")
+    #expect(!source.contains("static let isOn = false"))
+    #expect(source.contains("let isDebug = false"))
+    #expect(
+      source.contains("RoutineListPlan.cardsEnabled(isDebug: isDebug, arguments: ProcessInfo.processInfo.arguments)"))
+    #expect(Plan.cardsEnabled(isDebug: false))
+    for relative in [
+      "YuyuCode/Bots/BotSettingsPages.swift",
+      "YuyuCode/Main/MainView.swift",
+      "YuyuCode/Main/RootTabs.swift",
+      "YuyuCode/Routines/RoutinesGallery.swift",
+    ] {
+      let file = try Self.repoFile(relative)
+      #expect(file.contains("RoutineCards.isOn"), "\(relative)")
+    }
+  }
+
+  @Test func owedOneTimeRoutineMapsToOwedListPlanState() throws {
+    func makeRoutine(state: String = "on", enabled: Bool = true, waiting: JSONValue? = nil) throws -> Routine {
+      var json: JSONObject = [
+        "id": "r1", "name": "Once", "prompt": "Check", "agentId": "claude-code", "projectPath": .null,
+        "options": [],
+        "trigger": ["kind": "schedule", "schedule": ["kind": "once", "at": "2026-12-27T09:00"]],
+        "scope": ["level": "read", "web": false], "timeLimitMinutes": 60, "enabled": .bool(enabled),
+        "createdAt": 0, "updatedAt": 0, "checkedThrough": 0, "state": .string(state),
+        "nextRunAt": .null, "pause": .null, "activeRun": .null, "lastRun": .null,
+        "unseen": ["failed": 0, "ended": 0], "sessions": 0,
+      ]
+      if let waiting { json["waiting"] = waiting }
+      return try JSONValue.object(json).decode(as: Routine.self)
+    }
+
+    #expect(Plan.State(routine: try makeRoutine(state: "paused", waiting: ["for": "plan_limit"])) == .owed)
+    #expect(Plan.State(routine: try makeRoutine(state: "on", waiting: ["for": "overlap"])) == .owed)
+    #expect(Plan.State(routine: try makeRoutine(state: "on", waiting: ["for": "bot_slots"])) == .owed)
+    #expect(Plan.State(routine: try makeRoutine(state: "on", waiting: ["for": "bot_daily"])) == .owed)
+    #expect(Plan.State(routine: try makeRoutine(state: "off", enabled: false, waiting: ["for": "plan_limit"])) == .off)
+    #expect(Plan.State(routine: try makeRoutine(state: "paused", waiting: ["for": "future_reason"])) == .paused)
+    #expect(Plan.State(routine: try makeRoutine(state: "paused")) == .paused)
+    #expect(Plan.State(routine: try makeRoutine(state: "on")) == .on)
+    #expect(Plan.State(routine: try makeRoutine(state: "off", enabled: false)) == .off)
+    #expect(Plan.State(routine: try makeRoutine(state: "done", enabled: false)) == .done)
+  }
+
   @Test func skippedOccurrencesDoNotCountOrEndAFailureStreak() {
     let first: [RunStatus] = [.failed, .skipped, .failed, .skipped]
     let newest = Plan.failureStreak(first)

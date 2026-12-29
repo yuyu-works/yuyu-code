@@ -5513,10 +5513,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async markRoutineSeen(hostId: string, routineId: string): Promise<void> {
     const client = this.clients.get(hostId);
-    if (client === undefined || !this.hostOnline(hostId)) return;
-    try {
-      await client.call(client.wire.markRoutineSeen(routineId));
-    } catch { /* ignore */ }
+    if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
+    await client.call(client.wire.markRoutineSeen(routineId));
   }
 
   async cancelRoutineRun(hostId: string, runId: string): Promise<void> {

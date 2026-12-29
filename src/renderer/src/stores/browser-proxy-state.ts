@@ -222,13 +222,13 @@ export function browserProxyStatusNotice(
   return { kind: 'custom-active' }
 }
 
-/** 「设置 › 高级 › 代理」展示的内置浏览器代理联动状态。 */
+/** How Settings > Advanced > Network proxy shows the built-in browser proxy. */
 export type AdvancedProxyBrowserLinkage =
   | { kind: 'follow' }
   | { kind: 'overridden-direct' }
   | { kind: 'overridden-custom'; redactedUrl: string }
 
-/** 计算「设置 › 高级 › 代理」应显示的浏览器独立代理联动状态（URL 均已脱敏）。 */
+/** Redact custom URLs before showing the browser override in Network proxy. */
 export function advancedProxyBrowserLinkage(
   browserProxy: BrowserProxySettings = DEFAULT_BROWSER_PROXY,
 ): AdvancedProxyBrowserLinkage {
