@@ -56,6 +56,7 @@ import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.YuyuTeamStrings
 import com.anzhiyu.yuyucode.android.app.answerKey
+import com.anzhiyu.yuyucode.android.app.approvalSubject
 import com.anzhiyu.yuyucode.android.app.forwardedBotWorkRequestId
 import com.anzhiyu.yuyucode.android.app.visibleInboxThreads
 import com.anzhiyu.yuyucode.android.theme.AgentMark
@@ -387,12 +388,15 @@ internal fun InboxView(
             selectedKey = row.key
         }
     }
-    val stagePause = remember(
-        scopedHost, (selected as? OverviewReviewItem.Blocking)?.entry?.request,
-        (selected as? OverviewReviewItem.InboxMessage)?.item?.copy(unread = false, updatedAt = 0.0),
-    ) { AnswerPause() }
+    val stagePause = remember(scopedHost) { AnswerPause() }
+    val subject = when (selected) {
+        is OverviewReviewItem.Blocking -> selected.entry.request?.let { it.approvalSubject() ?: it }
+        is OverviewReviewItem.InboxMessage -> selected.item.copy(unread = false, updatedAt = 0.0)
+        is OverviewReviewItem.BotWorktreeDelivery -> selected.request
+        null -> null
+    }
     val itemAnswers = visible.map { it.answerable(snapshot) }
-    stagePause.show(selected?.answerable(snapshot), itemAnswers.map { it.id })
+    stagePause.show(selected?.answerable(snapshot), itemAnswers.map { it.id }, subject = subject)
     val pause = stagePause.view()
     val selectionIndex = visible.indexOfFirst { it.key == selectedKey }
     val detailVisible = initial || selectedKey != null
