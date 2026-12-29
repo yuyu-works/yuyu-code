@@ -5558,7 +5558,7 @@ export interface HostContract
   'teamIsolation.openWorktree': { params: { runId: string }; result: void }
   'teamIsolation.cleanupWorktree': {
     params: { runId: string; confirmed: boolean; expectedDigest?: string }
-    result: { removed: boolean }
+    result: { removed: boolean; reason?: 'trash_failed' }
   }
   /** Makes a worktree read-only, once its member may no longer work on the task. */
   'teamIsolation.lockWorktree': { params: { runId: string }; result: void }
