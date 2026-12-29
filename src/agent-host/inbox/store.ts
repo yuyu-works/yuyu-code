@@ -817,6 +817,14 @@ export class AgentInboxStore {
         ? { sessionArchived: resolvedSessionArchived }
         : {}),
     }
+    if (repeated?.items && item.items) {
+      // Repeats match the same request, including the ordered choices. Keep the original
+      // answer objects so a pending delivery can still undo just its own choices.
+      for (const [index, sub] of item.items.entries()) {
+        const answer = repeated.items[index]?.answered
+        if (answer) sub.answered = answer
+      }
+    }
     this.items.set(id, item)
     const evicted = this.trim(new Set([id]))
     this.persist()
@@ -1166,23 +1174,51 @@ export class AgentInboxStore {
   }
 
   /**
-   * Restores an item to a previously captured snapshot (for example when delivering a follow-up
-   * answer fails after `markAnswered`), preserving exact sub-item answers, `laterAt`, and `unread`.
+   * Capture the writes from markAnswered before awaiting delivery. Two identical answers
+   * can share a timestamp, but only this attempt owns these in-memory objects.
    */
-  restoreSnapshot(snapshot: AgentInboxItem): AgentInboxItem | null {
-    const current = this.items.get(snapshot.id)
-    if (!current) return null
-    const restored: StoredItem = cloneItem(snapshot)
-    if (current.firstPostedAt !== undefined) restored.firstPostedAt = current.firstPostedAt
-    restored.sender = resolveAgentInboxSender(restored)
-    this.items.set(restored.id, restored)
-    this.persist()
-    const view = cloneItem(restored)
-    this.emit(
-      { type: 'agentInbox.changed', item: view },
-      { hiddenFromLegacy: isHiddenFromLegacyInbox(restored) },
-    )
-    return cloneItem(restored)
+  rollbackForAnswer(before: AgentInboxItem): () => void {
+    const written = this.requireItem(before.id)
+    const { done, updatedAt } = written
+    const answers = written.items?.map((sub) => sub.answered)
+    const pending = new Set(answers?.filter((a, i) => a && !before.items?.[i]?.answered))
+    return () => {
+      const current = this.items.get(before.id)
+      if (!current) return
+      const unchanged =
+        current === written &&
+        current.updatedAt === updatedAt &&
+        current.done === done &&
+        !current.items?.some((sub, i) => sub.answered !== answers?.[i])
+      if (pending.size) {
+        let removed = false
+        for (const sub of current.items ?? []) {
+          if (!sub.answered || !pending.has(sub.answered)) continue
+          delete sub.answered
+          removed = true
+        }
+        if (!removed) return
+      } else if (!done || current.done !== done) {
+        return
+      }
+      // A different batch may have finished the card while this one was pending.
+      // Reopen that aggregate, leaving a later archive or whole-card reply in place.
+      const latest = current.done?.answer
+      if (current.done === done || (typeof latest === 'object' && latest.items)) {
+        current.status = 'open'
+        delete current.done
+      }
+      if (unchanged) {
+        current.unread = before.unread
+        if (before.laterAt !== undefined) current.laterAt = before.laterAt
+      }
+      current.updatedAt = this.now()
+      this.persist()
+      this.emit(
+        { type: 'agentInbox.changed', item: cloneItem(current) },
+        { hiddenFromLegacy: isHiddenFromLegacyInbox(current) },
+      )
+    }
   }
 
   markRead(id: string, unread = false): AgentInboxItem {

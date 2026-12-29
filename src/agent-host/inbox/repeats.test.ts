@@ -202,7 +202,8 @@ describe('an item posted again', () => {
     expect(restored).not.toHaveProperty('firstPostedAt')
     expect(store.firstPostedAt(first.id)).toBe(first.createdAt)
     store.markAnswered(first.id, { text: 'Submitted' })
-    store.restoreSnapshot(repeated)
+    const rollback = store.rollbackForAnswer(repeated)
+    rollback()
     expect(store.answerMadeAt(first.id)).toBe(first.createdAt)
   })
 

@@ -3,7 +3,7 @@ import { HostError } from '../errors'
 import { AgentInboxStore, emptyAgentInboxFile, type AgentInboxFile } from '../inbox/store'
 import { HostInboxController, type HostInboxSessions } from './inbox-controller'
 
-function makeController(overrides: Partial<HostInboxSessions> = {}) {
+function makeController(overrides: Partial<HostInboxSessions> = {}, fixedClock = false) {
   let saved: AgentInboxFile = emptyAgentInboxFile()
   let now = 1_000_000
   const broadcast = vi.fn()
@@ -16,7 +16,7 @@ function makeController(overrides: Partial<HostInboxSessions> = {}) {
       },
       flush: async () => {},
     },
-    now: () => (now += 100),
+    now: () => (fixedClock ? now : (now += 100)),
   })
   const deliverInboxAnswer = vi.fn<HostInboxSessions['deliverInboxAnswer']>(async () => true)
   const sessions: HostInboxSessions = {
@@ -95,6 +95,110 @@ describe('Bot work summary delivery', () => {
     })
     await expect(pending).rejects.toMatchObject({ code: 'conflict' })
     expect(archive).not.toHaveBeenCalled()
+  })
+})
+
+describe('overlapping inbox deliveries', () => {
+  const card = {
+    sessionId: 'review',
+    turnId: 't1',
+    kind: 'hand_off' as const,
+    title: 'Choose',
+    taskTitle: 'Release',
+  }
+  const split = {
+    ...card,
+    items: ['a', 'b'].map((id) => ({
+      id,
+      title: id,
+      choices: [
+        { id: 'yes', title: 'Yes' },
+        { id: 'no', title: 'No' },
+      ],
+    })),
+  }
+  const pick = (itemId: string) => ({ items: [{ itemId, choiceId: 'yes' }] })
+
+  it.each(['second', 'same', 'archive'])('preserves a later %s settlement', async (how) => {
+    const { store, controller, deliverInboxAnswer } = makeController({}, true)
+    const { id } = store.add(card)
+    const delay = Promise.withResolvers<boolean>()
+    deliverInboxAnswer.mockReturnValueOnce(delay.promise)
+    const pending = controller.answer({ id, answer: { text: 'first' } })
+    store.reopen(id)
+    if (how === 'archive') store.archive(id)
+    else await controller.answer({ id, answer: { text: how === 'same' ? 'first' : how } })
+    const settled = store.get(id)
+    expect(settled?.status).toBe('done')
+    delay.resolve(false)
+    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+    expect(store.get(id)).toEqual(settled)
+  })
+
+  it('reverts only the undelivered choice and allows that choice to be retried', async () => {
+    const { store, controller, deliverInboxAnswer } = makeController()
+    const { id } = store.add(split)
+    const delay = Promise.withResolvers<boolean>()
+    deliverInboxAnswer.mockReturnValueOnce(delay.promise)
+    const pending = controller.answer({ id, answer: pick('a') })
+    await controller.answer({ id, answer: pick('b') })
+    delay.reject(new Error('Delivery failed'))
+    await expect(pending).rejects.toThrow('Delivery failed')
+    expect(store.get(id)?.status).toBe('open')
+    expect(store.get(id)?.items?.map((sub) => sub.answered?.choiceId)).toEqual([undefined, 'yes'])
+    await expect(controller.answer({ id, answer: pick('b') })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect((await controller.answer({ id, answer: pick('a') })).item.status).toBe('done')
+  })
+
+  it('does not restore another failed answer when both overlapping deliveries fail', async () => {
+    const { store, controller, deliverInboxAnswer } = makeController()
+    const { id } = store.add(split)
+    const a = Promise.withResolvers<boolean>()
+    const b = Promise.withResolvers<boolean>()
+    deliverInboxAnswer.mockReturnValueOnce(a.promise).mockReturnValueOnce(b.promise)
+    const first = controller.answer({ id, answer: pick('a') })
+    const second = controller.answer({ id, answer: pick('b') })
+    a.resolve(false)
+    await expect(first).rejects.toMatchObject({ code: 'unavailable' })
+    b.resolve(false)
+    await expect(second).rejects.toMatchObject({ code: 'unavailable' })
+    expect(store.get(id)?.items?.map((sub) => sub.answered)).toEqual([undefined, undefined])
+  })
+
+  it('rolls back only the pending choice after a repost and a newer answer', async () => {
+    const { store, controller, deliverInboxAnswer } = makeController()
+    const { id } = store.add(split)
+    const delay = Promise.withResolvers<boolean>()
+    deliverInboxAnswer.mockReturnValueOnce(delay.promise)
+    const pending = controller.answer({ id, answer: pick('a') })
+    expect(store.add(split).id).toBe(id)
+    await controller.answer({ id, answer: pick('b') })
+    delay.resolve(false)
+    await expect(pending).rejects.toMatchObject({ code: 'unavailable' })
+    expect(store.get(id)?.items?.map((sub) => sub.answered?.choiceId)).toEqual([undefined, 'yes'])
+  })
+
+  it('keeps answered choices only on an identical repost of the same request', async () => {
+    const { store, controller, deliverInboxAnswer } = makeController()
+    const { id } = store.add(split)
+    await controller.answer({ id, answer: pick('a') })
+    expect(store.add(split).id).toBe(id)
+    await expect(controller.answer({ id, answer: pick('a') })).rejects.toMatchObject({
+      code: 'conflict',
+    })
+    expect(deliverInboxAnswer).toHaveBeenCalledTimes(1)
+    expect(store.get(id)?.items?.[1]?.answered).toBeUndefined()
+    for (const change of [
+      { turnId: 't2' },
+      { sessionId: 'other' },
+      { items: split.items.map((sub) => ({ ...sub, title: 'Changed' })) },
+    ]) {
+      const other = store.add({ ...split, ...change })
+      expect(other.id).not.toBe(id)
+      expect(other.items?.[0]?.answered).toBeUndefined()
+    }
   })
 })
 
