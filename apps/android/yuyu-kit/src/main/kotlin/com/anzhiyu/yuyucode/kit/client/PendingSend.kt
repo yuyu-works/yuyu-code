@@ -56,12 +56,18 @@ data class PendingSend(
         client: HostClient,
         isCurrent: () -> Boolean,
         wait: suspend (Long) -> Unit = ::delay,
+    ): Boolean = confirmVia(isCurrent, wait) { client.checkSend(scope, requestId) }
+
+    internal suspend fun confirmVia(
+        isCurrent: () -> Boolean,
+        wait: suspend (Long) -> Unit,
+        received: suspend () -> Boolean,
     ): Boolean {
         for (millis in WAITS_MS) {
             if (millis > 0L) wait(millis)
             if (!isCurrent()) return false
             try {
-                if (client.checkSend(scope, requestId)) return isCurrent()
+                if (received()) return isCurrent()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: HostRpcException) {
@@ -129,12 +135,13 @@ data class PendingSend(
 class SendOnce(
     private val client: HostClient,
     private val scope: CoroutineScope,
+    commentStore: CommentDeliveryStore? = null,
     private val wait: suspend (Long) -> Unit = ::delay,
 ) {
     private data class Key(val place: String, val to: String, val message: String)
 
     private val kept = HashMap<Key, PendingSend>()
-    val comments = CommentDelivery(client, scope, wait)
+    val comments = CommentDelivery(client, scope, wait, commentStore)
 
     /**
      * Runs [send] with the message's `requestId`. [place] is the control it is sent from, [to] the

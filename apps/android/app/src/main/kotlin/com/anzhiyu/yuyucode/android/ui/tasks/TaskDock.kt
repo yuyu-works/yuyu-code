@@ -1274,6 +1274,7 @@ internal fun TaskCommentsModalSheet(
     threads: List<CommentThread>,
     hideSendFooter: Boolean,
     targetSessions: List<SessionSummary>,
+    commentTarget: TaskCommentTarget?,
     agents: List<AgentStatus>,
     onThreadsChanged: (List<CommentThread>) -> Unit,
     onToast: (String) -> Unit,
@@ -1286,16 +1287,14 @@ internal fun TaskCommentsModalSheet(
     var replyDraft by remember { mutableStateOf("") }
     var replyingToId by remember { mutableStateOf<String?>(null) }
     var showResolved by remember { mutableStateOf(false) }
-    var selectedSessionId by remember(targetSessions) { mutableStateOf(targetSessions.firstOrNull()?.id) }
-    var pickerExpanded by remember { mutableStateOf(false) }
+    var pickerExpanded by remember(host, document.artifactId) { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
 
     val openThreads = remember(threads) { threads.filter { !it.isResolved } }
     val resolvedThreads = remember(threads) { threads.filter { it.isResolved } }
     val pendingThreads = remember(openThreads) { openThreads.filter { it.isPending } }
-    val targetSession = remember(selectedSessionId, targetSessions) {
-        targetSessions.firstOrNull { it.id == selectedSessionId } ?: targetSessions.firstOrNull()
-    }
+    val targetSession = commentTarget?.resolve(targetSessions)
+    val canChoose = targetSessions.isNotEmpty() && (targetSession == null || targetSessions.size > 1)
 
     suspend fun refreshComments() {
         runCatching { host.client.artifactComments(document.artifactId) }
@@ -1478,7 +1477,7 @@ internal fun TaskCommentsModalSheet(
         }
 
         // Send-to footer: strictly HIDDEN while document is under review (`hideSendFooter == true`)
-        if (!hideSendFooter && pendingThreads.isNotEmpty() && targetSession != null) {
+        if (!hideSendFooter && pendingThreads.isNotEmpty()) {
             HorizontalDivider(thickness = 0.5.dp, color = colors.line)
             Column(
                 modifier = Modifier
@@ -1504,27 +1503,30 @@ internal fun TaskCommentsModalSheet(
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(colors.subtle)
                                 .border(0.5.dp, colors.line, RoundedCornerShape(12.dp))
-                                .clickable(enabled = targetSessions.size > 1) { pickerExpanded = true }
+                                .clickable(enabled = canChoose && !busy) { pickerExpanded = true }
                                 .padding(horizontal = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            AgentMark(agentId = targetSession.agentId, size = 16.dp)
+                            if (targetSession != null) AgentMark(agentId = targetSession.agentId, size = 16.dp)
                             Text(
-                                text = targetSession.title?.takeIf { it.isNotBlank() }
-                                    ?: YuyuStrings.t("New session"),
+                                text = when {
+                                    targetSessions.isEmpty() -> YuyuStrings.t("No sessions yet")
+                                    targetSession == null -> YuyuStrings.t("Select a session")
+                                    else -> targetSession.title?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("New session")
+                                },
                                 style = YuyuType.body.copy(fontWeight = FontWeight.Medium),
                                 color = colors.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
-                            if (targetSessions.size > 1) {
+                            if (canChoose) {
                                 YuyuIconView(icon = YuyuIcon.UpDown, size = 13.dp, tint = colors.faint)
                             }
                         }
                         DropdownMenu(
-                            expanded = pickerExpanded,
+                            expanded = pickerExpanded && canChoose,
                             onDismissRequest = { pickerExpanded = false },
                             modifier = Modifier.background(colors.card),
                         ) {
@@ -1541,7 +1543,7 @@ internal fun TaskCommentsModalSheet(
                                         )
                                     },
                                     onClick = {
-                                        selectedSessionId = candidate.id
+                                        commentTarget?.sessionId = candidate.id
                                         pickerExpanded = false
                                     },
                                 )
@@ -1553,9 +1555,13 @@ internal fun TaskCommentsModalSheet(
                         text = YuyuStrings.t("Send"),
                         icon = YuyuIcon.Send,
                         style = YuyuButtonStyle.Primary,
-                        enabled = !busy && host.isOnline,
+                        enabled = !busy && host.isOnline && targetSession != null,
                         onClick = {
-                            if (busy) return@YuyuButton
+                            if (busy || targetSession == null) return@YuyuButton
+                            if (commentTarget?.canSend(targetSession, host.state.value.sessions) != true) {
+                                onToast(YuyuStrings.t("Select a session"))
+                                return@YuyuButton
+                            }
                             busy = true
                             scope.launch {
                                 runCatching {

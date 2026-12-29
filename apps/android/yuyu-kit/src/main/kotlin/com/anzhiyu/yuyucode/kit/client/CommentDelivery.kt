@@ -1,12 +1,16 @@
 package com.anzhiyu.yuyucode.kit.client
 
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.ArtifactComment
 import com.anzhiyu.yuyucode.kit.model.ArtifactComments
 import com.anzhiyu.yuyucode.kit.model.CommentThread
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -16,52 +20,52 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-/** The task and artifact sheets share one delivery record per computer, document and session. */
+/** The task and artifact sheets share a document's receipts even after changing the target session. */
 class CommentDelivery internal constructor(
     private val client: HostClient,
     private val scope: CoroutineScope,
     private val wait: suspend (Long) -> Unit,
+    private val store: CommentDeliveryStore?,
 ) {
-    private class Document {
+    private inner class Document(val id: String) {
         val sending = Mutex()
         val writing = Mutex()
-        val targets = mutableMapOf<String, Target>()
-    }
+        @Volatile var batches = emptyList<CommentBatch>()
 
-    private class Target {
-        val delivered = mutableMapOf<String, CommentThread>()
-        @Volatile var waiting: Attempt? = null
+        suspend fun load() {
+            batches = store?.load(id) ?: batches
+        }
 
-        fun received(threads: List<CommentThread>) {
-            waiting = null
-            for (thread in threads) {
-                val previous = delivered[thread.id]
-                if (previous == null || !previous.comments.containsAll(thread.comments)) delivered[thread.id] = thread
-            }
+        suspend fun save(next: List<CommentBatch>) {
+            store?.save(id, next)
+            batches = next
+        }
+
+        suspend fun received(batch: CommentBatch) {
+            save(batches.map { if (it == batch) it.copy(received = true) else it })
         }
     }
 
-    private class Attempt(val send: PendingSend, val threads: List<CommentThread>, val error: Throwable)
     private val documents = ConcurrentHashMap<String, Document>()
 
     suspend fun reply(id: String, threadId: String, body: String): CommentThread =
-        documents.getOrPut(id) { Document() }.writing.withLock { client.reply(id, threadId, body) }
+        documents.getOrPut(id) { Document(id) }.writing.withLock { client.reply(id, threadId, body) }
 
     // Delivery needs a complete read. A partial preview is not a receipt.
     private suspend fun read(id: String): Map<String, CommentThread> =
         client.call<List<CommentThread>>("artifacts.comments", buildJsonObject { put("id", id) }).associateBy { it.id }
 
-    // Only a definitive miss permits replacing the request with a different set of comments.
-    private suspend fun receipt(session: String, requestId: String): Boolean? {
+    // Only an explicit miss permits retrying. A pending, missing or unreadable result is not a miss.
+    private suspend fun receipt(send: PendingSend): Boolean {
         val result = client.request("sessions.checkSend", buildJsonObject {
-            put("scope", session)
-            put("requestId", requestId)
-        }) as? JsonObject ?: return null
-        if ("pending" in result && result["pending"] != JsonPrimitive(false)) return null
+            put("scope", send.scope)
+            put("requestId", send.requestId)
+        }) as? JsonObject ?: throw UnconfirmedComments()
+        if ("pending" in result && result["pending"] != JsonPrimitive(false)) throw UnconfirmedComments()
         return when (result["sent"]) {
             JsonPrimitive(true) -> true
             JsonPrimitive(false) -> false
-            else -> null
+            else -> throw UnconfirmedComments()
         }
     }
 
@@ -73,63 +77,78 @@ class CommentDelivery internal constructor(
         session: String,
         onConfirmed: suspend () -> Unit = {},
     ): Boolean {
-        val document = documents.getOrPut(id) { Document() }
+        val document = documents.getOrPut(id) { Document(id) }
         return document.sending.withLock {
-            val target = document.targets.getOrPut(session) { Target() }
-            try {
-                val before = target.waiting
-                val received = if (before == null) null else {
-                    try {
-                        receipt(session, before.send.requestId)
-                    } catch (error: HostRpcException) {
-                        if (error.code != "unknown_method") throw error
-                        null
+            document.load()
+            val ids = shown.mapTo(mutableSetOf()) { it.id }
+            val missed = mutableListOf<CommentBatch>()
+            for (batch in document.batches) {
+                if (batch.received || batch.threads.none { it.id in ids }) continue
+                val received = try {
+                    receipt(batch.send)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    throw UnconfirmedComments()
+                }
+                if (received) document.received(batch) else missed.add(batch)
+            }
+
+            val current = read(id)
+            val selected = shown.distinctBy { it.id }.mapNotNull { thread ->
+                current[thread.id]?.let { thread.selection(it) }
+            }
+            val delivered = document.batches.filter { it.received }.flatMap { it.threads }.groupBy { it.id }
+            val outgoing = selected.mapNotNull { it.newText(current.getValue(it.id), delivered[it.id].orEmpty()) }
+            if (outgoing.isNotEmpty()) {
+                val identity = PendingSend.fingerprint(listOf(
+                    ArtifactComments.sent(id, title, version, outgoing),
+                    ModelJson.encodeToString(outgoing.map { it.comments }),
+                ))
+                val previous = missed.firstOrNull { it.send.scope == session && it.send.message == identity }
+                val pending = PendingSend.next(previous?.send, session, identity)
+                val batch = CommentBatch(pending, outgoing.map { thread ->
+                    // A legacy mark covers the whole thread, including any previously queued prefix.
+                    if (thread.indexed) thread.snapshot() else selected.first { it.id == thread.id }.snapshot()
+                })
+                val prompt = ArtifactComments.prompt(id, title, version, outgoing)
+                // Flush before queueing. A process killed while awaiting the RPC can now check this ID.
+                document.save(document.batches - missed.toSet() + batch)
+                currentCoroutineContext().ensureActive()
+                try {
+                    client.queue(session, listOf(UserContent.Text(prompt)), requestId = pending.requestId)
+                } catch (error: Throwable) {
+                    if (previous == null && error is HostRpcException && !PendingSend.mayHaveArrived(error)) {
+                        document.save(document.batches - batch)
+                    } else {
+                        confirm(document, batch, onConfirmed)
                     }
+                    throw error
                 }
-                if (before != null && received == true) target.received(before.threads)
-                val current = read(id)
-                val selected = shown.distinctBy { it.id }.mapNotNull { thread ->
-                    val live = current[thread.id] ?: return@mapNotNull null
-                    thread.selection(live)
+                document.received(batch)
+            } else if (missed.isNotEmpty()) {
+                document.save(document.batches - missed.toSet())
+            }
+            val sentToSelection = document.batches.any {
+                it.received && it.send.scope == session && it.threads.any { thread -> thread.id in ids }
+            }
+            mark(document, ids)
+            selected.isNotEmpty() && sentToSelection
+        }
+    }
+
+    private fun confirm(document: Document, batch: CommentBatch, onConfirmed: suspend () -> Unit) {
+        scope.launch {
+            val received = batch.send.confirmVia({ batch in document.batches }, wait) { receipt(batch.send) }
+            if (!received) return@launch
+            document.sending.withLock {
+                runCatching {
+                    document.load()
+                    if (batch !in document.batches) return@withLock
+                    document.received(batch)
+                    mark(document, batch.threads.mapTo(mutableSetOf()) { it.id })
+                    onConfirmed()
                 }
-                if (selected.isEmpty()) return@withLock false
-                val outgoing = selected.mapNotNull { it.newText(target.delivered[it.id]) }
-                if (outgoing.isNotEmpty()) {
-                    val identity = PendingSend.fingerprint(listOf(
-                        ArtifactComments.sent(id, title, version, outgoing),
-                        ModelJson.encodeToString(outgoing.map { it.comments }),
-                    ))
-                    if (received == false && before?.send?.message != identity) target.waiting = null
-                    val prior = target.waiting
-                    if (prior != null && prior.send.message != identity) throw prior.error
-                    val pending = PendingSend.next(prior?.send, session, identity)
-                    val prompt = ArtifactComments.prompt(id, title, version, outgoing)
-                    try {
-                        client.queue(session, listOf(UserContent.Text(prompt)), requestId = pending.requestId)
-                    } catch (error: Throwable) {
-                        if (prior == null) pending.failed(error)?.let { failed ->
-                            val attempt = Attempt(failed, selected, error)
-                            target.waiting = attempt
-                            scope.launch {
-                                if (!failed.confirm(client, { target.waiting === attempt }, wait)) return@launch
-                                document.sending.withLock {
-                                    if (target.waiting !== attempt) return@launch
-                                    target.received(selected)
-                                    runCatching {
-                                        mark(id, document, session, target, selected)
-                                        onConfirmed()
-                                    }
-                                }
-                            }
-                        }
-                        throw error
-                    }
-                    target.received(selected)
-                }
-                mark(id, document, session, target, selected)
-                true
-            } finally {
-                if (target.delivered.isEmpty() && target.waiting == null) document.targets.remove(session)
             }
         }
     }
@@ -147,43 +166,66 @@ class CommentDelivery internal constructor(
         return if (remaining.isEmpty()) null else copy(comments = remaining)
     }
 
-    private fun CommentThread.newText(previous: CommentThread?): CommentThread? {
-        if (this == previous) return null
-        val pending = drafts
-        // Reopening a thread without adding a draft explicitly sends its history again.
-        if (pending.isEmpty()) return this
-        val already = previous?.drafts.orEmpty()
-        val added = when {
-            indexed -> pending - already.toSet()
-            already.take(pending.size) == pending -> return null
-            pending.take(already.size) == already -> pending.drop(already.size)
-            else -> pending
+    private fun fingerprint(rows: List<ArtifactComment>): String =
+        PendingSend.fingerprint(listOf(ModelJson.encodeToString(rows.map { it.copy(n = null) })))
+
+    private fun CommentThread.snapshot(): SentThread {
+        if (!indexed) return SentThread(id, emptyList(), userComments.size, fingerprint(userComments))
+        val refs = drafts.map { SentComment(checkNotNull(it.n), it.createdAt) }
+        return SentThread(id, refs, history = if (refs.isEmpty()) fingerprint(comments) else null)
+    }
+
+    private fun CommentThread.coveredBy(earlier: List<SentThread>): Set<ArtifactComment> {
+        val numbered = earlier.flatMapTo(mutableSetOf()) { it.comments }
+        val covered = drafts.filterTo(mutableSetOf()) { comment ->
+            comment.n?.let { SentComment(it, comment.createdAt) in numbered } == true
         }
+        // A new host may have assigned numbers since an older host accepted the prefix.
+        for (sent in earlier) {
+            if (sent.legacyFingerprint == null) continue
+            val prefix = userComments.take(sent.legacyCount)
+            if (fingerprint(prefix) == sent.legacyFingerprint) covered.addAll(prefix.filter { it.sentAt == null })
+        }
+        return covered
+    }
+
+    private fun CommentThread.newText(live: CommentThread, earlier: List<SentThread>): CommentThread? {
+        if (earlier.isEmpty()) return this
+        if (drafts.isEmpty()) return takeUnless { snapshot() in earlier }
+        // A shorter selection may be contained in a longer, already delivered legacy prefix.
+        val added = drafts - live.coveredBy(earlier)
         return if (added.isEmpty()) null else copy(comments = added)
     }
 
-    private suspend fun mark(
-        id: String,
-        document: Document,
-        session: String,
-        target: Target,
-        selected: List<CommentThread>,
-    ) = document.writing.withLock {
-        val latest = read(id)
-        val ready = selected.mapNotNull { target.delivered[it.id] }.mapNotNull { thread ->
-            val live = latest[thread.id]
-            when {
-                live == null || !live.isPending -> {
-                    target.delivered.remove(thread.id)
-                    null
+    private suspend fun mark(document: Document, ids: Set<String>) = document.writing.withLock {
+        val delivered = document.batches.filter { it.received && it.threads.any { thread -> thread.id in ids } }
+        if (delivered.isEmpty()) return@withLock
+        val latest = read(document.id)
+        for ((session, batches) in delivered.groupBy { it.send.scope }) {
+            val done = mutableSetOf<String>()
+            val ready = batches.flatMap { it.threads }.groupBy { it.id }.mapNotNull { (id, scopes) ->
+                val live = latest[id]
+                if (live == null || !live.isPending) {
+                    done.add(id)
+                    return@mapNotNull null
                 }
-                !thread.indexed -> thread.takeIf { !live.indexed && live.userComments == thread.userComments }
-                else -> thread.selection(live)
+                val exact = live.snapshot() in scopes
+                if (!live.indexed && !exact) return@mapNotNull null
+                done.add(id)
+                if (exact) return@mapNotNull live
+                // Only mark references still pending, never a reply added after queueing.
+                val covered = live.coveredBy(scopes)
+                val remaining = live.drafts.filter { it in covered }
+                if (remaining.isEmpty()) null else live.copy(comments = remaining)
             }
-        }
-        if (ready.isNotEmpty()) {
-            client.markSent(id, ready, session)
-            for (thread in ready) target.delivered.remove(thread.id)
+            if (ready.isNotEmpty()) client.markSent(document.id, ready, session)
+            if (done.isNotEmpty()) {
+                document.save(document.batches.mapNotNull { batch ->
+                    if (batch !in batches) return@mapNotNull batch
+                    val left = batch.threads.filterNot { it.id in done }
+                    if (left.isEmpty()) null else batch.copy(threads = left)
+                })
+            }
         }
     }
 }

@@ -111,6 +111,9 @@ import com.anzhiyu.yuyucode.kit.client.downloadUpdate
 import com.anzhiyu.yuyucode.kit.client.exportBot
 import com.anzhiyu.yuyucode.kit.client.gitStatus as rpcGitStatus
 import com.anzhiyu.yuyucode.kit.client.gitUnwatch as rpcGitUnwatch
+import com.anzhiyu.yuyucode.kit.client.CommentDeliveryStore
+import com.anzhiyu.yuyucode.kit.client.CommentStorageFailure
+import com.anzhiyu.yuyucode.kit.client.UnconfirmedComments
 import com.anzhiyu.yuyucode.kit.client.PendingSend
 import com.anzhiyu.yuyucode.kit.client.SendOnce
 import com.anzhiyu.yuyucode.kit.client.handoffToBot
@@ -1232,7 +1235,16 @@ class HostModel(
         get() = scope.coroutineContext[Job]
     val botScreens = BotScreens(client, scope)
     /** Sends from places that keep no draft, each message once. */
-    val sendOnce = SendOnce(client, scope)
+    val sendOnce = SendOnce(
+        client, scope,
+        commentStore = drafts?.takeIf { remote != null || deviceIdOverride != null }?.let {
+            CommentDeliveryStore(
+                it.folder, id, knownHost.accountId,
+                isCurrent = ::canSaveCommentReceipts,
+                deviceId = { ownDeviceId },
+            )
+        },
+    )
     val deviceListWatcher = MobileDeviceListWatcher(devices, scope)
     val sessionWatches = SessionWatchCoordinator(client, scope)
     private val hostCache = HostCache()
@@ -1370,6 +1382,9 @@ class HostModel(
     )
 
     private var savesDrafts = true
+    private fun canSaveCommentReceipts(): Boolean =
+        scope.isActive && savesDrafts && (app == null || app?.hostById(id) === this)
+
     private val workflowNotes = HashMap<String, WorkflowNote>()
     private val _stoppingWorkflows = MutableStateFlow<Set<String>>(emptySet())
     /** Workflows asked to stop whose answer has not come. */
@@ -6635,6 +6650,10 @@ class HostModel(
 
     /** What to say of a failed send that keeps no draft; nothing of one the app gave up itself. */
     fun sendFailureWords(error: Throwable): String? = when {
+        error is UnconfirmedComments ->
+            YuyuStrings.t("The computer hasn’t confirmed these comments. Check the original session before trying again.")
+        error is CommentStorageFailure ->
+            YuyuStrings.t("Couldn’t access the comment delivery record. Try again later.")
         error is CancellationException -> null
         PendingSend.mayHaveArrived(error) ->
             YuyuStrings.tf("%@ didn't answer, so the message may have arrived.", state.value.name)

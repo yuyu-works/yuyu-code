@@ -228,6 +228,15 @@ function brandTable(source) {
   )
   const overrides = [
     [
+      'The computer hasn’t confirmed these comments. Check the original session before trying again.',
+      '电脑还没确认收到这些批注，请先查看原会话再重试。',
+    ],
+    [
+      'Couldn’t access the comment delivery record. Try again later.',
+      '没能读写批注发送记录，请稍后重试。',
+    ],
+    ['The computer hasn’t replied. The link didn’t open.', '电脑还没回话，链接没打开'],
+    [
       'This removes all imported history on %@ for this agent and other instances sharing its logs, then reads the logs again. Entries missing from the logs cannot be recovered.',
       '将清除 %@ 上这个智能体和共用这份日志的其他实例在所有日期的已导入记录，再重新读取日志。原始日志中已不存在的记录无法恢复。',
     ],

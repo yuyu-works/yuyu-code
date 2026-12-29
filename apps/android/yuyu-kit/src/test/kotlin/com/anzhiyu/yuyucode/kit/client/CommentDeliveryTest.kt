@@ -1,9 +1,13 @@
 package com.anzhiyu.yuyucode.kit.client
 
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.model.CommentThread
 import com.anzhiyu.yuyucode.kit.model.ModelJson
+import java.io.File
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonNull
@@ -17,8 +21,15 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 
 class CommentDeliveryTest {
+    @TempDir lateinit var folder: File
+
+    // The prior process cannot run a background confirmation on the new process's channel.
+    private fun open(device: String = "phone", host: String = "computer", account: String = "account") =
+        SendOnce(client, CoroutineScope(Job().apply { cancel() }), CommentDeliveryStore(folder, host, account) { device })
+
     private val first = """{"author":{"person":"a"},"n":4,"createdAt":12,"body":"first"}"""
     private val later = """{"author":{"person":"a"},"n":8,"createdAt":14,"body":"later"}"""
     private val old = """{"author":{"person":"a"},"n":0,"createdAt":1,"sentAt":2,"body":"old text"}"""
@@ -230,6 +241,10 @@ class CommentDeliveryTest {
         val once = SendOnce(client, backgroundScope)
         channel.fail("sessions.queue", "timeout")
         assertTrue(runCatching { once.post() }.isFailure)
+        // yuyu: An unknown result needs another check, not another queue call.
+        assertTrue(runCatching { once.post() }.exceptionOrNull() is UnconfirmedComments)
+        assertEquals(1, queues.size)
+        channel.respondJson("sessions.checkSend", """{"sent":false}""")
         channel.handle("sessions.queue") {
             channel.respondJson("artifacts.comments", """{"unavailable":true}""")
             JsonNull
@@ -238,6 +253,17 @@ class CommentDeliveryTest {
         assertEquals(2, queues.size)
         assertEquals(1, queues.map { it.str("requestId") }.toSet().size)
         assertTrue(marks.isEmpty())
+    }
+
+    @Test
+    fun `a malformed background receipt cannot mark an unconfirmed send`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        channel.fail("sessions.queue", "timeout")
+        channel.respondJson("sessions.checkSend", """{"sent":"true"}""")
+        assertTrue(runCatching { once.post() }.isFailure)
+        testScheduler.runCurrent()
+        assertTrue(marks.isEmpty())
+        assertEquals(1, queues.size)
     }
 
     @Test
@@ -265,7 +291,6 @@ class CommentDeliveryTest {
 
     @Test
     fun `a new sender checks the original queue after a restart even if the target changed`() = runTest {
-        fun open() = SendOnce(client, backgroundScope)
         channel.fail("sessions.queue", "timeout")
         assertTrue(runCatching { open().post() }.isFailure)
         val requestId = queues.single().str("requestId")
@@ -277,5 +302,70 @@ class CommentDeliveryTest {
         assertEquals(requestId, check.params.str("requestId"))
         assertEquals("s", check.params.str("scope"))
         assertEquals("s", marks.single().str("sessionId"))
+    }
+
+    @Test
+    fun `reservations are durable before queueing and uncertain replies only prompt a check`() = runTest {
+        channel.handle("sessions.queue") { params ->
+            val record = folder.walkTopDown().single { it.extension == "comments" }.readText()
+            assertTrue(record.contains(params.str("requestId")!!))
+            assertFalse(record.contains("first") || record.contains("index.html"))
+            throw HostRpcException("timeout", "timeout")
+        }
+        assertTrue(runCatching { open().post() }.exceptionOrNull() is HostRpcException)
+        channel.respondOk("sessions.queue")
+        for (result in listOf("""{"pending":true,"sent":false}""", "{}", """{"sent":"true"}""")) {
+            channel.respondJson("sessions.checkSend", result)
+            assertTrue(runCatching { open().post() }.exceptionOrNull() is UnconfirmedComments)
+            assertEquals(1, queues.size)
+            assertTrue(marks.isEmpty())
+        }
+        channel.respondJson("sessions.checkSend", """{"sent":false}""")
+        open().post()
+        assertEquals(2, queues.size)
+        assertEquals(1, queues.map { it.str("requestId") }.toSet().size)
+        assertEquals(1, marks.size)
+        assertTrue(folder.walkTopDown().none { it.isFile })
+    }
+
+    @Test
+    fun `a confirmed queue survives a failed mark and never moves an earlier draft to a new session`() = runTest {
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { open().post() }.isFailure)
+        channel.respondOk("artifacts.markSent")
+        live = thread(first, later)
+        open().comments.send("doc", "Page", 1, listOf(live), "other")
+        assertEquals(2, queues.size)
+        assertFalse(queues.last().text().contains("first"))
+        assertTrue(queues.last().text().contains("later"))
+        assertEquals(listOf("s", "s", "other"), marks.map { it.str("sessionId") })
+        assertEquals(listOf(4, 4, 8), marks.map {
+            it.getValue("sentComments").jsonArray.single().jsonObject.getValue("comments")
+                .jsonArray.single().jsonObject.getValue("n").toString().toInt()
+        })
+        assertTrue(folder.walkTopDown().none { it.isFile })
+    }
+
+    @Test
+    fun `other devices accounts and hosts never claim an earlier receipt`() = runTest {
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { open().post() }.isFailure)
+        channel.respondOk("artifacts.markSent")
+        open(device = "other").post()
+        open(account = "other").post()
+        open(host = "other").post()
+        assertEquals(4, queues.size)
+        open().post()
+        assertEquals(4, queues.size)
+        assertEquals(5, marks.size)
+    }
+
+    @Test
+    fun `an unreadable reservation blocks a new send`() = runTest {
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { open().post() }.isFailure)
+        folder.walkTopDown().single { it.extension == "comments" }.writeText("broken")
+        assertTrue(runCatching { open().post() }.exceptionOrNull() is CommentStorageFailure)
+        assertEquals(1, queues.size)
     }
 }
