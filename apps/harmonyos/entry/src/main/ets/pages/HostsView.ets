@@ -65,6 +65,7 @@ import { ConnectionMark } from '../components/ConnectionMark';
 import { FleetUpdateBanner, FleetUpdateSheet } from '../components/FleetUpdateSheet';
 import { HostMarkTile, platformDisplayName } from '../components/HostIcon';
 import { HostLoadLine } from '../components/HostLoadParts';
+import { yuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { pairingText } from '../yuyu/YuyuPairingText';
 import { DamagedPairingsCard } from '../components/DamagedPairingsCard';
@@ -804,7 +805,8 @@ export struct HostsView {
       connecting: copy.connecting,
       reconnecting: copy.reconnecting,
       offline: this.strings.connectionOffline,
-      unreachable: host.connectionReason === 'account_unreachable'
+      unreachable: host.connectionReason === 'company_relay' ? yuyuInstanceCopy(this.strings.language).ownRelayDenied :
+        host.connectionReason === 'account_unreachable'
         ? accountUnreachableText(this.strings.language) : this.strings.connStatusUnreachable,
       removed: copy.removed,
       updateClient: copy.updateClient,
@@ -1574,6 +1576,8 @@ export struct HostsView {
           return copy.updateHost;
         case 'other_account':
           return copy.otherAccount;
+        case 'company_relay':
+          return yuyuInstanceCopy(this.strings.language).ownRelayDenied;
         case 'account_unreachable':
           return accountUnreachableText(this.strings.language);
         default:

@@ -72,10 +72,15 @@ export interface InstanceDiscoveryDocument {
   receiptKeys: string[];
 }
 
-export interface SavedInstanceRecord {
-  id: string;
-  instanceId: string;
+/** A local directory can be retired without changing the identity the server presents. */
+interface InstanceAddress {
   origin: string;
+  instanceId: string;
+  storageGeneration?: string;
+}
+
+export interface SavedInstanceRecord extends InstanceAddress {
+  id: string;
   name: string;
   mode: InstanceMode;
   egress: InstanceEgress;
@@ -100,6 +105,8 @@ export interface InstanceRegistrySnapshot {
   instances: SavedInstanceRecord[];
   pendingRemovals?: string[];
   removalInstallations?: Record<string, string>;
+  storageGeneration?: string;
+  retiredAddresses?: InstanceAddress[];
 }
 
 export type OriginParseError =
@@ -201,6 +208,8 @@ interface SerializedInstanceRegistry {
   instances: SavedInstanceRecord[];
   pendingRemovals?: string[];
   removalInstallations?: Record<string, string>;
+  storageGeneration?: string;
+  retiredAddresses?: InstanceAddress[];
 }
 
 export interface InstanceSwitchTransition {
@@ -997,7 +1006,12 @@ export function storageScopeKeyForInstance(instance: SavedInstanceRecord): strin
   if (instance.id === OFFICIAL_INSTANCE_ID && instance.mode === 'hosted' && instance.origin === OFFICIAL_INSTANCE_ORIGIN) {
     return OFFICIAL_INSTANCE_ID;
   }
-  return computeInstanceScopeKey(instance.origin, instance.instanceId);
+  return addressScope(instance);
+}
+
+function addressScope(address: InstanceAddress, generation: string = address.storageGeneration ?? ''): string {
+  const suffix = generation ? '\u0000' + generation : '';
+  return computeInstanceScopeKey(address.origin, address.instanceId + suffix);
 }
 
 export function computeInstanceScopeKey(origin: string, instanceId: string): string {
@@ -1108,7 +1122,7 @@ function cloneCertificate(c: TrustedCertificateRecord | null): TrustedCertificat
 }
 
 export function cloneInstanceRecord(r: SavedInstanceRecord): SavedInstanceRecord {
-  return {
+  const copy: SavedInstanceRecord = {
     id: r.id,
     instanceId: r.instanceId,
     origin: r.origin,
@@ -1128,6 +1142,8 @@ export function cloneInstanceRecord(r: SavedInstanceRecord): SavedInstanceRecord
     addedAtMs: r.addedAtMs,
     lastCheckedAtMs: r.lastCheckedAtMs,
   };
+  if (r.storageGeneration) copy.storageGeneration = r.storageGeneration;
+  return copy;
 }
 
 /**
@@ -1136,6 +1152,8 @@ export function cloneInstanceRecord(r: SavedInstanceRecord): SavedInstanceRecord
  */
 export class InstanceRegistry {
   private instances: SavedInstanceRecord[] = [createOfficialInstanceRecord()];
+  private storageGeneration?: string;
+  private retiredAddresses: InstanceAddress[] = [];
   private readonly removed = new Set<string>();
   private readonly removalOwners = new Map<string, string>();
   private activeId: string = OFFICIAL_INSTANCE_ID;
@@ -1158,6 +1176,24 @@ export class InstanceRegistry {
     this.recoveryPending = true;
   }
 
+  hasStorageGeneration(generation: string): boolean {
+    return (this.storageGeneration ?? '') === generation;
+  }
+
+  /** A copy can identify pending cleanup and old directories, never a sign-in or a trusted certificate. */
+  isolateForRepair(generation: string): void {
+    for (const item of this.instances) {
+      if (item.mode !== 'self-hosted') continue;
+      this.retiredAddresses.push({
+        origin: item.origin, instanceId: item.instanceId, storageGeneration: item.storageGeneration,
+      });
+    }
+    this.instances = [createOfficialInstanceRecord()];
+    this.activeId = OFFICIAL_INSTANCE_ID;
+    this.storageGeneration = generation;
+    this.enterRecovery();
+  }
+
   private storedActiveId(): string {
     return this.recoveryPending ? RECOVERY_INSTANCE_ID : this.activeId;
   }
@@ -1174,14 +1210,18 @@ export class InstanceRegistry {
       instances: list,
       pendingRemovals: this.pendingRemovals(),
       removalInstallations: this.removalInstallations(),
+      storageGeneration: this.storageGeneration,
+      retiredAddresses: this.retiredAddresses.slice(),
     };
   }
 
   /** Only an explicit removal can authorize cleanup. A hidden server still owns its files. */
   pendingRemovals(record?: SavedInstanceRecord): string[] {
     if (record === undefined) return Array.from(this.removed);
+    // A freshly probed address has no local generation until the registry accepts it.
+    const directory = addressScope(record, this.storageGeneration);
     return Array.from(this.removed).filter((scope: string): boolean =>
-      scope === record.id || this.removalOwners.get(scope) === record.instanceId);
+      scope === record.id || scope === directory || this.removalOwners.get(scope) === record.instanceId);
   }
 
   private removalInstallations(): Record<string, string> {
@@ -1294,8 +1334,18 @@ export class InstanceRegistry {
   installationScopes(id: string): string[] {
     const target = this.findById(id);
     if (target === null || target.mode !== 'self-hosted') return [];
-    return this.instances.filter((item: SavedInstanceRecord): boolean =>
-      item.mode === 'self-hosted' && item.instanceId === target.instanceId).map(storageScopeKeyForInstance);
+    const scopes = new Set<string>();
+    const addresses: InstanceAddress[] = this.retiredAddresses.slice();
+    for (const item of this.instances) {
+      if (item.mode === 'self-hosted') addresses.push(item);
+    }
+    for (const address of addresses) {
+      if (address.instanceId !== target.instanceId) continue;
+      // An explicit removal covers both a pre-repair directory and its isolated replacement.
+      scopes.add(computeInstanceScopeKey(address.origin, address.instanceId));
+      scopes.add(addressScope(address));
+    }
+    return Array.from(scopes);
   }
 
   canRemove(id: string): boolean {
@@ -1336,6 +1386,7 @@ export class InstanceRegistry {
         return { ok: false, error: 'instance_id_changed' };
       }
       const updated = cloneInstanceRecord(record);
+      updated.storageGeneration = this.storageGeneration;
       updated.addedAtMs = existing.addedAtMs;
       this.instances[existingByOriginIdx] = updated;
       return { ok: true, record: cloneInstanceRecord(updated), replacedExisting: true };
@@ -1344,6 +1395,7 @@ export class InstanceRegistry {
       return { ok: false, error: 'limit_reached' };
     }
     const added = cloneInstanceRecord(record);
+    added.storageGeneration = this.storageGeneration;
     this.instances.push(added);
     return { ok: true, record: cloneInstanceRecord(added), replacedExisting: false };
   }
@@ -1414,6 +1466,8 @@ export class InstanceRegistry {
       }
     }
     this.instances = nextList;
+    this.retiredAddresses = this.retiredAddresses.filter((item: InstanceAddress): boolean =>
+      item.instanceId !== target.instanceId);
     for (const scope of scopes) {
       this.removed.add(scope);
       this.removalOwners.set(scope, target.instanceId);
@@ -1481,6 +1535,8 @@ export class InstanceRegistry {
     };
     if (this.removed.size > 0) payload.pendingRemovals = this.pendingRemovals();
     if (this.removalOwners.size > 0) payload.removalInstallations = this.removalInstallations();
+    if (this.storageGeneration) payload.storageGeneration = this.storageGeneration;
+    if (this.retiredAddresses.length > 0) payload.retiredAddresses = this.retiredAddresses;
     return JSON.stringify(payload);
   }
 
@@ -1520,6 +1576,12 @@ export class InstanceRegistry {
       return { ok: false, error: 'corrupted_records', lostActiveId: '' };
     }
     const rawActive = typeof parsed['activeId'] === 'string' ? (parsed['activeId'] as string).trim() : '';
+    const generation = parsed['storageGeneration'] as string | undefined;
+    const retired = parsed['retiredAddresses'] as InstanceAddress[] | undefined;
+    if ((generation !== undefined && (typeof generation !== 'string' || !/^[0-9a-f]{24}$/.test(generation))) ||
+      (retired !== undefined && (!generation || !Array.isArray(retired) || !retired.every(validRetiredAddress)))) {
+      return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
+    }
     const rawManaged = typeof parsed['managedInstanceId'] === 'string'
       ? (parsed['managedInstanceId'] as string).trim() : null;
     const rawManagedOrigin = typeof parsed['managedOrigin'] === 'string'
@@ -1539,6 +1601,11 @@ export class InstanceRegistry {
       if (rec.id === OFFICIAL_INSTANCE_ID) {
         continue;
       }
+      if (asObj(listRaw[i] as Object)?.['storageGeneration'] !== generation) {
+        return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
+      }
+      if (generation) rec.storageGeneration = generation;
+      savedIds.add(addressScope(rec));
       if (!validCompanies.some((item: SavedInstanceRecord): boolean => item.id === rec.id || item.origin === rec.origin)) {
         validCompanies.push(rec);
       }
@@ -1606,6 +1673,8 @@ export class InstanceRegistry {
       instances: loaded,
       pendingRemovals: unreadable ? [] : pending,
       removalInstallations: owners,
+      storageGeneration: generation,
+      retiredAddresses: retired,
     });
 
     if (unreadable) return { ok: false, error: 'corrupted_records', lostActiveId: rawActive };
@@ -1630,6 +1699,8 @@ export class InstanceRegistry {
       }
     }
     this.instances = next;
+    this.storageGeneration = snap.storageGeneration;
+    this.retiredAddresses = snap.retiredAddresses?.slice() ?? [];
     this.removed.clear();
     this.removalOwners.clear();
     for (const scope of snap.pendingRemovals ?? []) {
@@ -1669,6 +1740,14 @@ export class InstanceRegistry {
       this.recoveryPending = true;
     }
   }
+}
+
+function validRetiredAddress(item: InstanceAddress): boolean {
+  if (!item || typeof item.origin !== 'string' || typeof item.instanceId !== 'string' ||
+    !UUID_RE.test(item.instanceId)) return false;
+  const parsed = canonicalizeCompanyServerOrigin(item.origin);
+  return parsed.ok && parsed.origin === item.origin && (item.storageGeneration === undefined ||
+    (typeof item.storageGeneration === 'string' && /^[0-9a-f]{24}$/.test(item.storageGeneration)));
 }
 
 function parseStoredCertificate(raw: Object | undefined): TrustedCertificateRecord | null {

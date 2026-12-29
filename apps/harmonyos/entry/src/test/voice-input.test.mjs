@@ -1064,3 +1064,26 @@ test('recording shows elapsed time and the active engine in both languages', asy
   bar.seconds = 9;
   assert.equal(bar.status(), 'Volcengine · 0:09');
 });
+
+test('starting and cancelling a second recording cannot discard earlier interrupted speech', async t => {
+  for (const scope of ['', 'inst_' + 'a'.repeat(24)]) {
+    const saved = [];
+    const toasts = [];
+    const { bar, preview, vault, change } = accountVoiceBar(t, scope, saved, toasts);
+    await settled();
+    preview('first');
+    bar.foreground = false;
+    bar.visibilityChanged();
+    bar.aboutToDisappear();
+    const finish = vault.afterForegroundCheck();
+    change('alice', true);
+    const next = recordingBar(t, { accountVault: vault });
+    await settled();
+    next.bar.cancel();
+    change('bob');
+    finish();
+    await settled();
+    assert.deepEqual(saved, [[kit.newSessionDraftKey(scope || 'official', 'alice'), 'mac/session', 'ab', 'afirstb']]);
+    assert.deepEqual(toasts, []);
+  }
+});

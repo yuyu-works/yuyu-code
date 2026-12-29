@@ -1286,6 +1286,131 @@ function shareReceiver(t, afterCopy = () => {}) {
 
 const removedScope = 'inst_' + 'a'.repeat(24);
 
+for (const broken of ['shared-inbox.json', 'shared-inbox.json.tmp', 'shared-cancellations.json',
+  'shared-cancellations.json.tmp', 'queue', 'claims']) {
+  test('removal can finish after a persistent partial write to ' + broken, async t => {
+    const { restart, switchScope, deps, filesDir, prefs } = inbox(t);
+    const first = restart();
+    const other = 'inst_' + 'b'.repeat(24);
+    const queued = (scope, name) => {
+      const copy = join(deps.stagePath, '123456789abc-' + name);
+      fs.writeFileSync(copy, name);
+      return { id: name, scope, hostId: 'h1', botId: 'bot-a', status: 'waiting_host',
+        fileUris: [pathToFileURL(copy).href] };
+    };
+    const personal = queued('official', 'personal');
+    const company = queued(other, 'other');
+    const old = queued(removedScope, 'removed');
+    await first.writeOfflineShares([personal, company, old]);
+    const { path } = fileShare(first, deps);
+    switchScope(removedScope);
+    incoming(first);
+    const raw = '[{"cut":"original-' + broken;
+    if (broken.startsWith('shared-')) fs.writeFileSync(join(filesDir, broken), raw);
+    else prefs.set(broken, raw);
+    const unknown = join(deps.stagePath, '123456789abc-unidentified');
+    fs.writeFileSync(unknown, 'unknown');
+    let cleared = 0;
+    const remove = disk => disk.purgeInstanceShares(removedScope, async scope => {
+      assert.equal(scope, removedScope);
+      cleared++;
+    });
+    if (!broken.endsWith('.tmp')) await assert.rejects(remove(restart()));
+    await remove(restart());
+    assert.ok(cleared > 0);
+    await remove(restart());
+    const cold = restart();
+    assert.deepEqual(cold.pendingShares(), []);
+    const rows = cold.readOfflineShares();
+    assert.ok(rows);
+    if (broken === 'queue') assert.deepEqual(rows, []);
+    else {
+      assert.deepEqual(rows.map(row => row.id), ['personal', 'other']);
+      if (broken.startsWith('shared-cancellations')) {
+        assert.deepEqual(rows.map(row => row.failure?.kind), ['cancel_failed', 'cancel_failed']);
+      }
+      assert.ok(!cold.stagedShareFileExists(old.fileUris[0]));
+    }
+    // Unknown files cannot be classified as orphans while a reference might be missing.
+    if (!broken.startsWith('shared-cancellations')) assert.equal(fs.readFileSync(unknown, 'utf8'), 'unknown');
+    for (const row of [personal, company]) assert.ok(cold.stagedShareFileExists(row.fileUris[0]));
+    assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+    assert.ok(fs.readdirSync(filesDir, { recursive: true }).some(name => {
+      const file = join(filesDir, name);
+      return fs.statSync(file).isFile() && fs.readFileSync(file, 'utf8') === raw;
+    }), 'original bytes saved separately');
+    switchScope('official');
+    if (!['shared-inbox.json', 'queue', 'claims'].includes(broken)) {
+      assert.equal(cold.pendingShares()[0].payload.id, 'share-one');
+    }
+    const next = { ...personal, id: 'new-share', fileUris: [] };
+    await cold.writeOfflineShares([...rows, next]);
+    assert.equal(restart().readOfflineShares().at(-1).id, next.id);
+  });
+}
+
+test('an interrupted inbox ending inside a UTF-8 character preserves the original bytes', async t => {
+  const { restart, filesDir } = inbox(t);
+  const item = incoming(restart());
+  const partial = Buffer.concat([Buffer.from('[{"note":"'), Buffer.from([0xe4])]);
+  const path = join(filesDir, 'shared-inbox.json.tmp');
+  fs.writeFileSync(path, partial);
+  await restart().purgeInstanceShares(removedScope, async () => {});
+  assert.equal(fs.existsSync(path), false);
+  assert.ok(fs.readdirSync(filesDir).some(name => {
+    const file = join(filesDir, name);
+    return fs.statSync(file).isFile() && fs.readFileSync(file).equals(partial);
+  }));
+  assert.equal(restart().pendingShares()[0].payload.id, item.payload.id);
+});
+
+test('an interrupted inbox replacement keeps the other owner and never reopens a handoff', async t => {
+  const { restart, filesDir, switchScope, deps } = inbox(t);
+  const disk = restart();
+  const { item, path } = fileShare(disk, deps);
+  const other = { ...item, note: 'pending edit' };
+  switchScope(removedScope);
+  const removed = incoming(disk);
+  const main = join(filesDir, 'shared-inbox.json');
+  fs.writeFileSync(main, JSON.stringify([removed]));
+  fs.writeFileSync(main + '.tmp', JSON.stringify([removed, other]));
+  const second = restart();
+  await second.purgeInstanceShares(removedScope, async () => {});
+  switchScope('official');
+  const cold = restart();
+  assert.deepEqual(cold.pendingShares(), []);
+  assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+  assert.deepEqual(JSON.parse(fs.readFileSync(main + '.tmp', 'utf8')), JSON.parse(JSON.stringify([other])));
+  incoming(cold);
+  assert.equal(restart().pendingShares()[0].note, '');
+  assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+});
+
+for (const missing of ['read', 'key']) {
+  test('a transient ' + missing + ' failure is never repaired as a damaged share record', async t => {
+    const { restart, storage, prefs, deps } = inbox(t);
+    const first = restart();
+    const { path } = fileShare(first, deps);
+    await first.writeOfflineShares([{ id: 'personal', scope: 'official', hostId: 'h1', botId: 'bot-a' }]);
+    const saved = new Map(prefs);
+    const { getSync } = storage;
+    const { readTextSync } = deps.fileIo;
+    if (missing === 'read') deps.fileIo.readTextSync = name => {
+      if (name.endsWith('shared-inbox.json')) throw new Error('busy');
+      return readTextSync(name);
+    };
+    else storage.getSync = (key, fallback) => key === 'queue' ? fallback : getSync(key, fallback);
+    for (let i = 0; i < 2; i++) await assert.rejects(restart().purgeInstanceShares(removedScope, async () => {}));
+    assert.deepEqual(prefs, saved);
+    storage.getSync = getSync;
+    deps.fileIo.readTextSync = readTextSync;
+    const cold = restart();
+    assert.equal(cold.readOfflineShares()[0].id, 'personal');
+    assert.equal(cold.pendingShares()[0].payload.id, 'share-one');
+    assert.equal(fs.readFileSync(path, 'utf8'), 'copy');
+  });
+}
+
 test('company share removal keeps other owners, their draft IDs and every referenced copy', async (t) => {
   const { restart, switchScope, accountSession, filesDir, deps, prefs } = inbox(t);
   const disk = restart();

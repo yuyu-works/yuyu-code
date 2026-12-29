@@ -1587,6 +1587,55 @@ test('certificate confirmation participates in the same request order as account
   assert.equal(wired.gates.ownRelay(b), false);
 });
 
+test('company relay decisions have a distinct explanation in both languages', () => {
+  assert.equal(yuyuInstanceCopy('zh-CN').ownRelayDenied, '公司没有允许这个中继。');
+  assert.equal(yuyuInstanceCopy('en').ownRelayDenied, 'Your company hasn’t allowed this relay.');
+});
+
+for (const source of ['recheck', 'account']) {
+  test('an omitted policy withdraws previously permitted relays during ' + source, async t => {
+    const { wired, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-withdrawn-policy-');
+    const server = renewingServer(wired);
+    const origin = 'https://own.corp.example';
+    const permitted = { policy: { version: 2, allowedRelayOrigins: [origin] } };
+    server.says = permitted;
+    assert.ok(store.switchInstance(company.id).ok);
+    let opened = '';
+    await session.signIn(clientInfo, async url => { opened = url; });
+    assert.ok(await session.completeSignIn(server.browse(opened)));
+    const access = wired.relays.companyRelays;
+    const closed = [];
+    const dialer = { dialRelay: async url => ({
+      close() { closed.push(url); }, onClose() {}, onFrame() {}, async send() {},
+    }) };
+    await access.dial(dialer, origin, 'before');
+    const late = heldReply();
+    wired.probeQueue.push(() => late.reply);
+    const earlier = store.recheckActiveCompanyServer();
+    await settle();
+    if (source === 'recheck') {
+      wired.probeQueue.push(() => probe);
+      await store.recheckActiveCompanyServer();
+    } else {
+      server.says = {};
+      await session.service.signer();
+    }
+    assert.deepEqual(closed, [origin]);
+    assert.equal(wired.gates.ownRelay(origin), false);
+    assert.equal(store.activeInstance().policy.policyVersion, 2);
+    await assert.rejects(access.dial(dialer, origin, 'after'));
+    late.send({ ...probe, discovery: kit.parseInstanceDiscovery(
+      discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, permitted), COMPANY_A_ORIGIN).document });
+    await earlier;
+    assert.equal(access.allows(origin), false);
+    server.says = permitted;
+    await session.service.signer();
+    assert.equal(access.allows(origin), true);
+    assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+    assert.equal(wired.gates.ownRelay(origin), true);
+  });
+}
+
 test('company relay policy precedes the first signed-in reconnect and takes back only withdrawn sockets', async (t) => {
   const { wired, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-relay-rules-');
   const server = renewingServer(wired);
@@ -2778,6 +2827,7 @@ test('Zero unguarded openLink calls remain in UI pages/components and AccountCom
   const compSrc = readFileSync(new URL('../main/ets/state/AccountComputers.ets', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from '[^']+';\r?\n/gm, '')
     .replace(/^export /gm, '');
+  const published = [];
   const compBindings = {
     ...kit,
     http: {
@@ -2805,7 +2855,7 @@ test('Zero unguarded openLink calls remain in UI pages/components and AccountCom
       loadAccessKeyFor: async () => 'own-key-secret',
     },
     relayRegions: { relayOn: false, discoveryEndpoints: () => [], officialPinOf: () => undefined },
-    AppStorage: { get: () => undefined, setOrCreate() {} },
+    AppStorage: { get: () => undefined, setOrCreate(_key, state) { published.push(state); } },
   };
   const compMod = new Function(
     ...Object.keys(compBindings),
@@ -2815,6 +2865,12 @@ test('Zero unguarded openLink calls remain in UI pages/components and AccountCom
   compMod.setOwnRelayAllowed((origin) => origin === 'https://allowed-relay.corp.example');
   await compMod.refreshOwnRelayComputers([]);
   assert.deepEqual(fetchedOrigins, ['https://allowed-relay.corp.example/v1/hosts']);
+  assert.equal(published.at(-1).status, 'ready');
+  assert.equal(published.at(-1).entries[1].status, 'companyBlocked');
+  compMod.setOwnRelayAllowed(() => false);
+  await compMod.refreshOwnRelayComputers([]);
+  assert.equal(published.at(-1).status, 'companyBlocked');
+  assert.equal(fetchedOrigins.length, 1);
 
   // 3. Runtime guard: ExternalLinkGuard blocks public URLs (never calls openLink) and opens blocked-link sheet
   const openedLinks = [];
@@ -3056,4 +3112,143 @@ test('Company status, AccountPage, Step 3 sign-in view, and responsive fingerpri
   assert.equal(shouldStackDockButtons(360, 2), true);
   assert.equal(shouldStackDockButtons(390, 2), false);
   assert.equal(shouldStackDockButtons(390, 4), true);
+});
+
+test('a persistent registry cut lets the user choose personal without reopening a company or losing the original', async t => {
+  const { wired, dir, store, company } = await wiredWithCompany(t, 'yuyu-repair-personal-');
+  assert.ok(store.switchInstance(company.id).ok);
+  const broken = wired.prefs.get('registryJson').slice(0, 40);
+  wired.prefs.set('registryJson', broken);
+  const current = restart(wired, dir);
+  await current.retryRemovals();
+  current.markServerChosen();
+  assert.equal(current.gate(), 'recovery');
+  assert.equal(wired.hostScope, kit.RECOVERY_INSTANCE_ID);
+  assert.equal(wired.prefs.get('registryJson'), broken);
+  assert.equal(current.switchInstance(company.id).ok, false);
+  assert.ok(current.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok);
+  assert.equal(wired.hostScope, kit.OFFICIAL_INSTANCE_ID);
+  const again = restart(wired, dir);
+  assert.equal(again.gate(), '');
+  assert.equal(again.activeInstance().id, kit.OFFICIAL_INSTANCE_ID);
+  assert.ok([...wired.prefs.values()].includes(broken));
+});
+
+test('an empty legacy registry can be repaired by checking the company again in a separate scope', async t => {
+  const { wired, dir, company, probe } = await wiredWithCompany(t, 'yuyu-repair-company-');
+  wired.prefs = new Map([['registryJson', ''], ['serverChosen', true]]);
+  const former = join(dir, 'instances', company.id);
+  fs.mkdirSync(former, { recursive: true });
+  const file = join(former, 'account-v1.sealed.tmp');
+  fs.writeFileSync(file, 'kept');
+  const current = restart(wired, dir);
+  assert.equal(current.gate(), 'recovery');
+  wired.probeQueue.push(() => probe);
+  const checked = await current.probeCompanyServer(COMPANY_A_ORIGIN);
+  assert.ok(checked.ok);
+  assert.equal(current.gate(), 'recovery');
+  assert.equal(wired.hostScope, kit.RECOVERY_INSTANCE_ID);
+  assert.equal(wired.prefs.get('registryJson'), '');
+  const result = current.confirmAndSelectCompanyServer(checked, probe.certificate.fingerprintSha256);
+  assert.ok(result.ok);
+  assert.equal(result.record.id, company.id);
+  const scope = current.activeScopeKey();
+  assert.notEqual(scope, company.id);
+  assert.equal(wired.account.accountScopeKey(), scope);
+  assert.equal(wired.hostScope, scope);
+  const again = restart(wired, dir);
+  assert.equal(again.activeScopeKey(), scope);
+  assert.equal(again.activeInstance().instanceId, COMPANY_A_ID);
+  assert.ok([...wired.prefs.values()].includes(''));
+  assert.equal(fs.readFileSync(file, 'utf8'), 'kept');
+  const leaving = [];
+  const removed = [];
+  again.onServerLeaving = async id => { leaving.push(id); };
+  again.onServerRemoved = async id => { removed.push(id); };
+  assert.ok(await again.removeCompanyServer(company.id));
+  assert.deepEqual(leaving, [scope]);
+  assert.deepEqual(new Set(removed), new Set([company.id, scope]));
+  assert.equal(fs.existsSync(file), false);
+  assert.equal(restart(wired, dir).activeScopeKey(), kit.OFFICIAL_INSTANCE_ID);
+});
+
+test('registry recovery obeys the device lock and rechecks pending addresses before reuse', async t => {
+  const { wired, dir, store, company, probe } = await wiredWithCompany(t, 'yuyu-repair-pending-');
+  store.onServerRemoved = async () => { throw new Error('locked'); };
+  assert.ok(await store.removeCompanyServer(company.id));
+  const broken = wired.prefs.get('registryJson').slice(0, 40);
+  wired.prefs.set('registryJson', broken);
+  wired.bundle = managedSettings({ lockedInstanceOrigin: COMPANY_A_ORIGIN });
+  const current = restart(wired, dir, wired.readManagedPolicy());
+  assert.equal(current.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, false);
+  const cleared = [];
+  let locked = true;
+  current.onServerRemoved = async scope => {
+    cleared.push(scope);
+    if (locked) throw new Error('busy');
+  };
+  assert.equal((await current.probeCompanyServer(COMPANY_B_ORIGIN)).error, 'managed_locked');
+  wired.probeQueue.push(() => probe);
+  assert.equal((await current.probeCompanyServer(COMPANY_A_ORIGIN)).error, 'cleanup_pending');
+  assert.deepEqual(cleared, [company.id]);
+  locked = false;
+  await addCompany(wired, current, probe, COMPANY_A_ORIGIN);
+  assert.deepEqual(cleared, [company.id, company.id]);
+  assert.ok([...wired.prefs.values()].includes(broken));
+  assert.equal(restart(wired, dir, wired.readManagedPolicy()).switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, false);
+});
+
+test('a registry copy gives old addresses only to removal, never to sign-in', async t => {
+  const { wired, dir, store, company } = await wiredWithCompany(t, 'yuyu-repair-addresses-');
+  const other = await addCompany(wired, store,
+    await companyProbe(dir, 'unrelated', COMPANY_B_ORIGIN, COMPANY_B_ID), COMPANY_B_ORIGIN);
+  wired.prefs.set('registryJson', '');
+  const current = restart(wired, dir);
+  assert.ok(current.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok);
+  assert.deepEqual(current.listInstances().map(item => item.id), [kit.OFFICIAL_INSTANCE_ID]);
+  const origin = 'https://moved.shanque.example';
+  const moved = await addCompany(wired, current, await companyProbe(dir, 'moved', origin, COMPANY_A_ID), origin);
+  const scope = current.activeScopeKey();
+  assert.notEqual(scope, moved.id);
+  const again = restart(wired, dir);
+  const removed = [];
+  again.onServerRemoved = async id => { removed.push(id); };
+  assert.ok(await again.removeCompanyServer(moved.id));
+  assert.deepEqual(new Set(removed), new Set([scope, company.id, moved.id]));
+  assert.ok(!removed.includes(other.id));
+});
+
+test('an isolated company with only its new directory pending still matches a fresh probe by address', async t => {
+  const { wired, dir, company, probe } = await wiredWithCompany(t, 'yuyu-repair-retry-');
+  wired.prefs.set('registryJson', '');
+  const current = restart(wired, dir);
+  await addCompany(wired, current, probe, COMPANY_A_ORIGIN);
+  const scope = current.activeScopeKey();
+  assert.notEqual(scope, company.id);
+  current.onServerRemoved = async id => { if (id === scope) throw new Error('busy'); };
+  assert.ok(await current.removeCompanyServer(company.id));
+  const key = 'registryJson.' + wired.prefs.get('registryRepair');
+  const saved = JSON.parse(wired.prefs.get(key));
+  assert.deepEqual(saved.pendingRemovals, [scope]);
+  assert.equal(saved.removalInstallations[scope], COMPANY_A_ID);
+  // The older retry format names only directories. A probe still knows the origin and installation.
+  delete saved.removalInstallations;
+  const byDirectory = JSON.stringify(saved);
+  assert.ok(new kit.InstanceRegistry().restoreFromJson(byDirectory));
+  wired.prefs.set(key, byDirectory);
+  wired.prefs.set('registryCopy', byDirectory);
+  const again = restart(wired, dir);
+  const attempts = [];
+  let locked = true;
+  again.onServerRemoved = async id => {
+    attempts.push(id);
+    if (locked) throw new Error('busy');
+  };
+  wired.probeQueue.push(() => probe);
+  assert.equal((await again.probeCompanyServer(COMPANY_A_ORIGIN)).error, 'cleanup_pending');
+  assert.deepEqual(attempts, [scope]);
+  locked = false;
+  await addCompany(wired, again, probe, COMPANY_A_ORIGIN);
+  assert.deepEqual(attempts, [scope, scope]);
+  assert.equal(again.activeScopeKey(), scope);
 });

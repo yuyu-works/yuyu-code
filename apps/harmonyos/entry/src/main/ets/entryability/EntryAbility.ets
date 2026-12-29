@@ -221,7 +221,12 @@ export default class EntryAbility extends UIAbility {
     void notificationController.refreshPermission();
     instanceStore.refreshPolicy();
     accountSession.setForeground(true);
-    void refreshAccount().finally(voiceVault.afterForegroundCheck());
+    // An offline check also resolves. Only a fresh profile confirms that the owner stayed the same.
+    const before = accountSession.state.reading;
+    const checked = voiceVault.afterForegroundCheck();
+    void refreshAccount().then((): void => {
+      if (before === null || accountSession.state.reading !== before) checked();
+    });
     void teamDesk()?.setInFront(true);
     relayRegions.setForeground(true);
   }

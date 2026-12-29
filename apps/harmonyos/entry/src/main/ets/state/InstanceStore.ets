@@ -20,8 +20,10 @@ import {
   CertificateEvaluationResult,
   constantTimeHexEqual,
   createOfficialInstanceRecord,
+  currentCryptoPrimitives,
   defaultAccountInstanceConfig,
   EffectiveInstancePolicy,
+  encodeHex,
   evaluateCertificateTrust,
   evaluateInstancePolicy,
   InstanceDiscoveryDocument,
@@ -103,6 +105,10 @@ export function setInstanceVerifyTarget(origin: string, autoProbe: boolean, isRe
 
 const PREFS_NAME: string = 'yuyu-instances';
 const KEY_REGISTRY_JSON: string = 'registryJson';
+const KEY_REGISTRY_COPY: string = 'registryCopy';
+const KEY_REPAIR_GENERATION: string = 'registryRepair';
+// The empty string is itself a damaged value. A storage fallback must remain distinguishable from it.
+const REGISTRY_UNAVAILABLE: string = 'unavailable';
 const KEY_SERVER_CHOSEN: string = 'serverChosen';
 
 export type RuntimeCertAlertReason = PinnedCertificateFailureReason;
@@ -297,8 +303,10 @@ export class InstanceStore {
   /** Clears what else there is of a server that was removed. */
   onServerRemoved: ((scopeKey: string) => Promise<void>) | null = null;
 
-  private readonly registry: InstanceRegistry = new InstanceRegistry();
+  private registry: InstanceRegistry = new InstanceRegistry();
   private registryReadable: boolean = !TEAM_INSTANCES;
+  private damagedRegistry?: string;
+  private repairGeneration: string = '';
   private registryContext: common.Context | undefined = undefined;
   private prefs: preferences.Preferences | undefined = undefined;
   private filesDir: string = '';
@@ -445,8 +453,31 @@ export class InstanceStore {
     return this.registry.isRecoveryPending() ? 'recovery' : '';
   }
 
-  /** A lost selection can be repaired. An unreadable removal list must survive until it can be read. */
-  private ensureRegistry(): boolean {
+  private registryKey(): string {
+    return this.repairGeneration ? KEY_REGISTRY_JSON + '.' + this.repairGeneration : KEY_REGISTRY_JSON;
+  }
+
+  /** Keep the damaged value in place. A new local namespace is published only with the new selection. */
+  private prepareRepair(prefs: preferences.Preferences, damaged: string): boolean {
+    const source = new InstanceRegistry();
+    if (prefs.hasSync(KEY_REGISTRY_COPY)) {
+      const copy = prefs.getSync(KEY_REGISTRY_COPY, REGISTRY_UNAVAILABLE);
+      // Never authorize cleanup from an unrelated or partly readable copy.
+      if (typeof copy !== 'string' || !copy.startsWith(damaged)) return false;
+      const result = source.restoreFromJsonDetailed(copy);
+      if ((!result.ok && result.error !== 'active_instance_lost') ||
+        !source.hasStorageGeneration(this.repairGeneration)) return false;
+      if (source.pendingRemovals().length > 0 && this.onServerRemoved === null) return false;
+    }
+    const generation = encodeHex(currentCryptoPrimitives().randomBytes(12));
+    source.isolateForRepair(generation);
+    this.registry = source;
+    this.repairGeneration = generation;
+    return true;
+  }
+
+  /** Reopen the preferences before acting on an explicit choice. A failed read is never evidence of damage. */
+  private ensureRegistry(choosing: boolean = false): boolean {
     if (this.registryReadable) return true;
     if (this.registryContext === undefined) return false;
     const recovering = this.registry.isRecoveryPending();
@@ -456,13 +487,28 @@ export class InstanceStore {
       }
       const prefs = preferences.getPreferencesSync(this.registryContext, { name: PREFS_NAME });
       this.prefs = prefs;
-      if (!prefs.hasSync(KEY_REGISTRY_JSON)) {
-        this.registryReadable = registryAbsent(this.registryContext.preferencesDir, prefs);
+      const repaired = prefs.hasSync(KEY_REPAIR_GENERATION);
+      const generation = repaired ? prefs.getSync(KEY_REPAIR_GENERATION, REGISTRY_UNAVAILABLE) : '';
+      if (typeof generation !== 'string' || (repaired && !/^[0-9a-f]{24}$/.test(generation))) {
+        throw new Error('Invalid registry generation');
+      }
+      this.repairGeneration = generation;
+      const key = this.registryKey();
+      if (!prefs.hasSync(key)) {
+        this.registryReadable = !generation && registryAbsent(this.registryContext.preferencesDir, prefs);
       } else {
-        const saved = prefs.getSync(KEY_REGISTRY_JSON, '');
-        if (typeof saved === 'string') {
+        const saved = prefs.getSync(key, REGISTRY_UNAVAILABLE);
+        if (typeof saved === 'string' && saved !== REGISTRY_UNAVAILABLE) {
           const result = this.registry.restoreFromJsonDetailed(saved);
-          this.registryReadable = result.ok || result.error === 'active_instance_lost';
+          if (result.error === 'invalid_json') {
+            if (choosing && recovering && !this.managedCorrupted && this.damagedRegistry === saved) {
+              this.registryReadable = this.prepareRepair(prefs, saved);
+            }
+            this.damagedRegistry = saved;
+          } else {
+            this.registryReadable = (result.ok || result.error === 'active_instance_lost') &&
+              this.registry.hasStorageGeneration(generation);
+          }
         }
       }
     } catch {
@@ -668,7 +714,7 @@ export class InstanceStore {
   }
 
   private async checkCompanyServer(rawInput: string, nowMs: number): Promise<CompanyServerProbeOutcome> {
-    if (!this.ensureRegistry()) return refusedProbe('cleanup_pending', '', '');
+    if (!this.ensureRegistry(true)) return refusedProbe('cleanup_pending', '', '');
     if (this.managedCorrupted) {
       return refusedProbe('managed_locked', '', '');
     }
@@ -983,7 +1029,7 @@ export class InstanceStore {
 
   /** Switches active server instance (Official Hosted or a saved Company Server). */
   switchInstance(id: string): InstanceSwitchTransition {
-    const readable = this.ensureRegistry();
+    const readable = this.ensureRegistry(id === OFFICIAL_INSTANCE_ID && this.isPersonalAllowed());
     const previousActive = this.registry.activeInstance();
     if (!readable || this.leavingId !== '' || this.managedCorrupted || (id === OFFICIAL_INSTANCE_ID && !this.isPersonalAllowed())) {
       return {
@@ -1096,12 +1142,13 @@ export class InstanceStore {
     const updated = next.serialize();
     let saved = false;
     try {
-      prefs.putSync(KEY_REGISTRY_JSON, updated);
+      this.putRegistry(prefs, updated);
       await prefs.flush();
       // A switch while finishing cleanup can write the old retry list even if it picked the same server.
       // While leaving, only the relay list of a different installation can change in memory.
       const unchanged = this.registry.serialize() === before || (starting && this.relaySaveDeferred);
-      saved = prefs.getSync(KEY_REGISTRY_JSON, '') === updated && unchanged && (!starting || this.mayRemove(scope));
+      saved = prefs.getSync(this.registryKey(), '') === updated && prefs.getSync(KEY_REGISTRY_COPY, '') === updated &&
+        prefs.getSync(KEY_REPAIR_GENERATION, '') === this.repairGeneration && unchanged && (!starting || this.mayRemove(scope));
     } catch {
       // getSync can still see an unflushed value. Replace it before another preference is written.
     }
@@ -1114,7 +1161,7 @@ export class InstanceStore {
       return true;
     }
     const scopes = this.registry.installationScopes(scope);
-    const active = this.registry.activeInstance().id;
+    const active = storageScopeKeyForInstance(this.registry.activeInstance());
     if (scopes.includes(active)) {
       // No remote revocation before the local removal is durable. The account still belongs to this server.
       if (this.onServerLeaving !== null && this.openScopeKey === active) {
@@ -1184,18 +1231,21 @@ export class InstanceStore {
   private updateRelayOrigins(active: SavedInstanceRecord, document: InstanceDiscoveryDocument, order: number): 'changed' | 'same' | 'blocked' {
     if (order <= (this.acceptedRelays.get(active.id) ?? 0)) return 'same';
     const policy = document.policy;
-    if (policy.policyVersion < active.policy.policyVersion) return 'blocked';
-    if (active.policy.policyVersion === policy.policyVersion &&
+    // Omitted policy decodes as version 1 with no permitted relays. It can withdraw access,
+    // but never lower our version floor or restore an address from a superseded policy.
+    if (policy.policyVersion < active.policy.policyVersion && policy.allowedRelayOrigins.length > 0) return 'blocked';
+    const version = Math.max(policy.policyVersion, active.policy.policyVersion);
+    if (active.policy.policyVersion === version &&
       JSON.stringify(active.policy.allowedRelayOrigins) === JSON.stringify(policy.allowedRelayOrigins)) {
       // An unchanged answer still supersedes every earlier request.
       this.acceptedRelays.set(active.id, order);
       return 'same';
     }
     active.policy.allowedRelayOrigins = policy.allowedRelayOrigins.slice();
-    active.policy.policyVersion = policy.policyVersion;
+    active.policy.policyVersion = version;
     if (!this.registry.upsertCompanyInstance(active).ok) return 'blocked';
     this.acceptedRelays.set(active.id, order);
-    this.observedPolicyVersions.set(active.id, policy.policyVersion);
+    this.observedPolicyVersions.set(active.id, version);
     // Another installation can be moving to pending removal in this same registry. Apply the
     // active list immediately but only persist it together with the result of that transaction.
     if (this.leavingId !== '') this.relaySaveDeferred = true;
@@ -1341,6 +1391,13 @@ export class InstanceStore {
     }
   }
 
+  /** A removal and the evidence needed to retry it belong to the same preferences flush. */
+  private putRegistry(prefs: preferences.Preferences, value: string): void {
+    prefs.putSync(this.registryKey(), value);
+    prefs.putSync(KEY_REGISTRY_COPY, value);
+    if (this.repairGeneration) prefs.putSync(KEY_REPAIR_GENERATION, this.repairGeneration);
+  }
+
   private persistRegistry(): void {
     this.writePref(KEY_REGISTRY_JSON, this.registry.serialize());
   }
@@ -1356,7 +1413,8 @@ export class InstanceStore {
       return;
     }
     try {
-      this.prefs.putSync(key, value);
+      if (key === KEY_REGISTRY_JSON && typeof value === 'string') this.putRegistry(this.prefs, value);
+      else this.prefs.putSync(key, value);
       void this.prefs.flush().catch((): void => {});
     } catch {
       // Non-fatal persistence error; in-memory state stays authoritative for this session.
