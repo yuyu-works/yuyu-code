@@ -4,6 +4,7 @@
 // Parent session menus (`config` + `provider`) are read once when the parent thread is not open,
 // so sub-agent models never flash raw model IDs.
 
+import { parseClippedDetails } from './PermissionDetails';
 import type {
   PermissionRequest,
   SessionConfig,
@@ -182,6 +183,8 @@ function parseSnapshotDetail(
           rawKind === 'move' || rawKind === 'search' || rawKind === 'execute' || rawKind === 'think' ||
           rawKind === 'fetch' ? rawKind : 'other';
         const permRequest: PermissionRequest = {
+          mustAsk: perm.mustAsk === true || undefined,
+          clippedDetails: parseClippedDetails(entry.clippedDetails ?? perm.clippedDetails),
           requestId: asStr(perm.requestId),
           sessionId: asStr(session.id),
           actionKind: toolKind === 'execute' ? 'execute' : (toolKind === 'edit' ? 'edit' : 'review'),
