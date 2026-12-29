@@ -586,12 +586,8 @@ export class SideSessions {
   private canHave(record: SessionRecord): boolean {
     return (
       !this.of(record) &&
-      // The copy is a user session. It cannot shed a task, routine or Bot's restrictions.
-      record.origin === 'user' &&
-      !record.permissionPolicy &&
-      !record.stepAllowedPaths &&
-      !record.startedBy &&
-      !record.remoteStartedBy &&
+      record.origin !== 'subagent' &&
+      record.origin !== 'bot_main' &&
       !isExternalAgent(record.agentId)
     )
   }

@@ -90,7 +90,7 @@ function botToolsChanged(before: BotChangeEntry['before'], after: BotChangeEntry
   return left.some((item, index) => item !== right[index])
 }
 
-// Only clients checking the full job length can attest to a job beyond the preview.
+// Keep reporting the extra marker to hosts that require it for long jobs.
 export function handoffParts(ask: BotHandoffAsk): ShownPart[] {
   return ask.textLength !== undefined && ask.textLength > HANDOFF_REASON_CHARS
     ? ['handoff', 'handoffFullText']
@@ -105,7 +105,8 @@ export function partsOf(entry: ThreadEntry | ShownCardEntry): ShownPart[] {
     case 'bot_change':
       return entry.action !== 'delete' && botToolsChanged(entry.before, entry.bot) ? ['tools'] : []
     case 'bot_target_access':
-      return entry.handoff ? handoffParts(entry.handoff) : []
+      // The host checks the complete text on its own card. Older clients report only handoff.
+      return entry.handoff ? ['handoff'] : []
     case 'project_mcp':
       return entry.folderTrust === true ? ['folderTrust'] : []
     case 'extension_change': {

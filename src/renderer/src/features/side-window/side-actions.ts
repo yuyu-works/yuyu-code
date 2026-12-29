@@ -47,7 +47,7 @@ export const sideName = (side: SessionSummary | undefined): string =>
 
 /** Whether a session of this way is asked in the window itself. */
 export const asksHere = (setup: SideSetup | null): boolean =>
-  setup?.readOnly === true && (setup.way === 'cached' || setup.way === 'uncached')
+  setup?.way === 'cached' || setup?.way === 'uncached'
 
 const loading = new Map<string, Promise<SideSetup | null>>()
 
