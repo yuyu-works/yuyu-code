@@ -15,7 +15,7 @@ const glass = load('components/GlassParts.ets', load('theme/Metrics.ets', { Leng
 const dock = load('components/BottomNavDock.ets');
 const path = 'yuyu/parity/Yuyu';
 const ui = { palette: LIGHT_PALETTE, strings: stringsFor('zh-CN'), topInset: 17, bottomInset: 28 };
-const parts = { ...kit, ...load('theme/PullColors.ets'), routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
+const parts = { ...kit, stringsFor, ...load('theme/PullColors.ets'), routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
   ...load('theme/SystemTabletStrings.ets'), ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   scaledFont: size => size, loadStoredNumberPref: (key, fallback) => fallback, writeAppearancePref() {} };
 const KeyType = { Down: 0, Up: 1 };
@@ -411,7 +411,7 @@ function wideFixture(saved = new Map()) {
     ...steps, workbenchSwarmCopy, workbenchPanelTitle, PAGE_TITLE_BAR_HEIGHT: 52,
     SessionWorkbenchGrid: props => { selectPanel = props.onSelectPanel; },
   });
-  Object.assign(scope, load('components/AdaptiveShellLayout.ets', { ...scope, KeyCode, KeyType, MONO_FONT_FAMILY: 'mono' }));
+  Object.assign(scope, load('components/AdaptiveShellLayout.ets', { ...scope, stringsFor, KeyCode, KeyType, MONO_FONT_FAMILY: 'mono' }));
   Object.assign(scope, load(path + 'WideLayout.ets', scope));
   const { YuyuShellTabs } = load(path + 'ShellTabs.ets', scope);
   const stack = ['session'];

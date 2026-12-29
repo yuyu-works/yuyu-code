@@ -19,6 +19,7 @@ import {
   WINDOW_WIDTH_KEY,
 } from '../entryability/EntryAbility';
 import type { ThemePalette } from '../theme/Palette';
+import { stringsFor } from '../theme/Strings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -918,12 +919,19 @@ export struct KeyboardShortcutsSheet {
             .fontColor(this.palette.ink)
             .layoutWeight(1);
           Stack({ alignContent: Alignment.Center }) {
-            YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
+            Stack({ alignContent: Alignment.Center }) {
+              YuyuIcon({ icon: 'close', iconSize: 16, tint: this.palette.ink2 });
+            }
+            .width(34)
+            .height(34)
+            .borderRadius(17)
+            .backgroundColor(this.palette.subtle);
           }
-          .width(34)
-          .height(34)
-          .borderRadius(17)
-          .backgroundColor(this.palette.subtle)
+          .width(48)
+          .height(48)
+          .accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(stringsFor(this.lang).nsClose)
           .onClick((): void => this.onDismiss());
         }
         .width('100%')

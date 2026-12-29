@@ -24,6 +24,8 @@ import {
   workflowCopy,
 } from '../theme/WorkflowStrings';
 import { ANSWER_WAIT_OPACITY } from './AnswerSwitch';
+import { requestStrings } from '../theme/RequestStrings';
+import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { returnCopy } from '../yuyu/YuyuWorkflowReturnText';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
@@ -310,14 +312,21 @@ export struct TaskDock {
           .layoutWeight(1);
 
         if (this.items().length > 1) {
-          Row({ space: 6 }) {
+          Row({ space: 0 }) {
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'chevron-left', iconSize: 14, tint: this.approvalPalette().ink2 });
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'chevron-left', iconSize: 14, tint: this.approvalPalette().ink2 });
+              }
+              .width(28)
+              .height(28)
+              .borderRadius(14)
+              .backgroundColor(this.approvalPalette().subtle);
             }
-            .width(24)
-            .height(24)
-            .borderRadius(12)
-            .backgroundColor(this.approvalPalette().subtle)
+            .width(48)
+            .height(48)
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(yuyuUiCopy(this.lang).previousItem)
             .onClick((): void => {
               this.stepByHand(-1);
             });
@@ -328,12 +337,19 @@ export struct TaskDock {
               .fontColor(this.approvalPalette().ink3);
 
             Stack({ alignContent: Alignment.Center }) {
-              YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.approvalPalette().ink2 });
+              Stack({ alignContent: Alignment.Center }) {
+                YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.approvalPalette().ink2 });
+              }
+              .width(28)
+              .height(28)
+              .borderRadius(14)
+              .backgroundColor(this.approvalPalette().subtle);
             }
-            .width(24)
-            .height(24)
-            .borderRadius(12)
-            .backgroundColor(this.approvalPalette().subtle)
+            .width(48)
+            .height(48)
+            .accessibilityGroup(true)
+            .accessibilityRole(AccessibilityRoleType.BUTTON)
+            .accessibilityText(requestStrings(this.lang).next)
             .onClick((): void => {
               this.stepByHand(1);
             });

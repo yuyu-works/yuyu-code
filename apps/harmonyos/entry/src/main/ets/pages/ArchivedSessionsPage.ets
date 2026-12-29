@@ -481,29 +481,36 @@ export struct ArchivedSessionsPage {
                 .fontColor(this.palette.ink2)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(999)
-                .height(34)
-                .padding({ left: 12, right: 12 })
+                .constraintSize({ minHeight: 48, minWidth: 48 })
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                 .onClick((): void => {
                   this.selecting = false;
                   this.selectedIds = [];
                 });
             } else {
               Stack({ alignContent: Alignment.Center }) {
-                Column()
-                  .width(36)
-                  .height(36)
-                  .borderRadius(18)
-                  .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
-                    policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
-                    colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
-                    inactiveColor: this.palette.card,
-                  });
-                BackArrow({ iconSize: 17, tint: this.palette.ink, onBack: (): void => this.onBack() });
+                Stack({ alignContent: Alignment.Center }) {
+                  Column()
+                    .width(36)
+                    .height(36)
+                    .borderRadius(18)
+                    .backgroundBlurStyle(BlurStyle.COMPONENT_REGULAR, {
+                      policy: BlurStyleActivePolicy.ALWAYS_ACTIVE,
+                      colorMode: this.isDark ? ThemeColorMode.DARK : ThemeColorMode.LIGHT,
+                      inactiveColor: this.palette.card,
+                    });
+                  BackArrow({ iconSize: 17, tint: this.palette.ink, onBack: (): void => this.onBack() });
+                }
+                .width(36)
+                .height(36)
+                .borderRadius(18)
+                .border({ width: 0.5, color: this.glassBorder() });
               }
-              .width(36)
-              .height(36)
-              .borderRadius(18)
-              .border({ width: 0.5, color: this.glassBorder() })
+              .width(48)
+              .height(48)
+              .accessibilityGroup(true)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.strings.back)
               .onClick((): void => this.onBack());
             }
 
@@ -528,8 +535,8 @@ export struct ArchivedSessionsPage {
                 .fontColor(this.palette.control)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(999)
-                .height(32)
-                .padding({ left: 12, right: 12 })
+                .constraintSize({ minHeight: 48, minWidth: 48 })
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                 .onClick((): void => {
                   if (this.selectedIds.length === this.filtered().length) this.selectNone();
                   else this.selectAllVisible();
@@ -541,8 +548,8 @@ export struct ArchivedSessionsPage {
                 .fontColor(this.palette.ink)
                 .backgroundColor(this.palette.subtle)
                 .borderRadius(999)
-                .height(32)
-                .padding({ left: 12, right: 12 })
+                .constraintSize({ minHeight: 48, minWidth: 48 })
+                .padding({ left: 12, right: 12, top: 8, bottom: 8 })
                 .onClick((): void => {
                   this.selecting = true;
                   this.selectedIds = [];
@@ -567,19 +574,22 @@ export struct ArchivedSessionsPage {
               .placeholderColor(this.palette.faint)
               .backgroundColor(Color.Transparent)
               .layoutWeight(1)
-              .height(36)
-              .padding(0)
+              .constraintSize({ minHeight: 48 })
+              .padding({ top: 8, bottom: 8 })
               .onChange((val: string): void => { this.query = val; });
             if (this.query.length > 0) {
               Stack({ alignContent: Alignment.Center }) {
                 YuyuIcon({ icon: 'close', iconSize: 13, tint: this.palette.ink3 });
               }
-              .width(24)
-              .height(24)
+              .width(48)
+              .height(48)
+              .accessibilityGroup(true)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
+              .accessibilityText(this.strings.storageClear)
               .onClick((): void => { this.query = ''; });
             }
           }
-          .height(38)
+          .constraintSize({ minHeight: 48 })
           .padding({ left: 12, right: 10 })
           .margin({ left: 16, right: 16, bottom: 8 })
           .borderRadius(12)
@@ -593,7 +603,7 @@ export struct ArchivedSessionsPage {
                   Row({ space: 6 }) {
                     this.ProjectChipLabel(true);
                   }
-                  .constraintSize({ minHeight: 30 }).padding({ left: 10, right: 9 })
+                  .constraintSize({ minHeight: 48 }).padding({ left: 12, right: 10, top: 6, bottom: 6 })
                   .borderRadius(999).backgroundColor(this.palette.controlTint)
                   .accessibilityRole(AccessibilityRoleType.BUTTON)
                   .onClick((): void => { this.projectFilter = archivedFilterAll(); });
@@ -601,8 +611,8 @@ export struct ArchivedSessionsPage {
                   Row({ space: 6 }) {
                     this.ProjectChipLabel(false);
                   }
-                  .height(30)
-                  .padding({ left: 10, right: 9 })
+                  .constraintSize({ minHeight: 48 })
+                  .padding({ left: 12, right: 10, top: 6, bottom: 6 })
                   .borderRadius(999)
                   .backgroundColor(this.projectFilter.kind !== 'all' ? this.palette.controlTint : this.palette.subtle)
                   .bindMenu(this.ProjectFilterMenu);
@@ -625,8 +635,8 @@ export struct ArchivedSessionsPage {
                       .maxLines(1);
                     YuyuIcon({ icon: 'chevron-down', iconSize: 10, tint: this.palette.ink3 });
                   }
-                  .height(30)
-                  .padding({ left: 10, right: 9 })
+                  .constraintSize({ minHeight: 48 })
+                  .padding({ left: 12, right: 10, top: 6, bottom: 6 })
                   .borderRadius(999)
                   .backgroundColor(this.agentFilter !== undefined ? this.palette.controlTint : this.palette.subtle)
                   .bindMenu(this.AgentFilterMenu);
@@ -783,25 +793,39 @@ export struct ArchivedSessionsPage {
 
                     // Quiet Restore & Delete buttons
                     if (!this.selecting) {
-                      Row({ space: 6 }) {
+                      Row({ space: 0 }) {
                         Stack({ alignContent: Alignment.Center }) {
-                          YuyuIcon({ icon: 'undo', iconSize: 15, tint: this.palette.ink2 });
+                          Stack({ alignContent: Alignment.Center }) {
+                            YuyuIcon({ icon: 'undo', iconSize: 15, tint: this.palette.ink2 });
+                          }
+                          .width(34)
+                          .height(34)
+                          .borderRadius(10)
+                          .backgroundColor(this.palette.subtle);
                         }
-                        .width(32)
-                        .height(32)
-                        .borderRadius(10)
-                        .backgroundColor(this.palette.subtle)
+                        .width(48)
+                        .height(48)
                         .enabled(this.canChange([session]))
+                        .accessibilityGroup(true)
+                        .accessibilityRole(AccessibilityRoleType.BUTTON)
+                        .accessibilityText(projectStrings(this.lang()).restore)
                         .onClick((): void => { void this.restoreSessions([session]); });
 
                         Stack({ alignContent: Alignment.Center }) {
-                          YuyuIcon({ icon: 'trash', iconSize: 15, tint: this.palette.dangerStrong });
+                          Stack({ alignContent: Alignment.Center }) {
+                            YuyuIcon({ icon: 'trash', iconSize: 15, tint: this.palette.dangerStrong });
+                          }
+                          .width(34)
+                          .height(34)
+                          .borderRadius(10)
+                          .backgroundColor(this.palette.dangerTint);
                         }
-                        .width(32)
-                        .height(32)
-                        .borderRadius(10)
-                        .backgroundColor(this.palette.dangerTint)
+                        .width(48)
+                        .height(48)
                         .enabled(this.canChange([session]))
+                        .accessibilityGroup(true)
+                        .accessibilityRole(AccessibilityRoleType.BUTTON)
+                        .accessibilityText(projectStrings(this.lang()).deleteAction)
                         .onClick((): void => {
                           if (this.canChange([session])) this.deleteTarget = { sessions: [session] };
                         });

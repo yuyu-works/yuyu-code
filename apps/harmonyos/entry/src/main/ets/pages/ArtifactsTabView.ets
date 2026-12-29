@@ -656,43 +656,53 @@ export struct ArtifactsTabView {
 
   @Builder
   private Tools() {
-    Row({ space: 7 }) {
-      List({ space: 5 }) {
-        ForEach(KINDS, (kind: string) => {
-          ListItem() {
+    Row({ space: 2 }) {
+      Scroll() {
+        Row({ space: 6 }) {
+          ForEach(KINDS, (kind: string) => {
             Text(this.label(kind)).fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(FontWeight.Medium)
               .fontColor(this.kind === kind ? this.palette.onFill : this.palette.ink2)
-              .height(32).padding({ left: 10, right: 10 }).borderRadius(20)
+              .constraintSize({ minWidth: 48, minHeight: 48 }).textAlign(TextAlign.Center)
+              .padding({ left: 12, right: 12, top: 8, bottom: 8 }).borderRadius(20)
               .backgroundColor(this.kind === kind ? this.palette.inkFill : this.palette.subtle)
+              .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick((): void => { this.kind = kind; });
-          }
-        }, (k: string): string => k)
-      }.listDirection(Axis.Horizontal).scrollBar(BarState.Off).layoutWeight(1).height(34);
+          }, (k: string): string => k)
+        }
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).layoutWeight(1);
 
       Stack({ alignContent: Alignment.Center }) {
-        YuyuIcon({
-          icon: 'filter',
-          iconSize: 16,
-          tint: (this.agents.length > 0 || this.projects.length > 0) ? this.palette.onFill : this.palette.ink2,
-        });
+        Stack({ alignContent: Alignment.Center }) {
+          YuyuIcon({
+            icon: 'filter',
+            iconSize: 16,
+            tint: (this.agents.length > 0 || this.projects.length > 0) ? this.palette.onFill : this.palette.ink2,
+          });
+        }
+        .width(34).height(34).borderRadius(17)
+        .backgroundColor((this.agents.length > 0 || this.projects.length > 0) ? this.palette.inkFill : this.palette.subtle);
       }
-      .width(32).height(32).borderRadius(16)
-      .backgroundColor((this.agents.length > 0 || this.projects.length > 0) ? this.palette.inkFill : this.palette.subtle)
+      .width(48).height(48)
+      .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
       .accessibilityText(this.word('筛选', 'Filter'))
       .bindMenu(this.FilterMenu);
 
       Stack({ alignContent: Alignment.Center }) {
-        YuyuIcon({
-          icon: 'up-down',
-          iconSize: 16,
-          tint: (this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.onFill : this.palette.ink2,
-        });
+        Stack({ alignContent: Alignment.Center }) {
+          YuyuIcon({
+            icon: 'up-down',
+            iconSize: 16,
+            tint: (this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.onFill : this.palette.ink2,
+          });
+        }
+        .width(34).height(34).borderRadius(17)
+        .backgroundColor((this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.inkFill : this.palette.subtle);
       }
-      .width(32).height(32).borderRadius(16)
-      .backgroundColor((this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.inkFill : this.palette.subtle)
+      .width(48).height(48)
+      .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
       .accessibilityText(this.word('排序和布局', 'Sort and layout'))
       .bindMenu(this.SortMenu);
-    }.width('100%').padding({ left: 4 }).margin({ bottom: 14 });
+    }.width('100%').padding({ left: 4 }).margin({ bottom: 10 }).alignItems(VerticalAlign.Center);
   }
 
   @Builder

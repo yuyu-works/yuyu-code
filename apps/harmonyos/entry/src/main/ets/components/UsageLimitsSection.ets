@@ -436,8 +436,9 @@ struct UsageLimitsCardView {
                   .fontSize(scaledFont(11.5, this.textSizeIndex)).fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.primaryInk).maxLines(1);
               }
-              .height(26).padding({ left: 10, right: 10 }).backgroundColor(this.palette.primaryBg).flexShrink(0)
-              .responseRegion({ x: 0, y: -9, width: '100%', height: 44 })
+              .constraintSize({ minHeight: 34, minWidth: 48 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
+              .backgroundColor(this.palette.primaryBg).flexShrink(0)
+              .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
               .onClick(() => this.onSpendReset(this.card));
             }
           }

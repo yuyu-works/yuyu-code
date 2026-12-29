@@ -17,6 +17,7 @@ import * as words from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import * as team from '../main/ets/yuyu/YuyuTeamViewText.ts';
 import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import { homeWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
+import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { botWorkAskedInChats, buildGlobalNeedItems, isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 
 function request(hostId, risk = 'safe', target = 'token') {
@@ -44,7 +45,7 @@ const scope = {
   withSessionChanges,
   RequestDock: props => docks.push(props),
   securityLock, ownAnswers, emptySecuritySnapshot: securityLock.snapshot,
-  ...kit, ...model, ...words, ...team, botWorkAskedInChats, partsWords, homeWaitingCount,
+  ...kit, ...model, ...words, ...team, botWorkAskedInChats, partsWords, homeWaitingCount, yuyuUiCopy,
   scaledFont: (n, index) => index > 2 ? n * 2 : n,
   ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
 };

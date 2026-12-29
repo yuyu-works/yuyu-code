@@ -110,7 +110,13 @@ export struct YuyuOverviewShell {
     Column() {
       Row({ space: 8 }) {
         if (!this.root) {
-          BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.leave() });
+          Stack({ alignContent: Alignment.Center }) {
+            BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.leave() });
+          }
+          .width(48).height(48).borderRadius(24)
+          .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+          .accessibilityText(this.strings.back)
+          .onClick((): void => this.leave());
         }
         Row() {
           this.Segment(false);
