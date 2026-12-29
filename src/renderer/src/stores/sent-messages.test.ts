@@ -18,7 +18,7 @@ const text = (value: string): UserContent[] => [{ type: 'text', text: value }]
 const lost = Object.assign(new Error('gone'), { code: 'host_offline' })
 const busy = Object.assign(new Error('busy'), { code: 'busy' })
 
-function sentEntry(id: string, value: string, at: number): ThreadEntry {
+function sentEntry(id: string, value: string, at: number): Extract<ThreadEntry, { kind: 'user' }> {
   return { kind: 'user', id, content: text(value), at, device: { id: 'd1', name: 'Laptop' } }
 }
 

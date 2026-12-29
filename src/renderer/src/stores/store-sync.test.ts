@@ -8928,7 +8928,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     it('splits a visible group of deferred tools into bounded batches', async () => {
       const host = farHost()
       const ids = Array.from({ length: PAGE }, (_, i) => `run${i}`)
-      host.add('S', ids.map((id) => tool(id, 'in_progress')))
+      host.add(
+        'S',
+        ids.map((id) => tool(id, 'in_progress')),
+      )
       const view = await shown('S', 1)
       const { registerThreadViewport } = await import('./thread-refresh')
       const viewport = new EventTarget()
