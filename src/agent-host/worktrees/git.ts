@@ -48,7 +48,7 @@ import {
   type WorktreeRequest,
 } from './api'
 import { copyLocalFiles } from './copy'
-import { originMergeRef, readDeliveryRefs } from './delivery-refs'
+import { incompleteMergeCheck, originMergeRef, readDeliveryRefs } from './delivery-refs'
 import { findHiddenWork, HiddenWorkReview } from './inside'
 import { createWorktreeLister } from './list'
 import { readRefLog } from './ref-log'
@@ -1997,7 +1997,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     cwd: string,
     target: string,
     head: string,
-  ): Promise<boolean> {
+  ): Promise<boolean | null> {
     const key = [name, cwd, target, head].join('\0')
     const answer = mergeChecks.get(key) ?? check(cwd, target, head)
     mergeChecks.delete(key)
@@ -2011,7 +2011,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     try {
       const result = await answer
       if (result === null) forget()
-      return result ?? false
+      return result
     } catch (error) {
       forget()
       throw error
@@ -2061,16 +2061,20 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     repoPath: string,
     head: string,
     targets: readonly string[],
-  ): Promise<boolean> {
+  ): Promise<boolean | null> {
     for (const target of targets) {
       if (await isAncestor(repoPath, head, target)) return true
     }
     // Seconds each in a large repository, so only when no target has the branch's own commits.
+    let complete = true
     for (const target of targets) {
-      if (await remembered('merge-tree', mergesToNothing, repoPath, target, head)) return true
-      if (await remembered('cherry', cherryPickedInto, repoPath, target, head)) return true
+      const merge = await remembered('merge-tree', mergesToNothing, repoPath, target, head)
+      if (merge) return true
+      const cherry = await remembered('cherry', cherryPickedInto, repoPath, target, head)
+      if (cherry) return true
+      if (merge === null || cherry === null) complete = false
     }
-    return false
+    return complete ? false : null
   }
 
   /**
@@ -2266,13 +2270,14 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       deliveredInto === undefined
         ? null
         : await deliveredTarget(repoPath, deliveredInto, [branch, own?.branch])
+    let uncertainDelivery = false
     // At the work's own commit the branch only shows that it was pushed there, unmerged. A change
     // pushed straight into the branch thus counts once that has a commit after it.
     if (delivered && !tips.includes(delivered.oid) && !targets.includes(delivered.oid)) {
       const work = { path: worktreePath, branch, baseOid }
-      if (!(await mayBePushedWork(repoPath, delivered.ref, work, [baseOid, ...targets]))) {
-        targets.push(delivered.oid)
-      }
+      // Missing history and a pushed alias both mean we cannot rely on this comparison.
+      uncertainDelivery = await mayBePushedWork(repoPath, delivered.ref, work, [baseOid, ...targets])
+      if (!uncertainDelivery) targets.push(delivered.oid)
     }
     // Commits the base already has locally are not lost with the branch either.
     const base = head === null ? await resolveCommit(repoPath, baseOid) : baseOid
@@ -2301,11 +2306,12 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const headUnmerged =
       own !== undefined && (await headUnsaved(repoPath, worktreePath, own, head, baseOid, targets))
     const unsavedHead = Boolean(unsaved || stopped || (there && checkout === null))
-    const merged =
+    const result =
       head !== null &&
       !unsavedHead &&
       !headUnmerged &&
       ((await isAncestor(repoPath, head, baseOid)) || (await mergedInto(repoPath, head, targets)))
+    const merged = result === true
     const loose = own !== undefined && !merged ? await looseCommits(repoPath, own) : null
     const unreachable =
       outOfReach || (!folderThere && !(await isDirectory(p.dirname(containerRoot ?? worktreePath))))
@@ -2316,6 +2322,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       uncommitted,
       unpushed,
       merged,
+      ...(result === null || uncertainDelivery ? { [incompleteMergeCheck]: true } : {}),
       ...(checkout === null ? {} : { checkout }),
       ...(head !== null && unpushed > 0 && !merged
         ? { commits: await savedCommits.list(repoPath, head, known) }

@@ -14,6 +14,9 @@ import type { WorktreeRecord } from '../storage'
 import { verifyMutualWorktreeLinks, type MutualWorktreeLinkDeps } from './mutual-links'
 import { ok } from './stale-entries'
 
+/** An inconclusive Git comparison keeps the worktree but must be retried. Local only. */
+export const incompleteMergeCheck = Symbol('incompleteMergeCheck')
+
 export interface DeliveryRefs {
   fingerprint(
     worktree: Pick<WorktreeRecord, 'path' | 'base' | 'branch' | 'baseOid'>,

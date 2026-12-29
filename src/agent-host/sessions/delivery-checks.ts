@@ -4,6 +4,7 @@ import type { WorktreeInspection } from '@shared/git'
 import { pathKey } from '../paths'
 import type { SessionRecord, WorktreeRecord } from '../storage'
 import type { DeliveryRefs } from '../worktrees/api'
+import { incompleteMergeCheck } from '../worktrees/delivery-refs'
 import { worktreeUnsettled } from '../worktrees/held-work'
 import type { SessionManagerDeps } from './deps'
 import { fetchSessionWorktreeRepositories, isFolder } from './worktree-records'
@@ -180,6 +181,7 @@ export class DeliveryChecks {
       inputs.length === parts.length &&
       parts.every(
         (part, i) =>
+          !(incompleteMergeCheck in part) &&
           part.exists &&
           part.branchExists &&
           !part.unsavedHead &&

@@ -231,9 +231,15 @@ async function startHost(
   await projects.add(repo)
   const damaged = new DamagedRecords(dir, () => {})
   await damaged.load()
+  const exec = createExec(() => GIT_ENV).exec
   const worktrees = new WorktreeManager({
     git: createWorktreeGit({
-      exec: createExec(() => GIT_ENV).exec,
+      exec: async (file, args, options) => {
+        if (args[0] === 'merge-tree' && seen.failMergeTree) {
+          return { code: null, stdout: '', stderr: '', failure: 'timeout', message: 'timed out' }
+        }
+        return exec(file, args, options)
+      },
       platform: PLATFORM,
       homeDir: dir,
     }),
@@ -365,6 +371,7 @@ async function startHost(
   const seen = {
     hold: null as string | null,
     terminal: false,
+    failMergeTree: false,
     /** Whether something else here waits on it, as an open inbox card does. */
     waited: false,
     state: {} as Partial<BotWorkSessionState>,
@@ -1008,6 +1015,20 @@ describe('work merged into another branch than the project sits on', () => {
     const inspect = vi.spyOn(h.worktrees, 'inspect')
     expect(await clean()).toEqual({ result: 'kept' })
     expect(inspect).toHaveBeenCalledOnce()
+  })
+
+  it('retries an inconclusive squash merge check on the next question', async () => {
+    const project = await makeProject()
+    const h = await startHost(project)
+    const { work, clean } = await workSentHere(h, project)
+    await commitWork(work)
+    await commitWork(work, { file: 'second.txt' })
+    await h.sessions.reportRemoteBotDelivery(work.sessionId, reportOf(toMergeInto('dev')))
+    project.mergeInto('dev', work.branch, 'squash')
+    h.seen.failMergeTree = true
+    expect(await clean()).toEqual({ result: 'kept' })
+    h.seen.failMergeTree = false
+    expect(await clean()).toEqual({ result: 'removed' })
   })
 
   it('checks dirty merged work every time and never skips a discard', async () => {
