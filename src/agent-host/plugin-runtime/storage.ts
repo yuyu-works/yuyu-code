@@ -66,10 +66,7 @@ export class PluginStorage {
   /** Only a caller that can rebuild its own state may opt into this recovery. */
   async moveAside(pluginId: string): Promise<void> {
     this.forget(pluginId)
-    const file = this.file(pluginId)
-    const aside = corruptName(file, Date.now())
-    await renameWithRetry(file, aside)
-    this.log('warn', `Damaged ${this.name} of ${pluginId} kept as ${path.basename(aside)}`)
+    await this.retireScheduleFile(pluginId)
   }
 
   private file(pluginId: string): string {
@@ -105,23 +102,13 @@ export class PluginStorage {
       parsed = JSON.parse(text)
     } catch (error) {
       this.log('warn', `The storage ${this.name} of ${pluginId} is not valid JSON`)
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
       if (this.name === BACKGROUND_FILE) return this.retireScheduleFile(pluginId)
-      throw new Error(`Storage "${this.name}" of ${pluginId} is corrupt and cannot be read`, {
-        cause: error,
-      })
-    }
-    if (!isRecord(parsed)) {
-      this.log('warn', `The storage ${this.name} of ${pluginId} is not a JSON object`)
-      if (this.name === BACKGROUND_FILE) return this.retireScheduleFile(pluginId)
-      throw new Error(`Storage "${this.name}" of ${pluginId} is corrupt and cannot be read`)
-=======
       throw new CorruptPluginStorage(damaged, { cause: error })
     }
     if (!isRecord(parsed)) {
       this.log('warn', `The storage ${this.name} of ${pluginId} is not a JSON object`)
+      if (this.name === BACKGROUND_FILE) return this.retireScheduleFile(pluginId)
       throw new CorruptPluginStorage(damaged)
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
     }
     return parsed
   }
@@ -129,7 +116,9 @@ export class PluginStorage {
   /** Only the scheduler can rebuild its list from declarations and new requests. */
   private async retireScheduleFile(pluginId: string): Promise<Entries> {
     const file = this.file(pluginId)
-    await renameWithRetry(file, corruptName(file, Date.now()))
+    const aside = corruptName(file, Date.now())
+    await renameWithRetry(file, aside)
+    this.log('warn', `Damaged ${this.name} of ${pluginId} kept as ${path.basename(aside)}`)
     return {}
   }
 

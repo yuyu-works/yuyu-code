@@ -2,14 +2,10 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PluginBackgroundDecl } from '@shared/plugin-background'
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
 import { PluginRequestError } from '@shared/plugin-host'
-import { BackgroundPlugins, type BackgroundDeps, type BackgroundPlugin } from './background-plugins'
-=======
 import { tempFolder } from '../testing/temp'
-import { BackgroundPlugins, type BackgroundPlugin } from './background-plugins'
+import { BackgroundPlugins, type BackgroundDeps, type BackgroundPlugin } from './background-plugins'
 import { PluginStorage } from './storage'
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 
 const MINUTE = 60_000
 const ID = 'p00000000000a'
@@ -89,6 +85,7 @@ describe('waking a plugin on its schedules', () => {
         return { schedules: { once: { every: null, nextAt: at, own: true } } }
       },
       write: async () => {},
+      moveAside: async () => {},
       forget: () => {},
       state: () => 'idle',
       activate: async () => {},
@@ -412,7 +409,8 @@ describe('recovering background schedules', () => {
       moveAside,
       forget: (id) => store?.forget(id),
       state: () => 'idle',
-      wake: async (id) => void wakes.push(id),
+      activate: async () => {},
+      deliver: async (id) => void wakes.push(id),
       changed: () => {},
       log: () => {},
     })
@@ -486,6 +484,22 @@ describe('recovering background schedules', () => {
     await pass(16 * MINUTE)
     expect(read.mock.calls.flat()).toEqual(['busy', 'good', 'busy'])
     expect(wakes).toEqual(['good', 'busy'])
+    plugins.dispose()
+  })
+
+  it('delivers an existing wake on time when a busy file recovers at its deadline', async () => {
+    const due = Date.now() + 2_000
+    const read = vi.fn(async (id: string) =>
+      id === 'good' ? { schedules: { once: { every: null, nextAt: due, own: true } } } : null,
+    )
+    read.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }))
+    const { plugins, wakes } = start(['busy', 'good'], read)
+    await plugins.begin()
+    await pass(2_000)
+    expect(read.mock.calls.flat()).toEqual(['busy', 'good', 'busy'])
+    expect(wakes).toEqual(['good'])
+    await pass(1)
+    expect(wakes).toEqual(['good'])
     plugins.dispose()
   })
 

@@ -9,12 +9,9 @@ import {
   type PluginBackgroundDecl,
   type PluginBackgroundInfo,
 } from '@shared/plugin-background'
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
 import { PluginRequestError } from '@shared/plugin-host'
-=======
 import { PluginRestores } from './restore'
 import { CorruptPluginStorage } from './storage'
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 
 /** How often the clock is looked at while a schedule waits: a timer stands still in sleep. */
 const LOOK_MS = 30_000
@@ -104,7 +101,6 @@ export class BackgroundPlugins {
   /** A one-time wake keeps its original due time on disk. Infinity means it is loading. */
   private readonly waiting = new WeakMap<Schedule, number>()
   private timer: ReturnType<typeof setTimeout> | null = null
-  private reread?: ReturnType<typeof setTimeout>
   private begun = false
   private ended = false
   private queue: Promise<unknown> = Promise.resolve()
@@ -133,21 +129,6 @@ export class BackgroundPlugins {
         this.failures.delete(id)
         this.deps.forget(id)
       }
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-      let unread = false
-      for (const plugin of plugins) {
-        if (!plugin.on) continue
-        try {
-          await this.follow(plugin)
-        } catch (error) {
-          // A broken schedule file must not keep other plugins from starting.
-          this.deps.log(`Could not follow ${plugin.id}: ${(error as Error).message}`)
-          if (plugin.declared?.start) this.keepLoaded(plugin.id, 0)
-          unread = true
-        }
-      }
-      // Arm due wakes first so a simultaneous storage retry cannot cancel their timer.
-=======
       for (const plugin of plugins) {
         if (!plugin.on) continue
         await this.restores.run(
@@ -155,14 +136,10 @@ export class BackgroundPlugins {
           () => this.follow(plugin),
           () => this.retry(plugin.id),
         )
+        // Starting with the host does not depend on being able to read schedules.
+        if (plugin.declared?.start) this.keepLoaded(plugin.id, 0)
       }
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       this.look()
-      clearTimeout(this.reread)
-      if (unread && !this.ended) {
-        this.reread = setTimeout(() => void this.settle(), LOOK_MS)
-        this.reread.unref?.()
-      }
     })
   }
 
@@ -233,11 +210,7 @@ export class BackgroundPlugins {
 
   dispose(): void {
     this.ended = true
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-    clearTimeout(this.reread)
-=======
     this.restores.dispose()
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
     if (this.timer) clearTimeout(this.timer)
     for (const timer of this.loading.values()) if (timer) clearTimeout(timer)
     this.loading.clear()
@@ -292,7 +265,8 @@ export class BackgroundPlugins {
       const plugin = this.deps.plugins().find((item) => item.id === pluginId)
       if (!plugin?.on) return
       await this.follow(plugin)
-      this.look()
+      // A retry can coincide with another plugin's wake. Deliver it before resetting the timer.
+      if (!this.ended) await this.wakeDue()
     })
   }
 
@@ -312,7 +286,6 @@ export class BackgroundPlugins {
       changed = true
     }
     if (changed) await this.save(plugin.id, kept)
-    if (plugin.declared?.start) this.keepLoaded(plugin.id, 0)
   }
 
   /** Loads a plugin that starts with Kettu unless it is loaded, or crashed too often. */

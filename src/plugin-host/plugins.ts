@@ -372,18 +372,13 @@ export class PluginManager {
         'failed',
         `The plugin's script cannot be read: ${(error as Error).message}`,
       )
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-      this.recordLoadFailure(entry, generation, plugin.scriptPath, stamp, err)
-      const code = (error as NodeJS.ErrnoException)?.code
-      if (code && TRANSIENT_READ_ERRORS.has(code) && entry.loadFailure?.error === err) {
-        err.scriptReadRetryAt = entry.loadFailure.retryAt
-      }
-=======
       const code = (error as NodeJS.ErrnoException)?.code
       const retryOnOpen =
         code === 'EBUSY' || code === 'ETXTBSY' || code === 'EINTR' || code === 'EAGAIN'
       this.recordLoadFailure(entry, generation, plugin.scriptPath, stamp, err, retryOnOpen)
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
+      if (code && TRANSIENT_READ_ERRORS.has(code) && entry.loadFailure?.error === err) {
+        err.scriptReadRetryAt = entry.loadFailure.retryAt
+      }
       throw err
     }
     if (Buffer.byteLength(source) > PLUGIN_SCRIPT_LIMIT_BYTES) {
