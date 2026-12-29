@@ -681,8 +681,9 @@ export struct ArchivedSessionsPage {
                     .fontColor(this.palette.control)
                     .backgroundColor(this.palette.subtle)
                     .borderRadius(999)
-                    .height(34)
-                    .padding({ left: 14, right: 14 })
+                    .constraintSize({ minHeight: 38 })
+                    .padding({ left: 14, right: 14, top: 7, bottom: 7 })
+                    .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
                     .onClick((): void => this.clearFilters());
                 }
               }

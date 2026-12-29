@@ -473,8 +473,9 @@ export struct HostViewPage {
   @Builder
   private RelayChoicePill(pref: HostRelayRoutePreference, label: string, active: boolean) {
     Button(label)
-      .height(30)
-      .padding({ left: 12, right: 12 })
+      .constraintSize({ minHeight: 36 })
+      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+      .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
       .fontWeight(active ? 600 : FontWeight.Normal)
       .fontColor(active ? this.palette.onFill : this.palette.ink2)
@@ -696,8 +697,9 @@ export struct HostViewPage {
 
               if (this.online()) {
                 Button(this.strings.raHostNameEditTitle)
-                  .height(30)
-                  .padding({ left: 10, right: 10 })
+                  .constraintSize({ minHeight: 36 })
+                  .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                  .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontColor(this.palette.control)
                   .backgroundColor(this.palette.controlTint)
@@ -1205,11 +1207,11 @@ export struct HostViewPage {
                     .fontColor(this.palette.ink2);
                   Row({ space: 10 }) {
                     Button(hostAdminStrings(this.strings.language).cancel)
-                      .height(36).borderRadius(10).layoutWeight(1)
+                      .constraintSize({ minHeight: 42 }).padding({ top: 8, bottom: 8 }).responseRegion({ x: 0, y: -3, width: '100%', height: 48 }).borderRadius(10).layoutWeight(1)
                       .fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
                       .onClick((): void => { this.confirmRemoveHost = false; });
                     Button(hostAdminStrings(this.strings.language).remove)
-                      .height(36).borderRadius(10).layoutWeight(1)
+                      .constraintSize({ minHeight: 42 }).padding({ top: 8, bottom: 8 }).responseRegion({ x: 0, y: -3, width: '100%', height: 48 }).borderRadius(10).layoutWeight(1)
                       .fontColor('#FFFFFF').backgroundColor(this.palette.dangerStrong)
                       .onClick((): void => this.removeConfirmedHost());
                   }

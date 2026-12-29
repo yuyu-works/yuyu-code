@@ -3284,7 +3284,9 @@ export struct SessionDetailPage {
                   .fontWeight(FontWeight.Medium);
               }
             }
-            .height(32)
+            .constraintSize({ minHeight: 36 })
+            .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+            .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
             .backgroundColor(Color.Transparent)
             .enabled(!this.isPageActionPending('retrySession'))
             .onClick((): void => this.handleRetrySession());
@@ -3296,7 +3298,7 @@ export struct SessionDetailPage {
               if (this.store.activeThread.older !== undefined) {
                 Button(this.store.pageLoading ? sessionStrings(this.strings.language).loading : sessionStrings(this.strings.language).history)
                   .fontColor(this.palette.control).fontSize(scaledFont(13, this.store.textSizeIndex))
-                  .backgroundColor(Color.Transparent).height(32).enabled(!this.store.pageLoading)
+                  .backgroundColor(Color.Transparent).constraintSize({ minHeight: 36 }).padding({ left: 10, right: 10, top: 6, bottom: 6 }).responseRegion({ x: 0, y: -6, width: '100%', height: 48 }).enabled(!this.store.pageLoading)
                   .onClick((): void => { void this.older(); });
               }
               if (this.store.readySession !== this.sessionId &&
@@ -3715,8 +3717,9 @@ export struct SessionDetailPage {
                       .fontColor(this.palette.ink);
                   }
                 }
-                .height(34)
-                .padding({ left: 11, right: 11 })
+                .constraintSize({ minHeight: 38 })
+                .padding({ left: 11, right: 11, top: 7, bottom: 7 })
+                .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
                 .margin({ right: 8, top: 4 })
                 .borderRadius(10)
                 .backgroundColor(this.palette.subtle)
@@ -3733,8 +3736,9 @@ export struct SessionDetailPage {
                         .fontColor(this.palette.primaryInk);
                     }
                   }
-                  .height(34)
-                  .padding({ left: 11, right: 11 })
+                  .constraintSize({ minHeight: 38 })
+                  .padding({ left: 11, right: 11, top: 7, bottom: 7 })
+                  .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
                   .margin({ top: 4 })
                   .borderRadius(10)
                   .backgroundColor(this.palette.primaryBg)
@@ -3816,8 +3820,9 @@ export struct SessionDetailPage {
                     .maxLines(2);
                   if (this.canOpenActiveBot()) {
                     Button(botV2Strings(this.strings.language).answerInBotChat, { type: ButtonType.Normal })
-                      .height(32)
-                      .padding({ left: 10, right: 10 })
+                      .constraintSize({ minHeight: 36 })
+                      .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+                      .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
                       .fontSize(scaledFont(12, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.primaryInk)

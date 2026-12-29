@@ -612,9 +612,9 @@ export struct ArtifactsTabView {
           if (a.writing) {
             Row({ space: 5 }) {
               TurnDots({ phase: 'write', color: this.palette.fox, dotGridSize: 9, reduceMotion: this.store.reduceMotion });
-              Text(this.copy().writing).fontSize(11).fontWeight(FontWeight.Medium).fontColor(this.palette.fox);
+              Text(this.copy().writing).fontSize(11).maxFontScale(1).fontWeight(FontWeight.Medium).fontColor(this.palette.fox);
             }
-            .height(20).padding({ left: 6, right: 8 }).borderRadius(10)
+            .constraintSize({ minHeight: 20 }).padding({ left: 6, right: 8, top: 2, bottom: 2 }).borderRadius(10)
             .backgroundColor(this.palette.card)
             .border({ width: 0.5, color: this.palette.line })
             .margin(6);
@@ -836,7 +836,8 @@ export struct ArtifactsTabView {
           Text(this.copy().deleteAction).fontSize(13.5).fontWeight(600).fontColor('#FFFFFF');
         }
       }
-      .height(34).padding({ left: 14, right: 14 }).borderRadius(17)
+      .constraintSize({ minHeight: 38 }).padding({ left: 14, right: 14, top: 7, bottom: 7 }).borderRadius(19)
+      .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
       .backgroundColor(this.activeSelectedItems().length > 0 ? this.palette.danger : this.palette.disabled)
       .enabled(this.activeSelectedItems().length > 0 && !this.deletingBatch)
       .onClick((): void => { this.confirmingBatchDelete = true; });

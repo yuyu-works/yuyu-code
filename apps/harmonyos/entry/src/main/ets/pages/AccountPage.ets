@@ -341,8 +341,9 @@ export struct AccountPage {
         });
       } else {
         Button(providersThemesStrings(this.strings.language).accountSignOutDevice)
-          .height(30)
-          .padding({ left: 10, right: 10 })
+          .constraintSize({ minHeight: 36 })
+          .padding({ left: 10, right: 10, top: 6, bottom: 6 })
+          .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
           .borderRadius(999)
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)

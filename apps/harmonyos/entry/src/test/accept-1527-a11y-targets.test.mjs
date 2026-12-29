@@ -782,3 +782,47 @@ test('BotAVComponents and NewSessionBlocks sheet controls are 48x48 labeled and 
   );
   assert.ok(nsbClear && hitDim(nsbClear.attrs, 'width') >= 48 && hitDim(nsbClear.attrs, 'height') >= 48 && nsbClear.attrs.has('accessibilityText'));
 });
+
+test('Core screen buttons grow vertically for large text instead of clipping at 30-36vp fixed heights', () => {
+  const acct = readEts('pages/AccountPage.ets');
+  const signOut = [...components(acct, 'Button')].find(n => n.args.includes('accountSignOutDevice'));
+  assert.ok(signOut && !signOut.attrs.has('height') && hitDim(signOut.attrs, 'height') >= 48, 'AccountPage signOut button');
+
+  const home = readEts('pages/HomeSessionsTab.ets');
+  const retry = [...components(home, 'Button')].find(n => (n.attrs.get('onClick') ?? '').includes('store.reconnect(host.id)'));
+  assert.ok(retry && !retry.attrs.has('height') && hitDim(retry.attrs, 'height') >= 48, 'HomeSessionsTab retry button');
+
+  const usage = readEts('pages/UsageTabView.ets');
+  const reimport = [...components(usage, 'Button')].find(n => n.args.includes('Re-import…'));
+  assert.ok(reimport && !reimport.attrs.has('height') && hitDim(reimport.attrs, 'height') >= 48, 'UsageTabView reimport button');
+
+  const sess = readEts('pages/SessionDetailPage.ets');
+  for (const [needle, name] of [
+    ['handleRetrySession', 'retry session'],
+    ['this.older()', 'load older'],
+    ['openSwitchAgentPicker', 'switch agent'],
+    ['handleRetryWithBackup', 'retry backup'],
+    ['openBotWorkFallbackChat', 'answer in bot chat'],
+  ]) {
+    const btn = [...components(sess, 'Button')].find(n => (n.attrs.get('onClick') ?? '').includes(needle));
+    assert.ok(btn && !btn.attrs.has('height') && hitDim(btn.attrs, 'height') >= 48, `SessionDetailPage ${name}`);
+  }
+
+  const hv = readEts('pages/HostViewPage.ets');
+  for (const [needle, name] of [
+    ['setHostRelayPreference', 'RelayChoicePill'],
+    ['this.openRename()', 'Rename'],
+    ['removeConfirmedHost', 'Remove'],
+  ]) {
+    const btn = [...components(hv, 'Button')].find(n => (n.attrs.get('onClick') ?? '').includes(needle));
+    assert.ok(btn && !btn.attrs.has('height') && hitDim(btn.attrs, 'height') >= 48, `HostViewPage ${name}`);
+  }
+
+  const ra = readEts('pages/RemoteAccessPage.ets');
+  const disc = [...components(ra, 'Button')].find(n => (n.attrs.get('onClick') ?? '').includes('disconnectAllForwards'));
+  assert.ok(disc && !disc.attrs.has('height') && hitDim(disc.attrs, 'height') >= 48, 'RemoteAccessPage disconnectAll');
+
+  const arch = readEts('pages/ArchivedSessionsPage.ets');
+  const clr = [...components(arch, 'Button')].find(n => (n.attrs.get('onClick') ?? '').includes('this.clearFilters()'));
+  assert.ok(clr && !clr.attrs.has('height') && hitDim(clr.attrs, 'height') >= 48, 'ArchivedSessionsPage clearFilters');
+});

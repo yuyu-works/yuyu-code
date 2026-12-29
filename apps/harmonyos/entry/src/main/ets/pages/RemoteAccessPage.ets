@@ -2062,8 +2062,9 @@ export struct RemoteAccessPage {
 
                   if (this.activeForwardsTunnels().length > 0) {
                     Button(providersThemesStrings(this.strings.language).remoteDisconnectAll)
-                      .height(34)
-                      .padding({ left: 12, right: 12 })
+                      .constraintSize({ minHeight: 36 })
+                      .padding({ left: 12, right: 12, top: 6, bottom: 6 })
+                      .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
                       .borderRadius(999)
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.palette.danger)
