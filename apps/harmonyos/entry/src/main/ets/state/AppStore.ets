@@ -80,6 +80,7 @@ import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   picksFullAccess,
+  permissionFingerprint,
   permissionToVerify,
   PermissionRequest,
   waitingPermissionRequest,
@@ -10019,8 +10020,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private setPendingBotAsk(fullId: string, ask: PendingBotAsk): void {
     const existing = this.botPendingAsks[fullId];
-    if (existing !== undefined && existing.requestId === ask.requestId && existing.headline === ask.headline &&
-      existing.command === ask.command && (ask.botTargetAccess?.unregisterProjectOnly !== true ||
+    if (existing !== undefined && existing.kind === ask.kind && existing.requestId === ask.requestId &&
+      existing.headline === ask.headline && existing.command === ask.command &&
+      permissionFingerprint(existing.permission ?? existing.botWorkRequest?.permission) ===
+        permissionFingerprint(ask.permission ?? ask.botWorkRequest?.permission) &&
+      (ask.botTargetAccess?.unregisterProjectOnly !== true ||
         JSON.stringify(existing.botTargetAccess) === JSON.stringify(ask.botTargetAccess))) return;
     const next: Record<string, PendingBotAsk> = {};
     for (const k of Object.keys(this.botPendingAsks)) next[k] = this.botPendingAsks[k];

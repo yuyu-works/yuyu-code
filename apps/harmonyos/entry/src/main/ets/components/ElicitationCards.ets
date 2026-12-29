@@ -6,8 +6,10 @@ import {
   canDrawElicitationForm,
   canSubmitElicitationForm,
   createElicitationDraft,
+  displayYuyuServerName,
   permissionAllows,
   permissionOpenKey,
+  permissionTitle,
   SIGHT_STEPS,
   TargetSight,
   validateElicitationField,
@@ -115,7 +117,9 @@ export struct ElicitationCard {
   }
 
   private serverName(): string {
-    return this.request.elicitation?.server ?? this.request.askedElicitation?.server ?? this.request.title;
+    const server = this.request.elicitation?.server ?? this.request.askedElicitation?.server;
+    if (server !== undefined) return displayYuyuServerName(server, this.lang === 'zh-CN');
+    return permissionTitle(this.request, this.lang);
   }
 
   private fields(): ElicitationFormField[] {
