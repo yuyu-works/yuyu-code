@@ -2,6 +2,7 @@
 // main window. Whichever gets it connects and takes the control over first, and only then does the
 // other let go, so the computer never sees its last viewer leave, which may lock it.
 
+import { randomId } from '@shared/random-id'
 import type { RemoteDesktopRouteKind } from '@shared/remote-desktop'
 import type { ScreenHandover, ScreenWindowError, ScreenWindowState } from '@shared/screen-window'
 import { toast } from '@renderer/components/ui/toast'
@@ -44,7 +45,7 @@ let prefix: string | undefined
 let nextOpen = 0
 
 function windowRequestId(): string {
-  prefix ??= crypto.randomUUID()
+  prefix ??= randomId()
   return `${prefix}:${++nextOpen}`
 }
 
