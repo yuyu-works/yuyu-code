@@ -326,6 +326,27 @@ describe('multi-host agentInbox store reducer', () => {
     expect(done.map((i) => i.id)).toEqual(['done2', 'done1'])
   })
 
+  it('keeps only open auto-archive summaries from archived sessions on active tasks', () => {
+    const summary = makeInboxItem({
+      id: 'summary',
+      kind: 'report',
+      renderKind: 'report',
+      autoArchiveSummary: true,
+      sessionArchived: true,
+    })
+    const byId = {
+      summary,
+      ordinary: makeInboxItem({ id: 'ordinary', kind: 'report', sessionArchived: true }),
+      closed: makeInboxItem({ ...summary, id: 'closed', status: 'done' }),
+      hidden: makeInboxItem({ ...summary, id: 'hidden', taskId: 'archived-task' }),
+    }
+    const visible = selectOpenAgentInboxItems(byId, 10_000, {
+      sessionsById: { [summary.sessionId]: { archivedAt: 8_500 } },
+      tasksById: { 'archived-task': { archivedAt: 9_000 } },
+    })
+    expect(visible).toEqual([summary])
+  })
+
   it('filters open inbox items whose owning task or session is archived (#6675)', () => {
     const now = 10_000
     const byId: Record<string, AgentInboxItem> = {
@@ -1870,24 +1891,6 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     expect(err.name).toBe('OverviewRefreshError')
   })
 
-  it('defines Overview manual refresh partial and failure copy in en and zh-CN locales (#6894)', () => {
-    const enTopbar = enOverview.workbench.topbar
-    const zhTopbar = zhOverview.workbench.topbar
-    for (const key of [
-      'refreshedToast',
-      'refreshPartialToast',
-      'refreshPartialHostToast',
-      'refreshPartialHostsToast_other',
-      'refreshFailedToast',
-      'refreshFailedHostToast',
-      'refreshHostOfflineDetail',
-    ] as const) {
-      expect(enTopbar[key].trim().length).toBeGreaterThan(0)
-      expect(zhTopbar[key].trim().length).toBeGreaterThan(0)
-    }
-    expect(enTopbar.refreshPartialHostsToast_one.trim().length).toBeGreaterThan(0)
-  })
-
   it('tracks partial and full batch undo failures and retains only failed sessions for retry (#6907)', async () => {
     const localSession: OverviewUndoTarget = {
       sessionId: 'ses-local',
@@ -2083,27 +2086,6 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     ).toBe('Deploy worker (host-b) · Run migrations (host-c)')
   })
 
-  it('defines Overview batch undo partial and retry copy in en and zh-CN locales (#6907)', () => {
-    const enAnswered = enOverview.inbox.answered
-    const zhAnswered = zhOverview.inbox.answered
-    for (const key of [
-      'undo',
-      'undoRetry',
-      'undoDismiss',
-      'undoSessionOnHost',
-      'undoneToast',
-      'undoPartialToast_other',
-      'undoFailed',
-      'undoFailedSessions_other',
-      'undoFailedDetail',
-    ] as const) {
-      expect(enAnswered[key].trim().length).toBeGreaterThan(0)
-      expect(zhAnswered[key].trim().length).toBeGreaterThan(0)
-    }
-    expect(enAnswered.undoPartialToast_one.trim().length).toBeGreaterThan(0)
-    expect(enAnswered.undoFailedSessions_one.trim().length).toBeGreaterThan(0)
-  })
-
   it('rolls back only unchanged optimistic report archives on failed hosts while preserving succeeded and newer updates (#7150)', () => {
     const localReport = makeInboxItem({
       id: 'rep-local',
@@ -2217,41 +2199,18 @@ describe('Overview Stage 1 shared models: archiveReports, Bot deliveries, 3-tier
     expect(emptyScope.state).toBe(rolled.state)
   })
 
-  it('defines Overview bulk report archive failure and partial copy in en and zh-CN locales (#7150)', () => {
-    const enTopbar = enOverview.workbench.topbar
-    const zhTopbar = zhOverview.workbench.topbar
-    for (const key of [
-      'archiveReportsPartialHostToast_other',
-      'archiveReportsPartialHostsToast_other',
-      'archiveReportsFailedToast',
-      'archiveReportsFailedHostToast',
-      'archiveReportsFailedHostsToast_other',
-    ] as const) {
-      expect(enTopbar[key].trim().length).toBeGreaterThan(0)
-      expect(zhTopbar[key].trim().length).toBeGreaterThan(0)
+  it('distinguishes stopping a workflow from pausing a session in both languages', () => {
+    for (const { overview, inbox } of [enOverview, zhOverview]) {
+      expect(overview.stopDialog.singleFlowTitle).toContain('{{title}}')
+      expect(overview.stopDialog.singleFlowBody).not.toBe(overview.stopDialog.manySessionsBody)
+      expect(overview.toast.partialStopFailed).toContain('{{names}}')
+      expect(overview.toast.partialStopFailed).toContain('{{done}}')
+      expect(overview.toast.stopFailed).toContain('{{error}}')
+      expect(inbox.requests.pause).not.toBe(inbox.actions.undo)
+      expect(inbox.requests.pauseHint.trim()).not.toBe('')
     }
-    expect(enTopbar.archiveReportsPartialHostToast_one.trim().length).toBeGreaterThan(0)
-    expect(enTopbar.archiveReportsPartialHostsToast_one.trim().length).toBeGreaterThan(0)
-    expect(enTopbar.archiveReportsFailedHostsToast_one.trim().length).toBeGreaterThan(0)
-  })
-
-  it('defines Panorama workflow cancel labels without misleading pause copy in en and zh-CN (#6463)', () => {
-    const enLive = enOverview.workbench.panorama.live as Record<string, unknown>
-    const zhLive = zhOverview.workbench.panorama.live as Record<string, unknown>
-
-    expect(enLive.pause).toBeUndefined()
-    expect(zhLive.pause).toBeUndefined()
-
-    for (const key of ['cancel', 'cancelWorkflowAria', 'cancelledToast'] as const) {
-      expect(typeof enLive[key]).toBe('string')
-      expect((enLive[key] as string).trim().length).toBeGreaterThan(0)
-      expect(typeof zhLive[key]).toBe('string')
-      expect((zhLive[key] as string).trim().length).toBeGreaterThan(0)
-    }
-    expect(enLive.cancelWorkflowAria).toContain('{{name}}')
-    expect(zhLive.cancelWorkflowAria).toContain('{{name}}')
-    expect(enLive.cancelledToast).toContain('{{name}}')
-    expect(zhLive.cancelledToast).toContain('{{name}}')
+    expect(enOverview.overview.menu.stopFlow).toMatch(/stop/i)
+    expect(zhOverview.overview.menu.stopFlow).toContain('停止工作流')
   })
 })
 

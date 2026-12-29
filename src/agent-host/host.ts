@@ -247,7 +247,14 @@ import { agentInboxFile, AgentInboxStore, reconcileOpenAgentInbox } from './inbo
 import { ReminderService } from './reminders/service'
 import { remindersFile } from './reminders/store'
 import { InboxTools } from './inbox/tools'
-import { HostInboxController } from './host/inbox-controller'
+import { HostInboxController, watchBotWork } from './host/inbox-controller'
+import {
+  runSessionPromptRpc,
+  runSessionQueueRpc,
+  runSessionSendRpc,
+  runSessionSwitchAgentRpc,
+  type SessionSendRpcDeps,
+} from './host/session-send-rpcs'
 import {
   classifyProtectedPath,
   type FileAccessCopiedFile,
@@ -571,6 +578,7 @@ import { routineBots } from './host/routine-bots'
 import { routineSessions, runViewed } from './host/routine-sessions'
 import { AutoFixService } from './autofix/service'
 import { cancelTask } from './workflow/cancel'
+import { workflowStopsFile } from './workflow/remote-stop-store'
 import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import { TaskUpdates } from './workflow/updates'
@@ -1980,21 +1988,24 @@ export class AgentHost {
       hub: () => this.hub,
       sessions: () => ({
         has: (id) => this.sessions.has(id),
+        watchBotWork: (id) => watchBotWork(this.sessions, id),
         inboxSessionMeta: (id) => this.sessions.inboxSessionMeta(id),
+        buildAutoArchiveFinished: (id, fallbackMs) =>
+          this.sessions.buildAutoArchiveFinished(id, fallbackMs),
         noteTurnPostedFailedInbox: (id) => this.sessions.noteTurnPostedFailedInbox(id),
         storeSessionBlobs: (id, blobs) => this.sessions.storeSessionBlobs(id, blobs),
-        deliverInboxAnswer: (id, prompt, event, portId, device) => {
-          if (event.kind !== 'inbox_answer')
-            return this.sessions.deliverInboxAnswer(id, prompt, event, portId, device)
-          const madeAt = this.agentInbox.answerMadeAt(event.inboxId)
-          const done = this.agentInbox.get(event.inboxId)?.done
+        deliverInboxAnswer: (id, prompt, event, portId, device, opts) => {
+          const inboxId = event.kind === 'inbox_answer' ? event.inboxId : undefined
+          const madeAt = inboxId ? this.agentInbox.answerMadeAt(inboxId) : undefined
+          const done = inboxId ? this.agentInbox.get(inboxId)?.done : undefined
           return this.sessions.deliverInboxAnswer(
             id,
             prompt,
-            done ? { ...event, answeredAt: done.at } : event,
+            done && event.kind === 'inbox_answer' ? { ...event, answeredAt: done.at } : event,
             portId,
             device,
             madeAt,
+            opts,
           )
         },
         isMarkedUnread: (id) => this.sessions.isMarkedUnread(id),
@@ -2887,10 +2898,10 @@ export class AgentHost {
       read: (id, version) => this.artifacts.read(id, version === undefined ? {} : { version }),
       markdown: (found) => exportVersion(this.artifacts, found, 'md'),
       office: (found, format, file) => savedVersion(this.artifacts, found, format, file),
-      write: (project, relative, bytes, replace, expectedStamp) =>
-        this.filesCall(project, (root) =>
-          this.files.save(root, relative, bytes, replace, expectedStamp),
-        ),
+      write: (project, file, bytes, replace, stamp) =>
+        this.filesCall(project, (root) => this.files.save(root, file, bytes, replace, stamp)),
+      exportStamp: (project, relative, limit) =>
+        this.filesCall(project, (root) => this.files.exportStamp(root, relative, limit)),
       stamp: (project, relative) =>
         this.filesCall(project, (root) => this.files.fileStamp(root, relative)),
       scratch: (project) => this.scratch.contains(project),
@@ -2900,6 +2911,8 @@ export class AgentHost {
       },
       bytes: (project, relative) =>
         this.filesCall(project, (root) => this.files.fileBytes(root, relative, DISK_FILE_BYTES)),
+      remove: (project, file, stamp) =>
+        this.filesCall(project, (root) => this.files.removeIfUnchanged(root, file, stamp)),
       lost: officeFileLost,
       syncStopped: (id, file, reason) =>
         this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file, reason }),
@@ -3523,8 +3536,12 @@ export class AgentHost {
         onRemoteRenamed: (hostId, sessionId, title) =>
           this.bots.syncChatRenamedFromSession(sessionId, title, hostId),
         work: (sessionId) => this.sessions.runningWork([sessionId]),
-        archiveAfterTurn: (sessionId, agentName) =>
-          this.sessions.archiveWhenIdle(sessionId, agentName),
+        archiveAfterTurn: (sessionId, agentName, options) =>
+          this.sessions.archiveWhenIdle(sessionId, agentName, options),
+        postAutoArchiveSummary: (sessionId, summary) =>
+          this.inboxController.postAutoArchiveSummary(sessionId, summary),
+        resolveArtifactInfo: (projectPath, artifactId) =>
+          this.resolveInboxArtifactInfo(projectPath, artifactId),
         archiveNow: (sessionId, agentName) => this.sessions.archiveStarted(sessionId, agentName),
         autoArchiveSettings: () => ({
           finishedSessions:
@@ -3998,6 +4015,7 @@ export class AgentHost {
       providers: () => this.providerLibrary.list(),
       listComplete: () => this.providerLibrary.listComplete,
       trustList: () => this.providerLibrary.trustList(),
+      sessionRecords: () => (this.sessions.listIncomplete ? null : this.sessions.allRecords()),
       allBound: () =>
         Object.values(this.agentProvidersData.agents).flatMap((config) =>
           (config?.bindings ?? []).map((binding) => binding.providerId),
@@ -4770,6 +4788,7 @@ export class AgentHost {
       },
       agentInbox: {
         isUnattendedInboxSession,
+        get: (id) => this.agentInbox.get(id),
         hasTurnItem: (sessionId, turnId, kinds) =>
           this.agentInbox.hasTurnItem(sessionId, turnId, kinds),
         add: (input) => {
@@ -4779,6 +4798,12 @@ export class AgentHost {
         postedAfter: (sessionId, since) => this.agentInbox.postedAfter(sessionId, since),
         resolveOpenForSessions: (sessionIds, options) => {
           this.agentInbox.resolveOpenForSessions(sessionIds, options)
+        },
+        updateAutoArchiveSummaryMeta: (id, meta) => {
+          this.agentInbox.updateAutoArchiveSummaryMeta(id, meta)
+        },
+        setSessionArchived: (sessionIds, archived) => {
+          this.agentInbox.setSessionArchived(sessionIds, archived)
         },
         resolveOpenFailuresForScope: (scope, options) => {
           this.agentInbox.resolveOpenFailuresForScope(scope, options)
@@ -4931,6 +4956,7 @@ export class AgentHost {
               ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
               ...(botPush ? botPush : {}),
               ...(meta?.parts ? { parts: meta.parts } : {}),
+              ...(meta?.inboxItemId ? { inboxItemId: meta.inboxItemId } : {}),
               title,
               body,
               ...(request?.allow && !main
@@ -4986,7 +5012,7 @@ export class AgentHost {
         ...routineSessions(
           this.sessions,
           () => this.env.ready(),
-          (sessionId) => this.dispatcher.hasOpenDispatchFrom(sessionId),
+          (sessionId) => this.dispatcher.hasOpenDispatchFrom(sessionId, 'reporting'),
         ),
         recheckContinuations: (botId, id) => this.sessions.recheckRoutineTurns(botId, id),
         cancel: async (sessionId, routineAccessRevoked) => {
@@ -5056,17 +5082,6 @@ export class AgentHost {
             ...templates,
           }),
       },
-    })
-    this.userSends = new BotWorkUserSends(this.sessions, {
-      rearmForRework: (...args) => this.bots.rearmForRework(...args),
-    })
-    this.terminalRuns = new TerminalRuns({
-      runsHeld: () => this.runsHeld(),
-      sessions: this.sessions,
-      projects: this.projects,
-      agents: this.agents,
-      userSends: this.userSends,
-      terminalCall: (call) => this.terminalCall(call),
     })
     const channelCredentials: BotChannelCredentials = {
       loaded: () => this.botChannelSecretsLoaded,
@@ -5160,6 +5175,8 @@ export class AgentHost {
         markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
         starterRank: (sessionId) =>
           this.sessions.has(sessionId) ? this.sessions.starterRank(sessionId) : null,
+        nativeCallerLevel: (sessionId) =>
+          this.sessions.has(sessionId) ? this.sessions.nativeCallerLevel(sessionId) : null,
         pluginCeiling: (id, agentId) => this.sessions.steering.ceiling(id, agentId, null),
         botRefOf: (sessionId) => this.sessions.botRefOf(sessionId),
         syncBotModelOptions: (sessionId, changes) =>
@@ -5183,7 +5200,17 @@ export class AgentHost {
           resultsSinceMessage((await this.sessions.snapshot(sessionId)).entries),
         botChatIdOf: (sessionId) => this.sessions.botChatIdOf(sessionId),
         folderOf: (sessionId) => this.sessions.folderOf(sessionId),
-        archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
+        archiveSession: (sessionId, opts) =>
+          opts?.summary
+            ? this.inboxController.archiveWithBotWorkSummary(
+                sessionId,
+                opts.summary,
+                (inboxItemId, assertCurrent) =>
+                  this.sessions.archive(sessionId, true, {
+                    autoArchive: { inboxItemId, assertCurrent },
+                  }),
+              )
+            : this.sessions.archive(sessionId, true),
         resolveWorkAutoInbox: (sessionIds, options) => {
           this.agentInbox.resolveOpenForSessions(sessionIds, {
             kinds: ['report', 'failed'],
@@ -5444,6 +5471,8 @@ export class AgentHost {
       toolsGiven: (items) => botLibrary.given(items),
       releaseTools: (items, others) => botLibrary.released(items, others),
       routineReportPolicy: (routineId) => this.routines.reportPolicyOf(routineId),
+      routineWaitingForChildren: (id) => this.routines.waitingForChildren(id),
+      onRoutineSlotAvailable: () => this.routines.wakeReports(),
       onRoutineChildWorkSettled: (sessionId) => this.routines.settleWaitingRun(sessionId),
       notify: ({
         botId,
@@ -5510,6 +5539,15 @@ export class AgentHost {
         fetch: net,
       },
       log,
+    })
+    this.userSends = new BotWorkUserSends(this.sessions, this.bots)
+    this.terminalRuns = new TerminalRuns({
+      runsHeld: () => this.runsHeld(),
+      sessions: this.sessions,
+      projects: this.projects,
+      agents: this.agents,
+      userSends: this.userSends,
+      terminalCall: (call) => this.terminalCall(call),
     })
     this.webhookConnector = new WebhookConnector({
       url: connectorUrl,
@@ -5629,13 +5667,12 @@ export class AgentHost {
     routineHooks.current = this.routines.hooks
     const threads = this.threads
     this.tasks = new TaskEngine({
-      store: threads
-        ? {
-            put: (task) => threads.task('put', { task }),
-            all: () => threads.task('all', undefined),
-            remove: (taskId) => threads.task('remove', { taskId }),
-          }
-        : { put: async () => null, all: async () => [], remove: async () => null },
+      remoteStopsFile: workflowStopsFile(options.userDataPath, log),
+      store: {
+        put: (task) => threads?.task('put', { task }) ?? Promise.resolve(null),
+        all: () => threads?.task('all', undefined) ?? Promise.resolve([]),
+        remove: (taskId) => threads?.task('remove', { taskId }) ?? Promise.resolve(null),
+      },
       library: this.workflowLibrary,
       sessions: {
         createStep: (params) => this.sessions.createStep(params),
@@ -6016,15 +6053,15 @@ export class AgentHost {
       this.broadcast({ type: 'environment.changed', info })
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
     })
-    this.env.onSystemProxy(() => this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv))
-    // As Reload does: the fallback's PATH may have missed programs the login shell's finds. Git's
-    // tools are probed again by setEnvironment above.
+    this.env.onSystemProxy(() => {
+      this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
+      void this.agents.systemProxyChanged().catch(() => {})
+    })
+    // The login shell may find programs that the fallback PATH missed.
     this.env.onRecovered(() => {
-      this.agents
-        .redetect()
-        .catch((error: unknown) =>
-          log('warn', `Could not detect the agents again: ${(error as Error).message}`),
-        )
+      this.agents.redetect().catch((error: unknown) => {
+        log('warn', `Could not detect the agents again: ${(error as Error).message}`)
+      })
       void this.usage.refreshEnvs()
     })
     this.git =
@@ -6664,6 +6701,7 @@ export class AgentHost {
   private limitsNoticed(status: AgentStatus): void {
     const notices = this.limitNotices
     const limitAccount = this.accountId
+    this.sessions.updateLimitResets(status)
     for (const notice of notices.observe(status, Date.now())) {
       // A used-up window waits a moment for the turn it stopped to fail, so the two say it once.
       if (notice.level === 'reached') {
@@ -7177,7 +7215,7 @@ export class AgentHost {
       this.tasks.recheck()
     }
     if (atLimitSettingsChanged(previous, next)) {
-      this.sessions.atLimitSettingChanged()
+      this.sessions.atLimitSettingChanged(previous)
     }
     if (previous.routinePausePercent !== next.routinePausePercent) {
       this.routines.pausePercentChanged()
@@ -11988,6 +12026,14 @@ export class AgentHost {
       sessions.assertUserWritable(id)
       return id
     }
+    const sendRpcDeps: SessionSendRpcDeps = {
+      sessions,
+      shareSurfaces: (id, content) => this.shareSurfaces(id, content),
+      runUserSend: (id, fn) => this.userSends.run(id, fn),
+      fromDevice,
+      isCommentBatchStopped: (batchId) => artifacts.isCommentBatchStopped(batchId),
+      noteAgentUsed: (agentId) => this.noteAgentUsed(agentId),
+    }
     return {
       'agents.list': () => {
         void this.gateways.syncAll()
@@ -12655,7 +12701,7 @@ export class AgentHost {
             }
             for (const id of modeOptionIds) {
               const raw = params.options[id]
-              if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling)) {
+              if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling, params.agentId)) {
                 throw new HostError(
                   'restricted',
                   `${this.agents.name(params.agentId)} mode ${raw} exceeds the remote caller's permission ceiling.`,
@@ -12789,15 +12835,8 @@ export class AgentHost {
         sessions.show(sessionIds, portId, focused, opened)
         for (const id of opened ?? []) this.inboxController.onSessionSeen(id)
       },
-      'sessions.prompt': ({ sessionId, content, language, requestId }, { portId, device }) => {
-        sessions.assertUserWritable(sessionId)
-        this.shareSurfaces(sessionId, content)
-        sessions.dropUnreadMark(sessionId)
-        const send = () =>
-          sessions.prompt(sessionId, content, portId, fromDevice(device), language, 'user')
-        const run = () => this.userSends.run(sessionId, send)
-        return sessions.sends.onceVoid(sessionId, requestId, run)
-      },
+      'sessions.prompt': (params, ctx) => runSessionPromptRpc(sendRpcDeps, params, ctx),
+      'sessions.send': (params, ctx) => runSessionSendRpc(sendRpcDeps, params, ctx),
       'sessions.checkSend': ({ scope, requestId }) => sessions.sends.check(scope, requestId),
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
@@ -12931,14 +12970,7 @@ export class AgentHost {
           return worktree
         })
       },
-      'sessions.switchAgent': async ({ requestId, ...params }, { portId, device }) => {
-        sessions.assertUserWritable(params.sessionId)
-        this.shareSurfaces(params.sessionId, params.content)
-        const send = () => sessions.switchAgent(params, portId, fromDevice(device), 'user')
-        const run = () => this.userSends.run(params.sessionId, send)
-        await sessions.sends.onceVoid(params.sessionId, requestId, run)
-        if (sessions.isOwnSession(params.sessionId)) this.noteAgentUsed(params.agentId)
-      },
+      'sessions.switchAgent': (params, ctx) => runSessionSwitchAgentRpc(sendRpcDeps, params, ctx),
       'sessions.delegateAgents': ({ sessionId }) =>
         sessions.delegateAgents(sessionId, this.agents.statuses(), (agentId, callerId) =>
           this.agents.defaultMode(agentId, sessions.workFolder(callerId)),
@@ -13065,8 +13097,17 @@ export class AgentHost {
         }
         return outcome
       },
-      'sessions.toolArchive': ({ sessionId, subSessions, ifUnused }) =>
-        sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused),
+      'sessions.toolArchive': ({ sessionId, subSessions, ifUnused, summary }) =>
+        summary
+          ? this.inboxController.archiveWithBotWorkSummary(
+              sessionId,
+              summary,
+              (inboxItemId, assertCurrent) =>
+                sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused, {
+                  autoArchive: { inboxItemId, assertCurrent },
+                }),
+            )
+          : sessions.archiveFromTool(sessionId, subSessions ?? true, ifUnused),
       'sessions.toolRename': ({ sessionId, title }) =>
         renameSessionWithSync(sessions, this.bots, sessionId, title),
       'sessions.toolMarkRead': ({ sessionId }) =>
@@ -13129,33 +13170,7 @@ export class AgentHost {
         }),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
-      'sessions.queue': (
-        { sessionId, content, comments, commentBatch, language, requestId },
-        { portId, device },
-      ) => {
-        sessions.assertUserWritable(sessionId)
-        this.shareSurfaces(sessionId, content)
-        const queueOptions = {
-          ...(language !== undefined ? { language } : {}),
-          ...(requestId !== undefined ? { requestId } : {}),
-          ...(commentBatch !== undefined ? { commentBatch } : {}),
-          source: 'user' as const,
-        }
-        sessions.dropUnreadMark(sessionId)
-        return this.userSends.run(sessionId, () => {
-          if (commentBatch && artifacts.isCommentBatchStopped(commentBatch.batchId)) {
-            return Promise.resolve({ itemId: null })
-          }
-          return sessions.queue(
-            sessionId,
-            content,
-            portId,
-            fromDevice(device),
-            comments,
-            queueOptions,
-          )
-        })
-      },
+      'sessions.queue': (params, ctx) => runSessionQueueRpc(sendRpcDeps, params, ctx),
       'sessions.runCommand': (params, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)
         return this.terminalRuns.command(params, portId, device)
@@ -13393,15 +13408,16 @@ export class AgentHost {
         this.bots.deliveryAction(requestId, action, expected, note),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
       'bots.moveToFront': ({ requestId }) => this.bots.moveToFront(requestId),
-      'bots.moveHome': ({ botId, hostId, skipUnread, keepHere, confirmOffline }, { device }) => {
-        if (keepHere === undefined) return this.bots.moveHome(botId, hostId, skipUnread)
+      'bots.moveHome': (p, { device }) => {
+        if (p.keepHere === undefined) return this.bots.moveHome(p.botId, p.hostId, p.skipUnread)
         if (device) throw new HostError('restricted', 'Keep the Bot from its home computer.')
-        return this.bots.keepHere(botId, keepHere, confirmOffline === true)
+        return this.bots.keepHere(p.botId, p.keepHere, p.confirmArrived, p.keepThere)
       },
-      'bots.moveIn': (bundle, { device }) => {
-        // Only another computer moving its Bot here sends this, never a window of this one.
+      'bots.moveIn': (p, { device }) => {
         if (!device) throw new HostError('restricted', 'A Bot moves in only from another computer.')
-        return this.bots.moveIn(bundle, device.id)
+        if ('cancelMove' in p)
+          return this.bots.cancelMoveIn(p.botId, p.cancelMove, device, p.withdraw)
+        return this.bots.moveIn(p, device.id)
       },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
       'bots.archiveRequests': ({ requestIds }) => this.bots.archiveRequests(requestIds),
@@ -14044,16 +14060,14 @@ export class AgentHost {
       'usage.externalQuotas': () => this.externalQuotas.snapshot(),
       'usage.refreshExternalQuotas': (params) => this.externalQuotas.refresh(params ?? undefined),
       'artifacts.list': async ({ deleted, types }, { device }) => {
-        const [list, synced, office] = await Promise.all([
+        const [list, filesFor] = await Promise.all([
           artifacts.list({ deleted: deleted ?? false }),
-          this.artifactProjectFiles.all(),
-          this.artifactProjectFiles.allOffice(),
+          this.artifactProjectFiles.summaries(),
         ])
         return list.map((artifact) => ({
           ...forCaller(artifact, device, types),
           scratch: this.scratch.contains(artifact.project),
-          projectFile: synced.get(artifact.id) ?? null,
-          officeFile: office.get(artifact.id) ?? null,
+          ...filesFor(artifact.id),
         }))
       },
       'artifacts.hidden': () => artifacts.hiddenIds(),
@@ -14147,8 +14161,8 @@ export class AgentHost {
         changes: changesFor(await artifacts.changes(id, from, to), device, types),
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
-      'artifacts.saveToProject': async ({ id, version, path: file, sync, replace }) => ({
-        path: await this.artifactProjectFiles.save({ id, version, file, sync, replace }),
+      'artifacts.saveToProject': async ({ path: file, ...params }) => ({
+        path: await this.artifactProjectFiles.save({ ...params, file }),
       }),
       'artifacts.stopSync': async ({ id }) => {
         await artifacts.reaches(id)
@@ -14158,17 +14172,9 @@ export class AgentHost {
         this.openOfficeFile(projectPath, file, sync),
       'artifacts.officeSummary': ({ projectPath, path: file }) =>
         this.officeFileSummary(projectPath, file),
-      'artifacts.saveBack': async ({ id, version, sync, ask, replace }) => {
-        await artifacts.reaches(id)
-        return {
-          path: await this.artifactProjectFiles.saveBack({
-            id,
-            version,
-            ...(sync !== undefined && { sync }),
-            ...(ask !== undefined && { ask }),
-            ...(replace !== undefined && { replace }),
-          }),
-        }
+      'artifacts.saveBack': async (params) => {
+        await artifacts.reaches(params.id)
+        return { path: await this.artifactProjectFiles.saveBack(params) }
       },
       'artifacts.delete': async ({ id, permanently }) => {
         if (permanently) await artifacts.erase(id)

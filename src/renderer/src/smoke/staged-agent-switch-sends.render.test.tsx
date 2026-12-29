@@ -4,11 +4,15 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { OWNER, type CommentThread } from '@shared/artifact-comments'
 import type { AgentId, SessionProviderView, SessionView } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { sendThreads } from '@renderer/features/artifacts/comment-send'
 import { sendToSession } from '@renderer/features/artifacts/send-targets'
+import { DiffAskBar } from '@renderer/features/files/diff-ask-bar'
 import { sendFileSelectionNote } from '@renderer/features/files/file-note-send'
+import { PreviewFloatingChat } from '@renderer/features/files/preview-floating-chat'
 import { sendInboxNote } from '@renderer/features/inbox/send-note'
 import { Composer } from '@renderer/features/session/composer/composer'
 import { clearDraft, writeDraft } from '@renderer/features/session/composer/drafts'
@@ -23,7 +27,9 @@ import {
   useAgentSwitchStore,
 } from '@renderer/stores/agent-switch'
 import { useAgentsStore } from '@renderer/stores/agents'
+import { resetPreviewChatStore } from '@renderer/stores/preview-chat'
 import { useReplyCardsStore } from '@renderer/stores/reply-cards'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
 
@@ -124,6 +130,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  resetPreviewChatStore()
   dropStagedSwitch(SESSION)
   clearDraft(SESSION)
   useReplyCardsStore.setState({ byKey: {} })
@@ -174,7 +181,7 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
     await waitFor(() => expect(calls.some((call) => call.method === 'sessions.prompt')).toBe(true))
   })
 
-  it('routes reply-card sendFromCard through sessions.switchAgent for staged provider handoff', async () => {
+  function stageProvider() {
     seedSession({ agentId: CODEX, provider: DEEPSEEK })
     setProviderSwitch(SESSION, {
       target: { kind: 'official' },
@@ -192,7 +199,10 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
       },
       previousModelValue: DEEPSEEK.model,
     })
+  }
 
+  it('routes reply-card sendFromCard through sessions.switchAgent for staged provider handoff', async () => {
+    stageProvider()
     sendFromCard(SESSION, 'card-handoff', 'Proceed', 'Proceed')
     await waitFor(() =>
       expect(calls.some((call) => call.method === 'sessions.switchAgent')).toBe(true),
@@ -205,6 +215,147 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
       content: [{ type: 'text', text: 'Proceed' }],
     })
     expect(useAgentSwitchStore.getState().providers[SESSION]).toBeUndefined()
+  })
+
+  it.each(['success', 'late receipt'])(
+    'preserves later agent and provider choices on Resume %s',
+    async (outcome) => {
+      seedSession(
+        { status: 'ready' },
+        {
+          'u-1': { id: 'u-1', kind: 'user', content: [{ type: 'text', text: 'hi' }], at: 1 },
+          'cut-2': { id: 'cut-2', kind: 'notice', level: 'error', title: 'Cut short', at: 2 },
+        },
+      )
+      const reply = Promise.withResolvers<{ sent: boolean }>()
+      requestOverride = (method) => {
+        if (method === 'sessions.switchAgent') {
+          if (outcome === 'success') return reply.promise
+          return Promise.reject(Object.assign(new Error('Timed out'), { code: 'timeout' }))
+        }
+        if (method === 'sessions.checkSend') return reply.promise
+        return undefined
+      }
+      setPendingSwitch(SESSION, { agentId: CODEX, values: {}, summarize: false })
+      render(<CutTurnEnd sessionId={SESSION} entryId="cut-2" title="Cut short" />)
+      fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
+      const waiting = outcome === 'success' ? 'sessions.switchAgent' : 'sessions.checkSend'
+      await waitFor(() => expect(calls.some((c) => c.method === waiting)).toBe(true))
+
+      const next = { agentId: 'gemini' as AgentId, values: {}, summarize: true }
+      setPendingSwitch(SESSION, next)
+      setProviderSwitch(SESSION, {
+        target: { kind: 'official' },
+        targetProviderName: 'ChatGPT',
+        targetModel: 'gpt-5.4',
+        targetModelValue: 'gpt-5.4',
+        targetModelOptionId: 'model',
+        mode: 'handoff',
+        reason: 'official-boundary',
+        previousTarget: { kind: 'provider', ...DEEPSEEK, protocol: 'responses' },
+        previousModelValue: DEEPSEEK.model,
+      })
+      const provider = useAgentSwitchStore.getState().providers[SESSION]
+      await act(async () => {
+        reply.resolve({ sent: true })
+        await settle()
+      })
+      expect(useAgentSwitchStore.getState().pending[SESSION]).toBe(next)
+      expect(useAgentSwitchStore.getState().providers[SESSION]).toBe(provider)
+      expect(calls.filter((c) => c.method === 'sessions.switchAgent')).toHaveLength(1)
+    },
+  )
+
+  describe.each([2000, 7000])('after a %i ms turn', (duration) => {
+    it.each(['agent', 'role', 'provider', 'queue', 'late'])(
+      'delivers one comment snapshot without leaving an unbound batch (%s)',
+      async (route) => {
+        vi.useFakeTimers()
+        onTestFinished(() => {
+          vi.useRealTimers()
+        })
+        const stageAgent = () =>
+          setPendingSwitch(SESSION, { agentId: CODEX, values: {}, summarize: false })
+        if (route === 'provider') stageProvider()
+        if (route === 'agent') stageAgent()
+        if (route === 'role') {
+          setPendingSwitch(SESSION, {
+            agentId: CLAUDE,
+            values: {},
+            summarize: false,
+            role: { ref: 'reviewer', title: 'Reviewer' },
+          })
+        }
+        const artifact = {
+          id: 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+          title: 'Spec',
+          version: 1,
+          project: '/Users/me/code/app',
+        }
+        const thread: CommentThread = {
+          id: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+          anchor: {
+            version: 1,
+            path: 'index.html',
+            page: null,
+            offset: 12,
+            tag: 'p',
+            text: 'Heading',
+            missing: false,
+          },
+          comments: [
+            {
+              n: 0,
+              body: 'Please revise',
+              author: { person: OWNER, session: null },
+              createdAt: 100,
+              sentAt: null,
+            },
+          ],
+          resolvedAt: null,
+          sentAt: null,
+          sentTo: null,
+        }
+        requestOverride = (method, params) => {
+          if (method === 'artifacts.startCommentBatch') {
+            if (route === 'late') stageAgent()
+            return Promise.resolve({ id: (params as { batchId: string }).batchId })
+          }
+          if (method === 'artifacts.markSent') return Promise.resolve()
+          if (method === 'sessions.switchAgent' || method === 'sessions.queue') {
+            return new Promise((resolve) => setTimeout(() => resolve({}), duration))
+          }
+          return undefined
+        }
+        const sent = sendThreads(artifact, [thread], SESSION)
+        await vi.advanceTimersByTimeAsync(duration)
+        await expect(sent).resolves.toBe('sent')
+        const requests = (method: string) => calls.filter((c) => c.method === method)
+        const queued = route === 'queue' || route === 'late'
+        expect(requests('sessions.switchAgent')).toHaveLength(queued ? 0 : 1)
+        expect(requests('sessions.queue')).toHaveLength(queued ? 1 : 0)
+        const starts = requests('artifacts.startCommentBatch')
+        if (queued) {
+          expect(starts).toHaveLength(1)
+          const { batchId } = starts[0]!.params as { batchId: string }
+          expect(requests('sessions.queue')[0]!.params).toMatchObject({
+            commentBatch: { batchId, artifactId: artifact.id },
+          })
+          expect(requests('artifacts.markSent')).toHaveLength(0)
+          if (route === 'late') expect(useAgentSwitchStore.getState().pending[SESSION]).toBeTruthy()
+        } else {
+          expect(starts).toHaveLength(0)
+          expect(requests('artifacts.markSent')).toMatchObject([
+            {
+              params: {
+                sessionId: SESSION,
+                sentComments: [{ threadId: thread.id, comments: [{ n: 0, createdAt: 100 }] }],
+              },
+            },
+          ])
+        }
+      },
+    )
   })
 
   it('routes CutTurnEnd Resume and UpdateResumeBlockedNotice Resume through sessions.switchAgent', async () => {
@@ -248,6 +399,99 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
     })
     expect(useAgentSwitchStore.getState().pending[SESSION]).toBeUndefined()
   })
+
+  it.each(['running', 'ready'] as const)(
+    'retries a file question sent while %s with the original request and destination',
+    async (status) => {
+      const next = { agentId: CODEX, values: {}, summarize: false }
+      setPendingSwitch(SESSION, next)
+      seedSession({ status })
+      const send = () =>
+        sendFileSelectionNote({
+          sessionId: SESSION,
+          path: 'src/app.ts',
+          passage: { lines: [1, 1], text: 'const x = 1' },
+          note: 'Retry after ' + status,
+        })
+      const first = status === 'running' ? 'sessions.queue' : 'sessions.switchAgent'
+      requestOverride = (method) =>
+        method === first
+          ? Promise.reject(Object.assign(new Error('Timed out'), { code: 'timeout' }))
+          : undefined
+      await expect(send()).rejects.toThrow()
+      requestOverride = null
+      seedSession({ status: status === 'running' ? 'ready' : 'running' })
+      await send()
+      const sends = calls.filter(
+        ({ method }) => method === 'sessions.queue' || method === 'sessions.switchAgent',
+      )
+      expect(sends).toHaveLength(2)
+      expect(sends[0]?.params).toMatchObject({ requestId: expect.any(String) })
+      expect(sends[1]).toEqual(sends[0])
+      expect(useAgentSwitchStore.getState().pending[SESSION]).toBe(
+        status === 'running' ? next : undefined,
+      )
+    },
+  )
+
+  it.each(['running', 'awaiting_permission'] as const)(
+    'queues file notes, diff questions and preview chat while %s without consuming a switch',
+    async (status) => {
+      const summary = useSessionsStore.getState().byId.running
+      if (!summary) throw new Error('Missing running session')
+      useSessionsStore.getState().upsert({ ...summary, id: SESSION, status })
+      const next = { agentId: CODEX, values: {}, summarize: false }
+      setPendingSwitch(SESSION, next)
+      seedSession({ status })
+      requestOverride = (method) =>
+        method === 'sessions.queue' ? Promise.resolve({ itemId: 'queued' }) : undefined
+
+      const note = await sendFileSelectionNote({
+        sessionId: SESSION,
+        path: 'src/app.ts',
+        passage: { lines: [1, 1], text: 'const x = 1' },
+        note: 'Explain this line',
+      })
+      expect(note.outcome).toBe('queued')
+      const view = render(
+        <TooltipProvider>
+          <DiffAskBar
+            sessionId={SESSION}
+            draftKey="test-diff"
+            target={{
+              path: 'src/app.ts',
+              lines: [1, 1],
+              side: 'additions',
+              commitRef: null,
+              text: '+const x = 1',
+              source: 'change',
+            }}
+            focusTick={0}
+            maximized={false}
+            onClose={() => {}}
+            onSent={() => {}}
+          />
+          <PreviewFloatingChat
+            panel="test-preview"
+            sessionId={SESSION}
+            paneRef={{ current: document.createElement('div') }}
+          />
+        </TooltipProvider>,
+      )
+      for (const prefix of ['diff-ask', 'preview-chat']) {
+        const input = view.container.querySelector(`[data-${prefix}-input]`)
+        if (!input) throw new Error('Missing file input')
+        fireEvent.change(input, { target: { value: `Explain ${prefix}` } })
+        const send = view.container.querySelector(`[data-${prefix}-send]`)
+        if (!send) throw new Error('Missing file send action')
+        fireEvent.click(send)
+        await settle()
+      }
+      expect(calls.filter((c) => c.method === 'sessions.switchAgent')).toHaveLength(0)
+      expect(calls.filter((c) => c.method === 'sessions.queue')).toHaveLength(3)
+      expect(useAgentSwitchStore.getState().pending[SESSION]).toBe(next)
+    },
+  )
 
   it('routes sendInboxNote, sendFileSelectionNote, and sendToSession through sessions.switchAgent when staged', async () => {
     setPendingSwitch(SESSION, { agentId: CODEX, values: {}, summarize: false })

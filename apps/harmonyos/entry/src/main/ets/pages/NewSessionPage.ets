@@ -1269,7 +1269,7 @@ export struct NewSessionPage {
     const config = this.effectiveConfig();
     if (id === 'mode' && !this.draftModeReady(config)) return;
     const option = config.find((item: SessionConfig): boolean => item.id === id);
-    if (picksFullAccess(option, value)) {
+    if (picksFullAccess(option, value, option?.value, this.agentId)) {
       const generation = this.generation;
       const picks = this.picks;
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang())) ||

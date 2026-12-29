@@ -14,6 +14,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { displayWorkflowToolName } from '@shared/yuyu/tool-labels'
 import { isFullAccessMode } from '@shared/agents'
 import {
   isWorkflowPermissionMode,
@@ -644,10 +645,11 @@ function StepDetailBody({
   const effectivePermissionLevel = stepPermissionOverride ?? taskPermissionLevel
   const effectivePermissionLook = effectivePermissionLevel
     ? modeLook(effectivePermissionLevel)
-    : modeLook(view.permission?.mode)
+    : modeLook(view.permission?.mode, view.permission?.agentId)
   const effectivePermissionFull =
     effectivePermissionLevel === 'full-access' ||
-    (effectivePermissionLevel === null && isFullAccessMode(view.permission?.mode))
+    (effectivePermissionLevel === null &&
+      isFullAccessMode(view.permission?.mode, view.permission?.agentId))
   const permissionText = stepPermissionOverride
     ? t('inspector.permissionStepOverride', {
         mode: t(`session:workflow.permission.modes.${stepPermissionOverride}.name`),
@@ -860,7 +862,7 @@ function StepDetailBody({
             {t('inspector.toolsNotCarried', {
               host: round.hostName ?? remoteHost ?? round.hostId ?? '',
               names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
-                round.missingTools,
+                round.missingTools.map((tool) => displayWorkflowToolName(tool, i18n.language)),
               ),
               count: round.missingTools.length,
             })}

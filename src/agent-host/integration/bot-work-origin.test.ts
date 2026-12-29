@@ -170,7 +170,7 @@ async function setUp(options: SetUp = {}) {
   const ports = {} as { far: TestPort; home: TestPort }
   const start = async (other: ReturnType<typeof peer>, self: string, userDataPath?: string) => {
     const host = await startTestHost({
-      fakeAs: ['antigravity', 'grok'],
+      fakeAs: options.agentId === 'kimi' ? ['kimi'] : ['antigravity', 'grok'],
       ...(options.surfaces
         ? {
             hasMainBrowser: true,
@@ -724,6 +724,39 @@ describe.each(['local', 'paired'])('%s Codex review', (computer) => {
     execute('query', 'gh pr view 42', 'Fix queue scheduling')
     await expect.poll(cards, PATIENT).toHaveLength(1)
   })
+})
+
+it('keeps the requested native mode on the first prompt of a Kimi routine child', async () => {
+  const h = await setUp({
+    agentId: 'kimi',
+    modes: 'default,auto,yolo',
+    fakeAppServer: () => new FakeAppServer(),
+  })
+  const { agents, sessions } = h.home.host
+  const { connection } = await agents.ensureReady('kimi')
+  const prompt = connection.prompt.bind(connection)
+  const firstModes = new Map<string, string | null>()
+  vi.spyOn(connection, 'prompt').mockImplementation((id, ...args) => {
+    const sessionId = sessions.sessionOfAgent('kimi', id)
+    if (sessionId && !firstModes.has(sessionId)) {
+      firstModes.set(sessionId, sessions.messageMode(sessionId).now)
+    }
+    return prompt(id, ...args)
+  })
+
+  await addProject(h.home, h.window, 'review')
+  const run = await runNow(h, (await addRoutine(h, 'codex')).id)
+  const { id } = await callTool(h.home, run, 'start_session', {
+    project: 'review',
+    agent: 'kimi',
+    mode: 'auto',
+    title: 'Review',
+    prompt: 'Review the changes',
+  })
+  const work = (await h.home.host.bots.workOf(h.botId)).find((item) => item.sessionId === id)
+  expect(work).toMatchObject({ source: { kind: 'routine' }, level: 'full', requestedMode: 'auto' })
+  await vi.waitFor(() => expect(firstModes.has(id as string)).toBe(true), PATIENT)
+  expect(firstModes.get(id as string)).toBe('auto')
 })
 
 it('runs what a Routine sends out as it starts without a card, on both computers', async () => {

@@ -44,6 +44,7 @@ import { mapLimit } from '../map-limit'
 import type { JsonFileSaveOptions, SessionRecord, WorktreeRecord } from '../storage'
 import { storedSession, type PositionedEntry } from '../threads/model'
 import type { Live, ResolvedImport } from './live'
+import { resolveImportedZCodeProvider } from './zcode-import'
 import type { SessionManagerDeps } from './deps'
 import { OUTSIDE_WINDOW_MS, LISTED_SESSIONS } from './constants'
 import { sanitizedTitle, isIgnoredUpstreamTitle } from './titles'
@@ -1025,6 +1026,11 @@ export class SessionImports {
         ...(historyInOriginalTool ? { historyInOriginalTool: true as const } : {}),
         ...(externalWorktreeRecord ? { externalWorktree: true as const } : {}),
       }
+      const importedZCodeProvider = resolveImportedZCodeProvider(
+        this.host.deps,
+        targetAgentId,
+        candidate?.session.model ?? null,
+      )
       const record: SessionRecord = {
         id: randomUUID(),
         agentId: targetAgentId,
@@ -1039,7 +1045,12 @@ export class SessionImports {
         origin: 'user',
         description: null,
         branch: externalWorktreeRecord?.branch ?? execAttr.branch ?? null,
-        ...(candidate?.session.model ? { model: candidate.session.model } : {}),
+        ...(importedZCodeProvider ? { provider: importedZCodeProvider } : {}),
+        ...(importedZCodeProvider?.model
+          ? { model: importedZCodeProvider.model }
+          : candidate?.session.model
+            ? { model: candidate.session.model }
+            : {}),
         ...(externalWorktreeRecord
           ? { worktree: externalWorktreeRecord, externalWorktree: true as const }
           : {}),

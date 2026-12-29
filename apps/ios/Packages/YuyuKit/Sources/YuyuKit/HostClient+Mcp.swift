@@ -71,30 +71,11 @@ extension HostClient {
     try await send("market.mcpStop", ["serverId": .string(serverId), "instance": .string(instance)])
   }
 
-  /// Changes the servers Kettu keeps by id, so changes made together, here or on another device,
-  /// keep each other. A host too old for edits has the whole list written, from `kept`.
-  public func editMarketServers(put: [MarketServer] = [], remove: [String] = [], kept: [MarketServer]) async throws
-    -> MarketSettings
-  {
-    var edit: JSONObject = [:]
-    if !put.isEmpty { edit["put"] = try JSONValue(encoding: put) }
-    if !remove.isEmpty { edit["remove"] = .array(remove.map(JSONValue.string)) }
-    do {
-      let answer = try await channel.request(
-        "settings.update", ["patch": ["marketplace": ["mcpEdit": .object(edit)]]])
-      return try (answer["marketplace"] ?? .null).decode()
-    } catch let error as HostRequestError where error.message.contains("Unknown setting \"marketplace.mcpEdit\"") {
-      return try await setMarketServers(Self.applied(kept, put: put, remove: remove))
-    }
-  }
-
-  /// A list with servers put in place by id and others removed, as the host applies an edit.
-  static func applied(_ list: [MarketServer], put: [MarketServer], remove: [String]) -> [MarketServer] {
-    var next = list.filter { !remove.contains($0.id) }
-    for server in put {
-      if let at = next.firstIndex(where: { $0.id == server.id }) { next[at] = server } else { next.append(server) }
-    }
-    return next
+  /// Changes only the named servers on the computer.
+  public func editMarketServers(
+    put: [MarketServer] = [], remove: [String] = [], canWrite: @MainActor @Sendable () -> Bool = { true }
+  ) async throws -> MarketSettings {
+    try await editMarketplace("mcp", put: put, remove: remove, canWrite: canWrite)
   }
 
   // MARK: Terminal and apps

@@ -620,7 +620,7 @@ export class HostLink {
     this.p2pBackoff.reset()
     if (this.stopped || this.taking) return
     if (this.connecting) {
-      if (this.isConnectingStale()) this.supersedeConnect()
+      if (networkChanged && this.isConnectingStale()) this.supersedeConnect()
       return
     }
     const session = this.session
@@ -914,6 +914,8 @@ export class HostLink {
           primary.length > 0 ? primary : routes,
           gen,
           attempt.signal,
+          routes.length === 1 && this.options.dialTimeoutMs === undefined,
+          fallback.length > 0,
         ))
       } catch (primaryError) {
         if (
@@ -1459,6 +1461,8 @@ export class HostLink {
     routes: LinkRoute[],
     gen: number,
     signal: AbortSignal,
+    lone = false,
+    hasFallback = false,
   ): Promise<{ opened: Opened; route: LinkRoute }> {
     return new Promise((resolve, reject) => {
       if (this.isStale(gen) || signal.aborted) return reject(aborted())
@@ -1516,19 +1520,28 @@ export class HostLink {
             reject(dropped ? new HandshakeDropped() : error)
           }
         }
-        const timeoutMs = this.routeDialTimeoutMs(route)
-        if (Number.isFinite(timeoutMs) && timeoutMs > 0) {
+        // A lone relay gets time for both the ticket and the join. Give a slow path
+        // longer on retries, but keep a hung dial or handshake cancellable and bounded.
+        const soloMs = lone ? 30_000 * 2 ** Math.min(2, this.failures) : undefined
+        const armTimeout = (timeoutMs: number): void => {
+          if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return
+          if (routeTimer !== null) clearTimeout(routeTimer)
           routeTimer = setTimeout(() => {
             routeTimer = null
             failRoute(new Error(`Route dial timed out (${route.key})`))
           }, timeoutMs)
         }
+        armTimeout(soloMs ?? this.routeDialTimeoutMs(route))
         void (async () => {
           try {
-            const dialed = await route.dial(controller.signal)
+            const dialed = await route.dial(controller.signal, soloMs)
             if (done || routeSettled || this.isStale(gen) || signal.aborted) {
               dialed.close()
               return
+            }
+            // With no standby left, a slow opening still gets its own handshake deadline.
+            if (!hasFallback && this.options.dialTimeoutMs === undefined) {
+              armTimeout(soloMs ?? this.routeDialTimeoutMs(route))
             }
             transport = dialed
             untrackTransport = this.trackPending(() => dialed.close())

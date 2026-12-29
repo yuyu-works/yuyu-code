@@ -69,17 +69,14 @@ export interface BotDelivery {
   /**
    * When a stuck rule-based delivery was handed to the Bot's owning chat via `[Bot work report]`
    * and is waiting for that chat turn to settle or fail. While set, the delivery stays out of
-   * Waiting for you; a normal chat turn turns it into `passedAt`, while a failed/skipped report or
+   * Waiting for you; a normal chat turn sets `passedInChat`, while a failed/skipped report or
    * chat turn clears `triaging` so it falls back to Waiting for you.
    */
   triaging?: true
-  /**
-   * When the user moved on in chat, the Bot coordinator took over a stuck delivery, or the work
-   * session was reworked instead of picking an action on this waiting delivery card, so it stops
-   * waiting for a card click while keeping the worktree eligible for later merge/cleanup
-   * convergence or a newer `report_delivery`.
-   */
+  /** When the work session itself was reworked. Older clients disable actions on this field. */
   passedAt?: number
+  /** The chat discussed this report. Clear attention without taking the card away. */
+  passedInChat?: true
   reportedAt: number
 }
 
@@ -190,7 +187,8 @@ export function parseBotDelivery(raw: unknown): BotDelivery | null {
     ...(o.empty === true ? { empty: true as const } : {}),
     ...(typeof o.stoppedAt === 'number' ? { stoppedAt: o.stoppedAt } : {}),
     ...(o.triaging === true ? { triaging: true as const } : {}),
-    ...(typeof o.passedAt === 'number' ? { passedAt: o.passedAt } : {}),
+    ...(typeof o.passedAt === 'number' && o.passedInChat !== true ? { passedAt: o.passedAt } : {}),
+    ...(o.passedInChat === true ? { passedInChat: true as const } : {}),
     reportedAt: o.reportedAt,
   }
 }
@@ -238,6 +236,7 @@ export function botDeliveryStuckStep(
   if (
     delivery.cleanedAt !== undefined ||
     delivery.passedAt !== undefined ||
+    delivery.passedInChat === true ||
     botDeliveryMerged(delivery)
   ) {
     return null
@@ -265,13 +264,38 @@ export function botDeliveryStuck(
 export function botDeliveryWaits(delivery: BotDelivery | null | undefined): boolean {
   if (!delivery) return false
   if (botDeliveryMerged(delivery)) return false
-  if (delivery.passedAt !== undefined || delivery.triaging === true) return false
+  if (delivery.passedAt !== undefined || delivery.passedInChat || delivery.triaging) return false
   const awaitingChoice =
     delivery.empty !== true &&
     delivery.choice === undefined &&
     delivery.cleanedAt === undefined &&
     !botDeliveryHasSteps(delivery)
   return awaitingChoice || botDeliveryStuck(delivery) !== null
+}
+
+/**
+ * Whether a delivery's worktree can still be acted on from its card (Merge / Push & PR / Discard):
+ * either currently waiting for a decision (`botDeliveryWaits`), or quieted only by a follow-up
+ * message in the Bot chat (`passedInChat: true`) without the worktree being merged, discarded,
+ * cleaned up, or reworked.
+ */
+export function botDeliveryCanAct(delivery: BotDelivery | null | undefined): boolean {
+  if (!delivery || delivery.empty === true) return false
+  if (
+    delivery.cleanedAt !== undefined ||
+    delivery.choice === 'discard' ||
+    delivery.triaging === true ||
+    botDeliveryMerged(delivery)
+  ) {
+    return false
+  }
+  if (botDeliveryWaits(delivery)) return true
+  if (delivery.passedInChat === true) {
+    return (
+      delivery.stoppedAt !== undefined || !delivery.steps.some((step) => step.state === 'running')
+    )
+  }
+  return false
 }
 
 /** The pull request a delivery opened, from its `pr` step. */
@@ -314,6 +338,7 @@ export function isBotDeliveryPendingDecision(delivery: BotDelivery | null | unde
     delivery.cleanedAt !== undefined ||
     delivery.choice === 'discard' ||
     delivery.passedAt !== undefined ||
+    delivery.passedInChat === true ||
     delivery.triaging === true
   ) {
     return false

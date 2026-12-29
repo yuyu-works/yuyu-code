@@ -5,10 +5,10 @@ import type { ActiveComponent } from '@renderer/features/theme-components/active
 import { press } from '@renderer/features/theme-components/press'
 import { Themed } from '@renderer/features/theme-components/themed'
 import { useNow } from '@renderer/lib/use-now'
+import { useCopied } from '@renderer/lib/use-copied'
 import { useEditable, useEditFrom } from './edit-from-here'
 import { QuickReplyNote } from './quick-reply-note'
 import { turnEndTagText } from './turn-end'
-import { useCopied } from './use-copied'
 import { userText } from './user-text'
 
 type UserEntry = Extract<ThreadEntry, { kind: 'user' }>

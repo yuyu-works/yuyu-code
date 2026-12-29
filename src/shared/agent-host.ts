@@ -5,6 +5,7 @@ import type {
   UnusedProgramReason,
 } from './installed-program'
 import type { AgentGateway, AgentGatewayModels, AgentGatewayUpdate } from './agent-gateway'
+import type { BotTargetAccessParams } from './bot-grants'
 import type { BotToolSet } from './bot-tools'
 import { EXTERNAL_BOTS, MARKETPLACE_CARDS, MARKETPLACE_PEOPLE } from './yuyu/features'
 import type { ShownPart } from './yuyu/shown-parts'
@@ -239,7 +240,7 @@ import type {
 } from './agent-inbox'
 import type { SessionReminder, SessionReminderHow, SetReminderParams } from './session-reminders'
 import type { ArtifactChanges } from './artifact-changes'
-import type { OfficeSummary } from './artifact-office-file'
+import type { OfficeSaveBack, OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
 import type {
   ArtifactContent,
@@ -281,10 +282,10 @@ import type {
   BotDraft,
   BotGrantLevel,
   BotGrantRef,
-  BotHostProjectMode,
   BotList,
   BotMoveBundle,
   BotMoveInResult,
+  BotMoveWithdrawal,
   BotPairingCode,
   BotPersonalState,
   BotReassignParams,
@@ -295,7 +296,6 @@ import type {
   BotRequest,
   BotSessionRef,
   BotSshGrantLevel,
-  BotTargetAccessDecision,
   BotView,
   BotWebhookInput,
   BotWorkDeliveryAnswer,
@@ -1872,6 +1872,12 @@ export interface SessionPullRequest {
   failing: boolean // an open one has a failing check
 }
 
+import type {
+  SessionAutoArchived,
+  SessionSendParams,
+  SessionToolArchiveParams,
+} from './session-auto-archive'
+export type { SessionAutoArchived } from './session-auto-archive'
 export interface SessionSummary {
   /** Older hosts ignore a retry's failure identity. */
   supportsTargetedRetry?: true
@@ -1936,6 +1942,7 @@ export interface SessionSummary {
   pinnedAt: number | null // when the user pinned it; a top-level session only
   pinScope?: SessionPinScope // 'project' top of project/No project; omitted/'global' on its computer; 'sidebar' global Pinned
   archivedAt: number | null // when the user archived it; off the sidebar while set
+  autoArchived?: SessionAutoArchived | null
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
   /** Set on untouched bot_main sessions that have no conversation content yet. */
   empty?: true
@@ -3250,7 +3257,7 @@ export interface HostContract
       language?: string
       // Optional permission ceiling enforced on the session (e.g. remote Bot work sessions).
       scope?: PermissionScope
-      // Optional owner-only permission preset for Bot work sessions (ignored for non-main sources).
+      // Permission ceiling for trusted main, handoff or routine work. Ignored for outside origins.
       permissionMode?: WorkflowPermissionMode | null
       // Optional relative file/folder allowlist constraining auto-approved edits (e.g. remote workflow steps).
       allowedPaths?: string[]
@@ -3465,12 +3472,20 @@ export interface HostContract
       hostId: string
       skipUnread?: string
       keepHere?: string
-      confirmOffline?: boolean
+      confirmArrived?: boolean
+      keepThere?: boolean
     }
-    result: void | { confirmOffline: true }
+    result: void | { confirmArrived: true }
   }
-  // From the computer a Bot moves away from: takes the Bot in here.
-  'bots.moveIn': { params: BotMoveBundle; result: BotMoveInResult }
+  // Only the original sender may retire a received transfer.
+  'bots.moveIn': {
+    params: BotMoveBundle | { botId: string; cancelMove: string; withdraw?: BotMoveWithdrawal }
+    result:
+      | BotMoveInResult
+      | { cancelled: string }
+      | { arrived: true }
+      | { movedTo: string; onward: string }
+  }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
   /** Dismisses finished or approval-timed-out requests from the Tasks panel without deleting history. */
   'bots.archiveRequests': {
@@ -4099,10 +4114,8 @@ export interface HostContract
     params: { sessionIds: string[]; focused?: boolean; opened?: string[]; reminders?: boolean }
     result: void
   }
-  'sessions.prompt': {
-    params: { sessionId: string; content: UserContent[]; language?: string; requestId?: string }
-    result: void
-  }
+  'sessions.prompt': { params: SessionSendParams; result: void }
+  'sessions.send': { params: SessionSendParams; result: { itemId: string | null } }
   /**
    * Whether a message sent with `requestId` ran, for a client that got no answer to it. `scope` is
    * what it was to: the id of its session, Bot or task, or the method for a start of one.
@@ -4242,6 +4255,7 @@ export interface HostContract
       summarize?: boolean
       language?: string
       requestId?: string
+      unarchive?: boolean
     }
     result: void
   }
@@ -4316,7 +4330,7 @@ export interface HostContract
    * `ifUnused` refuses with `conflict` while someone may still go on with the session here.
    */
   'sessions.toolArchive': {
-    params: { sessionId: string; subSessions?: boolean; ifUnused?: boolean }
+    params: SessionToolArchiveParams
     result: void
   }
   /** Internal tool/Bot rename RPC for remote work sessions without bypassing user read-only guards. */
@@ -4397,6 +4411,7 @@ export interface HostContract
        * gets the first answer and runs nothing, after a restart of the host too.
        */
       requestId?: string
+      unarchive?: boolean
     }
     result: { itemId: string | null } // null when it was sent at once
   }
@@ -4916,12 +4931,18 @@ export interface HostContract
     result: { changes: ArtifactChanges | null }
   }
   'artifacts.rename': { params: { id: string; title: string }; result: void }
-  // A document's version written into its project as `path`, a `.md` file relative to the
-  // project, with its pictures under `images/` beside it; `conflict` when a file is there and
-  // `replace` is false. With `sync`, every later version is written there too. The answer is the
-  // path written.
+  // A document saved as Markdown with its pictures under images/. A conflict may include
+  // data.currentHash for a replacement. The returned path may be a sibling for older clients.
   'artifacts.saveToProject': {
-    params: { id: string; version: number; path: string; sync: boolean; replace: boolean }
+    params: {
+      id: string
+      version: number
+      path: string
+      sync: boolean
+      replace: boolean
+      /** yuyu: The file the user agreed to replace, absent on older clients. */
+      confirmedHash?: string
+    }
     result: { path: string }
   }
   // Stops writing new versions to the file `projectFile` names, or `officeFile`; the file stays.
@@ -4944,7 +4965,7 @@ export interface HostContract
   // outside Kettu since it was opened or last written is `conflict` unless `replace`; one that was
   // not all read in, which the `officeFile`'s `lost` says, is refused either way.
   'artifacts.saveBack': {
-    params: { id: string; version: number; sync?: boolean; ask?: boolean; replace?: boolean }
+    params: OfficeSaveBack
     result: { path: string }
   }
   // Permanently only from Recently deleted.
@@ -5216,21 +5237,7 @@ export interface HostContract
   }
   // The user's answer to a Bot's Just-In-Time target computer/project authorization card.
   'sessions.answerBotTargetAccess': {
-    params: {
-      sessionId: string
-      entryId: string
-      decision: BotTargetAccessDecision
-      projectMode?: BotHostProjectMode
-      projectPaths?: string[]
-      /** A lower level than the card asked for; the card's level when absent. */
-      level?: BotGrantLevel
-      /** When true with `allow_permanent` on an unregistered local folder, registers it as a sidebar project. */
-      registerProject?: boolean
-      /** When true with `allow_permanent` on an unregister-project card, unregisters the selected sidebar projects. */
-      unregisterProject?: boolean
-      grantRevision?: number
-      shown?: ShownPart[]
-    }
+    params: BotTargetAccessParams
     result: void
   }
   // The user's answer to a Bot's ask for an SSH server: Deny, Just this once or Add to grants.
@@ -5877,6 +5884,7 @@ export const HOST_METHODS = [
   'sessions.unwatch',
   'sessions.show',
   'sessions.prompt',
+  'sessions.send',
   'sessions.checkSend',
   'sessions.attachEarly',
   'sessions.cancel',
@@ -6550,13 +6558,12 @@ export type HostEvent =
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.
   | { type: 'artifacts.seen'; id: string; version: number }
-  // Syncing an Office file stopped on its own: the file changed outside Kettu, or holds more than
-  // was read in; older hosts send no reason and mean the first.
+  // Syncing a project or Office file stopped. Older hosts omit the reason and mean "changed".
   | {
       type: 'artifacts.syncStopped'
       id: string
       path: string
-      reason?: 'changed' | 'incomplete'
+      reason?: 'changed' | 'incomplete' | 'unverified'
     }
   // To every port: where agents write the artifact now, null once none does. Hearing it does not
   // count as showing the artifact.

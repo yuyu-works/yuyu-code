@@ -4,18 +4,20 @@
 
 import type { RetrySwitchAgentParams } from '@shared/agent-host'
 import type { CommentBatchMessage } from '@shared/artifact-comments'
+import { fingerprint } from '@shared/pending-send'
 import { providerHandoffTarget, resolveEffectiveProvider } from '@shared/provider-switch-policy'
 import type { QueuedComments, UserContent } from '@shared/thread'
-import { host, sessionHost } from '@renderer/lib/host'
+import { errorCode, errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
-import { sendOnce } from '@renderer/lib/send-once'
+import { pendingSendRoute, sendOnce } from '@renderer/lib/send-once'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import {
   setPendingSwitch,
   setProviderSwitch,
   useAgentSwitchStore,
 } from '@renderer/stores/agent-switch'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { withBotStashRestore } from '@renderer/stores/bots'
+import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { buildStagedOwnConfig, ownModelOptionId } from './composer/staged-own-model'
 
@@ -24,14 +26,20 @@ export interface StagedSwitch {
   target: RetrySwitchAgentParams
 }
 
+export function stagedChoices(sessionId: string) {
+  const { pending, providers } = useAgentSwitchStore.getState()
+  return { pending: pending[sessionId], provider: providers[sessionId] }
+}
+
 /**
  * Resolves any staged agent/role switch or staged provider handoff waiting on `sessionId` into
  * parameters for `sessions.switchAgent` / `sessions.retry`, or returns null if none is staged.
  */
-export function stagedSwitchTarget(sessionId: string): StagedSwitch | null {
-  const { pending: pendingMap, providers: providerMap } = useAgentSwitchStore.getState()
+export function stagedSwitchTarget(
+  sessionId: string,
+  { pending, provider: providerSwitch }: ReturnType<typeof stagedChoices>,
+): StagedSwitch | null {
   const language = i18n.language || undefined
-  const pending = pendingMap[sessionId] ?? null
   if (pending) {
     return {
       kind: 'agent',
@@ -48,7 +56,6 @@ export function stagedSwitchTarget(sessionId: string): StagedSwitch | null {
     }
   }
 
-  const providerSwitch = providerMap[sessionId] ?? null
   if (providerSwitch?.mode !== 'handoff') return null
   const threadSession = useThreadsStore.getState().replicas[sessionId]?.state?.session
   const summary = useSessionsStore.getState().byId[sessionId]
@@ -90,25 +97,132 @@ export function stagedSwitchTarget(sessionId: string): StagedSwitch | null {
   }
 }
 
-/** Clears the staged switch state corresponding to a completed `sessions.switchAgent` / retry. */
-export function clearStagedSwitch(sessionId: string, kind: StagedSwitch['kind']): void {
-  if (kind === 'agent') {
+/** A choice made while the host was answering belongs to the next message. */
+export function clearStagedSwitch(
+  sessionId: string,
+  { pending, provider }: Partial<ReturnType<typeof stagedChoices>>,
+): void {
+  if (pending && useAgentSwitchStore.getState().pending[sessionId] === pending) {
     setPendingSwitch(sessionId, null)
+  }
+  if (provider && useAgentSwitchStore.getState().providers[sessionId] === provider) {
     setProviderSwitch(sessionId, null)
-  } else {
-    setProviderSwitch(sessionId, null)
+  }
+}
+
+export function isLegacyUnarchiveFallbackError(error: unknown): boolean {
+  const code = errorCode(error)
+  const msg = errorMessage(error)
+  const data =
+    typeof error === 'object' && error !== null && 'data' in error
+      ? (error as { data?: unknown }).data
+      : undefined
+  if (
+    code === 'restricted' &&
+    typeof data === 'object' &&
+    data !== null &&
+    (data as { archived?: unknown }).archived === true
+  ) {
+    return true
+  }
+  if (code === 'invalid_params' && /unarchive/i.test(msg)) return true
+  // The retry uses the same method. A missing method cannot be fixed by restoring the session.
+  if (code === 'restricted' && !/project|项目/i.test(msg) && /archived|已归档/i.test(msg)) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Dispatches a send RPC with `unarchive: true` on newer hosts, falling back to an explicit
+ * `sessions.unarchive` + retry when connected to an older host that rejects `unarchive` or
+ * archived-session sends.
+ */
+export async function withLegacyUnarchiveFallback<T>(
+  sessionId: string,
+  unarchive: boolean,
+  sendWithUnarchive: () => Promise<T>,
+  sendWithoutUnarchive: () => Promise<T>,
+): Promise<T> {
+  if (!unarchive) return sendWithoutUnarchive()
+  const restoreAndSend = async () => {
+    try {
+      return await sendWithUnarchive()
+    } catch (caught) {
+      if (!isLegacyUnarchiveFallbackError(caught)) throw caught
+      await host('sessions.unarchive', { sessionId })
+      return sendWithoutUnarchive()
+    }
+  }
+  // Restoring a personal chat can replace an empty default chat, just as manual restore does.
+  const summary = useSessionsStore.getState().byId[sessionId]
+  if (summary?.origin === 'bot_main' && summary.bot && !summary.bot.homeHostId) {
+    return withBotStashRestore(summary.bot.botId, { sessionId }, restoreAndSend)
+  }
+  return restoreAndSend()
+}
+
+const activeRestoreSends = new Set<string>()
+
+/** Acquires a per-session send lock when restoring an archived session; returns false if already in flight. */
+export function claimArchivedRestoreSend(
+  sessionId: string,
+  archivedRestore: boolean,
+): boolean | null {
+  const restoreFirst =
+    archivedRestore || sessionArchived(useSessionsStore.getState().byId, sessionId)
+  if (!restoreFirst) return false
+  if (activeRestoreSends.has(sessionId)) return null
+  activeRestoreSends.add(sessionId)
+  return true
+}
+
+/** Releases the per-session restore send lock acquired by `claimArchivedRestoreSend`. */
+export function releaseArchivedRestoreSend(sessionId: string, restoreFirst: boolean): void {
+  if (restoreFirst) activeRestoreSends.delete(sessionId)
+}
+
+/** Sends a `sessions.queue` or `sessions.switchAgent` payload with optional atomic unarchive + fallback. */
+export function hostSendMaybeUnarchive<M extends 'sessions.queue' | 'sessions.switchAgent'>(
+  method: M,
+  params: Parameters<typeof host<M>>[1],
+  unarchive: boolean,
+): ReturnType<typeof host<M>> {
+  return withLegacyUnarchiveFallback(
+    params.sessionId,
+    unarchive,
+    () => host(method, { ...params, unarchive: true } as Parameters<typeof host<M>>[1]),
+    () => host(method, params),
+  ) as ReturnType<typeof host<M>>
+}
+
+/** Claims the archived-session restore lock and returns send/release wrappers for the composer. */
+export function beginArchivedSend(sessionId: string, archivedRestore: boolean) {
+  const restore = claimArchivedRestoreSend(sessionId, archivedRestore)
+  if (restore === null) return null
+  return {
+    send: <M extends 'sessions.queue' | 'sessions.switchAgent'>(
+      method: M,
+      params: Parameters<typeof host<M>>[1],
+    ) => hostSendMaybeUnarchive(method, params, restore),
+    wrapFinish: (finish: () => void) => () => {
+      releaseArchivedRestoreSend(sessionId, restore)
+      finish()
+    },
   }
 }
 
 export interface SendSessionMessageOptions {
   sessionId: string
   content: UserContent[]
-  /** RPC used when no staged agent switch or provider handoff is active. */
-  method: 'prompt' | 'queue'
+  /** Queue-current keeps a staged handoff for the next idle turn. */
+  method: 'prompt' | 'queue' | 'queue-current' | 'queue-file'
   /** Deduplication place label passed to `sendOnce` when `requestId` is omitted. */
   place: string
   /** Deduplication payload passed to `sendOnce` when `requestId` is omitted. */
   sent: unknown
+  /** Atomically unarchive an archived session before delivering the message. */
+  unarchive?: boolean
   /** Optional extra payload forwarded only when sending via `sessions.queue`. */
   queueExtra?: {
     comments?: QueuedComments
@@ -135,42 +249,91 @@ export interface SendSessionMessageResult {
 export async function sendSessionMessage(
   options: SendSessionMessageOptions,
 ): Promise<SendSessionMessageResult> {
-  const { sessionId, content, method, place, sent, queueExtra, requestId, beforeSend, onArrived } =
-    options
-  const staged = stagedSwitchTarget(sessionId)
+  const {
+    sessionId,
+    content,
+    method,
+    place,
+    sent,
+    unarchive: explicitUnarchive,
+    queueExtra,
+    requestId,
+    beforeSend,
+    onArrived,
+  } = options
+  const choices = stagedChoices(sessionId)
+  const file = method === 'queue-current' || method === 'queue-file'
+  const target = stagedSwitchTarget(sessionId, choices)
+  // An unanswered file question stays on its original route across busy/idle transitions.
+  // A live update can also clear a switch already accepted by the host.
+  const prior = file ? pendingSendRoute(place, sessionId, sent) : undefined
+  const route = file && target ? fingerprint(target) : undefined
+  const queueCurrent = prior === '' || (method === 'queue-current' && (!route || prior !== route))
+  const staged = queueCurrent ? null : target
+  const shouldUnarchive =
+    explicitUnarchive === true || sessionArchived(useSessionsStore.getState().byId, sessionId)
 
   const dispatch = async (reqId: string, again: boolean): Promise<SendSessionMessageResult> => {
     beforeSend?.({ again, switching: staged !== null })
     if (staged) {
-      await host('sessions.switchAgent', {
+      await withLegacyUnarchiveFallback(
         sessionId,
-        ...staged.target,
-        content,
-        requestId: reqId,
-      })
-      clearStagedSwitch(sessionId, staged.kind)
+        shouldUnarchive,
+        () =>
+          host('sessions.switchAgent', {
+            sessionId,
+            ...staged.target,
+            content,
+            unarchive: true,
+            requestId: reqId,
+          }),
+        () =>
+          host('sessions.switchAgent', {
+            sessionId,
+            ...staged.target,
+            content,
+            requestId: reqId,
+          }),
+      )
+      clearStagedSwitch(sessionId, choices)
       return { itemId: null, switched: true }
     }
     if (method === 'prompt') {
-      await host('sessions.prompt', { sessionId, content, requestId: reqId })
-      if (useAgentSwitchStore.getState().providers[sessionId]?.mode === 'same-protocol') {
-        setProviderSwitch(sessionId, null)
+      await withLegacyUnarchiveFallback(
+        sessionId,
+        shouldUnarchive,
+        () => host('sessions.prompt', { sessionId, content, unarchive: true, requestId: reqId }),
+        () => host('sessions.prompt', { sessionId, content, requestId: reqId }),
+      )
+      if (choices.provider?.mode === 'same-protocol') {
+        clearStagedSwitch(sessionId, { provider: choices.provider })
       }
       return { itemId: null, switched: false }
     }
-    const result = await host('sessions.queue', {
+    const result = await withLegacyUnarchiveFallback(
       sessionId,
-      content,
-      ...(queueExtra?.comments ? { comments: queueExtra.comments } : {}),
-      ...(queueExtra?.commentBatch ? { commentBatch: queueExtra.commentBatch } : {}),
-      requestId: reqId,
-    })
+      shouldUnarchive,
+      () =>
+        host('sessions.queue', {
+          sessionId,
+          content,
+          ...(queueExtra?.comments ? { comments: queueExtra.comments } : {}),
+          ...(queueExtra?.commentBatch ? { commentBatch: queueExtra.commentBatch } : {}),
+          unarchive: true,
+          requestId: reqId,
+        }),
+      () =>
+        host('sessions.queue', {
+          sessionId,
+          content,
+          ...(queueExtra?.comments ? { comments: queueExtra.comments } : {}),
+          ...(queueExtra?.commentBatch ? { commentBatch: queueExtra.commentBatch } : {}),
+          requestId: reqId,
+        }),
+    )
     const itemId = result?.itemId ?? null
-    if (
-      itemId === null &&
-      useAgentSwitchStore.getState().providers[sessionId]?.mode === 'same-protocol'
-    ) {
-      setProviderSwitch(sessionId, null)
+    if (!queueCurrent && itemId === null && choices.provider?.mode === 'same-protocol') {
+      clearStagedSwitch(sessionId, { provider: choices.provider })
     }
     return { itemId, switched: false }
   }
@@ -183,10 +346,11 @@ export async function sendSessionMessage(
     place,
     hostId: sessionHost(sessionId),
     scope: sessionId,
-    sent: staged ? [sent, staged] : sent,
+    sent: staged && !file ? [sent, staged] : sent,
+    route: staged ? route : prior,
     send: dispatch,
     onArrived: () => {
-      if (staged) clearStagedSwitch(sessionId, staged.kind)
+      if (staged) clearStagedSwitch(sessionId, choices)
       onArrived?.()
     },
   })

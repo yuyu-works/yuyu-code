@@ -8,21 +8,43 @@ import {
   formatAgentInboxFollowUpPrompt,
   shouldNotifySessionOnInboxAnswer,
   type AgentInboxAnswer,
+  type AgentInboxArtifact,
+  type AgentInboxFact,
+  type AgentInboxFinished,
   type AgentInboxItem,
+  type AgentInboxLink,
   type AgentInboxSender,
 } from '@shared/agent-inbox'
 import type { HostParams } from '@shared/agent-host'
+import type { AutoArchiveSummaryPayload } from '@shared/session-auto-archive'
 import type { FromDevice, FromYuyuEvent } from '@shared/thread'
 import { HostError } from '../errors'
 import type { InboxSessionMeta } from '../inbox/auto-report'
 import type { AgentInboxChangedEvent, AgentInboxChangedMeta, AgentInboxStore } from '../inbox/store'
 import type { PostInboxRequest, PostInboxResult } from '../inbox/tools'
 import type { PortHub } from '../rpc'
+import type { SessionManager } from '../sessions'
 import type { StoredBlob } from '../threads/model'
+
+export interface AutoArchiveSummaryInput {
+  title: string
+  context: string
+  notDone?: string
+  facts?: AgentInboxFact[]
+  artifacts?: AgentInboxArtifact[]
+  link?: AgentInboxLink
+  suggestions?: string[]
+  finished?: AgentInboxFinished
+}
 
 export interface HostInboxSessions {
   has(sessionId: string): boolean
+  watchBotWork(sessionId: string): () => boolean
   inboxSessionMeta(sessionId: string): InboxSessionMeta | null
+  buildAutoArchiveFinished?(
+    sessionId: string,
+    fallbackDurationMs?: number,
+  ): Promise<AgentInboxFinished | undefined>
   noteTurnPostedFailedInbox?(sessionId: string): void
   storeSessionBlobs(sessionId: string, blobs: readonly StoredBlob[]): boolean
   deliverInboxAnswer(
@@ -31,6 +53,7 @@ export interface HostInboxSessions {
     event: FromYuyuEvent,
     portId?: string,
     device?: FromDevice,
+    options?: { unarchive?: boolean },
   ): Promise<boolean>
   isMarkedUnread(sessionId: string): boolean
   markUnread(sessionId: string, unread: boolean, byUser?: boolean): void
@@ -44,6 +67,30 @@ export interface HostInboxControllerDeps {
   sessions: () => HostInboxSessions
   bots: () => { clearUnread(botId: string): void }
   routines: () => { markSeen(routineId: string, sessionId?: string): Promise<void> }
+}
+
+/** A Bot may finish a report while the user takes its work back or starts another turn. */
+export function watchBotWork(
+  sessions: Pick<SessionManager, 'has' | 'summary' | 'turnMark' | 'wentOnSince' | 'restoredAt'>,
+  sessionId: string,
+): () => boolean {
+  const mark = sessions.turnMark(sessionId)
+  const { bot, botResumedAt } = sessions.summary(sessionId)
+  const requestId = bot?.requestId
+  const restored = sessions.restoredAt(sessionId)
+  return () => {
+    if (!sessions.has(sessionId) || sessions.wentOnSince(sessionId, mark)) return false
+    const current = sessions.summary(sessionId)
+    return (
+      current.bot?.role === 'work' &&
+      current.bot.botId === bot?.botId &&
+      current.bot.requestId === requestId &&
+      current.archivedAt === null &&
+      current.botResumedAt === botResumedAt &&
+      current.pinnedAt === null &&
+      sessions.restoredAt(sessionId) === restored
+    )
+  }
 }
 
 export class HostInboxController {
@@ -199,6 +246,80 @@ export class HostInboxController {
     return { id: created.id, title: created.title, status: 'open' }
   }
 
+  async postAutoArchiveSummary(
+    sessionId: string,
+    req: AutoArchiveSummaryInput,
+    options?: { botWork?: boolean },
+  ): Promise<AgentInboxItem> {
+    const sessions = this.deps.sessions()
+    const meta = sessions.inboxSessionMeta(sessionId)
+    if (!meta) {
+      throw new HostError('not_found', `Session "${sessionId}" is not available for Inbox summary.`)
+    }
+    return this.deps.store.upsertAutoArchiveSummary({
+      ...meta,
+      // Keep each Bot work summary as its own session-scoped row (displaying the Bot avatar via
+      // `botId` and work title via `taskTitle`) instead of collapsing into the Bot's main chat.
+      ...(options?.botWork ? { sender: { kind: 'session', id: sessionId } } : {}),
+      kind: 'report',
+      renderKind: 'report',
+      title: req.title,
+      context: req.context,
+      ...(req.notDone !== undefined ? { notDone: req.notDone } : {}),
+      ...(req.facts && req.facts.length > 0 ? { facts: req.facts } : {}),
+      ...(req.artifacts && req.artifacts.length > 0 ? { artifacts: req.artifacts } : {}),
+      ...(req.link ? { link: req.link } : {}),
+      ...(req.suggestions && req.suggestions.length > 0 ? { suggestions: req.suggestions } : {}),
+      ...(req.finished ? { finished: req.finished } : {}),
+      autoArchiveSummary: true,
+      sessionArchived: false,
+      unread: true,
+    })
+  }
+
+  /** Writes a Bot work auto-archive summary durably first, then runs `doArchive`; never archives on write failure. */
+  async archiveWithBotWorkSummary(
+    sessionId: string,
+    summary: AutoArchiveSummaryPayload,
+    doArchive: (inboxItemId: string, assertCurrent: () => void) => Promise<void>,
+  ): Promise<void> {
+    const sessions = this.deps.sessions()
+    const current = sessions.watchBotWork(sessionId)
+    const finished = await sessions.buildAutoArchiveFinished?.(sessionId, summary.durationMs)
+    if (!current()) throw new HostError('conflict', 'Someone may still go on with this session.')
+    const posted = await this.postAutoArchiveSummary(
+      sessionId,
+      {
+        title: summary.title,
+        context: summary.context,
+        ...(summary.notDone !== undefined ? { notDone: summary.notDone } : {}),
+        ...(summary.facts ? { facts: summary.facts } : {}),
+        ...(summary.link ? { link: summary.link } : {}),
+        ...(summary.suggestions ? { suggestions: summary.suggestions } : {}),
+        ...(finished ? { finished } : {}),
+      },
+      { botWork: true },
+    )
+    const assertCurrent = (): void => {
+      const item = this.deps.store.get(posted.id)
+      if (
+        !current() ||
+        !item ||
+        item.sessionId !== sessionId ||
+        item.turnId !== posted.turnId ||
+        item.botId !== posted.botId ||
+        !item.autoArchiveSummary ||
+        item.status !== 'open' ||
+        item.done !== undefined ||
+        item.wasArchived
+      ) {
+        throw new HostError('conflict', 'Someone may still go on with this session.')
+      }
+    }
+    assertCurrent()
+    await doArchive(posted.id, assertCurrent)
+  }
+
   async answer(
     params: { id: string; answer: AgentInboxAnswer; label?: string },
     portId?: string,
@@ -216,7 +337,7 @@ export class HostInboxController {
           : params.answer === 'decline'
             ? 'Declined'
             : AGENT_INBOX_ARCHIVED_LABEL
-    const item = this.deps.store.markAnswered(params.id, params.answer, {
+    let item = this.deps.store.markAnswered(params.id, params.answer, {
       label: resolvedLabel,
       outcome,
     })
@@ -234,24 +355,28 @@ export class HostInboxController {
       // Answers carrying user text, a chosen option, or per-item decisions must reach the session;
       // plain Done / approve still settles when the session is already gone.
       const requireDelivery = typeof params.answer === 'object'
+      const rollback = requireDelivery ? this.deps.store.rollbackForAnswer(open) : undefined
       let delivered = false
       try {
         delivered = await this.deps
           .sessions()
-          .deliverInboxAnswer(open.sessionId, prompt, event, portId, device)
+          .deliverInboxAnswer(open.sessionId, prompt, event, portId, device, {
+            unarchive: requireDelivery,
+          })
       } catch (error) {
-        if (requireDelivery) {
-          this.deps.store.restoreSnapshot(open)
+        if (rollback) {
+          rollback()
           throw error
         }
       }
-      if (!delivered && requireDelivery) {
-        this.deps.store.restoreSnapshot(open)
+      if (!delivered && rollback) {
+        rollback()
         throw new HostError(
           'unavailable',
           'Could not deliver your answer because the session is no longer available.',
         )
       }
+      item = this.deps.store.get(params.id) ?? item
     }
     return { item }
   }

@@ -634,7 +634,9 @@
     "botRoleEdit": "想修改 Bot「{{name}}」的职责",
     "botTargetAccess": "「{{bot}}」请求访问电脑「{{host}}」",
     "botHandoffAsk": "「{{bot}}」想把一件事交给「{{to}}」",
-    "botSshAccess": "「{{bot}}」请求访问服务器「{{server}}」"
+    "botSshAccess": "「{{bot}}」请求访问服务器「{{server}}」",
+    "notDone": "没做的：{{text}}",
+    "changedFiles_other": "改了 {{count}} 个文件"
   },
   "routines": {
     "busy": "此定时任务已经有一个运行正在工作",
@@ -644,6 +646,9 @@
     "unnamed": "定时任务",
     "ended": "已完成",
     "failed": "{{name}} 没跑成",
+    "childWorkFailed": "委派的子任务失败了。",
+    "sessionAuthRequired": "定时任务所在的会话需要登录。",
+    "sessionFailed": "定时任务所在的会话运行失败。",
     "timedOut": "运行达到了时间上限",
     "runAt": "运行时间：{{time}}",
     "chatBlocked": "这个渠道不能把结果发到这个会话，请重新选择。",

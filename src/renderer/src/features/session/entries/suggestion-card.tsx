@@ -1474,7 +1474,7 @@ function PermissionPicker({
           ?.choices?.find((c) => c.value === effective.value)?.name ?? effective.value)
     : null
   const inheritedLook = effective
-    ? modeLook(effective.planning ? 'default' : effective.value)
+    ? modeLook(effective.planning ? 'default' : effective.value, sourceAgentId)
     : 'asks'
   const activeLook = value === 'inherit' ? inheritedLook : modeLook(value)
   const isFull =
@@ -1482,7 +1482,7 @@ function PermissionPicker({
     (value === 'inherit' &&
       effective !== null &&
       !effective.planning &&
-      isFullAccessMode(effective.value))
+      isFullAccessMode(effective.value, sourceAgentId))
   const triggerLabel =
     value === 'inherit'
       ? inheritedName

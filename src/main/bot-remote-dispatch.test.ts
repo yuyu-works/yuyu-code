@@ -23,7 +23,7 @@ import {
 import { TURN_ORIGINS } from '@shared/turn-origin'
 import type { WorktreeInspection } from '@shared/git'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
-import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
+import { SINCE_KETTU_0_1_107, SINCE_KETTU_0_2_0 } from '@shared/yuyu/kettu-version'
 import {
   archiveRemoteBotSession,
   botRemoteErrorAnswer,
@@ -539,9 +539,98 @@ describe('dispatchRemoteBotSession', () => {
     expect(oldHostHandoff.ok).toBe(false)
     expect(callHost).not.toHaveBeenCalled()
 
-    // External channel/webhook dispatches stay strictly scope-gated without forwarding
-    // an owner permissionMode or explicit mode.
-    for (const sourceKind of ['channel', 'webhook'] as const) {
+    // Trusted non-outside routine dispatches forward their configured permissionMode and narrowing
+    // mode (matching main/handoff), while enforcing SESSION_SCOPE_FEATURE on non-full tiers (#13479).
+    callHost.mockClear()
+    const routineFull = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'claude-code',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'routine',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(routineFull.ok).toBe(true)
+    const routineFullPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(routineFullPayload?.permissionMode).toBe('full-access')
+    expect(routineFullPayload?.scope).toEqual({ level: 'commands', web: true })
+
+    // Narrowing mode on a trusted routine narrows permissionMode cleanly; widening is ignored.
+    callHost.mockClear()
+    const routineNarrow = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'claude-code',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'full-access',
+        mode: 'accept-edits',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'routine',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(routineNarrow.ok).toBe(true)
+    const routineNarrowPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(routineNarrowPayload?.permissionMode).toBe('accept-edits')
+    expect((routineNarrowPayload?.options as Record<string, unknown> | undefined)?.mode).toBe(
+      'accept-edits',
+    )
+
+    callHost.mockClear()
+    const routineCapped = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'claude-code',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'auto',
+        mode: 'bypassPermissions',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'routine',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(routineCapped.ok).toBe(true)
+    const routineCappedPayload = callHost.mock.calls[0]?.[2] as Record<string, unknown> | undefined
+    expect(routineCappedPayload?.permissionMode).toBe('auto')
+
+    // Older remote hosts lacking SESSION_SCOPE_FEATURE still reject non-full routine dispatches.
+    callHost.mockClear()
+    const oldHostRoutine = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'claude-code',
+        scope: { level: 'commands', web: true },
+        permissionMode: 'auto',
+        worktree: true,
+        bot: {
+          ...makeCall().bot,
+          sourceKind: 'routine',
+        },
+      }),
+      host: makeHost([LOAD_FEATURE]),
+      callHost,
+    })
+    expect(oldHostRoutine.ok).toBe(false)
+    expect(callHost).not.toHaveBeenCalled()
+
+    // External channel/webhook and outside-held routine dispatches stay strictly scope-gated
+    // without forwarding an owner permissionMode or explicit mode.
+    for (const [sourceKind, outside] of [
+      ['channel', false],
+      ['webhook', false],
+      ['routine', true],
+    ] as const) {
       callHost.mockClear()
       const res = await dispatchRemoteBotSession({
         call: makeCall({
@@ -554,6 +643,9 @@ describe('dispatchRemoteBotSession', () => {
             ...makeCall().bot,
             sourceKind,
           },
+          ...(outside
+            ? { from: { sessionId: 'ext-rt', title: 'Outside Routine', outside: true as const } }
+            : {}),
         }),
         host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
         callHost,
@@ -605,6 +697,29 @@ describe('dispatchRemoteBotSession', () => {
     })
     expect(oldHost.ok).toBe(false)
     expect(callHost).not.toHaveBeenCalled()
+  })
+
+  it.each(['auto', 'yolo'])('forwards the exact Kimi %s choice at Full access', async (mode) => {
+    const callHost = vi.fn(async () => ({ id: 'remote-kimi', branch: null }))
+    const answer = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'kimi',
+        permissionMode: 'full-access',
+        scope: { level: 'commands', web: true },
+        mode,
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(answer.ok).toBe(true)
+    expect(callHost).toHaveBeenCalledWith(
+      expect.any(String),
+      'sessions.create',
+      expect.objectContaining({
+        permissionMode: 'full-access',
+        options: { model: 'o3', mode },
+      }),
+    )
   })
 
   it('narrows permissionMode, scope, and worktree for explicit non-read-only and plan/default modes (#7424)', async () => {
@@ -1566,6 +1681,77 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(answer.ok).toBe(false)
   })
 
+  it('asks the receiving computer to cancel the exact move before keeping a Bot here', async () => {
+    const botId = 'bot-aabbcc112233'
+    const moveId = '12345678-1234-1234-1234-123456789abc'
+    const callHost = vi.fn(async () => ({ cancelled: moveId }))
+    const cancel = (version: string) =>
+      handleBotRemoteCall({
+        call: { kind: 'has_bot', hostId: HOST_ID, botId, moveId },
+        hosts: [{ ...makeHost(), version }],
+        openHostIds: new Set([HOST_ID]),
+        getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+        callHost,
+      })
+    await expect(cancel('0.2.17')).resolves.toMatchObject({ ok: false, code: 'outdated' })
+    expect(callHost).not.toHaveBeenCalled()
+    await expect(cancel(BOT_MOVE_VERIFIED_SINCE)).resolves.toEqual({
+      ok: true,
+      data: { cancelled: moveId },
+    })
+    expect(callHost).toHaveBeenCalledExactlyOnceWith(HOST_ID, 'bots.moveIn', {
+      botId,
+      cancelMove: moveId,
+    })
+  })
+
+  it('forwards an explicit withdrawal after receipt with the original move id', async () => {
+    const botId = 'bot-aabbcc112233'
+    const moveId = '12345678-1234-1234-1234-123456789abc'
+    const withdraw = { retire: true as const }
+    const callHost = vi.fn(async () => ({ cancelled: moveId }))
+    await handleBotRemoteCall({
+      call: { kind: 'has_bot', hostId: HOST_ID, botId, moveId, withdraw },
+      hosts: [{ ...makeHost(), version: BOT_MOVE_VERIFIED_SINCE }],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledWith(HOST_ID, 'bots.moveIn', {
+      botId,
+      cancelMove: moveId,
+      withdraw,
+    })
+  })
+
+  it('ends a move withdrawal only when the full pairing list confirms removal', async () => {
+    const moveId = '12345678-1234-1234-1234-123456789abc'
+    const callHost = vi.fn(async () => undefined)
+    const check = (known: HostStatus[] | null, withdraw = true) =>
+      handleBotRemoteCall({
+        call: {
+          kind: 'has_bot',
+          hostId: HOST_ID,
+          botId: 'bot-aabbcc112233',
+          ...(withdraw ? { moveId } : {}),
+        },
+        hosts: [],
+        knownHosts: known,
+        openHostIds: new Set<string>(),
+        getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+        callHost,
+      })
+    // The visible list can be empty during startup or while signed into another account.
+    const offline = { ok: false, code: 'offline' }
+    await expect(check(null)).resolves.toMatchObject(offline)
+    await expect(check([makeHost()])).resolves.toMatchObject(offline)
+    await expect(check([], false)).resolves.toMatchObject(offline)
+    const unpaired = { ok: true, data: { unpaired: true } }
+    await expect(check([])).resolves.toEqual(unpaired)
+    await expect(check([{ ...makeHost(), removed: true }])).resolves.toEqual(unpaired)
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
   it('routes all remote Bot calls and their results', async () => {
     const onlineHost = {
       ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
@@ -2484,6 +2670,45 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(callHost.mock.calls.filter(([, m]) => m === 'projects.worktreeSettings')).toHaveLength(1)
   })
 
+  it('keeps late dispatches with their original home after a Bot moves', async () => {
+    const call = {
+      kind: 'find_request_session',
+      hostId: HOST_ID,
+      botId: 'bot-1',
+      requestId: 'req-1',
+    } as const
+    const session = (id: string, createdAt: number, homeHostId: string | null) =>
+      ({
+        id,
+        createdAt,
+        origin: 'bot_work',
+        status: 'running',
+        permissionCount: 0,
+        archivedAt: null,
+        bot: { botId: call.botId, role: 'work', requestId: call.requestId, homeHostId },
+      }) as SessionSummary
+    const old = session('old', 1, 'sender')
+    const next = session('next', 2, 'new-home')
+    const local = session('local', 3, null)
+    const lookup = (...rows: SessionSummary[]) =>
+      handleBotRemoteCall({
+        call,
+        deviceId: 'sender',
+        hosts: [makeHost()],
+        openHostIds: new Set([HOST_ID]),
+        getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+        callHost: async () => rows,
+      })
+    await expect(lookup(old, next, local)).resolves.toMatchObject({ data: { sessionId: 'old' } })
+    await expect(lookup(next, local)).resolves.toEqual({ ok: true, data: null })
+    expect(botRemoteSessionUpdateEvent(HOST_ID, old, 'sender').botRequestId).toBe(call.requestId)
+    for (const row of [next, local]) {
+      const event = botRemoteSessionUpdateEvent(HOST_ID, row, 'sender')
+      expect(event.sessionId).toBe(row.id)
+      expect(event.botRequestId).toBeUndefined()
+    }
+  })
+
   it('finds existing remote Bot work sessions by (botId, requestId), excludes prior attempts, and preserves bot metadata on session_update (#7705)', async () => {
     const onlineHost = makeHost([SESSION_SCOPE_FEATURE])
     const callHost = vi.fn(async (_hostId: string, method: string) => {
@@ -3306,6 +3531,72 @@ describe('remoteBotWorkDelivery discard safety on older hosts', () => {
     return h
   }
 
+  const reworked = {
+    summary: 'Updated the project',
+    checks: [],
+    checksMs: null,
+    rule: null,
+    steps: [],
+    base: 'dev',
+    added: 1,
+    removed: 0,
+    files: 1,
+    reportedAt: 100,
+    passedAt: 200,
+  }
+  const chatOnly = { ...reworked, passedInChat: true as const }
+
+  it.each([
+    ['0.2.17', hostWithVersion('0.2.17')],
+    ['0.2.18', hostWithVersion('0.2.18')],
+    ['an unknown version', hostWithVersion()],
+  ])('keeps a chat-only pass at home for a work host with %s', async (_label, host) => {
+    const delivery = { ...chatOnly }
+    const callHost = vi.fn(async () => ({}))
+    const answer = await remoteBotWorkDelivery({
+      call: { kind: 'work_delivery', hostId: host.id, sessionId: 'work-1', op: 'sync', delivery },
+      host,
+      callHost,
+    })
+
+    expect(answer).toEqual({ ok: true, data: {} })
+    expect(callHost).not.toHaveBeenCalled()
+    expect(delivery).toEqual(chatOnly)
+    const discussed = { ...chatOnly, passedAt: undefined }
+    await remoteBotWorkDelivery({
+      call: {
+        kind: 'work_delivery',
+        hostId: host.id,
+        sessionId: 'work-1',
+        op: 'sync',
+        delivery: discussed,
+      },
+      host,
+      callHost,
+    })
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { version: '0.2.17', delivery: reworked },
+    { version: SINCE_KETTU_0_2_0, delivery: chatOnly },
+  ])('forwards the supported pass to $version unchanged', async ({ version, delivery }) => {
+    const host = hostWithVersion(version)
+    const update = { sessionId: 'work-1', op: 'sync' as const, delivery: { ...delivery } }
+    const callHost = vi.fn(async () => ({}))
+    await remoteBotWorkDelivery({
+      call: { kind: 'work_delivery', hostId: host.id, ...update },
+      host,
+      callHost,
+    })
+
+    expect(callHost).toHaveBeenCalledWith(host.id, 'sessions.botWorkDelivery', {
+      sessionId: 'work-1',
+      op: 'sync',
+      delivery,
+    })
+  })
+
   it.each([
     ['0.2.11', hostWithVersion('0.2.11')],
     ['0.2.12', hostWithVersion('0.2.12')],
@@ -3697,4 +3988,38 @@ describe('Bot remote dispatch on-demand SSH wake', () => {
     expect(ensureHostOnline).toHaveBeenCalledWith(standbyHost.id)
     expect(sent).toEqual({ ok: true, data: { delivered: 'sent' } })
   })
+
+  it.each([false, true])(
+    'checks who owns the turn after waking a runner (taken over: %s)',
+    async (takenOver) => {
+      const calls: string[] = []
+      const owner = { botId: 'bot', requestId: 'request' }
+      const result = await handleBotRemoteCall({
+        call: {
+          kind: 'stop_session',
+          hostId: standbyHost.id,
+          sessionId: 'work',
+          guard: { ...owner, resumedAt: 0, turnEndedAt: null },
+        },
+        hosts: [standbyHost],
+        openHostIds: new Set(),
+        getAccountContext: accountContext,
+        ensureHostOnline: async () => true,
+        callHost: async (_, method) => {
+          calls.push(method)
+          if (method !== 'sessions.list') return null
+          return [
+            {
+              id: 'work',
+              bot: { ...owner, role: 'work' },
+              status: 'running',
+              botResumedAt: takenOver ? 123 : undefined,
+            },
+          ]
+        },
+      })
+      expect(result.ok).toBe(true)
+      expect(calls).toEqual(takenOver ? ['sessions.list'] : ['sessions.list', 'sessions.toolStop'])
+    },
+  )
 })

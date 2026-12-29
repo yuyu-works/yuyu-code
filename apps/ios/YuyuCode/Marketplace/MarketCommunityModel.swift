@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A listing's page as the computer last read it.
 enum ListingRead: Equatable {
@@ -430,11 +430,15 @@ extension MarketplaceModel {
     busy.insert("community:\(listing)")
     defer { busy.remove("community:\(listing)") }
     do {
-      var skill = try await host.client.addSkill(.kettu(id: listing))
-      skill.agents = kept.agents
-      skill.on = kept.on
-      let updated = skill
-      try await editSkills { $0.map { $0.id == kept.id ? updated : $0 } }
+      let skill = try await host.client.addSkill(.kettu(id: listing))
+      try await editSkillsByID(
+        put: { skills in
+          guard let current = skills.first(where: { $0.id == kept.id }) else { return [] }
+          var updated = skill
+          updated.agents = current.agents
+          updated.on = current.on
+          return [updated]
+        }, remove: skill.id == kept.id ? [] : [kept.id])
       await loadCommunityInstalled(refresh: true)
       show(String(localized: "\(MarketText.title(skill.name)) updated to \(skill.version ?? "")."))
     } catch {
@@ -480,15 +484,12 @@ extension MarketplaceModel {
   /// for its environment go to the key store.
   func updateCommunityServer(_ kept: MarketServer, to server: CatalogServer, values: [String: String] = [:]) async {
     do {
-      try await editServers { list in
-        list.map {
-          guard $0.id == kept.id else { return $0 }
-          var next = $0
-          next.title = server.title
-          next.version = server.version
-          next.spec = server.spec
-          return next
-        }
+      try await editServersByID { list in
+        guard var next = list.first(where: { $0.id == kept.id }) else { return [] }
+        next.title = server.title
+        next.version = server.version
+        next.spec = server.spec
+        return [next]
       }
       await loadCommunityInstalled(refresh: true)
       let filled = values.filter { !$0.value.isEmpty }
@@ -743,7 +744,7 @@ extension MarketplaceModel {
     let entry = MarketServer(
       id: "manual:\(UUID().uuidString.lowercased())", name: name, title: name, source: "manual", version: nil,
       spec: McpSpec(json: spec), agents: agents, on: true)
-    try await editServers { $0 + [entry] }
+    try await putServers([entry])
     if !secrets.isEmpty {
       do {
         keys = try await host.client.setMarketKeys(serverId: entry.id, values: secrets)
@@ -768,8 +769,7 @@ extension MarketplaceModel {
     entry.agents = agents
     entry.on = true
     do {
-      let added = entry
-      try await editSkills { $0.filter { $0.id != added.id } + [added] }
+      try await putSkills([entry])
       ready(MarketText.title(entry.name), agents)
       return true
     } catch {

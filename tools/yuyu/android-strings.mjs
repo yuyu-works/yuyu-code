@@ -1565,6 +1565,11 @@ function brandTable(source) {
     ['Every %@ (routine)', 'Every %@', '每%@'],
     ['Review (routine)', 'Review', '去处理'],
     ['Asks: %@ (routine)', 'Asks: %@', '问你：%@'],
+    [
+      'This name is reserved for the app. Choose another.',
+      'This name is reserved for the app. Choose another.',
+      '这个名字留给应用自带的服务器，请换一个。',
+    ],
     ...MOBILE_ACCOUNT_TEXT,
     ...COMPUTER_STORAGE_TEXT,
     ...ANDROID_STORAGE_TEXT,

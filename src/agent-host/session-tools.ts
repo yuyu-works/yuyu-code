@@ -76,6 +76,7 @@ import {
   modeLabel,
   modeRank,
   normalizeModeAlias,
+  safeUnrankedModeFrom,
   STARTED_MAX,
   startableModes,
   startedCeiling,
@@ -107,6 +108,7 @@ import type {
   ToolStopResult,
   ToolSessionStatus,
 } from './session-tools/types'
+import { selfArchiveSession } from './session-tools/archive-summary'
 import {
   botChatRefusal,
   botWorkStarted,
@@ -243,6 +245,20 @@ import { sliceReply } from './session-tools/reply'
 import { withRemoteStops } from './sessions/remote-cascade'
 
 const BOT_MAIN_HINT = 'Use handoff_to_bot instead of sending directly to a Bot main conversation.'
+
+/** A new Kimi child can start in an offered asking mode when its parent's grant is narrower. */
+function allowedNativeMode<T extends { id: string }>(
+  agentId: AgentId,
+  modes: readonly T[],
+  matched: T,
+  ceiling: ModeRank,
+  action: 'start' | 'switch',
+): T | undefined {
+  if (unrankedModeAllowed(matched.id, ceiling, agentId)) return matched
+  if (action !== 'start' || harnessOf(agentId) !== 'kimi') return undefined
+  const safe = safeUnrankedModeFrom(modes.map((m) => m.id))
+  return modes.find((m) => m.id === safe)
+}
 
 export class SessionTools {
   private readonly now: () => number
@@ -464,7 +480,7 @@ export class SessionTools {
       case 'rename_session':
         return this.rename(caller, args(input, ['title', 'id', 'host']))
       case 'archive_session':
-        return this.archive(caller, args(input, ['id', 'host']))
+        return this.archive(caller, args(input, ['id', 'host', 'summary']))
       case 'archive_completed_subsessions':
         return this.archiveCompletedSubsessions(
           caller,
@@ -1305,7 +1321,7 @@ export class SessionTools {
             },
           ).map((id) => ({ id, ...modeLabel(harness, id) }))
         : (entry.modes ?? []).filter((mode) =>
-            unrankedModeAllowed(mode.id, unrankedCeiling(starter, scope)),
+            unrankedModeAllowed(mode.id, unrankedCeiling(starter, scope), entry.id),
           )
       return {
         id: entry.id,
@@ -1451,7 +1467,7 @@ export class SessionTools {
       const unranked = unrankedModesOf(this.deps.agentOptions(agentId))
       if (!unranked) return []
       const ceiling = unrankedCeiling(starter, scope)
-      return unranked.modes.filter((mode) => unrankedModeAllowed(mode.id, ceiling))
+      return unranked.modes.filter((mode) => unrankedModeAllowed(mode.id, ceiling, agentId))
     }
     const allowFullAccess = this.allowsFullAccess(agentId)
     if (scope === 'same-scope') {
@@ -1532,6 +1548,7 @@ export class SessionTools {
     value: string,
     { starter, scope }: Standing,
     caller: Caller,
+    action: 'start' | 'switch',
   ): Promise<
     { kind: 'ranked'; mode: string } | { kind: 'unranked'; optionId: string; value: string }
   > {
@@ -1567,14 +1584,15 @@ export class SessionTools {
         )
       }
       const ceiling = unrankedCeiling(starter, scope)
-      if (!unrankedModeAllowed(matched.id, ceiling)) {
+      const selected = allowedNativeMode(agentId, unranked.modes, matched, ceiling, action)
+      if (!selected) {
         throw new SessionToolError(
           'not_allowed',
           `${name} mode ${matched.id} ${pastCeiling(caller, ceiling)}. ` +
             'list_agents gives the modes you can choose.',
         )
       }
-      return { kind: 'unranked', optionId: unranked.optionId, value: matched.id }
+      return { kind: 'unranked', optionId: unranked.optionId, value: selected.id }
     }
     const normalized = normalizeModeAlias(harness, value)
     if (!startableModes(harness, FULL_ACCESS_RANK).includes(normalized)) {
@@ -2065,11 +2083,7 @@ export class SessionTools {
       }
       const running = workNames(this.deps.work(session.id), session.id, true)
       if (running.length > 0) throw stillRunningHere(running)
-      this.deps.archiveAfterTurn(session.id, agentName)
-      return result(
-        `Session ${session.id} will be archived when its turn ends, unless the turn leaves work running.`,
-        { id: session.id, archived: 'after_turn' },
-      )
+      return selfArchiveSession(this.deps, caller, session, agentName, o.summary, result)
     }
     if (session.origin === 'bot_main') {
       throw notAllowed('You cannot archive a Bot main conversation.')
@@ -3285,6 +3299,7 @@ export class SessionTools {
                 workCeiling,
               ),
               caller,
+              'start',
             )
       wanted = resolvedWanted?.kind === 'ranked' ? resolvedWanted.mode : undefined
       const carried = external ? {} : this.deps.carried(caller.sessionId, target)
@@ -3955,15 +3970,22 @@ export class SessionTools {
             `${chosenAgent.name} on "${remoteHost.name}" has no mode ${params.rawWantedMode}.`,
           )
         }
-        if (!unrankedModeAllowed(matched.id, unrankedCap)) {
+        const selected = allowedNativeMode(
+          chosenAgent.id,
+          unrankedModes,
+          matched,
+          unrankedCap,
+          'start',
+        )
+        if (!selected) {
           throw new SessionToolError(
             'not_allowed',
             `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} ${pastCeiling(caller, unrankedCap)}.`,
           )
         }
-        options.mode = matched.id
-        resolvedMode = { id: matched.id, name: matched.name }
-        remotePermissionMode = isSafeUnrankedMode(matched.id)
+        options.mode = selected.id
+        resolvedMode = { id: selected.id, name: selected.name }
+        remotePermissionMode = isSafeUnrankedMode(selected.id)
           ? 'ask'
           : workflowPermissionForRank(unrankedCap)
       } else {
@@ -4936,6 +4958,7 @@ export class SessionTools {
           scope,
         },
         caller,
+        'switch',
       )
       if (resolved.kind === 'ranked') {
         const allowed = startableModes(targetHarness as RankedHarness, effectiveCeiling, {
@@ -4961,7 +4984,7 @@ export class SessionTools {
         }
         resolvedRankedMode = resolved.mode
       } else {
-        if (!unrankedModeAllowed(resolved.value, effectiveCeiling)) {
+        if (!unrankedModeAllowed(resolved.value, effectiveCeiling, targetAgentId)) {
           throw notAllowed(
             `${targetAgentName} mode ${resolved.value} ${pastCeiling(caller, effectiveCeiling)}.`,
           )
@@ -5304,7 +5327,7 @@ export class SessionTools {
             `${chosenAgent.name} on "${remoteHost.name}" has no mode ${params.rawWantedMode}.`,
           )
         }
-        if (!unrankedModeAllowed(matched.id, effectiveCeiling)) {
+        if (!unrankedModeAllowed(matched.id, effectiveCeiling, chosenAgent.id)) {
           throw notAllowed(
             `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} ${pastCeiling(caller, effectiveCeiling)}.`,
           )

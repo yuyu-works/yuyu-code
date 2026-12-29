@@ -11,6 +11,7 @@ import {
   UserCheck01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { displayWorkflowToolName } from '@shared/yuyu/tool-labels'
 import type { AgentId } from '@shared/thread'
 import {
   outcomeName,
@@ -108,7 +109,10 @@ function StepRow({
   const locale = i18n.language
   const others = useOtherHosts()
   const [open, setOpen] = useState(false)
-  const tools = [...step.tools.mcp, ...step.tools.skills]
+  const tools = [
+    ...step.tools.mcp.map((tool) => displayWorkflowToolName(tool, locale, 'mcp')),
+    ...step.tools.skills.map((tool) => displayWorkflowToolName(tool, locale, 'skill')),
+  ]
   const prompt = step.prompt.trim()
   const pin = entry.pins[step.id] ?? null
   const targetHost = pin?.host ?? step.host ?? null

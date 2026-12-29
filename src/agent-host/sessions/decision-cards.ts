@@ -69,6 +69,13 @@ export interface DecisionCardsHost {
   readonly timings: SessionTimings
   readonly now: () => number
   recordOf(sessionId: string): SessionRecord
+  isArchived(record: SessionRecord): boolean
+  sendWithOptionalUnarchive<T>(
+    sessionId: string,
+    unarchive: boolean | undefined,
+    deliver: () => Promise<T>,
+    options?: { skipAgentEnabledCheck?: boolean },
+  ): Promise<T>
   title(sessionId: string): string | null | undefined
   syncRecordWaitingDecision(record: SessionRecord): void
   syncSessionBusy(sessionId: string, now?: number): void
@@ -321,7 +328,8 @@ export class DecisionCards {
 
   /**
    * Injects a Kettu follow-up turn into `sessionId` for an answered inbox item (queued if a turn
-   * is currently running). Returns false without throwing if the session is gone or archived.
+   * is currently running). When `options.unarchive` is true and the session is archived, atomically
+   * restores the session first and rolls back on failure.
    */
   async deliverInboxAnswer(
     sessionId: string,
@@ -329,24 +337,28 @@ export class DecisionCards {
     event: FromYuyuEvent,
     portId?: string,
     device?: FromDevice,
-    madeAt?: number,
+    options?: { unarchive?: boolean; madeAt?: number },
   ): Promise<boolean> {
     const record = this.host.records.get(sessionId)
-    if (!record || record.archivedAt !== undefined || record.origin === 'subagent') return false
+    if (!record || record.origin === 'subagent') return false
+    const isArchived = record.archivedAt !== undefined || this.host.isArchived(record)
+    if (isArchived && options?.unarchive !== true) return false
+    const send = () =>
+      this.host.queue(sessionId, [{ type: 'text', text: prompt }], portId, device, undefined, {
+        kettu: true,
+        from: { sessionId: '', title: '', report: false, event },
+        source: 'answer',
+        madeAt: options?.madeAt,
+      })
+    if (isArchived && options?.unarchive === true) {
+      await this.host.sendWithOptionalUnarchive(sessionId, true, send)
+      return true
+    }
+    // A reply is the user's own, so it calls off an archive due at the end of the running turn.
+    const turn = this.host.live.get(sessionId)?.turn
+    if (turn && !turn.ended) turn.userInterrupted = true
     try {
-      await this.host.queue(
-        sessionId,
-        [{ type: 'text', text: prompt }],
-        portId,
-        device,
-        undefined,
-        {
-          kettu: true,
-          from: { sessionId: '', title: '', report: false, event },
-          source: 'answer',
-          madeAt,
-        },
-      )
+      await send()
       return true
     } catch (error) {
       this.host.deps.diagnostics.log(

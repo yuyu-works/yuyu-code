@@ -3704,6 +3704,156 @@ describe('a turn', () => {
     disabledSetup.connection.close()
   })
 
+  it.each([
+    'rejected',
+    'not moved',
+    'moved',
+    'already read',
+    'not withdrawn',
+    'withdrawal failed',
+    'read during withdrawal',
+    'pre-steer result',
+    'read by result',
+    'stopped during withdrawal',
+    'target replaced',
+    'finished during withdrawal',
+    'two queued',
+  ])('[foreground retry] interrupts only after taking back an unread steer (%s)', async (state) => {
+    const move = Promise.withResolvers<boolean>()
+    const withdraw = Promise.withResolvers<boolean>()
+    const requeue = vi.fn()
+    Object.assign(target, { requeue })
+    s.sdk.onBackgroundTasks = () => move.promise
+    s.sdk.onCancelMessage = () => withdraw.promise
+    s.sdk.script = (query) => {
+      if (query.inputs.length !== 1) return
+      query.running()
+      query.emit(
+        assistant(query, 'agent', [{ type: 'tool_use', id: 'worker', name: 'Agent', input: {} }]),
+        {
+          type: 'system',
+          subtype: 'task_started',
+          task_id: 'child',
+          task_type: 'local_agent',
+          tool_use_id: 'worker',
+          is_backgrounded: false,
+          session_id: sessionId,
+        },
+      )
+    }
+    const turn = s.connection.prompt(sessionId, [{ type: 'text', text: 'Delegate' }])
+    await settle()
+    const query = s.sdk.last
+    const lifecycle = (uuid: string, state: string) =>
+      query.emit({ type: 'command_lifecycle', command_uuid: uuid, state, session_id: sessionId })
+    const steer = async (text: string) => {
+      await s.connection.steer(sessionId, [{ type: 'text', text }])
+      await settle()
+      const input = query.inputs.at(-1)!
+      expect(input.priority).toBe('next')
+      lifecycle(input.uuid, 'queued')
+      await settle()
+      return input.uuid
+    }
+    const uuid = await steer('Redirect')
+    const calls = (method: string) => query.calls.filter((call) => call.method === method)
+    if (state === 'two queued') {
+      const second = await steer('More details')
+      expect(calls('backgroundTasks')).toHaveLength(1)
+      move.resolve(false)
+      await settle()
+      expect(calls('cancelAsyncMessage').map((call) => call.args)).toEqual([[uuid], [second]])
+      withdraw.resolve(true)
+      await settle()
+      expect(query.inputs.slice(1).map((input) => input.priority)).toEqual([
+        'next',
+        'next',
+        'now',
+        'now',
+      ])
+      query.finish()
+      await turn
+      return
+    }
+    expect(calls('backgroundTasks')).toHaveLength(1)
+    if (state === 'already read') {
+      lifecycle(uuid, 'started')
+      await settle()
+    }
+    if (state === 'not moved') move.resolve(false)
+    else if (state === 'moved') move.resolve(true)
+    else move.reject(new Error('Could not move task'))
+    await settle()
+    expect(query.inputs).toHaveLength(2)
+    const shouldWithdraw = state !== 'moved' && state !== 'already read'
+    expect(calls('cancelAsyncMessage').map((call) => call.args)).toEqual(
+      shouldWithdraw ? [[uuid]] : [],
+    )
+    if (state === 'pre-steer result') {
+      query.finish({
+        terminal_reason: 'aborted_tools',
+        user_message_uuids: query.inputs.slice(0, 1).map((input) => input.uuid),
+      })
+      await settle()
+      withdraw.resolve(true)
+      await settle()
+      expect(query.inputs.slice(1).map((input) => input.priority)).toEqual(['next', 'now'])
+      expect(query.inputs[2]?.message.content).toContainEqual({ type: 'text', text: 'Redirect' })
+      expect(requeue).not.toHaveBeenCalled()
+      query.finish()
+      await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+      return
+    }
+    if (state === 'stopped during withdrawal') {
+      await s.connection.cancel(sessionId)
+      query.finish({ terminal_reason: 'aborted_tools' })
+      await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+      withdraw.resolve(true)
+      await settle()
+      expect(query.inputs).toHaveLength(2)
+      expect(requeue).not.toHaveBeenCalled()
+      return
+    }
+    const retry = state === 'rejected' || state === 'not moved'
+    if (retry) lifecycle(uuid, 'cancelled')
+    if (state === 'read during withdrawal') lifecycle(uuid, 'started')
+    const finished = state === 'finished during withdrawal' || state === 'target replaced'
+    if (finished) query.finish()
+    if (state === 'read by result') query.finish({ user_message_uuids: [uuid] })
+    await settle()
+    if (state === 'target replaced') {
+      s.connection.unregister(sessionId, target)
+      s.connection.register(sessionId, Object.assign(new Target(), { requeue }))
+    }
+    if (state === 'withdrawal failed') withdraw.reject(new Error('Could not withdraw'))
+    else withdraw.resolve(state !== 'not withdrawn')
+    await settle()
+    // yuyu: a confirmed withdrawal after a normal finish returns the unread message once.
+    if (state === 'finished during withdrawal') {
+      expect(requeue).toHaveBeenCalledExactlyOnceWith(['Redirect'])
+    } else {
+      expect(requeue).not.toHaveBeenCalled()
+    }
+    if (retry) {
+      expect(query.inputs).toHaveLength(3)
+      const resent = query.inputs[2]!
+      expect(resent.priority).toBe('now')
+      expect(resent.uuid).not.toBe(uuid)
+      expect(resent.message.content).toContainEqual({ type: 'text', text: 'Redirect' })
+      s.sdk.onBackgroundTasks = () => true
+      await steer('Retry the move')
+      expect(calls('backgroundTasks')).toHaveLength(2)
+      expect(query.inputs).toHaveLength(4)
+    } else {
+      expect(query.inputs).toHaveLength(2)
+    }
+    if (!finished && state !== 'read by result') {
+      const read = query.inputs.filter((input) => !retry || input.uuid !== uuid)
+      query.finish({ user_message_uuids: read.map((input) => input.uuid) })
+    }
+    await expect(turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
   it('logs a warning cleanly if backgroundTasks rejects', async () => {
     const logged: { level: string; message: string }[] = []
     const warnSetup = await setup(
@@ -13257,6 +13407,39 @@ describe('the connection', () => {
         },
       }
     }
+
+    it.each(['completed', 'cancelled', 'resumed'])(
+      '[late steer] keeps idle settlement until generation resumes (%s)',
+      async (outcome) => {
+        const s = await answering()
+        await s.after(s.starts, s.takes(s.first), s.streams)
+        const sent = await s.send('Redirect')
+        const receipt = (state: string) => ({
+          type: 'command_lifecycle',
+          command_uuid: sent,
+          state,
+        })
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          await s.after(s.result({ terminal_reason: 'aborted_streaming' }), s.idle)
+          if (outcome === 'completed') await s.after(receipt('completed'))
+          else if (outcome === 'cancelled') await s.after(receipt('started'), receipt('cancelled'))
+          else await s.after(receipt('started'), s.streams)
+
+          await vi.advanceTimersByTimeAsync(15_000)
+          const result = await Promise.race([s.turn, Promise.resolve(null)])
+          if (outcome === 'resumed') {
+            expect(result).toBeNull()
+            await s.after(s.replies(), s.result({ user_message_uuids: [sent] }), s.idle)
+            await expect(s.turn).resolves.toMatchObject({ stopReason: 'end_turn' })
+          } else {
+            expect(result).toMatchObject({ stopReason: 'cancelled' })
+          }
+        } finally {
+          vi.useRealTimers()
+        }
+      },
+    )
 
     it('tells of it as of a turn of its own, before the calls it makes in it', async () => {
       const s = await answering()

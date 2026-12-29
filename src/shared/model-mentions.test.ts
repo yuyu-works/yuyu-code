@@ -284,6 +284,75 @@ describe('model-mentions', () => {
     const readOnly = { id: 'read-only', name: 'Read only', nameTemplate }
     expect(authoritative.allowedModes).toEqual([readOnly])
     expect(authoritative.inheritedMode).toEqual(readOnly)
+
+    // Kimi Code: show the same native choices the host can start.
+    const kimiConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'yolo', name: 'YOLO' },
+          { value: 'auto', name: 'Auto' },
+        ],
+      },
+    ]
+    const kimiUnderAcceptEdits = resolveTargetAgentModes({
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+      parentAgentId: 'claude-code',
+      parentConfig,
+    })
+    expect(kimiUnderAcceptEdits.allowedModes.map((m) => m.id)).toEqual(['default', 'plan'])
+
+    for (const [parentAgentId, value] of [
+      ['claude-code', 'auto'],
+      ['kimi', 'plan'],
+    ] as const) {
+      const parent = parentAgentId === 'kimi' ? kimiConfig : parentConfig
+      const choices = resolveTargetAgentModes({
+        targetAgentId: 'kimi',
+        targetConfig: kimiConfig,
+        parentAgentId,
+        parentConfig: [{ ...parent[0]!, value }],
+      })
+      expect(
+        choices.allowedModes.map((mode) => mode.id),
+        value,
+      ).toEqual(['default', 'plan'])
+    }
+
+    const unranked = resolveTargetAgentModes({
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+      parentAgentId: 'kimi',
+      parentConfig: kimiConfig,
+    })
+    expect(unranked.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo', 'auto'])
+
+    const onlyFull = resolveTargetAgentModes({
+      targetAgentId: 'kimi~work',
+      targetConfig: [
+        { ...kimiConfig[0]!, value: 'auto', choices: [{ value: 'auto', name: 'Auto' }] },
+      ],
+      parentAgentId: 'claude-code',
+      parentConfig,
+    })
+    expect(onlyFull.allowedModes).toEqual([])
+    expect(onlyFull.inheritedMode).toBeNull()
+
+    const fullParentConfig: ConfigOption[] = [{ ...parentConfig[0]!, value: 'bypassPermissions' }]
+    const kimiUnderFull = resolveTargetAgentModes({
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+      parentAgentId: 'claude-code',
+      parentConfig: fullParentConfig,
+    })
+    expect(kimiUnderFull.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo', 'auto'])
   })
 
   it('serializes and round-trips remote target host coordinates on model assignment chips', () => {

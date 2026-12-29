@@ -189,7 +189,9 @@ function usePageSignalDetail(
     case 'overview':
       return nav.overviewWaiting > 0
         ? t('activityBar.signals.overviewWaiting', { count: nav.overviewWaiting })
-        : null
+        : nav.overviewUnread > 0
+          ? t('activityBar.signals.overviewUnread', { count: nav.overviewUnread })
+          : null
     case 'routines': {
       const sig = nav.routineSignal
       if (sig?.kind === 'waiting' && sig.count > 0) {
@@ -803,6 +805,7 @@ export function ActivityBar() {
   const signalsInput = useMemo<ActivityPageSignalsInput>(
     () => ({
       overviewWaiting: nav.overviewWaiting,
+      overviewUnread: nav.overviewUnread,
       routineSignal: nav.routineSignal,
       routineRunningCount: nav.routineRunningCount,
       marketplaceSignal: nav.marketplaceSignal,
@@ -811,6 +814,7 @@ export function ActivityBar() {
     }),
     [
       nav.overviewWaiting,
+      nav.overviewUnread,
       nav.routineSignal,
       nav.routineRunningCount,
       nav.marketplaceSignal,

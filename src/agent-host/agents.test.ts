@@ -8761,7 +8761,10 @@ describe('Codex transient spawn EBUSY startup retry (#7028)', () => {
     return child
   }
 
-  function makeCodexDriver(onClose?: () => void): Record<'codex-app-server', AgentDriver> {
+  function makeCodexDriver(
+    onClose?: () => void,
+    beforeReady?: () => Promise<void>,
+  ): Record<'codex-app-server', AgentDriver> {
     return {
       'codex-app-server': {
         kind: 'process',
@@ -8771,7 +8774,7 @@ describe('Codex transient spawn EBUSY startup retry (#7028)', () => {
             resolveClosed = resolve
           })
           let isClosed = false
-          return {
+          const connection = {
             initialize: async (): Promise<AgentInit> => ({
               name: 'codex',
               version: '0.177.0',
@@ -8817,6 +8820,14 @@ describe('Codex transient spawn EBUSY startup retry (#7028)', () => {
               return isClosed
             },
           } as unknown as AgentConnection
+          if (beforeReady) {
+            const initialize = connection.initialize
+            connection.initialize = async (...args) => {
+              await beforeReady()
+              return initialize(...args)
+            }
+          }
+          return connection
         },
       },
     }
@@ -8825,6 +8836,7 @@ describe('Codex transient spawn EBUSY startup retry (#7028)', () => {
   async function makeCodexManager(options: {
     launcher: AgentLauncher
     onConnectionClose?: () => void
+    beforeReady?: () => Promise<void>
     spawnRetryDelaysMs?: readonly number[]
   }) {
     const root = await tempFolder('kettu-codex-ebusy-')
@@ -8852,7 +8864,7 @@ describe('Codex transient spawn EBUSY startup retry (#7028)', () => {
       }),
       diagnostics,
       launcher: options.launcher,
-      drivers: makeCodexDriver(options.onConnectionClose),
+      drivers: makeCodexDriver(options.onConnectionClose, options.beforeReady),
       settings: () => makeSettings({ agents: { codex: { enabled: true } } }),
       reportsDir: path.join(root, 'reports'),
       adaptersDir: root,
@@ -8869,6 +8881,52 @@ describe('Codex transient spawn EBUSY startup retry (#7028)', () => {
     })
     return { agents, diagnostics }
   }
+
+  it('does not stop a slow start reused after a failed folder removal', async () => {
+    const initializing = Promise.withResolvers<void>()
+    const ready = Promise.withResolvers<void>()
+    const exited = Promise.withResolvers<ExitInfo>()
+    const stop = vi.fn(async () => {
+      const info = { code: 0, signal: null }
+      exited.resolve(info)
+      return info
+    })
+    const { agents } = await makeCodexManager({
+      launcher: {
+        launch: () => ({
+          pid: null,
+          startedAt: Date.now(),
+          exited: exited.promise,
+          get hasExited() {
+            return stop.mock.calls.length > 0
+          },
+          stop,
+          kill: async () => exited.resolve({ code: null, signal: 'SIGKILL' }),
+          transport: { kind: 'stdio', stdin: new PassThrough(), stdout: new PassThrough() },
+        }),
+      },
+      beforeReady: () => {
+        initializing.resolve()
+        return ready.promise
+      },
+    })
+    try {
+      const first = agents.ensureReady('codex')
+      await initializing.promise
+      const preparing = agents.prepareRemove('codex')
+      expect(agents.isDisabled('codex')).toBe(true)
+      await agents.prepareRemove('codex', true)
+      const second = agents.ensureReady('codex')
+      ready.resolve()
+      await preparing
+      expect(await second).toBe(await first)
+      expect(stop).not.toHaveBeenCalled()
+      expect(agents.status('codex').state).toBe('ready')
+    } finally {
+      ready.resolve()
+      await agents.stopAll()
+    }
+  })
 
   it('recovers Codex startup via processLauncher after transient Windows spawn EBUSY errors', async () => {
     let attempts = 0

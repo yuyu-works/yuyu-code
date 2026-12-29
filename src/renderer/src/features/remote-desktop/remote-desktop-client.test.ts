@@ -3938,6 +3938,30 @@ describe('remote-desktop-sessions keep-alive lifecycle', () => {
       expect(t.opens).toHaveLength(3)
     })
 
+    it('keeps a relay question past the connect timeout and retires it on retry', async () => {
+      const t = watch()
+      const first = vi.fn()
+      Object.assign(t.last().handle, { answerConsent: first })
+      t.last().emit({ type: 'rd-consent', nodeName: 'Bluebird' })
+      const question = t.session().relayConsent!
+      await t.pass(120_000)
+      expect(t.opens).toHaveLength(1)
+      expect(t.session().relayConsent).toBe(question)
+      disconnectRemoteDesktopSession('host-1', 'user')
+      reconnectRemoteDesktopSession('host-1', 'Mac')
+      expect(t.opens).toHaveLength(2)
+      const second = vi.fn()
+      Object.assign(t.last().handle, { answerConsent: second })
+      t.last().emit({ type: 'rd-consent', nodeName: 'Bluebird' })
+      question.answer(true)
+      expect(first).not.toHaveBeenCalled()
+      expect(second).not.toHaveBeenCalled()
+      t.session().relayConsent!.answer(true)
+      expect(second).toHaveBeenCalledExactlyOnceWith(true)
+      t.live('rd-relay')
+      expect(t.session().phase).toBe('live')
+    })
+
     it('does not ask about a relay again that was refused', async () => {
       const t = watch()
       t.live('p2p')

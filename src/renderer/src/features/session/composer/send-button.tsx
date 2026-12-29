@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent } from 'react'
+import { useEffect, useRef, useState, type PointerEvent } from 'react'
 import { Menu as MenuPrimitive } from '@base-ui/react/menu'
 import { ArrowUp02Icon, Clock01Icon, FlashIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
@@ -200,7 +200,9 @@ export function QueueButton({
           : 'queue'
 
   const release = () => window.clearTimeout(timer.current)
+  useEffect(() => () => window.clearTimeout(timer.current), [])
   const press = (event: PointerEvent) => {
+    release()
     held.current = false
     if (!steering || event.button !== 0) return
     timer.current = window.setTimeout(() => {

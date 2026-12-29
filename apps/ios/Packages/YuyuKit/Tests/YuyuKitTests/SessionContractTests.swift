@@ -44,7 +44,7 @@ private func items(_ json: JSONValue?) -> [JSONValue] {
   }
 
   /// Sent by the host and missing from the app's types. Take one out once a type has it.
-  private let summaryGaps: Set = ["routine", "effort", "modelWait", "userTurnAt"]
+  private let summaryGaps: Set = ["routine", "effort", "autoArchived", "modelWait", "userTurnAt"]
   private let snapshotGaps: Set = ["epoch"]
   private let viewGaps: Set = ["acpSessionId", "role", "modelWait"]
 

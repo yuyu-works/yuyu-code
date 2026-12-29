@@ -30,6 +30,68 @@ export function heldAtStart(round: RoundRecord): StuckReason | null {
   return round.state === 'working' ? 'no_report' : null
 }
 
+/** A host-wide startup hold is temporary. A real failure, retry or cancellation replaces it. */
+export class StartupHolds {
+  private readonly held = new Map<
+    RoundRecord,
+    Pick<RoundRecord, 'state' | 'endedAt' | 'sessionId' | 'stuck'>
+  >()
+  private timer: ReturnType<typeof setTimeout> | null = null
+  recover: (() => void) | null = null
+
+  pause(round: RoundRecord, stick: () => void): void {
+    const { state, endedAt, sessionId } = round
+    stick()
+    this.held.set(round, { state, endedAt, sessionId, stuck: round.stuck })
+  }
+
+  private original(round: RoundRecord): Pick<RoundRecord, 'state' | 'endedAt' | 'stuck'> | null {
+    const held = this.held.get(round)
+    if (!held || round.state !== 'stuck' || round.stuck !== held.stuck) return null
+    if (round.sessionId !== held.sessionId) return null
+    return { state: held.state, endedAt: held.endedAt, stuck: null }
+  }
+
+  has(task: TaskRecord): boolean {
+    return task.rounds.some((round) => this.original(round) !== null)
+  }
+
+  // A crash before the healthy interval ends must not leave an unrelated step stuck on disk.
+  forStorage(task: TaskRecord): TaskRecord {
+    if (!this.held.size) return task
+    const rounds = task.rounds.map((round) => {
+      const original = this.original(round)
+      return original ? { ...round, ...original } : round
+    })
+    return { ...task, rounds }
+  }
+
+  restore(round: RoundRecord): boolean {
+    const original = this.original(round)
+    this.held.delete(round)
+    if (!original) return false
+    Object.assign(round, original)
+    if (round.state === 'starting') round.state = 'queued'
+    return true
+  }
+
+  ready(): void {
+    const recover = this.recover
+    this.recover = null
+    if (!recover || !this.held.size) return
+    // Match the supervisor's healthy interval, measured from host readiness.
+    this.timer = setTimeout(recover, 60_000)
+    this.timer.unref?.()
+  }
+
+  close(): void {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    this.recover = null
+    this.held.clear()
+  }
+}
+
 /** A round here that was queued and given up before it started, so it did nothing. */
 function neverStarted(round: RoundRecord): boolean {
   return round.state === 'stopped' && round.startedAt === null && !round.sessionId && !round.hostId

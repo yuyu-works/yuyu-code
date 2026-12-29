@@ -1,5 +1,6 @@
 // Classification of failures during a pending session rewind cut.
 
+import { isClosingError } from '../codex/thread-lifecycle'
 import { AgentRequestError, RewindPointMissingError, RewindUnsupportedError } from '../connection'
 import type { HostError } from '../errors'
 
@@ -14,8 +15,10 @@ export function shouldPreservePendingRewind(error: unknown, mapped: HostError): 
   if (error instanceof RewindPointMissingError || error instanceof RewindUnsupportedError) {
     return false
   }
-  if (error instanceof AgentRequestError && error.kind === 'closed') {
-    return true
+  if (error instanceof AgentRequestError) {
+    if (error.kind === 'closed') return true
+    // Codex can still be unloading the thread when thread/revert reaches it.
+    if (error.kind === 'agent_error' && isClosingError(error)) return true
   }
   if (error instanceof Error && error.name === 'AbortError') {
     return true

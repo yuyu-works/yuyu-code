@@ -2,6 +2,7 @@
 // Kettu's own MCP server (such as `report_step` in workflow steps) across release-and-restore cycles.
 
 import type { McpServer, SessionOptions } from '../connection'
+import { raceAbort } from '../race-abort'
 import { SERVICE_NAME } from '../service-name'
 import {
   CODEX_BUNDLED_COMPUTER_USE_PLUGINS,
@@ -9,6 +10,7 @@ import {
   type ConfiguredMcpServers,
 } from './configured-mcp'
 import type { ThreadWindow } from './context-windows'
+import { withRpcTimeout } from './liveness'
 import type { McpStartup, StartupState } from './mcp-status'
 import type {
   ConfigReadResponse,
@@ -22,6 +24,8 @@ import { CLOSING_RETRY_MS } from './thread-lifecycle'
 
 /** How long post-resume verification waits when `kettu` MCP is still in `starting` state. */
 export const KETTU_MCP_STARTUP_WAIT_MS = 5_000
+/** All optional checks and the single recovery attempt share this deadline. */
+const VERIFY_MS = 5_000
 
 export type CodexLogFn = (level: 'info' | 'warn' | 'error', message: string) => void
 
@@ -233,13 +237,16 @@ export interface EnsureResumedKettuMcpOptions {
   response: ThreadResponse
   beforeStartupVersion: number
   startup: McpStartup
-  listMcpServers(threadId: string): Promise<McpServerStatus[] | null>
-  unsubscribe(threadId: string): Promise<{ status?: string } | null>
-  waitClosed(threadId: string, ms: number): Promise<void>
-  retryResume(): Promise<ThreadResponse>
+  listMcpServers(threadId: string, signal: AbortSignal): Promise<McpServerStatus[] | null>
+  unsubscribe(threadId: string, signal: AbortSignal): Promise<{ status?: string } | null>
+  waitClosed(threadId: string, ms: number, signal: AbortSignal): Promise<void>
+  retryResume(signal: AbortSignal): Promise<ThreadResponse>
+  isActive?(threadId: string): boolean
   isClosed(): boolean
   log: CodexLogFn
   signal?: AbortSignal
+  until?: number
+  timers?: Set<ReturnType<typeof setTimeout>>
   startupWaitMs?: number
   closeWaitMs?: number
 }
@@ -263,31 +270,32 @@ export async function ensureResumedKettuMcp(
     retryResume,
     isClosed,
     log,
-    signal,
     startupWaitMs = KETTU_MCP_STARTUP_WAIT_MS,
     closeWaitMs = CLOSING_RETRY_MS,
   } = options
 
-  const probe = async (afterVersion: number): Promise<ResumedKettuMcpCheck> => {
-    if (isClosed() || signal?.aborted) return { kind: 'ok' }
-    const servers = await listMcpServers(threadId)
-    if (isClosed() || signal?.aborted) return { kind: 'ok' }
+  options.signal?.throwIfAborted()
+  const now = Date.now()
+  const until = Math.min(now + VERIFY_MS, options.until ?? Infinity)
+  if (until <= now || isClosed()) return options.response
+  let restored = options.response
+  const stopped = (signal: AbortSignal) => isClosed() || signal.aborted || Date.now() >= until
+  const probe = async (
+    afterVersion: number,
+    signal: AbortSignal,
+  ): Promise<ResumedKettuMcpCheck> => {
+    if (stopped(signal)) return { kind: 'ok' }
+    const servers = await listMcpServers(threadId, signal)
+    if (stopped(signal)) return { kind: 'ok' }
     const check = inspectResumedKettuMcp(
       kettuMcpName,
       servers,
       startup.latestFor(kettuMcpName, threadId, afterVersion),
     )
     if (check.kind !== 'starting') return check
-    const abort = new AbortController()
-    const onAbort = () => abort.abort()
-    signal?.addEventListener('abort', onAbort, { once: true })
-    try {
-      await startup.wait([kettuMcpName], afterVersion, threadId, abort.signal, startupWaitMs)
-    } finally {
-      signal?.removeEventListener('abort', onAbort)
-    }
-    if (isClosed() || signal?.aborted) return { kind: 'ok' }
-    const afterServers = await listMcpServers(threadId)
+    await startup.wait([kettuMcpName], afterVersion, threadId, signal, startupWaitMs)
+    if (stopped(signal)) return { kind: 'ok' }
+    const afterServers = await listMcpServers(threadId, signal)
     const afterCheck = inspectResumedKettuMcp(
       kettuMcpName,
       afterServers,
@@ -302,51 +310,55 @@ export async function ensureResumedKettuMcp(
       : afterCheck
   }
 
-  const first = await probe(options.beforeStartupVersion)
-  if (first.kind !== 'unhealthy' || isClosed() || signal?.aborted) return options.response
+  const verify = async (signal: AbortSignal) => {
+    const first = await probe(options.beforeStartupVersion, signal)
+    if (first.kind !== 'unhealthy' || stopped(signal)) return
+    if (restored.thread.status.type === 'active' || options.isActive?.(threadId)) {
+      log(
+        'warn',
+        `Codex thread/resume for ${threadId} did not mount MCP server "${kettuMcpName}" (${first.reason}: ${first.detail}); skipping reload while thread is active`,
+      )
+      return
+    }
 
-  // Never unsubscribe a thread whose turn is already running in Codex.
-  if (options.response.thread.status.type === 'active') {
     log(
       'warn',
-      `Codex thread/resume for ${threadId} did not mount MCP server "${kettuMcpName}" (${first.reason}: ${first.detail}); skipping reload while thread is active`,
+      `Codex thread/resume for ${threadId} did not mount MCP server "${kettuMcpName}" (${first.reason}: ${first.detail}); unsubscribing and retrying thread/resume`,
     )
-    return options.response
-  }
+    const unsub = await unsubscribe(threadId, signal)
+    if (stopped(signal)) return
+    if (unsub?.status !== 'notLoaded') await waitClosed(threadId, closeWaitMs, signal)
+    if (stopped(signal)) return
 
-  log(
-    'warn',
-    `Codex thread/resume for ${threadId} did not mount MCP server "${kettuMcpName}" (${first.reason}: ${first.detail}); unsubscribing and retrying thread/resume`,
-  )
-  const unsub = await unsubscribe(threadId)
-  if (isClosed() || signal?.aborted) return options.response
-  if (unsub?.status !== 'notLoaded') {
-    await waitClosed(threadId, closeWaitMs)
-  }
-  if (isClosed() || signal?.aborted) return options.response
+    const retryVersion = startup.version()
+    try {
+      restored = await retryResume(signal)
+    } catch (error) {
+      if (!stopped(signal)) {
+        log(
+          'error',
+          `Codex thread/resume retry for ${threadId} failed while recovering MCP server "${kettuMcpName}": ${(error as Error).message}`,
+        )
+      }
+      throw error
+    }
 
-  const retryVersion = startup.version()
-  let retried: ThreadResponse
-  try {
-    retried = await retryResume()
-  } catch (error) {
-    if (!isClosed()) {
+    const second = await probe(retryVersion, signal)
+    if (stopped(signal)) return
+    if (second.kind === 'unhealthy') {
       log(
         'error',
-        `Codex thread/resume retry for ${threadId} failed while recovering MCP server "${kettuMcpName}": ${(error as Error).message}`,
+        `Codex thread/resume for ${threadId} still lacks healthy MCP server "${kettuMcpName}" after retry (${second.reason}: ${second.detail})`,
       )
+    } else {
+      log('info', `Codex thread/resume recovered MCP server "${kettuMcpName}" for ${threadId}`)
     }
-    throw error
   }
 
-  const second = await probe(retryVersion)
-  if (second.kind === 'unhealthy' && !isClosed() && !signal?.aborted) {
-    log(
-      'error',
-      `Codex thread/resume for ${threadId} still lacks healthy MCP server "${kettuMcpName}" after retry (${second.reason}: ${second.detail})`,
-    )
-  } else if (!isClosed() && !signal?.aborted) {
-    log('info', `Codex thread/resume recovered MCP server "${kettuMcpName}" for ${threadId}`)
-  }
-  return retried
+  // Abort the pending RPC itself. Also bound non-RPC work such as rechecking the launch folder.
+  await withRpcTimeout(options.timers ?? new Set(), until - now, (timeout) => {
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+    return raceAbort(verify(signal), signal)
+  })
+  return restored
 }

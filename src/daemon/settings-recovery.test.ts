@@ -3,14 +3,17 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { RELAY_MODE_ENV } from '@shared/remote/own-relay'
 import type { SettingsFile } from '@shared/settings'
 import type { SettingsSection } from '../main/settings-schema'
 import { SettingsStore } from '../main/settings'
 import { forgetUnread } from '../main/unread-files'
+import type { ControlHandlers } from './control'
 import { DIRECT_LISTEN_ENV, DIRECT_PORT_ENV, WEB_REMOTE_ADMIN_ENV } from './env-settings'
-import { createDaemonSettingsRecovery } from './settings-recovery'
+import { daemonSettingsStatusField } from './settings-guard'
+import { createDaemonSettingsRecovery, withUnreadSettingsRecovery } from './settings-recovery'
 
 const tempDirs: string[] = []
 const unreadPaths: string[] = []
@@ -182,6 +185,56 @@ describe('daemon unread settings recovery (#12383)', () => {
     expect(await recovery2.retryNow()).toBe(true)
     expect(recovery2.directListenBlockedByInvalidEnv).toBe(false)
     expect(store2.get().remote.direct.listen).toEqual([{ address: '127.0.0.1' }])
+  })
+
+  it('answers status and log probes during recovery but holds writes', async () => {
+    const dir = await makeTempDir('kettu-settings-status-')
+    const file = path.join(dir, 'settings.json')
+    await mkdir(file)
+    const store = await SettingsStore.load(dir)
+    await rm(file, { recursive: true })
+    await writeFile(file, JSON.stringify({ version: 1 }))
+    const probe = Promise.withResolvers<boolean>()
+    const canReadSettings = vi.fn(() => probe.promise)
+    const recovery = createDaemonSettingsRecovery({
+      settings: store,
+      dataPath: dir,
+      env: {},
+      log: silentLog,
+      isStopping: () => false,
+      canReadSettings,
+      retryUnread: async () => {
+        await store.retry()
+        return []
+      },
+    })
+    const broadcast = vi.fn()
+    recovery.onChange(broadcast)
+    const write = vi.fn(async () => ({ enabled: true }))
+    const handlers = withUnreadSettingsRecovery(
+      {
+        status: async () => daemonSettingsStatusField(store),
+        'web-admin.set': write,
+      } as unknown as ControlHandlers,
+      () => recovery,
+    )
+    const connection = { notify() {}, onClose() {} }
+    const status = handlers.status(undefined, connection)
+    const logs = handlers.status(undefined, connection)
+    const change = handlers['web-admin.set']({ enabled: true }, connection)
+    try {
+      const snapshot = { settingsWarning: expect.stringMatching(/unreadable/i) }
+      const result = await Promise.race([Promise.all([status, logs]), nextTurn()])
+      expect(result).toEqual([snapshot, snapshot])
+      expect(write).not.toHaveBeenCalled()
+      expect(canReadSettings).toHaveBeenCalledTimes(1)
+    } finally {
+      probe.resolve(true)
+      await change
+    }
+    expect(write).toHaveBeenCalledOnce()
+    expect(broadcast).toHaveBeenCalledOnce()
+    expect(store.unread).toBe(false)
   })
 
   it('coalesces concurrent retryNow calls and skips recovery when stopping', async () => {

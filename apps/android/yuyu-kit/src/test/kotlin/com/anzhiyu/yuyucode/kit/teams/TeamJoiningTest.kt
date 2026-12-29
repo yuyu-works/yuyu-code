@@ -492,13 +492,14 @@ class TeamJoiningTest {
             assertNotNull(phone.store.request(tang.account, team.id))
         }
 
-        // It has yet to hear of the invitation again, and says so with another team or when it is asked.
+        // The team itself can say it is being restored, even when the list is empty.
         team.invites.remove(invite.id)
-        val other = world.team("Membership", desk)
-        other.people[tang.account] = tang
-        other.isRestoring = true
+        world.instead = { path ->
+            TeamWorld.refusal(409, "restore_replay_mode").takeIf { path.startsWith("/teams/${team.id}/chain/") }
+        }
         assertKept()
-        world.teams.remove(other.id)
+        world.instead = { null }
+        // Older servers only answer the server-wide probe.
         world.isRestoring = true
         assertKept()
 
@@ -507,6 +508,9 @@ class TeamJoiningTest {
         look()
         assertWaiting(id)
         assertFalse(view.isRestoring)
+        val other = world.team("Membership", desk)
+        other.people[tang.account] = tang
+        other.isRestoring = true
         team.invites.remove(invite.id)
         look()
         assertEquals(TeamEnding.INVITE_OVER, view.ending)

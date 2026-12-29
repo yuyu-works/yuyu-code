@@ -9,7 +9,7 @@ import {
 import type { AppCommand } from '@shared/ipc'
 import { matchesExpiryAgent } from '@shared/subscription-expiry'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
-import { emitAppEvent } from '@renderer/app/events'
+import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { landingPlace } from '@renderer/features/artifacts/change-walk'
 import { readPlaceOutline } from '@renderer/features/artifacts/place-outline'
 import { hasUsableBotSession } from '@renderer/features/bots/bot-tasks'
@@ -24,12 +24,16 @@ import { eventToast, toast } from '@renderer/components/ui/toast'
 import { askRemoveDevice } from '@renderer/features/settings/device-remove'
 import { openProviderForm } from '@renderer/features/settings/providers/open-provider-form' // yuyu: ours
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
+import {
+  openInboxItem,
+  openInboxRequest,
+  useInboxUiStore,
+} from '@renderer/features/inbox/inbox-store'
 import { pickSide } from '@renderer/features/side-window/side-actions'
-import { openOverviewDecision } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
-import { rawSessionId, sessionKey } from '@shared/session-keys'
+import { hostOfSessionKey, rawSessionId, sessionKey } from '@shared/session-keys'
 import { botHost, hostAt, sessionHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -177,6 +181,12 @@ export function useAppCommands(): void {
         useTasksStore.subscribe(onHydrationUpdate),
         useConnectionStore.subscribe(onHydrationUpdate),
         subscribeHostLists(onHydrationUpdate),
+        useInboxUiStore.subscribe((state, previous) => {
+          // Picking another summary can leave the window on the same page.
+          if (state.pendingMessage && state.pendingMessage !== previous.pendingMessage) {
+            coordinator.cancel()
+          }
+        }),
         useViewStore.subscribe((state) => {
           const nextNavKey = viewNavigationKey(state)
           if (nextNavKey === lastNavKey) return
@@ -348,13 +358,29 @@ export function useAppCommands(): void {
       },
     })
 
-    const commandSessionId = (sessionId: string, hostId?: string): string => {
-      if (!hostId || hostId === 'self' || hostId === 'local') return rawSessionId(sessionId)
-      const selfId = useHostsStore.getState().status?.self.hostId ?? null
-      const effectiveHost = selfId !== null && hostId === selfId ? null : hostId
+    const commandHostId = (hostId?: string | null): string | null => {
+      if (!hostId || hostId === 'self' || hostId === 'local') return null
+      return hostId === useHostsStore.getState().status?.self.hostId ? null : hostId
+    }
+
+    const commandSessionId = (sessionId: string, hostId?: string | null): string => {
+      const effectiveHost = commandHostId(hostId)
+      if (effectiveHost === null) return rawSessionId(sessionId)
       const scoped = sessionKey(effectiveHost, sessionId)
       return useSessionsStore.getState().byId[scoped] ? scoped : sessionId
     }
+
+    // A notification with no host names this computer, even when a remote session has the same ID.
+    const openNoticeSession = (sessionId: string, hostId?: string) => {
+      coordinator.submit({
+        kind: 'open-session',
+        sessionId: rawSessionId(sessionId),
+        hostId: hostId ?? hostOfSessionKey(sessionId) ?? 'self',
+      })
+    }
+    const stopNoticeSessions = onAppEvent((event) => {
+      if (event.kind === 'open-notice-session') openNoticeSession(event.sessionId, event.hostId)
+    })
 
     let subscriptionClick = 0
     const stopCommands = window.kettu.app.onCommand((command) => {
@@ -416,13 +442,32 @@ export function useAppCommands(): void {
         case 'open-request':
           coordinator.submit(command)
           break
-        case 'open-overview-request':
+        case 'open-overview-request': {
           coordinator.cancel()
-          openOverviewDecision(
-            commandSessionId(command.sessionId, command.hostId),
-            command.entryId,
-            Boolean(command.enlarge),
-          )
+          const hostId = commandHostId(command.hostId ?? hostOfSessionKey(command.sessionId))
+          const sessionId = commandSessionId(command.sessionId, hostId)
+          const summary = useSessionsStore.getState().byId[sessionId]
+          if (!summary || hostOfSession(summary) !== hostId) {
+            // The island can get ahead of the window's session list. Never open a namesake.
+            coordinator.submit({
+              kind: 'open-session',
+              hostId: hostId ?? 'self',
+              sessionId: rawSessionId(command.sessionId),
+              entryId: command.entryId,
+            })
+            break
+          }
+          openInboxRequest(sessionId, command.entryId, Boolean(command.enlarge))
+          break
+        }
+        case 'open-inbox-item':
+          coordinator.cancel()
+          if (
+            !openInboxItem(command.itemId, command.hostId ?? null, command.sessionId) &&
+            command.sessionId
+          ) {
+            openNoticeSession(command.sessionId, command.hostId)
+          }
           break
         case 'open-routines':
           coordinator.cancel()
@@ -560,6 +605,7 @@ export function useAppCommands(): void {
     return () => {
       subscriptionClick++
       stopCommands()
+      stopNoticeSessions()
       coordinator.dispose()
       detachWatchers()
     }

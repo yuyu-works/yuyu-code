@@ -36,3 +36,22 @@ export interface BotMoveVerification {
   /** False on platforms such as Windows that do not preserve POSIX execute bits. */
   preservesExecutable: boolean
 }
+
+/** A withdrawal can retire the received copy only with an explicit choice of home. */
+export interface BotMoveWithdrawal {
+  retire?: boolean
+  /** The original transfer when the attempted return also lost its reply. */
+  returnOf?: string
+  /** A further move that the user has seen and explicitly chosen to withdraw. */
+  onward?: string
+  homeName?: string
+}
+
+/** With moveId, withdraw exactly that transfer, optionally after confirmation. */
+export interface BotPresenceCall {
+  kind: 'has_bot'
+  hostId: string
+  botId: string
+  moveId?: string
+  withdraw?: BotMoveWithdrawal
+}

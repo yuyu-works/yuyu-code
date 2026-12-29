@@ -78,7 +78,9 @@ export interface IdleReportHost {
     text: string,
     from: FromSession,
     isStillValid: () => boolean,
+    releaseOwed?: () => void,
   ): Promise<boolean>
+  onReportDropped?(starterId: string): void
   saveRecord(sessionId: string, writeNow?: boolean): void
   logWarn(message: string): void
 }
@@ -298,8 +300,18 @@ export class IdleReportController {
 
     queueMicrotask(() => {
       if (!isStillValid() || this.host.stopped()) {
-        for (const { settle } of planned) settle()
-        for (const { settle } of deferredOwed) settle()
+        const droppedStarters = new Set<string>()
+        for (const { starterId, settle } of planned) {
+          settle()
+          droppedStarters.add(starterId)
+        }
+        for (const { item, settle } of deferredOwed) {
+          settle()
+          droppedStarters.add(item.starterId)
+        }
+        if (!this.host.stopped()) {
+          for (const starterId of droppedStarters) this.host.onReportDropped?.(starterId)
+        }
         return
       }
       const currentLive = this.host.getLive(live.id)
@@ -573,7 +585,7 @@ export class IdleReportController {
     settle: () => void,
   ): void {
     void this.host
-      .deliverReport(starterId, text, from, isStillValid)
+      .deliverReport(starterId, text, from, isStillValid, settle)
       .catch((error: unknown) => {
         this.host.logWarn(`Could not report to session ${starterId}: ${(error as Error).message}`)
       })

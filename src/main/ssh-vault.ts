@@ -5,9 +5,11 @@ import { randomUUID } from 'node:crypto'
 import { lstat, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import path, { dirname, isAbsolute, join } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 import {
   findSshServerNameConflict,
   generateSshServerAlias,
+  isPortableSshAuthType,
   isValidSshAgentProvider,
   isValidSshAlias,
   isValidSshHost,
@@ -26,6 +28,7 @@ import {
   validateSshAlias,
   type ManagedSshServer,
   type SshAgentProvider,
+  type SshAuthType,
   type SshBatchImportOptions,
   type SshBulkUpdatePatch,
   type SshCredentialMeta,
@@ -38,6 +41,8 @@ import {
   type SshServerSource,
   type SshServerUpsertInput,
   type SshSignInMode,
+  type SshSyncCredentialHint,
+  type SshSyncCredentialIssue,
   type SshTestResult,
   type SshTrustHostKeyEntry,
   type SshVaultSnapshot,
@@ -64,6 +69,20 @@ import { inspectLocalSshKeyFile, sshKeyFileErrorMessage } from './ssh-key-file'
 import type { SshSecretsStore } from './ssh-secrets'
 import { stamped } from '@shared/file-stamp'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
+
+/** Raised when an incoming synced credential id collides with an active host-local credential. */
+export class SshCredentialSourceConflictError extends Error {
+  readonly code = 'ssh_credential_source_conflict'
+  constructor(
+    readonly credentialId: string,
+    readonly existingAuthType: SshAuthType,
+  ) {
+    super(
+      `Synced SSH credential "${credentialId}" conflicts with local "${existingAuthType}" credential.`,
+    )
+    this.name = 'SshCredentialSourceConflictError'
+  }
+}
 
 const VERSION = 1
 const MAX_NOTE_CHARS = 240
@@ -187,13 +206,36 @@ function isValidStoredServer(raw: unknown): raw is ManagedSshServer {
     typeof raw.note === 'string' &&
     (raw.name === undefined || typeof raw.name === 'string') &&
     (raw.configFile === undefined || typeof raw.configFile === 'string') &&
+    (raw.syncCredentialIssue === undefined ||
+      raw.syncCredentialIssue === 'waiting_credential' ||
+      raw.syncCredentialIssue === 'source_conflict') &&
     typeof raw.updatedAt === 'number'
   )
 }
 
-/** The server with its name in the form new names are saved in, and all else as stored. */
+/** Only store the public fields of the other computer's chosen login. */
+function credentialHint(raw: unknown): SshSyncCredentialHint | undefined {
+  if (!isRecord(raw) || typeof raw.id !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(raw.id)) {
+    return undefined
+  }
+  const { id, name, authType, keyFingerprint } = raw
+  if (authType !== 'managed_key' && authType !== 'managed_password') return { id }
+  return {
+    id,
+    authType,
+    ...(typeof name === 'string' ? { name: name.trim().slice(0, MAX_CRED_NAME_CHARS) } : {}),
+    ...(authType === 'managed_key' && typeof keyFingerprint === 'string'
+      ? { keyFingerprint: keyFingerprint.slice(0, 128) }
+      : {}),
+  }
+}
+
 function withCleanName(server: ManagedSshServer): ManagedSshServer {
   const { name: stored, ...rest } = server
+  delete rest.missingCredentialSecret
+  const hint = credentialHint(rest.syncCredentialHint)
+  if (hint) rest.syncCredentialHint = hint
+  else delete rest.syncCredentialHint
   const name = normalizeSshServerName(stored)
   return name ? { ...rest, name } : rest
 }
@@ -428,8 +470,50 @@ export class SshVault {
     }
   }
 
+  /** A secret can arrive independently of the bookmark and its metadata. */
+  secretsChanged(): void {
+    this.onChanged(this.snapshot())
+  }
+
+  private previousLogin(server: ManagedSshServer): SshSyncCredentialHint | undefined {
+    if (server.syncCredentialHint) return server.syncCredentialHint
+    if (!server.credentialId) return undefined
+    const bound = this.credentials.find((c) => !c.deletedAt && c.id === server.credentialId)
+    if (
+      bound &&
+      isPortableSshAuthType(bound.authType) &&
+      !this.secrets.hasLogin(bound.id, bound.authType)
+    ) {
+      return credentialHint(bound)
+    }
+    return undefined
+  }
+
   /** Client-safe snapshot containing only active servers and credential metadata (zero secrets). */
   snapshot(): SshVaultSnapshot {
+    const active = this.credentials.filter((c) => !c.deletedAt)
+    const byId = new Map(active.map((c) => [c.id, c]))
+    const loginState = (s: ManagedSshServer): Partial<ManagedSshServer> => {
+      const bound = s.credentialId && byId.get(s.credentialId)
+      if (bound && isPortableSshAuthType(bound.authType)) {
+        if (!this.secrets.hasLogin(bound.id, bound.authType)) {
+          return {
+            missingCredentialSecret: bound.authType,
+            syncCredentialHint: credentialHint(bound),
+          }
+        }
+        if (s.lastCheck?.errorCode === 'no_credential' && !s.lastCheck.jumpKey) {
+          return { lastCheck: undefined }
+        }
+      }
+      const hint = s.syncCredentialHint
+      if (!hint) return {}
+      const meta = byId.get(hint.id)
+      return {
+        syncCredentialHint:
+          meta && isPortableSshAuthType(meta.authType) ? credentialHint(meta) : { ...hint },
+      }
+    }
     return {
       enabled: this.enabled,
       servers: this.servers
@@ -449,8 +533,9 @@ export class SshVault {
                 },
               }
             : {}),
+          ...loginState(s),
         })),
-      credentials: this.credentials.filter((c) => !c.deletedAt).map((c) => ({ ...c })),
+      credentials: active.map((c) => ({ ...c })),
       plainTextSecrets: this.secrets.isPlainText(),
     }
   }
@@ -558,6 +643,8 @@ export class SshVault {
       hostKey?: Pick<SshHostKey, 'algorithm' | 'fingerprint'>
       /** Takes `hostKey` in place of another one too: the user chose it. */
       replaceHostKey?: boolean
+      /** Set only by bookmark sync. A local login edit keeps the original suggestion. */
+      syncCredentialHint?: SshSyncCredentialHint | null
     },
   ): Promise<ManagedSshServer> {
     if (input.alias !== undefined && typeof input.alias !== 'string') {
@@ -652,7 +739,8 @@ export class SshVault {
           ? 'credential'
           : (existing?.signIn ?? 'credential')
     const credentialId = signIn === 'ssh_config' ? undefined : requestedCredentialId
-    if (credentialId && !this.credentials.some((c) => c.id === credentialId && !c.deletedAt)) {
+    const selected = this.credentials.find((c) => c.id === credentialId && !c.deletedAt)
+    if (credentialId && !selected) {
       throw new Error('Selected credential does not exist.')
     }
 
@@ -718,6 +806,25 @@ export class SshVault {
     const checkIsPast =
       takesHostKey && (checkedKey === 'new_host_key' || checkedKey === 'host_key_changed')
 
+    const syncCredentialIssue: SshSyncCredentialIssue | undefined =
+      signIn === 'ssh_config' || credentialId !== undefined
+        ? undefined
+        : input.syncCredentialIssue === null
+          ? undefined
+          : input.syncCredentialIssue === 'waiting_credential' ||
+              input.syncCredentialIssue === 'source_conflict'
+            ? input.syncCredentialIssue
+            : authChanged
+              ? undefined
+              : existing?.syncCredentialIssue
+
+    const hint =
+      options?.syncCredentialHint !== undefined
+        ? credentialHint(options.syncCredentialHint)
+        : authChanged
+          ? this.previousLogin(existing)
+          : existing?.syncCredentialHint
+    const adopted = selected && selected.id === hint?.id && isPortableSshAuthType(selected.authType)
     const record: ManagedSshServer = {
       id: targetId,
       alias,
@@ -734,6 +841,8 @@ export class SshVault {
       ...(configFile ? { configFile } : {}),
       ...(jumpServerId ? { jumpServerId } : {}),
       ...(credentialId ? { credentialId } : {}),
+      ...(syncCredentialIssue ? { syncCredentialIssue } : {}),
+      ...(hint && !adopted ? { syncCredentialHint: hint } : {}),
       ...(hostKey ? { hostKey: { ...hostKey } } : {}),
       ...(existing?.remoteOs && !endpointChanged ? { remoteOs: existing.remoteOs } : {}),
       ...(existing?.remoteOsLabel && !endpointChanged
@@ -745,6 +854,14 @@ export class SshVault {
       updatedAt: now,
     }
 
+    // yuyu: A deferred bookmark can be replayed in both sync domains on every pull.
+    if (
+      options?.preserveId &&
+      existing &&
+      isDeepStrictEqual(existing, { ...record, updatedAt: existing.updatedAt })
+    ) {
+      return structuredClone(existing)
+    }
     const prevEnabled = this.enabled
     const prevRecord = anyExistingIndex >= 0 ? this.servers[anyExistingIndex] : undefined
     if (anyExistingIndex >= 0) {
@@ -802,9 +919,14 @@ export class SshVault {
         server.tier = patch.tier
         modified = true
       }
+      if (patch.signIn === 'ssh_config' || patch.credentialId) {
+        const hint = this.previousLogin(server)
+        if (hint) server.syncCredentialHint = hint
+      }
       if (patch.signIn === 'ssh_config') {
         server.signIn = 'ssh_config'
         delete server.credentialId
+        delete server.syncCredentialIssue
         delete server.lastCheck
         modified = true
       } else if (patch.credentialId !== undefined) {
@@ -814,12 +936,18 @@ export class SshVault {
           server.signIn = 'credential'
           server.credentialId = patch.credentialId
         }
+        delete server.syncCredentialIssue
         delete server.lastCheck
         modified = true
       } else if (patch.signIn === 'credential') {
         server.signIn = 'credential'
+        delete server.syncCredentialIssue
         delete server.lastCheck
         modified = true
+      }
+      if (server.syncCredentialHint && server.credentialId === server.syncCredentialHint.id) {
+        const selected = this.credentialAuthType(server.credentialId)
+        if (selected && isPortableSshAuthType(selected)) delete server.syncCredentialHint
       }
       if (modified) server.updatedAt = now
     }
@@ -1082,16 +1210,30 @@ export class SshVault {
       ? this.credentials.findIndex((c) => c.id === input.id && !c.deletedAt)
       : -1
     const existing = existingIndex >= 0 ? this.credentials[existingIndex] : undefined
-
-    if (!existing && this.activeCredentialCount() >= MAX_SSH_CREDENTIALS) {
+    // Changing a credential's authType allocates a new ID so two synced devices never associate
+    // the same ID with conflicting types (e.g. managed_key vs host-local key_file).
+    const authTypeChanged = existing !== undefined && existing.authType !== input.authType
+    const usedByServer = (id: string): boolean =>
+      this.servers.some(
+        (s) => !s.deletedAt && s.credentialId === id && serverSignInMode(s) !== 'ssh_config',
+      )
+    // Converting a secret-backed credential requires a writable secrets store so old secret
+    // material cannot be left orphaned when retiring or replacing it.
+    if (authTypeChanged && credentialMayStoreSecret(existing) && this.secrets.isReadOnly()) {
+      this.secrets.assertWritable()
+    }
+    if (
+      (!existing || (authTypeChanged && usedByServer(existing.id))) &&
+      this.activeCredentialCount() >= MAX_SSH_CREDENTIALS
+    ) {
       throw new Error(`Maximum of ${MAX_SSH_CREDENTIALS} credentials reached.`)
     }
 
-    const id = existing?.id ?? randomUUID()
+    const id = authTypeChanged ? randomUUID() : (existing?.id ?? randomUUID())
     const now = Date.now()
-    let keyAlgorithm = existing?.keyAlgorithm
-    let keyFingerprint = existing?.keyFingerprint
-    let hasPassphrase = existing?.hasPassphrase
+    let keyAlgorithm = authTypeChanged ? undefined : existing?.keyAlgorithm
+    let keyFingerprint = authTypeChanged ? undefined : existing?.keyFingerprint
+    let hasPassphrase = authTypeChanged ? undefined : existing?.hasPassphrase
     let keyFilePath: string | undefined
     let agentProvider: SshAgentProvider | undefined
     let agentSocketPath: string | undefined
@@ -1141,7 +1283,7 @@ export class SshVault {
       if (clearPassphrase && nextPassphrase) {
         throw new Error('Cannot set and clear passphrase at the same time.')
       }
-      const editingExistingKeyFile = existing?.authType === 'key_file'
+      const editingExistingKeyFile = !authTypeChanged && existing?.authType === 'key_file'
       keyFilePath = normalizedPath
       keyAlgorithm = inspection.algorithm
       keyFingerprint = undefined
@@ -1149,7 +1291,10 @@ export class SshVault {
         await this.secrets.set(id, { passphrase: nextPassphrase })
         hasPassphrase = true
       } else if (clearPassphrase || !editingExistingKeyFile) {
-        if (!this.secrets.isReadOnly() || (existing && credentialMayStoreSecret(existing))) {
+        if (
+          !authTypeChanged &&
+          (!this.secrets.isReadOnly() || (existing && credentialMayStoreSecret(existing)))
+        ) {
           await this.secrets.delete(id)
         }
         hasPassphrase = false
@@ -1199,7 +1344,10 @@ export class SshVault {
       agentProvider = provider
       hasPassphrase = undefined
       keyFilePath = undefined
-      if (!this.secrets.isReadOnly() || (existing && credentialMayStoreSecret(existing))) {
+      if (
+        !authTypeChanged &&
+        (!this.secrets.isReadOnly() || (existing && credentialMayStoreSecret(existing)))
+      ) {
         await this.secrets.delete(id)
       }
     } else {
@@ -1220,27 +1368,59 @@ export class SshVault {
       updatedAt: now,
     }
 
-    const prevMeta = existingIndex >= 0 ? this.credentials[existingIndex] : undefined
-    if (existingIndex >= 0) {
+    // yuyu: A bookmark may have picked the old login while the new key file was being checked.
+    const retireExisting =
+      authTypeChanged &&
+      this.credentials[existingIndex] === existing &&
+      !existing.deletedAt &&
+      !usedByServer(existing.id)
+    const prevMeta =
+      !authTypeChanged && existingIndex >= 0 ? this.credentials[existingIndex] : undefined
+    const prevRetiredUpdatedAt = retireExisting ? existing.updatedAt : undefined
+    const retireSecret = retireExisting ? this.secrets.prepareDeletion(existing.id) : undefined
+    if (!authTypeChanged && existingIndex >= 0) {
       this.credentials[existingIndex] = meta
     } else {
       this.credentials.push(meta)
+      if (retireExisting) {
+        existing.deletedAt = now
+        existing.updatedAt = now
+      }
     }
 
     try {
       await this.persistAndEmit()
     } catch (error) {
-      if (existingIndex >= 0) {
+      if (!authTypeChanged && existingIndex >= 0) {
         if (this.credentials[existingIndex] === meta && prevMeta) {
           this.credentials[existingIndex] = prevMeta
         }
       } else {
         const idx = this.credentials.indexOf(meta)
         if (idx >= 0) this.credentials.splice(idx, 1)
+        if (retireExisting && existing.deletedAt === now) {
+          delete existing.deletedAt
+          if (prevRetiredUpdatedAt !== undefined) existing.updatedAt = prevRetiredUpdatedAt
+        }
       }
       throw error
     }
+    // yuyu: Sync can restore the metadata or replace the secret independently during the write.
+    if (
+      retireExisting &&
+      this.credentials[existingIndex] === existing &&
+      existing.deletedAt === now &&
+      !this.secrets.isReadOnly()
+    ) {
+      await retireSecret?.()
+    }
     return { ...meta }
+  }
+
+  /** Look up the current source just before applying a separately synced secret. */
+  credentialAuthType(id: string): SshAuthType | undefined {
+    this.assertRead()
+    return this.credentials.find((c) => c.id === id && !c.deletedAt)?.authType
   }
 
   /**
@@ -1266,6 +1446,9 @@ export class SshVault {
 
     const existingIndex = this.credentials.findIndex((c) => c.id === input.id)
     const existing = existingIndex >= 0 ? this.credentials[existingIndex] : undefined
+    if (existing && !existing.deletedAt && !isPortableSshAuthType(existing.authType)) {
+      throw new SshCredentialSourceConflictError(input.id, existing.authType)
+    }
     const isActivating = !existing || Boolean(existing.deletedAt)
     if (isActivating && this.activeCredentialCount() >= MAX_SSH_CREDENTIALS) {
       throw new Error(`Maximum of ${MAX_SSH_CREDENTIALS} credentials reached.`)

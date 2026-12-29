@@ -12,6 +12,7 @@ import type {
   MineListing,
   VersionFile,
 } from '@shared/market-publish'
+import { nextMinor, nextPatch } from '@shared/version'
 import { setLocale } from '../i18n'
 import { checkPreviewImage } from '../plugins/icon'
 import { KETTU_VERSION, SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
@@ -1656,32 +1657,27 @@ describe('a listing opened from a link', () => {
   })
 
   it('matches plugin extensions["sh.kettu"].kettu against kettuVersion while keeping appVersion for themes and listing metadata', async () => {
+    const required = nextPatch([KETTU_VERSION])
+    const appVersion = nextMinor([KETTU_VERSION])
+    const versions = { appVersion, kettuVersion: KETTU_VERSION }
     const pluginManifest = (kettu: string) =>
       JSON.stringify({ extensions: { 'sh.kettu': { kettu } } })
     const tooNew = fake({
       listings: { abcdefgh23: listing({ kind: 'agent-plugin' }) },
-      files: { 'plugin.json': pluginManifest('>=0.1.115') },
+      files: { 'plugin.json': pluginManifest(`>=${required}`) },
     })
-    expect(
-      await service(tooNew, { appVersion: '0.2.18', kettuVersion: KETTU_VERSION }).needs(
-        'abcdefgh23',
-      ),
-    ).toEqual({
-      kettu: '0.1.115',
+    expect(await service(tooNew, versions).needs('abcdefgh23')).toEqual({
+      kettu: required,
       current: KETTU_VERSION,
     })
 
     const fits = fake({
       listings: { abcdefgh23: listing({ kind: 'agent-plugin' }) },
-      files: { 'plugin.json': pluginManifest('^0.1.109') },
+      files: { 'plugin.json': pluginManifest(`^${KETTU_VERSION}`) },
     })
-    expect(
-      await service(fits, { appVersion: '0.2.18', kettuVersion: KETTU_VERSION }).needs(
-        'abcdefgh23',
-      ),
-    ).toEqual({
+    expect(await service(fits, versions).needs('abcdefgh23')).toEqual({
       kettu: null,
-      current: '0.2.18',
+      current: appVersion,
     })
 
     const theme = fake({

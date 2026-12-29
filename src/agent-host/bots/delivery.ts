@@ -12,6 +12,7 @@ import {
   BOT_DELIVERY_MAX_CHECKS,
   BOT_DELIVERY_RULE_CHARS,
   BOT_DELIVERY_SUMMARY_CHARS,
+  botDeliveryCanAct,
   botDeliveryHasSteps,
   botDeliveryMerged,
   botDeliveryPr,
@@ -173,10 +174,10 @@ export function deliveryFromReport(
     change.files === 0 &&
     change.uncommitted === 0
   // Steps reported before keep their state unless the session reports them again. After a waiting
-  // card was handled outside the card (passedAt), drop unfinished/failed steps from the superseded
+  // card was handled outside the card, drop unfinished/failed steps from the superseded
   // attempt while preserving any steps that already completed.
   const previousSteps =
-    previous?.passedAt !== undefined
+    previous?.passedAt !== undefined || previous?.passedInChat
       ? (previous.steps ?? []).filter((step) => step.state === 'done')
       : (previous?.steps ?? [])
   const known = new Map(previousSteps.map((step) => [step.kind, step]))
@@ -227,6 +228,7 @@ export function deliveryMerged(delivery: BotDelivery): BotDelivery {
   delete next.stoppedAt
   delete next.triaging
   delete next.passedAt
+  delete next.passedInChat
   return next
 }
 
@@ -245,6 +247,7 @@ export function deliveryCleaned(delivery: BotDelivery, now: number, merged: bool
   delete next.stoppedAt
   delete next.triaging
   delete next.passedAt
+  delete next.passedInChat
   return next
 }
 
@@ -254,7 +257,10 @@ export function deliveryCleaned(delivery: BotDelivery, now: number, merged: bool
  */
 export function deliveryStopped(delivery: BotDelivery, now: number): BotDelivery {
   const marked = { ...delivery, stoppedAt: now }
-  return botDeliveryStuck(marked) && !botDeliveryStuck(delivery) ? marked : delivery
+  if (delivery.stoppedAt !== undefined || !botDeliveryStuck(marked)) return delivery
+  return !botDeliveryStuck(delivery) || delivery.steps.some((step) => step.state === 'running')
+    ? marked
+    : delivery
 }
 
 /**
@@ -277,12 +283,28 @@ export function deliveryEndTriage(delivery: BotDelivery): BotDelivery {
 /**
  * Marks a waiting or triaging delivery as handled outside its card (the user replied in chat, the
  * Bot coordinator took over, or the work session was reworked), clearing its waiting/stuck state
- * while leaving the worktree intact.
+ * while leaving the worktree intact. Pass `{ inChat: true }` when only the Bot conversation moved
+ * on without touching the work session so the unsettled worktree stays actionable on its card.
  */
-export function deliveryPassed(delivery: BotDelivery, now: number): BotDelivery {
-  if (!botDeliveryWaits(delivery) && delivery.triaging !== true) return delivery
-  const next: BotDelivery = { ...delivery, passedAt: now }
-  delete next.stoppedAt
+export function deliveryPassed(
+  delivery: BotDelivery,
+  now: number,
+  options?: { inChat?: boolean },
+): BotDelivery {
+  const inChat = options?.inChat === true
+  const eligible = inChat
+    ? botDeliveryWaits(delivery) || delivery.triaging === true
+    : botDeliveryCanAct(delivery) || delivery.triaging === true
+  if (!eligible) return delivery
+  const next = { ...delivery }
+  if (inChat) {
+    next.passedInChat = true
+    delete next.passedAt
+  } else {
+    next.passedAt = now
+    delete next.passedInChat
+    delete next.stoppedAt
+  }
   delete next.triaging
   return next
 }
@@ -298,8 +320,10 @@ export function deliverySynced(current: BotDelivery | undefined, home: BotDelive
   else delete next.cleanedAt
   if (home.triaging === true) next.triaging = true
   else delete next.triaging
-  if (home.passedAt !== undefined) next.passedAt = home.passedAt
+  if (home.passedAt !== undefined && !home.passedInChat) next.passedAt = home.passedAt
   else delete next.passedAt
+  if (home.passedInChat === true) next.passedInChat = true
+  else delete next.passedInChat
   return next
 }
 
@@ -309,6 +333,7 @@ export function deliveryAfterAction(current: BotDelivery, action: BotDeliveryAct
   delete delivery.stoppedAt
   delete delivery.triaging
   delete delivery.passedAt
+  delete delivery.passedInChat
   switch (action) {
     case 'hold':
       return { ...delivery, held: true }
@@ -319,12 +344,13 @@ export function deliveryAfterAction(current: BotDelivery, action: BotDeliveryAct
     }
     case 'push_pr': {
       const existingPush = delivery.steps.find((step) => step.kind === 'push')
+      const pr = botDeliveryPr(delivery)
       return {
         ...delivery,
         choice: 'push_pr',
         steps: [
           existingPush?.state === 'done' ? existingPush : { kind: 'push', state: 'todo' },
-          { kind: 'pr', state: 'todo' },
+          { kind: 'pr', state: 'todo', ...(pr !== null ? { pr } : {}) },
         ],
       }
     }
@@ -430,12 +456,21 @@ export function deliveryActionText(
 function baseDeliveryActionText(action: BotDeliveryAction, delivery: BotDelivery): string | null {
   const base = delivery.base ?? 'the base branch'
   switch (action) {
-    case 'push_pr':
+    case 'push_pr': {
+      const pr = botDeliveryPr(delivery)
+      const check =
+        pr === null
+          ? ''
+          : `Check PR #${pr} with gh first. If it was merged, stop and report that. ` +
+            'If it was closed unmerged, check for a replacement before opening another. '
       return (
         `[${PRODUCT_NAME}] The user chose to push this change and open a pull request into ${base}. ` +
-        'Push the branch and open the pull request with git and gh, report each step with ' +
+        check +
+        'Push the branch with git. Reuse any matching open PR from this branch into the target ' +
+        'branch, or open one with gh if none exists. Report each step with ' +
         'report_delivery (push, then pr with its number), and do not merge it.'
       )
+    }
     case 'merge': {
       const pr = botDeliveryPr(delivery)
       return pr !== null
@@ -496,8 +531,9 @@ const DELIVERY_HEADING_RE =
 const PERSONA_LINE_RE =
   /^(?:you\s+(?:are|only|act\s+as|serve\s+as)\b|your\s+(?:role|job|responsibility|responsibilities|duty|duties)\s+(?:is|are)\b|as\s+(?:a|an|the|my)\b|act\s+as\b|你(?:是|只|作为|担任|主要负责|专门负责|的职责|的角色|的定位)|作为(?:我的|一个|一名|本)?)/i
 
+// Tool names can also be the stem of a source or test file in a verification command.
 const ORCHESTRATION_TOOL_RE =
-  /\b(?:start_session|list_targets|list_agents|list_sessions|get_session|read_session_history|send_message|switch_session_agent|stop_session|rename_session|archive_session|unarchive_session|archive_completed_subsessions|mark_session_read|set_session_visibility|read_bot_work|open_bot_chat|handoff_to_bot|request_bot_target_access|answer_work_request|escalate_work_request|list_bot_channel_targets|send_bot_channel_message|create_bot|update_bot|delete_bot)\b/i
+  /\b(?:start_session|list_targets|list_agents|list_sessions|get_session|read_session_history|send_message|switch_session_agent|stop_session|rename_session|archive_session|unarchive_session|archive_completed_subsessions|mark_session_read|set_session_visibility|read_bot_work|open_bot_chat|handoff_to_bot|request_bot_target_access|answer_work_request|escalate_work_request|list_bot_channel_targets|send_bot_channel_message|create_bot|update_bot|delete_bot)\b(?!\.(?:test|spec|[cm]?[jt]sx?|py|go|rs|sh|kt|swift)\b)/i
 
 const NON_WORKER_CONTEXT_RE =
   /\b(?:orchestrat(?:e|es|ing|ion|or)|coordinat(?:e|es|ing|ion|or)|triag(?:e|es|ing)|routing)\b|\b(?:only\s+(?:coordinate|orchestrate|triage|dispatch|delegate|plan|supervise|manage|route|verify))\b|\b(?:never|do\s+not|don't)\s+(?:directly\s+)?(?:edit|modify|change|write|touch)\s+(?:project\s+)?(?:code|files)(?:\s+(?:directly|yourself|in\s+this\s+chat|from\s+this\s+chat))?\b|\b(?:main\s+(?:chat|session|conversation)|sibling\s+chat|new\s+session|incoming\s+(?:message|request|chat|session)|external\s+channel|telegram|feishu|lark|discord|slack|webhook)\b|\b(?:rules|notes|inbox)\/[a-z0-9_.-]+\.md\b|统筹|调度|分流|接单|转交|路由规则|主会话|主聊天|新会话|收到(?:新|任务|消息|请求|需求|工单|问题)|只负责.{0,16}(?:调度|统筹|分流|分派|派发|协调|验收|验证)|(?:不要|禁止|严禁|勿|切勿|绝不).{0,12}(?:自己|亲自|直接|在主会话).{0,12}(?:改代码|写代码|修改代码|修改文件|执行|动手|查代码)|(?:推送|合并).{0,8}(?:通知|消息|告警|提醒|汇报|总结|报告)|Bot\s*工作目录|维护流程文件|渠道回复|飞书|钉钉|群聊|私聊/i
@@ -541,6 +577,35 @@ function isOrchestrationFenceLine(line: string): boolean {
     NON_WORKER_CONTEXT_RE.test(line) ||
     IMPERATIVE_DISPATCH_RE.test(line)
   )
+}
+
+// Strip only standalone routing or reporting instructions. An unfamiliar clause
+// may contain a prerequisite for pushing, merging or releasing the work.
+const SEPARATE_COORDINATOR_CLAUSES = [
+  /^(?:不必|无需|不用)(?:使?用|调用)?\s*send_message\s*请示$/i,
+  /^(?:使?用|调用)\s*start_session\s*派发工作会话$/i,
+  /^(?:then\s+)?(?:call|use)\s+send_message\s+to\s+report\s+(?:status|progress)$/i,
+]
+
+// A coordinator clause can share a list item with a worker's own delivery instructions.
+function deliveryClauses(line: string): string {
+  if (!ORCHESTRATION_TOOL_RE.test(line)) return line
+  const content = line.trimStart().replace(LEADING_MARKERS_RE, '')
+  const parts: string[] = []
+  for (const part of content.split(/(?<=[,，;；。])/)) {
+    if (!ORCHESTRATION_TOOL_RE.test(part)) {
+      parts.push(part)
+      continue
+    }
+    const clause = part
+      .trim()
+      .replace(/`/g, '')
+      .replace(/[,，;；。.]+$/, '')
+    if (!SEPARATE_COORDINATOR_CLAUSES.some((pattern) => pattern.test(clause))) return line
+  }
+  const kept = parts.join('').trim()
+  if (!DELIVERY_LINE_RE.test(kept)) return line
+  return line.slice(0, -content.length) + kept.replace(/[,，;；]$/, '')
 }
 
 function isOrchestrationOrPersonaLine(trimmed: string, inDeliverySection = false): boolean {
@@ -760,14 +825,16 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
 
     const currentMode: RoleSectionMode = stack.at(-1)?.mode ?? 'neutral'
     const indent = indentWidth(rawLine)
+    const line = deliveryClauses(rawLine)
+    const worker = line.trim()
     if (blockState !== null) {
       if (indent > blockState.indent) {
         if (blockState.kind === 'skip') continue
-        if (isOrchestrationOrPersonaLine(trimmed, currentMode === 'delivery')) {
+        if (isOrchestrationOrPersonaLine(worker, currentMode === 'delivery')) {
           if (LIST_ITEM_RE.test(trimmed)) blockState = { kind: 'skip', indent }
           continue
         }
-        pushKeptLine(rawLine)
+        pushKeptLine(line)
         continue
       }
       blockState = null
@@ -776,20 +843,20 @@ export function extractWorkDeliveryRules(roleMarkdown: string): string {
     if (currentMode === 'excluded' || currentMode === 'work_rules') continue
 
     const isList = LIST_ITEM_RE.test(trimmed)
-    if (isOrchestrationOrPersonaLine(trimmed, currentMode === 'delivery')) {
+    if (isOrchestrationOrPersonaLine(worker, currentMode === 'delivery')) {
       if (isList) blockState = { kind: 'skip', indent }
       continue
     }
 
     if (currentMode === 'delivery') {
-      pushKeptLine(rawLine)
+      pushKeptLine(line)
       if (isList) blockState = { kind: 'keep', indent }
       continue
     }
 
-    const content = trimmed.replace(LEADING_MARKERS_RE, '')
+    const content = worker.replace(LEADING_MARKERS_RE, '')
     if (DELIVERY_LINE_RE.test(content)) {
-      pushKeptLine(rawLine)
+      pushKeptLine(line)
       if (isList) blockState = { kind: 'keep', indent }
     }
   }

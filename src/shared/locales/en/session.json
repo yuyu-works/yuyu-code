@@ -190,7 +190,7 @@
     "switch_session_agent": "Switch session agent",
     "stop_session": "Stop session",
     "request_decision": "Ask to pick an option",
-    "post_inbox": "Post to Overview",
+    "post_inbox": "Post to Inbox",
     "save_card": "Make a card",
     "request_file_access": "Request file access",
     "set_plan": "Update plan",
@@ -1040,10 +1040,10 @@
     },
     "decisionUndo": "Undid the last choice",
     "inboxAnswer": {
-      "withLabel": "Replied from Overview: {{label}}",
-      "withLabelAndNote": "Replied from Overview: {{label}} — {{note}}",
-      "withNote": "Replied from Overview: {{note}}",
-      "bare": "Replied from Overview"
+      "withLabel": "Replied from Inbox: {{label}}",
+      "withLabelAndNote": "Replied from Inbox: {{label}} — {{note}}",
+      "withNote": "Replied from Inbox: {{note}}",
+      "bare": "Replied from Inbox"
     },
     "fileAccessReopened": "Kettu reopened with Full Disk Access · continuing the task",
     "fileAccessAllowed": "Allowed reading {{label}}, continue the task"
@@ -2101,7 +2101,9 @@
     "agentTurnedOff": "{{agent}} is turned off",
     "openAgent": "Open agent",
     "botMovedComposer": "This Bot has moved to another computer. The chat stays here and can only be read.",
-    "archivedComposer": "Archived, only here to read",
+    "archivedComposer": "This session is archived.",
+    "autoArchivedLine": "Summary sent to Inbox, session archived",
+    "archivedReplyPlaceholder": "Say something to restore and keep going…",
     "leftBotChatComposer": "“{{bot}}” moved to {{host}}. You can read this chat but not continue it.",
     "archivedProjectComposer": "This session's project ({{project}}) is archived and no longer takes messages.",
     "restore": "Restore",
@@ -2149,6 +2151,12 @@
     "coldCacheDetailNoTokens": "Context is large and the prompt cache will expire before then, so auto-continue is paused to avoid a costly cold-cache rewrite. Continue manually after reset, or switch agents, compact context, or start a new session.",
     "coldCacheDetailReset": "Context is ~{{tokens}} tokens and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session.",
     "coldCacheDetailResetNoTokens": "Context is large and the prompt cache expired while waiting, so auto-continue was paused to avoid a costly cold-cache rewrite. Continue manually now, or switch agents, compact context, or start a new session."
+  },
+  "remoteCompat": {
+    "stoppedTurnOnly": "The older version on that computer can only stop the current turn. The goal may continue.",
+    "hostTooOld": "That computer needs Yuyu Code {{version}} or newer for this action. Update Yuyu Code there and try again.",
+    "hostTooOldNamed": "Update Yuyu Code on “{{host}}” to {{version}} or newer to use this action.",
+    "hostTooOldNamedVersion": "“{{host}}” is running Yuyu Code {{currentVersion}}, which does not support this action yet. Update Yuyu Code on “{{host}}” to {{version}} or newer."
   },
   "continueTurn": {
     "continue": "Continue",

@@ -2237,7 +2237,8 @@ export class AccountSession {
       const access = await this.accessToken(refused);
       this.checkStillCurrent(generation, service);
       const leave = isTeamLeaveStep(asked.path);
-      if (leave && asked.canSend?.() !== true) throw new AccountError('cancelled');
+      if ((leave || (asked.canSend !== undefined && asked.path.startsWith('/api/v1/teams'))) &&
+        asked.canSend?.() !== true) throw new AccountError('cancelled');
       const answer = await service.forward(access, asked);
       this.checkStillCurrent(generation, service);
       if (leave || answer.status !== 401 || readServiceFailure(answer)?.error !== 'invalid_token') {

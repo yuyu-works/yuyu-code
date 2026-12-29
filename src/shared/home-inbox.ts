@@ -420,7 +420,7 @@ export function selectOpenAgentInboxItems(
   const open = Object.values(byId).filter((item) => {
     if (item.status !== 'open') return false
     const session = sessionsById?.[item.sessionId]
-    if (session?.archivedAt != null) return false
+    if (session?.archivedAt != null && item.autoArchiveSummary !== true) return false
     const taskId = item.taskId ?? session?.task?.taskId
     if (taskId && tasksById?.[taskId]?.archivedAt != null) return false
     return true

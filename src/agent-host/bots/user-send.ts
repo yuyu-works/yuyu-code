@@ -20,7 +20,7 @@ export class BotWorkUserSends {
       SessionManager,
       'isBotWork' | 'turnMark' | 'wentOnSince' | 'noteUserResumed'
     >,
-    private readonly bots: Pick<BotManager, 'rearmForRework'>,
+    private readonly bots: Pick<BotManager, 'rearmForRework' | 'assertChatAvailable'>,
     private readonly now: () => number = Date.now,
   ) {}
 
@@ -30,7 +30,10 @@ export class BotWorkUserSends {
    * keep their order and none of them takes it back while another one runs.
    */
   async run<T>(sessionId: string, send: () => T | Promise<T>): Promise<T> {
-    if (!this.sessions.isBotWork(sessionId)) return send()
+    if (!this.sessions.isBotWork(sessionId)) {
+      this.bots.assertChatAvailable(sessionId)
+      return send()
+    }
     let sends = this.pending.get(sessionId)
     if (!sends) {
       sends = {

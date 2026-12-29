@@ -36,6 +36,7 @@ import {
   type OverviewLoadResult,
 } from '@shared/home-inbox'
 import { errorCode, errorMessage, hostAt, learnAgentInboxHost } from '@renderer/lib/host'
+import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 
 const UNSUPPORTED_RPC_RE = /\bunknown method\b|\bnot implemented\b|\bmethod not found\b/i
 
@@ -197,6 +198,12 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
         ? `${cutText(trimmedLabel, AGENT_INBOX_LIMITS.maxLabelChars - 1)}…`
         : trimmedLabel
       : undefined
+    const isSubstantive = typeof answer === 'object'
+    const sessionIsArchived = Boolean(
+      prev &&
+      (sessionArchived(useSessionsStore.getState().byId, prev.sessionId) ||
+        prev.sessionArchived === true),
+    )
     if (prev) {
       const at = Date.now()
       let optimistic: AgentInboxItem
@@ -224,6 +231,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
               status: 'done',
               unread: false,
               laterAt: undefined,
+              ...(isSubstantive && sessionIsArchived ? { sessionArchived: undefined } : {}),
               updatedAt: at,
               done: {
                 answer,
@@ -239,6 +247,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
               items: nextItems,
               unread: false,
               laterAt: undefined,
+              ...(isSubstantive && sessionIsArchived ? { sessionArchived: undefined } : {}),
               updatedAt: at,
             }
       } else {
@@ -247,6 +256,7 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
           status: 'done',
           unread: false,
           laterAt: undefined,
+          ...(isSubstantive && sessionIsArchived ? { sessionArchived: undefined } : {}),
           updatedAt: at,
           done: {
             answer,
@@ -258,12 +268,37 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
       }
       set((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
     }
-    try {
-      const { item } = await hostAt(hostId, 'agentInbox.answer', {
+    const callAnswer = () =>
+      hostAt(hostId, 'agentInbox.answer', {
         id,
         answer,
         ...(wireLabel ? { label: wireLabel } : {}),
       })
+    try {
+      let item: AgentInboxItem
+      try {
+        ;({ item } = await callAnswer())
+      } catch (firstErr) {
+        const code = errorCode(firstErr)
+        const msg = errorMessage(firstErr)
+        const sessionMissing =
+          prev !== undefined && !useSessionsStore.getState().byId[prev.sessionId]
+        const legacyArchivedRefusal =
+          isSubstantive &&
+          (sessionIsArchived || sessionMissing) &&
+          prev !== undefined &&
+          code === 'unavailable' &&
+          /no longer available/i.test(msg)
+        if (!legacyArchivedRefusal) throw firstErr
+        // Older host without auto-unarchive in `agentInbox.answer`: restore first, then retry.
+        // If unarchive fails (e.g. session was genuinely deleted), surface the original error.
+        try {
+          await hostAt(hostId, 'sessions.unarchive', { sessionId: prev.sessionId })
+        } catch {
+          throw firstErr
+        }
+        ;({ item } = await callAnswer())
+      }
       learnAgentInboxHost(item.id, hostId)
       set((state) => applyAgentInboxEvent(state, hostId, { item }))
       return item

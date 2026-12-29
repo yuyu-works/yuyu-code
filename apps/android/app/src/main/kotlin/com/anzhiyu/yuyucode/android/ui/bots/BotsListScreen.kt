@@ -19,7 +19,9 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.ui.platform.LocalDensity
+import com.anzhiyu.yuyucode.android.ui.common.bottomSafeInsetPadding
+import com.anzhiyu.yuyucode.android.ui.common.rememberClosedBottomSafeClearanceDp
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -281,11 +283,17 @@ fun BotsListScreen(
             .forEach { it.first.scheduleRefresh() }
     }
 
+    val closedBottomSafe = rememberClosedBottomSafeClearanceDp(minBottomWhenNoNavBar = 10.dp)
+    val largeText = LocalDensity.current.fontScale > 1.3f
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(if (isTabRoot) colors.app else colors.desk)
-            .then(if (isTabRoot) Modifier else Modifier.navigationBarsPadding()),
+            .then(
+                if (isTabRoot) Modifier
+                else Modifier.bottomSafeInsetPadding().then(if (largeText) Modifier.padding(bottom = 8.dp) else Modifier),
+            ),
     ) {
         if (isTabRoot) {
             // Inline tab-root header matching sibling primary tabs (YuyuAppRoot draws top & bottom bars).
@@ -411,7 +419,7 @@ fun BotsListScreen(
                 canCreate = canCreate,
                 onCreateWithTemplate = { tpl -> openNewBot(template = tpl) },
                 onCreateBlank = { openNewBot(template = null) },
-                bottomPadding = if (isTabRoot) 108.dp else 24.dp,
+                bottomPadding = if (isTabRoot) closedBottomSafe + 108.dp else 24.dp,
                 modifier = Modifier.weight(1f),
             )
         } else {
@@ -421,7 +429,7 @@ fun BotsListScreen(
                     start = 16.dp,
                     end = 16.dp,
                     top = if (isTabRoot) 8.dp else 14.dp,
-                    bottom = if (isTabRoot) 112.dp else 32.dp,
+                    bottom = if (isTabRoot) closedBottomSafe + 112.dp else 32.dp,
                 ),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {

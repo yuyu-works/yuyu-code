@@ -127,8 +127,8 @@ export interface RemoteDesktopViewerProps {
   }
   /** How to connect, when this viewer is the one that does. */
   attach?: RemoteDesktopAttachOptions
-  /** Hides the Disconnect button in a standalone screen window where closing the window disconnects. */
-  hideDisconnect?: boolean
+  /** The standalone window has no route settings or topology page. */
+  hideRouteTools?: boolean
   /** Called with the last captured JPEG frame before disconnect/unload (used by standalone windows). */
   onThumbnail?: (dataUrl: string) => void
 }
@@ -247,7 +247,7 @@ export function RemoteDesktopViewer({
   cornered = false,
   move,
   attach,
-  hideDisconnect = false,
+  hideRouteTools = false,
   onThumbnail,
 }: RemoteDesktopViewerProps) {
   const { t } = useTranslation(['remoteDesktop', 'yuyu'])
@@ -865,7 +865,6 @@ export function RemoteDesktopViewer({
       displays.length,
       cornered,
       fullscreen.active,
-      hideDisconnect,
       showShortcutAccess,
       Boolean(move),
     ].join('|'),
@@ -879,6 +878,27 @@ export function RemoteDesktopViewer({
     folded.includes('privacy')
   const anyMenuOpen = hudOpen || displayMenuOpen || qualityMenuOpen || (moreOpen && hasMoreItems)
   const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
+  const moving = useRef(false)
+  const latestMove = useRef({ sessionKey, move })
+  useLayoutEffect(() => {
+    latestMove.current = { sessionKey, move }
+  }, [sessionKey, move])
+  const moveScreen = async () => {
+    if (moving.current) return
+    if (!fullscreen.active) return move?.run()
+    moving.current = true
+    try {
+      blur()
+      await fullscreen.toggle()
+      const { sessionKey: key, move: next } = latestMove.current
+      if (!pageRef.current || key !== sessionKey || !next || next.busy || next.disabled) return
+      const now = useRemoteDesktopSessionsStore.getState().byKey[sessionKey]
+      if (!now || now.phase !== phase || now.viewerId !== viewerId) return
+      next.run()
+    } finally {
+      moving.current = false
+    }
+  }
   const openRouteTools = async (tool: 'route' | 'measure') => {
     blur()
     setHudOpen(false)
@@ -937,12 +957,14 @@ export function RemoteDesktopViewer({
     !lockedDark &&
     !screenSaver
 
+  // While control is full screen the toggle edits the preference for when it ends.
+  const captureLabel = fullscreen.active
+    ? `${t('viewer.exitFullscreen')} → ${t('viewer.captureShortcuts')}`
+    : t('viewer.captureShortcuts')
   const captureTooltip = fullscreen.active
-    ? t('viewer.captureShortcutsFullscreen')
+    ? `${captureLabel} · ${t('viewer.captureShortcutsFullscreen')}`
     : t(isMac ? 'viewer.captureShortcutsMac' : 'viewer.captureShortcutsOther')
   const readOnlyTooltip = t('viewer.readOnlyHint')
-  const showMoveButton = Boolean(move && !fullscreen.active)
-  const showRightDivider = showMoveButton || fullscreen.available || !hideDisconnect
   const posterUrl =
     !hasBlankOverlay && !heldFrame && paintedSessionKey !== sessionKey
       ? (session?.lastFrameDataUrl ?? null)
@@ -1056,7 +1078,7 @@ export function RemoteDesktopViewer({
                     <dt>{t('viewer.hud.dropped')}</dt>
                     <dd>{effectiveDroppedFrames}</dd>
                   </dl>
-                  {!isWeb && !hideDisconnect && (
+                  {!isWeb && !hideRouteTools && (
                     <div className="k-rd-route-actions">
                       <button
                         type="button"
@@ -1140,13 +1162,10 @@ export function RemoteDesktopViewer({
                   <button
                     type="button"
                     className="k-rd-t k-rd-i k-rd-bar-shortcuts"
-                    aria-pressed={capturing}
+                    aria-pressed={captureShortcuts}
                     aria-label={captureTooltip}
-                    aria-disabled={fullscreen.active || undefined}
                     disabled={phase !== 'live' || mode !== 'control'}
-                    onClick={() => {
-                      if (!fullscreen.active) handleToggleCaptureShortcuts()
-                    }}
+                    onClick={handleToggleCaptureShortcuts}
                   />
                 }
               >
@@ -1250,13 +1269,13 @@ export function RemoteDesktopViewer({
                     <DropdownMenuSeparator />
                     {folded.includes('shortcuts') && (
                       <DropdownMenuCheckboxItem
-                        checked={capturing}
-                        disabled={phase !== 'live' || mode !== 'control' || fullscreen.active}
+                        checked={captureShortcuts}
+                        disabled={phase !== 'live' || mode !== 'control'}
                         title={captureTooltip}
                         onCheckedChange={handleToggleCaptureShortcuts}
                       >
                         <Icon icon={CommandIcon} size={15} />
-                        {t('viewer.captureShortcuts')}
+                        {captureLabel}
                       </DropdownMenuCheckboxItem>
                     )}
                     {folded.includes('shortcuts') && showShortcutAccess && <ShortcutAccess menu />}
@@ -1306,9 +1325,9 @@ export function RemoteDesktopViewer({
               </DropdownMenuContent>
             </DropdownMenu>
 
-            {showRightDivider && <i className="k-rd-div" aria-hidden />}
+            <i className="k-rd-div" aria-hidden />
 
-            {showMoveButton && move && (
+            {move && (
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -1319,7 +1338,7 @@ export function RemoteDesktopViewer({
                       aria-busy={move.busy || undefined}
                       data-busy={move.busy ? '' : undefined}
                       disabled={move.disabled || move.busy}
-                      onClick={move.run}
+                      onClick={() => void moveScreen()}
                     />
                   }
                 >
@@ -1355,17 +1374,15 @@ export function RemoteDesktopViewer({
               </Tooltip>
             )}
 
-            {!hideDisconnect && (
-              <button
-                type="button"
-                className="k-rd-btn k-rd-disconnect"
-                data-v="danger"
-                disabled={phase === 'closed'}
-                onClick={handleDisconnect}
-              >
-                {t('viewer.disconnect')}
-              </button>
-            )}
+            <button
+              type="button"
+              className="k-rd-btn k-rd-disconnect"
+              data-v="danger"
+              disabled={phase === 'closed'}
+              onClick={handleDisconnect}
+            >
+              {t('viewer.disconnect')}
+            </button>
           </div>
           {!fullscreen.active && barEnd}
         </header>

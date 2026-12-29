@@ -207,6 +207,12 @@ export interface Turn {
   endedFromWait?: boolean
   /** 本轮正常结束后保持已读（不置未读与提醒）；若期间出现人工输入、审批阻塞或报错则失效。 */
   markReadOnEnd?: boolean
+  /** True once a human user sent or steered a message during this running turn. */
+  userInterrupted?: boolean
+  /** True when finishTurn scheduled an agent-requested auto-archive after a clean turn end. */
+  autoArchiveScheduled?: boolean
+  /** Callback registered by `endTurn` to emit one completion notice once auto-archive settles. */
+  autoArchiveNotify?: (outcome: 'archived' | 'failed', inboxItemId?: string) => void
   /** The window or device that sent the message, which a failed turn gives it back to. */
   portId: string | null
   ended: boolean
@@ -901,8 +907,8 @@ export interface Live {
   lastBreakdown: ContextBreakdown | null
   /** Latest completed main-thread request, preserved when checkpointing mid-request. */
   lastCompletedRequest: SessionLastRequest | null
-  /** The agent that asked for this session to be archived once its running turn ends. */
-  archiveAfterTurn: string | null
+  /** Pending agent-requested archive once this running turn ends cleanly. */
+  archiveAfterTurn: { byAgent: string; inboxItemId?: string; turnId?: string } | null
   /** Send now reserves this prompt through turn cleanup, compaction and deferred dispatch. */
   sendNext: string | null
   /** The waiting prompts the user sent on themselves, by item id. */

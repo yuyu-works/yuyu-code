@@ -54,6 +54,83 @@ function wireModeOption(value = 'default', pending = undefined) {
   return option;
 }
 
+function kimiModes() {
+  const option = wireModeOption();
+  option.choices[2] = { value: 'yolo', name: 'YOLO' };
+  return option;
+}
+
+test('Kimi keeps host names and marks both auto and yolo as Full access', () => {
+  const { ModeMenuCard, modeIconOf } = load('components/ModeMenuCard.ets', { ...kit, scaledFont: n => n });
+  const menu = Object.assign(new ModeMenuCard.struct(), { option: kimiModes(), botAgentId: 'kimi~work', palette: {} });
+  assert.deepEqual(menu.full().map(choice => choice.value), ['auto', 'yolo']);
+  menu.option.choices[1].name = 'Native Auto';
+  assert.match(textOn(menu), /Native Auto.*YOLO/);
+  assert.equal(modeIconOf('auto', 'Auto', 'kimi'), 'alert');
+  assert.equal(modeIconOf('yolo', 'YOLO', 'kimi~work'), 'alert');
+  assert.equal(kit.shortPermissionModeLabel('auto', 'Auto', 'en', 'Native Auto', 'kimi'), 'Native Auto');
+  assert.equal(kit.shortPermissionModeLabel('yolo', 'YOLO', 'zh-CN', 'YOLO', 'kimi~work'), '完全权限');
+  menu.botAgentId = 'zcode';
+  assert.deepEqual(menu.full().map(choice => choice.value), ['yolo']);
+});
+
+test('Kimi Bot ceilings and work badges use the agent that owns the mode', () => {
+  const mode = kimiModes();
+  for (const value of ['auto', 'yolo']) {
+    mode.value = value;
+    assert.equal(kit.isBotPermissionModeAllowed('kimi~work', value, 'commands'), false);
+    assert.equal(kit.isBotPermissionModeAllowed('kimi~work', value, 'full'), true);
+    assert.equal(kit.isBotPermissionModeAllowed('zcode', value, 'commands'), value === 'auto');
+    assert.equal(kit.resolveBotWorkExecutionLevel('kimi', undefined, [mode]), 'full');
+    assert.equal(kit.resolveBotWorkExecutionLevel('kimi~work', { level: 'full' }, [mode]), 'full');
+    assert.equal(kit.resolveBotWorkExecutionLevel('kimi', { level: 'write' }, [mode]), 'write');
+  }
+});
+
+test('Kimi keeps the host default for every Bot ceiling', () => {
+  const { choices } = kimiModes();
+  for (const level of ['read', 'write', 'commands', 'full']) {
+    assert.equal(kit.BotPermissionMode.defaultMode(choices, level, 'kimi~work'), undefined);
+  }
+  assert.equal(kit.BotPermissionMode.defaultMode(choices, 'commands', 'claude-code'), 'auto');
+});
+
+test('a capped Kimi Bot draft keeps auto until the user picks another mode', async () => {
+  const page = modePage('BotChatPage', gate(), {
+    store: { prepareDraftSend: () => true, draftIsUnsure: () => false },
+    liveBot: () => ({ agentId: 'kimi~work' }), canSendFirst: () => true, chatCeiling: () => 'commands',
+    firstDraftId: 'draft', firstDraftCurrent: () => true, pickedMode: 'auto', shownChat: 'h1/bot/main',
+    rawSessionId: () => '', effectiveChatId: () => 'main', modeFooterNote: () => 'Capped',
+  });
+  await page.sendFirstMessage('test');
+  assert.equal(page.sendError, 'Capped');
+  assert.equal(page.pickedMode, 'auto');
+});
+
+test('changes to Kimi auto and yolo prompt for Full access and keep their wire values', async () => {
+  const lock = gate();
+  const { store, calls } = openApp(new Map(), { securityLock: lock });
+  const id = 'h1/s';
+  store.sessions = [{ id, hostId: 'h1', agentId: 'kimi~work', status: 'ready' }];
+  store.activeSessionId = id;
+  store.readySession = id;
+  store.installThread(id, {
+    sessionId: id, entries: [], queuedMessages: [], status: 'ready', config: [kimiModes()],
+  });
+  await store.setConfig(id, 'mode', 'auto');
+  assert.equal(lock.prompts, 1);
+  assert.equal(calls.length, 0);
+  await store.setConfig(id, 'mode', 'yolo');
+  assert.equal(lock.prompts, 2);
+  assert.equal(calls.length, 0);
+  lock.verified = true;
+  await store.setConfig(id, 'mode', 'yolo');
+  await store.setConfig(id, 'mode', 'auto');
+  assert.equal(lock.prompts, 4);
+  assert.deepEqual(calls.map(call => call.params.value), ['yolo', 'auto']);
+  assert.equal(kit.picksFullAccess(kimiModes(), 'auto', 'auto', 'kimi'), false);
+});
+
 function openSessionWithConfig(live, config) {
   const reqs = live.openSession('s-agy');
   live.receive({ type: 'response', id: reqs[0].id, result: null });

@@ -3,6 +3,7 @@
 import type { ReactNode } from 'react'
 import { ArrowTurnBackwardIcon, File01Icon, Tick02Icon, UserIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { displayWorkflowToolName } from '@shared/yuyu/tool-labels'
 import { isBackArrow, type RoundView, type TaskView } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Badge } from '@renderer/components/ui/badge'
@@ -111,7 +112,7 @@ export function RoundCard({ view, round }: { view: TaskView; round: RoundView })
           {t('inspector.toolsNotCarried', {
             host: round.hostName ?? round.hostId ?? '',
             names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
-              round.missingTools,
+              round.missingTools.map((tool) => displayWorkflowToolName(tool, i18n.language)),
             ),
             count: round.missingTools.length,
           })}

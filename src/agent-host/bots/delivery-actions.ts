@@ -11,6 +11,7 @@ import {
   type BotWorkSessionState,
 } from '@shared/bots'
 import {
+  botDeliveryCanAct,
   botDeliveryInto,
   botDeliveryMerged,
   botDeliveryWaits,
@@ -41,6 +42,7 @@ import type { BotManagerDeps } from './manager-deps'
 import {
   DELIVERY_SWEEP_EVERY_MS,
   DELIVERY_WATCH_MS,
+  FINISHED_WORK_DELAY_MS,
   LEFT_WORK_RETRY_MS,
   UNDELIVERED_KEEP_MS,
 } from './manager-timings'
@@ -50,6 +52,7 @@ import {
   DELIVERY_CLEANUP_MAX_RETRIES,
   DELIVERY_CLEANUP_MAX_BACKOFF_MS,
 } from './delivery-cleanup'
+import { buildBotWorkAutoArchiveSummary } from './work-auto-archive-summary'
 import { plannedLimitContinueAt } from './work-state'
 
 /** What it needs of the Bot manager. */
@@ -241,10 +244,15 @@ export class DeliveryActions {
     delivery: BotDelivery,
     action: BotDeliveryAction,
   ): void {
-    const reworked = delivery.passedAt !== undefined || delivery.triaging === true
+    const reworked =
+      (delivery.passedAt !== undefined && delivery.passedInChat !== true) ||
+      delivery.triaging === true
     const running =
       action === 'discard' &&
       (this.host.pendingRework.has(request.id) ||
+        (delivery.passedInChat &&
+          delivery.stoppedAt === undefined &&
+          delivery.steps.some((step) => step.state === 'running')) ||
         (request.targetHostId !== null && !BOT_TERMINAL_STATUSES.has(request.status)))
     if (!reworked && !running) return
     this.showDelivery(bot, request)
@@ -328,7 +336,7 @@ export class DeliveryActions {
       }
       const choosing = action === 'push_pr' || action === 'merge'
       if (choosing) this.assertDecides(bot, request, delivery, action)
-      if (choosing && !botDeliveryWaits(delivery)) {
+      if (choosing && !botDeliveryCanAct(delivery)) {
         throw new HostError('conflict', 'This change already has a way to be delivered.')
       }
       if (action === 'merge' && request.worktree && request.sessionId) {
@@ -979,15 +987,17 @@ export class DeliveryActions {
     if (!this.canAutoArchiveFinishedWork(request)) return false
     const sessionId = request.sessionId!
     const targetHostId = request.targetHostId
+    const summary = buildBotWorkAutoArchiveSummary(request)
     this.host.autoArchivingWork.add(request.id)
     try {
       if (targetHostId === null) {
-        await this.host.deps.sessions.archiveSession(sessionId)
+        await this.host.deps.sessions.archiveSession(sessionId, { summary })
       } else {
         const res = await this.host.callRemote({
           kind: 'archive_session',
           hostId: targetHostId,
           sessionId,
+          summary,
           ...(late ? { ifUnused: true as const } : {}),
         })
         if (!res.ok) {
@@ -1004,7 +1014,13 @@ export class DeliveryActions {
         'warn',
         `Could not auto-archive Bot work session ${sessionId} for request ${request.id}: ${error instanceof Error ? error.message : String(error)}`,
       )
-      this.leftWorkRetryAt.set(request.id, this.host.now() + LEFT_WORK_RETRY_MS)
+      // An unavailable local Inbox write leaves the session intact. Check again on
+      // the next sweep, which verifies that nobody has taken the work back.
+      const delay =
+        targetHostId === null && isHostError(error) && error.code === 'unavailable'
+          ? FINISHED_WORK_DELAY_MS
+          : LEFT_WORK_RETRY_MS
+      this.leftWorkRetryAt.set(request.id, this.host.now() + delay)
       return false
     } finally {
       this.host.autoArchivingWork.delete(request.id)

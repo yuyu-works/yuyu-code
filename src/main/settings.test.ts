@@ -1567,6 +1567,30 @@ describe('removed automatic account switching on plan limits', () => {
 })
 
 describe('when idle sessions let their agent go', () => {
+  it('keeps short caches for an old idle compact choice until explicitly disabled', async () => {
+    await save({ version: 1, idleSessions: { compact: true } })
+    const store = await SettingsStore.load(dir)
+    expect(hostSettings(store.get(), 'en').idleSessions).toMatchObject({
+      compact: true,
+      compactShortCache: true,
+    })
+    await store.flush()
+    const again = await SettingsStore.load(dir)
+    expect(again.get().idleSessions.compactShortCache).toBe(true)
+    again.update({ idleSessions: { compactShortCache: false } })
+    await again.flush()
+    expect((await SettingsStore.load(dir)).get().idleSessions.compactShortCache).toBe(false)
+  })
+
+  it('keeps short caches off for a fresh idle compact choice after restart', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({ idleSessions: { compact: true } })
+    await store.flush()
+    const again = await SettingsStore.load(dir)
+    expect(again.get().idleSessions.compactShortCache).toBe(false)
+    expect(again.unsetKeys()).toContain('idleSessions.compactShortCache')
+  })
+
   it('releases by memory until the user picks, with Custom at 5 and 30 minutes and no limit', async () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().idleSessions).toEqual({
@@ -3225,6 +3249,51 @@ describe('the relay a host uses', () => {
 })
 
 describe('sending while a turn is running', () => {
+  it.each(['normal', 'merged'])('keeps %s writes readable across an older editor', async (mode) => {
+    const path = join(dir, 'settings.json')
+    const store = await SettingsStore.load(dir)
+    store.update({ appearance: { textSize: 13 } })
+    await store.flush()
+    if (mode === 'merged') {
+      const external = JSON.parse(await readFile(path, 'utf8'))
+      external.appearance.textSize = 16
+      await save(external)
+    }
+    store.update({ general: { runningSend: 'quickReply' } })
+    await store.flush()
+    const file = JSON.parse(await readFile(path, 'utf8'))
+    expect(file.appearance.textSize).toBe(mode === 'merged' ? 16 : 13)
+    expect(file.version).toBe(1)
+    expect(file.general.runningSend).toBe('queue')
+    expect((await SettingsStore.load(dir)).get().general.runningSend).toBe('quickReply')
+
+    // 0.2.17 accepts only queue and steer. Its full rewrite drops unknown keys.
+    const general = Object.fromEntries(
+      Object.entries(file.general).filter(([key]) => Object.hasOwn(DEFAULT_SETTINGS.general, key)),
+    )
+    const legacy = parseSettingsFile({ ...file, general })
+    expect(legacy.problems).toEqual([])
+    expect(legacy.settings.general.runningSend).toBe('queue')
+    const older = mergeSettings(legacy.settings, { appearance: { textSize: 17 } })
+    // A file restored from a backup predates our choice and must stand on its own.
+    await save({ ...older, savedAt: file.savedAt - 1 })
+    expect((await SettingsStore.load(dir)).get().general.runningSend).toBe('queue')
+    await save({ ...older, savedAt: file.savedAt + 1 })
+    const reopened = await SettingsStore.load(dir)
+    expect(reopened.get().appearance.textSize).toBe(17)
+    expect(reopened.get().general.runningSend).toBe('quickReply')
+    await reopened.flush()
+
+    const changed = mergeSettings(older, { general: { runningSend: 'steer' } })
+    await save({ ...changed, savedAt: file.savedAt + 2 })
+    const latest = await SettingsStore.load(dir)
+    expect(latest.get().general.runningSend).toBe('steer')
+    latest.update({ general: { runningSend: 'quickReply' } })
+    await latest.flush()
+    expect((await SettingsStore.load(dir)).get().general.runningSend).toBe('quickReply')
+    expect((await readdir(dir)).filter((name) => name.startsWith('settings.corrupt-'))).toEqual([])
+  })
+
   it('queues by default and keeps a valid choice on load', async () => {
     expect((await SettingsStore.load(dir)).get().general.runningSend).toBe('queue')
     for (const choice of ['queue', 'steer', 'quickReply'] as const) {
@@ -5308,6 +5377,9 @@ describe('browser.proxy 独立代理设置 (#4579)', () => {
   it('默认跟随全局且向后兼容无 browser.proxy 字段的历史 settings.json', async () => {
     const fresh = await SettingsStore.load(dir)
     expect(fresh.get().browser.proxy).toEqual(DEFAULT_BROWSER_PROXY)
+    // yuyu: a fresh file and an older file both omit preferences nobody chose.
+    expect(fresh.get().browser.autoCloseTabs).toBe(false)
+    expect(fresh.unsetKeys()).toContain('browser.autoCloseTabs')
 
     // 历史配置文件不包含 browser.proxy 时无报错自动回落 follow
     await save({
@@ -5316,7 +5388,12 @@ describe('browser.proxy 独立代理设置 (#4579)', () => {
     })
     const legacy = await SettingsStore.load(dir)
     expect(legacy.get().browser.proxy).toEqual({ mode: 'follow' })
-    expect(legacy.get().browser.autoCloseTabs).toBe(true)
+    // yuyu: existing profiles predate automatic tab cleanup and kept Chrome tabs across turns.
+    expect(legacy.get().browser.autoCloseTabs).toBe(false)
+    expect(legacy.unsetKeys()).toContain('browser.autoCloseTabs')
+    legacy.update({ browser: { autoCloseTabs: true } })
+    await legacy.flush()
+    expect((await SettingsStore.load(dir)).get().browser.autoCloseTabs).toBe(true)
 
     expect(validateSettingsPatch({ browser: { autoCloseTabs: false } })).toEqual({
       browser: { autoCloseTabs: false },

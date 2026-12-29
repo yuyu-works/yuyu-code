@@ -402,9 +402,13 @@ describe('Managed SSH engine, policy gate and MCP tools (in-memory SSHD)', () =>
         credentials,
       }),
     )
+    const secrets: Pick<SshSecretsStore, 'isPlainText' | 'hasLogin'> = {
+      isPlainText: () => false,
+      hasLogin: (id, type) => id === 'cred' && type === 'managed_password',
+    }
     const vault = await SshVault.load({
       file,
-      secrets: { isPlainText: () => false } as SshSecretsStore,
+      secrets: secrets as SshSecretsStore,
       changed: () => {},
       log: createLogger('ssh-probe-test'),
     })
@@ -2905,7 +2909,7 @@ describe('SshClientPool in-flight handshake cancellation', () => {
         sessionId: 'sess-t3',
         agentName: 'Claude Code',
         servers: [server],
-        level: 'read',
+        level: 'exec',
         durationMinutes: 30,
         approvedByDevice: 'Test Mac',
       })

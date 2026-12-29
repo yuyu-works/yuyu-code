@@ -13,7 +13,7 @@ import type {
 import * as notifications from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
-import { useOverviewUiStore, useOverviewBadge } from '@renderer/features/overview/use-overview'
+import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { RequestCard } from '@renderer/features/inbox/request-card'
@@ -30,6 +30,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 const once: PermissionOption = { id: 'once', name: 'Allow', kind: 'allow_once' }
@@ -66,6 +67,7 @@ beforeEach(async () => {
   })
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
   seedStores()
+  useViewStore.setState({ main: { kind: 'session', sessionId: 'waiting' } })
   useInboxUiStore.setState({ requestCardOpen: true, activeRequestKey: null })
 })
 
@@ -73,7 +75,6 @@ afterEach(() => {
   cleanup()
   useThreadsStore.setState({ replicas: {} })
   resetInboxRequestsStore()
-  useOverviewUiStore.setState({ deferredBlocking: {} })
   vi.restoreAllMocks()
   answer.mockClear()
   Object.defineProperty(window, 'kettu', { configurable: true, value: api })
@@ -105,6 +106,20 @@ function item(
 }
 
 function card(...asks: ReturnType<typeof item>[]) {
+  if (asks.length > 0) {
+    const first = asks[0]!
+    act(() => {
+      useSessionsStore.getState().upsert(first.summary)
+      useInboxRequestsStore.getState().setBucket(first.sessionId, {
+        signature: 'fixture',
+        entries: asks.map((ask) => ask.entry),
+        askedAt: {},
+        suggestions: [],
+        loaded: true,
+        error: null,
+      })
+    })
+  }
   return (
     <TooltipProvider>
       <RequestCard requests={asks} anchorRef={createRef()} />
@@ -120,6 +135,15 @@ const ids = () => answer.mock.calls.map(([, p]) => (p as { requestId: string }).
 function advancePastPause() {
   const now = performance.now.bind(performance)
   vi.spyOn(performance, 'now').mockImplementation(() => now() + ANSWER_PAUSE_MS + 1)
+}
+
+function reviewRisk() {
+  expect(button('Allow once')).toBeUndefined()
+  sendKey(dialog())
+  expect(ids()).toEqual([])
+  fireEvent.click(button('Show full request')!)
+  expect(button('Allow once')).toBeDefined()
+  advancePastPause()
 }
 
 function forwardedEntry(ask: ReturnType<typeof item>): BotWorkRequestEntry {
@@ -162,6 +186,20 @@ function text() {
   return [document.body, ...getProtectedOverlayRoots()].map((root) => root.textContent).join(' ')
 }
 
+it('formats the built-in approval title while leaving a plain request actionable', async () => {
+  await show(item({}, { toolKind: 'other', title: 'read_kettu_guide', rawInput: undefined }))
+  expect(text()).toContain('read_guide')
+  expect(text()).not.toContain('read_kettu_guide')
+  expect(button('Allow once')).toBeDefined()
+})
+
+it('uses the original MCP name to route a branded request to the session', async () => {
+  await show(item({}, { toolKind: 'other', title: 'mcp__kettu__browser_click', rawInput: '{}' }))
+  expect(text()).toContain('Yuyu Code: browser_click')
+  expect(button('Allow once')).toBeUndefined()
+  expect(button('Open session')).toBeDefined()
+})
+
 it.each([
   itemFactory({ clippedDetails: ['content'] }),
   itemFactory({ clippedDetails: ['locations'] }),
@@ -173,7 +211,7 @@ it.each([
   sendKey(dialog())
   expect(answer).not.toHaveBeenCalled()
   expect(button('Allow once')).toBeUndefined()
-  expect(button('View in session')).toBeDefined()
+  expect(button('Open session')).toBeDefined()
   fireEvent.click(button('Deny')!)
   expect(answer).toHaveBeenCalledWith(null, expect.objectContaining({ optionId: 'deny' }))
 })
@@ -210,7 +248,7 @@ it.each(
   ].map((options) => ({ options })),
 )('never promotes a lasting grant or the first option %#', async ({ options }) => {
   await show(item({ options }))
-  expect(button('View in session')).toBeDefined()
+  expect(button('Open session')).toBeDefined()
   expect(button('Allow once')).toBeUndefined()
   expect(button('Allow')).toBeUndefined()
   if (options[0]?.id === KETTU_ALLOW_SESSION_OPTION_ID) expect(text()).toContain('Full access')
@@ -220,7 +258,7 @@ it.each(
 it.each([
   { mcpTool: { server: 'server', tool: 'run' } },
   { elicitation: { kind: 'form', message: 'Fill in', server: 'server', fields: [] } },
-  { plan: { markdown: 'Steps', previous: null } },
+  { plan: { markdown: 'Steps', previous: null }, options: [once, { ...deny, note: true }] },
   { questions: [question, question] },
 ] satisfies Partial<PendingPermission>[])(
   'sends complex requests to the session even with a live replica %#',
@@ -235,7 +273,7 @@ it.each([
       } as never,
     })
     await show(ask)
-    expect(button('View in session')).toBeDefined()
+    expect(button('Open session')).toBeDefined()
     expect(button('Allow once') ?? button('Approve')).toBeUndefined()
     fireEvent.keyDown(dialog(), { key: '1' })
     expect(answer).not.toHaveBeenCalled()
@@ -272,6 +310,7 @@ it.each([
 
 it('blocks destructive Enter, repeats, typing and composition, then accepts an intentional shortcut', async () => {
   await show(item({ risk: 'destructive' }))
+  reviewRisk()
   expect(fireEvent.keyDown(button('Allow once')!, { key: 'Enter' })).toBe(false)
   const input = document.createElement('input')
   dialog().append(input)
@@ -315,7 +354,7 @@ it('offers a pause message, never an undo of a permission', async () => {
   expect(button('Ask to pause')!.title).toContain('does not revoke')
 })
 
-it('opens decisions for comparison in the session without picking by shortcut', async () => {
+it('offers decision comparison without accepting held number keys', async () => {
   const ask = entryToInboxItem(
     {
       kind: 'decision',
@@ -328,8 +367,10 @@ it('opens decisions for comparison in the session without picking by shortcut', 
     1,
   )!
   await show(ask)
-  expect(button('First')).toBeUndefined()
-  expect(button('View in session')).toBeDefined()
+  expect(button('Enlarge to compare')).toBeDefined()
+  fireEvent.keyDown(dialog(), { key: '1', repeat: true })
+  expect(button('Undo')).toBeUndefined()
+  expect(button('Open session')).toBeDefined()
 })
 
 it('drops a settled live permission even when its snapshot is behind', async () => {
@@ -392,12 +433,12 @@ it('cannot bypass review by pressing Enter after revealing a dangerous command',
 })
 
 function Count() {
-  const { waiting } = useOverviewBadge()
+  const { waiting } = useOverviewNavBadge()
   return <output>{waiting}</output>
 }
 
 it.each(['activity', 'classic'] as const)(
-  'keeps %s empty when idle, skips deferred requests and ignores stale replicas after answering',
+  'keeps %s empty when idle, ignores stale replicas after answering',
   async (variant) => {
     useTasksStore.setState({ summaries: {} })
     useInboxUiStore.setState({ requestCardOpen: false })
@@ -428,11 +469,7 @@ it.each(['activity', 'classic'] as const)(
     await settle()
     expect(bar()?.textContent).toContain('1 needs you')
     expect(container.querySelector('output')?.textContent).toBe('1')
-    act(() => useOverviewUiStore.getState().deferBlocking(ask.key, Date.now() + 60_000))
-    await settle()
-    expect(bar()).toBeNull()
     act(() => {
-      useOverviewUiStore.getState().deferBlocking(ask.key, 0)
       useThreadsStore.setState({
         replicas: {
           waiting: {
@@ -465,7 +502,7 @@ it('routes all lasting grants to the session while keeping one-time access', asy
     }),
   )
   expect(text()).toContain('Switch to Full access')
-  expect(button('View in session')).toBeDefined()
+  expect(button('Open session')).toBeDefined()
   expect(button('Always allow')).toBeUndefined()
   expect(button('Allow once')).toBeDefined()
   fireEvent.click(button('Allow once')!)
@@ -493,6 +530,7 @@ it('identifies a withdrawn request as expired', async () => {
 
 it('prevents native Enter activation of a risky approval button', async () => {
   await show(item({ risk: 'risky' }))
+  reviewRisk()
   expect(fireEvent.keyDown(button('Allow once')!, { key: 'Enter' })).toBe(false)
   expect(answer).not.toHaveBeenCalled()
 })
@@ -548,6 +586,7 @@ it('keeps the receipt when the last request leaves before the reply arrives', as
 
 it.each(['permission', 'question'])('outside focus: %s', async (kind) => {
   await show(item(kind === 'question' ? { questions: [question] } : dangerous))
+  if (kind === 'permission') reviewRisk()
   const other = document.createElement('button')
   other.setAttribute('role', 'menuitem')
   document.body.append(other)
@@ -566,7 +605,7 @@ it.each(['permission', 'question'])('outside focus: %s', async (kind) => {
 
 it('new request at same entry pauses pending click', async () => {
   const old = item({ requestId: 'first' })
-  const next = item({ risk: 'risky', requestId: 'second' }, { rawInput: 'echo second' })
+  const next = item({ requestId: 'second' }, { rawInput: 'echo second' })
   expect(old.key).toBe(next.key)
   const { rerender } = await show(old)
   rerender(card(next))
@@ -596,7 +635,7 @@ it('review pause after opening long command before mod enter', async () => {
 it('auto advance with existing receipt drops second click', async () => {
   const a = item({ requestId: 'a' }, { id: 'a' })
   const b = item({ requestId: 'b' }, { id: 'b' })
-  const c = item({ ...dangerous, requestId: 'c' }, { id: 'c' })
+  const c = item({ requestId: 'c' }, { id: 'c' })
   const { rerender } = render(card(a, b, c))
   await settle()
   await act(async () => {
@@ -619,7 +658,7 @@ it('auto advance with existing receipt drops second click', async () => {
 it('plugin beforeTool requires session', async () => {
   await show(item({ mustAsk: true, reason: 'Plugin asks you to review this action' }))
   expect(button('Allow once')).toBeUndefined()
-  expect(button('View in session')).toBeDefined()
+  expect(button('Open session')).toBeDefined()
 })
 
 it.each(['channel', 'webhook'] as const)('bar with source %s', async (sourceKind) => {
@@ -669,7 +708,7 @@ it.each(['channel', 'webhook'] as const)('bar with source %s', async (sourceKind
   await settle()
   expect(text()).toContain('Job')
   expect(button('Allow once')).toBeUndefined()
-  expect(button('View in session')).toBeDefined()
+  expect(button('Open session')).toBeDefined()
 })
 
 it('marks LF in a file name', async () => {
@@ -693,17 +732,18 @@ it('keeps separate targets for single-use options', async () => {
     }),
   )
   expect(button('Allow once')).toBeUndefined()
-  expect(button('View in session')).toBeDefined()
+  expect(button('Open session')).toBeDefined()
 })
 
 it('does not show a grant for an empty command', async () => {
   await show(item(dangerous, { rawInput: '{}' }))
   expect(button('Allow once')).toBeUndefined()
-  expect(button('View in session')).toBeDefined()
+  expect(button('Open session')).toBeDefined()
 })
 
 it('remote goes offline while open', async () => {
   await show(item(dangerous, {}, 'studio'))
+  reviewRisk()
   button('Allow once')!.focus()
   act(() =>
     useHostsStore.setState(({ status }) => {
@@ -725,7 +765,7 @@ it('remote goes offline while open', async () => {
 
 it('settled elsewhere advances to different entry with pause', async () => {
   const a = item({ requestId: 'a1' }, { id: 'e1' })
-  const b = item({ ...dangerous, requestId: 'b1' }, { id: 'e2' })
+  const b = item({ requestId: 'b1' }, { id: 'e2' })
   const { rerender } = render(card(a, b))
   await settle()
   rerender(card(b))
@@ -756,36 +796,7 @@ it('scope rule details never authorize here', async () => {
     }),
   )
   expect(button('Always allow')).toBeUndefined()
-  expect(button('View in session')).toBeDefined()
-})
-
-it('deferral hides a request in the bar but keeps it in the badge', async () => {
-  useTasksStore.setState({ summaries: {} })
-  useInboxUiStore.setState({ requestCardOpen: false })
-  const ask = item()
-  useSessionsStore.setState({
-    byId: { waiting: { ...ask.summary, permissionCount: 1, directPermissionCount: 1 } },
-  })
-  useInboxRequestsStore.getState().setBucket('waiting', {
-    signature: 'old',
-    entries: [ask.entry],
-    askedAt: {},
-    suggestions: [],
-    loaded: true,
-    error: null,
-  })
-  const { container } = render(
-    <TooltipProvider>
-      <Count />
-      <RequestBar />
-    </TooltipProvider>,
-  )
-  await settle()
-  expect(container.querySelector('.k-ib-bar')).not.toBeNull()
-  act(() => useOverviewUiStore.getState().deferBlocking(ask.key, Date.now() + 60000))
-  await settle()
-  expect(container.querySelector('.k-ib-bar')).toBeNull()
-  expect(container.querySelector('output')?.textContent).toBe('1')
+  expect(button('Open session')).toBeDefined()
 })
 
 it('a new request during the last receipt must not consume Mod Enter', async () => {
@@ -837,8 +848,8 @@ it('the bar itself refuses a second key on automatic advance', async () => {
 
 it('respects recently refreshed in-place same-entry permission through the store', async () => {
   const old = item({ requestId: 'old' }, { rawInput: 'echo original' })
-  await show(old)
-  const next = item({ requestId: 'new', risk: 'risky' }, { rawInput: 'echo new' })
+  const { rerender } = await show(old)
+  const next = item({ requestId: 'new' }, { rawInput: 'echo new' })
   act(() =>
     useThreadsStore.setState({
       replicas: {
@@ -853,6 +864,9 @@ it('respects recently refreshed in-place same-entry permission through the store
       } as never,
     }),
   )
+  expect(button('Allow once')).toBeUndefined()
+  expect(button('Open session')).toBeDefined()
+  rerender(card(next))
   expect(text()).toContain('echo new')
   fireEvent.click(button('Allow once')!, { detail: 1 })
   expect(ids()).toEqual([])
@@ -868,13 +882,13 @@ it('routes automatic escalations to the session', async () => {
     }),
   )
   expect(button('Allow once')).toBeUndefined()
-  expect(button('View in session')).toBeDefined()
+  expect(button('Open session')).toBeDefined()
 })
 
 it('does not offer even a generic persistent grant', async () => {
   await show(item({ options: [deny, once, always] }))
   expect(button('Always allow')).toBeUndefined()
-  expect(button('View in session')).toBeDefined()
+  expect(button('Open session')).toBeDefined()
 })
 
 it('an online host with a kept page must wait for a current snapshot', async () => {
@@ -892,7 +906,7 @@ it('an online host with a kept page must wait for a current snapshot', async () 
       },
     } as never,
   })
-  await show(ask)
+  const { rerender } = await show(ask)
   expect(button('Allow once')).toBeUndefined()
   sendKey(dialog())
   expect(ids()).toEqual([])
@@ -907,6 +921,8 @@ it('an online host with a kept page must wait for a current snapshot', async () 
       } as never,
     }),
   )
+  expect(button('Allow once')).toBeUndefined()
+  rerender(card(updated))
   expect(text()).toContain('echo current')
   expect(button('Allow once')).toBeDefined()
   fireEvent.click(button('Allow once')!, { detail: 1 })
@@ -920,7 +936,7 @@ it('60 summaries, two hosts: no bar commits for unrelated replica changes', asyn
       return [
         id,
         {
-          ...item().summary,
+          ...useSessionsStore.getState().byId[i < 2 ? 'waiting' : 'running']!,
           id,
           permissionCount: i < 2 ? 1 : 0,
           directPermissionCount: i < 2 ? 1 : 0,
@@ -985,6 +1001,7 @@ it.each(['dialog', 'menu', 'listbox', 'alertdialog'])(
   'ignores shortcuts behind a %s',
   async (role) => {
     await show(item(dangerous))
+    reviewRisk()
     const overlay = document.createElement('div')
     overlay.setAttribute('role', role)
     document.body.append(overlay)
@@ -1017,6 +1034,7 @@ it('leaves focus in the overlying menu on a request change', async () => {
 
 it('ignores shortcuts when the window loses focus', async () => {
   await show(item(dangerous))
+  reviewRisk()
   vi.mocked(document.hasFocus).mockReturnValue(false)
   sendKey(dialog())
   expect(ids()).toEqual([])
@@ -1024,6 +1042,7 @@ it('ignores shortcuts when the window loses focus', async () => {
 
 it('allows a deliberate shortcut from a protected button', async () => {
   await show(item(dangerous))
+  reviewRisk()
   const grant = button('Allow once')!
   grant.focus()
   sendKey(grant)
@@ -1060,7 +1079,7 @@ it.each([
 ])('routes a qualified once option to the session %#', async (extra) => {
   await show(item({ options: [{ ...once, ...extra }, deny] }))
   expect(button('Allow once')).toBeUndefined()
-  expect(button('View in session')).toBeDefined()
+  expect(button('Open session')).toBeDefined()
 })
 
 it('puts the remote computer before a long project and exposes both in the tooltip', async () => {
@@ -1081,32 +1100,38 @@ it.each(['channel', 'webhook', 'routine'] as const)(
       summary: { ...ask.summary, bot: { botId: 'bot', role: 'work', sourceKind } },
     })
     expect(button('Allow once')).toBeUndefined()
-    expect(button('View in session')).toBeDefined()
+    expect(button('Open session')).toBeDefined()
   },
 )
 
-it('does not submit if the request changes before React commits', async () => {
-  const ask = item()
-  await show(ask)
-  const next = item({ requestId: 'replacement' })
-  const allow = button('Allow once')!
-  act(() => {
-    useThreadsStore.setState({
-      replicas: {
-        waiting: {
-          status: 'ready',
-          state: {
-            order: ['ask'],
-            byId: { ask: next.entry },
-            session: next.summary,
+it.each(['identity', 'command'])(
+  'does not submit if the %s changes before React commits',
+  async (change) => {
+    const ask = item()
+    await show(ask)
+    const next =
+      change === 'identity'
+        ? item({ requestId: 'replacement' })
+        : item({}, { rawInput: 'echo changed' })
+    const allow = button('Allow once')!
+    act(() => {
+      useThreadsStore.setState({
+        replicas: {
+          waiting: {
+            status: 'ready',
+            state: {
+              order: ['ask'],
+              byId: { ask: next.entry },
+              session: next.summary,
+            },
           },
-        },
-      } as never,
+        } as never,
+      })
+      fireEvent.click(allow)
     })
-    fireEvent.click(allow)
-  })
-  expect(ids()).toEqual([])
-})
+    expect(ids()).toEqual([])
+  },
+)
 
 it('detects a channel chat even when the session source says main', async () => {
   const ask = item(dangerous)
@@ -1139,7 +1164,7 @@ it('detects a channel chat even when the session source says main', async () => 
     },
   })
   expect(button('Allow once')).toBeUndefined()
-  expect(button('View in session')).toBeDefined()
+  expect(button('Open session')).toBeDefined()
 })
 
 it.each(['unknown', 'webhook'] as const)(
@@ -1159,6 +1184,6 @@ it.each(['unknown', 'webhook'] as const)(
             },
     })
     expect(button('Allow once')).toBeUndefined()
-    expect(button('View in session')).toBeDefined()
+    expect(button('Open session')).toBeDefined()
   },
 )

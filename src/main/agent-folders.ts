@@ -48,6 +48,8 @@ export interface AgentFoldersOptions {
   beforeRemove?: (agentId: AgentId) => Promise<void>
   /** Releases any removal hold when trashing fails so the still-registered agent remains usable. */
   onRemoveFailed?: (agentId: AgentId) => Promise<void>
+  /** Overrides permanent recursive deletion (`fs.rm`) for testing fallback behavior. */
+  permanentDelete?: (folder: string) => Promise<void>
   /** Platform override for testing Windows retry behavior. */
   platform?: NodeJS.Platform
   /** Retry delays in milliseconds for Windows handle-release retries. */
@@ -102,6 +104,8 @@ export class AgentFolders {
    * existing ones an agent may be given.
    */
   private readonly picked = new Set<string>()
+  /** Concurrent removals of the same agent share one hold in the agent host. */
+  private readonly removals = new Map<AgentId, number>()
 
   constructor(
     private readonly settings: SettingsStore,
@@ -262,14 +266,18 @@ export class AgentFolders {
     this.settings.renameAgent(agentId, agentName(name))
   }
 
-  private async trashFolder(agentId: AgentId, folder: string): Promise<void> {
+  private async deleteFolder(agentId: AgentId, folder: string, permanent: boolean): Promise<void> {
     const platform = this.options.platform ?? process.platform
     const retryDelays =
       platform === 'win32' ? (this.options.trashRetryDelaysMs ?? WINDOWS_TRASH_RETRY_DELAYS_MS) : []
+    const removeFn = permanent
+      ? (this.options.permanentDelete ?? ((target) => rm(target, { recursive: true, force: true })))
+      : this.trash
+    const actionLabel = permanent ? 'permanent folder removal' : 'folder removal'
     let lastError: unknown
     for (let attempt = 0; attempt <= retryDelays.length; attempt++) {
       try {
-        await this.trash(folder)
+        await removeFn(folder)
         return
       } catch (error) {
         lastError = error
@@ -277,65 +285,73 @@ export class AgentFolders {
         if (attempt >= retryDelays.length) break
         const delay = retryDelays[attempt]!
         this.log(
-          `Retrying folder removal for ${agentId} (${folder}) in ${delay} ms after attempt ${attempt + 1} failed: ${describeDeleteError(error)}`,
+          `Retrying ${actionLabel} for ${agentId} (${folder}) in ${delay} ms after attempt ${attempt + 1} failed: ${describeDeleteError(error)}`,
         )
         await waitMs(delay)
         if (await isMissing(folder)) return
       }
     }
     const detail = describeDeleteError(lastError)
-    this.log(`Could not delete managed folder for ${agentId} (${folder}): ${detail}`)
-    throw new Error(`Could not delete folder ${folder}: ${detail}`, { cause: lastError })
+    const verb = permanent ? 'permanently delete' : 'delete'
+    this.log(`Could not ${verb} managed folder for ${agentId} (${folder}): ${detail}`)
+    throw new Error(`Could not ${verb} folder ${folder}: ${detail}`, { cause: lastError })
   }
 
   /**
-   * Removes an added agent. Its folder moves to the trash only when Kettu made it and the user
+   * Removes an added agent. Its folder is removed (moved to Trash by default, or permanently
+   * deleted with `fs.rm` when `options.permanent` is true) only when Kettu made it and the user
    * chose so; a folder the user picked stays as it is.
    *
-   * Stops active processes and cancels in-flight refreshes before trashing, and runs trashing
-   * before unregistering from settings so a failed trash leaves the agent registered and retryable
-   * instead of stranding its managed folder on disk.
+   * Stops active processes and cancels in-flight refreshes before removing the folder, and runs
+   * folder removal before unregistering from settings so a failed deletion leaves the agent
+   * registered and retryable instead of stranding its managed folder on disk.
    */
-  async remove(agentId: unknown, trash: unknown): Promise<void> {
+  async remove(agentId: unknown, trash: unknown, options?: unknown): Promise<void> {
     if (!isAgentId(agentId)) throw new SettingsError(`Unknown agent "${String(agentId)}"`)
     if (typeof trash !== 'boolean') throw new SettingsError('"trash" must be a boolean')
+    let permanent = false
+    if (options !== undefined && options !== null) {
+      if (typeof options !== 'object' || Array.isArray(options)) {
+        throw new SettingsError('Remove agent options must be an object')
+      }
+      const rawPermanent = (options as Record<string, unknown>).permanent
+      if (rawPermanent !== undefined && typeof rawPermanent !== 'boolean') {
+        throw new SettingsError('"permanent" must be a boolean')
+      }
+      permanent = rawPermanent === true
+    }
     const agent = this.settings.get().addedAgents.find((candidate) => candidate.id === agentId)
     if (!agent && !isHarnessId(agentId)) throw new SettingsError(`No added agent "${agentId}"`)
-    if (trash && agent?.created && this.inRoot(agent.configDir)) {
-      let prepared = false
+    if (!trash || !agent?.created || !this.inRoot(agent.configDir)) {
+      this.settings.removeAgent(agentId)
+      return
+    }
+    const registered = (): boolean =>
+      this.settings.get().addedAgents.some((candidate) => candidate.id === agentId)
+    try {
+      // A timeout can mean the host took the hold but is still stopping the agent.
       if (this.options.beforeRemove) {
+        this.removals.set(agentId, (this.removals.get(agentId) ?? 0) + 1)
         try {
           await this.options.beforeRemove(agent.id)
-          prepared = true
         } catch (error) {
           this.log(
             `Could not stop active processes or refreshes for ${agent.id} before deleting ${agent.configDir}: ${describeDeleteError(error)}`,
           )
         }
       }
-      const releaseHold = async (): Promise<void> => {
-        if (!prepared || !this.options.onRemoveFailed) return
-        await this.options.onRemoveFailed(agent.id).catch((releaseError) => {
-          this.log(
-            `Could not release removal hold for ${agent.id}: ${describeDeleteError(releaseError)}`,
-          )
-        })
-      }
       if (!(await isMissing(agent.configDir))) {
         let detachedSharedAgyConfig = false
         if (harnessOf(agent.id) === 'antigravity') {
-          // Always unlink a shared `~/.gemini/config` symlink/junction before trashing the folder.
+          // Always unlink a shared `~/.gemini/config` symlink/junction before deleting the folder.
           try {
             detachedSharedAgyConfig = await detachSharedAgyConfig(agent.configDir)
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-              await releaseHold()
-              throw error
-            }
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
           }
         }
         try {
-          await this.trashFolder(agent.id, agent.configDir)
+          await this.deleteFolder(agent.id, agent.configDir, permanent)
         } catch (error) {
           if (detachedSharedAgyConfig && agent.sharedConfig) {
             await ensureSharedAgyConfig(agent.configDir, { homeDir: this.homeDir }).catch(
@@ -346,13 +362,23 @@ export class AgentFolders {
               },
             )
           }
-          await releaseHold()
           throw error
         }
       }
-      if (!this.settings.get().addedAgents.some((candidate) => candidate.id === agentId)) return
+      if (registered()) this.settings.removeAgent(agentId)
+    } finally {
+      const pending = this.removals.get(agentId)
+      if (pending === 1) {
+        this.removals.delete(agentId)
+        if (this.options.onRemoveFailed && registered()) {
+          await this.options.onRemoveFailed(agentId).catch((error) => {
+            this.log(`Could not release removal hold for ${agentId}: ${describeDeleteError(error)}`)
+          })
+        }
+      } else if (pending) {
+        this.removals.set(agentId, pending - 1)
+      }
     }
-    this.settings.removeAgent(agentId)
   }
 
   private inRoot(folder: string): boolean {

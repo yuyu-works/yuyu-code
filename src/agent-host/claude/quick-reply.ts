@@ -3,7 +3,8 @@
 // entry.
 
 import type { ChildProcess } from 'node:child_process'
-import type { PromptBlock, PromptOptions } from '../connection'
+import type { UserContent } from '@shared/thread'
+import type { PromptBlock, PromptOptions, RequeuedMessage } from '../connection'
 import { toLf, type MapperContext, type MapperOutput } from '../session-updates'
 import {
   canMoveForegroundCalls,
@@ -14,9 +15,8 @@ import {
   withdrawMovingSteers,
   type ForegroundSteerState,
 } from './foreground-steer'
-import { resumeTurnActivity, type ResumableTurn } from './round-resume'
 import type { CommandLifecycleMessage, Query, SystemMessage } from './sdk'
-import { followSteer, steersRead } from './unread-steers'
+import { followSteer, steersRead, steerUnread, turnSettled } from './unread-steers'
 
 export {
   createForegroundSteerState,
@@ -27,7 +27,10 @@ export {
 
 export interface HeldQuickReply {
   prompt: readonly PromptBlock[]
+  requeueContent?: readonly UserContent[]
   promoting?: boolean
+  /** Set when the turn settled normally while `cancelAsyncMessage` was in flight. */
+  settledWhilePromoting?: boolean
 }
 
 export interface QuickReplySession {
@@ -68,9 +71,28 @@ export function canSteer(
 
 export function resetSteerState(
   session: Pick<QuickReplySession, 'quickReplies' | 'foregroundSteer'>,
+  keepWithdrawals = false,
 ): void {
   session.quickReplies.clear()
-  resetForegroundSteer(session.foregroundSteer)
+  resetForegroundSteer(session.foregroundSteer, keepWithdrawals)
+}
+
+/**
+ * Settles unread steers when a turn ends while deferring any quick-reply steer currently awaiting
+ * `cancelAsyncMessage` so promotion can still distinguish a cancelled message from a read one.
+ */
+export function settleTurnSteers(
+  session: Pick<QuickReplySession, 'quickReplies' | 'foregroundSteer'>,
+  turn: { cancelled: boolean; pendingSteers: Set<string> },
+): void {
+  const promoting = new Set<string>()
+  for (const [uuid, held] of session.quickReplies) {
+    if (!held.promoting) continue
+    promoting.add(uuid)
+    if (!turn.cancelled) held.settledWhilePromoting = true
+  }
+  resetSteerState(session, !turn.cancelled)
+  turnSettled(session, turn, promoting)
 }
 
 export function cancelSteerState(
@@ -88,12 +110,39 @@ export function collectCapabilities(raw: unknown, target = new Set<string>()): S
   return target
 }
 
+/** Replaces the withdrawn uuid only on the turn that originally sent it. */
+function trackForegroundSteer(
+  session: QuickReplySession,
+  uuid: string,
+  send: () => string,
+  restore: () => void,
+): void {
+  const { turn, query } = session
+  session.foregroundSteer.moving.set(uuid, {
+    queued: false,
+    sendNow() {
+      if (!turn || turn.cancelled || session.query !== query) return
+      // A normal finish can beat the withdrawal. Return the message to the paused queue.
+      if (session.turn === turn && turn.pendingSteers.delete(uuid) && canSteer(false, session)) {
+        try {
+          turn.pendingSteers.add(send())
+          return
+        } catch {
+          // The input closed after Claude Code gave the original back.
+        }
+      }
+      restore()
+    },
+  })
+}
+
 /** Dispatches a steer using `quick_reply_v1` or foreground-task backgrounding when applicable. */
 export function dispatchSteer(
   session: QuickReplySession & { capabilities: Set<string> },
   prompt: readonly PromptBlock[],
   options: PromptOptions | undefined,
   send: (at: 'now' | 'next', opts?: { quickReply?: true }) => string,
+  requeue?: (item: RequeuedMessage) => void,
 ): void {
   const useQuickReply = options?.quickReply === true && session.capabilities.has('quick_reply_v1')
   const moveForeground =
@@ -104,10 +153,18 @@ export function dispatchSteer(
     ? send('next', { quickReply: true })
     : send(options?.betweenSteps || moveForeground ? 'next' : 'now')
   if (useQuickReply) {
-    session.quickReplies.set(uuid, { prompt })
+    session.quickReplies.set(uuid, {
+      prompt,
+      ...(options?.requeueContent ? { requeueContent: options.requeueContent } : {}),
+    })
     options.onQuickReplySent?.(uuid)
   } else if (moveForeground) {
-    session.foregroundSteer.moving.set(uuid, false)
+    trackForegroundSteer(
+      session,
+      uuid,
+      () => send('now'),
+      () => requeue?.(toRequeuedMessage({ prompt, requeueContent: options?.requeueContent })),
+    )
   }
   session.turn!.pendingSteers.add(
     followSteer(session, uuid, useQuickReply || options?.betweenSteps ? options : undefined),
@@ -126,7 +183,6 @@ export function markSteersRead(
 /** Handles `command_lifecycle` updates for unread steers and quick-reply records. */
 export function handleCommandLifecycle(
   session: Pick<QuickReplySession, 'quickReplies'>,
-  turn: ResumableTurn | null,
   lifecycle: CommandLifecycleMessage,
 ): void {
   const commandUuid =
@@ -140,45 +196,87 @@ export function handleCommandLifecycle(
     session.quickReplies.delete(commandUuid)
   }
   if (lifecycle.state === 'started' || lifecycle.state === 'completed') {
+    // A receipt can arrive after idle without any further output. Keep the turn's idle timer.
     steersRead(session, [commandUuid])
-    if (
-      turn &&
-      turn.pendingSteers.has(commandUuid) &&
-      (turn.awaitingSteer || turn.resultSettling)
-    ) {
-      resumeTurnActivity(turn, true)
+  }
+}
+
+function toRequeuedMessage(held: HeldQuickReply): RequeuedMessage {
+  const text = held.prompt
+    .flatMap((block) => (block.type === 'text' ? [block.text] : []))
+    .join('\n')
+  const images = held.prompt.filter(
+    (block): block is Extract<PromptBlock, { type: 'image' }> => block.type === 'image',
+  )
+  if (held.requeueContent && held.requeueContent.length > 0) {
+    return {
+      text,
+      ...(images.length > 0 ? { images } : {}),
+      content: held.requeueContent,
     }
   }
+  if (images.length > 0) return { text, images }
+  return text
 }
 
 /**
  * Cancels an unread `priority: 'next'` quick-reply steer and re-sends it as an immediate steer
  * (using `priority: 'next'` + backgrounding when movable foreground tasks are running, else `'now'`).
  * Returns `{ interrupted: false }` when the message was already read or the turn is no longer live.
+ * If cancellation succeeds after steering is no longer possible, the message is marked unread and
+ * returned via `requeue` instead of being silently dropped.
  */
 export async function promoteQuickReply(
   done: () => boolean,
   session: QuickReplySession | undefined,
   messageRef: string,
   send: (prompt: readonly PromptBlock[], at: 'now' | 'next') => string,
+  requeue?: (item: RequeuedMessage) => void,
 ): Promise<{ interrupted: boolean; ref?: string }> {
   if (!canSteer(done(), session)) return { interrupted: false }
-  const held = session.quickReplies.get(messageRef)
+  const active: QuickReplySession = session
+  const held = active.quickReplies.get(messageRef)
   if (!held || held.promoting) return { interrupted: false }
   held.promoting = true
   let cancelled: boolean
   try {
-    cancelled = (await session.query?.cancelAsyncMessage?.(messageRef)) ?? false
+    cancelled = (await active.query?.cancelAsyncMessage?.(messageRef)) ?? false
   } catch {
     cancelled = false
   }
-  markSteersRead(session, [messageRef])
-  if (!cancelled || !canSteer(done(), session)) return { interrupted: false }
-  session.turn!.pendingSteers.delete(messageRef)
-  const moveForeground = canMoveForegroundCalls(session.foregroundSteer, session.query)
-  const nextUuid = send(held.prompt, moveForeground ? 'next' : 'now')
-  if (moveForeground) session.foregroundSteer.moving.set(nextUuid, false)
-  session.turn!.pendingSteers.add(nextUuid)
+  if (!cancelled) {
+    held.promoting = false
+    if (held.settledWhilePromoting) steersRead(active, [messageRef])
+    return { interrupted: false }
+  }
+  if (!canSteer(done(), active as QuickReplySession | undefined)) {
+    active.quickReplies.delete(messageRef)
+    active.turn?.pendingSteers.delete(messageRef)
+    steerUnread(active, messageRef)
+    requeue?.(toRequeuedMessage(held))
+    return { interrupted: false }
+  }
+  active.turn!.pendingSteers.delete(messageRef)
+  const moveForeground = canMoveForegroundCalls(active.foregroundSteer, active.query)
+  let nextUuid: string
+  try {
+    nextUuid = send(held.prompt, moveForeground ? 'next' : 'now')
+  } catch (error) {
+    active.quickReplies.delete(messageRef)
+    steerUnread(active, messageRef)
+    requeue?.(toRequeuedMessage(held))
+    throw error
+  }
+  if (moveForeground) {
+    trackForegroundSteer(
+      active,
+      nextUuid,
+      () => send(held.prompt, 'now'),
+      () => requeue?.(toRequeuedMessage(held)),
+    )
+  }
+  active.turn!.pendingSteers.add(nextUuid)
+  markSteersRead(active, [messageRef])
   return { interrupted: true, ref: nextUuid }
 }
 

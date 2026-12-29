@@ -2,6 +2,7 @@
 
 import type {
   ComputerToolErrorCode,
+  ComputerToolErrorReason,
   RemoteComputerCallResult,
   RemoteComputerHoldSnapshot,
 } from '@shared/computer-use'
@@ -31,25 +32,58 @@ export function agentSessionKey(deviceId: string, sourceSessionId: string): stri
   return `${deviceId}:${sourceSessionId}`
 }
 
+export interface AgentTurn {
+  id?: string
+  instance?: string
+  sequence: number
+  retired: ReadonlySet<string>
+  stopped?: boolean
+}
+
+/** Match the host's router sequence, including restarts and peers without turn IDs. */
+export function nextAgentTurn(prior: AgentTurn | undefined, id?: string): AgentTurn | null {
+  if (!id) return prior ?? { sequence: 0, retired: new Set<string>() }
+  if (prior?.id === id) return prior.stopped ? null : prior
+  const match = /^(.+):(\d+)$/.exec(id)
+  const instance = match?.[1] ?? id
+  const sequence = Number(match?.[2] ?? 0)
+  const retired = prior?.retired ?? new Set<string>()
+  if (retired.has(instance) || (prior?.instance === instance && sequence <= prior.sequence)) {
+    return null
+  }
+  return {
+    id,
+    instance,
+    sequence,
+    retired:
+      prior?.instance && prior.instance !== instance
+        ? new Set([...retired, prior.instance])
+        : retired,
+  }
+}
+
 export function agentFailure(
   code: ComputerToolErrorCode,
   message: string,
   hold: RemoteComputerHoldSnapshot | null = null,
+  reason?: ComputerToolErrorReason,
 ): RemoteComputerCallResult {
   return {
     content: [{ type: 'text', text: message }],
-    structuredContent: { code, message },
+    structuredContent: { code, message, ...(reason ? { reason } : {}) },
     isError: true,
     hold,
   }
 }
 
-export function agentStoppedFailure(): RemoteComputerCallResult {
-  return agentFailure(
-    'stopped',
-    'The user stopped computer use for this turn. Wait for their next message before using the ' +
-      'computer again.',
-  )
+export function agentStoppedFailure(hostLabel?: string): RemoteComputerCallResult {
+  const message = hostLabel
+    ? `Computer use on “${hostLabel}” was stopped by the user for this turn (user stop, not a ` +
+      'pairing permission limit or offline host). Wait for their next message before using ' +
+      `“${hostLabel}” again.`
+    : 'Computer use was stopped by the user for this turn (user stop, not a settings or ' +
+      'permission limit). Wait for their next message before using the computer again.'
+  return agentFailure('stopped', message, null, 'user_stopped')
 }
 
 export function asRecord(params: unknown): Record<string, unknown> {

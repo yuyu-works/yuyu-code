@@ -2,8 +2,15 @@
 
 import { nextRuns } from '@shared/schedule'
 import {
+  keepsFewerRuns,
+  keptRunFields,
+  keptRunsAsked,
+  keptRunsOf,
   ROUTINE_NAME_CHARS,
   ROUTINE_NAME_FROM_PROMPT,
+  type KeptRunFields,
+  type KeptRuns,
+  type KeptRunSessions,
   type Routine,
   type RoutineRun,
   type RoutineView,
@@ -68,4 +75,38 @@ export function routineName(name: string, prompt: string): string {
 
 export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
+}
+
+/** The routine with another choice of kept runs, made where the fields were those of `before`. */
+export function withKeptRuns(
+  routine: Routine,
+  kept: KeptRuns,
+  before: KeptRunFields = routine,
+): Routine {
+  const next: Routine & { waitingKeptRunSessions?: KeptRunSessions } = { ...routine }
+  delete next.keepAllRunSessions
+  delete next.syncedKeptRunSessions
+  delete next.waitingKeptRunSessions
+  return { ...next, ...keptRunFields(kept, before) }
+}
+
+/** The routine as the other computers go by it: with the number the user is still asked about. */
+export function asSynced(routine: Routine): Routine {
+  const waiting = routine.syncedKeptRunSessions
+  return waiting === undefined ? routine : withKeptRuns(routine, waiting)
+}
+
+/** The routine after another computer's choice, of which fewer runs wait for the user to agree. */
+export function withSyncedKeptRuns(
+  routine: Routine,
+  asked: KeptRunFields,
+  hasSessions: boolean,
+): Routine {
+  const kept = keptRunsAsked(asSynced(routine), asked)
+  if (kept === null) return routine
+  if (hasSessions && kept !== 'all' && keepsFewerRuns(kept, keptRunsOf(routine))) {
+    return { ...routine, syncedKeptRunSessions: kept }
+  }
+  // In the fields it came in, or the computers would send each other their own way to say it.
+  return withKeptRuns(routine, kept, asked)
 }

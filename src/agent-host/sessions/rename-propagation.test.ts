@@ -460,8 +460,15 @@ describe('session rename propagation across Bot requests, Bot chats, and workflo
     expect(sessions.summary(created.id).task?.titleLocked).toBe(true)
     expect(stepRenames.at(-1)).toEqual({ sessionId: created.id, title: 'Deep dive findings' })
 
-    // Locked task title rejects another non-ownSession agent rename, while ownSession rename updates it.
+    // yuyu: A tool title locks out automatic suggestions, but only a user title blocks the tool.
+    expect(sessions.renameByAgent(created.id, 'Updated findings')).toBe(true)
+    expect(sessions.summary(created.id).task?.generatedTitle).toBe('Updated findings')
+    expect(stepRenames.at(-1)).toEqual({ sessionId: created.id, title: 'Updated findings' })
+
+    sessions.rename(created.id, 'User title')
     expect(sessions.renameByAgent(created.id, 'Should not overwrite')).toBe(false)
+    expect(sessions.summary(created.id).title).toBe('User title')
+    expect(stepRenames.at(-1)).toEqual({ sessionId: created.id, title: 'User title' })
     expect(sessions.renameByAgent(created.id, 'Self updated step', { ownSession: true })).toBe(true)
     expect(sessions.summary(created.id).title).toBe('Self updated step')
     expect(sessions.summary(created.id).task?.generatedTitle).toBe('Self updated step')

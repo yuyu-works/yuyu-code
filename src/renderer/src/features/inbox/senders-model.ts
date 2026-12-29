@@ -6,6 +6,7 @@
 // `useNow` thrashing.
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   agentInboxSenderKey,
   isArchivedInboxItem,
@@ -19,6 +20,7 @@ import {
   resolveSenderDisplayState,
   type InboxGroupId,
   type InboxVisualKind,
+  visualKindOfInboxItem,
 } from '@shared/inbox-groups'
 import type { RoutineView } from '@shared/routines'
 import { rawSessionId } from '@shared/session-keys'
@@ -37,13 +39,14 @@ import {
   sessionKeyForHost,
 } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { localizeAutoFailedInboxTitle } from '@renderer/lib/turn-failure'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { useInboxUiStore, type OptimisticInboxCommit } from './inbox-store'
+import { useInboxUiStore, type InboxMessageTarget, type OptimisticInboxCommit } from './inbox-store'
 
 export interface InboxSenderRow {
   /** Stable key across hosts: `<hostKey>:<kind>:<rawId>`. */
@@ -54,6 +57,8 @@ export interface InboxSenderRow {
   name: string
   /** Secondary context (project name, "routine", etc.) without computer name. */
   placeLabel: string | null
+  /** Associated project path for filtering (null for scratch / project-less items). */
+  projectPath: string | null
   /** Agent mark to draw when not a Bot. */
   agentId: AgentId | null
   /** Qualified Bot id in `useBotsStore` when `sender.kind === 'bot'`. */
@@ -185,6 +190,19 @@ function isMutedSender(
   return list.some((entry) => sameAgentInboxSender(entry, sender))
 }
 
+/**
+ * Effective archived state of an Inbox item's linked session: live `SessionSummary.archivedAt`
+ * wins whenever present locally; falls back to the item's `sessionArchived` snapshot for lazy
+ * archived hosts.
+ */
+export function isInboxItemSessionArchived(
+  session: SessionSummary | null | undefined,
+  item: Pick<AgentInboxItem, 'sessionArchived'> | null | undefined,
+): boolean {
+  if (session) return session.archivedAt != null
+  return item?.sessionArchived === true
+}
+
 function isItemVisibleInInbox(
   item: AgentInboxItem,
   sessionsById: Readonly<Record<string, SessionSummary>>,
@@ -193,7 +211,7 @@ function isItemVisibleInInbox(
   // Only genuinely archived items stay hidden; "Handled in session" / "Superseded" remain visible.
   if (isArchivedInboxItem(item)) return false
   const session = sessionsById[item.sessionId]
-  if (session?.archivedAt != null) return false
+  if (session?.archivedAt != null && item.autoArchiveSummary !== true) return false
   const taskId = item.taskId ?? session?.task?.taskId
   if (taskId && tasksById[taskId]?.archivedAt != null) return false
   return true
@@ -306,6 +324,7 @@ function applyOptimisticCommits(
 }
 
 export interface BuildInboxSendersInput {
+  pendingMessage?: InboxMessageTarget | null
   byId: Readonly<Record<string, AgentInboxItem>>
   hosts: Readonly<Record<string, string | null>>
   mutedByHost?: Readonly<Record<string, AgentInboxSender[]>>
@@ -396,7 +415,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
     if (!isPendingBotWorktreeDelivery(req)) continue
     const bot = botsById[req.botId]
     if (!bot) continue
-    const hostId = botHost(req.botId) ?? req.targetHostId ?? null
+    const hostId = botHost(req.botId)
     const sender: AgentInboxSender = { kind: 'bot', id: rawBotId(bot.id) }
     const key = inboxSenderHostKey(hostId, sender)
     const list = pendingDeliveriesByBotKey.get(key) ?? []
@@ -422,12 +441,26 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
     const pendingDeliveries = pendingDeliveriesByBotKey.get(key) ?? []
 
     const qualifiedBotId = hostId ? botKey(hostId, sender.id) : sender.id
-    const botKeyId =
+    const explicitItemBotId =
       sender.kind === 'bot'
         ? items[0]?.botId && botsById[items[0].botId]
           ? items[0].botId
           : qualifiedBotId
-        : null
+        : (items.find((item) => item.botId)?.botId ?? null)
+    const botKeyId =
+      sender.kind === 'bot'
+        ? explicitItemBotId
+        : explicitItemBotId
+          ? botsById[explicitItemBotId]
+            ? explicitItemBotId
+            : hostId && botsById[botKey(hostId, rawBotId(explicitItemBotId))]
+              ? botKey(hostId, rawBotId(explicitItemBotId))
+              : botsById[rawBotId(explicitItemBotId)]
+                ? rawBotId(explicitItemBotId)
+                : (Object.values(botsById).find(
+                    (b) => rawBotId(b.id) === rawBotId(explicitItemBotId),
+                  )?.id ?? null)
+          : null
     const bot = botKeyId ? (botsById[botKeyId] ?? botsById[sender.id] ?? null) : null
     const routineKeyId = sender.kind === 'routine' ? routineKey(hostId, sender.id) : null
     const routine = routineKeyId
@@ -449,8 +482,15 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
       now,
     })
 
-    const latest = display.primary
-    const earlier = display.earlier
+    // A notification may refer to an older message by the same sender. Keep the
+    // sender's badge and group, but derive the reader and its controls from that message.
+    const target = input.pendingMessage
+    const selected =
+      target && target.hostId === hostId
+        ? items.find((item) => item.id === target.itemId && item.sessionId === target.sessionId)
+        : undefined
+    const latest = selected ?? display.primary
+    const earlier = selected ? items.filter((item) => item !== selected) : display.earlier
     const baseGroup: InboxGroupId =
       !display.hasTodo && !display.isUnread && display.laterAt === null && snoozedRem
         ? 'later'
@@ -477,15 +517,20 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
               snoozedRem?.reminder.note ||
               sender.id
 
+    const rawProjectPath =
+      session?.scratch === true
+        ? null
+        : (latest?.projectPath ??
+          session?.projectPath ??
+          task?.projectPath ??
+          routine?.projectPath ??
+          null)
     const placeLabel =
       sender.kind === 'bot'
         ? null
         : sender.kind === 'routine'
           ? 'routine'
-          : projectPlaceOf(
-              latest?.projectPath ?? session?.projectPath ?? task?.projectPath,
-              session?.scratch,
-            )
+          : projectPlaceOf(rawProjectPath ?? undefined, session?.scratch)
 
     const agentId = latest?.agentId ?? session?.agentId ?? bot?.agentId ?? routine?.agentId ?? null
 
@@ -502,6 +547,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
     )
 
     const reminderLeadsHeadline =
+      !selected &&
       dueReminder !== null &&
       (latest === null ||
         latest.status === 'done' ||
@@ -509,7 +555,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
 
     const headline =
       (reminderLeadsHeadline ? dueReminder.note : undefined) ??
-      latest?.title ??
+      (latest && localizeAutoFailedInboxTitle(latest)) ??
       dueReminder?.note ??
       snoozedRem?.reminder.note ??
       pendingDeliveries[0]?.delivery?.summary ??
@@ -531,6 +577,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
       sender,
       name,
       placeLabel,
+      projectPath: rawProjectPath,
       agentId,
       botKeyId,
       bot,
@@ -547,8 +594,10 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
       laterAt,
       headline,
       baseGroup,
-      visualKind: display.visualKind,
-      isSettledTodo: display.isSettledTodo,
+      visualKind: selected
+        ? visualKindOfInboxItem(selected, sender.kind, false)
+        : display.visualKind,
+      isSettledTodo: !selected && display.isSettledTodo,
       activeTodoCount: display.activeTodos.length,
       hasHandOff,
       isUnread,
@@ -565,6 +614,8 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
 // ---------- Shared memoized projection across all subscribers ----------
 
 interface SharedInputs {
+  language: string
+  pendingMessage: InboxMessageTarget | null
   byId: Readonly<Record<string, AgentInboxItem>>
   hosts: Readonly<Record<string, string | null>>
   mutedByHost: Readonly<Record<string, AgentInboxSender[]>> | undefined
@@ -607,6 +658,8 @@ function scheduleDeferWake(nextDeferAt: number | null): void {
 
 function sameSharedInputs(a: SharedInputs, b: SharedInputs): boolean {
   return (
+    a.language === b.language &&
+    a.pendingMessage === b.pendingMessage &&
     a.byId === b.byId &&
     a.hosts === b.hosts &&
     a.mutedByHost === b.mutedByHost &&
@@ -628,6 +681,7 @@ function computeSharedProjection(inputs: SharedInputs): SharedCache {
   }
   const now = Date.now()
   const built = buildInboxSenders({
+    pendingMessage: inputs.pendingMessage,
     byId: inputs.byId,
     hosts: inputs.hosts,
     mutedByHost: inputs.mutedByHost,
@@ -698,7 +752,11 @@ export function useInboxSenders(): {
   const optimisticCommits = useInboxUiStore((s) => s.optimisticCommits)
   const deferTick = useDeferTick()
 
+  const pendingMessage = useInboxUiStore((s) => s.pendingMessage)
+  const { i18n } = useTranslation('overview')
   const projected = computeSharedProjection({
+    language: i18n.language,
+    pendingMessage,
     byId,
     hosts,
     mutedByHost,
@@ -858,7 +916,7 @@ export function computeInboxBadge(input: ComputeInboxBadgeInput): ComputedInboxB
     if (!isPendingBotWorktreeDelivery(req)) continue
     const bot = watchBot(req.botId)
     if (!bot) continue
-    const hostId = botHost(req.botId) ?? req.targetHostId ?? null
+    const hostId = botHost(req.botId)
     const sender: AgentInboxSender = { kind: 'bot', id: rawBotId(bot.id) }
     getBucket(hostId, sender).hasPendingDelivery = true
   }

@@ -166,7 +166,7 @@
     "switch_session_agent": "切换会话智能体",
     "stop_session": "停止会话",
     "request_decision": "请你选方案",
-    "post_inbox": "发送总览评审",
+    "post_inbox": "发送到收件箱",
     "save_card": "做卡片",
     "request_file_access": "请求文件访问权限",
     "set_plan": "更新计划",
@@ -995,10 +995,10 @@
     },
     "decisionUndo": "撤回了上一次选择",
     "inboxAnswer": {
-      "withLabel": "来自总览的回复：{{label}}",
-      "withLabelAndNote": "来自总览的回复：{{label}} — {{note}}",
-      "withNote": "来自总览的回复：{{note}}",
-      "bare": "来自总览的回复"
+      "withLabel": "来自收件箱的回复：{{label}}",
+      "withLabelAndNote": "来自收件箱的回复：{{label}} — {{note}}",
+      "withNote": "来自收件箱的回复：{{note}}",
+      "bare": "来自收件箱的回复"
     },
     "fileAccessReopened": "Kettu 已获得完全磁盘访问权限并重新打开 · 接着刚才的任务",
     "fileAccessAllowed": "已允许读取 {{label}}，接着刚才的任务"
@@ -2015,10 +2015,12 @@
     "agentTurnedOff": "{{agent}} 已停用",
     "openAgent": "打开智能体",
     "botMovedComposer": "这个 Bot 已移到另一台电脑。这段对话留在这里，只能查看。",
-    "archivedComposer": "已归档，只能看",
+    "archivedComposer": "这个会话已归档。",
+    "autoArchivedLine": "总结已发到收件箱，会话已归档",
+    "archivedReplyPlaceholder": "说一句就恢复，接着干…",
     "leftBotChatComposer": "「{{bot}}」已搬到 {{host}}，这个对话只能看，不能接着发。",
     "archivedProjectComposer": "此会话所属的项目（{{project}}）已归档，不能再发消息。",
-    "restore": "取出来",
+    "restore": "恢复",
     "restoreProject": "恢复项目",
     "openAgents": "打开智能体设置",
     "announceApproval": "{{agent}} 需要你的授权",
@@ -2063,6 +2065,12 @@
     "coldCacheDetailNoTokens": "当前上下文较大，届时提示词缓存已过期，将跳过自动继续以避免高额冷缓存重写。可在重置后手动继续，或现在切换智能体、压缩上下文、开启新会话。",
     "coldCacheDetailReset": "当前上下文约 {{tokens}} tokens，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。",
     "coldCacheDetailResetNoTokens": "当前上下文较大，等待期间提示词缓存已过期，已跳过自动继续以避免高额冷缓存重写。现在可手动继续，或切换智能体、压缩上下文、开启新会话。"
+  },
+  "remoteCompat": {
+    "stoppedTurnOnly": "那台电脑的版本较旧，只停这一轮，目标可能还会继续。",
+    "hostTooOld": "那台电脑上的鱼鱼 Code 需要升级到 {{version}} 或更高版本才能使用此功能，请更新后重试。",
+    "hostTooOldNamed": "请将「{{host}}」上的鱼鱼 Code 更新到 {{version}} 或更高版本后再使用此功能。",
+    "hostTooOldNamedVersion": "「{{host}}」当前运行的是鱼鱼 Code {{currentVersion}}，暂不支持此功能。请将「{{host}}」上的鱼鱼 Code 更新到 {{version}} 或更高版本。"
   },
   "continueTurn": {
     "continue": "继续",

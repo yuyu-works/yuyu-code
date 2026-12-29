@@ -152,12 +152,54 @@ interface StepFacts {
   look: StepLook
 }
 
-function factsOf(view: TaskView, stepId: string, away: boolean, locale?: string): StepFacts {
-  const step = view.workflow.steps.find((s) => s.id === stepId)!
-  const summary = view.steps.find((s) => s.id === stepId)!
+function fallbackStepState(
+  view: TaskView,
+  round: RoundView | undefined,
+  waiting: WaitingView | undefined,
+): TaskView['steps'][number]['state'] {
+  const breakerTripped = view.status === 'running' && view.circuitBreaker?.tripped != null
+  if (waiting && (!round || !LIVE.has(round.state))) {
+    if (breakerTripped) return 'needs_you'
+    if (waiting.blocked && waiting.blocked.kind !== 'picking') return 'needs_you'
+    return 'waiting'
+  }
+  if (!round) return 'not_reached'
+  switch (round.state) {
+    case 'queued':
+      return breakerTripped ? 'needs_you' : 'waiting'
+    case 'starting':
+    case 'working':
+    case 'picking':
+      return round.pausedByCircuitBreaker ||
+        round.asking ||
+        round.awaitingUser ||
+        round.question !== undefined
+        ? 'needs_you'
+        : 'running'
+    case 'reviewing':
+    case 'person':
+      return 'needs_you'
+    case 'stuck':
+      return 'error'
+    case 'done':
+      return 'done'
+    case 'stopped':
+      return 'not_reached'
+  }
+}
+
+function factsOf(view: TaskView, stepId: string, away: boolean, locale?: string): StepFacts | null {
+  const step = view.workflow.steps.find((s) => s.id === stepId)
+  if (!step) return null
   const round = latestRound(view, stepId)
   const waiting = view.waiting.find((w) => w.stepId === stepId)
   const live = round && round.state !== 'stopped' ? round : undefined
+  // yuyu: stepLook uses the first round's start time, as the host does even on a retry.
+  const summary = view.steps.find((s) => s.id === stepId) ?? {
+    id: stepId,
+    state: fallbackStepState(view, round, waiting),
+    startedAt: view.rounds.find((r) => r.stepId === stepId)?.startedAt ?? null,
+  }
   return {
     id: stepId,
     name: stepTitle(view.workflow, stepId),
@@ -338,6 +380,7 @@ function Canvas({ view, source, selectedStepId, onSelectStep }: ChartProps) {
     useShallow((s) =>
       view.workflow.steps.map((step) => {
         const facts = factsOf(view, step.id, away)
+        if (!facts) return ''
         const effectiveHost = facts.stepHostId ?? hostId
         const hostProviders = hostProviderStateOf(providersByHost, effectiveHost)?.providers ?? []
         return whoLine(
@@ -733,6 +776,7 @@ function SourcePill({
 const StepNode = memo(function StepNode({ data }: NodeProps) {
   const { view, away, stepId, index, who, selected, onSelect } = data as StepNodeData
   const { i18n } = useTranslation('tasks')
+  const facts = factsOf(view, stepId, away, i18n.language)
   return (
     <>
       <Handle type="target" position={Position.Top} isConnectable={false} className="invisible!" />
@@ -742,14 +786,16 @@ const StepNode = memo(function StepNode({ data }: NodeProps) {
         isConnectable={false}
         className="invisible!"
       />
-      <StepCard
-        view={view}
-        facts={factsOf(view, stepId, away, i18n.language)}
-        index={index}
-        who={who}
-        selected={selected}
-        onSelect={onSelect}
-      />
+      {facts && (
+        <StepCard
+          view={view}
+          facts={facts}
+          index={index}
+          who={who}
+          selected={selected}
+          onSelect={onSelect}
+        />
+      )}
     </>
   )
 })

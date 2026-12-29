@@ -99,7 +99,6 @@ import { offersTerminalFollow } from '@shared/yuyu-builtin'
 import {
   agentColor,
   piPermissionModesEnabled,
-  resolveEffectiveAgentProxy,
   type AddedAgent,
   type HostSettings,
 } from '@shared/settings'
@@ -406,7 +405,6 @@ import {
 } from './agent-manager/program'
 import { movedScriptFolders, ScriptRegions } from './agent-manager/script-install'
 import {
-  sameEffectiveAgentProxy,
   stripZCodeProxyEnv,
   throughGateway,
   claudeWithoutSubscription,
@@ -675,7 +673,7 @@ export class AgentManager {
     return prepareSlotForRemoval(
       {
         cancelAgyLogin: (id) => this.agyLogin.cancel(id),
-        stopProcess: (target) => this.stopProcess(target),
+        stopProcess: (target, stillRemoving) => this.stopProcess(target, stillRemoving),
         cancelAntigravityUsage: (target) => this.usageLimits.cancelAntigravityUsage(target),
       },
       slot,
@@ -1377,6 +1375,11 @@ export class AgentManager {
     return this.redetect()
   }
 
+  /** Recycles idle processes (and defers busy ones) following the OS system proxy after it changes. */
+  systemProxyChanged(): Promise<void> {
+    return this.configWatch.reconcileSystemProxyChange()
+  }
+
   /** Detects every harness again in the environment as it is now. */
   async redetect(): Promise<AgentStatus[]> {
     this.npmConfigs.clear()
@@ -1449,17 +1452,11 @@ export class AgentManager {
     )
     // Recycle idle processes (and defer busy ones) whose effective proxy changed so the next start
     // picks up the new proxy environment without interrupting running turns.
-    const removedOrOff = new Set<AgentId>([...removed, ...turnedOff])
-    const proxyChangedSlots = [...this.slots.values()].filter((slot) => {
-      if (removedOrOff.has(slot.id) || this.isDisabled(slot.id)) return false
-      const beforeProxy = resolveEffectiveAgentProxy(
-        previous.proxy,
-        previous.agentProxies?.[slot.id],
-      )
-      const afterProxy = resolveEffectiveAgentProxy(next.proxy, next.agentProxies?.[slot.id])
-      return !sameEffectiveAgentProxy(beforeProxy, afterProxy)
-    })
-    await Promise.all(proxyChangedSlots.map((slot) => this.configWatch.reconcileProxyRuntime(slot)))
+    await this.configWatch.reconcileSettingsProxyChanges(
+      previous,
+      next,
+      new Set<AgentId>([...removed, ...turnedOff]),
+    )
     // A default agent's folder from before agents could be added can only be cleared, which
     // gives its account, limits and prepared session back to the harness's default folder.
     for (const h of this.harnesses.values()) {
@@ -1566,6 +1563,8 @@ export class AgentManager {
       else if (slot.runtime?.connection.isClosed) await this.clearClosed(slot)
       else if (this.keepsRefusal(agentId) && this.hooks.leaveProcess?.(agentId)) {
         await this.stopProcess(slot)
+      } else if (slot.runtime && this.configWatch.shouldRecycleProxyBeforeReuse(slot)) {
+        await this.configWatch.reconcileProxyRuntime(slot)
       } else if (slot.runtime) return slot.runtime
       else if (slot.starting) return slot.starting
       else if (detected || slot.state === 'failed') {
@@ -1827,6 +1826,8 @@ export class AgentManager {
       }
     }
     await this.deps.env.ready()
+    // A proxy change after this snapshot, even during initialize, belongs to the next start.
+    slot.proxyRestartPending = false
     const baseEnv = this.startEnv(slot)
     const env =
       protocolFor(slot.def, this.deps, slot.protocol) === 'codex-app-server'
@@ -2056,7 +2057,6 @@ export class AgentManager {
           slot.runtime = runtime
           slot.startedAt = Date.now()
           slot.runtimeProgram = program
-          slot.proxyRestartPending = false
           slot.unhealthyRestartPending = false
           if (openCodeStartSnapshot) {
             slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint
@@ -2120,6 +2120,7 @@ export class AgentManager {
             throw new AgentRequestError('closed', 'The agent connection closed')
           }
           void this.usageLimits.readSignInMethod(slot)
+          await this.configWatch.recordStartupInitOptions(slot, runtime)
           diagnostics.event(agentId, 'ready', init.version ?? undefined)
           this.emit(slot)
           if (slot.optionsRefreshPending) {
@@ -5626,11 +5627,8 @@ export class AgentManager {
     await this.stopProcess(slot)
   }
 
-  /**
-   * Stops the agent's process, after a start in progress settles. A quit does not wait for a
-   * start that has launched its process, up to 30 s of `initialize`: it stops that process now.
-   */
-  private async stopProcess(slot: Slot): Promise<void> {
+  /** On quit, stop a launched process immediately even if initialization is still pending. */
+  private async stopProcess(slot: Slot, stillRemoving?: () => boolean): Promise<void> {
     for (const timer of [slot.idleTimer, slot.progressTimer]) {
       if (timer) clearTimeout(timer)
     }
@@ -5639,10 +5637,13 @@ export class AgentManager {
     slot.unhealthyRestartPending = false
     slot.launchAbort?.abort()
     if (slot.stopping) await slot.stopping
+    if (stillRemoving?.() === false) return
     if (slot.starting && !(this.stopped && slot.launched)) await slot.starting.catch(() => {})
+    if (stillRemoving?.() === false) return
     // The hidden session that read the options goes before the agent does. Only its removal is
     // waited for, not a `session/new` still unanswered, whose late answer is removed anyway.
     if (slot.optionsRemoval) await settledWithin(slot.optionsRemoval, REMOVAL_WAIT_MS)
+    if (stillRemoving?.() === false) return
     const launched = slot.launched
     if (!launched) return
     slot.intentionalStop = true
@@ -5930,6 +5931,7 @@ export class AgentManager {
         if (!launched || !slot.runtime) return false
         return this.terminateUnresponsive(slot, launched, reason) !== null
       },
+      networkTrouble: () => this.configWatch.refreshProxyOnNetworkTrouble(slot, generation),
       log: (level, message, data) => diagnostics.log(level, `${slot.name}: ${message}`, data),
       threadHeld: (threadId, codexHome) => {
         const { trees } = this.deps
@@ -6864,7 +6866,7 @@ export class AgentManager {
       if (slot.starting) slot.optionsRefreshPending = true
       return
     }
-    if (!slot.runtime.connection.unpromptedSessions) return
+    if (!this.configWatch.canReadRuntimeOptions(slot.runtime)) return
     if (slot.optionsRun) {
       slot.optionsRefreshPending = true
       return
@@ -6952,8 +6954,9 @@ export class AgentManager {
       }
       const runtime = shouldStart ? await this.ensureReady(agentId) : this.runtime(agentId)
       if (!runtime?.connection.unpromptedSessions) {
-        if (runtime) await freshness.unread?.(ctx, slot, check, 'unsupported', 'background')
-        return null
+        return runtime
+          ? this.configWatch.readInitOrMarkUnread(slot, runtime, folder, check, 'background')
+          : null
       }
       if (check?.list?.stale) await runtime.connection.refreshModels?.()
       const config = await this.readInHiddenSession(slot, runtime, log, folder, {
@@ -7058,7 +7061,7 @@ export class AgentManager {
       return
     }
     if (!runtime.connection.unpromptedSessions) {
-      await freshness.unread?.(ctx, slot, check, 'unsupported', 'first')
+      await this.configWatch.readInitOrMarkUnread(slot, runtime, undefined, check, 'first')
       return
     }
     let read: ConfigOption[] | null
@@ -8678,13 +8681,7 @@ export class AgentManager {
         })
     }
     this.configWatch.forgetOptionsFailures(slot)
-    if (
-      (slot.def.id === 'codebuddy' || slot.def.id === 'devin') &&
-      !slot.optionsRun &&
-      runtime.connection.unpromptedSessions
-    ) {
-      this.scheduleOptionsRefresh(slot)
-    }
+    if (this.configWatch.shouldRefreshAfterSignIn(slot, runtime)) this.scheduleOptionsRefresh(slot)
   }
 
   async submitCodexCallback(

@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -230,6 +230,8 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       agentSocketPath: rawQuotedPath,
       agentPublicKey: pair.public,
     })
+    // Switching authType allocates a new ID and retires the unreferenced old credential + secret.
+    expect(customAgent.id).not.toBe(id)
     expect(secrets.has(id)).toBe(false)
     expect(customAgent.agentProvider).toBe('custom')
     expect(customAgent.agentSocketPath).toBe(expectedPath)
@@ -240,13 +242,14 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
 
     // 切回 1Password 默认模式并清空限定公钥与路径。
     const opAgent = await vault.upsertCredential({
-      id,
+      id: customAgent.id,
       name: '1Password',
       authType: 'ssh_agent',
       agentProvider: '1password',
       agentSocketPath: '',
       agentPublicKey: '',
     })
+    expect(opAgent.id).toBe(customAgent.id)
     expect(opAgent.agentProvider).toBe('1password')
     expect(opAgent.agentSocketPath).toBeUndefined()
     expect(opAgent.agentPublicKey).toBeUndefined()
@@ -254,19 +257,20 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
 
     // 切换到系统代理时忽略显式路径。
     const sysAgent = await vault.upsertCredential({
-      id,
+      id: customAgent.id,
       name: 'System Agent',
       authType: 'ssh_agent',
       agentProvider: 'system',
       agentSocketPath: '/tmp/ignored.sock',
     })
+    expect(sysAgent.id).toBe(customAgent.id)
     expect(sysAgent.agentProvider).toBe('system')
     expect(sysAgent.agentSocketPath).toBeUndefined()
 
     // 从 ssh_agent 切回 managed_key 时若未提供私钥，必须拒绝保存。
     await expect(
       vault.upsertCredential({
-        id,
+        id: customAgent.id,
         name: 'System Agent',
         authType: 'managed_key',
       }),
@@ -783,7 +787,8 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(afterClear.hasPassphrase).toBe(false)
     expect(secrets.has(created.id)).toBe(false)
 
-    // 6. Converting a managed_key credential to key_file without a passphrase drops the old secret.
+    // 6. Converting a managed_key credential to key_file allocates a new ID.
+    // yuyu: Keep local key inspection unchanged, without another file read for a fingerprint.
     const managed = await vault.upsertCredential({
       name: 'managed-to-keyfile',
       authType: 'managed_key',
@@ -799,9 +804,39 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       authType: 'key_file',
       keyFilePath: plainKeyPath,
     })
+    expect(converted.id).not.toBe(managed.id)
     expect(converted.authType).toBe('key_file')
     expect(converted.hasPassphrase).toBe(false)
+    expect(converted.keyFingerprint).toBeUndefined()
     expect(secrets.has(managed.id)).toBe(false)
+
+    // When a server still references the old credential, changing authType allocates a new ID
+    // while leaving the old credential intact until the server rebinds.
+    const boundManaged = await vault.upsertCredential({
+      name: 'bound-managed',
+      authType: 'managed_key',
+      privateKey: encryptedPair.private,
+      passphrase: 'initial-passphrase',
+    })
+    await vault.upsertServer({
+      alias: 'bound-box',
+      host: '10.0.0.50',
+      username: 'ops',
+      tier: 'standard',
+      signIn: 'credential',
+      credentialId: boundManaged.id,
+    })
+    const forkedKeyFile = await vault.upsertCredential({
+      id: boundManaged.id,
+      name: 'bound-now-keyfile',
+      authType: 'key_file',
+      keyFilePath: plainKeyPath,
+    })
+    expect(forkedKeyFile.id).not.toBe(boundManaged.id)
+    expect(vault.snapshot().credentials.find((c) => c.id === boundManaged.id)?.authType).toBe(
+      'managed_key',
+    )
+    expect(secrets.has(boundManaged.id)).toBe(true)
 
     // 7. Read-only secret store: preserving passphrase on rename succeeds without altering secrets
     // on disk, while explicit clear or passphrase rotation fails cleanly with SshSecretsError.
@@ -934,7 +969,112 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
     expect(revived.id).toBe('cred-remote-key')
     expect(revived.name).toBe('Deploy Key Revived')
     expect(vault.snapshot().credentials.some((c) => c.id === 'cred-remote-key')).toBe(true)
+
+    // Incoming synced credential must refuse to overwrite an active host-local credential with
+    // the same ID (#13476).
+    await expect(
+      vault.upsertSyncedCredential({
+        id: localAgent.id,
+        name: 'Conflicting Managed Key',
+        authType: 'managed_key',
+      }),
+    ).rejects.toThrow(/conflicts with local/i)
+    expect(vault.snapshot().credentials.find((c) => c.id === localAgent.id)?.authType).toBe(
+      'ssh_agent',
+    )
   })
+
+  it.each(['managed_key', 'managed_password'] as const)(
+    'tracks missing %s content when the bookmark and metadata arrive first',
+    async (authType) => {
+      const secrets = await SshSecretsStore.load({
+        file: sshSecretsFile(dir),
+        cipher: fakeCipher(),
+        changed: () => {},
+        log: createLogger('ssh-secrets-sync'),
+      })
+      const vault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('ssh-vault-sync'),
+      })
+      const { id } = await vault.upsertSyncedCredential({ id: 'remote', name: 'Deploy', authType })
+      await vault.upsertServer(
+        {
+          alias: 'build',
+          host: 'build.example.test',
+          username: 'deploy',
+          tier: 'standard',
+          signIn: 'credential',
+          credentialId: id,
+        },
+        { hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:test' } },
+      )
+      const bookmark = () => vault.snapshot().servers[0]!
+      expect(bookmark()).toMatchObject({ credentialId: id, missingCredentialSecret: authType })
+
+      // yuyu: The secret can arrive on its own and must match the bound login's type.
+      const key = { privateKey: randomUUID() }
+      const password = { password: randomUUID() }
+      await secrets.set(id, authType === 'managed_key' ? password : key)
+      expect(bookmark().missingCredentialSecret).toBe(authType)
+      const { id: serverId, alias, host, port, username } = bookmark()
+      await vault.applyProbeResults([
+        {
+          serverId,
+          alias,
+          host,
+          port,
+          username,
+          status: 'auth_failed',
+          errorCode: 'no_credential',
+        },
+      ])
+      expect(bookmark().lastCheck?.errorCode).toBe('no_credential')
+      await secrets.set(id, authType === 'managed_key' ? key : password)
+      expect(bookmark().missingCredentialSecret).toBeUndefined()
+      expect(bookmark().lastCheck).toBeUndefined()
+      await secrets.delete(id)
+      expect(bookmark().missingCredentialSecret).toBe(authType)
+      expect(await readFile(sshVaultFile(dir), 'utf8')).not.toContain('missingCredentialSecret')
+    },
+  )
+
+  it.each(['secret', 'metadata'])(
+    'keeps the synced login when its %s arrives during an auth type change',
+    async (arrival) => {
+      const secrets = await SshSecretsStore.load({
+        file: sshSecretsFile(dir),
+        cipher: fakeCipher(),
+        changed: () => {},
+        log: createLogger('ssh-secrets-sync'),
+      })
+      const vault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('ssh-vault-sync'),
+      })
+      const original = randomUUID()
+      const { id } = await vault.upsertCredential({
+        name: 'Deploy',
+        authType: 'managed_password',
+        password: original,
+      })
+
+      // yuyu: The secret and metadata can arrive independently while the vault write is pending.
+      const expected = arrival === 'secret' ? randomUUID() : original
+      const changing = vault.upsertCredential({ id, name: 'Local', authType: 'ssh_agent' })
+      const incoming =
+        arrival === 'secret'
+          ? secrets.set(id, { password: expected })
+          : vault.upsertSyncedCredential({ id, name: 'Synced', authType: 'managed_password' })
+      const [local] = await Promise.all([changing, incoming])
+      expect(local.id).not.toBe(id)
+      expect(secrets.get(id)?.password === expected).toBe(true)
+    },
+  )
 
   it('rejects untrusted configFile values on upsert/import/configFileFor while preserving legitimate SSH config edits', async () => {
     const fakeHome = join(dir, 'home')

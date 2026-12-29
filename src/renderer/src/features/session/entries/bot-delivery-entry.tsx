@@ -24,7 +24,7 @@ import { Trans } from '@renderer/components/trans'
 import type { TFunction } from 'i18next'
 import type { BotDelivery, BotDeliveryAction, BotDeliveryStep } from '@shared/bot-delivery'
 import {
-  botDeliveryHasPr,
+  botDeliveryCanAct,
   botDeliveryMerged,
   botDeliveryStuck,
   botDeliveryWaits,
@@ -96,14 +96,14 @@ function DeliveryCard({
   // Do not show waiting/stuck prompts while the work session is still actively running.
   const stuck = activeWork ? null : botDeliveryStuck(delivery)
   const waits = activeWork ? false : botDeliveryWaits(delivery)
+  const canAct = activeWork ? false : botDeliveryCanAct(delivery)
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
   const settled = discarded || delivery.cleanedAt !== undefined
-  const passed = delivery.passedAt !== undefined && !settled && !merged
-  const hasPr = botDeliveryHasPr(delivery)
+  const passed = (delivery.passedAt !== undefined || delivery.passedInChat) && !settled && !merged
   const mergeStep = delivery.steps.find((step) => step.kind === 'merge')
   const stepTarget = mergeTarget(mergeStep, delivery)
-  const hasRetryTarget = waits && !!stepTarget && !!delivery.base && stepTarget !== delivery.base
+  const hasRetryTarget = canAct && !!stepTarget && !!delivery.base && stepTarget !== delivery.base
   const canHold =
     !settled &&
     !passed &&
@@ -133,7 +133,7 @@ function DeliveryCard({
 
   return (
     <div data-entry-id={entry.id} className={cn('min-w-0', className)}>
-      <ProtectedSurface surface="permission" scope="thread" elevated={waits}>
+      <ProtectedSurface surface="permission" scope="thread" elevated={canAct}>
         <div data-attn={waits ? '' : undefined} className="ks-botcard">
           <div className="ks-botdl__top">
             <span
@@ -283,10 +283,10 @@ function DeliveryCard({
                   </Button>
                 )}
               </>
-            ) : waits ? (
+            ) : canAct ? (
               <>
                 <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
-                {stuck && entry.sessionId && (
+                {(stuck || passed) && entry.sessionId && (
                   <Button variant="ghost" size="dialog" onClick={() => openWork()}>
                     <Glyph icon={ViewIcon} size={14} />
                     {t('delivery.openSession')}
@@ -302,17 +302,15 @@ function DeliveryCard({
                   <Glyph icon={Delete02Icon} size={14} />
                   {t('delivery.discard')}
                 </Button>
-                {!hasPr && (
-                  <Button
-                    variant="outline"
-                    size="dialog"
-                    disabled={kept || busy}
-                    onClick={() => run('push_pr')}
-                  >
-                    <Glyph icon={GitPullRequestIcon} size={14} />
-                    {t('delivery.pushPr')}
-                  </Button>
-                )}
+                <Button
+                  variant="outline"
+                  size="dialog"
+                  disabled={kept || busy}
+                  onClick={() => run('push_pr')}
+                >
+                  <Glyph icon={GitPullRequestIcon} size={14} />
+                  {t('delivery.pushPr')}
+                </Button>
                 <span className="inline-flex min-w-0 max-w-full items-center gap-1">
                   {delivery.base !== stepTarget && (
                     <MergeTargetDetails

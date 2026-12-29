@@ -21,7 +21,10 @@ import { toast } from '@renderer/components/ui/toast'
 import { CopyButton } from '@renderer/features/git/copy-button'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { limitPhrase, resetTime, tokens } from '@renderer/lib/format'
-import { host } from '@renderer/lib/host'
+import {
+  dispatchCancelContinue,
+  remoteSessionActionError,
+} from '@renderer/lib/remote-session-compat'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
@@ -256,8 +259,17 @@ export function LimitContinueLine({ sessionId, entryId }: { sessionId: string; e
   const stop = (): void => {
     if (pageIsKept(sessionId)) return
     setStopping(true)
-    host('sessions.cancelContinue', { sessionId })
-      .catch(() => toast(t('continueLimit.cancelFailed')))
+    dispatchCancelContinue(sessionId)
+      .catch((error: unknown) =>
+        toast(
+          remoteSessionActionError(
+            'sessions.cancelContinue',
+            sessionId,
+            error,
+            t('continueLimit.cancelFailed'),
+          ),
+        ),
+      )
       .finally(() => setStopping(false))
   }
   return (

@@ -216,6 +216,11 @@ import type {
   UpdateStatus,
 } from './updates'
 
+export interface RemoveAgentOptions {
+  /** Permanently delete the app-managed folder via `fs.rm` instead of moving it to Trash. */
+  permanent?: boolean
+}
+
 /** Optional configuration passed when creating an added agent. */
 export interface AddAgentOptions {
   sharedConfig?: boolean
@@ -378,10 +383,10 @@ export type AppCommand =
   | { kind: 'area-captured' }
   /** Stop reporting foreground sessions. A window away only by focus is still on screen. */
   | { kind: 'window-hidden'; blurredOnly?: boolean }
-  /** Chromium GPU process crashed; renderer disables WebGL and falls back to DOM rendering. */
-  | { kind: 'gpu-crashed' }
   /** 主窗口恢复可见，重新上报当前前台会话。 */
   | { kind: 'window-shown' }
+  /** Chromium GPU process crashed; renderer disables WebGL and falls back to DOM rendering. */
+  | { kind: 'gpu-crashed' }
   /** External `kettu://provider/import` link opened the app to prefill a model provider. */
   | { kind: 'import-provider'; draft: ProviderImportLink }
   /** External `kettu://provider/import` link was malformed and could not be imported. */
@@ -598,8 +603,11 @@ export interface IpcInvokeContract
     args: [agentId: AgentId, sharedConfig: boolean]
     result: void
   }
-  // `trash`: move the folder Kettu made for the agent to the trash.
-  'settings:remove-agent': { args: [agentId: AgentId, trash: boolean]; result: void }
+  // `trash`: remove the app-managed agent folder (to Trash by default, or permanently via `options.permanent`).
+  'settings:remove-agent': {
+    args: [agentId: AgentId, trash: boolean, options: RemoveAgentOptions | null]
+    result: void
+  }
   'dialog:choose-shell': { args: []; result: string | null }
   // `title`: the session's, which names the file; the path written, false when cancelled.
   'dialog:export-conversation': { args: [title: string, markdown: string]; result: string | false }
@@ -2123,7 +2131,7 @@ export interface YuyuApi
     setAgentColor(agentId: AgentId, color: AgentColor): Promise<void>
     /** Toggles whether an added Antigravity agent links `~/.gemini/config`. */
     setAgentSharedConfig(agentId: AgentId, sharedConfig: boolean): Promise<void>
-    removeAgent(agentId: AgentId, trash: boolean): Promise<void>
+    removeAgent(agentId: AgentId, trash: boolean, options?: RemoveAgentOptions): Promise<void>
   }
   /** Desktop global shortcut registration status; web clients return a disabled snapshot. */
   shortcuts: {

@@ -22,7 +22,7 @@ import { agent, methods, RequestError } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import { EXTERNAL_MCP_STARTER } from '@shared/external-mcp'
-import { botSessionTitle, DEFAULT_BOT_LIMITS, type Bot } from '@shared/bots'
+import { botSessionTitle, DEFAULT_BOT_LIMITS, isActiveBotRequest, type Bot } from '@shared/bots'
 import { FailedTurnRetry } from '@shared/continue-turn'
 import type { ContextBreakdown, ContextReport } from '@shared/context'
 import { DEFAULT_WORKTREE_SETTINGS } from '@shared/git'
@@ -33,6 +33,7 @@ import {
 import type { Platform } from '@shared/platform'
 import { pluginCallerId } from '@shared/plugin-caller'
 import { PLUGIN_CONTROLS_DEFAULT } from '@shared/plugin-controls'
+import { canArchiveSession } from '@shared/session-archive'
 import { needsYou } from '@shared/session-groups'
 import { noticeTemplateText, templateText } from '@shared/template-text'
 import {
@@ -1402,6 +1403,47 @@ describe('archiving a session without its sub-sessions', () => {
     expect(
       (await index())?.sessions.find((item) => item.id === 'c1')?.leftSubSessions,
     ).toBeUndefined()
+  })
+
+  it('archives idle Bot work with only a provisional retry and cancels that retry', async () => {
+    vi.useFakeTimers()
+    try {
+      const endedAt = Date.now()
+      const continuesAt = endedAt + 30 * 60_000
+      const work = (id: string, resetsAt: number | null) =>
+        record(id, null, {
+          origin: 'bot_work',
+          lastTurn: {
+            reason: 'limit',
+            endedAt,
+            continuesAt,
+            limit: { window: 'five_hour', label: '5-hour', account: 'test', resetsAt },
+          },
+        })
+      const sessions = await loaded([work('idle', null), work('scheduled', continuesAt)])
+      const summary = sessions.summary('idle')
+      const request = { status: 'running' as const, archivedAt: null, continuesAt }
+      const activeBotRequest = isActiveBotRequest(request, summary)
+      expect(canArchiveSession({ ...summary, activeBotRequest })).toBe(true)
+      expect(canArchiveSession({ ...summary, status: 'running', activeBotRequest })).toBe(false)
+      expect(canArchiveSession({ ...summary, workPending: true, activeBotRequest })).toBe(false)
+      expect(isActiveBotRequest(request)).toBe(true)
+      expect(isActiveBotRequest(request, { ...summary, permissionCount: 1 })).toBe(true)
+      expect(isActiveBotRequest({ ...request, status: 'waiting_user' }, summary)).toBe(true)
+      expect(isActiveBotRequest(request, sessions.summary('scheduled'))).toBe(true)
+      expect(() => sessions.assertUserArchivable('scheduled')).toThrowError(HostError)
+      const resume = vi.spyOn(sessions, 'continueSession')
+      sessions.assertUserArchivable('idle')
+      await sessions.archive('idle')
+      expect(sessions.summary('idle').lastTurn?.continuesAt).toBeNull()
+      await sessions.cancelContinue('scheduled')
+      await vi.advanceTimersByTimeAsync(31 * 60_000)
+      expect(resume).not.toHaveBeenCalled()
+      expect(sessions.summary('idle').lastTurn?.endedAt).toBe(endedAt)
+      expect(sessions.summary('idle').archivedAt).not.toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('keeps archive boundaries for subagent, bot_main, task, nested bot_work, and top-level-only pin', async () => {

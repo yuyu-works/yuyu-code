@@ -2296,7 +2296,12 @@
       "keepsSessions": "Its sessions, marked “removed”, still readable",
       "keepsDefaultConfig": "{{name}}’s settings and sign-in in Terminal",
       "keepsDefaultProgram": "{{name}} itself won’t be uninstalled",
-      "keepsOwnFolder": "Its config folder, which you picked, stays untouched"
+      "keepsOwnFolder": "Its config folder, which you picked, stays untouched",
+      "failedTitle": "Couldn’t remove {{name}}",
+      "trashFailedTitle": "Couldn’t move folder to Trash",
+      "trashFailedBody": "{{name}}’s managed config folder could not be moved to Trash, so the agent was kept in your list. Choose how to continue:",
+      "keepFolderAndRemove": "Keep folder & remove from list",
+      "chooseFallback": "Choose fallback…"
     },
     "turnedOff": "Turned off",
     "enable": {
@@ -5718,7 +5723,9 @@
       "unreachable": "Unreachable",
       "gitOnly": "Git only",
       "unchecked": "Not checked",
-      "readyChecked": "Ready · checked {{when}}"
+      "readyChecked": "Ready · checked {{when}}",
+      "waitingCredentialSync": "Waiting for credential sync",
+      "credentialSourceConflict": "Credential source conflict"
     },
     "badges": {
       "production": "Production"
@@ -5727,7 +5734,9 @@
       "via": "via {{jump}}",
       "sharedPassword": "Password shared with {{names}}",
       "sharedKey": "Key shared with {{names}}",
-      "noLogin": "No sign-in yet"
+      "noLogin": "No sign-in yet",
+      "waitingCredentialSync": "Waiting for credential sync",
+      "credentialSourceConflict": "Credential source conflict"
     },
     "fix": {
       "newKeyDesc": "First connection to {{alias}}: its host key is not in <code>known_hosts</code> yet. Check that it matches the server.",
@@ -5738,6 +5747,12 @@
       "signinTooManyFailures": "{{alias}} closed the connection after too many key attempts from your SSH setup.",
       "signinConfigFailed": "{{alias}} did not accept the sign-in from your SSH setup.",
       "signinNoCredential": "{{alias}} has no saved credential to sign in with yet.",
+      "credential": "credential",
+      "namedCredential": "{{type}} “{{name}}”",
+      "waitingCredentialSync": "The {{credential}} selected on the other computer hasn’t synced here yet. Turn on the E2EE Credentials Vault in sync settings on that computer, or choose another sign-in method here.",
+      "credentialSourceConflict": "The {{credential}} selected on the other computer conflicts with a local credential. Choose a sign-in method on this computer.",
+      "otherCredential": "The other computer uses {{credential}}.",
+      "unknownOtherCredential": "The credential selected on the other computer hasn’t synced here yet.",
       "signinCredentialFailed": "The server didn't accept this password; it may have been changed on the server.",
       "changedTitle": "Host key changed, connection stopped",
       "changedBody": "Expected <code1>{{expected}}</code1>, got <code2>{{received}}</code2>. Normal after a reinstall; if the server was not reinstalled, do not trust it.",
@@ -5972,7 +5987,12 @@
       "agentEmpty": "The agent holds no key yet.",
       "agentKeys_one": "The agent holds {{count}} key: {{names}}",
       "agentKeys_other": "The agent holds {{count}} keys: {{names}}",
-      "configHint": "Signs in the way ssh does in your terminal, with your keys and config."
+      "configHint": "Signs in the way ssh does in your terminal, with your keys and config.",
+      "originSyncedKey": "Managed key",
+      "originSyncedPassword": "Managed password",
+      "originLocalFile": "Local file",
+      "originLocalFileNamed": "Local file ({{file}})",
+      "originLocalAgent": "SSH agent (local)"
     },
     "more": {
       "title": "More options",

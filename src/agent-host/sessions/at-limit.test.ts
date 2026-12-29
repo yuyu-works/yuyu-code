@@ -201,6 +201,7 @@ async function createHarness(opts: {
   settings?: Partial<HostSettings>
   configs?: Partial<Record<AgentId, ConfigOption[]>>
   limits?: Partial<Record<AgentId, PlanLimit[]>>
+  limitAccount?: () => string | null
   storedThreads?: Map<string, StoredThread>
   failNextPrompt?: Partial<Record<AgentId, Error[]>>
 }) {
@@ -385,8 +386,10 @@ async function createHarness(opts: {
     completed: () => {},
   }
 
+  const ensureReady = vi.fn(async (id: AgentId) => runtimes.get(id))
   const sessions = new SessionManager({
     platform: 'darwin',
+    limitAccount: opts.limitAccount ?? (() => null),
     agents: {
       has: (id: AgentId) => runtimes.has(id),
       name: (id: AgentId) => names[id] ?? id,
@@ -400,7 +403,7 @@ async function createHarness(opts: {
       authRequired: () => {},
       signedIn: () => {},
       sessionsChanged: () => {},
-      ensureReady: async (id: AgentId) => runtimes.get(id)!,
+      ensureReady,
       runtime: (id: AgentId) => runtimes.get(id) ?? null,
       status: (id: AgentId) => statusFor(id),
       statuses: () => [CLAUDE_ID, CLAUDE_ALT, CODEX_ID, AGY_ID].map(statusFor),
@@ -487,6 +490,8 @@ async function createHarness(opts: {
     planLimitNotices,
     errorAttentions,
     storedThreads,
+    statusFor,
+    ensureReady,
     setLimits: (id: AgentId, limits: PlanLimit[]) => limitsByAgent.set(id, limits),
     failNext: (id: AgentId, ...errors: Error[]) => {
       const q = failQueues.get(id) ?? []
@@ -494,7 +499,9 @@ async function createHarness(opts: {
       failQueues.set(id, q)
     },
     updateSettings: (patch: Partial<HostSettings>) => {
+      const previous = settings
       settings = { ...settings, ...patch }
+      return previous
     },
     advanceClock: (ms: number) => {
       clock += ms
@@ -604,6 +611,133 @@ describe('per-agent atLimit host behavior', () => {
     const retryTurn = h.sessions.summary(sRetry.id).lastTurn
     expect(retryTurn?.failureReason).toBe('usage_limit')
     expect(retryTurn?.continuesAt).toBe(nowBefore + 45 * MIN)
+  })
+
+  it('binds a structured quota failure to the account that scheduled the retry', async () => {
+    vi.useFakeTimers()
+    let account = 'first'
+    const h = await createHarness({ limitAccount: () => account })
+    const s = await h.sessions.create({ agentId: AGY_ID, projectPath: h.repoDir })
+    h.failNext(
+      AGY_ID,
+      new AgentRequestError('agent_error', 'Request declined', null, { code: 'quota_exceeded' }),
+    )
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Check the quota' }])
+    await vi.advanceTimersByTimeAsync(0)
+    const fallback = BASE_NOW + AT_LIMIT_FALLBACK_WAIT_MS
+    expect(h.sessions.summary(s.id).lastTurn).toMatchObject({
+      reason: 'failed',
+      failureReason: 'usage_limit',
+      continuesAt: fallback,
+    })
+    const reset = BASE_NOW + 5 * MIN
+    h.setLimits(AGY_ID, [reachedLimit(reset)])
+    account = 'second'
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(fallback)
+    account = 'first'
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(reset)
+  })
+
+  it('uses the account at quota failure when the user schedules a retry later', async () => {
+    vi.useFakeTimers()
+    let account = 'first'
+    const h = await createHarness({
+      limitAccount: () => account,
+      settings: { atLimit: { [AGY_ID]: { mode: 'stop' } } },
+    })
+    const s = await h.sessions.create({ agentId: AGY_ID, projectPath: h.repoDir })
+    h.failNext(
+      AGY_ID,
+      new AgentRequestError('agent_error', 'Request declined', null, { code: 'quota_exceeded' }),
+    )
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Check the quota' }])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.sessions.summary(s.id).lastTurn).toMatchObject({
+      reason: 'failed',
+      failureReason: 'usage_limit',
+      continuesAt: null,
+    })
+
+    account = 'second'
+    await h.sessions.planContinueNow(s.id)
+    h.advanceClock(5_000)
+    const reset = BASE_NOW + 5 * MIN
+    h.setLimits(AGY_ID, [{ ...reachedLimit(reset), observedAt: h.now() }])
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    const fallback = BASE_NOW + AT_LIMIT_FALLBACK_WAIT_MS
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(fallback)
+    account = 'first'
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(reset)
+    expect(h.planLimitNotices).toHaveLength(1)
+  })
+
+  it('uses a late quota reset after reconnecting fails before a prompt is sent', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({ limitAccount: () => 'first' })
+    const s = await h.sessions.create({ agentId: AGY_ID, projectPath: h.repoDir })
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'First turn' }])
+    await vi.advanceTimersByTimeAsync(0)
+    await h.sessions.close(s.id)
+    h.ensureReady.mockRejectedValueOnce(
+      new AgentRequestError('agent_error', 'Request declined', null, { code: 'quota_exceeded' }),
+    )
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Reconnect' }])
+    await vi.waitFor(() => {
+      expect(h.sessions.summary(s.id).lastTurn).toMatchObject({
+        reason: 'failed',
+        failureReason: 'usage_limit',
+        continuesAt: BASE_NOW + AT_LIMIT_FALLBACK_WAIT_MS,
+      })
+    })
+    expect(h.prompts).toHaveLength(1)
+    h.advanceClock(20_000)
+    const reset = BASE_NOW + 5 * MIN
+    h.setLimits(AGY_ID, [{ ...reachedLimit(reset), observedAt: h.now() }])
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(reset)
+    expect(h.planLimitNotices).toHaveLength(1)
+  })
+
+  it('moves only matching provisional timers and respects cancellation', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({ limits: { [AGY_ID]: [reachedLimit(null)] } })
+    const fallback = BASE_NOW + AT_LIMIT_FALLBACK_WAIT_MS
+    const start = async () => {
+      const s = await h.sessions.create({ agentId: AGY_ID, projectPath: h.repoDir })
+      h.failNext(AGY_ID, new AgentRequestError('agent_error', "You've hit your usage limit."))
+      await h.sessions.prompt(s.id, [{ type: 'text', text: 'Check the quota' }])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(fallback)
+      return s.id
+    }
+    const waiting = await start()
+    const cancelled = await start()
+    await h.sessions.cancelContinue(cancelled)
+    h.advanceClock(5_000)
+    await vi.advanceTimersByTimeAsync(5_000)
+    const reset = BASE_NOW + 5 * MIN
+    const reading = { ...reachedLimit(reset), observedAt: h.now() }
+    h.setLimits(AGY_ID, [{ ...reading, window: 'seven_day' }])
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(waiting).lastTurn?.continuesAt).toBe(fallback)
+    h.setLimits(AGY_ID, [reading])
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(waiting).lastTurn?.continuesAt).toBe(reset)
+    expect(h.sessions.summary(cancelled).lastTurn?.continuesAt).toBeNull()
+
+    h.setLimits(AGY_ID, [])
+    h.advanceClock(5 * MIN + 24_999)
+    await vi.advanceTimersByTimeAsync(5 * MIN + 24_999)
+    expect(h.prompts).toHaveLength(2)
+    h.advanceClock(1)
+    await vi.advanceTimersByTimeAsync(1)
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(3))
+    h.advanceClock(AT_LIMIT_FALLBACK_WAIT_MS)
+    await vi.advanceTimersByTimeAsync(AT_LIMIT_FALLBACK_WAIT_MS)
+    expect(h.prompts).toHaveLength(3)
   })
 
   it('never continues on balance / out-of-credit failures', async () => {
@@ -733,6 +867,32 @@ describe('per-agent atLimit host behavior', () => {
     h.updateSettings({ atLimit: { [CODEX_ID]: { mode: 'wait' } } })
     h.sessions.atLimitSettingChanged()
     expect(h.sessions.summary(sRule.id).lastTurn?.continuesAt).toBe(resetAt)
+  })
+
+  it('preserves the reset grace period when another agent changes its rule', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({ settings: { atLimit: {} } })
+    const s = await h.sessions.create({ agentId: CODEX_ID, projectPath: h.repoDir })
+    const reset = h.now() + 5 * MIN
+    h.setLimits(CODEX_ID, [reachedLimit(reset)])
+    h.failNext(CODEX_ID, new AgentRequestError('agent_error', 'You have reached your usage limit'))
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Keep working' }])
+    await vi.advanceTimersByTimeAsync(50)
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(reset)
+
+    h.setLimits(CODEX_ID, [])
+    h.advanceClock(5 * MIN + 5_000)
+    await vi.advanceTimersByTimeAsync(5 * MIN + 5_000)
+    const previous = h.updateSettings({ atLimit: { [CLAUDE_ID]: { mode: 'stop' } } })
+    h.sessions.atLimitSettingChanged(previous)
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(reset)
+    expect(h.prompts).toHaveLength(1)
+    h.advanceClock(25_000)
+    await vi.advanceTimersByTimeAsync(25_000)
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
+    h.advanceClock(AT_LIMIT_FALLBACK_WAIT_MS)
+    await vi.advanceTimersByTimeAsync(AT_LIMIT_FALLBACK_WAIT_MS)
+    expect(h.prompts).toHaveLength(2)
   })
 
   it('plans only what still waits when a rule changes, and never starts sessions stopped long ago', async () => {

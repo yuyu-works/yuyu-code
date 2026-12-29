@@ -51,7 +51,12 @@ import type {
 } from '@shared/thread'
 import type { ProtocolBridgeSupervisor } from '../bridge'
 import type { AgentProviderManager } from '../providers/manager'
-import type { AgentInboxCardRef, AgentInboxKind } from '@shared/agent-inbox'
+import type {
+  AgentInboxCardRef,
+  AgentInboxFinished,
+  AgentInboxItem,
+  AgentInboxKind,
+} from '@shared/agent-inbox'
 import type { CreateAgentInboxItemInput, ResolveAgentInboxOptions } from '../inbox/store'
 import type { AgentOptionsStore } from '../agent-options'
 import type { Attachments } from '../attachments'
@@ -262,6 +267,8 @@ export interface SessionEvents {
       soundScenario?: NotificationSoundScenario
       /** What the title and body are made of, for a device that writes them itself. */
       parts?: AttentionParts
+      /** Inbox summary item opened when clicking an auto-archive completion notification. */
+      inboxItemId?: string
     },
   ): void
   /** Away-only plan-limit notification scoped to one session (wait, stop, or resume). */
@@ -915,11 +922,17 @@ export interface SessionManagerDeps {
   agentInbox?: {
     /** Overview also reports unattended runs that do not post to Inbox on their own. */
     isUnattendedInboxSession?(record: SessionRecord): boolean
+    get?(id: string): AgentInboxItem | null
     hasTurnItem(sessionId: string, turnId: string, kinds?: readonly AgentInboxKind[]): boolean
     add(input: CreateAgentInboxItemInput): void
     blobHashesForSession(sessionId: string): Set<string>
     postedAfter?(sessionId: string, since: number): AgentInboxCardRef[]
     resolveOpenForSessions?(sessionIds: readonly string[], options?: ResolveAgentInboxOptions): void
+    updateAutoArchiveSummaryMeta?(
+      id: string,
+      meta: { finished?: AgentInboxFinished; sessionArchived?: boolean },
+    ): void
+    setSessionArchived?(sessionIds: readonly string[], archived: boolean): void
     resolveOpenFailuresForScope?(
       scope: { routineId?: string; botId?: string; projectPath?: string },
       options?: {

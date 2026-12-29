@@ -1,7 +1,7 @@
 import { useState, type CSSProperties } from 'react'
 import { useTranslation } from 'react-i18next'
 import { listOf, type ReplyCard } from '@shared/reply-cards'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { useCard } from './card-context'
 import { draftChangeText, draftSubmitText } from './draft-names'
 import { px } from './measure'
@@ -21,7 +21,7 @@ export function Draft({
   const { t } = useTranslation('session')
   const { sessionId, memory, remember, send, width, measure } = useCard()
   const [editing, setEditing] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   const written = draftBody(card)
   const body = memory.body ?? written
   const { to, cc, subject, kind = '' } = card.set
@@ -125,15 +125,7 @@ export function Draft({
             )
           }
         >
-          <CardButton
-            quiet
-            onClick={() =>
-              void copyOrTell(body, () => {
-                setCopied(true)
-                setTimeout(() => setCopied(false), 1500)
-              })
-            }
-          >
+          <CardButton quiet onClick={() => copy(body)}>
             {copied ? t('cards.copied') : t('cards.copy')}
           </CardButton>
           {sessionId !== null && (

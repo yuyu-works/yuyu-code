@@ -129,7 +129,7 @@ import { linkedSkillsOff, ownItemsOff } from './own-items'
 import { mcpPreToolUseMatcher, writeOptionHook } from './pre-tool-use'
 import { leaveNote, noteHook } from './quiet-notes'
 import { clearTurnTimers, preSteerResult, resumeTurnActivity } from './round-resume'
-import { loseSteers, turnSettled, withdrawSteers } from './unread-steers'
+import { loseSteers, withdrawSteers } from './unread-steers'
 import { findClaudeTranscript } from '../prompt-cache'
 import { paced, ReplayGate } from '../replay-pace'
 import { claudeRequestError, isProviderKeyError } from './request-errors'
@@ -183,6 +183,7 @@ import {
   markSteersRead,
   promoteQuickReply,
   resetSteerState,
+  settleTurnSteers,
   type ForegroundSteerState,
   type HeldQuickReply,
 } from './quick-reply'
@@ -2546,7 +2547,7 @@ export class ClaudeConnection implements AgentConnection {
       }
     } else if (message.type === 'command_lifecycle') {
       const lifecycle = message as CommandLifecycleMessage
-      handleCommandLifecycle(session, turn, lifecycle)
+      handleCommandLifecycle(session, lifecycle)
       const { command_uuid: uuid, state } = lifecycle
       if (state === 'cancelled') this.settleHeld(session, uuid, 'unread')
       else if (state === 'completed') this.settleHeld(session, uuid, 'read')
@@ -2971,6 +2972,7 @@ export class ClaudeConnection implements AgentConnection {
     // The messages this result answers, or that were stopped with it: none of them runs on.
     const resultUuids = resultMessageUuids(result)
     for (const uuid of resultUuids) {
+      session.foregroundSteer.moving.delete(uuid)
       this.settleHeld(session, uuid, 'read')
       turn?.pendingSteers.delete(uuid)
     }
@@ -3172,11 +3174,10 @@ export class ClaudeConnection implements AgentConnection {
     if (!turn) return
     session.turn = null
     session.wake.endRequest()
-    resetSteerState(session)
     clearTurnTimers(turn)
     turn.resultSettling = false
     turn.awaitingSteer = false
-    turnSettled(session, turn)
+    settleTurnSteers(session, turn)
     for (const delivery of session.mapper.workSettled()) this.deliver(delivery)
     if (turn.error && !turn.cancelled) {
       // A turn that failed for its sign-in or key reopens its query, which reads them again.
@@ -3363,6 +3364,11 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   register(sessionId: string, target: SessionTarget): void {
+    // A pending withdrawal belongs to the original session target.
+    const previous = this.targets.get(sessionId)
+    if (previous && previous !== target) {
+      this.sessions.get(sessionId)?.foregroundSteer.moving.clear()
+    }
     this.targets.set(sessionId, target)
     this.unregistered.delete(sessionId)
     const early = this.pending.get(sessionId)
@@ -3373,6 +3379,7 @@ export class ClaudeConnection implements AgentConnection {
 
   unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
     if (target && this.targets.get(sessionId) !== target) return
+    this.sessions.get(sessionId)?.foregroundSteer.moving.clear()
     this.targets.delete(sessionId)
     if (options?.unload) return
     this.pending.delete(sessionId)
@@ -3848,10 +3855,16 @@ export class ClaudeConnection implements AgentConnection {
       session.held.set(this.send(session, prompt, 'next'), options.behindCalls)
       return 'held'
     }
-    dispatchSteer(session, prompt, options, (at, opts) => {
-      const sent = at === 'now' && turn.calls.size > 0 ? withStopNote(prompt, 'calls') : prompt
-      return this.send(session, sent, at, opts)
-    })
+    dispatchSteer(
+      session,
+      prompt,
+      options,
+      (at, opts) => {
+        const sent = at === 'now' && turn.calls.size > 0 ? withStopNote(prompt, 'calls') : prompt
+        return this.send(session, sent, at, opts)
+      },
+      session.options.hidden ? undefined : (item) => this.targets.get(sessionId)?.requeue?.([item]),
+    )
     return 'injected'
   }
 
@@ -3865,6 +3878,9 @@ export class ClaudeConnection implements AgentConnection {
       session,
       messageRef,
       (prompt, at) => this.send(session!, prompt, at),
+      session && !session.options.hidden
+        ? (item) => this.targets.get(session.id)?.requeue?.([item])
+        : undefined,
     )
   }
 

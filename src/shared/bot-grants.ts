@@ -20,10 +20,12 @@ import {
   type BotGrant,
   type BotGrantAsk,
   type BotGrantLevel,
+  type BotHostProjectMode,
   type BotMcpToolGrant,
   type BotRequest,
   type BotRequestSourceKind,
   type BotSshGrantLevel,
+  type BotTargetAccessDecision,
   type BotTargetAccessOutcome,
   type BotTemporaryGrant,
   type BotWorkOrigin,
@@ -41,6 +43,7 @@ import {
 import type { Platform } from './platform'
 import { askingModeForScope, type PermissionScope } from './routines'
 import type { ConfigOption } from './thread'
+import type { ShownPart } from './yuyu/shown-parts'
 
 const RANK: Record<BotGrantLevel, number> = { read: 0, write: 1, commands: 2, full: 3 }
 
@@ -104,8 +107,9 @@ const FULL_ACCESS_MODE_ALIASES: ReadonlySet<string> = new Set([
   'always_approve',
 ])
 
-function isFullAccessModeString(value: string): boolean {
-  return isFullAccessMode(value) || FULL_ACCESS_MODE_ALIASES.has(value.toLowerCase())
+function isFullAccessModeString(value: string, agentId?: AgentId): boolean {
+  const lower = value.toLowerCase()
+  return isFullAccessMode(lower, agentId) || FULL_ACCESS_MODE_ALIASES.has(lower)
 }
 
 /**
@@ -134,11 +138,12 @@ export function requestedModeGrantLevel(
   const harness = harnessOf(agentId)
   if (isRankedHarness(harness)) {
     const normalized = normalizeModeAlias(harness, trimmed)
-    if (isFullAccessModeString(normalized) || isUnrestrictedSandboxMode(normalized)) return 'full'
+    if (isFullAccessModeString(normalized, agentId) || isUnrestrictedSandboxMode(normalized))
+      return 'full'
     const rank = permissionModeRank(harness, normalized)
     if (rank !== null) return grantLevelOfModeRank(rank)
   }
-  if (isFullAccessModeString(trimmed) || isUnrestrictedSandboxMode(trimmed)) return 'full'
+  if (isFullAccessModeString(trimmed, agentId) || isUnrestrictedSandboxMode(trimmed)) return 'full'
   if (
     lower === 'accept-edits' ||
     lower === 'accept_edits' ||
@@ -149,7 +154,9 @@ export function requestedModeGrantLevel(
   ) {
     return 'write'
   }
-  if (lower === 'auto' || lower === 'agent') return 'commands'
+  if (lower === 'auto' || lower === 'agent') {
+    return 'commands'
+  }
   return null
 }
 
@@ -222,7 +229,7 @@ export function botWorkExecutionLevel(
     requestedLevel === null &&
     typeof request?.requestedMode === 'string' &&
     request.requestedMode.trim() !== '' &&
-    !isFullAccessModeString(request.requestedMode.trim()) &&
+    !isFullAccessModeString(request.requestedMode.trim(), agentId) &&
     !isRankedHarness(harnessOf(agentId))
   ) {
     requestLevel = 'commands'
@@ -265,11 +272,13 @@ export function remoteBotPermissionMode(
 ): WorkflowPermissionMode | null {
   if (!mode || requested === 'read') return null
   if (source === 'routine') {
-    return scope?.level === 'commands' &&
-      mode === 'full-access' &&
-      (!requested || requested === 'full')
-      ? mode
-      : null
+    if (!scope) return null
+    if (mode === 'full-access') {
+      if (scope.level !== 'commands') return null
+      if (!requested || requested === 'full') return mode
+    }
+    const ceiling = minGrantLevel(grantLevelOfScope(scope.level), requested)
+    return capBotRoutinePermissionMode(mode, ceiling)
   }
   if (source !== 'main' && source !== 'handoff') return null
   return workflowPermissionOfGrantLevel(
@@ -584,6 +593,23 @@ export function botTargetAccessRegisterOutcome(
   }
 }
 
+/** The caller's answer to a Bot target grant card, before the host applies it. */
+export type BotTargetAccessParams = {
+  sessionId: string
+  entryId: string
+  decision: BotTargetAccessDecision
+  projectMode?: BotHostProjectMode
+  projectPaths?: string[]
+  /** A lower level than the card asked for; the card's level when absent. */
+  level?: BotGrantLevel
+  /** When true with `allow_permanent` on an unregistered local folder, registers it as a sidebar project. */
+  registerProject?: boolean
+  /** When true with `allow_permanent` on an unregister-project card, unregisters the selected sidebar projects. */
+  unregisterProject?: boolean
+  grantRevision?: number
+  shown?: ShownPart[]
+}
+
 /** Older hosts recorded the selection before applying path and computer grants. */
 export function botTargetAccessReceipt(
   card: Pick<
@@ -828,6 +854,15 @@ export function entryCeiling(entry: BotEntry): BotGrantLevel {
 /** Whether a request source is the owner speaking, as opposed to someone else's text. */
 export function isOwnerBotSource(kind: BotRequestSourceKind): boolean {
   return kind === 'main' || kind === 'mention' || kind === 'routine'
+}
+
+/**
+ * Whether a Bot work source originates from a trusted owner-owned execution path (`main`,
+ * `handoff`, or `routine`) rather than an external channel or webhook. Callers must still pair
+ * this with outside/untrusted-origin checks so outside-held sessions never bypass scope gates.
+ */
+export function isTrustedBotWorkSource(kind: BotRequestSourceKind | undefined): boolean {
+  return kind === 'main' || kind === 'handoff' || kind === 'routine'
 }
 
 /**

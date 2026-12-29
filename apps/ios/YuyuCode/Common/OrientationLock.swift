@@ -111,7 +111,8 @@ enum OrientationLock {
   private static func request(_ mask: UIInterfaceOrientationMask, refused: @escaping @MainActor () -> Void = {}) {
     guard let scene = activeScene else { return }
     scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask)) { error in
-      Logger.orientation.error("iOS did not turn the page: \(error.localizedDescription, privacy: .public)")
+      Logger.orientation.error(
+        "iOS did not turn the page: \(DiagnosticRedaction.errorSummary(error), privacy: .public)")
       Task { @MainActor in refused() }
     }
   }

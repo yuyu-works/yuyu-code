@@ -65,6 +65,7 @@ async function moveWithSession(agentEnv?: TestHostOptions['agentEnv']) {
   await window.request('sessions.cancel', { sessionId: id })
   await vi.waitFor(() => expect(first.exited()).toBe(true), { timeout: 20_000 })
   expect(host.sent.some((message) => message.type === 'host:renewing')).toBe(true)
+  expect(host.sent).toContainEqual({ type: 'host:renewing', folderMoveId: change.current?.id })
 
   await mkdir(from, { recursive: true })
   const second = await start({ userDataPath: host.dir, projectDir: to, agentEnv })

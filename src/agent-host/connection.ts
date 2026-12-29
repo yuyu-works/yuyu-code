@@ -253,6 +253,11 @@ export interface ConnectionHooks {
    * Returns whether that was done; a report nothing acted on is made again.
    */
   unresponsive?(reason: string): boolean
+  /**
+   * Called when an agent reports a likely network/proxy stall (for example, Codex `account/read`
+   * stalling while the process itself stays responsive), prompting a system proxy refresh.
+   */
+  networkTrouble?(): void
   /** Codex refused to resume a thread that another process has loaded; who does is only logged. */
   threadHeld?(threadId: string, codexHome: string): void
   log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
@@ -336,6 +341,11 @@ export interface AgentInit {
     prompt: PromptCapabilities
   }
   authMethods: AuthMethodInfo[]
+  /**
+   * Initial session config options advertised directly in `initialize._meta` (such as Grok's
+   * `_meta.modelState`), usable when hidden-session probing is unavailable.
+   */
+  initialConfig?: ConfigOption[]
   /** The capabilities as the agent sent them, for diagnostics. */
   raw: unknown
 }
@@ -995,6 +1005,8 @@ export interface SessionOptions {
    * cards directly to the user instead of reporting back to their parent session.
    */
   disableDefaultModeRequestUserInput?: boolean
+  /** Saved Codex effort hint for Default questions until the thread's live effort is known. */
+  initialPersistentEffort?: true
   /**
    * When true, allow loading/opening a session whose recorded model was deleted in a detached
    * readable state if the harness cannot reattach live on a fallback model.

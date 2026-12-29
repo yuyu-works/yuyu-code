@@ -200,10 +200,9 @@ import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { toastRemovedMentions } from './composer/session-mentions'
 import { Notice } from './composer/notice'
-import { PromptStashTray } from './composer/prompt-stash-tray'
+import { PromptStashControl } from './composer/prompt-stash-menu'
 import { StartFoot } from './composer/start-foot'
 import { ThemedTools } from './composer/themed-tools'
-import { PromptStashTrigger } from './composer/prompt-stash-trigger'
 import { usePromptStash } from './composer/use-prompt-stash'
 import { useAgentNewestLimits } from './composer/use-agent-plan-limits'
 import { useBlockedEnter } from './composer/use-blocked-enter'
@@ -2011,7 +2010,11 @@ function DraftComposer({
       effort?.id,
     ],
   )
-  const modeControl = useModeControl(mode, pickMode, { scopeKey: modeScopeKey })
+  const modeControl = useModeControl(mode, pickMode, {
+    scopeKey: modeScopeKey,
+    // Workflow levels are shared across agents, even when Kimi runs the first step.
+    agentId: startingTask ? undefined : (agentId ?? undefined),
+  })
   // Tracks rapid Alt+E presses before React commits the updated effort option.
   const steppedEffort = useRef<{
     optionId: string
@@ -2211,15 +2214,6 @@ function DraftComposer({
                   onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
                 />
               )}
-              <PromptStashTray
-                scopeKey={draftKey}
-                items={stash.items}
-                draft={stash.draft}
-                disabled={stash.disabled}
-                onRestore={stash.restoreEntry}
-                onRemove={stash.removeEntry}
-                onClearAll={stash.clearAll}
-              />
             </>
           }
           field={
@@ -2287,12 +2281,15 @@ function DraftComposer({
           extra={
             <>
               <ComposerSlot box={box} />
-              <PromptStashTrigger
+              <PromptStashControl
+                scopeKey={stash.scopeKey}
+                items={stash.items}
                 draft={stash.draft}
-                count={stash.items.length}
                 disabled={stash.disabled}
                 onStash={stash.stashCurrent}
-                onToggleTray={stash.toggleTray}
+                onRestore={stash.restoreEntry}
+                onRemove={stash.removeEntry}
+                onClearAll={stash.clearAll}
               />
               <OptionMenus
                 options={rightOthers}

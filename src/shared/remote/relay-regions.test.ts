@@ -2113,7 +2113,30 @@ describe('relay region groups, 48-region list capacity, and multi-relay relay.ow
       includeMain: false,
     })
     expect(cappedPlan).toHaveLength(8)
+    // The fifth preferred route is an older device's only way back to the host.
+    expect(cappedPlan.map((r) => r.id)).toEqual(
+      expect.arrayContaining(['p1', 'p2', 'p3', 'p4', 'p5']),
+    )
     expect(cappedPlan.some((r) => r.id === 'hz-dom' && !r.pin)).toBe(true)
+
+    const allPreferred = hostRegions({
+      main: MAIN,
+      own,
+      preferred: [...own.regions.slice(1, 4), ...pinnedPreferred],
+      hostRtt: (r) => rtts[r.id] ?? null,
+      group: 'official',
+      includeMain: false,
+    })
+    expect(allPreferred.map((r) => r.id)).toEqual([
+      'sh-ip',
+      'gz-ip',
+      'hk-ip',
+      'p1',
+      'p2',
+      'p3',
+      'p4',
+      'p5',
+    ])
 
     // When no active non-draining domain official node exists, pinned official nodes stay intact
     // without pulling in main or community nodes.

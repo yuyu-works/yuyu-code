@@ -37,6 +37,7 @@ import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import type { PushPrimaryDeliverable } from '@shared/remote/push'
 import type { RoutineReportPolicy } from '@shared/routines'
+import type { AutoArchiveSummaryPayload } from '@shared/session-auto-archive'
 import type { HostSettings } from '@shared/settings'
 import type { ChannelRoutineResult } from '@shared/from-channel'
 import type {
@@ -273,7 +274,10 @@ export interface BotSessionBridge {
     >,
   ): Promise<void>
   /** Archives a local session. */
-  archiveSession(sessionId: string): Promise<void>
+  archiveSession(
+    sessionId: string,
+    options?: { summary?: AutoArchiveSummaryPayload },
+  ): Promise<void>
   /** Resolves open auto-generated `report`/`failed` inbox cards owned by local `bot_work` sessions. */
   resolveWorkAutoInbox?(
     sessionIds: readonly string[],
@@ -319,6 +323,12 @@ export interface BotSessionBridge {
   markBotContextDirty?(sessionId: string): void
   /** How far a session goes without asking, for the ceiling of work it hands to a Bot. */
   starterRank?(sessionId: string): ModeRank | null
+  /**
+   * Effective handoff caller permission level for verified top-level native/unranked user
+   * sessions whose `starterRank()` intentionally returns `null` (for example native Pi with
+   * `agents.pi.permissionModes !== true`). Returns `null` for all other sessions (fail-closed).
+   */
+  nativeCallerLevel?(sessionId: string): BotGrantLevel | null
   /** How far the user lets a plugin's sessions with the agent go, for a job it hands to a Bot. */
   pluginCeiling?(pluginId: string, agentId: AgentId): Promise<ModeRank>
   /** Bot ownership metadata for a local session, if it belongs to a Bot. */
@@ -711,6 +721,8 @@ export interface BotManagerDeps {
   releaseTools?(items: readonly BotToolItem[], others: readonly BotToolFields[]): Promise<void>
   /** Resolves a Routine's current completion report policy, or null when it does not exist. */
   routineReportPolicy?(routineId: string): RoutineReportPolicy | null
+  routineWaitingForChildren?(sessionId: string): boolean
+  onRoutineSlotAvailable?(): void
   /** Notifies RoutinesManager when a routine's child work settled without waking a summary turn. */
   onRoutineChildWorkSettled?(sessionId: string): void
   /** Shows a system notification about a Bot's work, opening its main conversation. */

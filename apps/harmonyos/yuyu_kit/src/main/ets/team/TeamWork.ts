@@ -6,6 +6,7 @@ import type { TeamSavedContent } from './TeamContent';
 import type { TeamListing } from './TeamHttp';
 import type { TeamOwnCheck } from './TeamKeys';
 import type { TeamRecord } from './TeamRecord';
+import type { TeamRestore } from './TeamRestore';
 import type { TeamSaved } from './TeamStore';
 
 /** Three groups of digits that two devices compare. Printing them shows none. */
@@ -93,6 +94,7 @@ export interface TeamAskingNow {
 
 export interface TeamWork {
   teamId: string;
+  restore: TeamRestore;
   saved: TeamSaved;
   content: TeamSavedContent | null;
   /** The records that are open, by scope. */
@@ -132,10 +134,15 @@ export function emptyTeamAskingNow(): TeamAskingNow {
   };
 }
 
-export function newTeamWork(teamId: string, saved: TeamSaved, content: TeamSavedContent | null): TeamWork {
-  return {
-    teamId, saved, content, records: new Map<string, TeamRecord>(), told: new Set<string>(), hasNewRows: false,
+export function newTeamWork(
+  teamId: string, saved: TeamSaved, content: TeamSavedContent | null, restore: TeamRestore
+): TeamWork {
+  const work: TeamWork = {
+    teamId, restore, saved, content, records: new Map<string, TeamRecord>(), told: new Set<string>(),
+    hasNewRows: false,
     hasNewKeys: false, hasNewMarks: false, asking: emptyTeamAskingNow(),
     expected: new Map<string, TeamExpectedDigits>(), leftUntil: new Map<string, number>(),
   };
+  restore.open(work);
+  return work;
 }

@@ -127,6 +127,8 @@ export interface ListAccountHostsOptions {
   isSignedIn?(): boolean
   /** Called when a relay answers 401 so the account client can re-check session validity. */
   onUnauthorized?(): void
+  /** Publishes usable results while other allowed relays and the signed list are pending. */
+  onHosts?(hosts: HostedDiscoveredHost[]): void
   fetchJson?: FetchRelayJson
   signal?: AbortSignal
 }
@@ -253,20 +255,19 @@ export async function listAccountHosts(
 
   const listedRelays = relayList(options.main, regions).map((region) => region.url)
   const entitledGroups = parseAccountRelayGroups(options.relayGroups?.()) ?? relayTokenGroups(token)
-  const officialEntitled = entitledGroups?.includes('official') === true
-  let signed: readonly ListedRegion[] | null = null
-  if (officialEntitled && options.signedRegions) {
+  const relays = options.allowed(listedRelays)
+  // Start with the known origins. Workers that run out of work wait for any verified additions.
+  const addRegions = async (): Promise<void> => {
+    if (!entitledGroups?.includes('official') || !options.signedRegions) return
+    let signed: readonly ListedRegion[] | null
     try {
       signed = await options.signedRegions(options.signal)
     } catch {
-      signed = null
+      return
     }
-    if (options.signal?.aborted) return { state: 'unavailable' }
-  }
-
-  const candidateSet = new Set(listedRelays)
-  const officialRelays: string[] = []
-  if (officialEntitled && signed) {
+    if (!signed || options.signal?.aborted) return
+    const candidateSet = new Set(listedRelays)
+    const officialRelays: string[] = []
     const mainOrigin = relayOrigin(options.main)
     for (const region of signed) {
       if (region.state !== 'active' || region.pin) continue
@@ -279,16 +280,18 @@ export async function listAccountHosts(
       candidateSet.add(origin)
       officialRelays.push(origin)
     }
+    relays.push(...options.allowed(officialRelays))
   }
 
-  const relays = options.allowed([...listedRelays, ...officialRelays])
-  if (relays.length === 0) return { state: 'unavailable' }
-
-  const answers: (RelayListedHost[] | 'unauthorized' | null)[] = new Array(relays.length).fill(null)
+  const regionsReady = addRegions()
+  const answers: RelayAnswer[] = []
   let next = 0
   const worker = async (): Promise<void> => {
-    while (next < relays.length) {
-      if (options.signal?.aborted) return
+    while (!options.signal?.aborted) {
+      if (next >= relays.length) {
+        await regionsReady
+        if (options.signal?.aborted || next >= relays.length) return
+      }
       const index = next++
       const url = relays[index]!
       try {
@@ -298,11 +301,14 @@ export async function listAccountHosts(
       } catch {
         answers[index] = null
       }
+      const answer = answers[index]
+      if (options.onHosts && !options.signal?.aborted && Array.isArray(answer) && answer.length) {
+        const hosts = mergedHosts(options, relays, answers)
+        if (hosts.length) options.onHosts(hosts)
+      }
     }
   }
-  await Promise.all(
-    Array.from({ length: Math.min(HOSTS_FETCH_CONCURRENCY, relays.length) }, worker),
-  )
+  await Promise.all(Array.from({ length: HOSTS_FETCH_CONCURRENCY }, worker))
   if (options.signal?.aborted) return { state: 'unavailable' }
 
   if (!answers.some(Array.isArray)) {
@@ -313,6 +319,17 @@ export async function listAccountHosts(
     return { state: 'unavailable' }
   }
 
+  return { state: 'ok', hosts: mergedHosts(options, relays, answers) }
+}
+
+type RelayAnswer = RelayListedHost[] | 'unauthorized' | null
+
+/** Keep relay order independent of response times, without mutating earlier snapshots. */
+function mergedHosts(
+  options: ListAccountHostsOptions,
+  relays: string[],
+  answers: RelayAnswer[],
+): HostedDiscoveredHost[] {
   const activePaired = options.paired.filter((host) => !isFolded(host, options.accountId))
   const pairedIds = new Set(activePaired.map((host) => host.relay.id))
   const pairedKeys = new Set(activePaired.map((host) => encodeRelayBytes(host.hostKey)))
@@ -343,7 +360,7 @@ export async function listAccountHosts(
     }
   })
 
-  return { state: 'ok', hosts: [...byId.values()] }
+  return [...byId.values()]
 }
 
 export interface DiscoveryPairOptions {

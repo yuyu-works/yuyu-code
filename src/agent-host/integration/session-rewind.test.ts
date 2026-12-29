@@ -183,6 +183,41 @@ it('puts the set-aside turns back as they were, also after a restart', async () 
   expect(stored.session.rewound).toBeUndefined()
 })
 
+it('[closing rewind] retries an edit at the same turn after Codex finishes closing', async () => {
+  const { server, started, window, id, send } = await session(['one', 'two'])
+  const { threadId, turnId } = started.get('two')!
+  const point = { threadId, beforeTurnId: turnId }
+  let closing = true
+  server.on('thread/revert', () => {
+    if (closing) {
+      throw new FakeRpcError(
+        -32600,
+        `thread ${threadId} is closing; retry thread/revert after the thread is closed`,
+      )
+    }
+    started.delete('two')
+    return { thread: threadResponse(threadId).thread }
+  })
+  const two = entryOf(window, id, 'two')
+  await window.request('sessions.rewind', { sessionId: id, entryId: two.id, draft: [] })
+  const content = [{ type: 'text' as const, text: 'two edited' }]
+  await window.request('sessions.queue', { sessionId: id, content })
+  await window.untilEntry(id, (entry) => entry.kind === 'notice' && entry.severity === 'error')
+  expect(server.sent('thread/revert')).toEqual([point])
+  expect(window.thread(id).session.rewound).toEqual({ turns: 1 })
+  expect(said(window.entries(id))).not.toContain('two')
+  expect(started.has('two edited')).toBe(false)
+  expect(await window.request('sessions.takeReturned', { sessionId: id })).toEqual([
+    { sessionId: id, content },
+  ])
+
+  closing = false
+  await send('two edited')
+  expect(server.sent('thread/revert')).toEqual([point, point])
+  expect(window.thread(id).session.rewound).toBeNull()
+  expect(said(window.entries(id))).not.toContain('two')
+})
+
 it('loses nothing when the agent cannot cut its session, and restores the turns automatically', async () => {
   const { server, started, window, id, send } = await session(['one', 'two'])
   server.on('thread/revert', () => {

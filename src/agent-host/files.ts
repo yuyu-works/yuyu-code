@@ -19,10 +19,10 @@ import {
   rmdir,
   stat,
   symlink,
-  unlink,
   type FileHandle,
 } from 'node:fs/promises'
 import path from 'node:path'
+import { VERSION_BYTES } from '@shared/artifact-files'
 import {
   FILE_LIST_LIMIT,
   FILE_MATCH_CHARS,
@@ -46,12 +46,15 @@ import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import { HostError, invalidParams, notFound } from './errors'
+import { exportConflict, inspectExport, retireExport, type ExportStamp } from './files/export'
 import {
+  atomicWriteTempPathFor,
   readBytes,
   readBytesAt,
   replaceFile,
   versionOf,
   writeInPlace,
+  writeNew,
   type FileWriteDeps,
 } from './files/write'
 import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './git/exec'
@@ -451,22 +454,6 @@ export async function oversizeVersionFromHandle(
     }
   }
   return `${OVERSIZE_VERSION_PREFIX}${hash.digest('hex')}`
-}
-
-/** Writes `bytes` to a new file at `at`, which fails when anything is there, a link included. */
-async function writeNew(at: string, bytes: Uint8Array): Promise<{ mtime: number; size: number }> {
-  const handle = await open(at, 'wx', 0o666)
-  let info: Stats
-  try {
-    await handle.writeFile(bytes)
-    info = await handle.stat()
-  } catch (error) {
-    await handle.close().catch(() => {})
-    await unlink(at).catch(() => {})
-    throw error
-  }
-  await handle.close()
-  return { mtime: info.mtimeMs, size: info.size }
 }
 
 /** Parses `git grep -z -n` output: `path NUL line NUL text LF`, in that order. */
@@ -1822,7 +1809,10 @@ export class FilesService {
     const relative = this.normalize(relativePath)
     const real = await this.resolveInside(root, relative)
     const info = await this.fileStat(real, relative)
-    if (info.size > limit) throw invalidParams(t('artifacts.fileTooLarge'))
+    if (info.size > limit) {
+      await access(real, constants.R_OK)
+      throw invalidParams(t('artifacts.fileTooLarge'), 'file_too_large')
+    }
     return this.readFile(real, info.size)
   }
 
@@ -1844,38 +1834,104 @@ export class FilesService {
     }
   }
 
-  /**
-   * Writes `bytes` to the file at `relativePath`, making the folders above it, which must lead to
-   * folders in the project; `replace` puts it in place of a file there, else that is `conflict`.
-   * When `expectedStamp` is given, replacement proceeds only if the existing file still matches
-   * that modified time and size immediately before renaming over it; otherwise it throws
-   * `conflict` and leaves the existing file untouched. Returns the stamp of the written file.
-   */
+  /** yuyu: The hash of a project export, or an empty hash when it exceeds the bound. */
+  async exportStamp(
+    root: string,
+    relativePath: string,
+    limit = VERSION_BYTES,
+  ): Promise<ExportStamp | null> {
+    const relative = this.editable(relativePath)
+    try {
+      const target = await this.entry(root, relative)
+      const { info, hash } = await inspectExport(target, relative, limit)
+      if ((await this.entry(root, relative)) !== target) throw exportConflict(relative)
+      return { mtime: info.mtimeMs, size: info.size, hash, parent: this.paths.dirname(target) }
+    } catch (error) {
+      if (isGone(error) || (error instanceof HostError && error.code === 'not_found')) return null
+      throw error
+    }
+  }
+
+  /** Writes a project file under the Files pane's path and ancestor locks. */
   async save(
     root: string,
     relativePath: string,
     bytes: Uint8Array,
     replace: boolean,
-    expectedStamp?: { mtime: number; size: number },
-  ): Promise<{ mtime: number; size: number }> {
+    expectedStamp?: { mtime: number; size: number; hash?: string; parent?: string },
+  ): Promise<{ mtime: number; size: number; parent: string }> {
     const relative = this.editable(relativePath)
     const parent = await this.makeFolders(root, folderOf(relative))
-    return this.putFile(
-      parent,
-      nameOf(relative),
-      relative,
-      replace,
-      (at) => writeNew(at, bytes),
-      expectedStamp
-        ? async () => {
-            const current = await this.fileStamp(root, relative)
-            return (
-              current !== null &&
-              current.size === expectedStamp.size &&
-              current.mtime === expectedStamp.mtime
-            )
-          }
-        : undefined,
+    const target = this.paths.join(parent, nameOf(relative))
+    const sameParent = async () => (await this.entry(root, relative)) === target
+    return this.exclusive(await this.realRoot(root), [target], async () => {
+      if (
+        (expectedStamp?.parent !== undefined && expectedStamp.parent !== parent) ||
+        !(await sameParent())
+      ) {
+        throw exportConflict(relative)
+      }
+      // Cloud drives may change the modification time without changing the contents.
+      const expected =
+        expectedStamp?.hash !== undefined
+          ? { size: expectedStamp.size, hash: expectedStamp.hash }
+          : undefined
+      const check = async () => {
+        if (expected) return this.matchesExport(root, relative, target, expected)
+        const current = await this.fileStamp(root, relative)
+        return current?.size === expectedStamp?.size && current?.mtime === expectedStamp?.mtime
+      }
+      const stamp = await this.putFile(
+        parent,
+        nameOf(relative),
+        relative,
+        replace,
+        (at) => writeNew(at, bytes, { verifyBeforeUnlink: true }),
+        expectedStamp ? check : undefined,
+        expected
+          ? (temp) => retireExport(target, relative, this.deps.platform, expected, sameParent, temp)
+          : undefined,
+      )
+      return { ...stamp, parent }
+    })
+  }
+
+  /** yuyu: Roll back a new picture only while it is still the same regular file. */
+  async removeIfUnchanged(
+    root: string,
+    relativePath: string,
+    expected: Omit<ExportStamp, 'parent'> & { parent?: string },
+  ): Promise<void> {
+    const relative = this.editable(relativePath)
+    const target = await this.entry(root, relative)
+    await this.exclusive(await this.realRoot(root), [target], async () => {
+      if (expected.parent !== undefined && expected.parent !== this.paths.dirname(target)) return
+      if (!(await this.matchesExport(root, relative, target, expected))) return
+      try {
+        await retireExport(target, relative, this.deps.platform, expected, async () => {
+          return (await this.entry(root, relative)) === target
+        })
+      } catch (error) {
+        if (!(error instanceof HostError && error.code === 'conflict')) throw error
+      }
+    })
+  }
+
+  private async matchesExport(
+    root: string,
+    relative: string,
+    target: string,
+    expected: { mtime?: number; size: number; hash: string },
+  ): Promise<boolean> {
+    const now = await this.exportStamp(root, relative, expected.size).catch((error: unknown) => {
+      if (error instanceof HostError && error.code === 'invalid_params') return null
+      throw error
+    })
+    return (
+      now?.parent === this.paths.dirname(target) &&
+      now.size === expected.size &&
+      now.hash === expected.hash &&
+      (expected.mtime === undefined || now.mtime === expected.mtime)
     )
   }
 
@@ -1891,6 +1947,7 @@ export class FilesService {
     replace: boolean,
     make: MakeAt<T>,
     checkExpected?: () => Promise<boolean>,
+    commit?: (temp: string) => Promise<void>,
   ): Promise<T> {
     const target = this.paths.join(parent, name)
     if (!checkExpected) {
@@ -1905,22 +1962,17 @@ export class FilesService {
     }
     const there = await lstat(target).catch(() => null)
     if (there?.isDirectory()) throw invalidParams(t('files.folderInTheWay', { path: relative }))
-    if (checkExpected && !(await checkExpected())) {
-      throw new HostError(
-        'conflict',
-        `${relative} changed outside ${PRODUCT_NAME} since it was opened`,
-      )
-    }
-    const temp = this.paths.join(parent, `.kettu-${randomBytes(6).toString('hex')}.tmp`)
+    const changed = () =>
+      new HostError('conflict', `${relative} changed outside ${PRODUCT_NAME} since it was opened`)
+    if (checkExpected && !(await checkExpected())) throw changed()
+    const temp = commit
+      ? atomicWriteTempPathFor(target, this.deps.platform)
+      : this.paths.join(parent, `.kettu-${randomBytes(6).toString('hex')}.tmp`)
     const result = await make(temp)
     try {
-      if (checkExpected && !(await checkExpected())) {
-        throw new HostError(
-          'conflict',
-          `${relative} changed outside ${PRODUCT_NAME} since it was opened`,
-        )
-      }
-      await rename(temp, target)
+      if (checkExpected && !(await checkExpected())) throw changed()
+      if (commit) await commit(temp)
+      else await rename(temp, target)
     } catch (error) {
       await rm(temp, { force: true }).catch(() => {})
       throw error

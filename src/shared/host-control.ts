@@ -913,6 +913,8 @@ export type HostToMain =
       primaryDeliverable?: PushPrimaryDeliverable
       /** A reminder came due, sent as a turn that ended since older clients know that kind. */
       reminder?: AttentionReminder
+      /** Inbox summary item opened when clicking an auto-archive completion notification. */
+      inboxItemId?: string
       title: string
       body: string
       /** What the title and body are made of, for a device that writes them in its own language. */
@@ -982,7 +984,7 @@ export type HostToMain =
   | { type: 'host:bot-work-working'; working: boolean }
   | { type: 'host:busy'; requestId: number; sessions: BusySession[] }
   // It ends itself and wants to be started again at once, which is no crash.
-  | { type: 'host:renewing' }
+  | { type: 'host:renewing'; folderMoveId?: string }
   // It moves stored files before it can be ready, which may take longer than a start does.
   | { type: 'host:slow-start' }
   // Names the startup phase advancing before host:ready, so the parent keeps waiting up to its
@@ -1297,10 +1299,14 @@ export type MainToTerminalHost =
   | { type: 'terminal-host:call'; callId: number; call: TerminalCall }
   // The turn of a session whose agent used a terminal ended; null: every turn of the host.
   | { type: 'terminal-host:turn-ended'; sessionId: string | null }
+  | { type: 'terminal-host:alive' }
+  | { type: 'terminal-host:idle-check'; requestId: number }
   | { type: 'terminal-host:shutdown' }
 
 export type TerminalHostToMain =
   | { type: 'terminal-host:ready' }
+  | { type: 'terminal-host:alive' }
+  | { type: 'terminal-host:idle-status'; requestId: number; idle: boolean }
   | { type: 'terminal-host:activity'; activeCount: number }
   | { type: 'terminal-host:busy'; requestId: number; terminals: BusyTerminal[] }
   | { type: 'terminal-host:answer'; callId: number; answer: TerminalCallAnswer }

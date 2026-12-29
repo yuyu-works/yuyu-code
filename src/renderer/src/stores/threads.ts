@@ -509,7 +509,6 @@ function fetchSnapshot(
   method: 'sessions.open' | 'sessions.snapshot',
   // Told how it failed, for a caller that tries again; the replica says so either way.
   failed?: (error: unknown) => void,
-  silent?: () => boolean,
 ): Promise<void> {
   const gen = ensureReplicaGen(sessionId)
   const existing = snapshotsInFlight.get(sessionId)
@@ -533,13 +532,6 @@ function fetchSnapshot(
     .catch((error: unknown) => {
       clear()
       if (!isCurrentReplicaGen(sessionId, gen)) return
-      if (silent?.()) {
-        prefetcher.forget(sessionId)
-        invalidateReplica(sessionId)
-        void host('sessions.unwatch', { sessionId }).catch(() => {})
-        clearSessionBuffers(sessionId)
-        return
-      }
       refreshFailed(sessionId, error)
       openFailed?.(sessionId, error)
       failed?.(error)
@@ -1686,7 +1678,6 @@ function isActiveReplica(replica: Replica | undefined): boolean {
 function evictPrefetchedReplicas(dropped: ReadonlySet<string>): void {
   for (const sessionId of dropped) {
     invalidateReplica(sessionId)
-    void host('sessions.unwatch', { sessionId }).catch(() => {})
     clearSessionBuffers(sessionId)
   }
   useThreadsStore.setState((s) => {
@@ -1707,13 +1698,35 @@ const prefetcher = createThreadPrefetcher({
   isTracked: (id) => watched.includes(id) || observed.includes(id),
   isPinned: (id) => pinnedSet.has(id),
   hasLiveViewer: (id) => liveViewers.has(id),
-  replicaStatus: (id) => useThreadsStore.getState().replicas[id]?.status ?? null,
+  replicaStatus: (id) => {
+    const replica = useThreadsStore.getState().replicas[id]
+    return replica?.kept ? 'ready' : (replica?.status ?? null)
+  },
   hasInFlightSnapshot: (id) => Boolean(currentSnapshotInFlight(id)),
-  startFetch: (sessionId) => {
-    ensureReplicaGen(sessionId)
-    return fetchSnapshot(sessionId, 'sessions.open', undefined, () =>
-      prefetcher.isPrefetchOnly(sessionId),
-    )
+  // A hover must not watch a cold thread or release its queue. Only show read-only history.
+  startFetch: async (sessionId) => {
+    const gen = ensureReplicaGen(sessionId)
+    const current = () =>
+      isCurrentReplicaGen(sessionId, gen) && prefetcher.isPrefetchOnly(sessionId)
+    try {
+      const snapshot = await host('sessions.snapshot', { sessionId })
+      const { shownPage } = await import('./session-pages')
+      if (!current()) return
+      const page = shownPage(snapshot, useSessionsStore.getState().byId[sessionId])
+      setReplica(sessionId, {
+        ...EMPTY,
+        status: 'loading',
+        state: threadFromSnapshot(page),
+        older: page.older,
+        plan: page.plan,
+        kept: true,
+      })
+    } catch {
+      if (!current()) return
+      prefetcher.forget(sessionId)
+      invalidateReplica(sessionId)
+      clearSessionBuffers(sessionId)
+    }
   },
   evictReplica: evictPrefetchedReplicas,
 })
@@ -1927,26 +1940,25 @@ export function focusSession(sessionId: string): Promise<void> {
   if (at >= 0) watched.splice(at, 1)
   const obsAt = observed.indexOf(sessionId)
   if (obsAt >= 0) observed.splice(obsAt, 1)
-  const wasPrefetched = prefetcher.take(sessionId)
+  prefetcher.take(sessionId)
   watched.push(sessionId)
   dropUnwatched()
-  return openTrackedSession(sessionId, at >= 0 || obsAt >= 0 || wasPrefetched)
+  return openTrackedSession(sessionId, at >= 0 || obsAt >= 0)
 }
 
 /** Watches a session for a secondary card without taking a user `watched` slot or evicting user chats. */
 export function observeSession(sessionId: string): Promise<void> {
   const inWatched = watched.includes(sessionId)
   let wasObserved = false
-  let wasPrefetched = false
   if (!inWatched) {
     const at = observed.indexOf(sessionId)
     wasObserved = at >= 0
     if (at >= 0) observed.splice(at, 1)
-    wasPrefetched = prefetcher.take(sessionId)
+    prefetcher.take(sessionId)
     observed.push(sessionId)
     dropObserved()
   }
-  return openTrackedSession(sessionId, inWatched || wasObserved || wasPrefetched)
+  return openTrackedSession(sessionId, inWatched || wasObserved)
 }
 
 /**

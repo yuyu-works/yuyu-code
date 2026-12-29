@@ -13,12 +13,13 @@ import { ForkedHost, isUnavailable, type ForkedHostConfig } from './forked-host'
 type FromChild =
   | { type: 'ready' }
   | { type: 'stopped' }
-  | { type: 'renewing' }
+  | { type: 'renewing'; folderMoveId?: string }
   | { type: 'progress'; step: string }
 type ToChild =
   | {
       type: 'init'
       start: number
+      folderMoveId?: string
       mode?:
         | 'normal'
         | 'slow-progress'
@@ -72,7 +73,8 @@ process.on('message', (message) => {
     } else if (message.mode === 'renew-before-ready') {
       process.send({ type: 'renewing' }, stop)
     } else if (message.mode === 'renew-after-ready') {
-      process.send({ type: 'ready' }, () => process.send({ type: 'renewing' }, stop))
+      process.send({ type: 'ready' }, () =>
+        process.send({ type: 'renewing', folderMoveId: message.folderMoveId }, stop))
     } else {
       process.send({ type: 'ready' })
     }
@@ -464,6 +466,74 @@ describe('ForkedHost', () => {
       child.kill = realKill
       realKill('SIGKILL')
     }
+  })
+
+  it('keeps queued work runnable across five distinct clean folder moves', async () => {
+    gate.open()
+    const failures: number[] = []
+    makeHost({
+      initMessage: (_, failedStarts) => {
+        const start = failures.push(failedStarts)
+        return {
+          type: 'init',
+          start,
+          mode: start <= 5 ? 'renew-after-ready' : 'normal',
+          folderMoveId: `move-${start}`,
+        }
+      },
+    })
+    host.start()
+    await vi.waitFor(() => expect(host.state === 'failed' || failures.length === 6).toBe(true), {
+      timeout: 10_000,
+    })
+    expect(failures).toEqual([0, 0, 0, 0, 0, 0])
+    await expectOneProcess()
+  })
+
+  it('clears the failure streak after a healthy folder move but keeps the crash budget', async () => {
+    gate.open()
+    let now = 1
+    const failures: number[] = []
+    makeHost({
+      now: () => now,
+      policy: {
+        initialDelayMs: 10,
+        maxDelayMs: 10,
+        healthyAfterMs: 60_000,
+        maxCrashes: 3,
+        crashWindowMs: 120_000,
+      },
+      initMessage: (_, failedStarts) => {
+        const start = failures.push(failedStarts)
+        if (start < 3 || start > 4) throw new Error('Failed to initialize')
+        return { type: 'init', start, mode: 'renew-after-ready', folderMoveId: `move-${start}` }
+      },
+      onReady: () => {
+        // Only the second of the two clean moves follows a healthy run.
+        if (failures.length === 4) now += 60_001
+      },
+    })
+    host.start()
+    await vi.waitFor(() => expect(host.state).toBe('failed'), { timeout: 10_000 })
+    expect(failures).toEqual([0, 1, 2, 2, 0])
+    expect(running()).toHaveLength(0)
+  })
+
+  it('still bounds repeated renewals for the same folder move', async () => {
+    gate.open()
+    const failures: number[] = []
+    makeHost({
+      initMessage: (_, failedStarts) => ({
+        type: 'init',
+        start: failures.push(failedStarts),
+        mode: 'renew-after-ready',
+        folderMoveId: 'same-move',
+      }),
+    })
+    host.start()
+    await vi.waitFor(() => expect(host.state).toBe('failed'), { timeout: 10_000 })
+    expect(failures).toEqual([0, 0, 1, 2])
+    expect(running()).toHaveLength(0)
   })
 
   it('bounds repeated self-renew requests before ready with crash budget and rejects ready() waiters (#12370)', async () => {

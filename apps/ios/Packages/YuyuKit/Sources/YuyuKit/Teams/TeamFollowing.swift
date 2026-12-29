@@ -15,6 +15,7 @@ public final class TeamFollowing {
 
   private var source: (owner: PairingAccount, scope: Scope?, sync: TeamSync?)?
   private var windows: [Scope: TeamRequestWindow] = [:]
+  private let restoreClock = TeamRestoreClock()
   private let makeSync: (TeamAccount) -> TeamSync
 
   public init() { makeSync = { TeamSync($0) } }
@@ -31,6 +32,16 @@ public final class TeamFollowing {
     owner === source?.owner && owner.isCurrent && owner.id?.lowercased() == id.lowercased()
   }
 
+  /// Looking up an inactive server shares the same clock as opening its teams.
+  public func savedTeams(of account: TeamAccount) async -> [TeamDetail] {
+    var account = account
+    account.restoreClock = restoreClock
+    let sync = makeSync(account)
+    let saved = await sync.load()
+    await sync.end()
+    return saved
+  }
+
   public func follow(
     _ status: AccountStatus, owner: PairingAccount, server: String, lastAccount: () -> String?,
     account: (String) -> TeamAccount?
@@ -45,6 +56,7 @@ public final class TeamFollowing {
     var next: TeamSync?
     if let scope, var team = account(scope.id), team.server == server, team.id == scope.id {
       team.owner = owner
+      team.restoreClock = restoreClock
       team.window = windows[scope] ?? team.window
       windows[scope] = team.window
       next = makeSync(team)

@@ -225,7 +225,7 @@ export function createDaemonSettingsRecovery(
   }
 }
 
-/** Wraps settings-related control handlers so unreadable settings recover on demand before running. */
+/** Recovers unread settings on demand, without blocking the status probe used by local logs. */
 export function withUnreadSettingsRecovery(
   handlers: ControlHandlers,
   getRecovery: () => DaemonSettingsRecovery | null,
@@ -235,7 +235,12 @@ export function withUnreadSettingsRecovery(
     const original = handlers[method]
     wrapped[method] = (async (params, connection) => {
       const recovery = getRecovery()
-      if (recovery?.isUnread()) await recovery.retryNow()
+      if (recovery?.isUnread()) {
+        const retry = recovery.retryNow()
+        // Status reports the unread warning until recovery succeeds. Writes must still wait.
+        if (method === 'status') void retry.catch(() => false)
+        else await retry
+      }
       return original(params, connection)
     }) as ControlHandlers[M]
   }

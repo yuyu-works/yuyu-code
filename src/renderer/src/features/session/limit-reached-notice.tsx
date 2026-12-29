@@ -35,6 +35,11 @@ import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { newestLimits } from '@renderer/lib/plan-readings'
+import {
+  dispatchCancelContinue,
+  dispatchPlanContinue,
+  remoteSessionActionError,
+} from '@renderer/lib/remote-session-compat'
 import { useNow } from '@renderer/lib/use-now'
 import { hostVersionOf } from '@renderer/lib/workflow-host-save'
 import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
@@ -403,8 +408,17 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
   const handleCancelContinue = () => {
     if (pageIsKept(sessionId) || togglingContinue || retryingBackup) return
     setTogglingContinue(true)
-    host('sessions.cancelContinue', { sessionId })
-      .catch(() => toast(t('continueLimit.cancelFailed')))
+    dispatchCancelContinue(sessionId)
+      .catch((e: unknown) =>
+        toast(
+          remoteSessionActionError(
+            'sessions.cancelContinue',
+            sessionId,
+            e,
+            t('continueLimit.cancelFailed'),
+          ),
+        ),
+      )
       .finally(() => setTogglingContinue(false))
   }
 
@@ -412,8 +426,8 @@ export const LimitReachedNotice = memo(function LimitReachedNotice({
     if (!canPlan) return
     if (pageIsKept(sessionId) || togglingContinue || retryingBackup) return
     setTogglingContinue(true)
-    host('sessions.planContinue', { sessionId })
-      .catch((e: unknown) => toast(errorMessage(e)))
+    dispatchPlanContinue(sessionId)
+      .catch((e: unknown) => toast(remoteSessionActionError('sessions.planContinue', sessionId, e)))
       .finally(() => setTogglingContinue(false))
   }
 
