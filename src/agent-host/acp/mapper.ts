@@ -36,6 +36,7 @@ import { isPlaceholderSessionCost } from '@shared/turn-usage'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text' // yuyu: ours
 import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
+import { CANCELLED_TOOL_STATUS_META } from './plain-commands'
 import { ambiguousMappedPath } from '../mapped-paths'
 import { extractMutationInputPaths } from '../patch-paths'
 import { normalizeLocalPath } from '../paths'
@@ -558,7 +559,14 @@ function mapUserChunk(ctx: MapperContext, out: Output, chunk: acp.ContentChunk):
  * `run_in_background`, or its Monitor tool, which watches in the background. Claude Code reports
  * when such work ends only to clients it renders terminals or AIR's async tasks for.
  */
-function startsBackgroundWork(update: acp.ToolCallUpdate): boolean {
+function startsBackgroundWork(update: acp.ToolCallUpdate, status?: string): boolean {
+  const metaRecord = update._meta as Record<string, unknown> | null | undefined
+  const effective =
+    status ??
+    (metaRecord?.[CANCELLED_TOOL_STATUS_META] === true
+      ? 'cancelled'
+      : (update.status as string | null | undefined))
+  if (effective === 'failed' || effective === 'cancelled') return false
   const input = update.rawInput
   if (
     typeof input === 'object' &&
@@ -625,7 +633,11 @@ function mapToolCall(
   const changes: Partial<Omit<ToolEntry, 'kind' | 'id'>> = {}
   if (update.title != null) changes.title = update.title
   if (update.kind != null) changes.toolKind = toolKind(update.kind)
-  if (update.status != null) changes.status = update.status
+  const cancelledStatus =
+    (update._meta as Record<string, unknown> | null | undefined)?.[CANCELLED_TOOL_STATUS_META] ===
+    true
+  if (cancelledStatus) changes.status = 'cancelled'
+  else if (update.status != null) changes.status = update.status
   const platform = ctx.platform ?? (process.platform as Platform)
   const effectiveToolKind =
     changes.toolKind ?? (existing?.kind === 'tool' ? existing.toolKind : undefined)
@@ -720,7 +732,7 @@ function mapToolCall(
       changes.content = [{ type: 'markdown', markdown: toLf(failureText) }]
     }
   }
-  if (!ctx.replaying && startsBackgroundWork(update)) out.effects.push({ kind: 'background' })
+  if (!ctx.replaying && startsBackgroundWork(update, effectiveStatus)) out.effects.push({ kind: 'background' })
 
   if (existing?.kind === 'tool') {
     if (Object.keys(changes).length > 0) {
