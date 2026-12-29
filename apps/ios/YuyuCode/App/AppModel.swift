@@ -2199,15 +2199,16 @@ final class AppModel {
     applyExternalNavigation(action, backfillSession: nil)
   }
 
-  /// 外部入口打开用量页：压在首页之上，仅在当前筛选为其他电脑时限定到那一台。
-  func openExternalUsage(hostId: String?) {
+  /// Usage has its own computer selector. A subscription alert always opens its
+  /// verified sender, even when Home shows all computers or the same computer.
+  func openExternalUsage(hostId: String?, scopeToSender: Bool = false) {
     artifactLink?.cancel()
     pendingExternalBackfill = nil
     let scoped = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .home
     if selection != nil { selection = nil }
-    paths[.home] = [.usage(hostId: scoped ? hostId : nil)]
+    paths[.home] = [.usage(hostId: scopeToSender || scoped ? hostId : nil)]
   }
 
   /// 外部入口打开例行任务页：优先切到 Routines Tab 根页，仅在当前筛选为其他电脑时压入单主机页。

@@ -1,3 +1,6 @@
+import { UsageFormat } from '../../components/UsageFormat';
+import type { UsageLimitsCard } from '../../state/UsageLimitsModel';
+import { routineClock } from './YuyuRoutineCardsModel';
 import type { QuotaSort, UsagePhase } from './YuyuUsageModel';
 
 export class UsageWords {
@@ -31,6 +34,7 @@ export class UsageWords {
   clear: string = 'Clear record';
   spend: string = 'Use a reset';
   cached: string = 'Last read';
+  cachedOffline: string = 'Offline';
   unavailable: string = 'Order could not be saved.';
   unreported: string = 'Plan quota not reported';
   syncFailed: string = 'Could not sync logs.';
@@ -122,6 +126,7 @@ zh.logs = '用量记录与日志';
 zh.clear = '清除记录';
 zh.spend = '使用一次重置';
 zh.cached = '上次读取';
+zh.cachedOffline = '已离线';
 zh.unavailable = '无法保存顺序。';
 zh.unreported = '未报告额度';
 zh.notShared = '文件未分享，可重试。';
@@ -147,4 +152,27 @@ zh.syncFailed = '日志同步失败。';
 
 export function usageWords(language: string): UsageWords {
   return language.toLowerCase().startsWith('zh') ? zh : en;
+}
+
+export function usageLastRead(at: number, now: number, language: string, hour24: boolean, offline: boolean): string {
+  const words = usageWords(language);
+  const date = new Date(at);
+  const today = new Date(now);
+  const sameDay = date.getFullYear() === today.getFullYear() && date.getMonth() === today.getMonth() &&
+    date.getDate() === today.getDate();
+  const clock = routineClock(at, language, hour24);
+  const prefix = (offline ? words.cachedOffline + ' · ' : '') + words.cached + ' ';
+  if (sameDay) return prefix + clock;
+  const day = words === zh ?
+    String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0') :
+    UsageFormat.month(at, language) + ' ' + date.getDate() + ',';
+  return prefix + day + ' ' + clock;
+}
+
+export function usagePlanRead(card: UsageLimitsCard, now: number, language: string, hour24: boolean,
+  showHost: boolean): string {
+  if (card.readAt == null) return '';
+  const host = card.places.find(place => place.hostId === (card.readOn ?? card.hostId));
+  const label = usageLastRead(card.readAt, now, language, hour24, host?.connected === false);
+  return showHost && host ? host.hostName + ' · ' + label : label;
 }

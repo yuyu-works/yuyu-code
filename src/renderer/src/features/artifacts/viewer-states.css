@@ -272,14 +272,12 @@ button.k-vs-fault__small {
   flex: none;
 }
 
-/* The pill's dot for a computer being reached, pulsing; still without motion. */
+/* The centre of the comment progress spinner. */
 .k-vs-pulse {
   flex: none;
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--artifact-wait);
-  box-shadow: 0 0 0 3px var(--artifact-wait-halo);
   animation: k-vs-pulse var(--artifact-pulse-duration) ease-in-out infinite;
 }
 .k-vs-pulse[data-tone='writing'] {

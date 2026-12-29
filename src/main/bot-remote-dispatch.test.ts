@@ -2281,6 +2281,29 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
   })
 
+  it('keeps the delivery timestamp on a reconnect probe when the runner reports it', async () => {
+    for (const lazy of [true, false]) {
+      const read = (extra: Partial<SessionSummary>) => {
+        const work = { id: 'work-1', status: 'ready', permissionCount: 0, ...extra }
+        return readRemoteBotSessionState({
+          call: { kind: 'session_state', hostId: HOST_ID, sessionId: work.id },
+          host: makeHost(lazy ? [ARCHIVED_SESSIONS_LAZY_FEATURE] : []),
+          callHost: async (_, method) => {
+            expect(method).toBe(lazy ? 'sessions.summary' : 'sessions.list')
+            return lazy ? { summary: work } : [work]
+          },
+        })
+      }
+      const older = await read({})
+      expect(older.ok).toBe(true)
+      expect(older).not.toHaveProperty('data.deliveryAt')
+      expect(await read({ botDeliveryAt: 6000 })).toMatchObject({
+        ok: true,
+        data: { deliveryAt: 6000 },
+      })
+    }
+  })
+
   it('keeps the runner turn and resume marker on a reconnect probe', async () => {
     const work = {
       id: 'work-1',

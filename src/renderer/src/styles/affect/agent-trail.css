@@ -11,8 +11,9 @@
   --ui-crsc-wait-bg: color-mix(in srgb, var(--attention-dot) 15%, transparent);
   --ui-crsc-wait-fg: var(--attention);
 }
+.ui-alc.ui-alc .ui-alc__summary span::before,
 .ui-crsc.ui-crsc .ui-crsc__pulse {
-  background: var(--thread-fox);
+  display: none;
 }
 /* They follow installed theme packages and the Reduce motion setting. */
 [data-installed-theme] .ui-alc.ui-alc {
