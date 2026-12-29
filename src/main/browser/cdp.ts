@@ -1104,9 +1104,11 @@ export class BrowserCdp {
     const target = siteOf(contents.getURL())
     let outcome
     try {
-      outcome =
-        options?.takeEarlyAnswer?.() ??
-        (await this.deps.controls.ask(sessionId, { step, target, reason }, wait))
+      const early = options?.takeEarlyAnswer?.()
+      const pending = this.deps.controls.ask(sessionId, { step, target, reason }, wait)
+      // Even an early reply hands a page the user took over back to the agent.
+      if (early) this.deps.controls.answer(sessionId, early)
+      outcome = await pending
     } catch (error) {
       throw failure(error)
     }
