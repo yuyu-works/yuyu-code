@@ -15,6 +15,7 @@ import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.client.hostSettings
 import com.anzhiyu.yuyucode.kit.client.updateHostSettings
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
 import com.anzhiyu.yuyucode.kit.model.HostSettings
 import com.anzhiyu.yuyucode.kit.model.HostSettingsPatch
 import com.anzhiyu.yuyucode.kit.model.ScanProgress
@@ -268,7 +269,7 @@ class HostSettingsSwitcherStateTest {
 
     @Test
     fun `switching pinned light-model agent chip does not carry over previous agent model and restores when switched back`() {
-        val providerChoice = "kettu-provider:prov-1:gpt-5-mini"
+        val providerChoice = AgentProviderRouting.encodeProviderModelChoice("prov-1", "gpt-5-mini")
         val fromProvider = PinnedLightModelDraft().withSaved("codex", providerChoice)
         assertEquals("codex", fromProvider.agentId)
         assertEquals("", fromProvider.modelDraft)
