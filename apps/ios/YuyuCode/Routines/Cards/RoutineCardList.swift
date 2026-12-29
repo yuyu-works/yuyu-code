@@ -47,11 +47,12 @@ struct RoutineCardList: View {
         } else if !empty {
           summary(snapshot.plan)
           ForEach(snapshot.plan.sections) { section in
+            let answerIds = section.rows.compactMap { snapshot.entries[$0.id]?.wait?.quick?.answersId }
             heading(label(section.id))
             ForEach(section.rows) { row in
               if let entry = snapshot.entries[row.id] {
                 RoutineListCard(
-                  entry: entry, row: row, later: section.id == .later, previews: previews,
+                  entry: entry, row: row, answerIds: answerIds, later: section.id == .later, previews: previews,
                   delete: { deleting = (entry.host, entry.routine) }
                 )
                 .padding(.top, row.id == section.rows.first?.id ? 0 : section.id == .needs ? 10 : 8)
@@ -362,7 +363,7 @@ struct RoutineSnapshot {
 
     init?(host: HostModel, routine: Routine, asks: PendingAsks) {
       guard case .waiting(let started) = routine.activity, host.state.isConnected,
-        let session = routine.activeRun?.sessionId
+        let run = routine.activeRun, let session = run.sessionId
       else { return nil }
       let requests = asks.asks(for: host, session)
       let suggestions = asks.suggestions(for: host, session)
@@ -388,7 +389,8 @@ struct RoutineSnapshot {
           return current?(id)
         }
         quick = RoutineQuickAnswer(
-          requests, suggestions: suggestions.count, folder: routine.projectPath, answerer: answerer)
+          requests, suggestions: suggestions.count, folder: routine.projectPath, answerer: answerer,
+          hostId: host.id, runId: run.id)
       } else {
         quick = nil
       }
@@ -479,6 +481,7 @@ private actor RoutinePreviews {
 private struct RoutineListCard: View {
   let entry: RoutineSnapshot.Entry
   let row: RoutineListPlan.Row
+  let answerIds: [String]
   let later: Bool
   let previews: RoutinePreviews
   let delete: () -> Void
@@ -496,7 +499,7 @@ private struct RoutineListCard: View {
     Group {
       switch row.content {
       case .need(let card):
-        RoutineAttention(entry: entry, card: card, open: open)
+        RoutineAttention(entry: entry, card: card, answerIds: answerIds, open: open)
       case .regular(let line, let side, let fresh):
         regular(line, side, fresh: fresh)
       }
@@ -681,6 +684,7 @@ private struct RoutineListCard: View {
 private struct RoutineAttention: View {
   let entry: RoutineSnapshot.Entry
   let card: RoutineListPlan.Card
+  let answerIds: [String]
   let open: () -> Void
   @Environment(AppModel.self) private var app
   @Environment(\.dynamicTypeSize) private var type
@@ -838,6 +842,8 @@ private struct RoutineAttention: View {
         second: .init(title: quick.allow.title) { answer(quick.allow) }
       )
       .disabled(checking)
+      .holdsAnswers(ofCards: answerIds, asks: app.requests.asks)
+      .id(quick.answersId)
     } else {
       RoutineCardButtons(first: .init(title: Text("Review (routine)", tableName: "Yuyu"), perform: review))
     }
