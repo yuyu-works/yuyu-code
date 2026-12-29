@@ -1415,7 +1415,7 @@ import {
   isDanglingProvider,
   type DanglingProviderHost,
 } from './sessions/dangling-provider'
-import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
+import { defaultModeQuestionOptions } from './sessions/default-mode-questions'
 import { clientPatch } from './sessions/queue-view'
 import {
   BY_AGENT,
@@ -13120,7 +13120,6 @@ export class SessionManager {
     const computerUseEnabled = this.deps.computerUseEnabled?.()
     const disableNativeComputerUse =
       computerUseEnabled === false || (reached && computerUseEnabled === true)
-    const disableDefaultModeRequestUserInput = shouldDisableDefaultModeRequestUserInput(record)
     const liveForPerms = this.live.get(sessionId)
     const enforcePermissions =
       record.origin === 'routine' ||
@@ -13177,7 +13176,7 @@ export class SessionManager {
       ...(projectHooks ? { projectHooks } : {}),
       ...(memory ? { memory } : {}),
       ...(disableNativeComputerUse ? { disableNativeComputerUse: true } : {}),
-      ...(disableDefaultModeRequestUserInput ? { disableDefaultModeRequestUserInput: true } : {}),
+      ...defaultModeQuestionOptions(record),
       ...(record.instructionsAhead ? { promptAhead: true } : {}),
       ...(role ? { role } : {}),
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),

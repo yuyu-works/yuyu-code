@@ -1397,7 +1397,12 @@ export class CodexConnection implements AgentConnection {
     const effort = knownEffort !== undefined ? knownEffort : configuredEffort
     const { mcp } = configured
     const effective = { ...options }
-    if (isPersistentReasoningEffort(effort)) effective.disableDefaultModeRequestUserInput = true
+    if (
+      isPersistentReasoningEffort(effort) ||
+      (knownEffort === undefined && options.initialPersistentEffort)
+    ) {
+      effective.disableDefaultModeRequestUserInput = true
+    }
     if (mcp && toolFreeHelper(options)) {
       effective.projectServers = [...(options.projectServers ?? []), ...localCommands(mcp)]
     }
