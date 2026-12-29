@@ -330,7 +330,11 @@ struct ArchiveSheet: View {
 
   /// What archiving stops that Undo does not bring back.
   private var warning: Text {
-    Text("Archiving stops what these sessions are running, and Undo does not bring it back.")
+    if ask.kids.isEmpty {
+      Text("Archiving stops what this session is running, and Undo does not bring it back.", tableName: "Yuyu")
+    } else {
+      Text("Archiving stops what these sessions are running, and Undo does not bring it back.")
+    }
   }
 
   /// The session by itself, while its own turn runs.
@@ -394,9 +398,13 @@ struct ArchiveSheet: View {
           dismiss()
           archived()
         } label: {
-          Text("Archive only this")
+          if ask.summary.working {
+            Text("Stop and archive only this session", tableName: "Yuyu")
+          } else {
+            Text("Archive only this")
+          }
         }
-        .buttonStyle(.secondary(.large, fill: true))
+        .buttonStyle(YuyuButtonStyle(kind: ask.summary.working ? .danger : .secondary, size: .large, fill: true))
         Button {
           app.archive(ask.host, ask.summary)
           dismiss()

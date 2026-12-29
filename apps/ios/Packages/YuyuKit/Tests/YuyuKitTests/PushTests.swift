@@ -204,7 +204,9 @@ private func seal(_ body: Data, signer: Curve25519.Signing.PrivateKey, to file: 
       "title": "Work ends tomorrow", "body": "New sessions will stop.",
     ]
     #expect(PushContent(json: .object(data), subscriptions: false) == nil)
-    let single = try #require(PushContent(json: .object(data)))
+    #expect(YuyuBrand.SUBSCRIPTION_DATES)
+    #expect(PushContent(json: .object(data)) == nil)
+    let single = try #require(PushContent(json: .object(data), subscriptions: true))
     let shown = try #require(PushPresentation(single))
     #expect(shown.title == "Work ends tomorrow")
     #expect(shown.subtitle == ty("Subscription expiry") + " · Studio")

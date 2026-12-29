@@ -129,6 +129,8 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var uninstalled: Bool?
     /// False when Kettu's own install no longer updates by itself; nil means it does.
     public var autoUpdate: Bool?
+    /// The host can opt Pi into managed permission modes.
+    public var permissionModes: Bool?
   }
 
   /// An agent added beside a harness's default one, with a configuration folder of its own.
@@ -462,6 +464,21 @@ public struct HostSettings: Codable, Hashable, Sendable {
     public var customModels: [String: [String]]?
 
     public static let workingStepLimits = Array(1...12)
+  }
+
+  /// Match startModeView and isStartMode: a session mode is not always a valid default.
+  public func startModeChoices(_ entry: AgentOptions) -> [ConfigOption.Choice] {
+    guard let choices = entry.config.first(where: { $0.category == .mode && $0.isSelect })?.choices else { return [] }
+    let harness = entry.agentId.prefix { $0 != "~" }
+    switch harness {
+    case "qoder", "qoder-cn":
+      return choices.filter { ["default", "acceptEdits", "auto", "yolo"].contains($0.value) }
+    case "pi" where agents["pi"]?.permissionModes == true,
+      "claude-code", "codex", "deepseek", "antigravity", "grok", "omp":
+      return choices.filter { (1...64).contains($0.value.utf16.count) }
+    default:
+      return []
+    }
   }
 }
 
