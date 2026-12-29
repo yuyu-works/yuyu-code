@@ -1000,24 +1000,23 @@ class YuyuAccount(
     internal suspend fun restoreRelay(owner: ReportOwner, id: String, wall: Long, elapsed: Long, bootId: Int? = null): RelayVault.Read? =
         withContext(NonCancellable + dispatcher) {
             val vault = store.keptRelays ?: return@withContext RelayVault.Read()
+            fun checked(binding: String, read: RelayVault.Read): RelayVault.Read {
+                val kept = read.grant?.forStorage(id, wall, elapsed, bootId)
+                if (read.repair || kept?.credentials != read.grant?.credentials) {
+                    vault.write(binding, kept, read.refused)
+                }
+                return RelayVault.Read(kept, read.refused)
+            }
             val binding = mutex.withLock {
                 val current = relayBinding(owner, id) ?: return@withContext RelayVault.Read()
-                if (vault.needsWrite) {
-                    vault.retry()
-                    return@withContext RelayVault.Read()
-                }
+                if (vault.needsWrite) return@withContext checked(current, vault.retry(current))
                 if (!vault.beginRead()) return@withContext null
                 current
             }
             val read = vault.read(binding)
             mutex.withLock {
                 if (!vault.endRead() || binding != relayBinding(owner, id)) return@withLock RelayVault.Read()
-                if (read == null) return@withLock null
-                val kept = read.grant?.forStorage(id, wall, elapsed, bootId)
-                if (read.repair || kept?.credentials != read.grant?.credentials) {
-                    vault.write(binding, kept, read.refused)
-                }
-                RelayVault.Read(kept, read.refused)
+                read?.let { checked(binding, it) }
             }
         }
 

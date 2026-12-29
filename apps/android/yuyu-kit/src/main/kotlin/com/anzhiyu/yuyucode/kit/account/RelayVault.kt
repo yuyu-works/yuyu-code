@@ -195,6 +195,15 @@ internal class RelayVault(private val store: SecretStore) {
         if (reading) change.invalid?.let(::mark) else retry()
     }
 
+    /** An unwritten renewal can be the only copy left when relay support resumes. */
+    fun retry(binding: String): Read {
+        val change = pending ?: return Read()
+        val refused = change.invalid?.takeIf { it.binding == binding }?.refused.orEmpty()
+        val grant = change.record?.takeIf { it.binding == binding }?.grant?.without(refused)
+        retry()
+        return Read(grant, refused)
+    }
+
     fun retry() {
         if (reading) return
         val change = pending ?: return

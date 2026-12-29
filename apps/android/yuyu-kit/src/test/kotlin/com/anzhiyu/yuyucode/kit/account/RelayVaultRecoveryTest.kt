@@ -533,4 +533,39 @@ class RelayVaultRecoveryTest {
         val kept = checkNotNull(reader.restoreRelay(reader.reportOwners.value, "reader", wall, elapsed)?.grant)
         assertEquals(setOf("jp-1"), kept.credentials.nodeTokens.keys)
     }
+
+    @Test
+    fun restoredFeatureSupportReusesAnUnwrittenRenewalEvenWithoutTheAccountService() = runTest {
+        seed()
+        var supported = false
+        var calls = 0
+        val active = regions(StandardTestDispatcher(testScheduler), fetcher = AccountHttpFetcher {
+            val features = if (supported) """"relay-tokens"""" else ""
+            AccountHttpResponse(200, """{"relay":"yuyu","features":[$features]}""".toByteArray())
+        }) { if (++calls == 1) grant("new") else throw IOException() }
+        try {
+            active.setActive(true)
+            runCurrent()
+            readOnly = true
+            wall += hour
+            elapsed += hour
+            assertEquals("kr1.old", active.token())
+            runCurrent()
+            assertEquals("kr1.new", active.mainRelayFallback())
+            active.setForeground(true)
+            runCurrent()
+            assertNull(active.mainRelayFallback())
+            active.setForeground(false)
+            readOnly = false
+            supported = true
+            wall += 601_000L
+            elapsed += 601_000L
+            active.setForeground(true)
+            runCurrent()
+            assertEquals("kr1.new", active.mainRelayFallback())
+            assertEquals(1, calls)
+        } finally {
+            active.close()
+        }
+    }
 }
