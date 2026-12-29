@@ -34,7 +34,7 @@ function hugeiconsStub(): Plugin {
 }
 
 // Picks a file's shard from its path alone. Vitest's own split cuts the sorted list in the middle, so
-// adding one test file can move another to the other shard.
+// adding one test file can move others to different shards.
 class PathSequencer extends BaseSequencer {
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
     const { root, shard } = this.ctx.config
