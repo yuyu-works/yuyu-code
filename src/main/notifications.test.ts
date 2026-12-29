@@ -812,6 +812,24 @@ describe('notification focus detection against auxiliary panel windows (#7516)',
     })
   })
 
+  it('never offers a parent approval on a paired side chat notice', () => {
+    FakeBrowserWindow.focused = null
+    notifyAttention(
+      {
+        kind: 'permission',
+        sessionId: 'parent',
+        sideSessionId: 'side',
+        title: 'Review',
+        body: 'Run tests',
+        allowOnce: { requestId: 'req', optionId: 'once' },
+      },
+      settingsWith({ permission: true, sound: false }),
+      () => true,
+      { id: 'remote', name: 'Studio' },
+    )
+    expect(mockNotificationOptions[0]).not.toHaveProperty('actions')
+  })
+
   it('suppresses side-chat notifications while actively viewed in a focused window and delivers them otherwise (#12214)', () => {
     const mainWindow = new FakeBrowserWindow()
     FakeBrowserWindow.focused = mainWindow

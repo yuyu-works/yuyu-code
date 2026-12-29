@@ -5,7 +5,7 @@ import type { SessionSummary } from '@shared/agent-host'
 import { splitLeadingThinking } from '@shared/leading-thinking'
 import { mayHaveArrived } from '@shared/pending-send'
 import type { SideQuote } from '@shared/prompt-stash'
-import { hostOfSessionKey } from '@shared/session-keys'
+import { hostOfSessionKey, sessionKey } from '@shared/session-keys'
 import type { SideAccess, SidePassage, SideSessions } from '@shared/side-sessions'
 import type { ThreadState } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
@@ -372,6 +372,21 @@ export function toggleSide(sessionId: string): void {
 
 export function newSide(sessionId: string): void {
   openSide(sessionId, { fresh: true })
+}
+
+/** A notification may arrive before the parent's list, or after a side chat moved out. */
+export function pickNoticeSide(main: string, rawId: string): void {
+  const id = sessionKey(hostOfSessionKey(main), rawId)
+  if (useSessionsStore.getState().byId[id]) {
+    if (validSide(main, id)) pickSide(main, id)
+    return
+  }
+  const seq = nextOpenSeq(main)
+  void loadSides(main)
+    .then(() => {
+      if (openSeq.get(main) === seq && validSide(main, id)) pickSide(main, id)
+    })
+    .catch(tellSideError)
 }
 
 export function pickSide(sessionId: string, sideId: string): void {

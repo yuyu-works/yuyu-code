@@ -423,7 +423,13 @@ export function createDeepLinkNavigationCoordinator<
           matchesSessionScope(result.summary, active.command.hostId)
         ) {
           const entryId = active.command.entryId ?? null
-          finish({ kind: 'open-session', summary: result.summary, entryId })
+          const { sideSessionId } = active.command
+          finish({
+            kind: 'open-session',
+            summary: result.summary,
+            entryId,
+            ...(sideSessionId ? { sideSessionId } : {}),
+          })
           return
         }
         evaluateActive(false)

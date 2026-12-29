@@ -183,6 +183,7 @@ export function notifyAttention(
     host &&
     message.kind === 'permission' &&
     message.allowOnce &&
+    message.sideSessionId === undefined &&
     !message.allowOnce.targetInTitle &&
     (!message.parts || message.parts.kind === 'run')
   const title = host
@@ -227,7 +228,9 @@ export function notifyAttention(
   const reminder = attentionReminder(message)
   const text = attentionText({ ...message, title })
   const answer =
-    message.kind === 'permission' && !text.body.split('\n').some(hidesText)
+    message.kind === 'permission' &&
+    message.sideSessionId === undefined &&
+    !text.body.split('\n').some(hidesText)
       ? validAnswer(message.allowOnce)
       : null
   const background = attentionBackgroundTasks(message)

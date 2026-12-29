@@ -25,7 +25,7 @@ import {
 import { openInboxItem, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { noticeOfReminder } from '@renderer/features/reminders/notices'
-import { pickSide } from '@renderer/features/side-window/side-actions'
+import { pickNoticeSide } from '@renderer/features/side-window/side-actions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -157,14 +157,16 @@ function openNoticeTarget(notice: AttentionNotice): boolean {
   if (!command.sessionId) return false
   const sid = resolveNoticeSessionId(command.sessionId, command.hostId)
   const summary = useSessionsStore.getState().byId[sid]
+  if (!summary && command.sideSessionId) {
+    emitAppEvent({ ...command, kind: 'open-notice-session' })
+    return true
+  }
   if (!summary) return false
   if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot) {
     openBotChat(summary.bot.botId, summary.id)
   } else {
     openSession(summary.id, summary.projectPath)
-    if (!isTaskAttentionNotice(notice) && notice.sideSessionId) {
-      pickSide(summary.id, resolveNoticeSessionId(notice.sideSessionId, notice.hostId))
-    }
+    if (command.sideSessionId) pickNoticeSide(summary.id, command.sideSessionId)
   }
   return true
 }
