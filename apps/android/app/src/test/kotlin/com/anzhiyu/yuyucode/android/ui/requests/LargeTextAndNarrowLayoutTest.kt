@@ -42,6 +42,8 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.answerKey
+import com.anzhiyu.yuyucode.android.theme.AppearanceMode
+import com.anzhiyu.yuyucode.android.theme.ThemePreviewColors
 import com.anzhiyu.yuyucode.android.ui.bots.BotDirectoryCard
 import com.anzhiyu.yuyucode.android.ui.bots.ScopedBotItem
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_OPEN_MS
@@ -52,6 +54,7 @@ import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketTopBar
 import com.anzhiyu.yuyucode.android.ui.session.SessionTitleSubtitle
 import com.anzhiyu.yuyucode.android.ui.session.SessionTopBar
+import com.anzhiyu.yuyucode.android.ui.settings.AppearancePreviewCard
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -261,6 +264,24 @@ class LargeTextAndNarrowLayoutTest {
             job.cancel()
             RuntimeEnvironment.setFontScale(1f)
             YuyuStrings.currentLocale = prevLocale
+        }
+    }
+
+    @Test
+    fun selectedSystemAppearanceKeepsTheWholeLabelAtLargeText() {
+        withScene(320, 640, 2f, locale = "zh-CN", content = {
+            Row(Modifier.size(260.dp, 300.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                AppearanceMode.entries.forEach { mode ->
+                    AppearancePreviewCard(
+                        mode, ThemePreviewColors.kettu(false), ThemePreviewColors.kettu(true),
+                        selected = mode == AppearanceMode.System, onClick = {}, modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }) {
+            val (_, layout) = assertTextUnclipped(YuyuStrings.t("System"))
+            assertFalse(layout.hasVisualOverflow)
+            assertTrue(layout.lineCount <= 2)
         }
     }
 
