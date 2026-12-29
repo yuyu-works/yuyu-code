@@ -31,12 +31,29 @@ public struct HostMessage: Codable, Hashable, Sendable {
 
   /// The message in the shown language. Nil for one this version does not know, or that lacks
   /// something to fill it in with: the computer's own words are shown then.
-  public var text: String? { text(depth: 0) }
+  public var text: String? { text(depth: 0, brandTools: true) }
+
+  /// The message in the shown language without branding built-in tool or server parameters.
+  /// Used only by `PushContent` so raw comparison with `AttentionParts` stays intact.
+  var rawText: String? { text(depth: 0, brandTools: false) }
 
   /// A message may fill in another. Computers nest them far less deep, so one that goes on has no text.
   private static let maxDepth = 12
 
-  private func text(depth: Int) -> String? {
+  private static let mcpServerKeys: Set<String> = [
+    "codex.approval.mcpToolTitle",
+    "codex.approval.mcp",
+    "codex.approval.elicitationTitle",
+    "permission.allowBotMcpDescription",
+    "elicitation.formTitle",
+    "elicitation.urlTitle",
+  ]
+
+  static func isMcpServerKey(_ key: String) -> Bool {
+    mcpServerKeys.contains(key) || key.hasPrefix("notice.mcp.")
+  }
+
+  private func text(depth: Int, brandTools: Bool = true) -> String? {
     guard depth <= Self.maxDepth else { return nil }
     var params = params
     if key == "session.busy", let status = params["status"]?.stringValue {
@@ -45,14 +62,16 @@ public struct HostMessage: Codable, Hashable, Sendable {
     if key == "permission.setMode", let mode = params["mode"]?.stringValue {
       params["mode"] = HostMessage("claude.mode.\(mode).name").text.map(JSONValue.string)
     }
-    if key != "attention.botSshAccess", params["server"]?.stringValue == "kettu" {
-      params["server"] = .string(YuyuBrand.shownName)
-      if let tool = params["tool"]?.stringValue {
-        params["tool"] = .string(YuyuBrand.builtinToolName(tool))
+    if brandTools {
+      if Self.isMcpServerKey(key), params["server"]?.stringValue == "kettu" {
+        params["server"] = .string(YuyuBrand.shownName)
+        if let tool = params["tool"]?.stringValue {
+          params["tool"] = .string(YuyuBrand.builtinToolName(tool))
+        }
       }
-    }
-    if key == "attention.wantsToUse", let tool = params["tool"]?.stringValue {
-      params["tool"] = .string(YuyuBrand.toolTitle(tool))
+      if key == "attention.wantsToUse", let tool = params["tool"]?.stringValue {
+        params["tool"] = .string(YuyuBrand.toolTitle(tool))
+      }
     }
     // A pause names its plan window by id, and it and a limit notice say when that resets in
     // milliseconds.
@@ -64,7 +83,7 @@ public struct HostMessage: Codable, Hashable, Sendable {
       params["time"] = .string(Self.resetTime(at))
     }
     return Self.words(key, count: params["count"]?.numberValue)
-      .flatMap { Self.fill($0, with: params, depth: depth) }
+      .flatMap { Self.fill($0, with: params, depth: depth, brandTools: brandTools) }
   }
 
   /// Written by tools/yuyu/host-messages.mjs from the desktop's text: the words by language, by key.
@@ -82,7 +101,7 @@ public struct HostMessage: Codable, Hashable, Sendable {
       ?? table["\(key)_other"]?[language]
   }
 
-  private static func fill(_ words: String, with params: JSONObject, depth: Int) -> String? {
+  private static func fill(_ words: String, with params: JSONObject, depth: Int, brandTools: Bool) -> String? {
     var text = ""
     var rest = words[...]
     while let open = rest.range(of: "{{"), let close = rest[open.upperBound...].range(of: "}}") {
@@ -95,7 +114,9 @@ public struct HostMessage: Codable, Hashable, Sendable {
       case .int(let number): value = String(number)
       case .double(let number): value = String(number)
       case .object:
-        guard let given = HostMessage(json: params[name])?.text(depth: depth + 1) else { return nil }
+        guard let given = HostMessage(json: params[name])?.text(depth: depth + 1, brandTools: brandTools) else {
+          return nil
+        }
         value = given
       default: return nil
       }
@@ -218,7 +239,11 @@ extension BotRequest {
 }
 
 extension BotWorkRequestEntry {
-  public var shownToolTitle: String { toolTitleTemplate?.text ?? YuyuBrand.toolTitle(toolTitle) }
+  public var shownToolTitle: String {
+    toolTitleTemplate?.text
+      ?? (YuyuBrand.allowsAmbiguousToolTitle(kind: toolKind, rawInput: rawInput)
+        ? YuyuBrand.toolTitle(toolTitle) : YuyuBrand.explicitToolTitle(toolTitle))
+  }
 }
 
 extension PermissionResult.AnswerDetails {
@@ -246,8 +271,9 @@ extension PendingPermission.Option {
     let name = nameTemplate?.text ?? name
     guard var label = HostMessage(json: ruleMeta?["label"]) else {
       // An older computer says what it remembers in its own words alone.
-      return id == "allow_always" && kind == .allowAlways
-        ? name : PermissionOptionCopy.title(optionId: id, kind: kind, note: note == true) ?? name
+      if id == "allow_always" && kind == .allowAlways { return name }
+      if let fixed = PermissionOptionCopy.title(optionId: id, kind: kind, note: note == true) { return fixed }
+      return id == "allow-with-updates" && kind == .allowAlways ? YuyuBrand.brandRuleCodeSnippets(name) : name
     }
     if case .array(let changes) = ruleMeta?["changes"] {
       let parts = changes.compactMap(Self.change)
@@ -262,7 +288,10 @@ extension PendingPermission.Option {
   private static func change(_ json: JSONValue) -> String? {
     guard var label = HostMessage(json: json["label"]) else { return nil }
     if case .array(let items) = json["items"], let separator = HostMessage("permission.listSeparator").text {
-      let list = JSONValue.string(items.compactMap(\.stringValue).joined(separator: separator))
+      let values = items.compactMap(\.stringValue).map {
+        label.key == "permission.addRules" ? YuyuBrand.brandRuleCodeSnippets($0) : $0
+      }
+      let list = JSONValue.string(values.joined(separator: separator))
       label.params.merge(["rules": list, "directories": list]) { given, _ in given }
     }
     if let place = HostMessage(json: json["place"])?.text { label.params["place"] = .string(place) }

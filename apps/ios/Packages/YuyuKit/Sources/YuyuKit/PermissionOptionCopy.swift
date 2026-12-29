@@ -121,7 +121,7 @@ public enum PermissionOptionCopy {
     if fallback == nil, isKnownDynamicRuleId, option.kind == .allowAlways,
       normalized.hasPrefix("always allow ")
     {
-      return marked
+      return option.id == "allow-with-updates" ? YuyuBrand.brandRuleCodeSnippets(marked) : marked
     }
     let scopeTitle = fallbackScopeTitle(for: option, isEdit: isEdit)
     if marked.isEmpty || normalized == scopeTitle.lowercased() {

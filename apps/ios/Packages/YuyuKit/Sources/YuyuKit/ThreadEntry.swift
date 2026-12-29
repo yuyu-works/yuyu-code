@@ -432,7 +432,11 @@ public struct ToolEntry: Codable, Hashable, Sendable {
 }
 
 extension ToolEntry {
-  public var displayTitle: String { titleTemplate?.text ?? YuyuBrand.toolTitle(title) }
+  public var displayTitle: String {
+    titleTemplate?.text
+      ?? (YuyuBrand.allowsAmbiguousToolTitle(kind: toolKind, rawInput: rawInput)
+        ? YuyuBrand.toolTitle(title) : YuyuBrand.explicitToolTitle(title))
+  }
 
   public struct InputDigest: Codable, Hashable, Sendable {
     public var size: Int

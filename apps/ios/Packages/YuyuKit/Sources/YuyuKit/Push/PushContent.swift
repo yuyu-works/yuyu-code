@@ -203,7 +203,7 @@ public struct PushContent: Hashable, Sendable {
     self.at = Date(timeIntervalSince1970: at / 1000)
     self.tag = tag
     title = json["title"]?.stringValue.map { HostMessage(json: json["titleTemplate"])?.text ?? $0 }
-    body = json["body"]?.stringValue.map { HostMessage(json: json["bodyTemplate"])?.text ?? $0 }
+    body = json["body"]?.stringValue.map { HostMessage(json: json["bodyTemplate"])?.rawText ?? $0 }
     self.kind = kind
     facts = ActivityFacts(json: json)
     if case .subscriptionExpiry(let alert) = kind, !alert.safe(title: title, body: body, hostName: hostName) {

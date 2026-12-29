@@ -165,6 +165,11 @@ struct ToolName: Equatable {
       return ToolName(
         name: "\(call.server):", target: call.tool, mono: true, icon: call.server == "github" ? .github : .mcp)
     }
+    if !YuyuBrand.allowsAmbiguousToolTitle(kind: tool.toolKind, rawInput: tool.rawInput),
+      YuyuBrand.explicitToolTitle(tool.title) == tool.title
+    {
+      return nil
+    }
     let icon = icon(call.tool)
     guard let (_, targets) = tools[call.tool] else {
       // A plugin's tool: its own name in bold and the plugin after it.

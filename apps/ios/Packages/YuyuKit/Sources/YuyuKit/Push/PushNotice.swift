@@ -153,9 +153,8 @@ public struct PushNotice: Codable, Hashable, Sendable, CustomStringConvertible {
       requestId = request
       actions = answers
       let shown = content.shownText
-      let shownBody = shown.body.map(YuyuBrand.permissionBody)
       requestText =
-        (shown.title != nil && !content.facts.redacted) ? LiveActivityFeedback.normalizeText(shownBody) : nil
+        (shown.title != nil && !content.facts.redacted) ? LiveActivityFeedback.normalizeText(shown.body) : nil
       let isQuestion = content.facts.actionKind == "question" || content.facts.quickOptions?.target == .question
       // Allow Lock Screen quick choice and inline text reply only when details are visible and this
       // is a single non-multi-select question with a requestId, preventing blind answers.
@@ -445,8 +444,9 @@ public struct PushPresentation: Hashable, Sendable {
     if !content.facts.redacted, case (let rawTitle?, let rawBody?) = content.shownText {
       self.title = rawTitle
       self.subtitle = Self.buildSubtitle(content: content, notice: notice, isQuestion: isQuestion)
+      let brandsBody = notice.kind == .permission && !isQuestion && content.facts.actionKind != "execute"
       self.body = Self.buildBody(
-        rawBody: notice.kind == .permission ? YuyuBrand.permissionBody(rawBody) : rawBody, content: content,
+        rawBody: brandsBody ? YuyuBrand.permissionBody(rawBody) : rawBody, content: content,
         notice: notice)
     } else {
       let redacted = Self.redactedCopy(kind: notice.kind, isQuestion: isQuestion, hostName: notice.hostName)
