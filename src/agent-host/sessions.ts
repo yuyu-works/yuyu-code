@@ -32981,6 +32981,7 @@ export class SessionManager {
     if (sendsKettuWords(live, turn)) return this.endTurn(live, turn, 'cancelled', null)
     const expectedGeneration = live.handoffGeneration ?? 0
     const isSessionStale = (): boolean =>
+      this.stopped ||
       live.closing ||
       live.removing ||
       this.live.get(live.id) !== live ||
@@ -33004,12 +33005,7 @@ export class SessionManager {
         // The new prompt is already appended to the thread; if the session is still alive and idle
         // (not torn down, archived, or taken over by a newer turn), still commit the pending rewind
         // so the agent's history matches the thread instead of stranding `record.rewound`.
-        if (
-          !isSessionStale() &&
-          !this.stopped &&
-          !this.isArchived(live.record) &&
-          live.turn === null
-        ) {
+        if (!isSessionStale() && !this.isArchived(live.record) && live.turn === null) {
           try {
             await this.applyRewind(live)
           } catch {
@@ -33156,9 +33152,7 @@ export class SessionManager {
         ) {
           prePromptEvicted = true
           await this.evictPoisonedAgySession(live, 'pre-prompt poisoned agy process')
-          if (this.stopped || cancelledBeforePrompt()) {
-            return
-          }
+          if (cancelledBeforePrompt()) return
           if (!live.connection) {
             connection = await this.connect(
               live,
@@ -33171,7 +33165,7 @@ export class SessionManager {
           }
         }
       } catch (error) {
-        if (!turn.ended && live.turn === turn) {
+        if (!this.stopped && !turn.ended && live.turn === turn) {
           if (attempt > 0) this.failTurn(live, turn, error)
           else this.failConnect(live, turn, error)
         }
@@ -36608,6 +36602,7 @@ export class SessionManager {
     error: unknown,
     options: { forceContextOverflow?: boolean; compactFailed?: boolean } = {},
   ): void {
+    if (this.stopped) return
     // yuyu: the host stopped it over the provider's error, not the user.
     if (turn.gaveUp) {
       error = turn.gaveUp
@@ -37215,6 +37210,7 @@ export class SessionManager {
 
   /** The session could not attach for the turn: it fails as a start does, and Retry sends again. */
   private failConnect(live: Live, turn: Turn, error: unknown): void {
+    if (this.stopped) return
     const conversionFailure = this.resolveConversionFailure(live, error)
     if (conversionFailure) {
       // Sidecar startup failure ends this turn with the dedicated protocol conversion notice
