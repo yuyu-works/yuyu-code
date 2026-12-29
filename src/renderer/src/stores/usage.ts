@@ -39,6 +39,7 @@ import { errorMessage, host, hostAt } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { limitWays, type HostAgentList, type LimitWay } from '@renderer/lib/plan-readings'
 import { readJson, writeJson } from '@renderer/lib/storage'
+import { UsageRefresh } from '@renderer/lib/usage-refresh'
 import {
   isUsagePageFresh,
   shouldAutoSyncHost,
@@ -642,8 +643,6 @@ let dirtyEpoch = 0
 let pageReadAt = 0
 /** 各主机最近一次触发 `usage.sync` 的毫秒时间戳（键为 hostId，本机为 ''）。 */
 const lastSyncedAt = new Map<string, number>()
-/** Hosts whose usage changed while the whole page was read, read again once it is. */
-const changedMeanwhile = new Set<string | null>()
 
 /** 触发一次受节流窗口保护的后台日志扫描，用于切入用量页或窗口重新聚焦时补拉外部 CLI 写入。 */
 export function triggerUsageFocusSync(): void {
@@ -734,6 +733,7 @@ export async function loadUsagePage(): Promise<void> {
   const hosts = usageHosts()
   const key = usageKey(hosts)
   const targets = hosts.filter(reachable)
+  partReads.clear()
   let answering = targets
   if (targets.length === 0) {
     pageReadAt = 0
@@ -748,6 +748,7 @@ export async function loadUsagePage(): Promise<void> {
   const { filters, generations, page } = useUsageStore.getState()
   const today = dayOf(Date.now())
   const firstDay = firstDayOfWeek(currentLocale())
+  const finish = targets.map((hostId) => partReads.start(hostId))
   useUsageStore.setState({ loading: true })
   try {
     let first = page?.key === key ? page.summary.first : null
@@ -869,6 +870,8 @@ export async function loadUsagePage(): Promise<void> {
     }
   } catch (error) {
     if (id === request) useUsageStore.setState({ loading: false, error: errorMessage(error) })
+  } finally {
+    for (const done of finish) done()
   }
 }
 
@@ -999,31 +1002,20 @@ async function readHostPart(hostId: string | null): Promise<void> {
   }
 }
 
-/** Runs a host's read one at a time; asked again while it runs, it runs once more after. */
-function oneAtATime(
-  reads: Map<string | null, { again: boolean }>,
-  hostId: string | null,
-  run: () => Promise<void>,
-): void {
-  const under = reads.get(hostId)
-  if (under) {
-    under.again = true
-    return
-  }
-  const entry = { again: false }
-  reads.set(hostId, entry)
-  const go = (): void => {
-    void run().finally(() => {
-      if (!entry.again) return void reads.delete(hostId)
-      entry.again = false
-      go()
-    })
-  }
-  go()
-}
-
-const partReads = new Map<string | null, { again: boolean }>()
-const todayReads = new Map<string | null, { again: boolean }>()
+const partReads = new UsageRefresh((hostId) => {
+  if (!pageOpen || !usageHosts().includes(hostId)) return
+  const done = partReads.start(hostId)
+  void readHostPart(hostId).finally(done)
+})
+const todayReads = new UsageRefresh((hostId) => {
+  if (!reachable(hostId) || !sidebarUsageHosts().includes(hostId)) return
+  const today = dayOf(Date.now())
+  void readToday(hostId, today).then((current) => {
+    if (!current) return
+    const hosts = sidebarUsageHosts()
+    showToday(hosts, hosts.filter(reachable), today)
+  })
+})
 
 /** The day turned while the page shows: the heatmap ends today, so the figures are read again. */
 export function usageDayTurned(day: number): void {
@@ -1049,6 +1041,7 @@ let todayRequest = 0
  */
 export async function loadToday(): Promise<void> {
   const id = ++todayRequest
+  todayReads.clear()
   const today = dayOf(Date.now())
   const hosts = sidebarUsageHosts()
   const reached = hosts.filter(reachable)
@@ -1057,13 +1050,17 @@ export async function loadToday(): Promise<void> {
 }
 
 /** Reads a host's figure for today; on failure what was last read today stands in. */
-async function readToday(hostId: string | null, today: number): Promise<void> {
+async function readToday(hostId: string | null, today: number): Promise<boolean> {
+  const done = todayReads.start(hostId)
+  let total: UsageTotal | undefined
   try {
-    const total = await hostAt(hostId, 'usage.total', { from: today, to: addDays(today, 1) })
-    keptToday.set(hostId ?? '', { day: today, total })
+    total = await hostAt(hostId, 'usage.total', { from: today, to: addDays(today, 1) })
   } catch {
     // What was last read today stands in until the host answers.
   }
+  if (!done()) return false
+  if (total) keptToday.set(hostId ?? '', { day: today, total })
+  return true
 }
 
 function showToday(
@@ -1090,18 +1087,8 @@ export function usageChanged(hostId: string | null = null): void {
   // 无论当前是否停留在用量页，只要有新用量事件到达即标脏，保证下次切回立刻刷新。
   dirtyEpoch += 1
   pageReadAt = 0
-  if (sidebarUsageHosts().includes(hostId)) {
-    oneAtATime(todayReads, hostId, async () => {
-      const today = dayOf(Date.now())
-      if (!reachable(hostId)) return
-      await readToday(hostId, today)
-      const hosts = sidebarUsageHosts()
-      showToday(hosts, hosts.filter(reachable), today)
-    })
-  }
-  if (!pageOpen || !usageHosts().includes(hostId)) return
-  if (reading) changedMeanwhile.add(hostId)
-  else oneAtATime(partReads, hostId, () => readHostPart(hostId))
+  if (sidebarUsageHosts().includes(hostId)) todayReads.changed(hostId)
+  if (pageOpen && usageHosts().includes(hostId)) partReads.changed(hostId)
 }
 
 /** Reads the page, or once more after the read under way, so a scan's notices never pile up. */
@@ -1112,14 +1099,10 @@ function readPage(): void {
   }
   reading = loadUsagePage().finally(() => {
     reading = null
-    const changed = [...changedMeanwhile]
-    changedMeanwhile.clear()
     if (!pageOpen) return
     if (readAgain) {
       readAgain = false
       readPage()
-    } else {
-      for (const hostId of changed) oneAtATime(partReads, hostId, () => readHostPart(hostId))
     }
   })
 }
@@ -1217,6 +1200,8 @@ export function followUsageHosts(): () => void {
     offUsage()
     offHosts()
     offSettings()
+    partReads.clear()
+    todayReads.clear()
     if (stopFollowing === stop) stopFollowing = null
   }
   stopFollowing = stop
@@ -1228,9 +1213,11 @@ export function receiveUsageStatus(status: UsageStatus): void {
 }
 
 /** Reads a host's logs again, null being this computer. */
-export function syncUsage(hostId: string | null = null): Promise<void> {
+export async function syncUsage(hostId: string | null = null): Promise<void> {
   lastSyncedAt.set(hostId ?? '', Date.now())
-  return hostAt(hostId, 'usage.sync', undefined)
+  await hostAt(hostId, 'usage.sync', undefined)
+  partReads.flush(hostId)
+  todayReads.flush(hostId)
 }
 
 /**
