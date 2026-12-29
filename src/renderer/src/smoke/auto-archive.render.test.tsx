@@ -155,6 +155,7 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     const previous = useOverviewUiStore.getState()
     const preview = 'https://preview.example.org/build'
     const pull = 'https://github.com/acme/web/pull/218'
+    const otherPull = 'https://github.com/acme/mobile/pull/218'
     const item: AgentInboxItem = {
       id: 'remote-archive',
       sessionId: 'kettu-host:studio:finished',
@@ -169,9 +170,13 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       autoArchiveSummary: true,
       sessionArchived: true,
       notDone: 'Check the first frame on mobile.',
+      link: { label: 'Code', url: `${pull}/files` },
       facts: [
         { label: 'Preview', value: 'Build 12', url: preview },
         { label: 'Pull request', value: 'Ready for release', url: pull },
+        { label: 'Review', value: '', url: `${pull}#issuecomment-4` },
+        { label: 'Mobile', value: '', url: otherPull },
+        { label: 'PR #218', value: 'acme/web' },
         { label: 'Local path', value: 'Keep as text', url: 'file:///tmp/build' },
       ],
       finished: {
@@ -231,6 +236,10 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       expect(prs).toHaveLength(1)
       expect(prs[0]?.textContent).toContain('合并请求 #218')
       expect(prs[0]?.textContent).toContain('已合并')
+      expect(detail.querySelectorAll('a[href^="https://github.com/"]')).toHaveLength(2)
+      expect(detail.textContent).not.toContain('PR #218')
+      expect(detail.querySelector(`a[href="${otherPull}"]`)?.textContent).toContain('acme/mobile')
+      expect(links).toHaveBeenCalledWith(otherPull, item.sessionId)
       expect(detail.querySelector('a[href^="file:"], a[href^="javascript:"]')).toBeNull()
       expect(links).toHaveBeenCalledWith(preview, item.sessionId)
       expect(links).toHaveBeenCalledWith(pull, item.sessionId)

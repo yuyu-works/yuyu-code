@@ -18,12 +18,14 @@ import {
   isSafeAgentInboxUrl,
   type AgentInboxArtifact,
   type AgentInboxFact,
+  type AgentInboxFinishedPullRequest,
   type AgentInboxItem,
   type AgentInboxLink,
   type AgentInboxOption,
   type AgentInboxOptionPreview,
 } from '@shared/agent-inbox'
 import type { DecisionOption } from '@shared/decision'
+import { githubReferenceFromLink } from '@shared/git'
 import { markHidden } from '@shared/hidden-text'
 import { homeMessageViewModeOf, resolveHomeMessagePrimary } from '@shared/home-inbox'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -80,15 +82,27 @@ function useMessageDetails(item: AgentInboxItem) {
   )
   const links = new Map<string, AgentInboxLink>()
   const primary = safeInboxUrl(item.link?.url)
-  if (primary && item.link) links.set(primary, { ...item.link, url: primary })
-  if (!item.autoArchiveSummary) return { links, facts: item.facts ?? [] }
+  if (item.autoArchiveSummary !== true) {
+    if (primary && item.link) links.set(primary, { ...item.link, url: primary })
+    return { links, facts: item.facts ?? [] }
+  }
 
   // The same pull request can appear in the finished turn, the main link and the facts.
-  for (const pr of item.finished?.pullRequests ?? []) {
-    const url = safeInboxUrl(pr.url)
-    if (!url) continue
-    const state = sessionPrs?.find((entry) => entry.url === url)?.state ?? pr.state
-    links.set(url, {
+  const addPullRequest = (url: string, saved?: AgentInboxFinishedPullRequest) => {
+    const ref = githubReferenceFromLink(url.replace(/^http:/i, 'https:'))
+    const pr =
+      ref?.kind === 'pull' ? { repo: `${ref.owner}/${ref.repo}`, number: ref.number } : saved
+    if (pr === undefined) return false
+    const repo = pr.repo.toLowerCase()
+    const key = ref?.kind === 'pull' ? `${repo}#${pr.number}` : url
+    if (links.has(key)) return true
+    const live = sessionPrs?.find(
+      (entry) =>
+        entry.url === url ||
+        (entry.number === pr.number && `${entry.owner}/${entry.repo}`.toLowerCase() === repo),
+    )
+    const state = live?.state ?? saved?.state
+    links.set(key, {
       url,
       label: t('inbox.attachments.pullRequest', { number: pr.number }),
       subtitle:
@@ -96,15 +110,31 @@ function useMessageDetails(item: AgentInboxItem) {
           ? [pr.repo, t('inbox.attachments.merged')].join(t('inbox.meta.sep'))
           : pr.repo,
     })
+    return true
+  }
+  for (const pr of item.finished?.pullRequests ?? []) {
+    const url = safeInboxUrl(pr.url)
+    if (url) addPullRequest(url, pr)
   }
   const facts: AgentInboxFact[] = []
+  if (primary && item.link) {
+    if (links.has(primary) || addPullRequest(primary)) {
+      if (item.link.subtitle) facts.push({ label: item.link.label, value: item.link.subtitle })
+    } else links.set(primary, { ...item.link, url: primary })
+  }
   for (const fact of item.facts ?? []) {
     const url = safeInboxUrl(fact.url)
-    if (!url || links.has(url)) facts.push(fact)
-    else links.set(url, { url, label: fact.label, subtitle: fact.value })
+    if (url === null) facts.push(fact)
+    else if (links.has(url) || addPullRequest(url)) {
+      if (fact.value) facts.push(fact)
+    } else links.set(url, { url, label: fact.label, subtitle: fact.value })
   }
-  if (item.notDone) facts.push({ label: t('inbox.summary.notDone'), value: item.notDone })
-  return { links, facts }
+  const details = facts.filter((fact) => {
+    const match = /^(?:合并请求|pull\s*request|pr)?\s*#(\d+)$/i.exec(fact.label.trim())
+    return match === null || links.has(`${fact.value.trim().toLowerCase()}#${match[1]}`) === false
+  })
+  if (item.notDone) details.push({ label: t('inbox.summary.notDone'), value: item.notDone })
+  return { links, facts: details }
 }
 
 export function HomeContextMarkdown({
