@@ -249,7 +249,9 @@ test('tab menus scroll above the dock and request bar even in landscape or with 
   const inbox = readFileSync(new URL('../main/ets/yuyu/parity/YuyuNeedPage.ets', import.meta.url), 'utf8');
   assert.match(inbox, /Scroll\(\)[\s\S]*bottom: this.bottomInset \+ 40/);
   const overview = readFileSync(new URL('../main/ets/yuyu/parity/YuyuOverviewView.ets', import.meta.url), 'utf8');
-  assert.match(overview, /contentEndOffset\(this.bottomInset \+ 14\)/);
+  // During selection the batch bar itself reserves the dock space below the list.
+  assert.match(overview, /contentEndOffset\(this.editing \? 14 : this.bottomInset \+ 14\);\s*if \(this.editing\) \{\s*this.BatchBar\(\)/);
+  assert.match(overview, /private BatchBar\(\) \{[\s\S]*?\.margin\(\{ bottom: this.bottomInset \}\)/);
   for (const name of ['Home', 'Computers', 'Project', 'BotChats', 'Library', 'Routines']) {
     const page = readFileSync(new URL('../main/ets/yuyu/parity/Yuyu' + name + 'Page.ets', import.meta.url), 'utf8');
     assert.match(page, /PopMenu\(\{\s*bottomInset: this.bottomInset,/, name);
