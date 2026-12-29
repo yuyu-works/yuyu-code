@@ -166,6 +166,7 @@ export const TEAM_TASK_ERROR_CODES = [
   'private_text',
   /** The preview is gone, or what it showed has changed. Ask for a new one. */
   'preview_outdated',
+  'trash_failed',
   /** The preview lists problems that keep the task from running here. */
   'run_blocked',
   /** Another team task already runs on this computer. */
@@ -790,6 +791,7 @@ export interface TeamDeletionReport {
   kept: number
   unknown: number
   records: number
+  trashFailed?: number
 }
 
 export type TeamRemovalOutcome =

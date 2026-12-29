@@ -269,6 +269,15 @@ function DeleteCopyDialog({
   const outdated = failure?.code === 'preview_outdated'
   const files = found?.dirtyFiles ?? []
   const commits = found?.aheadCommits ?? 0
+  const ignored = found?.ignoredFiles ?? 0
+  const stashes = found?.stashCount ?? 0
+  const other = found?.otherCommits ?? 0
+  const warnings = [
+    ['copies.deleteIgnored', ignored],
+    ['copies.deleteStashes', stashes],
+    ['copies.deleteCommits', commits],
+    ['copies.deleteOtherCommits', other],
+  ] as const
   const loses = holdsWork(found)
   return (
     <TaskDialog
@@ -277,9 +286,9 @@ function DeleteCopyDialog({
       body={t(
         found === null
           ? 'copies.deleteUnknown'
-          : files.length > 0
+          : files.length > 0 || ignored > 0 || stashes > 0
             ? 'copies.deleteBody'
-            : commits > 0
+            : commits > 0 || other > 0
               ? 'copies.deleteOnlyCommits'
               : 'copies.deleteClean',
       )}
@@ -339,10 +348,13 @@ function DeleteCopyDialog({
           )}
         </ul>
       )}
-      {commits > 0 && (
-        <p className="m-0 text-small text-(--shell-muted)">
-          {t('copies.deleteCommits', { count: commits })}
-        </p>
+      {warnings.map(
+        ([key, count]) =>
+          count > 0 && (
+            <p key={key} className="m-0 text-small text-(--shell-muted)">
+              {t(key, { count })}
+            </p>
+          ),
       )}
       {loses && (
         <label className="yy-task-ack">

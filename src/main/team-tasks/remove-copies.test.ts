@@ -149,6 +149,16 @@ describe('permission to delete worktrees on leaving', () => {
     expect(calls).toEqual(['leave'])
   })
 
+  it('reports failed trash moves separately from changed copies and unknown results', async () => {
+    const { runner, leave } = setup()
+    const shown = await preview(runner)
+    runner.removeWorktree = async () => ({ ok: false, code: 'trash_failed' })
+    expect(await removeCopies(runner, scopes, shown, true, false, leave)).toEqual({
+      answer,
+      report: { deleted: 0, kept: 0, unknown: 0, records: 0, trashFailed: 1 },
+    })
+  })
+
   it('counts confirmed deletions separately from unknown results and stale records', async () => {
     const { runner, run, runs, calls, leave } = setup()
     for (const id of ['b', 'c']) runs.push({ ...run, runId: id, attemptId: id })

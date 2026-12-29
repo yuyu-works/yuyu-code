@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import type { TeamDeletionReport } from '@shared/teams'
 import * as notices from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import ServerInfoPage from '@renderer/features/team/server-info-page'
@@ -120,7 +121,7 @@ it('stays silent when removal results are unsupported at startup', async () => {
 it('shows the saved result in a new window without submitting the removal again', async () => {
   await applyLanguage('en')
   const toast = vi.spyOn(notices, 'toast').mockImplementation(() => {})
-  const report = { deleted: 1, kept: 1, unknown: 1, records: 0 }
+  const report: TeamDeletionReport = { deleted: 1, kept: 1, unknown: 1, records: 0 }
   const removalResults = vi.fn(async () => ({
     ok: true,
     data: [{ of: 'server', status: 'done', previewId: 'id', report }],
@@ -143,5 +144,18 @@ it('shows the saved result in a new window without submitting the removal again'
   )
   expect(ackRemoval).toHaveBeenCalledExactlyOnceWith({ previewId: 'id' })
   expect(toast).toHaveBeenCalledBefore(ackRemoval)
+  expect(finishRemoval).not.toHaveBeenCalled()
+  removalResults.mockResolvedValueOnce({
+    ok: true,
+    data: [
+      { of: 'team', status: 'done', previewId: 'other', report: { ...report, trashFailed: 2 } },
+    ],
+  })
+  await showRemovalResults()
+  expect(toast).toHaveBeenLastCalledWith(
+    expect.any(String),
+    undefined,
+    expect.objectContaining({ description: expect.stringContaining('2 worktrees to the Trash') }),
+  )
   expect(finishRemoval).not.toHaveBeenCalled()
 })

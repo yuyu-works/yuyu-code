@@ -1,4 +1,4 @@
-import type { TeamRemovalReceipt } from '@shared/teams'
+import type { TeamDeletionReport, TeamRemovalReceipt } from '@shared/teams'
 import { toast } from '@renderer/components/ui/toast'
 import { teamWorkspaceText } from '../team-i18n'
 import { ask } from './client'
@@ -32,6 +32,13 @@ function message({ of, status }: TeamRemovalReceipt): string {
   }
 }
 
+export function removalReport(report: TeamDeletionReport): string {
+  const message = taskText('leave.removalReport', { ...report })
+  return report.trashFailed
+    ? message + ' ' + taskText('leave.trashFailed', { count: report.trashFailed })
+    : message
+}
+
 /** A window opened during a stop waits for its outcome. It never repeats the request. */
 export async function showRemovalResults(): Promise<void> {
   const results = await ask((client) => client.removalResults())
@@ -40,7 +47,7 @@ export async function showRemovalResults(): Promise<void> {
     const { previewId, report, status } = result
     toast(message(result), undefined, {
       tone: status === 'done' && !report ? 'success' : 'warning',
-      description: report && taskText('leave.removalReport', { ...report }),
+      description: report && removalReport(report),
     })
     void ask((client) => client.ackRemoval({ previewId }))
   }

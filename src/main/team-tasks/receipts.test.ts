@@ -30,7 +30,7 @@ it('keeps interrupted and final results across restarts until acknowledged', asy
   if (process.platform !== 'win32') expect(statSync(file).mode & 0o777).toBe(0o600)
   const reopened = new RemovalReceipts(userData)
   expect(await reopened.list()).toEqual([entry])
-  const final = { ...entry, status: 'done' as const, report }
+  const final = { ...entry, status: 'done' as const, report: { ...report, trashFailed: 2 } }
   await reopened.put(final)
   expect(await new RemovalReceipts(userData).list()).toEqual([final])
   await reopened.ack(entry.previewId)
@@ -80,6 +80,7 @@ it('drops invalid rows and never copies extra fields from disk or the caller', a
     { ...pending(), of: 'invalid' },
     { ...entry, previewId: generateUuidV4(), report: { ...report, kept: -1 } },
     { ...entry, previewId: generateUuidV4(), report: { ...report, unknown: '1' } },
+    { ...entry, previewId: generateUuidV4(), report: { ...report, trashFailed: -1 } },
     extra,
   ]
   writeFileSync(file, JSON.stringify(rows))

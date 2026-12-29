@@ -54,7 +54,7 @@ function install(read: (scope: MembershipScope) => Promise<TeamTaskRun[]>) {
     data: await read(input),
   }))
   const removeWorktree = vi.fn(async () => ({ ok: true }))
-  const preview = { contentDigest: digest }
+  const preview = { contentDigest: digest, ignoredFiles: 0, stashCount: 0, otherCommits: 0 }
   const teamTasks = {
     runsForLeave,
     removeWorktree,
@@ -113,6 +113,23 @@ it('offers only local copies outside the projects the member can still open', as
   expect(screen.queryByText('work/kept')).toBeNull()
 })
 
+it('offers a fresh try after a failed move to the trash', async () => {
+  const { removeWorktree } = install(async () => [run('kept', 'former')])
+  const failed = { ok: false, code: 'trash_failed' }
+  removeWorktree.mockResolvedValueOnce(failed)
+  render(board('me', false))
+  await settle()
+  fireEvent.click(screen.getByRole('button', { name: 'Delete…' }))
+  await settle()
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  await settle()
+  expect(screen.getByRole('alert').textContent).toContain('Trash')
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  await settle()
+  expect(removeWorktree).toHaveBeenCalledTimes(2)
+  expect(screen.queryByText('work/kept')).toBeNull()
+})
+
 it('finds copies with no projects left and ignores late data from the old account', async () => {
   const old = Promise.withResolvers<TeamTaskRun[]>()
   const { runsForLeave } = install(async ({ myAccountId }) =>
@@ -136,6 +153,35 @@ it('keeps a copy if its contents change after the deletion dialog opens', async 
   await settle()
   preview.contentDigest = 'b'.repeat(64)
   fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
+  await settle()
+  expect(removeWorktree).not.toHaveBeenCalled()
+  expect(screen.getByRole('alert')).toBeTruthy()
+})
+
+it.each([
+  ['ignoredFiles', '2 ignored files or folders'],
+  ['stashCount', '2 Git stashes'],
+  ['otherCommits', '2 unpushed commits on other branches'],
+] as const)('confirms %s alone and rechecks the count', async (field, text) => {
+  const { removeWorktree, preview } = install(async () => [run('kept', 'former')])
+  preview[field] = 2
+  render(board('me', false))
+  await settle()
+  expect(screen.getByText(text)).toBeTruthy()
+  fireEvent.click(screen.getByRole('button', { name: 'Delete…' }))
+  await settle()
+  const dialog = screen.getByRole('dialog')
+  expect(dialog.textContent).toContain(`${text} will be deleted.`)
+  expect(dialog.textContent).not.toContain('There are no changes')
+  const confirm = screen.getByRole('button', { name: 'Delete' })
+  expect(confirm.hasAttribute('disabled')).toBe(true)
+  const checkbox = dialog.querySelector<HTMLInputElement>('input[type=checkbox]')!
+  act(() => checkbox.click())
+  await settle()
+  expect(checkbox.checked).toBe(true)
+  expect(confirm.hasAttribute('disabled')).toBe(false)
+  preview[field]++
+  fireEvent.click(confirm)
   await settle()
   expect(removeWorktree).not.toHaveBeenCalled()
   expect(screen.getByRole('alert')).toBeTruthy()

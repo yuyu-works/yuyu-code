@@ -21,6 +21,7 @@ import { OpenCopy } from './copies'
 import type { Left } from './left'
 import { changesText, holdsWork } from './look'
 import { mayGoOn } from './model'
+import { removalReport } from './removal-results'
 import { useTaskTitle } from './store'
 import { failureText, useTaskText } from './text'
 import './tasks.css'
@@ -152,7 +153,7 @@ export function RemoveQuestion({
       } else {
         const { report, answer } = result.data
         if (report) {
-          toast(t('leave.removalReport', { ...report }), undefined, { tone: 'warning' })
+          toast(removalReport(report), undefined, { tone: 'warning' })
         }
         onAnswer(answer)
         void ask((client) => client.ackRemoval({ previewId }))
@@ -160,7 +161,7 @@ export function RemoveQuestion({
       }
       void read()
     },
-    [preview, isStuck, canDelete, loses, knows, t, onAnswer, read],
+    [preview, isStuck, canDelete, loses, knows, onAnswer, read],
   )
   const dismiss = useEffectEvent((shown: Preview) => void remove('only', shown))
   useEffect(() => {

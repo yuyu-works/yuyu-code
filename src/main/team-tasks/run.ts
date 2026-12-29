@@ -18,6 +18,7 @@ import {
   type TeamTaskStopReason,
 } from '@shared/teams'
 import type { ActivationTableEntry } from '@shared/teams/payloads'
+import { holdsWork } from '@shared/teams/task-copies'
 import type { TeamHttpError, TeamHttpResult } from '../teams/http'
 import { resourceKey, type TeamListVersions, type TeamRunContent } from '../teams/manager'
 import type { AttemptClient } from './attempt-http'
@@ -401,7 +402,7 @@ export class TaskRun {
     try {
       const params = { runId: this.id }
       const worktree = await this.options.host.request('teamIsolation.inspectWorktree', params)
-      return worktree.dirtyFiles.length > 0 || worktree.aheadCommits > 0
+      return holdsWork(worktree)
     } catch {
       return true
     }

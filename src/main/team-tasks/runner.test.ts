@@ -605,6 +605,19 @@ describe('a run that goes on', () => {
     expect(attempt(task).status).toBe('running')
   })
 
+  it.each(['ignoredFiles', 'otherCommits', 'stashCount'] as const)(
+    'includes %s alone in the stopped task summary',
+    async (field) => {
+      const task = await given()
+      const ann = desk()
+      const { attemptId } = await begun(ann, task)
+      ann.host.counts[field] = 1
+      done(await ann.runner.stop({ ...refTo(task), attemptId }))
+      await world.clock.until(() => last(ann).stopConfirmed)
+      expect(attempt(task)).toMatchObject({ hasUncommittedChanges: true })
+    },
+  )
+
   it('tells the server of a stop as soon as it is there again', async () => {
     const task = await given()
     const ann = desk()
@@ -891,6 +904,20 @@ describe('after a run', () => {
     expect(result).toEqual({ ok: true, data: { recordPending: true } })
   })
 
+  it('can retry moving an unchanged copy to the trash after a failed move', async () => {
+    const ann = desk()
+    const { attemptId: runId } = await begun(ann, await given())
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const input = { runId, expectedDigest: 'a'.repeat(64) }
+    ann.host.trashFailed = true
+    expect(failed(await ann.runner.removeWorktree(input)).code).toBe('trash_failed')
+    expect(done(await ann.runner.runs())).toHaveLength(1)
+    ann.host.trashFailed = false
+    done(await ann.runner.removeWorktree(input))
+    expect(done(await ann.runner.runs())).toEqual([])
+  })
+
   it('has its result sent by the member, and its worktree removed', async () => {
     const task = await given()
     const ann = desk()
@@ -967,6 +994,72 @@ describe('after a run', () => {
 })
 
 describe('after the app was gone', () => {
+  it('forgets a trashed copy only when its absence is confirmed after restart', async () => {
+    const before = desk()
+    const { attemptId: runId } = await begun(before, await given())
+    await before.runner.quit()
+    const after = desk('ann', before.dir)
+    expect(failed(await after.runner.inspectWorktree({ runId })).code).toBe('not_found')
+    expect(journal(after)).toEqual([runId + '.json'])
+    after.host.missingWorktrees.add(runId)
+    expect(done(await after.runner.inspectWorktree({ runId })).exists).toBe(false)
+    expect(journal(after)).toEqual([])
+    expect(done(await after.runner.runs())).toEqual([])
+    expect(done(await desk('ann', after.dir).runner.runs())).toEqual([])
+    expect(after.host.did('cleanupWorktree')).toEqual([])
+  })
+
+  it('does not turn a missing copy into an unknown one when record removal fails', async () => {
+    const before = desk()
+    const { attemptId: runId } = await begun(before, await given())
+    await before.runner.quit()
+    const after = desk('ann', before.dir)
+    expect(done(await after.runner.runs())).toMatchObject([{ runId }])
+    const record = join(after.dir, 'task-runs', runId + '.json')
+    rmSync(record)
+    mkdirSync(record)
+    after.host.missingWorktrees.add(runId)
+    expect(done(await after.runner.inspectWorktree({ runId })).exists).toBe(false)
+    expect(done(await after.runner.runs())).toEqual([])
+    expect(after.host.did('cleanupWorktree')).toEqual([])
+  })
+
+  it('retains a missing copy during preparation and until every process has stopped', async () => {
+    const task = await given()
+    const ann = desk()
+    const preview = await looked(ann, task)
+    const open = Promise.withResolvers<void>()
+    ann.host.before = (method) =>
+      method === 'teamIsolation.startRun' ? open.promise : Promise.resolve()
+    const { attemptId } = done(await starting(ann, task, preview))
+    const input = { runId: attemptId }
+    try {
+      await world.clock.until(() => ann.host.did('startRun').length === 1)
+      ann.host.missingWorktrees.add(attemptId)
+      expect(done(await ann.runner.inspectWorktree(input)).exists).toBe(false)
+      expect(journal(ann)).toEqual([attemptId + '.json'])
+      expect(done(await ann.runner.runs())).toMatchObject([{ attemptId, endedAt: null }])
+      done(await ann.runner.stop({ ...refTo(task), attemptId }))
+      // Without a first snapshot there is no run ID on the page to inspect later.
+      expect(journal(ann)).toEqual([])
+      expect(done(await ann.runner.runs())).toEqual([])
+    } finally {
+      open.resolve()
+    }
+  })
+
+  it('keeps the record of a failed stop even when there is no copy', async () => {
+    const task = await given()
+    const ann = desk()
+    const { attemptId } = await begun(ann, task)
+    ann.host.dies = false
+    expect(failed(await ann.runner.stop({ ...refTo(task), attemptId })).code).toBe('service')
+    ann.host.missingWorktrees.add(attemptId)
+    expect(done(await ann.runner.inspectWorktree({ runId: attemptId })).exists).toBe(false)
+    expect(done(await ann.runner.runs())).toMatchObject([{ attemptId, processesMayRemain: true }])
+    expect(journal(ann)).toEqual([attemptId + '.json'])
+  })
+
   it('shows a run that nobody saw end, and does not say that it stopped', async () => {
     const task = await given()
     const before = desk()

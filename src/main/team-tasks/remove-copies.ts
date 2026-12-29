@@ -97,11 +97,15 @@ export async function removeCopies(
     }
     const result = await runner.removeWorktree({ runId, expectedDigest })
     if (!result.ok && result.code === 'preview_outdated') report.kept++
+    else if (!result.ok && result.code === 'trash_failed')
+      report.trashFailed = (report.trashFailed ?? 0) + 1
     else if (!result.ok) report.unknown++
     else {
       report.deleted++
       if (result.data?.recordPending) report.records++
     }
   }
-  return report.kept || report.unknown || report.records ? { answer, report } : { answer }
+  return report.kept || report.unknown || report.records || report.trashFailed
+    ? { answer, report }
+    : { answer }
 }

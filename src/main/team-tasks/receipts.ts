@@ -31,9 +31,10 @@ function receipt(value: unknown): TeamRemovalReceipt | null {
   }
   if (report === undefined) return { previewId, of, status }
   if (!report || typeof report !== 'object') return null
-  const { deleted, kept, unknown, records } = report as Record<string, unknown>
+  const { deleted, kept, unknown, records, trashFailed } = report as Record<string, unknown>
   if (!count(deleted) || !count(kept) || !count(unknown) || !count(records)) return null
-  return { previewId, of, status, report: { deleted, kept, unknown, records } }
+  if (trashFailed !== undefined && !count(trashFailed)) return null
+  return { previewId, of, status, report: { deleted, kept, unknown, records, trashFailed } }
 }
 
 async function read(file: string, writing: boolean): Promise<TeamRemovalReceipt[]> {

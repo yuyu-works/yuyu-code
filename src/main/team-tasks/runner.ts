@@ -172,14 +172,22 @@ export class TeamTaskRunner {
       const run = this.known.get(input.attemptId)?.live
       if (!run) return this.options.tasks.stopElsewhere(input)
       const gone = await run.stop('user_stop')
+      // A stop before the first snapshot leaves no run ID for the page to inspect.
+      if (gone && !run.view.runId) await this.inspectWorktree({ runId: input.attemptId })
       return gone ? ok(undefined) : fail('service', 'The run may still be going on')
     })
   }
 
   inspectWorktree({ runId }: { runId: string }): Promise<TeamTaskResult<TeamWorktreeInspection>> {
     return this.guarded(async () => {
-      if (!(await this.find(runId))) return fail('not_found')
-      return ok(await this.host.request('teamIsolation.inspectWorktree', { runId }))
+      const run = await this.find(runId)
+      if (!run) return fail('not_found')
+      // An inspection started during preparation can arrive after the run has stopped.
+      const { live, stored } = run
+      const stopped = live ? live.stopped : stored.launched && stored.endedAt !== null
+      const found = await this.host.request('teamIsolation.inspectWorktree', { runId })
+      if (stopped && found.runId === runId && found.exists === false) await this.forgetCopy(run)
+      return ok(found)
     })
   }
 
@@ -207,17 +215,23 @@ export class TeamTaskRunner {
         confirmed: true,
         expectedDigest,
       })
-      if (!result.removed) return fail(expectedDigest ? 'preview_outdated' : 'service')
-      this.known.delete(runId)
-      await run.saving?.catch(() => {})
-      try {
-        await run.store.removeRun(runId)
-      } catch (error) {
-        this.options.log.warn('The worktree was removed but its run record remains', error)
-        return ok({ recordPending: true })
-      }
-      return ok(undefined)
+      if (!result.removed)
+        return fail(result.reason ?? (expectedDigest ? 'preview_outdated' : 'service'))
+      return ok(await this.forgetCopy(run))
     })
+  }
+
+  private async forgetCopy(run: Known): Promise<void | { recordPending: true }> {
+    const { attemptId } = run.stored
+    if (this.known.get(attemptId) !== run) return
+    this.known.delete(attemptId)
+    await run.saving?.catch(() => {})
+    try {
+      return await run.store.removeRun(attemptId)
+    } catch (error) {
+      this.options.log.warn('The worktree was removed but its run record remains', error)
+      return { recordPending: true }
+    }
   }
 
   // -------------------------------------------------------------------------------------------

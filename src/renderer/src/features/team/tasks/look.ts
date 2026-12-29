@@ -20,10 +20,14 @@ export function changesText(t: TaskTranslate, look: Look | undefined): string {
   if (!look) return t('copies.checking')
   if (!look.found) return t('copies.unknown')
   const { dirtyFiles, aheadCommits } = look.found
+  const { ignoredFiles = 0, stashCount = 0, otherCommits = 0 } = look.found
   return (
     [
       dirtyFiles.length > 0 && t('copies.dirty', { count: dirtyFiles.length }),
+      ignoredFiles > 0 && t('copies.ignored', { count: ignoredFiles }),
+      stashCount > 0 && t('copies.stashes', { count: stashCount }),
       aheadCommits > 0 && t('copies.ahead', { count: aheadCommits }),
+      otherCommits > 0 && t('copies.otherCommits', { count: otherCommits }),
     ]
       .filter(Boolean)
       .join(' · ') || t('copies.clean')
