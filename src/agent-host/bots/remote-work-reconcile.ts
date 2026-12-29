@@ -13,8 +13,10 @@ import {
 } from '@shared/bots'
 import { isPortError } from '@shared/port-rpc'
 import { HostError } from '../errors'
+import { tYuyu } from '../i18n'
 import { SessionToolError } from '../session-tools/errors'
 import { DEFAULT_REMOTE_STOP_RETRY_DELAYS_MS } from '../workflow/remote-stops'
+import { STOP_LIFETIME, stopOf, type BotStop, type botStopsFile } from './remote-stop-store'
 import { completedAfterWait } from './request-times'
 import { parseRemoteRequestMatch } from './remote-request-match'
 import { setWorkErrorTemplate } from './manager-state'
@@ -133,7 +135,9 @@ export interface RemoteWorkReconcilerHost {
     excludeIds?: ReadonlySet<string>,
   ): Promise<string[]>
   archiveSettledRequest(request: BotRequest): Promise<void>
-  rememberIgnoredRemoteSession(request: BotRequest): void
+  stopFile: ReturnType<typeof botStopsFile>
+  syncRemoteEvents(): void
+  rememberIgnoredRemoteSession(request: BotRequest, sessionId?: string): void
   remoteStopResolved(request: BotRequest, stopped: boolean): Promise<void>
 }
 
@@ -147,14 +151,17 @@ export type ReconcileRemoteOutcome =
 
 /** Reconciles remote Bot work sessions against online hosts without false positives. */
 export class RemoteWorkReconciler {
-  private readonly stopping = new Set<BotRequest>()
-  private readonly stopAgain = new Set<BotRequest>()
-  private readonly stopTimers = new Map<BotRequest, ReturnType<typeof setTimeout>>()
+  private readonly stops = new Set<BotStop>()
+  private sweep?: ReturnType<typeof setInterval>
+  private readonly stopping = new Set<BotStop>()
+  private readonly stopAgain = new Set<BotStop>()
+  private readonly stopTimers = new Map<BotStop, ReturnType<typeof setTimeout>>()
   private readonly lastProbedAt = new Map<string, number>()
 
   constructor(private readonly host: RemoteWorkReconcilerHost) {}
 
   clear(): void {
+    clearInterval(this.sweep)
     this.lastProbedAt.clear()
     for (const timer of this.stopTimers.values()) clearTimeout(timer)
     this.stopTimers.clear()
@@ -302,6 +309,7 @@ export class RemoteWorkReconciler {
   /** Fails active remote work requests when the target host reports `session_removed`. */
   async onRemoteSessionRemoved(hostId: string, sessionId: string): Promise<void> {
     if (this.host.disposed()) return
+    await this.retireStops(hostId, sessionId)
     const affected = [...this.host.requests.values()].filter(
       (r) =>
         r.targetHostId === hostId &&
@@ -434,11 +442,13 @@ export class RemoteWorkReconciler {
   }
 
   async findExistingRemoteSession(
-    request: BotRequest,
+    request: Pick<BotRequest, 'id' | 'botId' | 'targetHostId' | 'ignoredRemoteSessionIds'> & {
+      targetHostName?: string
+    },
   ): Promise<
     | { kind: 'found'; match: BotRemoteRequestSessionMatch }
     | { kind: 'not_found' }
-    | { kind: 'offline'; message: string }
+    | { kind: 'offline'; message: string; unpaired?: true }
     | { kind: 'failed'; message: string }
   > {
     if (request.targetHostId === null || !this.host.hasRemote()) return { kind: 'not_found' }
@@ -454,7 +464,7 @@ export class RemoteWorkReconciler {
     if (!res.ok) {
       if (res.code === 'not_found') return { kind: 'not_found' }
       if (res.code === 'offline' || res.code === 'timeout') {
-        return { kind: 'offline', message: res.message }
+        return { kind: 'offline', message: res.message, unpaired: res.unpaired }
       }
       return { kind: 'failed', message: res.message }
     }
@@ -462,17 +472,20 @@ export class RemoteWorkReconciler {
     if (typeof res.data !== 'object') {
       return {
         kind: 'failed',
-        message: `Invalid request session lookup response from ${request.targetHostName}.`,
+        message: `Invalid request session lookup response from ${request.targetHostName ?? request.targetHostId}.`,
       }
     }
     const rawSessionId = (res.data as { sessionId?: unknown }).sessionId
     if (typeof rawSessionId !== 'string' || rawSessionId.trim().length === 0) {
       return {
         kind: 'failed',
-        message: `Invalid request session lookup response from ${request.targetHostName}.`,
+        message: `Invalid request session lookup response from ${request.targetHostName ?? request.targetHostId}.`,
       }
     }
     if (excluded?.has(rawSessionId) || excluded?.has(rawSessionId.trim())) {
+      return { kind: 'not_found' }
+    }
+    if (this.hasStops && !('guard' in request) && await this.lateSession(request.targetHostId, request.botId, request.id, rawSessionId.trim())) {
       return { kind: 'not_found' }
     }
     const match = parseRemoteRequestMatch(res.data, excluded)
@@ -480,87 +493,200 @@ export class RemoteWorkReconciler {
       ? { kind: 'found', match }
       : {
           kind: 'failed',
-          message: `Invalid request session lookup response from ${request.targetHostName}.`,
+          message: `Invalid request session lookup response from ${request.targetHostName ?? request.targetHostId}.`,
         }
   }
 
-  prepareStop(request: BotRequest, turnEndedAt: number | null): void {
-    request.pendingRemoteStop ??= { resumedAt: request.remoteResumedAt ?? 0, turnEndedAt }
+  get hasStops(): boolean {
+    return this.stops.size > 0
   }
 
-  /** A superseded request cannot restart, but a new turn must invalidate a pending stop. */
-  async noteTakeover(request: BotRequest, resumedAt?: number): Promise<void> {
-    const entry = request.pendingRemoteStop
-    if (!entry || !resumedAt || resumedAt <= entry.resumedAt) return
-    delete request.pendingRemoteStop
-    clearTimeout(this.stopTimers.get(request))
-    this.stopTimers.delete(request)
-    await this.host.remoteStopResolved(request, false)
-  }
-
-  /** A dispatch can report its session after cancellation, even after the bridge timed out. */
-  async stopCreated(request: BotRequest, sessionId?: string): Promise<void> {
-    if (!request.pendingRemoteStop || request.sessionId || this.host.disposed()) return
-    if (typeof sessionId === 'string' && sessionId.trim()) {
-      if (request.ignoredRemoteSessionIds?.includes(sessionId.trim())) return
-      request.sessionId = sessionId.trim()
-      delete request.remoteDispatchPending
-      await this.host.remoteStopResolved(request, false)
+  /** Reattach the UI marker where it still describes this attempt. Older files only have the marker. */
+  async loadStops(): Promise<void> {
+    const saved = await this.host.stopFile.load().catch(() => {
+      // An unreadable side file should never prevent loading the existing request ledger.
+      this.host.stopFile.readOnly = true
+      return { stops: [] }
+    })
+    if (this.host.disposed()) return
+    for (const stop of saved.stops) {
+      const request = this.host.requests.get(stop.id)
+      if (request?.botId === stop.botId && request.targetHostId === stop.targetHostId) {
+        if (request.sessionId === stop.sessionId && stop.sessionId && request.status !== 'cancelled') {
+          continue
+        }
+        if (request.sessionId === stop.sessionId && request.status === 'cancelled') {
+          if ((request.remoteResumedAt ?? 0) !== stop.guard.resumedAt) continue
+          request.pendingRemoteStop = stop.guard
+        } else if (!stop.sessionId && (request.sessionId || request.remoteDispatchPending)) {
+          // The same request has dispatched another attempt. Its id alone no longer proves ownership.
+          continue
+        }
+      }
+      this.stops.add(stop)
     }
-    await this.stopOrMarkMissingRemote(request, 0)
+    for (const request of this.host.requests.values()) {
+      if (!request.pendingRemoteStop || this.stopFor(request)) continue
+      const stop = stopOf(request, request.endedAt ?? request.updatedAt)
+      if (stop) this.stops.add(stop)
+    }
+    if (saved.stops.length || this.hasStops) await this.saveStops()
   }
 
-  /** A reconnect can arrive before the first stop has even reported that the peer went away. */
+  private saveStops(): Promise<boolean> {
+    if (this.hasStops && !this.sweep && !this.host.disposed()) {
+      // An offline computer can be unpaired without another connection event.
+      this.sweep = setInterval(() => void this.flushStops(), 3_600_000)
+      this.sweep.unref?.()
+    } else if (!this.hasStops) {
+      clearInterval(this.sweep)
+      this.sweep = undefined
+    }
+    const file = this.host.stopFile
+    if (file.readOnly) return Promise.resolve(false)
+    file.save({ version: 1, stops: [...this.stops] })
+    return file.flushWritten()
+  }
+
+  /** Losing both copies on a failed local write would leave remote work running after restart. */
+  async ensureSaved(): Promise<void> {
+    if (this.hasStops && !(await this.saveStops())) {
+      throw new HostError('conflict', tYuyu('teamInstances.common.notSaved'))
+    }
+  }
+
+  private stopFor(request: BotRequest): BotStop | undefined {
+    return [...this.stops].find((stop) => stop.guard === request.pendingRemoteStop)
+  }
+
+  private attached(stop: BotStop): BotRequest | undefined {
+    const request = this.host.requests.get(stop.id)
+    return request?.pendingRemoteStop === stop.guard && request.status === 'cancelled'
+      ? request
+      : undefined
+  }
+
+  prepareStop(request: BotRequest, turnEndedAt: number | null): void {
+    if (request.pendingRemoteStop && this.stopFor(request)) return
+    request.pendingRemoteStop = { resumedAt: request.remoteResumedAt ?? 0, turnEndedAt }
+    const stop = stopOf(request, this.host.now())
+    if (stop) this.stops.add(stop)
+  }
+
+  private async finishStop(stop: BotStop, stopped: boolean, publish = true): Promise<void> {
+    if (!this.stops.delete(stop)) return
+    clearTimeout(this.stopTimers.get(stop))
+    this.stopTimers.delete(stop)
+    const request = this.attached(stop)
+    if (request) {
+      delete request.pendingRemoteStop
+      delete request.remoteDispatchPending
+      if (publish) await this.host.remoteStopResolved(request, stopped)
+    } else this.host.syncRemoteEvents()
+    await this.saveStops()
+  }
+
+  /** Invalidate an in-flight inspection even when the original work has already been removed. */
+  async retireStops(hostId: string, sessionId: string, resumedAt?: number): Promise<void> {
+    for (const stop of this.stops) {
+      if (stop.targetHostId === hostId && stop.sessionId === sessionId && (resumedAt === undefined || resumedAt > stop.guard.resumedAt)) {
+        await this.finishStop(stop, false)
+      }
+    }
+  }
+
+  /** Once dispatch starts, a lookup by request id could find the replacement itself. */
+  beforeDispatch(request: BotRequest): void {
+    for (const stop of this.stops) {
+      if (stop.id === request.id && !stop.sessionId) void this.finishStop(stop, false)
+    }
+  }
+
+  private async bind(stop: BotStop, sessionId: string): Promise<void> {
+    stop.sessionId = sessionId
+    const request = this.host.requests.get(stop.id)
+    if (request && this.attached(stop)) {
+      request.sessionId = sessionId
+      delete request.remoteDispatchPending
+    } else if (request) {
+      this.host.rememberIgnoredRemoteSession(request, sessionId)
+    }
+    await Promise.all([this.saveStops(), request && this.host.remoteStopResolved(request, false)])
+  }
+
+  /** A dispatch can report its session after cancellation, even after deletion or retry. */
+  async lateSession(hostId: string, botId: string, id: string, sessionId: string): Promise<boolean> {
+    for (const stop of this.stops) {
+      if (stop.id !== id || stop.botId !== botId || stop.targetHostId !== hostId) continue
+      if (stop.sessionId === sessionId) return true
+      if (stop.sessionId || stop.ignoredRemoteSessionIds?.includes(sessionId)) continue
+      await this.bind(stop, sessionId)
+      await this.sendStop(stop, 0)
+      return true
+    }
+    return false
+  }
+
+  async stopCreated(request: BotRequest, sessionId?: string): Promise<void> {
+    if (this.host.disposed() || !request.targetHostId) return
+    if (typeof sessionId === 'string' && sessionId.trim()) {
+      await this.lateSession(request.targetHostId, request.botId, request.id, sessionId.trim())
+    } else {
+      const stop = this.stopFor(request)
+      if (stop && !stop.sessionId) await this.sendStop(stop, 0)
+    }
+  }
+
   async flushStops(hostId?: string): Promise<void> {
     if (this.host.disposed() || !this.host.hasRemote()) return
-    for (const request of this.host.requests.values()) {
-      if (!request.pendingRemoteStop || (hostId && request.targetHostId !== hostId)) continue
-      await this.stopOrMarkMissingRemote(request, 0)
+    for (const stop of this.stops) {
+      if (!hostId || stop.targetHostId === hostId) await this.sendStop(stop, 0)
     }
+  }
+
+  async stopOrMarkMissingRemote(request: BotRequest): Promise<void> {
+    const stop = this.stopFor(request)
+    if (stop) await this.sendStop(stop)
   }
 
   /** Recheck delayed stops here. The bridge checks the first stop after any wake-up. */
-  async stopOrMarkMissingRemote(request: BotRequest, retry?: number): Promise<void> {
-    const { pendingRemoteStop: entry, targetHostId: hostId } = request
-    let { sessionId } = request
-    if (!entry || !hostId || this.host.disposed()) return
-    if (this.stopping.has(request)) {
-      this.stopAgain.add(request)
+  private async sendStop(record: BotStop, retry?: number): Promise<void> {
+    const { guard: entry, targetHostId: hostId } = record
+    let { sessionId } = record
+    if (!this.stops.has(record) || this.host.disposed()) return
+    const settle = (stopped: boolean) => this.finishStop(record, stopped, retry !== undefined)
+    if (this.host.now() - record.since > STOP_LIFETIME) return settle(false)
+    if (this.stopping.has(record)) {
+      this.stopAgain.add(record)
       return
     }
-    this.stopping.add(request)
-    clearTimeout(this.stopTimers.get(request))
-    this.stopTimers.delete(request)
-    const current = () =>
-      !this.host.disposed() &&
-      this.host.requests.get(request.id) === request &&
-      request.pendingRemoteStop === entry &&
-      request.status === 'cancelled' &&
-      request.targetHostId === hostId &&
-      request.sessionId === sessionId &&
-      (request.remoteResumedAt ?? 0) === entry.resumedAt
-    const settle = async (stopped: boolean) => {
-      delete request.pendingRemoteStop
-      delete request.remoteDispatchPending
-      if (retry !== undefined) await this.host.remoteStopResolved(request, stopped)
+    this.stopping.add(record)
+    clearTimeout(this.stopTimers.get(record))
+    this.stopTimers.delete(record)
+    const current = () => {
+      if (this.host.disposed() || !this.stops.has(record) || record.sessionId !== sessionId) return false
+      const request = this.attached(record)
+      return !request || (request.remoteResumedAt ?? 0) === entry.resumedAt
     }
     const later = () => {
       const attempt = retry ?? 0
       const delay = DEFAULT_REMOTE_STOP_RETRY_DELAYS_MS[attempt]
       if (delay === undefined || !current()) return
       const timer = setTimeout(() => {
-        this.stopTimers.delete(request)
-        if (current()) void this.stopOrMarkMissingRemote(request, attempt + 1)
+        this.stopTimers.delete(record)
+        if (current()) void this.sendStop(record, attempt + 1)
       }, delay)
       timer.unref?.()
-      this.stopTimers.set(request, timer)
+      this.stopTimers.set(record, timer)
     }
     try {
+      if (retry === undefined) await this.saveStops()
       if (!current()) return
       if (!sessionId) {
-        const found = await this.findExistingRemoteSession(request)
+        const found = await this.findExistingRemoteSession(record)
         if (!current()) return
         if (found.kind !== 'found') {
+          if (found.kind === 'offline' && found.unpaired) return await settle(false)
           // The remote worktree can still be under construction after a dispatch timeout.
           if (found.kind === 'not_found' && retry === DEFAULT_REMOTE_STOP_RETRY_DELAYS_MS.length) {
             return await settle(false)
@@ -568,25 +694,22 @@ export class RemoteWorkReconciler {
           if (found.kind !== 'offline') later()
           return
         }
-        sessionId = request.sessionId = found.match.sessionId
-        delete request.remoteDispatchPending
-        await this.host.remoteStopResolved(request, false)
+        sessionId = found.match.sessionId
+        await this.bind(record, sessionId)
         if (!current()) return
       }
+      const withinGrace = () => {
+        const attached = this.attached(record)
+        return attached ? this.isWithinMissingGrace(attached) : this.host.now() - record.since < REMOTE_MISSING_GRACE_MS
+      }
+      const owner = { botId: record.botId, requestId: record.id }
       if (retry !== undefined) {
-        const answer = await this.host.callRemote({
-          kind: 'session_state',
-          hostId,
-          sessionId,
-          owner: { botId: request.botId, requestId: request.id },
-        })
+        const answer = await this.host.callRemote({ kind: 'session_state', hostId, sessionId, owner })
         if (!current()) return
-        // A successful null answer means the session is no longer owned by this request.
+        if (!answer.ok && answer.unpaired) return await settle(false)
         if (answer.ok && answer.data === null) return await settle(false)
-        const probe = classifyRemoteWorkProbe(answer, request.targetHostName)
-        if (probe.kind === 'missing' && !this.isWithinMissingGrace(request)) {
-          return await settle(false)
-        }
+        const probe = classifyRemoteWorkProbe(answer, hostId)
+        if (probe.kind === 'missing' && !withinGrace()) return await settle(false)
         if (probe.kind !== 'found') {
           if (answer.ok || answer.code !== 'offline') later()
           return
@@ -614,39 +737,37 @@ export class RemoteWorkReconciler {
         kind: 'stop_session',
         hostId,
         sessionId,
-        guard:
-          retry === undefined
-            ? { botId: request.botId, requestId: request.id, ...entry }
-            : 'checked',
+        guard: retry === undefined ? { ...owner, ...entry } : 'checked',
       })
       if (!current()) return
       if (stop.ok && stop.data === 'changed') {
-        this.host.rememberIgnoredRemoteSession(request)
-        request.sessionId = null
+        const request = this.attached(record)
+        if (request) {
+          this.host.rememberIgnoredRemoteSession(request)
+          request.sessionId = null
+        }
         return await settle(false)
       }
       if (stop.ok) return await settle(true)
-      if (
-        classifyRemoteWorkProbe(stop, request.targetHostName).kind === 'missing' &&
-        !this.isWithinMissingGrace(request)
-      ) {
-        const probe = await this.readWorkStateProbe(request)
-        if (probe.kind === 'missing' && current()) {
-          if (retry === undefined) {
-            request.status = 'failed'
-            setWorkErrorTemplate(request, remoteMissingWorkError(request), 'bot_session_gone')
+      if (stop.unpaired) return await settle(false)
+      if (classifyRemoteWorkProbe(stop, hostId).kind === 'missing' && !withinGrace()) {
+        const answer = await this.host.callRemote({ kind: 'session_state', hostId, sessionId })
+        if (classifyRemoteWorkProbe(answer, hostId).kind === 'missing' && current()) {
+          const request = this.attached(record)
+          if (retry === undefined && request) {
             this.host.rememberIgnoredRemoteSession(request)
             request.sessionId = null
+            delete request.pendingRemoteStop
+            request.status = 'failed'
+            setWorkErrorTemplate(request, remoteMissingWorkError(request), 'bot_session_gone')
           }
           return await settle(false)
         }
       }
       if (stop.code !== 'offline') later()
     } finally {
-      this.stopping.delete(request)
-      if (this.stopAgain.delete(request) && request.pendingRemoteStop) {
-        await this.stopOrMarkMissingRemote(request, 0)
-      }
+      this.stopping.delete(record)
+      if (this.stopAgain.delete(record)) await this.sendStop(record, 0)
     }
   }
 

@@ -208,6 +208,7 @@ import {
   stepTargetSpecs,
 } from './remote'
 import { beginLaunch, launchUnanswered, startMissed } from './remote-launch'
+import type { WorkflowStopsFile } from './remote-stop-store'
 import { noteRemoteTurn, RemoteStopManager, resetRemoteTurnForSend } from './remote-stops'
 import { checkRoleUses, missingRolesText, type RoleHost, type RoleUse } from './role-check'
 import {
@@ -407,6 +408,7 @@ export interface TaskAttachments {
 }
 
 export interface TaskEngineDeps {
+  remoteStopsFile?: WorkflowStopsFile
   store: {
     put(task: TaskRecord): Promise<null>
     all(): Promise<TaskRecord[]>
@@ -1087,6 +1089,7 @@ export class TaskEngine implements TaskSessionHooks {
       log: (level, message) => deps.log(level, message),
     })
     this.remoteStops = new RemoteStopManager({
+      file: deps.remoteStopsFile,
       tasks: this.tasks,
       isClosed: () => this.closed,
       hasRemote: () => Boolean(this.deps.remote),
@@ -1131,6 +1134,7 @@ export class TaskEngine implements TaskSessionHooks {
         hasRemoteWork = true
       }
     }
+    await this.remoteStops.load()
     this.remoteDeferred = options?.deferRemote === true
     const toReconcile: { taskId: string; roundId: string }[] = []
     await this.locked(async () => {
@@ -4874,13 +4878,9 @@ export class TaskEngine implements TaskSessionHooks {
   private syncRemoteEvents(): void {
     const remote = this.deps.remote
     if (!remote) return
-    let needed = false
-    if (!this.closed) {
+    let needed = !this.closed && this.remoteStops.hasPending()
+    if (!this.closed && !needed) {
       for (const task of this.tasks.values()) {
-        if (task.pendingRemoteStops?.length) {
-          needed = true
-          break
-        }
         if (task.status !== 'running') continue
         if (task.rounds.some((r) => Boolean(r.hostId) && LIVE.has(r.state))) {
           needed = true
@@ -4974,9 +4974,9 @@ export class TaskEngine implements TaskSessionHooks {
     if (event.kind === 'session_update') {
       void this.locked(() => {
         const found = this.roundOfRemoteSession(event.hostId, event.summary.id)
+        this.remoteStops.noteUserTurn(found?.task, event.hostId, event.summary)
         if (!found) return
         const { task, round } = found
-        this.remoteStops.noteUserTurn(task, event.hostId, event.summary)
         if (task.status !== 'running') return
         if (task.circuitBreaker?.tripped || round.pausedByCircuitBreaker) return
         const resumingInterrupted =
@@ -5267,11 +5267,33 @@ export class TaskEngine implements TaskSessionHooks {
       }
 
       let inspectImmediately = false
-      await this.locked(() => {
+      await this.locked(async () => {
         delete round.launch
         const taskPresent = this.tasks.get(taskId) === task
         const active = this.isStartingRound(taskId, roundId, task, round)
         if (!active) {
+          if (
+            sessionId &&
+            createdSummary &&
+            task.status === 'cancelled' &&
+            round.state === 'stopped' &&
+            round.sessionId === null
+          ) {
+            // The create call was still in flight when the user cancelled this step.
+            round.sessionId = sessionId
+            noteRemoteTurn(round, createdSummary)
+            if (!taskPresent) {
+              await this.remoteStops.recordDeletedStep(task, round, hostId, sessionId)
+            } else {
+              const stop = this.remoteStops.prepare(task, round, hostId, sessionId)
+              this.byRemoteSession.set(remoteSessionKey(hostId, sessionId), { taskId, roundId })
+              this.save(task)
+              this.syncRemoteEvents()
+              await this.pendingSaves.get(taskId)
+              if (stop) void this.remoteStops.sendPrepared(taskId, stop)
+            }
+            return
+          }
           if (sessionId) {
             if (taskPresent && round.state === 'stopped' && round.sessionId === null) {
               round.sessionId = sessionId
@@ -8094,8 +8116,8 @@ export class TaskEngine implements TaskSessionHooks {
     return this.locked(async () => {
       const task = this.task(taskId)
       if (task.status === 'running') throw new HostError('conflict', t('tasks.stillRunning'))
-      if (task.pendingRemoteStops?.length) {
-        throw new HostError('conflict', tYuyu('taskAwaitingRemoteStop'))
+      if (task.pendingRemoteStops?.length && !(await this.remoteStops.detach(task))) {
+        throw new HostError('conflict', tYuyu('teamInstances.common.notSaved'))
       }
       this.tasks.delete(taskId)
       const localSessions = new Set<string>()

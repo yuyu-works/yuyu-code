@@ -2365,6 +2365,7 @@ export class Hosts {
       answer = await handleHostBridgeCall({
         call,
         hosts: this.remoteHosts,
+        knownHosts: this.knownHostsSnapshot(),
         openHostIds: new Set(this.hostPool.openHosts()),
         callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
       })
@@ -2398,6 +2399,7 @@ export class Hosts {
     return handleBotRemoteCall({
       call,
       hosts: this.remoteHosts,
+      knownHosts: this.knownHostsSnapshot(),
       openHostIds: new Set(this.hostPool.openHosts()),
       getAccountContext: async () => {
         const accessToken = this.options.accessToken
@@ -2645,7 +2647,9 @@ export class Hosts {
           const parsedNodes = parseClientRelayNodes(message.relayNodes)
           if (parsedNodes) this.relayNodesState = parsedNodes
         }
-        this.remoteHostsReady = true
+        // An incomplete report cannot prove a pairing was removed.
+        this.remoteHostsReady =
+          Array.isArray(message.hosts) && parsed.length === message.hosts.length
         this.setRemoteHosts(parsed)
         break
       }

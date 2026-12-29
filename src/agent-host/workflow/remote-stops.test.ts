@@ -8,6 +8,7 @@ import { TaskEngine, type TaskEngineDeps } from './engine'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import { taskRecordOf, type TaskRecord } from './model'
 import type { WorkflowAgent } from './picks'
+import { workflowStopsFile } from './remote-stop-store'
 
 const HOST = 'host-mini'
 const SELF_HOST = 'host-local'
@@ -278,13 +279,10 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     return { h, task, stops, handleCall, reconnect }
   }
 
-  function stopStore(): NonNullable<TaskEngineDeps['remoteStopsFile']> {
-    let saved = { version: 1, stops: [] }
-    return {
-      load: async () => structuredClone(saved),
-      save: (file) => { saved = structuredClone(file) },
-      flushWritten: async () => true,
-    }
+  function stopStore() {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-workflow-stops-'))
+    dirs.push(dir)
+    return workflowStopsFile(dir, () => {})
   }
 
   it('deletes an offline task and retries only its original step after restart', async () => {
@@ -307,7 +305,62 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     expect((await file.load()).stops).toEqual([])
   })
 
-  it('drops a deleted task’s pending stop after a user takes over mid-flight', async () => {
+  it('remembers a step created after its cancelled task was deleted', async () => {
+    const file = stopStore()
+    const created = Promise.withResolvers<HostBridgeAnswer>()
+    const starting = Promise.withResolvers<void>()
+    let online = true
+    let origin = ''
+    const stopped: string[] = []
+    const h = await createRemoteHarness({
+      remoteStopsFile: file,
+      onRemoteCall: (call) => {
+        if (call.kind === 'list_targets') return targetAnswer(online)
+        if (call.kind === 'list_agents') return { ok: true, data: { agents: [], roles: [] } }
+        if (call.kind === 'create_session') {
+          origin = call.params.remoteStartedBy?.sessionId ?? ''
+          starting.resolve()
+          return created.promise
+        }
+        if (!online) return { ok: false, code: 'offline', message: 'Host offline' }
+        if (call.kind === 'inspect_session') {
+          return inspectAnswer(call.sessionId, {
+            remoteStartedBy: { hostId: SELF_HOST, hostName: 'Local Mac', sessionId: origin },
+            summaryExtra: { turnStartedAt: 123 },
+          })
+        }
+        if (call.kind === 'stop_session') stopped.push(call.sessionId)
+        return { ok: true, data: null }
+      },
+    })
+    const task = await h.engine.start({
+      projectPath: '/local/repo',
+      workflowId: h.workflowId,
+      text: 'Cancel before creation returns',
+      agentId: 'claude-code',
+      options: { model: 'opus' },
+    })
+    await starting.promise
+    online = false
+    await h.engine.cancel(task.id)
+    await h.engine.delete(task.id)
+    created.resolve({
+      ok: true,
+      data: { id: 'remote-late', status: 'running', turnStartedAt: 123, projectPath: '/remote/repo' },
+    })
+    await h.settle()
+    expect(h.store.has(task.id)).toBe(false)
+    expect((await file.load()).stops).toMatchObject([
+      { id: task.id, pendingRemoteStops: [{ sessionId: 'remote-late', turnStartedAt: 123 }] },
+    ])
+    online = true
+    h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+    await h.settle()
+    expect(stopped).toEqual(['remote-late'])
+    expect((await file.load()).stops).toEqual([])
+  })
+
+  it('drops a deleted task stop after a user takes over mid-flight', async () => {
     const file = stopStore()
     const reply = Promise.withResolvers<HostBridgeAnswer>()
     const { h, task, stops, reconnect } = await cancelOffline(reply.promise, file)
@@ -326,7 +379,7 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     expect((await file.load()).stops).toEqual([])
   })
 
-  it('forgets a deleted task’s stop older than 30 days without contacting the session', async () => {
+  it('forgets a deleted task stop older than 30 days without contacting the session', async () => {
     const file = stopStore()
     const { h, task, stops, reconnect, handleCall } = await cancelOffline(undefined, file)
     await h.engine.delete(task.id)
@@ -378,7 +431,7 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     expect(h.store.get(task.id)?.pendingRemoteStops).toBeUndefined()
   })
 
-  it('keeps the first stop while in flight and ignores its late failure after takeover', async () => {
+  it('retains a stop without a detached store and ignores its late failure after takeover', async () => {
     const reply = Promise.withResolvers<HostBridgeAnswer>()
     const { h, task, stops, reconnect } = await cancelOffline(reply.promise)
     await expect(h.engine.delete(task.id)).rejects.toMatchObject({ code: 'conflict' })
@@ -396,7 +449,7 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     expect(stops).toEqual(['remote-s1'])
   })
 
-  it('keeps a cancelled task until its pending stop is resolved', async () => {
+  it('keeps a cancelled task when there is no store for detached stops', async () => {
     const { h, task, stops, reconnect } = await cancelOffline()
     expect(h.store.get(task.id)?.pendingRemoteStops).toHaveLength(1)
     await expect(h.engine.delete(task.id)).rejects.toMatchObject({ code: 'conflict' })

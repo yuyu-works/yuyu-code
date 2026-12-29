@@ -75,6 +75,7 @@ import {
   hasOutsideOrigin,
   isRemoteOfflineError,
   isUnknownRemoteMethod,
+  isUnpairedHost,
   unsupportedField,
 } from './remote-compatibility'
 
@@ -1435,6 +1436,7 @@ function unknownBotRemoteCall(call: never): BotRemoteAnswer {
 export async function handleBotRemoteCall(params: {
   call: BotRemoteCall
   hosts: readonly HostStatus[]
+  knownHosts?: readonly HostStatus[] | null
   openHostIds: ReadonlySet<string>
   getAccountContext(): Promise<BotAccountContextData>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
@@ -1474,6 +1476,7 @@ export async function handleBotRemoteCall(params: {
       if (
         mayWake &&
         known &&
+        !known.removed &&
         ensureHostOnline &&
         !(call.kind === 'stop_session' && call.guard === 'checked') &&
         (isHostOnDemandStandby(known) || known.connection.state === 'connecting')
@@ -1485,6 +1488,7 @@ export async function handleBotRemoteCall(params: {
           ok: false,
           code: 'offline',
           message: `Host ${call.hostId} is offline.`,
+          ...(isUnpairedHost(params.knownHosts, call.hostId) ? { unpaired: true as const } : {}),
           ...(call.kind === 'send_session' || call.kind === 'move_bot'
             ? { unsent: true as const }
             : {}),

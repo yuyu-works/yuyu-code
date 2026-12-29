@@ -35,3 +35,26 @@ describe.each(['Bot', 'Workflow'])('%s stop pairing status', (bridge) => {
     expect(await probe([host])).not.toHaveProperty('unpaired')
   })
 })
+
+it('keeps background workflow probes local until connected and sends no new fields', async () => {
+  const host = {
+    id: 'remote',
+    connection: { state: 'connecting' },
+  } as HostStatus
+  const params = {
+    hosts: [host],
+    knownHosts: [host],
+    openHostIds: new Set<string>(),
+    call: { kind: 'inspect_session', hostId: host.id, sessionId: 'old', silent: true } as const,
+    ensureHostOnline: vi.fn(async () => false),
+    callHost: vi.fn(),
+  }
+  expect(await handleHostBridgeCall(params)).toMatchObject({ ok: false, code: 'offline' })
+  expect(params.ensureHostOnline).not.toHaveBeenCalled()
+  expect(params.callHost).not.toHaveBeenCalled()
+  params.openHostIds.add(host.id)
+  await handleHostBridgeCall(params)
+  expect(params.callHost).toHaveBeenCalledWith(host.id, 'sessions.toolInspect', {
+    sessionId: 'old',
+  })
+})

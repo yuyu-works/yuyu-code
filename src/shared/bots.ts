@@ -3665,6 +3665,8 @@ export type BotRemoteAnswer =
       paused?: true
       /** The computer was not connected, so the call never left this one. */
       unsent?: true
+      /** The local pairing list is ready and no longer contains this computer. */
+      unpaired?: true
     }
 
 /**

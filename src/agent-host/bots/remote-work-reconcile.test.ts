@@ -17,6 +17,7 @@ import { SessionTools } from '../session-tools'
 import type { SessionToolsDeps } from '../session-tools/types'
 import { BotManager } from './manager'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
+import { botStopsFile } from './remote-stop-store'
 import { RemoteWorkReconciler } from './remote-work-reconcile'
 
 function makeHostSettings(): HostSettings {
@@ -513,6 +514,8 @@ describe('remote missing work session reconciliation', () => {
       archiveSettledRequest: async () => {},
       rememberIgnoredRemoteSession: () => {},
       remoteStopResolved: async () => {},
+      stopFile: botStopsFile(dir, () => {}),
+      syncRemoteEvents: () => {},
     })
     expect(reconciler.reconcileRemoteActiveWork()).toBeNull()
   })
