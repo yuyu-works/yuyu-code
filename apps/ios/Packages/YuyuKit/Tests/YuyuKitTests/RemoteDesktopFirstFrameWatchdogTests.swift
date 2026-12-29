@@ -129,6 +129,30 @@ private final class VirtualWatchdogClock: Sendable {
 }
 
 @Suite struct RemoteDesktopFirstFrameWatchdogTests {
+  @Test func displayChangeOrPictureOutranksALateSelectionReply() {
+    var change = RemoteDesktopDisplaySwitch()
+    change.begin()
+    let original = change.generation
+    #expect(change.acceptsReply(original))
+    change.hostConfirmed()
+    #expect(!change.acceptsReply(original))
+    #expect(change.awaitingFrame)
+    change.rendered()
+    #expect(!change.awaitingFrame)
+
+    change.begin()
+    let next = change.generation
+    #expect(!change.acceptsReply(original) && change.acceptsReply(next))
+    change.rendered()
+    #expect(!change.acceptsReply(next))
+    change.begin()
+    let failed = change.generation
+    change.begin()
+    #expect(change.generation != failed && !change.acceptsReply(failed))
+    change.reset()
+    #expect(!change.awaitingFrame)
+  }
+
   @Test @MainActor func receivesFirstFrameOnTimeCancelsWatchdogWithoutTimeout() async {
     let clock = VirtualWatchdogClock()
     let watchdog = clock.makeWatchdog()

@@ -147,7 +147,7 @@ final class RemoteDesktopStream {
   private(set) var privacy = RemoteDesktopPrivacy()
   @ObservationIgnored private var privacyTask: Task<Void, Never>?
   private(set) var isTakingOver = false
-  private(set) var isSwitchingDisplay = false
+  var isSwitchingDisplay: Bool { displaySwitch.awaitingFrame }
   /// The computer takes which click in a row one is, so that none has to wait for the next.
   private(set) var countsClicks = false {
     didSet { mouseButtons.countsClicks = countsClicks }
@@ -188,7 +188,8 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var pausedByScene = false
   @ObservationIgnored private var resumingConnection = false
   @ObservationIgnored private var generation = 0
-  @ObservationIgnored private var displayGeneration = 0
+  private var displaySwitch = RemoteDesktopDisplaySwitch()
+  private var displayGeneration: Int { displaySwitch.generation }
   /// Whether the stream that is open has shown a picture.
   @ObservationIgnored private var gotPicture = false
   /// The way the last picture came by, which the next one tries first.
@@ -657,8 +658,12 @@ final class RemoteDesktopStream {
       guard let self else { return }
       do {
         let result = try await self.client.selectDisplay(viewerId: currentViewerId, displayIndex: index)
-        guard self.generation == gen, self.displayGeneration == switchGen, self.viewerId == currentViewerId else {
+        guard self.generation == gen, self.displaySwitch.acceptsReply(switchGen), self.viewerId == currentViewerId else {
           return
+        }
+        if result.activeDisplayIndex != self.activeDisplayIndex {
+          self.beginDisplaySwitch()
+          self.scheduleDisplaySwitchRecovery(generation: gen, displayGeneration: self.displayGeneration)
         }
         self.activeDisplayIndex = result.activeDisplayIndex
         if result.display.width > 0, result.display.height > 0 {
@@ -666,7 +671,10 @@ final class RemoteDesktopStream {
         }
         self.resetCursorForDisplayChange()
       } catch {
-        guard self.generation == gen, self.displayGeneration == switchGen else { return }
+        guard self.generation == gen, self.viewerId == currentViewerId, self.displaySwitch.acceptsReply(switchGen)
+        else { return }
+        self.beginDisplaySwitch()
+        self.scheduleDisplaySwitchRecovery(generation: gen, displayGeneration: self.displayGeneration)
         self.activeDisplayIndex = previousDisplayIndex
         if let previous = self.displays.first(where: { $0.index == previousDisplayIndex }),
           previous.width > 0, previous.height > 0
@@ -1740,6 +1748,7 @@ final class RemoteDesktopStream {
       }
       return
     }
+    if isSwitchingDisplay { displaySwitch.hostConfirmed() }
     let frameDisplayGen = displayGeneration
     if frame.width > 0, frame.height > 0 {
       let announced = CGSize(width: frame.width, height: frame.height)
@@ -2009,8 +2018,7 @@ final class RemoteDesktopStream {
     privacyTask?.cancel()
     privacy.reconnecting()
     countsClicks = false
-    isSwitchingDisplay = false
-    displayGeneration += 1
+    displaySwitch.reset()
     cursorSync.releaseLocalControl()
     pendingJpegDecodes = 0
     lastRecovery = nil
@@ -2145,8 +2153,7 @@ final class RemoteDesktopStream {
   }
 
   private func beginDisplaySwitch() {
-    isSwitchingDisplay = true
-    displayGeneration += 1
+    displaySwitch.begin()
     fallbackImage = nil
     usingJpegFallback = false
     pendingJpegDecodes = 0
@@ -2157,7 +2164,7 @@ final class RemoteDesktopStream {
 
   private func finishDisplaySwitch() {
     guard isSwitchingDisplay else { return }
-    isSwitchingDisplay = false
+    displaySwitch.rendered()
     displaySwitchTask?.cancel()
     displaySwitchTask = nil
   }
@@ -2180,6 +2187,7 @@ final class RemoteDesktopStream {
   }
 
   private func applyDisplaysUpdate(_ nextDisplays: [RemoteDesktopDisplay], activeIndex nextIndex: Int) {
+    if isSwitchingDisplay { displaySwitch.hostConfirmed() }
     let previousIndex = activeDisplayIndex
     let previousDisplay = activeDisplay
     displays = nextDisplays
