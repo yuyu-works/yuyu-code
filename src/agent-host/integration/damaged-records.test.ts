@@ -163,6 +163,92 @@ it('keeps a dispatch ledger that did not all read before it is written again', a
   expect(await readFile(backup, 'utf8')).toBe(text)
 })
 
+it('isolates damaged settings snapshots and retries them on the next start', async () => {
+  const dir = await tempFolder('settings-review-')
+  const first = await start(dir)
+  const window = first.connect()
+  const create = (name: string) =>
+    window.request('bots.create', { name, handle: name, agentId: 'fake-agent' })
+  const bad = await create('alpha')
+  const good = await create('beta')
+  const routine = await window.request('routines.create', {
+    name: 'Read',
+    prompt: 'Read notes',
+    agentId: 'fake-agent',
+    botId: bad.id,
+    projectPath: null,
+    options: [],
+    trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+    scope: { level: 'read', web: false },
+    timeLimitMinutes: 15,
+    keptRunSessions: 10,
+  })
+  await first.stop()
+
+  const folder = path.join(dir, 'state', 'bot-settings-review')
+  await mkdir(folder, { recursive: true })
+  const config = (id: string) => path.join(dir, 'bots', id, 'bot.json')
+  const backup = (key: string) => path.join(folder, key + '.saved')
+  const approved = await readFile(config(bad.id), 'utf8')
+  const routines = path.join(dir, 'state', 'routines.json')
+  const scheduled = await readFile(routines, 'utf8')
+  await writeFile(backup(bad.id), '{')
+  await writeFile(backup('routines'), '{"text":42}')
+  const approvedGood = await readFile(config(good.id), 'utf8')
+  await writeFile(backup(good.id), JSON.stringify({ text: approvedGood }))
+  await writeFile(config(good.id), '{}')
+  await writeFile(config(bad.id), JSON.stringify({ ...JSON.parse(approved), name: 'unreviewed' }))
+
+  const next = await start(dir)
+  const port = next.connect()
+  expect((await port.request('bots.list', undefined)).bots.map((b) => b.id)).toEqual([good.id])
+  expect((await port.request('routines.list', undefined)).routines).toEqual([])
+  await expect(next.host.routines.listRawForSync()).rejects.toThrow()
+  await expect(port.request('routines.runNow', { routineId: routine.id })).rejects.toThrow()
+  await next.host.bots.roleTurns.begin('outside-child', 'outside')
+  await next.host.bots.roleTurns.finish('outside-child')
+  await next.stop()
+  expect(await readFile(backup(bad.id), 'utf8')).toBe('{')
+  expect(await readFile(backup('routines'), 'utf8')).toBe('{"text":42}')
+  expect(await readFile(routines, 'utf8')).toBe(scheduled)
+
+  await writeFile(backup('routines'), JSON.stringify({ text: scheduled }))
+  const partial = await start(dir)
+  const visible = await partial.connect().request('routines.list', undefined)
+  expect(visible.routines[0]).toMatchObject({ id: routine.id, enabled: true, nextRunAt: null })
+  await expect(partial.host.routines.runNow(routine.id)).rejects.toThrow()
+  await partial.stop()
+
+  await writeFile(backup(bad.id), JSON.stringify({ text: approved }))
+  const repaired = (await start(dir)).connect()
+  const { bots } = await repaired.request('bots.list', undefined)
+  expect(bots.find((b) => b.id === bad.id)?.name).toBe('alpha')
+  expect((await repaired.request('routines.list', undefined)).routines[0]?.id).toBe(routine.id)
+})
+
+it('holds Bot cleanup and keeps pending work with a damaged settings snapshot', async () => {
+  const dir = await tempFolder('runtime-review-')
+  const folder = path.join(dir, 'state', 'bot-settings-review')
+  const runtime = path.join(dir, 'state', 'bots-runtime.json')
+  const backup = path.join(folder, 'bots-runtime.saved')
+  await mkdir(folder, { recursive: true })
+  const text = JSON.stringify({ version: 1, heldCleanups: ['keep'] })
+  await writeFile(runtime, text)
+  await writeFile(backup, '{')
+  const next = await start(dir)
+  await next.connect().request('bots.list', undefined)
+  const bots = next.host.bots
+  expect(bots.workUnread).toBe(false)
+  const actions = bots['deliveryActions']
+  expect(actions.heldCleanups.has('keep')).toBe(false)
+  await actions.sweepDeliveries()
+  expect(actions['deliveriesSweptAt']).toBe(0)
+  await bots['saveRuntimeNow']()
+  await next.stop()
+  expect(await readFile(runtime, 'utf8')).toBe(text)
+  expect(await readFile(backup, 'utf8')).toBe('{')
+})
+
 it('keeps no copy and tells nothing when every file reads', async () => {
   const { dir, ids } = await threeSessions()
   const host = await start(dir)

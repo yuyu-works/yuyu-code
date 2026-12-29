@@ -1061,7 +1061,7 @@ export class BotManager {
       requests: this.requests,
       pendingReports: this.pendingReports,
       disposed: () => this.disposed,
-      workUnread: () => this.workUnread,
+      workUnread: () => this.workUnread || this.storage.runtimeUnread,
       pendingRework: this.pendingRework,
       wakeBoundaries: this.wakeBoundaries,
       deliveryCleaning: this.deliveryCleaning,

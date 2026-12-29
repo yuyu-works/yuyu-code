@@ -1797,7 +1797,7 @@ export class BotStorage {
     private readonly log: LogFn,
     options?: BotStorageOptions,
   ) {
-    this.settingsFiles = new BotSettingsFiles(userDataPath)
+    this.settingsFiles = new BotSettingsFiles(userDataPath, log)
     this.botsRoot = path.join(userDataPath, 'bots')
     this.requestsFile = path.join(userDataPath, 'state', 'bots-requests.json')
     this.handoffsFile = path.join(userDataPath, 'state', 'bots-handoffs.json')
@@ -2547,6 +2547,10 @@ export class BotStorage {
     const savedChats = await this.records.readLists('chat', parseBotChat)
     for (const entry of entries) {
       if (!BOT_ID_RE.test(entry)) continue
+      if (this.settingsFiles.blockedSnapshot(entry)) {
+        this.unreadableBotIds.push(entry)
+        continue
+      }
       const dir = path.join(this.botsRoot, entry)
       try {
         const jsonText = await readText(path.join(dir, 'bot.json'))
@@ -3029,8 +3033,14 @@ export class BotStorage {
     await writeFileAtomic(this.handoffsFile, `${JSON.stringify(payload)}\n`)
   }
 
+  /** Pending reports and queued follow-ups can still need a finished worktree. */
+  get runtimeUnread(): boolean {
+    return this.settingsFiles.blockedSnapshot('bots-runtime') !== null
+  }
+
   /** Loads what the coordinator held between turns before the host stopped. */
   async loadRuntime(): Promise<BotRuntimeState> {
+    if (this.runtimeUnread) return emptyBotRuntimeState()
     const text = await readText(this.runtimeFile)
     if (!text) return emptyBotRuntimeState()
     try {
