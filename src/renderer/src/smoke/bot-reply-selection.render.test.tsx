@@ -1,5 +1,5 @@
 import { EXTERNAL_BOTS } from '@renderer/features/bots/external/settings-pages'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
@@ -172,6 +172,9 @@ async function selectAgentReply(container: HTMLElement, text?: string): Promise<
     message.closest<HTMLElement>('[data-slot="message-scroller-viewport"]') ??
     message.parentElement!
   vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 600))
+  // A mouse selection focuses the thread. Setting a Range alone leaves CodeMirror
+  // focused, so its next update can reclaim the selection before the click.
+  act(() => viewport.focus())
   const rect = new DOMRect(40, 120, 160, 20)
   const range = document.createRange()
   range.selectNodeContents(text ? within(message).getByText(text) : message)
