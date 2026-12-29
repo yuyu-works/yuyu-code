@@ -23061,46 +23061,7 @@
         }
       }
     },
-    "Updated %lld items, %lld failed to update.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Updated %#@n@, %2$lld failed to update."
-          },
-          "substitutions": {
-            "n": {
-              "argNum": 1,
-              "formatSpecifier": "lld",
-              "variations": {
-                "plural": {
-                  "one": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg item"
-                    }
-                  },
-                  "other": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg items"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已更新 %1$lld 项，%2$lld 项没更新成功。"
-          }
-        }
-      }
-    },
-    "%lld items failed to update.": {
+    "%lld updated": {
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -23109,13 +23070,13 @@
               "one": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "%lld item failed to update."
+                  "value": "%lld updated"
                 }
               },
               "other": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "%lld items failed to update."
+                  "value": "%lld updated"
                 }
               }
             }
@@ -23124,71 +23085,12 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%lld 项没更新成功。"
+            "value": "已更新 %lld 个"
           }
         }
       }
     },
-    "Updated %lld items, %lld need confirmation.": {
-      "extractionState": "manual",
-      "localizations": {
-        "en": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "Updated %#@updated@, %#@confirm@ confirmation."
-          },
-          "substitutions": {
-            "confirm": {
-              "argNum": 2,
-              "formatSpecifier": "lld",
-              "variations": {
-                "plural": {
-                  "one": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg needs"
-                    }
-                  },
-                  "other": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg need"
-                    }
-                  }
-                }
-              }
-            },
-            "updated": {
-              "argNum": 1,
-              "formatSpecifier": "lld",
-              "variations": {
-                "plural": {
-                  "one": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg item"
-                    }
-                  },
-                  "other": {
-                    "stringUnit": {
-                      "state": "translated",
-                      "value": "%arg items"
-                    }
-                  }
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans": {
-          "stringUnit": {
-            "state": "translated",
-            "value": "已更新 %1$lld 项，还有 %2$lld 项要你确认。"
-          }
-        }
-      }
-    },
-    "%lld items need confirmation.": {
+    "%lld need your approval": {
       "extractionState": "manual",
       "localizations": {
         "en": {
@@ -23197,13 +23099,13 @@
               "one": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "%lld item needs confirmation."
+                  "value": "%lld needs your approval"
                 }
               },
               "other": {
                 "stringUnit": {
                   "state": "translated",
-                  "value": "%lld items need confirmation."
+                  "value": "%lld need your approval"
                 }
               }
             }
@@ -23212,7 +23114,36 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "还有 %lld 项要你确认。"
+            "value": "%lld 个要你确认"
+          }
+        }
+      }
+    },
+    "%lld failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld failed"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld failed"
+                }
+              }
+            }
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld 个没更新成"
           }
         }
       }

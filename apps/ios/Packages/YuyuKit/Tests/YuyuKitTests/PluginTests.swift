@@ -448,26 +448,34 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(MarketUpdateOutcome.updatedCount([updatedOutcome, heldOutcome]) == 1)
   }
 
-  @Test func summarizesUpdateAllBatchOutcomesAcrossAllFiveStates() {
-    let updatedAndFailed = MarketUpdateOutcome.batchSummary([.updated, .failed, .needsConfirmation])
-    #expect(updatedAndFailed == .updatedAndFailed(updated: 1, failed: 1))
-    #expect(updatedAndFailed?.ok == false)
-
-    let failedOnly = MarketUpdateOutcome.batchSummary([.failed, .noUpdate, .needsConfirmation])
-    #expect(failedOnly == .failedOnly(1))
-    #expect(failedOnly?.ok == false)
-
-    let updatedAndConfirm = MarketUpdateOutcome.batchSummary([.updated, .updated, .needsConfirmation, .noUpdate])
-    #expect(updatedAndConfirm == .updatedAndNeedsConfirmation(updated: 2, needsConfirmation: 1))
-    #expect(updatedAndConfirm?.ok == true)
+  @Test func summarizesUpdateAllBatchOutcomesAcrossAllSevenStates() {
+    let updatedOnly = MarketUpdateOutcome.batchSummary([.updated, .updated, .noUpdate])
+    #expect(updatedOnly == MarketUpdateBatchSummary(updated: 2, needsConfirmation: 0, failed: 0))
+    #expect(updatedOnly?.ok == true)
 
     let confirmOnly = MarketUpdateOutcome.batchSummary([.needsConfirmation, .noUpdate])
-    #expect(confirmOnly == .needsConfirmationOnly(1))
+    #expect(confirmOnly == MarketUpdateBatchSummary(updated: 0, needsConfirmation: 1, failed: 0))
     #expect(confirmOnly?.ok == true)
 
-    let updatedOnly = MarketUpdateOutcome.batchSummary([.updated, .noUpdate])
-    #expect(updatedOnly == .updatedOnly(1))
-    #expect(updatedOnly?.ok == true)
+    let failedOnly = MarketUpdateOutcome.batchSummary([.failed, .noUpdate])
+    #expect(failedOnly == MarketUpdateBatchSummary(updated: 0, needsConfirmation: 0, failed: 1))
+    #expect(failedOnly?.ok == false)
+
+    let updatedAndConfirm = MarketUpdateOutcome.batchSummary([.updated, .needsConfirmation, .noUpdate])
+    #expect(updatedAndConfirm == MarketUpdateBatchSummary(updated: 1, needsConfirmation: 1, failed: 0))
+    #expect(updatedAndConfirm?.ok == true)
+
+    let updatedAndFailed = MarketUpdateOutcome.batchSummary([.updated, .failed, .noUpdate])
+    #expect(updatedAndFailed == MarketUpdateBatchSummary(updated: 1, needsConfirmation: 0, failed: 1))
+    #expect(updatedAndFailed?.ok == false)
+
+    let confirmAndFailed = MarketUpdateOutcome.batchSummary([.needsConfirmation, .failed, .noUpdate])
+    #expect(confirmAndFailed == MarketUpdateBatchSummary(updated: 0, needsConfirmation: 1, failed: 1))
+    #expect(confirmAndFailed?.ok == false)
+
+    let allThree = MarketUpdateOutcome.batchSummary([.updated, .updated, .needsConfirmation, .failed, .noUpdate])
+    #expect(allThree == MarketUpdateBatchSummary(updated: 2, needsConfirmation: 1, failed: 1))
+    #expect(allThree?.ok == false)
 
     #expect(MarketUpdateOutcome.batchSummary([.noUpdate, .noUpdate]) == nil)
     #expect(MarketUpdateOutcome.batchSummary([]) == nil)
@@ -500,7 +508,7 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
         "name": "Ship",
         "problems": [],
         "approval": .string(approval),
-        "hash": "hash-\(version)",
+        "hash": .string("hash-\(version)"),
         "origin": [
           "kind": "community", "listingId": "wf1", "version": .string(version), "handle": "pub", "slug": "ship",
         ],

@@ -1012,7 +1012,7 @@ public enum MarketUpdateOutcome: Hashable, Sendable {
     outcomes.count { $0 == .updated }
   }
 
-  /// Summarizes a batch of outcomes into the single toast to show after Update all,
+  /// Summarizes a batch of outcomes into non-zero counts for the final toast,
   /// or `nil` when every item was already up to date.
   public static func batchSummary(_ outcomes: [MarketUpdateOutcome]) -> MarketUpdateBatchSummary? {
     var updated = 0
@@ -1026,38 +1026,26 @@ public enum MarketUpdateOutcome: Hashable, Sendable {
       case .noUpdate: break
       }
     }
-    if failed > 0 {
-      return updated > 0
-        ? .updatedAndFailed(updated: updated, failed: failed)
-        : .failedOnly(failed)
-    }
-    if needsConfirmation > 0 {
-      return updated > 0
-        ? .updatedAndNeedsConfirmation(updated: updated, needsConfirmation: needsConfirmation)
-        : .needsConfirmationOnly(needsConfirmation)
-    }
-    if updated > 0 {
-      return .updatedOnly(updated)
-    }
-    return nil
+    guard updated > 0 || needsConfirmation > 0 || failed > 0 else { return nil }
+    return MarketUpdateBatchSummary(
+      updated: updated, needsConfirmation: needsConfirmation, failed: failed)
   }
 }
 
-/// Summary toast choice for a batch Marketplace update run.
-public enum MarketUpdateBatchSummary: Hashable, Sendable {
-  case updatedOnly(Int)
-  case updatedAndNeedsConfirmation(updated: Int, needsConfirmation: Int)
-  case needsConfirmationOnly(Int)
-  case updatedAndFailed(updated: Int, failed: Int)
-  case failedOnly(Int)
+/// Summary counts for a batch Marketplace update run.
+public struct MarketUpdateBatchSummary: Hashable, Sendable {
+  public var updated: Int
+  public var needsConfirmation: Int
+  public var failed: Int
+
+  public init(updated: Int, needsConfirmation: Int, failed: Int) {
+    self.updated = updated
+    self.needsConfirmation = needsConfirmation
+    self.failed = failed
+  }
 
   /// Whether the toast uses the normal (non-error) style.
-  public var ok: Bool {
-    switch self {
-    case .updatedOnly, .updatedAndNeedsConfirmation, .needsConfirmationOnly: true
-    case .updatedAndFailed, .failedOnly: false
-    }
-  }
+  public var ok: Bool { failed == 0 }
 }
 
 /// An inspected package waiting for the user's answer; nothing of it is installed or has run.

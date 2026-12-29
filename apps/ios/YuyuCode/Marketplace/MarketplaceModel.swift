@@ -683,18 +683,18 @@ final class MarketplaceModel {
   }
 
   private func updateAllMessage(for summary: MarketUpdateBatchSummary) -> String {
-    switch summary {
-    case .updatedOnly(let updated):
-      String(counted: "Updated ^[\(updated) item](inflect: true).")
-    case .updatedAndNeedsConfirmation(let updated, let needsConfirmation):
-      yuyuText("Updated \(updated) items, \(needsConfirmation) need confirmation.")
-    case .needsConfirmationOnly(let needsConfirmation):
-      yuyuText("\(needsConfirmation) items need confirmation.")
-    case .updatedAndFailed(let updated, let failed):
-      yuyuText("Updated \(updated) items, \(failed) failed to update.")
-    case .failedOnly(let failed):
-      yuyuText("\(failed) items failed to update.")
+    func segment(_ text: String.LocalizationValue) -> String {
+      String(
+        localized: text, table: "Yuyu",
+        bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale
+      ).cjkSpaced
     }
+    var parts: [String] = []
+    if summary.updated > 0 { parts.append(segment("\(summary.updated) updated")) }
+    if summary.needsConfirmation > 0 { parts.append(segment("\(summary.needsConfirmation) need your approval")) }
+    if summary.failed > 0 { parts.append(segment("\(summary.failed) failed")) }
+    let separator = ShownLanguage.locale.language.languageCode == .chinese ? "，" : ", "
+    return parts.joined(separator: separator)
   }
 
   /// Imports an external agent skill into Kettu's managed library via `market.importExternalSkill`,
