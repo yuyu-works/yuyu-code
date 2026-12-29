@@ -86,7 +86,10 @@ export function EnableGroup({ status, compact }: { status: AgentStatus; compact?
   const off = stored ? stored.includes(status.id) : status.disabled
   const set = (disabled: boolean) => {
     const others = (stored ?? []).filter((id) => id !== status.id)
-    apply({ disabledAgents: disabled ? [...others, status.id] : others })
+    apply({
+      disabledAgents: disabled ? [...others, status.id] : others,
+      disabledAgentIds: [status.id],
+    })
     if (
       hostId !== null &&
       startingAgent(useSettingsStore.getState().settings.general) === status.id

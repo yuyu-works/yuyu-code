@@ -13,6 +13,7 @@ import type { AgentId } from '@shared/thread'
 import { PRODUCT_NAME, PRODUCT_NAME_ZH } from '@shared/yuyu/brand-text'
 import * as features from '@shared/yuyu/features'
 import { AgentPage } from '@renderer/features/settings/agent-page'
+import { EnableGroup } from '@renderer/features/settings/agent-page-groups'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { SettingsContent } from '@renderer/features/settings/settings-page'
 import { HostsNote } from '@renderer/features/settings/hosts-section'
@@ -672,6 +673,25 @@ describe('Settings links', () => {
       guard.restore()
     }
   })
+})
+
+it('targets only the account whose switch was changed', async () => {
+  seedStores()
+  const { settings, update } = useSettingsStore.getState()
+  const save = vi.fn().mockResolvedValue(undefined)
+  useSettingsStore.setState({
+    settings: { ...settings, disabledAgents: ['codex', 'opencode'] },
+    update: save,
+  })
+  try {
+    const status = useAgentsStore.getState().byId.opencode!
+    render(<EnableGroup status={status} compact />)
+    fireEvent.click(screen.getByRole('switch'))
+    await settle()
+    expect(save).toHaveBeenCalledWith({ disabledAgents: ['codex'], disabledAgentIds: ['opencode'] })
+  } finally {
+    useSettingsStore.setState({ settings, update })
+  }
 })
 
 describe('Agent subscription details', () => {

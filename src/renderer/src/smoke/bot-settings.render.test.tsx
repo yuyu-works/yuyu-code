@@ -1,7 +1,7 @@
 // Every page of a Bot's settings, and a channel's page and its connect dialog with the roles a
 // plugin lists, the ones an update added, a plugin that lists none, and a host from before roles.
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PluginBotChannelRole } from '@shared/bot-channel-roles'
 import { BOT_SETTINGS_PAGES } from '@shared/bot-settings-sections'
 import type {
@@ -16,6 +16,7 @@ import type {
 import type { ConfigSyncState } from '@shared/config-sync'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
+import * as hostApi from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { INITIAL_BOT_TARGETS_STATE } from '@renderer/stores/bot-targets'
@@ -151,6 +152,23 @@ afterEach(() => {
 })
 
 describe('Bot settings', () => {
+  it('sends the grants shown on the SSH page when removing a server', async () => {
+    const a = { kind: 'ssh', serverId: 'alpha', level: 'exec' } as const
+    const b = { ...a, serverId: 'beta' }
+    seedChannel({}, {}, { grants: [a, b] })
+    const request = vi.spyOn(hostApi, 'hostAt')
+    try {
+      await check('remove SSH grant', 'ssh', () => press(/Stop Release Bot using beta/))
+      expect(request).toHaveBeenCalledWith(null, 'bots.update', {
+        botId: BOT_ID,
+        changes: { grants: [a] },
+        baseGrants: [a, b],
+      })
+    } finally {
+      request.mockRestore()
+    }
+  })
+
   it.each(BOT_SETTINGS_PAGES)('opens %s', async (page) => {
     seedChannel({}, { access: { owner: 'act' } })
     await check(page, page)

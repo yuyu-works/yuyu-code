@@ -1390,7 +1390,7 @@ describe('BotManager & BotTools', () => {
     await narrowPromise
   })
 
-  it('keeps a concurrent SSH downgrade when another device removes a different grant', async () => {
+  it.each(['phone', 'desktop'])('keeps both SSH edits when %s saves first', async (first) => {
     const a = { kind: 'ssh', serverId: 'a', level: 'exec' } as const
     const b = { ...a, serverId: 'b' }
     const read = { ...a, level: 'read' } as const
@@ -1400,12 +1400,22 @@ describe('BotManager & BotTools', () => {
       agentId: 'claude-code',
       grants: [a, b],
     })
-    await Promise.all([
-      manager.update(bot.id, { grants: [read, b] }, bot.grants),
-      manager.update(bot.id, { grants: [a] }, bot.grants),
-    ])
+    const phone = () => manager.update(bot.id, { grants: [read, b] }, bot.grants)
+    const desktop = () => manager.update(bot.id, { grants: [a] }, bot.grants)
+    const saves = first === 'phone' ? [phone, desktop] : [desktop, phone]
+    for (const save of saves) await save()
     expect((await manager.get(bot.id)).grants).toEqual([read])
+  })
 
+  it('rejects a stale SSH upgrade but keeps legacy updates without a base', async () => {
+    const a = { kind: 'ssh', serverId: 'a', level: 'exec' } as const
+    const read = { ...a, level: 'read' } as const
+    const bot = await manager.create({
+      name: 'Worker',
+      handle: 'worker',
+      agentId: 'claude-code',
+      grants: [read],
+    })
     // Changing the very same grant needs a fresh decision. Never recreate a revoked grant.
     await manager.update(bot.id, { grants: [] })
     await expect(manager.update(bot.id, { grants: [a] }, [read])).rejects.toMatchObject({
