@@ -16132,6 +16132,46 @@ steps:
     return { h, task, finishBuild }
   }
 
+  it('reuses a reviewed Auto session when its pinned model leaves the menu', async () => {
+    const claude = agent('claude-code', ['sonnet', 'opus'])
+    const h = await harness({
+      workflows: { reviewed: REVIEWED },
+      agents: [claude, agent('codex', ['gpt'])],
+      defaultStepAgent: () => ({ mode: 'auto' }),
+    })
+    h.library.setSettings({
+      autoModelPool: [
+        { agentId: 'claude-code', model: 'sonnet' },
+        { agentId: 'codex', model: 'gpt' },
+      ],
+    })
+    await h.library.setPin(h.workflowIds.reviewed!, 'design', {
+      agentId: 'claude-code',
+      model: 'sonnet',
+      effort: null,
+    })
+    const task = await h.start('reviewed', { model: 'sonnet' })
+    const design = h.sessionOf(task.id, 'design')
+    h.documents.add('art_design')
+    await h.engine.report(design, { ...done, artifactId: 'art_design' })
+    await h.engine.pick(design, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Build it' },
+    ])
+    claude.models = agent('claude-code', ['opus']).models
+    const round = h.engine.get(task.id).rounds[0]!
+    await h.engine.review(task.id, round.id, false, 'Cover undo')
+    await h.settle()
+    expect(h.created).toHaveLength(1)
+    expect(h.sent.at(-1)?.sessionId).toBe(design)
+    expect(h.sent.at(-1)?.text).toContain('starts again (round 2)')
+    expect(h.engine.get(task.id).rounds.find((r) => r.n === 2)).toMatchObject({
+      sessionId: design,
+      state: 'working',
+      by: { agentId: 'claude-code', model: 'sonnet' },
+    })
+    h.engine.close()
+  })
+
   it('waits with a reason when the agent no longer offers the pinned model, and starts once it does', async () => {
     const agents = [agent('claude-code', ['sonnet']), agent('codex', ['gpt'])]
     const { h, task, finishBuild } = await pinnedCheck({

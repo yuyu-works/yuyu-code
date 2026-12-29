@@ -2334,10 +2334,6 @@ export class TaskEngine implements TaskSessionHooks {
         },
       }
     }
-    // As the start of the step checks it: a model the agent no longer offers makes the step wait.
-    if (agent?.models && !agent.models.some((m) => m.value === concrete.model)) {
-      return { blocked: { kind: 'unusable', agentId: concrete.agentId, why: 'model' } }
-    }
     return { pick: concrete }
   }
 
@@ -2354,10 +2350,10 @@ export class TaskEngine implements TaskSessionHooks {
     step: WorkflowStep,
     waiting: WaitingRecord,
     agents: readonly WorkflowAgent[],
+    pool: readonly AutoModelCandidate[] | null,
   ): HeldPick | { blocked: NonNullable<WaitingRecord['blocked']> } {
     const inherited = this.inheritedPick(task)
     const workflowPins = this.deps.library.pins(task.workflowId)
-    const pool = this.poolFor(task, step)
     const autoModeTask = this.isAutoModeTask(task)
     const now = this.now()
     const ignorePlanLimits = task.ignorePlanLimits === true
@@ -2815,18 +2811,16 @@ export class TaskEngine implements TaskSessionHooks {
         continue
       }
 
-      const who = this.whoFor(task, step, waiting, agents)
+      const pool = this.poolFor(task, step)
+      const who = this.whoFor(task, step, waiting, agents, pool)
       if ('blocked' in who) {
         waiting.blocked = who.blocked
         continue
       }
-      const blocked = blockedFor(
-        agents.find((a) => a.id === who.by.agentId),
-        who.by,
-        step,
-        now,
-        { ignorePlanLimits: task.ignorePlanLimits === true },
-      )
+      const agent = agents.find((a) => a.id === who.by.agentId)
+      const blocked = blockedFor(agent, who.by, step, now, {
+        ignorePlanLimits: task.ignorePlanLimits === true,
+      })
       if (blocked) {
         waiting.blocked = blocked
         continue
@@ -2846,6 +2840,17 @@ export class TaskEngine implements TaskSessionHooks {
         this.deps.sessions.has(previous.sessionId)
           ? previous.sessionId
           : null
+      // The menu describes new sessions. A reviewed session already has its pinned model.
+      if (
+        !resume &&
+        (who.pickedBy.kind === 'task_pin' || who.pickedBy.kind === 'workflow_pin') &&
+        pool !== null &&
+        agent?.models &&
+        !agent.models.some((m) => m.value === who.by.model)
+      ) {
+        waiting.blocked = { kind: 'unusable', agentId: who.by.agentId, why: 'model' }
+        continue
+      }
       task.rounds.push({
         ...base,
         state: 'queued',
