@@ -5543,6 +5543,65 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       return { owner, member, team, project, input, leftProject, wiped }
     }
 
+    it.each(['leave', 'revoke'])(
+      'rechecks parked envelopes before confirming %s',
+      async (action) => {
+        const { member, input } = await setup()
+        const { teamId, projectId } = input
+        const next = makeManager(secondDevDir, memberId)
+        expect((await next.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+        await member.syncTeam(server.instanceId, teamId)
+        const requestId = member.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!.requestId
+        const path = new RegExp('/projects/' + projectId + '/envelopes$')
+        const full = { status: 409, body: '{"error":"team_conflict"}' }
+        drop = { path, how: full }
+        expect(
+          (
+            await member.approveDeviceRequest({
+              teamId,
+              requestId,
+              method: 'own-qr',
+              scannedQrPayload: codeOf(next, teamId)!,
+            })
+          ).ok,
+        ).toBe(true)
+        const writes = () => sent.filter((s) => path.test(s))
+        await member.syncTeam(server.instanceId, teamId)
+        await member.syncTeam(server.instanceId, teamId)
+        expect(writes()).toHaveLength(3)
+        member.stop()
+        const restarted = makeManager(memberDir, memberId)
+        await restarted.syncAllTeams()
+        expect(writes()).toHaveLength(3)
+        const { deviceId } = (await secretsOf(memberDir, memberId, teamId))!.device!
+        if (action === 'leave') {
+          expect((await restarted.leave({ ...input, confirmedEmptyProjects: null })).ok).toBe(true)
+          expect(writes()).toHaveLength(3)
+        }
+        const depart = () =>
+          action === 'leave' ? restarted.leave(input) : restarted.revokeDevice(teamId, deviceId)
+        for (const [how, code] of [
+          ['network', 'network'],
+          [{ status: 409, body: '{"error":"restore_replay_mode"}' }, 'restore_replay_mode'],
+          [{ status: 429, body: '{"error":"rate_limited","retryAfter":90}' }, 'rate_limited'],
+        ] as const) {
+          sent.length = 0
+          drop = { path, how }
+          expect(await depart()).toMatchObject({ ok: false, code })
+          expect(writes()).toHaveLength(1)
+          expect(sent.some((s) => s.endsWith('/leave') || s.endsWith('/chain'))).toBe(false)
+          clock += 90_000
+        }
+        sent.length = 0
+        drop = { path, how: full }
+        expect(await depart()).toMatchObject({ ok: true })
+        expect(writes()).toHaveLength(1)
+        expect(sent.findIndex((s) => s.endsWith('/leave') || s.endsWith('/chain'))).toBeGreaterThan(
+          sent.indexOf(writes()[0]!),
+        )
+      },
+    )
+
     it('drops project keys and cache even for a lead but keeps the team and its other keys', async () => {
       const { member, input, leftProject, wiped, project } = await setup()
       const { teamId, projectId } = input

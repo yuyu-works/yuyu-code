@@ -59,6 +59,7 @@ export type TeamErrorCode =
   | 'preview_mismatch'
   | 'scope_locked'
   | 'device_limit'
+  | 'rate_limited'
   | 'too_many_requests'
   | 'owner_device'
   | 'last_device'

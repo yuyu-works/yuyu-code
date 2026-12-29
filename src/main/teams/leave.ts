@@ -7,7 +7,7 @@ import type {
   TeamActionResult,
   TeamDetailSnapshot,
 } from '@shared/teams'
-import { isServerRefusal, mapHttpError } from './failures'
+import { isServerRefusal, mapHttpError, type TeamFailure } from './failures'
 import { TeamHttpClient } from './http'
 import { parseUuidField } from './ipc-validate'
 import type { LocalTeam, TeamAccountContext, TeamManagerOptions } from './manager'
@@ -146,9 +146,12 @@ export class DepartureCleanup {
     account: TeamAccountContext,
     http: TeamHttpClient,
     input: LeaveMembershipInput,
+    beforeLeave: () => Promise<TeamFailure | undefined>,
   ): Promise<TeamActionResult<EmptyProjects>> {
     const checked = await checkLeave(http, input)
     if (!checked.ok || input.confirmedEmptyProjects === null) return checked
+    const blocked = await beforeLeave()
+    if (blocked) return blocked
     const { teamId, projectId, myAccountId } = input
     const path = [this.options.userDataPath, account.storageKey, account.accountId, teamId] as const
     const state = await this.readState(account, teamId)

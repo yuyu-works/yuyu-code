@@ -180,6 +180,8 @@ import {
   whyLeft,
   type TeamFailure,
 } from './failures'
+import { retryParked } from './departure-backfill'
+import { encodeEnvelopeJson, envelopeMapToWire, toSigningDevice } from './team-signing'
 import { DepartureCleanup, isRestoring, matchesMembership, withoutProject } from './leave'
 import { inspectLocalFolderForRepo } from './repo-binding'
 import {
@@ -459,24 +461,6 @@ function mapProtocolError(err: unknown): TeamFailure {
   }
 }
 
-function toSigningDevice(stored: StoredTeamDeviceKey): SigningDevice {
-  return {
-    seed: fromBase64(stored.seedB64),
-    secret: fromBase64(stored.secretB64),
-    sign: fromBase64(stored.signB64),
-    kem: fromBase64(stored.kemB64),
-  }
-}
-
-function envelopeMapToWire(
-  map: Map<string, Uint8Array>,
-): Array<{ deviceId: string; envelope: string }> {
-  return [...map.entries()].map(([deviceId, env]) => ({
-    deviceId,
-    envelope: toBase64(env),
-  }))
-}
-
 function deviceKindLabel(kind: number): TeamDeviceKind {
   switch (kind) {
     case 1:
@@ -548,13 +532,6 @@ async function inTurns<T>(steps: Generator<void, T>): Promise<T> {
     step = steps.next()
   }
   return step.value
-}
-
-function encodeEnvelopeJson(commit: { body: Uint8Array; signature: Uint8Array }) {
-  return {
-    body: toBase64(commit.body),
-    signature: toBase64(commit.signature),
-  }
 }
 
 function sleep(ms: number): Promise<void> {
@@ -2226,6 +2203,26 @@ export class TeamManager {
     return place !== undefined && place.members.get(me)!.role !== 1
   }
 
+  private beforeDeparture(
+    ctx: TeamTransportContext,
+    http: TeamHttpClient,
+    teamId: string,
+    local: LocalTeam,
+    projectId: string | null,
+  ) {
+    return retryParked(
+      ctx,
+      http,
+      teamId,
+      local,
+      projectId,
+      this.now,
+      (id) => isLocked(local.localState, id),
+      (id) => this.pullProject(ctx, http, teamId, id, local.localState),
+      () => this.saveSecrets(ctx, teamId, local.secrets!),
+    )
+  }
+
   async leave(input: LeaveMembershipInput): Promise<LeaveMembershipResult> {
     const { teamId, projectId, instanceId, myAccountId } = input
     const detail = this.details.get(teamId)
@@ -2242,7 +2239,15 @@ export class TeamManager {
     const { ctx, http } = resolved
     const local = projectId === null ? null : await this.readLocal(ctx, teamId)
     if (local?.keysUnread) return { ok: false, code: 'keyring_unavailable' }
-    const left = await this.departures.request(ctx, http, input)
+    const left = await this.departures.request(ctx, http, input, async () =>
+      this.beforeDeparture(
+        ctx,
+        http,
+        teamId,
+        local ?? (await this.readLocal(ctx, teamId)),
+        projectId,
+      ),
+    )
     if (!left.ok) {
       const pending = (await this.departures.readState(ctx, teamId)).pendingLeave
       if (pending) this.show(withoutProject(detail, pending))
@@ -5775,6 +5780,16 @@ export class TeamManager {
     const team = await this.openToSign(teamId)
     if (!team.ok) return team
     const { ctx, http, secrets, localState } = team
+    if (deviceId === secrets.device.deviceId) {
+      const blocked = await this.beforeDeparture(
+        ctx,
+        http,
+        teamId,
+        { localState, secrets, keysUnread: false },
+        null,
+      )
+      if (blocked) return blocked
+    }
     const teamState = this.replayTeamChain(ctx, teamId, localState.teamChain).state
     const anchorsRes = await http.getTeamAnchors(teamId, { deviceIds: [deviceId] })
     if (!anchorsRes.ok) return mapHttpError(anchorsRes)
@@ -5797,14 +5812,7 @@ export class TeamManager {
       })
       if (!res.ok) return mapHttpError(res)
       secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
-      await writeTeamSecrets(
-        this.options.userDataPath,
-        ctx.storageKey,
-        ctx.accountId,
-        teamId,
-        this.options.cipher,
-        secrets,
-      )
+      await this.saveSecrets(ctx, teamId, secrets)
       await this.syncTeam(ctx.instanceId, teamId)
       return { ok: true, data: undefined }
     } catch (err) {

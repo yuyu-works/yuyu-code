@@ -159,12 +159,16 @@ export interface StoredTeamSecrets {
   teamKeys: Record<string, string>
   /** Map of projectId -> (epoch -> base64 32-byte PK_e). */
   projectKeys: Record<string, Record<string, string>>
+  nextBackfillProject?: string
   /** Per project, the team sequence inspected and inclusive epoch ranges still owed by device. */
   projectBackfills?: Record<
     string,
     {
       through: number
       pending: Record<string, Array<[number, number]>>
+      /** Only isolated slot conflicts count. Three defers a slot until a confirmed departure. */
+      full?: Record<string, Record<string, number>>
+      split?: Record<string, { first: number; size: number }>
       limitedUntil?: number
       page?: { context: string; cursor: number; held: number[]; retryAt: number }
     }

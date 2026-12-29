@@ -143,3 +143,55 @@ it.each(['members', 'rekey', 'team chain', 'team task', 'sign-in', 'team pause']
     expect(writes.map((w) => w.project)).toEqual(reason === 'team pause' ? [0] : [])
   },
 )
+
+const full = () => Response.json({ error: 'team_conflict' }, { status: 409 })
+
+it('parks a full slot across restarts, then checks it once per confirmed departure', async () => {
+  const { input, recipient, writes, replies, restart } = handoff(1)
+  replies.onRequest = (_, __, batch) => (batch.length ? full() : undefined)
+  const project = input.scopes[0]!.projectId
+  for (let i = 0; i < 5; i++) {
+    await backfillProjectKeys(input)
+    restart()
+  }
+  expect(writes).toHaveLength(3)
+  expect(input.secrets.projectBackfills![project]!.pending[recipient]).toEqual([[1, 1]])
+  await backfillProjectKeys({ ...input, departing: true })
+  restart()
+  await backfillProjectKeys(input)
+  expect(writes).toHaveLength(4)
+  expect(input.secrets.projectBackfills![project]!.pending[recipient]).toEqual([[1, 1]])
+  replies.onRequest = undefined
+  await backfillProjectKeys({ ...input, departing: true })
+  restart()
+  expect(writes).toHaveLength(5)
+  expect(input.secrets.projectBackfills![project]!.pending).toEqual({})
+})
+
+it('resumes batches after isolating one full epoch and leaves other projects eligible', async () => {
+  const { input, recipient, writes, replies, requests } = handoff(2, 16)
+  replies.onRequest = (_, project, batch) =>
+    project === 0 && batch.includes(16) ? full() : undefined
+  await backfillProjectKeys(input)
+  expect(requests.length).toBeLessThanOrEqual(40)
+  expect(writes.filter((w) => w.project === 0).map((w) => w.batch.length)).toEqual([
+    16, 8, 4, 2, 1, 15,
+  ])
+  expect(writes[1]?.project).toBe(1)
+  expect(input.secrets.projectBackfills![input.scopes[0]!.projectId]!.pending[recipient]).toEqual([
+    [16, 16],
+  ])
+})
+
+it('rotates through projects on restart and remembers splits larger than one round', async () => {
+  const { input, writes, replies, requests, restart } = handoff(10, 129)
+  replies.onRequest = (_, project, batch) => (project === 0 && batch.length ? full() : undefined)
+  for (let i = 0; i < 3; i++) {
+    requests.length = 0
+    await backfillProjectKeys(input)
+    expect(requests.length).toBeLessThanOrEqual(40)
+    restart()
+  }
+  expect(writes.slice(0, 10).map((w) => w.project)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])
+  expect(writes.some((w) => w.project === 0 && w.batch.length === 1)).toBe(true)
+})
