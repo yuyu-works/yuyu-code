@@ -736,6 +736,38 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
     },
   )
 
+  const commands = { level: 'commands', web: false } as const
+  const botWorkspace = { botId: opsBot.id, projectPath: null, readRoots: ['/old'] }
+  it.each([
+    ['preset', makeRoutine({ scope: commands, permissionMode: 'ask' }), true],
+    [
+      'unranked preset',
+      makeRoutine({ scope: commands, permissionMode: 'ask', agentId: 'opencode' }),
+      true,
+    ],
+    ['Bot ignores old roots', makeRoutine(botWorkspace), true],
+    [
+      'Bot uses scope',
+      makeRoutine({ ...botWorkspace, scope: commands, permissionMode: 'ask' }),
+      false,
+    ],
+    ['scope only', makeRoutine({ scope: commands }), false],
+    ['higher preset', makeRoutine({ permissionMode: 'auto' }), false],
+    ['actual roots', makeRoutine({ permissionMode: 'ask', readRoots: ['/docs'] }), false],
+    ['subsessions', makeRoutine({ permissionMode: 'ask', allowSubsessions: true }), false],
+  ] as const)('effective Run now permissions: %s', async (_, routine, direct) => {
+    const { tools } = buildTools({
+      rank: 1,
+      initial: [routine],
+      sessionProject: () => routine.projectPath,
+      sessionBot: () => routine.botId ?? null,
+    })
+    const caller = { sessionId: 'chat', project: routine.projectPath ?? '' }
+    const result = await tools.call(caller, RUN_ROUTINE, { routine: routine.id })
+    expect(result.structuredContent).toMatchObject({ done: true })
+    expect(result.structuredContent?.appliedDirectly === true).toBe(direct)
+  })
+
   it.each([
     ['prompt', { prompt: 'Different task' }],
     ['project', { project: null }],

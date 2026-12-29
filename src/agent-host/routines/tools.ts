@@ -17,7 +17,9 @@ import {
 } from '@shared/model-choice-label'
 import {
   FULL_ACCESS_RANK,
+  isRankedHarness,
   isWorkflowPermissionMode,
+  resolveWorkflowStepPermission,
   WORKFLOW_PERMISSION_MODES,
   workflowPermissionRank,
   type ModeRank,
@@ -510,6 +512,17 @@ function scopeRank(level: PermissionScope['level']): ModeRank {
   return 1
 }
 
+// As in configureScopedOrTieredPermission, only an unresolved ranked preset falls back to scope.
+function replacesRunScope(agentId: AgentId, level: WorkflowPermissionMode | null): boolean {
+  if (!level) return false
+  if (!isRankedHarness(harnessOf(agentId))) return true
+  const resolved = resolveWorkflowStepPermission({
+    policy: { source: 'explicit', level },
+    targetAgentId: agentId,
+  })
+  return resolved.mode !== null
+}
+
 function sameProjectPath(a: string | null, b: string | null): boolean {
   if (a === null || b === null) return a === b
   const normalize = (value: string) => {
@@ -902,14 +915,25 @@ export class RoutineTools {
     const callerBotId = this.deps.sessionBot?.(caller.sessionId) ?? null
     for (const target of targets) {
       if (target.botId && target.botFullAccess) return true
-      if (scopeRank(target.scope.level) > callerRank) return true
       if (
         target.permissionMode !== null &&
         workflowPermissionRank(target.permissionMode) > callerRank
       ) {
         return true
       }
-      if (target.readRoots.length > 0) return true
+      const ownRun =
+        plan.ask.action === 'run' &&
+        !caller.external &&
+        !caller.subagent &&
+        target.botId === callerBotId
+      if (
+        scopeRank(target.scope.level) > callerRank &&
+        !(ownRun && replacesRunScope(plan.ask.routine.agentId, target.permissionMode))
+      ) {
+        return true
+      }
+      // A Bot run always drops extra folders from an earlier standalone assignment.
+      if (target.readRoots.length > 0 && !(ownRun && target.botId)) return true
       if (target.allowSubsessions) return true
       if (!sameProjectPath(target.projectPath, callerProject)) return true
       if (target.botId !== null && target.botId !== callerBotId) return true
