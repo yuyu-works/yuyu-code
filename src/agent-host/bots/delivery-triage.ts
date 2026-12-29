@@ -239,6 +239,7 @@ export class DeliveryTriage {
     if (this.host.disposed() || requestIds.length === 0) return
     const now = this.host.now()
     const settled: BotRequest[] = []
+    const withoutCard: string[] = []
     for (const id of requestIds) {
       this.pending.delete(id)
       const req = this.host.requests.get(id)
@@ -246,12 +247,19 @@ export class DeliveryTriage {
         continue
       }
       if (!req.delivery || req.delivery.triaging !== true) continue
+      // A summary can follow the default chat, but a card stays in its original chat.
+      const bot = this.host.bots.get(req.botId)
+      if (!bot || !this.host.chatSessionOfRequest(bot, req)) {
+        withoutCard.push(id)
+        continue
+      }
       const next = deliveryPassed(req.delivery, now, { inChat: true })
       if (next === req.delivery) continue
       req.delivery = next
       req.updatedAt = Math.max(req.updatedAt, now)
       settled.push(req)
     }
+    if (withoutCard.length) await this.escalateRequests(withoutCard)
     await this.commitSettled(settled)
   }
 
