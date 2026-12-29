@@ -1592,17 +1592,23 @@ struct NewSessionView: View {
         guard openedStore === store, app.draftStore === store, openedAccount == app.account.signedInId.value else {
           return
         }
-        let inserted = VoiceTranscriptInsertion.insert(words, into: prompt, caretUTF16Offset: caret)
-        if currentComposer {
-          prompt = inserted.text
-          caret = inserted.caretUTF16Offset
-          moveCaret = inserted.caretUTF16Offset
-          keepDraft()
-        } else if ready, keeping != .sent, keeping != .separate {
-          // The route is already gone. Its onChange may never run.
-          let (draft, owner) = draftSnapshot(text: inserted.text)
-          _ = store.saveNewSession(draft, on: owner, ifUnchanged: revision, editor: target.id)
-        }
+        let active = currentComposer
+        let retained = active || app.paths.values.contains { $0.contains(.newSession(target)) }
+        promptSaves.interrupted(
+          words, in: prompt, caret: caret, retained: retained,
+          update: { inserted in
+            prompt = inserted.text
+            caret = inserted.caretUTF16Offset
+            moveCaret = inserted.caretUTF16Offset
+          },
+          save: { text in
+            if active {
+              savePrompt(text)
+            } else if ready, keeping != .sent, keeping != .separate {
+              let (draft, owner) = draftSnapshot(text: text)
+              _ = store.saveNewSession(draft, on: owner, ifUnchanged: revision, editor: target.id)
+            }
+          })
       })
     voice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, recording: recording)
   }

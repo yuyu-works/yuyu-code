@@ -11,6 +11,20 @@ public final class NewSessionPromptSaves {
     save(prompt)
   }
 
+  /// A covered page keeps its input state when the page above it is popped.
+  /// A removed page can only save its own snapshot.
+  public func interrupted(
+    _ words: String, in prompt: String, caret: Int, retained: Bool,
+    update: (VoiceTranscriptInsertion.Result) -> Void, save: (String) -> Void
+  ) {
+    let inserted = VoiceTranscriptInsertion.insert(words, into: prompt, caretUTF16Offset: caret)
+    if retained {
+      savedPrompt = inserted.text
+      update(inserted)
+    }
+    save(inserted.text)
+  }
+
   public func changed(_ prompt: String, save: (String) -> Void) {
     let previous = savedPrompt
     savedPrompt = nil
