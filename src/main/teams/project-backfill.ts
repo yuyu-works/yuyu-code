@@ -4,7 +4,9 @@ import { sealEnvelope } from '@shared/team-crypto/envelope'
 import type { Verified } from '@shared/team-crypto/local'
 import { deviceID, keyCheck } from '@shared/team-crypto/suite'
 import { bytesToUuid, fromBase64, toBase64, uuidToBytes } from '@shared/teams'
-import type { TeamHttpClient, WireMemberRecord } from './http'
+import { limitedUntil } from './envelope-pages'
+import { isSignInOver, isShutOut, keyFailure, type TeamFailure } from './failures'
+import type { TeamHttpClient, TeamHttpError, WireMemberRecord } from './http'
 import type { StoredTeamSecrets } from './storage'
 
 export const BACKFILL_BATCH_MAX = 500
@@ -65,6 +67,8 @@ interface Backfill {
   http: TeamHttpClient
   secrets: StoredTeamSecrets
   scopes: Project[]
+  departing?: boolean
+  now(): number
   save(): Promise<void>
 }
 
@@ -91,6 +95,37 @@ function beforeEnrollment(states: Map<number, State>, added: number): number {
   return states.get(low - 1)?.epoch ?? 0
 }
 
+interface Failure {
+  team: boolean
+  reason: TeamFailure
+  until?: number
+}
+
+function failed(input: Backfill, error: TeamHttpError, team = false): Failure {
+  return {
+    team: team || isSignInOver(error) || isShutOut(error),
+    reason: keyFailure(error),
+    until: limitedUntil(error, input.now),
+  }
+}
+
+async function projectFailure(
+  input: Backfill,
+  error: TeamHttpError,
+  budget: { left: number },
+): Promise<Failure> {
+  // The server uses the same response for a frozen project and a team-wide restore.
+  if (error.errorCode === 'restore_replay_mode') {
+    if (budget.left === 0) return failed(input, error, true)
+    budget.left--
+    const list = await input.http.listTeams()
+    if (!list.ok) return failed(input, list, true)
+    const current = list.data.teams.find((t) => t.id === input.teamId)
+    if (!current || current.restoreReplayMode) return failed(input, error, true)
+  }
+  return failed(input, error)
+}
+
 /** A batch can take time to seal. A departure, a suspension or a queued revocation
  * in the meantime must stop the handoff before it leaves this computer. */
 async function stillCurrent(
@@ -98,7 +133,8 @@ async function stillCurrent(
   projectId: string,
   project: State,
   recipient: string,
-): Promise<boolean> {
+  budget: { left: number },
+): Promise<Failure | null> {
   const { http, teamId, team, account } = input
   const [members, tasks, t, p] = await Promise.all([
     http.listMembers(teamId),
@@ -106,19 +142,25 @@ async function stillCurrent(
     http.getTeamChain(teamId, team.head![0] + 1),
     http.getProjectChain(teamId, projectId, project.head![0] + 1),
   ])
-  return (
-    members.ok &&
-    present(members.data.members, account) &&
-    present(members.data.members, recipient) &&
-    tasks.ok &&
-    !tasks.data.tasks.some((task) => !task.projectId || task.projectId === projectId) &&
-    t.ok &&
-    t.data.head?.seq === team.head![0] &&
-    t.data.head.hash === toBase64(team.head![1]) &&
-    p.ok &&
-    p.data.head?.seq === project.head![0] &&
-    p.data.head.hash === toBase64(project.head![1])
-  )
+  if (!members.ok) return failed(input, members, true)
+  if (!tasks.ok) return failed(input, tasks, true)
+  if (!t.ok) return failed(input, t, true)
+  if (!present(members.data.members, account))
+    return { team: true, reason: { ok: false, code: 'unauthorized' } }
+  if (t.data.head?.seq !== team.head![0] || t.data.head.hash !== toBase64(team.head![1])) {
+    return { team: true, reason: { ok: false, code: 'chain_conflict' } }
+  }
+  if (tasks.data.tasks.some((task) => !task.projectId))
+    return { team: true, reason: { ok: false, code: 'rekey_pending' } }
+  if (!p.ok) return projectFailure(input, p, budget)
+  if (!present(members.data.members, recipient))
+    return { team: false, reason: { ok: false, code: 'project_changed' } }
+  if (tasks.data.tasks.some((task) => task.projectId === projectId))
+    return { team: false, reason: { ok: false, code: 'rekey_pending' } }
+  if (p.data.head?.seq !== project.head![0] || p.data.head.hash !== toBase64(project.head![1])) {
+    return { team: false, reason: { ok: false, code: 'chain_conflict' } }
+  }
+  return null
 }
 
 type Range = [number, number]
@@ -138,22 +180,40 @@ function remaining(ranges: Range[], delivered: number[]): Range[] {
   return result
 }
 
-export async function backfillProjectKeys(input: Backfill): Promise<void> {
-  const { sender, team, teamId, account, members, scopes, http, secrets } = input
-  const own = bytesToHex(uuidToBytes(sender))
-  const source = team.devices.get(own)
-  if (!source || source.revoked || source.kind > 2 || source.account !== account) return
-  if (!team.head || !present(members, account)) return
-  const seq = team.head[0]
+type Progress = NonNullable<StoredTeamSecrets['projectBackfills']>[string]
+
+interface Delivery {
+  projectId: string
+  state: State
+  keys: Record<string, string>
+  progress: Progress
+  id: string
+  recipient: string
+  kem: Uint8Array
+  minEpoch: number
+  available: number[]
+}
+
+function clearSlot(progress: Progress, id: string, epoch: number) {
+  const counts = progress.full?.[id]
+  if (!counts) return
+  delete counts[epoch]
+  if (!Object.keys(counts).length) delete progress.full![id]
+}
+
+/** A persisted queue only tells us where to look. Derive grants again on both paths. */
+function prepare(input: Backfill, own: string) {
+  const { team, account, members, secrets } = input
+  const projects: Delivery[][] = []
   let changed = false
-  for (const { projectId, state, projectStates, keys, heldEpochs } of scopes) {
+  const seq = team.head![0]
+  for (const { projectId, state, projectStates, keys, heldEpochs } of input.scopes) {
     if (!projectId || !projectStates || !state.head || !active(state, team, account)) continue
     const history = (secrets.projectBackfills ??= {})
-    const progress = (history[projectId] ??= { through: -1, pending: {} })
-    const pending: Record<string, Range[]> = progress.pending
-    // The server only exposes this account's envelopes. Inspect just new enrollments
-    // and unfinished history. A grant after enrollment already included the device.
-    for (let i = progress.through + 1; i <= seq; i++) {
+    const progress: Progress = (history[projectId] ??= { through: -1, pending: {} })
+    const { pending } = progress
+    // A grant after enrollment already included this device.
+    for (let i = progress.through + 1; !input.departing && i <= seq; i++) {
       for (const op of input.commits[i]!.commit.ops) {
         if (op.code !== 6 || op.kind > 2) continue
         const id = bytesToHex(deviceID(op.keys))
@@ -167,10 +227,10 @@ export async function backfillProjectKeys(input: Backfill): Promise<void> {
       progress.through = i
       changed = true
     }
+    const work: Delivery[] = []
     for (const [id, owed] of Object.entries(pending)) {
       const device = team.devices.get(id)
       const grant = device && state.members.get(device.account)
-      // The queue is a hint, never a grant. Rejoining starts a different stay.
       if (
         !device ||
         device.revoked ||
@@ -181,6 +241,8 @@ export async function backfillProjectKeys(input: Backfill): Promise<void> {
         !active(state, team, device.account)
       ) {
         delete pending[id]
+        delete progress.full?.[id]
+        delete progress.split?.[id]
         changed = true
         continue
       }
@@ -192,50 +254,135 @@ export async function backfillProjectKeys(input: Backfill): Promise<void> {
             e >= grant.epoch &&
             e <= last &&
             keys[e] &&
-            owed.some(([from, to]) => e >= from && e <= to),
+            owed.some(([from, to]) => e >= from && e <= to) &&
+            (progress.full?.[id]?.[e] ?? 0) >= 3 === !!input.departing,
         )
         .sort((a, b) => b - a)
-      let limit = BACKFILL_BATCH_MAX
-      while (available.length) {
-        const batch = available.slice(0, limit)
-        const envelopes = await buildBackfillEnvelopesForDevice(
+      if (available.length)
+        work.push({
+          projectId,
           state,
-          bytesToUuid(hexToBytes(id)),
-          device.kem,
-          Object.fromEntries(batch.map((e) => [e, keys[e]!])),
-          grant.epoch,
-        )
-        if (!(await stillCurrent(input, projectId, state, device.account))) {
-          if (changed) await input.save()
-          return
-        }
-        const sent = await http.postProjectEnvelopes(teamId, projectId, {
-          senderDeviceId: sender,
-          envelopes,
+          keys,
+          progress,
+          id,
+          recipient: device.account,
+          kem: device.kem,
+          minEpoch: grant.epoch,
+          available,
         })
-        // A full sender slot rolls back the batch. Isolate it so older gaps can still be filled.
-        if (!sent.ok && sent.status === 409 && sent.errorCode === 'team_conflict') {
-          if (batch.length > 1) limit = Math.ceil(batch.length / 2)
-          else available.shift()
-          continue
-        }
-        // A zero count means the same account already filled those slots.
-        if (
-          !sent.ok ||
-          !Number.isInteger(sent.data.stored) ||
-          sent.data.stored < 0 ||
-          sent.data.stored > batch.length
-        ) {
-          if (changed) await input.save()
-          return
-        }
-        available.splice(0, batch.length)
-        pending[id] = remaining(pending[id]!, batch.reverse())
-        if (!pending[id]!.length) delete pending[id]
-        await input.save()
-        changed = false
+    }
+    if (work.length) projects.push(work)
+  }
+  // The cursor is a project id, not an index into a list that can change between passes.
+  const start = projects.findIndex((work) => work[0]!.projectId === secrets.nextBackfillProject)
+  if (start > 0) projects.push(...projects.splice(0, start))
+  return { projects, changed }
+}
+
+const ROUND_REQUESTS = 40
+
+async function sendBatch(
+  input: Backfill,
+  job: Delivery,
+  budget: { left: number },
+): Promise<Failure | null> {
+  const { projectId, state, keys, progress, id, recipient, kem, minEpoch, available } = job
+  const split = progress.split?.[id]
+  // A large batch can take more than one round to bisect. Do not start over on restart.
+  const size = input.departing
+    ? 1
+    : split && split.first === available[0]
+      ? split.size
+      : BACKFILL_BATCH_MAX
+  const batch = available.slice(0, size)
+  const envelopes = await buildBackfillEnvelopesForDevice(
+    state,
+    bytesToUuid(hexToBytes(id)),
+    kem,
+    Object.fromEntries(batch.map((e) => [e, keys[e]!])),
+    minEpoch,
+  )
+  budget.left -= 4
+  const blocked = await stillCurrent(input, projectId, state, recipient, budget)
+  if (blocked) return blocked
+  budget.left--
+  const sent = await input.http.postProjectEnvelopes(input.teamId, projectId, {
+    senderDeviceId: input.sender,
+    envelopes,
+  })
+  if (!sent.ok && sent.status === 409 && sent.errorCode === 'team_conflict') {
+    // A conflict rolls back the whole batch. Only an isolated epoch counts as full.
+    if (batch.length > 1) {
+      const split = (progress.split ??= {})
+      split[id] = { first: batch[0]!, size: Math.ceil(batch.length / 2) }
+    } else {
+      const epoch = available.shift()!
+      if (!input.departing) {
+        const counts = ((progress.full ??= {})[id] ??= {})
+        counts[epoch] = (counts[epoch] ?? 0) + 1
+        delete progress.split?.[id]
       }
     }
+    return null
   }
+  if (!sent.ok) return projectFailure(input, sent, budget)
+  // A zero count means this account already filled the slots.
+  if (
+    !Number.isInteger(sent.data.stored) ||
+    sent.data.stored < 0 ||
+    sent.data.stored > batch.length
+  ) {
+    return { team: false, reason: { ok: false, code: 'service' } }
+  }
+  available.splice(0, batch.length)
+  delete progress.split?.[id]
+  for (const epoch of batch) clearSlot(progress, id, epoch)
+  const { pending } = progress
+  pending[id] = remaining(pending[id]!, batch.reverse())
+  if (!pending[id]!.length) delete pending[id]
+  return null
+}
+
+export async function backfillProjectKeys(input: Backfill): Promise<TeamFailure | undefined> {
+  const { sender, team, account, members, secrets } = input
+  const own = bytesToHex(uuidToBytes(sender))
+  const source = team.devices.get(own)
+  if (
+    !source ||
+    source.revoked ||
+    source.kind > 2 ||
+    source.account !== account ||
+    !team.head ||
+    !present(members, account)
+  ) {
+    return { ok: false, code: 'unauthorized' }
+  }
+  const { projects, changed } = prepare(input, own)
   if (changed) await input.save()
+  // Reserve four uncached checks and one post. One batch per project per turn.
+  const budget = { left: ROUND_REQUESTS }
+  while (projects.length) {
+    if (budget.left < 5) {
+      if (!input.departing) break
+      // Finish the user's last check in bounded rounds, without rechecking a full slot twice.
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      budget.left = ROUND_REQUESTS
+    }
+    const work = projects.shift()!
+    const job = work.shift()!
+    const { progress } = job
+    if ((progress.limitedUntil ?? 0) > input.now()) {
+      if (input.departing) return { ok: false, code: 'rate_limited' }
+      continue
+    }
+    const failure = await sendBatch(input, job, budget)
+    if (failure) progress.limitedUntil = failure.until
+    else {
+      if (job.available.length) work.push(job)
+      if (work.length) projects.push(work)
+    }
+    if (!input.departing) secrets.nextBackfillProject = projects[0]?.[0]?.projectId
+    await input.save()
+    if (failure && (failure.team || input.departing)) return failure.reason
+  }
 }

@@ -64,3 +64,10 @@ export function mapDeviceError(err: TeamHttpError): TeamFailure {
 export function mapQuotaError(err: TeamHttpError, full: TeamErrorCode): TeamFailure {
   return err.errorCode === 'quota_exceeded' ? { ok: false, code: full } : mapHttpError(err)
 }
+
+/** The enrollment limit has its own device-specific message. */
+export function keyFailure(err: TeamHttpError): TeamFailure {
+  return err.status === 429 && err.errorCode === 'rate_limited'
+    ? { ok: false, code: 'rate_limited', message: err.message }
+    : mapHttpError(err)
+}

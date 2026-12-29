@@ -61,6 +61,7 @@ export type TeamErrorCode =
   | 'preview_mismatch'
   | 'scope_locked'
   | 'device_limit'
+  | 'rate_limited'
   | 'too_many_requests'
   | 'owner_device'
   | 'last_device'
@@ -358,6 +359,8 @@ export interface TeamProjectSummary {
   chainSeq: number
   keyEpoch: number
   rekeyPending: boolean
+  /** The team has resumed writes but this project still needs its records compared. */
+  restorePending?: boolean
   recovering: boolean
   writesPaused: boolean
   markedPublicationsCount: number
