@@ -76,6 +76,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -149,6 +151,8 @@ import com.anzhiyu.yuyucode.kit.model.UsagePreset
 import com.anzhiyu.yuyucode.kit.model.UsageRange
 import com.anzhiyu.yuyucode.kit.model.UsageScope
 import com.anzhiyu.yuyucode.kit.model.UsageSource
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.UsageStatus
 import com.anzhiyu.yuyucode.kit.model.UsageSummary
 import com.anzhiyu.yuyucode.kit.model.UsageTotal
 import com.anzhiyu.yuyucode.kit.model.currencyTotals
@@ -305,17 +309,17 @@ fun UsageTabScreen(
     var localHostFilter by remember(hostIdFilter) { mutableStateOf(hostIdFilter) }
     val effectiveHostId = hostIdFilter ?: localHostFilter ?: appState.hostFilter
     // An earlier login can have cached usage for the same host ID.
-    val usageCache = remember(fromSubscription) { if (fromSubscription) UsageSessionCacheStore() else UsageSessionCache }
+    val usageCache = if (fromSubscription) remember(app.usageCache) { UsageSessionCacheStore() } else app.usageCache
     val allHosts = if (fromSubscription) appState.hosts.filter { it.id == hostIdFilter } else appState.hosts
     val targetHosts = remember(allHosts, effectiveHostId) {
         if (effectiveHostId == null) allHosts else allHosts.filter { it.id == effectiveHostId }
     }
 
     val pinnedAgent = accountAgentId.takeIf { subscriptionPlansEnabled }
-    var selectedAgentFilter by remember(pinnedAgent) { mutableStateOf(pinnedAgent ?: usageCache.keptAgent) }
-    var usageScope by remember { mutableStateOf(usageCache.keptScope) }
-    var usageRange by remember { mutableStateOf(usageCache.keptRange) }
-    var metric by remember { mutableStateOf(usageCache.keptMetric) }
+    var selectedAgentFilter by remember(usageCache, pinnedAgent) { mutableStateOf(pinnedAgent ?: usageCache.keptAgent) }
+    var usageScope by remember(usageCache) { mutableStateOf(usageCache.keptScope) }
+    var usageRange by remember(usageCache) { mutableStateOf(usageCache.keptRange) }
+    var metric by remember(usageCache) { mutableStateOf(usageCache.keptMetric) }
 
     // Sync filter state back into session cache so returning to Usage preserves selections
     SideEffect {
@@ -326,17 +330,14 @@ fun UsageTabScreen(
     }
 
     // Generation-tracked usage loader (atomic snapshot, cancellation-safe, timeout-bounded)
-    val coordinator = remember(scope, cal, pinnedAgent, accountPlanKey) {
+    val coordinator = remember(scope, cal, usageCache, pinnedAgent, accountPlanKey) {
         UsagePageCoordinator(
             scope = scope,
             calendar = cal,
             cache = usageCache,
         )
     }
-    DisposableEffect(coordinator) {
-        onDispose { coordinator.cancel() }
-    }
-    val pageState by coordinator.state.collectAsState()
+    val pageState by key(coordinator) { coordinator.state.collectAsState() }
     val pageSnapshot = pageState.pageSnapshot
     val statuses = pageState.statuses
     val todayByHost = pageState.todayByHost
@@ -387,15 +388,18 @@ fun UsageTabScreen(
         buildPlanCards(targetHosts).filter { pinnedAgent == null || it.cardKey == accountPlanKey }
     }
     val anyOnline = targetHosts.any { it.isOnline }
-    val offlineHosts = remember(targetHosts, hostStatesKey) { targetHosts.filter { !it.isOnline } }
 
     // Subscribe to usage.changed / usage.status events without starving active range switches
     targetHosts.forEach { host ->
         key(host.id) {
-            LaunchedEffect(host.id, coordinator) {
+            LaunchedEffect(host, coordinator) {
                 host.channel.events.collect { ev ->
-                    if (ev.name == "usage.changed" || ev.name == "usage.status") {
-                        coordinator.notifyHostEvent(ev.name)
+                    when (ev.name) {
+                        "usage.changed" -> coordinator.notifyHostEvent(ev.name, host.id)
+                        "usage.status" -> (ev.payload as? JsonObject)?.get("status")?.let { raw ->
+                            val status = runCatching { YuyuJson.decodeFromJsonElement(UsageStatus.serializer(), raw) }
+                            coordinator.notifyHostEvent(ev.name, host.id, status.getOrNull())
+                        }
                     }
                 }
             }
@@ -404,15 +408,18 @@ fun UsageTabScreen(
 
     // Fetch online hosts with generation tracking, bounded timeouts, and offline fallback
     val onlineKey = targetHosts.joinToString(",") { "${it.id}:${it.isOnline}" }
-    LaunchedEffect(coordinator, onlineKey, usageRange, usageScope, todayMs, reloadNonce) {
+    LifecycleResumeEffect(coordinator, targetHosts, onlineKey, usageRange, usageScope, todayMs, reloadNonce) {
         selectedTrendIndex = null
         selectedHour = null
-        coordinator.load(
+        val currentDay = cal.day(System.currentTimeMillis().toDouble())
+        if (currentDay != todayMs) nowMs = System.currentTimeMillis().toDouble()
+        else coordinator.load(
             hosts = targetHosts.map { it.toUsageHostTarget() },
             range = usageRange,
             usageScope = usageScope,
             todayMs = todayMs,
         )
+        onPauseOrDispose { coordinator.cancel() }
     }
 
     // Derived chart data computed strictly from the atomic pageSnapshot
@@ -464,8 +471,9 @@ fun UsageTabScreen(
     val seriesAgents = remember(trendSeries, agentOrder) {
         UsageCalendar.series(trendSeries.bars, agentOrder)
     }
-    val agentNameMap = remember(hostStatesKey) {
+    val agentNameMap = remember(hostStatesKey, langVersion) {
         buildMap {
+            put("", YuyuStrings.t("All agents"))
             for (h in targetHosts) {
                 for (a in h.state.value.agents) put(a.id, a.name)
             }
@@ -529,7 +537,7 @@ fun UsageTabScreen(
                 coroutineScope {
                     online.map { h ->
                         async {
-                            runSuspendCatching { h.client.syncUsage() }
+                            coordinator.syncNow(h.id) { runSuspendCatching { h.client.syncUsage() } }
                             h.state.value.agents.listedAgents().forEach { ag ->
                                 if (pinnedAgent != null && ag.id != pinnedAgent) return@forEach
                                 if (ag.limits.isNotEmpty() || ag.account?.kind == "account" ||
@@ -542,7 +550,6 @@ fun UsageTabScreen(
                         }
                     }.awaitAll()
                 }
-                reloadNonce++
                 app.showToast(trU(isZh, "Usage synced", "已同步最新用量与限额"))
             } finally {
                 syncing = false
@@ -745,7 +752,8 @@ fun UsageTabScreen(
                         planCards = planCards,
                         nowMs = nowMs,
                         displayMode = appState.planLimitDisplayMode,
-                        offlineHosts = offlineHosts,
+                        hosts = targetHosts,
+                        pageState = pageState,
                         usageCache = usageCache,
                         isZh = isZh,
                     )
@@ -937,7 +945,7 @@ fun UsageTabScreen(
                         OverviewMetricsCard(
                             figures = overviewFigures,
                             scope = usageScope,
-                            loading = loading,
+                            loading = loading && activeSnapshot == null,
                             isZh = isZh,
                             modifier = Modifier.padding(horizontal = 16.dp),
                         )
@@ -1155,7 +1163,8 @@ private fun UsageHelloHeader(
     planCards: List<PlanCardItem>,
     nowMs: Double,
     displayMode: PlanLimitDisplayMode,
-    offlineHosts: List<HostModel>,
+    hosts: List<HostModel>,
+    pageState: UsagePageUiState,
     usageCache: UsageSessionCacheStore,
     isZh: Boolean,
 ) {
@@ -1252,10 +1261,16 @@ private fun UsageHelloHeader(
                 }
             }
         }
-        offlineHosts.forEach { host ->
+        hosts.forEach { host ->
+            val pending = host.id in pageState.readingHosts
+            val error = pageState.hostErrors[host.id]
+            if (host.isOnline && !pending && error == null) return@forEach
             val hState by host.state.collectAsState()
-            val savedReadAt = usageCache.lastReadAtMs(host.id)
-            val note = if (savedReadAt != null) {
+            val savedReadAt = pageState.cachedAt[host.id] ?: usageCache.lastReadAtMs(host.id)
+            val note = if (host.isOnline) {
+                val read = pageState.cachedAt[host.id]?.let { YuyuStrings.tf("Read %@", formatUsageClockShort(it)) }
+                listOfNotNull(error ?: YuyuStrings.t("Loading…"), read).joinToString(" · ")
+            } else if (savedReadAt != null) {
                 trU(
                     isZh,
                     "is offline · as read ${formatUsageClockShort(savedReadAt)}",

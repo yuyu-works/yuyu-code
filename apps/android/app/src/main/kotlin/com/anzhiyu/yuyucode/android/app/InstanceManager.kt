@@ -45,6 +45,7 @@ import com.anzhiyu.yuyucode.kit.instance.ManagedInstancePolicy
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.client.PictureStore
+import com.anzhiyu.yuyucode.android.ui.usage.UsageSessionCacheStore
 import com.anzhiyu.yuyucode.kit.model.DeviceCache
 import com.anzhiyu.yuyucode.kit.model.DraftStore
 import com.anzhiyu.yuyucode.kit.model.NewSessionDraftStore
@@ -114,6 +115,16 @@ class InstanceScope internal constructor(
     val teams: ServerTeams?,
     private val pinnedClient: OkHttpClient?,
 ) {
+    private fun usageStore(): UsageSessionCacheStore {
+        val owner = (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id
+        return UsageSessionCacheStore(files = deviceCache.usageFiles(owner))
+    }
+
+    internal var usageCache by mutableStateOf(usageStore())
+        private set
+
+    internal fun resetUsage() { usageCache = usageStore() }
+
     internal var routineDrafts by mutableStateOf(RoutineTextDrafts())
 
     internal fun clearRoutineDrafts() {
@@ -159,6 +170,7 @@ class InstanceScope internal constructor(
         runCatching { regions.setActive(false) }
         runCatching { regions.setForeground(false) }
         runCatching { siteIcons.clear() }
+        if (instance.isSelfHosted && !keepSignIn) deviceCache.clearUsage()
         runCatching { account.clearInMemoryForSwitch(keepSignIn, onSignedOut) }
     }
 }

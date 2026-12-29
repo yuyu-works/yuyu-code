@@ -28,6 +28,8 @@ import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.model.ClockRequest
 import com.anzhiyu.yuyucode.kit.model.DayUsage
+import com.anzhiyu.yuyucode.kit.model.DeviceCache
+import com.anzhiyu.yuyucode.kit.model.UsagePageSnapshot
 import com.anzhiyu.yuyucode.kit.model.ModelUsage
 import com.anzhiyu.yuyucode.kit.model.ProjectUsage
 import com.anzhiyu.yuyucode.kit.model.TokenParts
@@ -44,6 +46,7 @@ import java.time.ZoneId
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class UsagePageCoordinatorTest {
 
     private val utcZone = ZoneId.of("UTC")
@@ -556,53 +559,311 @@ class UsagePageCoordinatorTest {
     }
 
     @Test
-    fun `host usage events coalesce without cancelling an in-flight range switch`(): Unit = runBlocking {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    fun `each computer contributes once as soon as its summary arrives`() = runTest {
+        val slow = CompletableDeferred<Unit>()
+        val fastApi = FakeUsageApi({ starts, from, to, _, _ -> summaryForRange(starts, from, to, 111) })
+        val slowApi = FakeUsageApi({ starts, from, to, _, _ ->
+            slow.await()
+            summaryForRange(starts, from, to, 222)
+        })
+        val hosts = listOf(UsageHostTarget("slow", true, slowApi), UsageHostTarget("fast", true, fastApi))
+        val page = UsagePageCoordinator(backgroundScope, calendar, UsageSessionCacheStore())
+        fun tokens() = page.state.value.pageSnapshot?.run { calendar.figures(dayTotals(null), this.range).tokens }
+        page.load(hosts, UsageRange.Days(7), UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        assertEquals(111L, tokens())
+        assertTrue(page.state.value.loading)
+        assertEquals(setOf("slow"), page.state.value.readingHosts)
+        page.load(hosts, UsageRange.Days(7), UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        assertEquals(1, fastApi.summaryCalls.get())
+        assertEquals(1, slowApi.summaryCalls.get())
+        slow.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(333L, tokens())
+        assertFalse(page.state.value.loading)
+        page.cancel()
+    }
+
+    @Test
+    fun `first live answer excludes pending and failed online previews but keeps the offline computer`() = runTest {
+        val cache = UsageSessionCacheStore()
+        val range = UsageRange.Days(7)
+        val dayRange = calendar.range(range, todayMs, null)
+        val starts = calendar.dayStarts(calendar.heatmapRange(todayMs))
+        fun seed(id: String, tokens: Long) {
+            val saved = UsagePageSnapshot(calendar, todayMs, starts, dayRange,
+                summaryForRange(starts, dayRange.from, dayRange.to, tokens))
+            cache.saveLivePage(id, UsageScope.COMPUTER, range, saved, null, todayMs)
+            cache.saveTodayTotal(id, todayMs, UsageTotal(total = tokens))
+        }
+        seed("fast", 11)
+        seed("slow", 22)
+        seed("offline", 33)
+        val first = CompletableDeferred<Unit>()
+        val last = CompletableDeferred<Unit>()
+        val fast = FakeUsageApi({ days, from, to, _, _ ->
+            first.await()
+            summaryForRange(days, from, to, 100)
+        }, onTotal = { _, _ -> UsageTotal(total = 100) })
+        val slow = FakeUsageApi({ _, _, _, _, _ ->
+            last.await()
+            throw HostRpcException("internal", "busy")
+        }, onTotal = { _, _ -> UsageTotal(total = 200) })
+        val hosts = listOf(UsageHostTarget("fast", true, fast), UsageHostTarget("slow", true, slow),
+            UsageHostTarget("offline", false, slow))
+        val page = UsagePageCoordinator(backgroundScope, calendar, cache)
+        fun tokens() = page.state.value.pageSnapshot?.run { calendar.figures(dayTotals(null), this.range).tokens }
+        page.load(hosts, range, UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        assertEquals(66L, tokens())
+        assertEquals(22L, page.state.value.todayByHost["slow"]?.total?.total)
+        first.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(133L, tokens())
+        assertEquals(setOf("slow"), page.state.value.readingHosts)
+        assertEquals(setOf("fast"), page.state.value.todayByHost.keys)
+        assertEquals(100L, page.state.value.todayByHost["fast"]?.total?.total)
+        assertNull(page.state.value.cachedAt["slow"])
+        last.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(133L, tokens())
+        assertEquals(setOf("fast"), page.state.value.todayByHost.keys)
+        assertEquals(mapOf("slow" to "busy"), page.state.value.hostErrors)
+        assertEquals(22L, cache.todayKeptSnapshot()["slow"]?.total?.total)
+        page.cancel()
+    }
+
+    @Test
+    fun `an empty summary needs an available database before replacing saved figures`() = runTest {
+        val cache = UsageSessionCacheStore()
+        val range = UsageRange.Days(7)
+        val dayRange = calendar.range(range, todayMs, null)
+        val starts = calendar.dayStarts(calendar.heatmapRange(todayMs))
+        val saved = UsagePageSnapshot(calendar, todayMs, starts, dayRange,
+            summaryForRange(starts, dayRange.from, dayRange.to, 88))
+        cache.saveLivePage("a", UsageScope.COMPUTER, range, saved, null, todayMs)
+        cache.saveTodayTotal("a", todayMs, UsageTotal(total = 88))
+        var status = CompletableDeferred<UsageStatus>()
+        val api = FakeUsageApi({ _, _, _, _, _ -> UsageSummary() },
+            onTotal = { _, _ -> UsageTotal() }, onStatus = { status.await() })
+        val page = UsagePageCoordinator(backgroundScope, calendar, cache, fallbackErrorMessage = { "unavailable" })
+        val hosts = listOf(UsageHostTarget("a", true, api))
+        page.load(hosts, range, UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        assertEquals(saved, page.state.value.pageSnapshot)
+        status.complete(UsageStatus(unavailable = true))
+        testScheduler.runCurrent()
+        assertEquals(saved, page.state.value.pageSnapshot)
+        assertEquals("unavailable", page.state.value.hostErrors["a"])
+        assertEquals(88L, page.state.value.todayByHost["a"]?.total?.total)
+        status = CompletableDeferred()
+        page.load(hosts, range, UsageScope.COMPUTER, todayMs)
+        status.completeExceptionally(HostRpcException("internal", "busy"))
+        testScheduler.runCurrent()
+        assertEquals(saved, page.state.value.pageSnapshot)
+        assertEquals(88L, cache.todayKeptSnapshot()["a"]?.total?.total)
+        status = CompletableDeferred(UsageStatus(unavailable = false))
+        page.load(hosts, range, UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        assertTrue(requireNotNull(page.state.value.pageSnapshot).summary.days.isEmpty())
+        assertEquals(0L, page.state.value.todayByHost["a"]?.total?.total)
+        assertNull(page.state.value.loadError)
+        page.cancel()
+    }
+
+    @Test
+    fun `a slow failure keeps other computers and reports its own error`() = runTest {
+        val slow = CompletableDeferred<Unit>()
+        val good = FakeUsageApi({ starts, from, to, _, _ -> summaryForRange(starts, from, to, 30) })
+        val bad = FakeUsageApi({ _, _, _, _, _ -> slow.await(); throw HostRpcException("internal", "busy") })
+        val page = UsagePageCoordinator(backgroundScope, calendar, UsageSessionCacheStore())
+        page.load(listOf(UsageHostTarget("a", true, good), UsageHostTarget("b", true, bad)),
+            UsageRange.Days(7), UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        val first = requireNotNull(page.state.value.pageSnapshot)
+        slow.complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(first, page.state.value.pageSnapshot)
+        assertFalse(page.state.value.loading)
+        assertEquals(mapOf("b" to "busy"), page.state.value.hostErrors)
+        page.cancel()
+    }
+
+    @Test
+    fun `changes follow the last event per host without starving a slow read or reloading its peers`() = runTest {
+        val slow = CompletableDeferred<Unit>()
+        val startsAt = mutableListOf<Long>()
+        val a = FakeUsageApi({ starts, from, to, _, _ ->
+            startsAt += testScheduler.currentTime
+            if (startsAt.size == 2) slow.await()
+            summaryForRange(starts, from, to, startsAt.size * 100L)
+        })
+        val b = FakeUsageApi({ starts, from, to, _, _ -> summaryForRange(starts, from, to, 10) })
+        val hosts = listOf(UsageHostTarget("a", true, a), UsageHostTarget("b", true, b))
+        val page = UsagePageCoordinator(
+            backgroundScope, calendar, UsageSessionCacheStore(),
+            elapsedMs = { testScheduler.currentTime }, summaryTimeoutMs = 60_000,
+        )
+        fun advance(ms: Long) {
+            testScheduler.advanceTimeBy(ms)
+            testScheduler.runCurrent()
+        }
+        page.load(hosts, UsageRange.Days(7), UsageScope.COMPUTER, todayMs)
+        advance(0)
+        repeat(15) {
+            page.notifyHostEvent("usage.changed", "a")
+            advance(999)
+        }
+        assertEquals(listOf(0L), startsAt)
+        advance(15)
+        assertEquals(listOf(0L, 15_000L), startsAt)
+        page.notifyHostEvent("usage.changed", "a")
+        advance(17_000)
+        assertEquals(2, startsAt.size)
+        slow.complete(Unit)
+        advance(0)
+        assertEquals(listOf(0L, 15_000L, 32_000L), startsAt)
+        assertEquals(1, b.summaryCalls.get())
+        val merged = requireNotNull(page.state.value.pageSnapshot)
+        assertEquals(310L, calendar.figures(merged.dayTotals(null), merged.range).tokens)
+        page.notifyHostEvent("usage.changed", "a")
+        page.cancel()
+        page.notifyHostEvent("usage.changed", "a")
+        advance(30_000)
+        assertEquals(3, startsAt.size)
+        page.load(hosts, UsageRange.Days(7), UsageScope.COMPUTER, todayMs)
+        advance(0)
+        assertEquals(4, startsAt.size)
+        page.notifyHostEvent("usage.changed", "a")
+        page.load(hosts, UsageRange.Days(30), UsageScope.COMPUTER, todayMs)
+        advance(16_000)
+        assertEquals(5, startsAt.size)
+        assertEquals(3, b.summaryCalls.get())
+        page.cancel()
+    }
+
+    @Test
+    fun `today publishes its daily summary before a slow hourly chart and never labels yesterday as today`() = runTest {
+        val hourly = CompletableDeferred<Unit>()
+        val api = FakeUsageApi({ starts, from, to, _, clock ->
+            if (clock == null) hourly.await()
+            summaryForRange(starts, from, to, 7)
+        })
+        val page = UsagePageCoordinator(backgroundScope, calendar, UsageSessionCacheStore())
+        val hosts = listOf(UsageHostTarget("a", true, api))
+        page.load(hosts, UsageRange.Days(1), UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        val first = requireNotNull(page.state.value.pageSnapshot)
+        assertEquals(7L, calendar.figures(first.dayTotals(null), first.range).tokens)
+        assertNull(first.hourly)
+        hourly.complete(Unit)
+        testScheduler.runCurrent()
+        assertNotNull(page.state.value.pageSnapshot?.hourly)
+        assertEquals(2, api.summaryCalls.get())
+        page.load(hosts, UsageRange.Days(1), UsageScope.COMPUTER, calendar.addDays(1, todayMs))
+        assertNull(page.state.value.pageSnapshot)
+        page.cancel()
+    }
+
+    @Test
+    fun `manual sync wakes a throttled host once and status events never request a summary`() = runTest {
+        val api = FakeUsageApi({ starts, from, to, _, _ -> summaryForRange(starts, from, to, 1) })
+        val page = UsagePageCoordinator(backgroundScope, calendar, UsageSessionCacheStore(),
+            elapsedMs = { testScheduler.currentTime })
+        page.load(listOf(UsageHostTarget("a", true, api)), UsageRange.Days(7), UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        page.notifyHostEvent("usage.changed", "a")
+        testScheduler.advanceTimeBy(1500L)
+        page.syncNow("a") { page.notifyHostEvent("usage.changed", "a") }
+        testScheduler.runCurrent()
+        assertEquals(2, api.summaryCalls.get())
+        page.notifyHostEvent("usage.status", "a", statusAt(todayMs))
+        testScheduler.advanceTimeBy(30_000L)
+        assertEquals(2, api.summaryCalls.get())
+        assertEquals(todayMs, page.state.value.statuses.single().syncedAt)
+        page.syncNow("a") {
+            page.notifyHostEvent("usage.changed", "a")
+            testScheduler.runCurrent()
+            assertEquals(2, api.summaryCalls.get())
+        }
+        testScheduler.runCurrent()
+        testScheduler.advanceTimeBy(30_000L)
+        assertEquals(3, api.summaryCalls.get())
+        page.cancel()
+    }
+
+    @Test
+    fun `disk holds only current day anonymous figures and rejects stale writers after removal or sign out`() = runTest {
+        val root = kotlin.io.path.createTempDirectory().toFile()
+        val device = DeviceCache(root)
         try {
-            val cache = UsageSessionCacheStore()
-            val firstSummaryStarted = CompletableDeferred<Unit>()
-            val firstSummaryGate = CompletableDeferred<Unit>()
-            val summaryCount = AtomicInteger(0)
-
-            val api = FakeUsageApi(
-                onSummary = { starts, from, to, _, _ ->
-                    val callNum = summaryCount.incrementAndGet()
-                    if (callNum == 1) {
-                        firstSummaryStarted.complete(Unit)
-                        firstSummaryGate.await()
-                    }
-                    summaryForRange(starts, from, to, tokens = callNum * 1_000L)
-                },
-            )
-            val host = UsageHostTarget(id = "host-1", isOnline = true, api = api)
-            val coordinator = UsagePageCoordinator(
-                scope = scope,
-                calendar = calendar,
-                cache = cache,
-                eventCoalesceMs = 30L,
-            )
-
-            coordinator.load(listOf(host), UsageRange.Days(90), UsageScope.COMPUTER, todayMs)
-            withTimeout(1_000L) { firstSummaryStarted.await() }
-
-            // Burst of usage.status / usage.changed events while 90d is in flight must not cancel it.
-            coordinator.notifyHostEvent("usage.status")
-            coordinator.notifyHostEvent("usage.changed")
-            coordinator.notifyHostEvent("usage.status")
-            assertEquals(1, summaryCount.get())
-
-            // Release the first summary; it commits first, then triggers exactly one coalesced refresh.
-            firstSummaryGate.complete(Unit)
-            val refreshed = awaitState(coordinator, timeoutMs = 1_500L) {
-                !it.loading &&
-                    it.pageSnapshot != null &&
-                    calendar.figures(it.pageSnapshot!!.dayTotals(null), it.pageSnapshot!!.range).tokens == 2_000L
+            val files = device.usageFiles("private-account")
+            val id = "private-host"
+            val starts = calendar.dayStarts(calendar.heatmapRange(todayMs))
+            val range = UsageRange.Days(1)
+            val day = calendar.range(range, todayMs, null)
+            val page = UsagePageSnapshot(calendar, todayMs, starts, day,
+                summaryForRange(starts, day.from, day.to, 900))
+            files.save(id, page, todayMs + 1000)
+            val (cached, at) = requireNotNull(files.load(id, calendar, todayMs, range))
+            assertEquals(900L, calendar.figures(cached.dayTotals(null), day).tokens)
+            assertEquals(todayMs + 1000, at)
+            val dispatcher = StandardTestDispatcher()
+            val scope = CoroutineScope(SupervisorJob() + dispatcher)
+            try {
+                val gate = CompletableDeferred<Unit>()
+                val api = FakeUsageApi({ starts, from, to, _, _ ->
+                    gate.await()
+                    summaryForRange(starts, from, to, 1400)
+                }, onTotal = { _, _ -> gate.await(); UsageTotal(total = 1400) })
+                val live = UsagePageCoordinator(scope, calendar, UsageSessionCacheStore(files = files),
+                    clockMs = { todayMs + 2000 })
+                live.load(listOf(UsageHostTarget(id, true, api)), range, UsageScope.COMPUTER, todayMs)
+                dispatcher.scheduler.runCurrent()
+                // A read queued behind the restore acts as a barrier for the device cache executor.
+                files.load(id, calendar, todayMs, range)
+                dispatcher.scheduler.runCurrent()
+                assertEquals(cached, live.state.value.pageSnapshot)
+                assertEquals(at, live.state.value.cachedAt[id])
+                assertEquals(900L, live.state.value.todayByHost[id]?.total?.total)
+                gate.complete(Unit)
+                dispatcher.scheduler.runCurrent()
+                val current = requireNotNull(live.state.value.pageSnapshot)
+                assertEquals(1400L, calendar.figures(current.dayTotals(null), day).tokens)
+                assertTrue(live.state.value.cachedAt.isEmpty())
+            } finally {
+                scope.cancel()
             }
-            assertEquals(2, summaryCount.get())
-            assertNull(refreshed.loadError)
-            coordinator.cancel()
+            assertNull(files.load(id, calendar, calendar.addDays(1, todayMs), range))
+            assertNull(device.usageFiles("other").load(id, calendar, todayMs, range))
+            val persisted = root.walkTopDown().single { it.isFile }
+            val json = persisted.readText()
+            for (secret in listOf(id, "private-account", "claude", "/work/", "pricesAsOf", "agentId", "status")) {
+                assertFalse(secret in persisted.path || secret in json)
+            }
+            persisted.writeText(json.replace("\"version\":1,", ""))
+            assertNull(files.load(id, calendar, todayMs, range))
+            persisted.writeText(json.replace("\"version\":1", "\"version\":2"))
+            assertNull(files.load(id, calendar, todayMs, range))
+            persisted.writeText("{")
+            assertNull(files.load(id, calendar, todayMs, range))
+            device.remove(id)
+            files.save(id, page, todayMs)
+            val fresh = device.usageFiles("private-account")
+            assertNull(fresh.load(id, calendar, todayMs, range))
+            fresh.save(id, page, todayMs)
+            device.clearUsage()
+            fresh.save(id, page, todayMs)
+            val signedOut = device.usageFiles("private-account")
+            assertNull(signedOut.load(id, calendar, todayMs, range))
+            signedOut.save(id, page, todayMs)
+            device.removeAll()
+            signedOut.save(id, page, todayMs)
+            assertNull(device.usageFiles("private-account").load(id, calendar, todayMs, range))
         } finally {
-            scope.cancel()
+            device.close()
+            root.deleteRecursively()
         }
     }
 

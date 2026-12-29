@@ -1226,6 +1226,7 @@ class DeviceCache(
     private val generations = hashMapOf<String, Int>()
     private val readAheadEpochs = hashMapOf<String, Int>()
     private var cleared = 0
+    private var usageGeneration = 0L
     private val changes = hashMapOf<File, Int>()
     private val notesCache = hashMapOf<String, Map<String, CachedThreadNote>>()
     private val expectedThreads = hashMapOf<String, Set<String>>()
@@ -1276,6 +1277,76 @@ class DeviceCache(
             return trimmed(mem.snapshot, mem.savedAt)
         }
         return readFile<CachedThread>(file)
+    }
+
+    @Serializable
+    private data class UsageNumbers(
+        val version: Int, val readAt: Double, val today: Double, val days: Map<Int, TokenParts>,
+    )
+
+    fun usageFiles(accountId: String?): UsageFiles = synchronized(lock) {
+        UsageFiles("usage-" + hashId(accountId.orEmpty()) + ".json", usageGeneration)
+    }
+
+    /** The same serial queue, host folder and atomic writes as the session cache. */
+    inner class UsageFiles internal constructor(private val name: String, private val generation: Long) {
+        private fun current() = synchronized(lock) { !isStopped && generation == usageGeneration }
+
+        fun save(hostId: String, page: UsagePageSnapshot, readAt: Double) {
+            runCatching {
+                executor.submit {
+                    if (!current()) return@submit
+                    val today = page.starts.indexOf(page.todayMs)
+                    if (today < 0) return@submit
+                    val days = mutableMapOf<Int, TokenParts>()
+                    for (row in page.summary.days) {
+                        val start = page.starts.getOrNull(row.day) ?: continue
+                        if (start > page.todayMs) continue
+                        val offset = row.day - today
+                        if (offset !in -364..0) continue
+                        val parts = row.parts.let {
+                            if (it.currencies == null) it else it.copy(currencies = null, cost = null, cacheSaved = 0.0)
+                        }
+                        days[offset] = (days[offset] ?: TokenParts()) + parts
+                    }
+                    val data = UsageNumbers(1, readAt, page.todayMs, days)
+                    writeAtomic(File(hostFolder(hostId), name), ModelJson.encodeToString(data))
+                }
+            }
+        }
+
+        suspend fun load(hostId: String, cal: UsageCalendar, today: Double, range: UsageRange.Days):
+            Pair<UsagePageSnapshot, Double>? = suspendCancellableCoroutine { continuation ->
+            val task = runCatching {
+                executor.submit {
+                    val result = runCatching decode@{
+                        val file = File(hostFolder(hostId), name)
+                        if (!current() || !file.isFile || file.length() > 256 * 1024) return@decode null
+                        val data = ModelJson.decodeFromString<UsageNumbers>(file.readText())
+                        if (data.version != 1 || data.today != today || data.readAt <= 0) return@decode null
+                        if (range.count !in 1..365) return@decode null
+                        val starts = cal.dayStarts(cal.heatmapRange(today))
+                        val days = data.days.map { (offset, parts) ->
+                            require(offset in -364..0 && parts.currencies == null)
+                            DayUsage(starts.lastIndex - 1 + offset, "", parts)
+                        }
+                        val dayRange = cal.range(range, today, null)
+                        UsagePageSnapshot(cal, today, starts, dayRange, UsageSummary(days = days)) to data.readAt
+                    }.getOrNull()
+                    if (continuation.isActive) continuation.resume(result.takeIf { current() })
+                }
+            }.getOrNull()
+            if (task == null) continuation.resume(null) else continuation.invokeOnCancellation { task.cancel(false) }
+        }
+    }
+
+    fun clearUsage() {
+        synchronized(lock) { usageGeneration++ }
+        executor.submit {
+            folder.listFiles()?.forEach { host ->
+                host.listFiles()?.filter { it.name.startsWith("usage-") }?.forEach { it.delete() }
+            }
+        }
     }
 
     private inline fun <reified T> readFile(file: File): T? {
@@ -1590,6 +1661,7 @@ class DeviceCache(
     /** 删除指定主机的所有磁盘缓存与待写队列项。 */
     fun remove(hostId: String) {
         synchronized(lock) {
+            usageGeneration++
             generations[hostId] = (generations[hostId] ?: 0) + 1
             readAheadEpochs[hostId] = (readAheadEpochs[hostId] ?: 0) + 1
             pending.entries.removeAll { it.value.hostId == hostId }
@@ -1612,6 +1684,7 @@ class DeviceCache(
     /** 清空全部主机的缓存文件与待写队列。 */
     fun removeAll() {
         synchronized(lock) {
+            usageGeneration++
             cleared += 1
             pending.clear()
             notesCache.clear()

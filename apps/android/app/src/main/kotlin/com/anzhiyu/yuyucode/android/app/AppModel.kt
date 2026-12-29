@@ -496,6 +496,7 @@ class AppModel(val context: Context) {
 
     internal val fileEditorDrafts: FileEditorDraftStore get() = activeScope.fileEditorDrafts
     val deviceCache: DeviceCache get() = activeScope.deviceCache
+    internal val usageCache get() = activeScope.usageCache
     val drafts: DraftStore get() = activeScope.drafts
     internal val routineDrafts: RoutineTextDrafts get() = activeScope.routineDrafts
     internal val newSessionDrafts: NewSessionDrafts get() = activeScope.newSessionDrafts
@@ -1920,11 +1921,16 @@ class AppModel(val context: Context) {
                 it.stopSavingCache()
                 it.stop()
             }
-            if (forgotten) deviceCache.remove(id)
+            if (forgotten) {
+                deviceCache.remove(id)
+                activeScope.resetUsage()
+            }
             BotAvatarRegistry.evictHost(id)
         }
         if (toRemove.isNotEmpty()) updateReadAheadEligibility()
         if (clearBotAvatars) {
+            deviceCache.clearUsage()
+            activeScope.resetUsage()
             BotAvatarRegistry.clear()
             if (!isCompanySignInExpired(activeScope.instance, account.status.value)) {
                 pendingBotShareDispatcher.pruneForAccountChange(currentAccountId)
@@ -3283,6 +3289,7 @@ class AppModel(val context: Context) {
 
     /** Clears pending shares and inbox state when a host forgets this device. */
     fun onHostForgotten(hostId: String) {
+        activeScope.resetUsage()
         agentInbox.removeHost(hostId)
         subscriptionAlerts?.removeHost(hostId)
         pendingBotShareDispatcher.removeHost(hostId)
@@ -4336,6 +4343,7 @@ class AppModel(val context: Context) {
             newSessionDraftStore = newSessionDrafts.store,
             fileEditorDrafts = fileEditorDrafts,
         )
+        activeScope.resetUsage()
         val remainingPinnedBots = botPrefsStore.removeHost(hostId)
         setBotOrderUnsent(hostId, false)
         taskScreenState.removeHost(hostId)
@@ -5187,7 +5195,10 @@ class AppModel(val context: Context) {
             )
         }
         if (owner === activeScope) {
-            if (kind == CACHE_BUCKET_SESSIONS || kind == "all") updateReadAheadEligibility()
+            if (kind == CACHE_BUCKET_SESSIONS || kind == "all") {
+                owner.resetUsage()
+                updateReadAheadEligibility()
+            }
             if (kind == CACHE_BUCKET_FAVICONS || kind == "all") {
                 sessionBlobCache.clear()
                 BotAvatarRegistry.clear()
