@@ -40,7 +40,6 @@ import type { TeamRecord } from './TeamRecord';
 import { checkTeamRequests } from './TeamRequests';
 import type { TeamCheckedRequest } from './TeamRequests';
 import type { TeamSigner } from './TeamSigner';
-import { isTeamAwaited } from './TeamStore';
 import type { TeamFarewellReason } from './TeamStore';
 import { forgetTeamCheck, isTeamGuest } from './TeamWork';
 import type { TeamWork } from './TeamWork';
@@ -109,26 +108,6 @@ const COMPANY = 2;
 const LEAD = 1;
 /** The reasons in a record for taking out somebody who may come back. */
 const SUSPENSIONS = [2, 3];
-const HOUR_MS = 60 * 60 * 1000;
-const RESTORE_RETRY_MS = 10 * 60 * 1000;
-
-/** A refusal from the team's own record takes precedence over a list read before it. */
-export function waitForTeamRestore(work: TeamWork, now: number): void {
-  work.restoreRetryAt = now + RESTORE_RETRY_MS;
-  if (work.saved.farewell === null && work.saved.rows.missedAt !== now) {
-    work.saved.rows.missedAt = now;
-    work.hasNewRows = true;
-  }
-}
-
-/** Remembers when a restoring server lacked this team, to the hour. Zero when it is back. */
-export function markTeamMissed(work: TeamWork, time: number): void {
-  const { rows } = work.saved;
-  if (Math.abs(time - rows.missedAt) >= HOUR_MS) {
-    rows.missedAt = time;
-    work.hasNewRows = true;
-  }
-}
 
 function resourceKey(projectId: string, resourceId: string, version: number): string {
   return `${projectId}/${resourceId}/${version}`;
@@ -239,7 +218,7 @@ export class TeamPass {
     const name = this.options.listing?.name ?? this.before?.name ?? invite?.teamName ?? '';
     await this.followRequest(asker, team);
     if (!this.isMissed) {
-      markTeamMissed(this.work, 0);
+      this.work.restore.clear(this.work);
     }
     if (isTeamGuest(this.work, this.options.listing)) {
       return this.lookAsGuest(team, asker, name);
@@ -464,18 +443,18 @@ export class TeamPass {
     }
     if (this.asker().loseInvite()) {
       // Nobody can bring that back.
-      markTeamMissed(this.work, 0);
+      this.work.restore.clear(this.work);
       return false;
     }
-    const { keys, rows } = this.work.saved;
+    const { keys } = this.work.saved;
     const record = await this.knownRecord('', null);
     if (record === null ? keys.device === null : record.state.owner !== this.me) {
       // Nobody brings back an account that the record does not have yet.
-      return (record !== null && !record.state.members.has(this.me)) || !isTeamAwaited(rows, this.options.now);
+      return (record !== null && !record.state.members.has(this.me)) || this.work.restore.stillMissing();
     }
     // Nobody can remove an owner. The team is gone, or the server went back to before it, and then the keys here may
     // be the last ones.
-    markTeamMissed(this.work, 0);
+    this.work.restore.clear(this.work);
     this.pause('', TEAM_MISSING);
     return false;
   }
@@ -485,7 +464,7 @@ export class TeamPass {
     const isIt = this.isRestoring || await this.api.isRestoring();
     if (isIt && this.options.listing === null) {
       this.isMissed = true;
-      markTeamMissed(this.work, this.options.now);
+      this.work.restore.wait(this.work, false);
     }
     return isIt;
   }
@@ -523,12 +502,12 @@ export class TeamPass {
       this.api.chain(teamId, scope, seq), before.rows));
     if (scope === '') {
       if (pull instanceof TeamRequestError && pull.isTeamRestore) {
-        waitForTeamRestore(this.work, this.options.now);
+        this.work.restore.wait(this.work, true);
         this.unread.add(scope);
         return null;
       }
       if (!(pull instanceof TeamRequestError) || pull.isDenial || pull.code === 'not_initialized') {
-        this.work.restoreRetryAt = 0;
+        this.work.restore.retryAt = 0;
       }
     }
     if (pull instanceof TeamRequestError) {

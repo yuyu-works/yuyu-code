@@ -51,6 +51,18 @@ test('access that ran out on the server is renewed once', () => withPhone(async 
   phone.assertQuiet();
 }));
 
+test('a team read checks that it is still current after waiting for account access', () => withPhone(async ({
+  server, phone,
+}) => {
+  await phone.signIn();
+  const start = server.seen.length;
+  let current = true;
+  const reading = phone.session.request({ method: 'GET', path: TEAMS, canSend: () => current });
+  current = false;
+  await assert.rejects(reading, { code: 'cancelled' });
+  assert.equal(server.seen.slice(start).some(({ path }) => path === TEAMS), false);
+}));
+
 test('a sign-in that is over says so, on the team and on the account', () => withPhone(async ({ server, phone }) => {
   await phone.signIn();
   server.end('signed_out_by_admin');

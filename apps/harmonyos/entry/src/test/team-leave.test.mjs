@@ -513,6 +513,20 @@ test('an undelivered team leave keeps local data through a restore and restart',
   assert.equal(posts.length, 0);
 });
 
+test('a listed team can report a restore when settling an undelivered leave', async () => {
+  const team = await example();
+  const { app, world, teamId, store } = team;
+  await disconnectBeforeLeave(team, null);
+  const answer = world.answer;
+  world.answer = (request) => request.path.includes(`${teamId}/chain/`)
+    ? reply(409, { error: 'restore_replay_mode' }) : answer(request);
+  world.seen.length = 0;
+  await app.desk.refresh();
+  assert.equal(await store.departure(teamId), null);
+  assert.equal((await store.read(teamId)).rows.missedAt, app.now);
+  assert.equal(world.seen.filter(({ path }) => path === '/api/v1/teams').length, 1);
+});
+
 test('a listed team with an unreadable record keeps its restore date after an undelivered leave', async () => {
   const team = await example();
   const { app, world, teamId, store, current, posts } = team;

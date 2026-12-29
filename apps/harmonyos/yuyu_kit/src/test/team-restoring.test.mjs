@@ -89,9 +89,12 @@ test('a restore reported by the team keeps its keys, receipts and offline conten
   assert.ok(sealedKeys && phone.files.all.get(keyFile) === sealedKeys);
   assert.equal(saved.content, before.content);
   world.answer = null;
-  phone.now += 7 * DAY - 1;
+  phone.now += 7 * DAY - 10 * MINUTE;
   await phone.restart();
   assert.deepEqual([stateOf(phone), phone.content], [[true, 'waiting', '', {}, 1], content]);
+  await phone.sync.refresh();
+  assert.deepEqual([stateOf(phone), phone.content], [waits, content]);
+  phone.now += 10 * MINUTE - 1;
   await phone.sync.refresh();
   assert.deepEqual([stateOf(phone), phone.content], [waits, content]);
   phone.now += 1;
@@ -160,9 +163,12 @@ test('a team that a restored server does not know yet stays, and for a week afte
     [['/api/v1/teams', '{}']]);
   // It takes changes again before the last team is back.
   world.isRestoring = false;
-  phone.now += 7 * DAY - 1;
+  phone.now += 7 * DAY - 10 * MINUTE;
   await phone.restart();
   assert.deepEqual(stateOf(phone), [true, 'waiting', '', {}, 1]);
+  await phone.sync.refresh();
+  assert.deepEqual([stateOf(phone), phone.content, world.alarms], [waits, before, []]);
+  phone.now += 10 * MINUTE - 1;
   await phone.sync.refresh();
   assert.deepEqual([stateOf(phone), phone.content, world.alarms], [waits, before, []]);
   phone.now += 1;

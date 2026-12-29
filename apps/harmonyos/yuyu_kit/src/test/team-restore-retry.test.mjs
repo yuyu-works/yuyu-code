@@ -70,6 +70,128 @@ test('refresh, recheck, network return and reopening check a restoring team imme
   assert.equal(world.count(pathToChain), 2);
 });
 
+const listPath = '/api/v1/teams';
+const lists = (world) => world.seen.filter(({ path }) => path === listPath).length;
+const timers = (app) => [...app.timers].filter(({ at }) => at > app.now).length;
+
+async function restoringApp() {
+  const { app, world } = await chensApp();
+  world.answer = ({ path }) => path.includes(chain(world.teamId)) ? restoring() : null;
+  await app.desk.refresh();
+  assert.equal(app.team().isRestoring, true);
+  world.seen.length = 0;
+  return { app, world };
+}
+
+test('publishing the server policy just before returning to the foreground leads to one check', async () => {
+  const { app, world } = await restoringApp();
+  await app.desk.setInFront(false);
+  await Promise.all([app.desk.follow(), app.desk.setInFront(true)]);
+  assert.deepEqual([lists(world), world.count(chain(world.teamId)), timers(app)], [1, 1, 1]);
+});
+
+test('a new sign-in for the same account checks a restoring team immediately', async () => {
+  const { app, world } = await restoringApp();
+  app.seat = { ...app.seat, sessionGeneration: 1 };
+  await app.desk.follow(false);
+  assert.deepEqual([lists(world), world.count(chain(world.teamId)), timers(app)], [1, 1, 1]);
+});
+
+async function reopening() {
+  const { app, world } = await restoringApp();
+  await app.desk.setInFront(false);
+  let release;
+  app.delay = ({ path }) => path === listPath && new Promise((resolve) => { release = resolve; });
+  const opened = app.desk.setInFront(true);
+  await until(() => release !== undefined);
+  app.delay = null;
+  return { app, world, opened, release };
+}
+
+test('an account status update shares the foreground check of a restoring team', async () => {
+  const { app, world, opened, release } = await reopening();
+  const status = app.desk.follow(false);
+  release();
+  await Promise.all([opened, status]);
+  assert.deepEqual([lists(world), world.count(chain(world.teamId)), timers(app)], [1, 1, 1]);
+});
+
+test('only the new list starts team reads after returning to the foreground before the old list arrives', async () => {
+  const { app, world, opened, release } = await reopening();
+  await app.desk.setInFront(false);
+  const resumed = app.desk.setInFront(true);
+  release();
+  await Promise.all([opened, resumed]);
+  assert.deepEqual(world.seen.slice(0, 2).map(({ path }) => path), [listPath, listPath]);
+  assert.deepEqual([lists(world), world.count(chain(world.teamId)), timers(app)], [2, 1, 1]);
+});
+
+for (const [reason, request] of [
+  ['a manual refresh', (desk) => desk.refresh()],
+  ['a change notification', (desk) => desk.follow()],
+]) {
+  test(`${reason} while the foreground list is pending checks the restoring team again immediately`, async () => {
+    const { app, world, opened, release } = await reopening();
+    const next = request(app.desk);
+    release();
+    await Promise.all([opened, next]);
+    assert.deepEqual([lists(world), world.count(chain(world.teamId)), timers(app)], [2, 2, 1]);
+  });
+}
+
+for (const [reason, stop, resume] of [
+  ['the app goes into the background', (desk) => desk.setInFront(false), (desk) => desk.setInFront(true)],
+  ['the network goes down', (desk) => desk.networkIsDown(), (desk) => desk.networkIsBack()],
+]) {
+  test(`when ${reason} during the list request, team reads wait until resuming`, async () => {
+    const { app, world, opened, release } = await reopening();
+    await stop(app.desk);
+    release();
+    await opened;
+    assert.equal(timers(app), 0);
+    await app.pass(MINUTE);
+    assert.deepEqual(world.seen.map(({ path }) => path), [listPath]);
+    world.seen.length = 0;
+    await resume(app.desk);
+    assert.deepEqual([lists(world), world.count(chain(world.teamId)), timers(app)], [1, 1, 1]);
+    await stop(app.desk);
+    assert.equal(timers(app), 0);
+    await app.pass(MINUTE);
+    assert.equal(lists(world), 1);
+  });
+
+  test(`when ${reason} during a record read, the rest of the refresh waits`, async () => {
+    const { app, world } = await chensApp();
+    world.seen.length = 0;
+    let release;
+    app.delay = ({ path }) => path.includes(chain(world.teamId)) && new Promise((resolve) => { release = resolve; });
+    const reading = app.desk.refresh();
+    await until(() => release !== undefined);
+    await stop(app.desk);
+    app.delay = null;
+    release();
+    await reading;
+    assert.equal(world.seen.length, 2);
+    assert.equal(timers(app), 0);
+    await resume(app.desk);
+    assert.equal(world.count(chain(world.teamId)), 2);
+    assert.equal(timers(app), 1);
+  });
+}
+
+test('a delayed automatic renewal waits for the app to resume before reading the team', async () => {
+  const { app, world } = await chensApp();
+  world.changes.due('wrap_limit');
+  await app.desk.refresh();
+  assert.ok([...app.timers].some(({ at }) => at < app.now + MINUTE));
+  await app.desk.setInFront(false);
+  world.seen.length = 0;
+  await app.pass(MINUTE);
+  assert.equal(world.seen.length, 0);
+  await app.desk.setInFront(true);
+  assert.equal(lists(world), 1);
+});
+
 test('signing out and switching accounts keep the restore window with its account', async () => {
   const { app, world, chen, lin } = await chensApp();
   const { content } = app.team();

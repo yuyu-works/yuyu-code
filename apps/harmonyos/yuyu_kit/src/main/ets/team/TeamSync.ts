@@ -28,8 +28,9 @@ import { TeamPass } from './TeamPass';
 import type { TeamConnection, TeamPassEnd, TeamPassOptions, TeamPlace } from './TeamPass';
 import type { TeamRecord } from './TeamRecord';
 import { nextTeamRenewal, TeamRenewer } from './TeamRenewing';
+import { TeamRestore } from './TeamRestore';
 import { TeamSigner } from './TeamSigner';
-import { isTeamAwaited, TeamStoreError } from './TeamStore';
+import { TeamStoreError } from './TeamStore';
 import type { TeamDeparture, TeamFarewell, TeamStore } from './TeamStore';
 import { TeamUpkeep } from './TeamUpkeep';
 import { isTeamGuest, newTeamWork } from './TeamWork';
@@ -89,6 +90,9 @@ export interface TeamSyncOptions {
   signer: () => Promise<ServerSigner>;
   /** In milliseconds. */
   now: () => number;
+  /** Milliseconds since startup, including sleep. */
+  uptime: () => number;
+  restoreFor?: (teamId: string) => TeamRestore;
   /** Runs something later, unless the result is called first. */
   after: (delayMs: number, run: () => void) => () => void;
   /** Between 0 and 1. */
@@ -231,6 +235,8 @@ export class TeamSync {
   private leaveRetryAt = 0;
   private readonly signer: TeamSigner;
   private readonly now: () => number;
+  private readonly uptime: () => number;
+  private readonly restoreFor: (teamId: string) => TeamRestore;
   private readonly after: (delayMs: number, run: () => void) => () => void;
   private readonly random: () => number;
   private readonly first: () => string;
@@ -246,6 +252,7 @@ export class TeamSync {
   private next: Promise<void> | null = null;
   private isNextQuiet = true;
   private isNextTimed = true;
+  private nextCurrent: () => boolean = (): boolean => true;
   /** How many there were so far. */
   private refreshes = 0;
   private listed: TeamListAnswer = 'waiting';
@@ -262,7 +269,7 @@ export class TeamSync {
     this.sender = limited((request: AccountRequest): Promise<AccountResponse> =>
       this.untilClosed((): Promise<AccountResponse> => {
         if (request.canSend?.() === false) {
-          throw new AccountError('cancelled');
+          return Promise.reject(new AccountError('cancelled'));
         }
         this.recentRequests.push(this.now());
         if (this.recentRequests.length > TEAM_REQUEST_BUDGET) {
@@ -272,6 +279,8 @@ export class TeamSync {
       }), MOST_REQUESTS);
     this.signer = new TeamSigner((): Promise<ServerSigner> => this.untilClosed(signer));
     this.now = options.now;
+    this.uptime = options.uptime;
+    this.restoreFor = options.restoreFor ?? ((): TeamRestore => new TeamRestore(this.now, this.uptime));
     this.after = options.after;
     this.random = options.random ?? Math.random;
     this.first = options.first;
@@ -306,20 +315,25 @@ export class TeamSync {
   }
 
   hasPendingRestore(): boolean {
-    return [...this.entries.values()].some((entry: Entry): boolean => entry.work.restoreRetryAt > 0);
+    return [...this.entries.values()].some((entry: Entry): boolean => entry.work.restore.retryAt > 0);
   }
 
   /** A foreground or on-demand refresh takes precedence over a queued timer tick. */
-  refresh(isQuiet: boolean = false, timed: boolean = false): Promise<void> {
+  refresh(
+    isQuiet: boolean = false, timed: boolean = false, current: () => boolean = (): boolean => true
+  ): Promise<void> {
+    // A foreground read can replace a queued tick from an earlier time in the foreground.
+    this.nextCurrent = current;
     this.isNextQuiet = this.isNextQuiet && isQuiet;
     this.isNextTimed = this.isNextTimed && timed;
     this.next = this.next ?? this.inTurn('', (): Promise<void> => {
       const quiet = this.isNextQuiet;
       const scheduled = this.isNextTimed;
+      const active = this.nextCurrent;
       this.next = null;
       this.isNextQuiet = true;
       this.isNextTimed = true;
-      return this.refreshAll(quiet, scheduled);
+      return active() ? this.refreshAll(quiet, scheduled, active) : Promise.resolve();
     });
     return this.next;
   }
@@ -483,7 +497,7 @@ export class TeamSync {
         }
         const refused = (failure.isRefusal && failure.status !== 404) || failure.status === 401 ||
           (projectId === null && failure.code === 'leave_scope_unavailable');
-        const left = refused ? false : await hasLeft(new TeamApi(this.sender), entry.work, projectId, this.now());
+        const left = refused ? false : await hasLeft(new TeamApi(this.sender), entry.work, projectId);
         if (left === null) {
           await this.save(entry);
           throw new TeamObstacle('restoring');
@@ -607,9 +621,9 @@ export class TeamSync {
           throw new TeamObstacle(entry.connection === 'signed-out' ? 'sign-in' : 'unreached');
         }
       }
-      const { farewell, keys, rows } = entry.work.saved;
+      const { farewell, keys } = entry.work.saved;
       // A server that went back to before the account came in. The invitation is a new way in, whatever is awaited.
-      const isLost = isTeamAwaited(rows, this.now());
+      const isLost = entry.work.restore.isAwaited();
       if (!isLost && (keys.device !== null || keys.request !== null)) {
         return;
       }
@@ -647,7 +661,7 @@ export class TeamSync {
   /** Takes this device's request back. */
   withdraw(teamId: string): Promise<void> {
     return this.act(teamId, async (entry: Entry, api: TeamApi, listings: TeamListing[]): Promise<void> => {
-      if (entry.work.restoreRetryAt > 0) {
+      if (entry.work.restore.retryAt > 0) {
         throw new TeamObstacle('restoring');
       }
       await this.takeBack(entry, api, listings);
@@ -679,7 +693,7 @@ export class TeamSync {
 
   /** Page polls can trigger a full read too. Let the scheduled refresh retry a paused record first. */
   private canPoll(entry: Entry): boolean {
-    return !this.isClosed && entry.work.restoreRetryAt === 0 && teamFaultOf(entry.work, '').length === 0;
+    return !this.isClosed && entry.work.restore.retryAt === 0 && teamFaultOf(entry.work, '').length === 0;
   }
 
   /** Looks how this device's request stands. That is little to ask for, so a page can do it every few seconds. */
@@ -1081,40 +1095,42 @@ export class TeamSync {
   }
 
   /** Makes the keys that a team waits for a little later. By then a computer has mostly done so. */
-  private renewLater(teamId: string): void {
+  private renewLater(teamId: string, current: () => boolean = (): boolean => true): void {
     const entry = this.entries.get(teamId);
     if (this.isClosed || entry === undefined || this.renewing.has(teamId) ||
       nextTeamRenewal(entry.work, this.place.accountId, this.now()) === null) {
       return;
     }
-    this.renewing.set(teamId, this.makeKeys(teamId).catch((): void => {
+    this.renewing.set(teamId, this.makeKeys(teamId, current).catch((): void => {
       // The next refresh begins with it again.
     }).finally((): void => {
       this.renewing.delete(teamId);
     }));
   }
 
-  private async makeKeys(teamId: string): Promise<void> {
+  private async makeKeys(teamId: string, current: () => boolean): Promise<void> {
     await this.wait(OTHERS_FIRST_MS + SPREAD_MS * this.random());
-    for (let i = 0; i < MOST_RENEWALS; i++) {
-      if (!await this.inTurn(teamId, (): Promise<boolean> => this.makeKey(teamId))) {
+    for (let i = 0; i < MOST_RENEWALS && current(); i++) {
+      if (!await this.inTurn(teamId, (): Promise<boolean> => this.makeKey(teamId, current))) {
         break;
       }
     }
     // Whoever made the keys, what they open can be read now.
-    await this.inTurn(teamId, (): Promise<void> => this.look(teamId, new TeamApi(this.sender, true, true)));
+    if (current()) {
+      await this.inTurn(teamId, (): Promise<void> => this.look(teamId, this.refreshApi(true, current)));
+    }
   }
 
   /** Makes the next one, and says whether to go on. */
-  private async makeKey(teamId: string): Promise<boolean> {
+  private async makeKey(teamId: string, current: () => boolean): Promise<boolean> {
     const entry = this.entries.get(teamId);
-    if (this.isClosed || entry === undefined) {
+    if (!current() || this.isClosed || entry === undefined) {
       return false;
     }
     if (entry.departure !== null) {
       return false;
     }
-    const goesOn = await this.renewer(entry, new TeamApi(this.sender, true, true)).renew();
+    const goesOn = await this.renewer(entry, this.refreshApi(true, current)).renew();
     this.show();
     await this.keep(entry);
     return goesOn;
@@ -1333,7 +1349,15 @@ export class TeamSync {
     }
   }
 
-  private async refreshAll(isQuiet: boolean, timed: boolean): Promise<void> {
+  /** Recheck after waiting for a free request slot or for the account to be ready. */
+  private refreshApi(isQuiet: boolean, current: () => boolean): TeamApi {
+    return new TeamApi((request: AccountRequest): Promise<AccountResponse> => {
+      request.canSend = current;
+      return this.sender(request);
+    }, true, isQuiet);
+  }
+
+  private async refreshAll(isQuiet: boolean, timed: boolean, current: () => boolean): Promise<void> {
     // A confirmed leave needs only the local files, including when the network is still down.
     for (const entry of this.entries.values()) {
       if (entry.departure?.confirmed) {
@@ -1342,9 +1366,12 @@ export class TeamSync {
         });
       }
     }
-    const api = new TeamApi(this.sender, true, isQuiet);
+    if (!current()) {
+      return;
+    }
+    const api = this.refreshApi(isQuiet, current);
     const listings = await this.list(api);
-    if (listings instanceof TeamRequestError) {
+    if (!current() || listings instanceof TeamRequestError) {
       return;
     }
     // They show up together. One that cannot be opened is tried again below, where that counts.
@@ -1359,14 +1386,16 @@ export class TeamSync {
     const ids = new Set([
       ...listings.map(({ id }: TeamListing): string => id), ...this.entries.keys(), ...this.unreadable.keys(),
     ]);
-    await this.bringAll([...ids], api, listings, timed);
+    await this.bringAll([...ids], api, listings, timed, current);
   }
 
   /**
    * Brings teams up to date, one after the other: the open one, and then those that were looked at the longest ago.
    * When the server was asked enough, the others wait for the next time.
    */
-  private async bringAll(ids: string[], api: TeamApi, listings: TeamListing[], timed: boolean): Promise<void> {
+  private async bringAll(
+    ids: string[], api: TeamApi, listings: TeamListing[], timed: boolean, current: () => boolean
+  ): Promise<void> {
     this.refreshes++;
     const first = this.first();
     const turnOf = (teamId: string): number => teamId === first ? -1 : this.entries.get(teamId)?.askedIn ?? 0;
@@ -1374,12 +1403,15 @@ export class TeamSync {
       .sort((a: [string, number], b: [string, number]): number => a[1] - b[1]);
     const failures: Error[] = [];
     for (const [teamId] of order) {
+      if (!current()) {
+        return;
+      }
       try {
         await this.inTurn(teamId, async (): Promise<void> => {
-          if (timed && (this.entries.get(teamId)?.work.restoreRetryAt ?? 0) > this.now()) {
+          if (!current() || (timed && (this.entries.get(teamId)?.work.restore.retryAt ?? 0) > this.uptime())) {
             return;
           }
-          await this.tend(teamId, api, listings);
+          await this.tend(teamId, api, listings, current);
         });
       } catch (error) {
         failures.push(error as Error);
@@ -1391,14 +1423,19 @@ export class TeamSync {
   }
 
   /** Brings one team up to date, and does there what this device owes to those that it let in or that are left. */
-  private async tend(teamId: string, api: TeamApi, listings: TeamListing[]): Promise<void> {
+  private async tend(
+    teamId: string, api: TeamApi, listings: TeamListing[], current: () => boolean = (): boolean => true
+  ): Promise<void> {
     const end = await this.bring(teamId, api, listings, READ_ALL);
     const entry = this.entries.get(teamId);
-    if (end !== null && entry !== undefined && entry.work.saved.keys.device !== null && this.isHere(entry)) {
+    if (current() && end !== null && entry !== undefined &&
+      entry.work.saved.keys.device !== null && this.isHere(entry)) {
       const { accountId } = this.place;
       await new TeamUpkeep({ api, accountId, work: entry.work, now: this.now(), end }).run();
       await this.save(entry);
-      this.renewLater(teamId);
+      if (current()) {
+        this.renewLater(teamId, current);
+      }
     }
   }
 
@@ -1418,31 +1455,31 @@ export class TeamSync {
     if (pending !== null && (listing !== null || pending.projectId === null || pending.confirmed)) {
       try {
         const { confirmed, projectId } = pending;
-        const left = confirmed || await hasLeft(api, entry.work, projectId, this.now(), listings);
-        if (left !== true) {
-          if (left === false) {
-            await this.cancelDeparture(entry);
-          }
+        const left = confirmed || await hasLeft(api, entry.work, projectId, listings);
+        if (left === null) {
           await this.save(entry);
-        } else if (!confirmed && projectId !== null) {
-          await this.hideMissingProject(entry, projectId);
-        } else {
-          await this.completeDeparture(entry);
+          return null;
         }
+        if (left) {
+          if (!confirmed && projectId !== null) {
+            await this.hideMissingProject(entry, projectId);
+          } else {
+            await this.completeDeparture(entry);
+          }
+          return null;
+        }
+        // The leave did not take effect. Verify the returning record in this same pass.
+        await this.cancelDeparture(entry);
       } finally {
         this.show();
-      }
-      // When the leave did not take effect, verify the returning record in this same pass.
-      if (entry.departure !== null || entry.isForgotten || listing === null || entry.work.saved.rows.missedAt === 0) {
-        return null;
       }
     }
     entry.listing = listing;
     const { farewell, keys } = entry.work.saved;
     if (farewell !== null && (listing === null || farewell.reason === 'revoked')) {
       if (listing !== null) {
-        entry.work.restoreRetryAt = 0;
-      } else if (farewell.reason === 'revoked' && await confirmsRemoval(api, entry.work, this.now())
+        entry.work.restore.retryAt = 0;
+      } else if (farewell.reason === 'revoked' && await confirmsRemoval(api, entry.work)
         .catch((): boolean => false)) {
         await this.leave(entry, { ...farewell, reason: 'removed' });
       }
@@ -1620,7 +1657,7 @@ export class TeamSync {
         if (entry.isForgotten) {
           return null;
         }
-      } else if (work.hasNewKeys) {
+      } else if (work.hasNewKeys || work.hasNewRows) {
         await this.keep(entry);
       }
       return entry;
@@ -1644,7 +1681,7 @@ export class TeamSync {
     const saved = await this.store.read(teamId);
     const content = readContent(saved.content);
     saved.content = null;
-    const work = newTeamWork(teamId, saved, content);
+    const work = newTeamWork(teamId, saved, content, this.restoreFor(teamId));
     dropTeamRequest(work);
     await prepareTeamAsking(work);
     await prepareTeamChecks(work);
@@ -1673,7 +1710,7 @@ export class TeamSync {
 
   /** Whether the server is being restored, or was a short time ago and does not know the team again yet. */
   private isRestoring({ listing, work }: Entry): boolean {
-    return work.restoreRetryAt > 0 || (listing?.isRestoring ?? isTeamAwaited(work.saved.rows, this.now()));
+    return work.restore.retryAt > 0 || (listing?.isRestoring ?? work.restore.isAwaited());
   }
 
   private nameOf({ listing, work }: Entry): string {
