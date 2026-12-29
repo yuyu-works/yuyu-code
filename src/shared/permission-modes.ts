@@ -824,8 +824,9 @@ export function resolveWorkflowStepPermission(input: {
   if (sourceHarness !== targetHarness || policy.mode === undefined) {
     return { mode: null, fullAccess: false }
   }
+  // Unranked agents report no ranked Full access even when they offer a native mode.
   const disallowsFull =
-    !allowFullAccess ||
+    (targetHarness === 'kimi' && allowFullAccess === false) ||
     policy.readOnly === true ||
     (policy.ceiling !== undefined && policy.ceiling !== 'full-access') ||
     (policy.level !== null && policy.level !== 'full-access')

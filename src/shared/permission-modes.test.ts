@@ -385,6 +385,34 @@ describe('workflow step permission capture and resolution (#3312)', () => {
     expect(isTaskPermissionPolicy({ source: 'explicit', level: 'ask', mode: '' })).toBe(false)
   })
 
+  it.each(['gemini', 'zcode'] as const)(
+    'keeps the native %s workflow choice when the host offers no ranked Full access',
+    (agentId) => {
+      const policy = captureTaskPermissionFromConfig(agentId, [modeSelect('yolo', ['yolo'])])
+      const target = { targetAgentId: agentId, allowFullAccess: false }
+      const expected = { mode: { optionId: 'mode', value: 'yolo' }, fullAccess: false }
+      expect(resolveWorkflowStepPermission({ ...target, policy })).toEqual(expected)
+
+      const initial = agentId === 'zcode' ? 'build' : 'default'
+      const targetConfig = [modeSelect(initial, [initial, 'yolo'])]
+      const live = { ...target, targetConfig }
+      expect(resolveWorkflowStepPermission({ ...live, policy })).toEqual(expected)
+      expect(
+        resolveWorkflowStepPermission({
+          ...live,
+          policy: narrowTaskPermissionPolicy(policy, { level: 'auto' }),
+        }).mode,
+      ).toBeNull()
+      expect(
+        resolveWorkflowStepPermission({
+          ...target,
+          policy,
+          targetConfig: [modeSelect(initial, [initial])],
+        }).mode,
+      ).toBeNull()
+    },
+  )
+
   it('resolves workflow step permissions safely across harnesses, Full access limits, and Pi', () => {
     const claudeAuto = captureTaskPermissionFromConfig('claude-code', [
       modeSelect('auto', CLAUDE_CHOICES),
