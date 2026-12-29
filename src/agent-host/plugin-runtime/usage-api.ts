@@ -33,10 +33,8 @@ export interface PluginUsageDeps {
 /** What `usage.buckets.list` reads of the usage manager. */
 export interface PluginUsageBuckets {
   read(query: BucketQuery): Promise<BucketPage>
-  /** Every folder use is stored under, with the project it counts for. */
-  folders(): Promise<{ folder: string; project: string | null }[]>
-  /** The project a stored folder counts for; null for none. */
-  projectOf(folder: string): string | null
+  /** The given folders (or all stored folders), with the project each counts for. */
+  folders(folders?: readonly string[]): Promise<{ folder: string; project: string | null }[]>
   /** Which source Kettu's own Usage page counts for each agent. */
   sources(): Partial<Record<AgentId, UsageSource>>
   refs: Pick<PluginProjectRefs, 'of'>
@@ -351,17 +349,20 @@ async function listBuckets(
   deps: PluginUsageDeps,
   store: PluginUsageBuckets,
 ): Promise<{ buckets: PluginUsageBucket[]; nextCursor: string | null }> {
+  const keys = new Map<string, string | null>()
+  const resolve = async (paths?: string[]) => {
+    const folders = await store.folders(paths)
+    const refs = await store.refs.of(folders.map((item) => item.project))
+    folders.forEach(({ folder }, i) => keys.set(folder, refs[i]?.projectKey ?? null))
+  }
   let projects: string[] | undefined
   if (projectKey !== undefined) {
-    const folders = await store.folders()
-    const refs = await store.refs.of(folders.map((item) => item.project))
-    projects = folders.filter((_, i) => refs[i]?.projectKey === projectKey).map((f) => f.folder)
+    await resolve()
+    projects = [...keys].filter(([, key]) => key === projectKey).map(([folder]) => folder)
     if (projects.length === 0) return { buckets: [], nextCursor: null }
   }
   const { rows, next } = await store.read({ ...query, ...(projects ? { projects } : {}) })
-  const folders = [...new Set(rows.map((row) => row.project))]
-  const refs = await store.refs.of(folders.map((folder) => store.projectOf(folder)))
-  const keys = new Map(folders.map((folder, i) => [folder, refs[i]?.projectKey ?? null]))
+  if (projectKey === undefined) await resolve([...new Set(rows.map((row) => row.project))])
   const sources = store.sources()
   const accounts = new Map<AgentId, string>()
   const merged = new Map<string, PluginUsageBucket>()

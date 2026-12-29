@@ -235,7 +235,7 @@ import type {
 import { neutralCodexCwd } from './neutral-cwd'
 import { readCodexDefaultMode } from './originator'
 import { codexContextWindows, type CodexContextWindows } from './context-windows'
-import { probeAppServer, readSignIn, statusRead } from './liveness'
+import { probeAppServer, readSignIn, stallTimer, statusRead } from './liveness'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
 import { botModeAtStart, holdTurnPolicy, nativeOverrides, type TurnPolicy } from './turn-policy'
 import {
@@ -1093,8 +1093,7 @@ export class CodexConnection implements AgentConnection {
     let networkTroubleNotified = false
     const arm = (): void => {
       if (settled || this.isClosed || this.unresponsiveReported) return
-      timer = setTimeout(() => {
-        if (timer) this.stallTimers.delete(timer)
+      timer = stallTimer(this.stallTimers, this.rpcStallProbeMs, 'warning', () => {
         timer = null
         if (settled || this.isClosed || this.unresponsiveReported) return
         void this.probeLiveness().then((alive) => {
@@ -1109,9 +1108,7 @@ export class CodexConnection implements AgentConnection {
           }
           arm()
         })
-      }, this.rpcStallProbeMs)
-      timer.unref?.()
-      this.stallTimers.add(timer)
+      })
     }
     arm()
     try {

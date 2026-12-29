@@ -23,7 +23,7 @@ class UsageTypesTest {
         val c = b.copy(id = "codex~3", limitsError = null, credentialExpired = true,
             subscription = AgentStatus.Subscription(exact.copy(checkedAt = 8.0)))
         val hosts = listOf(HostPlanSnapshot("one", listOf(a)), HostPlanSnapshot("two", listOf(b, c)))
-        val combined = summarizePlanLimitSources(hosts, subscriptions = true).single()
+        val combined = summarizePlanLimitSources(hosts).single()
         assertEquals(3, combined.hostAgentRefs.size)
         assertEquals("one", combined.primaryHostId)
         assertEquals(200.0, combined.readAt)
