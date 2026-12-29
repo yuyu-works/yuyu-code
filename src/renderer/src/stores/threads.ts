@@ -648,7 +648,7 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
     })
   } else if (page) {
     void rereadKept(sessionId, gen, unsure, page)
-    if (gap && sending.has(sessionId)) void findSendInGap(sessionId, () => sending.has(sessionId))
+    if (gap && sending.has(sessionId)) void findSendInGap(sessionId)
   }
 }
 
@@ -1372,18 +1372,17 @@ export async function loadForJump(
 }
 
 /** The window may already have fallen behind before a send. Leave a long gap to the reader. */
-export async function findSendInGap(sessionId: string, waiting: () => boolean): Promise<boolean> {
+async function findSendInGap(sessionId: string): Promise<void> {
   const epoch = windowEpochs.get(sessionId)
-  for (let i = 0; i < SEND_SEARCH_PAGES && waiting(); i++) {
+  for (let i = 0; i < SEND_SEARCH_PAGES && sending.has(sessionId); i++) {
     const gap = useThreadsStore.getState().replicas[sessionId]?.gap
     if (!gap) break
     // Count even empty windows from older hosts against the same budget.
-    if (!(await loadGap(sessionId, 'after', true, 1))) return false
-    if (windowEpochs.get(sessionId) !== epoch) return false
+    if (!(await loadGap(sessionId, 'after', true, 1))) return
+    if (windowEpochs.get(sessionId) !== epoch) return
     const next = useThreadsStore.getState().replicas[sessionId]?.gap
     if (!next || next.from <= gap.from) break
   }
-  return true
 }
 
 /**
@@ -2196,7 +2195,7 @@ function sendingDevice(sessionId: string): SendPoint['deviceId'] {
   return isWebClient() ? useWebHostStore.getState().host?.device.id : null
 }
 
-export function sendPoint(sessionId: string): SendPoint {
+function sendPoint(sessionId: string): SendPoint {
   const replica = useThreadsStore.getState().replicas[sessionId]
   const state = replica?.state
   const order = state?.order
@@ -2218,24 +2217,6 @@ export function sendPoint(sessionId: string): SendPoint {
   }
 }
 
-/** Whether the session has a message this window sent at `point`, in its thread or its queue. */
-export function hasSent(
-  sessionId: string,
-  point: SendPoint,
-  content: readonly UserContent[],
-): boolean {
-  const state = useThreadsStore.getState().replicas[sessionId]?.state
-  if (!state) return false
-  // On a saved page without a device id, only the request receipt can confirm delivery.
-  if (point.deviceId === undefined && point.after === null && !point.empty) return false
-  return (
-    echoOf(state, point, content) !== null ||
-    state.session.queue.some((item) =>
-      matchesSend(point, content, { ...item, kind: 'user' }, false),
-    )
-  )
-}
-
 /**
  * Shows a message the user sent at the end of the session's thread at once and clears any stale
  * next-message suggestion on the replica. The host's own entry takes its place when it comes; the
@@ -2244,13 +2225,12 @@ export function hasSent(
 export function showSending(
   sessionId: string,
   content: UserContent[],
-  point = sendPoint(sessionId),
 ): (options?: { restoreSuggestion?: boolean }) => void {
   const replica = useThreadsStore.getState().replicas[sessionId]
   const list = sending.get(sessionId) ?? []
   const item: Sending = {
     entry: { kind: 'user', id: `sending-${++sendingCount}`, content, at: Date.now() },
-    ...point,
+    ...sendPoint(sessionId),
     clearedSuggestion: replica?.state?.session.suggestion ?? null,
     suggestionSuperseded: false,
   }

@@ -2,10 +2,8 @@
 // active session's agent, reusing the Files pane's selection-quote representation.
 
 import type { SessionSummary } from '@shared/agent-host'
-import type { SessionView, UserContent } from '@shared/thread'
-import { host, sessionHost } from '@renderer/lib/host'
-import { sendOnce } from '@renderer/lib/send-once'
-import { followMessage } from '@renderer/stores/sent-messages'
+import type { SessionView } from '@shared/thread'
+import { sendMessage } from '@renderer/stores/sent-messages'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { fileNoteMessage, type FilePassage } from './file-quote'
@@ -102,27 +100,14 @@ export async function sendFileSelectionNote({
     throw new Error('Cannot send an empty note')
   }
   const text = fileNoteMessage(path, passage, trimmed)
-  const content: UserContent[] = [{ type: 'text', text }]
-  const message: { current?: ReturnType<typeof followMessage> } = {}
-  try {
-    const { itemId } = await sendOnce({
-      place: 'file-note',
-      hostId: sessionHost(sessionId),
-      scope: sessionId,
-      sent: text,
-      send: (requestId, again) => {
-        // One sent again may be in the thread already.
-        message.current = followMessage(sessionId, content, { shown: optimistic && !again })
-        return host('sessions.queue', { sessionId, content, requestId })
-      },
-      onArrived,
-    })
-    message.current?.answered(Boolean(itemId))
-    if (itemId) return { outcome: 'queued', itemId, text }
-  } catch (error) {
-    if (message.current?.failed(error) ?? true) throw error
-  }
-  return { outcome: 'sent', itemId: null, text }
+  const { itemId } = await sendMessage({
+    place: 'file-note',
+    sessionId,
+    content: [{ type: 'text', text }],
+    optimistic,
+    onArrived,
+  })
+  return { outcome: itemId ? 'queued' : 'sent', itemId, text }
 }
 
 /** Inserts the quoted file selection (plus any draft note) into the session's composer. */

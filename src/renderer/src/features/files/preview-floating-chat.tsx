@@ -24,7 +24,6 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import type { UserContent } from '@shared/thread'
 import { modelWaitKind } from '@shared/turn-phase'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
@@ -39,8 +38,7 @@ import { BackgroundDots, TurnDots, WaitDots } from '@renderer/features/session/t
 import type { RunningPhase } from '@renderer/features/session/turn-dot-patterns'
 import { replicaTurnPhase } from '@renderer/features/session/turn-phase'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { errorMessage, host, sessionHost } from '@renderer/lib/host'
-import { sendErrorMessage, sendOnce } from '@renderer/lib/send-once'
+import { errorMessage, host } from '@renderer/lib/host'
 import { formatShortcut, isMod } from '@renderer/lib/platform'
 import { agentName } from '@renderer/stores/agents'
 import {
@@ -54,7 +52,7 @@ import {
   usePreviewChatStore,
   type PreviewChatContext,
 } from '@renderer/stores/preview-chat'
-import { followMessage } from '@renderer/stores/sent-messages'
+import { fileMessageError, sendMessage } from '@renderer/stores/sent-messages'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -251,43 +249,28 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
     if (!text) return
     setSending(true)
     setError(null)
-    const content: UserContent[] = [{ type: 'text', text }]
-    const optimistic = availability.canSend && availability.mode === 'send'
-    const sent = () => {
+    const clearSentDraft = () => {
+      const now = usePreviewChatStore.getState()
+      const left = now.draftBySession[sessionId] ?? ''
+      const chips = now.contextsBySession[sessionId] ?? EMPTY_CONTEXTS
+      if (left !== draft || chips !== contexts) return
+      setError(null)
       setPreviewChatDraft(sessionId, '')
       clearPreviewChatContexts(sessionId)
-      setPreviewChatMode(panel, 'expanded')
     }
-    let message: ReturnType<typeof followMessage> | null = null
-    void sendOnce({
+    void sendMessage({
       place: 'preview-chat',
-      hostId: sessionHost(sessionId),
-      scope: sessionId,
-      sent: text,
-      send: (requestId, again) => {
-        // One sent again may be in the thread already.
-        message = followMessage(sessionId, content, { shown: optimistic && !again })
-        return host('sessions.queue', { sessionId, content, requestId })
-      },
-      onArrived: () => {
-        setError(null)
-        const now = usePreviewChatStore.getState()
-        const left = now.draftBySession[sessionId] ?? ''
-        const chips = now.contextsBySession[sessionId] ?? EMPTY_CONTEXTS
-        if (left !== draft || chips !== contexts) return
-        setPreviewChatDraft(sessionId, '')
-        clearPreviewChatContexts(sessionId)
-      },
+      sessionId,
+      content: [{ type: 'text', text }],
+      optimistic: availability.canSend && availability.mode === 'send',
+      onArrived: clearSentDraft,
     })
       .then(({ itemId }) => {
-        message?.answered(Boolean(itemId))
         if (itemId) toast(t('files:floatingChat.queuedToast'))
-        sent()
+        clearSentDraft()
+        setPreviewChatMode(panel, 'expanded')
       })
-      .catch((reason: unknown) => {
-        if (message?.failed(reason) ?? true) setError(sendErrorMessage(reason))
-        else sent()
-      })
+      .catch((reason: unknown) => setError(fileMessageError(reason)))
       .finally(() => {
         setSending(false)
       })

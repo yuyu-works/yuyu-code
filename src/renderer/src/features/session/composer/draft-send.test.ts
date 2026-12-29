@@ -74,6 +74,19 @@ afterEach(() => {
 })
 
 describe('a draft whose send timed out', () => {
+  it('keeps a disconnected send visible as unconfirmed with the original request id', async () => {
+    const app = await openApp()
+    const made = app.draftSend('s1', 's1', app.taken('Ship it'), ['opus'])
+    app.writeDraft('s1', 'Ship it')
+    app.keepDraftSend('s1', 'other', made, { code: 'host_offline' })
+    expect(app.pendingSendStateOf('s1')).toBe('checking')
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(app.pendingSendStateOf('s1')).toBe('unconfirmed')
+    expect(app.readDraft('s1')).toBe('Ship it')
+    const retry = app.draftSend('s1', 's1', app.taken('Ship it'), ['opus'])
+    expect(retry.pending.requestId).toBe(made.pending.requestId)
+  })
+
   it('is cleared once the host has the message, if it was not touched', async () => {
     const { app, requestId } = await timedOutSend('Ship it')
     await vi.advanceTimersByTimeAsync(1_000)

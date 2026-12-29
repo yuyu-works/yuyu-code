@@ -2,12 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Patch, SessionSnapshot, ThreadEntry, UserContent } from '@shared/thread'
 
 const hostMock = vi.hoisted(() => vi.fn())
+const hostAtMock = vi.hoisted(() => vi.fn())
 
 vi.mock('@renderer/lib/host', () => ({
   host: hostMock,
+  hostAt: hostAtMock,
   errorCode: (error: { code?: string }) => error.code,
   errorMessage: (error: Error) => error.message,
-  isAnswerLost: (error: { code?: string }) => error.code === 'host_offline',
   sessionHost: () => 'mac',
 }))
 
@@ -63,13 +64,39 @@ describe('messages over a connection that loses answers', () => {
 
   const open = async () => {
     const threads = await import('./threads')
-    const { followMessage, useSentMessagesStore } = await import('./sent-messages')
+    const { sendMessage } = await import('./sent-messages')
     threads.keepWatched([SESSION])
     await threads.focusSession(SESSION)
     return {
-      followMessage,
+      send(content = text('go on'), optimistic = true) {
+        const reply = Promise.withResolvers<{ itemId: string | null }>()
+        const arrived = vi.fn()
+        hostMock.mockReturnValueOnce(reply.promise)
+        const result = sendMessage({
+          place: 'preview-chat',
+          sessionId: SESSION,
+          content,
+          optimistic,
+          onArrived: arrived,
+        })
+        const [method, { requestId }] = hostMock.mock.lastCall!
+        expect(method).toBe('sessions.queue')
+        expect(requestId).toBeTruthy()
+        return {
+          requestId,
+          arrived,
+          async answer(itemId: string | null = null) {
+            reply.resolve({ itemId })
+            await expect(result).resolves.toEqual({ itemId })
+          },
+          async fail(reason = lost) {
+            reply.reject(reason)
+            await expect(result).rejects.toBe(reason)
+            expect(arrived).not.toHaveBeenCalled()
+          },
+        }
+      },
       ids: () => threads.useThreadsStore.getState().replicas[SESSION]?.state?.order,
-      looksFor: () => SESSION in useSentMessagesStore.getState().unanswered,
       patch: (seq: number, patches: Patch[]) => {
         threads.receiveBatch({ sessionId: SESSION, seq, patches })
         vi.runAllTimers()
@@ -90,6 +117,8 @@ describe('messages over a connection that loses answers', () => {
     vi.stubGlobal('requestAnimationFrame', (run: FrameRequestCallback) => setTimeout(run, 16))
     vi.stubGlobal('cancelAnimationFrame', clearTimeout)
     held = snapshot(1, [before])
+    hostMock.mockClear()
+    hostAtMock.mockReset().mockResolvedValue({ sent: false })
     hostMock.mockImplementation((method: string) =>
       Promise.resolve(
         method === 'sessions.open' || method === 'sessions.snapshot' ? held : undefined,
@@ -102,57 +131,78 @@ describe('messages over a connection that loses answers', () => {
     vi.unstubAllGlobals()
   })
 
-  it('does not put back a message the thread shows before its answer is lost', async () => {
+  it('keeps a file note pending until its request receipt arrives', async () => {
     const session = await open()
-    const arrived = vi.fn()
-    const message = session.followMessage(SESSION, text('go on'), { shown: true, arrived })
-    expect(session.ids()).toEqual(['u1', expect.stringMatching(/^sending-/)])
-    expect(arrived).not.toHaveBeenCalled()
-
-    session.patch(2, [{ op: 'entry.add', entry: sentEntry('u2', 'go on', NOW + 1_000) }])
-    expect(session.ids()).toEqual(['u1', 'u2'])
-    expect(arrived.mock.calls).toEqual([[false]])
-
-    expect(message.failed(lost)).toBe(false)
-    expect(arrived).toHaveBeenCalledTimes(1)
-  })
-
-  it('finds a message put back without an answer once the thread is read again', async () => {
-    const session = await open()
-    const arrived = vi.fn()
-    const message = session.followMessage(SESSION, text('go on'), { shown: true, arrived })
-    expect(message.failed(lost)).toBe(true)
-    expect(session.ids()).toEqual(['u1'])
-    expect(session.looksFor()).toBe(true)
-
-    // The same words from before the send are not it.
-    await session.reconnect(snapshot(1, [before]))
-    expect(arrived).not.toHaveBeenCalled()
-
-    await session.reconnect(snapshot(4, [before, sentEntry('u2', 'go on', NOW + 1_000)]))
-    expect(arrived.mock.calls).toEqual([[true]])
-    expect(session.looksFor()).toBe(false)
-  })
-
-  it('finds one that a refresh of the latest page alone leaves out (#1104)', async () => {
-    const session = await open()
-    const arrived = vi.fn()
-    const message = session.followMessage(SESSION, text('go on'), { shown: true, arrived })
-    expect(message.failed(lost)).toBe(true)
-
-    // The session went on for more than a page since.
-    const later = (id: string): ThreadEntry => sentEntry(id, 'something else', NOW + 60_000)
-    hostMock.mockImplementation((method: string, params: unknown) => {
-      if (method === 'sessions.entry') return Promise.resolve(before)
-      if (method !== 'sessions.pageWindow') return Promise.resolve(held)
-      expect(params).toMatchObject({ from: 1, before: 90 })
-      const entries = [sentEntry('u2', 'go on', NOW + 1_000), later('u3')]
-      return Promise.resolve({ entries, older: null, newer: 60 })
+    const { sendFileSelectionNote } = await import('../features/files/file-note-send')
+    const onArrived = vi.fn()
+    const reply = Promise.withResolvers<never>()
+    hostMock.mockReturnValueOnce(reply.promise)
+    const result = sendFileSelectionNote({
+      sessionId: SESSION,
+      path: 'a.ts',
+      passage: { text: 'a', lines: [1, 1] },
+      note: 'go on',
+      optimistic: true,
+      onArrived,
     })
-    await session.reconnect({ ...snapshot(90, [later('u90')]), older: 90 })
-    expect(session.ids()).toEqual(['u1', 'u2', 'u3', 'u90'])
-    expect(arrived.mock.calls).toEqual([[true]])
-    expect(session.looksFor()).toBe(false)
+    const [method, { requestId, content }] = hostMock.mock.lastCall!
+    expect(method).toBe('sessions.queue')
+    expect(requestId).toBeTruthy()
+    session.patch(2, [{ op: 'entry.add', entry: { ...sentEntry('other', '', NOW), content } }])
+    reply.reject(lost)
+    await expect(result).rejects.toBe(lost)
+    expect(hostAtMock).toHaveBeenCalledWith('mac', 'sessions.checkSend', {
+      scope: SESSION,
+      requestId,
+    })
+    expect(onArrived).not.toHaveBeenCalled()
+    hostAtMock.mockResolvedValue({ sent: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(onArrived).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for a receipt even when the patch precedes the lost reply', async () => {
+    const session = await open()
+    const message = session.send()
+    expect(session.ids()).toEqual(['u1', expect.stringMatching(/^sending-/)])
+    session.patch(2, [{ op: 'entry.add', entry: sentEntry('u2', 'go on', NOW + 1_000) }])
+    await message.fail()
+    expect(session.ids()).toEqual(['u1', 'u2'])
+    expect(hostAtMock).toHaveBeenCalledWith('mac', 'sessions.checkSend', {
+      scope: SESSION,
+      requestId: message.requestId,
+    })
+    hostAtMock.mockResolvedValue({ sent: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(message.arrived).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps checking the receipt even when a reconnect shows the same words', async () => {
+    const session = await open()
+    const message = session.send()
+    await message.fail()
+    expect(session.ids()).toEqual(['u1'])
+    await session.reconnect(snapshot(1, [before]))
+    await session.reconnect(snapshot(4, [before, sentEntry('u2', 'go on', NOW + 1_000)]))
+    expect(message.arrived).not.toHaveBeenCalled()
+    hostAtMock.mockResolvedValue({ sent: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(message.arrived).toHaveBeenCalledTimes(1)
+  })
+
+  it('confirms a send outside the latest page without paging through history', async () => {
+    const session = await open()
+    const message = session.send()
+    await message.fail()
+    const later = sentEntry('u90', 'something else', NOW + 60_000)
+    hostMock.mockImplementation((method: string) =>
+      Promise.resolve(method === 'sessions.entry' ? before : held),
+    )
+    await session.reconnect({ ...snapshot(90, [later]), older: 90 })
+    hostAtMock.mockResolvedValue({ sent: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(message.arrived).toHaveBeenCalledTimes(1)
+    expect(hostMock.mock.calls.map(([method]) => method)).not.toContain('sessions.pageWindow')
   })
 
   async function keepPage() {
@@ -174,8 +224,108 @@ describe('messages over a connection that loses answers', () => {
     })
   }
 
+  describe('request receipts and placeholders', () => {
+    const laptop = { id: 'd1', name: 'Laptop' }
+    const queued = { id: 'q1', content: text('go on'), at: NOW, device: laptop }
+
+    it('keeps a draft when an unidentified client sees the phone one second earlier', async () => {
+      const session = await open()
+      const message = session.send()
+      const device = { id: 'd2', name: 'Phone' }
+      const phone = { ...sentEntry('phone', 'go on', NOW - 1_000), device }
+      await session.reconnect(snapshot(2, [before, phone]))
+      await message.fail()
+    })
+
+    it('ignores a message from the same device three minutes earlier', async () => {
+      const session = await open()
+      await identifyLaptop()
+      const message = session.send()
+      await session.reconnect(snapshot(2, [before, sentEntry('prior', 'go on', NOW - 180_000)]))
+      await message.fail()
+    })
+
+    it('does not claim a previous queued message released under a new id', async () => {
+      held = snapshot(1, [before], [queued])
+      const session = await open()
+      await identifyLaptop()
+      const message = session.send(text('go on'), false)
+      await session.reconnect(snapshot(2, [before, sentEntry('released', 'go on', NOW + 1)]))
+      await message.fail()
+    })
+
+    it('does not let two requests share one echo', async () => {
+      const session = await open()
+      const a = session.send()
+      const b = session.send()
+      session.patch(2, [{ op: 'entry.add', entry: sentEntry('real', 'go on', NOW) }])
+      expect(a.requestId).not.toBe(b.requestId)
+      await a.answer()
+      await b.fail()
+      expect(session.ids()).toEqual(['u1', 'real'])
+    })
+
+    it('checks only the unanswered request after an identical send succeeded', async () => {
+      const session = await open()
+      const first = session.send()
+      const second = session.send()
+      await first.answer('q1')
+      hostAtMock.mockImplementation(async (_host, _method, { requestId }) => ({
+        sent: requestId === first.requestId,
+      }))
+      await second.fail()
+      await session.reconnect(snapshot(2, [before], [queued]))
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(hostAtMock).toHaveBeenCalledTimes(2)
+      for (const [, , params] of hostAtMock.mock.calls) {
+        expect(params).toEqual({ scope: SESSION, requestId: second.requestId })
+      }
+      expect(second.arrived).not.toHaveBeenCalled()
+    })
+
+    it('removes the placeholder but keeps the draft when only the queue echoes', async () => {
+      const session = await open()
+      const message = session.send()
+      await session.reconnect(snapshot(2, [before], [queued]))
+      await message.fail()
+      expect(session.ids()).toEqual(['u1'])
+    })
+
+    it('keeps two attachments with distinct ids apart', async () => {
+      const session = await open()
+      const withFile = (id: string): UserContent[] => [
+        {
+          type: 'ref',
+          ref: {
+            kind: 'attachment',
+            attachment: {
+              id,
+              name: 'notes.txt',
+              type: 'file',
+              mimeType: null,
+              uri: null,
+              size: 10,
+              sent: null,
+              thumb: null,
+              blob: null,
+            },
+          },
+        },
+      ]
+      const message = session.send(withFile('a'))
+      session.patch(2, [
+        {
+          op: 'entry.add',
+          entry: { kind: 'user', id: 'other', content: withFile('b'), at: NOW, device: laptop },
+        },
+      ])
+      expect(session.ids()?.at(-1)).toMatch(/^sending-/)
+      await message.fail()
+    })
+  })
+
   it.each(['queue', 'kept page', 'live patch'])(
-    'recognizes a send on a host one second behind via a %s',
+    'requires a receipt on a host one second behind even with a %s',
     async (source) => {
       const hostNow = NOW - 1_000
       held = { ...snapshot(1, [before]), hostNow }
@@ -183,7 +333,7 @@ describe('messages over a connection that loses answers', () => {
       const session = await open()
       if (source !== 'live patch') await identifyLaptop()
       if (source === 'kept page') await keepPage()
-      const message = session.followMessage(SESSION, text('go on'), { shown: source !== 'queue' })
+      const message = session.send(text('go on'), source !== 'queue')
       const ours = sentEntry('ours', 'go on', hostNow)
       if (source === 'queue') {
         const item = {
@@ -198,16 +348,19 @@ describe('messages over a connection that loses answers', () => {
         else await session.reconnect({ ...snapshot(2, [before, ours]), hostNow })
         expect(session.ids()).toEqual(['u1', 'ours'])
       }
-      expect(message.failed(lost)).toBe(false)
+      await message.fail()
+      hostAtMock.mockResolvedValue({ sent: true })
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(message.arrived).toHaveBeenCalledTimes(1)
     },
   )
 
   it.each(['kept', 'ready'])('rejects a recent pre-send echo on a %s page', async (page) => {
     const session = await open()
     if (page === 'kept') await keepPage()
-    const message = session.followMessage(SESSION, text('go on'), { shown: true })
+    const message = session.send()
     await session.reconnect(snapshot(2, [before, sentEntry('phone', 'go on', NOW - 3_000)]))
-    expect(message.failed(lost)).toBe(true)
+    await message.fail()
     expect(session.ids()).toEqual(['u1', 'phone'])
   })
 
@@ -221,19 +374,18 @@ describe('messages over a connection that loses answers', () => {
     }
     held = snapshot(1, [existing, before], [queued])
     const session = await open()
-    const first = session.followMessage(SESSION, text('go on'), { shown: true })
-    const second = session.followMessage(SESSION, text('queued'), { shown: false })
+    const first = session.send()
+    const second = session.send(text('queued'), false)
     // The tail used as the send point was taken back.
     await session.reconnect(snapshot(2, [existing], [queued]))
-    expect(first.failed(lost)).toBe(true)
-    expect(second.failed(lost)).toBe(true)
+    await first.fail()
+    await second.fail()
   })
 
-  it('ignores another device until this computer sends the same words', async () => {
+  it('ignores both devices until the host confirms this request', async () => {
     const session = await open()
     await identifyLaptop()
-    const arrived = vi.fn()
-    const message = session.followMessage(SESSION, text('go on'), { shown: true, arrived })
+    const message = session.send()
     const device = { id: 'd2', name: 'Phone' }
     const phone = { ...sentEntry('other', 'go on', NOW - 1_000), device }
     session.patch(2, [{ op: 'entry.add', entry: phone }])
@@ -241,35 +393,35 @@ describe('messages over a connection that loses answers', () => {
     await session.reconnect(
       snapshot(3, [before, phone], [{ id: 'q2', content: text('go on'), at: NOW, device }]),
     )
-    expect(message.failed(lost)).toBe(true)
-    expect(arrived).not.toHaveBeenCalled()
+    await message.fail()
+    expect(message.arrived).not.toHaveBeenCalled()
     await session.reconnect(snapshot(4, [before, phone, sentEntry('ours', 'go on', NOW + 2)]))
-    expect(arrived.mock.calls).toEqual([[true]])
+    expect(message.arrived).not.toHaveBeenCalled()
+    hostAtMock.mockResolvedValue({ sent: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(message.arrived).toHaveBeenCalledTimes(1)
   })
 
   it('does not mistake an old kept-page message for a send after the page', async () => {
     const session = await open()
     const threads = await import('./threads')
-    const arrived = vi.fn()
     threads.useThreadsStore.setState(({ replicas }) => ({
       replicas: {
         ...replicas,
         [SESSION]: { ...replicas[SESSION]!, kept: true, status: 'loading' },
       },
     }))
-    const message = session.followMessage(SESSION, text('go on'), { shown: true, arrived })
+    const message = session.send()
 
     await session.reconnect(snapshot(2, [before, sentEntry('old-phone', 'go on', NOW - 60_000)]))
 
-    expect(message.failed(lost)).toBe(true)
-    expect(session.looksFor()).toBe(true)
-    expect(arrived).not.toHaveBeenCalled()
+    await message.fail()
+    expect(message.arrived).not.toHaveBeenCalled()
   })
 
   it('does not treat an old message as a send when the kept page was empty', async () => {
     const session = await open()
     const threads = await import('./threads')
-    const arrived = vi.fn()
     threads.useThreadsStore.setState(({ replicas }) => ({
       replicas: {
         ...replicas,
@@ -281,20 +433,18 @@ describe('messages over a connection that loses answers', () => {
         },
       },
     }))
-    const message = session.followMessage(SESSION, text('go on'), { shown: true, arrived })
+    const message = session.send()
 
     await session.reconnect(snapshot(2, [sentEntry('old-phone', 'go on', NOW - 60_000)]))
 
-    expect(message.failed(lost)).toBe(true)
-    expect(session.looksFor()).toBe(true)
-    expect(arrived).not.toHaveBeenCalled()
+    await message.fail()
+    expect(message.arrived).not.toHaveBeenCalled()
   })
 
-  it('finds a message that waits in the queue', async () => {
+  it('waits for a receipt even if the message appears in the queue', async () => {
     const session = await open()
-    const arrived = vi.fn()
-    const message = session.followMessage(SESSION, text('then this'), { shown: false, arrived })
-    expect(message.failed(lost)).toBe(true)
+    const message = session.send(text('then this'), false)
+    await message.fail()
 
     const item = {
       id: 'q1',
@@ -303,30 +453,35 @@ describe('messages over a connection that loses answers', () => {
       device: { id: 'd1', name: 'Mac' },
     }
     await session.reconnect(snapshot(2, [before], [item]))
-    expect(arrived.mock.calls).toEqual([[true]])
+    expect(message.arrived).not.toHaveBeenCalled()
+    hostAtMock.mockResolvedValue({ sent: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(message.arrived).toHaveBeenCalledTimes(1)
   })
 
-  it('stops looking once the draft goes again', async () => {
+  it('retries the same request until answered and then gives a new send its own id', async () => {
     const session = await open()
-    const first = vi.fn()
-    session.followMessage(SESSION, text('go on'), { shown: true, arrived: first }).failed(lost)
-    const second = vi.fn()
-    session.followMessage(SESSION, text('go on'), { shown: true, arrived: second })
-
-    session.patch(2, [{ op: 'entry.add', entry: sentEntry('u2', 'go on', NOW + 1_000) }])
-    expect(first).not.toHaveBeenCalled()
-    expect(second.mock.calls).toEqual([[false]])
+    const first = session.send()
+    await first.fail()
+    const retry = session.send()
+    expect(retry.requestId).toBe(first.requestId)
+    await retry.answer('queued')
+    const next = session.send()
+    expect(next.requestId).not.toBe(first.requestId)
+    await next.fail()
+    hostAtMock.mockResolvedValue({ sent: true })
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(first.arrived).not.toHaveBeenCalled()
+    expect(next.arrived).toHaveBeenCalledTimes(1)
   })
 
-  it('puts back a message the host refused', async () => {
+  it('puts back a message the host refused without checking for a receipt', async () => {
     const session = await open()
-    const arrived = vi.fn()
-    const message = session.followMessage(SESSION, text('go on'), { shown: true, arrived })
-    expect(message.failed(busy)).toBe(true)
+    const message = session.send()
+    await message.fail(busy)
     expect(session.ids()).toEqual(['u1'])
-    expect(session.looksFor()).toBe(false)
-
     session.patch(2, [{ op: 'entry.add', entry: sentEntry('u2', 'go on', NOW + 1_000) }])
-    expect(arrived).not.toHaveBeenCalled()
+    expect(hostAtMock).not.toHaveBeenCalled()
+    expect(message.arrived).not.toHaveBeenCalled()
   })
 })
