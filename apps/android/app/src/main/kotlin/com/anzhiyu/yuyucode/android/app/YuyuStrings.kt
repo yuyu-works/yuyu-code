@@ -1328,7 +1328,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(28720).apply {
+        HashMap<String, String>(28724).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -14245,6 +14245,7 @@ object YuyuStrings {
         m["This self-hosted relay is already saved on this device."] = "该自建中继已保存在本机。"
         m["This self-hosted relay was already removed on %@."] = "该自建中继已在 %@ 上被移除。"
         m["this server"] = "此服务器"
+        m["This server doesn’t support leaving a team from your phone yet. Leave from your computer, or ask an admin to update the server."] = "这台服务器还不支持在手机上退出团队。请在电脑上退出，或请管理员更新服务器。"
         m["This server exposes no tools."] = "此服务器未暴露任何工具。"
         m["This server is gone"] = "这台服务器已不在了"
         m["This server is no longer in Kettu."] = "这个服务器已经不在鱼鱼 Code 里了。"
@@ -14290,10 +14291,10 @@ object YuyuStrings {
         m["This theme listing is no longer available."] = "该主题条目已不可用。"
         m["This theme needs a newer version of Kettu."] = "此主题需要更新版本的鱼鱼 Code。"
         m["This theme package contains a disallowed file or path."] = "此主题包包含不允许的文件或路径。"
-        m["This theme package contains an invalid or unsafe asset."] = "此主题包包含无效或不安全的资源文件。"
     }
 
     private fun fillChunk51(m: MutableMap<String, String>) {
+        m["This theme package contains an invalid or unsafe asset."] = "此主题包包含无效或不安全的资源文件。"
         m["This theme package contains an unsupported or invalid font file."] = "此主题包包含不支持或无效的字体文件。"
         m["This theme package exceeds the size limit."] = "此主题包超出大小限制。"
         m["This theme package includes custom CSS for desktop Kettu. Android ignores custom CSS and applies all supported tokens and assets."] = "此主题包包含适用于桌面端鱼鱼 Code 的自定义 CSS。Android 端会忽略自定义 CSS，仅应用所有受支持的配色、字体与资源。"
@@ -14543,10 +14544,10 @@ object YuyuStrings {
         m["Turn off this relay?"] = "关闭此中继？"
         m["Turn off your own relay?"] = "关闭自建中继？"
         m["Turn on"] = "打开"
-        m["Turn on %@"] = "开启 %@"
     }
 
     private fun fillChunk52(m: MutableMap<String, String>) {
+        m["Turn on %@"] = "开启 %@"
         m["Turn on a relay on %@ to let devices find it."] = "请在 %@ 上开启任一中继以允许设备发现它。"
         m["Turn on a relay to let devices find %@."] = "请先开启中继，让设备能够发现 %@。"
         m["Turn on Cloud sync on %@ first."] = "请先在 %@ 上开启云同步。"
@@ -14796,10 +14797,10 @@ object YuyuStrings {
         m["Update iOS to enable touch input"] = "升级 iOS 以启用触控输入"
         m["Update Kettu on %@"] = "请更新 %@ 上的鱼鱼 Code"
         m["Update Kettu on %@ to browse newer themes from the catalog."] = "请先更新 %@ 上的鱼鱼 Code，再浏览新版目录主题。"
-        m["Update Kettu on %@ to control terminal sync per server."] = "请更新 %@ 上的鱼鱼 Code 以按服务器控制终端同步。"
     }
 
     private fun fillChunk53(m: MutableMap<String, String>) {
+        m["Update Kettu on %@ to control terminal sync per server."] = "请更新 %@ 上的鱼鱼 Code 以按服务器控制终端同步。"
         m["Update Kettu on %@ to get notifications from it."] = "在 %@ 上更新鱼鱼 Code 才能收到它的通知。"
         m["Update Kettu on %@ to look at one model or project."] = "更新 %@ 上的鱼鱼 Code 后，才能只看一个模型或项目。"
         m["Update Kettu on %@ to pair with this %@."] = "更新 %1\$@ 上的鱼鱼 Code 后，才能和这台 %2\$@ 配对。"
@@ -15049,10 +15050,10 @@ object YuyuStrings {
         m["Verify and trust the fingerprint of %1\$@ in Settings › SSH servers on %2\$@ before agents can connect."] = "请先在 %2\$@ 的「设置 › SSH 服务器」中测试并信任 %1\$@ 的主机指纹，智能体才能发起连接。"
         m["Verify encryption key transfer"] = "验证加密密钥传输"
         m["Verify host key"] = "验证主机密钥"
-        m["Verify host keys"] = "验证主机密钥"
     }
 
     private fun fillChunk54(m: MutableMap<String, String>) {
+        m["Verify host keys"] = "验证主机密钥"
         m["Verify new host key"] = "验证新主机公钥"
         m["Verify sync key transfer"] = "核对同步密钥转交"
         m["Verify the actual address below before testing or creating."] = "请核对下方实际地址，确认无误后再测试或创建。"
@@ -15302,10 +15303,10 @@ object YuyuStrings {
         m["Webhook disabled"] = "Webhook 已停用"
         m["Webhook name"] = "Webhook 名称"
         m["Webhook name (e.g. GitHub CI)"] = "Webhook 名称（如 GitHub CI）"
-        m["Webhook not found"] = "未找到该 Webhook"
     }
 
     private fun fillChunk55(m: MutableMap<String, String>) {
+        m["Webhook not found"] = "未找到该 Webhook"
         m["Webhook secret"] = "Webhook 密钥"
         m["Webhook token"] = "Webhook Token"
         m["Webhook URL ready"] = "Webhook URL 已就绪"
@@ -15555,10 +15556,10 @@ object YuyuStrings {
         m["Without a screen, run kettu pair there."] = "没有屏幕时，在那里运行 yuyu pair。"
         m["Without an account there are no notifications; you see what needs you when you open Kettu."] = "不登录账号就没有通知，打开鱼鱼 Code 时才看得到需要你处理的事。"
         m["Without an account there are no push notifications; you see what needs you when you open Kettu."] = "不登录账号时无法收到推送通知，打开鱼鱼 Code 后可查看待处理事项。"
-        m["Without an account this %@ reaches your computers on your own network or VPN only, and gets no notifications."] = "没有账号时，这台 %@ 只能通过你自己的网络或 VPN 连到你的电脑，也收不到通知。"
     }
 
     private fun fillChunk56(m: MutableMap<String, String>) {
+        m["Without an account this %@ reaches your computers on your own network or VPN only, and gets no notifications."] = "没有账号时，这台 %@ 只能通过你自己的网络或 VPN 连到你的电脑，也收不到通知。"
         m["Without an account this %@ uses your computers' own relays or your own network, and gets no notifications."] = "没有账号时，这台 %@ 通过电脑自己的中继或你自己的网络连接，也收不到通知。"
         m["Without Enter, for you to check and press it"] = "不按回车，你看过再按"
         m["Work"] = "工作"
@@ -15808,10 +15809,10 @@ object YuyuStrings {
         m["Your agents automatically load %@ whenever your request matches what it helps with, keeping sessions fast when you don't need it."] = "当你的需求用得上 %@ 时，智能体会自动载入它；用不上时不影响会话速度。"
         m["Your agents automatically load %@ whenever your request matches what it helps with."] = "当你的需求用得上 %@ 时，智能体会自动载入它。"
         m["Your agents run on your Mac, Windows or Linux computer. Install Kettu there and it shows up here."] = "你的智能体跑在你的 Mac、Windows 或 Linux 电脑上。在那里装上鱼鱼 Code，它就会出现在这里。"
-        m["Your agents run on your Mac, Windows or Linux computer. Install Kettu there, then scan the code it shows."] = "你的智能体跑在你的 Mac、Windows 或 Linux 电脑上。在那里装上鱼鱼 Code，然后扫描它出示的码。"
     }
 
     private fun fillChunk57(m: MutableMap<String, String>) {
+        m["Your agents run on your Mac, Windows or Linux computer. Install Kettu there, then scan the code it shows."] = "你的智能体跑在你的 Mac、Windows 或 Linux 电脑上。在那里装上鱼鱼 Code，然后扫描它出示的码。"
         m["Your answer"] = "你的回答"
         m["Your answer could not be saved: %@"] = "没能保存你的选择：%@"
         m["Your answer may have arrived"] = "你的回答可能已经送到"
@@ -15897,6 +15898,7 @@ object YuyuStrings {
         m["Your reply may have arrived"] = "你的回复可能已经送到"
         m["Your reply wasn't sent"] = "你的回复没有发出去"
         m["Your review"] = "等你审阅"
+        m["Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept, but you may lose access to it in the app. To review or deliver your work first, cancel and use your computer."] = "你在这里运行的任务会停止。电脑上的代码和未交付的改动都会保留，但退出后可能无法再从应用里找到它们。要先检查或交付，请取消退出，去电脑上处理。"
         m["your saved relays"] = "已保存的自建中继"
         m["Your servers"] = "你的服务器"
         m["Your sessions come back"] = "你的会话会回来"

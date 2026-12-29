@@ -153,7 +153,7 @@ internal fun rememberLeaveButton(
                             },
                         ),
                     )
-                    add(t("Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept. You may lose access to it in the app."))
+                    add(YuyuStrings.t("Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept, but you may lose access to it in the app. To review or deliver your work first, cancel and use your computer."))
                     if (project == null) add(result.projectList(view))
                 }.joinToString("\n\n"),
                 confirm = StepAction(t("Leave and keep code"), isBusy = busy, isEnabled = !busy) { confirm(result) },
@@ -210,6 +210,9 @@ private fun TeamLeave.Blocked.message(wholeTeam: Boolean): String {
     val t = YuyuTeamStrings::t
     if (wholeTeam) {
         when {
+            previewUnsupported -> return YuyuStrings.t(
+                "This server doesn’t support leaving a team from your phone yet. Leave from your computer, or ask an admin to update the server.",
+            )
             scopeUnavailable -> return YuyuStrings.t("The server can’t verify which projects you’d leave. You’re still in the team.")
             reason == TeamTrouble.CHANGED -> return YuyuStrings.t(
                 "Membership changed or the preview expired. Tap Leave team to review the projects again.",

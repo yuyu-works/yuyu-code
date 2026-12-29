@@ -568,9 +568,9 @@ class TeamDirectory internal constructor(
             }
             try {
                 if (confirmation == null) {
-                    val checked = api.previewLeave(team)
-                    teamPreview = checked
-                    session.leaveConfirmation = checked
+                    val checked = api.checkTeamLeave(team)
+                    teamPreview = checked as? TeamLeave.Confirmation
+                    session.leaveConfirmation = teamPreview
                     answer = checked
                     return@act null
                 }

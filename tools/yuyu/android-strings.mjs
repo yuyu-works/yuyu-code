@@ -1523,6 +1523,14 @@ function brandTable(source) {
       '语音输入已中断，识别到的文字没有保留。',
     ],
     [
+      'This server doesn’t support leaving a team from your phone yet. Leave from your computer, or ask an admin to update the server.',
+      '这台服务器还不支持在手机上退出团队。请在电脑上退出，或请管理员更新服务器。',
+    ],
+    [
+      'Your running tasks here will stop. Code on your computers, including undelivered changes, will be kept, but you may lose access to it in the app. To review or deliver your work first, cancel and use your computer.',
+      '你在这里运行的任务会停止。电脑上的代码和未交付的改动都会保留，但退出后可能无法再从应用里找到它们。要先检查或交付，请取消退出，去电脑上处理。',
+    ],
+    [
       'Your company’s settings don’t allow cloud speech recognition.',
       '公司的设置不允许使用云端语音识别。',
     ],

@@ -33,6 +33,7 @@ sealed interface TeamLeave {
         val projects: List<String> = emptyList(),
         /** The server stopped just this exit, not all actions on the team. */
         val scopeUnavailable: Boolean = false,
+        val previewUnsupported: Boolean = false,
     ) : TeamLeave
 
     data class Left(val cleanupPending: Boolean) : TeamLeave
@@ -83,6 +84,26 @@ internal class LeaveScope(
 
     private companion object {
         const val LIFETIME_MS = 5 * 60_000L
+    }
+}
+
+/** A missing preview might also mean the membership ended. Never use the cached team list here. */
+internal suspend fun TeamApi.checkTeamLeave(team: String): TeamLeave {
+    val login = currentLogin ?: throw TeamCallException.SignInNeeded()
+    try {
+        return previewLeave(team)
+    } catch (missing: TeamCallException.Unreachable) {
+        if (missing.status != 404) throw missing
+        if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
+        val row = try {
+            teams().singleOrNull { it.id == team }
+        } catch (e: TeamCallException) {
+            if (e.isEnough || e is TeamCallException.SignInNeeded) throw e
+            throw missing
+        }
+        if (!isCurrent(login)) throw TeamTroubleException(TeamTrouble.CHANGED)
+        if (row == null || row.isRestoring || row.role !in setOf("owner", "admin", "member")) throw missing
+        return TeamLeave.Blocked(TeamTrouble.FAILED, previewUnsupported = true)
     }
 }
 

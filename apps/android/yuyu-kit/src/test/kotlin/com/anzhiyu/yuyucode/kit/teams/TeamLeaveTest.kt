@@ -353,13 +353,47 @@ class TeamLeaveTest {
             world.asked.clear()
             world.instead = { path -> if (path == failed) TeamWorld.refusal(status, "not_found") else null }
             val result = if (failed == previewPath) app.checkLeave(team.id) else app.confirmLeave(preview())
-            assertEquals(TeamLeave.Blocked(TeamTrouble.UNREACHABLE), result)
-            assertEquals(if (failed == previewPath) listOf(previewPath) else listOf(previewPath, confirmPath), world.asked)
+            if (failed == previewPath && status == 404) {
+                assertEquals(listOf(previewPath, "/teams"), world.asked)
+                assertEquals(TeamLeave.Blocked(TeamTrouble.FAILED, previewUnsupported = true), result)
+            } else {
+                assertEquals(TeamLeave.Blocked(TeamTrouble.UNREACHABLE), result)
+                assertEquals(if (failed == previewPath) listOf(previewPath) else listOf(previewPath, confirmPath), world.asked)
+            }
             assertArrayEquals(before, phone.keys(team)!!.encoded())
             app.refresh()
             assertEquals(TeamStanding.APPROVED, view.standing)
             assertArrayEquals(before, phone.keys(team)!!.encoded())
             assertFalse(world.asked.any { it.endsWith("/leave") })
+        }
+    }
+
+    @Test
+    fun `a missing preview cannot rely on cached membership or a different login`() = runTest {
+        join()
+        app.refresh()
+        val before = phone.keys(team)!!.encoded()
+        val unavailable = TeamLeave.Blocked(TeamTrouble.UNREACHABLE)
+        for (reply in listOf("offline", "absent", "restoring", "another login")) {
+            world.asked.clear()
+            world.instead = { path ->
+                when (path) {
+                    previewPath -> TeamWorld.foreign(404)
+                    "/teams" -> when (reply) {
+                        "offline" -> TeamWorld.foreign(503)
+                        "absent" -> TeamWorld.answer { putJsonArray("teams") {} }
+                        "restoring" -> null.also { team.isRestoring = true }
+                        else -> null.also { phone.signIn.session = YuyuAccount.Session(1) }
+                    }
+                    else -> error("Unexpected leave request")
+                }
+            }
+            val result = app.checkLeave(team.id)
+            team.isRestoring = false
+            assertEquals(listOf(previewPath, "/teams"), world.asked)
+            assertEquals(if (reply == "another login") changed else unavailable, result)
+            assertArrayEquals(before, phone.keys(team)!!.encoded())
+            assertEquals(TeamStanding.APPROVED, view.standing)
         }
     }
 
