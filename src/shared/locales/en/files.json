@@ -372,7 +372,7 @@
     "removeChip": "Remove {{label}}",
     "contextLimit": "Reached the maximum number of quoted selections.",
     "selectionToolbarLabel": "Selection actions",
-    "askAgent": "Ask Agent",
+    "askAgent": "Ask agent",
     "quoteToChat": "Quote to chat"
   },
   "changes": {
