@@ -39,6 +39,7 @@ import {
   formatStashedPromptPreview,
   type StashedPrompt,
 } from '@renderer/stores/prompt-stash'
+import { browserAnnotationLabel } from './browser-annotations'
 import { setStashPreview } from './stash-preview'
 import { undoStashRemoval, useStashUndoStore, type StashUndo } from './stash-undo'
 import { useBoxText, type StashDraft } from './use-prompt-box'
@@ -559,12 +560,20 @@ function StashRow({
   const { t } = useTranslation('composer')
   const text = formatStashedPromptPreview(entry)
   const held = heldParts(entry, t).join(' · ')
+  const names = [
+    ...entry.attachments.map(({ attachment }) => attachment.name),
+    ...entry.artifacts.map((artifact) => artifact.title),
+    ...entry.browserAnnotations.map(browserAnnotationLabel),
+  ].join(' · ')
+  const details = names ? `${names} · ${held}` : held
   return (
     <div className="ks-stash-row" role="listitem" onFocus={onFocus} onBlur={onBlur}>
       <button
         type="button"
         className="ks-stash-row__main"
         tabIndex={tabIndex}
+        title={names || undefined}
+        aria-label={text && names ? `${text} · ${names}` : undefined}
         aria-disabled={disabled || undefined}
         data-fallback={text ? undefined : ''}
         onClick={() => {
@@ -572,12 +581,12 @@ function StashRow({
         }}
       >
         <span className="ks-stash-row__text" dir="auto">
-          {text || held}
+          {text || details}
         </span>
       </button>
       <span className="ks-stash-row__end">
         {text && held && (
-          <span className="ks-stash-row__held" role="img" aria-label={held} title={held}>
+          <span className="ks-stash-row__held" role="img" aria-label={held} title={details}>
             <Glyph icon={Attachment01Icon} size={13} />
             {heldCount(entry)}
           </span>
