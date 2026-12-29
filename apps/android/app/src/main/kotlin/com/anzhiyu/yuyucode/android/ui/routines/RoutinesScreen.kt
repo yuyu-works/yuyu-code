@@ -763,7 +763,7 @@ fun RoutinesTabScreen(
                                 text = tr(
                                     isZh,
                                     "Connect a Mac, Linux, or Windows computer to schedule automated agent routines.",
-                                    "配对连接你的 Mac、Linux 或 Windows 电脑，即可让 Agent 按计划自动执行任务。",
+                                    "配对连接你的 Mac、Linux 或 Windows 电脑，即可让智能体按计划自动执行任务。",
                                 ),
                                 style = YuyuType.facts,
                                 color = colors.ink3,
@@ -1517,7 +1517,7 @@ private fun RoutinesEmptyState(
                     YuyuIconView(YuyuIcon.Routines, size = 24.dp, tint = colors.ink2)
                 }
                 Text(
-                    text = tr(isZh, "Automate recurring agent work", "让 Agent 按计划自动工作"),
+                    text = tr(isZh, "Automate recurring agent work", "让智能体按计划自动工作"),
                     style = YuyuType.navTitle,
                     color = colors.ink,
                 )
@@ -2019,7 +2019,7 @@ fun RoutineDetailScreen(
                                             text = when (activeRun.status) {
                                                 RunStatus.Waiting -> YuyuStrings.t("Waiting for you · Timer still running")
                                                 RunStatus.Queued -> tr(isZh, "Run queued", "运行排队中")
-                                                RunStatus.Starting -> tr(isZh, "Starting agent…", "正在启动 Agent…")
+                                                RunStatus.Starting -> tr(isZh, "Starting agent…", "正在启动智能体…")
                                                 else -> tr(isZh, "Running right now", "正在运行中")
                                             },
                                             style = YuyuType.rowTitle,
@@ -2145,7 +2145,7 @@ fun RoutineDetailScreen(
                                     placeholder = tr(
                                         isZh,
                                         "Describe what the agent should check or do on each run…",
-                                        "清晰描述每次运行时 Agent 要检查或执行什么任务…",
+                                        "清晰描述每次运行时智能体要检查或执行什么任务…",
                                     ),
                                     singleLine = false,
                                     minHeightDp = 96,
@@ -2209,7 +2209,7 @@ fun RoutineDetailScreen(
                                 // Agent 行
                                 val agentObj = hState.agents.firstOrNull { it.id == editAgentId }
                                 PickerRow(
-                                    label = tr(isZh, "Agent", "执行 Agent"),
+                                    label = tr(isZh, "Agent", "执行智能体"),
                                     value = agentObj?.name ?: editAgentId,
                                     leading = { AgentMark(editAgentId, size = 20.dp) },
                                     onClick = { showAgentPicker = true },
@@ -3045,7 +3045,7 @@ fun NewRoutineScreen(
 
                     val agentLabel = hState?.agents?.firstOrNull { it.id == agentId }?.name ?: agentId
                     PickerRow(
-                        label = tr(isZh, "Agent", "执行 Agent"),
+                        label = tr(isZh, "Agent", "执行智能体"),
                         value = agentLabel,
                         leading = { AgentMark(agentId, size = 20.dp) },
                         onClick = { showAgentPicker = true },
@@ -3153,7 +3153,7 @@ fun NewRoutineScreen(
                         placeholder = tr(
                             isZh,
                             "What should the agent do each time this routine runs?",
-                            "输入每次定时触发时要交给 Agent 的详细指令…",
+                            "输入每次定时触发时要交给智能体的详细指令…",
                         ),
                         singleLine = false,
                         minHeightDp = 110,
@@ -4074,7 +4074,7 @@ internal fun AgentPickerSheet(
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = tr(isZh, "Select agent", "选择执行 Agent"),
+                text = tr(isZh, "Select agent", "选择执行智能体"),
                 style = YuyuType.navTitle,
                 color = colors.ink,
                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),

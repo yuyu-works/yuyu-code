@@ -271,7 +271,7 @@ const HARMONY_RELEASES: ReleaseNoteEntry[] = [
     ],
     itemsZh: [
       '新增远端文件下载、电脑文件浏览、端口隧道与同步设置。',
-      '升级 Bots 体验，支持新版导航、Webhook 多种认证方式、MCP 工具授权与 Bot 工作审批。',
+      '升级 Bot 体验，支持新版导航、Webhook 多种认证方式、MCP 工具授权与 Bot 工作审批。',
       '市场新增按服务终端开关、浏览器 OAuth 登录并优化空间切换动效，同时加固了断连处理。',
     ],
   },
@@ -315,7 +315,7 @@ const HARMONY_RELEASES: ReleaseNoteEntry[] = [
     itemsZh: [
       '全面重设计市场：全新「发现」与「已安装」双空间、统一详情页、OAuth/Bundle/插件安装流、创作者主页与三步发布向导。',
       '新增总览收件箱，支持就地处理授权、提问与计划、批量审批、「它刚才说」上下文及破坏性授权样式。',
-      '跨会话与鱼鱼 Code 输入卡片统一靠右对齐，新增显示 Bots 开关、用量页直达智能体详情与免账号自建中继发现。',
+      '跨会话与鱼鱼 Code 输入卡片统一靠右对齐，新增显示 Bot 开关、用量页直达智能体详情与免账号自建中继发现。',
       '修复跨区官方裸 IP 中继元数据识别、中继区域弹层滚动与大附件 UTF-8 解码问题。',
     ],
   },
@@ -341,7 +341,7 @@ const HARMONY_RELEASES: ReleaseNoteEntry[] = [
       'Added offline KaTeX inline math, GitHub Alerts, inline SVG rendering, unified app version display, and sign-out fixes.',
     ],
     itemsZh: [
-      '新增 Bots 中心，提供 12 款几何小怪动态头像、默认无限制限额与托管 SSH 卡片。',
+      '新增 Bot 中心，提供 12 款几何小怪动态头像、默认无限制限额与托管 SSH 卡片。',
       '新增三空间市场、电脑管理套件、Git 与文件写操作、VT100 终端与可交互产物视图。',
       '首页支持按电脑分组项目、自定义拖拽排序，以及项目列表与展开树双模式切换。',
       '支持离线 KaTeX 行内公式、GitHub 提示块与行内 SVG 渲染，并修复应用版本号展示与退出登录确认。',
@@ -371,7 +371,7 @@ const HARMONY_RELEASES: ReleaseNoteEntry[] = [
       'Dual-relay route preference and same-account host discovery approval.',
     ],
     itemsZh: [
-      '支持鱼鱼 Code Bots 多对话总览、外部消息渠道配对与工作区文件查看。',
+      '支持鱼鱼 Code Bot 多对话总览、外部消息渠道配对与工作区文件查看。',
       '支持官方/自建双中继偏好设置与同账号设备连接审批。',
     ],
   },
