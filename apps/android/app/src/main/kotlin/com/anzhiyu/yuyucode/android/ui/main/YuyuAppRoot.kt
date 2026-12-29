@@ -245,13 +245,6 @@ fun YuyuAppRoot(
     val colors = Palette.colors
 
     TrackOverviewAbsence(app)
-    val online = ui.hosts.mapNotNull { host ->
-        val state by host.state.collectSliceAsState { it.linkVisual to it.connectionEpoch }
-        if (state.first == com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual.Online) host to state.second else null
-    }
-    LaunchedEffect(ui.activeInstance.key, online) {
-        app.agentInbox.loadAll(online.map { it.first })
-    }
     val backStacks = rememberSaveable(saver = BackStacksSaver) { emptyBackStacks() }
 
     // Clear host-scoped routes whenever the active server instance switches so no screen from the

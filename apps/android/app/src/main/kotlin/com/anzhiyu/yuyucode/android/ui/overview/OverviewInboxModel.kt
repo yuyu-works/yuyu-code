@@ -652,7 +652,7 @@ internal data class OverviewLiveJob(
 internal fun runningLiveJobs(jobs: List<OverviewLiveJob>): List<OverviewLiveJob> =
     jobs.filter { it.state == OverviewLiveJobState.Running }
 
-/** Projects all currently running / waiting / paused jobs across scoped hosts for Panorama & queue footer. */
+/** Collects active jobs across the selected computers, including remote Bot sessions. */
 internal fun buildOverviewLiveJobs(
     scopedHosts: List<Pair<HostModel, HostUiState>>,
     routinesByHost: Map<String, List<Routine>>,
