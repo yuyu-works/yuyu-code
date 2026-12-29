@@ -812,6 +812,14 @@ describe('the tokens the remote host holds', () => {
       ['first', 'relay-1'],
       ['next', 'relay-2'],
     ])
+    await vi.advanceTimersByTimeAsync(100)
+    t.token.unauthorized('relay-2')
+    await vi.advanceTimersByTimeAsync(59_999 - 100)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.sent).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    expect(t.sent.slice(2)).toEqual([['access-1', 'relay-3']])
     t.token.stop()
   })
 

@@ -308,18 +308,20 @@ export class RelayToken {
       let failed = false
       if (epoch !== this.epoch) return
       if (access && this.options.exchange) {
+        const cached = this.relay
         const existingFresh =
           !renew &&
           // yuyu: retry a rate-limited node renewal even if the main token is still fresh.
           this.rateLimitedUntil === 0 &&
-          this.relay !== null &&
-          !rejected(this.relay.token) &&
-          relayRemaining(this.relay, this.now()) > RELAY_TOKEN_RENEW_MS
-        if (existingFresh) {
-          relay = this.relay
+          cached !== null &&
+          relayRemaining(cached, this.now()) > RELAY_TOKEN_RENEW_MS
+        if (existingFresh && !rejected(cached.token)) {
+          relay = cached
         } else if (performance.now() < this.rateLimitedUntil) {
           failed = true
         } else {
+          // A refusal during the access read just turned ordinary reuse into a forced exchange.
+          if (existingFresh && refused === undefined) this.lastUnauthorizedAt = performance.now()
           try {
             const fetched = await this.options.exchange(access.token)
             if (epoch !== this.epoch) return
