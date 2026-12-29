@@ -17,7 +17,7 @@ import { returnedFile, sessionsFile } from '../storage'
 import { inThreadWorker } from '../testing/thread-worker'
 import { ThreadStore } from '../threads/store'
 import type { SessionEvents } from './deps'
-import { idleCompactPlan } from './idle-compact'
+import { idleCompactPlan, resolveIdleCompactPolicy } from './idle-compact'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -302,6 +302,15 @@ describe('when an idle session is due for a compaction', () => {
       due: 1_000 + 4 * MINUTE,
       expiresAt: 1_000 + 5 * MINUTE,
     })
+  })
+
+  it('keeps short caches on for an old idle compact choice from a previous desktop', () => {
+    const plan = (settings: Parameters<typeof resolveIdleCompactPolicy>[0]) =>
+      idleCompactPlan('claude-code', usage(100_000, 5 * MINUTE), resolveIdleCompactPolicy(settings))
+    expect(plan({ compact: true })).toEqual({ due: 241_000, expiresAt: 301_000 })
+    expect(plan({ compact: true, compactShortCache: false })).toBeNull()
+    expect(plan({ compact: false })).toBeNull()
+    expect(plan(undefined)).toBeNull()
   })
 
   it('respects configured minPercent and leadMinutes thresholds', () => {

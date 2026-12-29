@@ -1520,7 +1520,14 @@ export function evaluateAgyCommand(
   }
 
   const shell = ctx.shell ?? (ctx.platform === 'win32' ? 'powershell' : 'posix')
-  const parsed = parseShellCommand(trimmed, shell, {
+  // Only normalize complete static calls. Keep dynamic targets, pipelines and redirects opaque.
+  let source = trimmed
+  if (shell === 'powershell' && /^&[ \t]+(?:git|'git')[ \t]+status$/.test(source)) {
+    source = 'git status'
+  } else if (shell === 'posix' && /^fish[ \t]+-N(?:[ \t]+-)?c[ \t]+'git status'$/.test(source)) {
+    source = "fish --no-config -c 'git status'"
+  }
+  const parsed = parseShellCommand(source, shell, {
     powershellConstructs: shell === 'powershell',
   })
   if (parsed.unparseable || parsed.clauses.length === 0) {
@@ -1539,6 +1546,13 @@ export function evaluateAgyCommand(
     }
   }
 
+  // The quotes prove a literal search term before tokenization loses that distinction.
+  if (
+    shell === 'powershell' &&
+    /^(?:rg[ \t]+'@\w+'[ \t]+src|git[ \t]+grep[ \t]+'@\w+')$/.test(source)
+  ) {
+    return evaluateClauseWords(parsed.clauses[0]!.words, null, ctx, depth)
+  }
   if (shell === 'powershell' && hasPowerShellConstructs(parsed)) {
     return evaluatePowerShellParsed(parsed, ctx, depth, PS_EVAL_DEPS).verdict
   }

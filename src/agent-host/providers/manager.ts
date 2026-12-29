@@ -519,6 +519,18 @@ export class AgentProviderManager {
     return this.port.getProvider(providerId).catch(() => null)
   }
 
+  /** Unlike a display lookup, a failed read must never clear a session's binding. */
+  async isProviderMissing(providerId: string): Promise<boolean> {
+    const port = this.port
+    try {
+      if (!port.listComplete) return false
+      const provider = await port.getProvider(providerId)
+      return provider === null && port === this.port && port.listComplete
+    } catch {
+      return false
+    }
+  }
+
   private isAddedCodexAgent(agentId: AgentId): boolean {
     return (
       agentId !== 'codex' &&

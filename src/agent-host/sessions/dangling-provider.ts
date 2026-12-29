@@ -11,7 +11,7 @@ import { RECOVERED_CARRY_ID } from './fork'
 import type { Live } from './live'
 
 export interface DanglingProviderHost {
-  agentProviders: Pick<AgentProviderManager, 'getConfig' | 'getProvider'> | undefined
+  agentProviders: Pick<AgentProviderManager, 'getConfig'> | undefined
   isCurrent(live: Live): boolean
   letGo(live: Live): Promise<void>
   isCodexExplicitOfficialAllowed(agentId: AgentId): boolean
@@ -26,13 +26,13 @@ export interface DanglingProviderHost {
  * provider store. Returns `false` when no provider is bound or when lookup is unavailable.
  */
 export async function isDanglingProvider(
-  agentProviders: Pick<AgentProviderManager, 'getProvider'> | undefined,
+  agentProviders: Pick<AgentProviderManager, 'isProviderMissing'> | undefined,
   record: Pick<SessionRecord, 'provider'>,
 ): Promise<boolean> {
   const providerId = record.provider?.providerId
-  const getProvider = agentProviders?.getProvider
-  if (!providerId || typeof getProvider !== 'function') return false
-  return (await getProvider.call(agentProviders, providerId)) === null
+  if (!providerId || !agentProviders?.isProviderMissing) return false
+  const missing = await agentProviders.isProviderMissing(providerId)
+  return missing && record.provider?.providerId === providerId
 }
 
 /**

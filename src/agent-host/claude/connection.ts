@@ -2547,7 +2547,7 @@ export class ClaudeConnection implements AgentConnection {
       }
     } else if (message.type === 'command_lifecycle') {
       const lifecycle = message as CommandLifecycleMessage
-      handleCommandLifecycle(session, turn, lifecycle)
+      handleCommandLifecycle(session, lifecycle)
       const { command_uuid: uuid, state } = lifecycle
       if (state === 'cancelled') this.settleHeld(session, uuid, 'unread')
       else if (state === 'completed') this.settleHeld(session, uuid, 'read')
@@ -3848,10 +3848,16 @@ export class ClaudeConnection implements AgentConnection {
       session.held.set(this.send(session, prompt, 'next'), options.behindCalls)
       return 'held'
     }
-    dispatchSteer(session, prompt, options, (at, opts) => {
-      const sent = at === 'now' && turn.calls.size > 0 ? withStopNote(prompt, 'calls') : prompt
-      return this.send(session, sent, at, opts)
-    })
+    dispatchSteer(
+      session,
+      prompt,
+      options,
+      (at, opts) => {
+        const sent = at === 'now' && turn.calls.size > 0 ? withStopNote(prompt, 'calls') : prompt
+        return this.send(session, sent, at, opts)
+      },
+      session.options.hidden ? undefined : (item) => this.targets.get(sessionId)?.requeue?.([item]),
+    )
     return 'injected'
   }
 

@@ -73,7 +73,9 @@ export function resolveIdleCompactPolicy(
   return {
     minPercent,
     leadMinutes,
-    shortCache: settings?.compactShortCache === true,
+    shortCache:
+      settings?.compactShortCache === true ||
+      (settings?.compact === true && settings.compactShortCache === undefined),
   }
 }
 

@@ -1567,6 +1567,30 @@ describe('removed automatic account switching on plan limits', () => {
 })
 
 describe('when idle sessions let their agent go', () => {
+  it('keeps short caches for an old idle compact choice until explicitly disabled', async () => {
+    await save({ version: 1, idleSessions: { compact: true } })
+    const store = await SettingsStore.load(dir)
+    expect(hostSettings(store.get(), 'en').idleSessions).toMatchObject({
+      compact: true,
+      compactShortCache: true,
+    })
+    await store.flush()
+    const again = await SettingsStore.load(dir)
+    expect(again.get().idleSessions.compactShortCache).toBe(true)
+    again.update({ idleSessions: { compactShortCache: false } })
+    await again.flush()
+    expect((await SettingsStore.load(dir)).get().idleSessions.compactShortCache).toBe(false)
+  })
+
+  it('keeps short caches off for a fresh idle compact choice after restart', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update({ idleSessions: { compact: true } })
+    await store.flush()
+    const again = await SettingsStore.load(dir)
+    expect(again.get().idleSessions.compactShortCache).toBe(false)
+    expect(again.unsetKeys()).toContain('idleSessions.compactShortCache')
+  })
+
   it('releases by memory until the user picks, with Custom at 5 and 30 minutes and no limit', async () => {
     const store = await SettingsStore.load(dir)
     expect(store.get().idleSessions).toEqual({

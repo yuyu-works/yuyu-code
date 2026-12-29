@@ -1416,7 +1416,7 @@ import {
   isDanglingProvider,
   type DanglingProviderHost,
 } from './sessions/dangling-provider'
-import { shouldDisableDefaultModeRequestUserInput } from './sessions/default-mode-questions'
+import { defaultModeQuestionOptions } from './sessions/default-mode-questions'
 import { clientPatch } from './sessions/queue-view'
 import {
   BY_AGENT,
@@ -13124,7 +13124,6 @@ export class SessionManager {
     const computerUseEnabled = this.deps.computerUseEnabled?.()
     const disableNativeComputerUse =
       computerUseEnabled === false || (reached && computerUseEnabled === true)
-    const disableDefaultModeRequestUserInput = shouldDisableDefaultModeRequestUserInput(record)
     const liveForPerms = this.live.get(sessionId)
     const enforcePermissions =
       record.origin === 'routine' ||
@@ -13181,7 +13180,7 @@ export class SessionManager {
       ...(projectHooks ? { projectHooks } : {}),
       ...(memory ? { memory } : {}),
       ...(disableNativeComputerUse ? { disableNativeComputerUse: true } : {}),
-      ...(disableDefaultModeRequestUserInput ? { disableDefaultModeRequestUserInput: true } : {}),
+      ...defaultModeQuestionOptions(record),
       ...(record.instructionsAhead ? { promptAhead: true } : {}),
       ...(role ? { role } : {}),
       ...(workspacePrompt ? { workspace: workspacePrompt } : {}),
@@ -41450,7 +41449,8 @@ export class SessionManager {
           typeof value === 'string' &&
           !opts.fromPendingSwitch &&
           this.isCodexExplicitOfficialAllowed(live.record.agentId)
-        if (hasDanglingProvider) {
+        // Detaching to clear a deleted provider would discard the active turn and its approvals.
+        if (hasDanglingProvider && !this.isTurnBusyForModelSwitch(live)) {
           const cleared = await clearDanglingProviderBinding(this.danglingProviderHost(), live)
           if (!cleared && (live.closing || this.live.get(sessionId) !== live)) return
         } else if (

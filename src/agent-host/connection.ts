@@ -1005,6 +1005,8 @@ export interface SessionOptions {
    * cards directly to the user instead of reporting back to their parent session.
    */
   disableDefaultModeRequestUserInput?: boolean
+  /** Saved Codex effort hint for Default questions until the thread's live effort is known. */
+  initialPersistentEffort?: true
   /**
    * When true, allow loading/opening a session whose recorded model was deleted in a detached
    * readable state if the harness cannot reattach live on a fallback model.

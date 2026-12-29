@@ -105,6 +105,7 @@ import {
   type MarkerSuggestStatus,
 } from '../next-message-marker'
 import { planRevision } from '../plan-revision'
+import { raceAbort } from '../race-abort'
 import {
   addEntry,
   addTokenTotals,
@@ -259,11 +260,15 @@ import {
   reportAgyPendingSwitchBlocked,
   reportAgySwitchFailed,
   mergePreservedConfig,
-  needsRestore,
   offersFullAccess,
-  restoreOrder,
   withAgyModes,
 } from './agy-access'
+import {
+  agyRequestOptions,
+  restoreAgyV1Config,
+  withAgyReattachBudget,
+  withModeValue,
+} from './agy-v1-reattach'
 import { AgyAskPolicies, askRulesWin, mustAsk } from './agy-ask-rules'
 import { readWindowsEnv, shellKindForPath } from '@shared/windows-shell'
 import {
@@ -3677,6 +3682,7 @@ export class AcpConnection implements AgentConnection {
   private async agySessionArgsMeta(
     sessionId: string,
     useCached = false,
+    signal?: AbortSignal,
   ): Promise<Record<string, unknown> | undefined> {
     if (!this.agy) return undefined
     let dir: string | null | undefined = useCached ? this.agyAppDataDirs.get(sessionId) : undefined
@@ -3692,6 +3698,7 @@ export class AcpConnection implements AgentConnection {
         )
         dir = null
       }
+      signal?.throwIfAborted()
       if (dir === null) {
         dir = this.agyListedAppDataDirs.get(sessionId) ?? null
       }
@@ -4746,7 +4753,7 @@ export class AcpConnection implements AgentConnection {
       if (!configReady || pending.cancelled) return 'cancelled'
       pending.waitingConfig = false
       if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
-      await this.reattachAgyAfterServerRestart(sessionId, () => pending.settled)
+      await this.reattachAgyAfterServerRestart(sessionId, pending)
       if (pending.cancelled) return 'cancelled'
       if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
       await this.ensureAgyModelBeforePrompt(sessionId, () => pending.settled)
@@ -6488,7 +6495,9 @@ export class AcpConnection implements AgentConnection {
     optionId: string,
     value: string | boolean,
     fallbackConfig?: readonly ConfigOption[],
+    signal?: AbortSignal,
   ): Promise<ConfigOption[]> {
+    signal?.throwIfAborted()
     if (
       this.agy &&
       isAgyModelOptionId(optionId, this.agyKnownConfig(sessionId)) &&
@@ -6516,10 +6525,12 @@ export class AcpConnection implements AgentConnection {
           optionId,
           wireValue,
           fallbackConfig,
+          signal,
         )
         if (this.codebuddy) this.markCodebuddyModelSynced(sessionId)
         return updated
       } catch (error) {
+        signal?.throwIfAborted()
         if (!(error instanceof AgentRequestError && error.code === -32601)) throw error
         // Agent did not accept legacy `session/set_model`; fall back to `session/set_config_option`.
         this.legacyModelSessions.delete(sessionId)
@@ -6533,9 +6544,11 @@ export class AcpConnection implements AgentConnection {
           typeof wireValue === 'boolean'
             ? { sessionId, configId: optionId, type: 'boolean', value: wireValue }
             : { sessionId, configId: optionId, value: wireValue },
+          agyRequestOptions(signal),
         ),
       )
     } catch (error) {
+      signal?.throwIfAborted()
       if (
         isModelSwitch &&
         (this.hermes || this.codebuddy || optionId === 'model') &&
@@ -6548,6 +6561,7 @@ export class AcpConnection implements AgentConnection {
           optionId,
           wireValue,
           fallbackConfig,
+          signal,
         )
         if (this.codebuddy) this.markCodebuddyModelSynced(sessionId)
         return updated
@@ -6561,6 +6575,7 @@ export class AcpConnection implements AgentConnection {
       }
       throw error
     }
+    signal?.throwIfAborted()
     if (this.codebuddy && isModelSwitch) {
       this.markCodebuddyModelSynced(sessionId)
     }
@@ -6579,11 +6594,11 @@ export class AcpConnection implements AgentConnection {
         if (clamped) {
           try {
             const effortRes = await this.call(() =>
-              this.connection.agent.request(methods.agent.session.setConfigOption, {
-                sessionId,
-                configId: clamped.id,
-                value: clamped.value,
-              }),
+              this.connection.agent.request(
+                methods.agent.session.setConfigOption,
+                { sessionId, configId: clamped.id, value: clamped.value },
+                agyRequestOptions(signal),
+              ),
             )
             mapped = clampConfigThoughtLevel(this.config(effortRes.configOptions, null)).config
           } catch {
@@ -6591,6 +6606,7 @@ export class AcpConnection implements AgentConnection {
           }
         }
       }
+      signal?.throwIfAborted()
       const prevCached = this.agySessionConfigs.get(sessionId) ?? []
       const baseCached = isModelSwitch
         ? prevCached.filter((option) => option.category !== 'thought_level')
@@ -6767,10 +6783,13 @@ export class AcpConnection implements AgentConnection {
     optionId: string,
     modelId: string,
     fallbackConfig?: readonly ConfigOption[],
+    signal?: AbortSignal,
   ): Promise<ConfigOption[]> {
+    const options = agyRequestOptions(signal)
     const rawResponse = await this.call(() =>
-      this.connection.agent.request('session/set_model', { sessionId, modelId }),
+      this.connection.agent.request('session/set_model', { sessionId, modelId }, options),
     )
+    signal?.throwIfAborted()
     const responseRecord =
       typeof rawResponse === 'object' && rawResponse !== null
         ? (rawResponse as {
@@ -6929,6 +6948,7 @@ export class AcpConnection implements AgentConnection {
     sessionId: string,
     config: ConfigOption[],
     options: { applyRemote: boolean; preferredModel?: unknown; requireModelOption?: boolean },
+    signal?: AbortSignal,
   ): Promise<ConfigOption[]> {
     if (!this.agy) return config
     let current = sanitizeAgyModelChoices(config)
@@ -6970,13 +6990,15 @@ export class AcpConnection implements AgentConnection {
       `agy session ${sessionId} reported invalid model (${JSON.stringify(modelOption.value)}); falling back to ${fallback}`,
     )
     try {
-      const updated = await this.requestConfig(sessionId, modelOption.id, fallback)
-      current = mergePreservedConfig(current, updated)
+      const next = await this.requestConfig(sessionId, modelOption.id, fallback, undefined, signal)
+      signal?.throwIfAborted()
+      current = mergePreservedConfig(current, next)
       const afterModel = agyModelOptionOf(current)
       if (afterModel && isValidAgyModelId(afterModel.value)) {
         this.agyPoisonedSessions.delete(sessionId)
       }
     } catch (error) {
+      signal?.throwIfAborted()
       if (isAgyPoisonedModelError(error)) {
         this.agyPoisonedSessions.add(sessionId)
       }
@@ -7911,7 +7933,7 @@ export class AcpConnection implements AgentConnection {
    */
   private async reattachAgyAfterServerRestart(
     sessionId: string,
-    isAborted?: () => boolean,
+    pending: PendingPrompt,
   ): Promise<void> {
     if (!this.agy || !this.agyRestart.needsReattach(sessionId) || this.isClosed) return
     await this.serializeConfig(sessionId, async () => {
@@ -7919,7 +7941,7 @@ export class AcpConnection implements AgentConnection {
         !this.agyRestart.needsReattach(sessionId) ||
         this.isClosed ||
         this.unregistered.has(sessionId) ||
-        isAborted?.()
+        pending.settled
       ) {
         return
       }
@@ -7936,7 +7958,18 @@ export class AcpConnection implements AgentConnection {
       )
       const startedAt = Date.now()
       try {
-        const config = await this.resumeAgy(sessionId, access, access.full, mode, beforeConfig)
+        const config = await withAgyReattachBudget(
+          pending.done,
+          AGY_RECONCILE_WAIT_TIMEOUT_MS,
+          (signal) => this.resumeAgy(sessionId, access, access.full, mode, beforeConfig, signal),
+        )
+        if (!config || pending.settled) {
+          this.clearAgyCleanResume(sessionId)
+          if (!pending.settled) {
+            this.hooks.log('warn', `agy session ${sessionId}: re-attach timed out`)
+          }
+          return
+        }
         this.targets.get(sessionId)?.apply({
           patches: [{ op: 'session.update', changes: { config } }],
           effects: [],
@@ -7953,28 +7986,37 @@ export class AcpConnection implements AgentConnection {
     full: boolean,
     mode: string | null,
     values: readonly ConfigOption[],
+    signal?: AbortSignal,
   ): Promise<ConfigOption[]> {
     const meta = this.mergeMeta(
       this.meta(access.options),
-      await this.agySessionArgsMeta(sessionId, true),
+      await this.agySessionArgsMeta(sessionId, true, signal),
       full ? { [SESSION_FLAG_META]: true } : undefined,
     )
+    const rpc = agyRequestOptions(signal)
     const beforeRawMode = access.rawMode
     this.agyRestart.armCleanResume(sessionId)
-    const request = (servers: AcpMcpServer[]) => ({
-      sessionId,
-      cwd: access.cwd,
-      ...this.extraDirectories(access.options),
-      mcpServers: servers,
-      ...(meta ? { _meta: meta } : {}),
-    })
+    const request = (servers: AcpMcpServer[]) => {
+      // The bridge may retry without its own server after this prompt was cancelled.
+      signal?.throwIfAborted()
+      return {
+        sessionId,
+        cwd: access.cwd,
+        ...this.extraDirectories(access.options),
+        mcpServers: servers,
+        ...(meta ? { _meta: meta } : {}),
+      }
+    }
     const sendResume = () =>
       this.withServers<ResumeSessionResponse>(access.options, (servers) =>
-        this.connection.agent.request(methods.agent.session.resume, request(servers)),
+        this.connection.agent.request(methods.agent.session.resume, request(servers), rpc),
       )
     const sendLoad = () =>
-      this.withServers<LoadSessionResponse>(access.options, (servers) =>
-        this.connection.agent.request(methods.agent.session.load, request(servers)),
+      raceAbort(
+        this.withServers<LoadSessionResponse>(access.options, (servers) =>
+          this.connection.agent.request(methods.agent.session.load, request(servers), rpc),
+        ),
+        signal,
       )
     const runMutedLoad = async () => {
       const wasMuted = this.muted.has(sessionId)
@@ -7996,18 +8038,21 @@ export class AcpConnection implements AgentConnection {
               muted: this.muted,
               resume: sendResume,
               load: sendLoad,
-              onFallback: () =>
+              onFallback: () => {
+                signal?.throwIfAborted()
                 this.hooks.log(
                   'warn',
                   `agy session ${sessionId}: session/resume requested session/load fallback during re-attach`,
-                ),
+                )
+              },
               onLoadFinally: () =>
                 this.finishAgySuggestion(sessionId, this.targets.get(sessionId), 'replay'),
             })
     } catch (error) {
-      this.clearAgyCleanResume(sessionId)
+      if (!signal?.aborted) this.clearAgyCleanResume(sessionId)
       throw error
     }
+    signal?.throwIfAborted()
     this.agyRestart.clearReattach(sessionId)
     // If Kettu detached or closed this session while session/resume was in flight, tear down the
     // newly spawned child instead of leaving an orphaned process behind.
@@ -8025,56 +8070,29 @@ export class AcpConnection implements AgentConnection {
     access.managedAuto = managedAuto
     this.clearLoadedSubagentsOf(sessionId)
     await this.subagents?.reconcileRestarted(sessionId)
+    signal?.throwIfAborted()
     this.readPlan(response._meta)
     this.recordSessionProcess(sessionId, response._meta)
     this.allowWithoutAsking(sessionId, access.options)
-    let config = this.config(response.configOptions, response.modes)
-    const omitted = restoreOrder(values)
-      .filter((option) => !config.some((candidate) => candidate.id === option.id))
-      .map((option) => option.id)
-    if (omitted.length > 0) {
-      this.hooks.log(
-        'warn',
-        `agy session ${sessionId} resume omitted config options (${omitted.join(', ')}); attempting restore`,
-      )
-    }
-    for (const option of restoreOrder(values)) {
-      if (!needsRestore(config, option)) continue
-      try {
-        const updated = await this.requestConfig(sessionId, option.id, option.value)
-        config = mergePreservedConfig(config, updated)
-      } catch (error) {
-        this.hooks.log(
-          'warn',
-          `agy session ${sessionId} kept ${option.id} after a restart: ${(error as Error).message}`,
-        )
-      }
-    }
-    config = await this.ensureAgyModelForSession(sessionId, config, {
-      applyRemote: true,
-      preferredModel: agyModelOptionOf(values)?.value,
-    })
     const wanted = full || managedAuto ? HELD_MODE : mode
-    if (wanted !== null && currentMode(config) !== wanted) {
-      const modeMissing = currentMode(config) === null
-      try {
-        const updated = await this.requestConfig(sessionId, MODE_OPTION, wanted)
-        config = mergePreservedConfig(config, updated)
-      } catch (error) {
-        if (!(modeMissing && wanted === HELD_MODE && beforeRawMode === HELD_MODE)) {
-          throw error
-        }
-        this.hooks.log(
-          'warn',
-          `agy session ${sessionId} resume omitted mode option and refused ${wanted}: ${(error as Error).message}`,
-        )
-      }
-    }
-    const hadMode = currentMode(config) !== null
-    config = mergePreservedConfig(values, config)
-    if (!hadMode && wanted !== null) {
-      config = withModeValue(config, wanted)
-    }
+    const config = await restoreAgyV1Config({
+      sessionId,
+      initial: this.config(response.configOptions, response.modes),
+      previous: values,
+      beforeRawMode,
+      wanted,
+      signal,
+      applyOption: (id, value) => this.requestConfig(sessionId, id, value, undefined, signal),
+      ensureModel: (current) =>
+        this.ensureAgyModelForSession(
+          sessionId,
+          current,
+          { applyRemote: true, preferredModel: agyModelOptionOf(values)?.value },
+          signal,
+        ),
+      log: (level, message) => this.hooks.log(level, message),
+    })
+    signal?.throwIfAborted()
     access.rawMode = currentMode(config) ?? wanted
     access.config = this.formatAgyConfig(config, access)
     this.agySessionConfigs.set(sessionId, access.config)
@@ -8218,13 +8236,6 @@ function sameStringSet(a: ReadonlySet<string> | undefined, b: ReadonlySet<string
     if (!a.has(item)) return false
   }
   return true
-}
-
-/** 返回将 `mode` 选项值覆盖为 `mode` 后的配置副本。 */
-function withModeValue(config: readonly ConfigOption[], mode: string): ConfigOption[] {
-  return config.map((option) =>
-    option.id === MODE_OPTION && option.type === 'select' ? { ...option, value: mode } : option,
-  )
 }
 
 /** The `sessionUpdate` of a `session/update` notification the SDK does not know, or null. */
