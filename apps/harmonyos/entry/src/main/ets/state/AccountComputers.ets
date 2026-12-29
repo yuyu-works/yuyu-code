@@ -192,7 +192,7 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
   let usedScoped = false;
   let credential: string | null = null;
   if (relayRegions.relayOn) {
-    if (canUseScoped) {
+    if (canUseScoped && !(accountSession.usableRelayToken === null && accountSession.hasRelayToken)) {
       const scoped = await accountSession.relayToken();
       if (scoped !== null) {
         credential = scoped.token;

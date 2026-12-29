@@ -1568,10 +1568,23 @@ export class HostConnection {
           // already be used if the main lookup is still pending on the next microtask.
           const pending = (owns.length > 0 || this.options.resolveRelayTargets !== undefined) &&
             await Promise.race([request, Promise.resolve(undefined)]).catch(() => null) === undefined;
-          const ready = pending ? readyWithoutMain() : [];
-          result = ready.length
-            ? await firstRelayJoined(runDial(ready, null), official(request, ready))
-            : await official(request, ready);
+          const ready = pending || this.options.getSponsorNode ? readyWithoutMain() : [];
+          if (ready.some(ep => ep.node !== undefined)) {
+            result = await runDial(ready, null);
+            if (result.kind !== 'joined' && allowed() && !race.signal.aborted && timeout() > 0) {
+              // Only the fixed main relay may see the access credential. Do not repeat a failed node.
+              const main = ranked(true).filter(ep => ep.sendsToken && ep.origin === RELAY_URL);
+              const access = main.length ? await prepare(request) : null;
+              if (access !== null) {
+                const fallback = await runDial(main, access);
+                if (fallback.kind !== 'unreachable') result = fallback;
+              }
+            }
+          } else {
+            result = pending && ready.length
+              ? await firstRelayJoined(runDial(ready, null), official(request, ready))
+              : await official(request, []);
+          }
         }
       } finally {
         detach();

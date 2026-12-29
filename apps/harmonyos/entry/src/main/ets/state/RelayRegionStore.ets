@@ -1569,6 +1569,12 @@ class RelayRegionStore {
       void accountSession.relayToken();
       return held.token;
     }
+    if (held === null && !refused && accountSession.hasRelayToken && this.relayTokensFeature !== false) {
+      // A node still has its own grant. Keep renewal off the main fallback's critical path.
+      void accountSession.relayToken();
+      const access = await accountSession.mainRelayCredential('', false);
+      return current() ? access : null;
+    }
     if (!held && this.relayTokensFeature === null && this.list === null && this.forwardedLists.length === 0) {
       await reading;
       if (!current()) return null;

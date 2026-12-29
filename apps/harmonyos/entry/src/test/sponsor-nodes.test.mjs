@@ -233,6 +233,33 @@ test('an independently valid sponsor can still dial while the expired main crede
   assert.equal(f.account.nodeToken(nodeA.id), node.token);
 });
 
+test('failed independent nodes fall back once to main access without waiting for the scoped renewal', async () => {
+  const f = await setup();
+  f.wall += 61_000;
+  f.uptime += 61_000;
+  const exchange = f.exchange;
+  f.exchange = () => {
+    const answer = exchange();
+    answer.nodeTokens[nodeA.id].validUntil = f.wall + 12 * 3600000;
+    return answer;
+  };
+  await f.account.renewRelayToken();
+  f.wall += 3600000;
+  f.uptime += 3600000;
+  const renewal = Promise.withResolvers();
+  f.account.relayToken = () => renewal.promise;
+  f.options.relayCredentialCheck = value => f.store.relayCredentialCheck(value);
+  const attempt = f.dial();
+  await turn();
+  const early = f.dials.slice();
+  renewal.resolve(null);
+  await attempt;
+  assert.deepEqual(early.map(dial => dial.origin), [nodeA.origin, MAIN]);
+  assert.equal(nodeOf(early[0].token), nodeA.id);
+  assert.equal(early[1].token, 'access');
+  assert.equal(f.dials.length, 2);
+});
+
 test('renewal while a sponsor socket opens uses the new grant and refuses exactly what was sent', async () => {
   const f = await setup();
   const original = f.account.nodeToken(nodeA.id);
