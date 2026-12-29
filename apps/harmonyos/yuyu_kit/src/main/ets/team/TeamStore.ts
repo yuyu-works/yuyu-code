@@ -142,16 +142,9 @@ const FAREWELL = 'farewell.json';
 const LEAVING = 'leave.json';
 const LAST_USE = 'last.json';
 const NONCE_BYTES = 12;
-/** How long after a restore somebody may still bring back what the server lacks. */
-const RESTORE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** How many of the requests that are over stay known. */
 const MOST_DROPPED = 20;
-
-/** Whether a restored server that does not know the account in the team may do so again. */
-export function isTeamAwaited({ missedAt }: TeamRows, now: number): boolean {
-  return now - missedAt < RESTORE_MS;
-}
 
 export function emptyTeamMarks(): TeamMarks {
   return { needsDigits: false, end: null, dropped: [], alarms: [] };

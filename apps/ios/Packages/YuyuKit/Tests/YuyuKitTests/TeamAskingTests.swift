@@ -124,6 +124,21 @@ struct TeamAskingTests {
     #expect(world.now.requests.map(\.id) == [kept.id])
   }
 
+  @Test func checkingARequestWaitsForTheTeamRecordDuringRestore() async throws {
+    let setting = try Setting()
+    let (world, phone) = (setting.world, setting.phone)
+    let (sync, request) = try await setting.asked()
+    let chain = "\(world.id)/chain/from/\(world.chain().commits.count)"
+    world.change { $0.once[chain] = .refusal(409, "restore_replay_mode") }
+    #expect(try await phone.look(sync).isRestoring)
+    world.change { $0.asked = [] }
+    await sync.checkRequest(in: world.id)
+    #expect(world.now.asked.isEmpty)
+    #expect(try phone.request?.id == request)
+    let back = try await phone.look(sync)
+    #expect(!back.isRestoring)
+  }
+
   @Test func theServerSaysWhyItTakesNoRequest() async throws {
     let setting = try Setting()
     let (world, phone, tang) = (setting.world, setting.phone, setting.tang)

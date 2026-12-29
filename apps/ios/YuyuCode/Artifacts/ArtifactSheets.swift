@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 // MARK: Versions
 
@@ -497,10 +497,16 @@ struct CommentsSheet: View {
   private func reply(to thread: CommentThread) {
     guard replySending == nil, let submission = CommentSubmission(draft: replyDraft, target: thread.id) else { return }
     replySending = submission
+    let artifactId = model.id
+    let hostId = host.id
+    let client = host.client
+    SendOnce.shared.noteCommentThreadChanged(artifactId: artifactId, on: hostId, threadId: thread.id)
     Task {
       defer { replySending = nil }
       let ok = await model.comments {
-        _ = try await host.client.reply(model.id, threadId: thread.id, body: submission.body)
+        _ = try await SendOnce.shared.replyComment(artifactId: artifactId, on: hostId, threadId: thread.id) {
+          try await client.reply(artifactId, threadId: thread.id, body: submission.body)
+        }
       }
       if submission.shouldClear(current: replyDraft, target: replyingTo, succeeded: ok) {
         replyDraft = ""
@@ -511,27 +517,29 @@ struct CommentsSheet: View {
 
   /// The open comments go to the session as one message, then count as sent.
   private func send() {
-    guard let session = targetSession, let artifact = model.summary else { return }
+    guard !sending, let session = targetSession, let artifact = model.summary else { return }
     let threads = pending
-    let message = Comments.message(
-      artifactId: artifact.id, title: artifact.title, version: model.head ?? artifact.version, threads: threads)
+    guard !threads.isEmpty else { return }
     let client = host.client
-    let markSent = {
-      try await client.markSent(artifact.id, threadIds: threads.map(\.id), sessionId: session.id)
-    }
+    let version = model.head ?? artifact.version
     sending = true
     Task {
       defer { sending = false }
-      await model.comments {
-        try await SendOnce.shared(
-          from: "comments:\(artifact.id)", on: host.id, to: session.id, sent: message.sent, client: client,
-          arrived: { Task { await model.comments { try await markSent() } } },
-          send: {
-            _ = try await client.queue(session.id, content: [.text(message.text)], requestId: $0)
-            try await markSent()
-          })
+      var outcome: CommentSendOutcome?
+      let ok = await model.comments {
+        outcome = try await SendOnce.shared.sendComments(
+          artifactId: artifact.id,
+          title: artifact.title,
+          version: version,
+          threads: threads,
+          on: host.id,
+          to: session.id,
+          client: client,
+          onBackgroundMarked: { Task { await model.loadComments() } })
       }
-      UINotificationFeedbackGenerator().notificationOccurred(.success)
+      if ok, outcome?.markedThreadIds.isEmpty == false {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+      }
     }
   }
 }

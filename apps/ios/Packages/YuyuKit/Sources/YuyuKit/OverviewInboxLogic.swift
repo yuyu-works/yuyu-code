@@ -354,6 +354,16 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     }
   }
 
+  /// A host can publish the answer and then reopen or remove the message before the RPC returns.
+  public mutating func settleAnswer(hostId: String, optimistic: AgentInboxItem, result: AgentInboxItem) -> Bool {
+    guard result.id == optimistic.id, let current = items["\(hostId)/\(optimistic.id)"]?.item else {
+      return false
+    }
+    guard current == optimistic else { return current.status == .done && current == result }
+    applyEvent(hostId: hostId, event: AgentInboxChangedEvent(item: result))
+    return true
+  }
+
   /// Removes every item belonging to a removed/unpaired host.
   public mutating func removeHost(_ hostId: String) {
     items = items.filter { $0.value.hostId != hostId }
@@ -444,6 +454,13 @@ public struct AgentInboxApprovalSubmission: Equatable, Hashable, Sendable {
     self.label = label
   }
 
+  public var consumesNote: Bool {
+    if case .reply(_, let text) = answer {
+      return !(text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    }
+    return false
+  }
+
   /// Resolves the protocol-accurate `agentInbox.answer` payload for an `.approval` message action.
   ///
   /// - `decline`: always resolves to `.decline` with `.declined` label regardless of draft note text,
@@ -464,6 +481,55 @@ public struct AgentInboxApprovalSubmission: Equatable, Hashable, Sendable {
       }
       return AgentInboxApprovalSubmission(answer: .reply(option: nil, text: trimmed), label: nil)
     }
+  }
+}
+
+/// yuyu: Suggestions preview a reply before sending. Keep the note separate even when its text
+/// happens to match the selected suggestion.
+public struct InboxReplyDraft: Sendable, Equatable {
+  // A new note can match the submitted one exactly, even after the old draft has been removed.
+  private var revision: UUID?
+  public var text = "" {
+    didSet {
+      revision = UUID()
+      suggestion = nil
+    }
+  }
+  public private(set) var suggestion: String?
+  public var selectedOptionId: String? {
+    didSet { revision = UUID() }
+  }
+
+  public var reply: String { suggestion ?? text }
+  public var hasNote: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+  public func activeOption(for item: AgentInboxItem) -> AgentInboxOption? {
+    guard item.status == .open else { return nil }
+    if let selectedOptionId, let option = item.options?.first(where: { $0.id == selectedOptionId }) {
+      return option
+    }
+    return item.recommendedOption
+  }
+
+  public init() {}
+
+  public mutating func toggleSuggestion(_ chip: String) {
+    revision = UUID()
+    suggestion = suggestion == chip ? nil : chip
+  }
+
+  /// yuyu: Keep the draft in place through failures and navigation, and consume only the
+  /// unchanged snapshot of a confirmed text reply.
+  public mutating func didSend(_ answer: AgentInboxAnswer, snapshot: Self) {
+    guard self == snapshot else { return }
+    if suggestion != nil {
+      suggestion = nil
+    } else if case .reply(_, let sent?) = answer, !sent.isEmpty,
+      sent == text.trimmingCharacters(in: .whitespacesAndNewlines)
+    {
+      text = ""
+    }
+    if !hasNote { self = Self() }
   }
 }
 

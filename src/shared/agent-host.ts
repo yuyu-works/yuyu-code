@@ -279,6 +279,7 @@ import type {
   BotList,
   BotMoveBundle,
   BotMoveInResult,
+  BotMoveWithdrawal,
   BotPairingCode,
   BotPersonalState,
   BotReassignParams,
@@ -3444,12 +3445,20 @@ export interface HostContract
       hostId: string
       skipUnread?: string
       keepHere?: string
-      confirmOffline?: boolean
+      confirmArrived?: boolean
+      keepThere?: boolean
     }
-    result: void | { confirmOffline: true }
+    result: void | { confirmArrived: true }
   }
-  // From the computer a Bot moves away from: takes the Bot in here.
-  'bots.moveIn': { params: BotMoveBundle; result: BotMoveInResult }
+  // Only the original sender may retire a received transfer.
+  'bots.moveIn': {
+    params: BotMoveBundle | { botId: string; cancelMove: string; withdraw?: BotMoveWithdrawal }
+    result:
+      | BotMoveInResult
+      | { cancelled: string }
+      | { arrived: true }
+      | { movedTo: string; onward: string }
+  }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
   /** Dismisses finished or approval-timed-out requests from the Tasks panel without deleting history. */
   'bots.archiveRequests': {

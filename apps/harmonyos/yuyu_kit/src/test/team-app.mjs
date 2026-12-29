@@ -28,6 +28,8 @@ export class App {
   worlds = new Map();
   seat = null;
   now = Date.UTC(2026, 11, 23, 1, 12);
+  /** A change to the phone's date, independent of timers and elapsed time. */
+  drift = 0;
   logged = [];
   /** What was asked, as `scope path`. */
   asked = [];
@@ -46,7 +48,8 @@ export class App {
     this.timers = new Set();
     this.desk = new TeamDesk({
       files: this.files, safe: this.safe, servers: () => this.servers, seat: () => this.seat,
-      sender: (request) => this.send(request), signer: () => this.sign(), now: () => this.now,
+      sender: (request) => this.send(request), signer: () => this.sign(),
+      now: () => this.now + this.drift, uptime: () => this.now,
       after: (delayMs, run) => {
         const timer = { at: this.now + delayMs, run };
         this.timers.add(timer);

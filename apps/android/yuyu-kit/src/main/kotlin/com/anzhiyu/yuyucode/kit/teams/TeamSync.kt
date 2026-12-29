@@ -161,13 +161,16 @@ internal class TeamSync(
 
     /** Reads the team. Projects in [skipped] stay as they are. */
     suspend fun run(skipped: Set<String>, depth: Depth = Depth.ALL, onProgress: () -> Unit): Outcome {
-        view = view.copy(isRestoring = isRestoring)
+        if (isRestoring) view = view.copy(isRestoring = true)
         try {
+            // Only verified records at least as recent as the ones here settle membership.
             if (!withNewest(null) { pull(null) }) return Outcome.Behind
+            saved = saved.copy(view = view.copy(isRestoring = isRestoring), missingAtMs = null)
         } catch (e: TeamCallException.Refused) {
             if (e.code != TeamCallException.NOT_INITIALIZED) throw e
+            if (saved.missingAtMs != null) return Outcome.Behind
             // A team without any records has nothing yet that this phone could be let in to.
-            view = view.copy(standing = TeamStanding.NOT_APPROVED, savedAtMs = nowMs())
+            view = view.copy(standing = TeamStanding.NOT_APPROVED, savedAtMs = nowMs(), isRestoring = isRestoring)
             return Outcome.Read
         } catch (e: TeamStopException) {
             if (isRestoring && e.isShortage) return Outcome.Behind

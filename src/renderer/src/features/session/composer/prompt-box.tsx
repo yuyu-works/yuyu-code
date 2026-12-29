@@ -1884,6 +1884,18 @@ export const PromptBox = memo(function PromptBox({
       return true
     }
     if (handling === 'popover' || handling === 'choose') {
+      // Enter can already open an exact Bot side command. Tab still completes it for typing.
+      if (
+        sessionBotId &&
+        event.key === 'Enter' &&
+        slashOpen &&
+        slashMatches[active]?.name === 'btw' &&
+        slashMatches[active]?.source?.kind === 'kettu' &&
+        (editor.current?.text() ?? source.text) === '/btw'
+      ) {
+        onKeyDown(event, { popoverOpen: true })
+        if (event.defaultPrevented) return true
+      }
       chooseItem(row)
       return true
     }

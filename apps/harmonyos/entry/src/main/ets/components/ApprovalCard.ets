@@ -8,11 +8,13 @@ import {
   AnswerPause,
   boxAllowStep,
   foldedAllowStep,
+  hostMessage,
   isDestructivePermission,
   listHasHidden,
   permissionDiffHasHidden,
   permissionDiffs,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  KETTU_ALLOW_READ_ONLY_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
   parseMarkdown,
   mayAllowPermission,
@@ -51,6 +53,7 @@ import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { confirmAllowUnseen, PermissionTargetBox } from './PermissionTargetBox';
 import {
   permissionOptionLabel,
+  ReadOnlyStepScope,
   RequestAgentHeading,
   RequestDoneLine,
   RequestWaitingFooter,
@@ -320,6 +323,9 @@ export struct ApprovalCard {
     else if (verdict === 'withdrawn') prefix = s.withdrawn;
     else if (verdict === 'denied') prefix = s.denied;
     else if (verdict === 'unknown') prefix = s.answered;
+    else if (this.request.resultKind === 'allow_always' && this.request.resolvedOptionId === KETTU_ALLOW_READ_ONLY_OPTION_ID) {
+      prefix = wordedText(hostMessage('permission.allowReadOnly'), s.allowed, this.strings.language);
+    }
     else if (this.request.resolvedOptionId === KETTU_ALLOW_BOT_MCP_OPTION_ID) prefix = s.alwaysAllowForBot;
     else if (
       this.request.resolvedOptionId === KETTU_ALLOW_SESSION_OPTION_ID ||
@@ -616,6 +622,10 @@ export struct ApprovalCard {
                 })
                 .onChange((text: string): void => { this.note = text; });
             }
+            ReadOnlyStepScope({
+              options: this.orderedInlineOptions(), lang: this.strings.language,
+              palette: this.approvalPalette(), textSizeIndex: this.textSizeIndex,
+            });
             Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.Start }) {
               ForEach(this.orderedInlineOptions(), (option: PermissionOption) => {
                 if (this.isDestructiveAllowOnce(option)) {

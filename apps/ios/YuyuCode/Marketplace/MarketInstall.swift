@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// What the Marketplace installs in one step, on as many computers as are chosen. A plugin asks
 /// for its permissions first, so it has a consent of its own.
@@ -146,6 +146,11 @@ struct MarketInstallSheet: View {
       }
       chosen = Set(allAgents.map(\.id))
     }
+    .task(id: lead.host.state.isConnected) {
+      if app.hosts.count == 1, lead.host.state.isConnected, lead.kept == nil || !lead.isFollowingKept {
+        await lead.loadKept()
+      }
+    }
   }
 
   // MARK: The choices
@@ -234,7 +239,7 @@ struct MarketInstallSheet: View {
     .disabled(!can)
     .accessibilityAddTraits(on ? .isSelected : [])
     .task(id: host.state.isConnected) {
-      if host.state.isConnected, model.kept == nil { await model.loadKept() }
+      if host.state.isConnected, model.kept == nil || !model.isFollowingKept { await model.loadKept() }
     }
   }
 

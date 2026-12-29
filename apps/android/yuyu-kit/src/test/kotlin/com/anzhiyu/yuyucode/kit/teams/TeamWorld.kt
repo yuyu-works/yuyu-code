@@ -856,6 +856,7 @@ internal class WorldVault(private val kept: SecretStore = MemorySecretStore()) :
 
 /** A phone of someone. What it keeps outlives the app, which [restart] starts anew. */
 internal class WorldPhone(private val world: TeamWorld, val person: Person, val folder: File) {
+    var wallOffsetMs = 0L
     val gear = Gear(person, kind = 2, model = "Pixel 9")
     val secrets = WorldVault()
     val signIn = WorldSignIn(world, person)
@@ -872,7 +873,8 @@ internal class WorldPhone(private val world: TeamWorld, val person: Person, val 
         store = TeamStore(folder, secrets),
         server = TeamServerSource(known) { world.saysItIs() },
         model = "Pixel 9",
-        nowMs = { world.now },
+        nowMs = { world.now + wallOffsetMs },
+        elapsedMs = { world.now },
         dispatcher = Dispatchers.Unconfined,
         log = {},
     )

@@ -1511,6 +1511,7 @@ function wireTeams(wired, store, parts = {}, { files, safe } = { files: new Memo
   const told = new Map();
   const { initializeTeams, TEAM_STATE_KEY, teamDesk, openTeam, showComputers, backToMyComputers } = load('state/TeamState.ets', {
     ...kit, ...wired.account, TEAM_INSTANCES: true, instanceStore: store,
+    systemDateTime: { TimeType: { STARTUP: 0 }, getUptime: () => performance.now() },
     AppTeamFiles: function () { return files; }, SystemTeamSafe: function () { return safe; },
     AppStorage: { setOrCreate: (key, value) => { told.set(key, value); } },
     hilog: { warn: (_domain, _tag, _format, line) => { wired.logged.push(line); } },

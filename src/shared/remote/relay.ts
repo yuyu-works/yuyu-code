@@ -124,6 +124,10 @@ export const RELAY_HOST_ID = /^[a-z2-7]{26}$/
 export interface NodeToken {
   token: string
   expiresAt: number
+  /** Local cutoff for ordinary relay use. Remote Desktop checks the original expiresAt. */
+  localExpiresAt?: number
+  /** Same-machine monotonic cutoff (ms), set only by the process handing off the token. */
+  monotonicUntil?: number
 }
 
 /** The tokens of the listed nodes, by region id. The main relay's token never goes to a node. */
@@ -135,7 +139,7 @@ const MAX_NODE_TOKENS = 48
 const MAX_NODE_TOKEN = 4096
 
 /** The node tokens an answer or a message carries; one that is not its node's own is left out. */
-export function parseNodeTokens(value: unknown): NodeTokens {
+export function parseNodeTokens(value: unknown, source?: 'ipc'): NodeTokens {
   const kept: Record<string, NodeToken> = {}
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return kept
   for (const [id, entry] of Object.entries(value).slice(0, MAX_NODE_TOKENS)) {
@@ -143,7 +147,15 @@ export function parseNodeTokens(value: unknown): NodeTokens {
     if (!NODE_ID.test(id) || typeof token !== 'string' || token.length > MAX_NODE_TOKEN) continue
     if (typeof expiresAt !== 'number' || !Number.isSafeInteger(expiresAt)) continue
     if (nodeOfToken(token) !== id) continue
-    kept[id] = { token, expiresAt }
+    const node: NodeToken = { token, expiresAt }
+    if (source === 'ipc') {
+      const { localExpiresAt, monotonicUntil } = entry as Record<string, unknown>
+      if (typeof localExpiresAt === 'number' && Number.isSafeInteger(localExpiresAt))
+        node.localExpiresAt = localExpiresAt
+      if (typeof monotonicUntil === 'number' && Number.isFinite(monotonicUntil))
+        node.monotonicUntil = monotonicUntil
+    }
+    kept[id] = node
   }
   return kept
 }
@@ -936,6 +948,23 @@ export async function signInMessage(
     signature: encodeRelayBytes(signature),
     token,
   }
+}
+
+/** The maximum lifetime stated by a relay credential, in milliseconds. Used only to limit reuse. */
+export function relayTokenLifetime(token: string): number {
+  const claims = token.startsWith(NODE_TOKEN_PREFIX)
+    ? nodeClaims(token)
+    : parseRelayTokenPayload(token)
+  const issued = claims?.i
+  const expiry = claims?.e
+  return typeof issued === 'number' &&
+    Number.isSafeInteger(issued) &&
+    issued > 0 &&
+    typeof expiry === 'number' &&
+    Number.isSafeInteger(expiry) &&
+    expiry > issued
+    ? expiry - issued
+    : 3_600_000
 }
 
 function parseRelayTokenPayload(token: string | null | undefined): Record<string, unknown> | null {

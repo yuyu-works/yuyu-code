@@ -1566,6 +1566,77 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(answer.ok).toBe(false)
   })
 
+  it('asks the receiving computer to cancel the exact move before keeping a Bot here', async () => {
+    const botId = 'bot-aabbcc112233'
+    const moveId = '12345678-1234-1234-1234-123456789abc'
+    const callHost = vi.fn(async () => ({ cancelled: moveId }))
+    const cancel = (version: string) =>
+      handleBotRemoteCall({
+        call: { kind: 'has_bot', hostId: HOST_ID, botId, moveId },
+        hosts: [{ ...makeHost(), version }],
+        openHostIds: new Set([HOST_ID]),
+        getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+        callHost,
+      })
+    await expect(cancel('0.2.17')).resolves.toMatchObject({ ok: false, code: 'outdated' })
+    expect(callHost).not.toHaveBeenCalled()
+    await expect(cancel(BOT_MOVE_VERIFIED_SINCE)).resolves.toEqual({
+      ok: true,
+      data: { cancelled: moveId },
+    })
+    expect(callHost).toHaveBeenCalledExactlyOnceWith(HOST_ID, 'bots.moveIn', {
+      botId,
+      cancelMove: moveId,
+    })
+  })
+
+  it('forwards an explicit withdrawal after receipt with the original move id', async () => {
+    const botId = 'bot-aabbcc112233'
+    const moveId = '12345678-1234-1234-1234-123456789abc'
+    const withdraw = { retire: true as const }
+    const callHost = vi.fn(async () => ({ cancelled: moveId }))
+    await handleBotRemoteCall({
+      call: { kind: 'has_bot', hostId: HOST_ID, botId, moveId, withdraw },
+      hosts: [{ ...makeHost(), version: BOT_MOVE_VERIFIED_SINCE }],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledWith(HOST_ID, 'bots.moveIn', {
+      botId,
+      cancelMove: moveId,
+      withdraw,
+    })
+  })
+
+  it('ends a move withdrawal only when the full pairing list confirms removal', async () => {
+    const moveId = '12345678-1234-1234-1234-123456789abc'
+    const callHost = vi.fn(async () => undefined)
+    const check = (known: HostStatus[] | null, withdraw = true) =>
+      handleBotRemoteCall({
+        call: {
+          kind: 'has_bot',
+          hostId: HOST_ID,
+          botId: 'bot-aabbcc112233',
+          ...(withdraw ? { moveId } : {}),
+        },
+        hosts: [],
+        knownHosts: known,
+        openHostIds: new Set<string>(),
+        getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+        callHost,
+      })
+    // The visible list can be empty during startup or while signed into another account.
+    const offline = { ok: false, code: 'offline' }
+    await expect(check(null)).resolves.toMatchObject(offline)
+    await expect(check([makeHost()])).resolves.toMatchObject(offline)
+    await expect(check([], false)).resolves.toMatchObject(offline)
+    const unpaired = { ok: true, data: { unpaired: true } }
+    await expect(check([])).resolves.toEqual(unpaired)
+    await expect(check([{ ...makeHost(), removed: true }])).resolves.toEqual(unpaired)
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
   it('routes all remote Bot calls and their results', async () => {
     const onlineHost = {
       ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
@@ -2376,6 +2447,45 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     ])
     // Only /srv/mono (which omitted worktreeRepositories) triggers the fallback settings probe.
     expect(callHost.mock.calls.filter(([, m]) => m === 'projects.worktreeSettings')).toHaveLength(1)
+  })
+
+  it('keeps late dispatches with their original home after a Bot moves', async () => {
+    const call = {
+      kind: 'find_request_session',
+      hostId: HOST_ID,
+      botId: 'bot-1',
+      requestId: 'req-1',
+    } as const
+    const session = (id: string, createdAt: number, homeHostId: string | null) =>
+      ({
+        id,
+        createdAt,
+        origin: 'bot_work',
+        status: 'running',
+        permissionCount: 0,
+        archivedAt: null,
+        bot: { botId: call.botId, role: 'work', requestId: call.requestId, homeHostId },
+      }) as SessionSummary
+    const old = session('old', 1, 'sender')
+    const next = session('next', 2, 'new-home')
+    const local = session('local', 3, null)
+    const lookup = (...rows: SessionSummary[]) =>
+      handleBotRemoteCall({
+        call,
+        deviceId: 'sender',
+        hosts: [makeHost()],
+        openHostIds: new Set([HOST_ID]),
+        getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+        callHost: async () => rows,
+      })
+    await expect(lookup(old, next, local)).resolves.toMatchObject({ data: { sessionId: 'old' } })
+    await expect(lookup(next, local)).resolves.toEqual({ ok: true, data: null })
+    expect(botRemoteSessionUpdateEvent(HOST_ID, old, 'sender').botRequestId).toBe(call.requestId)
+    for (const row of [next, local]) {
+      const event = botRemoteSessionUpdateEvent(HOST_ID, row, 'sender')
+      expect(event.sessionId).toBe(row.id)
+      expect(event.botRequestId).toBeUndefined()
+    }
   })
 
   it('finds existing remote Bot work sessions by (botId, requestId), excludes prior attempts, and preserves bot metadata on session_update (#7705)', async () => {
@@ -3570,4 +3680,38 @@ describe('Bot remote dispatch on-demand SSH wake', () => {
     expect(ensureHostOnline).toHaveBeenCalledWith(standbyHost.id)
     expect(sent).toEqual({ ok: true, data: { delivered: 'sent' } })
   })
+
+  it.each([false, true])(
+    'checks who owns the turn after waking a runner (taken over: %s)',
+    async (takenOver) => {
+      const calls: string[] = []
+      const owner = { botId: 'bot', requestId: 'request' }
+      const result = await handleBotRemoteCall({
+        call: {
+          kind: 'stop_session',
+          hostId: standbyHost.id,
+          sessionId: 'work',
+          guard: { ...owner, resumedAt: 0, turnEndedAt: null },
+        },
+        hosts: [standbyHost],
+        openHostIds: new Set(),
+        getAccountContext: accountContext,
+        ensureHostOnline: async () => true,
+        callHost: async (_, method) => {
+          calls.push(method)
+          if (method !== 'sessions.list') return null
+          return [
+            {
+              id: 'work',
+              bot: { ...owner, role: 'work' },
+              status: 'running',
+              botResumedAt: takenOver ? 123 : undefined,
+            },
+          ]
+        },
+      })
+      expect(result.ok).toBe(true)
+      expect(calls).toEqual(takenOver ? ['sessions.list'] : ['sessions.list', 'sessions.toolStop'])
+    },
+  )
 })

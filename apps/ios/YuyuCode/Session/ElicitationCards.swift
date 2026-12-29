@@ -1,5 +1,5 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// An MCP server's form, through the agent: the server, its message, then the fields as a grouped
 /// list in the phone's own controls, the label on the left and the value on the right, and Decline
@@ -411,11 +411,25 @@ struct ElicitationLinkCard: View {
   @Environment(\.answersInDock) private var inDock
   @Environment(\.requestAnswerer) private var envAnswerer
   @Environment(\.openURL) private var openURL
+  private var link: ElicitationLinkApproval? { model.elicitationLinks.matching(tool) }
+  private var answering: Bool { link?.wait.busy == true }
 
   private var shownServer: String { YuyuBrand.serverName(server) }
 
   var body: some View {
-    if dock { dockBody } else { card }
+    if let link, link.wait.allowed {
+      HStack {
+        Text("Allowed")
+        Spacer()
+        ApprovedElicitationLink(link: link, model: model)
+      }
+      .padding(12)
+      .requestCard()
+    } else if dock {
+      dockBody
+    } else {
+      card
+    }
   }
 
   private var dockBody: some View {
@@ -440,28 +454,16 @@ struct ElicitationLinkCard: View {
           .tint(Palette.ink)
       }
     }
-    .disabled(!model.host.state.isConnected)
+    .disabled(!model.host.state.isConnected || answering)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("MCP server request")
   }
 
   private func answer(open: Bool) {
-    guard let permission = tool.permission else { return }
-    if open {
-      guard let page = ElicitationSite.web(url), let accept = permission.options.first(where: { $0.kind.allows })
-      else { return }
-      if let envAnswerer {
-        envAnswerer.permission(permission.requestId, accept)
-      } else {
-        model.answer(requestId: permission.requestId, optionId: accept.id, allows: true)
-      }
-      openURL(page)
-    } else if let decline = permission.options.first(where: { !$0.kind.allows }) {
-      if let envAnswerer {
-        envAnswerer.permission(permission.requestId, decline)
-      } else {
-        model.answer(requestId: permission.requestId, optionId: decline.id, allows: false)
-      }
+    let link = model.elicitationLinks.approval(for: tool, page: ElicitationSite.web(url))
+    let answerer = envAnswerer ?? model.answerer
+    answerer.answerLink(link, open: open, workHost: model.host) { [weak model, openURL] in
+      link.open(using: openURL, model: model)
     }
   }
 
@@ -501,7 +503,7 @@ struct ElicitationLinkCard: View {
         ) { item in
           answer(open: item.id == "open")
         }
-        .disabled(!model.host.state.isConnected)
+        .disabled(!model.host.state.isConnected || answering)
         .padding(10)
       }
     }
@@ -509,6 +511,40 @@ struct ElicitationLinkCard: View {
     .waitingCard(inDock)
     .accessibilityElement(children: .contain)
     .accessibilityLabel("MCP server request")
+  }
+}
+
+extension ElicitationLinkApproval {
+  func open(using openURL: OpenURLAction, model: SessionModel?) {
+    guard let model, let page else { return }
+    // A policy explanation counts as handled by SwiftUI, but does not open the page.
+    guard LinkConfirmation.shared.mayOpen(page) else {
+      _ = LinkConfirmation.shared.ask(page)
+      return
+    }
+    openURL(page) { [weak model] accepted in
+      self.opened = accepted
+      if !accepted { model?.fail(String(localized: "This iPhone couldn’t open the link. Try again.")) }
+    }
+  }
+}
+
+struct ApprovedElicitationLink: View {
+  let link: ElicitationLinkApproval
+  let model: SessionModel
+  @Environment(\.openURL) private var openURL
+  @Environment(\.requestAnswerer) private var envAnswerer
+
+  var body: some View {
+    LineButton(title: link.opened ? Text("Open again") : Text("Open link"), icon: .external, action: retry)
+      .disabled(link.wait.busy)
+  }
+
+  private func retry() {
+    let answerer = envAnswerer ?? model.answerer
+    answerer.answerLink(link, open: true, workHost: model.host) { [weak model, openURL, link] in
+      link.open(using: openURL, model: model)
+    }
   }
 }
 
@@ -526,10 +562,16 @@ struct ElicitationLine: View {
     VStack(alignment: .leading, spacing: 6) {
       AnsweredRequestLine(
         mark: mark, answer: state, subject: YuyuBrand.serverName(asked.server),
-        device: model.otherDevice(details?.device))
-      {
-        if finishing, let page = asked.url.flatMap(ElicitationSite.web) {
-          LineButton(title: Text("Open again"), icon: .external) { openURL(page) }
+        device: model.otherDevice(details?.device)
+      ) {
+        if let link, !link.opened || finishing {
+          ApprovedElicitationLink(link: link, model: model)
+        } else if finishing, let page = asked.url.flatMap(ElicitationSite.web) {
+          LineButton(title: Text("Open again"), icon: .external) {
+            openURL(page) { accepted in
+              if !accepted { model.fail(String(localized: "This iPhone couldn’t open the link. Try again.")) }
+            }
+          }
         } else if !fields.isEmpty {
           Button {
             openInPlace { open.toggle() }
@@ -565,7 +607,14 @@ struct ElicitationLine: View {
     return false
   }
 
-  private var finishing: Bool { accepted && asked.url != nil && tool.isActive }
+  private var link: ElicitationLinkApproval? {
+    guard accepted, let link = model.elicitationLinks.attemptedLink(for: tool.id),
+      link.page == asked.url.flatMap(ElicitationSite.web)
+    else { return nil }
+    return link
+  }
+
+  private var finishing: Bool { accepted && asked.url != nil && tool.isActive && link?.opened != false }
 
   private var mark: AnsweredMark {
     if finishing { return .busy }
@@ -576,6 +625,7 @@ struct ElicitationLine: View {
 
   private var state: String {
     let site = asked.url.map(ElicitationSite.of)
+    if accepted, site != nil, link?.opened != true { return String(localized: "Allowed") }
     if finishing, let site { return String(localized: "Finish in your browser on \(site)") }
     if accepted { return site.map { String(localized: "Opened \($0)") } ?? String(localized: "Submitted") }
     if case .answered = tool.permissionResult { return String(localized: "Declined") }

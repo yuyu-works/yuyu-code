@@ -6,6 +6,7 @@ import {
   askedAmong,
   hasSideChats,
   sideNews,
+  useBotSideQuestions,
   useSidesStore,
   useSideWindow,
 } from '@renderer/stores/sides'
@@ -29,7 +30,10 @@ export function useLoadedSides(sessionId: string, connected: boolean): void {
 /** The side chats' button in the header of a session; null for one that has none. */
 export function useSideTool(sessionId: string | null) {
   const { t } = useTranslation('session')
-  const has = useSessionsStore((s) => sessionId !== null && hasSideChats(s.byId[sessionId]))
+  const botQuestions = useBotSideQuestions(sessionId)
+  const has = useSessionsStore(
+    (s) => sessionId !== null && hasSideChats(s.byId[sessionId], botQuestions),
+  )
   const sides = useAskedSides(sessionId ?? '')
   const open = useSideWindow(sessionId ?? '', (window) => window.open)
   const news = open ? null : sideNews(sides)

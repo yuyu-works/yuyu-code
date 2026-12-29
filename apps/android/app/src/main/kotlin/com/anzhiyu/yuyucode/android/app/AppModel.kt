@@ -722,6 +722,7 @@ class AppModel(val context: Context) {
             if (isAskedFor || account.renewal.value.trouble == RenewalTrouble.Unreachable) account.wake()
         },
         onAnswered = ::onCompanyServerAnswered,
+        teams = teams.reads,
     )
 
     /** How the company server in use answers, kept up to date while the app is in front. */
@@ -1441,17 +1442,14 @@ class AppModel(val context: Context) {
                     if (activeScope === targetScope && !publishingPairing) rebuildVisibleHosts()
                 }
             }
-            launch { targetScope.followTeams() }
-            targetScope.teams?.let { launch { teams.follow(it) } }
-            // On a company server they are read whenever it answers, see [onCompanyServerAnswered].
-            if (targetScope.teams != null && targetScope.instance.isOfficial) {
-                launch {
-                    while (true) {
-                        delay(TEAMS_PAUSE_MS)
-                        if (foregroundState.isInForeground()) teams.read()
-                    }
+            launch {
+                targetScope.followTeams { directory ->
+                    // A company server triggers further reads whenever it answers.
+                    if (targetScope.instance.isOfficial) teams.reads.poll(TEAMS_PAUSE_MS)
+                    else teams.reads.whileActive { directory.refresh() }
                 }
             }
+            targetScope.teams?.let { launch { teams.follow(it) } }
         }
     }
 
@@ -1702,7 +1700,6 @@ class AppModel(val context: Context) {
         applyCurrentPolicy()
         if (activeScope !== answering) return null
         val signedIn = answering.account.check() as? AccountStatus.SignedIn
-        teams.readSoon()
         return signedIn?.account?.accessExpiresAtMs?.let { it - System.currentTimeMillis() }
     }
 
@@ -1723,6 +1720,7 @@ class AppModel(val context: Context) {
         incomingLinkJob?.cancel()
         regionsSyncJob?.cancel()
         scopeObserversJob?.cancel()
+        teams.reads.setActive(false)
         offlineAutoHealJob?.cancel()
 
         // Disconnect and purge every in-memory host, request, notification digest, and avatar from the previous instance.
@@ -2056,8 +2054,8 @@ class AppModel(val context: Context) {
             }
         }
         scope.launch {
-            companyServerMonitor.checkNow()
             filter.forDelivery(decision)?.let { current ->
+                companyServerMonitor.checkNow()
                 hostModels.values.toList().forEach { it.remote?.networkChanged(cellularOnly = current.cellularOnly) }
             }
             if (recoveredOrChanged) {
@@ -2375,8 +2373,8 @@ class AppModel(val context: Context) {
 
     /** Reads the teams because the user asked for it, and looks whether their server answers again. */
     internal suspend fun readTeams() {
-        if (activeScope.instance.isSelfHosted) recheckActiveCompanyServer()
-        teams.read()
+        if (activeScope.instance.isSelfHosted) refreshManagedPolicy()
+        companyServerMonitor.pullTeams()
     }
 
     /** Goes back to the user's own computers, or to those on this server where the company allows no other. */
@@ -3803,6 +3801,7 @@ class AppModel(val context: Context) {
         keepAliveGraceTimerJob?.cancel()
         keepAliveGraceTimerJob = null
         foregroundState.onActivityResumed()
+        companyServerMonitor.setInFront(true)
         updateReadAheadEligibility()
         YuyuKeepAliveService.stop(context)
         syncWidgetsAndLiveNotifications()
@@ -3831,6 +3830,7 @@ class AppModel(val context: Context) {
     fun onActivityLeavingForeground() {
         pausePairing()
         foregroundState.onActivityLeavingForeground()
+        companyServerMonitor.setInFront(false)
         updateReadAheadEligibility()
         syncWidgetsAndLiveNotifications(allowKeepAliveStart = true)
     }
@@ -4338,7 +4338,6 @@ class AppModel(val context: Context) {
         lock.onEnterForeground()
         refreshManagedPolicy()
         companyServerMonitor.setInFront(true)
-        if (activeScope.instance.isOfficial) teams.readSoon()
         knownHostStore.open()
         resumeSessionNotice()
         pairingRequests.expire()

@@ -305,6 +305,7 @@ export interface HostsOptions {
   privateKey: string
   /** daemon 出向连接其他主机使用的独立设备 X25519 私钥（base64）；缺失时不启用出向客户端。 */
   deviceKey?: string | null
+  deviceId?: string | null
   /** daemon 出向连接在握手里声明的系统平台文本，缺省为 process.platform。 */
   devicePlatform?: string
   /** 获取当前账号访问令牌，供 Bot 远端桥 account_context 使用。 */
@@ -735,7 +736,7 @@ export class Hosts {
           if (this.wantsBotRemoteEvents) {
             this.agent.post({
               type: 'host:bot-remote-event',
-              event: botRemoteSessionUpdateEvent(hostId, summary),
+              event: botRemoteSessionUpdateEvent(hostId, summary, options.deviceId),
             })
           }
           if (this.wantsHostBridgeEvents) {
@@ -2365,6 +2366,7 @@ export class Hosts {
       answer = await handleHostBridgeCall({
         call,
         hosts: this.remoteHosts,
+        knownHosts: this.knownHostsSnapshot(),
         openHostIds: new Set(this.hostPool.openHosts()),
         callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
       })
@@ -2397,7 +2399,9 @@ export class Hosts {
   runBotRemoteCall(call: BotRemoteCall): Promise<BotRemoteAnswer> {
     return handleBotRemoteCall({
       call,
+      deviceId: this.options.deviceId,
       hosts: this.remoteHosts,
+      knownHosts: this.knownHostsSnapshot(),
       openHostIds: new Set(this.hostPool.openHosts()),
       getAccountContext: async () => {
         const accessToken = this.options.accessToken
@@ -2645,7 +2649,9 @@ export class Hosts {
           const parsedNodes = parseClientRelayNodes(message.relayNodes)
           if (parsedNodes) this.relayNodesState = parsedNodes
         }
-        this.remoteHostsReady = true
+        // An incomplete report cannot prove a pairing was removed.
+        this.remoteHostsReady =
+          Array.isArray(message.hosts) && parsed.length === message.hosts.length
         this.setRemoteHosts(parsed)
         break
       }

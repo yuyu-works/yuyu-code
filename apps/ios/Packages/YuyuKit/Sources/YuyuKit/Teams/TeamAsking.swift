@@ -76,6 +76,7 @@ extension TeamSync {
   public func checkRequest(in team: String) async {
     let api = account.api.forOneSync()
     await inTurn(team) {
+      guard !waitingForRestore(team) else { return }
       // When only the user's word is missing, there is nothing to learn from the server.
       guard !isOver, let held = teams[team], let request = held.request, !held.awaitsWord, !held.isPaused() else {
         return
