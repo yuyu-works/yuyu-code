@@ -7,9 +7,11 @@ import { TaskStore } from './storage'
 import { TaskWorld } from './testing'
 
 describe.runIf(process.platform === 'linux')('confirmed copies after departure', () => {
-  it.each(['team', 'membership', 'server'] as const)(
-    'finishes only the unchanged copy when removing the %s hides its runs from windows',
-    async (of) => {
+  it.each(['team', 'membership', 'server', 'replaced server'] as const)(
+    'only deletes unchanged copies after a confirmed departure (%s)',
+    async (scenario) => {
+      const replaced = scenario === 'replaced server'
+      const of = replaced ? 'server' : scenario
       const world = await TaskWorld.create('ann')
       const { instanceId, teamId, projectId } = world
       const account = world.account('ann')
@@ -85,7 +87,11 @@ describe.runIf(process.platform === 'linux')('confirmed copies after departure',
             return { ok: true, data: undefined }
           },
         },
-        removeServer: remove,
+        removeServer: async (id, myAccountId) => {
+          expect([id, myAccountId]).toEqual([instanceId, account.accountId])
+          if (replaced) return { ok: false, code: 'account-changed' }
+          return remove()
+        },
       })
       try {
         const preview = await desk.call('previewRemoval', {
@@ -103,6 +109,16 @@ describe.runIf(process.platform === 'linux')('confirmed copies after departure',
           deletes: true,
           acceptsLoss: false,
         })
+        if (replaced) {
+          expect(outcome).toMatchObject({ ok: true, data: { failure: 'changed' } })
+          expect(await desk.call('removalResults', undefined)).toMatchObject({
+            data: [{ previewId: preview.data.previewId, status: 'changed' }],
+          })
+          expect(deletions).toEqual([])
+          expect(await store.readRun(unchanged)).not.toBeNull()
+          expect(await store.readRun(edited)).not.toBeNull()
+          return
+        }
         expect(windowCalls).toMatchObject([{ code: 'not_found' }, { code: 'not_found' }])
         expect(deletions).toEqual([{ runId: unchanged, confirmed: true, expectedDigest: digest }])
         expect(outcome).toMatchObject({ ok: true, data: { report: { deleted: 1, kept: 1 } } })

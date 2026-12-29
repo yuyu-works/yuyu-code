@@ -169,7 +169,7 @@ export class TeamRemovals {
         // Only this batch can revisit the confirmed copies once the team disappears.
         const confirmed = deletes ? this.options.confirmedCopies(copies) : null
         const answer = await this.options.remove(target)
-        if (answer.ok && confirmed) Object.assign(batch, confirmed)
+        if (answer?.ok && confirmed) Object.assign(batch, confirmed)
         return answer
       },
     )
