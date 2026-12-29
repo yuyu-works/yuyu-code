@@ -15,6 +15,8 @@ import com.anzhiyu.yuyucode.android.ui.newsession.initialAccountChoice
 import com.anzhiyu.yuyucode.android.ui.newsession.sessionStartAgent
 import com.anzhiyu.yuyucode.kit.model.AgentAccount
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.NoProject
+import com.anzhiyu.yuyucode.kit.model.PinScope
 import com.anzhiyu.yuyucode.kit.model.Project
 import java.io.File
 import javax.xml.parsers.DocumentBuilderFactory
@@ -625,5 +627,42 @@ class ShareDraftStateTest {
             }
         }
         assertTrue(found, "ShareActivity entry not found in AndroidManifest.xml")
+    }
+
+    @Test
+    fun `share new session puts pinned projects ahead of recent projects in host pin order`() {
+        val host = HostUiState(
+            id = "host-1",
+            name = "Office",
+            loaded = true,
+            noProject = NoProject(pinnedProjectOrder = listOf("/pin-first", "/pin-second")),
+            projects = listOf(
+                Project(path = "/recent", name = "Recent", lastOpenedAt = 500.0),
+                Project(path = "/older", name = "Older", lastOpenedAt = 200.0),
+                Project(path = "/pin-second", name = "Pin Second", lastOpenedAt = 50.0, pinnedAt = 1.0),
+                Project(path = "/pin-first", name = "Pin First", lastOpenedAt = 10.0, pinnedAt = 2.0),
+                Project(
+                    path = "/pin-global",
+                    name = "Pin Global",
+                    lastOpenedAt = 5.0,
+                    pinnedAt = 3.0,
+                    pinScope = PinScope.SIDEBAR,
+                ),
+                Project(path = "/missing", name = "Missing", lastOpenedAt = 999.0, pinnedAt = 4.0, missing = true),
+                Project(path = "/archived", name = "Archived", lastOpenedAt = 999.0, pinnedAt = 5.0, archivedAt = 1.0),
+            ),
+        )
+        val expectedOrder = listOf("/pin-global", "/pin-first", "/pin-second", "/recent", "/older")
+        val snapshot = shareDestinations(
+            online = listOf(host),
+            connectingHostIds = emptySet(),
+            recentSessions = emptyList(),
+            projectsReady = setOf(host.id),
+            agentsReady = setOf(host.id),
+        )
+        assertEquals(expectedOrder, snapshot.projectsByHost[host.id])
+        assertEquals(expectedOrder, shareActiveProjects(host).map { it.path })
+        val reconciled = reconcileShareFormState(ShareFormState(targetMode = 1), snapshot)
+        assertEquals("/pin-global", reconciled.state.selectedProjectPath)
     }
 }

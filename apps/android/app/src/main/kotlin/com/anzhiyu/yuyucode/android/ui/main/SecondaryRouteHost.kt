@@ -349,6 +349,7 @@ fun SecondaryRouteHost(
                     host = host,
                     projectPath = route.projectPath,
                     filePath = route.filePath,
+                    oldPath = route.oldPath,
                     onBack = onBack,
                 )
             } else {

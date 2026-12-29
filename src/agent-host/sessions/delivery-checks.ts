@@ -67,13 +67,18 @@ export class DeliveryChecks {
   }
 
   async fetch(
-    record: Pick<SessionRecord, 'projectPath' | 'worktree' | 'externalWorktree'>,
+    record: Pick<
+      SessionRecord,
+      'projectPath' | 'worktree' | 'externalWorktree' | 'botDelivery' | 'lastTurn'
+    >,
     fresh: boolean,
   ): Promise<void> {
     const git = this.deps.git()
     if (!git) return
+    // A sibling may have checked this repository before the current work was delivered.
+    const since = Math.max(record.botDelivery?.reportedAt ?? 0, record.lastTurn?.endedAt ?? 0)
     await fetchSessionWorktreeRepositories(
-      { fetch: (repo) => this.fetchOne(repo, () => git.fetch(repo), fresh) },
+      { fetch: (repo) => this.fetchOne(repo, () => git.fetch(repo), fresh, since) },
       record,
       this.deps.platform,
       (level, message) => this.deps.diagnostics.log(level, message),
@@ -84,12 +89,13 @@ export class DeliveryChecks {
     repo: string,
     fetch: () => Promise<unknown>,
     fresh: boolean,
+    since: number,
   ): Promise<void> {
     const key = pathKey(repo, this.deps.platform)
     const now = this.now()
     this.prune(now)
     const previous = this.repos.get(key)
-    if (previous && !fresh) {
+    if (previous && !fresh && previous.started >= since) {
       if (previous.pending) return previous.pending
       if (previous.failed !== undefined) {
         if (now < previous.failed) return

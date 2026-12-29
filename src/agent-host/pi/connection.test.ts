@@ -1149,6 +1149,45 @@ describe('stopping and steering', () => {
     expect(seen.requeued).toEqual([[{ text: 'Review', commentBatchId: 'batch' }, 'Review']])
   })
 
+  it('keeps the comment batch and image when clear_queue replies after the turn and its stats', async () => {
+    const { connection, spawned, cwd } = await connect()
+    const { sessionId } = await connection.newSession(cwd)
+    const seen = watch()
+    connection.register(sessionId, seen.target)
+    const pi = spawned[0]!
+    pi.runs.push([{ type: 'agent_start' }])
+    const turn = connection.prompt(sessionId, text('Work'))
+    await until(() => pi.sent('prompt').length === 1)
+    const image = { type: 'image' as const, mimeType: 'image/png', data: 'iVBORw0KGgo=' }
+    const content: UserContent[] = [
+      ...text('Review'),
+      { type: 'ref', ref: { kind: 'image', mimeType: image.mimeType, blob: 'sha256-shot' } },
+    ]
+    await connection.steer(sessionId, text('Review'), { commentBatchId: 'batch' })
+    await connection.steer(sessionId, [...text('Review'), image], { requeueContent: content })
+
+    const cleared = Promise.withResolvers<unknown>()
+    pi.handlers.clear_queue = () => {
+      // Hold only this reply so the run can settle and report usage in the meantime.
+      vi.spyOn(pi, 'send').mockImplementationOnce(cleared.resolve)
+      return { steering: pi.queue.splice(0), followUp: [] }
+    }
+    pi.handlers.get_session_stats = () => ({ contextUsage: { tokens: 42, contextWindow: 1000 } })
+    const cancelling = connection.cancel(sessionId)
+    const answer = await cleared.promise
+    pi.send({ type: 'agent_settled', aborted: true })
+    await until(() => seen.thread().session.usage?.used === 42)
+    pi.send(answer)
+    await cancelling
+    await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+    expect(seen.requeued).toEqual([
+      [
+        { text: 'Review', commentBatchId: 'batch' },
+        { text: 'Review', images: [image], content },
+      ],
+    ])
+  })
+
   it("gives a quiet note back to no queue, neither the session's nor as a turn of its own", async () => {
     const { connection, spawned, cwd } = await connect()
     const { sessionId } = await connection.newSession(cwd)
@@ -2037,6 +2076,33 @@ describe("an extension's dialogs", () => {
     ])
     expect(input.answers).toEqual([
       { type: 'extension_ui_response', id: 'ui-1', value: 'fix/login' },
+    ])
+  })
+
+  it('cancels a confirmation arriving during clear_queue without showing it', async () => {
+    const { connection, spawned, cwd } = await connect()
+    const { sessionId } = await connection.newSession(cwd)
+    const seen = watch()
+    connection.register(sessionId, seen.target)
+    const pi = spawned[0]!
+    pi.runs.push([{ type: 'agent_start' }])
+    const turn = connection.prompt(sessionId, text('Work'))
+    await until(() => pi.sent('prompt').length === 1)
+    pi.handlers.clear_queue = () => {
+      pi.send({
+        type: 'extension_ui_request',
+        id: 'late',
+        method: 'confirm',
+        title: 'Continue?',
+        message: 'Run the next step?',
+      })
+      return { steering: [], followUp: [] }
+    }
+    await connection.cancel(sessionId)
+    await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+    expect(seen.asked).toEqual([])
+    expect(pi.sent('extension_ui_response')).toEqual([
+      { type: 'extension_ui_response', id: 'late', cancelled: true },
     ])
   })
 

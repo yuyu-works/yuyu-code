@@ -2724,13 +2724,16 @@ export class PiConnection implements AgentConnection {
     try {
       // Pi runs what is left in its queue after a stop, so the queue is emptied first.
       if (session.turn?.proc === proc && this.since(STEERING_SINCE)) {
+        // The run can settle before clear_queue replies. Keep its payloads apart from the next run.
+        const turn = session.turn
+        const tracked = session.pendingSteers.splice(0)
         const left = await proc.rpc
           .request<{ steering?: string[]; followUp?: string[] }>({ type: 'clear_queue' })
           .catch(() => null)
-        if (session.proc === proc) {
-          session.queued = 0
-          this.requeue(session, this.takeClearedQueue(session, left))
-        }
+        if (session.proc !== proc) return
+        if (!session.turn || session.turn === turn) session.queued = 0
+        this.requeue(session, this.matchClearedQueue(tracked, left))
+        if (session.turn !== turn) return
       }
       if (!pending()) return
       // Only process termination waits for a fresh response window after a host pause.
@@ -3063,33 +3066,24 @@ export class PiConnection implements AgentConnection {
     session.pendingSteers = kept
   }
 
-  /**
-   * Matches strings returned by Pi's `clear_queue` back to tracked steered payloads in FIFO order
-   * (preferring newer entries on duplicate texts since Pi dequeues from the front).
-   */
-  private takeClearedQueue(
-    session: Session,
+  /** Match from the back because Pi consumes duplicate steers from the front. */
+  private matchClearedQueue(
+    tracked: PendingSteer[],
     left: { steering?: string[]; followUp?: string[] } | null,
   ): PendingSteer[] {
     const steering = Array.isArray(left?.steering) ? left.steering : []
     const followUp = Array.isArray(left?.followUp) ? left.followUp : []
-    const tracked = session.pendingSteers
-    session.pendingSteers = []
     if (steering.length === 0 && followUp.length === 0) return []
     const matched = new Array<PendingSteer | undefined>(steering.length)
     let cursor = tracked.length - 1
     for (let i = steering.length - 1; i >= 0; i--) {
       const text = steering[i]!
-      let found = -1
       for (let j = cursor; j >= 0; j--) {
         if (tracked[j]!.text === text) {
-          found = j
+          matched[i] = tracked[j]!
+          cursor = j - 1
           break
         }
-      }
-      if (found !== -1) {
-        matched[i] = tracked[found]!
-        cursor = found - 1
       }
     }
     const items: PendingSteer[] = steering.map(
@@ -3110,7 +3104,7 @@ export class PiConnection implements AgentConnection {
     const left = await proc.rpc
       .request<{ steering?: string[]; followUp?: string[] }>({ type: 'clear_queue' })
       .catch(() => null)
-    const items = this.takeClearedQueue(session, left)
+    const items = this.matchClearedQueue(session.pendingSteers.splice(0), left)
     if (
       items.length === 0 ||
       session.turn ||
@@ -3309,6 +3303,11 @@ export class PiConnection implements AgentConnection {
       case 'confirm':
       case 'input':
       case 'editor':
+        if (proc.cancelling) {
+          const gate = request.method === 'confirm' && request.title === PERMISSION_TITLE
+          proc.rpc.answer(request.id, gate ? { confirmed: false } : { cancelled: true })
+          return true
+        }
         if (request.method === 'confirm' && request.title === PLAN_CHECK_TITLE) {
           const valid =
             proc.permissionNonce !== null &&

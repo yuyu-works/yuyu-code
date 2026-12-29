@@ -22,7 +22,7 @@ private func notification(_ kind: String, _ parts: JSONValue?, _ more: [String: 
   try #require(PushPresentation(content(kind, parts, more)))
 }
 
-@Suite struct AttentionPartsTests {
+@Suite(ShownLanguageScope("en")) struct AttentionPartsTests {
   @Test(
     arguments: [
       (["kind": "run", "command": "npm test"], "Wants to run npm test"),
