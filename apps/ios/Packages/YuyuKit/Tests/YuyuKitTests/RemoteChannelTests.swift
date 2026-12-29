@@ -1710,7 +1710,7 @@ private var shortSessionTiming: RemoteChannel.Timing {
     var recorder: Recorder? = Recorder(channel.messages())
     try await recorder!.until { $0.states.last == .connected }
     recorder = nil
-    await #expect(throws: HostRequestError(code: "offline", message: "The host is offline.")) {
+    await #expect(throws: HostRequestError(code: "offline", message: "The host is offline.", unsentLocally: true)) {
       try await Task.sleep(for: .milliseconds(50))
       return try await channel.request("echo", .null)
     }
