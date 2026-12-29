@@ -41,7 +41,7 @@ async function start(
   request: typeof fetch = fetch,
   firstListMs = 4000,
 ): Promise<AgentGateways> {
-  // A notification from the previous test may arrive after that test ends.
+  // A timer left by an earlier test must not reach this one.
   const heard = told
   const gateways = new AgentGateways({
     file: agentGatewaysFile(folder, () => {}),
