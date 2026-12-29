@@ -30630,6 +30630,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           }))
         }
 
+        // yuyu: The host checks the displayed revision so a pick cannot confirm a newer card.
         const answerCalls: unknown[] = []
         hostMock.mockImplementation((method: string, params?: unknown) => {
           if (method === 'decisions.answer') {

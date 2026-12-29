@@ -201,26 +201,58 @@ describe('Inbox hand-off receipts', () => {
     expect(useAgentInboxStore.getState().byId[item.id]).toEqual(replacement)
   })
 
-  it('accepts the retry receipt when restoring only refreshed the archive flag', async () => {
+  it.each([
+    ['archive flag', { ...item, sessionArchived: true }, { ...item, sessionArchived: false }],
+    ['unread', { ...item, sessionArchived: true }, { ...item, wasArchived: true, unread: false }],
+    ['missing summary', { ...item, sessionId: 'missing' }, { ...item, sessionId: 'missing' }],
+  ] as const)('accepts a retry after restoring a legacy item (%s)', async (_, before, after) => {
     const store = useAgentInboxStore.getState()
-    store.receive({ item: { ...item, sessionArchived: true } }, null)
+    store.receive({ item: before }, null)
+    const reply = { ...answered, sessionId: before.sessionId }
     let attempts = 0
     restoreKettu = installRequestInterceptor((method) => {
       if (method === 'agentInbox.answer') {
-        if (++attempts === 2) return Promise.resolve({ item: answered })
+        if (++attempts === 2) return Promise.resolve({ item: reply })
         return Promise.reject(
           Object.assign(new Error('Session no longer available'), { code: 'unavailable' }),
         )
       }
       if (method === 'sessions.unarchive') {
-        store.receive({ item: { ...item, updatedAt: 2, sessionArchived: false } }, null)
+        store.receive({ item: { ...after, updatedAt: 2 } }, null)
         return Promise.resolve()
       }
       return undefined
     })
     await store.answer(item.id, { text: 'Their answer' })
     expect(attempts).toBe(2)
-    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(answered)
+    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(reply)
+  })
+
+  it.each([false, true])('handles a legacy restore event (replaced: %s)', async (replaced) => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item: { ...item, sessionArchived: true } }, null)
+    const restored = { ...item, updatedAt: 2 }
+    const unavailable = Object.assign(new Error('Session no longer available'), {
+      code: 'unavailable',
+    })
+    let attempts = 0
+    restoreKettu = installRequestInterceptor((method) => {
+      if (method === 'agentInbox.answer') {
+        if (++attempts === 1) return Promise.reject(unavailable)
+        return Promise.resolve({ item: answered })
+      }
+      if (method === 'sessions.unarchive') {
+        if (replaced) store.receive({ removedId: item.id }, null)
+        store.receive({ item: restored }, null)
+        return Promise.resolve()
+      }
+      return undefined
+    })
+    const pending = store.answer(item.id, { text: 'Their answer' })
+    if (replaced) await expect(pending).rejects.toBe(unavailable)
+    else await expect(pending).resolves.toEqual(answered)
+    expect(attempts).toBe(replaced ? 1 : 2)
+    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(replaced ? restored : answered)
   })
 
   it('keeps an item reopened before the old answer succeeds', async () => {
@@ -237,6 +269,33 @@ describe('Inbox hand-off receipts', () => {
     receipt.resolve({ item: answered })
     await pending
     expect(useAgentInboxStore.getState().byId[item.id]).toEqual(reopened)
+  })
+
+  it.each(['success', 'failure'])('keeps the session restored on retry %s', async (outcome) => {
+    const store = useAgentInboxStore.getState()
+    store.receive({ item: { ...item, sessionArchived: true } }, null)
+    let restored = false
+    restoreKettu = installRequestInterceptor((method) => {
+      if (method === 'sessions.unarchive') {
+        restored = true
+        return Promise.resolve()
+      }
+      if (method !== 'agentInbox.answer') return undefined
+      if (!restored) {
+        return Promise.reject(
+          Object.assign(new Error('Session no longer available'), { code: 'unavailable' }),
+        )
+      }
+      if (outcome === 'failure') return Promise.reject(new Error('Could not send'))
+      store.receive({ item: { ...item, updatedAt: 2 } }, null)
+      return Promise.resolve({ item: answered })
+    })
+    const pending = store.answer(item.id, { text: 'Their answer' })
+    if (outcome === 'failure') await expect(pending).rejects.toThrow('Could not send')
+    else await expect(pending).resolves.toEqual(answered)
+    expect(useAgentInboxStore.getState().byId[item.id]).toEqual(
+      outcome === 'failure' ? item : answered,
+    )
   })
 
   it('keeps the latest read flag when receipts arrive in reverse order', async () => {
