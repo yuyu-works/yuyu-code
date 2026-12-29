@@ -481,6 +481,10 @@ const OWN_IOS_EN = new Map([
     "As kettu:%@. Kettu keeps a copy, so a change in the folder needs Update on the skill's page.",
     "As yuyu:%@. Yuyu Code keeps a copy, so a change in the folder needs Update on the skill's page.",
   ],
+  [
+    'This computer needs Kettu 0.1.109 or later to change this.',
+    'This computer needs Yuyu Code 0.2.18 or later to change this.',
+  ],
   ...IOS_APP_TEXT.filter(([key, en]) => en !== key).map(([key, en]) => [key, en]),
 ])
 

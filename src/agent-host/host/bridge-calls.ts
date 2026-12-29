@@ -97,7 +97,7 @@ export class BridgeCalls {
     return new Promise<BotRemoteAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.botCalls.delete(callId)) return
-        if (call.kind === 'list_targets') this.lateBotLists.add(callId, true)
+        if (call.kind === 'list_targets' && !call.detail) this.lateBotLists.add(callId, true)
         if (call.kind === 'dispatch_session' && call.bot.requestId) {
           const now = Date.now()
           for (const [id, entry] of this.lateDispatches) {
@@ -121,7 +121,7 @@ export class BridgeCalls {
       }, timeoutMs)
       timer.unref?.()
       this.botCalls.set(callId, {
-        list: call.kind === 'list_targets',
+        list: call.kind === 'list_targets' && !call.detail,
         resolve: (answer) => {
           clearTimeout(timer)
           resolve(answer)
@@ -171,7 +171,7 @@ export class BridgeCalls {
     return new Promise<HostBridgeAnswer>((resolve) => {
       const timer = setTimeout(() => {
         if (!this.hostCalls.delete(callId)) return
-        if (call.kind === 'list_targets') {
+        if (call.kind === 'list_targets' && !call.detail) {
           this.lateHostLists.add(callId, { hostsOnly: call.hostsOnly === true })
         }
         const paused = this.host.mainPaused()
@@ -186,7 +186,7 @@ export class BridgeCalls {
       }, timeoutMs)
       timer.unref?.()
       this.hostCalls.set(callId, {
-        list: call.kind === 'list_targets',
+        list: call.kind === 'list_targets' && !call.detail,
         resolve: (answer) => {
           clearTimeout(timer)
           resolve(answer)

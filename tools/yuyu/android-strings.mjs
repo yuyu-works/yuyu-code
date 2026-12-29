@@ -241,14 +241,14 @@ function brandTable(source) {
     ['Archived · %lld', '已归档 · %lld'],
     ['Could not update item', '未能更新此项'],
     ['Failed to send', '发送失败'],
-    ['Latest reply', '最近回复'],
+    ['Latest reply', '最新回复'],
     ['Open routine', '打开定时任务'],
     ['More from this sender', '同一来源的其他消息'],
     ['No matching work', '没有符合条件的工作'],
     ['Nothing in progress', '没有正在进行的工作'],
     ['Open session to resume', '打开会话继续'],
-    ['Quiet projects · %lld', '空闲项目 · %lld'],
-    ['Quiet sessions', '空闲会话'],
+    ['Quiet projects · %lld', '没有动静的项目 · %lld'],
+    ['Quiet sessions', '没有动静的会话'],
     ['Refresh overview', '刷新总览'],
     ['Remove from inbox', '从收件箱移除'],
     ['Removed from inbox', '已从收件箱移除'],
@@ -264,7 +264,7 @@ function brandTable(source) {
     ],
     ['Stopped · %lld', '已停止 · %lld'],
     ['Sub-sessions · %lld', '子会话 · %lld'],
-    ['While you were away', '你不在时'],
+    ['While you were away', '你不在的时候'],
     ['Write a reply…', '写回复…'],
     ['Your inbox is empty', '收件箱是空的'],
     [
@@ -1337,6 +1337,8 @@ function brandTable(source) {
     ['The date and email stay on %@ only.', '日期和邮箱只存在 %@ 上。'],
     ['Usage windows', '限额窗口'],
     ['Limits are unavailable after the plan ends', '停了以后读不到'],
+    ['Last read %@', '上次读取 %@'],
+    ['Offline · Last read %@', '已离线 · 上次读取 %@'],
     ['Last read %@: %@.', '最后一次是%1$@ 读的：%2$@。'],
     ['%@: %@ used', '%1$@用了 %2$@'],
     ['Plan: Try again', '再试'],
@@ -1555,6 +1557,27 @@ function brandTable(source) {
       '你有 1 次重置额度，或者换一个智能体在此会话继续。',
     ],
     ['Your Bots', '你的 Bot'],
+    ['Minimum context usage', '最低上下文占用'],
+    [
+      "Automatically compact Google Antigravity sessions after a turn once context usage reaches this percentage (default 85%; choose Off to disable). Independent of agy's built-in compaction and the Idle sessions switch.",
+      'Google Antigravity 一轮结束后，上下文占用达到该比例就自动压缩（默认 85%；选「关闭」可停用），与 agy 内置压缩和「空闲会话」开关互不影响。',
+    ],
+    [
+      'Only compact idle sessions once context usage reaches this percentage of the window.',
+      '空闲会话的上下文占用达到该比例后，才自动压缩。',
+    ],
+    [
+      'Also compact sessions using a 5-minute prompt cache. Off by default because short caches expire quickly.',
+      '同时覆盖 5 分钟短缓存的空闲会话。短缓存过期很快，默认关闭。',
+    ],
+    [
+      'Currently supported for Claude Code (1-hour prompt caches by default; 5-minute short caches are skipped unless enabled below). Google Antigravity threshold auto-compaction is configured on its own agent page and is unaffected.',
+      '目前支持 Claude Code（默认针对 1 小时提示词缓存；5 分钟短缓存需在下方开启）。Google Antigravity 的阈值自动压缩在其智能体页面单独配置，不受此开关影响。',
+    ],
+    ['Automatic compaction at threshold cancelled', '已取消阈值触发的自动压缩'],
+    ['Compact context while idle', '会话空闲时压缩上下文'],
+    ['Compact before cache expires', '缓存过期前触发'],
+    ['Include 5-minute short caches', '对 5 分钟短缓存也生效'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
@@ -1576,7 +1599,7 @@ function brandTable(source) {
     ['Needs you (Inbox)', 'Needs you', '等你'],
     ['%lld waiting (Overview)', '%lld waiting', '%lld 件等你'],
     ['%lld running (Overview)', '%lld running', '%lld 件进行中'],
-    ['Quiet (Overview)', 'Quiet', '空闲'],
+    ['Quiet (Overview)', 'Quiet', '没有动静'],
     ['Release to archive', 'Release to archive', '松手归档'],
     ['Active only (Home)', 'Active only', '只看有动静的'],
     ['Waiting for approval (Home)', 'Waiting for approval', '等你批准'],
@@ -1891,7 +1914,7 @@ const COUNT_FORM_ENTRY = /^(\s*"(?:[^"\\]|\\.)*"\s+to\s+)"((?:[^"\\]|\\.)*)"(,\s
 /** Brands the right-hand English templates of CountForms.kt while keeping lookup keys intact. */
 function brandCountForms(text) {
   let changed = 0
-  text = text.replace(/^    "([^"]+)" to "[^\n]+\n/gm, (line, key) => {
+  text = text.replace(/^ {4}"([^"]+)" to "[^\n]+\n/gm, (line, key) => {
     if (!STALE_OVERVIEW_COUNTS.includes(key)) return line
     changed++
     return ''

@@ -2374,8 +2374,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         (): UsageCalendar => new UsageCalendar(
           i18n.getCalendar(this.effectiveUsageLocale()).getFirstDayOfWeek() - 1,
           i18n.getTimeZone().getID(),
-        ));
+        ), Date.now, this.deviceCache ?? undefined);
     }
+    this.usageFeed.setForeground(this.foreground);
     this.usageFeed.open(this.usageHosts(), this.allUsageHosts());
     const limitsFeed = this.ensureUsageLimitsFeed();
     limitsFeed.setUsed(this.usage?.used ?? {});
@@ -2425,7 +2426,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.usageFeed !== null) {
       await this.usageFeed.clearRecord(hostId);
     } else {
+      const file = this.deviceCache?.usageFile(hostId);
       await this.requestHost(hostId, 'usage.clearRecord', null);
+      await file?.clear();
     }
   }
 
@@ -13812,7 +13815,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.closePairingSheet();
     }
     if (returning) this.onCardUsage?.();
-    if (foreground) this.usageFeed?.tick();
+    this.usageFeed?.setForeground(foreground);
     if (foreground) {
       this.pruneExpiredPairingRequests();
       void this.refreshDevices();
@@ -13893,7 +13896,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private syncPictureOwner(): void {
-    if (accountSession.state.status !== 'loading') this.deviceCache?.pictures?.selectOwner(this.workflowOwner());
+    if (accountSession.state.status === 'loading') return;
+    this.deviceCache?.pictures?.selectOwner(this.workflowOwner());
+    this.deviceCache?.selectUsageOwner?.(this.workflowOwner());
   }
 
   accountChanged(): void {
@@ -13914,6 +13919,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.recentJoins.clear();
     this.publishDeviceJoins();
     this.accountConnectionEpoch++;
+    this.usageFeed?.close();
+    this.usageFeed = null;
+    this.usage = null;
     // HostSessions publishes replies before the awaiting caller resumes. Retire
     // both reads and writes even when the same direct connection stays alive.
     this.clients.forEach((client: HostSessions, id: string): void => {
@@ -13936,6 +13944,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     relayRegions.accountChanged();
     for (const link of this.connections.values()) link.accountChanged();
     this.notifyHostConnectionChanged('');
+    if (this.usagePageOpen) this.openUsage(this.usageHostId);
     this.syncNotificationsNow();
     this.clients.forEach((client: HostSessions, id: string): void => {
       if (this.retainedNotificationClients.has(client) && this.hostOnline(id)) void this.refreshHostNotifications(id);
@@ -13953,6 +13962,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     clearTimeout(this.notifSyncTimer);
     this.notifSyncTimer = -1;
     this.closeUsage();
+    this.usageFeed = null;
+    this.usage = null;
     this.closePairingSheet();
     this.closeSubagentList();
     this.subagentReads?.clearAll();
@@ -14696,6 +14707,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       void this.refreshHostPlugins(hostId);
     }
     if (visibleNotificationHost && update.notificationsState !== undefined) {
+      // Older releases stored the preference before they could send reminders.
+      // Hide it from both individual switches and the choices copied between computers.
+      if (update.notificationsState.choices.subscriptionExpiry !== undefined && this.predatesExpiryNotices(hostId)) {
+        update.notificationsState.choices.subscriptionExpiry = undefined;
+      }
       this.hostNotificationsByHost = recordSet(this.hostNotificationsByHost, hostId, update.notificationsState);
       this.scheduleNotificationSync();
       this.hostAdminRevision++;
@@ -20192,6 +20208,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   // Per-host Notification Choices
+  private predatesExpiryNotices(hostId: string): boolean {
+    // Development builds (0.0.0) and unversioned hosts can advertise the choice themselves.
+    const match = /^v?0\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.+-]+)?$/i.exec(this.hostVersionKey(hostId));
+    if (!match) return false;
+    const minor = Number(match[1]);
+    const patch = Number(match[2]);
+    return (minor > 0 || patch > 0) && (minor < 2 || (minor === 2 && patch < 18));
+  }
+
   private allowsLocalNotification(hostId: string, kind: NotificationKindKey): boolean {
     const client = this.clients.get(hostId);
     return allowsNotificationKind(this.hostNotificationsByHost[hostId]?.choices, kind, SUBSCRIPTION_DATES,
@@ -20283,6 +20308,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     hostId: string, patch: HostNotificationsPatch, valid?: () => boolean,
     source: 'settings' | 'pairing' = 'settings',
   ): Promise<HostNotificationsState | undefined> {
+    if (patch.subscriptionExpiry !== undefined && (!SUBSCRIPTION_DATES || this.predatesExpiryNotices(hostId) ||
+      this.hostNotificationsByHost[hostId]?.choices.subscriptionExpiry === undefined)) return undefined;
     const client = this.requireHostClient(hostId);
     const current = this.hostWriteGuard(hostId);
     const key = hostId + '/notifications';

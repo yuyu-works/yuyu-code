@@ -1283,7 +1283,10 @@ final class AppModel {
     // The same server at another address keeps its id, but not its sign-in.
     let isLeaving = previousInstance.isPrivate && previousInstance.storageScope != next.storageScope
     // Rules of device management that make no sense say nothing about that.
-    if isLeaving && instanceStore.knowsActiveInstance { previousAccount.leaveServer() }
+    if isLeaving && instanceStore.knowsActiveInstance {
+      previousCache.removeUsage()
+      previousAccount.leaveServer()
+    }
     Self.forgetSignIns(butTo: next, in: instanceStore)
     NotificationsModel.shared.resetForInstanceSwitch()
     ArtifactThumbnails.shared.trimMemory()
@@ -1403,6 +1406,8 @@ final class AppModel {
         }
         if status != .signingIn, accountId != nil, id != accountId {
           NotificationsModel.shared.clearSubscriptionAlerts()
+          deviceCache.removeUsage()
+          for host in allHosts { host.savedUsage = nil }
         }
         pairingLinks.accountChanged()
         teams.follow(status)
@@ -2998,10 +3003,11 @@ final class AppModel {
     applyExternalNavigation(action, backfillSession: nil)
   }
 
-  /// 外部入口打开用量页：压在首页之上，仅在当前筛选为其他电脑时限定到那一台。
-  func openExternalUsage(hostId: String?) {
+  /// Usage has its own computer selector. A subscription alert always opens its
+  /// verified sender, even when Home shows all computers or the same computer.
+  func openExternalUsage(hostId: String?, scopeToSender: Bool = false) {
     if isRootBacking, let active = core.preferredNavigationWindow {
-      active.openExternalUsage(hostId: hostId)
+      active.openExternalUsage(hostId: hostId, scopeToSender: scopeToSender)
       return
     }
     artifactLink?.cancel()
@@ -3010,7 +3016,7 @@ final class AppModel {
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .home
     if selection != nil { selection = nil }
-    paths[.home] = [.usage(hostId: scoped ? hostId : nil)]
+    paths[.home] = [.usage(hostId: scopeToSender || scoped ? hostId : nil)]
   }
 
   /// Push a scoped page only when the computer filter would hide the requested routine.
