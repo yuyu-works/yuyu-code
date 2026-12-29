@@ -292,6 +292,7 @@ function SaveBackForm({ dialog }: { dialog: Extract<ArtifactDialog, { kind: 'sav
       const { path } = await host('artifacts.saveBack', {
         id: dialog.id,
         version: dialog.version,
+        expectedHead: dialog.expectedHead,
         sync: dialog.sync,
         ...(dontAsk && { ask: false }),
         ...(changed && { replace: true }),

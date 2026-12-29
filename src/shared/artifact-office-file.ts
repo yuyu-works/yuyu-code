@@ -89,6 +89,16 @@ export function parseOfficeLosses(value: unknown): OfficeLoss[] | null {
   return officeLosses(counts)
 }
 
+export interface OfficeSaveBack {
+  id: string
+  version: number
+  /** The latest version visible when this version was chosen, before any confirmation. */
+  expectedHead?: number
+  sync?: boolean
+  ask?: boolean
+  replace?: boolean
+}
+
 /** The file of its project an artifact was made from. */
 export interface ArtifactOfficeFile {
   /** Relative to the artifact's project, `/`-separated. */

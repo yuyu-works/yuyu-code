@@ -109,6 +109,7 @@ export type ArtifactDialog =
       kind: 'saveBack'
       id: string
       version: number
+      expectedHead: number
       file: ArtifactOfficeFile
       sync: boolean
       /** The file changed outside Kettu since it was opened or last written. */

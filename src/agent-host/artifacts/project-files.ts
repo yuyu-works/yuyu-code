@@ -13,6 +13,7 @@ import {
   parseOfficeLosses,
   type ArtifactOfficeFile,
   type OfficeLoss,
+  type OfficeSaveBack,
   type OfficeFormat,
 } from '@shared/artifact-office-file'
 import {
@@ -556,13 +557,7 @@ export class ArtifactProjectFiles {
    * takes on `sync` and `ask` where given. A file changed outside Kettu since it was opened or
    * last written is `conflict`, and left as it is, unless `replace`. Returns the path written.
    */
-  async saveBack(input: {
-    id: string
-    version: number
-    sync?: boolean
-    ask?: boolean
-    replace?: boolean
-  }): Promise<string> {
+  async saveBack(input: OfficeSaveBack): Promise<string> {
     const gen = this.generationOf(input.id)
     await this.ready
     const link = this.data.office?.[input.id]
@@ -573,35 +568,23 @@ export class ArtifactProjectFiles {
     let pending = 0
     let syncedAfter = false
     let writtenPath = link.path
-    let writtenVersion = found.version.version
+    // Do not replay a newer version the user already saw when choosing a historical one.
+    const writtenVersion = input.expectedHead ?? found.version.version
     try {
       await this.queue(input.id, async () => {
         const current = this.data.office?.[input.id]
         if (!current) {
           throw new HostError('invalid_params', 'The artifact was not opened from a file')
         }
-        const stoppedBefore = this.generationOf(input.id) !== gen
-        const willSync = stoppedBefore ? false : (input.sync ?? current.sync)
-        const existingCursor = this.officeCursor.get(input.id)
-        const superseded =
-          willSync &&
-          current.sync &&
-          existingCursor !== undefined &&
-          existingCursor.path === current.path &&
-          found.version.version < existingCursor.synced
-        if (superseded) {
-          if (found.type?.name !== OFFICE_TYPES[current.format]) {
-            throw new HostError(
-              'invalid_params',
-              `Only a ${OFFICE_TYPES[current.format]} is saved as .${current.format}`,
-            )
-          }
-          await this.refuseIncomplete(input.id, current, found.artifact.project)
-          writtenVersion = existingCursor.synced
-        } else {
-          await this.writeOffice(input.id, found, input.replace === true)
-          writtenVersion = found.version.version
+        const willSync = this.generationOf(input.id) === gen && (input.sync ?? current.sync)
+        // Older clients cannot distinguish a late confirmation from a deliberate selection.
+        if (willSync && input.expectedHead === undefined) {
+          const cursor = this.officeCursor.get(input.id)
+          const synced = cursor?.path === current.path ? cursor.synced : 0
+          const head = Math.max(synced, found.artifact.head)
+          if (head > input.version) this.staleOfficeSelection(found, current, head, input.version)
         }
+        await this.writeOffice(input.id, found, input)
         const now = this.data.office?.[input.id] ?? current
         writtenPath = now.path
         const stopped = this.generationOf(input.id) !== gen
@@ -942,7 +925,7 @@ export class ArtifactProjectFiles {
         const wrote = await this.writeOffice(
           id,
           found,
-          false,
+          null,
           () =>
             this.generationOf(id) === gen &&
             this.data.office?.[id]?.sync === true &&
@@ -1515,11 +1498,23 @@ export class ArtifactProjectFiles {
     }
   }
 
+  private staleOfficeSelection(
+    found: FoundVersion,
+    link: OfficeLink,
+    head: number,
+    base: number,
+  ): never {
+    throw new HostError(
+      'invalid_params',
+      t('artifacts.changedSince', { id: found.artifact.title, changed: link.path, head, base }),
+    )
+  }
+
   /** Read inside the artifact's queue, so the stamp is the one the last write left. */
   private async writeOffice(
     id: string,
     found: FoundVersion,
-    replace: boolean,
+    manual: OfficeSaveBack | null,
     shouldWrite?: () => boolean,
   ): Promise<boolean> {
     const link = this.data.office?.[id]
@@ -1534,7 +1529,7 @@ export class ArtifactProjectFiles {
     const project = found.artifact.project
     await this.refuseIncomplete(id, link, project)
     if (shouldWrite && !shouldWrite()) return false
-    const expectedStamp = !replace ? link.stamp : undefined
+    const expectedStamp = manual?.replace ? undefined : link.stamp
     if (expectedStamp) {
       const now = await this.deps.stamp(project, link.path)
       if (shouldWrite && !shouldWrite()) return false
@@ -1557,6 +1552,12 @@ export class ArtifactProjectFiles {
     let bytes = await this.deps.office(found, link.format, file)
     if (shouldWrite && !shouldWrite()) return false
     if (csv && !file) bytes = csvAs(bytes, link.csv ?? { bom: false, crlf: false })
+    if (manual?.expectedHead !== undefined) {
+      const head = (await this.deps.read(id)).artifact.head
+      if (head !== manual.expectedHead) {
+        this.staleOfficeSelection(found, link, head, manual.expectedHead)
+      }
+    }
     if (expectedStamp) {
       const now = await this.deps.stamp(project, link.path)
       if (shouldWrite && !shouldWrite()) return false

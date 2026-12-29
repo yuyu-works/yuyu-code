@@ -159,6 +159,9 @@ describe('createValidators', () => {
       ask: false,
     })
     expect(back({ id, version: 2, replace: true })).toEqual({ id, version: 2, replace: true })
+    expect(back({ id, version: 2, expectedHead: 3 })).toEqual({ id, version: 2, expectedHead: 3 })
+    rejects(() => back({ id, version: 2, expectedHead: 1 }))
+    rejects(() => back({ id, version: 2, expectedHead: '3' }))
     rejects(() => back({ id: 'nope', version: 2 }))
     rejects(() => back({ id, version: 2, ask: 'no' }))
     rejects(() => back({ id, version: 2, replace: 1 }))

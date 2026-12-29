@@ -259,9 +259,15 @@ export function artifactsValidators(
       const sync = optionalFlag(o, 'sync')
       const ask = optionalFlag(o, 'ask')
       const replace = optionalFlag(o, 'replace')
+      const selected = version(o, 'version')
+      const expectedHead = o.expectedHead === undefined ? undefined : version(o, 'expectedHead')
+      if (expectedHead !== undefined && expectedHead < selected) {
+        throw invalidParams('expectedHead cannot precede the selected version')
+      }
       return {
         id: artifactId(o),
-        version: version(o, 'version'),
+        version: selected,
+        ...(expectedHead !== undefined && { expectedHead }),
         ...(sync === undefined ? {} : { sync }),
         ...(ask === undefined ? {} : { ask }),
         ...(replace === undefined ? {} : { replace }),

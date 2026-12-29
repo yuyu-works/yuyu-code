@@ -13,16 +13,18 @@ export function saveBack(
   version: number,
   file: ArtifactOfficeFile,
   sync: boolean,
+  expectedHead = version,
 ): void {
+  const selection = { id, version, sync, expectedHead }
   if (file.ask) {
-    askArtifactDialog({ kind: 'saveBack', id, version, file, sync })
+    askArtifactDialog({ kind: 'saveBack', ...selection, file })
     return
   }
-  void host('artifacts.saveBack', { id, version, sync }).then(
+  void host('artifacts.saveBack', selection).then(
     ({ path }) => toast(i18n.t(`artifacts:saveBack.${sync ? 'syncing' : 'saved'}`, { path })),
     (error: unknown) =>
       errorCode(error) === 'conflict'
-        ? askArtifactDialog({ kind: 'saveBack', id, version, file, sync, changed: true })
+        ? askArtifactDialog({ kind: 'saveBack', ...selection, file, changed: true })
         : toast(errorMessage(error), undefined, { tone: 'warning' }),
   )
 }
