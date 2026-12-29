@@ -53,4 +53,10 @@ struct AppActionBoundaryTests {
     #expect(!actions.contains("await host.refreshBrowserTabs"))
     #expect(actions.components(separatedBy: "refreshControlState()").count == 4)
   }
+
+  @Test func aRouteChangeCancelsInterruptedVoicePlayback() throws {
+    let handler = try source(
+      "Media/AudioClip", from: "private func handleRouteOldDeviceUnavailable()", to: "guard playing")
+    #expect(handler.contains("interruptedOrigin = nil"))
+  }
 }
