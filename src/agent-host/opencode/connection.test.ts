@@ -1976,6 +1976,195 @@ describe('permission requests', () => {
     expect(directCall.posts[0]?.body).toEqual({ decision: 'always' })
   })
 
+  it('omits display mcpTool for unknown or execute sourced calls before and after call arrival, including in subagents', async () => {
+    const httpServer = (name: string) => ({
+      name,
+      type: 'http' as const,
+      url: `http://127.0.0.1:9999/${name}`,
+      headers: [],
+    })
+    const expectedOptions = [
+      { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+      { id: 'allow-always', name: 'Always allow `*`', kind: 'allow_always' },
+      { id: 'reject', name: 'Deny', kind: 'reject_once' },
+    ]
+
+    const runSequence = async (mode: 'main' | 'subagent') => {
+      const setup = await connect()
+      const root = await session(setup, {
+        mcpServers: [httpServer('kettu'), httpServer('github')],
+      })
+      let targetId = root.id
+      let thread = root.thread
+      if (mode === 'subagent') {
+        targetId = 'ses_child_perm'
+        setup.server.push({
+          type: 'session.created',
+          data: { sessionID: targetId, parentID: root.id, title: 'Subagent task' },
+        })
+        thread = new TestThread(targetId)
+        setup.connection.register(targetId, thread)
+      }
+
+      // 1. Sourced permission arrives before its call is known -> must omit mcpTool;
+      //    when the same call later arrives as `execute`, the pending request stays unchanged with no mcpTool.
+      let resolvePending!: (answer: PermissionAnswer) => void
+      thread.answer = () =>
+        new Promise<PermissionAnswer>((resolve) => {
+          resolvePending = resolve
+        })
+      setup.server.push({
+        type: 'permission.asked',
+        data: {
+          id: 'per_unknown',
+          sessionID: targetId,
+          action: 'kettu_list_sessions',
+          resources: ['*'],
+          save: ['*'],
+          source: { type: 'tool', messageID: 'msg_1', id: 'call_late_exec' },
+        },
+      })
+      await settle()
+      expect(thread.asked).toHaveLength(1)
+      const pending = thread.asked[0]!
+      expect(pending.toolCallId).toBe('call_late_exec')
+      expect(pending.mcpTool).toBeUndefined()
+      expect(pending.options).toEqual(expectedOptions)
+
+      setup.server.push({
+        type: 'session.tool.input.started',
+        data: { sessionID: targetId, messageID: 'msg_1', id: 'call_late_exec', name: 'execute' },
+      })
+      setup.server.push({
+        type: 'session.tool.called',
+        data: {
+          sessionID: targetId,
+          messageID: 'msg_1',
+          id: 'call_late_exec',
+          input: { code: 'tools.kettu.list_sessions(); tools.github.search()' },
+        },
+      })
+      await settle()
+      expect(thread.asked).toHaveLength(1)
+      expect(thread.asked[0]).toBe(pending)
+      expect(pending.mcpTool).toBeUndefined()
+
+      resolvePending({ optionId: 'allow-always' })
+      await settle()
+      expect(setup.server.posts(/\/permission\/per_unknown\/reply/)).toEqual([
+        {
+          method: 'POST',
+          path: `/api/session/${targetId}/permission/per_unknown/reply`,
+          body: { decision: 'always' },
+        },
+      ])
+
+      // 2. Known `execute` call -> omits mcpTool; options and reply unchanged.
+      thread.answer = () => ({ optionId: 'allow-always' })
+      setup.server.push({
+        type: 'session.tool.input.started',
+        data: { sessionID: targetId, messageID: 'msg_2', id: 'call_known_exec', name: 'execute' },
+      })
+      setup.server.push({
+        type: 'session.tool.called',
+        data: {
+          sessionID: targetId,
+          messageID: 'msg_2',
+          id: 'call_known_exec',
+          input: { code: 'tools.kettu.list_sessions(); tools.github.search()' },
+        },
+      })
+      setup.server.push({
+        type: 'permission.asked',
+        data: {
+          id: 'per_known_exec',
+          sessionID: targetId,
+          action: 'kettu_list_sessions',
+          resources: ['*'],
+          save: ['*'],
+          source: { type: 'tool', messageID: 'msg_2', id: 'call_known_exec' },
+        },
+      })
+      await settle()
+      const knownExec = thread.asked.at(-1)!
+      expect(knownExec.toolCallId).toBe('call_known_exec')
+      expect(knownExec.mcpTool).toBeUndefined()
+      expect(knownExec.options).toEqual(expectedOptions)
+      expect(setup.server.posts(/\/permission\/per_known_exec\/reply/)).toEqual([
+        {
+          method: 'POST',
+          path: `/api/session/${targetId}/permission/per_known_exec/reply`,
+          body: { decision: 'always' },
+        },
+      ])
+
+      // 3. Known direct call matching action -> attaches mcpTool; options and reply unchanged.
+      setup.server.push({
+        type: 'session.tool.input.started',
+        data: {
+          sessionID: targetId,
+          messageID: 'msg_3',
+          id: 'call_known_direct',
+          name: 'kettu_list_sessions',
+        },
+      })
+      setup.server.push({
+        type: 'session.tool.called',
+        data: { sessionID: targetId, messageID: 'msg_3', id: 'call_known_direct', input: {} },
+      })
+      setup.server.push({
+        type: 'permission.asked',
+        data: {
+          id: 'per_known_direct',
+          sessionID: targetId,
+          action: 'kettu_list_sessions',
+          resources: ['*'],
+          save: ['*'],
+          source: { type: 'tool', messageID: 'msg_3', id: 'call_known_direct' },
+        },
+      })
+      await settle()
+      const knownDirect = thread.asked.at(-1)!
+      expect(knownDirect.toolCallId).toBe('call_known_direct')
+      expect(knownDirect.mcpTool).toEqual({ server: 'kettu', tool: 'list_sessions' })
+      expect(knownDirect.options).toEqual(expectedOptions)
+      expect(setup.server.posts(/\/permission\/per_known_direct\/reply/)).toEqual([
+        {
+          method: 'POST',
+          path: `/api/session/${targetId}/permission/per_known_direct/reply`,
+          body: { decision: 'always' },
+        },
+      ])
+
+      // 4. Standalone request (no source) -> attaches mcpTool; options and reply unchanged.
+      setup.server.push({
+        type: 'permission.asked',
+        data: {
+          id: 'per_standalone',
+          sessionID: targetId,
+          action: 'kettu_list_sessions',
+          resources: ['*'],
+          save: ['*'],
+        },
+      })
+      await settle()
+      const standalone = thread.asked.at(-1)!
+      expect(standalone.toolCallId).toBe('per_standalone')
+      expect(standalone.mcpTool).toEqual({ server: 'kettu', tool: 'list_sessions' })
+      expect(standalone.options).toEqual(expectedOptions)
+      expect(setup.server.posts(/\/permission\/per_standalone\/reply/)).toEqual([
+        {
+          method: 'POST',
+          path: `/api/session/${targetId}/permission/per_standalone/reply`,
+          body: { decision: 'always' },
+        },
+      ])
+    }
+
+    await runSequence('main')
+    await runSequence('subagent')
+  })
+
   it('answers once, and denies with what the user wrote', async () => {
     const once = await start(() => ({ optionId: 'allow-once' }))
     expect(once.setup.server.posts(/\/permission\//)[0]!.body).toEqual({ decision: 'once' })

@@ -2993,10 +2993,11 @@ export class OpenCodeConnection implements AgentConnection {
       const ctx = target.context()
       const { callId, output } = session.mapper.asked(request, ctx)
       const entryId = toolEntryId(ctx, callId)
-      const script = request.source?.type === 'tool' && session.mapper.isExecuteCall(callId)
+      const direct =
+        request.source?.type !== 'tool' || session.mapper.isDirectCall(callId, request.action)
       const tool = request.action.slice(SERVICE_NAME.length + 1)
       const mcpTool =
-        ownTool && !script && KETTU_TOOLS.has(tool) ? { server: SERVICE_NAME, tool } : undefined
+        ownTool && direct && KETTU_TOOLS.has(tool) ? { server: SERVICE_NAME, tool } : undefined
       answer = await target.requestPermission(
         {
           toolCallId: callId,
