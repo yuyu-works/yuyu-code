@@ -607,7 +607,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const providerCapable = Boolean(
     !isRolesView && shownHarnessId && supportsModelProviders(shownHarnessId),
   )
-  const shownOfficialDisabled = Boolean(
+  const officialDisabledInSettings = Boolean(
     providerCapable && shownProviderConfig.officialDisabled === true,
   )
 
@@ -615,7 +615,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   const signInRequired = shownNeed === 'sign-in'
   const syncKey =
     shownId &&
-    !shownOfficialDisabled &&
+    !officialDisabledInSettings &&
     ((hostId !== null && !cacheRead) ||
       (isOpen &&
         !signInRequired &&
@@ -705,8 +705,9 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     hostProviders,
   ])
   const shownTag = shownId ? (tags.get(shownId) ?? null) : null
-  const stopped = shownTag?.subscription === 'stopped'
-  const listFocus = useStoppedListFocus(isOpen && stopped, focusRail)
+  // A refusal applies to the official account only. Keep its tag and the role guard.
+  const officialStopped = shownTag?.subscription === 'stopped'
+  const shownOfficialDisabled = officialDisabledInSettings || officialStopped
 
   const nameOf = useCallback(
     (id: AgentId) => agents.find((a) => a.id === id)?.name ?? lookupAgentName(id, hostId),
@@ -1988,6 +1989,8 @@ export const AgentModelPicker = memo(function AgentModelPicker({
   }
 
   const hasBoundProviders = useGroupedMenu && boundProviders.length > 0
+  const stopped = officialStopped && !hasBoundProviders
+  const listFocus = useStoppedListFocus(isOpen && stopped, focusRail)
   const noModelSources = Boolean(providerCapable && shownOfficialDisabled && !hasBoundProviders)
   const signInBlocks = shownNeed === 'sign-in' && !hasBoundProviders && !shownOfficialDisabled
 
@@ -2354,6 +2357,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     }
     if (!shownId || stopped) return
     const fromProvider = decodeProviderModelChoice(pickedId)
+    if (officialStopped && !fromProvider) return
     const itsProvider = fromProvider && providerById.get(fromProvider.providerId)
     if (itsProvider) putInMenu(hostId, itsProvider, fromProvider.modelId)
     if (isBotMode) {
@@ -2734,7 +2738,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               gateway={shownGateway}
               aboutRow={pointing}
               hasProvider={hasBoundProviders}
-              officialDisabled={shownOfficialDisabled}
+              officialDisabled={officialDisabledInSettings}
               refresh={
                 shownStatus && !isRolesView && !cardBody && !shownOfficialDisabled ? (
                   <ModelRefreshButton key={shownStatus.id} hostId={hostId} status={shownStatus} />

@@ -1472,15 +1472,15 @@ describe('FilesService read and write size limits', () => {
     expect(isDirectoryReadError(allowedErr)).toBe(true)
   })
 
-  it('serializes concurrent saves against the same base version so the second conflicts', async () => {
-    const { root, files } = await setup()
-    for (let i = 0; i < 3; i++) {
+  it.each([0, 1, 2])(
+    'serializes concurrent saves against the same base version so the second conflicts (file %i)',
+    async (i) => {
+      const { root, files } = await setup()
       const name = `concurrent-${i}.txt`
-      await files.create(root, name, 'file')
-      await files.write(root, name, 'base', null)
+      await writeFile(path.join(root, name), 'base')
       const base = await files.read(root, name, true)
       expect(base.kind).toBe('text')
-      if (base.kind !== 'text') continue
+      if (base.kind !== 'text') return
 
       const outcomes = await Promise.allSettled([
         files.write(root, name, 'window A', base.version),
@@ -1503,11 +1503,12 @@ describe('FilesService read and write size limits', () => {
         expect(after.version).toBe(fulfilled[0]!.value.version)
         expect(after.text).toBe(outcomes[0]!.status === 'fulfilled' ? 'window A' : 'window B')
       }
-    }
+    },
+  )
 
-    // Two concurrent writes targeting the same file via a symlink alias also serialize.
-    await files.create(root, 'real.txt', 'file')
-    await files.write(root, 'real.txt', 'initial', null)
+  it('serializes concurrent saves to the same file through a symlink alias', async () => {
+    const { root, files } = await setup()
+    await writeFile(path.join(root, 'real.txt'), 'initial')
     await symlink(path.join(root, 'real.txt'), path.join(root, 'alias.txt'))
     const base = await files.read(root, 'real.txt', true)
     expect(base.kind).toBe('text')
