@@ -161,4 +161,41 @@ struct LargeFileDiffTests {
     #expect(parsed?.lines[2] == DiffLine(kind: .removed, text: "deleted 1", oldNumber: 20, newNumber: nil))
     #expect(parsed?.lines[3] == DiffLine(kind: .removed, text: "deleted 2", oldNumber: 21, newNumber: nil))
   }
+
+  @Test func resolvesLargePatchPreviewOffMainThread() async {
+    var lines = [
+      "diff --git a/large.json b/large.json",
+      "--- a/large.json",
+      "+++ b/large.json",
+    ]
+    for hunk in 0..<20 {
+      let start = hunk * 100 + 1
+      lines.append("@@ -\(start),3 +\(start),3 @@")
+      lines.append("   \"before\": \(hunk),")
+      lines.append("-  \"value\": \(hunk),")
+      lines.append("+  \"value\": \(hunk + 1),")
+      lines.append("   \"after\": \(hunk)")
+    }
+    let diff = FileDiff(
+      path: "large.json",
+      oldText: nil,
+      newText: nil,
+      binary: false,
+      tooLarge: true,
+      patch: lines.joined(separator: "\n"),
+      tooLargeReason: nil
+    )
+
+    let preview = await Task.detached(priority: .userInitiated) {
+      diff.resolvePreview()
+    }.value
+
+    guard case .patch(let parsed) = preview else {
+      Issue.record("Expected .patch preview when resolved on a detached task")
+      return
+    }
+    #expect(parsed.hunks.count == 20)
+    #expect(parsed.insertions == 20)
+    #expect(parsed.deletions == 20)
+  }
 }

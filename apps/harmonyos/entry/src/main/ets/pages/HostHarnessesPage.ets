@@ -3,7 +3,7 @@
 // - Per-harness CLI & package versions, Install / Reinstall / Update CLI / Update Package / Task Log
 
 import { LengthMetrics } from '@kit.ArkUI';
-import { manualSetupHint } from '@yuyu/kit';
+import { agentProblemDetail, manualSetupHint } from '@yuyu/kit';
 import type { AgentInstallMethod, HostEnvironmentInfo, RichAgentStatus } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { formatAppActionFailure } from '../state/ActionFeedback';
@@ -121,11 +121,21 @@ export struct HostHarnessesPage {
     }
   }
 
+  private isFailed(agent: RichAgentStatus): boolean {
+    return agent.uninstalled !== true && (agent.broken === true || agent.state === 'failed');
+  }
+
+  private failureDetail(agent: RichAgentStatus): string {
+    if (!this.isFailed(agent) || agent.manualSetup !== undefined) return '';
+    return agentProblemDetail(agent, this.strings.language);
+  }
+
   /** A card is drawn again only when this changes. */
   private cardKey(agent: RichAgentStatus): string {
     const methods = agent.installMethods.map((m: AgentInstallMethod): string => `${m.id}=${m.available}`).join();
     const hint = manualSetupHint(agent, this.strings.language);
-    return `${agent.id}:${agent.installed}:${this.versions(agent)}:${agent.updateAvailable}:${agent.updateRoute ?? ''}:${agent.task?.status ?? ''}:${methods}:${hint}`;
+    const failure = this.failureDetail(agent);
+    return `${agent.id}:${this.strings.language}:${agent.installed}:${this.isFailed(agent)}:${this.versions(agent)}:${agent.updateAvailable}:${agent.updateRoute ?? ''}:${agent.task?.status ?? ''}:${methods}:${hint}:${failure}`;
   }
 
   /** Each version that is there, and the one its update on offer brings. */
@@ -199,22 +209,40 @@ export struct HostHarnessesPage {
               Row({ space: 8 }) {
                 Column({ space: 2 }) {
                   Text(agent.name).fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600).fontColor(this.palette.ink);
-                  Text(this.versions(agent) ||
-                    (agent.installed ? hostAdminStrings(this.strings.language).agentInstalledBadge : hostAdminStrings(this.strings.language).agentMissingBadge))
-                    .fontSize(scaledFont(12, this.store.textSizeIndex)).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
+                  if (this.versions(agent).length > 0 || !this.isFailed(agent)) {
+                    Text(this.versions(agent) ||
+                      (agent.installed ? hostAdminStrings(this.strings.language).agentInstalledBadge : hostAdminStrings(this.strings.language).agentMissingBadge))
+                      .fontSize(scaledFont(12, this.store.textSizeIndex)).fontFamily(MONO_FONT_FAMILY).fontColor(this.palette.ink3);
+                  }
                 }.alignItems(HorizontalAlign.Start).layoutWeight(1);
 
                 if (agent.task?.status === 'running') {
                   TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 16 });
+                } else if (this.isFailed(agent)) {
+                  Text(yuyuAgentText(this.strings.language).cantRun)
+                    .fontSize(scaledFont(11.5, this.store.textSizeIndex))
+                    .fontWeight(600)
+                    .fontColor(this.palette.dangerStrong)
+                    .backgroundColor(this.palette.dangerTint)
+                    .padding({ left: 8, right: 8, top: 3, bottom: 3 })
+                    .borderRadius(999);
                 }
               }.width('100%');
+
+              if (this.failureDetail(agent).length > 0) {
+                Text(this.failureDetail(agent))
+                  .fontSize(scaledFont(12.5, this.store.textSizeIndex))
+                  .fontColor(this.palette.dangerStrong)
+                  .width('100%');
+              }
 
               this.InstallMethods(agent);
 
               Flex({ wrap: FlexWrap.Wrap, space: { main: LengthMetrics.vp(8), cross: LengthMetrics.vp(8) } }) {
                 if (agent.manualSetup !== undefined) {
                   Text(manualSetupHint(agent, this.strings.language))
-                    .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+                    .fontSize(scaledFont(13, this.store.textSizeIndex))
+                    .fontColor(this.isFailed(agent) ? this.palette.dangerStrong : this.palette.ink2);
                 } else if (!agent.installed) {
                   Button(hostAdminStrings(this.strings.language).agentInstallAction)
                     .height(32).padding({ left: 12, right: 12 }).borderRadius(12)

@@ -76,7 +76,9 @@ interface PreviewChatState {
   lastVisibleModeByPanel: Record<string, 'collapsed' | 'expanded'>
   heightByPanel: Record<string, number>
   draftBySession: Record<string, string>
+  draftRevisionBySession: Record<string, number>
   diffAskDraftByKey: Record<string, string>
+  diffAskRevisionByKey: Record<string, number>
   contextsBySession: Record<string, PreviewChatContext[]>
   focusTickBySession: Record<string, number>
 }
@@ -86,12 +88,20 @@ export const usePreviewChatStore = create<PreviewChatState>(() => ({
   lastVisibleModeByPanel: {},
   heightByPanel: {},
   draftBySession: {},
+  draftRevisionBySession: {},
   diffAskDraftByKey: {},
+  diffAskRevisionByKey: {},
   contextsBySession: {},
   focusTickBySession: {},
 }))
 
 let nextContextId = 1
+// A receipt can outlive both the editor and its draft, even when the user retypes the same text.
+let nextDraftRevision = 1
+
+function edited(revisions: Record<string, number>, key: string): Record<string, number> {
+  return { ...revisions, [key]: nextDraftRevision++ }
+}
 
 function sameContext(a: PreviewChatContext, b: PreviewChatContextInput): boolean {
   return (
@@ -135,12 +145,14 @@ export function setPreviewChatHeight(panel: string, height: number): void {
 export function setPreviewChatDraft(sessionId: string, draft: string): void {
   usePreviewChatStore.setState((s) => ({
     draftBySession: { ...s.draftBySession, [sessionId]: draft },
+    draftRevisionBySession: edited(s.draftRevisionBySession, sessionId),
   }))
 }
 
 export function setDiffAskDraft(key: string, draft: string): void {
   usePreviewChatStore.setState((s) => ({
     diffAskDraftByKey: { ...s.diffAskDraftByKey, [key]: draft },
+    diffAskRevisionByKey: edited(s.diffAskRevisionByKey, key),
   }))
 }
 
@@ -205,6 +217,9 @@ export function addPreviewChatContext(
     contextsBySession: added
       ? { ...state.contextsBySession, [sessionId]: nextContexts }
       : state.contextsBySession,
+    draftRevisionBySession: added
+      ? edited(state.draftRevisionBySession, sessionId)
+      : state.draftRevisionBySession,
     modeByPanel: panel ? nextModeByPanel : state.modeByPanel,
     lastVisibleModeByPanel: panel ? nextVisibleByPanel : state.lastVisibleModeByPanel,
     focusTickBySession: shouldFocus
@@ -223,8 +238,10 @@ export function removePreviewChatContext(sessionId: string, id: string): void {
     const existing = s.contextsBySession[sessionId]
     if (!existing) return s
     const filtered = existing.filter((item) => item.id !== id)
+    if (filtered.length === existing.length) return s
     return {
       contextsBySession: { ...s.contextsBySession, [sessionId]: filtered },
+      draftRevisionBySession: edited(s.draftRevisionBySession, sessionId),
     }
   })
 }
@@ -234,6 +251,7 @@ export function clearPreviewChatContexts(sessionId: string): void {
     if (!s.contextsBySession[sessionId]?.length) return s
     return {
       contextsBySession: { ...s.contextsBySession, [sessionId]: [] },
+      draftRevisionBySession: edited(s.draftRevisionBySession, sessionId),
     }
   })
 }
@@ -245,7 +263,9 @@ export function resetPreviewChatStore(): void {
     lastVisibleModeByPanel: {},
     heightByPanel: {},
     draftBySession: {},
+    draftRevisionBySession: {},
     diffAskDraftByKey: {},
+    diffAskRevisionByKey: {},
     contextsBySession: {},
     focusTickBySession: {},
   })

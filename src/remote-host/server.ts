@@ -12,6 +12,7 @@ import { addLogSecret, LOCAL_ONLY, logLevel, writeLog } from '@shared/log/proces
 import { COMPUTER_LIVE_FEATURE, parseComputerLiveRequest } from '@shared/remote/computer-live'
 import type { ComputerLiveBinding } from '@shared/remote/computer-live-port'
 import { ComputerLiveViewers } from './computer-live'
+import { ExpiryEvents } from './expiry-events'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { open, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
@@ -469,6 +470,8 @@ export class RemoteServer {
   /** Connections that have no session yet: in their handshake, hello or pairing. */
   private readonly connections = new Set<DeviceConnection>()
   private readonly sessions = new Set<DeviceSession>()
+  readonly expiryEvents = new ExpiryEvents(this.sessions)
+  private readonly renames = new Set<Promise<PairedDevice | null>>()
   /** 已完成认证并运行独立 Data Lane 协议的数据面连接，与控制面会话物理隔离。 */
   private readonly dataLanes = new Set<HostDataLane>()
   /** 数据面流路由器，供插件总线、受控端口转发与文件收件箱模块注册流处理器。 */
@@ -563,11 +566,9 @@ export class RemoteServer {
     return this.options.peers?.() ?? null
   }
 
-  /**
-   * The host signed in to another account, or out: devices last seen with another account than
-   * the new one are turned away, their sessions closed, and the next welcomes carry it.
-   */
+  /** Close sessions tied to another account and refresh what devices see on their next welcome. */
   accountChanged(): void {
+    this.expiryEvents.accountChanged()
     this.resetRdRelay()
     const account = this.account
     if (account === null) return
@@ -846,11 +847,15 @@ export class RemoteServer {
     return removed
   }
 
-  /**
-   * Renames a device and tells its open sessions; null when there is no such device or nothing
-   * of the name is left once it is cleaned up.
-   */
-  async renameDevice(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
+  /** Tell open sessions of a rename. A missing device or empty normalized name yields null. */
+  renameDevice(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
+    if (this.stopped) return Promise.resolve(null)
+    const rename = this.rename(id, name, by)
+    this.renames.add(rename)
+    return rename.finally(() => this.renames.delete(rename))
+  }
+
+  private async rename(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
     const kept = normalizeDeviceName(name)
     const before = this.options.devices.get(id)
     if (!kept || !before) return null
@@ -867,9 +872,11 @@ export class RemoteServer {
 
   /** Tells the owner's devices something of the host: every one but `except`, or only `deviceId`. */
   adminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
+    const outgoing = this.expiryEvents.forward(event, deviceId, except)
+    if (!outgoing) return
     for (const session of this.sessions) {
       if (except !== undefined && session.device.id === except) continue
-      if (deviceId === null || session.device.id === deviceId) session.adminEvent(event)
+      if (deviceId === null || session.device.id === deviceId) session.adminEvent(outgoing)
     }
   }
 
@@ -878,11 +885,7 @@ export class RemoteServer {
     return Promise.all([...this.sessions].map((session) => session.flush())).then(() => {})
   }
 
-  /**
-   * The host is about to move to another relay, or to none: every device connected hears it.
-   * Settles once the devices reached through the relay have everything sent them so far, so the
-   * host can leave it then.
-   */
+  /** Notify every device of the move and flush relayed sessions before leaving the old relay. */
   relayMoved(relay: HostRelay | null): Promise<void> {
     const flushed: Promise<void>[] = []
     for (const session of this.sessions) {
@@ -947,14 +950,9 @@ export class RemoteServer {
   async stop(reason: 'remote_off' | 'stopping'): Promise<void> {
     this.stopped = true
     this.resetRdRelay(undefined, `by this computer (${reason})`)
-    if (this.refusedTimer) clearTimeout(this.refusedTimer)
-    this.refusedTimer = null
-    if (this.sweeper) clearInterval(this.sweeper)
-    this.sweeper = null
-    if (this.prober) clearInterval(this.prober)
-    this.prober = null
-    if (this.timedTimer) clearTimeout(this.timedTimer)
-    this.timedTimer = null
+    for (const timer of [this.refusedTimer, this.timedTimer]) if (timer) clearTimeout(timer)
+    for (const timer of [this.sweeper, this.prober]) if (timer) clearInterval(timer)
+    this.refusedTimer = this.timedTimer = this.sweeper = this.prober = null
     this.options.pairing.stop()
     this.options.discovery?.stop()
     await Promise.all([
@@ -962,7 +960,16 @@ export class RemoteServer {
       ...[...this.sessions].map((session) => session.close(reason)),
       ...[...this.dataLanes].map((lane) => lane.close(reason)),
     ])
-    await Promise.all([this.options.devices.flush(), this.options.activity.flush()])
+    // Batch quick renames with terminal closures, but bound the wait for a slow device write.
+    if (this.renames.size) {
+      const deadline = Promise.withResolvers<void>()
+      const timer = setTimeout(() => deadline.resolve(), 500)
+      await Promise.race([Promise.allSettled(this.renames), deadline.promise])
+      clearTimeout(timer)
+    }
+    await this.options.activity.flush()
+    await Promise.allSettled(this.renames)
+    await Promise.all([this.options.devices.flush(), this.options.activity.release()])
   }
 
   note(id: string, event: NewActivity): void {
@@ -2254,6 +2261,7 @@ class DeviceSession {
       this.toDevice(data)
     })
     this.welcomed()
+    this.server.expiryEvents.replay(this)
   }
 
   /**
@@ -2306,6 +2314,8 @@ class DeviceSession {
     this.finishPairing()
     this.welcome(connection, { request: this.lastRequest })
     this.backlog.attached()
+    // Replace a disconnected phone's queued snapshot before attach starts draining the outbox.
+    if (!previous) this.server.expiryEvents.replay(this)
     this.outbox.attach(
       { channel: connection.outboxChannel, transport: connection.transport },
       received,

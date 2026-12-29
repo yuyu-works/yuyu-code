@@ -542,3 +542,31 @@ test('a parent lookup no longer contributes after the only referring child leave
   client.wire.receive({ type: 'session.removed', sessionId: 'child' });
   assert.deepEqual(store.projectRemovalImpact('a', '/code').runningIds, []);
 });
+
+
+test('#2334: an unresolved subagent in an unrelated project does not block removing target project', async () => {
+  const { tab, rows, store, list, notices } = removal();
+  store.receiveUpdate('a', { projects: [{ path: '/code', name: 'Alpha' }, { path: '/other', name: 'Other' }] });
+  list('a', [
+    session('one', { projectPath: '/code' }),
+    session('subB', { origin: 'subagent', parentId: 'missingB', projectPath: '/other' }),
+  ]);
+  store.clients.get('a').call = async (request) => {
+    if (request.method === 'sessions.runningWork') return { runningWork: [] };
+    if (request.method === 'updates.runningWork') return { workingSessionIds: [] };
+    throw new Error('unavailable');
+  };
+  await tab.beginRemoveProject(rows[0]);
+  assert.notEqual(tab.removeTarget, null);
+  assert.deepEqual(store.projectRemovalImpact('a', '/code')?.removedIds, ['a/one']);
+  assert.equal(notices.length, 0);
+
+  // If target project also lists /other in its folders, subB could belong to a target parent and must still block.
+  store.receiveUpdate('a', {
+    projects: [
+      { path: '/code', name: 'Alpha', folders: ['/code', '/other'] },
+      { path: '/other', name: 'Other' },
+    ],
+  });
+  assert.equal(store.projectRemovalImpact('a', '/code'), undefined);
+});

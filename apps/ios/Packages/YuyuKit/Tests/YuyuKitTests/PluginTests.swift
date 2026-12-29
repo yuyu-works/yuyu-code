@@ -408,6 +408,141 @@ private func installed(extra: JSONObject = [:]) -> JSONValue {
     #expect(legacy.contents.memoryBackend == nil)
     #expect(legacy.activeMemoryLayers == nil)
   }
+
+  @Test func countsOnlyInstalledUpdatesInUpdateAll() throws {
+    let before: InstalledYuyuPlugin = try installed().decode()
+
+    let heldAfter: InstalledYuyuPlugin = try installed(extra: [
+      "held": [
+        "version": "1.3.0", "revision": "1.3.0", "script": false,
+        "permissions": ["sessions.content"], "foundAt": 1,
+      ]
+    ]).decode()
+    let heldOutcome = MarketUpdateOutcome.forPluginUpdate(before: before, after: heldAfter)
+    #expect(heldOutcome == .needsConfirmation)
+    #expect(MarketUpdateOutcome.updatedCount([heldOutcome]) == 0)
+
+    let failedAfter: InstalledYuyuPlugin = try installed(extra: ["updateError": "network timeout"]).decode()
+    let failedOutcome = MarketUpdateOutcome.forPluginUpdate(before: before, after: failedAfter)
+    #expect(failedOutcome == .failed)
+    #expect(MarketUpdateOutcome.updatedCount([failedOutcome]) == 0)
+    #expect(MarketUpdateOutcome.updatedCount([.failed]) == 0)
+
+    let unchangedAfter: InstalledYuyuPlugin = try installed().decode()
+    let noUpdateOutcome = MarketUpdateOutcome.forPluginUpdate(before: before, after: unchangedAfter)
+    #expect(noUpdateOutcome == .noUpdate)
+    #expect(MarketUpdateOutcome.updatedCount([noUpdateOutcome]) == 0)
+    #expect(MarketUpdateOutcome.forPluginUpdate(before: before, after: nil) == .noUpdate)
+    #expect(MarketUpdateOutcome.forSkillUpdate(beforeVersion: "1.0.0", afterVersion: "1.0.0") == .noUpdate)
+
+    var newerContents = contents.objectValue ?? [:]
+    newerContents["version"] = "1.3.0"
+    let updatedAfter: InstalledYuyuPlugin = try installed(extra: [
+      "revision": "1.3.0", "contents": .object(newerContents),
+    ]).decode()
+    let updatedOutcome = MarketUpdateOutcome.forPluginUpdate(before: before, after: updatedAfter)
+    #expect(updatedOutcome == .updated)
+    #expect(MarketUpdateOutcome.updatedCount([updatedOutcome]) == 1)
+    #expect(MarketUpdateOutcome.forSkillUpdate(beforeVersion: "1.0.0", afterVersion: "1.1.0") == .updated)
+
+    #expect(MarketUpdateOutcome.updatedCount([updatedOutcome, heldOutcome]) == 1)
+  }
+
+  @Test func summarizesUpdateAllBatchOutcomesAcrossAllSevenStates() {
+    let updatedOnly = MarketUpdateOutcome.batchSummary([.updated, .updated, .noUpdate])
+    #expect(updatedOnly == MarketUpdateBatchSummary(updated: 2, needsConfirmation: 0, failed: 0))
+    #expect(updatedOnly?.ok == true)
+
+    let confirmOnly = MarketUpdateOutcome.batchSummary([.needsConfirmation, .noUpdate])
+    #expect(confirmOnly == MarketUpdateBatchSummary(updated: 0, needsConfirmation: 1, failed: 0))
+    #expect(confirmOnly?.ok == true)
+
+    let failedOnly = MarketUpdateOutcome.batchSummary([.failed, .noUpdate])
+    #expect(failedOnly == MarketUpdateBatchSummary(updated: 0, needsConfirmation: 0, failed: 1))
+    #expect(failedOnly?.ok == false)
+
+    let updatedAndConfirm = MarketUpdateOutcome.batchSummary([.updated, .needsConfirmation, .noUpdate])
+    #expect(updatedAndConfirm == MarketUpdateBatchSummary(updated: 1, needsConfirmation: 1, failed: 0))
+    #expect(updatedAndConfirm?.ok == true)
+
+    let updatedAndFailed = MarketUpdateOutcome.batchSummary([.updated, .failed, .noUpdate])
+    #expect(updatedAndFailed == MarketUpdateBatchSummary(updated: 1, needsConfirmation: 0, failed: 1))
+    #expect(updatedAndFailed?.ok == false)
+
+    let confirmAndFailed = MarketUpdateOutcome.batchSummary([.needsConfirmation, .failed, .noUpdate])
+    #expect(confirmAndFailed == MarketUpdateBatchSummary(updated: 0, needsConfirmation: 1, failed: 1))
+    #expect(confirmAndFailed?.ok == false)
+
+    let allThree = MarketUpdateOutcome.batchSummary([.updated, .updated, .needsConfirmation, .failed, .noUpdate])
+    #expect(allThree == MarketUpdateBatchSummary(updated: 2, needsConfirmation: 1, failed: 1))
+    #expect(allThree?.ok == false)
+
+    #expect(MarketUpdateOutcome.batchSummary([.noUpdate, .noUpdate]) == nil)
+    #expect(MarketUpdateOutcome.batchSummary([]) == nil)
+  }
+
+  @Test func classifiesWorkflowAndThemeUpdateOutcomes() throws {
+    let sampleWorkflow: JSONValue = [
+      "format": 1,
+      "name": "Ship",
+      "description": "Ship a release.",
+      "sendBackLimit": 2,
+      "steps": [
+        [
+          "id": "build", "name": "Build", "prompt": "Build it.", "by": "agent", "handIn": "note",
+          "outcomes": [["name": "Done", "to": [], "end": "done", "limit": nil]], "youReview": false,
+          "hint": nil, "reviewOf": [], "tools": ["mcp": [], "skills": []],
+        ]
+      ],
+    ]
+    func workflowEntry(
+      version: String,
+      approval: String,
+      enabled: Bool = true,
+      pending: JSONValue? = nil
+    ) throws -> WorkflowEntry {
+      var obj: JSONObject = [
+        "id": "ship",
+        "source": "community",
+        "workflow": sampleWorkflow,
+        "name": "Ship",
+        "problems": [],
+        "approval": .string(approval),
+        "hash": .string("hash-\(version)"),
+        "origin": [
+          "kind": "community", "listingId": "wf1", "version": .string(version), "handle": "pub", "slug": "ship",
+        ],
+        "pins": [:],
+        "enabled": .bool(enabled),
+      ]
+      if let pending { obj["pending"] = pending }
+      return try JSONValue.object(obj).decode(as: WorkflowEntry.self)
+    }
+
+    let upgradedUsable = try workflowEntry(version: "1.1.0", approval: "approved")
+    #expect(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: upgradedUsable) == .updated)
+
+    let waitingApproval = try workflowEntry(version: "1.1.0", approval: "pending")
+    #expect(
+      MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: waitingApproval) == .needsConfirmation)
+
+    let stagedOnApproved = try workflowEntry(
+      version: "1.0.0",
+      approval: "approved",
+      pending: ["hash": "hash-1.1.0", "version": "1.1.0", "at": 100])
+    #expect(
+      MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: stagedOnApproved) == .needsConfirmation)
+
+    let unchangedApproved = try workflowEntry(version: "1.0.0", approval: "approved")
+    #expect(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: unchangedApproved) == .noUpdate)
+
+    let disabledUpgrade = try workflowEntry(version: "1.1.0", approval: "approved", enabled: false)
+    #expect(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: "1.0.0", after: disabledUpgrade) == .noUpdate)
+
+    #expect(MarketUpdateOutcome.forThemeUpdate(status: "installed") == .updated)
+    #expect(MarketUpdateOutcome.forThemeUpdate(status: "conflict") == .needsConfirmation)
+    #expect(MarketUpdateOutcome.forThemeUpdate(status: "failed") == .failed)
+  }
 }
 
 @Suite struct PluginThreadShapes {

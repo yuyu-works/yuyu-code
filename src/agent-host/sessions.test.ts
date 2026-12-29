@@ -38488,6 +38488,7 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
     }
 
     const storedThreads = new Map<string, StoredThread>()
+    const storedOrigins = new Map<string, Parameters<ThreadStore['putOrigin']>[1][]>()
     const threads: Partial<ThreadStore> = {
       load: async (sessionId: string) => storedThreads.get(sessionId) ?? null,
       page: async (sessionId: string) => {
@@ -38527,7 +38528,12 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       remove: async (sessionIds: readonly string[]) => {
         for (const sessionId of sessionIds) storedThreads.delete(sessionId)
       },
-      putOrigin: async () => {},
+      origins: async (sessionId: string) => [...(storedOrigins.get(sessionId) ?? [])],
+      putOrigin: async (sessionId: string, origin: Parameters<ThreadStore['putOrigin']>[1]) => {
+        const list = storedOrigins.get(sessionId) ?? []
+        list.push(origin)
+        storedOrigins.set(sessionId, list)
+      },
     }
 
     const runtimeFor = (agentId: AgentId) => {
@@ -38667,6 +38673,9 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       getRuntime,
       targets,
       threads,
+      storedThreads,
+      storedOrigins,
+      capabilities,
       emitReply,
       promptCalls,
       setConfigCalls,
@@ -39668,6 +39677,308 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       }
     } finally {
       gate.resolve()
+      sessions.shutdown()
+    }
+  })
+
+  it('recomputes reply timing note when retrying a failed inbox answer', async () => {
+    const repo = path.join(dir, 'repo-inbox-answer-retry')
+    await mkdir(repo, { recursive: true })
+    const answeredAt = 1_800_000_000_000
+    const h = createMultiAccountHarness(answeredAt)
+    let now = answeredAt
+    const at = (next: number) => {
+      now = next
+      h.setClock(next)
+    }
+    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log), now: () => now })
+    cleanups.push(() => inbox.flush())
+    await inbox.load()
+    const agentInbox: SessionManagerDeps['agentInbox'] = {
+      hasTurnItem: () => false,
+      add: () => {},
+      blobHashesForSession: () => new Set(),
+      postedAfter: (sessionId, since) => inbox.postedAfter(sessionId, since),
+      removeForSessions: () => {},
+    }
+    let failNextPrompt = false
+    h.setPromptHandler(async (_agentId, _acpId, _blocks, target) => {
+      if (failNextPrompt) {
+        failNextPrompt = false
+        throw new AgentRequestError('agent_error', 'Transient delivery failure')
+      }
+      h.emitReply(target, 'Done.')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const answer = (inboxId: string, time: number): FromYuyuEvent => ({
+      kind: 'inbox_answer',
+      inboxId,
+      inboxKind: 'hand_off',
+      answeredAt: time,
+    })
+    const sentText = (index: number): string =>
+      (h.promptCalls[index]!.blocks as { text: string }[]).map((block) => block.text).join('')
+    const entryText = async (sessions: SessionManager, id: string, prefix: string) => {
+      const snap = await sessions.snapshot(id)
+      const entry = snap.entries.find(
+        (e) =>
+          e.kind === 'user' &&
+          e.content
+            .map((p) => (p.type === 'text' ? p.text : ''))
+            .join('')
+            .startsWith(prefix),
+      )
+      return entry?.kind === 'user'
+        ? entry.content.map((p) => (p.type === 'text' ? p.text : '')).join('')
+        : ''
+    }
+    const { sessions } = h.makeManager({ agentInbox })
+    try {
+      await sessions.load()
+      const id = await startQueueSession(sessions, 'user', repo, answeredAt)
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      const card = (title: string) =>
+        inbox.add({ sessionId: id, kind: 'hand_off', title, taskTitle: 'Release' })
+      const first = card('Tag the release')
+
+      // 1. Prompt delivery fails (retryInternal path), then retries 30m later with a newer card.
+      failNextPrompt = true
+      const firstTime = formatRetryAtIso(answeredAt)
+      expect(await sessions.deliverInboxAnswer(id, 'Ship it', answer(first.id, answeredAt))).toBe(
+        true,
+      )
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+      expect(sentText(1)).toBe(`Ship it\n\nReply timing: the user answered at ${firstTime}.`)
+
+      at(answeredAt + 30 * 60_000)
+      const second = card('Publish the notes')
+      await sessions.retry(id)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      expect(sentText(2)).toContain(`the user answered at ${firstTime}.`)
+      expect(sentText(2).match(/Reply timing:/g)).toHaveLength(1)
+      expect(sentText(2)).toContain('waited 30 min before it reached you')
+      expect(sentText(2)).toContain(`"Publish the notes" (${second.id})`)
+      expect(await entryText(sessions, id, 'Ship it')).toBe(sentText(2))
+
+      // 2. Connect fails (retryUnsentPrompt path), then retries 45m later with another newer card.
+      await sessions.close(id)
+      const origResume = h.getRuntime('antigravity').connection.resumeSession!
+      let failResume = true
+      h.getRuntime('antigravity').connection.resumeSession = async (...args) => {
+        if (failResume) {
+          failResume = false
+          throw new AgentRequestError('agent_error', 'Process crashed')
+        }
+        return origResume(...args)
+      }
+      const secondAnsweredAt = now
+      const secondTime = formatRetryAtIso(secondAnsweredAt)
+      expect(
+        await sessions.deliverInboxAnswer(
+          id,
+          'Retry after crash',
+          answer(second.id, secondAnsweredAt),
+        ),
+      ).toBe(true)
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('failed'))
+
+      at(secondAnsweredAt + 45 * 60_000)
+      const third = card('Archive release')
+      await sessions.retry(id)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      expect(sentText(3)).toContain(`the user answered at ${secondTime}.`)
+      expect(sentText(3).match(/Reply timing:/g)).toHaveLength(1)
+      expect(sentText(3)).toContain('waited 45 min before it reached you')
+      expect(sentText(3)).toContain(`"Archive release" (${third.id})`)
+      expect(await entryText(sessions, id, 'Retry after crash')).toBe(sentText(3))
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('retries legacy inbox answers missing both at and answeredAt unchanged', async () => {
+    const repo = path.join(dir, 'repo-inbox-answer-legacy-retry')
+    await mkdir(repo, { recursive: true })
+    const answeredAt = 1_800_000_000_000
+    const h = createMultiAccountHarness(answeredAt)
+    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log), now: () => answeredAt })
+    cleanups.push(() => inbox.flush())
+    await inbox.load()
+    const agentInbox: SessionManagerDeps['agentInbox'] = {
+      hasTurnItem: () => false,
+      add: () => {},
+      blobHashesForSession: () => new Set(),
+      postedAfter: (sessionId, since) => inbox.postedAfter(sessionId, since),
+      removeForSessions: () => {},
+    }
+    let failNextPrompt = false
+    h.setPromptHandler(async (_agentId, _acpId, _blocks, target) => {
+      if (failNextPrompt) {
+        failNextPrompt = false
+        throw new AgentRequestError('agent_error', 'Transient delivery failure')
+      }
+      h.emitReply(target, 'Done.')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const sentText = (index: number): string =>
+      (h.promptCalls[index]!.blocks as { text: string }[]).map((block) => block.text).join('')
+
+    let { sessions } = h.makeManager({ agentInbox })
+    try {
+      await sessions.load()
+      const id = await startQueueSession(sessions, 'user', repo, answeredAt)
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      const first = inbox.add({
+        sessionId: id,
+        kind: 'hand_off',
+        title: 'Tag the release',
+        taskTitle: 'Release',
+      })
+      failNextPrompt = true
+      expect(
+        await sessions.deliverInboxAnswer(id, 'Legacy reply', {
+          kind: 'inbox_answer',
+          inboxId: first.id,
+          inboxKind: 'hand_off',
+        }),
+      ).toBe(true)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+      const originalSent = sentText(1)
+      await sessions.flush()
+      sessions.shutdown()
+
+      // Simulate a legacy replayed entry whose original timestamps are absent.
+      const stored = h.storedThreads.get(id)!
+      for (const item of stored.entries) {
+        if (item.entry.kind === 'user' && item.entry.from?.event?.kind === 'inbox_answer') {
+          delete item.entry.at
+          delete item.entry.from.event.answeredAt
+        }
+      }
+
+      ;({ sessions } = h.makeManager({ agentInbox }))
+      await sessions.load()
+      await sessions.retry(id)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      expect(sentText(2)).toBe(originalSent)
+    } finally {
+      sessions.shutdown()
+    }
+  })
+
+  it('preserves inbox answer origin across thread rebuild after retry', async () => {
+    const repo = path.join(dir, 'repo-inbox-answer-retry-rebuild')
+    await mkdir(repo, { recursive: true })
+    const answeredAt = 1_800_000_000_000
+    const h = createMultiAccountHarness(answeredAt)
+    let now = answeredAt
+    const at = (next: number) => {
+      now = next
+      h.setClock(next)
+    }
+    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log), now: () => now })
+    cleanups.push(() => inbox.flush())
+    await inbox.load()
+    const agentInbox: SessionManagerDeps['agentInbox'] = {
+      hasTurnItem: () => false,
+      add: () => {},
+      blobHashesForSession: () => new Set(),
+      postedAfter: (sessionId, since) => inbox.postedAfter(sessionId, since),
+      removeForSessions: () => {},
+    }
+    let failNextPrompt = false
+    h.setPromptHandler(async (_agentId, _acpId, _blocks, target) => {
+      if (failNextPrompt) {
+        failNextPrompt = false
+        throw new AgentRequestError('agent_error', 'Transient delivery failure')
+      }
+      h.emitReply(target, 'Done.')
+      return { stopReason: 'end_turn', tokens: null }
+    })
+    const sentText = (index: number): string =>
+      (h.promptCalls[index]!.blocks as { text: string }[]).map((block) => block.text).join('')
+
+    const { sessions } = h.makeManager({ agentInbox })
+    try {
+      await sessions.load()
+      const id = await startQueueSession(sessions, 'user', repo, answeredAt)
+      await vi.waitFor(() => expect(sessions.summary(id).status).toBe('ready'))
+      const first = inbox.add({
+        sessionId: id,
+        kind: 'hand_off',
+        title: 'Tag the release',
+        taskTitle: 'Release',
+      })
+      failNextPrompt = true
+      expect(
+        await sessions.deliverInboxAnswer(id, 'Ship it', {
+          kind: 'inbox_answer',
+          inboxId: first.id,
+          inboxKind: 'hand_off',
+          answeredAt,
+        }),
+      ).toBe(true)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('failed'))
+
+      at(answeredAt + 30 * 60_000)
+      inbox.add({
+        sessionId: id,
+        kind: 'hand_off',
+        title: 'Publish the notes',
+        taskTitle: 'Release',
+      })
+      await sessions.retry(id)
+      await vi.waitFor(() => expect(sessions.summary(id).lastTurn?.reason).toBe('end_turn'))
+      const retriedText = sentText(2)
+      expect(retriedText).toContain('waited 30 min before it reached you')
+
+      // Rebuild the thread from agent history via loadSession after local thread storage is gone.
+      h.capabilities.loadSession = true
+      ;(
+        h.getRuntime('antigravity').connection as unknown as {
+          loadSession: (acpId: string) => Promise<{ config: ConfigOption[] }>
+        }
+      ).loadSession = async (acpId: string) => {
+        h.targets.get(acpId)?.apply({
+          patches: [
+            {
+              op: 'entry.add',
+              entry: { kind: 'user', id: 'r:1', content: [{ type: 'text', text: retriedText }] },
+            },
+            {
+              op: 'entry.add',
+              entry: {
+                kind: 'agent',
+                id: 'r:2',
+                markdown: 'Done.',
+                attachments: [],
+                streaming: false,
+              },
+            },
+          ],
+          effects: [],
+        })
+        return { config: structuredClone(h.agentOptionsMap.antigravity) }
+      }
+      await sessions.close(id)
+      h.storedThreads.delete(id)
+      const reopened = await sessions.open(id)
+      const rebuilt = reopened.entries.find(
+        (entry) =>
+          entry.kind === 'user' &&
+          entry.content.map((part) => (part.type === 'text' ? part.text : '')).join('') ===
+            retriedText,
+      )
+      expect(rebuilt?.kind).toBe('user')
+      if (rebuilt?.kind === 'user') {
+        expect(rebuilt.kettu).toBe(true)
+        expect(rebuilt.from?.event).toMatchObject({
+          kind: 'inbox_answer',
+          inboxId: first.id,
+          answeredAt,
+        })
+      }
+    } finally {
       sessions.shutdown()
     }
   })

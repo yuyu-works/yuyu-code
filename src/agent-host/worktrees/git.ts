@@ -49,10 +49,11 @@ import {
 } from './api'
 import { copyLocalFiles } from './copy'
 import { incompleteMergeCheck, originMergeRef, readDeliveryRefs } from './delivery-refs'
-import { findHiddenWork, HiddenWorkReview } from './inside'
+import { cleanSubmodules, findHiddenWork, HiddenWorkReview } from './inside'
 import { createWorktreeLister } from './list'
 import { readRefLog } from './ref-log'
-import { dropEntries, gitError, ok, type ListedWorktree } from './stale-entries'
+import { parallelTargets, retainedBranches } from './retained-branches'
+import { gitError, ok, type ListedWorktree } from './stale-entries'
 export type { ListedWorktree }
 import { sameWorktreeState, worktreeHeld, worktreeUnsettled } from './held-work'
 import {
@@ -1106,12 +1107,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return { branchExistedBefore, worktreeRegisteredBefore, dirExistedBefore }
   }
 
-  /**
-   * Rolls back a single `git worktree add -b` attempt (including when a `post-checkout` hook fails
-   * after Git already registered the worktree and created the branch). Only removes a registration
-   * and branch proven to belong to this attempt, leaving pre-existing branches and unrelated
-   * worktrees untouched.
-   */
+  /** After checking the whole rollback, remove only this attempt's own registration and branch. */
   async function rollbackAttemptedWorktree(
     target: RollbackWorktreeTarget,
     branch: string,
@@ -1120,9 +1116,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const canonicalRepo = await canonical(target.repo).catch(() => p.resolve(target.repo))
     const canonicalTarget = await canonicalOrResolved(target.path)
     const listed = await listWorktrees(target.repo).catch(() => null)
-    const findOwnWorktree = (
-      entries: readonly ListedWorktree[] | null,
-    ): ListedWorktree | undefined =>
+    const findOwnWorktree = (entries: readonly ListedWorktree[] | null) =>
       entries
         ?.slice(1)
         .find(
@@ -1140,28 +1134,24 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         (ownWorktree.branch === null && ownWorktree.head === target.baseOid))
 
     const checkedOutElsewhere =
-      listed === null
-        ? true
-        : listed.some(
-            (entry) =>
-              entry !== ownWorktree && entry.branch !== null && fold(entry.branch) === fold(branch),
-          )
-
-    // Verify branch ownership before unregistering the worktree so we never delete a pre-existing
-    // or concurrently created branch when `git worktree add -b` failed before registering ours.
+      !listed ||
+      listed.some(
+        (entry) =>
+          entry !== ownWorktree && entry.branch !== null && fold(entry.branch) === fold(branch),
+      )
+    // The hook may also have committed directly on the new branch.
     const branchHeadBeforeDelete = await branchHead(target.repo, branch).catch(() => null)
     const branchOwnedByAttempt =
       !target.branchExistedBefore &&
       !checkedOutElsewhere &&
-      branchHeadBeforeDelete !== null &&
-      ((ownWorktreeOwned && ownWorktree?.branch === branch) ||
-        (target.worktreeAddSucceeded && branchHeadBeforeDelete === target.baseOid))
+      branchHeadBeforeDelete === target.baseOid &&
+      ((ownWorktreeOwned && ownWorktree?.branch === branch) || target.worktreeAddSucceeded)
 
     let worktreeRemoved = !ownWorktreeOwned
     if (ownWorktreeOwned && ownWorktree) {
-      const removed = await runWorktreeRemove(target.repo, ownWorktree.path, ['--force']).catch(
-        () => null,
-      )
+      const undo = () =>
+        runWorktreeRemove(target.repo, ownWorktree.path, ['--force']).catch(() => null)
+      const removed = await undo()
       if (removed && ok(removed)) {
         worktreeRemoved = true
       } else {
@@ -1173,9 +1163,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
             retryDelaysMs: removeRetryDelaysMs,
           }).catch(() => {})
         }
-        const retryRemove = await runWorktreeRemove(target.repo, ownWorktree.path, [
-          '--force',
-        ]).catch(() => null)
+        const retryRemove = await undo()
         if (retryRemove && ok(retryRemove)) {
           worktreeRemoved = true
         } else {
@@ -1354,7 +1342,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           { target: attempt, branch },
         )
         if (!ok(result)) {
-          await rollbackAttemptedWorktree(attempt, branch, { ownedRoot: root })
+          // An unreadable sibling prevents a reliable rollback. Keep the original add error.
+          if (!(await metUnreadableRecord(repoRoot, folder, result))) {
+            await rollbackAdd([attempt], branch, { ownedRoot: root })
+          }
           // Only an empty folder goes, so nothing written there is lost.
           await rmdir(folder).catch(() => {})
           if (BRANCH_MADE_MEANWHILE_RE.test(result.stderr) && ++lost <= MAX_LOST_NAMES) continue
@@ -1377,7 +1368,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           }
           return { path: canonicalFolder, branch, base, baseOid }
         } catch (error) {
-          await rollbackAttemptedWorktree(attempt, branch, { ownedRoot: root })
+          await rollbackAdd([attempt], branch, { ownedRoot: root })
           throw error
         }
       }
@@ -1388,19 +1379,30 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     })
   }
 
-  async function rollbackTaskFolder(
-    container: string,
-    branch: string,
+  async function rollbackAdd(
     attempted: readonly RollbackWorktreeTarget[],
+    branch: string,
+    options: { ownedRoot?: string; containerRoot?: string; wholeTask?: true },
   ): Promise<void> {
     const ordered = sortDeepestFirst(attempted, (entry) => entry.path, platform)
     await inTurn(
       ordered.map((entry) => entry.repo),
       async () => {
-        for (const entry of ordered) {
-          await rollbackAttemptedWorktree(entry, branch, { containerRoot: container })
+        // A post-checkout hook can leave a private submodule commit even when the add fails.
+        // Check the whole task before removing its first registration or branch.
+        const folder = options.wholeTask ? options.containerRoot! : ordered[0]!.path
+        const repositories = []
+        for (const { repo, path, baseOid } of ordered) {
+          const own = await entryOf(repo, path)
+          if (own && (own.locked || own.head !== baseOid)) {
+            throw new HostError('conflict', t('worktree.checkoutUnknown', { path }))
+          }
+          repositories.push({ repo, path, exists: await exists(path), unlisted: !own })
         }
-        await removeContainerSafely(container, platform, {
+        await assertNothingHidden(folder, folder, { exists: await exists(folder), repositories })
+        for (const entry of ordered) await rollbackAttemptedWorktree(entry, branch, options)
+        if (!options.wholeTask) return
+        await removeContainerSafely(folder, platform, {
           retryDelaysMs: removeRetryDelaysMs,
         }).catch(() => {})
       },
@@ -1629,7 +1631,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         ...(agentCopies.length > 0 ? { agentCopies } : {}),
       }
     } catch (error) {
-      await rollbackTaskFolder(canonicalContainer, chosenBranch, attempted)
+      await rollbackAdd(attempted, chosenBranch, {
+        containerRoot: canonicalContainer,
+        wholeTask: true,
+      })
       if (madeMeanwhile && lost < MAX_LOST_NAMES) {
         return createTaskFolder(
           request,
@@ -2086,8 +2091,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     own: ListedWorktree,
     oid: string,
     known: readonly string[],
+    exact: boolean,
   ): Promise<WorktreeUnsavedCommits | null> {
-    const count = await git(repoPath, ['rev-list', '--count', oid, '--not', '--remotes', ...known])
+    const refs = exact ? known : ['--remotes', ...known]
+    const count = await git(repoPath, ['rev-list', '--count', oid, '--not', ...refs])
     if (!ok(count)) throw gitError('git rev-list', count)
     const commits = Number(count.stdout.trim())
     if (commits === 0) return null
@@ -2098,7 +2105,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ),
     )
     const targets = [...known, ...usual.filter((target): target is string => target !== null)]
-    if (await mergedInto(repoPath, oid, [...new Set(targets)])) return null
+    if (!exact && (await mergedInto(repoPath, oid, [...new Set(targets)]))) return null
     const loose = own.branch === null ? await savedCommits.loose(repoPath, oid, known) : null
     return (
       loose ?? {
@@ -2196,15 +2203,12 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     worktreePath: string,
     own: ListedWorktree,
     branchOid: string | null,
-    baseOid: string,
     targets: readonly string[],
   ): Promise<boolean> {
     if (own.detached && (await stoppedMidway(worktreePath, platform))) return true
     const oid = checkedOutCommit(own)
     if (oid === null || oid === branchOid) return false
-    return (
-      !(await isAncestor(repoPath, oid, baseOid)) && !(await mergedInto(repoPath, oid, targets))
-    )
+    return !(await mergedInto(repoPath, oid, targets))
   }
 
   /** The commit a worktree has checked out; git lists a branch without one yet as all zeros. */
@@ -2227,6 +2231,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     managedChildPaths?: ReadonlySet<string>,
     container?: string,
     purpose: 'display' | 'remove' = 'display',
+    into?: readonly string[],
   ): Promise<WorktreeInspection> {
     const folderThere = await isDirectory(worktreePath)
     const outOfReach = !folderThere && !(await isGoneForSure(worktreePath, container))
@@ -2267,7 +2272,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const tips = [...new Set([head, own?.head ?? null])].filter(
       (oid): oid is string => oid !== null,
     )
-    const targets = await mergeTargets(repoPath, baseRefName)
+    const retained =
+      into || head === baseOid
+        ? await retainedBranches((args) => git(repoPath, args), branch, into, fold)
+        : null
+    const targets = into && retained ? retained.task : await mergeTargets(repoPath, baseRefName)
     const delivered =
       deliveredInto === undefined
         ? null
@@ -2284,38 +2293,36 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ])
       if (!uncertainDelivery) targets.push(delivered.oid)
     }
-    // Commits the base already has locally are not lost with the branch either.
-    const base = head === null ? await resolveCommit(repoPath, baseOid) : baseOid
-    const known = [...new Set([...(base === null ? [] : [base]), ...targets])]
+    // Any other branch can keep an unchanged fork. New work must reach a task or remote branch.
     let unpushed = 0
     if (head !== null) {
-      const count = await git(repoPath, [
-        'rev-list',
-        '--count',
-        head,
-        '--not',
-        '--remotes',
-        ...known,
-      ])
+      const refs = retained
+        ? head === baseOid
+          ? retained.all
+          : retained.task
+        : ['--remotes', ...targets]
+      const count = await git(repoPath, ['rev-list', '--count', head, '--not', ...refs])
       if (!ok(count)) throw gitError('git rev-list', count)
-      unpushed = Number(count.stdout.trim()) || 0
+      unpushed = Number(count.stdout.trim())
+      if (!/^\d+$/.test(count.stdout.trim())) throw gitError('git rev-list', count)
     }
     const checkout = own?.head ?? null
+    // The branch's own commits are counted with the branch.
+    const known = head === null ? targets : [...targets, head]
     const unsaved =
       own && checkout !== null && checkout !== head
-        ? // The branch's own commits are counted with the branch.
-          await unsavedCommits(repoPath, own, checkout, head === null ? known : [...known, head])
+        ? await unsavedCommits(repoPath, own, checkout, known, Boolean(into))
         : null
     const stopped =
       own !== undefined && own.detached && (await stoppedMidway(worktreePath, platform))
     const headUnmerged =
-      own !== undefined && (await headUnsaved(repoPath, worktreePath, own, head, baseOid, targets))
+      !into && own !== undefined && (await headUnsaved(repoPath, worktreePath, own, head, targets))
     const unsavedHead = Boolean(unsaved || stopped || (there && checkout === null))
     const result =
       head !== null &&
       !unsavedHead &&
       !headUnmerged &&
-      ((await isAncestor(repoPath, head, baseOid)) || (await mergedInto(repoPath, head, targets)))
+      (retained ? unpushed === 0 : await mergedInto(repoPath, head, targets))
     const merged = result === true
     const loose = own !== undefined && !merged ? await looseCommits(repoPath, own) : null
     const unreachable =
@@ -2330,7 +2337,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ...(result === null || uncertainDelivery ? { [incompleteMergeCheck]: true } : {}),
       ...(checkout === null ? {} : { checkout }),
       ...(head !== null && unpushed > 0 && !merged
-        ? { commits: await savedCommits.list(repoPath, head, known) }
+        ? { commits: await savedCommits.list(repoPath, head, targets) }
         : {}),
       ...(unsavedHead ? { unsavedHead: true as const } : {}),
       ...(unsaved ? { unsaved } : {}),
@@ -2360,7 +2367,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
 
   async function inspect(
     projectPath: string,
-    record: WorktreeRecord,
+    record: WorktreeRecord & { [parallelTargets]?: readonly string[] },
     deliveredInto?: string,
     purpose: 'display' | 'remove' = 'display',
   ): Promise<WorktreeInspection> {
@@ -2377,6 +2384,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         undefined,
         container,
         purpose,
+        record[parallelTargets],
       )
     }
     const containerThere = await isDirectory(record.path)
@@ -2396,6 +2404,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           managedChildren.size > 0 ? managedChildren : undefined,
           container,
           purpose,
+          record[parallelTargets],
         )
         return { repo: entry.repo, path: entry.path, ...state }
       },
@@ -2485,43 +2494,55 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return true
   }
 
-  /**
-   * Drops git's entry for a worktree whose folder is gone, and no other: `git worktree prune` takes
-   * those of every worktree it cannot see now, also of one on a drive that comes back. A locked one
-   * stays, and a cleanup that nobody asked for stops there.
-   */
+  /** Remove only this entry. A global prune could take other worktrees on disconnected drives. */
   async function dropEntry(
     repoPath: string,
     worktreePath: string,
-    { onlySettled }: Pick<RemoveWorktreeOptions, 'onlySettled'> = {},
+    options?: RemoveWorktreeOptions,
   ): Promise<void> {
     const own = await entryOf(repoPath, worktreePath)
-    if (!own || (own.locked && !onlySettled)) return
+    if (!own || (own.locked && !options?.onlySettled)) return
+    // Pruning and recreating also come here, without a removal review.
+    if (!options?.confirmed || options.onlySettled) {
+      await assertNothingHidden(repoPath, own.path)
+    }
     // Without its folder, git knows it only by the path it lists.
-    const result = await git(
-      repoPath,
-      [...longPaths, 'worktree', 'remove', '--', own.path],
-      WORKTREE_REMOVE_TIMEOUT_MS,
-    )
+    const result = await runWorktreeRemove(repoPath, own.path, [])
     if (!ok(result)) throw gitError('git worktree remove', result)
   }
 
   /** Stops when the folder has something to lose that `state` does not show. */
   async function assertNothingHidden(
-    record: WorktreeRecord,
-    state: WorktreeInspection,
-    options: RemoveWorktreeOptions,
+    projectPath: string,
+    folder: string,
+    state?: {
+      exists: boolean
+      unlisted?: boolean
+      repositories?: { repo: string; path: string; exists: boolean; unlisted?: boolean }[]
+    },
+    options?: RemoveWorktreeOptions,
   ): Promise<void> {
     const review =
-      options.confirmed && !options.onlySettled
-        ? new HiddenWorkReview(record.path, options.branch)
+      options?.confirmed && !options.onlySettled
+        ? new HiddenWorkReview(folder, options.branch)
         : null
-    const seen = state.repositories ?? [{ ...state, path: record.path }]
+    const seen = state?.repositories ?? [{ ...state, repo: projectPath, path: folder }]
+    const missing: string[] = []
+    for (const entry of seen) {
+      if (entry.exists || (state && !(await isDirectory(entry.repo)))) continue
+      const target = state ? (await entryOf(entry.repo, entry.path))?.path : entry.path
+      if (!target) continue
+      const entries = p.join(await commonDirOf(entry.repo), 'worktrees')
+      const gitDir = await ownEntryOf(entries, target)
+      if (!gitDir) throw new HostError('conflict', t('worktree.filesUnknown', { path: target }))
+      missing.push(gitDir)
+    }
     const found = await findHiddenWork({
       ...(review ? { review } : {}),
       exec,
       platform,
-      root: await canonicalOrResolved(record.path),
+      root: state?.exists ? await canonicalOrResolved(folder) : null,
+      missing,
       own: await Promise.all(
         seen
           .filter((entry) => entry.exists)
@@ -2534,12 +2555,12 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     })
     if (found === null) return
     const token = found.reason === 'unknown' ? undefined : review?.token()
-    if (token && token === options.expected.hiddenWork) return
+    if (token && token === options?.expected.hiddenWork) return
     const why = [found.reason, ...(found.cause ? [found.cause] : [])].join(', ')
-    deps.log?.('info', `Kept ${record.path} for ${found.path} (${why})`)
+    deps.log?.('info', `Kept ${folder} for ${found.path} (${why})`)
     throw new HiddenWorkError(found, {
       details: token && review ? review.details : [found],
-      needsDesktop: options.fromClient === true && options.expected.hiddenWork === undefined,
+      needsDesktop: options?.fromClient === true && options.expected.hiddenWork === undefined,
       token,
     })
   }
@@ -2584,13 +2605,13 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       if (at) throw new HostError('restricted', t('worktree.commitsOnNoBranch', { path: at.path }))
     }
 
+    if (options.onlySettled || !options.confirmed || options.checkHiddenWork) {
+      await assertNothingHidden(projectPath, record.path, state, options)
+    }
     if (record.repositories && record.repositories.length > 0) {
       return removeTaskFolder(record, state, options)
     }
 
-    if (state.exists && (options.onlySettled || !options.confirmed || options.checkHiddenWork)) {
-      await assertNothingHidden(record, state, options)
-    }
     if (options.stillWanted?.() === false) {
       throw new HostError('conflict', t('worktree.changedSinceInspected'))
     }
@@ -2598,10 +2619,27 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     if (state.exists) {
       const own = await entryOf(projectPath, record.path)
       if (own && !samePath(own.path, await canonicalOrResolved(projectPath), platform)) {
-        // Changed files go only when the user was shown them and they are still what was shown; a
-        // single --force still leaves a locked worktree alone.
-        const force = state.uncommitted > 0 ? ['--force'] : []
-        await removeRegisteredWorktreeWithRetry(projectPath, record.path, force)
+        const linked =
+          !options.confirmed && options.branch === 'discard'
+            ? await verifyWorktreeDotGit(record.path, platform)
+            : null
+        if (
+          linked?.ok &&
+          (await cleanSubmodules(
+            options,
+            own.head,
+            linked.gitDir,
+            (args) => git(record.path, args),
+            () => assertNothingHidden(projectPath, record.path, state, options),
+          ))
+        ) {
+          // No automatic retry with a stale inspection.
+          const result = await runWorktreeRemove(projectPath, record.path, ['--force'])
+          if (!ok(result)) throw gitError('git worktree remove', result)
+        } else {
+          const force = state.uncommitted > 0 ? ['--force'] : []
+          await removeRegisteredWorktreeWithRetry(projectPath, record.path, force)
+        }
       } else if (await isSafeLeftoverDir(projectPath, record.path)) {
         // 半完成态恢复：Git 登记此前已被移除，但工作树目录仍残留在磁盘，带重试安全清理。
         await removeContainerSafely(record.path, platform, {
@@ -2668,7 +2706,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     )
     const ordered = sortDeepestFirst(record.repositories ?? [], (entry) => entry.path, platform)
     if (options.onlySettled || !options.confirmed || options.checkHiddenWork) {
-      if (state.exists) await assertNothingHidden(record, state, options)
       // Git refuses to remove one that is locked or has submodules, by when the others would be gone.
       for (const { repo, path: folder } of ordered) {
         if ((await entryOf(repo, folder))?.locked) {
@@ -2861,7 +2898,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         { target: attempt, branch },
       )
       if (!ok(result)) {
-        await rollbackAttemptedWorktree(attempt, branch, { containerRoot })
+        await rollbackAdd([attempt], branch, { containerRoot })
         throw gitError('git worktree add', result)
       }
       attempt.worktreeAddSucceeded = true
@@ -2879,7 +2916,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           baseOid,
         }
       } catch (error) {
-        await rollbackAttemptedWorktree(attempt, branch, { containerRoot })
+        await rollbackAdd([attempt], branch, { containerRoot })
         throw error
       }
     })
@@ -3293,26 +3330,24 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       )
     await inTurn([projectPath], async () => {
       const listed = await listWorktrees(projectPath, { purpose: 'remove' })
-      const stale = listed.slice(1).filter((entry) => entry.prunable)
-      const going: ListedWorktree[] = []
-      for (const entry of stale) {
-        if (entry.locked) continue
-        if (asked(entry)) going.push(entry)
-        else if (await isGoneForSure(entry.path)) going.push(entry)
+      // Git can omit a damaged entry from its list but still delete it in a global prune.
+      let failure: unknown
+      for (const entry of listed.slice(1)) {
+        if (!entry.prunable || entry.locked) continue
+        if (!asked(entry) && !(await isGoneForSure(entry.path))) continue
+        try {
+          if (entry.head) {
+            await savedCommits.keep(projectPath, [
+              { oid: entry.head, branch: entry.branch ?? 'detached', goes: false, tell: false },
+            ])
+          }
+          await dropEntry(projectPath, entry.path)
+        } catch (error) {
+          if (asked(entry)) failure ??= error
+          else deps.log?.('warn', `Kept the worktree entry ${entry.path}: ${messageOf(error)}`)
+        }
       }
-      if (going.length === 0) return
-      await savedCommits.keep(
-        projectPath,
-        going.flatMap(({ head: oid, branch }) =>
-          oid === null ? [] : [{ oid, branch: branch ?? 'detached', goes: false, tell: false }],
-        ),
-      )
-      await dropEntries(going, going.length === stale.length, asked, {
-        prune: () => git(projectPath, ['worktree', 'prune']),
-        remove: (entry) => runWorktreeRemove(projectPath, entry.path, ['--force']),
-        list: () => listWorktrees(projectPath, { purpose: 'remove' }),
-        log: (message) => deps.log?.('warn', message),
-      })
+      if (failure) throw failure
     })
   }
 

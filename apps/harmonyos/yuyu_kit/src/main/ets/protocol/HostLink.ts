@@ -138,7 +138,7 @@ const NON_REPLAYABLE_METHODS = new Set<string>([
   'sessions.importBatch', 'storage.clean', 'usage.clearRecord', 'diagnostics.clearVerbose', 'sshVault.importServers',
   'sshVault.upsertServer', 'sshVault.upsertCredential',
   'agents.draftReport', 'host.report', 'host.submitReport',
-  'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload',
+  'fs.write', 'fs.delete', 'fs.mkdir', 'fs.rename', 'files.upload', 'genui.saveState',
 ]);
 
 // A guarded request follows the normal resume cursor unless its method also forbids replay.

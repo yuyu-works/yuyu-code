@@ -7,6 +7,7 @@
 // - RateLimitCard (red ring, window + account + reset, auto-continue cancel, Use a reset…, Switch agent, View usage)
 
 import { common } from '@kit.AbilityKit';
+import { util } from '@kit.ArkTS';
 import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import {
@@ -1342,6 +1343,16 @@ export struct RateLimitCard {
   @State private cancellingContinue: boolean = false;
   @State private confirmResetOpen: boolean = false;
   @State private spendingReset: boolean = false;
+  private resetRequestIds: Map<string, string> = new Map();
+
+  private resetRequestIdFor(creditId: string): string {
+    const key = `${this.hostId}\n${this.agentId}\n${creditId}`;
+    const existing = this.resetRequestIds.get(key);
+    if (existing !== undefined) return existing;
+    const id = util.generateRandomUUID().toLowerCase();
+    this.resetRequestIds.set(key, id);
+    return id;
+  }
 
   private windowName(): string {
     return rateLimitWindowNameText(this.lang, this.limit.window, this.limit.label);
@@ -1394,8 +1405,11 @@ export struct RateLimitCard {
     if (credit === undefined || this.spendingReset) return;
     this.spendingReset = true;
     try {
-      const reqId = `reset-${Date.now()}-${Math.floor(Math.random() * 100000)}`;
+      const reqId = this.resetRequestIdFor(credit.id);
       const code = await this.store.spendUsageReset(this.hostId, this.agentId, credit.id, reqId);
+      if (code === 'reset' || code === 'already_redeemed' || code === 'no_credit' || code === 'nothing_to_reset') {
+        this.resetRequestIds.delete(`${this.hostId}\n${this.agentId}\n${credit.id}`);
+      }
       this.confirmResetOpen = false;
       if (code === 'reset') {
         showAppToast(sessionStrings(this.lang).rateLimitResetApplied, '', undefined, 'check', 2.4);

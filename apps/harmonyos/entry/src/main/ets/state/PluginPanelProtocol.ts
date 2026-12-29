@@ -908,16 +908,45 @@ export function matchPluginLink(sources: PluginLinkSource[], url: string): Plugi
   return undefined;
 }
 
+const LINK_CARD_TITLE_MAX: number = 200;
+const LINK_CARD_SUBTITLE_MAX: number = 300;
+const LINK_CARD_BODY_MAX: number = 400;
+const LINK_CARD_BADGES_MAX: number = 4;
+const LINK_CARD_BADGE_MAX: number = 40;
+const LINK_CARD_FIELDS_MAX: number = 4;
+const LINK_CARD_FIELD_LABEL_MAX: number = 80;
+const LINK_CARD_FIELD_VALUE_MAX: number = 200;
+
+function clipCardText(raw: unknown, max: number): string {
+  return str(raw).trim().slice(0, max).trim();
+}
+
 export function parsePluginLinkResult(raw: Object | null): PluginLinkResult {
   const result = obj(raw);
   if (result?.ok === false) return { error: str(obj(result.error)?.code) || 'invalid' };
   const card = obj(result?.card);
-  const title = str(card?.title).trim();
+  const title = clipCardText(card?.title, LINK_CARD_TITLE_MAX);
   if (result?.ok !== true || !card || !title) return { error: 'invalid' };
+  const badges: PluginViewBadge[] = [];
+  for (const badge of parseBadges(card.badges)) {
+    const text = clipCardText(badge.text, LINK_CARD_BADGE_MAX);
+    if (text.length === 0) continue;
+    badges.push({ text, tone: badge.tone });
+    if (badges.length >= LINK_CARD_BADGES_MAX) break;
+  }
+  const fields: PluginViewField[] = [];
+  for (const field of parseDetailFields(card.fields)) {
+    const label = clipCardText(field.label, LINK_CARD_FIELD_LABEL_MAX);
+    const value = clipCardText(field.value, LINK_CARD_FIELD_VALUE_MAX);
+    if (label.length === 0 || value.length === 0) continue;
+    fields.push({ label, value, mono: field.mono });
+    if (fields.length >= LINK_CARD_FIELDS_MAX) break;
+  }
   return { card: {
-    title, subtitle: str(card.subtitle).trim(), body: str(card.body).trim(),
-    badges: parseBadges(card.badges).filter((badge: PluginViewBadge): boolean => badge.text.trim().length > 0),
-    fields: parseDetailFields(card.fields).filter((field: PluginViewField): boolean =>
-      field.label.trim().length > 0 && field.value.trim().length > 0),
+    title,
+    subtitle: clipCardText(card.subtitle, LINK_CARD_SUBTITLE_MAX),
+    body: clipCardText(card.body, LINK_CARD_BODY_MAX),
+    badges,
+    fields,
   } };
 }

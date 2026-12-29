@@ -495,6 +495,8 @@ export interface HostsStatus {
   }
   /** The known hosts, or null until the remote host first reports them. */
   hosts: HostStatus[] | null
+  /** Reading the saved hosts file from disk failed while remote access is off. */
+  hostsReadFailed?: boolean
   /** The device key is kept in a file only the user can read, without the system's encryption. */
   plainTextKey: boolean
   /** The system cannot decrypt the device key, so no host is connected. */

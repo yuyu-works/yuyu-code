@@ -16,6 +16,7 @@ import {
   encodeBotDraft,
   encodeBotWebhookInput,
   parseBotChannelView,
+  parseBotTargetAccessEntry,
   parseBotView,
 } from '../main/ets/state/BotProtocol.ts';
 import { collectWaitingBotWork, extractPendingAsk } from '../main/ets/state/BotHelpers.ts';
@@ -1577,4 +1578,124 @@ test('session snapshots and opens calibrate only this computer and connection', 
   check(120000);
   read(wire.snapshotSession('s'), 100);
   check(0);
+});
+
+test('legacy unchecked project access receipts stay unknown while checked and covered receipts resolve exact levels', () => {
+  const outcome = {
+    decision: 'allow_permanent',
+    projectMode: 'selected_projects',
+    projectPaths: ['/project'],
+    level: 'read',
+  };
+  const decode = (overrides = {}, outcomeOverrides = {}) =>
+    parseBotTargetAccessEntry({
+      id: 'ta-legacy',
+      botId: 'b1',
+      botName: 'Dev',
+      botHandle: 'dev',
+      hostId: null,
+      hostName: 'Mac',
+      requestedProjectPath: '/project',
+      requestedProjectName: 'project',
+      level: 'read',
+      ...overrides,
+      outcome: { ...outcome, ...outcomeOverrides },
+    });
+
+  for (const register of [true, false]) {
+    const base = register
+      ? { registerProjectOnly: true, existingFolderGrantLevel: 'write' }
+      : { existingFolderGrantLevel: 'write' };
+
+    const unchecked = decode(base);
+    assert.equal(unchecked.grantsChecked, undefined);
+    assert.equal(unchecked.existingFolderGrantLevel, 'write');
+    assert.equal(unchecked.existingComputerGrantLevel, undefined);
+    assert.deepEqual(kit.botTargetAccessReceipt(unchecked, unchecked.outcome), {
+      registered: register,
+      migrated: !register,
+      level: undefined,
+    });
+
+    const checked = decode({ ...base, grantsChecked: true });
+    assert.equal(checked.grantsChecked, true);
+    assert.deepEqual(kit.botTargetAccessReceipt(checked, checked.outcome), {
+      registered: register,
+      migrated: !register,
+      level: 'read',
+    });
+
+    const full = decode({ ...base, existingFolderGrantLevel: 'full' });
+    assert.equal(kit.botTargetAccessReceipt(full, full.outcome).level, 'full');
+
+    const withComputer = decode({ ...base, existingComputerGrantLevel: 'commands' });
+    assert.equal(withComputer.existingComputerGrantLevel, 'commands');
+    assert.equal(kit.botTargetAccessReceipt(withComputer, withComputer.outcome).level, 'commands');
+  }
+
+  // Plain folder allow that was not promoted keeps the recorded level; promoting makes an unchecked receipt unknown.
+  const folderOnly = decode({ requestedFolder: true, existingFolderGrantLevel: 'write' });
+  assert.equal(kit.botTargetAccessReceipt(folderOnly, folderOnly.outcome).level, 'read');
+  const promoted = decode(
+    { requestedFolder: true, existingFolderGrantLevel: 'write' },
+    { promotedProject: true },
+  );
+  assert.deepEqual(kit.botTargetAccessReceipt(promoted, promoted.outcome), {
+    registered: true,
+    migrated: false,
+    level: undefined,
+  });
+
+  // Missing outcome.level stays unknown when known existing grant is below the card's requested level.
+  const missingOutcomeLower = decode(
+    { registerProjectOnly: true, level: 'commands', existingComputerGrantLevel: 'write' },
+    { level: undefined },
+  );
+  assert.equal(kit.botTargetAccessReceipt(missingOutcomeLower, missingOutcomeLower.outcome).level, undefined);
+  const missingOutcomeCovered = decode(
+    { registerProjectOnly: true, level: 'commands', existingComputerGrantLevel: 'commands' },
+    { level: undefined },
+  );
+  assert.equal(kit.botTargetAccessReceipt(missingOutcomeCovered, missingOutcomeCovered.outcome).level, 'commands');
+
+  // Invalid wire values are ignored rather than coerced to checked or read.
+  const malformed = decode({
+    registerProjectOnly: true,
+    grantsChecked: 'true',
+    existingFolderGrantLevel: 'admin',
+    existingComputerGrantLevel: 'admin',
+  });
+  assert.equal(malformed.grantsChecked, undefined);
+  assert.equal(malformed.existingFolderGrantLevel, undefined);
+  assert.equal(malformed.existingComputerGrantLevel, undefined);
+  assert.equal(kit.botTargetAccessReceipt(malformed, malformed.outcome).level, undefined);
+
+  // Unknown-level receipt copy only says allowed without claiming read-only or edit access.
+  const zhUnknown = kit.botTargetAccessAllowedUnknownText('project', 'zh-CN');
+  assert.match(zhUnknown, /已允许/);
+  assert.doesNotMatch(zhUnknown, /只读|读写|修改|命令|完全/);
+  const enUnknown = kit.botTargetAccessAllowedUnknownText('project', 'en');
+  assert.match(enUnknown, /Allowed/);
+  assert.doesNotMatch(enUnknown, /Read|Edit|Write|Commands|Full/i);
+
+  // BotThreadCardsV2 settledText uses botTargetAccessReceipt instead of reading outcome.level directly.
+  const cardSrc = readFileSync(new URL('../main/ets/components/BotThreadCardsV2.ets', import.meta.url), 'utf8');
+  assert.match(cardSrc, /botTargetAccessReceipt\(this\.entry,\s*out\)/);
+  assert.match(cardSrc, /botTargetAccessAllowedUnknownText/);
+});
+
+test('HarmonyOS Bot chat mode footer separates personal chats from uncapped outside group chats', () => {
+  const stringsSrc = readFileSync(new URL('../main/ets/theme/BotV2Strings.ets', import.meta.url), 'utf8');
+  assert.ok(stringsSrc.includes("botChatModeFooter: 'Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant.'"));
+  assert.ok(stringsSrc.includes("botChatModeFooter: '只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。'"));
+  assert.equal(
+    kit.botOutsideUncappedModeFooter('en'),
+    'Applies to this Bot’s chat in its own space; work sessions dispatched to projects stay within Settings › Access.',
+  );
+  assert.equal(
+    kit.botOutsideUncappedModeFooter('zh-CN'),
+    '作用于 Bot 在其空间内的当前对话；派发到项目的工作会话仍受「设置 › 授权」约束。',
+  );
+  const chatPage = readFileSync(new URL('../main/ets/pages/BotChatPage.ets', import.meta.url), 'utf8');
+  assert.match(chatPage, /if \(this\.isOutsideGroup\(\)\)\s*\{\s*return botOutsideUncappedModeFooter\(this\.lang\(\)\);/);
 });
