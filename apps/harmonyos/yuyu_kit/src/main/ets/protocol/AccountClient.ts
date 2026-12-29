@@ -234,7 +234,6 @@ export interface AccountRelayToken {
   expiresAt: number;
   validUntil?: number;
   serverTime?: number;
-  emptyNodeTable?: boolean;
   /** Relay groups authorized by the relay token (or response payload). */
   relayGroups?: RelayGroup[];
   /** The tokens made for one node each, by the node's region id. */
@@ -1021,14 +1020,14 @@ export class AccountService {
       result.relayGroups = effectiveRelayGroups(relayTokenGroups(raw.token));
     }
     // A nonempty table remains authoritative even if all its entries fail validation.
-    if (raw.nodeTokens === undefined || (raw.nodeTokens !== null && typeof raw.nodeTokens === 'object' &&
-      !Array.isArray(raw.nodeTokens) && Object.keys(raw.nodeTokens).length === 0)) result.emptyNodeTable = true;
+    const emptyTable = raw.nodeTokens === undefined || (raw.nodeTokens !== null && typeof raw.nodeTokens === 'object' &&
+      !Array.isArray(raw.nodeTokens) && Object.keys(raw.nodeTokens).length === 0);
     const nodes = readNodeTokens(raw.nodeTokens, now, now);
     // Only one that names the node it was listed under may go there.
     for (const id of Array.from(nodes.keys())) {
       if (relayTokenNode(nodes.get(id)?.token) !== id) nodes.delete(id);
     }
-    if (nodes.size > 0) {
+    if (!emptyTable) {
       result.nodeTokens = nodes;
       for (const node of nodes.values()) {
         if (node.validUntil !== undefined) result.serverTime = now;
@@ -2392,7 +2391,7 @@ export class AccountSession {
         }
         const previous = this.relay;
         if (result !== null && mainDeadline(result) > now && !this.isRelayCredentialRefused(result.token)) {
-          if (result.emptyNodeTable && previous?.nodeTokens) {
+          if (result.nodeTokens === undefined && previous?.nodeTokens) {
             const oldNow = this.relayNow();
             const kept = new Map<string, RelayNodeCredential>();
             for (const [id, node] of previous.nodeTokens) {
