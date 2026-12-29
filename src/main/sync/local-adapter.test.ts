@@ -7690,7 +7690,7 @@ describe('DesktopLocalSyncAdapter market name conflict outcome reporting (#11621
           expect(saved.mcp[0]?.projects).toEqual(projects)
           return { applied: true }
         },
-      } as ThemeStore
+      } as unknown as ThemeStore
       const adapter = new DesktopLocalSyncAdapter({ userDataPath: root, settings, themes })
       const result = await adapter.applyRemoteChanges({
         settings: {},
