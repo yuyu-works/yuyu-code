@@ -1434,6 +1434,26 @@ describe('RemoteHost host names in sync', () => {
     expect(hostsChanged).toHaveBeenCalledTimes(1)
     expect(seen).toEqual([[]])
   })
+
+  it('exposes hostsReadFailed when remote access is off and hosts.json cannot be read, and clears it after retry recovers', async () => {
+    const hostsKnown = vi
+      .fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new Error('remote/hosts.json cannot be read'))
+      .mockResolvedValueOnce(false)
+    const { host, hostsChanged } = createRemoteHost({ hostsKnown })
+
+    await host.setEnabled(false)
+    expect(host.hosts).toBeNull()
+    expect(host.hostsReadFailed).toBe(true)
+    expect(hostsChanged).toHaveBeenCalledTimes(1)
+
+    host.resume({ retry: true })
+    await flushChanges(host)
+    expect(hostsKnown).toHaveBeenCalledTimes(2)
+    expect(host.hosts).toEqual([])
+    expect(host.hostsReadFailed).toBe(false)
+    expect(hostsChanged).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('RemoteHost openRemoteDesktopViewer error port handoff (#6929)', () => {

@@ -415,7 +415,7 @@ export class RemoteHost {
   private launchRead: Promise<void> | null = null
   private hostsRead = false
   private known = false
-  private hostsReadFailed = false
+  private readHostsFailed = false
   private hostList: HostStatus[] | null = null
   /** The hosts the user disconnected, told to the process when it starts again. */
   private disconnectedHosts: string[] = []
@@ -594,7 +594,11 @@ export class RemoteHost {
    */
   get hosts(): HostStatus[] | null {
     if (this.hostList) return this.hostList.filter((host) => !folded(host))
-    return this.host || this.known || !this.hostsRead || this.hostsReadFailed ? null : []
+    return this.host || this.known || !this.hostsRead || this.readHostsFailed ? null : []
+  }
+
+  get hostsReadFailed(): boolean {
+    return this.readHostsFailed && this.hostList === null
   }
 
   /** Every known host, folded ones included, as the remote host last reported them. */
@@ -1301,6 +1305,10 @@ export class RemoteHost {
 
   /** The computer woke from sleep: the host reads its addresses again and tries its hosts. */
   resume(options?: { retry?: boolean }): void {
+    if (options?.retry && this.readHostsFailed) {
+      this.launchRead = null
+      this.scheduleReconcile()
+    }
     this.host?.post(
       options?.retry ? { type: 'remote-host:resume', retry: true } : { type: 'remote-host:resume' },
     )
@@ -1851,16 +1859,17 @@ export class RemoteHost {
   private async apply(): Promise<void> {
     if (this.quitting) return
     const firstRead = this.launchRead === null
+    const prevReadFailed = this.readHostsFailed
     this.launchRead ??= this.deps
       .hostsKnown()
       .then((known) => {
         this.known ||= known
         this.hostsRead = true
-        this.hostsReadFailed = false
+        this.readHostsFailed = false
       })
       .catch(() => {
         this.hostsRead = true
-        this.hostsReadFailed = true
+        this.readHostsFailed = true
       })
     await this.launchRead
     // A key that would not decrypt is remote access's failure, which ends with the setting.
@@ -1869,7 +1878,7 @@ export class RemoteHost {
     if (this.enabled) await this.releaseDevices()
     if (!this.enabled && !this.known && !this.pairingHosts) {
       await this.end('remote_off')
-      if (firstRead && !this.hostsReadFailed) this.deps.hostsChanged?.()
+      if (firstRead || prevReadFailed !== this.readHostsFailed) this.deps.hostsChanged?.()
     } else if (!this.host) await this.begin()
     else if (this.enabled && !this.serving) await this.startServing()
     else if (!this.enabled && this.serving) await this.stopServing()
@@ -2664,7 +2673,7 @@ export class RemoteHost {
         const forgotten = this.known && !known
         this.known = known
         this.hostsRead = true
-        this.hostsReadFailed = false
+        this.readHostsFailed = false
         this.deps.hostsChanged?.()
         if (forgotten) this.scheduleReconcile()
         break
