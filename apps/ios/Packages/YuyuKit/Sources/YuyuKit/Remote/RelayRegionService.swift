@@ -995,7 +995,8 @@ public actor RelayRegionService {
       let save = { cache.accept(fresh, main: self.main, now: self.now(), revision: revision) }
       if let owner { _ = owner.commit(save) } else { save() }
     } else if let previous, !previous.hasValidity,
-      previous.expiresAt.timeIntervalSince(now()) <= timing.retryGap {
+      previous.expiresAt.timeIntervalSince(now()) <= timing.retryGap
+    {
       lapsedLegacy = revision
     }
     let current = relay
@@ -1012,7 +1013,8 @@ public actor RelayRegionService {
 
   func refuse(_ sent: String, owner: PairingAccount?) {
     guard isOfThisSignIn(owner),
-      (owner?.grants ?? localGrants).refuse(sent, main: main, now: now()) else { return }
+      (owner?.grants ?? localGrants).refuse(sent, main: main, now: now())
+    else { return }
     let isNode = Relay.nodeOfToken(sent) != nil
     cancelExchange(keepNodeLimit: isNode)
     if isNode { askNodeTokens() }
@@ -1084,7 +1086,8 @@ public actor RelayRegionService {
     let isMain = endpoint.origin == (Relay.origin(of: main) ?? main)
     if isMain, let grant = mainGrant { return grant.token }
     if isMain, let offered, isLegacyOffer(offered) { return offered }
-    guard let offered, !grants.wasRefused(offered), !offered.hasPrefix(Relay.relayTokenPrefix), !offered.hasPrefix("kr2."),
+    guard let offered, !grants.wasRefused(offered), !offered.hasPrefix(Relay.relayTokenPrefix),
+      !offered.hasPrefix("kr2."),
       isMain || features?.contains(Relay.relayTokensFeature) == false
     else { return nil }
     return offered

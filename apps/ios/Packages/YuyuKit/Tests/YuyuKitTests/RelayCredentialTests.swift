@@ -87,7 +87,8 @@ import Testing
         fetch: { request in
           (
             try JSONEncoder().encode(body),
-            HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+            HTTPURLResponse(
+              url: request.url!, statusCode: 200, httpVersion: nil,
               headerFields: dated ? ["Date": "Sat, 15 Nov 2025 09:46:40 GMT"] : nil)!
           )
         }, now: { start }
@@ -114,7 +115,8 @@ import Testing
         fetch: { [self] request in
           let url = request.url!
           let info: JSONValue = [
-            "relay": "kettu", "protocol": 1, "regions": [], "features": advertisesTokens.withLock { $0 } ? ["regions", "relay-tokens"] : ["regions"],
+            "relay": "kettu", "protocol": 1, "regions": [],
+            "features": advertisesTokens.withLock { $0 } ? ["regions", "relay-tokens"] : ["regions"],
           ]
           let body = url.path == Relay.infoPath ? info : file.regions.signed
           return (
@@ -163,7 +165,8 @@ import Testing
     }
 
     func cache(_ f: Fixture) -> RelayCredentials {
-      RelayCredentials(vault: .init(secrets: self, item: "test", defaults: { [suite] in UserDefaults(suiteName: suite)! }),
+      RelayCredentials(
+        vault: .init(secrets: self, item: "test", defaults: { [suite] in UserDefaults(suiteName: suite)! }),
         binding: .init(instance: f.login.service.instance, account: "a", refresh: "fixture"),
         readClock: { [self] in instant.withLock { $0 } })
     }

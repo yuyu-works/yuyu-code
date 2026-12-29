@@ -23,8 +23,7 @@ final class RelayCredentials: Sendable {
 
     @discardableResult
     func remove() -> Bool {
-      do { try secrets.delete(account: item) }
-      catch {
+      do { try secrets.delete(account: item) } catch {
         do { try secrets.write(Data(), account: item) } catch { return false }
       }
       return true
@@ -36,8 +35,11 @@ final class RelayCredentials: Sendable {
     }
 
     func mark(_ pending: Set<Data>?, for binding: Binding) {
-      if let pending { defaults().set(Array(pending), forKey: binding.marker) }
-      else { defaults().removeObject(forKey: binding.marker) }
+      if let pending {
+        defaults().set(Array(pending), forKey: binding.marker)
+      } else {
+        defaults().removeObject(forKey: binding.marker)
+      }
     }
   }
 
@@ -158,8 +160,9 @@ final class RelayCredentials: Sendable {
     mutating func remove() {
       guard let vault else { return }
       writePending = false
-      if vault.remove() { mark(nil) }
-      else {
+      if vault.remove() {
+        mark(nil)
+      } else {
         if pending == nil { mark([]) }
         retryCleanupAt = uptime().seconds + 5
       }
@@ -223,8 +226,10 @@ final class RelayCredentials: Sendable {
 
   private let readClock: @Sendable () -> ContinuousClock.Instant
 
-  init(vault: Vault? = nil, binding: Binding? = nil, uptime: @escaping RelayUptime.Read = RelayUptime.read,
-       readClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
+  init(
+    vault: Vault? = nil, binding: Binding? = nil, uptime: @escaping RelayUptime.Read = RelayUptime.read,
+    readClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+  ) {
     self.readClock = readClock
     var initial = State(vault: vault, uptime: uptime, binding: binding)
     initial.loaded = vault == nil || binding == nil
@@ -242,7 +247,8 @@ final class RelayCredentials: Sendable {
     let read = state.withLock { state -> (Vault, Binding, UUID)? in
       guard !state.loaded, !state.ended, !state.reading, let vault = state.vault,
         let binding = state.readBinding ?? state.binding,
-        state.retryReadAt.map({ $0 <= readClock() }) ?? true else { return nil }
+        state.retryReadAt.map({ $0 <= readClock() }) ?? true
+      else { return nil }
       state.reading = true
       state.readBinding = binding
       return (vault, binding, state.revision)
@@ -254,7 +260,8 @@ final class RelayCredentials: Sendable {
       self.state.withLock { state in
         state.reading = false
         guard !state.loaded, !state.ended, state.readBinding == binding,
-          state.awaitingNodes || (state.revision == revision && state.record == nil) else { return }
+          state.awaitingNodes || (state.revision == revision && state.record == nil)
+        else { return }
         switch result {
         case .success(let data):
           state.restore(data, from: binding)
@@ -354,7 +361,8 @@ final class RelayCredentials: Sendable {
       }
       let emptyList = grant.emptyNodeList ?? grant.nodeTokens.isEmpty
       if emptyList,
-        let previous = state.current(main: main, now: now), !previous.nodeTokens.isEmpty {
+        let previous = state.current(main: main, now: now), !previous.nodeTokens.isEmpty
+      {
         record.grant.nodeTokens = previous.nodeTokens
         record.retainedReceipt = state.record?.retainedReceipt ?? state.record?.receipt
       }

@@ -531,7 +531,9 @@ public struct AccountService: Sendable {
   private func retryDelay(_ response: HTTPURLResponse, path: String) -> TimeInterval? {
     guard let value = response.value(forHTTPHeaderField: "Retry-After") else { return nil }
     if let seconds = TimeInterval(value) { return seconds.isFinite && seconds > 0 ? seconds : nil }
-    guard path == "/api/v1/relay/token", response.statusCode == 429, let until = Self.httpDate(value) else { return nil }
+    guard path == "/api/v1/relay/token", response.statusCode == 429, let until = Self.httpDate(value) else {
+      return nil
+    }
     let delay = until.timeIntervalSince(Self.httpDate(response.value(forHTTPHeaderField: "Date")) ?? now())
     return delay > 0 ? delay : nil
   }
@@ -576,7 +578,9 @@ public struct AccountService: Sendable {
     guard let code = body?["error"]?.stringValue, !code.isEmpty else {
       var error = AccountServiceError(
         unread: t("\(path) answered \(response.statusCode)"), status: response.statusCode)
-      if path == "/api/v1/relay/token", response.statusCode == 429 { error.retryAfter = retryDelay(response, path: path) }
+      if path == "/api/v1/relay/token", response.statusCode == 429 {
+        error.retryAfter = retryDelay(response, path: path)
+      }
       throw error
     }
     // The report quota's error_description only spells out the code. Only message is localized.
@@ -679,7 +683,8 @@ public struct RelayToken: Hashable, Codable, Sendable, CustomStringConvertible {
   }
 
   /// The node tokens of an answer; one that is not its node's own is left out.
-  static func nodeTokens(_ json: JSONValue?, received: Date? = nil, remoteDesktop: Bool = false) -> [String: NodeToken] {
+  static func nodeTokens(_ json: JSONValue?, received: Date? = nil, remoteDesktop: Bool = false) -> [String: NodeToken]
+  {
     guard case .object(let entries)? = json else { return [:] }
     var kept: [String: NodeToken] = [:]
     for (id, entry) in entries where kept.count < RelayRegions.maxListed {

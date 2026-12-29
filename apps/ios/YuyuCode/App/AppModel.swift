@@ -1872,12 +1872,14 @@ final class AppModel {
     let (token, endpoints) = await regions.discoveryCredentials(owner: owner)
     guard access.allowed(), owner === account.pairingAccount, owner.isCurrent else { return .unavailable }
     var result = await Discovery.accountHosts(
-      endpoints: endpoints, token: token, signedIn: account.signedInId.value != nil, paired: [], regions: regions, owner: owner)
+      endpoints: endpoints, token: token, signedIn: account.signedInId.value != nil, paired: [], regions: regions,
+      owner: owner)
     if let token, result == .signedOut, owner === account.pairingAccount, owner.isCurrent, access.allowed() {
       let (fresh, endpoints) = await regions.discoveryCredentials(refused: token, owner: owner)
       guard let fresh, fresh != token else { return result }
       guard access.allowed(), owner === account.pairingAccount, owner.isCurrent else { return .unavailable }
-      result = await Discovery.accountHosts(endpoints: endpoints, token: fresh, paired: [], regions: regions, owner: owner)
+      result = await Discovery.accountHosts(
+        endpoints: endpoints, token: fresh, paired: [], regions: regions, owner: owner)
     }
     guard owner === account.pairingAccount, owner.isCurrent else { return .unavailable }
     if case .listed(let discovered) = result {

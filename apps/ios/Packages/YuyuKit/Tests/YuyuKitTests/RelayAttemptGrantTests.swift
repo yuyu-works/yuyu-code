@@ -133,7 +133,9 @@ import Testing
     #expect(socket.tokens.isEmpty)
     let result = await Discovery.accountHosts(
       endpoints: [RelayEndpoint(origin: f.main)], token: "access", signedIn: true, paired: [], regions: service,
-      fetch: { _, _, _ in Issue.record("Discovery sent while disabled"); return (200, Data(#"{"hosts":[]}"#.utf8)) })
+      fetch: { _, _, _ in
+        Issue.record("Discovery sent while disabled"); return (200, Data(#"{"hosts":[]}"#.utf8))
+      })
     #expect(result == .unavailable)
   }
 
@@ -159,7 +161,9 @@ import Testing
     let result = await Discovery.accountHosts(
       endpoints: [RelayEndpoint(origin: f.main)], token: "old-access", signedIn: true, paired: [],
       regions: service, owner: owner,
-      fetch: { _, _, _ in Issue.record("An old request crossed a sign-in"); return (200, Data(#"{"hosts":[]}"#.utf8)) })
+      fetch: { _, _, _ in
+        Issue.record("An old request crossed a sign-in"); return (200, Data(#"{"hosts":[]}"#.utf8))
+      })
     #expect(result == .unavailable)
   }
 
