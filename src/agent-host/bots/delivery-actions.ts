@@ -99,6 +99,7 @@ export interface DeliveryActionsHost {
     why: 'merged' | 'discarded',
     options?: {
       explain?: boolean
+      fresh?: boolean
       turnEndedAt?: number
       onUnread?: () => void
       expected?: WorktreeInspection
@@ -337,7 +338,9 @@ export class DeliveryActions {
             ? (await this.inspectWorkWorktreeMerged(request))
               ? 'merged_kept'
               : 'kept'
-            : await this.host.removeWorkWorktree(request, 'merged').catch(() => 'kept' as const)
+            : await this.host
+                .removeWorkWorktree(request, 'merged', { fresh: true })
+                .catch(() => 'kept' as const)
         if (precheck === 'removed' || precheck === 'merged_kept' || precheck === 'gone') {
           await this.convergeDeliveryMerged(request.id, precheck)
           if (request.projectPath) {
