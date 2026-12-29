@@ -1,6 +1,7 @@
 package com.anzhiyu.yuyucode.android.ui.requests
 
 import android.app.Application
+import android.content.res.Configuration
 import android.os.Looper
 import android.os.SystemClock
 import android.view.View
@@ -28,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.node.RootForTest
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
@@ -620,6 +622,41 @@ class LargeTextAndNarrowLayoutTest {
             scrollToEnd()
             assertFalse(hasText(hint))
             assertTrue(answers.isEmpty())
+        }
+    }
+
+    @Test
+    fun longEditsScrollWithTheirActionsOnTabletLandscapeAndUnfoldedScreens() {
+        val request = ThreadRequest.Permission(
+            tool = ToolEntry(
+                id = "edits", title = "Edit files", toolKind = ToolEntry.Kind.EDIT,
+                content = (1..3).map { file ->
+                    ToolContent.Diff(path = "file$file.txt", newText = (1..9).joinToString("\n"))
+                },
+            ),
+            permission = samplePermissionRequests().first().permission.copy(reason = null),
+        )
+        for ((width, height) in listOf(800 to 1280, 892 to 412, 720 to 675)) {
+            val pause = settledPause(listOf(request))
+            withScene(width, height, 1.5f, content = {
+                val config = Configuration(LocalConfiguration.current).apply {
+                    screenWidthDp = width
+                    screenHeightDp = height
+                    smallestScreenWidthDp = minOf(width, height)
+                }
+                CompositionLocalProvider(LocalConfiguration provides config) {
+                    RequestDock(
+                        listOf(request), pause, activeIndex = 0, onSelectIndex = {},
+                        replyInstead = false, onToggleReplyInstead = {}, onAnswer = { _, _, _ -> },
+                    )
+                }
+            }) {
+                val action = YuyuStrings.t("Reject with note…")
+                assertFalse(hasText(YuyuStrings.t("Scroll down")))
+                assertTrue(findTextNode(action).first.boundsInRoot.height == 0f)
+                scrollToEnd()
+                assertButtonOnScreen(action)
+            }
         }
     }
 
