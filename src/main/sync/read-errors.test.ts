@@ -322,6 +322,23 @@ describe('custom skills sync read error isolation (#12438)', () => {
     return added
   }
 
+  it('keeps a local skill linked to its source across a pull and a restore', async () => {
+    const { a, b, settle } = await makePair()
+    const own = await seedCustomSkill(a)
+    await settle()
+    const peer = b.settings.get().marketplace.skills[0]!
+    const notes = join(a.skills.managedSkillDir(own), 'notes.md')
+    await writeFile(join(b.skills.managedSkillDir(peer), 'notes.md'), 'updated elsewhere')
+    await b.manager.sync()
+    const { backupCreated } = await a.manager.sync()
+    const local = () => a.settings.get().marketplace.skills.find((entry) => entry.id === own.id)
+    expect(await readFile(notes, 'utf8')).toBe('updated elsewhere')
+    expect(local()?.origin).toBe(own.origin)
+    await a.manager.rollback(backupCreated!.id)
+    expect(await readFile(notes, 'utf8')).toBe('keep me')
+    expect(local()?.origin).toBe(own.origin)
+  })
+
   it('keeps oversized local notes out of both a pull and a snapshot replacement', async () => {
     const { a, b, settle } = await makePair()
     const skill = await seedCustomSkill(a)
