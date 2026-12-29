@@ -1327,7 +1327,8 @@ import { ProjectGate } from './sessions/project-gate'
 import { ProviderEfforts } from './sessions/provider-efforts'
 import { ProviderReconnects } from './sessions/provider-reconnects'
 import { BotTargetCards } from './sessions/bot-target-cards'
-import { SessionWorktrees } from './sessions/session-worktrees'
+import { buildWorktreeCreateRequest, SessionWorktrees } from './sessions/session-worktrees'
+import { runTimedSessionCreate, timeCreateStep as timeStep } from './sessions/create-timing'
 import { DeliveryChecks, deliveryGone, deliveryReachable } from './sessions/delivery-checks'
 import { RequestCards, type BotToolLine } from './sessions/request-cards'
 import { GenUiCards } from './sessions/genui-cards'
@@ -16033,11 +16034,13 @@ export class SessionManager {
     portId?: string,
   ): Promise<SessionSummary> {
     const { requestId } = params
+    const runCreate = () =>
+      runTimedSessionCreate(this.now, this.deps.diagnostics, () => this.createInner(params, portId))
     if (requestId !== undefined) {
       return this.sends.onceFor(
         SESSION_CREATE_SCOPE,
         requestId,
-        () => this.createInner(params, portId),
+        runCreate,
         (made) => this.summary(made!),
         ({ id }) => id,
         (made) => this.records.has(made!),
@@ -16050,7 +16053,7 @@ export class SessionManager {
     if (botCreateKey !== null) {
       const existing = this.inFlightBotWorkCreates.get(botCreateKey)
       if (existing) return existing
-      const run = this.createInner(params, portId).finally(() => {
+      const run = runCreate().finally(() => {
         if (this.inFlightBotWorkCreates.get(botCreateKey) === run) {
           this.inFlightBotWorkCreates.delete(botCreateKey)
         }
@@ -16058,7 +16061,7 @@ export class SessionManager {
       this.inFlightBotWorkCreates.set(botCreateKey, run)
       return run
     }
-    return this.createInner(params, portId)
+    return runCreate()
   }
 
   private async createInner(
@@ -16258,7 +16261,7 @@ export class SessionManager {
       ? null
       : (params.requestedProjectPath ?? params.projectPath)
     if (!isScratch && params.registerProject !== false && !staysOut) {
-      await this.openProjectFor(projectPath, startedFrom, requestedPath)
+      await timeStep('project', () => this.openProjectFor(projectPath, startedFrom, requestedPath))
     }
     const projectOwner =
       params.registerProject === false
@@ -16300,33 +16303,22 @@ export class SessionManager {
         botWorktreeForLevel(botLevel!, { extraFolder: params.registerProject === false }) &&
         !(params.currentBranch === true && this.worktrees.botsOnCurrentBranch(projectPath))
       ) {
-        const text = params.title?.trim() || (prompt && fallbackTitle(prompt)) || ''
-        const explicitBase =
-          requestedNewWorktree?.base && requestedNewWorktree.base !== 'HEAD'
-            ? requestedNewWorktree.base
-            : undefined
         worktree = await this.worktrees.createBotWorktree(
           projectPath,
-          text,
+          params.title?.trim() || (prompt && fallbackTitle(prompt)) || '',
           requestedNewWorktree?.repositories,
-          explicitBase,
+          requestedNewWorktree?.base && requestedNewWorktree.base !== 'HEAD'
+            ? requestedNewWorktree.base
+            : undefined,
         )
         newWorktree = worktree !== undefined
       }
     } else if (requestedNewWorktree !== undefined) {
-      if (isScratch) {
-        throw invalidParams(t('session.worktreeNeedsRepo'))
-      }
-      const request: Parameters<WorktreeManager['create']>[1] = {
-        ...(requestedNewWorktree.base === undefined ? {} : { base: requestedNewWorktree.base }),
-        ...(requestedNewWorktree.branch === undefined
-          ? {}
-          : { branch: requestedNewWorktree.branch }),
-        ...(requestedNewWorktree.repositories === undefined
-          ? {}
-          : { repositories: requestedNewWorktree.repositories }),
-        text: (prompt && fallbackTitle(prompt)) ?? '',
-      }
+      if (isScratch) throw invalidParams(t('session.worktreeNeedsRepo'))
+      const request = buildWorktreeCreateRequest(
+        requestedNewWorktree,
+        (prompt && fallbackTitle(prompt)) ?? '',
+      )
       worktree = await this.worktrees.createWorktree(projectPath, request, params, prompt ?? null)
       newWorktree = true
     } else if (params.parentId !== undefined) {
@@ -18818,7 +18810,9 @@ export class SessionManager {
       )
       if (gone()) throw removedWhileStarting()
       if (aborted()) throw routineStartCancelled()
-      runtime = await this.deps.agents.ensureReady(live.record.agentId)
+      runtime = await timeStep('ensureReady', () =>
+        this.deps.agents.ensureReady(live.record.agentId),
+      )
     } catch (error) {
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.
       if (gone()) throw removedWhileStarting()
@@ -18863,7 +18857,7 @@ export class SessionManager {
       }
     }
     try {
-      ;({ setup, attach, launch } = await openNewOnce(runtime))
+      ;({ setup, attach, launch } = await timeStep('newSession', () => openNewOnce(runtime)))
     } catch (error) {
       // Its failure, such as the agent's exit, no longer belongs to a session that went meanwhile.
       if (gone()) throw removedWhileStarting()
@@ -18917,10 +18911,12 @@ export class SessionManager {
       if (gone()) throw removedWhileStarting()
       if (aborted()) throw routineStartCancelled()
       try {
-        runtime = await this.deps.agents.ensureReady(live.record.agentId)
+        runtime = await timeStep('ensureReady', () =>
+          this.deps.agents.ensureReady(live.record.agentId),
+        )
         if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
-        ;({ setup, attach, launch } = await openNewOnce(runtime))
+        ;({ setup, attach, launch } = await timeStep('newSession', () => openNewOnce(runtime)))
       } catch (error) {
         if (gone()) throw removedWhileStarting()
         if (aborted()) throw routineStartCancelled()
@@ -19102,19 +19098,21 @@ export class SessionManager {
     this.save(live)
     void this.mappedCwd.maybeEmitClaudeUncNotice(live)
     live.startValues = mergeStartValues(setup.config, live.startValues)
-    const config = await this.applyStartOptions(live, runtime.connection, live.startValues, {
-      remember:
-        live.record.startedBy === undefined &&
-        live.record.remoteStartedBy === undefined &&
-        live.record.origin !== 'task' &&
-        live.record.origin !== 'bot_work' &&
-        live.routineScope === null &&
-        live.routineMode === null,
-      skipRemember: live.skipRememberKeys,
-      applyRememberedEffort: live.applyRememberedEffort === true,
-      suggestions: live.startRoleSuggestions,
-      stop: () => gone() || aborted() || runtime.connection.isClosed,
-    })
+    const config = await timeStep('applyOptions', () =>
+      this.applyStartOptions(live, runtime.connection, live.startValues, {
+        remember:
+          live.record.startedBy === undefined &&
+          live.record.remoteStartedBy === undefined &&
+          live.record.origin !== 'task' &&
+          live.record.origin !== 'bot_work' &&
+          live.routineScope === null &&
+          live.routineMode === null,
+        skipRemember: live.skipRememberKeys,
+        applyRememberedEffort: live.applyRememberedEffort === true,
+        suggestions: live.startRoleSuggestions,
+        stop: () => gone() || aborted() || runtime.connection.isClosed,
+      }),
+    )
     if (gone()) {
       // Closing or deleting it already closed or deleted the agent's session; closing it kept the
       // first message in its paused queue.

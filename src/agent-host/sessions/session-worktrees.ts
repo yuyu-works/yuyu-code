@@ -55,8 +55,21 @@ import { restrictedSession } from './notices'
 import { WorktreeWentOnError } from './turn-errors'
 import { canSend } from './agent-tasks'
 import { removedWhileStarting } from './start-cancelled'
+import { timeCreateStep } from './create-timing'
 
 const LINKED_WORKTREE_OID_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i
+
+export function buildWorktreeCreateRequest(
+  requested: { base?: string; branch?: string; repositories?: string[] },
+  text: string,
+): Parameters<WorktreeManager['create']>[1] {
+  return {
+    ...(requested.base === undefined ? {} : { base: requested.base }),
+    ...(requested.branch === undefined ? {} : { branch: requested.branch }),
+    ...(requested.repositories === undefined ? {} : { repositories: requested.repositories }),
+    text,
+  }
+}
 
 /** What it needs of the session manager. */
 export interface SessionWorktreesHost {
@@ -563,10 +576,11 @@ export class SessionWorktrees {
       ...(base !== undefined ? { base } : {}),
       ...(repositories && repositories.length > 0 ? { repositories } : {}),
     }
-    const worktree =
+    const worktree = await timeCreateStep('worktree', () =>
       typeof manager.createDefault === 'function'
-        ? await manager.createDefault(projectPath, request)
-        : await manager.create(projectPath, request)
+        ? manager.createDefault(projectPath, request)
+        : manager.create(projectPath, request),
+    )
     return worktree ?? undefined
   }
 
@@ -588,7 +602,7 @@ export class SessionWorktrees {
   ): Promise<WorktreeRecord> {
     const manager = this.host.deps.worktrees
     if (!manager) throw invalidParams(t('session.worktreeNeedsRepo'))
-    const worktree = await manager.create(projectPath, request)
+    const worktree = await timeCreateStep('worktree', () => manager.create(projectPath, request))
     if (
       message &&
       !request.branch?.trim() &&
