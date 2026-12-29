@@ -15,6 +15,7 @@ import {
   type PreviewTeamTaskRunInput,
   type StartTeamTaskRunInput,
   type StopTeamTaskInput,
+  type TeamTaskCopy,
   type TeamTaskFailure,
   type TeamTaskLocalResult,
   type TeamTaskRecoveryList,
@@ -39,6 +40,7 @@ import { LEASE_MS, systemClock, type LeaseClock } from './lease'
 import { readLocalResult } from './local-result'
 import { currentMember, sameMember, taskMember } from './member'
 import { Once } from './once'
+import type { ConfirmedCopies } from './removals'
 import { shownRun, TaskRun, type RunHost } from './run'
 import { CONSENT_SECONDS, planRun, signConsent, type RunPlan } from './run-plan'
 import type { TeamTasks } from './service'
@@ -267,16 +269,21 @@ export class TeamTaskRunner {
     return this.guarded(async () => {
       const run = await this.find(runId)
       if (!run || !this.visible(run)) return fail('not_found')
-      // An inspection started during preparation can arrive after the run has stopped.
-      const { live, stored } = run
-      const stopped = live ? live.stopped : stored.launched && stored.endedAt !== null
-      const found = await this.host.request('teamIsolation.inspectWorktree', { runId })
-      if (stopped && found.runId === runId && found.exists === false) {
-        if (!this.visible(run)) return fail('not_found')
-        await this.forgetCopy(run)
-      }
-      return this.visible(run) ? ok(found) : fail('not_found')
+      return this.inspectKnown(run, () => this.visible(run))
     })
+  }
+
+  private async inspectKnown(run: Known, current: () => boolean) {
+    // An inspection started during preparation can arrive after the run has stopped.
+    const { live, stored } = run
+    const runId = stored.attemptId
+    const stopped = live ? live.stopped : stored.launched && stored.endedAt !== null
+    const found = await this.host.request('teamIsolation.inspectWorktree', { runId })
+    if (stopped && found.runId === runId && found.exists === false) {
+      if (!current()) return fail('not_found')
+      await this.forgetCopy(run)
+    }
+    return current() ? ok(found) : fail('not_found')
   }
 
   openWorktree({ runId }: { runId: string }): Promise<TeamTaskResult> {
@@ -298,16 +305,57 @@ export class TeamTaskRunner {
     return this.guarded<void | { recordPending: true }>(async () => {
       const run = await this.find(runId)
       if (!run || !this.visible(run)) return fail('not_found')
-      if (run.live && !run.live.stopped) return fail('not_allowed', 'The run goes on')
-      const result = await this.host.request('teamIsolation.cleanupWorktree', {
-        runId,
-        confirmed: true,
-        expectedDigest,
-      })
-      if (!result.removed)
-        return fail(result.reason ?? (expectedDigest ? 'preview_outdated' : 'service'))
-      return ok(await this.forgetCopy(run))
+      return this.removeKnown(run, expectedDigest)
     })
+  }
+
+  /** Bind a confirmed batch to the member's actual records before the team is forgotten. */
+  confirmedCopies(copies: readonly TeamTaskCopy[]): ConfirmedCopies {
+    const batch = new Map<string, { known: Known; digest: string }>()
+    for (const { run, look } of copies) {
+      const { runId } = run
+      const digest = look?.found?.contentDigest
+      if (!runId || runId !== run.attemptId || !digest) continue
+      const known = this.known.get(runId)
+      if (!known || !this.visible(known)) continue
+      const { live, stored } = known
+      if (
+        stored.teamId !== run.teamId ||
+        stored.projectId !== run.projectId ||
+        stored.taskId !== run.taskId ||
+        (live ? !live.stopped : !stored.launched || stored.endedAt === null)
+      )
+        continue
+      batch.set(runId, { known, digest })
+    }
+    return {
+      inspectWorktree: ({ runId }) =>
+        this.guarded(async () => {
+          const entry = batch.get(runId)
+          if (!entry || this.known.get(runId) !== entry.known) return fail('not_found')
+          return this.inspectKnown(entry.known, () => this.known.get(runId) === entry.known)
+        }),
+      removeWorktree: ({ runId, expectedDigest }) =>
+        this.guarded<void | { recordPending: true }>(async () => {
+          const entry = batch.get(runId)
+          batch.delete(runId)
+          if (!entry || entry.digest !== expectedDigest || this.known.get(runId) !== entry.known)
+            return fail('preview_outdated')
+          return this.removeKnown(entry.known, expectedDigest)
+        }),
+    }
+  }
+
+  private async removeKnown(run: Known, expectedDigest?: string) {
+    if (run.live && !run.live.stopped) return fail('not_allowed', 'The run goes on')
+    const result = await this.host.request('teamIsolation.cleanupWorktree', {
+      runId: run.stored.attemptId,
+      confirmed: true,
+      expectedDigest,
+    })
+    if (!result.removed)
+      return fail(result.reason ?? (expectedDigest ? 'preview_outdated' : 'service'))
+    return ok(await this.forgetCopy(run))
   }
 
   private async forgetCopy(run: Known): Promise<void | { recordPending: true }> {
