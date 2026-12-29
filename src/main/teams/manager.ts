@@ -290,6 +290,8 @@ export interface TeamProjectScope {
   } | null
   receiptKeys: Uint8Array[]
   device: StoredTeamDeviceKey | null
+  /** The version in force, if the saved activation list matches these checked chains. */
+  resourcesVersion?: number | null
   /** The project's keys by epoch. */
   keys: Readonly<Record<string, string>>
   /** The members' names by account. */
@@ -7536,6 +7538,16 @@ export class TeamManager {
     const me = bytesToHex(uuidToBytes(account.accountId))
     if (!own || own.revoked || !active(project.state, team.state, me)) {
       return { ...scope, access: 'no_access' }
+    }
+    // Task creation already pulled this project. A stale or absent list is not a reason
+    // to wait for a second sync, and the latest version need not be in force.
+    const saved = secrets?.offlineCache?.activations[projectId]
+    if (pull && saved) {
+      const records = recordsOf(project, localState, { team, effective: project.effective })
+      const table = publishedAt(records, 4, projectId)
+      if (table && saved.source === table.source) {
+        scope.resourcesVersion = Math.max(0, ...table.inForce) || null
+      }
     }
     const { epoch, recovering } = project.state
     if (secrets && pull && !scope.keys[String(epoch)]) {

@@ -43,19 +43,25 @@ vi.mock(import('react'), async (original) => {
   return { ...react, useEffect: (run: () => unknown) => void run() }
 })
 
+import * as controls from '@renderer/components/affect/button'
 import { ProtectedPortalContext } from '@renderer/components/ui/protected-surface-context'
 import { useTeamsStore } from '@renderer/stores/teams'
+import * as view from '@renderer/stores/view'
 import { TaskBoard } from './board'
+import { LocalResult } from './local-result'
 import { ConfirmCard } from './confirm-card'
 import { codeNow, commandText, type ResultCode } from './model'
 import {
   command,
   createTask,
   keepResultDraft,
+  offerRunDetails,
   putRun,
   questionOf,
   readOpenTasks,
   readTask,
+  selectedReport,
+  useLocalResult,
   useTaskStore,
   useLinkedFolder,
   type ResultDraft,
@@ -450,6 +456,25 @@ describe('a task that changes', () => {
 describe('somebody else who signs in on this computer', () => {
   const signsIn = (myAccountId: string) => showsTeam({ myAccountId })
 
+  it('does not continue a delivery with a late answer for another member', async () => {
+    signsIn('me')
+    draw('task')
+    tasks.api.finishManual = async () => {
+      signsIn('other')
+      return { ok: true, data: tasks.task }
+    }
+    const result = await command(tasks.task.task, 'finishManual', { attemptId: 'a1' })
+    expect(result).toEqual(failed('unconfirmed'))
+    signsIn('me')
+    tasks.fate = (answer) => {
+      signsIn('other')
+      return answer
+    }
+    expect(await createTask({ ...ids, content: tasks.task.content! })).toEqual(
+      failed('unconfirmed'),
+    )
+  })
+
   it('finds nothing of the one before them, and is offered what they may do', async () => {
     tasks.task = detailOf({ allowed: ['assign', 'claim'] })
     signsIn('me')
@@ -546,7 +571,106 @@ describe('the commit that a new task starts from', () => {
   })
 })
 
+describe('a late delivery receipt', () => {
+  it.each(['unchanged', 'edited', 'another task', 'another account', 'reopened'])(
+    'applies only to the submitted draft and page: %s',
+    async (change) => {
+      const page = { kind: 'team-tasks', ...ids, taskId: 'task', page: 'result' } as const
+      const previous = view.useViewStore.getState().main
+      const back = vi.spyOn(view, 'openTeamTasks').mockImplementation(() => {})
+      const button = vi.spyOn(controls, 'Button')
+      try {
+        showsTeam({ myAccountId: 'me' })
+        view.useViewStore.setState({ main: page })
+        const attempt = {
+          ...{ attemptId: 'a1', attemptNo: 1, by: me },
+          mode: 'manual',
+          place: 'this_computer',
+          status: 'pending_publish',
+          ...{ startedAt: 1, endedAt: 2, stopReason: null },
+        } as const
+        tasks.task = detailOf({
+          task: { status: 'pending_publish', assignee: me, attempt },
+          allowed: ['deliver'],
+        })
+        await readTask(page)
+        const draft: ResultDraft = {
+          ...{ summary: 'Sent', tests: '', unfinished: '', pullRequest: '' },
+          ...{ branch: '', commit: '', typed: {}, on: {} },
+        }
+        keepResultDraft('a1', draft)
+        const edited = { ...draft, summary: 'Still typing' }
+        const deliver = vi.fn(async () => ({ ok: true as const, data: tasks.task }))
+        tasks.api.deliver = deliver
+        draw(
+          createElement(TaskPage, {
+            scope: { team, project, lead: true, names },
+            taskId: page.taskId,
+            page: page.page,
+          }),
+        )
+        // Invoke the real submit handler. The static render cannot wait for the draft checker.
+        const send = button.mock.calls.find(([p]) => p.children === 'teamTasks.deliver.send')
+        const submit = send?.[0].onClick as () => void
+        submit()
+        expect(deliver).toHaveBeenCalledWith(expect.objectContaining({ attemptId: 'a1' }))
+        if (change === 'edited') keepResultDraft('a1', edited)
+        if (change === 'another task' || change === 'reopened') {
+          view.useViewStore.setState({ main: { ...page, taskId: 'elsewhere' } })
+          // Going back through history can restore the very same page object.
+          if (change === 'reopened') view.useViewStore.setState({ main: page })
+          else keepResultDraft('a2', edited)
+        }
+        if (change === 'another account') {
+          showsTeam({ myAccountId: 'other' })
+          keepResultDraft('a2', edited)
+        }
+        // The resolved API promise and all continuations run before the next event loop turn.
+        await new Promise<void>((done) => setImmediate(done))
+        const drafts = useTaskStore.getState().resultDrafts
+        expect(drafts.a1).toEqual(change === 'edited' ? edited : undefined)
+        if (change.startsWith('another')) expect(drafts.a2).toEqual(edited)
+        if (change === 'unchanged') {
+          expect(back).toHaveBeenCalledWith('team', { projectId: 'project', taskId: 'task' })
+        } else expect(back).not.toHaveBeenCalled()
+      } finally {
+        button.mockRestore()
+        back.mockRestore()
+        view.useViewStore.setState({ main: previous })
+        showsTeam({ myAccountId: 'me' })
+      }
+    },
+  )
+})
+
 describe('the code that is sent with a result', () => {
+  it('keeps local files and tests out of the report until each is chosen', () => {
+    const blank: ResultDraft = {
+      ...{ summary: 'Done', tests: '', unfinished: '', pullRequest: '' },
+      ...{ branch: '', commit: '', typed: {}, on: {} },
+    }
+    const result = {
+      reply: 'Private reply',
+      changedFiles: ['one.ts', 'two.ts'],
+      tests: [{ command: 'pnpm test', passed: true }],
+    }
+    const offered = offerRunDetails(blank, result, (_, values) => String(values?.command))
+    expect(offered.files).toBe('one.ts\ntwo.ts')
+    expect(offered.tests).toContain('pnpm test')
+    expect(selectedReport(offered)).toEqual({ summary: 'Done', tests: null, unfinished: null })
+    expect(selectedReport({ ...offered, on: { ...offered.on, files: true } })).toEqual({
+      summary: 'Done\n\none.ts\ntwo.ts',
+      tests: null,
+      unfinished: null,
+    })
+    const edited = { ...offered, tests: 'Checked by hand', on: { tests: true } }
+    expect(selectedReport(offerRunDetails(edited, result, () => 'new'))).toEqual({
+      summary: 'Done',
+      tests: 'Checked by hand',
+      unfinished: null,
+    })
+  })
+
   const base = '0'.repeat(40)
   const first = '1'.repeat(40)
   const second = '2'.repeat(40)
@@ -576,6 +700,87 @@ describe('the code that is sent with a result', () => {
 })
 
 describe('a run on this computer', () => {
+  it('offers a retry only when a new result could not be saved', () => {
+    const props = { run: null, attemptNo: 1, again: vi.fn(), steps: undefined }
+    const old = draw(createElement(LocalResult, { ...props, result: { ok: true, data: null } }))
+    expect(old).toBe('')
+    const data = { reply: null, changedFiles: null, saveFailed: true } as const
+    const message = draw(createElement(LocalResult, { ...props, result: { ok: true, data } }))
+    expect(message).toContain('teamTasks.run.resultUnsaved')
+    expect(message).toContain('teamTasks.board.retry')
+  })
+
+  it('reads the missing description of an answered question after reopening the window', () => {
+    const localResult = vi.fn(async () => ({ ok: true as const, data: null }))
+    tasks.api.localResult = localResult
+    const attempt = {
+      ...{ attemptId: 'a1', attemptNo: 1, by: me },
+      mode: 'agent',
+      place: 'this_computer',
+      status: 'running',
+      ...{ startedAt: 1, endedAt: null, stopReason: null },
+    } as const
+    const run = {
+      ...{ ...ids, taskId: 'task', attemptId: 'a1', attemptNo: 1 },
+      ...{ runId: 'a1', phase: 'running', endedAt: null },
+      run: {
+        audit: [{ action: 'tool_confirmation_allowed', requestId: 'answered', at: 1 }],
+      },
+    } as unknown as TeamTaskRun
+    useTaskStore.setState({ runs: [run] })
+    function Read() {
+      useLocalResult(team.summary, tasks.task.task, attempt)
+      return null
+    }
+    draw(createElement(Read))
+    expect(localResult).toHaveBeenCalledWith({
+      ...ids,
+      taskId: 'task',
+      attemptId: 'a1',
+      myAccountId: 'me',
+    })
+  })
+
+  it('asks for a saved result only for the attempt and account that ran it here', async () => {
+    const localResult = vi.fn(async () => ({ ok: true as const, data: null }))
+    tasks.api.localResult = localResult
+    tasks.api.inspectWorktree = async () => failed('not_found')
+    const attempt = {
+      ...{ attemptId: 'a1', attemptNo: 1, by: me },
+      mode: 'agent',
+      place: 'this_computer',
+      status: 'pending_publish',
+      ...{ startedAt: 1, endedAt: 2, stopReason: null },
+    } as const
+    const run = {
+      ...{ ...ids, taskId: 'task', attemptId: 'a1', attemptNo: 1 },
+      ...{ runId: 'a1', run: null, phase: 'finished', endedAt: 2 },
+    } as TeamTaskRun
+    const show = async (by: TeamTaskPerson) => {
+      tasks.task = detailOf({
+        task: { status: 'pending_publish', assignee: me, attempt: { ...attempt, by } },
+      })
+      await readTask({ ...ids, taskId: 'task' })
+      useTaskStore.setState({ runs: [run] })
+      draw(
+        createElement(TaskPage, {
+          scope: { team, project, lead: true, names },
+          taskId: 'task',
+          page: 'result',
+        }),
+      )
+    }
+    await show(other)
+    expect(localResult).not.toHaveBeenCalled()
+    await show(me)
+    expect(localResult).toHaveBeenCalledWith({
+      ...ids,
+      taskId: 'task',
+      attemptId: 'a1',
+      myAccountId: 'me',
+    })
+  })
+
   it('shows as it is told, without being read again', async () => {
     const run = { ...ids, taskId: 'task', attemptId: 'a1', run: null, phase: 'starting' }
     useTaskStore.setState({ runs: [] })

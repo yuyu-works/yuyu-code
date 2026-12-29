@@ -63,6 +63,7 @@ function fixture(linux = true, userDataPath?: string) {
     userDataPath,
     linux,
     copies,
+    confirmedCopies: () => copies,
     teams: () => teams,
     account: () => account.id,
     remove: async (target) => {

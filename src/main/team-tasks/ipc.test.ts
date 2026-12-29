@@ -65,7 +65,7 @@ const inputs: { [M in TeamTaskMethod]: [least: Input<M>, most: Input<M>] } = {
   create: [
     { ...project, requestId: id(), content },
     {
-      ...{ ...project, requestId: id(), content: fullContent },
+      ...{ ...project, requestId: id(), myAccountId: id(), content: fullContent },
       ...{ priority: 4, assigneeId: id(), reviewerId: id() },
     },
   ],
@@ -77,7 +77,7 @@ const inputs: { [M in TeamTaskMethod]: [least: Input<M>, most: Input<M>] } = {
     { ...command, assigneeId: null },
     { ...command, assigneeId: id(), reviewerId: id(), reason, confirmDuplicateRisk: true },
   ],
-  claim: [command, command],
+  claim: [command, { ...command, myAccountId: id() }],
   reject: [command, { ...command, reason }],
   reconfirm: [command, { ...command, reviewerId: id() }],
   cancel: [command, { ...command, reason }],
@@ -135,6 +135,14 @@ const inputs: { [M in TeamTaskMethod]: [least: Input<M>, most: Input<M>] } = {
   stop: [
     { ...ref, attemptId: id() },
     { ...ref, attemptId: id() },
+  ],
+  localResult: [
+    { ...ref, attemptId: id(), myAccountId: id() },
+    { ...ref, attemptId: id(), myAccountId: id(), retrySave: true },
+  ],
+  recoveryCopies: [
+    { ...project, myAccountId: id() },
+    { ...project, myAccountId: id() },
   ],
   inspectWorktree: [{ runId: id() }, { runId: id() }],
   openWorktree: [{ runId: id() }, { runId: id() }],

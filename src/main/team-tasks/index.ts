@@ -85,6 +85,7 @@ export class TeamTaskDesk {
         inspectWorktree: (input) => this.runner.inspectWorktree(input),
         removeWorktree: (input) => this.runner.removeWorktree(input),
       },
+      confirmedCopies: (copies) => this.runner.confirmedCopies(copies),
       teams: () => teams.snapshot().teams,
       account,
       remove: async (target) => {
