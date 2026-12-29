@@ -3704,7 +3704,7 @@ describe('BotManager per-routine reportPolicy completion filtering (#7835)', () 
         sessionId: regularWork.sessionId!,
         status: 'ready',
         permissionCount: 0,
-        origin: 'routine',
+        origin: 'bot_work',
         lastTurnEndedAt: (clock += 1000),
         lastTurnReason: 'end_turn',
       })
