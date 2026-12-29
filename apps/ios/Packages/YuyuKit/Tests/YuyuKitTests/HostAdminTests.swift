@@ -195,6 +195,36 @@ private let settings: JSONValue = [
 }
 
 @Suite struct HostAdminResults {
+  @Test func startModesUseTheSelectedAccountsHostOptions() throws {
+    let host = try settings.decode(as: HostSettings.self)
+    let options: JSONValue = [
+      "agentId": "qoder", "remembered": [:], "observedAt": 1,
+      "config": [
+        [
+          "id": "mode", "name": "Mode", "category": "mode", "type": "select", "value": "default",
+          "choices": [
+            ["value": "default", "name": "Ask"], ["value": "auto", "name": "Auto"],
+            ["value": "yolo", "name": "Full access"], ["value": "other", "name": "Other"],
+          ],
+        ]
+      ],
+    ]
+    var entry = try options.decode(as: AgentOptions.self)
+    for id in ["qoder", "qoder-cn~work"] {
+      entry.agentId = id
+      #expect(host.startModeChoices(entry).map(\.value) == ["default", "auto", "yolo"])
+    }
+    entry.agentId = "codex"
+    #expect(host.startModeChoices(entry).count == 4)
+    entry.agentId = "pi"
+    #expect(host.startModeChoices(entry).isEmpty)
+    entry.agentId = "qoder"
+    entry.config[0].category = .model
+    #expect(host.startModeChoices(entry).isEmpty)
+    entry.config = []
+    #expect(host.startModeChoices(entry).isEmpty)
+  }
+
   @Test func readsTheSettingsPart() throws {
     let part = try settings.decode(as: HostSettings.self)
     #expect(part.proxy == .custom(url: "http://proxy:8080", noProxy: "localhost"))
