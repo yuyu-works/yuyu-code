@@ -328,6 +328,33 @@ describe('createCommentSendCoordinator', () => {
 })
 
 describe('createCommentSendCoordinator with comment batches', () => {
+  it('retries the comment snapshot writeback after delivery clears a staged switch', async () => {
+    let staged = true
+    const events: string[] = []
+    const coordinator = createCommentSendCoordinator({
+      formatPrompt: () => 'Please revise',
+      supportsBatches: () => !staged,
+      startBatch: async () => {
+        events.push('batch')
+        return { id: 'unbound' }
+      },
+      sendToSession: async () => {
+        staged = false
+        events.push('switch')
+        return 'sent'
+      },
+      markSent: async () => {
+        events.push('mark')
+        if (events.length === 2) throw new Error('interrupted')
+      },
+    })
+    const operation = coordinator.createOperation(ARTIFACT, [makeThread(T1, [])], 's1')
+    await expect(coordinator.execute(operation)).rejects.toMatchObject({ phase: 'markSent' })
+    await expect(coordinator.retry(operation)).resolves.toBe('sent')
+    expect(events).toEqual(['switch', 'mark', 'mark'])
+    expect(coordinator.pendingSyncCount()).toBe(0)
+  })
+
   it('starts a comment batch before queueing, passes optional note, and rolls back on definite send failure', async () => {
     const events: string[] = []
     let failSend: Error | null = null

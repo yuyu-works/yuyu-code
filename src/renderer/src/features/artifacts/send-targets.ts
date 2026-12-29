@@ -21,7 +21,11 @@ import {
   readDraft,
   writeDraft,
 } from '@renderer/features/session/composer/drafts'
-import { sendSessionMessage } from '@renderer/features/session/send-with-switch'
+import {
+  hostSendMaybeUnarchive,
+  sendSessionMessage,
+  stagedSwitchTarget,
+} from '@renderer/features/session/send-with-switch'
 import { newSessionPaneDraft } from '@renderer/features/split/new-session-project'
 import { basename } from '@renderer/lib/format'
 import { botKey } from '@renderer/lib/host'
@@ -34,7 +38,7 @@ import {
   projectOwnsPath,
   useProjectsStore,
 } from '@renderer/stores/projects'
-import { isScratchFolder, useSessionsStore } from '@renderer/stores/sessions'
+import { isScratchFolder, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { openNewSession } from '@renderer/stores/view'
 import type { Presence } from './use-artifact'
 
@@ -176,6 +180,21 @@ export async function sendToSession(
     return 'drafted'
   }
   const content: UserContent[] = [{ type: 'text', text }, ...images]
+  if (options?.commentBatch && options.requestId && stagedSwitchTarget(target)) {
+    // The user staged a switch while the host was creating this batch. Keep that switch
+    // for the next message and bind this one to the queue chosen at click time.
+    await hostSendMaybeUnarchive(
+      'sessions.queue',
+      {
+        sessionId: target,
+        content,
+        requestId: options.requestId,
+        commentBatch: options.commentBatch,
+      },
+      sessionArchived(useSessionsStore.getState().byId, target),
+    )
+    return 'sent'
+  }
   await sendSessionMessage({
     sessionId: target,
     content,
