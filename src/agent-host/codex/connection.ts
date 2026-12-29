@@ -184,6 +184,7 @@ import {
 import {
   errorDetail,
   inlineCode,
+  MCP_STATUS_PAGINATION,
   McpStartup,
   mcpStatusMessage,
   reconnectMessage,
@@ -5799,10 +5800,7 @@ export class CodexConnection implements AgentConnection {
 
   private async mcpPages(threadId: string | null): Promise<McpServerStatus[]> {
     return collectPaginatedItems<McpServerStatus>({
-      source: 'Codex',
-      itemLabel: 'MCP servers',
-      maxPages: 100,
-      maxStalledPages: 1,
+      ...MCP_STATUS_PAGINATION,
       log: (level, message) => this.hooks.log(level, message),
       keyOf: (server) => server.name,
       fetchPage: async (cursor) => {
