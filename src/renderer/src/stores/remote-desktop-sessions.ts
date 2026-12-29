@@ -1,8 +1,4 @@
-// Global Remote Desktop viewer session pool & keep-alive store.
-// Decouples Data Lane / P2P connection and WebCodecs decoding lifecycle from React view mounting
-// so navigating back to the Remote Desktop hub or switching to a chat session suspends streaming
-// (`video.pause: true`, zero bandwidth) with a 5-minute idle keep-alive timeout instead of tearing
-// down the connection. Explicit disconnect (or idle expiry / window unload) closes cleanly.
+// Viewer transports and decoders outlive the canvas. Detached sessions pause until idle expiry.
 
 import { create } from 'zustand'
 import { useScreenWindowsStore } from './screen-window-list'

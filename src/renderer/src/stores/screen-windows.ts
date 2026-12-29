@@ -40,8 +40,14 @@ interface PendingWindowOpen {
 
 // Windows from before a main-window reload are still valid. For this page, only accept
 // a request that is pending or was already acknowledged.
-const prefix = crypto.randomUUID()
+let prefix: string | undefined
 let nextOpen = 0
+
+function windowRequestId(): string {
+  prefix ??= crypto.randomUUID()
+  return `${prefix}:${++nextOpen}`
+}
+
 const pendingOpens = new Map<string, PendingWindowOpen>()
 const takenMeta = new Map<
   string,
@@ -62,8 +68,8 @@ function clearPendingOpen(hostId: string): PendingWindowOpen | null {
   if (pending) {
     pending.stopSub?.()
     pendingOpens.delete(hostId)
+    setOpening(hostId, false)
   }
-  setOpening(hostId, false)
   return pending
 }
 
@@ -127,6 +133,7 @@ function receive(list: readonly ScreenWindowState[]): void {
   })
   const windows = current.filter(
     (w) =>
+      !prefix ||
       !w.requestId?.startsWith(prefix) ||
       pendingOpens.get(w.hostId)?.requestId === w.requestId ||
       before.some((prev) => prev.requestId === w.requestId),
@@ -237,7 +244,7 @@ export function moveScreenOut(hostId: string): void {
   if (pendingOpens.has(hostId)) return
   const session = sessionOf(hostId)
   if (!session) return
-  const requestId = `${prefix}:${++nextOpen}`
+  const requestId = windowRequestId()
   pendingOpens.set(hostId, {
     requestId,
     hostName: session.hostName,
@@ -283,7 +290,7 @@ export function openScreenInOwnWindow(
       toast(NO_LANE_ERROR.message, undefined, { tone: 'warning' })
       return
     }
-    const requestId = `${prefix}:${++nextOpen}`
+    const requestId = windowRequestId()
     pendingOpens.set(hostId, { requestId, hostName, ownedConnect: false, stopSub: null })
     setOpening(hostId, true)
     api.open({
@@ -315,7 +322,7 @@ export function openScreenInOwnWindow(
         recordRemoteDesktopConnectError(hostId, hostName, NO_LANE_ERROR)
         return
       }
-      pending.requestId = `${prefix}:${++nextOpen}`
+      pending.requestId = windowRequestId()
       api.open({
         requestId: pending.requestId,
         hostId,
