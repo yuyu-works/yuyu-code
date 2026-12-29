@@ -111,6 +111,23 @@ private let session: JSONObject = [
     #expect(olderView.speed?.last.generationSpeed == nil)
   }
 
+  @Test func offersSideChatInEstablishedBotChatsOnlyWhenAdvertised() throws {
+    var json = session
+    json["origin"] = "bot_main"
+    json["bot"] = ["botId": "b", "role": "main"]
+    let older: SessionView = try JSONValue.object(json).decode()
+    #expect(!older.offersBotSideChat(in: .main))
+
+    json["sideChat"] = ["route": "fork", "entries": []]
+    var view: SessionView = try JSONValue.object(json).decode()
+    #expect(view.offersBotSideChat(in: .main))
+    #expect(view.offersBotSideChat(in: .user))
+    #expect(!view.offersBotSideChat(in: .channel))
+    #expect(!view.offersBotSideChat(in: nil))
+    view.origin = .botWork
+    #expect(!view.offersBotSideChat(in: .main))
+  }
+
   @Test func readsTheSideChatAndKeepsARouteItDoesNotKnow() throws {
     var json = session
     json["sideChat"] = [
