@@ -1,0 +1,154 @@
+import { spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import type { Platform } from '@shared/platform'
+import { t } from '../i18n'
+import { loopbackFetch } from '../network'
+import { processControl } from '../process-tree'
+import { freePort, readBody, vendorSpawnSpec, type VendorUsage } from './common'
+import { parseDevEcoQuota } from './deveco-quota'
+
+interface ReadOptions {
+  platform?: Platform
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+// Only send credentials once our child has bound the chosen port. Never follow a URL from stdout.
+function waitForServer(server: ChildProcess, url: string, signal: AbortSignal): Promise<void> {
+  const marker = `deveco server listening on ${url}\n`
+  return new Promise((resolve) => {
+    let tail = ''
+    const onData = (chunk: string): void => {
+      const text = tail + chunk.replaceAll('\r', '')
+      if (text.includes(marker)) finish()
+      else tail = text.slice(-marker.length)
+    }
+    const finish = (): void => {
+      signal.removeEventListener('abort', finish)
+      server.stdout!.off('data', onData)
+      resolve()
+    }
+    server.stdout!.setEncoding('utf8').on('data', onData)
+    signal.addEventListener('abort', finish, { once: true })
+    if (signal.aborted) finish()
+  })
+}
+
+async function stopServer(server: ChildProcess, quitting: boolean): Promise<void> {
+  if (!server.pid || server.exitCode !== null || server.signalCode !== null) return
+  const pid = server.pid
+  const exited = new Promise<void>((resolve) => server.once('exit', () => resolve()))
+  if (process.platform === 'win32') {
+    // Both the batch shim and a Node entry script can have a child running the actual server.
+    await processControl('win32').taskkill([pid], { quitting }).catch(() => {})
+    if (server.exitCode === null && server.signalCode === null) server.kill()
+    await exited
+    return
+  }
+
+  // The launcher and native executable share a private process group.
+  const kill = (signal: NodeJS.Signals): void => {
+    try {
+      process.kill(-pid, signal)
+    } catch {
+      server.kill(signal)
+    }
+  }
+  kill('SIGTERM')
+  const force = setTimeout(() => kill('SIGKILL'), 750)
+  await exited
+  clearTimeout(force)
+}
+
+export async function readDevEcoQuota(
+  command: string,
+  baseArgs: string[],
+  env: NodeJS.ProcessEnv,
+  options: ReadOptions = {},
+): Promise<VendorUsage | null | 'unsupported'> {
+  const port = await freePort(t('usageRead.deveco.noPort'))
+  const url = `http://127.0.0.1:${port}`
+  const { file, args, windowsVerbatimArguments } = vendorSpawnSpec(
+    command,
+    [...baseArgs, 'serve', '--hostname', '127.0.0.1', '--port', String(port), '--mdns', 'false'],
+    options.platform,
+  )
+  const username = randomBytes(16).toString('hex')
+  const password = randomBytes(32).toString('hex')
+  const childEnv = { ...env }
+  for (const key of Object.keys(childEnv)) {
+    if (/^DEVECO_(SERVER_.*|DISABLE_PROJECT_CONFIG|PURE|DISABLE_AUTOUPDATE)$/i.test(key)) {
+      delete childEnv[key]
+    }
+  }
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'deveco-quota-'))
+  try {
+    if (options.signal?.aborted) throw new Error(t('usageRead.deveco.exited'))
+    let server: ChildProcess
+    try {
+      server = spawn(file, args, {
+        cwd,
+        env: {
+          ...childEnv,
+          DEVECO_SERVER_USERNAME: username,
+          DEVECO_SERVER_PASSWORD: password,
+          DEVECO_DISABLE_PROJECT_CONFIG: '1',
+          DEVECO_PURE: '1',
+          DEVECO_DISABLE_AUTOUPDATE: '1',
+        },
+        stdio: ['ignore', 'pipe', 'ignore'],
+        detached: process.platform !== 'win32',
+        windowsHide: true,
+        windowsVerbatimArguments,
+      })
+    } catch {
+      // A synchronous spawn error can quote environment values.
+      throw new Error(t('usageRead.deveco.exited'))
+    }
+    const stop = new AbortController()
+    server.on('error', () => stop.abort())
+    server.once('exit', () => stop.abort())
+    const timeout = AbortSignal.timeout(options.timeoutMs ?? 12_000)
+    const signal = AbortSignal.any([
+      stop.signal,
+      timeout,
+      ...(options.signal ? [options.signal] : []),
+    ])
+    try {
+      await waitForServer(server, url, signal)
+      signal.throwIfAborted()
+      const authorization = `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`
+      const response = await loopbackFetch(`${url}/stats/quota`, {
+        signal,
+        redirect: 'manual',
+        headers: { authorization },
+      }).catch(() => {
+        throw new Error(t('usageRead.deveco.unavailable'))
+      })
+      if (response.status === 404) return 'unsupported'
+      if (!response.ok) {
+        throw new Error(t('usageRead.deveco.refused', { status: response.status }))
+      }
+      let body: unknown
+      try {
+        body = JSON.parse(await readBody(response))
+      } catch {
+        // Syntax errors may quote part of the server's reply.
+        throw new Error(t('agent.unknownUsageReply'))
+      }
+      return parseDevEcoQuota(body)
+    } catch (error) {
+      if (timeout.aborted) throw new Error(t('usageRead.deveco.timedOut'))
+      if (signal.aborted) throw new Error(t('usageRead.deveco.exited'))
+      throw error
+    } finally {
+      stop.abort()
+      await stopServer(server, Boolean(options.signal?.aborted))
+    }
+  } finally {
+    await rm(cwd, { force: true, recursive: true, maxRetries: 3 })
+  }
+}
