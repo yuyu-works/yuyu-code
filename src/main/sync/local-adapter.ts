@@ -99,8 +99,10 @@ import {
 } from './manager'
 import {
   applySyncedCustomSkillUpserts,
+  mergeMarketChanges,
   upsertMarketEntryById,
   applySyncedSkillRefUpserts,
+  type MarketConflict,
   type PendingSkillRefUpsert,
 } from './market-apply'
 import {
@@ -1062,6 +1064,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
 
     let nextMcpServers: MarketServer[] | null = null
     let nextSkillRefs: MarketSkill[] | null = null
+    const marketIds = { mcp: new Map<string, string>(), skills: new Map<string, string>() }
     let mcpServersMutated = false
     let skillRefsMutated = false
     let nextDisabledBuiltinSkills: string[] | null = null
@@ -1255,11 +1258,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     }
 
     const ensureMcpServers = (): MarketServer[] => {
-      if (!nextMcpServers) nextMcpServers = structuredClone(current.marketplace.mcp)
+      if (!nextMcpServers) nextMcpServers = [...current.marketplace.mcp]
       return nextMcpServers
     }
     const ensureSkillRefs = (): MarketSkill[] => {
-      if (!nextSkillRefs) nextSkillRefs = structuredClone(current.marketplace.skills)
+      if (!nextSkillRefs) nextSkillRefs = [...current.marketplace.skills]
       return nextSkillRefs
     }
 
@@ -1326,6 +1329,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           if (isAccepted({ mcp: kettuMcp })) nextKettuMcp = kettuMcp
           else refuse(upsert)
         } else if (mcpItem.kind === 'server') {
+          marketIds.mcp.set(mcpItem.id, upsert.itemId)
           mcpServerUpserts.push({ upsert, item: mcpItem })
         }
         continue
@@ -1340,8 +1344,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             nextDisabledBuiltinSkills = disabledBuiltinSkills
           } else refuse(upsert)
         } else if (skillItem.kind === 'ref') {
+          marketIds.skills.set(skillItem.id, upsert.itemId)
           skillRefUpserts.push({ itemId: upsert.itemId, item: skillItem })
         } else if (skillItem.kind === 'custom') {
+          marketIds.skills.set(normalizeLocalCustomSkillId(skillItem.id), upsert.itemId)
           customSkillUpserts.push({
             kind: 'custom',
             id: skillItem.id,
@@ -1695,6 +1701,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         // 绝不误删随插件自动注册的 MCP 服务器
         const filtered = list.filter((s) => !(s.id === serverId && s.source !== 'plugin'))
         if (filtered.length !== list.length) {
+          marketIds.mcp.set(serverId, del.itemId)
           nextMcpServers = filtered
           mcpServersMutated = true
         }
@@ -1710,6 +1717,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             (s) => !(s.source === 'local' && (s.id === rawId || s.id === normalizedId)),
           )
           if (filtered.length !== list.length) {
+            marketIds.skills.set(normalizedId, del.itemId)
             nextSkillRefs = filtered
             skillRefsMutated = true
           }
@@ -1721,6 +1729,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             (s) => !(s.id === refId && s.source !== 'plugin' && s.source !== 'local'),
           )
           if (filtered.length !== list.length) {
+            marketIds.skills.set(refId, del.itemId)
             nextSkillRefs = filtered
             skillRefsMutated = true
           }
@@ -1963,13 +1972,6 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     // 阶段 2：先提交主进程配置（settings / mcp / skills / themes / sshVault），
     // 避免与阶段 3 中 PluginsService.editSettings 修改 marketplace 发生覆写竞态。
     if (nextKettuMcp) settingsPatch.mcp = nextKettuMcp
-    if (mcpServersMutated || skillRefsMutated || nextDisabledBuiltinSkills) {
-      settingsPatch.marketplace = {
-        ...(mcpServersMutated && nextMcpServers ? { mcp: nextMcpServers } : {}),
-        ...(skillRefsMutated && nextSkillRefs ? { skills: nextSkillRefs } : {}),
-        ...(nextDisabledBuiltinSkills ? { disabledBuiltinSkills: nextDisabledBuiltinSkills } : {}),
-      }
-    }
 
     // Apply per-ID own-relay deletes and upserts without wiping unrelated peer relays.
     const handledOwnRelayIds = new Set<string>()
@@ -2209,6 +2211,39 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           }
         }
       }
+    }
+
+    if (mcpServersMutated || skillRefsMutated || nextDisabledBuiltinSkills) {
+      const defer = (entry: MarketSkill | MarketServer, change: MarketConflict): void => {
+        const domain = 'spec' in entry ? 'mcp' : 'skills'
+        const itemId = marketIds[domain].get(entry.id)!
+        const outcomes = change === 'remove' ? deleteOutcomes : upsertOutcomes
+        const prior = outcomes.find((o) => o.domain === domain && o.itemId === itemId)
+        const reason = change === 'name_conflict' ? change : 'local_change'
+        const skipped = { domain, itemId, status: 'deferred', reason } as const
+        if (prior) Object.assign(prior, skipped)
+        else outcomes.push(skipped)
+        if (domain === 'mcp') {
+          const index = approvedServers.findIndex(({ id }) => id === entry.id)
+          if (index >= 0) approvedServers.splice(index, 1)
+        } else if (change === 'remove' && entry.source === 'local') {
+          const index = customSkillDeleteIds.indexOf(itemId)
+          if (index < 0) return
+          customSkillDeletes.splice(index, 1)
+          customSkillDeleteIds.splice(index, 1)
+        }
+      }
+      const before = current.marketplace
+      const latest = this.deps.settings.get().marketplace
+      const patch: NonNullable<SettingsPatch['marketplace']> = {}
+      if (nextDisabledBuiltinSkills) patch.disabledBuiltinSkills = nextDisabledBuiltinSkills
+      if (mcpServersMutated && nextMcpServers) {
+        patch.mcp = mergeMarketChanges(before.mcp, nextMcpServers, latest.mcp, defer)
+      }
+      if (skillRefsMutated && nextSkillRefs) {
+        patch.skills = mergeMarketChanges(before.skills, nextSkillRefs, latest.skills, defer)
+      }
+      settingsPatch.marketplace = patch
     }
 
     if (Object.keys(settingsPatch).length > 0) {

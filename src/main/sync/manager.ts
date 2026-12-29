@@ -4346,14 +4346,7 @@ export class ConfigSyncManager {
     return stored && computeSyncChecksum(stored.state) === computeSyncChecksum(state) ? last : null
   }
 
-  /**
-   * Writes the incoming batch to this computer. The local side is read once more right before, so
-   * what changed since the round began becomes a conflict instead of being overwritten, and once
-   * more after, to see what really landed. A joining mode can change even on a pull with no writes.
-   *
-   * The snapshot comes before that read, since taking it is slow. It holds what was read first,
-   * and nothing that differs from it by then is replaced.
-   */
+  // Read again after the slow snapshot to catch edits, then after the write to see what landed.
   private async applyIncoming(
     round: SyncRound,
     first: LocalRead,
@@ -4484,6 +4477,14 @@ export class ConfigSyncManager {
     }
 
     const after = await this.readLocal(state)
+    const outcomes = [...(result?.upserts ?? []), ...(result?.deletes ?? [])]
+    for (const { domain, itemId, reason } of outcomes) {
+      if (domain !== 'skills' && domain !== 'mcp') continue
+      if (reason !== 'local_change' || after.gaps.has(domain, itemId)) continue
+      const entry = state.items[itemKey(domain, itemId)]
+      const here = exportedItem(after.exported, domain, itemId)
+      if (entry) this.keepConcurrentChange(round, entry, here)
+    }
     this.checkLanded(round, before, after, incoming, applied)
     return after
   }
@@ -6840,9 +6841,7 @@ export class ConfigSyncManager {
       } else {
         appliedKeys.add(key)
         if (entry) clearPendingApply(entry)
-        if (entry?.encryptedValue) {
-          delete entry.encryptedValue
-        }
+        if (entry?.encryptedValue) delete entry.encryptedValue
       }
     }
     return appliedKeys

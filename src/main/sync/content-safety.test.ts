@@ -374,6 +374,46 @@ describe('content that differs', () => {
     expect(a.settings.get().general.language).toBe('zh-CN')
   })
 
+  it('does not restore a skill removed during an update, even on retry', async () => {
+    const gateway = new FakeSyncGateway()
+    const { a, b } = await pair(gateway)
+    const domains = { enabledDomains: ['skills'] as const }
+    const syncA = manager(a, gateway, 'dev-a', domains)
+    const syncB = manager(b, gateway, 'dev-b', domains)
+    const skill = {
+      id: 'kettu:abcdefgh23',
+      name: 'notes',
+      description: 'Notes',
+      source: 'kettu',
+      origin: '@kettu/notes',
+      version: '1.0.0',
+      agents: 'all',
+      on: true,
+    }
+    a.settings.update({ marketplace: { skills: [skill] } })
+    await syncA.sync()
+    await syncB.sync()
+    expect(b.settings.get().marketplace.skills).toEqual([skill])
+    const projects = { mode: 'only', paths: [join(b.dir, 'work')] }
+    b.settings.update({ marketplace: { skills: [{ ...skill, projects }] } })
+    a.settings.update({ marketplace: { skills: [{ ...skill, version: '2.0.0' }] } })
+    await syncA.sync()
+
+    const apply = b.adapter.applyRemoteChanges.bind(b.adapter)
+    b.adapter.applyRemoteChanges = (batch) => {
+      const applying = apply(batch)
+      if (batch.upserts.some(({ itemId }) => itemId === `ref:${skill.id}`)) {
+        b.adapter.applyRemoteChanges = apply
+        b.settings.update({ marketplace: { skillsEdit: { remove: [skill.id] } } })
+      }
+      return applying
+    }
+    for (let round = 0; round < 2; round++) {
+      expect(await syncB.sync()).toMatchObject({ status: 'ok', deleted: 0 })
+      expect(b.settings.get().marketplace.skills).toEqual([])
+    }
+  })
+
   it('does not delete an item that could not be added because of its name', async () => {
     const gateway = new FakeSyncGateway()
     const { a, b } = await pair(gateway)

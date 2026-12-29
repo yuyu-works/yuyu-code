@@ -1,5 +1,6 @@
 // Applying synced skill ref, and custom skill upserts while reporting name conflicts.
 
+import { isDeepStrictEqual } from 'node:util'
 import {
   normalizeLocalCustomSkillId,
   withLocalAgents,
@@ -19,6 +20,53 @@ export interface MarketApplyLogger {
 export interface PendingSkillRefUpsert {
   itemId: string
   item: Extract<PortableSkillItem, { kind: 'ref' }>
+}
+
+export type MarketConflict = 'update' | 'remove' | 'name_conflict'
+
+/** Replay only the entries sync changed over edits made while files were being written. */
+export function mergeMarketChanges<T extends MarketSkill | MarketServer>(
+  before: readonly T[],
+  staged: T[],
+  latest: readonly T[],
+  defer: (entry: T, change: MarketConflict) => void,
+): T[] {
+  if (before === latest) return staged
+  const original = new Map(before.map((item) => [item.id, item]))
+  const current = new Map(latest.map((item) => [item.id, item]))
+  const pending = new Set(staged.map((item) => item.id))
+  const merged = latest.filter((item) => {
+    const previous = original.get(item.id)
+    if (!previous || pending.has(item.id)) return true
+    if (isDeepStrictEqual(previous, item)) return false
+    defer(item, 'remove')
+    return true
+  })
+  for (const entry of staged) {
+    const previous = original.get(entry.id)
+    // Staging replaces whole entries and leaves every untouched object in place.
+    if (entry === previous) continue
+    const kept = current.get(entry.id)
+    let updated = entry
+    if (!isDeepStrictEqual(previous, kept)) {
+      if (
+        !previous ||
+        !kept ||
+        !isDeepStrictEqual({ ...previous, projects: undefined }, { ...kept, projects: undefined })
+      ) {
+        defer(entry, 'update')
+        continue
+      }
+      // A project choice is local, so it can accompany any incoming version.
+      updated = { ...entry }
+      if (kept.projects) updated.projects = kept.projects
+      else delete updated.projects
+    }
+    if (!upsertMarketEntryById(merged, updated, 'spec' in entry ? 'mcp' : 'skill')) {
+      defer(entry, 'name_conflict')
+    }
+  }
+  return merged
 }
 
 /**

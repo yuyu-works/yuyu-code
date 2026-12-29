@@ -12,6 +12,7 @@ import { utils as sshUtils } from 'ssh2'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AccountStatus } from '@shared/account'
 import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
+import { carriesTool } from '@shared/bot-tools'
 import type { BotRemoteAnswer } from '@shared/bots'
 import {
   encodeSyncItemId,
@@ -36,6 +37,7 @@ import { LEFT_OUT } from '@shared/left-out-values'
 import type { CommunityListing } from '@shared/market-community'
 import type { MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
+import { mcpProjectsEdit } from '@shared/mcp-server-edit'
 import type { HostRelayRoute } from '@shared/remote/hosts'
 import { applyListEdit, DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { BUILTIN_THEME_ID, parseThemeFile, THEME_FORMAT, type Theme } from '@shared/themes'
@@ -7644,6 +7646,98 @@ describe('DesktopLocalSyncAdapter market name conflict outcome reporting (#11621
     agents: 'all',
     on: true,
   })
+
+  it.each(['new', 'existing'])(
+    'keeps projects saved while syncing %s skills and MCP servers',
+    async (target) => {
+      const settings = await SettingsStore.load(root)
+      const skill = makeSkillRef('kettu:abcdefgh23', 'skill-a', '@kettu/skill-a')
+      const removed = makeSkillRef('kettu:abcdefgh25', 'removed', '@kettu/removed')
+      const added = makeSkillRef('kettu:abcdefgh26', 'added', '@kettu/added')
+      const server = makeServer(
+        'manual:11111111-1111-4111-8111-111111111111',
+        'server-a',
+        'https://a.example.com/mcp',
+      )
+      settings.update({ marketplace: { skills: [skill, removed], mcp: [server] } })
+      const incomingSkill =
+        target === 'existing'
+          ? { ...skill, version: '2.0.0' }
+          : makeSkillRef('kettu:abcdefgh24', 'skill-b', '@kettu/skill-b')
+      const incomingServer =
+        target === 'existing'
+          ? { ...server, title: 'Updated server' }
+          : makeServer(
+              'manual:22222222-2222-4222-8222-222222222222',
+              'server-b',
+              'https://b.example.com/mcp',
+            )
+      const projects = { mode: 'only' as const, paths: [path.resolve('/work/a')] }
+      const themes = {
+        async applySyncedTheme() {
+          settings.update({
+            marketplace: {
+              skillsEdit: { put: [{ ...skill, projects }, added], remove: [removed.id] },
+            },
+          })
+          await settings.flush()
+          await settings.saveMcpProjects(
+            { marketplace: { mcpProjects: mcpProjectsEdit(server, projects) } },
+            (apply) => apply(),
+          )
+          const saved = (await SettingsStore.load(root)).get().marketplace
+          expect(saved.skills[0]?.projects).toEqual(projects)
+          expect(saved.mcp[0]?.projects).toEqual(projects)
+          return { applied: true }
+        },
+      } as ThemeStore
+      const adapter = new DesktopLocalSyncAdapter({ userDataPath: root, settings, themes })
+      const result = await adapter.applyRemoteChanges({
+        settings: {},
+        upserts: [
+          {
+            domain: 'skills',
+            itemId: `ref:${incomingSkill.id}`,
+            value: { kind: 'ref', ...incomingSkill },
+          },
+          {
+            domain: 'skills',
+            itemId: `ref:${removed.id}`,
+            value: { kind: 'ref', ...removed, version: '2.0.0' },
+          },
+          {
+            domain: 'mcp',
+            itemId: `server:${incomingServer.id}`,
+            value: { kind: 'server', ...incomingServer },
+          },
+          {
+            domain: 'themes',
+            itemId: 'paper',
+            value: { kind: 'catalog', id: 'paper', catalogVersion: '1.0.0' },
+          },
+        ],
+        deletes: [],
+      })
+      expect(result.upserts).toContainEqual({
+        domain: 'themes',
+        itemId: 'paper',
+        status: 'applied',
+      })
+      const { skills, mcp } = (await SettingsStore.load(root)).get().marketplace
+      expect(skills).toContainEqual(expect.objectContaining(incomingSkill))
+      expect(mcp).toContainEqual(expect.objectContaining(incomingServer))
+      const keptSkill = skills.find((item) => item.id === skill.id)!
+      const keptServer = mcp.find((item) => item.id === server.id)!
+      expect([keptSkill.projects, keptServer.projects]).toEqual([projects, projects])
+      expect(skills).toContainEqual(added)
+      expect(skills.some((item) => item.id === removed.id)).toBe(false)
+      expect(result.upserts).toContainEqual(
+        expect.objectContaining({ itemId: `ref:${removed.id}`, status: 'deferred' }),
+      )
+      expect(carriesTool('skill', keptSkill, null, 'codex', path.resolve('/work/b'))).toBe(false)
+      expect(carriesTool('mcp', keptServer, null, 'codex', path.resolve('/work/b'))).toBe(false)
+    },
+  )
 
   it('reports name_conflict for MCP servers without emitting DELETE tombstones and applies once renamed locally', async () => {
     const dirA = path.join(root, 'mcp-conflict-a')
