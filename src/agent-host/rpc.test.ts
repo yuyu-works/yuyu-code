@@ -221,15 +221,22 @@ describe('paired handoff answers', () => {
     expect(await send(allow)).toMatchObject({ error: { code: 'not_found' } })
   })
 
-  it('requires the full job beyond the preview and accepts it on the same card', async () => {
-    const { send, answer, entry } = open(card('a'.repeat(499) + '\u{1f41f}tail'))
-    expect(await send(allow)).toMatchObject({ error: { code: 'restricted' } })
-    expect(entry()).toMatchObject({ outcome: null })
-    expect(await send({ ...allow, shown: ['handoff', 'handoffFullText'] })).toMatchObject({
-      type: 'response',
-    })
-    await expect(answer).resolves.toEqual(receipt)
-  })
+  it.each([false, true])(
+    'allows a complete long job with the optional full-text marker: %s',
+    async (full) => {
+      const job = card('a'.repeat(499) + '\u{1f41f}')
+      const params = full ? { ...allow, shown: ['handoff', 'handoffFullText'] } : allow
+      const whole = open(job)
+      expect(await whole.send(params)).toMatchObject({ type: 'response' })
+      await expect(whole.answer).resolves.toEqual(receipt)
+
+      const partial = open({ ...job, handoff: { ...job.handoff!, text: job.reason } })
+      expect(await partial.send(params)).toMatchObject({ error: { code: 'restricted' } })
+      expect(partial.entry()).toMatchObject({ outcome: null })
+      expect(await partial.send(decline)).toMatchObject({ type: 'response' })
+      await expect(partial.answer).resolves.toEqual({ decision: 'decline' })
+    },
+  )
 
   it('leaves a handoff pending on a stale revision or a request for project access', async () => {
     const { send, entry } = open(card('Check the queue'))

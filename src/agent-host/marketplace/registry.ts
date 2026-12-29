@@ -12,6 +12,8 @@ export const REGISTRY_URL = 'https://registry.modelcontextprotocol.io/v0.1'
 
 /** What the app's own lists add to an entry. */
 export interface Listing {
+  /** For servers the author has not registered. Use this entry without querying the registry. */
+  entry?: { server: Fields }
   official?: boolean
   brand?: string
   /** Shown when the entry has no title of its own. */

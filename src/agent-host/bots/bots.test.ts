@@ -14386,19 +14386,17 @@ describe('Bot 半失效任务自愈、中断恢复、原会话丢失与重试状
         names: () => false,
       },
     })
-    await manager.load()
-    await vi.waitFor(async () => {
-      const { requests } = await manager.list()
-      expect(requests.find((r) => r.id === 'req-1')).toMatchObject({
-        status: 'failed',
-        sessionId: 'work-damaged',
-        errorCode: 'bot_session_damaged',
-      })
-      expect(requests.find((r) => r.id === 'req-2')).toMatchObject({
-        status: 'failed',
-        sessionId: null,
-        errorCode: 'bot_session_gone',
-      })
+    await loadAndRecover(manager)
+    const { requests } = await manager.list()
+    expect(requests.find((r) => r.id === 'req-1')).toMatchObject({
+      status: 'failed',
+      sessionId: 'work-damaged',
+      errorCode: 'bot_session_damaged',
+    })
+    expect(requests.find((r) => r.id === 'req-2')).toMatchObject({
+      status: 'failed',
+      sessionId: null,
+      errorCode: 'bot_session_gone',
     })
     const { requestChildHandoffs } = await storage.loadHandoffLedger()
     expect(Object.keys(requestChildHandoffs)).toEqual(['req-damaged'])

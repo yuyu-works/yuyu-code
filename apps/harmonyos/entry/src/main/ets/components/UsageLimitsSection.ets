@@ -142,7 +142,7 @@ export struct UsageLimitsSection {
         Column({ space: 4 }) {
           Text(this.summary().split('\n')[0]).fontSize(scaledFont(16, this.textSizeIndex)).fontWeight(FontWeight.Medium)
             .fontColor(this.cards.some(card => card.subscription?.stoppedAt !== undefined) ?
-              this.palette.dangerStrong : this.palette.warning);
+              this.palette.dangerStrong : this.palette.att);
           Text(this.summary().split('\n')[1]).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2);
         }.alignItems(HorizontalAlign.Start).padding({ left: 4, bottom: 5 }).accessibilityGroup(true);
       }

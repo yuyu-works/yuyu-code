@@ -18140,7 +18140,8 @@ describe('sessions.retry error recovery and subagent guard', () => {
         putOrigin: async () => undefined,
       }
 
-      const seed = manager({}, { threads })
+      const dataDir = path.join(dir, item.id)
+      const seed = manager({}, { dataDir, threads })
       const now = Date.now()
       seed.file.save({
         version: 1,
@@ -18167,6 +18168,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
       const { sessions } = manager(
         {},
         {
+          dataDir,
           ...(item.appVersion !== undefined ? { appVersion: item.appVersion } : {}),
           threads,
           agents: {
