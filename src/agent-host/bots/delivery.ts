@@ -182,7 +182,16 @@ export function deliveryFromReport(
       ? (previous.steps ?? []).filter((step) => step.state === 'done')
       : (previous?.steps ?? [])
   const known = new Map(previousSteps.map((step) => [step.kind, step]))
-  for (const step of report.steps) known.set(step.kind, step)
+  const into = known.get('merge')?.into
+  const pr = known.get('pr')?.pr
+  const nextPr = report.steps.find((step) => step.kind === 'pr')?.pr
+  if (pr !== undefined && nextPr !== undefined && pr !== nextPr && known.has('ci')) {
+    known.set('ci', { kind: 'ci', state: 'todo' })
+  }
+  // A status-only report must not turn the old PR into a candidate for another branch.
+  for (const step of report.steps) {
+    known.set(step.kind, step.kind === 'merge' && !step.into && into ? { ...step, into } : step)
+  }
   const progressedReported = [...known.values()].some(
     (step) => step.kind !== 'cleanup' && step.state !== 'todo',
   )
@@ -319,11 +328,14 @@ export function deliveryChangesTarget(delivery: BotDelivery): boolean {
 /** A session's delivery with the answers its Bot's home has; what the session reported stays. */
 export function deliverySynced(current: BotDelivery | undefined, home: BotDelivery): BotDelivery {
   const next = { ...(current ?? home) }
-  // A retargeted choice and its send rollback replace the plan for that report only.
+  // A retry and its send rollback replace the plan for that report only. Even on the same
+  // branch a worker reporting just the next step must not inherit the previous failed step.
   if (
     current?.reportedAt === home.reportedAt &&
-    (((home.choice === 'merge' || home.choice === 'push_pr') && deliveryChangesTarget(current)) ||
-      ((current.choice === 'merge' || current.choice === 'push_pr') && deliveryChangesTarget(home)))
+    (home.choice === 'merge' ||
+      home.choice === 'push_pr' ||
+      current.choice === 'merge' ||
+      current.choice === 'push_pr')
   ) {
     next.steps = home.steps
     next.base = home.base
@@ -446,6 +458,9 @@ export function deliveryNextText(delivery: BotDelivery): string {
     delivery.steps.every((step) => step.kind === 'cleanup' || step.state === 'done')
   ) {
     return 'Recorded. All reported delivery steps are done; end your turn with a short note.'
+  }
+  if (!delivery.held && (delivery.choice === 'merge' || delivery.choice === 'push_pr')) {
+    return `Recorded. ${baseDeliveryActionText(delivery.choice, delivery)}`
   }
   const hold = delivery.held
     ? ' The user asked you to hold before merging: do not merge; stop once the steps before the merge are done.'

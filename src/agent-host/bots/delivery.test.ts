@@ -986,6 +986,71 @@ describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries'
     }
   })
 
+  it('keeps the reported target through a status-only update before retrying', () => {
+    const started = deliveryFromReport(
+      undefined,
+      {
+        ...BASE_REPORT,
+        rule: 'Merge into release',
+        steps: [
+          { kind: 'pr', state: 'done', pr: 42 },
+          { kind: 'ci', state: 'done' },
+          { kind: 'merge', state: 'running', into: 'release' },
+        ],
+      },
+      { base: 'dev', added: 1, removed: 0, files: 1 },
+      1000,
+    )
+    const failed = deliveryFromReport(
+      started,
+      { ...BASE_REPORT, steps: [{ kind: 'merge', state: 'failed' }] },
+      null,
+      1100,
+    )
+    expect(failed.steps).toContainEqual({ kind: 'merge', state: 'failed', into: 'release' })
+    const retry = deliveryAfterAction(failed, 'merge')
+    expect(retry.steps).toContainEqual({ kind: 'merge', state: 'todo', into: 'dev' })
+    expect(retry.steps).toContainEqual({ kind: 'ci', state: 'todo' })
+    expect(deliveryActionText('merge', retry)).not.toContain('#42')
+    const progress = deliveryFromReport(
+      retry,
+      { ...BASE_REPORT, rule: started.rule, steps: [{ kind: 'push', state: 'done' }] },
+      null,
+      1200,
+    )
+    expect(deliveryNextText(progress)).toContain('into dev')
+    expect(deliveryNextText(progress)).not.toContain('as the rule says')
+  })
+
+  it('rechecks CI when the worker finds a replacement PR for the same branch', () => {
+    const first = deliveryFromReport(
+      undefined,
+      {
+        ...BASE_REPORT,
+        steps: [
+          { kind: 'pr', state: 'done', pr: 42 },
+          { kind: 'ci', state: 'done' },
+          { kind: 'merge', state: 'failed', into: 'dev' },
+        ],
+      },
+      { base: 'dev', added: 1, removed: 0, files: 1 },
+      1000,
+    )
+    const retry = deliveryAfterAction(first, 'merge')
+    // The worker may next send only its changed step. It needs the same plan as the card.
+    expect(deliverySynced(first, retry).steps).toEqual(retry.steps)
+    expect(deliverySynced(retry, first).steps).toEqual(first.steps)
+    const next = deliveryFromReport(
+      retry,
+      { ...BASE_REPORT, steps: [{ kind: 'pr', state: 'done', pr: 43 }] },
+      null,
+      1200,
+    )
+    expect(next.steps).toContainEqual({ kind: 'ci', state: 'todo' })
+    expect(deliveryNextText(next)).toContain('#43')
+    expect(deliveryNextText(next)).not.toContain('#42')
+  })
+
   it('preserves completed push, PR number, and CI steps when merging a stuck PR delivery', () => {
     const stuckWithPr: BotDelivery = {
       summary: 'Fix sync dotfiles',
