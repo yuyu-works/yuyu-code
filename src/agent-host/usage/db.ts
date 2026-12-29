@@ -1122,6 +1122,17 @@ function prepareAll(db: DatabaseSync) {
     deleteCursor: sql('DELETE FROM cursors WHERE id = ?'),
     harnessCursors: sql('SELECT id, agent_id FROM cursors WHERE agent_id = ? OR agent_id LIKE ?'),
     deleteCursors: sql('DELETE FROM cursors WHERE agent_id = ?'),
+    // Codex rows move between owners, but codexCursorId prefixes each added account's
+    // rollout name with "agentId:". A previous owner must reread that file even after a restart.
+    deleteCodexCursors: sql(`
+      WITH rollouts AS (
+        SELECT id, agent_id,
+          CASE WHEN agent_id = 'codex' THEN id ELSE substr(id, length(agent_id) + 2) END AS name
+        FROM cursors WHERE agent_id = 'codex' OR agent_id GLOB 'codex~*'
+      )
+      DELETE FROM cursors WHERE id IN (
+        SELECT id FROM rollouts WHERE name IN (SELECT name FROM rollouts WHERE agent_id = ?)
+      )`),
     deleteSourceRows: sql('DELETE FROM usage WHERE source = ?'),
     deleteSourceBuckets: sql('DELETE FROM buckets WHERE source = ?'),
   }
@@ -2009,7 +2020,8 @@ export class UsageDb {
         for (const id of [agentId, ...addedAgents]) {
           deleted += Number(sql.deleteRows.run('log', id).changes ?? 0)
           deleted += Number(sql.deleteBuckets.run('log', id).changes ?? 0)
-          deleted += Number(sql.deleteCursors.run(id).changes ?? 0)
+          const cursors = harnessOf(id) === 'codex' ? sql.deleteCodexCursors : sql.deleteCursors
+          deleted += Number(cursors.run(id).changes ?? 0)
           sql.deleteTotals.run(id)
           if (harnessOf(id) === 'claude-code') sql.unsettleRecord.run(id)
         }
