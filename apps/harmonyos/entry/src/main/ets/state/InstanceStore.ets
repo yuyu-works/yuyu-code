@@ -188,6 +188,8 @@ export type CompanyProbeErrorCode =
   | 'instance_id_changed';
 
 export interface CompanyServerProbeOutcome {
+  /** Assigned before contacting the server, including when confirmation waits for the user. */
+  relayOrder?: number;
   ok: boolean;
   error: CompanyProbeErrorCode;
   httpStatus: number;
@@ -313,7 +315,7 @@ export class InstanceStore {
   private removalWrites: Promise<void> = Promise.resolve();
   // The account service and manual rechecks share the order in which they started.
   private relayRequest: number = 0;
-  private acceptedRelayRequest: number = 0;
+  private readonly acceptedRelays = new Map<string, number>();
   private readonly observedPolicyVersions: Map<string, number> = new Map();
   private rev: number = 0;
 
@@ -578,11 +580,11 @@ export class InstanceStore {
     }
     const access = relayRegions.companyRelays;
     const generation = accountSession.sessionGeneration;
-    const order = ++this.relayRequest;
     const outcome = await this.probeCompanyServer(active.origin, nowMs);
+    const order = outcome.relayOrder ?? 0;
     const current = this.registry.activeInstance();
     if (this.isLeaving(active.id) || current.id !== active.id || access !== relayRegions.companyRelays ||
-      generation !== accountSession.sessionGeneration || order <= this.acceptedRelayRequest) {
+      generation !== accountSession.sessionGeneration || order <= (this.acceptedRelays.get(active.id) ?? 0)) {
       return outcome;
     }
     if (outcome.ok) {
@@ -659,6 +661,13 @@ export class InstanceStore {
 
   /** Probes a candidate company server (TLS leaf inspection + unauthenticated GET /api/v1/instance). */
   async probeCompanyServer(rawInput: string, nowMs: number = Date.now()): Promise<CompanyServerProbeOutcome> {
+    const order = ++this.relayRequest;
+    const outcome = await this.checkCompanyServer(rawInput, nowMs);
+    outcome.relayOrder = order;
+    return outcome;
+  }
+
+  private async checkCompanyServer(rawInput: string, nowMs: number): Promise<CompanyServerProbeOutcome> {
     if (!this.ensureRegistry()) return refusedProbe('cleanup_pending', '', '');
     if (this.managedCorrupted) {
       return refusedProbe('managed_locked', '', '');
@@ -810,6 +819,17 @@ export class InstanceStore {
     };
   }
 
+  /** A certificate can still be accepted without restoring a superseded relay list. */
+  private keepNewerRelays(record: SavedInstanceRecord, existing: SavedInstanceRecord | null,
+    probe: CompanyServerProbeOutcome): number {
+    const accepted = this.acceptedRelays.get(record.id) ?? 0;
+    const order = probe.relayOrder ?? 0;
+    if (existing && order <= accepted) {
+      record.policy.allowedRelayOrigins = existing.policy.allowedRelayOrigins.slice();
+    }
+    return Math.max(accepted, order);
+  }
+
   /**
    * Commits an explicitly user-verified company server, saves its pinned certificate record,
    * and switches the app into its isolated storage scope.
@@ -853,6 +873,7 @@ export class InstanceStore {
       nowMs,
     );
     const record = buildCompanyInstanceRecord(probe.discovery, trustedCert, nowMs, existing?.addedAtMs);
+    const order = this.keepNewerRelays(record, existing, probe);
     const policy = evaluateInstancePolicy(record, getAppVersionName(), nowMs, {
       previousPolicyVersion: existing?.policy.policyVersion,
       managedPolicy: this.managedPolicy ?? undefined,
@@ -873,6 +894,7 @@ export class InstanceStore {
       const fail = upsert as UpsertInstanceFail;
       return { ok: false, error: fail.error, record: null, policy };
     }
+    this.acceptedRelays.set(record.id, order);
     const okUpsert = upsert as UpsertInstanceOk;
     const prevVersion = this.observedPolicyVersions.get(okUpsert.record.id) ?? 0;
     if (okUpsert.record.policy.policyVersion > prevVersion) {
@@ -937,10 +959,12 @@ export class InstanceStore {
     };
     const updated = buildCompanyInstanceRecord(probe.discovery, refreshedCert, nowMs, existing.addedAtMs);
     if (updated.policy.policyVersion < existing.policy.policyVersion) return false;
+    const order = this.keepNewerRelays(updated, existing, probe);
     const upsert = this.registry.upsertCompanyInstance(updated);
     if (!upsert.ok) {
       return false;
     }
+    this.acceptedRelays.set(updated.id, order);
     this.observedPolicyVersions.set(updated.id, updated.policy.policyVersion);
     if (this.certAlert !== null && this.certAlert.recordId === existing.id) {
       this.certAlert = null;
@@ -1104,7 +1128,10 @@ export class InstanceStore {
     }
     const removed = this.registry.remove(scope);
     if (this.certAlert !== null && scopes.includes(this.certAlert.recordId)) this.certAlert = null;
-    for (const removedScope of scopes) this.observedPolicyVersions.delete(removedScope);
+    for (const removedScope of scopes) {
+      this.acceptedRelays.delete(removedScope);
+      this.observedPolicyVersions.delete(removedScope);
+    }
     // Retire writers before deleting data, including those attached to the selected server.
     if (removed.transition !== null) this.applyActiveScope(true);
     return removed.removed;
@@ -1155,19 +1182,19 @@ export class InstanceStore {
 
   /** Discovery may omit the rest of the stored policy, including its expiry. Only take the relay list. */
   private updateRelayOrigins(active: SavedInstanceRecord, document: InstanceDiscoveryDocument, order: number): 'changed' | 'same' | 'blocked' {
-    if (order <= this.acceptedRelayRequest) return 'same';
+    if (order <= (this.acceptedRelays.get(active.id) ?? 0)) return 'same';
     const policy = document.policy;
     if (policy.policyVersion < active.policy.policyVersion) return 'blocked';
     if (active.policy.policyVersion === policy.policyVersion &&
       JSON.stringify(active.policy.allowedRelayOrigins) === JSON.stringify(policy.allowedRelayOrigins)) {
       // An unchanged answer still supersedes every earlier request.
-      this.acceptedRelayRequest = order;
+      this.acceptedRelays.set(active.id, order);
       return 'same';
     }
     active.policy.allowedRelayOrigins = policy.allowedRelayOrigins.slice();
     active.policy.policyVersion = policy.policyVersion;
     if (!this.registry.upsertCompanyInstance(active).ok) return 'blocked';
-    this.acceptedRelayRequest = order;
+    this.acceptedRelays.set(active.id, order);
     this.observedPolicyVersions.set(active.id, policy.policyVersion);
     // Another installation can be moving to pending removal in this same registry. Apply the
     // active list immediately but only persist it together with the result of that transaction.
@@ -1195,7 +1222,7 @@ export class InstanceStore {
       const access = relayRegions.companyRelays;
       config.onAccountChanged = (): void => {
         if (access !== relayRegions.companyRelays) return;
-        this.acceptedRelayRequest = this.relayRequest;
+        this.acceptedRelays.set(boundRecord.id, ++this.relayRequest);
         access?.refresh();
       };
       config.beginDiscovery = (): (document: InstanceDiscoveryDocument) => void => {
