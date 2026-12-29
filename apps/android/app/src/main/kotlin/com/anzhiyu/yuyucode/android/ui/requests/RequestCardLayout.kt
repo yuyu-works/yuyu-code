@@ -293,6 +293,10 @@ internal fun buildPermissionRequestPresentation(
 internal fun buildPermissionRequestPresentation(request: ThreadRequest.Permission): PermissionRequestPresentation =
     buildPermissionRequestPresentation(request.tool, request.permission.reason, request.permission.clippedDetails)
 
+/** A lasting grant requires the complete edit, even after confirming a partial preview. */
+internal fun ThreadRequest.Permission.isClippedEdit(presentation: PermissionRequestPresentation? = null): Boolean =
+    tool.toolKind == ToolEntry.Kind.EDIT && (presentation ?: buildPermissionRequestPresentation(this)).inputCut
+
 /** Maps a tool kind to an existing localization key describing the requested permission type. */
 internal fun permissionActionTagKey(kind: ToolEntry.Kind): String = when (kind) {
     ToolEntry.Kind.EXECUTE -> "Run command"

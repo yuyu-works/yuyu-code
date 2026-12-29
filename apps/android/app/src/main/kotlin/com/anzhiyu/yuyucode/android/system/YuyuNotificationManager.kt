@@ -214,6 +214,13 @@ class YuyuNotificationManager(
         fun typedAnswerNotificationId(hostId: String, sessionId: String, requestId: String): Int =
             "typed:$hostId:$sessionId:$requestId".hashCode()
 
+        // PendingIntent matches data, not extras. A tap awaiting unlock must keep its original target.
+        private fun answerTarget(hostId: String, sessionId: String, requestId: String, option: String? = null): Uri =
+            Uri.Builder().scheme("app").authority(YuyuBrand.APPLICATION_ID)
+                .appendPath("answer").appendPath(hostId).appendPath(sessionId).appendPath(requestId)
+                .apply { if (option != null) appendPath(option) }
+                .build()
+
         /** 构造通知栏 / 流体云展开卡上的「允许一次 / 拒绝」广播 PendingIntent。 */
         fun quickActionPendingIntent(
             context: Context,
@@ -227,6 +234,7 @@ class YuyuNotificationManager(
         ): PendingIntent {
             val intent = Intent(context, NotificationActionReceiver::class.java).apply {
                 this.action = action
+                data = answerTarget(hostId, sessionId, requestId, optionId)
                 putExtra(EXTRA_HOST_ID, hostId)
                 putExtra(EXTRA_SESSION_ID, sessionId)
                 putExtra(EXTRA_REQUEST_ID, requestId)
@@ -1558,22 +1566,9 @@ class YuyuNotificationManager(
         optionId: String?,
         notifId: Int,
         salt: Int,
-    ): PendingIntent {
-        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
-            this.action = action
-            putExtra(EXTRA_HOST_ID, hostId)
-            putExtra(EXTRA_SESSION_ID, sessionId)
-            putExtra(EXTRA_REQUEST_ID, requestId)
-            if (optionId != null) putExtra(EXTRA_OPTION_ID, optionId)
-            putExtra(EXTRA_NOTIFICATION_ID, notifId)
-        }
-        return PendingIntent.getBroadcast(
-            context,
-            notifId * 31 + salt,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    }
+    ): PendingIntent = quickActionPendingIntent(
+        context, action, hostId, sessionId, requestId, optionId, notifId, notifId * 31 + salt,
+    )
 
     private fun questionChoicePendingIntent(
         hostId: String,
@@ -1585,6 +1580,7 @@ class YuyuNotificationManager(
     ): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_QUESTION_CHOICE
+            data = answerTarget(hostId, sessionId, requestId, choiceIndex.toString())
             putExtra(EXTRA_HOST_ID, hostId)
             putExtra(EXTRA_SESSION_ID, sessionId)
             putExtra(EXTRA_REQUEST_ID, requestId)
@@ -1612,6 +1608,7 @@ class YuyuNotificationManager(
     ): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_QUESTION_REPLY
+            data = answerTarget(hostId, sessionId, requestId)
             putExtra(EXTRA_HOST_ID, hostId)
             putExtra(EXTRA_SESSION_ID, sessionId)
             putExtra(EXTRA_REQUEST_ID, requestId)

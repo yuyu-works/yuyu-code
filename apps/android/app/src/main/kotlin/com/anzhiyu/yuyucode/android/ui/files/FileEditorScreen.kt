@@ -245,6 +245,7 @@ fun FileEditorScreen(
     codeChanges: CodeChanges = CodeChanges(),
     draftId: String? = null,
     hostLoaded: Boolean = true,
+    reloadsOnRecreation: Boolean = false,
     onSaved: (text: String, version: String, closeEditor: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -260,6 +261,19 @@ fun FileEditorScreen(
     val draftSession = remember(draftStore, activeDraftId, host.id) {
         draftStore.beginSession(activeDraftId, host.id)
     }
+    // The new-file route always starts with the empty snapshot. Its spare private draft slot
+    // can hold a later clean baseline without putting file contents in saved instance state.
+    val baselineId = ownDraftId.takeIf {
+        !reloadsOnRecreation && it != activeDraftId && initialVersion == EMPTY_FILE_VERSION
+    }
+    fun persistBaseline(text: String, version: String) {
+        val id = baselineId ?: return
+        val baseline = FileEditorDraft(
+            hostId = host.id, projectPath = projectPath, filePath = filePath,
+            text = text, baseVersion = version, updatedAtMs = System.currentTimeMillis(),
+        )
+        draftStore.save(draftSession.copy(draftId = id), baseline)
+    }
 
     val restoredDraft = remember(activeDraftId, host.id, projectPath, filePath) {
         draftStore.readMatching(
@@ -270,9 +284,10 @@ fun FileEditorScreen(
         )
     }
     val initialEditorState = remember(activeDraftId, host.id, projectPath, filePath) {
+        val baseline = baselineId?.let { draftStore.readMatching(it, host.id, projectPath, filePath) }
         resolveFileEditorInitialState(
-            initialText = initialText,
-            initialVersion = initialVersion,
+            initialText = baseline?.text ?: initialText,
+            initialVersion = baseline?.baseVersion ?: initialVersion,
             restoredDraft = restoredDraft,
             hostLoaded = hostLoaded,
         )
@@ -371,6 +386,7 @@ fun FileEditorScreen(
         draftGuard.debounceJob = null
         draftGuard.lastSaved = null
         draftStore.closeAndDelete(activeDraftId)
+        baselineId?.let(draftStore::closeAndDelete)
     }
 
     LaunchedEffect(draftStore) {
@@ -500,12 +516,14 @@ fun FileEditorScreen(
                     draftStore.markClosed(activeDraftId)
                     withContext(NonCancellable + Dispatchers.IO) {
                         draftStore.closeAndDelete(activeDraftId)
+                        baselineId?.let(draftStore::closeAndDelete)
                     }
                     app.showToast(YuyuStrings.t("Saved"))
                 } else {
                     val snap = currentDraftSnapshot()
                     withContext(NonCancellable + Dispatchers.IO) {
                         persistDraftSnapshot(snap)
+                        persistBaseline(outcome.baseText, outcome.fileVersion)
                     }
                 }
                 onSaved(outcome.baseText, outcome.fileVersion, outcome.shouldClose)
@@ -540,6 +558,7 @@ fun FileEditorScreen(
                         draftGuard.debounceJob = null
                         draftGuard.lastSaved = null
                         withContext(NonCancellable + Dispatchers.IO) {
+                            persistBaseline(content.text, content.version)
                             draftStore.delete(activeDraftId)
                         }
                         app.showToast(YuyuStrings.t("Reloaded from computer"))

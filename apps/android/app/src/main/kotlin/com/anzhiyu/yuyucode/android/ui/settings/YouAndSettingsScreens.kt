@@ -4902,7 +4902,7 @@ private fun AppearanceSettingsSubScreen(
 
 /** Miniature Color Mode preview card reflecting the active theme's light & dark palettes. */
 @Composable
-private fun AppearancePreviewCard(
+internal fun AppearancePreviewCard(
     mode: AppearanceMode,
     lightColors: ThemePreviewColors,
     darkColors: ThemePreviewColors,
@@ -4966,8 +4966,7 @@ private fun AppearancePreviewCard(
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                 ),
                 color = if (selected) colors.ink else colors.ink2,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
             )
         }
     }

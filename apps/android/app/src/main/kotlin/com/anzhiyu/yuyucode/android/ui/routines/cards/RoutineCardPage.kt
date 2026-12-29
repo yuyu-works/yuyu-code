@@ -361,7 +361,7 @@ internal fun RoutineCardPage(
 }
 
 @Composable
-private fun RoutinePageContent(
+internal fun RoutinePageContent(
     page: RoutinePageState, state: HostUiState, clock: RoutineClock, online: Boolean,
     back: () -> Unit, navigate: (AppRoute) -> Unit,
 ) {
@@ -384,8 +384,9 @@ private fun RoutinePageContent(
     val editable = online && !page.busy && page.loadError == null
     val showRun = routine != null && routine.activeRun?.status?.isActive != true &&
         runs.none { it.status.isActive }
-    Box(Modifier.fillMaxSize().background(colors.desk), contentAlignment = Alignment.TopCenter) {
-        Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
+    val separateButton = showRun && LocalDensity.current.fontScale >= 1.3f
+    val details: @Composable (Modifier) -> Unit = { modifier ->
+        Column(modifier.widthIn(max = 760.dp).fillMaxSize()) {
             PageBar(page, scrolled, editable, online, back, navigate)
             PullToRefresh(topPadding = 0.dp, onRefresh = {
                 page.reload()
@@ -393,7 +394,8 @@ private fun RoutinePageContent(
             }) {
                 LazyColumn(
                     state = list, modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, bottom = safe + if (showRun) 100.dp else 24.dp),
+                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp,
+                        bottom = if (separateButton) 12.dp else safe + if (showRun) 100.dp else 24.dp),
                 ) {
                     if (routine == null) {
                         item("loading") {
@@ -449,20 +451,32 @@ private fun RoutinePageContent(
                 }
             }
         }
-        if (showRun) {
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                .background(Brush.verticalGradient(listOf(colors.desk.copy(alpha = 0f), colors.desk)))
-                .padding(top = 24.dp, bottom = maxOf(34.dp, safe)), contentAlignment = Alignment.Center) {
-                Row(Modifier.heightIn(min = 50.dp).clip(CircleShape).background(colors.card)
-                    .border(0.5.dp, colors.line, CircleShape)
-                    .clickable(enabled = editable && !page.starting, role = Role.Button, onClick = page::runNow)
-                    .padding(horizontal = 22.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val tint = if (editable) colors.control else colors.ink3
-                    YuyuIconView(YuyuIcon.Play, size = 18.dp, tint = tint)
-                    Text(t(if (page.starting) "Starting…" else "Run now"), color = tint, style = YuyuType.button)
-                }
+    }
+    val runButton: @Composable (Modifier) -> Unit = { modifier ->
+        Box(modifier.fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(colors.desk.copy(alpha = 0f), colors.desk)))
+            .padding(top = if (separateButton) 8.dp else 24.dp, bottom = maxOf(34.dp, safe)),
+            contentAlignment = Alignment.Center) {
+            Row(Modifier.heightIn(min = 50.dp).clip(CircleShape).background(colors.card)
+                .border(0.5.dp, colors.line, CircleShape)
+                .clickable(enabled = editable && !page.starting, role = Role.Button, onClick = page::runNow)
+                .padding(horizontal = 22.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val tint = if (editable) colors.control else colors.ink3
+                YuyuIconView(YuyuIcon.Play, size = 18.dp, tint = tint)
+                Text(t(if (page.starting) "Starting…" else "Run now"), color = tint, style = YuyuType.button)
             }
+        }
+    }
+    Box(Modifier.fillMaxSize().background(colors.desk), contentAlignment = Alignment.TopCenter) {
+        if (separateButton) {
+            Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally) {
+                details(Modifier.weight(1f))
+                runButton(Modifier)
+            }
+        } else {
+            details(Modifier)
+            if (showRun) runButton(Modifier.align(Alignment.BottomCenter))
         }
         RoutineEditors(page, state, clock, online)
     }
