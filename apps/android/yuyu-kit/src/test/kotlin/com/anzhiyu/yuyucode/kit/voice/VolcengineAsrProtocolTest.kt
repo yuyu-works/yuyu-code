@@ -21,6 +21,7 @@ import java.util.zip.GZIPOutputStream
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
@@ -171,6 +172,68 @@ class VolcengineAsrProtocolTest {
         assertTrue(owner.isCurrent)
         allowed = true
         assertTrue(owner.allowsCloudVoice)
+    }
+
+    @Test
+    fun aPersonalTokenRenewalKeepsRecordingThroughTheNextAudioFrame() = runTest {
+        val auth = FakeAccountServer()
+        val account = YuyuAccount(
+            service = auth.service(),
+            store = AccountStore(MemorySecretStore()),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        assertTrue(account.signIn { auth.approve(it) } is AccountStatus.SignedIn)
+        val original = checkNotNull(account.accessToken())
+        val owner = account.voiceSessions.value
+        val server = FakeServer()
+        val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
+        val partials = mutableListOf<String>()
+        client.start(onPartial = { partials.add(it) }, account = owner)
+        client.append(ByteArray(6_400))
+        assertEquals(listOf("hello"), partials)
+        assertTrue(checkNotNull(account.accessToken(refused = original)) != original)
+        assertEquals(1, auth.refreshes)
+        assertTrue(account.check() is AccountStatus.SignedIn)
+        assertFalse(server.cancelled)
+        assertTrue(owner.isCurrent && account.voiceSessions.value === owner)
+        client.append(ByteArray(6_400))
+        assertEquals(listOf("hello", "hello world"), partials)
+        assertEquals("Hello, world!", client.finish())
+    }
+
+    @Test
+    fun aPersonalTokenRenewalKeepsTheCredentialEditorAndItsPendingEdit() = runTest {
+        val auth = FakeAccountServer()
+        val vault = MemorySecretStore()
+        val secrets = VoiceInputSecretStore(vault)
+        val account = YuyuAccount(
+            service = auth.service(),
+            store = AccountStore(vault, secrets),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        assertTrue(account.signIn { auth.approve(it) } is AccountStatus.SignedIn)
+        secrets.save(credentials)
+        val original = checkNotNull(account.accessToken())
+        // VoiceSettingsScreen keys the editor by this flow and commits with the captured session.
+        val keys = mutableListOf<YuyuAccount.Session>()
+        backgroundScope.launch(start = CoroutineStart.UNDISPATCHED) {
+            account.voiceSessions.collect { keys.add(it) }
+        }
+        val editing = keys.single()
+        val pending = checkNotNull(secrets.load()).copy(apiKey = "edited-test-value")
+        assertTrue(checkNotNull(account.accessToken(refused = original)) != original)
+        assertEquals(1, auth.refreshes)
+        auth.profileName = "Updated name"
+        assertTrue(account.check() is AccountStatus.SignedIn)
+        assertTrue(keys.single() === editing && account.voiceSessions.value === editing)
+        assertEquals(credentials, secrets.load())
+        assertEquals(true, account.commitVoiceIfCurrent(editing) {
+            secrets.save(pending)
+            true
+        })
+        assertEquals(pending, secrets.load())
     }
 
     @Test
