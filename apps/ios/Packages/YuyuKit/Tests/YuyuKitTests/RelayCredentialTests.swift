@@ -513,7 +513,8 @@ import Testing
     #expect(await service.discoveryCredentials().0 == nil)
   }
 
-  @Test func emptyNodeListCanArriveBeforeTheKeychainIsReadable() async throws {
+  @Test(arguments: [false, true])
+  func emptyNodeListCanArriveBeforeTheKeychainIsReadable(refused: Bool) async throws {
     let store = Intermittent()
     let f = Fixture()
     let first = store.cache(f)
@@ -530,6 +531,10 @@ import Testing
     newMain.emptyNodeList = true
     cache.accept(newMain, main: f.main, now: f.now, revision: cache.revision)
     #expect(cache.current(main: f.main, now: f.now)?.token == newMain.token)
+    if refused {
+      #expect(cache.refuse(newMain.token, main: f.main, now: f.now))
+      #expect(cache.current(main: f.main, now: f.now) == nil)
+    }
     store.paused.withLock { $0 = false }
     store.gate.signal()
     try await waitFor { !cache.restoring }
@@ -537,7 +542,7 @@ import Testing
     try await waitFor { !reopened.restoring }
     for item in [cache, reopened] {
       let result = try #require(item.current(main: f.main, now: f.now))
-      #expect(result.token == newMain.token)
+      #expect(result.token == (refused ? "" : newMain.token))
       #expect(result.nodeTokens == value.nodeTokens)
     }
   }
@@ -581,6 +586,20 @@ import Testing
     try await waitFor(within: .seconds(1)) { reply.withLock { $0 } == "kr1.1" }
     f.blocked.open()
     await request.value
+  }
+
+  @Test func blockedRenewalIsSharedAcrossDifferentNodeRefusals() async throws {
+    let f = Fixture()
+    let service = f.service(await f.signedIn())
+    #expect(await service.token(refused: nil) == "kr1.1")
+    f.canExchange.withLock { $0 = false }
+    await service.refuse(nodeToken("hk-1", "kr1.1"))
+    _ = await service.exchanging?.value
+    #expect(f.calls.withLock { $0 } == 2)
+    await service.refuse(nodeToken("sh-1"))
+    _ = await service.exchanging?.value
+    #expect(f.calls.withLock { $0 } == 2)
+    #expect(await service.token(refused: nil) == "kr1.1")
   }
 
   @Test func aSlowRenewalDoesNotBlockANearbyNodeAfterTheFirstHour() async throws {

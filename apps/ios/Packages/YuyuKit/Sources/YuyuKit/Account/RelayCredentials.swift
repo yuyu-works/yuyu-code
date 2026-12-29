@@ -166,7 +166,10 @@ final class RelayCredentials: Sendable {
     }
 
     mutating func save() {
-      guard let vault, !awaitingNodes else { return }
+      // A main grant can expire or be refused before the old node list finishes loading.
+      guard !awaitingNodes else { return }
+      if record?.lostMain == true, record?.grant.nodeTokens.isEmpty == true { record = nil }
+      guard let vault else { return }
       guard let record else { remove(); return }
       guard record.lostMain || record.grant.token.hasPrefix(Relay.relayTokenPrefix) else { return }
       do {
@@ -208,9 +211,10 @@ final class RelayCredentials: Sendable {
         }
         held.grant.nodeTokens = held.grant.nodeTokens.filter { $0.value.deadline > nodeDate }
         // Expiry alone must not invalidate a renewal already on its way.
-        record = held.lostMain && held.grant.nodeTokens.isEmpty ? nil : held
+        record = held
         save()
       }
+      if record?.lostMain == true, record?.grant.nodeTokens.isEmpty == true { return nil }
       return record?.grant
     }
   }
@@ -392,11 +396,8 @@ final class RelayCredentials: Sendable {
         return false
       }
       if state.pending?.isEmpty != true { state.mark((state.pending ?? []).union([key])) }
-      if state.record?.lostMain == true, state.record?.grant.nodeTokens.isEmpty == true {
-        state.record = nil
-      }
       state.revision = UUID()
-      state.nextRenewal = 0
+      if held.token == token { state.nextRenewal = 0 }
       state.save()
       return true
     }
