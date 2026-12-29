@@ -1,0 +1,59 @@
+import { notFound } from '../errors'
+import { t } from '../i18n'
+import type { SessionRecord } from '../storage'
+import type { Live } from './live'
+
+/** An open can arrive before the device reports which session it is showing. */
+export class RunRemovals {
+  private readonly pending = new Map<string, { opened: boolean; committed: boolean }>()
+
+  open(id: string): void {
+    const removal = this.pending.get(id)
+    if (!removal) return
+    if (removal.committed) throw notFound(t('session.notFound'))
+    removal.opened = true
+  }
+
+  begin(id: string) {
+    const state = { opened: false, committed: false }
+    const include = (records: readonly { id: string }[]) => {
+      for (const { id } of records) {
+        const other = this.pending.get(id)
+        if (other && other !== state) throw new Error('Run removal already in progress')
+        this.pending.set(id, state)
+      }
+    }
+    include([{ id }])
+    return {
+      include,
+      // A refused deletion goes through the routine's normal keep path.
+      commit: (inUse: boolean) => {
+        if (state.opened || inUse) throw new Error('Run is now in use')
+        state.committed = true
+      },
+      end: () => {
+        for (const [key, value] of this.pending) if (value === state) this.pending.delete(key)
+      },
+    }
+  }
+}
+
+/** The user's sessions below a run, each after the one it is from, even if moved out of there. */
+export function startedBelow(
+  runId: string,
+  stored: ReadonlyMap<string, SessionRecord>,
+  liveSessions: Iterable<Live>,
+): string[] {
+  const records = new Map(stored)
+  for (const live of liveSessions) if (!live.prepared) records.set(live.id, live.record)
+  const found = new Set([runId])
+  for (const id of found) {
+    const left = records.get(id)?.leftSubSessions
+    for (const record of records.values()) {
+      const from = [record.parentId, record.formerParentId, record.startedBy]
+      if (record.origin !== 'user' || !(from.includes(id) || left?.includes(record.id))) continue
+      found.add(record.id)
+    }
+  }
+  return [...found].slice(1)
+}

@@ -603,6 +603,52 @@ async function startBelow(started: Started, runId: string, folder: string) {
   return { besides, elsewhere, deeper, byHand }
 }
 
+it.each(['open', 'pin'])('keeps a run on %s during revocation', async (action) => {
+  const started = await start(CODEX)
+  const { host, window } = started
+  const routineId = await createRoutine(window, FULL_ACCESS)
+  const sessionId = await runsOf(started, routineId).run('untouched')
+  const folder = await realpath(await tempFolder('yuyu-kept-runs-other-'))
+  const below = await startFrom(started, sessionId, folder)
+  await window.request('sessions.show', { sessionIds: [] })
+  const phone = host.connect({ id: 'phone', name: 'Phone' })
+  const internals = host.host.sessions as unknown as {
+    narrowMode(record: SessionRecord): Promise<void>
+  }
+  const narrow = internals.narrowMode.bind(internals)
+  const lowering = vi.spyOn(internals, 'narrowMode').mockImplementationOnce(async (record) => {
+    if (action === 'open') {
+      await phone.request('sessions.open', { sessionId })
+      await phone.request('sessions.show', { sessionIds: [sessionId] })
+    } else {
+      await phone.request('sessions.pin', { sessionId, pinned: true })
+    }
+    await narrow(record)
+  })
+  await deleteElsewhere(started, routineId)
+  expect(lowering.mock.calls[0]?.[0].id).toBe(below)
+  expect(host.host.sessions.summary(sessionId)).toMatchObject({ origin: 'user', routine: null })
+})
+
+it('refuses to open a run once its deletion has started withdrawing decisions', async () => {
+  const started = await start({})
+  const { host, window } = started
+  const routineId = await createRoutine(window)
+  const sessionId = await runsOf(started, routineId).run('untouched')
+  const { decisions } = host.host.sessions as unknown as {
+    decisions: { withdrawSessionDecisions(id: string): Promise<void> }
+  }
+  const withdraw = decisions.withdrawSessionDecisions.bind(decisions)
+  let result: unknown
+  vi.spyOn(decisions, 'withdrawSessionDecisions').mockImplementationOnce(async (id) => {
+    result = await host.host.sessions.open(id).catch((error: unknown) => error)
+    await withdraw(id)
+  })
+  await deleteElsewhere(started, routineId)
+  expect(result).toMatchObject({ code: 'not_found' })
+  expect(host.host.sessions.has(sessionId)).toBe(false)
+})
+
 it('takes the access back from all sessions below the runs as well, also of a Bot', async () => {
   const userDataPath = await tempFolder('yuyu-kept-runs-')
   // Sessions of the user start with less than an agent does that nothing is set for.

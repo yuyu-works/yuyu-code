@@ -1249,6 +1249,7 @@ import {
   runAccessReduced,
   runConfig,
 } from './sessions/routine-access'
+import { RunRemovals, startedBelow } from './sessions/run-removals'
 import { RoutineOwnerTurns } from './sessions/routine-owner-turns'
 import { WorktreeWentOnError, BotReportStallError } from './sessions/turn-errors'
 import {
@@ -1739,6 +1740,7 @@ export class SessionManager {
   private readonly branchSwitches = new Map<string, Promise<void>>()
   /** Sessions currently applying a turn undo, preventing concurrent dispatch or teardown. */
   private readonly turnUndos = new Map<string, Promise<void>>()
+  private readonly runRemovals = new RunRemovals()
   /** Active teardown waiters (`archive`, `delete`, `close`) serialized through `settled()`. */
   private readonly teardownPending = new Map<string, number>()
   /** Called once no archive, close or delete of the session is under way any more. */
@@ -9985,7 +9987,8 @@ export class SessionManager {
     const done = new Set(going.map((record) => record.id))
     for (;;) {
       // Found again after each, since one that still had its access may have started another.
-      const id = this.startedBelow(runId).find((below) => !done.has(below))
+      const below = startedBelow(runId, this.records, this.live.values())
+      const id = below.find((id) => !done.has(id))
       if (id === undefined) return
       done.add(id)
       while (this.isTeardownPending(id)) await this.teardownEnd(id)
@@ -9996,22 +9999,6 @@ export class SessionManager {
       this.dropGivenAccess(record)
       this.saveRecord(id)
     }
-  }
-
-  /** The user's sessions below a run, each after the one it is from, even if moved out of there. */
-  private startedBelow(runId: string): string[] {
-    const records = new Map(this.records)
-    for (const live of this.live.values()) if (!live.prepared) records.set(live.id, live.record)
-    const found = new Set([runId])
-    for (const id of found) {
-      const left = records.get(id)?.leftSubSessions
-      for (const record of records.values()) {
-        const from = [record.parentId, record.formerParentId, record.startedBy]
-        if (record.origin !== 'user' || !(from.includes(id) || left?.includes(record.id))) continue
-        found.add(record.id)
-      }
-    }
-    return [...found].slice(1)
   }
 
   /**
@@ -20340,6 +20327,7 @@ export class SessionManager {
     images: ImageMode = 'refs',
     digest = false,
   ): Promise<SessionSnapshot> {
+    this.runRemovals.open(sessionId)
     this.checkRemoteRetry(sessionId)
     this.importTimes.check(sessionId)
     const inFlightSync = this.outsideSyncing.get(sessionId)
@@ -42718,6 +42706,7 @@ export class SessionManager {
   }
 
   pin(sessionId: string, pinned: boolean, scope: SessionPinScope = 'global'): void {
+    if (pinned) this.runRemovals.open(sessionId)
     const record = this.topLevel(sessionId)
     if (!pinned) {
       if (record.pinnedAt === undefined && record.pinScope === undefined) return
@@ -48600,12 +48589,17 @@ export class SessionManager {
     if (record.origin === 'subagent') {
       throw new HostError('restricted', t('session.subagent.deletedWithParent'))
     }
+    const removal = routineAccessRevoked ? this.runRemovals.begin(sessionId) : null
     const leaveTeardown = this.enterTeardown(sessionId)
     try {
       await this.settled(sessionId)
       if (!this.has(sessionId)) return
       const all = [...this.descendants(sessionId), record]
-      if (routineAccessRevoked) await this.narrowBelow(sessionId, all)
+      if (removal) {
+        removal.include(all)
+        await this.narrowBelow(sessionId, all)
+        removal.commit(all.some((item) => this.stillInUse(item, sessionId)))
+      }
       for (const item of all) {
         this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
         await this.decisions.withdrawSessionDecisions(item.id)
@@ -48727,6 +48721,7 @@ export class SessionManager {
         files ? [] : deletedIds.flatMap((id) => ownSentById.get(id) ?? []),
       )
     } finally {
+      removal?.end()
       leaveTeardown()
     }
   }
@@ -48769,14 +48764,14 @@ export class SessionManager {
   }
 
   /** Whether a session is pinned, open, at work, or has something left to do or to hear. */
-  private stillInUse(record: SessionRecord): boolean {
+  private stillInUse(record: SessionRecord, removing?: string): boolean {
     const live = this.live.get(record.id)
     if (record.origin === 'subagent')
       return live !== undefined && this.subagentActivity(live) !== null
     return (
       record.pinnedAt !== undefined ||
       this.inFront(record.id) ||
-      this.isTeardownPending(record.id) ||
+      (this.teardownPending.get(record.id) ?? 0) > (record.id === removing ? 1 : 0) ||
       this.isWorkSessionActive(record.id) ||
       this.waitingRequestsOf(record, live) > 0 ||
       // A session under it may be among those whose record did not read.
