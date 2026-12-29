@@ -13996,6 +13996,10 @@ export class BotManager {
     if (this.disposed) return false
     if (this.requests.get(request.id) !== request) return false
     if (request.status === 'cancelled' && request.endedAt !== null) {
+      // A lookup started from a saved wait may be the first evidence of a prior dispatch.
+      if (!request.sessionId && !this.isIgnoredRemoteSession(request, match.sessionId)) {
+        this.remoteReconciler.prepareStop(request, this.knownTurnEnd(request))
+      }
       await this.remoteReconciler.stopCreated(request, match.sessionId)
       return false
     }
@@ -14111,13 +14115,9 @@ export class BotManager {
     const sessionId = typeof params.data.sessionId === 'string' ? params.data.sessionId.trim() : ''
     if (!sessionId) return
     const request = this.requests.get(params.requestId)
-    if (request?.targetHostId === params.hostId && request.botId === params.botId && request.pendingRemoteStop) {
-      return this.remoteReconciler.stopCreated(request, sessionId)
-    }
+    if (!request || request.targetHostId !== params.hostId || request.botId !== params.botId) return
+    if (request.pendingRemoteStop) return this.remoteReconciler.stopCreated(request, sessionId)
     if (
-      !request ||
-      request.targetHostId !== params.hostId ||
-      request.botId !== params.botId ||
       request.sessionId !== null ||
       (request.status !== 'waiting_host' && request.status !== 'received') ||
       request.archivedAt !== null ||
@@ -14989,10 +14989,7 @@ export class BotManager {
     if (revoked && request.targetHostId && request.sessionId) request.pendingRoutineStop = true
     const awaitingSession = request.remoteDispatchPending && !request.sessionId
     if (!revoked && !unsent && request.targetHostId && (request.sessionId || awaitingSession)) {
-      request.pendingRemoteStop = {
-        resumedAt: request.remoteResumedAt ?? 0,
-        turnEndedAt: this.knownTurnEnd(request),
-      }
+      this.remoteReconciler.prepareStop(request, this.knownTurnEnd(request))
     }
     request.waitingTitle = null
     request.escalatedEntryId = null
@@ -15050,7 +15047,14 @@ export class BotManager {
         title: request.summary,
       })
     }
-    if (reason !== 'cleanup' && !unsent && !awaitingSession && !request.pendingRoutineStop && !request.pendingRemoteStop) {
+    if (
+      reason !== 'cleanup' &&
+      !unsent &&
+      !awaitingSession &&
+      !request.pendingRoutineStop &&
+      !request.pendingRemoteStop &&
+      request.status === 'cancelled'
+    ) {
       this.cleanCancelledWork(request)
     }
     if (bot) {
@@ -15453,6 +15457,9 @@ export class BotManager {
     request: BotRequest,
     options: { clearArchived: boolean; byUser?: boolean; resumedAt?: number },
   ): BotRequestReworkSnapshot {
+    if (request.pendingRemoteStop && !options.byUser) {
+      throw new HostError('conflict', tYuyu('botRemoteStopPending'))
+    }
     const token = Symbol('bot-rework-rearm')
     delete request.pendingRemoteStop
     const hadFolderReported = this.folderReported.delete(request.id)
@@ -15786,7 +15793,6 @@ export class BotManager {
       await this.persistRequests()
       options.checkSender?.()
     }
-    if (request.pendingRemoteStop) throw new HostError('conflict', tYuyu('botRemoteStopPending'))
     const before = { ...request }
     const snapshot = this.applyReworkRearm(request, { clearArchived: false })
     const rearm = this.reworkRearmTokens.get(request)!
@@ -16128,7 +16134,7 @@ export class BotManager {
 
       const wasActive = !BOT_TERMINAL_STATUSES.has(req.status)
       if (wasActive && req.targetHostId) await this.cancelWork(req, 'cleanup')
-      if (req.pendingRemoteStop) {
+      if (req.pendingRemoteStop || (wasActive && req.targetHostId && req.status !== 'cancelled')) {
         updated.push(this.exposeRequest(req))
         continue
       }
@@ -18345,7 +18351,11 @@ export class BotManager {
       let adopted = false
       if (!request && event.botRequestId) {
         const candidate = this.requests.get(event.botRequestId)
-        if (candidate?.pendingRemoteStop && candidate.targetHostId === event.hostId && candidate.botId === event.botId) {
+        if (
+          candidate?.pendingRemoteStop &&
+          candidate.targetHostId === event.hostId &&
+          candidate.botId === event.botId
+        ) {
           return this.remoteReconciler.stopCreated(candidate, event.sessionId)
         }
         if (
@@ -18379,7 +18389,10 @@ export class BotManager {
           }
         }
       }
-      if (!request || this.remoteRetries.ignore(request, event)) return
+      if (!request) return
+      if (this.remoteRetries.ignore(request, event)) {
+        return this.remoteReconciler.noteTakeover(request, event.resumedAt)
+      }
       const resumedAt = event.resumedAt ?? request.remoteResumedAt
       const confirming = this.remoteRetries.confirmUpdate(request, event)
       if (confirming && !(await confirming)) return

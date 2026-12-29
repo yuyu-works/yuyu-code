@@ -484,6 +484,20 @@ export class RemoteWorkReconciler {
         }
   }
 
+  prepareStop(request: BotRequest, turnEndedAt: number | null): void {
+    request.pendingRemoteStop ??= { resumedAt: request.remoteResumedAt ?? 0, turnEndedAt }
+  }
+
+  /** A superseded request cannot restart, but a new turn must invalidate a pending stop. */
+  async noteTakeover(request: BotRequest, resumedAt?: number): Promise<void> {
+    const entry = request.pendingRemoteStop
+    if (!entry || !resumedAt || resumedAt <= entry.resumedAt) return
+    delete request.pendingRemoteStop
+    clearTimeout(this.stopTimers.get(request))
+    this.stopTimers.delete(request)
+    await this.host.remoteStopResolved(request, false)
+  }
+
   /** A dispatch can report its session after cancellation, even after the bridge timed out. */
   async stopCreated(request: BotRequest, sessionId?: string): Promise<void> {
     if (!request.pendingRemoteStop || request.sessionId || this.host.disposed()) return
