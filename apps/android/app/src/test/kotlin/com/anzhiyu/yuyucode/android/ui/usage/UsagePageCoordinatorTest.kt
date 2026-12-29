@@ -240,7 +240,8 @@ class UsagePageCoordinatorTest {
             blockSummary = true
             coordinator.load(listOf(host), UsageRange.Days(90), UsageScope.COMPUTER, todayMs)
             assertTrue(coordinator.state.value.loading)
-            assertNull(coordinator.state.value.pageSnapshot)
+            assertEquals(UsageRange.Days(30), coordinator.state.value.snapshotKey?.range)
+            assertEquals(2_540_000_000L, coordinator.tokens())
             assertNull(coordinator.state.value.loadError)
 
             gate.complete(Unit)
@@ -638,6 +639,96 @@ class UsagePageCoordinatorTest {
         state.value.pageSnapshot?.run { calendar.figures(dayTotals(null), range).tokens }
 
     @Test
+    fun `switching from seven to thirty days shows the previous week only until A answers`() = runTest {
+        val week = UsageRange.Days(7)
+        val month = UsageRange.Days(30)
+        val cache = UsageSessionCacheStore()
+        val page = UsagePageCoordinator(backgroundScope, calendar, cache)
+        val a = CompletableDeferred<Long>()
+        val b = CompletableDeferred<Long>()
+        val hosts = listOf("a" to a, "b" to b).map { (id, next) ->
+            UsageHostTarget(id, true, FakeUsageApi({ starts, from, to, _, _ ->
+                val tokens = if (calendar.days(from, to) == 7) (if (id == "a") 32L else 8L) else next.await()
+                summaryForRange(starts, from, to, tokens)
+            }))
+        }
+        val key = UsageLoadKey(listOf("a", "b"), month, UsageScope.COMPUTER, todayMs)
+        page.load(hosts, week, key.scope, todayMs)
+        testScheduler.runCurrent()
+        val previous = requireNotNull(page.state.value.pageSnapshot)
+        assertEquals(40L, page.tokens())
+        page.cancel() // The screen disposes the previous range's resume effect.
+        page.load(hosts, month, key.scope, todayMs)
+        testScheduler.runCurrent()
+        val pending = page.state.value
+        assertTrue(pending.loading)
+        assertTrue(pending.pageSnapshot === previous)
+        assertEquals(key.copy(range = week), pending.snapshotKey)
+        assertFalse(pending.snapshotMatches(key))
+        assertTrue(pending.canKeepPrevious(key, null))
+        assertNull(cache.matchingPage("a", key))
+        a.complete(120L)
+        testScheduler.runCurrent()
+        assertTrue(page.state.value.snapshotMatches(key))
+        assertFalse(page.state.value.canKeepPrevious(key, null))
+        assertEquals(120L, page.tokens())
+        assertEquals(setOf("b"), page.state.value.readingHosts)
+        b.complete(80L)
+        testScheduler.runCurrent()
+        assertEquals(200L, page.tokens())
+        page.load(hosts, week, key.scope, todayMs)
+        assertTrue(page.state.value.snapshotMatches(key.copy(range = week)))
+        assertEquals(40L, page.tokens())
+    }
+
+    @Test
+    fun `the old range disappears when both computers fail even if the first fails early`() = runTest {
+        val page = UsagePageCoordinator(backgroundScope, calendar)
+        val gates = listOf(CompletableDeferred<Unit>(), CompletableDeferred<Unit>())
+        val hosts = gates.mapIndexed { index, gate ->
+            UsageHostTarget("host-$index", true, FakeUsageApi({ starts, from, to, _, _ ->
+                if (calendar.days(from, to) == 30) {
+                    gate.await()
+                    throw HostRpcException("internal", "busy")
+                }
+                summaryForRange(starts, from, to, 20)
+            }))
+        }
+        page.load(hosts, UsageRange.Days(7), UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        page.load(hosts, UsageRange.Days(30), UsageScope.COMPUTER, todayMs)
+        gates[0].complete(Unit)
+        testScheduler.runCurrent()
+        assertEquals(40L, page.tokens())
+        gates[1].complete(Unit)
+        testScheduler.runCurrent()
+        assertFalse(page.state.value.loading)
+        assertNull(page.state.value.pageSnapshot)
+        assertNull(page.state.value.snapshotKey)
+        assertEquals("busy", page.state.value.loadError)
+    }
+
+    @Test
+    fun `a source switch retains the previous scope but a new computer or day does not`() = runTest {
+        val page = UsagePageCoordinator(backgroundScope, calendar)
+        val week = UsageRange.Days(7)
+        val a = UsageHostTarget("a", true, FakeUsageApi({ starts, from, to, _, _ ->
+            summaryForRange(starts, from, to, 32)
+        }))
+        page.load(listOf(a), week, UsageScope.COMPUTER, todayMs)
+        testScheduler.runCurrent()
+        page.load(listOf(a), week, UsageScope.KETTU, todayMs)
+        assertEquals(32L, page.tokens())
+        assertEquals(UsageScope.COMPUTER, page.state.value.snapshotKey?.scope)
+        page.load(listOf(a.copy(id = "b")), week, UsageScope.COMPUTER, todayMs)
+        assertNull(page.state.value.pageSnapshot)
+        testScheduler.runCurrent()
+        assertEquals(32L, page.tokens())
+        page.load(listOf(a.copy(id = "b")), UsageRange.Days(30), UsageScope.COMPUTER, calendar.addDays(1, todayMs))
+        assertNull(page.state.value.pageSnapshot)
+    }
+
+    @Test
     fun `manual refresh keeps both slots while pending and drops a failed peer also after reopening`() = runTest {
         val cache = UsageSessionCacheStore()
         val releaseA = CompletableDeferred<Unit>()
@@ -758,6 +849,44 @@ class UsagePageCoordinatorTest {
             disk.device.close()
             disk.root.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `clearing records before a range switch cannot leave the previous page visible`() = withUsageDisk {
+        val a = UsageHostTarget("a", true, FakeUsageApi({ starts, from, to, _, _ ->
+            summaryForRange(starts, from, to, 32)
+        }))
+        page.load(listOf(a), week, UsageScope.COMPUTER, todayMs)
+        settle()
+        assertEquals(32L, page.tokens())
+        page.cancel()
+        device.clearUsage("a")
+        val cleared = cache.withoutHost("a", device.usageFiles("owner"))
+        val next = UsagePageCoordinator(scope, calendar, cleared)
+        next.load(listOf(a), UsageRange.Days(30), UsageScope.COMPUTER, todayMs)
+        assertTrue(next.state.value.loading)
+        assertNull(next.state.value.pageSnapshot)
+        assertNull(next.state.value.snapshotKey)
+        next.cancel()
+    }
+
+    @Test
+    fun `a retained anonymous page disappears when an agent is selected`() = withUsageDisk {
+        save("a", 32)
+        val gate = CompletableDeferred<Unit>()
+        val a = UsageHostTarget("a", true, FakeUsageApi({ starts, from, to, _, _ ->
+            gate.await()
+            summaryForRange(starts, from, to, 40)
+        }))
+        page.load(listOf(a), week, UsageScope.COMPUTER, todayMs)
+        settle()
+        page.load(listOf(a), UsageRange.Days(30), UsageScope.COMPUTER, todayMs)
+        settle()
+        assertEquals(32L, page.tokens())
+        assertTrue(page.state.value.includesDisk)
+        page.selectAgent("claude-code")
+        assertNull(page.state.value.pageSnapshot)
+        assertTrue(page.state.value.loading)
     }
 
     @Test

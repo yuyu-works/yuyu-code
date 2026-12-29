@@ -326,6 +326,13 @@ internal data class UsagePageUiState(
     /** True when [pageSnapshot] belongs to [targetKey] rather than an earlier range, scope, or host set. */
     fun snapshotMatches(targetKey: UsageLoadKey): Boolean =
         pageSnapshot != null && snapshotKey == targetKey
+
+    /** A different range or source can stay on screen only within this account's coordinator. */
+    fun canKeepPrevious(target: UsageLoadKey, agent: String?): Boolean {
+        val shown = snapshotKey ?: return false
+        return shown != target && shown.hostIds == target.hostIds && shown.todayMs == target.todayMs &&
+            pageSnapshot?.todayMs == target.todayMs && (!includesDisk || agent == null)
+    }
 }
 
 private data class HostSummaryFetchResult(
@@ -546,17 +553,23 @@ internal class UsagePageCoordinator(
 
         // All mutations and publication are protected by stateLock.
         fun publish() {
+            if (batch !== this) return
             val inputs = key.hostIds.filter(::visible).mapNotNull { pages[it] }
             val merged = mergeUsagePageSnapshots(inputs, calendar, targetRange = target)
+            // Keep the old key and figures together for display only. Never seed a host slot
+            // with them, even when switching again before the first reply.
+            val previous = _state.value.takeIf {
+                merged == null && reading.isNotEmpty() && it.canKeepPrevious(key, agent)
+            }
             _state.value = UsagePageUiState(
-                pageSnapshot = merged,
-                snapshotKey = if (merged != null) key else null,
+                pageSnapshot = merged ?: previous?.pageSnapshot,
+                snapshotKey = if (merged != null) key else previous?.snapshotKey,
                 statuses = cache.statusesForHosts(key.hostIds),
                 todayByHost = todayTotals(),
                 readingHosts = reading.filterTo(mutableSetOf()) { reads[it]?.accepted != true },
                 hostErrors = errors.toMap(),
                 cachedAt = cachedAt.filterKeys(::visible),
-                includesDisk = disk.any(::visible),
+                includesDisk = previous?.includesDisk ?: disk.any(::visible),
                 loading = reading.isNotEmpty(),
                 loadError = errors.values.firstOrNull(),
                 effectiveRangeOverride = rangeOverride,

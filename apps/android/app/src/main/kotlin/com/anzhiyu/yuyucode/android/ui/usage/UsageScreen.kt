@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -318,7 +319,7 @@ fun UsageTabScreen(
 
     val pinnedAgent = accountAgentId.takeIf { subscriptionPlansEnabled }
     var selectedAgentFilter by remember(usageCache, pinnedAgent) { mutableStateOf(pinnedAgent ?: usageCache.keptAgent) }
-    var usageScope by remember(usageCache) { mutableStateOf(usageCache.keptScope) }
+    var selectedScope by remember(usageCache) { mutableStateOf(usageCache.keptScope) }
     var usageRange by remember(usageCache) { mutableStateOf(usageCache.keptRange) }
     var metric by remember(usageCache) { mutableStateOf(usageCache.keptMetric) }
 
@@ -326,7 +327,7 @@ fun UsageTabScreen(
     SideEffect {
         usageCache.keptRange = usageRange
         if (pinnedAgent == null) usageCache.keptAgent = selectedAgentFilter
-        usageCache.keptScope = usageScope
+        usageCache.keptScope = selectedScope
         usageCache.keptMetric = metric
     }
 
@@ -358,7 +359,6 @@ fun UsageTabScreen(
     var hiddenAgents by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedTrendIndex by remember { mutableStateOf<Int?>(null) }
     var selectedHour by remember { mutableStateOf<Int?>(null) }
-    var selectedHeatDay by remember { mutableStateOf<DayTotal?>(null) }
     var expandModels by remember { mutableStateOf(false) }
     var expandProjects by remember { mutableStateOf(false) }
 
@@ -367,16 +367,20 @@ fun UsageTabScreen(
     var showFilterSheet by remember { mutableStateOf(false) }
     var activeResetCard by remember { mutableStateOf<PlanCardItem?>(null) }
 
-    // Live clock ticking every 60s for countdowns and day rollover
+    // Refresh countdowns every minute, but expire yesterday's figures at local midnight.
     var nowMs by remember { mutableStateOf(System.currentTimeMillis().toDouble()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(cal) {
         while (true) {
-            delay(60_000L)
+            val untilMidnight = cal.addDays(1, nowMs) - System.currentTimeMillis()
+            delay(untilMidnight.toLong().coerceIn(1L, 60_000L))
             nowMs = System.currentTimeMillis().toDouble()
         }
     }
 
     val todayMs = remember(cal, nowMs) { cal.day(nowMs) }
+    var selectedHeatDay by remember(coordinator, targetHosts, usageRange, selectedScope, selectedAgentFilter, todayMs) {
+        mutableStateOf<DayTotal?>(null)
+    }
 
     // Observe each target host's state stream for live plan limits and connectivity changes
     val hostStatesKey = targetHosts.map { host ->
@@ -409,7 +413,7 @@ fun UsageTabScreen(
 
     // Fetch online hosts with generation tracking, bounded timeouts, and offline fallback
     val onlineKey = targetHosts.joinToString(",") { "${it.id}:${it.isOnline}" }
-    LifecycleResumeEffect(coordinator, targetHosts, onlineKey, usageRange, usageScope, todayMs, reloadNonce) {
+    LifecycleResumeEffect(coordinator, targetHosts, onlineKey, usageRange, selectedScope, todayMs, reloadNonce) {
         selectedTrendIndex = null
         selectedHour = null
         val currentZone = ZoneId.systemDefault()
@@ -420,20 +424,25 @@ fun UsageTabScreen(
         } else coordinator.load(
             hosts = targetHosts.map { it.toUsageHostTarget() },
             range = usageRange,
-            usageScope = usageScope,
+            usageScope = selectedScope,
             todayMs = todayMs,
             agent = selectedAgentFilter,
         )
         onPauseOrDispose { coordinator.cancel() }
     }
 
-    // Derived chart data computed strictly from the atomic pageSnapshot
-    val activeSnapshot = pageState.pageSnapshot?.takeIf {
-        val key = pageState.snapshotKey
-        key != null && key.todayMs == todayMs && key.scope == usageScope && key.hostIds == targetHosts.map { it.id } &&
-            (key.range == usageRange || key.range == pageState.effectiveRangeOverride) &&
-            (!pageState.includesDisk || selectedAgentFilter == null)
+    // A selection can change one composition before the new load starts. Keep the old
+    // charts in their own range and scope, but let the picker follow the selection.
+    val offlineRange = pageState.effectiveRangeOverride?.takeIf { !anyOnline && usageRange == UsageRange.Days(1) }
+    val targetKey = UsageLoadKey(targetHosts.map { it.id }, offlineRange ?: usageRange, selectedScope, todayMs)
+    val currentSnapshot = pageState.pageSnapshot?.takeIf {
+        pageState.snapshotMatches(targetKey) && (!pageState.includesDisk || selectedAgentFilter == null)
     }
+    val behind = anyOnline && pageState.canKeepPrevious(targetKey, selectedAgentFilter)
+    val activeSnapshot = if (behind) pageState.pageSnapshot else currentSnapshot
+    val usageScope = pageState.snapshotKey?.scope ?: selectedScope
+    val figuresModifier = if (behind) Modifier.alpha(0.5f) else Modifier
+    val cardModifier = figuresModifier.padding(horizontal = 16.dp)
     val allSummary = activeSnapshot?.summary ?: UsageSummary()
     var chosenCurrency by remember { mutableStateOf<String?>(null) }
     val currencies = remember(allSummary, selectedAgentFilter) {
@@ -527,13 +536,13 @@ fun UsageTabScreen(
     val busiestWeekday = remember(heatDayTotals, heatRange, metric, usageScope) {
         cal.busiestWeekday(heatDayTotals, heatRange, metric, usageScope)
     }
-    val usedDaysSet = remember(activeSnapshot, pinnedAgent) {
-        activeSnapshot?.dayTotals(pinnedAgent)?.filter { it.total > 0L }?.map { it.day }?.toSet().orEmpty()
+    val usedDaysSet = remember(currentSnapshot, pinnedAgent) {
+        currentSnapshot?.dayTotals(pinnedAgent)?.filter { it.total > 0L }?.map { it.day }?.toSet().orEmpty()
     }
 
     val fromComputer = statuses.any { it.fromComputer }
     val activeFilterCount = (if (selectedAgentFilter != null) 1 else 0) +
-        (if (usageScope == UsageScope.KETTU && fromComputer) 1 else 0) +
+        (if (selectedScope == UsageScope.KETTU && fromComputer) 1 else 0) +
         (if (metric != UsageMetric.TOKENS) 1 else 0) +
         (if (hostIdFilter == null && effectiveHostId != null) 1 else 0)
 
@@ -610,7 +619,7 @@ fun UsageTabScreen(
         hosts = targetHosts,
         effectiveHostId = effectiveHostId,
         agentName = selectedAgentFilter?.let { agentNameMap[it] ?: it },
-        scope = usageScope,
+        scope = selectedScope,
         isZh = isZh,
     )
 
@@ -846,6 +855,8 @@ fun UsageTabScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 val filterLine = remember(
+                                    behind,
+                                    selectedScope,
                                     selectedAgentFilter,
                                     agentNameMap,
                                     usageScope,
@@ -855,20 +866,19 @@ fun UsageTabScreen(
                                     activeDayRange,
                                     isZh,
                                 ) {
+                                    val source = if (usageScope == UsageScope.COMPUTER) {
+                                        YuyuStrings.t("This computer")
+                                    } else YuyuStrings.t("Only Kettu")
+                                    if (behind) {
+                                        val dates = formatDayRangeLabel(activeDayRange, isZh)
+                                        return@remember if (selectedScope == usageScope) dates else "$dates · $source"
+                                    }
                                     val parts = mutableListOf<String>()
                                     parts.add(
                                         selectedAgentFilter?.let { agentNameMap[it] ?: it }
                                             ?: YuyuStrings.t("All agents"),
                                     )
-                                    if (fromComputer) {
-                                        parts.add(
-                                            if (usageScope == UsageScope.COMPUTER) {
-                                                YuyuStrings.t("This computer")
-                                            } else {
-                                                YuyuStrings.t("Only Kettu")
-                                            },
-                                        )
-                                    }
+                                    if (fromComputer) parts.add(source)
                                     parts.add(formatUsageMetricName(metric, usageScope))
                                     if (usageRange !in UsageRange.segments) {
                                         parts.add(formatDayRangeLabel(activeDayRange, isZh))
@@ -879,7 +889,7 @@ fun UsageTabScreen(
                                     text = filterLine,
                                     style = YuyuType.facts.tabular,
                                     color = colors.ink3,
-                                    maxLines = usageLineLimit,
+                                    maxLines = if (behind) Int.MAX_VALUE else usageLineLimit,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -895,7 +905,9 @@ fun UsageTabScreen(
                                         style = YuyuType.facts.tabular,
                                         color = colors.ink3,
                                     )
-                                } else if (loading || (selectedAgentFilter != null && activeSnapshot == null)) {
+                                } else if (behind || loading ||
+                                    (selectedAgentFilter != null && activeSnapshot == null && loadError == null)
+                                ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -926,7 +938,7 @@ fun UsageTabScreen(
                 }
 
                 // Error banner
-                if (loadError != null) {
+                if (loadError != null && !behind) {
                     item(key = "usage_error") {
                         YuyuCard(
                             modifier = Modifier
@@ -965,14 +977,14 @@ fun UsageTabScreen(
                             figures = overviewFigures,
                             scope = usageScope,
                             isZh = isZh,
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                            modifier = cardModifier,
                         )
                     }
 
                     // 4. Interactive stacked trend chart
                     item(key = "trend_chart") {
                         if (isOneDay && hourlyTotals == null) {
-                            Text(YuyuStrings.t("Loading…"), Modifier.padding(horizontal = 20.dp),
+                            Text(YuyuStrings.t("Loading…"), figuresModifier.padding(horizontal = 20.dp),
                                 style = YuyuType.facts, color = colors.ink3)
                             return@item
                         }
@@ -992,10 +1004,10 @@ fun UsageTabScreen(
                             onSelectCurrency = { chosenCurrency = it },
                             scope = usageScope,
                             selectedIndex = selectedTrendIndex,
-                            onSelectIndex = { selectedTrendIndex = it },
+                            onSelectIndex = { if (!behind) selectedTrendIndex = it },
                             figures = figures,
                             isZh = isZh,
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                            modifier = cardModifier,
                         )
                     }
 
@@ -1010,7 +1022,7 @@ fun UsageTabScreen(
                                 scope = usageScope,
                                 hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
                                 isZh = isZh,
-                                modifier = Modifier.padding(horizontal = 16.dp),
+                                modifier = cardModifier,
                             )
                         }
                     }
@@ -1029,7 +1041,7 @@ fun UsageTabScreen(
                                 hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
                                 isZh = isZh,
                                 emptyName = YuyuStrings.t("Unknown model"),
-                                modifier = Modifier.padding(horizontal = 16.dp),
+                                modifier = cardModifier,
                             )
                         }
                     }
@@ -1048,7 +1060,7 @@ fun UsageTabScreen(
                                 hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
                                 isZh = isZh,
                                 emptyName = YuyuStrings.t("No project"),
-                                modifier = Modifier.padding(horizontal = 16.dp),
+                                modifier = cardModifier,
                             )
                         }
                     }
@@ -1059,13 +1071,13 @@ fun UsageTabScreen(
                             values = hourValues,
                             busiest = busiestHours,
                             selectedHour = selectedHour,
-                            onSelectHour = { selectedHour = it },
+                            onSelectHour = { if (!behind) selectedHour = it },
                             metric = metric,
                             currency = currency,
                             scope = usageScope,
                             hasUsageTokens = figures.tokens > 0L,
                             isZh = isZh,
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                            modifier = cardModifier,
                         )
                     }
 
@@ -1077,13 +1089,13 @@ fun UsageTabScreen(
                             streaks = streaks,
                             busiestWeekday = busiestWeekday,
                             selectedDay = selectedHeatDay,
-                            onSelectDay = { selectedHeatDay = it },
+                            onSelectDay = { if (!behind) selectedHeatDay = it },
                             agentNameMap = agentNameMap,
                             metric = metric,
                             currency = currency,
                             scope = usageScope,
                             isZh = isZh,
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                            modifier = cardModifier,
                         )
                     }
 
@@ -1102,7 +1114,7 @@ fun UsageTabScreen(
                                 text = note,
                                 style = YuyuType.tag,
                                 color = colors.ink3,
-                                modifier = Modifier
+                                modifier = figuresModifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 20.dp),
                             )
@@ -1118,9 +1130,9 @@ fun UsageTabScreen(
         CustomDateRangeSheet(
             cal = cal,
             todayMs = todayMs,
-            currentRange = activeDayRange,
+            currentRange = currentSnapshot?.range ?: cal.range(usageRange, todayMs, null),
             activeUsageRange = usageRange,
-            firstUsageMs = summary.first,
+            firstUsageMs = currentSnapshot?.summary?.first,
             usedDays = usedDaysSet,
             isZh = isZh,
             onApply = { chosen ->
@@ -1145,8 +1157,8 @@ fun UsageTabScreen(
             agentNameMap = agentNameMap,
             selectedAgentId = selectedAgentFilter,
             onSelectAgent = { selectedAgentFilter = it },
-            scope = usageScope,
-            onSelectScope = { usageScope = it },
+            scope = selectedScope,
+            onSelectScope = { selectedScope = it },
             metric = metric,
             onSelectMetric = { metric = it },
             isZh = isZh,
