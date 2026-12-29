@@ -1179,12 +1179,13 @@ describe('IslandBridge snapshot integration across platforms', () => {
     expect(bridge.showing()).toBe(false)
     expect(closedConnections).toBe(0)
 
+    const schedule = vi.spyOn(writer, 'schedule')
     clock += 5_000
     localEventListener!({
       type: 'session.summary',
       summary: { ...session, status: 'ready', attention: 'unread' },
     })
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(schedule).toHaveBeenCalledTimes(1)
     await writer.flush()
 
     const afterHelperOff = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
@@ -1196,13 +1197,14 @@ describe('IslandBridge snapshot integration across platforms', () => {
     bridge.settingsChanged()
     expect(closedConnections).toBe(1)
 
+    schedule.mockClear()
     clock += 5_000
     localEventListener!({
       type: 'session.summary',
       summary: { ...session, status: 'running', attention: 'none' },
     })
-    await new Promise((resolve) => setTimeout(resolve, 30))
     await writer.flush()
+    expect(schedule).not.toHaveBeenCalled()
 
     const afterSnapshotOff = JSON.parse(readFileSync(snapshotFile, 'utf8')) as IslandSnapshot
     expect(afterSnapshotOff.summary).toEqual({ running: 0, waiting: 0, unread: 1 })

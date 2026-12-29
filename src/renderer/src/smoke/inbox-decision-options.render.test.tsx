@@ -523,7 +523,8 @@ describe('Inbox request bar answers', () => {
       useSessionsStore.setState({ byId: { waiting: summary } })
     }
     updateSummary(entries)
-    const request = vi.fn((method: string, _params: unknown) => {
+    type HostRequest = (method: string, params: unknown) => Promise<unknown>
+    const request = vi.fn<HostRequest>((method) => {
       if (method === 'sessions.requests') {
         return Promise.resolve({ entries: hostEntries, askedAt: {}, suggestions: [] })
       }

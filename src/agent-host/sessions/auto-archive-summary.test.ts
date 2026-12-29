@@ -58,12 +58,6 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })))
 })
 
-async function flushMicrotasks(): Promise<void> {
-  for (let i = 0; i < 8; i++) {
-    await new Promise((resolve) => setTimeout(resolve, 10))
-  }
-}
-
 async function createAutoArchiveHarness(options?: {
   dir?: string
   autoArchiveFinishedSessions?: boolean
@@ -344,7 +338,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
       [{ type: 'text', text: 'Fix login flicker and archive when done.' }],
       'win-1',
     )
-    await flushMicrotasks()
+    await vi.waitFor(() => expect(fx.promptCalls).toHaveLength(1))
 
     // Agent calls archive_session with 3-part summary while turn is still running.
     const toolRes = await fx.tools.call({ sessionId, project: fx.repoDir }, 'archive_session', {
@@ -362,7 +356,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     // Turn ends cleanly -> session archives, autoArchived is set, Inbox item stays open with sessionArchived=true.
     turnGate.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
     await promptRun
-    await flushMicrotasks()
+    await vi.waitFor(() => expect(fx.inboxStore.get(itemId)?.sessionArchived).toBe(true))
 
     const afterArchive = fx.sessions.summary(sessionId)
     expect(afterArchive.archivedAt).not.toBeNull()
@@ -384,7 +378,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
       { id: itemId, answer: { text: 'Fix hero image jitter too' } },
       'win-1',
     )
-    await flushMicrotasks()
+    await vi.waitFor(() => expect(fx.promptCalls).toHaveLength(2))
     expect(queued.mock.calls[0]?.[5]).toMatchObject({
       source: 'answer',
       madeAt: inboxItem.createdAt,
@@ -420,7 +414,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
       [{ type: 'text', text: 'Do task and archive when done.' }],
       'win-1',
     )
-    await flushMicrotasks()
+    await vi.waitFor(() => expect(fx.promptCalls).toHaveLength(1))
 
     const toolRes = await fx.tools.call(
       { sessionId: created.id, project: fx.repoDir },
@@ -439,7 +433,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     // Turn 1 ends -> MUST NOT archive; queued follow-up runs; summary stays without sessionArchived.
     turnGate.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
     await promptRun
-    await flushMicrotasks()
+    await vi.waitFor(() => expect(fx.promptCalls).toHaveLength(2))
 
     expect(fx.sessions.summary(created.id).archivedAt).toBeNull()
     expect(fx.sessions.summary(created.id).autoArchived).toBeNull()
@@ -469,7 +463,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
       [{ type: 'text', text: 'Do task and archive when done.' }],
       'win-1',
     )
-    await flushMicrotasks()
+    await vi.waitFor(() => expect(fx.promptCalls).toHaveLength(1))
     const toolRes = await fx.tools.call(
       { sessionId: created.id, project: fx.repoDir },
       'archive_session',
@@ -485,7 +479,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
 
     turnGate.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
     await promptRun
-    await flushMicrotasks()
+    await vi.waitFor(() => expect(fx.promptCalls).toHaveLength(2))
 
     expect(fx.sessions.summary(created.id).archivedAt).toBeNull()
     expect(fx.promptCalls).toHaveLength(2)
@@ -507,7 +501,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     void fx1.sessions
       .prompt(created.id, [{ type: 'text', text: 'Work and archive.' }], 'win-1')
       .catch(() => {})
-    await flushMicrotasks()
+    await vi.waitFor(() => expect(fx1.promptCalls).toHaveLength(1))
 
     const toolRes = await fx1.tools.call(
       { sessionId: created.id, project: fx1.repoDir },
@@ -615,7 +609,9 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     await fx.sessions.sendWithOptionalUnarchive(created.id, true, () =>
       fx.sessions.queue(created.id, [{ type: 'text', text: 'Continue work' }], 'win-1'),
     )
-    await flushMicrotasks()
+    await vi.waitFor(() => {
+      expect(fx.promptCalls.some((call) => call.text === 'Continue work')).toBe(true)
+    })
     expect(fx.sessions.summary(created.id).archivedAt).toBeNull()
     expect(fx.sessions.summary(created.id).autoArchived).toBeNull()
     expect(fx.inboxStore.get(item.id)?.sessionArchived).toBeUndefined()
@@ -640,7 +636,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
       [{ type: 'text', text: 'Fix login flicker.' }],
       'win-1',
     )
-    await flushMicrotasks()
+    await vi.waitFor(() => expect(fx.promptCalls).toHaveLength(1))
 
     // User queues and steers mid-turn ("archive when done") BEFORE agent calls archive_session.
     const queued = await fx.sessions.queue(
@@ -661,7 +657,9 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
 
     turnGate.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
     await promptRun
-    await flushMicrotasks()
+    await vi.waitFor(() => {
+      expect(fx.attentionEvents.some((event) => event.kind === 'turn-ended')).toBe(true)
+    })
 
     expect(fx.sessions.summary(created.id).archivedAt).not.toBeNull()
     expect(fx.inboxStore.get(itemId)?.sessionArchived).toBe(true)
@@ -721,7 +719,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
       [{ type: 'text', text: 'Initial task.' }],
       'win-1',
     )
-    await flushMicrotasks()
+    await vi.waitFor(() => expect(fx.promptCalls).toHaveLength(1))
 
     // User queues a follow-up BEFORE agent calls archive_session -> remains in queue!
     await fx.sessions.queue(
@@ -738,7 +736,9 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
 
     turnGate.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
     await promptRun
-    await flushMicrotasks()
+    await vi.waitFor(() => {
+      expect(fx.attentionEvents.some((event) => event.kind === 'turn-ended')).toBe(true)
+    })
 
     // Queued message prevented archiving; first turn emitted a normal turn-ended notice without inboxItemId.
     expect(fx.sessions.summary(created.id).archivedAt).toBeNull()
@@ -768,7 +768,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
       [{ type: 'text', text: 'Do task and archive.' }],
       'win-1',
     )
-    await flushMicrotasks()
+    await vi.waitFor(() => expect(fx.promptCalls).toHaveLength(1))
 
     await fx.tools.call({ sessionId: created.id, project: fx.repoDir }, 'archive_session', {
       summary: SAMPLE_SUMMARY,
@@ -777,7 +777,9 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
 
     turnGate.resolve({ stopReason: 'end_turn', tokens: null, models: [] })
     await promptRun
-    await flushMicrotasks()
+    await vi.waitFor(() => {
+      expect(fx.attentionEvents.some((event) => event.kind === 'turn-ended')).toBe(true)
+    })
     spy.mockRestore()
 
     expect(fx.sessions.summary(created.id).archivedAt).toBeNull()

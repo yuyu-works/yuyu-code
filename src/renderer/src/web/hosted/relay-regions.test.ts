@@ -815,6 +815,8 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
   )
 
   it('deduplicates concurrent token() exchanges and honors 429 retryAfter backoff', async () => {
+    const exchangeStarted = Promise.withResolvers<void>()
+    const releaseExchange = Promise.withResolvers<void>()
     let exchangeCalls = 0
     let respond429 = false
     vi.stubGlobal(
@@ -843,7 +845,8 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
               },
             )
           }
-          await new Promise((r) => setTimeout(r, 10))
+          exchangeStarted.resolve()
+          await releaseExchange.promise
           return new Response(
             JSON.stringify({
               token: 'relay-dedup',
@@ -858,7 +861,10 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     )
 
     const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
-    const [t1, t2, t3] = await Promise.all([relay.token(), relay.token(), relay.token()])
+    const tokens = Promise.all([relay.token(), relay.token(), relay.token()])
+    await exchangeStarted.promise
+    releaseExchange.resolve()
+    const [t1, t2, t3] = await tokens
     expect([t1, t2, t3]).toEqual(['relay-dedup', 'relay-dedup', 'relay-dedup'])
     expect(exchangeCalls).toBe(1)
 
