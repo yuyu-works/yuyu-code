@@ -9,7 +9,7 @@ import { currentCryptoPrimitives } from '../crypto/Primitives';
 import type { Ed25519KeyPair } from '../crypto/Primitives';
 import { SESSION_PROOF_HEADER, sessionKeyHash, signSessionProof } from '../crypto/SessionProof';
 import type { RelayGroup } from './ProtocolTypes';
-import { effectiveRelayGroups, parseRelayGroups, relayTokenGroups, relayTokenNode } from './Relay';
+import { effectiveRelayGroups, parseRelayGroups, relayTokenGroups, relayTokenMatchesAccount, relayTokenNode } from './Relay';
 import type { RenewalView, SessionRenewal, SessionVault } from './SessionRenewal';
 import {
   YUYU_ACCOUNT_CLIENT_ID,
@@ -2081,11 +2081,13 @@ export class AccountSession {
       const now = this.relayNow();
       if (reboot) this.relayReceipt = this.receipt(now);
       if ((raw.token === '' || (nonempty(raw.token) && raw.token.startsWith('kr1.') && raw.token.length <= 4096)) &&
+        relayTokenMatchesAccount(raw.token, this.saved.reading?.account.id) &&
         count(raw.expiresAt) && raw.expiresAt <= issued + MAX_RELAY_LIFETIME_MS && groups !== undefined &&
         groups.length === (raw.relayGroups as RelayGroup[]).length) {
         const nodes = readNodeTokens(raw.nodeTokens, now, saved ? issued : undefined);
         for (const [id, node] of nodes) {
-          if (this.isRelayCredentialRefused(node.token) || relayTokenNode(node.token) !== id || nodeDeadline(node) <= now ||
+          if (this.isRelayCredentialRefused(node.token) || relayTokenNode(node.token, this.saved.reading?.account.id) !== id ||
+            nodeDeadline(node) <= now ||
             node.expiresAtMs > issued + MAX_RELAY_LIFETIME_MS) nodes.delete(id);
         }
         const held: AccountRelayToken = {
@@ -2427,7 +2429,8 @@ export class AccountSession {
           if (expiry <= this.receipt().uptime) this.refusedCredentials.delete(token);
         }
         const previous = this.relay;
-        if (result !== null && mainDeadline(result) > now && !this.isRelayCredentialRefused(result.token)) {
+        if (result !== null && mainDeadline(result) > now && !this.isRelayCredentialRefused(result.token) &&
+          relayTokenMatchesAccount(result.token, this.saved.reading?.account.id)) {
           if (result.nodeTokens === undefined && previous?.nodeTokens) {
             const oldNow = this.relayNow();
             const kept = new Map<string, RelayNodeCredential>();
@@ -2446,7 +2449,9 @@ export class AccountSession {
             if (kept.size > 0) result.nodeTokens = kept;
           }
           result.nodeTokens?.forEach((node: RdCredential, id: string): void => {
-            if (this.isRelayCredentialRefused(node.token)) result.nodeTokens?.delete(id);
+            if (this.isRelayCredentialRefused(node.token) || relayTokenNode(node.token, this.saved.reading?.account.id) !== id) {
+              result.nodeTokens?.delete(id);
+            }
           });
           this.relay = result;
           // Preserve the legacy clock when a transport has neither scoped grants nor an uptime source.

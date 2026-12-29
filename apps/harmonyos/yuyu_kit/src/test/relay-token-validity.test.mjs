@@ -35,7 +35,7 @@ async function signedIn(first) {
     write(value) { this.value = value; },
   };
   const reading = {
-    account: { id: 'account', email: 'test@example.invalid', name: 'Test' },
+    account: { id: '1'.repeat(32), email: 'test@example.invalid', name: 'Test' },
     subscription: { status: 'active' },
   };
   const f = { now: start, exchanges: 0, renew: () => ({ status: 503, body: '{}' }) };

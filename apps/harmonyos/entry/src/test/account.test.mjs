@@ -1855,6 +1855,27 @@ test('a wall clock jump cannot erase a refusal while a replaced credential is in
   assert.ok(f.session.isRelayCredentialRefused(response.token));
 });
 
+test('ordinary grants match the signed-in account while sponsor nodes keep their pseudonyms', async () => {
+  const { f, response, saved } = await withRelay(true);
+  const grant = (prefix, claims) => prefix + '.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.sig';
+  const node = id => ({ ...response.nodeTokens.east, token: grant('kr2', { n: id, a: 'some-other-id' }) });
+  const first = { ...response, token: grant('kr1', { a: reading.account.id }),
+    nodeTokens: { east: node('east'), 's-test': node('s-test') } };
+  f.respond = () => ({ status: 200, body: JSON.stringify(first) });
+  await f.session.renewRelayToken();
+  assert.equal(f.session.nodeToken('east'), null);
+  assert.equal(f.session.nodeToken('s-test'), first.nodeTokens['s-test'].token);
+  f.respond = () => ({ status: 200, body: JSON.stringify({ ...first, token: grant('kr1', { a: 'another' }) }) });
+  await f.session.renewRelayToken();
+  assert.equal(f.session.usableRelayToken?.token, first.token);
+  const raw = JSON.parse(saved.value);
+  raw.nodeTokens.east = node('east');
+  saved.value = JSON.stringify(raw);
+  const session = f.reopen();
+  assert.equal(session.nodeToken('east'), null);
+  assert.equal(session.nodeToken('s-test'), first.nodeTokens['s-test'].token);
+});
+
 test('only a completely empty node table preserves previous grants, with the original deadlines', async () => {
   for (const table of ['empty', 'missing', 'partial', 'malformed', 'refused']) {
     const { f, response } = await withRelay(true);
