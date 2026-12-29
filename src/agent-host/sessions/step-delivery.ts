@@ -96,7 +96,6 @@ export class StepDelivery {
       this.receipt.resolve({ delivered: 'sent' })
       return true
     }
-    if (mode === this.incomparable) return start() ? undefined : false
     return connection.checksStepMode ? { mode, start } : false
   }
 }

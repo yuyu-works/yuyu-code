@@ -359,29 +359,81 @@ describe('remote step ceilings', () => {
     expect(entries.filter((entry) => entry.kind === 'user')).toHaveLength(2)
   })
 
-  it.each(['task', 'workflow'])('applies a downgrade after removing a %s pin', async (scope) => {
-    const h = await setup({})
-    const stepId = 'build'
-    const workflowId = h.workflowId
-    if (scope === 'workflow') {
-      await h.request().request('workflows.pin', { workflowId, stepId, pick: full })
-    }
-    const taskId = await h.start(scope === 'task' ? full : undefined)
+  it.each(['task', 'workflow', 'ignored'])(
+    'applies a downgrade after clearing the pin (%s)',
+    async (scope) => {
+      const h = await setup({})
+      const stepId = 'build'
+      const workflowId = h.workflowId
+      if (scope !== 'task') {
+        await h.request().request('workflows.pin', { workflowId, stepId, pick: full })
+      }
+      const taskId = await h.start(scope === 'task' ? full : undefined)
+      const roundId = await h.asks(taskId)
+      const [first] = await h.sessions()
+      expect(await h.mode(first!.id)).toBe('bypassPermissions')
+      await h.request().request('tasks.update', { taskId, permissionMode: 'ask' })
+      if (scope === 'task') {
+        const pick = { ...full, permissionMode: null }
+        await h.request().request('tasks.pin', { taskId, stepId, pick })
+      } else if (scope === 'ignored') {
+        await h.request().request('tasks.pin', { taskId, stepId, pick: null })
+      } else {
+        await h.request().request('workflows.pin', { workflowId, stepId, pick: null })
+      }
+      await h.request().request('tasks.answer', { taskId, roundId, outcome: 'Again' })
+      await h.asks(taskId, 2)
+      expect(await h.sessions()).toHaveLength(1)
+      expect(await h.mode(first!.id)).toBe('default')
+      expect(await h.prompts()).toHaveLength(2)
+    },
+  )
+
+  it('includes an offline note only once when the receiver confirms a missed send', async () => {
+    const h = await setup({ confirmsMissing: true })
+    const taskId = await h.start()
     const roundId = await h.asks(taskId)
-    const [first] = await h.sessions()
-    expect(await h.mode(first!.id)).toBe('bypassPermissions')
-    await h.request().request('tasks.update', { taskId, permissionMode: 'ask' })
-    if (scope === 'task') {
-      const pick = { ...full, permissionMode: null }
-      await h.request().request('tasks.pin', { taskId, stepId, pick })
-    } else {
-      await h.request().request('workflows.pin', { workflowId, stepId, pick: null })
-    }
+    h.fates.push('dropped')
     await h.request().request('tasks.answer', { taskId, roundId, outcome: 'Again' })
+    await h.waits(taskId)
+    const text = 'Review the upgrade path'
+    await h.request().request('tasks.note', { taskId, text })
+    h.online()
     await h.asks(taskId, 2)
-    expect(await h.sessions()).toHaveLength(1)
-    expect(await h.mode(first!.id)).toBe('default')
-    expect(await h.prompts()).toHaveLength(2)
+    const mentions = (await h.prompts()).filter((prompt) => prompt.includes(text))
+    expect(mentions).toHaveLength(1)
+    expect(h.launches).toHaveLength(3)
+  })
+
+  it('keeps notes written while a replacement receipt is missing across restart', async () => {
+    const h = await setup({ switchAgent: true })
+    const taskId = await h.start()
+    const roundId = await h.asks(taskId)
+    const sessionId = (await h.sessions())[0]!.id
+    await h.there.request('sessions.toolSwitchAgent', {
+      sessionId,
+      agentId: 'codex',
+      mode: 'agent-full-access',
+      text: 'Confirm the handoff',
+    })
+    await h.idleThere()
+    await h.request().request('tasks.update', { taskId, permissionMode: 'ask' })
+    h.fates.push('lost')
+    await h.request().request('tasks.answer', { taskId, roundId, outcome: 'Again' })
+    await h.waits(taskId)
+    expect(h.launches[1]?.kind).toBe('create_session')
+    const text = 'Include the rollback path'
+    await h.request().request('tasks.note', { taskId, text })
+    await h.idleThere()
+    await h.restart()
+    h.online()
+    await h.asks(taskId, 2)
+    const next = (await h.view(taskId)).rounds.findLast((r) => r.stepId === 'build')!
+    expect(next.sessionId).not.toBe(sessionId)
+    expect(h.receipts()).toContainEqual({ sessionId: null, requestId: h.launches[1]!.requestId })
+    expect(h.launches.filter((call) => call.kind === 'create_session')).toHaveLength(2)
+    expect(h.launches[2]).toMatchObject({ kind: 'send_session', sessionId: next.sessionId })
+    expect((await h.prompts()).filter((prompt) => prompt.includes(text))).toHaveLength(1)
   })
 
   it('checks again after the receiving user widens the mode just before delivery', async () => {
@@ -608,19 +660,44 @@ describe('a step on a paired computer whose start got no answer (#10431)', () =>
       await h.waits(taskId)
       await h.idleThere()
       const requestId = h.launches[1]!.requestId
-      await h
-        .request()
-        .request('tasks.pin', {
-          taskId,
-          stepId: 'build',
-          pick: { agentId: 'claude-code', model: null, effort: null, permissionMode: 'ask' },
-        })
+      await h.request().request('tasks.pin', {
+        taskId,
+        stepId: 'build',
+        pick: { agentId: 'claude-code', model: null, effort: null, permissionMode: 'ask' },
+      })
       h.online()
       await h.asks(taskId, 2)
       expect(h.receipts()).toContainEqual({ sessionId: (await h.sessions())[0]!.id, requestId })
       expect(await h.prompts()).toHaveLength(2)
     },
   )
+
+  it('recovers on the original computer after a local repin and a restart', async () => {
+    const h = await setup({})
+    const taskId = await h.start()
+    const roundId = await h.asks(taskId)
+    const sessionId = (await h.sessions())[0]!.id
+    h.fates.push('lost')
+    await h.request().request('tasks.answer', { taskId, roundId, outcome: 'Again' })
+    await h.waits(taskId)
+    await h.idleThere()
+    const requestId = h.launches[1]!.requestId
+    await h.request().request('tasks.pin', {
+      taskId,
+      stepId: 'build',
+      pick: { agentId: 'claude-code', model: null, effort: null, host: 'local' },
+    })
+    await h.restart()
+    h.online()
+    await h.asks(taskId, 2)
+    expect(h.receipts()).toContainEqual({ sessionId, requestId })
+    expect((await h.view(taskId)).rounds.filter((r) => r.stepId === 'build').at(-1)).toMatchObject({
+      hostId: THERE,
+      sessionId,
+    })
+    expect(await h.prompts()).toHaveLength(2)
+    expect(h.launches).toHaveLength(2)
+  })
 
   it('keeps waiting when the other computer has no record of the request', async () => {
     const h = await setup()

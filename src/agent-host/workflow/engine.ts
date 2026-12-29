@@ -137,6 +137,7 @@ import { combinePersonTriggerAttachments, resolvePersonTriggerInput } from './pe
 import type { ResolvedWorkflow, WorkflowLibrary } from './library'
 import {
   applyTaskPinAndArchive,
+  effectiveWorkflowPin,
   TASK_ID,
   type HeldPick,
   type LaneRecord,
@@ -201,7 +202,7 @@ import {
   stepTargetSpecs,
 } from './remote'
 import { StepPermissions } from './step-permissions'
-import { beginLaunch, startMissed } from './remote-launch'
+import { beginLaunch, noteDuringLaunch, startMissed } from './remote-launch'
 import { RemoteMessages } from './remote-messages'
 import { startRemoteStep } from './remote-start'
 import type { WorkflowStopsFile } from './remote-stop-store'
@@ -1260,6 +1261,7 @@ export class TaskEngine implements TaskSessionHooks {
     if (this.breakerTimer) clearTimeout(this.breakerTimer)
     this.breakerTimer = null
     this.remoteStops.close()
+    this.remoteMessages.close()
     for (const handle of this.deferredChecks) clearImmediate(handle)
     this.deferredChecks.clear()
     this.remoteRuntime.clear()
@@ -2121,7 +2123,7 @@ export class TaskEngine implements TaskSessionHooks {
   ): boolean {
     return Boolean(
       task.pins[step.id] ||
-      this.effectiveWorkflowPin(task, workflowPins, step.id) ||
+      effectiveWorkflowPin(task, workflowPins, step.id) ||
       step.role !== undefined,
     )
   }
@@ -2301,16 +2303,6 @@ export class TaskEngine implements TaskSessionHooks {
     return (this.deps.defaultStepAgent?.() ?? DEFAULT_WORKFLOW_STEP_AGENT).mode === 'auto'
   }
 
-  /** Effective workflow-level pin for `stepId`, honoring any task-level "Back to Auto" override. */
-  private effectiveWorkflowPin(
-    task: TaskRecord,
-    workflowPins: Record<string, StepPick>,
-    stepId: string,
-  ): StepPick | null {
-    if (task.ignoredWorkflowPins?.includes(stepId)) return null
-    return workflowPins[stepId] ?? null
-  }
-
   /** Picks the best usable `(Agent, Model)` from a restricted pool for `step`. */
   private selectCandidateFromPool(
     pool: readonly AutoModelCandidate[],
@@ -2410,7 +2402,7 @@ export class TaskEngine implements TaskSessionHooks {
   /** The Auto pool that holds for who does `step`, by one rule for the choice and the start. */
   private poolFor(task: TaskRecord, step: WorkflowStep): readonly AutoModelCandidate[] | null {
     const workflowPins = this.deps.library.pins(task.workflowId)
-    const pinned = task.pins[step.id] ?? this.effectiveWorkflowPin(task, workflowPins, step.id)
+    const pinned = task.pins[step.id] ?? effectiveWorkflowPin(task, workflowPins, step.id)
     return poolForStep(task, step, this.isAutoModeTask(task), Boolean(pinned))
   }
 
@@ -2467,7 +2459,7 @@ export class TaskEngine implements TaskSessionHooks {
       }
       return { by: resolvedPin, pickedBy: { kind: 'task_pin' }, reason: null }
     }
-    const workflowPin = this.effectiveWorkflowPin(task, workflowPins, step.id)
+    const workflowPin = effectiveWorkflowPin(task, workflowPins, step.id)
     if (workflowPin) {
       const resolvedPin = resolvePin(workflowPin, 'workflow_pin')
       if (pool !== null) {
@@ -2837,7 +2829,7 @@ export class TaskEngine implements TaskSessionHooks {
           (r) => r.stepId === step.id && r.hostId === targetInfo.hostId && r.by !== null,
         )
         const taskPin = task.pins[step.id] ?? null
-        const workflowPin = workflowPins[step.id] ?? null
+        const workflowPin = effectiveWorkflowPin(task, workflowPins, step.id)
         const held = task.ahead[step.id] ?? null
         let explicitPick: StepPick | null = null
         let pickedBy: PickedBy
@@ -5224,6 +5216,7 @@ export class TaskEngine implements TaskSessionHooks {
       } = started
       let inspectImmediately = false
       await this.locked(async () => {
+        const pendingNotes = round.launch?.pendingNotes
         delete round.launch
         const taskPresent = this.tasks.get(taskId) === task
         const active = this.isStartingRound(taskId, roundId, task, round)
@@ -5279,6 +5272,10 @@ export class TaskEngine implements TaskSessionHooks {
           return
         }
         round.sessionId = sessionId
+        if (pendingNotes?.length) {
+          const messages = (round.remoteMessages ??= [])
+          for (const text of pendingNotes) messages.push({ text: notePrompt(text), note: true })
+        }
         const missingTools = createdSummary?.missingBotTools ?? reusedMissingTools
         if (missingTools?.length) round.missingTools = [...missingTools]
         else delete round.missingTools
@@ -5304,7 +5301,8 @@ export class TaskEngine implements TaskSessionHooks {
 
         // The task may have changed while the new session id was on its way back.
         if (createdSummary || again) void this.permissions.lower(task, round)
-        if (round.remoteMessages?.length) void this.remoteMessages.flush(task, round)
+        if (round.remoteMessages?.[0]?.waiting) this.remoteMessages.defer(task, round)
+        else if (round.remoteMessages?.length) void this.remoteMessages.flush(task, round)
         const now = createdSummary ?? resumed ?? null
         if (again && round.retryNote && round.retryNote !== again.note) {
           // Written after the prompt that may be there already, which does not have it.
@@ -5500,9 +5498,10 @@ export class TaskEngine implements TaskSessionHooks {
           this.save(task)
           this.syncRemoteEvents()
           this.pump()
+        } else if (round.remoteMessages?.length) {
+          this.remoteMessages.defer(task, round)
         } else if (
           round.state === 'working' &&
-          !round.remoteMessages?.length &&
           (rt?.archived || (options?.onStartup && !round.question))
         ) {
           // Keep the binding so a later host_online event can reconcile the same session.
@@ -6677,7 +6676,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (!step) return false
       // Target host is remote: let the engine select a ready agent on the remote host instead.
       if (this.isRemoteStep(task, step)) return false
-      if (task.pins[id] || this.effectiveWorkflowPin(task, pins, id) || task.ahead[id]) return false
+      if (task.pins[id] || effectiveWorkflowPin(task, pins, id) || task.ahead[id]) return false
       if (task.rounds.some((r) => r.stepId === id && r.by !== null)) return false
       // Unpinned steps without an explicit role follow the host default when it can run them.
       if (this.resolveDefaultStepPick(task, step, pins, agents) !== null) return false
@@ -8129,8 +8128,14 @@ export class TaskEngine implements TaskSessionHooks {
       if (!clean) throw invalidParams(t('tasks.noteEmpty'))
       this.dropUnreadMark(task)
       task.notes = [...task.notes, { at: this.now(), text: clean }].slice(-MAX_TASK_NOTES)
+      for (const waiting of task.waiting) noteDuringLaunch(waiting.launch, clean)
       for (const round of task.rounds) {
-        if ((WORKING.has(round.state) || this.pendingDispatch.has(round.id)) && round.sessionId) {
+        if (round.hostId && (round.state === 'starting' || round.state === 'queued')) {
+          noteDuringLaunch(round.launch, clean)
+        } else if (
+          (WORKING.has(round.state) || this.pendingDispatch.has(round.id)) &&
+          round.sessionId
+        ) {
           if (round.hostId) {
             void this.deliverRemoteRoundMessage(
               task.id,

@@ -18,13 +18,15 @@ import {
 import { stepPermissionCapMode, type StepPick } from '@shared/workflow'
 import type { TaskEngineDeps } from './engine'
 import { stepOf } from './graph'
-import type { RoundRecord, TaskRecord } from './model'
+import { effectiveWorkflowPin, type RoundRecord, type TaskRecord } from './model'
 import { remoteStepSettings } from './remote'
 import { verifyRemoteStopOwnership } from './remote-stops'
 
 function overrideOf(task: TaskRecord, pins: Record<string, StepPick>, stepId: string) {
   const pin = task.pins[stepId]?.permissionMode
-  return pin !== undefined ? pin : (pins[stepId]?.permissionMode ?? null)
+  return pin !== undefined
+    ? pin
+    : (effectiveWorkflowPin(task, pins, stepId)?.permissionMode ?? null)
 }
 
 function stepPermissionOf(

@@ -8,7 +8,7 @@ import type {
   RemoteSessionInspect,
   RemoteStepReceipt,
 } from '@shared/host-dispatch'
-import type { RoundRecord, TaskRecord } from './model'
+import type { RemoteStepMessage, RoundRecord, TaskRecord } from './model'
 import { launchUnanswered } from './remote-launch'
 import { verifyRemoteStopOwnership, type RemoteStopManager } from './remote-stops'
 import type { StepPermissions } from './step-permissions'
@@ -32,7 +32,36 @@ export class RemoteMessages {
   private readonly draining = new WeakSet<RoundRecord>()
   private readonly wake = new WeakSet<RoundRecord>()
 
+  private readonly retries = new Map<RoundRecord, ReturnType<typeof setTimeout>>()
+  private readonly delays = new WeakMap<RemoteStepMessage, number>()
+
   constructor(private readonly deps: MessageDeps) {}
+
+  close(): void {
+    for (const timer of this.retries.values()) clearTimeout(timer)
+    this.retries.clear()
+  }
+
+  /** An idle parent can outlive the last update we see from a busy helper.
+   * A lost readback on a healthy link need not cause another online event either. */
+  defer(task: TaskRecord, round: RoundRecord, offline = true): void {
+    const message = round.remoteMessages?.[0]
+    if (!message || !this.deps.active(task, round)) return
+    if (offline !== !!message.waiting) {
+      if (offline) message.waiting = true
+      else delete message.waiting
+      void this.deps.save(task)
+    }
+    if (this.retries.has(round)) return
+    const delay = this.delays.get(message) ?? 2_000
+    this.delays.set(message, Math.min(60_000, delay * 2))
+    const timer = setTimeout(() => {
+      this.retries.delete(round)
+      if (this.deps.active(task, round)) void this.flush(task, round)
+    }, delay)
+    timer.unref?.()
+    this.retries.set(round, timer)
+  }
 
   async receipt(
     hostId: string,
@@ -88,6 +117,9 @@ export class RemoteMessages {
       this.wake.add(round)
       return
     }
+    const timer = this.retries.get(round)
+    if (timer) clearTimeout(timer)
+    this.retries.delete(round)
     this.draining.add(round)
     try {
       await this.drain(task, round)
@@ -109,7 +141,8 @@ export class RemoteMessages {
       let accepted = false
       if (message.requestId) {
         const receipt = await this.receipt(hostId, sessionId, message.requestId)
-        if (!active() || receipt.status === 'unknown') return
+        if (!active()) return
+        if (receipt.status === 'unknown') return this.defer(task, round)
         if (receipt.status === 'accepted') {
           accepted = true
           this.wake.add(round)
@@ -123,7 +156,8 @@ export class RemoteMessages {
         if (lowering) await lowering
         if (!active()) return
         const inspect = await this.deps.call({ kind: 'inspect_session', hostId, sessionId })
-        if (!active() || !inspect.ok || !inspect.data) return
+        if (!active()) return
+        if (!inspect.ok || !inspect.data) return this.defer(task, round)
         const data = inspect.data as RemoteSessionInspect
         const requestId = (message.requestId = randomUUID())
         await this.deps.save(task)
@@ -141,16 +175,18 @@ export class RemoteMessages {
           },
           data,
         )
-        if (!active() || result === 'wait') return
+        if (!active()) return
+        if (result === 'wait') return this.defer(task, round)
         if (typeof result !== 'string' && !result.ok) {
           if (result.code === 'offline' && !launchUnanswered(result)) {
             delete message.requestId
             await this.deps.save(task)
           }
-          return
+          return this.defer(task, round)
         }
         delete message.requestId
         if (result === 'busy') {
+          this.defer(task, round, false)
           await this.deps.save(task)
           return
         }
@@ -158,9 +194,11 @@ export class RemoteMessages {
       }
       if (message.rejected) {
         await this.deps.save(task)
-        if (active() && (await this.deps.stops.stopForReplacement(task, round)) && active()) {
-          await this.deps.replace(task, round)
-        }
+        if (!active()) return
+        const stopped = await this.deps.stops.stopForReplacement(task, round)
+        if (!active()) return
+        if (!stopped) return this.defer(task, round)
+        await this.deps.replace(task, round)
         return
       }
       round.remoteMessages.shift()

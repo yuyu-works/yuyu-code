@@ -104,6 +104,15 @@ export function isPathBases(value: unknown): value is PathBase[] {
   )
 }
 
+export function effectiveWorkflowPin(
+  task: Pick<TaskRecord, 'ignoredWorkflowPins'>,
+  workflowPins: Record<string, StepPick>,
+  stepId: string,
+): StepPick | null {
+  if (task.ignoredWorkflowPins?.includes(stepId)) return null
+  return workflowPins[stepId] ?? null
+}
+
 /** A pick held for a step that has not started: made by an agent ahead of it. */
 export interface HeldPick extends ReviewReason {
   by: StepPick
@@ -117,6 +126,7 @@ export interface RemoteStepMessage {
   start?: true
   requestId?: string
   rejected?: true
+  waiting?: true
 }
 
 function isRemoteStepMessage(value: unknown): value is RemoteStepMessage {
@@ -127,7 +137,8 @@ function isRemoteStepMessage(value: unknown): value is RemoteStepMessage {
     (m.note === undefined || m.note === true) &&
     (m.start === undefined || m.start === true) &&
     (m.requestId === undefined || typeof m.requestId === 'string') &&
-    (m.rejected === undefined || m.rejected === true)
+    (m.rejected === undefined || m.rejected === true) &&
+    (m.waiting === undefined || m.waiting === true)
   )
 }
 

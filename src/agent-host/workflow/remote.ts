@@ -26,7 +26,7 @@ import {
 } from '@shared/workflow'
 import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { fallbackOptionIds, normalizeFallbackEffort } from './host-agents'
-import type { TaskRecord } from './model'
+import { effectiveWorkflowPin, type TaskRecord } from './model'
 import { STEP_HARNESSES } from './picks'
 
 /** 跨机远端会话在引擎内存索引中的复合键，避免多台主机偶发 sessionId 冲突。 */
@@ -39,12 +39,12 @@ export function remoteSessionKey(hostId: string, sessionId: string): string {
  * 本次任务 Pin > Workflow 级 Pin > YAML 节点声明。
  */
 export function stepTargetSpecs(
-  task: Pick<TaskRecord, 'pins'>,
+  task: Pick<TaskRecord, 'pins' | 'ignoredWorkflowPins'>,
   step: WorkflowStep,
   workflowPins: Record<string, StepPick>,
 ): { host: string | null; project: string | null } {
   const taskPin = task.pins[step.id]
-  const wfPin = workflowPins[step.id]
+  const wfPin = effectiveWorkflowPin(task, workflowPins, step.id)
   const host =
     taskPin?.host !== undefined
       ? taskPin.host
@@ -257,7 +257,7 @@ export function stepToolSet(tools: StepTools): BotToolSet | null {
 
 /** Resolves whether a workflow step runs locally or on a paired computer, or why it is blocked. */
 export function resolveStepHostTarget(input: {
-  task: Pick<TaskRecord, 'pins' | 'projectPath'>
+  task: Pick<TaskRecord, 'pins' | 'ignoredWorkflowPins' | 'projectPath'>
   step: WorkflowStep
   workflowPins: Record<string, StepPick>
   hasRemote: boolean

@@ -20,6 +20,8 @@ export interface RemoteLaunch {
   baseLastTurnAt: number | null
   /** The person's note the prompt carries. */
   note: string | null
+  /** Notes written after this prompt was built, until its receipt is known. */
+  pendingNotes?: string[]
 }
 
 export function beginLaunch(
@@ -38,13 +40,22 @@ export function beginLaunch(
   return launch
 }
 
+/** A fresh prompt includes task.notes. Only an accepted launch needs the later notes separately. */
+export function noteDuringLaunch(launch: RemoteLaunch | undefined, text: string): void {
+  if (!launch || launch.unsent) return
+  const notes = (launch.pendingNotes ??= [])
+  notes.push(text)
+}
+
 export function isRemoteLaunch(value: unknown): value is RemoteLaunch {
   if (typeof value !== 'object' || value === null) return false
-  const { requestId, hostId, sessionId, baseLastTurnAt, note, unsent } = value as Record<
+  const { requestId, hostId, sessionId, baseLastTurnAt, note, unsent, pendingNotes } = value as Record<
     string,
     unknown
   >
   return (
+    (pendingNotes === undefined ||
+      (Array.isArray(pendingNotes) && pendingNotes.every((text) => typeof text === 'string'))) &&
     (unsent === undefined || unsent === 'retry' || unsent === 'replace') &&
     typeof requestId === 'string' &&
     requestId.trim() !== '' &&

@@ -9,7 +9,7 @@ import {
 } from '@shared/permission-modes'
 import type { AgentId } from '@shared/thread'
 import { parseWorkflow } from './format'
-import { buildRemoteCreateParams, resolveRemoteProject } from './remote'
+import { buildRemoteCreateParams, resolveRemoteProject, resolveStepHostTarget } from './remote'
 
 describe('remote workflow step permissions', () => {
   const step = parseWorkflow(`format: 2
@@ -20,6 +20,30 @@ steps:
     prompt: Check the file
     next: done
 `).workflow!.steps[0]!
+
+  it('does not wait for an offline host from an ignored workflow pin', () => {
+    const task = { pins: {}, projectPath: '/repo', ignoredWorkflowPins: [step.id] }
+    const pinned = {
+      agentId: 'codex',
+      model: null,
+      effort: null,
+      host: 'away',
+      project: 'old',
+    } as const
+    const result = resolveStepHostTarget({
+      task,
+      step,
+      workflowPins: { [step.id]: pinned },
+      hasRemote: true,
+      selfHostId: 'here',
+      selfHostName: 'Here',
+      targets: [],
+      fetchedAt: 1,
+      now: 2,
+      ttlMs: 100,
+    })
+    expect(result.kind).toBe('local')
+  })
 
   function create(
     agentId: AgentId,

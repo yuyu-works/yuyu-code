@@ -149,7 +149,14 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
   if (replace) {
     await input.save()
     if (!active()) return null
-    if (!(await stops.stopForReplacement(task, round))) return 'wait'
+    if (!(await stops.stopForReplacement(task, round))) {
+      if (!active() || !sessionId) return null
+      // Keep ownership of this session until its stop can be verified. The new
+      // prompt is rebuilt from the saved round, including the send-back note.
+      const held = (round.remoteMessages ??= [])
+      held.unshift({ text: '', start: true, rejected: true, waiting: true })
+      return { sessionId, baseLastTurnAt: null, sawActive: false }
+    }
   }
   if (!active()) return null
   const catalogAns = await call({ kind: 'list_agents', hostId, agentId: round.by!.agentId })
@@ -158,9 +165,10 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
     if (!active()) return null
     round.sessionId = null
     delete round.pathsRecorded
-    // The replacement prompt already includes every task note.
+    // Freeze the notes with the new prompt. Later notes wait for the session id,
+    // including those written while the creation request is being saved.
     delete round.remoteMessages
-    return beginLaunch(round, null, null)
+    return { requestId: beginLaunch(round, null, null).requestId, notes: task.notes }
   })
   if (!start) return null
 
@@ -171,7 +179,7 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
       projectPath: round.projectPath ?? null,
       permission: permissions.remote(task, round.stepId),
       catalog,
-      promptText: remoteStepPrompt(task, round, where, options),
+      promptText: remoteStepPrompt({ ...task, notes: start.notes }, round, where, options),
       title: input.title() ?? `${task.title} · ${step.name}`,
       selfHostId: input.selfHostId,
       coordinatorName: where.coordinatorName,

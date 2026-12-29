@@ -11970,6 +11970,12 @@ steps:
       owns: true,
       busy: false,
       stopped: false,
+      busyReply: async () => {},
+      beforeCreate: async () => {},
+      beforeInspect: async () => {},
+      failReadback: false,
+      loseAnswer: false,
+      expired: false,
       beforeSend: () => {},
       afterSend: async () => {},
       stop: async () => {
@@ -11990,13 +11996,26 @@ steps:
     const remote: TaskEngineDeps['remote'] = {
       ...bridge,
       call: async (call) => {
+        if (call.kind === 'create_session') await peer.beforeCreate()
+        if (call.kind === 'step_receipt') {
+          calls.push(call)
+          return {
+            ok: true,
+            data: peer.expired
+              ? { status: 'unknown' }
+              : { status: 'accepted', sessionId: call.sessionId },
+          }
+        }
         if (call.kind === 'send_session') {
           calls.push(call)
           peer.beforeSend()
           if (call.stepCeiling) {
             if (peer.agentId !== call.stepCeiling.agentId || !peer.supportsCeiling)
               return { ok: true, data: { delivered: 'step_rejected' } }
-            if (peer.busy) return { ok: true, data: { delivered: 'step_busy' } }
+            if (peer.busy) {
+              await peer.busyReply()
+              return { ok: true, data: { delivered: 'step_busy' } }
+            }
             if (peer.mode !== 'unknown-native-mode' && peer.mode !== 'read-only') {
               const answer = await peer.lower(call.stepCeiling.level)
               if (
@@ -12009,6 +12028,8 @@ steps:
           }
           sentModes.push(peer.mode)
           await peer.afterSend()
+          if (peer.loseAnswer)
+            return { ok: false, code: 'offline', message: 'Timed out', remoteCode: 'timeout' }
           return { ok: true, data: { delivered: 'sent' } }
         }
         if (call.kind === 'stop_session') {
@@ -12025,6 +12046,11 @@ steps:
           return bridge.call(call)
         }
         calls.push(call)
+        if (call.kind === 'inspect_session') await peer.beforeInspect()
+        if (peer.stopped && peer.failReadback && call.kind === 'inspect_session') {
+          peer.failReadback = false
+          return { ok: false, code: 'failed', message: 'Temporarily unavailable' }
+        }
         if (!peer.online) return { ok: false, code: 'offline', message: 'Offline' }
         if (call.kind === 'lower_step_mode') return peer.lower(call.level)
         return {
@@ -12103,7 +12129,9 @@ steps:
         peer.online = true
         h.engine.onRemoteEvent({ kind: 'host_online', hostId: 'host-mini', hostName: 'mac-mini' })
       },
-      note: () => h.engine.note(id, 'Check undo'),
+      note: (text = 'Check undo') => h.engine.note(id, text),
+      view: () => h.engine.get(id),
+      cancel: () => h.engine.cancel(id),
       reopen: () => h.engine.reopenRound(id, first.id, 'Cover undo'),
       again: async (index = 0) => {
         await h.engine.review(id, h.engine.get(id).rounds[index]!.id, false, 'Cover undo')
@@ -12503,6 +12531,217 @@ steps:
       expect(h.calls[1]).not.toHaveProperty('stepCeiling')
       h.close()
     })
+
+    it.each(['idle first', 'helper still running'])(
+      'resumes after a busy response with no further parent event (%s)',
+      async (reason) => {
+        const h = await remoteReview()
+        await h.update('ask')
+        const gate = Promise.withResolvers<void>()
+        h.peer.busy = true
+        h.peer.busyReply = () => gate.promise
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          await h.note()
+          await settle()
+          expect(h.calls.at(-1)?.kind).toBe('send_session')
+          h.idle()
+          await settle()
+          h.peer.busy = reason === 'helper still running'
+          gate.resolve()
+          await settle()
+          if (h.peer.busy) expect(h.sentModes).toEqual([])
+          h.peer.busy = false
+          await vi.advanceTimersByTimeAsync(30_000)
+          await settle()
+          expect(h.sentModes).toEqual(['read-only'])
+          expect(h.calls.filter((c) => c.kind === 'create_session')).toHaveLength(0)
+        } finally {
+          h.close()
+          vi.useRealTimers()
+        }
+      },
+    )
+
+    it.each(['note', 'return'])(
+      'recovers after a lost stop readback without another online event (%s)',
+      async (kind) => {
+        const h = await remoteReview()
+        h.peer.supportsCeiling = false
+        if (kind === 'return') await h.finish()
+        await h.update('ask')
+        h.peer.failReadback = true
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+        try {
+          if (kind === 'note') await h.note()
+          else await h.again()
+          await settle()
+          expect(h.peer.stopped).toBe(true)
+          expect(h.calls.some((c) => c.kind === 'create_session')).toBe(false)
+          const waiting = h.view().needs
+          await vi.advanceTimersByTimeAsync(30_000)
+          await settle()
+          const launches = h.calls.filter((c) => c.kind === 'create_session')
+          expect(launches).toHaveLength(1)
+          expect(JSON.stringify(launches[0]!.params.prompt)).toContain(
+            kind === 'note' ? 'Check undo' : 'Cover undo',
+          )
+          expect(waiting).toContainEqual({
+            kind: 'blocked',
+            stepId: 'inspect',
+            reason: { kind: 'host_offline', host: 'mac-mini', hostId: 'host-mini' },
+          })
+          expect(h.view().needs).toEqual([])
+        } finally {
+          h.close()
+          vi.useRealTimers()
+        }
+      },
+    )
+
+    it('shows the offline wait while a rejected note still needs its old session stopped', async () => {
+      const h = await remoteReview()
+      h.peer.supportsCeiling = false
+      await h.update('ask')
+      h.peer.stop = async () => {
+        h.peer.online = false
+      }
+      await h.note()
+      await settle()
+      expect(h.view().needs).toContainEqual({
+        kind: 'blocked',
+        stepId: 'inspect',
+        reason: { kind: 'host_offline', host: 'mac-mini', hostId: 'host-mini' },
+      })
+      expect(h.view().rounds[0]!.sessionId).toBe(h.sessionId)
+      expect(h.calls.some((c) => c.kind === 'create_session')).toBe(false)
+      h.close()
+    })
+
+    it('waits for the old turn to be idle even after the stop was acknowledged', async () => {
+      const h = await remoteReview()
+      h.peer.supportsCeiling = false
+      h.peer.stop = async () => {}
+      await h.update('ask')
+      await h.note()
+      await settle()
+      expect(h.peer.running).toBe(true)
+      expect(h.calls.some((c) => c.kind === 'create_session')).toBe(false)
+      h.idle()
+      await settle()
+      expect(h.calls.filter((c) => c.kind === 'create_session')).toHaveLength(1)
+      h.close()
+    })
+
+    it('does not replace a cancelled step after the stop finally returns', async () => {
+      const h = await remoteReview()
+      const gate = Promise.withResolvers<void>()
+      h.peer.supportsCeiling = false
+      h.peer.stop = async () => {
+        await gate.promise
+        h.peer.running = false
+      }
+      await h.update('ask')
+      await h.note()
+      await settle()
+      expect(h.calls.some((c) => c.kind === 'stop_session')).toBe(true)
+      await h.cancel()
+      gate.resolve()
+      await settle()
+      expect(h.calls.some((c) => c.kind === 'create_session')).toBe(false)
+      expect(h.sentModes).toEqual([])
+      h.close()
+    })
+
+    it('includes a note once when it arrives before the return prompt is built', async () => {
+      const h = await remoteReview()
+      await h.finish()
+      await h.update('ask')
+      const gate = Promise.withResolvers<void>()
+      h.peer.beforeInspect = () => gate.promise
+      await h.again()
+      expect(h.calls.at(-1)?.kind).toBe('inspect_session')
+      await h.note('Check the undo path')
+      gate.resolve()
+      await settle()
+      const sends = h.calls.filter((call) => call.kind === 'send_session')
+      expect(sends[0]?.text).toContain('Check the undo path')
+      expect(sends).toHaveLength(1)
+      h.close()
+    })
+
+    it('delivers concurrent notes once in order across the stop and replacement reply', async () => {
+      const h = await remoteReview()
+      const stopping = Promise.withResolvers<void>()
+      const creating = Promise.withResolvers<void>()
+      h.peer.supportsCeiling = false
+      h.peer.stop = async () => {
+        await stopping.promise
+        h.peer.running = false
+      }
+      await h.update('ask')
+      await h.note('First change')
+      await settle()
+      expect(h.calls.at(-1)?.kind).toBe('stop_session')
+      await h.note('Second change')
+      let sent = false
+      h.peer.beforeCreate = async () => {
+        sent = true
+        await creating.promise
+      }
+      stopping.resolve()
+      await settle()
+      expect(sent).toBe(true)
+      await h.note('Third change')
+      creating.resolve()
+      await settle()
+      const launch = h.calls.filter((c) => c.kind === 'create_session')
+      expect(launch).toHaveLength(1)
+      const prompts = h.calls.flatMap((c) =>
+        c.kind === 'create_session'
+          ? [JSON.stringify(c.params.prompt)]
+          : c.kind === 'send_session'
+            ? [c.text]
+            : [],
+      )
+      expect(prompts.join(' ').match(/(First|Second|Third) change/g)).toEqual([
+        'First change',
+        'Second change',
+        'Third change',
+      ])
+      expect(h.calls.find((c) => c.kind === 'send_session')?.sessionId).not.toBe(h.sessionId)
+      h.close()
+    })
+
+    it.each([false, true])(
+      'keeps the original note receipt over restart (expired: %s)',
+      async (expired) => {
+        const h = await remoteReview()
+        await h.update('ask')
+        h.peer.loseAnswer = true
+        h.peer.expired = expired
+        await h.note()
+        await settle()
+        const send = h.calls.find((c) => c.kind === 'send_session')!
+        expect(send.requestId).toBeTruthy()
+        await h.restart()
+        h.online()
+        await settle()
+        expect(h.calls.filter((c) => c.kind === 'step_receipt')).toContainEqual({
+          kind: 'step_receipt',
+          hostId: 'host-mini',
+          sessionId: h.sessionId,
+          requestId: send.requestId,
+        })
+        expect(h.sentModes).toEqual(['read-only'])
+        h.peer.loseAnswer = false
+        await h.note('Later')
+        await settle()
+        expect(h.sentModes).toHaveLength(expired ? 1 : 2)
+        expect(h.calls.some((c) => c.kind === 'create_session')).toBe(false)
+        h.close()
+      },
+    )
 
     it('keeps a busy note until a separate turn can accept it', async () => {
       const h = await remoteReview()
