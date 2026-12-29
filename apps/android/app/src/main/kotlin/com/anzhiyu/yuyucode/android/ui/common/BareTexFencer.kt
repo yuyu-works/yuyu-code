@@ -102,7 +102,7 @@ internal object BareTexFencer {
 
     private val PLAIN_TEXT_ARG_COMMANDS = setOf(
         "text", "textrm", "textbf", "textit", "textsf", "texttt", "textnormal",
-        "mbox", "hbox", "tag",
+        "hbox", "tag",
     )
 
     private val STRUCTURAL_MATH_COMMANDS = setOf(
@@ -174,7 +174,7 @@ internal object BareTexFencer {
         "print", "printf", "echo", "grep", "sed", "awk", "curl", "sudo", "chmod", "mkdir",
     )
 
-    private val KNOWN_KATEX_COMMANDS = MATH_COMMANDS + TEXT_ARG_COMMANDS + setOf(
+    private val KNOWN_KATEX_COMMANDS = (MATH_COMMANDS + TEXT_ARG_COMMANDS - "mbox") + setOf(
         "begin", "end", "middle", "big", "Big", "bigg", "Bigg", "bigm", "Bigm", "biggm", "Biggm",
         "rm", "bf", "it", "sf", "tt", "cal", "scr", "frak", "Bbb", "bold",
         "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner",
@@ -188,9 +188,15 @@ internal object BareTexFencer {
         "rightleftharpoons", "leftrightharpoons", "xrightarrow", "xleftarrow", "xleftrightarrow",
         "genfrac", "atop", "over", "above", "brace", "brack", "iiiint", "idotsint", "oiiint", "intop", "smallint",
         "overleftrightarrow", "underleftarrow", "underrightarrow", "underleftrightarrow", "mathring",
-        "sideset", "hline", "hdashline", "cr", "newline", "kern", "mkern", "mskip", "smash", "mathclap",
+        "hline", "hdashline", "cr", "newline", "kern", "mkern", "mskip", "smash", "mathclap",
         "tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge",
         "strut", "mathstrut", "vcenter", "raisebox", "rule", "colorbox", "fcolorbox", "negmedspace", "negthickspace",
+        "lbrace", "rbrace", "lbrack", "rbrack",
+        "colon", "leqslant", "geqslant", "nless", "lesssim", "gtrsim", "nsubseteq", "nmid",
+        "xhookrightarrow", "xRightarrow", "xmapsto", "leadsto", "twoheadrightarrow",
+        "llap", "rlap", "mathllap", "sout", "overbracket", "underbracket", "widecheck",
+        "boxplus", "ltimes", "rtimes", "varpropto", "diagup", "blacktriangle", "lozenge", "hslash",
+        "R", "N", "Z", "varlimsup", "bigtriangledown", "amalg", "intercal", "backprime", "thicksim", "nRightarrow",
     )
 
     private val TWO_ARG_COMMANDS = setOf(
@@ -223,8 +229,10 @@ internal object BareTexFencer {
         "acute", "grave", "breve", "check", "mathring",
         "overleftrightarrow", "underleftarrow", "underrightarrow", "underleftrightarrow",
         "mathord", "mathop", "mathbin", "mathrel", "mathopen", "mathclose", "mathpunct", "mathinner",
-        "smash", "mathclap", "vcenter", "colorbox", "fcolorbox", "raisebox", "rule",
-        "hspace", "kern", "mkern", "mskip", "genfrac", "xrightarrow", "xleftarrow", "xleftrightarrow",
+        "smash", "mathclap", "llap", "rlap", "mathllap", "sout", "overbracket", "underbracket", "widecheck", "varlimsup",
+        "vcenter", "colorbox", "fcolorbox", "raisebox", "rule",
+        "hspace", "kern", "mkern", "mskip", "genfrac",
+        "xrightarrow", "xleftarrow", "xleftrightarrow", "xhookrightarrow", "xRightarrow", "xmapsto",
         "rm", "bf", "it", "sf", "tt", "cal", "scr",
         "displaystyle", "textstyle", "scriptstyle", "scriptscriptstyle",
         "tiny", "scriptsize", "footnotesize", "small", "normalsize", "large", "Large", "LARGE", "huge", "Huge",
@@ -235,11 +243,12 @@ internal object BareTexFencer {
     )
 
     private val OPT_BRACKET_ARG_COMMANDS = setOf(
-        "sqrt", "smash", "xrightarrow", "xleftarrow", "xleftrightarrow",
+        "sqrt", "smash", "xrightarrow", "xleftarrow", "xleftrightarrow", "xhookrightarrow", "xRightarrow", "xmapsto",
     )
 
     private val DELIMITER_COMMANDS = setOf(
         "langle", "rangle", "lfloor", "rfloor", "lceil", "rceil",
+        "lbrace", "rbrace", "lbrack", "rbrack",
         "lvert", "rvert", "lVert", "rVert", "vert", "Vert",
         "uparrow", "downarrow", "updownarrow", "Uparrow", "Downarrow", "Updownarrow",
         "backslash", "lgroup", "rgroup", "lmoustache", "rmoustache",

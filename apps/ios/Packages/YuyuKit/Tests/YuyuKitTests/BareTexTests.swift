@@ -615,4 +615,38 @@ struct BareTexTests {
       #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == "$$\n\(input)\n$$")
     }
   }
+
+  @Test func syncsSupportedKatexCommandsAndRejectsUnsupportedOnes() {
+    let accepted = [
+      #"\left\lbrace x \right\rbrace = \frac{1}{2}"#,
+      #"\left\lbrack x \right\rbrack = \frac{1}{2}"#,
+      #"f \colon X \to Y, \quad f(x) = \frac{1}{x}"#,
+      #"a \leqslant \frac{b}{c} \geqslant d = 1"#,
+      #"x \lesssim \frac{1}{2}, \quad y \gtrsim \frac{1}{2}"#,
+      #"p \nmid n, \quad A \nsubseteq B, \quad x = \frac{1}{2}"#,
+      #"A \leadsto B \twoheadrightarrow C = \frac{1}{2}"#,
+      #"A \xhookrightarrow{f} B \xRightarrow{g} C \xmapsto{h} D = \frac{1}{2}"#,
+      #"x \in \R, \quad n \in \N, \quad k \in \Z, \quad y = \frac{1}{x}"#,
+      #"\varlimsup_{n \to \infty} a_n = \frac{1}{2}"#,
+      #"\overbracket{a + b}^{n} + \underbracket{c + d}_{m} = \frac{1}{2}"#,
+      #"\widecheck{f}(x) + \sout{y} + \llap{a} + \rlap{b} = \frac{1}{2}"#,
+      #"A^\intercal B + x^{\backprime} = \frac{1}{2}"#,
+      #"X \thicksim \mathcal{N}(0, 1), \quad P \nRightarrow Q, \quad y = \frac{1}{2}"#,
+      #"G \ltimes H \rtimes K = \frac{1}{2}"#,
+      #"A \boxplus B \amalg C \bigtriangledown D = \frac{1}{2}"#,
+      #"E = \hslash \omega, \quad y \varpropto \frac{1}{x}"#,
+      #"a \nless b, \quad A \diagup B, \quad x \blacktriangle y, \quad \lozenge p = \frac{1}{2}"#,
+    ]
+    for input in accepted {
+      #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == "$$\n\(input)\n$$")
+    }
+    let rejected = [
+      #"\sideset{_a^b}{_c^d}\sum_{i=1}^n x_i = \frac{1}{2}"#,
+      #"\mbox{if } x > 0, \quad y = \frac{1}{x}"#,
+      #"\begin{aligned} A \xmapsto[a & b]{c} B &= 1 \end{aligned}"#,
+    ]
+    for input in rejected {
+      #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == input)
+    }
+  }
 }

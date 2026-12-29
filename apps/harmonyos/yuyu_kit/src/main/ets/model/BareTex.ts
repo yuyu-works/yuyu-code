@@ -87,7 +87,7 @@ const TEXT_ARG_COMMANDS: Set<string> = new Set<string>([
 
 const PLAIN_TEXT_ARG_COMMANDS: Set<string> = new Set<string>([
   'text', 'textrm', 'textbf', 'textit', 'textsf', 'texttt', 'textnormal',
-  'mbox', 'hbox', 'tag',
+  'hbox', 'tag',
 ]);
 
 const STRUCTURAL_MATH_COMMANDS_LIST: string[] = [
@@ -179,9 +179,15 @@ const EXTRA_KATEX_COMMANDS_LIST: string[] = [
   'rightleftharpoons', 'leftrightharpoons', 'xrightarrow', 'xleftarrow', 'xleftrightarrow',
   'genfrac', 'atop', 'over', 'above', 'brace', 'brack', 'iiiint', 'idotsint', 'oiiint', 'intop', 'smallint',
   'overleftrightarrow', 'underleftarrow', 'underrightarrow', 'underleftrightarrow', 'mathring',
-  'sideset', 'hline', 'hdashline', 'cr', 'newline', 'kern', 'mkern', 'mskip', 'smash', 'mathclap',
+  'hline', 'hdashline', 'cr', 'newline', 'kern', 'mkern', 'mskip', 'smash', 'mathclap',
   'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge',
   'strut', 'mathstrut', 'vcenter', 'raisebox', 'rule', 'colorbox', 'fcolorbox', 'negmedspace', 'negthickspace',
+  'lbrace', 'rbrace', 'lbrack', 'rbrack',
+  'colon', 'leqslant', 'geqslant', 'nless', 'lesssim', 'gtrsim', 'nsubseteq', 'nmid',
+  'xhookrightarrow', 'xRightarrow', 'xmapsto', 'leadsto', 'twoheadrightarrow',
+  'llap', 'rlap', 'mathllap', 'sout', 'overbracket', 'underbracket', 'widecheck',
+  'boxplus', 'ltimes', 'rtimes', 'varpropto', 'diagup', 'blacktriangle', 'lozenge', 'hslash',
+  'R', 'N', 'Z', 'varlimsup', 'bigtriangledown', 'amalg', 'intercal', 'backprime', 'thicksim', 'nRightarrow',
 ];
 
 const KNOWN_KATEX_COMMANDS: Set<string> = new Set<string>(
@@ -189,7 +195,7 @@ const KNOWN_KATEX_COMMANDS: Set<string> = new Set<string>(
     .concat(OTHER_MATH_COMMANDS_LIST)
     .concat([
       'text', 'textrm', 'textbf', 'textit', 'textsf', 'texttt', 'textnormal',
-      'mbox', 'hbox', 'color', 'textcolor',
+      'hbox', 'color', 'textcolor',
     ])
     .concat(EXTRA_KATEX_COMMANDS_LIST),
 );
@@ -224,8 +230,10 @@ const NON_BARE_SCRIPT_COMMANDS: Set<string> = new Set<string>([
   'acute', 'grave', 'breve', 'check', 'mathring',
   'overleftrightarrow', 'underleftarrow', 'underrightarrow', 'underleftrightarrow',
   'mathord', 'mathop', 'mathbin', 'mathrel', 'mathopen', 'mathclose', 'mathpunct', 'mathinner',
-  'smash', 'mathclap', 'vcenter', 'colorbox', 'fcolorbox', 'raisebox', 'rule',
-  'hspace', 'kern', 'mkern', 'mskip', 'genfrac', 'xrightarrow', 'xleftarrow', 'xleftrightarrow',
+  'smash', 'mathclap', 'llap', 'rlap', 'mathllap', 'sout', 'overbracket', 'underbracket', 'widecheck', 'varlimsup',
+  'vcenter', 'colorbox', 'fcolorbox', 'raisebox', 'rule',
+  'hspace', 'kern', 'mkern', 'mskip', 'genfrac',
+  'xrightarrow', 'xleftarrow', 'xleftrightarrow', 'xhookrightarrow', 'xRightarrow', 'xmapsto',
   'rm', 'bf', 'it', 'sf', 'tt', 'cal', 'scr',
   'displaystyle', 'textstyle', 'scriptstyle', 'scriptscriptstyle',
   'tiny', 'scriptsize', 'footnotesize', 'small', 'normalsize', 'large', 'Large', 'LARGE', 'huge', 'Huge',
@@ -236,11 +244,12 @@ const NON_BARE_SCRIPT_COMMANDS: Set<string> = new Set<string>([
 ]);
 
 const OPT_BRACKET_ARG_COMMANDS: Set<string> = new Set<string>([
-  'sqrt', 'smash', 'xrightarrow', 'xleftarrow', 'xleftrightarrow',
+  'sqrt', 'smash', 'xrightarrow', 'xleftarrow', 'xleftrightarrow', 'xhookrightarrow', 'xRightarrow', 'xmapsto',
 ]);
 
 const DELIMITER_COMMANDS: Set<string> = new Set<string>([
   'langle', 'rangle', 'lfloor', 'rfloor', 'lceil', 'rceil',
+  'lbrace', 'rbrace', 'lbrack', 'rbrack',
   'lvert', 'rvert', 'lVert', 'rVert', 'vert', 'Vert',
   'uparrow', 'downarrow', 'updownarrow', 'Uparrow', 'Downarrow', 'Updownarrow',
   'backslash', 'lgroup', 'rgroup', 'lmoustache', 'rmoustache',
