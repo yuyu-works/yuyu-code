@@ -744,7 +744,7 @@ test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote ed
 
   function sheetSessionHarness() {
     const GenUiCard = interactiveCard();
-    const scope = { ...parts, ...requests, botAsksText, GenUiCard, ArtifactViewerPage: () => {} };
+    const scope = { ...parts, ...requests, botAsksText, GenUiCard, ArtifactViewerPage: () => {}, showSwitchedTitle: () => {} };
     for (const file of ['theme/ProjectStrings', 'theme/BotStrings', 'theme/SessionStrings', 'components/RequestCopy',
       'components/ArtifactLinkHosts', 'components/ReviewItemTitle', 'components/RequestDock',
       'components/RequestSheet']) Object.assign(scope, load(file + '.ets', scope));
