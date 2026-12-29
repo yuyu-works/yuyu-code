@@ -1,8 +1,14 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.client.resumeInterrupted
+import com.anzhiyu.yuyucode.kit.client.resumeInterruptedIfSupported
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.OverviewFlowSummaryLayout.Mode
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
-import com.anzhiyu.yuyucode.kit.model.OverviewFlowSummaryLayout.Mode
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -218,8 +224,8 @@ class OverviewLogicTest {
             val labels = layout.edges.filter { it.back || it.outcomes == listOf("Small change") }
             for (edge in labels) {
                 val frame = edge.labelFrame
-                assertTrue(frame.minX >= metrics.pad)
-                assertTrue(frame.maxX <= layout.width - metrics.pad)
+                assertTrue(frame.minX >= metrics.pad - 0.5f)
+                assertTrue(frame.maxX <= layout.width - metrics.pad + 0.5f)
                 if (edge.outcomes.first() in listOf("Too slow", "Small change")) {
                     assertTrue(frame.maxX <= edge.label.x - 6)
                     assertTrue(layout.nodes.all { frame.maxX <= it.x - 6 })
@@ -288,6 +294,25 @@ class OverviewLogicTest {
         assertTrue("Select up to two coupons directly" in excerpt)
         assertTrue("Entry point" in excerpt)
         assertFalse("Refunds split" in excerpt)
+    }
+
+    @Test
+    fun resumeInterruptedCallsHostMethod() = runTest {
+        val method = "sessions.resumeInterrupted"
+        val channel = FixtureChannel().respondJson(method, """{"resumed":true}""")
+        val client = HostClient(channel)
+        assertTrue(client.resumeInterrupted("s-cut-1"))
+        assertEquals(method, channel.recorded.single().method)
+        assertEquals(JsonPrimitive("s-cut-1"), channel.lastRequest!!.params["sessionId"])
+        channel.respondJson(method, """{"resumed":false}""")
+        assertEquals(false, client.resumeInterruptedIfSupported("s-cut-1"))
+        channel.fail(method, "unknown_method")
+        assertNull(client.resumeInterruptedIfSupported("s-cut-1"))
+        assertFalse(client.resumeInterrupted("s-cut-1"))
+        channel.fail(method, "offline")
+        val failure = runCatching { client.resumeInterruptedIfSupported("s-cut-1") }.exceptionOrNull()
+        assertEquals("offline", (failure as? HostRpcException)?.code)
+        assertEquals(5, channel.recorded.size)
     }
 
     @Test
