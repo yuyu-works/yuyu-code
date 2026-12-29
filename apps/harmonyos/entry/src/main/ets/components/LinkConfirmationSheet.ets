@@ -290,8 +290,6 @@ export struct LinkConfirmationOverlay {
           )
             .fontSize(scaledFont(13, this.textSizeIndex))
             .fontColor(this.palette.warning)
-            .maxLines(3)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
             .layoutWeight(1);
         }
         .width('100%')

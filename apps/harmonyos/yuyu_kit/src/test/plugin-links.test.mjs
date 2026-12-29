@@ -378,7 +378,8 @@ test('long link confirmation clips displayed URL while keeping full URL for copy
   assert.ok(spoofRendered.length < 600, `spoof sheet too long: ${spoofRendered.length}`);
   const warnNode = textNodes(spoofView).find(node => node.text.startsWith('Opens evil.example'));
   assert.ok(warnNode);
-  assert.equal(warnNode.set.maxLines?.[0], 3);
+  assert.equal(warnNode.set.maxLines, undefined);
+  assert.equal(warnNode.set.textOverflow, undefined);
   assert.ok(warnNode.text.length <= 120, warnNode.text);
   controls(spoofView).find(c => c.label === 'Open').press();
   assert.equal(opened[1], spoofUrl);
@@ -456,8 +457,10 @@ test('link confirmation keeps the real domain tail visible across title, URL, an
     assert.ok(shownHost.endsWith('.evil.com'), shownHost);
     assert.ok(textOn(view).includes(shownHost));
 
-    // Warning middle-clips {site} (20 head + … + 40 tail) so the real domain tail and trailing clause stay visible.
+    // Warning middle-clips {site} (20 head + … + 40 tail) and wraps without a line cap so the real domain tail and trailing clause stay visible.
     assert.ok(warnNode, 'expected lookalike warning');
+    assert.equal(warnNode.set.maxLines, undefined);
+    assert.equal(warnNode.set.textOverflow, undefined);
     const warnSite = displayLinkWarningSite(parsed);
     assert.equal(warnSite.length, 61);
     assert.ok(warnSite.includes('…') && warnSite.endsWith('.evil.com'), warnSite);

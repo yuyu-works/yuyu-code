@@ -218,7 +218,6 @@ function legacyFrame(e: DesktopEvent): RemoteDesktopVideoPacket | undefined {
 
 type PictureRecovery = 'startup' | 'display' | 'decode' | 'retry';
 
-// A viewer belongs to one authenticated connection. Reopening always creates a new instance.
 interface ClipboardWriteJob {
   run: () => Promise<void>;
 }
@@ -254,6 +253,7 @@ class DesktopClipboardQueue {
 
 const sharedClipboardQueue = new DesktopClipboardQueue();
 
+// A viewer belongs to one authenticated connection. Reopening always creates a new instance.
 export class RemoteDesktopViewer {
   private readonly state = new DesktopViewState();
   private readonly keys = new RemoteDesktopKeyTracker();
