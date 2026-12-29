@@ -3257,7 +3257,7 @@ export interface HostContract
       language?: string
       // Optional permission ceiling enforced on the session (e.g. remote Bot work sessions).
       scope?: PermissionScope
-      // Optional owner-only permission preset for Bot work sessions (ignored for non-main sources).
+      // Permission ceiling for trusted main, handoff or routine work. Ignored for outside origins.
       permissionMode?: WorkflowPermissionMode | null
       // Optional relative file/folder allowlist constraining auto-approved edits (e.g. remote workflow steps).
       allowedPaths?: string[]
