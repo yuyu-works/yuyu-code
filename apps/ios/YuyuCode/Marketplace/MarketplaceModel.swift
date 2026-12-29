@@ -211,6 +211,8 @@ final class MarketplaceModel {
   @ObservationIgnored private var followers = 0
   @ObservationIgnored private var following: Task<Void, Never>?
 
+  var isFollowingKept: Bool { followers > 0 }
+
   // The Kettu Marketplace and Published, read with the computer's own Kettu account.
 
   /// The directory's pages read, by kind and query.
@@ -630,8 +632,13 @@ final class MarketplaceModel {
         updatedCount += 1
       } else if skillUpdates[skill.id]?.hasUpdate == true {
         if let reloaded = try? await host.client.reloadSkill(skill.id) {
-          try? await editSkills { $0.map { $0.id == reloaded.id ? reloaded : $0 } }
-          updatedCount += 1
+          do {
+            try await editSkillsByID { skills in
+              guard skills.contains(where: { $0.id == reloaded.id }) else { return [] }
+              return [reloaded]
+            }
+            updatedCount += 1
+          } catch { continue }
         }
       }
     }
@@ -702,42 +709,53 @@ final class MarketplaceModel {
 
   // MARK: Servers
 
-  /// A missing snapshot cannot be treated as an empty list on a whole-list write.
+  private var canEditMarketplace: Bool { !host.wasRemoved && host.app?.lock.locked != true }
+
+  /// Read a computer without a subscription again before deriving a name or changing an entry.
   private func settingsForEdit() async throws -> MarketSettings {
-    guard !host.wasRemoved, host.app?.lock.locked != true else { throw CancellationError() }
-    if let kept { return kept }
+    guard canEditMarketplace else { throw CancellationError() }
+    if isFollowingKept, let kept { return kept }
+    let previous = kept
     let read = try await host.client.marketplace()
-    guard !host.wasRemoved, host.app?.lock.locked != true else { throw CancellationError() }
-    return kept ?? read
+    guard canEditMarketplace else { throw CancellationError() }
+    if let kept, kept != previous { return kept }
+    kept = read
+    return read
   }
 
-  /// Changes the saved servers, built on the list the change before it left.
-  func editServers(_ edit: @escaping @MainActor ([MarketServer]) -> [MarketServer]) async throws {
-    try await host.saves.run("market/servers") { [self] in
-      let current = try await settingsForEdit()
-      kept = try await host.client.setMarketServers(edit(current.mcp))
-    }
+  func putServers(_ put: [MarketServer] = [], remove: [String] = []) async throws {
+    try await editServersByID(put: { _ in put }, remove: remove)
   }
 
-  /// Changes the saved skills, built on the list the change before it left.
-  func editSkills(_ edit: @escaping @MainActor ([MarketSkill]) -> [MarketSkill]) async throws {
-    try await host.saves.run("market/skills") { [self] in
-      let current = try await settingsForEdit()
-      kept = try await host.client.setMarketSkills(edit(current.skills))
-    }
-  }
-
-  /// Sends some servers to change or remove by id, after the server changes before it.
-  private func editByID(
+  func editServersByID(
     put: @escaping @MainActor ([MarketServer]) -> [MarketServer], remove: [String] = []
   ) async throws {
+    let revision = accountRevision
     try await host.saves.run("market/servers") { [self] in
       let current = try await settingsForEdit()
-      let servers = current.mcp.filter { !remove.contains($0.id) }
-      let changed = put(servers)
+      let changed = put(current.mcp)
       guard !changed.isEmpty || !remove.isEmpty else { throw CancellationError() }
-      let next = servers.map { server in changed.first { $0.id == server.id } ?? server }
-      kept = try await host.client.editMarketServers(put: changed, remove: remove, kept: next)
+      kept = try await host.client.editMarketServers(put: changed, remove: remove) {
+        self.canEditMarketplace && self.accountRevision == revision
+      }
+    }
+  }
+
+  func putSkills(_ put: [MarketSkill] = [], remove: [String] = []) async throws {
+    try await editSkillsByID(put: { _ in put }, remove: remove)
+  }
+
+  func editSkillsByID(
+    put: @escaping @MainActor ([MarketSkill]) -> [MarketSkill], remove: [String] = []
+  ) async throws {
+    let revision = accountRevision
+    try await host.saves.run("market/skills") { [self] in
+      let current = try await settingsForEdit()
+      let changed = put(current.skills)
+      guard !changed.isEmpty || !remove.isEmpty else { throw CancellationError() }
+      kept = try await host.client.editMarketSkills(put: changed, remove: remove) {
+        self.canEditMarketplace && self.accountRevision == revision
+      }
     }
   }
 
@@ -782,9 +800,9 @@ final class MarketplaceModel {
     busy.insert(server.id)
     defer { busy.remove(server.id) }
     do {
-      try await editServers { list in
+      try await editServersByID { list in
         let others = list.filter { $0.id != server.id }
-        return others + [
+        return [
           MarketServer(
             id: server.id, name: MarketServer.name(for: server.id, kept: others), title: server.title,
             source: Self.source(of: server.id), version: server.version, spec: server.spec, agents: agents, on: true)
@@ -851,7 +869,7 @@ final class MarketplaceModel {
     guard let title = keptServer(id)?.title else { return }
     do {
       // By id, so a change made at the same time on the computer or another device is kept.
-      try await editByID(put: { servers in
+      try await editServersByID(put: { servers in
         guard var server = servers.first(where: { $0.id == id }) else { return [] }
         change(&server)
         return [server]
@@ -866,7 +884,7 @@ final class MarketplaceModel {
   func setServerTerminal(_ id: String, on: Bool) async -> Bool {
     guard let title = keptServer(id)?.title else { return false }
     do {
-      try await editByID(put: { servers in
+      try await editServersByID(put: { servers in
         guard var server = servers.first(where: { $0.id == id }) else { return [] }
         server.terminal = on
         return [server]
@@ -885,7 +903,7 @@ final class MarketplaceModel {
 
   func uninstallServer(_ server: MarketServer) async {
     do {
-      try await editByID(put: { _ in [] }, remove: [server.id])
+      try await putServers(remove: [server.id])
       show(String(localized: "\(server.title) uninstalled."))
     } catch {
       show(String(localized: "Couldn't change \(server.title): \(error.localizedDescription)"), ok: false)
@@ -925,7 +943,9 @@ final class MarketplaceModel {
             let entry = MarketServer(
               id: id, name: MarketServer.name(for: id, kept: current.mcp), title: title, source: Self.source(of: id),
               version: server.version, spec: server.spec, agents: agents, on: true)
-            let saved = try await host.client.editMarketServers(put: [entry], kept: current.mcp)
+            let saved = try await host.client.editMarketServers(put: [entry]) {
+              self.activeLogin === attempt && self.canEditMarketplace && self.accountRevision == revision
+            }
             guard revision == accountRevision else { return }
             guard activeLogin === attempt else {
               if activeLogin == nil, saved.mcp.contains(entry) {
@@ -1075,8 +1095,7 @@ final class MarketplaceModel {
       var skill = try await host.client.addSkill(source)
       skill.agents = agents
       skill.on = true
-      let added = skill
-      try await editSkills { $0.filter { $0.id != added.id } + [added] }
+      try await putSkills([skill])
       ready(MarketText.title(skill.name), agents, onChange: onChange)
       return true
     } catch {
@@ -1088,10 +1107,10 @@ final class MarketplaceModel {
   func changeSkill(_ id: String, _ change: @escaping @MainActor (inout MarketSkill) -> Void) async {
     guard let name = kept?.skills.first(where: { $0.id == id })?.name else { return }
     do {
-      try await editSkills { skills in
-        var skills = skills
-        if let index = skills.firstIndex(where: { $0.id == id }) { change(&skills[index]) }
-        return skills
+      try await editSkillsByID { skills in
+        guard var skill = skills.first(where: { $0.id == id }) else { return [] }
+        change(&skill)
+        return [skill]
       }
     } catch {
       show(String(localized: "Couldn't change \(MarketText.title(name)): \(error.localizedDescription)"), ok: false)
@@ -1100,7 +1119,7 @@ final class MarketplaceModel {
 
   func removeSkill(_ skill: MarketSkill) async {
     do {
-      try await editSkills { $0.filter { $0.id != skill.id } }
+      try await putSkills(remove: [skill.id])
       show(String(localized: "\(MarketText.title(skill.name)) removed."))
     } catch {
       show(
