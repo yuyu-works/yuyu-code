@@ -2,6 +2,7 @@
 
 import { create } from 'zustand'
 import {
+  allowsPagePublishing,
   OFFICIAL_INSTANCE_ID,
   type EffectiveInstancePolicy,
   type FailedSignIn,
@@ -276,4 +277,8 @@ export function useEffectiveInstancePolicy(): EffectiveInstancePolicy {
 
 export function useIsPrivateInstance(): boolean {
   return useInstancesStore((s) => !(s.snapshot?.effectivePolicy.allowPublicEgress ?? true))
+}
+
+export function usePagePublishing(): boolean {
+  return useInstancesStore((s) => allowsPagePublishing(s.snapshot))
 }

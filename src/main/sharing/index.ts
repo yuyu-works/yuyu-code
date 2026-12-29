@@ -57,6 +57,8 @@ import {
 import { pageHeaders } from './page'
 import { changesAccess, PageChanges, type PageChange } from './page-changes'
 import {
+  checkPublishing,
+  PublishingBlocked,
   PublishRollbackError,
   SharingError,
   type PageFile,
@@ -108,6 +110,8 @@ export interface YuyuAccess {
 }
 
 export interface SharingDeps {
+  /** Re-read on every write, including uploads to a personally configured target. */
+  allowPublishing?: () => boolean
   userDataPath: string
   /** `artifacts/content/` in the data folder. */
   contentDir: string
@@ -564,6 +568,7 @@ export class Sharing {
   ): Promise<SharingResult> {
     const wanted = target(rawId, rawVersion)
     if (!wanted) return failed('failed', 'Not an artifact id and version.')
+    if (this.deps.allowPublishing?.() === false) return failed('sharing_disabled')
     if (!CLOUD_SHARING && rawTarget === 'kettu') return failed('signed_out')
     if (!isTarget(rawTarget)) return failed('failed', 'Not a place to publish to.')
     if (!isAccess(rawAccess)) return failed('failed', 'Not a level a page can have.')
@@ -749,6 +754,7 @@ export class Sharing {
    * as that answer only while the notice shows, so the switch alone never lets an upload through.
    */
   setAuto(raw: unknown): SharingResult {
+    if (raw === true && this.deps.allowPublishing?.() === false) return failed('sharing_disabled')
     if (!CLOUD_SHARING) return failed('signed_out')
     if (typeof raw !== 'boolean') return failed('failed', 'Not a switch position.')
     const auto = this.autoState()
@@ -910,6 +916,7 @@ export class Sharing {
 
   /** One look at the artifacts: publishes the new ones and brings every page on Kettu up to date. */
   private async autoRound(): Promise<void> {
+    if (this.deps.allowPublishing?.() === false) return
     const auto = this.autoState()
     const owner = this.deps.kettu.account()
     if (!auto.enabled || !owner || this.offered === false) return
@@ -1000,6 +1007,7 @@ export class Sharing {
     code?: string,
     source?: 'remote',
   ): Promise<SharingResult> {
+    if (this.deps.allowPublishing?.() === false) return failed('sharing_disabled')
     const page = this.store.page(id)
     const replacing = !CLOUD_SHARING && rawTarget === 'cloudflare' && page?.target === 'kettu'
     if (replacing && page.accountId !== this.deps.kettu.account()?.id) return failed('not_found')
@@ -1085,6 +1093,7 @@ export class Sharing {
     manual: boolean,
     code?: string,
   ): Promise<SharingResult | null> {
+    if (this.deps.allowPublishing?.() === false) return failed('sharing_disabled')
     // Nothing would keep the new page, so it could never be taken down from here.
     if (this.store.unread) {
       return failed('record_unread', 'published-artifacts.json could not be read.')
@@ -1436,9 +1445,16 @@ export class Sharing {
     page: PublishedPage,
     change: { access?: ShareAccess; code?: string; newCode?: true },
   ): Promise<SharingResult> {
+    // Keep taking a page down or narrowing its audience available under the new policy.
+    const shares =
+      change.access === 'public' || (change.access === 'code' && page.access === 'private')
+    if (shares && this.deps.allowPublishing?.() === false) return failed('sharing_disabled')
     this.expect(page, widestAccess(shownAccess(page), change.access ?? 'private'))
     try {
-      const given = await this.atYuyu(page.accountId, (share) => share.setAccess(page.ref, change))
+      const given = await this.atYuyu(page.accountId, (share) => {
+        if (shares) checkPublishing(this.deps.allowPublishing)
+        return share.setAccess(page.ref, change)
+      })
       // Unpublished or replaced while the change was on its way: never clobber a newer record.
       const updated = this.store.updatePage(page, (current) => ({
         ...confirmed(current),
@@ -1549,6 +1565,7 @@ export class Sharing {
   }
 
   private async deploy(page: PublishedPage, version: number): Promise<SharingResult> {
+    if (this.deps.allowPublishing?.() === false) return failed('sharing_disabled')
     let content: { files: PageFile[]; version: number; diagramsDigest?: string }
     try {
       content = await this.readFiles(page.id, version)
@@ -1933,6 +1950,7 @@ export class Sharing {
     const account = this.store.account()!
     return call(
       new Cloudflare({
+        allowPublishing: this.deps.allowPublishing,
         accountId: account.accountId,
         subdomain: account.subdomain,
         token: await this.tokenOf(),
@@ -1962,8 +1980,8 @@ export class Sharing {
   }
 
   private yuyuShare(token: string): YuyuShare {
-    const { fetch, create } = this.deps
-    return new YuyuShare({ base: this.deps.kettu.base, token, fetch, create })
+    const { fetch, create, allowPublishing } = this.deps
+    return new YuyuShare({ base: this.deps.kettu.base, token, fetch, create, allowPublishing })
   }
 
   /** The status after a change at `target`; Kettu's storage is read again, as the change moved it. */
@@ -2029,8 +2047,13 @@ export class Sharing {
   }
 
   private failure(error: unknown): Failed {
+    if (error instanceof PublishingBlocked) return failed('sharing_disabled')
     if (error instanceof SharingError) {
-      if (error.failure === 'sharing_disabled' && this.takeOffered(false)) {
+      if (
+        error.failure === 'sharing_disabled' &&
+        !(error instanceof PublishRollbackError) &&
+        this.takeOffered(false)
+      ) {
         this.deps.changed?.(this.status())
       }
       // The list says which pages are down, for the views to show it.

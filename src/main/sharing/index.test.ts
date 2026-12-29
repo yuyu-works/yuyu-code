@@ -1195,6 +1195,7 @@ describe('Per-artifact concurrency serialization (#7294)', () => {
 
   async function setupConcurrent(options: {
     handler: (call: RecordedCall) => Promise<Answer> | Answer
+    allowPublishing?: () => boolean
     briefs?: () => ArtifactBrief[]
     randomBytes?: number[]
   }) {
@@ -1207,6 +1208,7 @@ describe('Per-artifact concurrency serialization (#7294)', () => {
     const sharing = await Sharing.load({
       userDataPath: dir,
       contentDir,
+      allowPublishing: options.allowPublishing,
       host: {
         content: async (_id, version) => ({
           kind: 'found',
@@ -1258,6 +1260,63 @@ describe('Per-artifact concurrency serialization (#7294)', () => {
   }> {
     return JSON.parse(await readFile(join(dir, 'published-artifacts.json'), 'utf8'))
   }
+
+  it('checks publishing policy for both targets and paired devices, including automatic work', async () => {
+    await seedState({ autoEnabled: true, cloudflare: true })
+    const allowPublishing = vi.fn(() => false)
+    const { sharing, calls } = await setupConcurrent({ allowPublishing, handler: () => ({}) })
+    await lookAgain(sharing)
+    expect(allowPublishing).toHaveBeenCalled()
+    for (const target of ['kettu', 'cloudflare'] as const) {
+      for (const source of [undefined, 'remote'] as const) {
+        const result = await sharing.publish(ARTIFACT, 1, target, 'public', undefined, source)
+        expect(result).toMatchObject({ failed: 'sharing_disabled' })
+      }
+    }
+    expect(calls).toEqual([])
+    expect(sharing.status().published).toEqual([])
+    await sharing.flush()
+  })
+
+  it('keeps the service available for unpublishing when policy stops updates', async () => {
+    let allowed = true
+    const answers = [...made(), { status: 204 }, listing([])]
+    const { sharing, calls } = await setupConcurrent({
+      allowPublishing: () => allowed,
+      handler: () => answers.shift()!,
+    })
+    await sharing.publish(ARTIFACT, 1, 'kettu', 'private')
+    expect(sharing.status().kettu.offered).toBe(true)
+    allowed = false
+    const blocked = { failed: 'sharing_disabled' }
+    expect(await sharing.update(ARTIFACT, 2)).toMatchObject(blocked)
+    expect(await sharing.publish(ARTIFACT, 1, 'kettu', 'public')).toMatchObject(blocked)
+    expect(await sharing.setAccess(ARTIFACT, 'public')).toMatchObject(blocked)
+    expect(sharing.status().kettu.offered).toBe(true)
+    expect(sharing.status().published).toMatchObject([{ version: 1, access: 'private' }])
+    expect(await sharing.unpublish(ARTIFACT)).toMatchObject({ status: { published: [] } })
+    expect(calls.map(({ method }) => method)).toEqual(['POST', 'GET', 'DELETE', 'GET'])
+    await sharing.flush()
+  })
+
+  it('rechecks publishing policy after Cloudflare opens the upload session', async () => {
+    await seedState({ cloudflare: true })
+    let allowed = true
+    const { sharing, calls } = await setupConcurrent({
+      allowPublishing: () => allowed,
+      handler: () => {
+        allowed = false
+        return { body: { success: true, result: { jwt: 'done', buckets: [] } } }
+      },
+    })
+    expect(await sharing.publish(ARTIFACT, 1, 'cloudflare', 'public')).toMatchObject({
+      failed: 'sharing_disabled',
+    })
+    expect(calls.map(({ url }) => url)).toEqual([expect.stringMatching(/\/assets-upload-session$/)])
+    expect(sharing.status().kettu.offered).toBeNull()
+    expect(sharing.status().published).toEqual([])
+    await sharing.flush()
+  })
 
   it('serializes in-flight auto-publish with concurrent manual Kettu public publish without creating a second page', async () => {
     await seedState({ autoEnabled: true })

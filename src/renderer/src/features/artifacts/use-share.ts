@@ -2,6 +2,7 @@
 // change shows as under way until its answer, and one without an answer as the widest it may be.
 
 import { useEffect, useRef, useState } from 'react'
+import { allowsPagePublishing } from '@shared/instances'
 import {
   CLOUDFLARE_FREE_WORKERS,
   DEFAULT_SHARE_ACCESS,
@@ -21,6 +22,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { signIn, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useInstancesStore } from '@renderer/stores/instances'
 import { canChange } from '@renderer/stores/sharing'
 import { openSettings } from '@renderer/stores/view'
 import { NotSavedError, savedVersion } from './saved-version'
@@ -214,23 +216,33 @@ export function useShare(
       CUSTOM_SHARE_CODES && target === 'kettu' && wanted === 'code' ? parseAccessCode(draft) : null
     run(
       { kind: 'publish' },
-      async () =>
-        sharing.publish(
+      async () => {
+        const version = await savedVersion({ id, version: shown, canvas, latest })
+        // A save can outlive the popover, even when the publishing host is another computer.
+        if (!allowsPagePublishing(useInstancesStore.getState().snapshot)) {
+          return { failed: 'sharing_disabled', message: null }
+        }
+        return sharing.publish(
           id,
-          await savedVersion({ id, version: shown, canvas, latest }),
+          version,
           target,
           // Cloudflare has no levels: whoever has a Worker's address opens it.
           target === 'kettu' ? wanted : 'public',
           own,
-        ),
+        )
+      },
       () => setDraft(null),
     )
   }
 
   const update = (): void =>
-    run({ kind: 'update' }, async () =>
-      sharing.update(id, await savedVersion({ id, version: head, canvas, latest: true })),
-    )
+    run({ kind: 'update' }, async () => {
+      const version = await savedVersion({ id, version: head, canvas, latest: true })
+      if (!allowsPagePublishing(useInstancesStore.getState().snapshot)) {
+        return { failed: 'sharing_disabled', message: null }
+      }
+      return sharing.update(id, version)
+    })
 
   const setAccess = (next: ShareAccess): void => {
     if (!page) {

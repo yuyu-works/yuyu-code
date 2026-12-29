@@ -14,11 +14,13 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { DialogNote } from '@renderer/components/ui/dialog-parts'
+import { usePagePublishing } from '@renderer/stores/instances'
 import { setAutoPublish, useSharingStore } from '@renderer/stores/sharing'
 
 export function AutoPublishNotice() {
   const { t } = useTranslation('artifacts')
   const waiting = useSharingStore((s) => s.status?.auto.notice === true)
+  const allowed = usePagePublishing()
   const [hidden, setHidden] = useState(false)
   const answer = (enabled: boolean): void => {
     void setAutoPublish(enabled)
@@ -27,7 +29,7 @@ export function AutoPublishNotice() {
     <AlertDialog
       protected
       surface="publish"
-      open={waiting && !hidden}
+      open={waiting && allowed && !hidden}
       onOpenChange={(open) => !open && setHidden(true)}
     >
       <AlertDialogContent>

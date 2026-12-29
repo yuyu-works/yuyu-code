@@ -41,7 +41,7 @@ import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
 import { browserHostFile } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
 import { guardYuyuFetch } from '@shared/yuyu-hosts'
-import { createInstanceEgressFetch } from '@shared/instances'
+import { allowsPagePublishing, createInstanceEgressFetch } from '@shared/instances'
 import { matchLocale, resolveLocale, type Locale } from '@shared/locale'
 import { alertText } from '@shared/template-text'
 import type { MarketAccount, MarketCall } from '@shared/market-publish'
@@ -3172,12 +3172,12 @@ async function start(): Promise<void> {
     },
     (url) => drawsThemes(rendererPage(url)),
   )
-  // A session of its own, so publishing follows the proxy setting rather than the artifacts'
-  // window proxy, and keeps no cookies or storage of its own.
-  const sharingSession = session.fromPartition('kettu-sharing')
+  const sharingSession = session.fromPartition('kettu-sharing') // Own proxy, no saved cookies.
   networkGate.guardSessions([sharingSession])
   await sharingSession.setProxy(sessionProxy(settings.get().proxy))
+  const allowPublishing = () => !TEAM_INSTANCES || allowsPagePublishing(instances.snapshot())
   const sharing = await Sharing.load({
+    allowPublishing,
     userDataPath,
     contentDir: join(userDataPath, 'artifacts', 'content'),
     host: {
@@ -3202,7 +3202,6 @@ async function start(): Promise<void> {
     },
     encryptionAvailable: () => canProtectSecrets(identityCipher),
     plainText: identityCipher.plainText,
-    // Kettu's hosts alone: the same session publishes to the user's own Cloudflare account.
     fetch: createInstanceEgressFetch(
       guardYuyuFetch(
         (url, init) => sharingSession.fetch(url, init) as unknown as Promise<Response>,
@@ -3215,6 +3214,7 @@ async function start(): Promise<void> {
       onceFetch(
         (index) => session.fromPartition(`kettu-sharing-new-${index}`) as unknown as OnceSession,
         () => sessionProxy(settings.get().proxy),
+        allowPublishing,
       ),
       cloudOn,
       [accountBase],

@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest'
 import {
+  allowsPagePublishing,
   evaluateEffectivePolicy,
+  OFFICIAL_INSTANCE_ID,
+  type InstanceAccountSession,
   type ManagedDevicePolicy,
   type SavedInstanceRecord,
 } from './index'
@@ -38,6 +41,43 @@ function makePrivateInstance(overrides: Partial<SavedInstanceRecord> = {}): Save
 }
 
 describe('evaluateEffectivePolicy', () => {
+  it('applies a sharing-only restriction to the signed-in company space alone', () => {
+    const effectivePolicy = evaluateEffectivePolicy({
+      activeInstance: makePrivateInstance({
+        egress: 'hosted',
+        mode: 'hosted',
+        policy: { policyVersion: 1, allowPublicSharing: false },
+        lastPolicyVersion: 1,
+      }),
+      managedPolicy: null,
+      clientVersion: '0.2.5',
+    })
+    expect(effectivePolicy.allowPublicEgress).toBe(true)
+    expect(effectivePolicy.allowPublicSharing).toBe(false)
+    const session: InstanceAccountSession = {
+      instanceId: INSTANCE_ID,
+      account: { id: 'user', instanceAdmin: false, name: null, email: null, avatar: null },
+      state: 'signed-in',
+      expiresAt: null,
+      failure: null,
+    }
+    const space = {
+      activeInstanceId: INSTANCE_ID,
+      accounts: { [INSTANCE_ID]: session },
+      effectivePolicy,
+    }
+    expect(allowsPagePublishing(null)).toBe(true)
+    expect(allowsPagePublishing({ ...space, activeInstanceId: OFFICIAL_INSTANCE_ID })).toBe(true)
+    expect(allowsPagePublishing(space)).toBe(false)
+    session.state = 'expired'
+    session.sessionEndsAt = 1234
+    expect(allowsPagePublishing(space)).toBe(false)
+    session.sessionEndsAt = null
+    expect(allowsPagePublishing(space)).toBe(true)
+    session.state = 'signed-out'
+    expect(allowsPagePublishing(space)).toBe(true)
+  })
+
   it('keeps personal and hosted defaults open when unmanaged and on official instance', () => {
     const res = evaluateEffectivePolicy({
       activeInstance: null,
