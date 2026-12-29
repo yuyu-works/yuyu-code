@@ -338,12 +338,23 @@ function hasCjkOrFullwidth(text: string): boolean {
   return false;
 }
 
+function skipPercentComment(text: string, start: number, end: number): number {
+  let i = start + 1;
+  while (i < end && text[i] !== '\n') i += 1;
+  if (i < end && text[i] === '\n') i += 1;
+  return i;
+}
+
 function hasUnescapedHash(text: string, start: number, end: number): boolean {
   let i = start;
   while (i < end) {
     const ch = text[i];
     if (ch === '\\') {
       i += 2;
+      continue;
+    }
+    if (ch === '%') {
+      i = skipPercentComment(text, i, end);
       continue;
     }
     if (ch === '#' || ch === '&') return true;
@@ -355,10 +366,15 @@ function hasUnescapedHash(text: string, start: number, end: number): boolean {
 function skipBalancedBraces(text: string, start: number): number {
   if (start >= text.length || text[start] !== '{') return -1;
   let depth = 0;
-  for (let i = start; i < text.length; i++) {
+  let i = start;
+  while (i < text.length) {
     const ch = text[i];
     if (ch === '\\') {
-      i += 1;
+      i += 2;
+      continue;
+    }
+    if (ch === '%') {
+      i = skipPercentComment(text, i, text.length);
       continue;
     }
     if (ch === '{') {
@@ -367,33 +383,59 @@ function skipBalancedBraces(text: string, start: number): number {
       depth -= 1;
       if (depth === 0) return i + 1;
     }
+    i += 1;
   }
   return -1;
 }
 
 function skipOptionalBracketArg(text: string, start: number): number {
   let i = start;
-  while (i < text.length && (text[i] === ' ' || text[i] === '\t' || text[i] === '\n' || text[i] === '\r')) i++;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      i += 1;
+    } else if (ch === '%') {
+      i = skipPercentComment(text, i, text.length);
+    } else {
+      break;
+    }
+  }
   if (i >= text.length || text[i] !== '[') return start;
   let depth = 0;
-  for (let j = i; j < text.length; j++) {
+  let j = i;
+  while (j < text.length) {
     const ch = text[j];
     if (ch === '\\') {
-      j += 1;
+      j += 2;
       continue;
     }
-    if (ch === '[') depth += 1;
-    else if (ch === ']') {
+    if (ch === '%') {
+      j = skipPercentComment(text, j, text.length);
+      continue;
+    }
+    if (ch === '[') {
+      depth += 1;
+    } else if (ch === ']') {
       depth -= 1;
       if (depth === 0) return j + 1;
     }
+    j += 1;
   }
   return -1;
 }
 
 function readTexArgEnd(text: string, start: number): number {
   let i = start;
-  while (i < text.length && (text[i] === ' ' || text[i] === '\t' || text[i] === '\n' || text[i] === '\r')) i++;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      i += 1;
+    } else if (ch === '%') {
+      i = skipPercentComment(text, i, text.length);
+    } else {
+      break;
+    }
+  }
   if (i >= text.length) return -1;
   const ch = text[i];
   if (ch === '}' || ch === '&') return -1;
@@ -414,7 +456,16 @@ function readTexArgEnd(text: string, start: number): number {
 
 function readDelimiterEnd(text: string, start: number): number {
   let i = start;
-  while (i < text.length && (text[i] === ' ' || text[i] === '\t')) i++;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      i += 1;
+    } else if (ch === '%') {
+      i = skipPercentComment(text, i, text.length);
+    } else {
+      break;
+    }
+  }
   if (i >= text.length) return -1;
   const ch = text[i];
   if (ch === '(' || ch === ')' || ch === '[' || ch === ']' || ch === '.' || ch === '|' || ch === '/' || ch === '<' || ch === '>') {
@@ -575,6 +626,10 @@ export function validateBareDisplayTex(tex: string): boolean {
     const frame = scriptStack[scriptStack.length - 1];
     if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
       i += 1;
+      continue;
+    }
+    if (ch === '%') {
+      i = skipPercentComment(trimmed, i, trimmed.length);
       continue;
     }
     if (ch === '{') {

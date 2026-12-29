@@ -381,12 +381,23 @@ public enum BareTex {
     return false
   }
 
+  private static func skipPercentComment(_ scalars: [Unicode.Scalar], start: Int, end: Int) -> Int {
+    var i = start + 1
+    while i < end && scalars[i] != "\n" { i += 1 }
+    if i < end && scalars[i] == "\n" { i += 1 }
+    return i
+  }
+
   private static func hasUnescapedHash(_ scalars: [Unicode.Scalar], start: Int, end: Int) -> Bool {
     var i = start
     while i < end {
       let ch = scalars[i]
       if ch == "\\" {
         i += 2
+        continue
+      }
+      if ch == "%" {
+        i = skipPercentComment(scalars, start: i, end: end)
         continue
       }
       if ch == "#" || ch == "&" { return true }
@@ -405,6 +416,10 @@ public enum BareTex {
         i += 2
         continue
       }
+      if ch == "%" {
+        i = skipPercentComment(scalars, start: i, end: scalars.count)
+        continue
+      }
       if ch == "{" {
         depth += 1
       } else if ch == "}" {
@@ -418,8 +433,15 @@ public enum BareTex {
 
   private static func skipOptionalBracketArg(_ scalars: [Unicode.Scalar], start: Int) -> Int {
     var i = start
-    while i < scalars.count && (scalars[i] == " " || scalars[i] == "\t" || scalars[i] == "\n" || scalars[i] == "\r") {
-      i += 1
+    while i < scalars.count {
+      let ch = scalars[i]
+      if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
+        i += 1
+      } else if ch == "%" {
+        i = skipPercentComment(scalars, start: i, end: scalars.count)
+      } else {
+        break
+      }
     }
     guard i < scalars.count, scalars[i] == "[" else { return start }
     var depth = 0
@@ -428,6 +450,10 @@ public enum BareTex {
       let ch = scalars[j]
       if ch == "\\" {
         j += 2
+        continue
+      }
+      if ch == "%" {
+        j = skipPercentComment(scalars, start: j, end: scalars.count)
         continue
       }
       if ch == "[" {
@@ -443,8 +469,15 @@ public enum BareTex {
 
   private static func readTexArgEnd(_ scalars: [Unicode.Scalar], start: Int) -> Int {
     var i = start
-    while i < scalars.count && (scalars[i] == " " || scalars[i] == "\t" || scalars[i] == "\n" || scalars[i] == "\r") {
-      i += 1
+    while i < scalars.count {
+      let ch = scalars[i]
+      if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
+        i += 1
+      } else if ch == "%" {
+        i = skipPercentComment(scalars, start: i, end: scalars.count)
+      } else {
+        break
+      }
     }
     guard i < scalars.count else { return -1 }
     let ch = scalars[i]
@@ -466,7 +499,16 @@ public enum BareTex {
 
   private static func readDelimiterEnd(_ scalars: [Unicode.Scalar], start: Int) -> Int {
     var i = start
-    while i < scalars.count && (scalars[i] == " " || scalars[i] == "\t") { i += 1 }
+    while i < scalars.count {
+      let ch = scalars[i]
+      if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
+        i += 1
+      } else if ch == "%" {
+        i = skipPercentComment(scalars, start: i, end: scalars.count)
+      } else {
+        break
+      }
+    }
     guard i < scalars.count else { return -1 }
     let ch = scalars[i]
     if ch == "(" || ch == ")" || ch == "[" || ch == "]" || ch == "." || ch == "|" || ch == "/" || ch == "<" || ch == ">" {
@@ -621,6 +663,10 @@ public enum BareTex {
       let topIdx = scriptStack.count - 1
       if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
         i += 1
+        continue
+      }
+      if ch == "%" {
+        i = skipPercentComment(scalars, start: i, end: scalars.count)
         continue
       }
       if ch == "{" {

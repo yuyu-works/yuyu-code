@@ -508,4 +508,33 @@ struct BareTexTests {
       #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == "$$\n\(input)\n$$")
     }
   }
+
+  @Test func skipsTexPercentCommentsWithoutIgnoringEscapedPercent() {
+    let accepted = [
+      #"a = \frac{1}{2} % A & B"#,
+      "\\begin{equation}\na = \\frac{1}{2} % 1 & 2\n\\end{equation}",
+      #"a = \frac{1}{2} % x^a^b"#,
+      #"a = \frac{1}{2} % x_1_2"#,
+      #"a = \frac{1}{2} % x^"#,
+      #"a = \frac{1}{2} % x^2'"#,
+      "\\text{ok % a & b\n} = \\frac{1}{2}",
+      "a = \\frac{1}{2} % 1 & 2\n\\quad + \\frac{1}{3}",
+      #"a = \frac{1}{2} % {"#,
+      #"a = 50\% + \frac{1}{2}"#,
+      #"a = \frac{1}{2} \\% x^a^b"#,
+      "\\sqrt[3 % ]\n]{x} = \\frac{1}{2}",
+    ]
+    for input in accepted {
+      #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == "$$\n\(input)\n$$")
+    }
+    let rejected = [
+      #"\text{ok % a & b} = \frac{1}{2}"#,
+      #"\text{ok \% a & b} = \frac{1}{2}"#,
+      #"a = 50\% + x^a^b + \frac{1}{2}"#,
+      #"\sqrt[3 % ]]{x} = \frac{1}{2}"#,
+    ]
+    for input in rejected {
+      #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == input)
+    }
+  }
 }

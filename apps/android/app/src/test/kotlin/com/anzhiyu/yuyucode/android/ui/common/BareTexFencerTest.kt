@@ -578,4 +578,42 @@ class BareTexFencerTest {
             )
         }
     }
+
+    @Test
+    fun `skips TeX percent comments without treating escaped percent as a comment`() {
+        val accepted = listOf(
+            """a = \frac{1}{2} % A & B""",
+            "\\begin{equation}\na = \\frac{1}{2} % 1 & 2\n\\end{equation}",
+            """a = \frac{1}{2} % x^a^b""",
+            """a = \frac{1}{2} % x_1_2""",
+            """a = \frac{1}{2} % x^""",
+            """a = \frac{1}{2} % x^2'""",
+            "\\text{ok % a & b\n} = \\frac{1}{2}",
+            "a = \\frac{1}{2} % 1 & 2\n\\quad + \\frac{1}{3}",
+            """a = \frac{1}{2} % {""",
+            """a = 50\% + \frac{1}{2}""",
+            """a = \frac{1}{2} \\% x^a^b""",
+            "\\sqrt[3 % ]\n]{x} = \\frac{1}{2}",
+        )
+        for (input in accepted) {
+            assertEquals(
+                "$$\n$input\n$$",
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "commented TeX must stay wrapped: $input",
+            )
+        }
+        val rejected = listOf(
+            """\text{ok % a & b} = \frac{1}{2}""",
+            """\text{ok \% a & b} = \frac{1}{2}""",
+            """a = 50\% + x^a^b + \frac{1}{2}""",
+            """\sqrt[3 % ]]{x} = \frac{1}{2}""",
+        )
+        for (input in rejected) {
+            assertEquals(
+                input,
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "broken commented TeX must stay plain text: $input",
+            )
+        }
+    }
 }

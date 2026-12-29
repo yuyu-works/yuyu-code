@@ -367,12 +367,23 @@ internal object BareTexFencer {
         return false
     }
 
+    private fun skipPercentComment(text: String, start: Int, end: Int): Int {
+        var i = start + 1
+        while (i < end && text[i] != '\n') i += 1
+        if (i < end && text[i] == '\n') i += 1
+        return i
+    }
+
     private fun hasUnescapedHash(text: String, start: Int, end: Int): Boolean {
         var i = start
         while (i < end) {
             val ch = text[i]
             if (ch == '\\') {
                 i += 2
+                continue
+            }
+            if (ch == '%') {
+                i = skipPercentComment(text, i, end)
                 continue
             }
             if (ch == '#' || ch == '&') return true
@@ -391,6 +402,10 @@ internal object BareTexFencer {
                 i += 2
                 continue
             }
+            if (ch == '%') {
+                i = skipPercentComment(text, i, text.length)
+                continue
+            }
             if (ch == '{') {
                 depth += 1
             } else if (ch == '}') {
@@ -404,7 +419,16 @@ internal object BareTexFencer {
 
     private fun skipOptionalBracketArg(text: String, start: Int): Int {
         var i = start
-        while (i < text.length && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) i++
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+                i += 1
+            } else if (ch == '%') {
+                i = skipPercentComment(text, i, text.length)
+            } else {
+                break
+            }
+        }
         if (i >= text.length || text[i] != '[') return start
         var depth = 0
         var j = i
@@ -412,6 +436,10 @@ internal object BareTexFencer {
             val ch = text[j]
             if (ch == '\\') {
                 j += 2
+                continue
+            }
+            if (ch == '%') {
+                j = skipPercentComment(text, j, text.length)
                 continue
             }
             if (ch == '[') {
@@ -427,7 +455,16 @@ internal object BareTexFencer {
 
     private fun readTexArgEnd(text: String, start: Int): Int {
         var i = start
-        while (i < text.length && (text[i] == ' ' || text[i] == '\t' || text[i] == '\n' || text[i] == '\r')) i++
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+                i += 1
+            } else if (ch == '%') {
+                i = skipPercentComment(text, i, text.length)
+            } else {
+                break
+            }
+        }
         if (i >= text.length) return -1
         val ch = text[i]
         if (ch == '}' || ch == '&') return -1
@@ -448,7 +485,16 @@ internal object BareTexFencer {
 
     private fun readDelimiterEnd(text: String, start: Int): Int {
         var i = start
-        while (i < text.length && (text[i] == ' ' || text[i] == '\t')) i++
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+                i += 1
+            } else if (ch == '%') {
+                i = skipPercentComment(text, i, text.length)
+            } else {
+                break
+            }
+        }
         if (i >= text.length) return -1
         val ch = text[i]
         if (ch == '(' || ch == ')' || ch == '[' || ch == ']' || ch == '.' || ch == '|' || ch == '/' || ch == '<' || ch == '>') {
@@ -595,6 +641,10 @@ internal object BareTexFencer {
             val frame = scriptStack[scriptStack.lastIndex]
             if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
                 i += 1
+                continue
+            }
+            if (ch == '%') {
+                i = skipPercentComment(trimmed, i, trimmed.length)
                 continue
             }
             if (ch == '{') {
