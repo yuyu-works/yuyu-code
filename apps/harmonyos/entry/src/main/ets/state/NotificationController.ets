@@ -59,7 +59,7 @@ import type { AppLanguage } from '../theme/Strings';
 import { systemTabletStrings, SystemTabletStrings } from '../theme/SystemTabletStrings';
 import { SUBSCRIPTION_DATES } from './UsageSubscriptions';
 import {
-  activeSubscriptionKeys, DisplayedSubscriptions, SubscriptionInbox, subscriptionNotice, SubscriptionReceipts,
+  activeSubscriptionKeys, DisplayedSubscriptions, SubscriptionInbox, subscriptionNotice, SubscriptionReceipts, SubscriptionRemovals,
 } from './SubscriptionNotices';
 import type { SubscriptionDelivery, SubscriptionNotice, SubscriptionNoticeSource } from './SubscriptionNotices';
 import { themeSoundPlayer } from '../theme/ThemeSoundPlayer';
@@ -84,6 +84,7 @@ const KEY_SUBJECTS: string = 'notifSubjects';
 const KEY_PUBLISHED: string = 'notifPublished';
 const KEY_EXPIRY: string = 'notifExpiry';
 const KEY_SHOWN_EXPIRY: string = 'notifExpiryShown';
+const KEY_REMOVED_EXPIRY: string = 'notifExpiryRemoved';
 
 const GROUP_WAITING: string = 'kettu.waiting';
 const GROUP_EVENTS: string = 'kettu.events';
@@ -193,6 +194,7 @@ class NotificationController implements SubscriptionDelivery {
   private sounds: Map<NotificationSoundScenario, NotificationSoundChoice> = new Map();
   private expiryEvents?: SubscriptionReceipts;
   private expiryInbox?: SubscriptionInbox;
+  private expiryRemovals?: SubscriptionRemovals;
   private pendingExpiry: Set<SubscriptionNotice> = new Set();
   private shownExpiry: DisplayedSubscriptions = new DisplayedSubscriptions('');
   private expirySync: Promise<void> = Promise.resolve();
@@ -724,7 +726,10 @@ class NotificationController implements SubscriptionDelivery {
 
   selectSubscriptionOwner(owner: string, hosts?: string[]): void {
     const fingerprint = this.subscriptionFingerprint(owner);
-    if (this.expiryEvents?.owner === fingerprint) return;
+    if (this.expiryEvents?.owner === fingerprint) {
+      this.finishRemovedSubscriptions();
+      return;
+    }
     if (this.expiryEvents) {
       this.expiryInbox?.disconnect();
       this.forgetSubscriptions(undefined, hosts);
@@ -743,6 +748,7 @@ class NotificationController implements SubscriptionDelivery {
     this.expiryEvents = new SubscriptionReceipts(fingerprint, saved);
     const current = this.expiryEvents.encode();
     if (current !== saved) this.writeText(KEY_EXPIRY, current);
+    this.finishRemovedSubscriptions();
   }
 
   observeSubscriptions(keys?: Set<string>): void {
@@ -778,21 +784,69 @@ class NotificationController implements SubscriptionDelivery {
     });
   }
 
-  forgetSubscriptions(hostId?: string, hosts: string[] = []): void {
-    const receipts = this.subscriptionReceipts();
-    if (hostId === undefined) this.retireDisplayedSubscriptions(hosts);
-    else {
-      const id = stableNotificationId('subscription/' + hostId);
-      this.expirySync = this.expirySync.then(async (): Promise<void> => {
-        await this.cancelById(id);
-        if (this.shownExpiry.members.delete(id)) this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
-      });
+  private removedSubscriptions(): SubscriptionRemovals {
+    if (!this.expiryRemovals) this.expiryRemovals = new SubscriptionRemovals(this.readText(KEY_REMOVED_EXPIRY));
+    return this.expiryRemovals;
+  }
+
+  // A queued preference write is not enough to retire a removal after a process restart.
+  private async saveExpiryState(key: string, text: string): Promise<boolean> {
+    if (!this.prefsStore || this.savingApproval) {
+      this.writeText(key, text);
+      return false;
     }
+    try {
+      this.prefsStore.putSync(key, text);
+      await this.prefsStore.flush();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private finishRemovedSubscriptions(): void {
+    const removed = this.removedSubscriptions();
+    const receipts = this.expiryEvents;
+    if (!receipts || !removed.pending.size) return;
+    const batch = new Map<string, number>();
+    removed.pending.forEach((id: number, sender: string): void => {
+      if (removed.clearing.has(sender)) return;
+      removed.clearing.add(sender);
+      batch.set(sender, id);
+      receipts.forget(sender);
+    });
+    if (!batch.size) return;
+    const saved = this.saveExpiryState(KEY_EXPIRY, receipts.encode());
+    this.expirySync = this.expirySync.then(async (): Promise<void> => {
+      const cancelled = new Set<number>();
+      for (const id of batch.values()) {
+        if (!await this.cancelById(id)) continue;
+        cancelled.add(id);
+        this.shownExpiry.members.delete(id);
+      }
+      const complete = await saved && await this.saveExpiryState(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+      batch.forEach((id: number, sender: string): void => {
+        removed.clearing.delete(sender);
+        if (complete && cancelled.has(id)) removed.pending.delete(sender);
+      });
+      if (complete) this.writeText(KEY_REMOVED_EXPIRY, removed.encode());
+    });
+  }
+
+  forgetSubscriptions(hostId?: string, hosts: string[] = []): void {
     for (const pending of this.pendingExpiry) {
       if (hostId === undefined || pending.link.hostId === hostId) this.pendingExpiry.delete(pending);
     }
-    receipts.forget(hostId === undefined ? undefined : this.subscriptionFingerprint(hostId));
-    this.writeText(KEY_EXPIRY, receipts.encode());
+    if (hostId !== undefined) {
+      const removed = this.removedSubscriptions();
+      removed.pending.set(this.subscriptionFingerprint(hostId), stableNotificationId('subscription/' + hostId));
+      this.writeText(KEY_REMOVED_EXPIRY, removed.encode());
+      if (!this.expiryInbox?.readingOwner) this.finishRemovedSubscriptions();
+      return;
+    }
+    this.retireDisplayedSubscriptions(hosts);
+    this.subscriptionReceipts().forget();
+    this.writeText(KEY_EXPIRY, '');
   }
 
   /** Handles live `host:sound` and `host:attention` events across all 5 notification sound scenarios. */
@@ -1344,12 +1398,14 @@ class NotificationController implements SubscriptionDelivery {
     }
   }
 
-  private async cancelById(id: number): Promise<void> {
+  private async cancelById(id: number): Promise<boolean> {
     this.subjects.forget(id);
     try {
       await notificationManager.cancel(id);
+      return true;
     } catch {
-      // Ignore already-dismissed notification ids.
+      // Keep an explicit removal pending if cancellation could not be confirmed.
+      return false;
     }
   }
 

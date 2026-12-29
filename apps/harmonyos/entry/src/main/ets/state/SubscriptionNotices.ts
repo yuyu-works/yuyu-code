@@ -79,7 +79,6 @@ export interface SubscriptionDelivery {
 // only that snapshot for each computer and never use choices from the previous link.
 export class SubscriptionInbox {
   private waiting: Map<string, WaitingSubscription> = new Map();
-  private removed: Set<string> = new Set();
   private readonly delivery: SubscriptionDelivery;
   readingOwner: boolean = false;
 
@@ -92,8 +91,6 @@ export class SubscriptionInbox {
     this.readingOwner = owner === undefined;
     if (owner === undefined) return false;
     this.delivery.selectSubscriptionOwner(owner, hosts);
-    for (const id of this.removed) this.delivery.forgetSubscriptions(id);
-    this.removed.clear();
     return pending;
   }
 
@@ -146,12 +143,6 @@ export class SubscriptionInbox {
 
   forget(hostId?: string, hosts?: string[]): void {
     this.disconnect(hostId);
-    // Removing one computer must not replace the owner's unread receipts with an empty set.
-    if (hostId !== undefined && this.readingOwner) {
-      this.removed.add(hostId);
-      return;
-    }
-    if (hostId === undefined) this.removed.clear();
     this.delivery.forgetSubscriptions(hostId, hosts);
   }
 }
@@ -187,6 +178,29 @@ export class DisplayedSubscriptions {
       }
     });
     return rows.join('\n');
+  }
+}
+
+// Keep explicit removals across a restart. A missing computer list alone proves nothing.
+export class SubscriptionRemovals {
+  readonly clearing: Set<string> = new Set();
+  readonly pending: Map<string, number> = new Map();
+
+  constructor(text: string) {
+    const rows = text.split('\n');
+    if (rows.shift() !== '1') return;
+    for (const row of rows) {
+      if (!/^[a-f0-9]{32}:[1-7][0-9]{5}$/.test(row)) continue;
+      this.pending.set(row.slice(0, 32), Number(row.slice(33)));
+    }
+  }
+
+  encode(): string {
+    const rows = ['1'];
+    this.pending.forEach((id: number, sender: string): void => {
+      if (/^[a-f0-9]{32}$/.test(sender)) rows.push(sender + ':' + id.toString());
+    });
+    return rows.length > 1 ? rows.join('\n') : '';
   }
 }
 

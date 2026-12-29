@@ -633,7 +633,7 @@ test('forgetting a computer before owner recovery removes only that computer’s
   const saved = [...phone.stored];
   const loading = livePhone(phone, 'loading');
   await loading.store.removeHost('other');
-  assert.deepEqual([...phone.stored], saved);
+  for (const [name, value] of saved) assert.equal(phone.stored.get(name), value);
   loading.login('owner');
   const again = livePhone(phone).app;
   assert.equal(again.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
@@ -765,6 +765,90 @@ test('an early expiry belongs to the first connection and cannot follow a new se
   await connect({ resumed: false, route: 'relay' });
   answer(awayHost.choices, stale);
   answer(awayHost.choices);
+  await tick();
+  assert.equal(phone.notices.length, 0);
+});
+
+test('forgetting a computer survives a restart before the owner is known', async () => {
+  const phone = controller({ dates: true });
+  const { app } = livePhone(phone);
+  const other = { ...expiryHost, hostId: 'other' };
+  assert.equal(app.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+  assert.equal(app.handleHostSoundEvent('host:attention', reminder(1), other), true);
+  await tick();
+  const [kept, removed] = phone.notices;
+  const saved = [...phone.stored];
+  await livePhone(phone, vaultUnavailable).store.removeHost('other');
+  for (const [name, value] of saved) assert.equal(phone.stored.get(name), value);
+  const restored = livePhone(phone, 'loading');
+  restored.store.hosts = restored.store.hosts.filter(h => h.id === 'one');
+  restored.login('owner');
+  await tick();
+  assert.equal(restored.app.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
+  assert.ok(!JSON.stringify([...phone.stored]).includes(reminder(1).key));
+  assert.ok(phone.cancelled.includes(removed.id));
+  assert.ok(!phone.cancelled.includes(kept.id));
+  assert.equal(restored.app.handleHostSoundEvent('host:attention', reminder(1), expiryHost), true);
+});
+
+test('a failed cleanup leaves the explicit removal available for the next restart', async () => {
+  for (const field of ['notifExpiry', 'notifExpiryShown']) {
+    let blocked = false;
+    const phone = controller({ dates: true, failWrite: key => blocked && key === field });
+    livePhone(phone).app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+    await tick();
+    await livePhone(phone, vaultUnavailable).store.removeHost('one');
+    blocked = true;
+    livePhone(phone);
+    await tick();
+    assert.ok(phone.stored.get('notifExpiryRemoved'));
+    blocked = false;
+    const restored = livePhone(phone);
+    await tick();
+    assert.equal(phone.stored.get('notifExpiryRemoved'), '');
+    assert.equal(restored.app.handleHostSoundEvent('host:attention', reminder(), { ...expiryHost, hostId: 'other' }), true);
+    await tick();
+    assert.equal(phone.notices.length, 2);
+  }
+});
+
+test('a removal stays pending until the system notification can be retired', async () => {
+  const phone = controller({ dates: true });
+  const { app, store } = livePhone(phone);
+  app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  await tick();
+  app.cancelById = async () => false;
+  await store.removeHost('one');
+  await tick();
+  assert.ok(phone.stored.get('notifExpiryRemoved'));
+  livePhone(phone);
+  await tick();
+  assert.deepEqual(phone.cancelled, [phone.notices[0].id]);
+  assert.equal(phone.stored.get('notifExpiryRemoved'), '');
+});
+
+test('unreadable removal records do not authorize a cancellation or silence new alerts', async () => {
+  for (const text of ['bad', '1\ninvalid:103499', '2\n' + 'a'.repeat(32) + ':103499']) {
+    const phone = controller({ dates: true });
+    phone.stored.set('notifExpiryRemoved', text);
+    const { app } = livePhone(phone);
+    assert.equal(app.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+    await tick();
+    assert.deepEqual(phone.cancelled, []);
+    assert.equal(phone.notices.length, 1);
+  }
+});
+
+test('forgetting a computer with the vault unavailable invalidates a pending tap', async () => {
+  const phone = controller({ dates: true });
+  const { app, login, store } = livePhone(phone);
+  let release;
+  app.createWantAgent = () => new Promise(resolve => { release = resolve; });
+  assert.equal(app.handleHostSoundEvent('host:attention', reminder(), expiryHost), true);
+  login(vaultUnavailable);
+  await store.removeHost('one');
+  assert.ok(!store.hosts.some(h => h.id === 'one'));
+  release({});
   await tick();
   assert.equal(phone.notices.length, 0);
 });
