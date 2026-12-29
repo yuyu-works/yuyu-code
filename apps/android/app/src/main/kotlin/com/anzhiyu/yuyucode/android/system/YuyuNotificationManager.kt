@@ -40,6 +40,17 @@ import com.anzhiyu.yuyucode.android.ui.requests.saysRequestWhole
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestLine
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 
+// Android reuses PendingIntents without comparing extras. Keep a visible button bound to
+// its original request even if another notification takes the same slot before delivery.
+internal fun Intent.identifyWaitingRequest(
+    hostId: String,
+    sessionId: String,
+    requestId: String?,
+    optionId: String? = null,
+) {
+    addCategory(listOf(hostId, sessionId, requestId, optionId).joinToString("/", "request/") { Uri.encode(it.orEmpty()) })
+}
+
 /** Resolved body text and permission actions for a standard approval notification. */
 internal data class ApprovalNotificationContent(
     val shownSummary: String,
@@ -227,6 +238,7 @@ class YuyuNotificationManager(
         ): PendingIntent {
             val intent = Intent(context, NotificationActionReceiver::class.java).apply {
                 this.action = action
+                identifyWaitingRequest(hostId, sessionId, requestId, optionId)
                 putExtra(EXTRA_HOST_ID, hostId)
                 putExtra(EXTRA_SESSION_ID, sessionId)
                 putExtra(EXTRA_REQUEST_ID, requestId)
@@ -251,6 +263,7 @@ class YuyuNotificationManager(
 
         fun requestIntent(context: Context, hostId: String, sessionId: String, requestId: String?): Intent =
             sessionIntent(context, hostId, sessionId).apply {
+                identifyWaitingRequest(hostId, sessionId, requestId)
                 putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
                 if (requestId != null) putExtra(EXTRA_REQUEST_ID, requestId)
             }
@@ -1594,22 +1607,9 @@ class YuyuNotificationManager(
         optionId: String?,
         notifId: Int,
         salt: Int,
-    ): PendingIntent {
-        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
-            this.action = action
-            putExtra(EXTRA_HOST_ID, hostId)
-            putExtra(EXTRA_SESSION_ID, sessionId)
-            putExtra(EXTRA_REQUEST_ID, requestId)
-            if (optionId != null) putExtra(EXTRA_OPTION_ID, optionId)
-            putExtra(EXTRA_NOTIFICATION_ID, notifId)
-        }
-        return PendingIntent.getBroadcast(
-            context,
-            notifId * 31 + salt,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    }
+    ): PendingIntent = quickActionPendingIntent(
+        context, action, hostId, sessionId, requestId, optionId, notifId, notifId * 31 + salt,
+    )
 
     private fun questionChoicePendingIntent(
         hostId: String,
@@ -1621,6 +1621,7 @@ class YuyuNotificationManager(
     ): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_QUESTION_CHOICE
+            identifyWaitingRequest(hostId, sessionId, requestId, choiceIndex.toString())
             putExtra(EXTRA_HOST_ID, hostId)
             putExtra(EXTRA_SESSION_ID, sessionId)
             putExtra(EXTRA_REQUEST_ID, requestId)
@@ -1648,6 +1649,7 @@ class YuyuNotificationManager(
     ): PendingIntent {
         val intent = Intent(context, NotificationActionReceiver::class.java).apply {
             action = ACTION_QUESTION_REPLY
+            identifyWaitingRequest(hostId, sessionId, requestId)
             putExtra(EXTRA_HOST_ID, hostId)
             putExtra(EXTRA_SESSION_ID, sessionId)
             putExtra(EXTRA_REQUEST_ID, requestId)
