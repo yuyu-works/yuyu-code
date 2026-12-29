@@ -62,7 +62,7 @@ import {
   type ReverseGrant,
   type ReverseHost,
 } from '@shared/remote/discovery'
-import { isAccessKey, ownRelayProblem } from '@shared/remote/own-relay'
+import { allowsOwnRelay, isAccessKey, ownRelayProblem } from '@shared/remote/own-relay'
 import {
   MAX_ENABLED_OWN_RELAYS,
   WEB_FEATURE,
@@ -513,6 +513,7 @@ export function startRemoteHost(
     account === null || relayToken === null ? null : relayTokenFamily(relayOnlyToken)
   // Self-hosted relays (up to MAX_ENABLED_OWN_RELAYS) run independently alongside or instead of cloud relays.
   let ownRelays: OwnRelayInit[] = []
+  let allowedRelayOrigins: string[] | undefined
   const ownInfoMap = new Map<
     string,
     { version: string | null; web: boolean; features?: string[] }
@@ -548,6 +549,7 @@ export function startRemoteHost(
     const seenUrls = new Set<string>()
     const add = (entry: OwnRelayInit | null): void => {
       if (!entry || out.length >= MAX_ENABLED_OWN_RELAYS) return
+      if (allowedRelayOrigins && !allowsOwnRelay(allowedRelayOrigins, entry.url)) return
       const id = entry.id ?? 'default'
       if (seenIds.has(id) || seenUrls.has(entry.url)) return
       seenIds.add(id)
@@ -1508,7 +1510,13 @@ export function startRemoteHost(
           own: { id: own.id ?? 'own', url: own.url, ...(own.pin ? { pin: own.pin } : {}) },
           id: relayId,
           key: relayKey,
-          openSocket: openRelaySocket,
+          openSocket: (url, pin) => {
+            // A retry or an accepted leg can outlive the settings that started it.
+            if (allowedRelayOrigins && !allowsOwnRelay(allowedRelayOrigins, url)) {
+              throw new Error('relay_not_allowed')
+            }
+            return openRelaySocket(url, pin)
+          },
           fetchInfo: fetchRelayInfo,
           accepted: (socket) => {
             if (stopped) {
@@ -1895,6 +1903,7 @@ export function startRemoteHost(
       punched: (opened, reason) => regions?.punched(opened, reason),
       log,
     })
+    if (allowedRelayOrigins) started.setAllowedRelayOrigins(allowedRelayOrigins)
     if (clientPaceMs > 0) started.setPace(clientPaceMs)
     started.start()
     const report = (): void => {
@@ -1958,6 +1967,7 @@ export function startRemoteHost(
     }
     if (message.relay && typeof message.relay.url === 'string') {
       relayUrl = message.relay.url
+      allowedRelayOrigins = message.relay.allowedRelayOrigins
       ownRelays = parseOwnRelayList(message.relay.owns, message.relay.own)
       const hasExplicitPools =
         message.relay.officialEnabled !== undefined || message.relay.communityEnabled !== undefined
@@ -2022,6 +2032,7 @@ export function startRemoteHost(
         keys: regionKeys(main, process.env[REGION_KEYS_ENV]),
         app: message.sshPort === undefined ? 'desktop' : 'daemon',
         device: message.device !== undefined,
+        allowedRelayOrigins: () => allowedRelayOrigins,
         accessToken: () => relayToken,
         relayToken: () => relayOnlyToken,
         nodeTokens: () => nodeTokens,
@@ -2200,10 +2211,20 @@ export function startRemoteHost(
         break
       case 'remote-host:relay': {
         const prevOwnTargets = ownTargets()
+        const previous = allowedRelayOrigins
         if (message.owns !== undefined || message.own !== undefined) {
+          allowedRelayOrigins = message.allowedRelayOrigins
           ownRelays = parseOwnRelayList(message.owns, message.own)
         }
         const ownRelaysUpdated = ownTargets() !== prevOwnTargets
+        if (
+          (previous || allowedRelayOrigins) &&
+          JSON.stringify(previous) !== JSON.stringify(allowedRelayOrigins)
+        ) {
+          client?.setAllowedRelayOrigins(allowedRelayOrigins)
+          // Revocation cannot wait for the relay.moved flush to finish.
+          if (ownRelaysUpdated && allowedRelayOrigins) live?.syncOwnSwitches()
+        }
         const hasExplicitPools =
           message.officialEnabled !== undefined || message.communityEnabled !== undefined
         if (hasExplicitPools) {

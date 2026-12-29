@@ -50,6 +50,8 @@ export interface RelayInit {
   own?: OwnRelayInit | null
   /** All enabled self-hosted relays in host priority order, each with its own access key. */
   owns?: OwnRelayInit[]
+  /** Applies to local registrations and to self-hosted routes advertised by paired hosts. */
+  allowedRelayOrigins?: string[]
   /** Explicit host-selected official relay region ids, or null/absent for automatic selection. */
   regions?: string[] | null
   /** Serialized client-side relay preference (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */

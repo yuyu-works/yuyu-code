@@ -131,6 +131,7 @@ export function evaluateEffectivePolicy(input: EvaluatePolicyInput): EffectiveIn
       minimumClientVersion: '0.0.0',
       allowedModelEndpoints: [],
       allowedGitHosts: [],
+      ...(target && { allowedRelayOrigins: [] }),
       retentionDays: null,
       managedLocked: input.managedPolicyUnreadable === true,
       lockedInstanceOrigin: null,
@@ -281,6 +282,13 @@ export function evaluateEffectivePolicy(input: EvaluatePolicyInput): EffectiveIn
     serverPolicy?.allowNativePluginDownloads,
   )
 
+  // A device can only narrow the server's explicit grant. Both lists are canonical.
+  const allowedRelayOrigins = blockedReason
+    ? []
+    : (serverPolicy?.allowedRelayOrigins ?? []).filter(
+        (origin) => !managed?.allowedRelayOrigins || managed.allowedRelayOrigins.includes(origin),
+      )
+
   return {
     allowPersonalSpace,
     allowPublicEgress,
@@ -303,6 +311,7 @@ export function evaluateEffectivePolicy(input: EvaluatePolicyInput): EffectiveIn
       serverPolicy?.allowedGitHosts,
       gitHostOf,
     ),
+    ...(target && { allowedRelayOrigins }),
     retentionDays: serverPolicy?.retentionDays ?? null,
     managedLocked: Boolean(
       managed &&

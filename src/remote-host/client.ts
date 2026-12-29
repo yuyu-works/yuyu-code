@@ -149,7 +149,7 @@ import {
   type RelayRegion,
   type RelayRoutingMode,
 } from '@shared/remote/relay'
-import { dialRelay, type RelayAttempt, type RelayEndpoint } from '@shared/remote/relay-device'
+import type { RelayAttempt, RelayEndpoint } from '@shared/remote/relay-device'
 import {
   REGIONS_CHANNEL_FEATURE,
   SPONSORS_CHANNEL_FEATURE,
@@ -164,7 +164,6 @@ import {
   type RelayPreferSponsorMessage,
   type RelayPreference,
 } from '@shared/remote/relay-regions'
-import { webSocketTransport } from '@shared/remote/websocket-transport'
 import {
   ACCOUNT_ATTACH_FEATURE,
   BROWSER_FEATURE,
@@ -206,6 +205,7 @@ import { compareVersions } from '../agent-host/versions'
 import { updaterUserAgent } from '../main/update-sources'
 import { ClientForwards } from './client-forwards'
 import { MainPort } from './client-main-port'
+import { ClientRelayPaths, type OwnRelayUse } from './client-relay-paths'
 import {
   ClientDataLanePool,
   resolveDataLaneRelayPolicy,
@@ -226,7 +226,6 @@ import {
   pathKey,
   probe,
   relayCandidate,
-  RelayMissed,
   type Candidate,
   type Connect,
   type RelayRoute,
@@ -498,6 +497,8 @@ export interface RelayClient {
 
 /** 经 `GET /v1/hosts` 列出主机的中继端点；`own: true` 表示来自自建中继。 */
 type DiscoveredRelay = { url: string; pin?: string; own?: true }
+type DiscoverySource = { url: string; pin: string | null; key: string; use: OwnRelayUse }
+type DiscoveryRequest = { target: DiscoveredRelay; bearer: string; use?: OwnRelayUse }
 
 /** A host of the account that may be paired with, and the relays that listed it. */
 type AccountHost = DiscoveredHost & { relays: DiscoveredRelay[] }
@@ -3798,6 +3799,7 @@ class Pairing {
     if (result.kind === 'dropped') return this.finish('void')
     if (result.kind === 'unreachable') {
       const problem = result.relay ?? (typeof relay === 'string' ? relay : null)
+      if (problem === 'relay_not_allowed') return this.finish(problem)
       if (problem === 'wrong_account' || problem === 'signed_out') return this.finish(problem)
       return this.finish('unreachable')
     }
@@ -3864,8 +3866,7 @@ class Pairing {
     if (result.kind === 'dropped') return 'fallback'
     if (result.kind === 'unreachable') {
       const problem = result.relay ?? (typeof relay === 'string' ? relay : null)
-      if (problem === 'wrong_account' || problem === 'signed_out') this.finish(problem)
-      else this.finish('unreachable')
+      this.finish(problem && problem !== 'host_offline' ? problem : 'unreachable')
       return 'done'
     }
     const session = new HostSession(result.channel, result.via, options.log, options.keepalive)
@@ -4192,7 +4193,7 @@ class DiscoveryPairing {
     const hasOwn = found.relays.some((entry) => entry.own === true)
     if (!token && !hasOwn) return this.fail('signed_out')
     const endpoints = this.client.discoveryRelayEndpoints(found.relays, token)
-    if (endpoints.length === 0) return this.fail('unreachable')
+    if (endpoints.length === 0) return this.fail(hasOwn ? 'relay_not_allowed' : 'unreachable')
     const relay = this.client.relayVia(relayId, token, endpoints)
     const result = await dial({
       addresses: [],
@@ -4218,9 +4219,7 @@ class DiscoveryPairing {
     if (result.kind === 'dropped') return this.fail('host_offline')
     if (result.kind === 'unreachable') {
       const problem = result.relay
-      if (problem === 'wrong_account' || problem === 'signed_out' || problem === 'host_offline') {
-        return this.fail(problem)
-      }
+      if (problem && problem !== 'unreachable') return this.fail(problem)
       return this.fail('unreachable')
     }
     const exchange = await deviceDiscovery(result.channel, group ?? undefined)
@@ -5052,8 +5051,11 @@ export class HostClient {
   private readonly links = new Map<string, HostLink>()
   /** 各主机按需复用、支持排空切路与 60 秒空闲回收的独立数据面连接池。 */
   private readonly dataLanes: ClientDataLanePool
-  /** The open connections through cloud relays, by the relay each goes through. */
-  private readonly cloudPaths = new Map<{ close(): void }, string>()
+  private readonly relayPaths = new ClientRelayPaths(
+    this,
+    (url) => this.isOfficialRelayUrl(url),
+    (url) => this.isMainOfficialRelay(url),
+  )
   private readonly pairings = new Map<number, Pairing | SshAdding | WslAdding | DiscoveryPairing>()
   /** The hosts an action of their page runs on, which stopping the client aborts. */
   private readonly managing = new Map<string, AbortController>()
@@ -5164,14 +5166,26 @@ export class HostClient {
     this.options.changed()
   }
 
+  /** A change of policy keeps saved routes intact so that they can be used again later. */
+  setAllowedRelayOrigins(origins: string[] | undefined): void {
+    this.relayPaths.setAllowed(origins)
+    for (const link of this.links.values()) {
+      if (link.connection.state === 'offline' && link.connection.relay === 'relay_not_allowed') {
+        link.retry()
+      }
+    }
+    if (this.links.size) this.options.changed()
+  }
+
   /** Records or clears live own-relay/policy metadata pushed by `relay.own` for a host. */
   setOwnRelayState(hostId: string, state: LiveHostRelayState | null): void {
     const before = this.ownRelays.get(hostId) ?? null
     if (state) {
       this.ownRelays.set(hostId, state)
-      if (state.owns.length > 0) {
+      const allowed = state.owns.filter((own) => this.relayPaths.allows(own.url))
+      if (allowed.length > 0) {
         void this.options.relay?.regions?.measureOwnRelays?.(
-          state.owns.map((own) => ({
+          allowed.map((own) => ({
             id: own.id ?? 'own',
             url: own.url,
             ...(own.pin ? { pin: own.pin } : {}),
@@ -5239,6 +5253,7 @@ export class HostClient {
         }
       }
       for (const candidate of candidates) {
+        if (!this.relayPaths.allows(candidate.url)) continue
         const existing = byUrl.get(candidate.url)
         if (!existing || (!existing.pin && candidate.pin) || (!existing.name && candidate.name)) {
           byUrl.set(candidate.url, {
@@ -5266,6 +5281,16 @@ export class HostClient {
 
   /** Resolves all effective self-hosted relay endpoints for `relay` / `hostId` in priority order. */
   private ownRelaysFor(
+    relay: HostRelay,
+    hostId: string | undefined,
+    main: string,
+  ): OwnRelayEndpoint[] {
+    return this.advertisedOwnRelays(relay, hostId, main).filter((entry) =>
+      this.relayPaths.allows(entry.url),
+    )
+  }
+
+  private advertisedOwnRelays(
     relay: HostRelay,
     hostId: string | undefined,
     main: string,
@@ -5478,6 +5503,7 @@ export class HostClient {
     for (const entry of discovered) {
       if (seen.has(entry.url)) continue
       if (entry.own) {
+        if (!this.relayPaths.allows(entry.url)) continue
         seen.add(entry.url)
         endpoints.push({
           url: entry.url,
@@ -5933,6 +5959,7 @@ export class HostClient {
       own: true,
     }))
     if (ownEntries.length === 0 && officialEndpoints.length === 0) {
+      if (this.advertisedOwnRelays(relay, hostId, client.main).length) return 'relay_not_allowed'
       return !token && hasOfficial ? 'signed_out' : null
     }
     const effective = this.resolveEffectivePolicy(relay, hostId)
@@ -6236,100 +6263,7 @@ export class HostClient {
     onUnreachable?: (url: string) => void,
     dialOptions?: { mode?: RelayRoutingMode; isCoolingDown?: (url: string) => boolean },
   ): RelayRoute {
-    const client = this.options.relay!
-    const regions = client.regions
-    const isOwnEndpoint = (endpoint: RelayEndpoint): boolean =>
-      endpoint.own === true || (endpoint.token !== undefined ? endpoint.token : token) === null
-    const isOwnUrl = (url: string): boolean => {
-      const matched = relays.find((endpoint) => endpoint.url === url)
-      return matched ? isOwnEndpoint(matched) : this.ownRelayUrl(url)
-    }
-    // Enforce zero token leakage: sanitize every endpoint before dialing.
-    const safeRelays = (): RelayEndpoint[] =>
-      relays.flatMap((endpoint): RelayEndpoint[] => {
-        if (isOwnEndpoint(endpoint) || !this.isOfficialRelayUrl(endpoint.url)) {
-          return [{ ...endpoint, own: true, token: null }]
-        }
-        if (regions?.barred?.(endpoint.url)) return []
-        if (!client.tokenFor) return [{ ...endpoint, own: false }]
-        const given = client.tokenFor(endpoint.url)
-        // A node without a token of its own is not asked; the main relay's is not for it.
-        if (given === null) {
-          client.nodeRefused?.(endpoint.url)
-          return []
-        }
-        const node = !this.isMainOfficialRelay(endpoint.url)
-        const sponsor = this.isOrdinarySponsor(endpoint.url)
-        return [
-          {
-            ...endpoint,
-            own: false,
-            token: given,
-            ...(node ? { node } : {}),
-            ...(sponsor ? { sponsor } : {}),
-          },
-        ]
-      })
-    return async (signal) => {
-      let joined: { close(): void } | null = null
-      let unauthorized = false
-      const dial = () =>
-        dialRelay({
-          relays: safeRelays(),
-          id,
-          token,
-          openSocket: client.openSocket,
-          timeoutMs: this.timeoutMs,
-          ...(dialOptions?.mode ? { mode: dialOptions.mode } : {}),
-          ...(dialOptions?.isCoolingDown ? { isCoolingDown: dialOptions.isCoolingDown } : {}),
-          signal,
-          attempted: (url, outcome) => {
-            if (outcome === 'unreachable') onUnreachable?.(url)
-            if (!isOwnUrl(url)) regions?.dialed(url, outcome)
-          },
-          refused: (url) => {
-            if (isOwnUrl(url)) return
-            if (client.tokenFor && !this.isMainOfficialRelay(url)) client.nodeRefused?.(url)
-            else unauthorized = true
-          },
-          drained: (url) => {
-            if (!isOwnUrl(url)) regions?.drained(url)
-            drained(url, () => joined?.close())
-          },
-        })
-      let result = await dial()
-      // Use official nodes only was turned on meanwhile: the others are tried instead.
-      while (
-        result.kind === 'joined' &&
-        !isOwnUrl(result.relay) &&
-        regions?.barred?.(result.relay)
-      ) {
-        result.socket.close(1000)
-        result = await dial()
-      }
-      switch (result.kind) {
-        case 'joined': {
-          const transport = await webSocketTransport(result.socket, true)
-          joined = transport
-          const own = isOwnUrl(result.relay)
-          if (!own) {
-            regions?.track?.(result.relay, transport)
-            this.cloudPaths.set(transport, result.relay)
-            transport.onClose(() => this.cloudPaths.delete(transport))
-          }
-          return { transport, relay: result.relay, own }
-        }
-        case 'offline':
-          throw new RelayMissed('host_offline')
-        case 'forbidden':
-          throw new RelayMissed('wrong_account')
-        case 'aborted':
-          throw new Error('Dialing is over')
-        default:
-          if (unauthorized && token !== null) client.unauthorized?.(token)
-          throw new RelayMissed('unreachable')
-      }
-    }
+    return this.relayPaths.via(id, token, relays, drained, onUnreachable, dialOptions)
   }
 
   /** Whether a host's relay uses ONLY the owner's own relay(s) rather than cloud relays. */
@@ -6641,18 +6575,32 @@ export class HostClient {
     const client = this.options.relay
     const fetchJson = client?.fetchJson
     if (!client || !fetchJson) return { state: 'unavailable' }
-    const configuredOwns: { url: string; pin: string | null; key: string }[] = []
+    const configuredOwns: DiscoverySource[] = []
     const addConfiguredOwn = (
       entry: { url: string; pin: string | null; key: string } | null | undefined,
     ): void => {
       if (!entry || configuredOwns.some((existing) => existing.url === entry.url)) return
-      configuredOwns.push(entry)
+      const use = this.relayPaths.watch(entry.url)
+      if (!use.revoked) configuredOwns.push({ ...entry, use })
     }
     if (client.ownRelays) {
       for (const entry of client.ownRelays()) addConfiguredOwn(entry)
     } else {
       addConfiguredOwn(client.ownRelay?.())
     }
+    try {
+      return await this.queryHosts(ownKey, client, fetchJson, configuredOwns)
+    } finally {
+      for (const { use } of configuredOwns) this.relayPaths.release(use)
+    }
+  }
+
+  private async queryHosts(
+    ownKey: string | null,
+    client: RelayClient,
+    fetchJson: NonNullable<RelayClient['fetchJson']>,
+    configuredOwns: DiscoverySource[],
+  ): Promise<AccountHosts> {
     const hasOwn = configuredOwns.length > 0
     const initialToken = client.token()
     if (!initialToken && !hasOwn) return { state: 'signed_out' }
@@ -6692,16 +6640,15 @@ export class HostClient {
     }
 
     // Strict key isolation: cloud targets get ONLY `officialToken`, and each own relay gets ONLY its own `key`.
-    const targets: { target: DiscoveredRelay; bearer: string }[] = officialTargets.flatMap(
-      (target) => {
-        const bearer = client.tokenFor ? client.tokenFor(target.url) : officialToken
-        return bearer ? [{ target, bearer }] : []
-      },
-    )
+    const targets: DiscoveryRequest[] = officialTargets.flatMap((target) => {
+      const bearer = client.tokenFor ? client.tokenFor(target.url) : officialToken
+      return bearer ? [{ target, bearer }] : []
+    })
     for (const own of configuredOwns) {
       targets.push({
         target: { url: own.url, ...(own.pin ? { pin: own.pin } : {}), own: true },
         bearer: own.key,
+        use: own.use,
       })
     }
     if (targets.length === 0) {
@@ -6709,7 +6656,9 @@ export class HostClient {
     }
 
     const answers = await Promise.all(
-      targets.map(async ({ target, bearer }) => {
+      targets.map(async ({ target, bearer, use }) => {
+        // The main relay's region list may have arrived after the policy changed.
+        if (use?.revoked) return null
         try {
           const { status, body } = await fetchJson(
             `${target.url}${hostsPath()}`,
@@ -6728,6 +6677,8 @@ export class HostClient {
         }
       }),
     )
+    // A reply from a withdrawn source must not update a paired host while other replies settle.
+    for (const [i, target] of targets.entries()) if (target.use?.revoked) answers[i] = null
     if (!answers.some(Array.isArray)) {
       if (officialToken && answers.includes('unauthorized')) {
         client.unauthorized?.(officialToken)
@@ -6972,8 +6923,9 @@ export class HostClient {
     const relay = this.options.relay
     if (!relay?.fetchJson) return false
     if (relay.token() !== null) return true
-    if (relay.ownRelays) return relay.ownRelays().length > 0
-    return relay.ownRelay?.() != null
+    if (relay.ownRelays) return relay.ownRelays().some(({ url }) => this.relayPaths.allows(url))
+    const own = relay.ownRelay?.()
+    return !!own && this.relayPaths.allows(own.url)
   }
 
   /** Whether any non-SSH, non-removed, non-folded paired host is currently offline. */
@@ -7825,7 +7777,7 @@ export class HostClient {
     }
     for (const link of this.links.values()) link.leaveVia(through)
     // Also what is joined but still in its handshake, and lanes that only end their last streams.
-    for (const [path, url] of [...this.cloudPaths]) if (match({ url })) path.close()
+    for (const [path, url] of [...this.relayPaths.cloud]) if (match({ url })) path.close()
   }
 
   /**
@@ -7991,6 +7943,7 @@ export class HostClient {
     }))
 
     if (ownEntries.length === 0 && officialEndpoints.length === 0) {
+      if (this.advertisedOwnRelays(relay, hostId, client.main).length) return 'relay_not_allowed'
       if (excludedBlockedRelay) return 'official_relay_restricted'
       if (!token && hasOfficial) return 'signed_out'
       if (!allowMainRelay && excludedMainRelay) return 'main_relay_restricted'
@@ -8390,6 +8343,8 @@ export class HostClient {
           return finishLane(relayResult.channel, relayResult.via)
         }
         const problem = relayResult.kind === 'unreachable' ? relayResult.relay : undefined
+        if (problem === 'relay_not_allowed')
+          throw new PortRequestError(portError('restricted', 'remote.relayNotAllowed'))
         if (problem === 'wrong_account')
           throw new PortRequestError({ code: 'forbidden', message: 'Relay refused the account' })
         if (p2pError) throw p2pError
@@ -8401,6 +8356,8 @@ export class HostClient {
         })
       }
 
+      if (rawRelay === 'relay_not_allowed')
+        throw new PortRequestError(portError('restricted', 'remote.relayNotAllowed'))
       if (p2pError) throw p2pError
       if (rawRelay === 'official_relay_restricted') {
         return tryP2pDataLane()
@@ -8485,6 +8442,8 @@ export class HostClient {
       }
       const missed = result.kind === 'unreachable' ? result.relay : undefined
       const problem = missed ?? (typeof rawRelay === 'string' ? rawRelay : undefined)
+      if (problem === 'relay_not_allowed')
+        throw new PortRequestError(portError('restricted', 'remote.relayNotAllowed'))
       throw new PortRequestError({
         code: problem === 'wrong_account' ? 'forbidden' : 'host_offline',
         message: problem

@@ -11,6 +11,7 @@ import tls from 'node:tls'
 import { WebSocket as WsWebSocket } from 'ws'
 import {
   RelayReachError,
+  allowsOwnRelay,
   checkOwnRelay,
   type OwnRelayCheck,
   type OwnRelayCheckOptions,
@@ -229,11 +230,19 @@ export function checkRelayHere(
  * Creates a `fetch`-compatible client for a self-hosted relay that validates `pin` on every HTTPS
  * connection (supporting binary `Uint8Array` bodies for `/v1/sync/*` as well as JSON).
  */
-export function createPinnedRelayFetch(pin: string | null): typeof fetch {
-  if (!pin) return fetch
+export function createPinnedRelayFetch(
+  pin: string | null,
+  allowedRelayOrigins?: () => readonly string[] | undefined,
+): typeof fetch {
+  if (!pin && !allowedRelayOrigins) return fetch
   return (async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    // A retained sync client can span sign-ins and policy changes.
+    const origins = allowedRelayOrigins?.()
+    if (!pin && !origins) return fetch(input, init)
     const rawUrl =
       typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+    if (origins && !allowsOwnRelay(origins, rawUrl)) throw new Error('relay_not_allowed')
+    if (!pin) return fetch(input, { ...init, redirect: 'error' })
     const parsed = new URL(rawUrl)
     if (parsed.protocol !== 'https:') return fetch(input, init)
     const method = (init?.method ?? 'GET').toUpperCase()

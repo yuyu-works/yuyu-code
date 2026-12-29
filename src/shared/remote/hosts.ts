@@ -431,17 +431,16 @@ export function isHostOnline(connection: HostConnection | null | undefined): boo
   return connection?.state === 'online'
 }
 
-/**
- * Why the relay did not reach a host that has one: every relay said it is not signed in, none
- * answered, this computer is signed in to another account than the host's, or to none.
- */
-export type RelayProblem = 'host_offline' | 'unreachable' | 'wrong_account' | 'signed_out'
+/** Why a relay could not be used to reach the host. */
+export type RelayProblem =
+  'host_offline' | 'unreachable' | 'wrong_account' | 'signed_out' | 'relay_not_allowed'
 
 const RELAY_PROBLEMS: readonly string[] = [
   'host_offline',
   'unreachable',
   'wrong_account',
   'signed_out',
+  'relay_not_allowed',
 ]
 
 /** A cloud relay region selectable by the client, with measured RTT and live usage state. */
@@ -718,6 +717,8 @@ export type HostPairingFailure =
   | 'wrong_account'
   /** The code reaches its host only through the relay, which needs a Kettu sign-in. */
   | 'signed_out'
+  /** The company's policy does not allow this self-hosted relay. */
+  | 'relay_not_allowed'
   | 'update_client'
   | 'update_host'
   /** The host of the account is asking its owner about another device. */
@@ -1435,6 +1436,7 @@ const FAILURES: readonly string[] = [
   'unreachable',
   'wrong_account',
   'signed_out',
+  'relay_not_allowed',
   'update_client',
   'update_host',
   'busy',

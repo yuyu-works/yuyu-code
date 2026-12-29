@@ -38,6 +38,7 @@ let app: InstanceManager
 /** Every state the pages were told of. */
 let shown: InstanceAccountSession[]
 let logged: string[]
+let policyChanges: number
 
 /** Waits for work that goes through real files. The clocks the app reads stand still meanwhile. */
 async function until(done: () => boolean): Promise<void> {
@@ -63,6 +64,9 @@ async function start(now?: () => number): Promise<void> {
     cipher: keychain.cipher,
     changed: ({ accounts }) => {
       if (accounts[id]) shown.push(accounts[id])
+    },
+    onRelayPolicyChanged: () => {
+      policyChanges++
     },
     log: { debug: log, info: log, warn: log, error: log },
     managedPolicyPath: policyFile,
@@ -115,6 +119,7 @@ beforeEach(() => {
   keychain = fakeKeychain()
   shown = []
   logged = []
+  policyChanges = 0
 })
 
 afterEach(async () => {
@@ -128,6 +133,28 @@ afterEach(async () => {
 })
 
 describe('a company sign-in that its server renews', () => {
+  it.each(['server', 'device'])(
+    'revokes relay access when the %s policy expires without a new request',
+    async (source) => {
+      const origin = 'https://relay.corp.example'
+      const expiresAt = new Date(Date.now() + MINUTE).toISOString()
+      const policy = { policyVersion: 1, allowedRelayOrigins: [origin] }
+      server.saved.policy = source === 'server' ? { ...policy, expiresAt } : policy
+      server.saved.lastPolicyVersion = 1
+      if (source === 'device') {
+        writeFileSync(policyFile, JSON.stringify({ ...policy, schemaVersion: 1, expiresAt }))
+      }
+      await startSignedIn()
+      expect(app.allowedRelayOrigins()).toEqual([origin])
+      const requests = server.seen.length
+      const before = policyChanges
+      await pass(MINUTE)
+      expect(policyChanges).toBe(before + 1)
+      expect(app.allowedRelayOrigins()).toEqual([])
+      expect(server.seen).toHaveLength(requests)
+    },
+  )
+
   it('goes on after a restart and is renewed before its access runs out', async () => {
     await startSignedIn()
     expect(session()).toMatchObject({ state: 'signed-in', account: { name: 'Lin' } })

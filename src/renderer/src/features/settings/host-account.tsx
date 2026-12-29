@@ -35,7 +35,7 @@ import { platformName } from './host-text'
 import { closeRequest } from './pair-close'
 import { isOwnFailure } from './pair-failure'
 import { OwnFailureText, PairExpiredStep, PairQuestionStep } from './pair-steps'
-import { relayHostName } from './relay-text'
+import { relayHostName, relayNotAllowed } from './relay-text'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { useRereadDiscovered } from './use-discovered'
 import { EmptyRow, ItemLine, PendingItemRow, RowLine, RowText, Thing } from './rows'
@@ -822,11 +822,13 @@ function BatchRow({ entry, onMatch }: { entry: BatchHost; onMatch: () => void })
       : step.kind === 'added'
         ? null
         : step.kind === 'failed'
-          ? isOwnFailure(step.reason)
-            ? t(`yuyu:pair.failed.short.${step.reason}`)
-            : t(
-                `hosts.account.pairAll.failed.${OWN_TEXT.has(step.reason) ? (step.reason as 'void') : 'other'}`,
-              )
+          ? step.reason === 'relay_not_allowed'
+            ? relayNotAllowed()
+            : isOwnFailure(step.reason)
+              ? t(`yuyu:pair.failed.short.${step.reason}`)
+              : t(
+                  `hosts.account.pairAll.failed.${OWN_TEXT.has(step.reason) ? (step.reason as 'void') : 'other'}`,
+                )
           : t('hosts.account.pairAll.state.connecting')
   return (
     <li className="kettu-sd__row">

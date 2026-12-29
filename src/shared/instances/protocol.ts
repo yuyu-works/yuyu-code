@@ -167,6 +167,18 @@ function parseOptionalBool(value: unknown): boolean | undefined | 'invalid' {
   return typeof value === 'boolean' ? value : 'invalid'
 }
 
+/** Discovery uses canonical origins, not the more forgiving addresses people can type. */
+function isRelayOrigin(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 256) return false
+  const url = URL.parse(value)
+  if (!url || url.protocol !== 'https:' || url.origin !== value || url.port === '0') return false
+  const host = url.hostname
+  if (host === 'localhost' || host.endsWith('.localhost')) return false
+  if (host.startsWith('[')) return /^\[f[cd][\da-f]{2}:/.test(host)
+  if (/^[\d.]+$/.test(host)) return /^(?:10|192\.168|172\.(?:1[6-9]|2\d|3[01]))\./.test(host)
+  return host.split('.').every((part) => /^[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?$/.test(part))
+}
+
 export function parsePolicyDocument(raw: unknown): InstancePolicyDocument | null {
   if (!isRecord(raw)) return null
   const policyVersion = raw.policyVersion
@@ -220,6 +232,17 @@ export function parsePolicyDocument(raw: unknown): InstancePolicyDocument | null
     const list = parseStringList(raw.allowedGitHosts)
     if (!list) return null
     doc.allowedGitHosts = list
+  }
+  if (raw.allowedRelayOrigins !== undefined) {
+    const list = raw.allowedRelayOrigins
+    if (
+      !Array.isArray(list) ||
+      list.length > 32 ||
+      !list.every(isRelayOrigin) ||
+      new Set(list).size !== list.length
+    )
+      return null
+    doc.allowedRelayOrigins = [...list]
   }
   if (raw.requiredCapabilities !== undefined) {
     const list = parseStringList(raw.requiredCapabilities, 64)

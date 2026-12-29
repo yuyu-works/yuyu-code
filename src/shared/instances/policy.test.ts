@@ -41,6 +41,37 @@ function makePrivateInstance(overrides: Partial<SavedInstanceRecord> = {}): Save
 }
 
 describe('evaluateEffectivePolicy', () => {
+  it('requires a current server relay list and only lets the device narrow it', () => {
+    const first = 'https://one.corp.example'
+    const second = 'https://two.corp.example'
+    const device: ManagedDevicePolicy = {
+      schemaVersion: 1,
+      policyVersion: 1,
+      allowedRelayOrigins: [second, 'https://three.corp.example'],
+    }
+    const evaluate = (
+      policy: SavedInstanceRecord['policy'],
+      managedPolicy: ManagedDevicePolicy | null = device,
+    ) =>
+      evaluateEffectivePolicy({
+        activeInstance: makePrivateInstance({ policy, lastPolicyVersion: 2 }),
+        managedPolicy,
+        clientVersion: '0.2.5',
+        now: 1000,
+      }).allowedRelayOrigins
+    const list = { policyVersion: 2, allowedRelayOrigins: [first, second] }
+    expect(evaluate(list, null)).toEqual([first, second])
+    expect(evaluate(list)).toEqual([second])
+    expect(evaluate(null)).toEqual([])
+    expect(evaluate({ policyVersion: 2 })).toEqual([])
+    expect(evaluate({ ...list, policyVersion: 1 })).toEqual([])
+    expect(evaluate({ ...list, allowedRelayOrigins: [] })).toEqual([])
+    expect(evaluate(list, { ...device, allowedRelayOrigins: [] })).toEqual([])
+    const expiresAt = new Date(1000).toISOString()
+    expect(evaluate({ ...list, expiresAt })).toEqual([])
+    expect(evaluate(list, { ...device, expiresAt })).toEqual([])
+  })
+
   it('applies a sharing-only restriction to the signed-in company space alone', () => {
     const effectivePolicy = evaluateEffectivePolicy({
       activeInstance: makePrivateInstance({
@@ -89,6 +120,7 @@ describe('evaluateEffectivePolicy', () => {
     expect(res.allowPublicEgress).toBe(true)
     expect(res.allowPublicUpdates).toBe(true)
     expect(res.allowOfficialMarketplace).toBe(true)
+    expect(res).not.toHaveProperty('allowedRelayOrigins')
     expect(res.blockedReason).toBeNull()
   })
 
