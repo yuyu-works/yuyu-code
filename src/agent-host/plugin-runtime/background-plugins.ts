@@ -137,12 +137,13 @@ export class BackgroundPlugins {
           unread = true
         }
       }
+      // Arm due wakes first so a simultaneous storage retry cannot cancel their timer.
+      this.look()
       clearTimeout(this.reread)
       if (unread && !this.ended) {
         this.reread = setTimeout(() => void this.settle(), LOOK_MS)
         this.reread.unref?.()
       }
-      this.look()
     })
   }
 
