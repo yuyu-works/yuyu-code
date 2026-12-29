@@ -553,7 +553,7 @@ import {
 } from './outside-reasons'
 import { RoutineResults } from './routine-results'
 import { BotRoutineRuns, routineRunKey } from './routine-runs'
-import { DeliveryActions } from './delivery-actions'
+import { DeliveryActions, type RemoveWorkOptions } from './delivery-actions'
 import {
   handoffDeletions,
   handoffRequestIds,
@@ -20957,12 +20957,7 @@ export class BotManager {
      * what the user was shown of the work they discard. `onUnread`: called when it could not be
      * looked at.
      */
-    options: {
-      explain?: boolean
-      turnEndedAt?: number
-      onUnread?: () => void
-      expected?: WorktreeInspection
-    } = {},
+    options: RemoveWorkOptions = {},
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     if (!request.sessionId) return 'gone'
     const { status, endedAt } = request
@@ -20996,6 +20991,7 @@ export class BotManager {
       op: 'clean',
       why,
       ...(why === 'merged' && turnEndedAt !== undefined ? { turnEndedAt } : {}),
+      ...(options.fresh ? { fresh: true } : {}),
       ...(options.explain ? { explain: true as const } : {}),
       ...(options.expected ? { expected: options.expected } : {}),
     })

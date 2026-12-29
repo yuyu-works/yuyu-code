@@ -159,7 +159,12 @@ sealed interface AppRoute {
         val startInEditMode: Boolean = false,
     ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "DiffViewer")
-    @Serializable data class DiffViewer(val hostId: String, val projectPath: String, val filePath: String) : AppRoute
+    @Serializable data class DiffViewer(
+        val hostId: String,
+        val projectPath: String,
+        val filePath: String,
+        val oldPath: String? = null,
+    ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "Task")
     @Serializable data class Task(val ref: TaskRef) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "TaskDocument")
