@@ -324,6 +324,7 @@ final class RemoteDesktopStream {
 
   var displayRttMs: Double? {
     if let e2eRttMs = latency.smoothedMs { return e2eRttMs }
+    if usingLegacyRpc { return latency.statsRttMs }
     if let stats = sessionStats, stats.rttMs > 0 { return stats.rttMs }
     return nil
   }
@@ -1537,6 +1538,20 @@ final class RemoteDesktopStream {
     }
   }
 
+  /// Expires stale `session.stats` RTT on legacy RPC streams once neither stats nor frames arrive.
+  private func startLegacyStatsWatchdog(generation gen: Int) {
+    pingTask?.cancel()
+    pingTask = Task { [weak self] in
+      while !Task.isCancelled {
+        try? await Task.sleep(for: .seconds(1))
+        guard let self, self.generation == gen, self.usingLegacyRpc, self.viewerId != nil else { return }
+        if !self.pausedByScene {
+          self.latency.look(atMs: Self.monotonicMillis())
+        }
+      }
+    }
+  }
+
   // MARK: - Legacy RPC Fallback (Non-Official Routes Only)
 
   private func openLegacyRpcStream(routeKind: RemoteDesktopRouteKind, generation gen: Int) {
@@ -1590,6 +1605,7 @@ final class RemoteDesktopStream {
         if result.width > 0, result.height > 0 {
           self.pictureSize = CGSize(width: result.width, height: result.height)
         }
+        self.startLegacyStatsWatchdog(generation: gen)
         if !self.sceneActive {
           self.pausedByScene = true
           self.phase = .paused
@@ -1684,6 +1700,7 @@ final class RemoteDesktopStream {
 
     case .frame(let frame):
       guard frame.viewerId == viewerId else { return }
+      latency.noteActivity(atMs: Self.monotonicMillis())
       recordPacketMetrics(
         kind: frame.kind,
         wireBytes: RemoteDesktopBinaryConstants.videoHeaderBytes + frame.data.count,
@@ -1720,6 +1737,7 @@ final class RemoteDesktopStream {
     case .stats(let eventViewerId, let stats):
       guard eventViewerId == viewerId else { return }
       sessionStats = stats
+      latency.noteStats(rttMs: stats.rttMs, atMs: Self.monotonicMillis())
       hardwareEncoded = stats.hardware
 
     case .closed(let eventViewerId, let reason, let rawReason):
