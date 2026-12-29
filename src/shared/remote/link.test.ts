@@ -1214,11 +1214,12 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
   })
 
   it.each([
-    { relay: false, dialMs: 8_000, handshakeMs: 3_000 },
-    { relay: true, dialMs: 15_000, handshakeMs: 1_000 },
+    { relay: false, dialMs: 8_000, handshakeMs: 3_000, offlinePeer: false },
+    { relay: true, dialMs: 15_000, handshakeMs: 1_000, offlinePeer: false },
+    { relay: true, dialMs: 14_000, handshakeMs: 2_000, offlinePeer: true },
   ])(
-    'keeps a lone route through a slow dial and handshake (relay=$relay)',
-    async ({ relay, dialMs, handshakeMs }) => {
+    'keeps the available route through a slow handshake (relay=$relay, offlinePeer=$offlinePeer)',
+    async ({ relay, dialMs, handshakeMs, offlinePeer }) => {
       const hostKey = await generateKeyPair()
       const key = await generateKeyPair()
       const transport = await makeWorkingTransport(hostKey)
@@ -1244,7 +1245,12 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
       const retryDelay = vi.fn(() => 60_000)
       const link = new HostLink({
         dial,
-        routes: () => [{ key: 'only', relay, dial }],
+        routes: () => [
+          { key: 'working', relay, dial },
+          ...(offlinePeer
+            ? [{ key: 'offline', relay: true, dial: () => Promise.reject(new Error('offline')) }]
+            : []),
+        ],
         hostKey: hostKey.publicKey,
         key,
         hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),

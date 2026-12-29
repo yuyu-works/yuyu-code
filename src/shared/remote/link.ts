@@ -915,6 +915,7 @@ export class HostLink {
           gen,
           attempt.signal,
           routes.length === 1 && this.options.dialTimeoutMs === undefined,
+          fallback.length > 0,
         ))
       } catch (primaryError) {
         if (
@@ -1461,6 +1462,7 @@ export class HostLink {
     gen: number,
     signal: AbortSignal,
     lone = false,
+    hasFallback = false,
   ): Promise<{ opened: Opened; route: LinkRoute }> {
     return new Promise((resolve, reject) => {
       if (this.isStale(gen) || signal.aborted) return reject(aborted())
@@ -1537,7 +1539,10 @@ export class HostLink {
               dialed.close()
               return
             }
-            if (soloMs !== undefined) armTimeout(soloMs)
+            // With no standby left, a slow opening still gets its own handshake deadline.
+            if (!hasFallback && this.options.dialTimeoutMs === undefined) {
+              armTimeout(soloMs ?? this.routeDialTimeoutMs(route))
+            }
             transport = dialed
             untrackTransport = this.trackPending(() => dialed.close())
             const { opened } = await startDeviceChannel({

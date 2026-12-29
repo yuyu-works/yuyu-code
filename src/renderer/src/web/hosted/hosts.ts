@@ -211,7 +211,9 @@ export function relayDial(
       })
     const tried = additional && new Set(usable.map((endpoint) => endpoint.url))
     let result = await join(usable, access)
-    if (tried && access && (result.kind === 'unreachable' || result.kind === 'offline')) {
+    const busy =
+      result.kind === 'refused' && (result.reason === 'too_many' || result.reason === 'timeout')
+    if (tried && access && (busy || result.kind === 'unreachable' || result.kind === 'offline')) {
       // A pairing code may have started a signed list refresh. Only a miss needs to wait for it.
       await additional
       if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
@@ -219,7 +221,11 @@ export function relayDial(
       if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
       if (renewed) {
         const more = regions.endpoints(relay.id, named).filter(({ url }) => !tried.has(url))
-        if (more.length) result = await join(more, renewed)
+        if (more.length) {
+          const next = await join(more, renewed)
+          // A silent route cannot contradict an explicit offline answer.
+          if (next.kind !== 'unreachable') result = next
+        }
       }
     }
     if (result.kind === 'aborted') {
