@@ -390,6 +390,8 @@ struct ApprovalLockGuardTests {
     #expect(bindFn.contains("defer { verifying = false }"))
 
     let agentPage = try read("YuyuCode/Hosts/AgentPage.swift")
+    let sessions = try slice(agentPage, from: "private func newSessions(", to: "private func modeName(")
+    #expect(sessions.contains("admin.settings != nil && !modeChoices(agent).isEmpty"))
     let modeItems = try slice(agentPage, from: "private func modeItems(", to: "private func modeChoices(")
     let modeAuthIdx = try #require(modeItems.range(of: "AppLock.mayChooseFullAccess()"))
     let modeChooseIdx = try #require(modeItems.range(of: "choose(choice.value)"))
