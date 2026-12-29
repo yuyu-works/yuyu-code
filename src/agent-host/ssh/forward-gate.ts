@@ -42,6 +42,7 @@ export interface SshForwardContext {
   botAccess: SshBotAccess
   sessionInfo: ReturnType<SshToolsDeps['sessionMode']>
   disconnects: () => number
+  accessChanged: () => boolean
   formatEndpoint: (server: ManagedSshServer) => string
   toEntryTargets: (
     servers: readonly ManagedSshServer[],
@@ -77,12 +78,17 @@ export function evaluateSshForwardPolicy(options: {
 }): SshExecPolicyDecision {
   const decision = evaluateSshExecPolicy({
     mode: options.mode,
-    tier: options.tier,
     unattended: options.unattended,
     servers: [options.server],
     command: '',
   })
-  if (decision.decision !== 'deny') return decision
+  if (decision.decision !== 'deny') {
+    // Full access already allowed verified loopback forwards without a command card.
+    if (options.tier === 'full' && options.mode === 'full_access') {
+      return { ...decision, decision: 'allow', reason: undefined }
+    }
+    return decision
+  }
   if (options.mode === 'plan') {
     return {
       ...decision,
@@ -162,6 +168,9 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
     return ctx.failed(`Unknown managed SSH server "${alias}".${ctx.bot ? ctx.botAskHint : ''}`)
   }
 
+  if (ctx.sessionInfo.unattended) {
+    return ctx.failed('Unattended sessions cannot open SSH port forwards in MVP.')
+  }
   if (ctx.bot) {
     const level: SshAccessLevel | undefined = ctx.bot.servers.find(
       (g) => g.serverId === server.id,
@@ -178,7 +187,7 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
 
   const policy = evaluateSshForwardPolicy({
     mode: ctx.bot ? 'full_access' : ctx.sessionInfo.mode,
-    tier: ctx.bot ? (ctx.sessionInfo.outside ? 'auto' : 'full') : ctx.sessionInfo.tier,
+    tier: ctx.sessionInfo.outside ? 'ask' : ctx.sessionInfo.tier,
     unattended: ctx.sessionInfo.unattended,
     server,
   })
@@ -186,9 +195,9 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
     return ctx.failed(policy.reason ?? 'SSH port forwarding is not allowed in this session mode.')
   }
 
-  const confirmed = ctx.sessionInfo.tier !== 'full' && server.tier === 'production'
-  const needsForwardLease =
-    !ctx.bot && !ctx.leases.hasAccess(ctx.sessionId, [server.id], 'exec', { confirmed })
+  const confirmed = ctx.sessionInfo.tier !== 'full'
+  const hasExecLease = () => ctx.leases.hasAccess(ctx.sessionId, [server.id], 'exec', { confirmed })
+  const needsForwardLease = !ctx.bot && !hasExecLease()
   const direct = gateFor(ctx.sessionInfo.tier, 'ssh.access') === 'allow'
   if (needsForwardLease && !direct) {
     return ctx.failed(
@@ -217,6 +226,9 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
   const generation = ctx.disconnects()
   const trusted = await ctx.pool.isServerHostTrusted(server)
   if (generation !== ctx.disconnects()) return ctx.turnedOff()
+  if (ctx.accessChanged()) {
+    return ctx.failed('SSH permissions changed while checking the host.')
+  }
   if (!trusted) {
     ctx.deps.recordAlert(ctx.sessionId, {
       alertKind: 'unverified_host',
@@ -236,6 +248,10 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
     error?: string
   }> => {
     try {
+      if (ctx.accessChanged() || (!ctx.bot && !hasExecLease())) {
+        const error = 'SSH permissions changed before opening the port forward.'
+        return { result: ctx.failed(error), error }
+      }
       const open = async () => {
         const started = await ctx.portForwards.start({
           sessionId: ctx.sessionId,

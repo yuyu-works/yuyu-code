@@ -1249,13 +1249,29 @@ describe('SshTools production servers below Full access (#8807)', () => {
     expect((planDenied.content[0] as { text: string }).text).toContain('Plan or Read-only')
     hAsk.tools.disconnectAll()
 
-    // 2. In Auto mode on a production server, even a confirmed read lease triggers the
-    //    production confirmation card and grants no lease while waiting.
-    const hAuto = start(AUTO)
+    // 2. Auto mode still requires an explicit exec lease before the production card.
+    const hAuto = start(ASK)
     const askedRead = hAuto.ask('prod-web-01')
     await vi.waitFor(() => expect(hAuto.accessAsks).toHaveLength(1))
     hAuto.answerAccess({ decision: 'allow', durationMinutes: 30 })
     await askedRead
+    const readOnly = await hAuto.tools.call(
+      SSH_FORWARD_PORT,
+      { server: 'prod-web-01', remotePort: 6379 },
+      caller,
+    )
+    expect(readOnly.isError).toBe(true)
+    expect(hAuto.execAsks).toEqual([])
+    expect(hAuto.tools.leases.hasAccess('s-prod', [PROD_SERVER.id], 'exec')).toBe(false)
+    const lease = hAuto.tools.leases.grant({
+      sessionId: 's-prod',
+      agentName: 'agy',
+      servers: [PROD_SERVER],
+      level: 'exec',
+      durationMinutes: 30,
+      approvedByDevice: 'Test Mac',
+    })
+    const execLeases = () => hAuto.tools.leases.listActive().filter((l) => l.level === 'exec')
     const prodDenyWait = hAuto.tools.call(
       SSH_FORWARD_PORT,
       { server: 'prod-web-01', remotePort: 6379 },
@@ -1264,7 +1280,7 @@ describe('SshTools production servers below Full access (#8807)', () => {
     await vi.waitFor(() => expect(hAuto.execAsks).toHaveLength(1))
     expect(hAuto.execDrafts[0]?.hasProduction).toBe(true)
     expect(hAuto.execDrafts[0]?.command).toContain('127.0.0.1:6379')
-    expect(hAuto.tools.leases.hasAccess('s-prod', [PROD_SERVER.id], 'exec')).toBe(false)
+    expect(execLeases()).toEqual([lease])
     hAuto.answerExec({ decision: 'deny' })
     const prodDenied = await prodDenyWait
     expect(prodDenied.isError).toBe(true)
@@ -1279,6 +1295,17 @@ describe('SshTools production servers below Full access (#8807)', () => {
     await vi.waitFor(() => expect(hAuto.execAsks).toHaveLength(2))
     hAuto.answerExec({ decision: 'run', canary: false })
     await prodRunWait
+    expect(hAuto.reached).toHaveBeenCalledTimes(1)
+    expect(execLeases()).toEqual([lease])
+    const revoked = hAuto.tools.call(
+      SSH_FORWARD_PORT,
+      { server: 'prod-web-01', remotePort: 6379 },
+      caller,
+    )
+    await vi.waitFor(() => expect(hAuto.execAsks).toHaveLength(3))
+    hAuto.tools.leases.revoke(lease.id)
+    hAuto.answerExec({ decision: 'run', canary: false })
+    expect((await revoked).isError).toBe(true)
     expect(hAuto.reached).toHaveBeenCalledTimes(1)
     expect(hAuto.tools.leases.hasAccess('s-prod', [PROD_SERVER.id], 'exec')).toBe(false)
     hAuto.tools.disconnectAll()
@@ -1323,7 +1350,7 @@ describe('SshTools production servers below Full access (#8807)', () => {
     expect(hBot.reached).toHaveBeenCalledTimes(1)
     expect(hBot.execAsks).toEqual([])
 
-    hBot.state.info = { ...FULL, tier: 'auto', outside: true }
+    hBot.state.info = { ...FULL, tier: 'ask', outside: true }
     const botOutside = hBot.tools.call(
       SSH_FORWARD_PORT,
       { server: 'prod-web-01', remotePort: 6379 },
