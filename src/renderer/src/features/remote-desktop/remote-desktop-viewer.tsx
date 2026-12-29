@@ -127,8 +127,8 @@ export interface RemoteDesktopViewerProps {
   }
   /** How to connect, when this viewer is the one that does. */
   attach?: RemoteDesktopAttachOptions
-  /** Hides the Disconnect button in a standalone screen window where closing the window disconnects. */
-  hideDisconnect?: boolean
+  /** The standalone window has no route settings or topology page. */
+  hideRouteTools?: boolean
   /** Called with the last captured JPEG frame before disconnect/unload (used by standalone windows). */
   onThumbnail?: (dataUrl: string) => void
 }
@@ -247,7 +247,7 @@ export function RemoteDesktopViewer({
   cornered = false,
   move,
   attach,
-  hideDisconnect = false,
+  hideRouteTools = false,
   onThumbnail,
 }: RemoteDesktopViewerProps) {
   const { t } = useTranslation(['remoteDesktop', 'yuyu'])
@@ -865,7 +865,6 @@ export function RemoteDesktopViewer({
       displays.length,
       cornered,
       fullscreen.active,
-      hideDisconnect,
       showShortcutAccess,
       Boolean(move),
     ].join('|'),
@@ -952,8 +951,6 @@ export function RemoteDesktopViewer({
     ? `${captureLabel} · ${t('viewer.captureShortcutsFullscreen')}`
     : t(isMac ? 'viewer.captureShortcutsMac' : 'viewer.captureShortcutsOther')
   const readOnlyTooltip = t('viewer.readOnlyHint')
-  const showMoveButton = Boolean(move)
-  const showRightDivider = showMoveButton || fullscreen.available || !hideDisconnect
   const posterUrl =
     !hasBlankOverlay && !heldFrame && paintedSessionKey !== sessionKey
       ? (session?.lastFrameDataUrl ?? null)
@@ -1067,7 +1064,7 @@ export function RemoteDesktopViewer({
                     <dt>{t('viewer.hud.dropped')}</dt>
                     <dd>{effectiveDroppedFrames}</dd>
                   </dl>
-                  {!isWeb && !hideDisconnect && (
+                  {!isWeb && !hideRouteTools && (
                     <div className="k-rd-route-actions">
                       <button
                         type="button"
@@ -1314,9 +1311,9 @@ export function RemoteDesktopViewer({
               </DropdownMenuContent>
             </DropdownMenu>
 
-            {showRightDivider && <i className="k-rd-div" aria-hidden />}
+            <i className="k-rd-div" aria-hidden />
 
-            {showMoveButton && move && (
+            {move && (
               <Tooltip>
                 <TooltipTrigger
                   render={
@@ -1363,17 +1360,15 @@ export function RemoteDesktopViewer({
               </Tooltip>
             )}
 
-            {!hideDisconnect && (
-              <button
-                type="button"
-                className="k-rd-btn k-rd-disconnect"
-                data-v="danger"
-                disabled={phase === 'closed'}
-                onClick={handleDisconnect}
-              >
-                {t('viewer.disconnect')}
-              </button>
-            )}
+            <button
+              type="button"
+              className="k-rd-btn k-rd-disconnect"
+              data-v="danger"
+              disabled={phase === 'closed'}
+              onClick={handleDisconnect}
+            >
+              {t('viewer.disconnect')}
+            </button>
           </div>
           {!fullscreen.active && barEnd}
         </header>

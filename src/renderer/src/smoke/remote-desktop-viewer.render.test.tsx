@@ -8,12 +8,22 @@ import {
   type RemoteDesktopViewerProps,
 } from '@renderer/features/remote-desktop/remote-desktop-viewer'
 import * as systemKeys from '@renderer/features/remote-desktop/use-system-keys'
+import { ScreenRoot } from '@renderer/features/screen-window/screen-root'
 import { applyLanguage } from '@renderer/lib/i18n'
 import * as sessions from '@renderer/stores/remote-desktop-sessions'
 import { createEmptySnapshot } from '@renderer/stores/remote-desktop-snapshot'
 import * as topology from '@renderer/stores/topology'
 import * as view from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
+
+const standalone = vi.hoisted(() => ({
+  taken: vi.fn(),
+  failed: vi.fn(),
+  giveBack: vi.fn(),
+  onAskedBack: () => () => {},
+  saveLastFrame: vi.fn(),
+}))
+vi.mock('@renderer/features/screen-window/api', () => ({ screenApi: { screen: standalone } }))
 
 const flags = vi.hoisted(() => ({ privacy: false }))
 vi.mock('@shared/yuyu/features', async (original) => ({
@@ -437,6 +447,39 @@ it('retains the painted frame and thumbnail across automatic reconnection', () =
   expect(thumbnail).toHaveBeenCalledTimes(1)
 })
 
+it('disconnects and reconnects in a standalone window without handing the screen back', () => {
+  const disconnect = vi.spyOn(sessions, 'disconnectRemoteDesktopSession').mockReturnValue(undefined)
+  const reconnect = vi.spyOn(sessions, 'reconnectRemoteDesktopSession').mockReturnValue(undefined)
+  const target = {
+    hostId: 'studio',
+    hostName: 'Studio',
+    mode: 'control',
+    quality: 'auto',
+    routeKind: 'p2p',
+  } as const
+  store.setState({ byKey: { [key]: createEmptySnapshot(key, 'studio', 'Studio', 'jpeg') } })
+  render(
+    <TooltipProvider>
+      <ScreenRoot target={target} />
+    </TooltipProvider>,
+  )
+  patch({ phase: 'connecting' })
+  patch({ phase: 'live', viewerId: 'first', hasFirstFrame: true })
+  expect(standalone.taken).toHaveBeenCalledOnce()
+  fireEvent.click(button('Stream diagnostics'))
+  expect(screen.queryByRole('button', { name: 'Dedicated route' })).toBeNull()
+  fireEvent.click(button('Stream diagnostics'))
+  fireEvent.click(button('Disconnect'))
+  expect(disconnect).toHaveBeenCalledExactlyOnceWith('studio', 'user', null)
+  patch({ phase: 'closed', viewerId: null, hasFirstFrame: false })
+  fireEvent.click(button('Reconnect'))
+  expect(reconnect).toHaveBeenCalledExactlyOnceWith('studio', 'Studio')
+  patch({ phase: 'live', viewerId: 'second', hasFirstFrame: true })
+  expect(standalone.taken).toHaveBeenCalledOnce()
+  expect(standalone.failed).not.toHaveBeenCalled()
+  expect(standalone.giveBack).not.toHaveBeenCalled()
+})
+
 it('hands the first painted picture and the last thumbnail back to the standalone window', () => {
   const thumbnail = vi.fn()
   const drawImage = vi.fn()
@@ -447,10 +490,11 @@ it('hands the first painted picture and the last thumbnail back to the standalon
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(jpeg)
   const { container, unmount } = mount(
     { lastFrameDataUrl: jpeg },
-    { hideDisconnect: true, onThumbnail: thumbnail },
+    { hideRouteTools: true, onThumbnail: thumbnail },
   )
   const sink = vi.mocked(sessions.attachRemoteDesktopViewer).mock.lastCall![2]
-  expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull()
+  // yuyu: Disconnect leaves the standalone window open for another connection.
+  expect(button('Disconnect').hasAttribute('disabled')).toBe(false)
   expect(sink.canvas).toBe(container.querySelector('canvas'))
   expect(sink.drawFrame({} as ImageBitmap, 640, 480)).toBe(false)
   expect(thumbnail).not.toHaveBeenCalled()
