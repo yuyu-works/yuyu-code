@@ -116,6 +116,7 @@ function createSignalMap() {
 }
 
 async function createBotRoutineHarness(options?: {
+  hostLimit?: number | null
   minuteMs?: number
   deliverReportImpl?: (sessionId: string, text: string) => Promise<boolean>
 }) {
@@ -245,11 +246,17 @@ async function createBotRoutineHarness(options?: {
     platform: 'darwin',
     homeDir: dir,
     hostName: () => 'Mac',
-    settings: () => ({ ...DEFAULT_SETTINGS, locale: 'en', startModes: {} }),
+    settings: () => ({
+      ...DEFAULT_SETTINGS,
+      locale: 'en',
+      startModes: {},
+      bots: { maxConcurrent: options?.hostLimit ?? null, allowAgentHandoff: true },
+    }),
     projects: () => [{ path: APP, name: 'app', missing: false, lastOpenedAt: 1 }],
     agents: () => [],
     sessions: bridge,
     routineReportPolicy: (routineId: string) => routines.reportPolicyOf(routineId),
+    routineWaitingForChildren: (id: string) => routines.waitingForChildren(id),
     onRoutineChildWorkSettled: (sessionId: string) => routines.settleWaitingRun(sessionId),
     emit: () => {},
     log: () => {},
@@ -433,7 +440,69 @@ describe.each([
   })
 })
 
+type ReviewHarness = Awaited<ReturnType<typeof createBotRoutineHarness>>
+
+function createReview(h: ReviewHarness, name = 'Recurring review') {
+  return h.routines.create({
+    name,
+    prompt: 'Dispatch a review',
+    agentId: 'claude-code',
+    projectPath: null,
+    botId: h.bot.id,
+    options: [],
+    trigger: { kind: 'schedule', schedule: { kind: 'every', minutes: 5, from: NOW } },
+    scope: { level: 'commands', web: false },
+    allowSubsessions: true,
+    timeLimitMinutes: 60,
+    keptRunSessions: 25,
+  })
+}
+
+function endTurn(h: ReviewHarness, sid: string, openChildWork?: boolean): void {
+  h.sessionStates.set(sid, 'ready')
+  h.routines.hooks.turnEnded(sid, {
+    stopReason: 'end_turn',
+    error: null,
+    output: 'Done',
+    usage: null,
+    changedFiles: [],
+    openChildWork,
+  })
+}
+
 describe('allowSubsessions Bot Routine lifecycle (#12918)', () => {
+  it.each(['bot', 'host'])('yields a single %s slot only between parent turns', async (cap) => {
+    const h = await createBotRoutineHarness({ hostLimit: cap === 'host' ? 1 : null })
+    if (cap === 'bot') await h.bots.update(h.bot.id, { limits: { maxConcurrent: 1 } })
+    const routine = await createReview(h)
+    const run = await h.routines.runNow(routine.id)
+    const sid = await h.waitForRunReady(run.id)
+    h.routines.hooks.turnStarted(sid)
+    const child = await h.bots.dispatch({
+      botId: h.bot.id,
+      parentSessionId: sid,
+      targetHostId: null,
+      projectPath: APP,
+      title: 'Review',
+      prompt: 'Review the change',
+    })
+    expect(child.status).toBe('queued')
+    expect(await h.bots.routineLimit(h.bot.id)).toBe('bot_slots')
+    endTurn(h, sid)
+    await vi.waitFor(async () => expect((await h.findWork(child.id)).status).toBe('running'))
+    expect([...h.sessionStates.keys()].filter((id) => id.startsWith('child-'))).toHaveLength(1)
+    expect(h.routines.hooks.isRunActive?.(sid)).toBe(true)
+    await h.finishChild(await h.findWork(child.id), 'Reviewed')
+    expect(h.deliveredReports).toHaveLength(1)
+    expect(await h.bots.routineLimit(h.bot.id)).toBeNull()
+    h.sessionStates.set(sid, 'running')
+    h.routines.hooks.turnStarted(sid)
+    expect(await h.bots.routineLimit(h.bot.id)).toBe('bot_slots')
+    endTurn(h, sid)
+    await h.waitForRunSettled(run.id)
+    expect(h.store.runs.get(run.id)?.status).toBe('succeeded')
+  })
+
   it('keeps routine run and parent BotRequest open across Turn 1 while report:true children run, wakes via reportToFolderWork, and finishes on final summary turn', async () => {
     const h = await createBotRoutineHarness()
     const created = await h.routines.create({

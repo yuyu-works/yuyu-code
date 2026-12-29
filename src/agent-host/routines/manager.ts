@@ -230,6 +230,7 @@ export interface RoutineBotBridge {
   >
   /** Which of the Bot's limits on work keeps a run from starting now; null when none does. */
   limitOf?(botId: string): Promise<RoutineWaitReason | null>
+  slotReleased?(): void
   /** Records the started routine session inside the Bot's ledger so it appears under the Bot subtree. */
   recordRun(params: {
     botId: string
@@ -1844,6 +1845,10 @@ export class RoutinesManager {
     this.setWorking()
   }
 
+  waitingForChildren(sessionId: string): boolean {
+    return this.liveOfSession(sessionId)?.waitingChildren === true
+  }
+
   private hasOpenRoutineChildren(
     routine: Routine | undefined,
     live: LiveRun,
@@ -1875,6 +1880,7 @@ export class RoutinesManager {
       live.waitingChildren = true
       this.pauseWorking(live)
       this.arm(live)
+      if (routine?.botId) this.deps.bots?.slotReleased?.()
       return
     }
     live.waitingChildren = false

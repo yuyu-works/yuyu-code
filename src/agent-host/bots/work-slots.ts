@@ -8,6 +8,7 @@ interface WorkSlotHost {
   launching: Set<string>
   reserved: ReadonlySet<string>
   globalLimit(): number | null
+  routineWaitingForChildren(sessionId: string): boolean
   runsHeld(): boolean
   released(request: BotRequest): void
 }
@@ -17,9 +18,20 @@ export class WorkSlots {
 
   constructor(private readonly host: WorkSlotHost) {}
 
+  /** A routine can keep its ledger row open between turns without occupying a slot. */
+  running(request: BotRequest): boolean {
+    if (!holdsBotSlot(request)) return false
+    return !(
+      request.source.kind === 'routine' &&
+      !request.parentRequestId &&
+      request.sessionId &&
+      this.host.routineWaitingForChildren(request.sessionId)
+    )
+  }
+
   holds(request: BotRequest): boolean {
     return (
-      holdsBotSlot(request) ||
+      this.running(request) ||
       this.host.launching.has(request.id) ||
       this.host.reserved.has(request.id)
     )

@@ -973,6 +973,7 @@ export class BotManager {
     launching: this.launching,
     reserved: this.webhookSessions.reserved,
     globalLimit: () => this.globalSettings().maxConcurrent,
+    routineWaitingForChildren: (id) => this.deps.routineWaitingForChildren?.(id) ?? false,
     runsHeld: () => this.deps.runsHeld?.() ?? false,
     released: (req) => this.drainAfter(req, 'slot'),
   })
@@ -1450,6 +1451,7 @@ export class BotManager {
       callRemote: (call) => this.callRemote(call),
     })
     this.routineRuns = new BotRoutineRuns({
+      running: (request) => this.slots.running(request),
       deps: this.deps,
       storage: this.storage,
       channels: this.channels,
