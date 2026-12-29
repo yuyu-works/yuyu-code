@@ -435,6 +435,34 @@ private final class DummySwarmModel {
     return try json.decode()
   }
 
+  @Test func failedAgentSaveDoesNotSuppressAnEarlierSuccess() throws {
+    let a = try makeSettings(suggest: true, agents: [("a", false, true), ("b", true, true)])
+    let both = try makeSettings(suggest: true, agents: [("a", false, true), ("b", false, true)])
+    for failFirst in [false, true] {
+      var state = WorkflowSettingsState()
+      state.selectHost("host")
+      let first = state.beginAgentChange(for: "host")!
+      let second = state.beginAgentChange(for: "host")!
+      if failFirst { state.finishAgentChange(second, updated: nil) }
+      state.finishAgentChange(first, updated: a)
+      if !failFirst { state.finishAgentChange(second, updated: nil) }
+      #expect(state.settings(for: "host") == a)
+      #expect(!state.savingAgents)
+
+      let old = state.beginAgentChange(for: "host")!
+      let new = state.beginAgentChange(for: "host")!
+      state.finishAgentChange(new, updated: both)
+      state.finishAgentChange(old, updated: a)
+      #expect(state.settings(for: "host") == both)
+      let late = state.beginAgentChange(for: "host")!
+      state.selectHost("other")
+      state.selectHost("host")
+      state.finishAgentChange(late, updated: a)
+      #expect(state.settings(for: "host") == nil)
+      #expect(!state.savingAgents)
+    }
+  }
+
   @Test func switchingHostsRejectsLateLoadAndSaveFromPreviousHost() throws {
     let settingsA = try makeSettings(suggest: true, agents: [("claude-a", true, true)])
     let settingsB = try makeSettings(suggest: false, agents: [("codex-b", true, true)])

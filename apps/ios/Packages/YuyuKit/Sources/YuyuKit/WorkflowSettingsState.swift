@@ -17,6 +17,29 @@ public struct WorkflowSettingsState: Equatable, Sendable {
   public private(set) var settingsHostId: String?
   public private(set) var settings: WorkflowSettings?
   private var generation: UInt64 = 0
+  private var agentChanges: Set<UInt64> = []
+
+  public var savingAgents: Bool { !agentChanges.isEmpty }
+
+  /// Separate switches may be changed before the first response arrives.
+  public mutating func beginAgentChange(for hostId: String) -> RequestToken? {
+    guard activeHostId == hostId else { return nil }
+    generation &+= 1
+    agentChanges.insert(generation)
+    return RequestToken(hostId: hostId, generation: generation)
+  }
+
+  /// Only a successful, newer snapshot can supersede earlier writes.
+  @discardableResult
+  public mutating func finishAgentChange(_ token: RequestToken, updated: WorkflowSettings?) -> Bool {
+    guard activeHostId == token.hostId, agentChanges.remove(token.generation) != nil else { return false }
+    if let updated {
+      agentChanges = agentChanges.filter { $0 > token.generation }
+      settingsHostId = token.hostId
+      settings = updated
+    }
+    return true
+  }
 
   public init() {}
 
@@ -30,6 +53,7 @@ public struct WorkflowSettingsState: Equatable, Sendable {
   @discardableResult
   public mutating func selectHost(_ hostId: String?) -> UInt64 {
     guard activeHostId != hostId else { return generation }
+    agentChanges.removeAll()
     activeHostId = hostId
     generation &+= 1
     if settingsHostId != hostId {
@@ -42,6 +66,7 @@ public struct WorkflowSettingsState: Equatable, Sendable {
   /// Begins a load or save request for `hostId`, advancing the generation token so older in-flight
   /// responses for this or any other computer are discarded.
   public mutating func beginRequest(for hostId: String, clearExisting: Bool = false) -> RequestToken {
+    if clearExisting || activeHostId != hostId { agentChanges.removeAll() }
     activeHostId = hostId
     generation &+= 1
     if clearExisting || settingsHostId != hostId {
@@ -55,6 +80,7 @@ public struct WorkflowSettingsState: Equatable, Sendable {
   /// in-flight requests.
   public mutating func clear(for hostId: String) {
     guard activeHostId == hostId || settingsHostId == hostId else { return }
+    agentChanges.removeAll()
     generation &+= 1
     if settingsHostId == hostId {
       settingsHostId = nil
@@ -73,6 +99,7 @@ public struct WorkflowSettingsState: Equatable, Sendable {
     guard !isCancelled, activeHostId == token.hostId, generation == token.generation else {
       return false
     }
+    agentChanges.removeAll()
     settingsHostId = token.hostId
     settings = value
     return true
@@ -87,6 +114,7 @@ public struct WorkflowSettingsState: Equatable, Sendable {
     isCancelled: Bool = false
   ) -> Bool {
     guard !isCancelled, activeHostId == hostId else { return false }
+    agentChanges.removeAll()
     generation &+= 1
     settingsHostId = hostId
     settings = value
