@@ -2157,23 +2157,31 @@ describe('app names for MCP servers in settings', () => {
     expect((await SettingsStore.load(dir)).get().marketplace.mcp).toEqual([])
   })
 
-  it.each(['yuyu', 'yuyu-code', 'yuyu_code'])(
-    'reserves %s on additions and renames only',
-    async (name) => {
-      const store = await SettingsStore.load(dir)
-      const item = { ...github, name }
-      const whole = { marketplace: { mcp: [item] } }
-      const edit = { marketplace: { mcpEdit: { put: [item] } } }
-      for (const before of [[], [github]]) {
-        store.update({ marketplace: { mcp: before } })
-        expect(() => store.update(edit)).toThrow(/reserved/)
-        expect(() => store.update(whole)).toThrow(/reserved/)
-      }
-      applyIsolatedSettingsPatch(store, whole, new Map(), { onSettingFailed: () => {} })
-      expect(store.get().marketplace.mcp).toMatchObject([item])
-      store.update(edit)
-      expect(store.get().marketplace.mcp).toMatchObject([item])
-      await store.flush()
-    },
-  )
+  it.each([
+    'yuyu',
+    'yuyu-code',
+    'yuyu_code',
+    'kettu_notes',
+    'yuyu_x',
+    'kettu_',
+    'kettu_kettu_a',
+    'kettu_yuyu',
+  ])('reserves %s on additions and renames only', async (name) => {
+    const store = await SettingsStore.load(dir)
+    const item = { ...github, name }
+    const whole = { marketplace: { mcp: [item] } }
+    const edit = { marketplace: { mcpEdit: { put: [item] } } }
+    for (const before of [[], [github]]) {
+      store.update({ marketplace: { mcp: before } })
+      expect(() => store.update(edit)).toThrow(/reserved/)
+      expect(() => store.update(whole)).toThrow(/reserved/)
+    }
+    applyIsolatedSettingsPatch(store, whole, new Map(), { onSettingFailed: () => {} })
+    expect(store.get().marketplace.mcp).toMatchObject([item])
+    store.update(edit)
+    const changed = { ...item, on: !item.on, title: 'Updated' }
+    store.update({ marketplace: { mcpEdit: { put: [changed] } } })
+    expect(store.get().marketplace.mcp).toMatchObject([changed])
+    await store.flush()
+  })
 })
