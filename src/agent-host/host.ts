@@ -5940,15 +5940,15 @@ export class AgentHost {
       this.broadcast({ type: 'environment.changed', info })
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
     })
-    this.env.onSystemProxy(() => this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv))
-    // As Reload does: the fallback's PATH may have missed programs the login shell's finds. Git's
-    // tools are probed again by setEnvironment above.
+    this.env.onSystemProxy(() => {
+      this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
+      void this.agents.systemProxyChanged().catch(() => {})
+    })
+    // The login shell may find programs that the fallback PATH missed.
     this.env.onRecovered(() => {
-      this.agents
-        .redetect()
-        .catch((error: unknown) =>
-          log('warn', `Could not detect the agents again: ${(error as Error).message}`),
-        )
+      this.agents.redetect().catch((error: unknown) => {
+        log('warn', `Could not detect the agents again: ${(error as Error).message}`)
+      })
       void this.usage.refreshEnvs()
     })
     this.git =
