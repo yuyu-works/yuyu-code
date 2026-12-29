@@ -489,7 +489,11 @@ export function bridgeRemoteDesktopDataLane(
                 ? { type: 'lane.rate', bitrateBps: Math.round(next.bps), fps: next.fps }
                 : { type: 'lane.rate' },
             )
-            if (!next) reportBackpressure()
+            if (!next) {
+              reportBackpressure()
+              // Switching to media cleared the reliable stall on the main side.
+              pictures?.reportStall()
+            }
           },
           requestKey: () => port.send({ type: 'lane.keyframe' }),
           back: (reason) => {

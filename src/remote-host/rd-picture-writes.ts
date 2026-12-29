@@ -4,58 +4,15 @@ import {
   REMOTE_DESKTOP_VIDEO_HEADER_BYTES as HEADER,
 } from '@shared/remote-desktop'
 
-const MAX_WAIT_MS = 1500
-
-// At 1.25 times the encoder throughput, a key can temporarily put another
-// 80% of its size behind it. Estimate that serialization time from the deltas
-// arriving behind this one key. Never stack allowances for successive keys.
-export class PictureBudget {
-  private burst?: { at: number; bytes: number; following: number }
-  wait = MAX_WAIT_MS
-  limit = MAX_PENDING
-
-  reset(): void {
-    this.burst = undefined
-    this.wait = MAX_WAIT_MS
-    this.limit = MAX_PENDING
-  }
-
-  offer(
-    now: number,
-    first: number | undefined,
-    pending: number,
-    bytes: number,
-    key: boolean,
-    transit = false,
-  ): void {
-    if (
-      this.burst &&
-      (first === undefined ||
-        (first > this.burst.at && now - first < MAX_WAIT_MS && pending + bytes <= MAX_PENDING))
-    )
-      this.reset()
-    if (!this.burst && key) {
-      this.burst = { at: now, bytes: Math.min(bytes, MAX_PENDING), following: 0 }
-      this.limit = MAX_PENDING + this.burst.bytes
-    } else if (this.burst) {
-      const burst = this.burst
-      burst.following += bytes
-      const queued = 0.8 * burst.bytes
-      this.wait = MAX_WAIT_MS + Math.min(6000, (queued * (now - burst.at)) / burst.following)
-      // Only the acknowledgement side includes both the key in transit
-      // and deltas that have already left the local queue.
-      this.limit =
-        MAX_PENDING +
-        queued +
-        (transit && first !== undefined && first <= burst.at ? burst.bytes : 0)
-    }
-  }
-}
-
+// A key burst or a short outage can leave old pictures on a healthy
+// connection. Shed a growing queue early, but let a shrinking one drain.
+const MAX_WAIT_MS = 8000
+const BACKLOG_MS = 1500
 const LOW_WATER = 64 * 1024
 
 interface Picture {
   seq?: number
+  delta: boolean
   since: number
   remaining: number
   started: boolean
@@ -65,7 +22,9 @@ interface Picture {
 // The mux can be waiting for credit with an empty socket. Keep a decision per picture,
 // shared by every write belonging to it, even if credit runs out halfway through.
 export class PictureWrites {
-  private readonly budget = new PictureBudget()
+  private keyBytes = 0
+  private latest?: Picture
+  private sample?: { at: number; age: number }
   private startedSeq?: number
   private pending = 0
   private readonly writes = new Set<{ picture: Picture }>()
@@ -91,15 +50,16 @@ export class PictureWrites {
         // A config and its key can arrive together. Always admit one restart,
         // even when the key on its own is larger than the queue budget.
         const now = performance.now()
-        const first = this.writes.values().next().value?.picture
-        this.budget.offer(now, first?.since, this.pending, length, kind === 'key')
+        if (kind === 'key') this.keyBytes = Math.min(MAX_PENDING, this.keyBytes + length)
+        const limit = MAX_PENDING + this.keyBytes
         if (
-          this.pending >= this.budget.limit ||
-          (this.pending && this.pending + length > this.budget.limit && kind === 'delta')
+          this.pending >= limit ||
+          (kind === 'delta' && this.pending && this.pending + length > limit)
         )
           this.stop()
         if (!this.stalled && (kind === 'key' || kind === 'jpeg')) this.waitingForKey = false
         picture = {
+          delta: kind === 'delta',
           seq: kind === 'config' ? undefined : header?.getUint32(4),
           since: now,
           remaining: length,
@@ -112,6 +72,7 @@ export class PictureWrites {
       picture.remaining -= data.length
       this.partial = picture.remaining ? picture : undefined
       if (picture.dropped) continue
+      this.latest = picture
       this.pending += data.length
       const entry = { picture }
       this.writes.add(entry)
@@ -124,8 +85,8 @@ export class PictureWrites {
         if (picture.started) return true
         // The socket can include part of an outstanding write. Either watermark
         // is enough; adding them would charge the same bytes twice.
-        if (performance.now() - picture.since >= this.budget.wait || this.buffered() >= MAX_PENDING)
-          this.stop()
+        if (picture.dropped) return false
+        if (this.late(picture) || this.buffered() >= MAX_PENDING) this.stop()
         if (picture.dropped) return false
         picture.started = true
         if (picture.seq !== undefined) this.startedSeq = picture.seq
@@ -135,17 +96,40 @@ export class PictureWrites {
     }
   }
 
+  private late(picture: Picture): boolean {
+    const now = performance.now()
+    const age = now - picture.since
+    if (age >= MAX_WAIT_MS) return true
+    // Only compare successive stretches of delta traffic. A key has its
+    // own serialization cost, and a gap in writes is not a throughput sample.
+    const previous = this.sample
+    if (!picture.delta) this.sample = undefined
+    else if (!previous || now - previous.at >= 500) {
+      this.sample = { at: now, age }
+      return age >= BACKLOG_MS && !!previous && now - previous.at < 1000 && age > previous.age + 50
+    }
+    return false
+  }
+
   private stop(): void {
     if (this.stalled || this.closed) return
     this.stalled = this.waitingForKey = true
     for (const { picture } of this.writes) if (!picture.started) picture.dropped = true
-    this.report(Math.max(this.pending, this.buffered()), true, this.startedSeq)
+    this.reportStall()
+  }
+
+  reportStall(): void {
+    if (this.stalled) this.report(Math.max(this.pending, this.buffered()), true, this.startedSeq)
   }
 
   private check(): void {
     if (this.closed) return
     const first = this.writes.values().next().value?.picture
-    const left = first ? this.budget.wait - (performance.now() - first.since) : 0
+    // A static desktop may send just one large key. Once started it cannot
+    // be cancelled, so only apply the short idle cut-off to queued pictures.
+    const now = performance.now()
+    const idle = this.latest && !this.latest.started ? now - this.latest.since : 0
+    const left = first ? Math.min(first.since + MAX_WAIT_MS - now, BACKLOG_MS - idle) : 0
     if (first && left <= 0) this.stop()
     if (this.stalled) {
       if (this.pending || (this.partial && !this.partial.dropped)) return
@@ -156,6 +140,9 @@ export class PictureWrites {
       }
     }
     if (!first && !this.stalled) {
+      this.latest = undefined
+      this.keyBytes = 0
+      this.sample = undefined
       clearTimeout(this.timer)
       this.timer = undefined
     } else if (!this.timer) {

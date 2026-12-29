@@ -164,10 +164,11 @@ it.each([
   },
 )
 
-it('recovers after a three second interruption without repeating the restart', async () => {
+it('drains a three second interruption without discarding the queued pictures', async () => {
   const result = await simulate(120000, 8000, 625, 30, 500, true)
-  expect(result.keys).toBe(1)
-  expect(result.changes).toBe(2)
+  expect(result.sent).toBe(result.offered)
+  expect(result.keys).toBe(0)
+  expect(result.changes).toBe(0)
   expect(result.firstAfter).toBeLessThan(5000)
   expect(result.age).toBeLessThan(2000)
 })
@@ -204,7 +205,7 @@ it('waits for the last started picture even after local writes drain', () => {
   receiver.ack(2)
   expect(key).toHaveBeenCalledTimes(1)
   expect(receiver.accept(4, 41667, false, true)).toBe(true)
-  expect(receiver.accept(5, 41667, false)).toBe(false)
+  expect(receiver.accept(5, 41667, false)).toBe(true)
   receiver.close()
 })
 
@@ -349,4 +350,97 @@ it('keeps forwarding deltas from a fixed encoder after a three second outage', a
   delivery.close()
   expect(requestKey.mock.calls.length).toBeLessThanOrEqual(2)
   expect(received.filter((seq) => seq * 67 > 13000)).toHaveLength(900 - Math.floor(13000 / 67))
+})
+
+it('does not put a large restart back into a loop when its config is still queued', async () => {
+  const writes = new PictureWrites(() => 0, vi.fn())
+  const frame = (kind: 'config' | 'key', size: number) =>
+    encodeRemoteDesktopVideoFrame({
+      kind,
+      seq: 1,
+      displayIndex: 0,
+      width: 2560,
+      height: 1440,
+      timestampUs: 0,
+      cursorIncluded: false,
+      hardwareEncoded: true,
+      payload: new Uint8Array(size),
+    })
+  const pair = Buffer.concat([frame('config', 40), frame('key', 4194304)])
+  let sent = 0
+  writes.push(pair, async (data, begin) => {
+    if (begin()) sent += data.length
+  })
+  await Promise.resolve()
+  expect(sent).toBe(pair.length)
+  writes.close()
+})
+
+it('leaves room for media when a slow first ACK precedes local drain', () => {
+  const request = vi.fn()
+  const d = new VideoDelivery(request, vi.fn(), true)
+  d.accept(1, 400024, false, true)
+  d.pressure(true, 1)
+  vi.advanceTimersByTime(2000)
+  d.ack(1)
+  vi.advanceTimersByTime(500)
+  d.pressure(false)
+  expect(request).not.toHaveBeenCalled()
+  vi.advanceTimersByTime(7500)
+  expect(request).toHaveBeenCalledTimes(1)
+  d.close()
+})
+
+it('allows a burst larger than one payload limit within a single round trip', () => {
+  const request = vi.fn()
+  const receiver = new VideoDelivery(request)
+  for (let seq = 1; seq <= 3; seq++) {
+    expect(receiver.accept(seq, 1500024, false, true)).toBe(true)
+    vi.advanceTimersByTime(17)
+  }
+  receiver.ack(3)
+  expect(request).not.toHaveBeenCalled()
+  receiver.close()
+})
+
+it('does not replace a lone key that has already started writing', async () => {
+  const pressure = vi.fn()
+  const writes = new PictureWrites(() => 0, pressure)
+  const key = encodeRemoteDesktopVideoFrame({
+    kind: 'key',
+    seq: 1,
+    displayIndex: 0,
+    width: 2560,
+    height: 1440,
+    timestampUs: 0,
+    cursorIncluded: false,
+    hardwareEncoded: true,
+    payload: new Uint8Array(400000),
+  })
+  writes.push(key, async (_, begin) => {
+    if (begin()) await new Promise((resolve) => setTimeout(resolve, 2000))
+  })
+  await vi.advanceTimersByTimeAsync(2100)
+  expect(pressure).not.toHaveBeenCalled()
+  writes.close()
+})
+
+it('keeps the first media handshake free even if the very first picture was fast', () => {
+  const request = vi.fn()
+  const delivery = new VideoDelivery(request, vi.fn(), true)
+  delivery.accept(1, 41691, false, true)
+  delivery.accept(2, 41691, false)
+  vi.advanceTimersByTime(900)
+  delivery.ack(1)
+  vi.advanceTimersByTime(2200)
+  delivery.pressure(true, 2)
+  delivery.pressure(false)
+  vi.advanceTimersByTime(11500)
+  delivery.ack(2)
+  vi.advanceTimersByTime(2000)
+  expect(request).not.toHaveBeenCalled()
+  delivery.setMedia(true)
+  vi.advanceTimersByTime(8000)
+  expect(request).not.toHaveBeenCalled()
+  delivery.close()
 })

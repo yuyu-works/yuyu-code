@@ -1,29 +1,28 @@
-import type { RemoteDesktopHostToPluginControl } from '@shared/remote-desktop'
-import { PictureBudget } from '../../remote-host/rd-picture-writes'
+import {
+  REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES,
+  type RemoteDesktopHostToPluginControl,
+} from '@shared/remote-desktop'
 
 type Rate = Extract<RemoteDesktopHostToPluginControl, { type: 'video.rate' }>
 const REDUCED_BITRATE = 250_000
-const HEALTHY_MS = 2000
+const IDLE_MS = 1500
 const RETRY_MS = 8000
 
-// A write can finish well before the peer sees it. A reliable stream can absorb an
-// entire credit window without reporting any socket pressure. Keep only metadata.
+// A completed local write can still be in the transport. Keep only metadata
+// here. The writer measures actual queue growth; ACKs are a last line of
+// defense for a transport that accepts a full window without delivering it.
 export class VideoDelivery {
   private flight: { seq: number; at: number; bytes: number }[] = []
   private bytes = 0
-  private readonly budget = new PictureBudget()
-  private fastest = Infinity
-  private sampleStart = 0
-  private negotiateUntil = 0
-  private restoredAt = -Infinity
-  private retryAfter = HEALTHY_MS
   private blocked = false
   private draining = false
   private media = false
-  private slow = false
-  private probing = false
-  private healthySince?: number
   private timeout?: ReturnType<typeof setTimeout>
+  private negotiateUntil?: number
+  private slow = false
+  private healthySince?: number
+  private restoredAt = -Infinity
+  private retryAfter = 2000
 
   constructor(
     private readonly requestKey: () => void,
@@ -38,15 +37,14 @@ export class VideoDelivery {
   setMedia(open: boolean): void {
     this.media = open
     if (open) {
-      this.negotiateUntil = 0
       this.clear()
+      this.negotiateUntil = 0
       this.blocked = this.draining = this.slow = false
     }
   }
 
   private clear(): void {
     clearTimeout(this.timeout)
-    this.budget.reset()
     this.flight = []
     this.bytes = 0
     this.healthySince = undefined
@@ -59,25 +57,19 @@ export class VideoDelivery {
   }
 
   private hold(): void {
-    this.probing = this.slow || this.fastest >= 1500
     this.draining = true
     this.healthySince = undefined
-    if (!this.slow) {
-      // An encoder that immediately saturates the link again needs a
-      // longer low-rate interval before we try restoring full quality.
-      this.retryAfter =
-        performance.now() - this.restoredAt < 15000
-          ? Math.min(240000, Math.max(60000, this.retryAfter * 2))
-          : HEALTHY_MS
-      this.slow = true
-      this.rate?.({ type: 'video.rate', bitrateBps: REDUCED_BITRATE, fps: 10 })
-    }
+    if (!this.rate || this.slow) return
+    // If full quality immediately saturates the link again, back off once.
+    this.retryAfter = performance.now() - this.restoredAt < 15000 ? 60000 : 2000
+    this.slow = true
+    this.rate({ type: 'video.rate', bitrateBps: REDUCED_BITRATE, fps: 10 })
   }
 
   private resume(): void {
     if (this.blocked || !this.draining || this.flight.length) return
     clearTimeout(this.timeout)
-    const remaining = this.negotiateUntil - performance.now()
+    const remaining = (this.negotiateUntil ?? 0) - performance.now()
     if (remaining > 0) {
       this.timeout = setTimeout(() => this.resume(), Math.ceil(remaining))
       this.timeout.unref?.()
@@ -90,54 +82,52 @@ export class VideoDelivery {
   pressure(stalled: boolean, startedSeq?: number): void {
     if (this.media || this.blocked === stalled) return
     this.blocked = stalled
-    if (stalled) {
-      // Only unstarted pictures were discarded. The last started one can
-      // still be behind seconds of retransmissions after local drain.
-      const last = this.flight.find((frame) => frame.seq === startedSeq)
-      this.clear()
-      if (last) {
-        this.flight.push(last)
-        this.bytes = last.bytes
-      }
-      this.hold()
-    } else this.awaitDrain()
+    if (!stalled) return this.awaitDrain(true)
+    // An unstarted picture may have been discarded and will never be ACKed.
+    const last = this.flight.find((frame) => frame.seq === startedSeq)
+    this.clear()
+    if (last) {
+      this.flight.push(last)
+      this.bytes = last.bytes
+    }
+    this.hold()
   }
 
-  private awaitDrain(): void {
-    if (!this.flight.length) return this.resume()
-    // A decoder can discard a picture without acknowledging it. During
-    // startup even a successful write can leave a large key in transit.
-    // Allow one reduced-rate transmission before assuming a lost ACK.
-    const transit =
-      this.supportsMedia && this.rate && this.fastest === Infinity
-        ? Math.min(2 * RETRY_MS, (this.bytes * 8000) / REDUCED_BITRATE)
-        : 0
+  private awaitDrain(localStall = false): void {
+    const first = this.flight[0]
+    if (!first) return this.resume()
+    // Even with a quick first ACK, the transport may have accepted a whole
+    // credit window before the first local stall. Let that window drain while
+    // the viewer negotiates media. Later retries credit time already in flight.
+    const startup =
+      localStall && this.supportsMedia && this.rate && this.negotiateUntil === undefined
+    const wait = startup ? 3 * RETRY_MS : Math.max(0, IDLE_MS - (performance.now() - first.at))
     this.timeout = setTimeout(() => {
+      if (startup) this.negotiateUntil = 0
       this.clear()
       this.resume()
-    }, RETRY_MS + transit)
+    }, wait)
     this.timeout.unref?.()
   }
 
   accept(seq: number, bytes: number, config: boolean, key = false): boolean {
     if (this.media) return true
-    if (this.draining) return false
+    if (this.blocked) return false
     const now = performance.now()
+    const last = this.flight.at(-1)
+    // Switching displays or unpausing can discard the decoder's final ACK.
+    // A fresh configuration or key is already the restart we need.
+    if ((config || key) && last && now - last.at >= IDLE_MS) {
+      this.clear()
+      this.draining = false
+    }
+    if (this.draining) return false
     const first = this.flight[0]
-    if (!config) this.budget.offer(now, first?.at, this.bytes, bytes, key, true)
-    const rtt = Math.min(this.fastest, 1000)
-    const window = Math.max(16 * 1024, ((rtt + 500) * REDUCED_BITRATE) / 8000)
     if (
       first &&
-      (now - first.at >= this.budget.wait ||
-        this.bytes + bytes > this.budget.limit ||
+      ((now - first.at >= IDLE_MS && this.bytes + bytes > REMOTE_DESKTOP_MAX_VIDEO_PAYLOAD_BYTES) ||
         this.flight.length >= 1024 ||
-        // Give a restart one round trip to prove it is healthy. A large
-        // key alone can exceed the entire reduced-rate window.
-        (this.slow &&
-          this.healthySince === undefined &&
-          (this.probing || now - first.at >= rtt + 500) &&
-          this.bytes + bytes > window))
+        now - first.at >= RETRY_MS + IDLE_MS)
     ) {
       this.hold()
       this.awaitDrain()
@@ -151,31 +141,18 @@ export class VideoDelivery {
   }
 
   ack(seq: number): void {
-    const now = performance.now()
     let last
     while (this.flight.length && ((seq - this.flight[0]!.seq) | 0) >= 0) {
       last = this.flight.shift()!
       this.bytes -= last.bytes
     }
     if (!last) return
+    const now = performance.now()
     const elapsed = now - last.at
-    // Only on a stalled first picture: the viewer starts its route probes
-    // after receiving video. Another large key can block all three replies
-    // and the media handshake. Opening media cancels the reliable retry.
-    if (
-      this.supportsMedia &&
-      this.rate &&
-      this.fastest === Infinity &&
-      this.draining &&
-      elapsed >= 1500
-    )
-      this.negotiateUntil = now + RETRY_MS
-    if (now - this.sampleStart >= 10000) {
-      this.sampleStart = now
-      this.fastest = Infinity
-    }
-    this.fastest = Math.min(this.fastest, elapsed)
-    if (this.slow && elapsed < Math.min(1500, this.fastest + 250)) {
+    // Leave the first route probes room before another large reliable key.
+    if (this.draining && this.supportsMedia && this.rate)
+      this.negotiateUntil ??= elapsed >= IDLE_MS ? now + RETRY_MS : 0
+    if (this.slow && elapsed < IDLE_MS) {
       this.healthySince ??= now
       if (now - this.healthySince >= this.retryAfter) {
         this.restoredAt = now

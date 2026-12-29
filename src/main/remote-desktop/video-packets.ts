@@ -129,8 +129,12 @@ export function deliverDataLaneVideoBytes(
         skip = true
         requestKey()
       } else if (
-        sink.delivery?.accept(view.getUint32(4), packetTotal, kind === 'config', kind === 'key') ===
-        false
+        sink.delivery?.accept(
+          view.getUint32(4),
+          packetTotal,
+          kind === 'config',
+          kind === 'key' || kind === 'jpeg',
+        ) === false
       ) {
         skip = true
       }
