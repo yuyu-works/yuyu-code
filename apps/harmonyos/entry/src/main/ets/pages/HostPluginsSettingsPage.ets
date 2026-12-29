@@ -117,11 +117,18 @@ export struct HostPluginsSettingsPage {
     return next;
   }
 
+  private clearLoadFailure(): void {
+    this.loadSeq++;
+    this.loading = false;
+    this.loadFailure = null;
+  }
+
   private async runCheckUpdates(): Promise<void> {
     if (this.checking) return;
     this.checking = true;
     try {
       await this.store.checkHostPluginUpdates(this.hostId);
+      this.clearLoadFailure();
       showAppToast(hostAdminStrings(this.strings.language).done, '', undefined, 'check-circle');
     } catch (error) {
       showAppToast(
