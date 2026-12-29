@@ -258,7 +258,7 @@ export function TaskInspector({
           stepPane={stepPane}
           onStepPaneChange={setStepPane}
           redoing={redoing}
-          onRedo={running && !live ? onRedo : undefined}
+          onRedo={!live && source.kind !== 'away' ? onRedo : undefined}
         />
       )}
 
