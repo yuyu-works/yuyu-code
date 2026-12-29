@@ -410,18 +410,22 @@ export class TeamStore {
     if (bytes === null) {
       return null;
     }
-    let file: TeamJson = {};
+    // Only a complete, recognized notice authorizes finishing an interrupted wipe.
+    let file: TeamJson;
     try {
       file = JSON.parse(utf8Decode(bytes)) as TeamJson;
     } catch {
-      // It was written because this device is out, and that still holds.
+      throw new TeamStoreError('unreadable');
     }
-    const { reason } = file;
-    return {
-      reason: reason === 'revoked' || reason === 'suspended' ? reason : 'removed',
-      name: typeof file['name'] === 'string' ? file['name'] : '',
-      at: typeof file['at'] === 'number' ? file['at'] : 0,
-    };
+    if (!file || file.format !== FORMAT) {
+      throw new TeamStoreError(typeof file?.format === 'number' && file.format > FORMAT ? 'newer' : 'unreadable');
+    }
+    const { reason, name, at } = file;
+    if ((reason !== 'removed' && reason !== 'suspended' && reason !== 'revoked') ||
+      typeof name !== 'string' || typeof at !== 'number' || !Number.isFinite(at) || at < 0) {
+      throw new TeamStoreError('unreadable');
+    }
+    return { reason, name, at };
   }
 
   private async readMarks(teamId: string): Promise<TeamMarks> {

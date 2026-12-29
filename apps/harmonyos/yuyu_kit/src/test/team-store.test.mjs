@@ -182,6 +182,27 @@ test('files of a newer app are left alone', async () => {
   assert.deepEqual(files.log, []);
 });
 
+test('a damaged farewell cannot erase the original device or its team', async () => {
+  const { files, safe, store, teamId, own } = await savedPhone();
+  const path = `${own}/farewell.json`;
+  safe.isLocked = true;
+  await assert.rejects(store.sayFarewell(teamId, { reason: 'revoked', name: 'Team', at: 42 }));
+  safe.isLocked = false;
+  const valid = files.all.get(path);
+  const record = JSON.parse(new TextDecoder().decode(valid));
+  for (const bad of ['{', 'null', '{}', JSON.stringify({ ...record, reason: 'new-status' }),
+    JSON.stringify({ ...record, at: null }), JSON.stringify({ ...record, format: 2 })]) {
+    files.all.set(path, new TextEncoder().encode(bad));
+    const before = structuredClone(files.all);
+    await assert.rejects(store.read(teamId), (error) => error instanceof TeamStoreError);
+    assert.deepEqual(files.all, before);
+    assert.equal(safe.keys.size, 1);
+  }
+  files.all.set(path, valid);
+  assert.equal((await store.read(teamId)).farewell.reason, 'revoked');
+  assert.equal(safe.keys.size, 0);
+});
+
 test('a farewell leaves only the reason, also when the app was closed in between', async () => {
   const { files, safe, store, teamId, own } = await savedPhone();
   const farewell = { reason: 'revoked', name: '支付组', at: 1_764_727_200 };
