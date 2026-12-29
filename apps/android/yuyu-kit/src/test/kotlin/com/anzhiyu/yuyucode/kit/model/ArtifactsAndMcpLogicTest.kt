@@ -320,6 +320,20 @@ class ArtifactsAndMcpLogicTest {
     }
 
     @Test
+    fun pastedServersWithEqualShortNamesCanBeRenamedBeforeAdding() {
+        val row = McpDiscoveryRow(id = "one", name = "builder", spec = McpSpec(JsonObject(emptyMap())))
+        val picks = McpImportPlan.picks(listOf(row, row.copy(id = "two")), add = true)
+        assertNull(McpImportPlan.choices(picks, add = true, keptNames = emptyList()))
+        assertTrue(picks.all { McpImportPlan.nameInUse(it, picks, add = true, keptNames = emptyList()) })
+        val renamed = listOf(picks.first(), picks.last().rename("builder2"))
+        assertFalse(McpImportPlan.nameInUse(renamed.first(), renamed, true, emptyList()))
+        assertTrue(McpImportPlan.nameInUse(renamed.first(), renamed, true, listOf("builder")))
+        assertEquals(2, McpImportPlan.choices(renamed, add = true, keptNames = emptyList())?.size)
+        val partlySelected = listOf(picks.first().copy(checked = true), picks.last().copy(checked = false))
+        assertFalse(McpImportPlan.nameInUse(partlySelected.first(), partlySelected, false, emptyList()))
+    }
+
+    @Test
     fun mcpImportKeepsEditedNamesVisibleAcrossSources() {
         val row = McpDiscoveryRow(
             id = "builder", name = "builder", spec = McpSpec(JsonObject(emptyMap())),

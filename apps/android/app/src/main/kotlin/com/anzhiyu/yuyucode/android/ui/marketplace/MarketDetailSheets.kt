@@ -1570,9 +1570,9 @@ internal fun McpImportSheet(
                         }
                     }
 
-                    if (McpImportPlan.needsNameField(row, pick)) {
+                    val nameInUse = McpImportPlan.nameInUse(pick, picks, isAddMode, keptNames)
+                    if (nameInUse || McpImportPlan.needsNameField(row, pick)) {
                         val reservedName = McpImportPlan.isReservedName(pick.name)
-                        val nameInUse = pick.name in keptNames
                         Spacer(Modifier.height(8.dp))
                         Text(
                             text = when {

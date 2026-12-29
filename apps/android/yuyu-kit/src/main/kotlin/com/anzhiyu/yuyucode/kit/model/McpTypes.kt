@@ -319,6 +319,12 @@ object McpImportPlan {
     /** Validates an MCP server short name and rejects reserved app names. */
     fun validName(name: String): Boolean = VALID_NAME_REGEX.matches(name) && !isReservedName(name)
 
+    /** Pasted manifests can share a short name even with no existing server of that name. */
+    fun nameInUse(pick: McpImportPick, picks: List<McpImportPick>, add: Boolean, keptNames: List<String>): Boolean =
+        pick.name.isNotBlank() && (pick.name in keptNames || picks.any {
+            it.id != pick.id && (add || it.checked) && it.name == pick.name
+        })
+
     /** A source switch can keep an edit, including the empty name between keystrokes. */
     fun needsNameField(row: McpDiscoveryRow, pick: McpImportPick): Boolean {
         val sourceName = row.sources.firstOrNull { it.id == pick.sourceId }?.name ?: row.name
