@@ -907,6 +907,7 @@ import {
   addAgentsPatch,
   disabledAgentsWith,
   eligibleForDefault,
+  eligibleForSession,
   sameHostAccount,
   findLiveAgentStatus,
   harnessKeyForAgent,
@@ -1925,7 +1926,18 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private failedSettings: Set<string> = new Set();
 
   needsSessionAccountPick(hostId: string): boolean {
-    return this.hostSettingsByHost[hostId] === undefined && this.failedSettings.has(hostId);
+    return this.hostSettingsByHost[hostId] === undefined && this.failedSettings.has(hostId) &&
+      this.soleSessionAgent(hostId) === undefined;
+  }
+
+  // A missing default cannot change the destination when the live menu has only one usable registration.
+  soleSessionAgent(hostId: string): RichAgentStatus | undefined {
+    const menu = this.hostAgentsByHost[hostId];
+    if (!menu || menu.length !== 1 || !this.hostOnline(hostId) || this.changingAccounts.has(hostId)) return undefined;
+    // An agent.status update can introduce another login before the next full menu.
+    const agents = this.hostRichAgents(hostId).filter((agent: RichAgentStatus): boolean =>
+      eligibleForSession(agent) && !this.hostSettingsByHost[hostId]?.disabledAgents?.includes(agent.id));
+    return agents.length === 1 && agents[0].id === menu[0].id ? agents[0] : undefined;
   }
 
   sessionLoginId(hostId: string, agentId: string): string | undefined {

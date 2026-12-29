@@ -809,3 +809,70 @@ test('legacy logins survive draft restore only for the same registration and ema
     assert.equal(restored.accountUnavailable(), true);
   }
 });
+
+test('a settings timeout still starts the sole live agent without pinning a login', async () => {
+  for (const code of ['timeout', 'unknown_method']) {
+    const mac = await paired();
+    mac.agents = [account(A), { ...account(B), registered: false }];
+    mac.store.hostSettingsByHost = {};
+    mac.settingsError = code;
+    const page = await openComposer(mac);
+    assert.equal(page.explicitAgent, false);
+    assert.equal(page.accountUnavailable(), false);
+    assert.equal(page.preparedId, 'held-' + A);
+    await page.start();
+    assert.deepEqual(mac.calls.filter(([m]) => m === 'sessions.create').map(([, p]) => p.agentId), [A]);
+  }
+});
+
+test('a sole agent stops being automatic when a second choice arrives during a settings outage', async () => {
+  const mac = await paired();
+  mac.agents = [account(A)];
+  mac.store.hostSettingsByHost = {};
+  mac.settingsError = 'timeout';
+  const page = await openComposer(mac);
+  assert.equal(page.accountUnavailable(), false);
+  mac.agents.push(account(B));
+  await mac.store.refreshHostAgents('h1');
+  page.syncAgentsFromStore();
+  assert.equal(page.accountUnavailable(), true);
+  await page.start();
+  assert.equal(mac.calls.some(([m]) => m === 'sessions.create'), false);
+  mac.settingsError = undefined;
+  await mac.store.refreshHostSettings('h1');
+  page.syncAgentsFromStore();
+  assert.equal(page.accountUnavailable(), false);
+  await page.start();
+  assert.equal(mac.calls.filter(([m]) => m === 'sessions.create').length, 1);
+});
+
+test('a sole agent must still be unique after an incremental status update', async () => {
+  const mac = await paired();
+  mac.agents = [account(A)];
+  mac.store.hostSettingsByHost = {};
+  mac.settingsError = 'timeout';
+  const page = await openComposer(mac);
+  assert.equal(page.accountUnavailable(), false);
+  mac.store.clients.get('h1').receive({ type: 'agent.status', status: account(B) });
+  assert.equal(page.accountUnavailable(), true);
+  await page.start();
+  assert.equal(mac.calls.some(([m]) => m === 'sessions.create'), false);
+});
+
+test('a sole agent cannot override a disabled registration or a changed login after a settings timeout', async () => {
+  for (const disabled of [true, false]) {
+    const mac = await paired();
+    mac.agents = [account(A)];
+    if (disabled) mac.settings.disabledAgents = [A];
+    mac.store.hostSettingsByHost = {};
+    mac.settingsError = 'timeout';
+    const page = await openComposer(mac);
+    if (!disabled) {
+      page.chooseAgent(A);
+      mac.agents[0].account.id = 'new-login';
+      await mac.store.refreshHostAgents('h1');
+    }
+    await page.start();
+    assert.equal(mac.calls.some(([m]) => m === 'sessions.create'), false);
+  }
+});
