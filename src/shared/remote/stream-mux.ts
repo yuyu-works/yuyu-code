@@ -149,6 +149,12 @@ export class TokenBucketRateLimiter implements StreamRateLimiter {
   }
 }
 
+interface StreamWriteOptions {
+  signal?: AbortSignal
+  /** After waiting for credit, a producer may withdraw a write before its first byte only. */
+  start?(): boolean
+}
+
 /** 一条多路复用的双向加密逻辑流。 */
 export interface MuxStream {
   readonly id: number
@@ -170,7 +176,7 @@ export interface MuxStream {
    * 写入字节数据：自动按单帧上限切片发送；仅当本流发送信用归零时异步挂起等待本流信用补充，
    * 绝不阻塞同一数据面连接上的其他逻辑流。
    */
-  write(data: Uint8Array, options?: { signal?: AbortSignal }): Promise<void>
+  write(data: Uint8Array, options?: StreamWriteOptions): Promise<void>
   /** 发送 `stream.end` 进行 TCP 风格发送方向半关闭；远端仍可继续发送直至远端半关闭。 */
   end(): Promise<void>
   /** 立即双向取消该流并发送 `stream.cancel`，释放所有缓冲与挂起的写入操作。 */
@@ -364,7 +370,7 @@ class MuxStreamImpl implements MuxStream {
     return this._closed
   }
 
-  write(data: Uint8Array, options?: { signal?: AbortSignal }): Promise<void> {
+  write(data: Uint8Array, options?: StreamWriteOptions): Promise<void> {
     const signal = options?.signal
     if (this._closed) {
       return Promise.reject(
@@ -433,6 +439,7 @@ class MuxStreamImpl implements MuxStream {
           if (signal?.aborted) throw abortError(signal.reason)
         }
 
+        if (!offset && options?.start && !options.start()) return
         const sendLen = Math.min(chunkLen, this._sendCredit)
         const slice = data.subarray(offset, offset + sendLen)
         this._sendCredit -= sendLen
