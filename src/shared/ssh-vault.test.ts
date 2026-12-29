@@ -631,7 +631,7 @@ describe('adding servers by address and sharing logins', () => {
     credentialId: 'c1',
   })
 
-  it('splits pasted addresses into host, user and port while rejecting schemes and malformed hosts', () => {
+  it('splits pasted addresses into host, user and port', () => {
     expect(parseSshAddressInput('root@198.51.100.24:2222')).toEqual({
       host: '198.51.100.24',
       username: 'root',
@@ -656,9 +656,29 @@ describe('adding servers by address and sharing logins', () => {
     expect(parseSshAddressInput('example.com')).toEqual({ host: 'example.com' })
     expect(parseSshAddressInput('exa_mple.invalid')).toEqual({ host: 'exa_mple.invalid' })
 
-    // Schemes and malformed multi-colon non-IPv6 addresses must be rejected.
-    expect(parseSshAddressInput('ssh://example.invalid')).toBeNull()
-    expect(parseSshAddressInput('  ssh://deploy@example.com ')).toBeNull()
+    expect(parseSshAddressInput('  ssh://deploy@example.com ')).toEqual({
+      host: 'example.com',
+      username: 'deploy',
+    })
+    expect(parseSshAddressInput('ssh://example.invalid')).toEqual({ host: 'example.invalid' })
+    expect(parseSshAddressInput('ssh://deploy@[2001:db8::1]:2200/')).toEqual({
+      host: '2001:db8::1',
+      username: 'deploy',
+      port: 2200,
+    })
+    for (const invalid of [
+      'ssh://user:pass@host',
+      'ssh://host/path',
+      'ssh://host//',
+      'ssh://host?x',
+      'ssh://host#fragment',
+      'ssh://host:0/',
+      'ssh://host:65536',
+      'ssh://ssh user@host',
+      'ssh://-option',
+    ]) {
+      expect(parseSshAddressInput(invalid), invalid).toBeNull()
+    }
     expect(parseSshAddressInput('https://example.invalid')).toBeNull()
     expect(parseSshAddressInput('ssh ssh://deploy@example.com')).toBeNull()
     expect(parseSshAddressInput('example.invalid:22:33')).toBeNull()
@@ -673,6 +693,15 @@ describe('adding servers by address and sharing logins', () => {
     expect(parseSshAddressInput('root@')).toBeNull()
     expect(parseSshAddressInput('-oProxyCommand=x')).toBeNull()
     expect(parseSshAddressInput('a b')).toBeNull()
+  })
+
+  it('accepts SSH URLs alongside plain addresses in a pasted list', () => {
+    const lines = 'App, ssh://deploy@example.com:2222/\ndeploy@example.com:2222\nssh://[::1]/'
+    expect(parseSshPasteList(lines, [])).toMatchObject([
+      { status: 'ready', name: 'App', host: 'example.com', username: 'deploy', port: 2222 },
+      { status: 'duplicate', duplicateOf: 'App' },
+      { status: 'ready', host: '::1', username: 'root', port: 22 },
+    ])
   })
 
   it('validates SSH hosts including IPv6 zones and underscore aliases while rejecting schemes and multi-colon non-IPv6', () => {
