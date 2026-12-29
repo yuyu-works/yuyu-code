@@ -11,7 +11,6 @@ import { HostIcon } from '../../components/HostIcon';
 import { PopEntry, PopMenu } from '../../components/PopMenu';
 import { openRequestHeadline } from '../../components/RequestCopy';
 import { YuyuIcon } from '../../components/YuyuIcon';
-import { NewSessionPage } from '../../pages/NewSessionPage';
 import { ACCOUNT_STATE_KEY } from '../../state/AccountState';
 import { parseBotView } from '../../state/BotProtocol';
 import { AppStore } from '../../state/AppStore';
@@ -38,7 +37,7 @@ import { answerChoices, choosePermissions } from './YuyuNeedActions';
 import { batchIdentity } from './YuyuNeedModel';
 import { needWords } from './YuyuNeedText';
 import { YuyuBotRoutinesPage } from './YuyuBotRoutinesPage';
-import { routineAt, routineRevision } from './YuyuRoutineActions';
+import { routineAt, routineRepairDraftOptions, routineRevision } from './YuyuRoutineActions';
 import {
   RoutineCardAvatar, RoutineCardButtons, RoutineCardLine, RoutineCardSide, RoutineCardSwitch, routineCadence, routineAgentLabel, routineLargeText,
 } from './YuyuRoutineCardParts';
@@ -78,6 +77,7 @@ export struct RoutineChecklist {
   onScopeChange: (hostId: string) => void = () => {};
   onReadHistory: (hostId: string, routineId: string) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
+  onRepair: (hostId: string, projectPath: string | null) => void = () => {};
   onOpenRequest: (hostId: string, requestId: string) => void = () => {};
   onRunNow: (hostId: string, routineId: string) => void = () => {};
   onToggle: (hostId: string, routineId: string, enabled: boolean) => void = () => {};
@@ -100,7 +100,6 @@ export struct RoutineChecklist {
   @State private query: string = '';
   @State private refreshing: boolean = false;
   @State private answering: string = '';
-  @State private repair: Routine | null = null;
   @State private now: number = Date.now();
   @State private hour24: boolean = true;
   @State private toggleRevision: number = 0;
@@ -127,7 +126,6 @@ export struct RoutineChecklist {
   private closeOverlay(): void {
     backSteps.close(this.back);
     this.back = 0;
-    this.repair = null;
     this.searching = false;
     this.query = '';
   }
@@ -286,11 +284,10 @@ export struct RoutineChecklist {
       this.store.showToast(words.draftBusy, '', undefined, 'alert');
       return;
     }
-    this.store.setDraftOptions(draft, { hostId: r.hostId, agentId: r.agentId, projectPath: r.projectPath, noProject: !r.projectPath });
+    this.store.setDraftOptions(draft, routineRepairDraftOptions(this.store, r));
     this.store.setDraft(draft, prompt);
-    this.closeOverlay();
-    this.repair = r;
-    this.back = backSteps.open((): void => this.closeOverlay(), true, true);
+    this.dismissMenu();
+    this.onRepair(r.hostId, r.projectPath || null);
   }
 
   private readHistory(row: RoutineCard): void {
@@ -320,7 +317,6 @@ export struct RoutineChecklist {
 
   private contextChanged(): void {
     this.dismissMenu();
-    if (this.repair) this.closeOverlay();
     this.update();
   }
 
@@ -947,15 +943,6 @@ export struct RoutineChecklist {
         textSizeIndex: this.textSizeIndex, closeLabel: partsWords(this.language).closeMenu, reduceMotion: this.reduceMotion,
         open: this.menuOpen, onClose: (): void => { this.menuOpen = false; },
       });
-      if (this.repair !== null) {
-        NewSessionPage({ store: this.store, hosts: this.store.hosts, palette: this.palette, strings: stringsFor(this.language),
-          isDark: this.isDark, topInset: this.topInset, bottomInset: this.bottomInset,
-          initialHostId: this.repair.hostId, initialProjectPath: this.repair.projectPath ?? '', initialNoProject: !this.repair.projectPath,
-          onBack: (): void => this.closeOverlay(), onCreated: (id: string): void => {
-            this.closeOverlay();
-            this.onOpenSession(id.split('/')[0], id);
-          } });
-      }
     }.id('routines-stage').width('100%').height('100%').backgroundColor(this.palette.desk)
     .onSizeChange((_, next): void => { this.narrow = (next.width ?? 400) < 355; this.dismissMenu(); });
   }
@@ -980,6 +967,7 @@ export struct YuyuRoutineCardsPage {
   onScopeChange: (hostId: string) => void = () => {};
   onReadHistory: (hostId: string, routineId: string) => void = () => {};
   onOpenSession: (hostId: string, sessionId: string) => void = () => {};
+  onRepair: (hostId: string, projectPath: string | null) => void = () => {};
   onOpenRequest: (hostId: string, requestId: string) => void = () => {};
   onRunNow: (hostId: string, routineId: string) => void = () => {};
   onToggle: (hostId: string, routineId: string, enabled: boolean) => void = () => {};
@@ -1004,7 +992,7 @@ export struct YuyuRoutineCardsPage {
         actionGeneration: this.actionGeneration, root: this.root, onlyHostId: this.onlyHostId, onLeave: this.onLeave,
         onRefresh: this.onRefresh, onScopeChange: this.onScopeChange, onReadHistory: this.onReadHistory,
         onAddComputer: this.onAddComputer, onNewRoutine: this.onNewRoutine, onOpenRoutine: this.onOpenRoutine,
-        onOpenSession: this.onOpenSession, onOpenRequest: this.onOpenRequest, onRunNow: this.onRunNow,
+        onOpenSession: this.onOpenSession, onRepair: this.onRepair, onOpenRequest: this.onOpenRequest, onRunNow: this.onRunNow,
         onToggle: this.onToggle, onDuplicate: this.onDuplicate, onConfirmDelete: this.onConfirmDelete,
       });
     }
