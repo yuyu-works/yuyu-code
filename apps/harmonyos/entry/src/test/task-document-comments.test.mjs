@@ -1162,6 +1162,23 @@ test('selected words never relocate after the source changes, the version advanc
   }
 });
 
+test('a late edit to a new document comment keeps its passage and draft after submission', async () => {
+  const f = await fixture();
+  select(f.page, 1, 2, 7);
+  typeComment(f.page, 'First note');
+  const edit = all(f.page, 'TextInput')[0].onChange[0];
+  f.beforeWrite = () => edit('Next note');
+  await press(f.page, 'Add comment');
+  assert.equal(f.page.commentText, 'Next note');
+  assert.equal(f.page.showComments, false);
+  f.beforeWrite = undefined;
+  await press(f.page, 'Add comment');
+  assert.deepEqual(f.writes.map(w => w.p.body), ['First note', 'Next note']);
+  assert.deepEqual(f.writes[0].p.anchor, f.writes[1].p.anchor);
+  assert.equal(f.page.commentText, '');
+  assert.equal(f.page.showComments, true);
+});
+
 test('selected words can open the first thread, and refusing it leaves the draft for another attempt', async () => {
   const f = await fixture(true);
   f.threads = [];
