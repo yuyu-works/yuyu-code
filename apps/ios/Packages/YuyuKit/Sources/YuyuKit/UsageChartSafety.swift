@@ -24,6 +24,22 @@ public struct UsagePage: Sendable {
   public var hours: HourlySummary?
   /// Range covered by `summary.clock` (the selected range, or the last 30 days for one day).
   public var clock: DayRange
+  /// A disk preview has no agent, model, project or hourly breakdown.
+  public internal(set) var isPreview = false
+  public var needsHourlySummary: Bool { calendar.isOneDay(range) && hours == nil }
+  public var exportable: Bool { !isPreview && !needsHourlySummary }
+
+  /// The clock sent with a single day describes the previous month for the comparison line.
+  /// Only the separate hourly response describes the requested day.
+  public var chartClock: [HourUsage] {
+    guard calendar.isOneDay(range) else { return summary.clock }
+    guard let hours else { return [] }
+    return hours.summary.days.compactMap { row in
+      guard row.day >= 0, row.day < hours.starts.count - 1 else { return nil }
+      let date = Date(timeIntervalSince1970: hours.starts[row.day] / 1000)
+      return HourUsage(hour: calendar.calendar.component(.hour, from: date), agentId: row.agentId, parts: row.parts)
+    }
+  }
 
   public init(
     calendar: UsageCalendar,
@@ -101,9 +117,16 @@ public enum UsagePageMerge {
     hosts: [UsageHostSlot],
     pages: [String: UsagePage],
     statuses: [String: UsageStatus],
-    latest: String?
+    latest: String?,
+    failed: Set<String> = []
   ) -> Result {
-    let hostIds = Set(hosts.map(\.id))
+    // An online computer waiting for its first answer may still occupy its old slot.
+    // Once any answer arrives, an offline or failed slot needs a full in-memory page.
+    let hasAnswer = latest.flatMap { pages[$0] }?.isPreview == false
+    let hostIds = Set(hosts.compactMap { host -> String? in
+      if hasAnswer, pages[host.id]?.isPreview == true, !host.isConnected || failed.contains(host.id) { return nil }
+      return host.id
+    })
     let scopedPages = pages.filter { hostIds.contains($0.key) }
     let used = scopedPages.mapValues(\.summary.agents)
     let found = hosts.compactMap { scopedPages[$0.id] }
@@ -113,6 +136,7 @@ public enum UsagePageMerge {
     let mergedPage: UsagePage?
     if var merged = fresh ?? found.first {
       let same = found.filter { $0.starts == merged.starts && $0.range == merged.range }
+      merged.isPreview = same.contains(where: \.isPreview)
       merged.summary = sum(same.map(\.summary))
       // A slower hourly request must neither hide a daily total nor show an incomplete hourly sum.
       if let hours = merged.hours, same.allSatisfy({ $0.hours?.starts == hours.starts }) {

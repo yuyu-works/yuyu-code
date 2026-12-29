@@ -21,14 +21,20 @@ struct StatsView: View {
         } else {
           Group {
             UsageFigureGrid(board: board, metric: model.metric) { model.choose(metric: $0) }
-            UsageTrendCard(
-              board: board, names: names, rangeText: rangeText(board), currencies: board.currencies,
-              currency: board.currency,
-              onChooseCurrency: { model.choose(currency: $0) })
-            UsageBreakdownCard(
-              board: board, names: names, group: Binding(get: { model.group }, set: { model.group = $0 }), drill: drill)
-            UsageActivityCard(board: board)
-            if let hours = board.hours {
+            if board.needsHours {
+              Text("Reading…").foregroundStyle(Palette.ink3)
+            } else if !board.isPreview {
+              UsageTrendCard(
+                board: board, names: names, rangeText: rangeText(board), currencies: board.currencies,
+                currency: board.currency,
+                onChooseCurrency: { model.choose(currency: $0) })
+            }
+            if !board.isPreview {
+              UsageBreakdownCard(
+                board: board, names: names, group: Binding(get: { model.group }, set: { model.group = $0 }), drill: drill)
+            }
+            if !board.isPreview { UsageActivityCard(board: board) }
+            if !board.isPreview, let hours = board.hours {
               UsageHoursCard(hours: hours, board: board, rangeText: periodText(board))
             }
           }
@@ -270,8 +276,8 @@ struct UsageTools: View {
             .frame(width: 44, height: 44).contentShape(Rectangle())
         }
         .padding(.trailing, -12)
-        .disabled(model.board?.empty != false)
-        .opacity(model.board?.empty != false ? 0.35 : 1)
+        .disabled(model.board?.empty != false || model.page == nil)
+        .opacity(model.board?.empty != false || model.page == nil ? 0.35 : 1)
         .accessibilityLabel(Text("Export"))
         .accessibilityIdentifier("usage-export")
       }

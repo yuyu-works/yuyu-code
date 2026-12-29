@@ -42,7 +42,7 @@ struct UsageCacheTests {
     let restored = await reopened.usage(on: "private-host", accountId: "private-user").load()
     let saved = try #require(restored)
     #expect(saved.readAt == date)
-    let shown = saved.page(for: .days(7))
+    let shown = try #require(saved.page(for: .days(7), today: page().today))
     #expect(shown.days(agent: nil).last?.total == 34)
     #expect(shown.summary.days.first?.parts.selectingCost("EUR").cost == 1)
     #expect(shown.summary.models.isEmpty && shown.summary.projects.isEmpty && shown.summary.agents.isEmpty)
@@ -67,6 +67,94 @@ struct UsageCacheTests {
     let both = UsagePageMerge.merge(
       hosts: hosts, pages: ["a": complete, "b": complete], statuses: [:], latest: "b")
     #expect(both.page?.hourTotals(agent: nil)?.last?.total == 68)
+  }
+
+  @Test func todayWaitsForHoursAndPreviewsCannotStandInForAnotherRange() throws {
+    var today = page()
+    let calendar = today.calendar
+    today.range = calendar.range(.days(1), today: today.today, first: nil)
+    today.clock = calendar.clockRange(today.range)
+    today.summary.clock = [HourUsage(hour: 15, agentId: "private-agent", parts: today.summary.days[0].parts)]
+    #expect(today.clock.from < today.range.from)
+    #expect(today.needsHourlySummary)
+    #expect(today.chartClock.isEmpty)
+    let saved = SavedUsageFigures(today, at: date)
+    let tomorrow = calendar.add(days: 1, to: today.today)
+    #expect(saved.page(for: .days(1), today: tomorrow) == nil)
+    #expect(saved.page(for: .days(7), today: today.today) == nil)
+    #expect(saved.page(for: .all, today: today.today) == nil)
+    var hourly = today.summary
+    hourly.days = [DayUsage(day: 2, agentId: "private-agent", parts: today.summary.days[0].parts)]
+    today.hours = .init(starts: calendar.hourStarts(today.range), summary: hourly)
+    #expect(!today.needsHourlySummary)
+    #expect(today.chartClock.map(\.hour) == [2])
+    #expect(today.exportable)
+
+    var recent = page()
+    recent.summary.first = calendar.add(days: -730, to: recent.today)
+    recent.range = calendar.range(.days(30), today: recent.today, first: recent.summary.first)
+    recent.starts = calendar.dayStarts(calendar.heatmapRange(today: recent.today))
+    let month = SavedUsageFigures(recent, at: date)
+    #expect(month.page(for: .all, today: recent.today) == nil)
+    #expect(month.page(for: .days(30), today: recent.today) != nil)
+    recent.range = calendar.range(.all, today: recent.today, first: recent.summary.first)
+    recent.starts = calendar.dayStarts(recent.range)
+    let history = SavedUsageFigures(recent, at: date, allTime: true)
+    #expect(history.page(for: .all, today: recent.today)?.range == recent.range)
+  }
+
+  @Test func anOfflinePreviewCannotChangeLiveTotalsDetailsOrExport() throws {
+    var live = page()
+    var parts = TokenParts()
+    parts.input = 10
+    live.summary.days = [DayUsage(day: 6, agentId: "a", parts: parts)]
+    live.summary.agents = ["a"]
+    live.summary.models = [ModelUsage(agentId: "a", model: "m", parts: parts)]
+    live.summary.projects = [ProjectUsage(agentId: "a", project: "p", scratch: false, parts: parts)]
+    var previous = live
+    previous.summary.days[0].parts.input = 100
+    let disk = SavedUsageFigures(previous, at: date)
+    let b = try #require(disk.page(for: .days(7), today: live.today))
+    let aHost = UsageHostSlot(id: "a", isConnected: true)
+    let bHost = UsageHostSlot(id: "b", isConnected: false)
+    let merged = UsagePageMerge.merge(
+      hosts: [aHost, bHost], pages: ["a": live, "b": b], statuses: [:], latest: "a")
+    let result = try #require(merged.page)
+    #expect(result.days(agent: nil).last?.total == 10)
+    #expect(result.summary.models == live.summary.models)
+    #expect(result.summary.projects == live.summary.projects)
+    #expect(result.exportable)
+    #expect(!b.exportable)
+    let both = [aHost, UsageHostSlot(id: "b", isConnected: true)]
+    let pending = UsagePageMerge.merge(hosts: both, pages: ["a": live, "b": b], statuses: [:], latest: "a")
+    #expect(pending.page?.days(agent: nil).last?.total == 110)
+    #expect(pending.page?.exportable == false)
+    let failed = UsagePageMerge.merge(
+      hosts: both, pages: ["a": live, "b": b], statuses: [:], latest: "a", failed: ["b"])
+    #expect(failed.page?.days(agent: nil).last?.total == 10)
+  }
+
+  @Test func aClearedUsageFileStaysInvalidEvenIfItsBytesSurvive() async throws {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let cache = DeviceCache(folder: folder)
+    let a = cache.usage(on: "a", accountId: nil)
+    let b = cache.usage(on: "b", accountId: nil)
+    a.save(page(), at: date)
+    b.save(page(), at: date)
+    cache.waitForQueue()
+    let bytes = try Data(contentsOf: a.file)
+    cache.removeUsage(on: "a")
+    cache.waitForQueue()
+    try FileManager.default.createDirectory(at: a.file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try bytes.write(to: a.file)
+    #expect(await cache.usage(on: "a", accountId: nil).load() == nil)
+    let reopened = DeviceCache(folder: folder)
+    let current = reopened.usage(on: "a", accountId: nil)
+    #expect(await current.load() == nil)
+    #expect(await reopened.usage(on: "b", accountId: nil).load() != nil)
+    current.save(page(), at: date)
+    #expect(await current.load() != nil)
   }
 
   @Test func anUnknownOrBrokenUsageFileIsAMiss() async throws {

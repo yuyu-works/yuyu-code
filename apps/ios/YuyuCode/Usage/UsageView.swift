@@ -426,8 +426,9 @@ private struct UsageBar: ViewModifier {
         Image(icon: .chevronDown).font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.faint)
       }
       if let at = model.readAt, model.showingSaved {
-        let ago = UsageFormat.agoShort(at.timeIntervalSince1970 * 1000, now: max(now, at))
-        Text(verbatim: "· " + String(localized: "Last read \(ago)")).fixedSize()
+        let time = at.timeIntervalSince1970 * 1000
+        let stamp = Calendar.current.isDate(at, inSameDayAs: now) ? UsageFormat.clock(time) : UsageFormat.monthDayTime(time)
+        Text(verbatim: "· " + String(localized: "Last read \(stamp)")).fixedSize()
       } else if model.busy || model.loading {
         Text("· \(String(localized: "Reading…"))").fixedSize()
       } else if let at = model.readAt {

@@ -568,6 +568,10 @@ public final class DeviceCache: Sendable {
     fileprivate let usageCleared: Int
     fileprivate let change: Int
 
+    // Kept outside the usage directory so a file left behind by a failed delete
+    // cannot be mistaken for a current reading, even after restarting.
+    private var receipt: URL { cache.hostFolder(host).appending(path: "usage-current") }
+
     public var isCurrent: Bool {
       cache.state.withLock {
         !$0.discarded && $0.cleared == cleared && $0.usageCleared == usageCleared
@@ -578,20 +582,22 @@ public final class DeviceCache: Sendable {
     public func load() async -> SavedUsageFigures? {
       await withCheckedContinuation { result in
         cache.queue.async {
-          guard isCurrent, let saved = cache.read(SavedUsageFigures.self, from: file), saved.valid, isCurrent
+          guard isCurrent, let saved = cache.read(SavedUsageFigures.self, from: file), saved.valid,
+            let stamp = try? Data(contentsOf: receipt), stamp == saved.receipt, isCurrent
           else { result.resume(returning: nil); return }
           result.resume(returning: saved)
         }
       }
     }
 
-    public func save(_ page: UsagePage, at date: Date) {
+    public func save(_ page: UsagePage, at date: Date, allTime: Bool = false) {
       cache.queue.async {
-        guard isCurrent else { return }
-        let figures = SavedUsageFigures(page, at: date)
+        guard isCurrent, !page.isPreview else { return }
+        let figures = SavedUsageFigures(page, at: date, allTime: allTime)
         guard figures.valid, let data = try? JSONEncoder().encode(File(content: figures)), isCurrent else { return }
         do {
           try cache.write(data, to: file)
+          try cache.write(figures.receipt, to: receipt)
         } catch {
           Logger.cache.error("Could not write usage figures")
         }
@@ -627,7 +633,19 @@ public final class DeviceCache: Sendable {
       let folders = target.map { [$0] }
         ?? (try? FileManager.default.contentsOfDirectory(at: self.folder, includingPropertiesForKeys: nil)) ?? []
       for folder in folders {
+        self.invalidateUsage(in: folder)
         try? FileManager.default.removeItem(at: folder.appending(path: "usage"))
+      }
+    }
+  }
+
+  private func invalidateUsage(in folder: URL) {
+    let receipt = folder.appending(path: "usage-current")
+    do {
+      try FileManager.default.removeItem(at: receipt)
+    } catch {
+      if FileManager.default.fileExists(atPath: receipt.path) {
+        try? write(Data(), to: receipt)
       }
     }
   }
@@ -683,6 +701,7 @@ public final class DeviceCache: Sendable {
     queue.sync {
       state.withLock { $0.notes[hostId] = nil }
       guard FileManager.default.fileExists(atPath: target.path) else { return }
+      invalidateUsage(in: target)
       do {
         try FileManager.default.removeItem(at: target)
       } catch {
@@ -703,6 +722,9 @@ public final class DeviceCache: Sendable {
     queue.sync {
       state.withLock { $0.notes = [:] }
       guard FileManager.default.fileExists(atPath: target.path) else { return }
+      for host in (try? FileManager.default.contentsOfDirectory(at: target, includingPropertiesForKeys: nil)) ?? [] {
+        invalidateUsage(in: host)
+      }
       do {
         try FileManager.default.removeItem(at: target)
       } catch {

@@ -3,6 +3,39 @@ import Testing
 @testable import YuyuKit
 
 struct UsageReadingTests {
+  @Test @MainActor func aConnectionChangeKeepsThePendingLogSync() async {
+    let starts = UsageLogStarts()
+    let (status, reply) = AsyncStream<Bool>.makeStream()
+    let (requests, requested) = AsyncStream<String>.makeStream()
+    var synced: [String] = []
+    let opening = Task {
+      let a = starts.start("a") {
+        requested.yield("a")
+        for await enabled in status {
+          if enabled && !Task.isCancelled { synced.append("a") }
+          break
+        }
+      }
+      await a.value
+    }
+    var iterator = requests.makeAsyncIterator()
+    let first = await iterator.next()
+    #expect(first == "a")
+    opening.cancel()
+    let b = starts.start("b") { synced.append("b") }
+    let a = starts.start("a") { synced.append("duplicate") }
+    reply.yield(true)
+    reply.finish()
+    await a.value
+    await b.value
+    await opening.value
+    #expect(synced.sorted() == ["a", "b"])
+    starts.stop("a")
+    await starts.start("a") { synced.append("reconnected") }.value
+    #expect(synced.last == "reconnected")
+    starts.stopAll()
+  }
+
   private func status(_ bytes: Int, syncedAt: Double? = nil) -> UsageStatus {
     let log = UsageLogStatus(
       agentId: "codex", locations: [], found: true, rows: 1, first: 1, last: 1, syncedAt: syncedAt, error: nil)
