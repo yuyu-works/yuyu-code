@@ -12,20 +12,14 @@ import {
 } from '@shared/config-sync'
 import { readJsonFile, UnreadFileError } from '../json-file'
 import { computeSyncChecksum } from './merge'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { withOriginalSource } from './plugin-ids'
-import type { PortableMcpItem, PortablePluginItem, PortableWorkflowItem } from './provider'
-import { writeForSync } from './synced-files'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import type { PortableMcpItem, PortablePluginItem, PortableWorkflowItem } from './provider'
-=======
 import type {
   PortableMcpItem,
   PortablePluginItem,
   PortableProjectScope,
   PortableWorkflowItem,
 } from './provider'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+import { writeForSync } from './synced-files'
 
 const GATE_FILE_VERSION = 1
 const GATE_FILE_MODE = 0o600
