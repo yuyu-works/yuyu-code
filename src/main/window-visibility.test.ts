@@ -4,6 +4,7 @@ import {
   WindowVisibilityTracker,
   type TrackedWindow,
   type WindowVisibilityCommand,
+  type WindowVisibilityCommandDetail,
 } from './window-visibility'
 
 interface FakeWindow extends TrackedWindow {
@@ -216,6 +217,38 @@ describe('WindowVisibilityTracker blur grace (#5160)', () => {
     tracker.onChildViewFocus(win)
     expect(sent).toEqual(['window-hidden', 'window-shown'])
     expect(tracker.isWindowHidden(win)).toBe(false)
+
+    tracker.dispose()
+  })
+
+  it('distinguishes blur-only hidden from genuine surface hide and upgrades cleanly', () => {
+    const win = makeWindow(1)
+    const sent: Array<{
+      command: WindowVisibilityCommand
+      detail?: WindowVisibilityCommandDetail
+    }> = []
+    const tracker = new WindowVisibilityTracker<FakeWindow>({
+      getWindows: () => [win],
+      isHiddenOnClose: () => false,
+      isAppHidden: () => false,
+      sendCommand: (_w, command, detail) => sent.push({ command, detail }),
+    })
+
+    tracker.registerWindow(win)
+    win.focused = false
+    tracker.onWindowBlur(win)
+    vi.advanceTimersByTime(WINDOW_BLUR_GRACE_MS)
+    expect(sent).toEqual([{ command: 'window-hidden', detail: { blurredOnly: true } }])
+    expect(tracker.isWindowSurfaceHidden(win)).toBe(false)
+
+    // Subsequent genuine surface hide sends window-hidden without blurredOnly.
+    win.visible = false
+    tracker.onWindowHide(win)
+    expect(sent).toEqual([
+      { command: 'window-hidden', detail: { blurredOnly: true } },
+      { command: 'window-hidden', detail: undefined },
+    ])
+    expect(tracker.isWindowSurfaceHidden(win)).toBe(true)
 
     tracker.dispose()
   })

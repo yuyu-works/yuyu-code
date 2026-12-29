@@ -12,6 +12,11 @@ export interface TrackedWindow {
 /** 主窗口可见性指令类型，与 `@shared/ipc` 中 `AppCommand` 对齐。 */
 export type WindowVisibilityCommand = 'window-hidden' | 'window-shown'
 
+export interface WindowVisibilityCommandDetail {
+  /** True when the window is still visible on screen and only blurred past the grace window. */
+  blurredOnly?: boolean
+}
+
 export interface WindowVisibilityDeps<W extends TrackedWindow> {
   /** 返回当前全部主窗口（排除托盘面板、浮层、离屏与 DevTools 等非主窗口）。 */
   getWindows(): readonly W[]
@@ -20,7 +25,11 @@ export interface WindowVisibilityDeps<W extends TrackedWindow> {
   /** 读取平台应用级隐藏状态（macOS 上对应 app.isHidden()，其他平台恒为 false）。 */
   isAppHidden(): boolean
   /** 向指定主窗口下发 window-hidden 或 window-shown 指令。 */
-  sendCommand(window: W, command: WindowVisibilityCommand): void
+  sendCommand(
+    window: W,
+    command: WindowVisibilityCommand,
+    detail?: WindowVisibilityCommandDetail,
+  ): void
   /** 当窗口或应用级可见性发生变化时通知外部（例如同步流式节拍与设备可见态）。 */
   onVisibilityChanged?: () => void
   /** Optional override checking OS focus including attached child WebContentsViews. */
@@ -54,6 +63,8 @@ export const MAC_APP_DID_UNHIDE_NOTIFICATION = 'NSApplicationDidUnhideNotificati
 export class WindowVisibilityTracker<W extends TrackedWindow> {
   /** 每个主窗口最近一次下发给渲染进程的隐藏态；未记录时与渲染进程初始值 false 一致。 */
   private readonly lastSentHidden = new WeakMap<W, boolean>()
+  /** Tracks whether the last sent window-hidden represented an actual surface hide (not blur-only). */
+  private readonly lastSentSurfaceHidden = new WeakMap<W, boolean>()
   /** 标记尚未完成首次展示的启动中窗口，避免 ready-to-show 前 did-finish-load 产生启动抖动。 */
   private readonly awaitingFirstShow = new WeakSet<W>()
   /** Windows that remained blurred past the grace window and should not suppress unread. */
@@ -70,18 +81,22 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
     return this.appHidden || this.deps.isAppHidden()
   }
 
-  /** 判断单个主窗口当前是否不可见（应用隐藏、关闭隐藏、窗口隐藏或最小化均视为隐藏）。 */
-  isWindowHidden(window: W, options?: { appHidden?: boolean; forceHidden?: boolean }): boolean {
+  /** True when the window itself is not visible on screen (excluding blur-only grace). */
+  isWindowSurfaceHidden(
+    window: W,
+    options?: { appHidden?: boolean; forceHidden?: boolean },
+  ): boolean {
     if (window.isDestroyed()) return true
     if (options?.forceHidden) return true
     const appHidden = options?.appHidden ?? this.isAppHidden()
     return (
-      appHidden ||
-      this.deps.isHiddenOnClose(window) ||
-      !window.isVisible() ||
-      window.isMinimized() ||
-      this.blurredAway.has(window)
+      appHidden || this.deps.isHiddenOnClose(window) || !window.isVisible() || window.isMinimized()
     )
+  }
+
+  /** 判断单个主窗口当前是否不可见（应用隐藏、关闭隐藏、窗口隐藏或最小化均视为隐藏）。 */
+  isWindowHidden(window: W, options?: { appHidden?: boolean; forceHidden?: boolean }): boolean {
+    return this.isWindowSurfaceHidden(window, options) || this.blurredAway.has(window)
   }
 
   /** 聚合判断是否存在至少一个可见主窗口，用于多窗口全局可见性判定。 */
@@ -99,6 +114,7 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   onWindowLoaded(window: W): void {
     if (window.isDestroyed() || this.awaitingFirstShow.has(window)) return
     this.lastSentHidden.set(window, false)
+    this.lastSentSurfaceHidden.set(window, false)
     this.syncWindow(window)
     if (!this.isWindowHidden(window) && this.hasWindowFocus(window) === false) {
       this.scheduleBlurGrace(window)
@@ -194,6 +210,7 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
     this.awaitingFirstShow.delete(window)
     this.clearBlurState(window)
     this.lastSentHidden.delete(window)
+    this.lastSentSurfaceHidden.delete(window)
     this.deps.onVisibilityChanged?.()
   }
 
@@ -243,14 +260,27 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
     }
   }
 
-  /** 同步单个主窗口的隐藏态，仅在状态翻转时下发指令。 */
+  /** Tell a real hide from a blur, even if the window was already away from the front. */
   syncWindow(window: W, options?: { appHidden?: boolean; forceHidden?: boolean }): void {
     if (window.isDestroyed()) return
-    const nextHidden = this.isWindowHidden(window, options)
+    const surfaceHidden = this.isWindowSurfaceHidden(window, options)
+    const nextHidden = surfaceHidden || this.blurredAway.has(window)
     const prevHidden = this.lastSentHidden.get(window) ?? false
-    if (nextHidden === prevHidden) return
+    const prevSurfaceHidden = this.lastSentSurfaceHidden.get(window) ?? false
+    if (nextHidden === prevHidden && (!nextHidden || surfaceHidden === prevSurfaceHidden)) {
+      return
+    }
     this.lastSentHidden.set(window, nextHidden)
-    this.deps.sendCommand(window, nextHidden ? 'window-hidden' : 'window-shown')
+    this.lastSentSurfaceHidden.set(window, nextHidden ? surfaceHidden : false)
+    if (nextHidden) {
+      this.deps.sendCommand(
+        window,
+        'window-hidden',
+        surfaceHidden ? undefined : { blurredOnly: true },
+      )
+    } else {
+      this.deps.sendCommand(window, 'window-shown')
+    }
   }
 
   /** 重置应用级隐藏态缓存并清理待执行的失焦宽限定时器（供注销监听或测试清理使用）。 */

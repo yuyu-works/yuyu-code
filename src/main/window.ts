@@ -999,7 +999,11 @@ const visibilityTracker = new WindowVisibilityTracker<BrowserWindow>({
   isHiddenOnClose,
   isAppHidden: () => appHiddenReader(),
   isWindowFocused: (window) => isWindowFocusActive(window),
-  sendCommand: (window, kind) => tell(window, { kind }),
+  sendCommand: (window, kind, detail) =>
+    tell(
+      window,
+      kind === 'window-hidden' && detail?.blurredOnly ? { kind, blurredOnly: true } : { kind },
+    ),
   onVisibilityChanged: () => visibilityChangedListener?.(),
 })
 
