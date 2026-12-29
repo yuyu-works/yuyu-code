@@ -3884,6 +3884,19 @@ describe('Bot remote dispatch on-demand SSH wake', () => {
     webhookUnavailable: null,
   })
 
+  it('does not probe ordinary online hosts when retrying a failed SSH wake', async () => {
+    const host = makeHost()
+    const callHost = vi.fn(async () => [])
+    await handleBotRemoteCall({
+      call: { kind: 'list_targets', retryHostId: host.id },
+      hosts: [host],
+      openHostIds: new Set([host.id]),
+      getAccountContext: accountContext,
+      callHost,
+    })
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
   it('waits for a welcomed host port only when listing its Bots explicitly', async () => {
     const remote = makeHost()
     const params = {

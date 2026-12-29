@@ -1600,7 +1600,7 @@ export async function handleBotRemoteCall(params: {
     if (call.kind === 'list_targets') {
       if (call.retryHostId) {
         const host = hosts.find((h) => !h.removed && h.id === call.retryHostId)
-        if (!host) return { ok: true, data: [] }
+        if (host?.ssh?.startup !== 'on_demand') return { ok: true, data: [] }
         const online =
           openHostIds.has(host.id) ||
           (isHostOnDemandWakeable(host) &&
