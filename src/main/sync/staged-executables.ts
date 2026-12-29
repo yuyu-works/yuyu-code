@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { ConfigSyncDomain } from '@shared/config-sync'
+import type { ConfigSyncDomain, PendingExecutableApproval } from '@shared/config-sync'
 import { specInputs } from '@shared/marketplace'
+import { approvalIdFor } from './gate'
 import type { PersistedSyncState } from './manager'
 import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
 import type { ExportedSyncItems, PortableMcpItem } from './provider'
@@ -14,6 +15,35 @@ export interface StagedExecutableEntry {
   record: CollectionItemRecord
   /** Null for a new server, absent on older versions. */
   localMcp?: PortableMcpItem | null
+}
+
+/** The gate can change before a pull commits its draft. Check both the executable
+ * and the full staged version, keeping the displayed ID of a conflict choice. */
+export function captureApprovals(
+  state: PersistedSyncState,
+  pending: PendingExecutableApproval[],
+  ids: readonly string[],
+) {
+  const selected = new Set(ids)
+  const version = (snapshot: PersistedSyncState, item: PendingExecutableApproval) => {
+    const id = approvalIdFor(item.domain, item.itemId)
+    const checksum =
+      item.id === id
+        ? snapshot.stagedExecutables[id]?.record.checksum
+        : snapshot.conflicts.find((c) => !c.resolved && c.pendingChoice?.id === item.id)
+            ?.remoteChecksum
+    return checksum ? `${item.checksum}:${checksum}` : null
+  }
+  const seen = new Map<string, string>()
+  for (const item of pending) {
+    if (!selected.has(item.id)) continue
+    const checksum = version(state, item)
+    if (checksum) seen.set(item.id, checksum)
+  }
+  return (current: PersistedSyncState, waiting: PendingExecutableApproval[]): string[] =>
+    waiting
+      .filter((item) => seen.get(item.id) === version(current, item))
+      .map((item) => approvalIdFor(item.domain, item.itemId))
 }
 
 export function reject(state: PersistedSyncState, id: string): void {

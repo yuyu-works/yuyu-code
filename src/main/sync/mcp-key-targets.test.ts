@@ -1135,6 +1135,30 @@ describe('the key of a command that was changed on another computer', () => {
     expect(sentBy(a)).toEqual(['serve --other', KEY])
   })
 
+  it.each(['second', 'first'])(
+    'keeps a replacement pending when approval queues behind its download (%s)',
+    async (next) => {
+      const { a, b, gateway, sync, change } = await approving()
+      const ids = await change(command(['first']))
+      // A title-only update has the same executable checksum but a new staged version.
+      put(b, command([next]), { title: 'Revised notes' })
+      await b.sync.sync()
+      let clicked: ReturnType<ConfigSyncManager['approveExecutables']> | undefined
+      gateway.before = ({ step, path }) => {
+        if (step !== 'get' || !path.includes('/items/mcp/')) return
+        gateway.before = null
+        clicked = sync.approveExecutables(ids)
+      }
+      await sync.sync()
+      expect(await clicked).toEqual([])
+      expect(sentBy(a)).toEqual(['serve', KEY])
+      const waiting = await sync.listPendingApprovals()
+      expect(waiting).toMatchObject([{ args: [next] }])
+      await sync.approveExecutables([waiting[0]!.id])
+      expect(sentBy(a)).toEqual([next, KEY])
+    },
+  )
+
   it('is still asked for when the approval did not show what changed', async () => {
     const { a, sync, change } = await approving()
     const elsewhere = [{ name: 'NOTES_URL', value: 'https://two.example' }]

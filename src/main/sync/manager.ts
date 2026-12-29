@@ -2046,13 +2046,14 @@ export class ConfigSyncManager {
 
   /** 批准指定可执行资产并立即将暂存的远端条目应用到本机（应用前自动留本地快照）。 */
   async approveExecutables(ids: readonly string[]): Promise<PendingExecutableApproval[]> {
+    const unchanged = stagedCommands.captureApprovals(this.state, this.pendingApprovals(), ids)
     return this.runSerialized(async () => {
       if (this.disposed) throw new Error('Config sync manager has been disposed')
       await this.ensureLoaded()
       // Settle each conflict separately. A failed copy must leave the remaining items pending.
       const settled: PendingExecutableApproval[] = []
       const pulls: string[] = []
-      for (const id of this.selectedApprovalIds(ids)) {
+      for (const id of unchanged(this.state, this.pendingApprovals())) {
         const item = this.gate.get(id)
         if (!item) continue
         const conflict = this.latestUnresolvedConflict(item.domain, item.itemId)
@@ -2073,7 +2074,7 @@ export class ConfigSyncManager {
       const stagedList: stagedCommands.StagedExecutableEntry[] = []
       const ready = pulls.filter((id) => {
         const staged = this.state.stagedExecutables[id]
-        if (!staged) return true
+        if (!staged) return false
         const { domain, itemId, record } = staged
         if (domain === 'mcp' && gaps.has(domain, itemId)) return false
         const current = snapshotBefore.mcp[itemId]
