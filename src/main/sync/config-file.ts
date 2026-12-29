@@ -66,6 +66,7 @@ export type SyncConfigLoadResult =
       kind: 'quarantined'
       config: PersistedSyncConfig
       backupPath: string
+      previous?: true
       reason: string
       notice: string
     }
@@ -354,6 +355,7 @@ export async function loadSyncConfigFile(
         kind: 'quarantined',
         config: failSafePersistedConfig(),
         backupPath: existingBackup,
+        previous: true,
         reason: 'previous config quarantined',
         notice: t('settings.syncDamaged'),
       }
