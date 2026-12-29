@@ -1,4 +1,14 @@
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -391,6 +401,53 @@ describe('Artifacts.printPdf (#8348)', () => {
       code: 'invalid_params',
     })
   })
+
+  it.each(process.platform === 'win32' ? ['file'] : ['file', 'shared folder'])(
+    'falls back from an occupied default staging directory (%s) for open, reveal and send',
+    async (kind) => {
+      const staged = path.join(root, 'staged')
+      if (kind === 'file') {
+        await writeFile(staged, 'keep me')
+      } else {
+        await mkdir(staged)
+        await chmod(staged, 0o775)
+      }
+      const file = path.join(contentDir, 'page')
+      const html = '<h1>Private</h1>'
+      await writeFile(file, html)
+      const artifacts = await createArtifacts(async () => ({
+        kind: 'found',
+        version: 1,
+        title: 'Private',
+        key: 'a'.repeat(64),
+        strict: false,
+        files: [{ path: 'index.html', file, size: html.length }],
+      }))
+
+      await artifacts.openExternal(ARTIFACT_ID, 1)
+      const opened = fileURLToPath(openExternalMock.mock.calls[0]![0])
+      const fallback = path.dirname(opened)
+      expect(path.dirname(fallback)).toBe(os.tmpdir())
+      expect(path.basename(fallback)).toMatch(/^kettu-artifacts-.+/)
+      try {
+        expect(await readFile(opened, 'utf8')).toBe(html)
+        await artifacts.reveal(ARTIFACT_ID, 1)
+        expect(showItemInFolderMock).toHaveBeenCalledWith(opened)
+        const sent = await artifacts.sendable(ARTIFACT_ID, 1)
+        expect(path.dirname(path.dirname(sent))).toBe(fallback)
+        expect(await readFile(sent)).toEqual(PDF_BYTES)
+        if (process.platform !== 'win32') {
+          const info = await lstat(fallback)
+          expect(info.uid).toBe(process.getuid?.())
+          expect(info.mode & 0o777).toBe(0o700)
+        }
+        if (kind === 'file') expect(await readFile(staged, 'utf8')).toBe('keep me')
+        else expect((await lstat(staged)).mode & 0o777).toBe(0o775)
+      } finally {
+        await rm(fallback, { recursive: true, force: true })
+      }
+    },
+  )
 
   it('stages openExternal and reveal under a private sibling folder instead of /tmp/kettu-artifacts (#12774)', async () => {
     const indexFile = path.join(contentDir, 'open-index.html')

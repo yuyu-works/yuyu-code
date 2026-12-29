@@ -506,6 +506,8 @@ export interface ArtifactFilesDeps {
   importFile(path: string, project: string | null): Promise<NonNullable<ArtifactImportResult>>
   /** Where the copies for the browser go. Defaults to a private per-instance `mkdtemp` folder. */
   tempDir?: string
+  /** Optional first choice for automatic staging only. Explicit tempDir always wins. */
+  preferredTempDir?: string
   /** Override expected POSIX UID for staging directory ownership verification (defaults to `process.getuid()`). */
   expectedUid?: number
   /** Checks whether a Markdown export also includes rendered embedded diagrams. */
@@ -554,8 +556,8 @@ export class ArtifactFiles {
   }
 
   /**
-   * Resolves and verifies the private per-user staging directory. Uses `deps.tempDir` when
-   * configured, or lazily allocates an unguessable `0700` `mkdtemp` directory per instance.
+   * Verifies the required directory, or chooses a private folder once per instance and
+   * checks it again on every use.
    */
   private async resolveStagingDir(): Promise<string> {
     const security = this.securityOptions()
@@ -575,6 +577,14 @@ export class ArtifactFiles {
       }
     }
     const pending = (async () => {
+      if (this.deps.preferredTempDir !== undefined) {
+        try {
+          await ensurePrivateStagingDir(this.deps.preferredTempDir, security)
+          return this.deps.preferredTempDir
+        } catch {
+          // yuyu: the profile volume may not support a private directory. Stage elsewhere.
+        }
+      }
       const created = await mkdtemp(path.join(os.tmpdir(), 'kettu-artifacts-'))
       try {
         await ensurePrivateStagingDir(created, security)
