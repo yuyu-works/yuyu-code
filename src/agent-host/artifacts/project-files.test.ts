@@ -1,6 +1,7 @@
 import {
   mkdir,
   readFile,
+  readdir,
   realpath,
   rename,
   rm,
@@ -17,7 +18,9 @@ import { readCsvWorkbook, workbookText } from '@shared/artifact-sheet'
 import { projectFileProblem } from '@shared/artifact-project-file'
 import { DISK_FILE_BYTES } from '@shared/artifact-files'
 import { contentHash } from './content'
+import { HostError } from '../errors'
 import { FilesService } from '../files'
+import { isAtomicWriteTempName } from '../files/write'
 import type { Exec } from '../git/exec'
 import { tempFolder } from '../testing/temp'
 import { ArtifactProjectFiles, csvShapeOf, parseProjectFilesData, sameStamp } from './project-files'
@@ -1171,6 +1174,46 @@ describe('ArtifactProjectFiles', () => {
       await expect(stat(path.join(project, 'other 2.md'))).rejects.toMatchObject({ code: 'ENOENT' })
     },
   )
+
+  it('uses a watcher-ignored name while staging a synced replacement', async () => {
+    const { files, project, store } = await setup()
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true, replace: false }
+    await store.save(save)
+    const read = files.exportStamp.bind(files)
+    const staged = new Set<string>()
+    files.exportStamp = async (...args) => {
+      for (const name of await readdir(project)) if (name !== save.file) staged.add(name)
+      return read(...args)
+    }
+    await store.save(save)
+    expect(staged.size).toBe(1)
+    expect([...staged].every(isAtomicWriteTempName)).toBe(true)
+  })
+
+  it('pins a legacy replacement even when the default comparison limit is smaller', async () => {
+    const { files, project, store } = await setup()
+    const file = path.join(project, 'other.md')
+    await writeFile(file, 'original')
+    const read = files.exportStamp.bind(files)
+    files.exportStamp = (root, name, limit = 4) => read(root, name, limit)
+    await store.save({ id: ID, version: 1, file: 'other.md', sync: false, replace: true })
+    expect(await readFile(file, 'utf8')).toBe('# Plan\n\nFirst.\n')
+  })
+
+  it('keeps pictures referenced by Markdown already committed before a backup conflict', async () => {
+    const { files, project, store, newVersion } = await setup()
+    await store.save({ id: ID, version: 1, file: 'plan.md', sync: true, replace: false })
+    const save = files.save.bind(files)
+    files.save = async (...args) => {
+      const result = await save(...args)
+      if (args[1] === 'plan.md') throw new HostError('conflict', 'Backup edited', { committed: true })
+      return result
+    }
+    await newVersion('![chart](images/chart.png)')
+    expect((await store.summaries())(ID).projectFilePending?.path).toBe('plan.md')
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('![chart](images/plan/chart.png)')
+    expect(await readFile(path.join(project, 'images/plan/chart.png'), 'utf8')).toBe('png 2')
+  })
 
   it('saves an unchanged synced file in one step without a replacement flag', async () => {
     const { project, store, stopped, newVersion } = await setup()
