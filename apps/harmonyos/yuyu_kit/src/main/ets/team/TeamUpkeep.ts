@@ -294,6 +294,8 @@ export class TeamUpkeep {
       projects.push(progress);
       owed.projects = projects;
     }
+    if ((progress.refusedUntil ?? 0) > this.now) return false;
+    progress.refusedUntil = undefined;
     const batch: TeamSealedKey[] = [];
     for (const part of progress.pending) {
       const from = Math.max(first, part.first);
@@ -453,7 +455,9 @@ export class TeamUpkeep {
           previous.attempts++;
           previous.retryAt = this.now + RETRY_MS;
         }
-      } else if (!ownApproval || !isForGood(failure)) {
+      } else {
+        // A refusal is not a receipt. Keep the batch until a fresh pass checks the grant again.
+        if (ownApproval && isForGood(failure)) progress.refusedUntil = this.now + RETRY_MS;
         throw failure;
       }
     }

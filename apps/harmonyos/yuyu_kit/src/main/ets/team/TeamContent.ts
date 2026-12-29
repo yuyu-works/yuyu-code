@@ -217,6 +217,8 @@ export interface TeamProjectBackfill {
   nextCommit: number;
   pending: TeamMissingKeys[];
   conflicts?: TeamDeliveryConflict[];
+  /** A refusal may reflect a pending removal. Recheck later without losing the batch. */
+  refusedUntil?: number;
 }
 
 /** What is saved of a team for people to read, and for the next pass to go on from. */

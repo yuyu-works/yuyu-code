@@ -199,7 +199,30 @@ test('whoever comes back to the team gets nothing of a project that has not take
   assert.equal(epochsFor(world.team, row.deviceId).length, 3);
 });
 
-test('keys that the server does not take for good are not sent again', async () => {
+for (const status of [403, 404]) {
+  test(`a ${status} keeps the approving device's batch pending for a fresh check`, async () => {
+    const team = await ownersPhone();
+    const { world, phone, lin, settlement } = team;
+    await world.refresh(settlement);
+    const row = await askToJoin(world, lin);
+    await letIn(team, row);
+    const sending = isPost(settlement.project + '/envelopes');
+    world.answer = async (request) => sending(request)
+      ? reply(status, { error: status === 403 ? 'forbidden' : 'not_found' }) : null;
+    await phone.sync.refresh();
+    world.answer = null;
+    await phone.sync.refresh();
+    assert.equal(world.seen.filter(sending).length, 1);
+    assert.deepEqual(epochsFor(settlement, row.deviceId), []);
+    await phone.restart();
+    phone.now += 60_000;
+    await phone.sync.refresh();
+    assert.deepEqual(epochsFor(settlement, row.deviceId), [1, 2, 3]);
+    assert.equal(world.seen.filter(sending).length, 2);
+  });
+}
+
+test('keys that the server refuses are not sent again immediately', async () => {
   for (const [answer, times] of [
     [() => reply(400, { error: 'invalid_request' }), 1], [() => reply(403, { error: 'forbidden' }), 1],
     [() => reply(409, { error: 'rekey_pending' }), 3], [() => reply(403, '<html></html>'), 3], [NO_NETWORK, 3],
