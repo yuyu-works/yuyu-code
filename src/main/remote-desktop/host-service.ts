@@ -1889,7 +1889,10 @@ export class RemoteDesktopHostService {
       write: async (data) => {
         if (closed || !acceptedStream || acceptedStream.closed) return
         const stream = acceptedStream
-        if (pictures) pictures.push(data, (part, start) => stream.write(part, { start }))
+        if (pictures)
+          pictures.push(data, (part, start, continuation) =>
+            stream.write(part, { start, continuation }),
+          )
         else await stream.write(data)
       },
       close: (error) => {

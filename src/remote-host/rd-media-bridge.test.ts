@@ -137,6 +137,37 @@ function bridge(
 }
 
 describe('reliable picture backlog', () => {
+  it('lets transport drain between pictures while signaling can still write', async () => {
+    const drained = vi.fn(async () => {})
+    const mux = new StreamMux({
+      role: 'responder',
+      transport: {
+        sendJson: async () => {},
+        sendBytes: async () => {},
+        buffered: () => 128 * 1024,
+        drained,
+      },
+      onIncoming(request) {
+        const stream = request.accept()
+        streams.push(stream)
+      },
+    })
+    const streams: MuxStream[] = []
+    onTestFinished(() => mux.close())
+    for (const [stream, channel] of [
+      [1, 'rd/video'],
+      [3, MEDIA_CHANNEL],
+    ] as const) {
+      mux.handleJson({ type: 'lane.open', stream, target: target(channel), initWindow: 1024 })
+    }
+    await Promise.resolve()
+    await streams[1]!.write(Uint8Array.of(1))
+    expect(drained).not.toHaveBeenCalled()
+    await streams[0]!.write(Uint8Array.of(2), { start: () => true })
+    await streams[0]!.write(Uint8Array.of(3), { start: () => true, continuation: true })
+    expect(drained).toHaveBeenCalledTimes(1)
+  })
+
   it.each(['bytes', 'age'])(
     'sheds whole pictures on %s while control still flows',
     async (limit) => {

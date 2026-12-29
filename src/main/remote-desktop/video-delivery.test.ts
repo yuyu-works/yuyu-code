@@ -59,7 +59,7 @@ it.each([
 async function simulate(
   keyBytes: number,
   deltaBytes: number,
-  speed: number,
+  speed: number | ((now: number) => number),
   fps: number,
   rtt?: number,
   outage = false,
@@ -68,7 +68,7 @@ async function simulate(
   let nextKey = true
   let keys = 0
   let slow = false
-  let changes = 0
+  const changes: number[] = []
   let stalls = 0
   let sent = 0
   let offered = 0
@@ -85,7 +85,7 @@ async function simulate(
       ? undefined
       : new VideoDelivery(restart, (rate) => {
           slow = !!rate.bitrateBps
-          changes++
+          changes.push(performance.now())
         })
   const writes = new PictureWrites(
     () => 0,
@@ -96,7 +96,7 @@ async function simulate(
     },
   )
   let tail = Promise.resolve()
-  const duration = adaptive ? 60000 : 20000
+  const duration = typeof speed === 'function' ? 100000 : adaptive ? 60000 : 20000
   for (let seq = 1; seq <= (duration * fps) / 1000; seq++) {
     await vi.advanceTimersByTimeAsync(1000 / fps)
     if (adaptive && slow && seq % (fps / 10)) continue
@@ -123,7 +123,8 @@ async function simulate(
       tail = tail.then(async () => {
         if (start()) {
           const pause = outage && at >= 5000 ? Math.max(0, 8000 - performance.now()) : 0
-          await new Promise<void>((resolve) => setTimeout(resolve, pause + part.length / speed))
+          const capacity = typeof speed === 'number' ? speed : speed(performance.now())
+          await new Promise<void>((resolve) => setTimeout(resolve, pause + part.length / capacity))
           sent++
           latest = at
           if (at >= 8000) firstAfter = Math.min(firstAfter, performance.now() - 8000)
@@ -138,9 +139,19 @@ async function simulate(
   await vi.runAllTimersAsync()
   await tail
   writes.close()
-  const rateChanges = changes
+  const rateChanges = changes.slice()
   receiver?.close()
-  return { sent, offered, keys, stalls, changes: rateChanges, peak, age, firstAfter }
+  return {
+    sent,
+    offered,
+    keys,
+    stalls,
+    changes: rateChanges.length,
+    rateChanges,
+    peak,
+    age,
+    firstAfter,
+  }
 }
 
 it.each([
@@ -180,6 +191,14 @@ it('backs off retries on a half-speed link', async () => {
   expect(result.changes).toBeLessThanOrEqual(3)
   expect(result.peak).toBeLessThan(REMOTE_DESKTOP_SCTP_MAX_BUFFERED_BYTES)
   expect(result.age).toBeLessThan(2000)
+})
+
+it('restores quality within a minute of a sustained recovery', async () => {
+  const speed = (now: number) => (now < 15000 || now >= 33000 ? 625 : 120)
+  const { rateChanges } = await simulate(120000, 8000, speed, 30, 230, false, true)
+  expect(rateChanges).toHaveLength(4)
+  expect(rateChanges[3]).toBeGreaterThan(33000)
+  expect(rateChanges[3]).toBeLessThanOrEqual(93000)
 })
 
 it('bounds outstanding writes when the encoder ignores rate requests', async () => {
@@ -442,5 +461,38 @@ it('keeps the first media handshake free even if the very first picture was fast
   delivery.setMedia(true)
   vi.advanceTimersByTime(8000)
   expect(request).not.toHaveBeenCalled()
+  delivery.close()
+})
+
+it('accepts a fresh display key after the last write clears during media negotiation', () => {
+  const request = vi.fn()
+  const delivery = new VideoDelivery(request, vi.fn(), true)
+  delivery.accept(1, 41691, false, true)
+  delivery.pressure(true, 1)
+  vi.advanceTimersByTime(2000)
+  delivery.pressure(false)
+  delivery.ack(1)
+  vi.advanceTimersByTime(2000)
+  expect(delivery.accept(2, 64, true)).toBe(true)
+  expect(delivery.accept(3, 400024, false, true)).toBe(true)
+  vi.advanceTimersByTime(8000)
+  expect(request).not.toHaveBeenCalled()
+  delivery.close()
+})
+
+it('does not repeat media startup after sustained healthy delivery', () => {
+  const request = vi.fn()
+  const delivery = new VideoDelivery(request, vi.fn(), true)
+  for (let seq = 1; seq <= 100; seq++) {
+    delivery.accept(seq, 41691, false, seq === 1)
+    vi.advanceTimersByTime(100)
+    delivery.ack(seq)
+  }
+  delivery.accept(101, 41691, false)
+  delivery.pressure(true, 101)
+  vi.advanceTimersByTime(3000)
+  delivery.pressure(false)
+  delivery.ack(101)
+  expect(request).toHaveBeenCalledTimes(1)
   delivery.close()
 })

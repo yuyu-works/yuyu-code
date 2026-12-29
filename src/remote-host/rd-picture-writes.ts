@@ -39,9 +39,13 @@ export class PictureWrites {
     private readonly report: (bytes: number, stalled: boolean, startedSeq?: number) => void,
   ) {}
 
-  push(chunk: Uint8Array, write: (data: Uint8Array, start: () => boolean) => Promise<void>): void {
+  push(
+    chunk: Uint8Array,
+    write: (data: Uint8Array, start: () => boolean, continuation: boolean) => Promise<void>,
+  ): void {
     // Main always holds a split header. A single chunk can end one picture and start another.
     while (chunk.length && !this.closed) {
+      const continuation = !!this.partial
       let picture = this.partial
       if (!picture) {
         const kind = chunk.length >= HEADER && byteToFrameKind(chunk[1]!)
@@ -81,17 +85,21 @@ export class PictureWrites {
         this.writes.delete(entry)
         this.check()
       }
-      void write(data, () => {
-        if (picture.started) return true
-        // The socket can include part of an outstanding write. Either watermark
-        // is enough; adding them would charge the same bytes twice.
-        if (picture.dropped) return false
-        if (this.late(picture) || this.buffered() >= MAX_PENDING) this.stop()
-        if (picture.dropped) return false
-        picture.started = true
-        if (picture.seq !== undefined) this.startedSeq = picture.seq
-        return true
-      }).then(done, done)
+      void write(
+        data,
+        () => {
+          if (picture.started) return true
+          // The socket can include part of an outstanding write. Either watermark
+          // is enough; adding them would charge the same bytes twice.
+          if (picture.dropped) return false
+          if (this.late(picture) || this.buffered() >= MAX_PENDING) this.stop()
+          if (picture.dropped) return false
+          picture.started = true
+          if (picture.seq !== undefined) this.startedSeq = picture.seq
+          return true
+        },
+        continuation,
+      ).then(done, done)
       this.check()
     }
   }
@@ -100,15 +108,18 @@ export class PictureWrites {
     const now = performance.now()
     const age = now - picture.since
     if (age >= MAX_WAIT_MS) return true
-    // Only compare successive stretches of delta traffic. A key has its
-    // own serialization cost, and a gap in writes is not a throughput sample.
+    // A key burst adds a fixed wait to the deltas behind it. Measure only
+    // the extra delay accumulated during an uninterrupted run of deltas.
     const previous = this.sample
-    if (!picture.delta) this.sample = undefined
-    else if (!previous || now - previous.at >= 500) {
-      this.sample = { at: now, age }
-      return age >= BACKLOG_MS && !!previous && now - previous.at < 1000 && age > previous.age + 50
+    if (!picture.delta || !previous || now - previous.at >= BACKLOG_MS) {
+      this.sample = picture.delta ? { at: now, age } : undefined
+      return false
     }
-    return false
+    previous.at = now
+    previous.age = Math.min(previous.age, age)
+    // Allow the key burst to account for at most half the early-warning
+    // threshold. Even behind a very slow key we can still send some deltas.
+    return age >= BACKLOG_MS && age - previous.age >= BACKLOG_MS / 2
   }
 
   private stop(): void {

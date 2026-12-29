@@ -79,6 +79,8 @@ async function replay(key: Uint8Array, count: number, link: Link, time: ReturnTy
     requests++
     wantKey = true
   }
+  // Keep offering full-size pictures even when the host can request a rate
+  // change. Count the requests separately from the bytes actually written.
   const delivery = new VideoDelivery(
     request,
     link.capable
@@ -107,7 +109,8 @@ async function replay(key: Uint8Array, count: number, link: Link, time: ReturnTy
       active = true
       finish = at + next.bytes / speed
       if (link.outage && at < 8000 && finish > 5000) finish += 8000 - Math.max(at, 5000)
-      // Split the bytes of a frame crossing a ten second boundary.
+      // At constant speed the fraction of busy time is also the byte
+      // utilization. Split a frame crossing a ten-second boundary.
       for (let i = Math.floor(at / 10000); i < 6 && 10000 * i < finish; i++) {
         const from = Math.max(at, i * 10000),
           to = Math.min(finish, (i + 1) * 10000)
@@ -222,6 +225,8 @@ it.each([100, 250, 400])(
           const result = await replay(key, n, link, time)
           const { sent, received, requests, usage, peak, lastGap, deltas, restarted, afterOutage } =
             result
+          // A series of large keys can keep the line busy on its own. Require
+          // at least one delta per ten captures even on the half-speed link.
           const pass =
             restarted &&
             (factor > 1
@@ -229,7 +234,7 @@ it.each([100, 250, 400])(
                 requests <= (outage ? 2 : 1) &&
                 result.rates === 0 &&
                 (!outage || (lastGap <= 13000 && afterOutage <= 5000))
-              : peak <= 16000 && deltas > 0 && (capable || usage >= 0.6))
+              : peak <= 16000 && deltas >= frames / 10 && (capable || usage >= 0.6))
           cases++
           if (!pass) failures.push(JSON.stringify({ kb, n, ...link, dev, ...result }))
         }

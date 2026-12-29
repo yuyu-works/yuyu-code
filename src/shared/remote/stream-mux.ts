@@ -153,6 +153,8 @@ interface StreamWriteOptions {
   signal?: AbortSignal
   /** After waiting for credit, a producer may withdraw a write before its first byte only. */
   start?(): boolean
+  /** This chunk belongs to the picture in the preceding write. */
+  continuation?: boolean
 }
 
 /** 一条多路复用的双向加密逻辑流。 */
@@ -424,11 +426,17 @@ class MuxStreamImpl implements MuxStream {
           if (this._sendCredit <= 0) continue
         }
 
-        // 若底层传输写缓冲积压超过高水位，等待其排空（仅影响数据面连接，绝不触碰控制面）。
+        // Leave the next withdrawable write in the queue while a transport
+        // frame is still buffered. Signaling and started writes keep their
+        // usual window so media negotiation can pass waiting pictures.
+        const highWater =
+          !offset && options?.start && !options.continuation
+            ? BYTES_PER_FRAME
+            : TRANSPORT_HIGH_WATER
         if (
           this.mux.transport.buffered &&
           this.mux.transport.drained &&
-          this.mux.transport.buffered() > TRANSPORT_HIGH_WATER
+          this.mux.transport.buffered() > highWater
         ) {
           await this.mux.transport.drained()
           if (this._closed) {

@@ -117,7 +117,7 @@ export class VideoDelivery {
     const last = this.flight.at(-1)
     // Switching displays or unpausing can discard the decoder's final ACK.
     // A fresh configuration or key is already the restart we need.
-    if ((config || key) && last && now - last.at >= IDLE_MS) {
+    if ((config || key) && (last ? now - last.at >= IDLE_MS : this.draining)) {
       this.clear()
       this.draining = false
     }
@@ -152,12 +152,13 @@ export class VideoDelivery {
     // Leave the first route probes room before another large reliable key.
     if (this.draining && this.supportsMedia && this.rate)
       this.negotiateUntil ??= elapsed >= IDLE_MS ? now + RETRY_MS : 0
-    if (this.slow && elapsed < IDLE_MS) {
+    if (this.rate && elapsed < IDLE_MS) {
       this.healthySince ??= now
-      if (now - this.healthySince >= this.retryAfter) {
+      if (now - this.healthySince >= RETRY_MS) this.negotiateUntil = 0
+      if (this.slow && now - this.healthySince >= this.retryAfter) {
         this.restoredAt = now
         this.slow = false
-        this.rate?.({ type: 'video.rate' })
+        this.rate({ type: 'video.rate' })
       }
     } else this.healthySince = undefined
     this.resume()
