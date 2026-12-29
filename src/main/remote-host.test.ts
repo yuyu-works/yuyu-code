@@ -157,6 +157,7 @@ function sampleRelayNodes(overrides?: Partial<ClientRelayNodes>): ClientRelayNod
 }
 
 function createRemoteHost(options?: {
+  relay?: RemoteHostDeps['relay']
   deviceKey?: RemoteHostDeps['deviceKey']
   resetDeviceKey?: RemoteHostDeps['resetDeviceKey']
   devicePlatform?: RemoteHostDeps['devicePlatform']
@@ -202,7 +203,7 @@ function createRemoteHost(options?: {
       })),
     direct: () => ({ enabled: false, mode: 'lan', port: 0 }) as never,
     terminal: () => true,
-    relay: () => ({ enabled: true, own: null }) as never,
+    relay: options?.relay ?? (() => ({ enabled: true, own: null })),
     useOwnRelay: vi.fn(),
     discoverable: () => false,
     ...(options?.account ? { account: options.account } : {}),
@@ -1160,6 +1161,31 @@ describe('RemoteHost relayNodes lifecycle (#6810)', () => {
       ['sh3', null],
       ['main', null],
     ])
+  })
+
+  it('sends the current company relay list at startup and only when it changes', async () => {
+    let origins: string[] | undefined = ['https://relay.example.com']
+    const { host } = createRemoteHost({
+      relay: () => ({
+        enabled: false,
+        own: null,
+        ...(origins && { allowedRelayOrigins: origins }),
+      }),
+    })
+    await host.setEnabled(true)
+    await flushChanges(host)
+    const child = fakeHosts.instances[0]!
+    expect(child.init).toMatchObject({ relay: { allowedRelayOrigins: origins } })
+    origins = []
+    host.relayChanged()
+    host.relayChanged()
+    origins = undefined
+    host.relayChanged()
+    const changes = child.posted.filter((msg) => msg.type === 'remote-host:relay')
+    expect(changes).toHaveLength(2)
+    expect(changes[0]).toMatchObject({ allowedRelayOrigins: [] })
+    expect(changes[1]).not.toHaveProperty('allowedRelayOrigins')
+    await host.setEnabled(false)
   })
 
   it('syncs relayPreferenceChanged() into retained relayNodes while idle', async () => {

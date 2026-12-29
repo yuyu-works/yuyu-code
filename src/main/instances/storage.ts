@@ -150,6 +150,22 @@ export function savedServer(
   managedPolicy: ManagedDevicePolicy | null,
   now: number,
 ): SavedInstanceRecord {
+  // Reconfirming trust may withdraw access but cannot restore it at the same revision.
+  const previous =
+    existing?.id === discovery.instanceId && existing.origin === normalizedOrigin
+      ? existing.policy
+      : null
+  let policy = discovery.policy ?? null
+  if (previous && !policy) {
+    policy = { ...previous }
+    delete policy.allowedRelayOrigins
+  } else if (
+    previous &&
+    policy?.policyVersion === previous.policyVersion &&
+    policy.allowedRelayOrigins?.length
+  ) {
+    policy = { ...policy, allowedRelayOrigins: previous.allowedRelayOrigins }
+  }
   return {
     id: discovery.instanceId,
     storageKey: instanceStorageKey(normalizedOrigin, discovery.instanceId),
@@ -166,7 +182,7 @@ export function savedServer(
     ...(discovery.receiptVerifyKeys ? { receiptVerifyKeys: discovery.receiptVerifyKeys } : {}),
     ...(discovery.companyRecoveryKey ? { companyRecoveryKey: discovery.companyRecoveryKey } : {}),
     certificate,
-    policy: discovery.policy ?? null,
+    policy,
     lastPolicyVersion: Math.max(
       existing?.lastPolicyVersion ?? 0,
       discovery.policy?.policyVersion ?? 0,

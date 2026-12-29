@@ -51,6 +51,7 @@ import type { IdentityCipher } from '../remote-identity'
 import type { TeamAccount, TeamReceiptKeys, TeamTransportContext } from '../teams/manager'
 import { forgetUnread, noteUnread } from '../unread-files'
 import { ServerCleanup } from './cleanup'
+import { RelayPolicy } from './relay-policy'
 import { newSessionSeed, sessionPublicKey } from './session-proof'
 import {
   errorOf,
@@ -100,6 +101,7 @@ const FLUSH_MS = 3_000
 const PROBE_TTL_MS = 10 * 60_000
 
 interface CachedProbe {
+  order: number
   origin: string
   certificate: CertificateSummary | null
   discovery: InstanceDiscoveryDocument
@@ -177,6 +179,8 @@ export interface InstanceManagerOptions {
   signInFailed?: (failed: FailedSignIn) => void
   /** Called whenever active instance or effective policy changes so main can refresh guards. */
   onPolicyOrInstanceChanged?: () => void
+  /** Changes to the signed-in company's relay grant, including its expiry. */
+  onRelayPolicyChanged?: () => void
   log: Logger
   now?: () => number
   /** Milliseconds of a clock the user cannot set. */
@@ -225,13 +229,7 @@ function emptySession(
   state: InstanceAccountSession['state'] = 'signed-out',
   failure: InstanceSignInFailure | null = null,
 ): InstanceAccountSession {
-  return {
-    instanceId,
-    state,
-    account: null,
-    expiresAt: null,
-    failure,
-  }
+  return { instanceId, state, account: null, expiresAt: null, failure }
 }
 
 export class InstanceManager {
@@ -250,6 +248,7 @@ export class InstanceManager {
   private readonly store: SessionStore
   private readonly cleanup: ServerCleanup
   private readonly renewal: SessionRenewal
+  private readonly relays = new RelayPolicy()
   /** Sign-ins that a new one took the place of, until their servers hear of it. */
   private readonly replaced = new Map<
     StoredSession,
@@ -309,7 +308,7 @@ export class InstanceManager {
     const manager = new InstanceManager(options)
     await manager.init()
     // Not waited for: the app starts at once, and a company server may be out of reach.
-    void manager.renewal.wake()
+    manager.wake()
     return manager
   }
 
@@ -486,8 +485,19 @@ export class InstanceManager {
   }
 
   effectivePolicy(): EffectiveInstancePolicy {
+    const active = this.activeInstance()
+    const policy = this.policyFor(active)
+    if (active && !this.holdsSignIn(active.id)) delete policy.allowedRelayOrigins
+    return policy
+  }
+
+  private policyFor(
+    activeInstance: SavedInstanceRecord | null,
+    probedDiscovery?: InstanceDiscoveryDocument,
+  ): EffectiveInstancePolicy {
     return evaluateEffectivePolicy({
-      activeInstance: this.activeInstance(),
+      activeInstance,
+      probedDiscovery,
       managedPolicy: this.managedPolicy,
       managedPolicyUnreadable: this.managedPolicyError !== null,
       registryUnreadable: this.registryUnread,
@@ -500,14 +510,7 @@ export class InstanceManager {
   private usableInstance(instanceId: string): SavedInstanceRecord | null {
     const instance = this.instances.find((item) => item.id === instanceId)
     if (!instance) return null
-    const policy = evaluateEffectivePolicy({
-      activeInstance: instance,
-      managedPolicy: this.managedPolicy,
-      managedPolicyUnreadable: this.managedPolicyError !== null,
-      registryUnreadable: this.registryUnread,
-      clientVersion: this.options.clientVersion,
-      now: this.now(),
-    })
+    const policy = this.policyFor(instance)
     return policy.blockedReason === null ? instance : null
   }
 
@@ -560,6 +563,12 @@ export class InstanceManager {
     return this.allowsOfficialCloud()
   }
 
+  allowedRelayOrigins(): string[] | undefined {
+    const active = this.activeInstance()
+    if (!active || !this.holdsSignIn(active.id)) return undefined
+    return this.policyFor(active).allowedRelayOrigins ?? []
+  }
+
   allowsOwnRelayProbes(): boolean {
     const policy = this.effectivePolicy()
     return policy.allowPersonalSpace && policy.allowPublicEgress
@@ -606,8 +615,22 @@ export class InstanceManager {
     }
   }
 
+  private refreshRelays(): void {
+    if (this.stopped || this.options.disabled) return
+    const changed = this.relays.observe(
+      this.allowedRelayOrigins(),
+      this.activeInstance(),
+      this.managedPolicy,
+      this.accounts.get(this.activeInstanceId)?.account?.id,
+      this.now(),
+      () => this.refreshRelays(),
+    )
+    if (changed) this.options.onRelayPolicyChanged?.()
+  }
+
   private emit(): void {
     if (this.stopped) return
+    this.refreshRelays()
     this.options.changed(this.snapshot())
   }
 
@@ -625,12 +648,29 @@ export class InstanceManager {
     })
   }
 
+  /** A late reply cannot replace the current installation or a newer policy on disk. */
+  private async takePolicy(
+    instance: SavedInstanceRecord,
+    doc: InstanceDiscoveryDocument,
+    order: number,
+  ) {
+    await this.store.exclusive('registry', async () => {
+      if (this.stopped || !this.instances.includes(instance)) return
+      if (!this.relays.take(instance, doc, order)) return
+      this.emit()
+      await this.persistRegistry().catch((error) =>
+        this.options.log.warn('Could not save the latest instance policy', error),
+      )
+    })
+  }
+
   /**
    * Probes a company server URL (or imported config snippet): inspects TLS certificate first,
    * then fetches same-origin `GET /api/v1/instance` without credentials or redirects.
    * Never saves trust or sends credentials during probing.
    */
   async probeServer(rawInput: string): Promise<ServerProbeResult> {
+    const order = this.relays.sent()
     const imported = parseServerConfigImport(rawInput, this.options.originOptions)
     const normalizedOrigin =
       imported?.origin ?? normalizeInstanceOrigin(rawInput, this.options.originOptions)
@@ -840,6 +880,11 @@ export class InstanceManager {
       // The company may offer recovery only now, or with another key. What is saved is taken back
       // only when both fit together. An owner still has to have the key's fingerprint from IT.
       Object.assign(existingByOrigin, { recovery, companyRecoveryKey })
+      if (certificate) {
+        const trust = classifyCertificate(certificate, this.effectiveTrustFor(existingByOrigin))
+        if (trust === 'trusted-pin' || trust === 'trusted-system')
+          await this.takePolicy(existingByOrigin, discovery, order)
+      }
       this.emit()
     }
     const existingById = this.instances.find((item) => item.id === discovery.instanceId) ?? null
@@ -849,15 +894,7 @@ export class InstanceManager {
       comparison = classifyCertificate(certificate, effectivePreviousCert)
     }
 
-    const policyEvaluation = evaluateEffectivePolicy({
-      activeInstance: existing,
-      probedDiscovery: discovery,
-      managedPolicy: this.managedPolicy,
-      managedPolicyUnreadable: this.managedPolicyError !== null,
-      registryUnreadable: this.registryUnread,
-      clientVersion: this.options.clientVersion,
-      now: this.now(),
-    })
+    const policyEvaluation = this.policyFor(existing, discovery)
 
     const versionCmp = compareClientVersions(
       this.options.clientVersion,
@@ -867,6 +904,7 @@ export class InstanceManager {
 
     // Cache probe so trustAndAddServer binds strictly to what the user verified on screen.
     this.probes.set(normalizedOrigin, {
+      order,
       origin: normalizedOrigin,
       certificate,
       discovery,
@@ -926,16 +964,10 @@ export class InstanceManager {
       return { ok: false, code: 'server-limit' }
     }
     const previousCert = existing?.certificate ?? null
+    if (existing && !probe.discovery.policy && this.relays.outdated(existing, probe.order))
+      return { ok: false, code: 'not-probed' }
 
-    const policyEval = evaluateEffectivePolicy({
-      activeInstance: existing,
-      probedDiscovery: probe.discovery,
-      managedPolicy: this.managedPolicy,
-      managedPolicyUnreadable: this.managedPolicyError !== null,
-      registryUnreadable: this.registryUnread,
-      clientVersion: this.options.clientVersion,
-      now: this.now(),
-    })
+    const policyEval = this.policyFor(existing, probe.discovery)
 
     if (policyEval.blockedReason === 'managed-instance-mismatch') {
       return { ok: false, code: 'managed-mismatch' }
@@ -1099,14 +1131,7 @@ export class InstanceManager {
     const target = this.instances.find((item) => item.id === targetId)
     if (!target) return { ok: false, code: 'not-found' }
 
-    const nextPolicy = evaluateEffectivePolicy({
-      activeInstance: target,
-      managedPolicy: this.managedPolicy,
-      managedPolicyUnreadable: this.managedPolicyError !== null,
-      registryUnreadable: this.registryUnread,
-      clientVersion: this.options.clientVersion,
-      now: this.now(),
-    })
+    const nextPolicy = this.policyFor(target)
     if (nextPolicy.blockedReason === 'managed-instance-mismatch') {
       return { ok: false, code: 'managed-locked', reason: nextPolicy.blockedReason }
     }
@@ -1469,14 +1494,7 @@ export class InstanceManager {
     const instance = this.instances.find((item) => item.id === instanceId)
     if (!instance) return null
 
-    const policy = evaluateEffectivePolicy({
-      activeInstance: instance,
-      managedPolicy: this.managedPolicy,
-      managedPolicyUnreadable: this.managedPolicyError !== null,
-      registryUnreadable: this.registryUnread,
-      clientVersion: this.options.clientVersion,
-      now: this.now(),
-    })
+    const policy = this.policyFor(instance)
     if (policy.blockedReason === 'client-version-too-old') {
       this.setSessionFailure(instanceId, 'upgrade-required', {
         minimumClientVersion: policy.requiredMinimumVersion ?? policy.minimumClientVersion,
@@ -1630,6 +1648,7 @@ export class InstanceManager {
     instance: SavedInstanceRecord,
     signal: AbortSignal,
   ): Promise<ServerInfo | SignInFailed> {
+    const order = this.relays.sent()
     try {
       const { status, document } = await this.askDiscovery(
         instance.origin,
@@ -1641,6 +1660,8 @@ export class InstanceManager {
         return { failure: 'service' }
       }
       if (document.instanceId !== instance.id) return { failure: 'instance-mismatch' }
+      await this.takePolicy(instance, document, order)
+      if (this.policyFor(instance).blockedReason) return { failure: 'policy-blocked' }
       return {
         renews: document.session !== undefined,
         minimumClientVersion: document.minimumClientVersion,
@@ -2036,6 +2057,7 @@ export class InstanceManager {
    * The computer woke up or its clock jumped: what is due renews now, before anything asks for it.
    */
   wake(): void {
+    this.refreshRelays()
     void this.renewal.wake()
   }
 
@@ -2109,14 +2131,7 @@ export class InstanceManager {
       return { ok: false, code: 'needs-server', origin: parsed.origin }
     }
 
-    const policy = evaluateEffectivePolicy({
-      activeInstance: instance,
-      managedPolicy: this.managedPolicy,
-      managedPolicyUnreadable: this.managedPolicyError !== null,
-      registryUnreadable: this.registryUnread,
-      clientVersion: this.options.clientVersion,
-      now: this.now(),
-    })
+    const policy = this.policyFor(instance)
     if (policy.blockedReason === 'client-version-too-old') {
       return {
         ok: false,
@@ -2449,10 +2464,11 @@ export class InstanceManager {
 
   /**
    * Asks a server which keys it names for its receipts now, since it may change them as planned.
-   * Those known here are from when it was added. Nothing else it says is taken over. Null when it
-   * did not answer, or another server did.
+   * The same trusted discovery can supply a newer policy. Null when it did not answer, or
+   * another server did.
    */
   async readReceiptKeys(instanceId: string): Promise<TeamReceiptKeys | null> {
+    const order = this.relays.sent()
     const transport = await this.resolveTeamTransport(instanceId)
     if (!transport) return null
     const { origin, instanceUuid, mode } = transport
@@ -2465,8 +2481,10 @@ export class InstanceManager {
     if (instanceId === OFFICIAL_INSTANCE_ID) {
       this.officialDiscovery = named
     } else {
-      const saved = this.instances.find((item) => item.id === instanceId && item.origin === origin)
-      if (saved) Object.assign(saved, { receiptPk, receiptVerifyKeys })
+      if (company && this.instances.includes(company) && company.origin === origin) {
+        Object.assign(company, { receiptPk, receiptVerifyKeys })
+        await this.takePolicy(company, named, order)
+      }
     }
     return { receiptPk, receiptVerifyKeys }
   }
@@ -2515,14 +2533,7 @@ export class InstanceManager {
 
     const instance = this.instances.find((item) => item.id === instanceId)
     if (!instance) return null
-    const policy = evaluateEffectivePolicy({
-      activeInstance: instance,
-      managedPolicy: this.managedPolicy,
-      managedPolicyUnreadable: this.managedPolicyError !== null,
-      registryUnreadable: this.registryUnread,
-      clientVersion: this.options.clientVersion,
-      now: this.now(),
-    })
+    const policy = this.policyFor(instance)
     if (policy.blockedReason !== null) return null
     const bearer = await this.freshAccessToken(instance.id)
     const account = this.accounts.get(instance.id)?.account
@@ -2553,6 +2564,7 @@ export class InstanceManager {
 
   stop(): void {
     this.stopped = true
+    this.relays.stop()
     if (this.registryUnread) forgetUnread(registryFilePath(this.options.userDataPath))
     this.renewal.stop()
     for (const pending of this.pendingSignIns.values()) {

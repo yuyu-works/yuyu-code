@@ -169,6 +169,7 @@ export interface RemoteHostDeps {
     order?: string[]
     own: OwnRelayInit | null
     owns?: OwnRelayInit[]
+    allowedRelayOrigins?: string[]
     regions?: string[] | null
   }
   /** Serialized client-side relay preference (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */
@@ -1023,6 +1024,7 @@ export class RemoteHost {
         ...(relay.order !== undefined ? { order: relay.order } : {}),
         own: relay.own,
         ...(relay.owns !== undefined ? { owns: relay.owns } : {}),
+        ...(relay.allowedRelayOrigins && { allowedRelayOrigins: relay.allowedRelayOrigins }),
         regions: relay.regions ?? null,
       })
     ) {
@@ -2121,6 +2123,7 @@ export class RemoteHost {
       ...(relay.order !== undefined ? { order: relay.order } : {}),
       own: relay.own,
       ...(relay.owns !== undefined ? { owns: relay.owns } : {}),
+      ...(relay.allowedRelayOrigins && { allowedRelayOrigins: relay.allowedRelayOrigins }),
       regions: relay.regions ?? null,
       preference,
       officialOnly: this.officialOnlyOn,

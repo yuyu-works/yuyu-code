@@ -36,6 +36,12 @@ export const DEVICE_LIMIT_MESSAGE = {
   zh: '这个账号的设备数已达上限。请移除一台不用的设备，然后重试。',
 }
 
+// Shared by the host and the window, which does not load the hosts catalog.
+export const RELAY_NOT_ALLOWED = {
+  en: 'Your company has not allowed this relay',
+  'zh-CN': '公司没有允许这个中继',
+}
+
 type Strings = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, string>>>>>>
 
 export const YUYU_STRINGS: Strings = {

@@ -19,7 +19,7 @@ import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { isRelayPage, isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import type { WebHost } from '@renderer/stores/web-host'
-import { relayHostName } from './relay-text'
+import { relayHostName, relayNotAllowed } from './relay-text'
 import {
   buildHostRelayChain,
   classifyHostActiveRoute,
@@ -360,6 +360,7 @@ export function connectionText(
       if (connection.sshPaused) {
         return t(`hosts.state.ssh.${connection.sshPaused}`)
       }
+      if (connection.relay === 'relay_not_allowed') return relayNotAllowed()
       if (connection.retrying) return t('hosts.state.connecting')
       // Every relay saying the host is not signed in is as offline as no answer at all, and so
       // is any relay reason while this computer keeps off Kettu's cloud.

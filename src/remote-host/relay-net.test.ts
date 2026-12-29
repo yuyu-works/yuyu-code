@@ -55,6 +55,30 @@ describe('a relay at an IP address, reached by its pin', () => {
   const credentials = selfSigned()
   const pin = encodeRelayBytes(createHash('sha256').update(credentials.spki).digest())
 
+  it('rechecks the company relay list on retained sync clients with and without a pin', async () => {
+    const target = await server(credentials)
+    const origin = `https://127.0.0.1:${target.port}`
+    const url = `${origin}/v1/sync`
+    let allowed: string[] | undefined = [origin]
+    const plain = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response())
+    try {
+      const pinned = createPinnedRelayFetch(pin, () => allowed)
+      const unpinned = createPinnedRelayFetch(null, () => allowed)
+      expect((await pinned(url)).status).toBe(204)
+      const sent = target.received.length
+      allowed = []
+      await expect(pinned(url)).rejects.toThrow('relay_not_allowed')
+      await expect(unpinned(new URL(url))).rejects.toThrow('relay_not_allowed')
+      expect(target.received).toHaveLength(sent)
+      expect(plain).not.toHaveBeenCalled()
+      allowed = undefined
+      await unpinned(url)
+      expect(plain).toHaveBeenCalledTimes(1)
+    } finally {
+      plain.mockRestore()
+    }
+  })
+
   it('pins the SHA-256 of the certificate’s SubjectPublicKeyInfo', () => {
     expect(certificatePin(new X509Certificate(credentials.cert))).toBe(pin)
   })

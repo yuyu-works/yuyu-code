@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { FakeRelays } from './fake-relay'
 import {
+  allowsOwnRelay,
   checkOwnRelay,
   isLoopbackOrigin,
   ownRelayProblem,
@@ -131,6 +132,47 @@ describe('the owner’s own relay', () => {
 })
 
 describe('checking a relay before switching to it', () => {
+  it('compares the complete origin, including the port, for HTTPS and WebSocket requests', () => {
+    expect(allowsOwnRelay(undefined, RELAY)).toBe(true)
+    expect(allowsOwnRelay([], RELAY)).toBe(false)
+    expect(allowsOwnRelay([RELAY], 'wss://relay.example.com:443/v1/host')).toBe(true)
+    for (const url of [
+      `${RELAY}.other`,
+      `${RELAY}:8443`,
+      'http://relay.example.com',
+      'https://relay.example.com@other.test',
+    ]) {
+      expect(allowsOwnRelay([RELAY], url)).toBe(false)
+    }
+  })
+
+  it('checks permission before probing and again before opening the registration socket', async () => {
+    const relays = new FakeRelays()
+    const server = relays.relay(RELAY)
+    server.useAccessKey(KEY)
+    let allowed = false
+    let probes = 0
+    const check = () =>
+      checkOwnRelay({
+        url: RELAY,
+        key: KEY,
+        pin: null,
+        allowed: () => allowed,
+        fetchInfo: async (url) => {
+          probes++
+          allowed = false
+          return relays.fetchInfo(url)
+        },
+        openSocket: relays.openSocket,
+      })
+    expect(await check()).toEqual({ ok: false, problem: 'relay_not_allowed' })
+    expect(probes).toBe(0)
+    allowed = true
+    expect(await check()).toEqual({ ok: false, problem: 'relay_not_allowed' })
+    expect(probes).toBe(1)
+    expect(server.sockets).toHaveLength(0)
+  })
+
   async function check(relays: FakeRelays, options: { url?: string; key?: string | null } = {}) {
     return checkOwnRelay({
       url: options.url ?? RELAY,

@@ -63,7 +63,7 @@ let told: FailedSignIn[]
 let transportWaits: (number | undefined)[]
 let logged: string[]
 
-async function start(): Promise<void> {
+async function start(onRelayPolicyChanged?: () => void): Promise<void> {
   const log = (message: string, data?: unknown): void => {
     logged.push(`${message} ${inspect(data)}`)
   }
@@ -81,6 +81,7 @@ async function start(): Promise<void> {
     cipher: keychain.cipher,
     deviceInfo: async () => ({ name: 'Studio', os: 'macOS 27', arch: 'arm64', version: '1.4.0' }),
     changed: () => {},
+    onRelayPolicyChanged,
     signInFailed: (failed) => {
       told.push(failed)
     },
@@ -91,7 +92,7 @@ async function start(): Promise<void> {
       transportWaits.push(options?.timeoutMs)
       return ([moved, other].find((known) => known.origin === origin) ?? server).fetch
     },
-    createProbedFetch: () => moved.fetch,
+    createProbedFetch: (origin) => (origin === server.origin ? server : moved).fetch,
   })
   await app.flush()
 }
@@ -147,6 +148,108 @@ afterEach(async () => {
 })
 
 describe('signing in to a company server', () => {
+  it('notifies relay guards only while signed in and on sign-out', async () => {
+    const changed = vi.fn()
+    await start(changed)
+    expect(app.allowedRelayOrigins()).toBeUndefined()
+    expect(app.effectivePolicy()).not.toHaveProperty('allowedRelayOrigins')
+    changed.mockClear()
+    await signIn()
+    expect(app.allowedRelayOrigins()).toEqual([])
+    expect(changed).toHaveBeenCalled()
+    changed.mockClear()
+    await app.signOut(id)
+    expect(app.allowedRelayOrigins()).toBeUndefined()
+    expect(changed).toHaveBeenCalled()
+    await app.switchInstance(OFFICIAL_INSTANCE_ID)
+    expect(app.allowedRelayOrigins()).toBeUndefined()
+    expect(app.effectivePolicy()).not.toHaveProperty('allowedRelayOrigins')
+  })
+
+  it('withdraws a missing relay grant without clearing other saved restrictions', async () => {
+    server.saved.policy = {
+      policyVersion: 2,
+      allowedGitHosts: ['git.corp.example'],
+      allowedRelayOrigins: ['https://relay.corp.example'],
+    }
+    server.saved.lastPolicyVersion = 2
+    await writeInstanceRegistry(userDataPath, {
+      version: 1,
+      activeInstanceId: id,
+      instances: [server.saved],
+    })
+    await start()
+    await signIn()
+    expect(app.allowedRelayOrigins()).toEqual([])
+    expect(app.effectivePolicy().allowedGitHosts).toEqual(['git.corp.example'])
+    expect(app.activeInstance()?.lastPolicyVersion).toBe(2)
+  })
+
+  it('keeps the latest relay list across late discovery replies and restarts', async () => {
+    const relay = 'https://relay.corp.example'
+    const changed = vi.fn()
+    let policy: { policyVersion: number; allowedRelayOrigins?: string[] } | undefined = {
+      policyVersion: 1,
+      allowedRelayOrigins: [relay],
+    }
+    answerInfo(() =>
+      reply(200, {
+        ...server.saved,
+        schemaVersion: 1,
+        instanceId: id,
+        session: { renewal: 'idp' },
+        policy,
+      }),
+    )
+    await start(changed)
+    await signIn()
+    expect(app.allowedRelayOrigins()).toEqual([relay])
+    async function delayedReply(newer: NonNullable<typeof policy>) {
+      const waiting = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      server.wayBack = ({ path }) => {
+        if (path !== INFO_PATH) return
+        waiting.resolve()
+        return release.promise
+      }
+      const older = app.readReceiptKeys(id)
+      await waiting.promise
+      server.wayBack = null
+      policy = newer
+      await app.readReceiptKeys(id)
+      release.resolve()
+      await older
+    }
+    policy = { policyVersion: 2, allowedRelayOrigins: [relay] }
+    changed.mockClear()
+    await delayedReply({ policyVersion: 3, allowedRelayOrigins: [] })
+    expect(app.allowedRelayOrigins()).toEqual([])
+    expect(changed).toHaveBeenCalled()
+    policy = { policyVersion: 3, allowedRelayOrigins: [relay] }
+    await app.readReceiptKeys(id)
+    expect(app.allowedRelayOrigins()).toEqual([])
+    policy = undefined
+    await delayedReply({ policyVersion: 4, allowedRelayOrigins: [relay] })
+    expect(app.allowedRelayOrigins()).toEqual([relay])
+    policy = { policyVersion: 1, allowedRelayOrigins: [] }
+    await app.readReceiptKeys(id)
+    expect(app.allowedRelayOrigins()).toEqual([relay])
+    app.stop()
+    await app.flush()
+    await start()
+    expect(app.allowedRelayOrigins()).toEqual([relay])
+    policy = undefined
+    expect((await app.probeServer(server.origin)).ok).toBe(true)
+    expect((await app.trustAndAddServer({ origin: server.origin, instanceId: id })).ok).toBe(true)
+    expect(app.allowedRelayOrigins()).toEqual([])
+    policy = { policyVersion: 5, allowedRelayOrigins: [relay] }
+    await app.readReceiptKeys(id)
+    expect(app.allowedRelayOrigins()).toEqual([relay])
+    policy = { policyVersion: 6 }
+    await app.readReceiptKeys(id)
+    expect(app.allowedRelayOrigins()).toEqual([])
+  })
+
   it('binds a new key to the sign-in, keeps it encrypted and goes on after a restart', async () => {
     await start()
     await signIn()

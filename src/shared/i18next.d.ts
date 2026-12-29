@@ -58,7 +58,7 @@ declare module 'i18next' {
       devices: typeof devices
       files: typeof files
       git: typeof git
-      hosts: typeof hosts
+      hosts: typeof hosts & { remote: { relayNotAllowed: string } }
       marketplace: typeof marketplace
       onboarding: typeof onboarding
       'plugin-pages': typeof pluginPages

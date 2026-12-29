@@ -1541,6 +1541,7 @@ export type MainToRemoteHost =
       order?: string[]
       own?: OwnRelayInit | null
       owns?: OwnRelayInit[]
+      allowedRelayOrigins?: string[]
       regions?: string[] | null
     }
   // Whether devices of the account find this host on the relay; off ends the open request.
