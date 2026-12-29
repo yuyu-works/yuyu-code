@@ -59,7 +59,7 @@ function makeHost(id: string, name: string, version: string): HostStatus {
     addedAt: 1,
     lastOnlineAt: 1,
     removed: false,
-    connection: { state: 'online', path: 'direct', rttMs: 5 },
+    connection: { state: 'online', peer: true, rtt: 5 },
   }
 }
 
@@ -130,7 +130,8 @@ describe.each([
             makeHost('host-0217', 'Old Mac', '0.2.17'),
             makeHost('host-0218', 'New Mac', '0.2.18'),
           ],
-          enabled: true,
+          plainTextKey: false,
+          keyFailed: false,
         },
       })
       useWorkflowsStore.setState({ byHost: {} })
