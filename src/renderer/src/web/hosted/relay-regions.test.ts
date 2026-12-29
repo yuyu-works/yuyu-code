@@ -100,6 +100,7 @@ function mockNetwork(
     features?: string[]
     relayToken?: string
     relayTokenGroups?: unknown
+    exchange?: () => Promise<Response>
     signedRegions?: unknown
   } = {},
 ) {
@@ -134,6 +135,7 @@ function mockNetwork(
       return new Response(null, { status: 204 })
     }
     if (pathname === '/api/v1/relay/token') {
+      if (options.exchange) return options.exchange()
       return new Response(
         JSON.stringify({
           token: options.relayToken ?? 'relay-token',
@@ -648,6 +650,88 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     )
     expect(await racedRelay.token()).toBeNull()
     expect(racedUpdate).not.toHaveBeenCalled()
+  })
+
+  it('deduplicates concurrent token() exchanges and honors 429 retryAfter backoff', async () => {
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const exchange = vi.fn(async () =>
+      Response.json({
+        token: 'relay-dedup',
+        expiresAt: Date.now() + 12 * 3_600_000,
+        expiresIn: 43_200,
+      }),
+    )
+    mockNetwork({ exchange })
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    const [t1, t2, t3] = await Promise.all([relay.token(), relay.token(), relay.token()])
+    expect([t1, t2, t3]).toEqual(['relay-dedup', 'relay-dedup', 'relay-dedup'])
+    expect(exchange).toHaveBeenCalledTimes(1)
+
+    exchange.mockResolvedValueOnce(
+      Response.json(
+        { error: 'rate_limited', message: 'slow down', retryAfter: 120 },
+        { status: 429, headers: { 'retry-after': '120' } },
+      ),
+    )
+    const limited = new HostedRelay(
+      fakeAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await limited.token()).toBe('account-access-token')
+    expect(exchange).toHaveBeenCalledTimes(2)
+    clock.mockReturnValue(now + 119_999)
+    expect(await limited.token()).toBe('account-access-token')
+    expect(limited.allowed([MAIN, HK])).toEqual([MAIN])
+    expect(exchange).toHaveBeenCalledTimes(2)
+    clock.mockReturnValue(now + 120_000)
+    expect(await limited.token()).toBe('relay-dedup')
+    expect(exchange).toHaveBeenCalledTimes(3)
+  })
+
+  // yuyu: the active account owns both the in-flight exchange and its retry window.
+  it.each([200, 429])('ignores a late %i from the previous account', async (status) => {
+    const first = Promise.withResolvers<Response>()
+    const exchange = vi
+      .fn(async () => Response.json({ token: 'relay-b', expiresAt: Date.now() + 3_600_000 }))
+      .mockReturnValueOnce(first.promise)
+    mockNetwork({ exchange })
+    const account = {
+      accountId: 'a',
+      accessToken: async (): Promise<string> => `access-${account.accountId}`,
+      updateRelayGroups: vi.fn(async () => {}),
+    }
+    const relay = new HostedRelay(
+      account as unknown as HostedAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    const previous = relay.token()
+    await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(1))
+    account.accountId = 'b'
+    expect(await relay.token()).toBe('relay-b')
+    first.resolve(
+      status === 429
+        ? Response.json({ error: 'rate_limited', retryAfter: 7200 }, { status })
+        : Response.json({
+            token: 'relay-a',
+            expiresAt: Date.now() + 3_600_000,
+            relayGroups: ['community'],
+          }),
+    )
+    expect(await previous).toBeNull()
+    expect(account.updateRelayGroups).not.toHaveBeenCalled()
+    expect(relay.allowed([MAIN, HK])).toEqual([MAIN, HK])
+    expect(await relay.token()).toBe('relay-b')
+    expect(exchange).toHaveBeenCalledTimes(2)
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 3_600_000)
+    expect(await relay.token()).toBe('relay-b')
+    expect(exchange).toHaveBeenCalledTimes(3)
   })
 })
 

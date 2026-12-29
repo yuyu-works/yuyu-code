@@ -52,6 +52,59 @@ it('requests Remote Desktop grants only when supported and keeps them in the nod
   expect(result.nodeTokens?.[regionId]?.token).toBe(token)
 })
 
+describe('AccountApi relay tokens', () => {
+  const serverNow = rdVector.now
+  const hour = 3_600_000
+  const skewedLocalNow = serverNow + 2 * hour
+  const grant = { token: 'kr1.a.b', expiresAt: serverNow + hour }
+
+  it('prefers expiresIn over Date on a fast clock and preserves signed node expiries', async () => {
+    const { regionId, token } = rdVector
+    const nodeTokens = { [regionId]: { token, expiresAt: serverNow + hour } }
+    const fetchMock = vi.fn<AccountFetch>(async () =>
+      Response.json(
+        { ...grant, expiresIn: 3600, nodeTokens, relayGroups: ['community'] },
+        { headers: { date: new Date(serverNow + 60_000).toUTCString() } },
+      ),
+    )
+    const api = new AccountApi('https://accounts.example.test', fetchMock, () => skewedLocalNow)
+    // yuyu: Remote Desktop checks each node's original expiry against its signed claim.
+    expect(await api.relayToken('access', true)).toEqual({
+      token: grant.token,
+      expiresAt: skewedLocalNow + hour,
+      nodeTokens,
+      relayGroups: ['community'],
+    })
+  })
+
+  it('uses Date without expiresIn and keeps the original expiry without either hint', async () => {
+    const fetchMock = vi
+      .fn<AccountFetch>()
+      .mockResolvedValueOnce(
+        Response.json(grant, { headers: { date: new Date(serverNow).toUTCString() } }),
+      )
+      .mockResolvedValueOnce(json(grant))
+    const api = new AccountApi('https://accounts.example.test', fetchMock, () => skewedLocalNow)
+    expect((await api.relayToken('access')).expiresAt).toBe(skewedLocalNow + hour)
+    expect(await api.relayToken('access')).toEqual(grant)
+  })
+
+  it('reads retryAfter from a 429 body or Retry-After from a plain text refusal', async () => {
+    const fetchMock = vi
+      .fn<AccountFetch>()
+      .mockResolvedValueOnce(json({ error: 'rate_limited', retryAfter: 1800 }, 429))
+      .mockResolvedValueOnce(
+        new Response('Too Many Requests', { status: 429, headers: { 'retry-after': '120' } }),
+      )
+    const api = new AccountApi('https://accounts.example.test', fetchMock)
+    for (const retryAfter of [1800, 120]) {
+      const request = api.relayToken('access')
+      await expect(request).rejects.toBeInstanceOf(AccountServiceError)
+      await expect(request).rejects.toMatchObject({ status: 429, retryAfter })
+    }
+  })
+})
+
 it('aborts a pending revoke and closes the connection to a silent service', async () => {
   const received = Promise.withResolvers<void>()
   const closed = Promise.withResolvers<void>()

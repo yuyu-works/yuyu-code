@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { AccountApi } from '@shared/account-api'
 import { FakeRelays } from '@shared/remote/fake-relay'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
@@ -57,6 +58,23 @@ describe('the tokens the remote host holds', () => {
     expect(t.sent).toHaveLength(1)
     await vi.advanceTimersByTimeAsync(1)
     expect(t.sent.at(-1)).toEqual(['access-2', 'relay-2'])
+    t.token.stop()
+  })
+
+  it('renews an hour-long relay token after 50 minutes on a clock two hours fast', async () => {
+    const serverNow = Date.UTC(2026, 11, 28, 12)
+    vi.setSystemTime(serverNow + 2 * HOUR)
+    const api = new AccountApi('https://accounts.example.test', async () =>
+      Response.json({ token: 'relay', expiresAt: serverNow + HOUR, expiresIn: 3600 }),
+    )
+    const t = tokens({ relayTokens: true, exchange: () => api.relayToken('access') })
+    await t.token.ready()
+    t.exchange.mockRejectedValueOnce(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(HOUR - RELAY_TOKEN_RENEW_MS - 1)
+    expect(t.exchange).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.sent.at(-1)).toEqual(['access-2', 'relay'])
     t.token.stop()
   })
 
@@ -398,6 +416,132 @@ describe('the tokens the remote host holds', () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(sent).toHaveLength(2)
     expect(sent.at(-1)).toEqual(['access-2', 'relay-2'])
+    token.stop()
+  })
+
+  it('honors 429 retryAfter and skips exchange during the rate-limit window even on unauthorized()', async () => {
+    let rateLimited = true
+    let calls = 0
+    const sent: [string | null, string | null][] = []
+    const exchange = vi.fn(async (): Promise<Expiring> => {
+      calls++
+      if (rateLimited) {
+        const err = Object.assign(new Error('Too many requests'), {
+          status: 429,
+          code: 'rate_limited',
+          retryAfter: 300,
+        })
+        throw err
+      }
+      return { token: `relay-${calls}`, expiresAt: Date.now() + HOUR }
+    })
+    const token = new RelayToken({
+      current: async () => ({ token: 'access-1', expiresAt: Date.now() + HOUR }),
+      exchange,
+      signedIn: () => true,
+      needed: () => true,
+      send: (access, relay) => sent.push([access, relay]),
+    })
+    await token.ready()
+    expect(exchange).toHaveBeenCalledTimes(1)
+    expect(sent.at(-1)).toEqual(['access-1', null])
+
+    // Calling unauthorized() or advancing less than 300s must NOT hit /api/v1/relay/token again.
+    token.unauthorized('access-1')
+    await vi.advanceTimersByTimeAsync(299_000)
+    expect(exchange).toHaveBeenCalledTimes(1)
+
+    rateLimited = false
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(exchange).toHaveBeenCalledTimes(2)
+    expect(sent.at(-1)).toEqual(['access-1', 'relay-2'])
+    token.stop()
+  })
+
+  it('still renews access during a longer relay rate limit', async () => {
+    const t = tokens({ relayTokens: true })
+    t.exchange.mockRejectedValueOnce({ status: 429, retryAfter: 4000 })
+    await t.token.ready()
+    await vi.advanceTimersByTimeAsync(HOUR)
+    expect(t.sent.at(-1)).toEqual(['access-2', null])
+    expect(t.exchange).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(400_000)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.sent.at(-1)?.[1]).toBe('relay-1')
+    t.token.stop()
+  })
+
+  it('applies escalating cooldowns on consecutive 4401 refusals', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+
+    // 1st refusal: immediate.
+    t.token.unauthorized('relay-1')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+
+    // 2nd refusal: waits 60s (1x).
+    t.token.unauthorized('relay-2')
+    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS - 1)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+
+    // 3rd consecutive refusal: escalates to 120s (2x).
+    t.token.unauthorized('relay-3')
+    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS)
+    expect(t.exchange).toHaveBeenCalledTimes(4)
+    t.token.stop()
+  })
+
+  // yuyu: a missing node token forces renewal even when the main relay token is fresh.
+  it('retries a forced node token exchange after the rate limit without dropping the relay', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.exchange.mockRejectedValueOnce({ status: 429, retryAfter: 300 })
+    t.token.nodeTokensMissing()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.sent.at(-1)?.[1]).toBe('relay-1')
+
+    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS)
+    t.token.nodeTokensMissing()
+    await vi.advanceTimersByTimeAsync(300_000 - UNAUTHORIZED_COOLDOWN_MS - 1)
+    expect(t.exchange).toHaveBeenCalledTimes(2)
+    expect(t.sent.at(-1)?.[1]).toBe('relay-1')
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    expect(t.sent.at(-1)?.[1]).toBe('relay-2')
+    t.token.stop()
+  })
+
+  it('ignores a late 429 from a previous sign-in', async () => {
+    let signedIn = true
+    const first = Promise.withResolvers<Expiring>()
+    const exchange = vi
+      .fn(async () => ({ token: 'relay-b', expiresAt: Date.now() + HOUR }))
+      .mockReturnValueOnce(first.promise)
+    const send = vi.fn()
+    const token = new RelayToken({
+      current: async () => ({ token: 'access', expiresAt: Date.now() + HOUR }),
+      exchange,
+      signedIn: () => signedIn,
+      needed: () => true,
+      send,
+    })
+    const previous = token.ready()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(exchange).toHaveBeenCalledTimes(1)
+    signedIn = false
+    token.update()
+    first.reject({ status: 429, retryAfter: 300 })
+    await previous
+
+    signedIn = true
+    await token.ready()
+    expect(send).toHaveBeenLastCalledWith('access', 'relay-b', undefined)
     token.stop()
   })
 })
