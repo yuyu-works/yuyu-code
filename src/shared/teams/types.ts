@@ -164,6 +164,7 @@ export interface TeamSummary {
   rekeyPending: boolean
   /** This computer still has to verify its own recovery commit. */
   pendingRecovery?: true
+  pendingRecoveryId?: string
   rekeyPendingSince: number | null
   restoreReplayMode: boolean
   /** The restored server does not have this account in the team, and nobody can say yet for good. */
@@ -677,12 +678,16 @@ export interface TeamsApi {
   /** `last` says that the user knows that no approved device is left after this one. */
   revokeDevice(teamId: string, deviceId: string, last?: boolean): Promise<TeamActionResult<void>>
   rotateScopeKeys(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>>
-  recoverTeamWithCode(params: {
-    teamId: string
-    recoveryCode: string
-    newRecoveryDraftToken: string
-    confirmedGroups: Array<{ index: number; value: string }>
-  }): Promise<TeamActionResult<void>>
+  recoverTeamWithCode(
+    params:
+      | { teamId: string; retryPending: string }
+      | {
+          teamId: string
+          recoveryCode: string
+          newRecoveryDraftToken: string
+          confirmedGroups: Array<{ index: number; value: string }>
+        },
+  ): Promise<TeamActionResult<void>>
   rotateTeamRecoveryCode(params: {
     teamId: string
     recoveryDraftToken: string

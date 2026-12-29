@@ -113,6 +113,12 @@ describe('team IPC field-level validators', () => {
     ).toThrow(TypeError)
   })
 
+  it('accepts only the staged device identifier for an owner recovery retry', () => {
+    const retry = { teamId: VALID_UUID, retryPending: VALID_UUID_2 }
+    expect(parseRecoverTeamInput({ ...retry, body: 'untrusted' })).toEqual(retry)
+    expect(() => parseRecoverTeamInput({ ...retry, retryPending: 'stale' })).toThrow(TypeError)
+  })
+
   it('takes no request to recover a team without a new recovery code', () => {
     const asked = { teamId: VALID_UUID, recoveryCode: 'YTRK-OLD' }
     const fresh = { newRecoveryDraftToken: 'draft-1', confirmedGroups: VALID_GROUPS }

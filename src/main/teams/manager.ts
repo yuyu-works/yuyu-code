@@ -1902,11 +1902,12 @@ export class TeamManager {
     teamId: string,
     listed?: readonly WireTeamSummary[] | null,
     recheck?: Recheck,
+    retryPending?: string,
   ): Promise<TeamActionResult<TeamDetailSnapshot>> {
     this.teamInstances.set(teamId, account.instanceId)
     try {
       const budget = backfillBudget()
-      let outcome = await this.syncPass(account, teamId, listed, recheck, budget)
+      let outcome = await this.syncPass(account, teamId, listed, recheck, budget, retryPending)
       // A commit made between two reads leaves one chain referring to more than was read.
       if (outcome.behind && currentSync())
         outcome = await this.syncPass(account, teamId, listed, recheck, budget)
@@ -1939,6 +1940,7 @@ export class TeamManager {
     listed: readonly WireTeamSummary[] | null | undefined,
     recheck: Recheck | undefined,
     budget: { left: number },
+    retryPending?: string,
   ): Promise<SyncOutcome> {
     const local = await this.readLocal(account, teamId, 'sync')
     if (!currentSync()) return {}
@@ -2052,7 +2054,33 @@ export class TeamManager {
     if (!replay) return asSaved('online')
     if (local.secrets?.pendingRecovery) {
       const settled = reconcileRecovery(local.secrets, replay.verified)
-      if (!settled) return asSaved('partial', { ok: false, code: 'network' })
+      if (!settled) {
+        const pending = local.secrets.pendingRecovery
+        const { proposal } = pending
+        // Only a deliberate retry against the original verified parent can send this proposal.
+        // A stale read or a concurrent writer can only produce a duplicate or a conflict.
+        if (
+          retryPending === pending.device.deviceId &&
+          proposal &&
+          pulled.ok &&
+          endsAt(chain, pulled.head) &&
+          replay.state.head?.[0] === pending.seq - 1 &&
+          toBase64(replay.state.head[1]) === proposal.parent &&
+          meta &&
+          !meta.restoreReplayMode &&
+          !isLocked(localState) &&
+          currentSync()
+        ) {
+          const writer = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher)
+          const reply = await writer.appendTeamChain(teamId, proposal.body)
+          if (!reply.ok && reply.fromServer && reply.status !== 409) {
+            return asSaved(isSignInOver(reply) ? 'signed-out' : 'partial', recoveryFailure(reply))
+          }
+          // Even a successful retry must be confirmed by its exact slot. Do not retry recursively.
+          return this.syncPass(account, teamId, undefined, undefined, budget)
+        }
+        return asSaved('partial', { ok: false, code: 'network' })
+      }
       // Save the whole swap before any approval or revocation can act on the old keys.
       try {
         await this.saveSecrets(ctx, teamId, settled)
@@ -2931,6 +2959,9 @@ export class TeamManager {
           membersCurrent: false,
           ...this.ownDevice(local),
           pendingRecovery: secrets?.pendingRecovery ? true : undefined,
+          pendingRecoveryId: secrets?.pendingRecovery?.proposal
+            ? secrets.pendingRecovery.device.deviceId
+            : undefined,
           rekeyPending:
             Boolean(secrets?.pendingRecovery || secrets?.recoveryRekeys) ||
             last.summary.rekeyPending,
@@ -5561,6 +5592,24 @@ export class TeamManager {
   async recoverTeamWithCode(
     params: Parameters<TeamsApi['recoverTeamWithCode']>[0],
   ): Promise<TeamActionResult<void>> {
+    if ('retryPending' in params) {
+      const { teamId, retryPending } = params
+      const account = this.accountOf(teamId)
+      if (!account) return { ok: false, code: 'unauthorized' }
+      const scope = activeScope() ?? this.syncs.capture(account)
+      return this.syncs.run<TeamActionResult<void>>(scope, async () => {
+        const load = async () => (await this.readLocal(account, teamId)).secrets
+        const saved = await load()
+        if (saved?.device?.deviceId === retryPending) return { ok: true, data: undefined }
+        if (saved?.pendingRecovery?.device.deviceId !== retryPending)
+          return { ok: false, code: 'chain_conflict' }
+        return checkOwnerRecovery(
+          retryPending,
+          () => this.syncCurrent(account, teamId, undefined, undefined, retryPending),
+          load,
+        )
+      })
+    }
     // Strictly reject YCRS company recovery shares before touching keyring or network.
     const normalized = params.recoveryCode.replace(/[\s-]/g, '').toUpperCase()
     if (normalized.startsWith('YCRS')) {
@@ -5635,12 +5684,6 @@ export class TeamManager {
           // Only the first write may have to move unreadable keys aside.
           held.keysUnread = false
         },
-        append: (built, backfillEnvelopes) =>
-          http.appendTeamChain(teamId, {
-            commit: encodeEnvelopeJson(built),
-            envelopes: envelopeMapToWire(built.envelopes),
-            backfillEnvelopes,
-          }),
         reconcile,
         sync,
       })

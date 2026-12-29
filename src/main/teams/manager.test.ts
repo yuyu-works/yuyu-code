@@ -4223,6 +4223,45 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(await secretsOf(ownerDir, ownerId, teamId)).toEqual(before)
   })
 
+  it('resends the staged owner recovery after a missed post without replacing its identity', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
+    owner.stop()
+    const fresh = makeManager(secondDevDir, ownerId)
+    await fresh.syncAllTeams()
+    const path = new RegExp('/teams/' + teamId + '/chain$')
+    drop = { path, how: 'network' }
+    said.length = 0
+    const first = await recoverOn(fresh, teamId, recoveryCode)
+    expect(first).toMatchObject({ ok: false, recoveryDraft: 'pending' })
+    const pending = (await secretsOf(secondDevDir, ownerId, teamId))!.pendingRecovery!
+    const original = said.find((line) => line.includes('"backfillEnvelopes"'))
+    expect(original).toBeDefined()
+    fresh.stop()
+    drop = null
+    sent.length = 0
+    said.length = 0
+    const restarted = makeManager(secondDevDir, ownerId)
+    await restarted.syncAllTeams()
+    const retry = { teamId, retryPending: pending.device.deviceId }
+    const posts = () => sent.filter((s) => s.startsWith('POST') && path.test(s))
+    expect(posts()).toHaveLength(0)
+    expect(summaryOf(restarted, teamId)?.pendingRecoveryId).toBe(retry.retryPending)
+    expect(
+      (await restarted.recoverTeamWithCode({ teamId, retryPending: generateUuidV4() })).ok,
+    ).toBe(false)
+    expect(posts()).toHaveLength(0)
+    const submit = () => restarted.act(teamId, () => restarted.recoverTeamWithCode(retry))
+    const [result] = await Promise.all([submit(), submit()])
+    expect(result.ok).toBe(true)
+    expect(posts()).toHaveLength(1)
+    expect(said).toContain(original)
+    const saved = (await secretsOf(secondDevDir, ownerId, teamId))!
+    expect(saved.pendingRecovery).toBeUndefined()
+    expect(saved.device).toEqual(pending.device)
+    expect(server.teams.get(teamId)!.commits).toHaveLength(2)
+  })
+
   it('holds an uncertain recovery across a short read until another commit takes its place', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)

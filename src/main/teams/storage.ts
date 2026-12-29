@@ -23,7 +23,7 @@ import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
 import { canProtectSecrets } from '../secret-storage'
 import { instanceDataDir, instancesRootDir } from '../instances/storage'
-import type { WireObjectRecord, WireRekeyTask } from './http'
+import type { TeamHttpClient, WireObjectRecord, WireRekeyTask } from './http'
 import { teamFile } from './sync-scope'
 
 const FILE_MODE = 0o600
@@ -151,6 +151,11 @@ export interface StoredOfflineTeamCache {
 
 /** Only device and team keys survive dispatch. Neither recovery seed is needed to resume. */
 export interface StoredPendingRecovery {
+  /** Only new proposals can be retried. Never store either recovery code. */
+  proposal?: {
+    parent: string
+    body: Parameters<TeamHttpClient['appendTeamChain']>[1]
+  }
   seq: number
   hashB64: string
   device: StoredTeamDeviceKey
