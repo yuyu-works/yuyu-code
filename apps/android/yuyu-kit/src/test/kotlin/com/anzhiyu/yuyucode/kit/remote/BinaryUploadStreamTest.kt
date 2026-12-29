@@ -112,7 +112,7 @@ class BinaryUploadStreamTest {
      * `server.ts` (`isDeviceStream`, strictly ascending odd IDs, exact byte counts, and `$stream`
      * claim validation).
      */
-    private class MockHostUploads {
+    internal class MockHostUploads {
         data class Entry(
             val stream: UInt,
             val expectedSize: Int,

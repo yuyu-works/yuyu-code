@@ -34,6 +34,88 @@ public enum YuyuBrand {
     server == "kettu" ? shownName : server
   }
 
+  /// Canonical wire ids of the host's built-in skills, kept in sync with `BUILTIN_SKILL_GROUP`
+  /// in `src/shared/yuyu-builtin.ts` and `tool-name-samples.json`.
+  public static let builtinSkillIds: [String] = [
+    "kettu-artifacts",
+    "kettu-genui",
+    "kettu-sessions",
+    "kettu-workflows",
+    "kettu-browser",
+    "kettu-devices",
+    "kettu-terminals",
+    "kettu-computer-use",
+    "kettu-marketplace",
+    "kettu-settings",
+    "kettu-routines",
+    "kettu-mcp",
+    "kettu-bots",
+    "kettu-ssh",
+    "kettu-plugins",
+  ]
+
+  private static let builtinSkillDisplayByKey: [String: String] = {
+    var map: [String: String] = [:]
+    for id in builtinSkillIds {
+      let branded = builtinSkillName(id)
+      map[id] = branded
+      map[branded] = branded
+    }
+    return map
+  }()
+
+  /// Display-only name for skills already known to come from the host's built-in skill list
+  /// (e.g. `MarketBuiltInPage`). Rewrites any `kettu-` prefix to `yuyu-` so future upstream
+  /// built-in skills are still branded automatically. For workflow references whose origin is
+  /// unknown, use `workflowSkillName(_:)` instead.
+  public static func builtinSkillName(_ name: String) -> String {
+    guard name.hasPrefix("kettu-") else { return name }
+    return "yuyu-" + name.dropFirst("kettu-".count)
+  }
+
+  /// True when `name` matches one of the known built-in skills in `builtinSkillIds`
+  /// (case-insensitive, accepting both `kettu-*` and `yuyu-*` spellings).
+  public static func isBuiltinSkill(_ name: String) -> Bool {
+    builtinSkillDisplayByKey[name.lowercased()] != nil
+  }
+
+  /// Display-only skill name for workflow tool lists where the skill may come from a third party.
+  /// Rewrites only known built-in skills in `builtinSkillIds` (case-insensitive, `kettu-*` or
+  /// `yuyu-*`) to their canonical `yuyu-*` name and leaves all other names verbatim.
+  public static func workflowSkillName(_ name: String) -> String {
+    builtinSkillDisplayByKey[name.lowercased()] ?? name
+  }
+
+  /// True when a workflow MCP entry names the built-in server (case-insensitive exact `kettu`).
+  public static func isBuiltinWorkflowServer(_ name: String) -> Bool {
+    name.caseInsensitiveCompare("kettu") == .orderedSame
+  }
+
+  /// Display-only MCP server name for workflow tool lists (case-insensitive exact `kettu`).
+  public static func workflowServerName(_ name: String) -> String {
+    isBuiltinWorkflowServer(name) ? shownName : serverName(name)
+  }
+
+  /// Display name and built-in readiness for a workflow's MCP server dependency.
+  /// When the user has an installed server with the same name/id, its title and status win.
+  public static func workflowServerUse(
+    name: String, installedTitle: String?
+  ) -> (displayName: String, isBuiltinReady: Bool) {
+    if let installedTitle { return (installedTitle, false) }
+    if isBuiltinWorkflowServer(name) { return (shownName, true) }
+    return (name, false)
+  }
+
+  /// Display name and built-in readiness for a workflow's skill dependency.
+  /// When the user's library contains a skill with the same name/id, its raw name and status win.
+  public static func workflowSkillUse(
+    name: String, installedName: String?
+  ) -> (displayName: String, isBuiltinReady: Bool) {
+    if let installedName { return (installedName, false) }
+    if let branded = builtinSkillDisplayByKey[name.lowercased()] { return (branded, true) }
+    return (name, false)
+  }
+
   /// True for the built-in MCP server in context/usage lists, including Codex's numbered duplicates.
   public static func isBuiltinContextServer(_ server: String) -> Bool {
     if server == "kettu" || server == "kettu-kettu" { return true }
@@ -105,23 +187,44 @@ public enum YuyuBrand {
     return names.joined(separator: ", ")
   }
 
+  /// Parses one or more comma-separated MCP tool calls. When `strict` is true, every segment must
+  /// use an explicit spelling (`mcp__<server>__<tool>`, `kettu: <tool>`, or `kettu：<tool>`), so
+  /// ambiguous commands and paths like `kettu/a, kettu/b` return nil.
+  public static func parseMcpCalls(
+    _ title: String, strict: Bool = false
+  ) -> [(server: String, tool: String, direct: Bool)]? {
+    let parts = title.split(separator: ",", omittingEmptySubsequences: false)
+    guard !parts.isEmpty else { return nil }
+    var calls: [(server: String, tool: String, direct: Bool)] = []
+    calls.reserveCapacity(parts.count)
+    for part in parts {
+      let trimmed = part.trimmingCharacters(in: .whitespaces)
+      guard let parsed = SafeTextParsers.parseMcpToolTitle(trimmed) else { return nil }
+      if strict, parsed.server == "kettu", !isExplicitBuiltinPrefix(trimmed) { return nil }
+      calls.append(parsed)
+    }
+    return calls
+  }
+
   /// Formats only unambiguous built-in tool titles (`mcp__kettu__<tool>`, `kettu: <tool>`,
   /// `kettu：<tool>`), leaving ambiguous forms (`kettu_*`, `kettu.*`, `kettu/*`, bare names) intact.
   public static func explicitToolTitle(_ title: String) -> String {
     guard title.contains("kettu") else { return title }
     let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
     var names: [String] = []
+    var branded = false
     for name in parts {
       let parsed = SafeTextParsers.parseMcpToolTitle(name)
       if parsed?.server == "kettu", let tool = parsed?.tool, isExplicitBuiltinPrefix(name) {
         names.append(builtinToolTitle(tool))
+        branded = true
       } else if let parsed, parsed.server != "kettu" {
         names.append(name)
       } else {
         return title
       }
     }
-    return names.joined(separator: ", ")
+    return branded ? names.joined(separator: ", ") : title
   }
 
   /// Replaces only backtick-wrapped `mcp__kettu__<tool>` (with optional `(...)` rule content) in

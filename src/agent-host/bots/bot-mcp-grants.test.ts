@@ -34,9 +34,10 @@ import type {
 import type { AgentManager } from '../agents'
 import type { PermissionRequest, PromptBlock, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
+import { currentLocale, setLocale } from '../i18n'
 import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
-import { SessionManager } from '../sessions'
+import { botMcpAllowDescription, SessionManager } from '../sessions'
 import { SESSION_TIMINGS, type SessionEvents } from '../sessions/deps'
 import { projectsFile, returnedFile, sessionsFile } from '../storage'
 import { QuietBotManager } from '../testing/bot-manager'
@@ -4220,5 +4221,112 @@ describe('Bot MCP tool grants (#4605), register_project (#4405), and compaction 
       optionId: 'allow-once',
       kind: 'allow_once',
     })
+  })
+
+  it('brands built-in server and tool names in the Bot MCP always-allow description while storing raw ids (#2227)', async () => {
+    const { manager } = await createBotManager()
+    const bot = await manager.create({
+      name: 'Helper Bot',
+      handle: 'helper-2227',
+      agentId: 'claude-code',
+      grants: [],
+    })
+    const { sessions, targetsByAcp } = await createSessionHarness({
+      botManager: manager,
+      strictPermissions: true,
+    })
+    const ws = path.join(tmpDir, 'ws-brand-desc')
+    await mkdir(ws, { recursive: true })
+    const { sessionId } = await sessions.createBotMainSession({
+      bot: {
+        id: bot.id,
+        name: bot.name,
+        handle: bot.handle,
+        description: '',
+        avatar: bot.avatar,
+        agentId: 'claude-code',
+        model: null,
+        effort: null,
+        grants: [],
+        limits: bot.limits,
+        paused: false,
+        mainSessionId: null,
+        createdAt: bot.createdAt,
+        updatedAt: bot.updatedAt,
+      },
+      workspaceDir: ws,
+      workspaceScoped: true,
+      title: bot.name,
+    })
+    const target = [...targetsByAcp.values()][0]!
+    const prevLocale = currentLocale()
+    try {
+      for (const [locale, appName] of [
+        ['en', 'Yuyu Code'],
+        ['zh-CN', '鱼鱼 Code'],
+      ] as const) {
+        setLocale(locale)
+        const ownDesc = botMcpAllowDescription({ server: 'kettu', tool: 'read_kettu_guide' })
+        expect(ownDesc).toContain(appName)
+        expect(ownDesc).toContain('read_guide')
+        expect(ownDesc).not.toMatch(/kettu/i)
+
+        // Codex-style kettu-kettu is not branded outside usage lists.
+        const aliasDesc = botMcpAllowDescription({
+          server: 'kettu-kettu',
+          tool: 'read_kettu_guide',
+        })
+        expect(aliasDesc).toContain('kettu-kettu · read_kettu_guide')
+        expect(aliasDesc).not.toContain(appName)
+
+        const req = makeMcpPermissionRequest({
+          id: `tool:brand-${locale}`,
+          server: 'kettu-kettu',
+          tool: 'read_kettu_guide',
+        })
+        const pending = target.requestPermission(req, new AbortController().signal)
+        const entry = await findToolEntry(sessions, sessionId, `tool:brand-${locale}`)
+        const opt = entry.permission?.options.find((o) => o.id === KETTU_ALLOW_BOT_MCP_OPTION_ID)
+        expect(opt?.description).toContain('kettu-kettu · read_kettu_guide')
+        expect(opt?.description).not.toContain(appName)
+        await sessions.respond(sessionId, entry.permission!.requestId, { optionId: 'reject-once' })
+        await expect(pending).resolves.toEqual({ optionId: 'reject-once' })
+      }
+
+      setLocale('en')
+      // Grant persistence and matching continue to use raw server/tool ids.
+      const persistReq = makeMcpPermissionRequest({
+        id: 'tool:brand-persist',
+        server: 'kettu-kettu',
+        tool: 'read_kettu_guide',
+      })
+      const persistPending = target.requestPermission(persistReq, new AbortController().signal)
+      const persistEntry = await findToolEntry(sessions, sessionId, 'tool:brand-persist')
+      await sessions.respond(sessionId, persistEntry.permission!.requestId, {
+        optionId: KETTU_ALLOW_BOT_MCP_OPTION_ID,
+      })
+      await expect(persistPending).resolves.toEqual({ optionId: 'allow-once' })
+      expect(manager.hasMcpToolGrant(bot.id, 'kettu-kettu', 'read_kettu_guide')).toBe(true)
+
+      // Third-party server containing kettu keeps its original server and tool spelling.
+      const forkReq = makeMcpPermissionRequest({
+        id: 'tool:brand-fork',
+        server: 'kettu-fork',
+        tool: 'read_kettu_guide',
+      })
+      const forkPending = target.requestPermission(forkReq, new AbortController().signal)
+      const forkEntry = await findToolEntry(sessions, sessionId, 'tool:brand-fork')
+      const forkOpt = forkEntry.permission?.options.find(
+        (o) => o.id === KETTU_ALLOW_BOT_MCP_OPTION_ID,
+      )
+      expect(forkOpt?.description).toContain('kettu-fork · read_kettu_guide')
+      expect(forkOpt?.description).not.toContain('Yuyu Code')
+      await sessions.respond(sessionId, forkEntry.permission!.requestId, {
+        optionId: 'reject-once',
+      })
+      await expect(forkPending).resolves.toEqual({ optionId: 'reject-once' })
+    } finally {
+      setLocale(prevLocale === 'zh-CN' ? 'zh-CN' : 'en')
+    }
   })
 })

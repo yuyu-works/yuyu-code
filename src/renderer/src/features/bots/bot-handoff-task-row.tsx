@@ -2,11 +2,10 @@ import { Cancel01Icon, CheckmarkCircle02Icon, Clock01Icon } from '@hugeicons/cor
 import { useTranslation } from 'react-i18next'
 import { localStartOfDay } from '@shared/bot-today-tasks'
 import type { BotHandoffView, BotView } from '@shared/bots'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { waitingWords } from '@renderer/lib/host-words'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { clockTime, monthDay, runningFor } from '@renderer/lib/format'
-import { currentLocale } from '@renderer/lib/i18n'
 import { useNow } from '@renderer/lib/use-now'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useResolvedHostLabel } from '@renderer/stores/hosts'
@@ -32,14 +31,14 @@ function AssistantJobState({ handoff, ended }: { handoff: BotHandoffView; ended:
     tone === 'expired' ||
     tone === 'cancelled' ||
     tone === 'reassigned'
-  const asked = tone === 'needs_you' ? request?.waitingTitle : undefined
+  const asked = tone === 'needs_you' && request ? waitingWords(request) : null
   return (
     <JobState
       tone={tone}
       words={
         asked
           ? t('personalAgent.ticket.asksYou', {
-              question: displayToolTitle(asked, currentLocale()),
+              question: asked,
             })
           : tone === 'waiting_host' && host
             ? t('personalAgent.ticket.waitingFor', { host })

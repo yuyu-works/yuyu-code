@@ -63,6 +63,7 @@ private struct ToolNameSamples: Decodable, Sendable {
   let kinds: [KindSample]
   let bodies: [BodySample]
   let context: [ContextSample]
+  let builtinSkills: [String]
 }
 
 @Suite(.serialized) struct ToolNameSamplesTests {
@@ -893,5 +894,117 @@ private struct ToolNameSamples: Decodable, Sendable {
     let zh = try #require((localizations["zh-Hans"] as? [String: Any])?["stringUnit"] as? [String: Any])
     #expect(en["value"] as? String == YuyuBrand.name)
     #expect(zh["value"] as? String == YuyuBrand.chineseName)
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func pluginDenialRequestUsesExplicitBrandingOnly(language: String) async {
+    await ShownLanguageTestGate.withLanguage(language) {
+      let mcpSessions = YuyuBrand.explicitToolTitle("mcp__kettu__list_sessions")
+      #expect(mcpSessions == YuyuBrand.builtinToolTitle("list_sessions"))
+      #expect(!Self.containsKettu(mcpSessions))
+
+      let colonNav = YuyuBrand.explicitToolTitle("kettu: browser_navigate")
+      #expect(colonNav == YuyuBrand.builtinToolTitle("browser_navigate"))
+      #expect(!Self.containsKettu(colonNav))
+
+      let mixed = YuyuBrand.explicitToolTitle("mcp__kettu__list_sessions, mcp__github__list_issues")
+      #expect(mixed == "\(YuyuBrand.builtinToolTitle("list_sessions")), mcp__github__list_issues")
+
+      for verbatim in [
+        "kettu/log",
+        "kettu_sync",
+        "echo kettu: x",
+        "mcp__github__list_issues",
+        "mcp__github__kettu_search",
+        "mcp__github__kettu_search,  mcp__github__other",
+        "mcp__kettu__list_sessions, kettu_sync",
+      ] {
+        #expect(YuyuBrand.explicitToolTitle(verbatim) == verbatim)
+      }
+    }
+  }
+
+  @Test func builtinSkillIdsMatchSharedSamples() throws {
+    let samples = try Self.loadSamples()
+    #expect(!samples.builtinSkills.isEmpty)
+    #expect(YuyuBrand.builtinSkillIds == samples.builtinSkills)
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func builtinSkillAndWorkflowToolNamesBrandBuiltinIdsAndRespectLibrary(language: String) async {
+    await ShownLanguageTestGate.withLanguage(language) {
+      // Built-in skills screen helper rewrites any `kettu-` prefix from the host's built-in list.
+      #expect(YuyuBrand.builtinSkillName("kettu-artifacts") == "yuyu-artifacts")
+      #expect(YuyuBrand.builtinSkillName("kettu-future-builtin") == "yuyu-future-builtin")
+      #expect(YuyuBrand.builtinSkillName("my-kettu-tool") == "my-kettu-tool")
+      #expect(YuyuBrand.builtinSkillName("code-review") == "code-review")
+
+      // Workflow skill helpers match the built-in allowlist (case-insensitive, kettu-* or yuyu-*).
+      for known in ["kettu-artifacts", "yuyu-artifacts", "Kettu-Artifacts", "Yuyu-Artifacts"] {
+        #expect(YuyuBrand.isBuiltinSkill(known))
+        #expect(YuyuBrand.workflowSkillName(known) == "yuyu-artifacts")
+        let row = YuyuBrand.workflowSkillUse(name: known, installedName: nil)
+        #expect(row.displayName == "yuyu-artifacts")
+        #expect(row.isBuiltinReady)
+      }
+
+      for unknown in ["kettu-release-notes", "kettu-x", "yuyu-foo", "my-kettu-tool", "code-review"] {
+        #expect(!YuyuBrand.isBuiltinSkill(unknown))
+        #expect(YuyuBrand.workflowSkillName(unknown) == unknown)
+        let row = YuyuBrand.workflowSkillUse(name: unknown, installedName: nil)
+        #expect(row.displayName == unknown)
+        #expect(!row.isBuiltinReady)
+      }
+
+      // User library skills with the same name win over the built-in default.
+      let userShadowedBuiltin = YuyuBrand.workflowSkillUse(
+        name: "kettu-artifacts", installedName: "kettu-artifacts")
+      #expect(userShadowedBuiltin.displayName == "kettu-artifacts")
+      #expect(!userShadowedBuiltin.isBuiltinReady)
+
+      #expect(YuyuBrand.workflowServerName("kettu") == YuyuBrand.shownName)
+      #expect(YuyuBrand.workflowServerName("Kettu") == YuyuBrand.shownName)
+      #expect(YuyuBrand.workflowServerName("kettu-fork") == "kettu-fork")
+      #expect(YuyuBrand.workflowServerName("github") == "github")
+
+      let builtinServer = YuyuBrand.workflowServerUse(name: "kettu", installedTitle: nil)
+      #expect(builtinServer.displayName == YuyuBrand.shownName)
+      #expect(builtinServer.isBuiltinReady)
+
+      let builtinServerUpper = YuyuBrand.workflowServerUse(name: "Kettu", installedTitle: nil)
+      #expect(builtinServerUpper.displayName == YuyuBrand.shownName)
+      #expect(builtinServerUpper.isBuiltinReady)
+
+      let externalServer = YuyuBrand.workflowServerUse(name: "github", installedTitle: nil)
+      #expect(externalServer.displayName == "github")
+      #expect(!externalServer.isBuiltinReady)
+    }
+  }
+
+  @Test func parseMcpCallsRespectsStrictKindForCommaLists() throws {
+    let readStrict = !YuyuBrand.allowsAmbiguousToolTitle(kind: .read, rawInput: nil)
+    #expect(readStrict)
+    #expect(YuyuBrand.parseMcpCalls("kettu/a, kettu/b", strict: readStrict) == nil)
+    #expect(YuyuBrand.parseMcpCalls("kettu_a, kettu_b", strict: readStrict) == nil)
+
+    let otherStrict = !YuyuBrand.allowsAmbiguousToolTitle(kind: .other, rawInput: nil)
+    #expect(!otherStrict)
+    let dotted = try #require(YuyuBrand.parseMcpCalls("kettu.list_sessions, kettu.get_session", strict: otherStrict))
+    #expect(dotted.count == 2)
+    #expect(dotted[0].server == "kettu" && dotted[0].tool == "list_sessions" && dotted[0].direct == false)
+    #expect(dotted[1].server == "kettu" && dotted[1].tool == "get_session" && dotted[1].direct == false)
+
+    let execStrict = !YuyuBrand.allowsAmbiguousToolTitle(kind: .execute, rawInput: "echo hi")
+    #expect(execStrict)
+    let explicitList = try #require(
+      YuyuBrand.parseMcpCalls("mcp__kettu__list_sessions, mcp__github__list_issues", strict: execStrict))
+    #expect(explicitList.count == 2)
+    #expect(explicitList[0].server == "kettu" && explicitList[0].tool == "list_sessions")
+    #expect(explicitList[1].server == "github" && explicitList[1].tool == "list_issues")
+
+    #expect(YuyuBrand.parseMcpCalls("mcp__kettu__list_sessions, kettu/log", strict: execStrict) == nil)
+    let thirdParty = try #require(YuyuBrand.parseMcpCalls("mcp__github__kettu_search", strict: execStrict))
+    #expect(thirdParty.count == 1)
+    #expect(thirdParty[0].server == "github" && thirdParty[0].tool == "kettu_search")
   }
 }

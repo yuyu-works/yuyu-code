@@ -559,8 +559,12 @@ struct WorkflowCreatedCard: View {
               } else if step.youReview {
                 TaskChip(text: Text("You review"))
               }
-              ForEach(step.tools.mcp, id: \.self) { TaskChip(text: Text(verbatim: $0), icon: .server) }
-              ForEach(step.tools.skills, id: \.self) { TaskChip(text: Text(verbatim: $0), icon: .book) }
+              ForEach(step.tools.mcp, id: \.self) {
+                TaskChip(text: Text(verbatim: YuyuBrand.workflowServerName($0)), icon: .server)
+              }
+              ForEach(step.tools.skills, id: \.self) {
+                TaskChip(text: Text(verbatim: YuyuBrand.workflowSkillName($0)), icon: .book)
+              }
             }
             .threadFont(15, relativeTo: .callout)
             WorkflowStepReview(workflow: workflow, step: step)
@@ -581,7 +585,8 @@ struct WorkflowCreatedCard: View {
     let mcp = Array(Set(workflow.steps.flatMap(\.tools.mcp))).sorted()
     let skills = Array(Set(workflow.steps.flatMap(\.tools.skills))).sorted()
     let needs =
-      (mcp.map { String(localized: "\($0) (MCP)") } + skills.map { String(localized: "\($0) (Skill)") })
+      (mcp.map { String(localized: "\(YuyuBrand.workflowServerName($0)) (MCP)") }
+        + skills.map { String(localized: "\(YuyuBrand.workflowSkillName($0)) (Skill)") })
       .formatted(.list(type: .and))
     return VStack(alignment: .leading, spacing: 5) {
       if !working.isEmpty { fact(.terminal, Text("Edits files and runs commands in"), names(working)) }
