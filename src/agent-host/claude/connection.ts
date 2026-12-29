@@ -3848,10 +3848,16 @@ export class ClaudeConnection implements AgentConnection {
       session.held.set(this.send(session, prompt, 'next'), options.behindCalls)
       return 'held'
     }
-    dispatchSteer(session, prompt, options, (at, opts) => {
-      const sent = at === 'now' && turn.calls.size > 0 ? withStopNote(prompt, 'calls') : prompt
-      return this.send(session, sent, at, opts)
-    })
+    dispatchSteer(
+      session,
+      prompt,
+      options,
+      (at, opts) => {
+        const sent = at === 'now' && turn.calls.size > 0 ? withStopNote(prompt, 'calls') : prompt
+        return this.send(session, sent, at, opts)
+      },
+      session.options.hidden ? undefined : (item) => this.targets.get(sessionId)?.requeue?.([item]),
+    )
     return 'injected'
   }
 

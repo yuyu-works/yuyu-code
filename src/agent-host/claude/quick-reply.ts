@@ -109,12 +109,39 @@ export function collectCapabilities(raw: unknown, target = new Set<string>()): S
   return target
 }
 
+/** Replaces the withdrawn uuid only on the turn that originally sent it. */
+function trackForegroundSteer(
+  session: QuickReplySession,
+  uuid: string,
+  send: () => string,
+  restore: () => void,
+): void {
+  const { turn, query } = session
+  session.foregroundSteer.moving.set(uuid, {
+    queued: false,
+    sendNow() {
+      if (!turn || session.turn !== turn || session.query !== query) return
+      if (!turn.pendingSteers.delete(uuid)) return
+      if (canSteer(false, session)) {
+        try {
+          turn.pendingSteers.add(send())
+          return
+        } catch {
+          // The input closed after Claude Code gave the original back.
+        }
+      }
+      restore()
+    },
+  })
+}
+
 /** Dispatches a steer using `quick_reply_v1` or foreground-task backgrounding when applicable. */
 export function dispatchSteer(
   session: QuickReplySession & { capabilities: Set<string> },
   prompt: readonly PromptBlock[],
   options: PromptOptions | undefined,
   send: (at: 'now' | 'next', opts?: { quickReply?: true }) => string,
+  requeue?: (item: RequeuedMessage) => void,
 ): void {
   const useQuickReply = options?.quickReply === true && session.capabilities.has('quick_reply_v1')
   const moveForeground =
@@ -131,7 +158,12 @@ export function dispatchSteer(
     })
     options.onQuickReplySent?.(uuid)
   } else if (moveForeground) {
-    session.foregroundSteer.moving.set(uuid, false)
+    trackForegroundSteer(
+      session,
+      uuid,
+      () => send('now'),
+      () => requeue?.(toRequeuedMessage({ prompt, requeueContent: options?.requeueContent })),
+    )
   }
   session.turn!.pendingSteers.add(
     followSteer(session, uuid, useQuickReply || options?.betweenSteps ? options : undefined),
@@ -234,7 +266,14 @@ export async function promoteQuickReply(
     requeue?.(toRequeuedMessage(held))
     throw error
   }
-  if (moveForeground) active.foregroundSteer.moving.set(nextUuid, false)
+  if (moveForeground) {
+    trackForegroundSteer(
+      active,
+      nextUuid,
+      () => send(held.prompt, 'now'),
+      () => requeue?.(toRequeuedMessage(held)),
+    )
+  }
   active.turn!.pendingSteers.add(nextUuid)
   markSteersRead(active, [messageRef])
   return { interrupted: true, ref: nextUuid }

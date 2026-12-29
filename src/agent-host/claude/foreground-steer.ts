@@ -28,15 +28,21 @@ export const MOVABLE_FOREGROUND_TOOLS: ReadonlySet<string> = new Set([
 
 const TRUTHY_ENV_VALUES: ReadonlySet<string> = new Set(['1', 'true', 'yes', 'on'])
 
+interface MovingSteer {
+  queued: boolean
+  withdrawing?: boolean
+  sendNow(): void
+}
+
 export interface ForegroundSteerState {
   /** Active top-level tool_use calls awaiting a tool_result (`tool_use_id -> tool_name`). */
   calls: Map<string, string>
   /** Top-level foreground `tool_use_id`s registered via `task_started` (`is_backgrounded: false`). */
-  foreground: Set<string>
+  foreground: Map<string, { moving: boolean }>
   /** Top-level `tool_use_id`s currently paused in `canUseTool` awaiting user approval. */
   awaitingPermission: Set<string>
-  /** Steered uuids sent with `priority: 'next'` to move foreground calls (`uuid -> queued`). */
-  moving: Map<string, boolean>
+  /** Steered uuids sent with `priority: 'next'` to move foreground calls. */
+  moving: Map<string, MovingSteer>
   /** Set when background tasks are disabled for the session (`CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`). */
   disabled: boolean
 }
@@ -49,7 +55,7 @@ export interface ForegroundMoveHooks {
 export function createForegroundSteerState(disabled = false): ForegroundSteerState {
   return {
     calls: new Map(),
-    foreground: new Set(),
+    foreground: new Map(),
     awaitingPermission: new Set(),
     moving: new Map(),
     disabled,
@@ -82,10 +88,30 @@ export function canMoveForegroundCalls(state: ForegroundSteerState, query: Query
 }
 
 function hasQueuedMove(state: ForegroundSteerState): boolean {
-  for (const queued of state.moving.values()) {
-    if (queued) return true
+  for (const steer of state.moving.values()) {
+    if (steer.queued && !steer.withdrawing) return true
   }
   return false
+}
+
+/** A failed move leaves the original message queued. Only a confirmed withdrawal frees it. */
+async function takeBackSteer(
+  state: ForegroundSteerState,
+  query: Query,
+  uuid: string,
+  steer: MovingSteer,
+): Promise<void> {
+  if (!steer.queued || steer.withdrawing || !query.cancelAsyncMessage) return
+  steer.withdrawing = true
+  let withdrawn = false
+  try {
+    withdrawn = await query.cancelAsyncMessage(uuid)
+  } catch {
+    // The original may already have been read.
+  }
+  if (state.moving.get(uuid) !== steer) return
+  state.moving.delete(uuid)
+  if (withdrawn === true) steer.sendNow()
 }
 
 export function moveForegroundCalls(
@@ -97,16 +123,29 @@ export function moveForegroundCalls(
   if (state.disabled || typeof query?.backgroundTasks !== 'function' || !hasQueuedMove(state)) {
     return
   }
-  for (const toolUseId of [...state.foreground]) {
-    state.foreground.delete(toolUseId)
+  const move = async (toolUseId: string, task: { moving: boolean }): Promise<void> => {
+    task.moving = true
     hooks?.traffic?.('out', { method: 'backgroundTasks', sessionId, toolUseId })
-    void query.backgroundTasks(toolUseId).catch((error) => {
+    let moved = false
+    try {
+      moved = await query.backgroundTasks!(toolUseId)
+    } catch (error) {
       const detail = error instanceof Error ? error.message : String(error)
       hooks?.log?.(
         'warn',
         `Could not background task ${toolUseId} of ${sessionId ?? ''}: ${detail}`,
       )
-    })
+    }
+    if (state.foreground.get(toolUseId) !== task) return
+    if (moved) {
+      state.foreground.delete(toolUseId)
+      return
+    }
+    task.moving = false
+    for (const [uuid, steer] of state.moving) void takeBackSteer(state, query, uuid, steer)
+  }
+  for (const [toolUseId, task] of state.foreground) {
+    if (!task.moving) void move(toolUseId, task)
   }
 }
 
@@ -177,15 +216,16 @@ export function followForegroundMessage(
     const commandUuid =
       typeof lifecycle.command_uuid === 'string' ? lifecycle.command_uuid : undefined
     if (!commandUuid) return
-    if (lifecycle.state === 'queued') {
-      if (state.moving.has(commandUuid)) {
-        state.moving.set(commandUuid, true)
-        moveForegroundCalls(state, query, sessionId, hooks)
-      }
+    const steer = state.moving.get(commandUuid)
+    if (!steer) return
+    if (lifecycle.state === 'queued' && !steer.queued) {
+      steer.queued = true
+      moveForegroundCalls(state, query, sessionId, hooks)
     } else if (
       lifecycle.state === 'started' ||
       lifecycle.state === 'completed' ||
-      lifecycle.state === 'cancelled'
+      // The cancellation event may precede our own withdrawal's reply.
+      (lifecycle.state === 'cancelled' && !steer.withdrawing)
     ) {
       state.moving.delete(commandUuid)
     }
@@ -201,7 +241,9 @@ export function followForegroundMessage(
       typeof system.tool_use_id === 'string' &&
       system.tool_use_id !== ''
     ) {
-      state.foreground.add(system.tool_use_id)
+      if (!state.foreground.has(system.tool_use_id)) {
+        state.foreground.set(system.tool_use_id, { moving: false })
+      }
       moveForegroundCalls(state, query, sessionId, hooks)
     }
   }
@@ -210,7 +252,8 @@ export function followForegroundMessage(
 /** Cancels unread `priority: 'next'` steers that were waiting to background foreground tasks. */
 export function withdrawMovingSteers(state: ForegroundSteerState, query: Query | null): void {
   if (!query?.cancelAsyncMessage || state.moving.size === 0) return
-  for (const uuid of state.moving.keys()) {
+  for (const [uuid, steer] of state.moving) {
+    if (steer.withdrawing) continue
     void query.cancelAsyncMessage(uuid).catch(() => {})
   }
 }
