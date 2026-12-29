@@ -1,3 +1,4 @@
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ProtocolBridgeSupervisor,
@@ -80,6 +81,89 @@ afterEach(async () => {
   for (const sup of supervisors.splice(0)) {
     await sup.stop()
   }
+})
+
+describe('bridge startup', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.useRealTimers()
+  })
+
+  async function start() {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    const spawned: FakeBridgeProcess[] = []
+    const sup = new ProtocolBridgeSupervisor({
+      resolveHelper: async () => '/fake/yuyu-protocol-bridge',
+      spawnHelper: async () => {
+        const proc = new FakeBridgeProcess()
+        spawned.push(proc)
+        return proc
+      },
+    })
+    supervisors.push(sup)
+    const starting = sup
+      .acquireLease({
+        upstreamUrl: 'https://api.example.com/v1',
+        agentProtocol: 'responses',
+        upstreamProtocol: 'chat',
+        authKind: 'bearer',
+        apiKey: 'test-key',
+        headers: {},
+      })
+      .catch((error: unknown) => error)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(spawned).toHaveLength(1)
+    return { starting, spawned }
+  }
+
+  it('reads a ready message queued at the bridge startup deadline', async () => {
+    const { starting, spawned } = await start()
+    const proc = spawned[0]!
+    const input = nextTurn().then(() =>
+      proc.emitStdout({ type: 'ready', host: '127.0.0.1', port: 41001 }),
+    )
+    vi.advanceTimersByTime(10_000)
+    await input
+    expect(proc.killedWith).toBeUndefined()
+    expect(await starting).toMatchObject({ origin: 'http://127.0.0.1:41001' })
+    expect(spawned).toHaveLength(1)
+  })
+
+  it('does not retry when a pause takes the first attempt to the startup limit', async () => {
+    const { starting, spawned } = await start()
+    const now = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => now() + 20_000)
+    vi.advanceTimersByTime(10_000)
+    await nextTurn()
+    await nextTurn()
+    expect(spawned[0]!.killedWith).toBe('SIGTERM')
+    expect(spawned).toHaveLength(1)
+    expect(await starting).toMatchObject({
+      stage: 'startup',
+      message: expect.stringContaining('timed out'),
+    })
+  })
+
+  it('gives a late retry only the time left in the original startup limit', async () => {
+    const { starting, spawned } = await start()
+    vi.advanceTimersByTime(10_000)
+    await nextTurn()
+    expect(spawned[0]!.killedWith).toBe('SIGTERM')
+    expect(spawned).toHaveLength(2)
+    const now = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => now() + 5_000)
+    vi.advanceTimersByTime(10_000)
+    await nextTurn()
+    await nextTurn()
+    vi.advanceTimersByTime(4_999)
+    expect(spawned[1]!.killedWith).toBeUndefined()
+    vi.advanceTimersByTime(1)
+    expect(await starting).toMatchObject({
+      stage: 'startup',
+      message: expect.stringContaining('timed out'),
+    })
+    expect(spawned[1]!.killedWith).toBe('SIGTERM')
+  })
 })
 
 describe('ProtocolBridgeSupervisor', () => {

@@ -10,6 +10,7 @@ import { constants } from 'node:fs'
 import { access } from 'node:fs/promises'
 import type { ProviderAuthKind, ProviderProtocol } from '@shared/providers'
 import { addLogSecret } from '@shared/log/process-log'
+import { responseTimeout } from '../response-timeout'
 import {
   encodeBridgeMessage,
   parseBridgeMessage,
@@ -23,6 +24,7 @@ import {
 const LEASE_TOKEN_PREFIX = 'kpb_'
 const DEFAULT_IDLE_EXIT_MS = 5 * 60 * 1000
 const DEFAULT_READY_TIMEOUT_MS = 10_000
+const READY_TIMEOUT_MESSAGE = 'Protocol conversion sidecar timed out waiting to become ready'
 const DEFAULT_STOP_GRACE_MS = 2_000
 const DEFAULT_HEALTHY_RESET_MS = 30_000
 const DEFAULT_RESTART_DELAYS_MS: readonly number[] = [250, 1_000, 3_000, 10_000]
@@ -481,6 +483,8 @@ export class ProtocolBridgeSupervisor {
         { stage: 'download', cause: error },
       )
     }
+    // All attempts and port retries share one limit, excluding the initial download.
+    const deadline = performance.now() + 3 * this.readyTimeoutMs
     let lastError: Error | null = null
     let lastPortBlocked = false
     for (let attempt = 0; attempt < MAX_START_ATTEMPTS; attempt++) {
@@ -501,7 +505,7 @@ export class ProtocolBridgeSupervisor {
         : !lastPortBlocked && attempt === 0
           ? (this.deps.preferredPort ?? 0)
           : 0
-      const outcome = await this.spawnWithPortRetry(requestedPort, helperPath)
+      const outcome = await this.spawnWithPortRetry(requestedPort, helperPath, deadline)
       if (outcome.ok) return outcome.origin
       if (outcome.initialPortBlocked) {
         lastPortBlocked = true
@@ -521,6 +525,7 @@ export class ProtocolBridgeSupervisor {
   private async spawnWithPortRetry(
     initialPort: number,
     helperPath: string,
+    deadline: number,
   ): Promise<
     | { ok: true; origin: string }
     | { ok: false; error: ProtocolConversionError; initialPortBlocked: boolean }
@@ -528,7 +533,7 @@ export class ProtocolBridgeSupervisor {
     let portToTry = initialPort
     let initialPortBlocked = false
     for (let retry = 0; retry < MAX_PORT_RETRIES; retry++) {
-      const result = await this.spawnOnce(portToTry, helperPath)
+      const result = await this.spawnOnce(portToTry, helperPath, deadline)
       if (result.kind === 'ready') {
         return { ok: true, origin: this.applyReadyOrigin(result.host, result.port) }
       }
@@ -612,11 +617,15 @@ export class ProtocolBridgeSupervisor {
   private async spawnOnce(
     requestedPort: number,
     helperPath: string,
+    deadline: number,
   ): Promise<
     | { kind: 'ready'; host: string; port: number }
     | { kind: 'port_in_use' }
     | { kind: 'failed'; error: string }
   > {
+    if (performance.now() >= deadline) {
+      throw new ProtocolConversionError(READY_TIMEOUT_MESSAGE, { stage: 'startup' })
+    }
     const child = await this.spawnHelper(requestedPort, helperPath)
     if (!child) {
       return {
@@ -634,17 +643,17 @@ export class ProtocolBridgeSupervisor {
       let lastStderr = ''
       let lastBridgeError = ''
 
-      const timer = setTimeout(() => {
-        if (settled) return
-        settled = true
-        this.detachIfCurrent(child)
-        child.kill('SIGTERM')
-        resolve({
-          kind: 'failed',
-          error: 'Protocol conversion sidecar timed out waiting to become ready',
-        })
-      }, this.readyTimeoutMs)
-      timer.unref?.()
+      const cancelTimeout = responseTimeout(
+        this.readyTimeoutMs,
+        () => {
+          if (settled) return
+          settled = true
+          this.detachIfCurrent(child)
+          child.kill('SIGTERM')
+          resolve({ kind: 'failed', error: READY_TIMEOUT_MESSAGE })
+        },
+        { deadline, unref: true },
+      )
 
       const finish = (
         outcome:
@@ -654,7 +663,7 @@ export class ProtocolBridgeSupervisor {
       ): void => {
         if (settled) return
         settled = true
-        clearTimeout(timer)
+        cancelTimeout()
         resolve(outcome)
       }
 
