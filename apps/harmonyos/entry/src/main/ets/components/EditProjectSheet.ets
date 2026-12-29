@@ -123,7 +123,6 @@ export struct EditProjectSheet {
   @State private errorMessage: string = '';
   @State private iconPickerOpen: boolean = false;
   @State private folderBrowserOpen: boolean = false;
-  private openedGeneration: number = 0;
   private openedArchivedAt: number | undefined = undefined;
   private openedPairingKey: string = '';
   private openedOwner: string = '';
@@ -132,11 +131,10 @@ export struct EditProjectSheet {
   private projectListReady: boolean = false;
 
   aboutToAppear(): void {
-    this.openedGeneration = this.store.hostConnectionGeneration(this.hostId);
     this.openedArchivedAt = this.project.archivedAt;
     this.openedPairingKey = this.store.hostPairingKey(this.hostId);
     this.openedOwner = this.store.workflowOwner();
-    this.seenGeneration = this.openedGeneration;
+    this.seenGeneration = this.store.hostConnectionGeneration(this.hostId);
     this.seenProjectsRef = this.store.hostProjectsByHost[this.hostId];
     this.projectListReady = this.store.projectsLoadedHosts[this.hostId] === true ||
       this.store.projectFor(this.hostId, this.project.path) !== undefined;
@@ -225,6 +223,11 @@ export struct EditProjectSheet {
     }
   }
 
+  private projectListArrived(): boolean {
+    this.syncProjectListState();
+    return this.projectListReady && this.store.homeListReads[this.hostId + '/projects'] !== 'reading';
+  }
+
   private projectUnavailable(): boolean {
     this.syncProjectListState();
     if (!this.hostOnline() || !this.store.cardForeground() || securityLock.snapshot().locked) {
@@ -241,8 +244,22 @@ export struct EditProjectSheet {
     return live === undefined || live.archivedAt !== this.openedArchivedAt;
   }
 
+  private canSubmitNow(): boolean {
+    if (!this.hostOnline() || securityLock.snapshot().locked) return false;
+    if (!this.projectListArrived()) return false;
+    if (this.store.workflowOwner() !== this.openedOwner ||
+      this.store.hostPairingKey(this.hostId) !== this.openedPairingKey) {
+      return false;
+    }
+    const live = this.store.projectFor(this.hostId, this.project.path);
+    if (live === undefined || live.archivedAt !== this.openedArchivedAt) {
+      return false;
+    }
+    return this.canSubmit === undefined || this.canSubmit();
+  }
+
   private canSave(): boolean {
-    return this.isDirty() && this.hostOnline() && !this.saving && !this.projectUnavailable();
+    return this.isDirty() && !this.saving && this.canSubmitNow();
   }
 
   private shownErrorMessage(): string {
@@ -251,28 +268,30 @@ export struct EditProjectSheet {
     return this.errorMessage;
   }
 
-  private rejectStale(): boolean {
-    const allowed = this.canSubmit;
-    if (!allowed || allowed()) return false;
-    this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
+  private rejectBlocked(): boolean {
+    if (this.canSubmitNow()) return false;
+    if (this.projectUnavailable() || (this.hostOnline() && this.projectListArrived() && !securityLock.snapshot().locked)) {
+      this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
+    }
     return true;
   }
 
   private async rescan(): Promise<void> {
-    const current = this.canSubmit;
     if (this.rescanning || !this.hostOnline()) return;
-    if (this.projectUnavailable()) {
-      this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
-      return;
-    }
-    if (this.rejectStale()) return;
+    if (this.rejectBlocked()) return;
     this.rescanning = true;
     this.errorMessage = '';
+    const hostId = this.hostId;
+    const generation = this.store.hostConnectionGeneration(hostId);
+    const locks = securityLock.lockCount;
+    const current = (): boolean => this.canSubmitNow() && this.hostId === hostId &&
+      this.store.hostConnectionGeneration(hostId) === generation &&
+      securityLock.lockCount === locks;
     const params: ProjectRescanParams = { path: this.project.path };
     try {
       const raw = await this.store.requestHost(this.hostId, 'projects.rescan', params, undefined, current,
-        current ? 'noReplay' : undefined);
-      if (current && !current()) return;
+        this.canSubmit ? 'noReplay' : undefined);
+      if (!current()) return;
       if (raw !== null && typeof raw === 'object') {
         const res = raw as RawRescanResponse;
         const proj = res.project;
@@ -335,22 +354,19 @@ export struct EditProjectSheet {
   }
 
   private async save(): Promise<void> {
-    const allowed = this.canSubmit;
     if (this.saving || !this.hostOnline()) return;
-    if (this.projectUnavailable()) {
-      this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
-      return;
-    }
-    if (this.rejectStale()) return;
+    if (this.rejectBlocked()) return;
     this.saving = true;
     this.errorMessage = '';
     // Only what was changed here goes out, so the rest stays as it is on the computer.
     const hostId = this.hostId;
     const generation = this.store.hostConnectionGeneration(hostId);
+    const locks = securityLock.lockCount;
     const params: ProjectUpdateParams = { path: this.project.path };
     let base: Project | undefined;
-    const current = (): boolean => (!allowed || allowed()) && this.hostId === hostId && this.project.path === params.path &&
+    const current = (): boolean => this.canSubmitNow() && this.hostId === hostId && this.project.path === params.path &&
       this.store.hostConnectionGeneration(hostId) === generation &&
+      securityLock.lockCount === locks &&
       (base === undefined || this.store.projectFor(hostId, params.path) === base);
     if (this.nameEdited()) {
       const trimmedName = this.nameDraft.trim();
@@ -376,15 +392,11 @@ export struct EditProjectSheet {
         this.errorMessage = '';
         return;
       }
-      if (this.projectUnavailable()) {
-        this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
-        return;
-      }
-      if (this.rejectStale()) return;
+      if (this.rejectBlocked()) return;
       if (!current()) throw new Error('');
       await this.store.requestHost(hostId, 'projects.update', params, undefined, current, 'noReplay');
       await this.store.refreshHostProjects(hostId);
-      if (allowed && !allowed()) return;
+      if (!this.canSubmitNow()) return;
       this.onSaved();
       this.onDismiss();
     } catch (error) {
@@ -787,11 +799,7 @@ export struct EditProjectSheet {
               .backgroundColor(this.palette.dangerTint)
               .onClick((): void => {
                 if (!this.hostOnline()) return;
-                if (this.projectUnavailable()) {
-                  this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
-                  return;
-                }
-                if (this.rejectStale()) return;
+                if (this.rejectBlocked()) return;
                 this.onDismiss();
                 this.onRequestRemove();
               });
