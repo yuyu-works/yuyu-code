@@ -974,6 +974,36 @@ describe('a request on the island', () => {
     }
   })
 
+  it('keeps the full question and choice details on scrollable cards', () => {
+    const question = 'Details '.repeat(46) + 'Choose the project'
+    const description = 'Folder '.repeat(50) + '/staging'
+    const ask = pending(
+      {},
+      {
+        requestId: 'project',
+        options: [],
+        questions: [
+          {
+            header: 'Project',
+            question,
+            multiSelect: false,
+            allowsText: false,
+            secret: false,
+            options: [{ label: 'A', description }, { label: 'B', description: 'Production' }],
+          },
+        ],
+      },
+    )
+    const { card, sent } = build(ask, true)
+    expect(card.lines).toEqual([question, 'A · ' + description, 'B · Production'])
+    expect(card.whole).toBeTruthy()
+    expect(card.options).toHaveLength(2)
+    expect(sent.answers.get(card.options[1]!.id)?.params).toMatchObject({
+      answers: [{ question: 0, choices: [1] }],
+    })
+    expect(build(ask).card.options).toHaveLength(2)
+  })
+
   it('keeps question choices available when island approvals are off', () => {
     const question = pending(
       {},

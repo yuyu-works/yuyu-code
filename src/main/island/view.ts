@@ -820,9 +820,10 @@ function buildRequest(
             false,
           )
         }
-        const labels = first.options.map(({ label, description }) =>
-          clip(description ? `${label} · ${description}` : label),
+        const details = first.options.map(({ label, description }) =>
+          description ? `${label} · ${description}` : label,
         )
+        const labels = details.map(clip)
         const lines = [clip(first.question)]
         first.options.forEach((option, i) => {
           if (option.description) lines.push(labels[i]!)
@@ -839,7 +840,18 @@ function buildRequest(
           })
           return { id, label, style: 'normal' as const }
         })
-        return make('question', islandT('request.question'), lines, false, options)
+        const card = make('question', islandT('request.question'), lines, false, options)
+        const full = [
+          ...(work ? [workLine(work)] : []),
+          first.question,
+          ...details.filter((label, i) => first.options[i]?.description || choicePreview(label) !== label),
+        ].flatMap((line) => line.split('\n'))
+        if (wholeLineBudget(full) <= room && !fitsCard(full, false)) {
+          card.request.lines = full
+          card.request.title = islandT('request.question')
+          card.request.whole = optionScopeOf(full.join('\n'))
+        }
+        return card
       }
       // A plan's answers that go with a note are written in the window, and a request for access,
       // which the island does not list, is answered there.
