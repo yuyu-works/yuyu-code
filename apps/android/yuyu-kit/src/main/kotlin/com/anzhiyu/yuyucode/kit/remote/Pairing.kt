@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.kit.remote
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -1226,6 +1227,7 @@ class AccountPairing(
     private val accountId: String? = null,
     private val group: PairGroup? = null,
     private val main: String = Relay.MAIN,
+    private val relayPermitted: () -> Boolean = { true },
     private val connect: suspend () -> Pair<Transport, String>,
 ) {
     /** 同账号发现配对交互步骤。 */
@@ -1263,6 +1265,19 @@ class AccountPairing(
         return _steps.asSharedFlow()
     }
 
+    /** The pairing has no saved host yet, so its owner forwards live policy changes here. */
+    fun relayPolicyChanged() {
+        if (!relayPermitted()) {
+            scope.launch(start = CoroutineStart.UNDISPATCHED) { fail(AccountPairingFailure.UNREACHABLE) }
+        }
+    }
+
+    private suspend fun recheckRelay(): Boolean {
+        if (relayPermitted()) return true
+        fail(AccountPairingFailure.UNREACHABLE)
+        return false
+    }
+
     /** 用户确认双端 6 位比对码是否一致；传 false 将立即终止本次配对。 */
     suspend fun match(isMatch: Boolean) {
         if (!isMatch) {
@@ -1273,6 +1288,7 @@ class AccountPairing(
             if (done) return
             val currentCode = code ?: return
             if (matched) return
+            if (!relayPermitted()) return@withLock null
             val ch = channel ?: return
             val tr = transport ?: return
             matched = true
@@ -1349,6 +1365,7 @@ class AccountPairing(
         }
 
         try {
+            if (!recheckRelay()) return
             val handshake = NoiseHandshake(
                 pattern = NoisePattern.IK,
                 role = NoiseHandshake.Role.Initiator(host.publicKey),
@@ -1389,6 +1406,7 @@ class AccountPairing(
                 hostNonce = parsed
             }
 
+            if (!recheckRelay()) return
             for (frame in ch.seal(NoiseChannel.Message.Json(Discovery.revealMessage(deviceNonce)))) {
                 tr.send(frame)
             }
@@ -1486,6 +1504,7 @@ class AccountPairing(
         } else {
             incoming
         }
+        if (!recheckRelay()) return
         try {
             store?.save(known)
         } catch (_: Throwable) {
@@ -1532,6 +1551,8 @@ class AccountPairing(
             open: (url: String, pin: String?) -> RelaySocket = { url, pin -> OkHttpRelaySocket(url, pin) },
         ): AccountPairing {
             val id = host.relayId
+            val own = host.ownRelay
+            val origin = own?.let { Relay.origin(it.url) }
             return AccountPairing(
                 host = host,
                 device = device,
@@ -1540,10 +1561,9 @@ class AccountPairing(
                 store = store,
                 accountId = null,
                 group = group,
+                relayPermitted = { origin != null && allowsOwnRelay(origin) },
             ) {
-                val own = host.ownRelay ?: throw UnreachedException(AccountPairingFailure.UNREACHABLE)
-                val origin = Relay.origin(own.url) ?: throw UnreachedException(AccountPairingFailure.UNREACHABLE)
-                if (OwnRelay.problem(origin) != null) {
+                if (own == null || origin == null || OwnRelay.problem(origin) != null) {
                     throw UnreachedException(AccountPairingFailure.UNREACHABLE)
                 }
                 val pin = own.pin
@@ -1595,6 +1615,7 @@ class AccountPairing(
                     group = group,
                     timeoutMs = timeoutMs,
                     staggerMs = relayAccess.staggerMs,
+                    allowsOwnRelay = relayAccess.allowsOwnRelay,
                     open = relayAccess.open,
                 )
             }

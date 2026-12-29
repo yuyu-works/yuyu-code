@@ -1688,7 +1688,7 @@ class AppModel(val context: Context) {
         syncInstanceRegistryState()
         if (isPolicyNew) {
             if (previous.allowOfficialWebLinks && !current.allowOfficialWebLinks) {
-                activeScope.account.voiceSessions.value.recheckCloudVoicePolicy()
+                activeScope.account.sessions.value.recheckCloudVoicePolicy()
             }
             rebuildVisibleHosts()
             val relayChanged = previous.allowedRelayOrigins != current.allowedRelayOrigins ||
@@ -4028,7 +4028,9 @@ class AppModel(val context: Context) {
 
     internal suspend fun saveDiscovered(request: ExternalPairing.Discovery, host: KnownHost): Boolean =
         account.commitIfCurrent(request.session) {
-            if (!externalPairing.isCurrent(request) || !request.includes(host)) return@commitIfCurrent false
+            if (!externalPairing.isCurrent(request) || !request.includes(host, activeScope::allowsOwnRelay)) {
+                return@commitIfCurrent false
+            }
             runCatching { knownHostStore.save(host) }.isSuccess
         } == true
 

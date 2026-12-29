@@ -2686,7 +2686,7 @@ internal fun AccountPairingModalContent(
             )
         }
         session = pairing
-        consent.cancellations += pairing::cancel
+        consent.track(pairing)
         pairing.steps().collect { next ->
             if (!app.externalPairing.isCurrent(consent)) return@collect
             step = next
@@ -4103,7 +4103,7 @@ internal fun GroupAccountPairingModalContent(
         if (!app.externalPairing.isCurrent(consent)) return@LaunchedEffect
         val initial = members
         initial.forEach { member ->
-            consent.cancellations += member.pairing::cancel
+            consent.track(member.pairing)
             launch {
                 if (!app.externalPairing.isCurrent(consent)) return@launch
                 member.pairing.steps().collect { received ->

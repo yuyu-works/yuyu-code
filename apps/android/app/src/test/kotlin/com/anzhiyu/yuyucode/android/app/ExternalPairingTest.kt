@@ -14,6 +14,7 @@ import com.anzhiyu.yuyucode.kit.remote.DirectAddress
 import com.anzhiyu.yuyucode.kit.remote.HostRelay
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
+import com.anzhiyu.yuyucode.kit.remote.OwnRelayEndpoint
 import com.anzhiyu.yuyucode.kit.remote.PairingCode
 import com.anzhiyu.yuyucode.kit.remote.PairingException
 import com.anzhiyu.yuyucode.kit.remote.PairingRollbackOutcome
@@ -635,6 +636,20 @@ class ExternalPairingTest {
         assertSame(reminder, links.reminder.value)
         links.dismiss(reminder)
         assertNull(links.reminder.value)
+    }
+
+    @Test
+    fun aGroupRechecksTheActualDiscoveryRelayOfEachComputerAtSave() = runTest {
+        val a = "https://a.example.com"
+        val b = "https://b.example.com"
+        val otherKey = ByteArray(32) { 0x72 }
+        val first = AccountHost("first", key, "First", "linux", emptyList(), ownRelay = OwnRelayEndpoint(a))
+        val second = AccountHost("second", otherKey, "Second", "linux", emptyList(), ownRelay = OwnRelayEndpoint(b))
+        val request = links().discoveryRequest(listOf(first, second))
+        val allowed = setOf(a)
+        assertTrue(request.includes(KnownHost("First", key, lastRelay = a), allowed::contains))
+        assertTrue(!request.includes(KnownHost("Second", otherKey, lastRelay = b), allowed::contains))
+        assertTrue(!request.includes(KnownHost("Second", otherKey, lastRelay = a), allowed::contains))
     }
 
     @Test

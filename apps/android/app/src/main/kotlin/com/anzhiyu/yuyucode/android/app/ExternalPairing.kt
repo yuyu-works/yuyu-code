@@ -3,6 +3,7 @@ package com.anzhiyu.yuyucode.android.app
 import com.anzhiyu.yuyucode.kit.account.DaemonApproval
 import com.anzhiyu.yuyucode.kit.account.DaemonReapproval
 import com.anzhiyu.yuyucode.kit.remote.AccountHost
+import com.anzhiyu.yuyucode.kit.remote.AccountPairing
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import com.anzhiyu.yuyucode.kit.remote.OwnRelay
 import com.anzhiyu.yuyucode.kit.remote.PairingCode
@@ -55,8 +56,25 @@ internal class ExternalPairing(
         val fingerprint = KeyFingerprint.of(code.hostKey)
     }
     class Discovery(hosts: List<AccountHost>, override val session: Long, val account: String?) : Bound {
-        private val targets = hosts.map { KnownHost.deviceId(it.publicKey) }.toSet()
-        fun includes(host: KnownHost) = host.id in targets
+        private val targets = hosts.groupBy { KnownHost.deviceId(it.publicKey) }
+        private val pending = mutableListOf<AccountPairing>()
+
+        fun track(pairing: AccountPairing) {
+            pending.add(pairing)
+            cancellations += pairing::cancel
+        }
+
+        fun relayPolicyChanged() = pending.forEach { it.relayPolicyChanged() }
+
+        fun includes(host: KnownHost, allowsOwnRelay: (String) -> Boolean): Boolean {
+            val sources = targets[host.id] ?: return false
+            val origin = host.lastRelay
+            if (origin != null && sources.any { it.ownRelay?.let { own -> Relay.origin(own.url) } == origin }) {
+                return allowsOwnRelay(origin)
+            }
+            return sources.any { it.ownRelay == null }
+        }
+
         val fingerprints = hosts.map { KeyFingerprint.of(it.publicKey) }
         val relayOrigins = hosts.flatMap { host ->
             host.ownRelay?.let { listOf(it.url) } ?: host.relays.ifEmpty { listOf(Relay.MAIN) }
@@ -164,6 +182,10 @@ internal class ExternalPairing(
 
     fun close(request: Discovery) {
         if (discovery === request) clear()
+    }
+
+    fun relayPolicyChanged() {
+        discovery?.relayPolicyChanged()
     }
 
     fun invalidateSession() {
