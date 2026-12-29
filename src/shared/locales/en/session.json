@@ -4107,7 +4107,10 @@
       "body": "Text",
       "edit": "Edit the text",
       "tones": "Shorter, More formal, Say it another way",
-      "send": "Send",
+      "send": "Ask agent to send",
+      "useEdit": "Ask agent to use edit",
+      "asking": "Asking agent…",
+      "editRequested": "Asked agent to use edit",
       "use": "Use this",
       "saySend": "Send it",
       "saySendNamed": "Send it ({{name}})",
@@ -4118,7 +4121,7 @@
       "sayChange": "Change the draft: {{how}}",
       "sayChangeNamed": "Change the draft: {{how}} ({{name}})",
       "nth": "draft {{n}}",
-      "sent": "Sent",
+      "sent": "Asked agent to send",
       "used": "Used"
     },
     "form": {

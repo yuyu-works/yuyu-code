@@ -109,13 +109,13 @@ export function draftAnswerOf(
     if (said === t('cards.draft.sayUseNamed', { name: draftName })) return t('cards.draft.used')
     const edited = t('cards.draft.sayEditedNamed', { name: draftName })
     return said === edited || said.startsWith(`${edited}\n`)
-      ? t(card.set.to ? 'cards.draft.sent' : 'cards.draft.used')
+      ? t(card.set.to ? 'cards.draft.editRequested' : 'cards.draft.used')
       : null
   }
   if (said === t('cards.draft.saySend')) return t('cards.draft.sent')
   if (said === t('cards.draft.sayUse')) return t('cards.draft.used')
   return said.startsWith(t('cards.draft.sayEdited'))
-    ? t(card.set.to ? 'cards.draft.sent' : 'cards.draft.used')
+    ? t(card.set.to ? 'cards.draft.editRequested' : 'cards.draft.used')
     : null
 }
 

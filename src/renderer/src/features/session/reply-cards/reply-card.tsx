@@ -173,8 +173,8 @@ function usePlace(
     [memoryKey],
   )
   const send = useCallback(
-    (text: string, shown: string | null) => {
-      if (sessionId !== null) sendFromCard(sessionId, memoryKey, text, shown)
+    (text: string, shown: string | null, pending?: string) => {
+      if (sessionId !== null) sendFromCard(sessionId, memoryKey, text, shown, pending)
     },
     [sessionId, memoryKey],
   )
