@@ -2838,20 +2838,16 @@ fun BotChatScreen(
                             WaitingBelowChip(
                                 direction = active.direction,
                                 onClick = {
-                                    val target = active.target
-                                    if (target != null) {
-                                        val dockIdx = dockMainPendingRequests.indexOfFirst { it.id == target.entryId }
-                                        if (dockIdx >= 0) {
-                                            sessionModel?.setActiveRequestIndex(dockIdx)
-                                        }
-                                        jumpToWaitingCard(
-                                            lazyIndex = target.lazyListIndex,
-                                            entryId = target.entryId,
-                                            animated = true,
-                                        )
-                                    } else {
-                                        jumpToBottom(animated = true)
-                                    }
+                                    val id = active.target?.entryId
+                                    onNavigate(
+                                        AppRoute.OverviewDetail(
+                                            host.id,
+                                            id?.let { "request:$it" }
+                                                ?: mainSessionId?.let { "session:$it" }
+                                                ?: "bot:$botId",
+                                            mainSessionId,
+                                        ),
+                                    )
                                 },
                             )
                         }

@@ -14,7 +14,17 @@ enum class AppSection {
     Artifacts,
     Routines,
     Usage,
+    Overview,
+    Library,
+    Computers,
 }
+
+internal val AppSection.dockSection: AppSection
+    get() = when (this) {
+        AppSection.Artifacts, AppSection.Routines -> AppSection.Library
+        AppSection.Usage -> AppSection.Computers
+        else -> this
+    }
 
 /** 会话引用。 */
 @Serializable
@@ -169,7 +179,11 @@ sealed interface AppRoute {
     @SerialName(LEGACY_ROUTE_PREFIX + "Overview")
     @Serializable data object Overview : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "OverviewDetail")
-    @Serializable data class OverviewDetail(val hostId: String, val parentId: String) : AppRoute
+    @Serializable data class OverviewDetail(
+        val hostId: String,
+        val parentId: String,
+        val sessionId: String? = null,
+    ) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "NewSession")
     @Serializable data class NewSession(val target: NewSessionTarget = NewSessionTarget()) : AppRoute
     @SerialName(LEGACY_ROUTE_PREFIX + "NewSubSession")

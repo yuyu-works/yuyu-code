@@ -975,6 +975,10 @@ private fun sessionOrTaskIntent(context: Context, item: WidgetSessionItem): Inte
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             if (item.hostId.isNotBlank() && item.sessionId.isNotBlank()) {
                 putExtra(YuyuNotificationManager.EXTRA_HOST_ID, item.hostId)
+                if (item.waiting) {
+                    putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
+                    item.requestId?.let { putExtra(YuyuNotificationManager.EXTRA_REQUEST_ID, it) }
+                }
                 if (item.isTask) {
                     putExtra(MainActivity.EXTRA_TASK_ID, item.sessionId)
                 } else {

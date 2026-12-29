@@ -57,6 +57,7 @@ internal data class PermissionRequestPresentation(
     val inputCut: Boolean,
     val hasContext: Boolean = false,
     val incompleteContext: Boolean = false,
+    val requiresReview: Boolean = false,
 ) {
     /**
      * Whether the computer sent no command, file or address for a request that has one, or only a
@@ -97,7 +98,7 @@ internal data class PermissionRequestPresentation(
      * input is whole too.
      */
     val offersAllowOnce: Boolean
-        get() = fitsOneLine && (targetText == null || toolKind in ALLOW_ONCE_LINE_KINDS)
+        get() = !requiresReview && fitsOneLine && (targetText == null || toolKind in ALLOW_ONCE_LINE_KINDS)
 
     /**
      * The request on one line, with marks where a line ends or something would not be seen. A
@@ -290,8 +291,13 @@ internal fun buildPermissionRequestPresentation(
     )
 }
 
-internal fun buildPermissionRequestPresentation(request: ThreadRequest.Permission): PermissionRequestPresentation =
-    buildPermissionRequestPresentation(request.tool, request.permission.reason, request.permission.clippedDetails)
+internal fun buildPermissionRequestPresentation(request: ThreadRequest.Permission): PermissionRequestPresentation {
+    val permission = request.permission
+    val presentation = buildPermissionRequestPresentation(request.tool, permission.reason, permission.clippedDetails)
+    val review = permission.mustAsk == true || !permission.clippedDetails.isNullOrEmpty() ||
+        (permission.risk?.let { it != PermissionRisk.SAFE } ?: (permission.risky == true))
+    return if (review) presentation.copy(requiresReview = true) else presentation
+}
 
 /** Maps a tool kind to an existing localization key describing the requested permission type. */
 internal fun permissionActionTagKey(kind: ToolEntry.Kind): String = when (kind) {

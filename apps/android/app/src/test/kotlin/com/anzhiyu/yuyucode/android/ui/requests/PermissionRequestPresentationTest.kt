@@ -516,6 +516,17 @@ class PermissionRequestPresentationTest {
         )
         assertEquals(notice.copy(allowOnce = null, denyRequestId = "r1"), notice.heldTo(emptyList()))
         assertEquals(notice.copy(summary = SHORT), notice.heldTo(listOf(request())))
+        val base = request()
+        for (permission in listOf(
+            base.permission.copy(mustAsk = true),
+            base.permission.copy(risk = PermissionRisk.RISKY),
+            base.permission.copy(risk = PermissionRisk.DESTRUCTIVE),
+            base.permission.copy(clippedDetails = listOf("command")),
+        )) {
+            val guarded = ThreadRequest.Permission(base.tool, permission)
+            assertFalse(buildPermissionRequestPresentation(guarded).offersAllowOnce)
+            assertNull(notice.heldTo(listOf(guarded)).allowOnce)
+        }
         assertEquals(
             notice.copy(allowOnce = null, denyRequestId = "r1"),
             notice.heldTo(listOf(request(input = MULTI, id = "r2"))),

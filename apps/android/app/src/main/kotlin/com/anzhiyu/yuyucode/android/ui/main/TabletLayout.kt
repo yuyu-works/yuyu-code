@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.sp
 import java.util.concurrent.atomic.AtomicBoolean
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.AppSection
+import com.anzhiyu.yuyucode.android.app.dockSection
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.SessionRef
@@ -1231,10 +1232,10 @@ fun TabletSidebarSectionRows(
 ) {
     val colors = Palette.colors
     val items = listOf(
-        Triple(AppSection.Sessions, YuyuIcon.Sessions, YuyuStrings.t("Sessions")),
-        Triple(AppSection.Artifacts, YuyuIcon.Artifacts, YuyuStrings.t("Artifacts")),
-        Triple(AppSection.Routines, YuyuIcon.Routines, YuyuStrings.t("Routines")),
-        Triple(AppSection.Usage, YuyuIcon.Usage, YuyuStrings.t("Usage")),
+        Triple(AppSection.Sessions, YuyuIcon.Home, YuyuStrings.t("Home")),
+        Triple(AppSection.Overview, YuyuIcon.Overview, YuyuStrings.t("Overview")),
+        Triple(AppSection.Library, YuyuIcon.FolderLibrary, YuyuStrings.t("Library")),
+        Triple(AppSection.Computers, YuyuIcon.Computer, YuyuStrings.t("Computers")),
     )
     Column(
         modifier = modifier
@@ -1243,7 +1244,7 @@ fun TabletSidebarSectionRows(
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         items.forEach { (section, icon, label) ->
-            val active = selectedSection == section
+            val active = selectedSection.dockSection == section
             Row(
                 modifier = Modifier
                     .fillMaxWidth()

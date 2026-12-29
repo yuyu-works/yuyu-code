@@ -169,7 +169,10 @@ import com.anzhiyu.yuyucode.android.ui.live.ComputerLiveScreen
 import com.anzhiyu.yuyucode.android.ui.live.SurfaceInitialFocus
 import com.anzhiyu.yuyucode.android.ui.live.SurfacesPanelScreen
 import com.anzhiyu.yuyucode.android.ui.newsession.NewSessionScreen
-import com.anzhiyu.yuyucode.android.ui.overview.OverviewDetailScreen
+import com.anzhiyu.yuyucode.android.ui.overview.InboxView
+import com.anzhiyu.yuyucode.android.ui.overview.TrackOverviewAbsence
+import com.anzhiyu.yuyucode.android.app.dockSection
+import com.anzhiyu.yuyucode.android.app.visibleInboxThreads
 import com.anzhiyu.yuyucode.android.ui.overview.OverviewScreen
 import com.anzhiyu.yuyucode.android.ui.overview.computeOverviewBlockingBadgeState
 import com.anzhiyu.yuyucode.android.ui.overview.countOverviewBlockingEntries
@@ -240,7 +243,14 @@ fun YuyuAppRoot(
     val sessionActionBridge = remember { SessionActionBridge() }
     val colors = Palette.colors
 
-    // 为 4 个主 Tab 各自维护独立的返回栈
+    TrackOverviewAbsence(app)
+    val online = ui.hosts.mapNotNull { host ->
+        val state by host.state.collectSliceAsState { it.linkVisual to it.connectionEpoch }
+        if (state.first == com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual.Online) host to state.second else null
+    }
+    LaunchedEffect(ui.activeInstance.key, online) {
+        app.agentInbox.loadAll(online.map { it.first })
+    }
     val backStacks = rememberSaveable(saver = BackStacksSaver) { emptyBackStacks() }
 
     // Clear host-scoped routes whenever the active server instance switches so no screen from the
@@ -272,6 +282,9 @@ fun YuyuAppRoot(
     // Keep AppModel synchronized with current back stacks for ExternalNavigationPlanner warm-launch preservation.
     LaunchedEffect(
         ui.section,
+        backStacks[AppSection.Overview],
+        backStacks[AppSection.Library],
+        backStacks[AppSection.Computers],
         backStacks[AppSection.Sessions],
         backStacks[AppSection.Artifacts],
         backStacks[AppSection.Routines],
@@ -280,17 +293,19 @@ fun YuyuAppRoot(
         app.updateActiveNavigationSnapshot(backStacks.toMap())
     }
 
+    val overviewShown = activeRoute is AppRoute.Overview || activeRoute is AppRoute.OverviewDetail ||
+        (tabRootInFront && ui.section == AppSection.Overview)
     val routeReadsRequests = ui.phase == AppPhase.Main && (
         tabRootInFront ||
             activeRoute is AppRoute.Project ||
             activeRoute is AppRoute.NoProject ||
-            activeRoute is AppRoute.Overview
+            overviewShown
         )
     RequestStoreObserver(
         app = app,
         isMainPhase = ui.phase == AppPhase.Main,
         readingRequests = routeReadsRequests,
-        overviewShown = activeRoute is AppRoute.Overview,
+        overviewShown = overviewShown,
     )
 
     // 使用 remember 稳定顶层导航回调，避免每次 AppUiState 刷新都生成新 lambda 引发子树重组
@@ -299,7 +314,11 @@ fun YuyuAppRoot(
             app.setComputerMenuOpen(false)
             val sec = app.state.value.section
             val stack = backStacks[sec].orEmpty()
-            if (stack.lastOrNull() != route) {
+            if (route is AppRoute.Overview || route is AppRoute.OverviewDetail) {
+                backStacks[AppSection.Overview] = if (route is AppRoute.Overview) emptyList() else listOf(route)
+                app.setSection(AppSection.Overview)
+                app.updateActiveNavigationSnapshot(backStacks.toMap())
+            } else if (stack.lastOrNull() != route) {
                 backStacks[sec] = stack + route
                 app.updateActiveNavigationSnapshot(backStacks.toMap())
             }
@@ -467,7 +486,7 @@ fun YuyuAppRoot(
 
     // Standard back handling on non-home root tabs.
     BackHandler(enabled = ui.phase == AppPhase.Main && currentStack.isEmpty() && ui.section != AppSection.Sessions) {
-        app.setSection(AppSection.Sessions)
+        app.setSection(if (ui.section.dockSection != ui.section) ui.section.dockSection else AppSection.Sessions)
     }
 
     CompositionLocalProvider(
@@ -982,9 +1001,9 @@ private val TabDockPillSpring = spring<Float>(
 
 private fun AppSection.tabOrder(): Int = when (this) {
     AppSection.Sessions -> 0
-    AppSection.Artifacts -> 1
-    AppSection.Routines -> 2
-    AppSection.Usage -> 3
+    AppSection.Overview -> 1
+    AppSection.Library, AppSection.Artifacts, AppSection.Routines -> 2
+    AppSection.Computers, AppSection.Usage -> 3
 }
 
 /**
@@ -1041,7 +1060,6 @@ private fun PhoneTabRootContent(
     val currentScrollReporter = scrollReportersBySection.getValue(section)
     val isInTeam = section == AppSection.Sessions && app.homePlace() != HomePlace.Computers
     val onOpenYou = remember(onNavigate) { { onNavigate(AppRoute.You) } }
-    val onOpenOverview = remember(onNavigate) { { onNavigate(AppRoute.Overview) } }
     val onOpenSearch = remember(onNavigate) { { onNavigate(AppRoute.Search) } }
     val onNewSession = remember(onNavigate, hostFilter) {
         { onNavigate(AppRoute.NewSession(NewSessionTarget(hostId = hostFilter))) }
@@ -1102,8 +1120,8 @@ private fun PhoneTabRootContent(
                 }
             }
 
-            // Overlaid floating top bar with scroll-activated progressive Liquid Glass veil.
-            Box(
+            // Computers owns its toolbar, including pairing and fleet updates.
+            if (section != AppSection.Computers) Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth(),
@@ -1116,10 +1134,8 @@ private fun PhoneTabRootContent(
                     app = app,
                     section = section,
                     isInTeam = isInTeam,
-                    hosts = hosts,
                     profile = profile,
                     onOpenYou = onOpenYou,
-                    onOpenOverview = onOpenOverview,
                     onOpenSearch = onOpenSearch,
                     onNavigate = onNavigate,
                 )
@@ -1135,12 +1151,13 @@ private fun PhoneTabRootContent(
             ) {
                 FloatingRequestBar(
                     app = app,
-                    visible = true,
+                    visible = section != AppSection.Overview,
                 )
                 // The tabs are about the user's own computers.
                 if (!isInTeam) {
                     PhoneFloatingBottomBar(
-                        section = section,
+                        section = section.dockSection,
+                        app = app,
                         showLabels = showTabBarLabels,
                         onSelectSection = onSelectSection,
                         onNewSession = onNewSession,
@@ -1158,10 +1175,8 @@ private fun PhoneUnifiedTopBar(
     app: AppModel,
     section: AppSection,
     isInTeam: Boolean,
-    hosts: List<HostModel>,
     profile: AccountProfile?,
     onOpenYou: () -> Unit,
-    onOpenOverview: () -> Unit,
     onOpenSearch: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
 ) {
@@ -1205,11 +1220,7 @@ private fun PhoneUnifiedTopBar(
                 label = "topBarSectionAction",
             ) { activeSection ->
                 when (activeSection) {
-                    AppSection.Sessions -> OverviewGlassActionButton(
-                        app = app,
-                        hosts = hosts,
-                        onClick = onOpenOverview,
-                    )
+                    AppSection.Overview, AppSection.Library, AppSection.Computers, AppSection.Sessions -> Unit
                     AppSection.Routines -> YuyuGlassIconButton(
                         icon = YuyuIcon.Plus,
                         contentDescription = YuyuStrings.t("New routine"),
@@ -1240,6 +1251,27 @@ private fun PhoneUnifiedTopBar(
             }
         }
     }
+}
+
+@Composable
+private fun OverviewTabBadge(app: AppModel, modifier: Modifier) {
+    val ui by app.state.collectAsState()
+    val (entries, states) = rememberGlobalWaitingEntries(app)
+    val inbox by app.agentInbox.state.collectAsState()
+    val (_, filter) = resolveScopedHosts(ui.hosts, ui.hostFilter) { it.id }
+    val threads = remember(inbox, states, filter) { inbox.visibleInboxThreads(states, filter) }
+    val blocking = countOverviewBlockingEntries(scopeWaitingEntries(entries, filter))
+    val waiting = blocking + app.devicesToApprove(rememberNow()).size + threads.count { it.hasWaitingHandOff }
+    val count = if (waiting > 0) waiting else threads.count { it.hasUnread }
+    if (count == 0) return
+    val colors = Palette.colors
+    Text(
+        text = if (count > 99) "99+" else count.toString(),
+        color = colors.ink,
+        style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
+        modifier = modifier.background(if (waiting > 0) colors.attTint else colors.controlTint, RoundedCornerShape(8.dp))
+            .padding(horizontal = 4.dp),
+    )
 }
 
 @Composable
@@ -1325,6 +1357,7 @@ private fun UserAvatarButton(
 /** Floating Liquid Glass 4-tab dock with spring-sliding active lens, finger scrubbing, and detached circular `+` compose button. */
 @Composable
 private fun PhoneFloatingBottomBar(
+    app: AppModel,
     section: AppSection,
     showLabels: Boolean,
     onSelectSection: (AppSection) -> Unit,
@@ -1337,10 +1370,10 @@ private fun PhoneFloatingBottomBar(
     val scope = rememberCoroutineScope()
     val tabs = remember(langVersion) {
         listOf(
-            Triple(AppSection.Sessions, YuyuStrings.t("Sessions"), YuyuIcon.Sessions),
-            Triple(AppSection.Artifacts, YuyuStrings.t("Artifacts"), YuyuIcon.Artifacts),
-            Triple(AppSection.Routines, YuyuStrings.t("Routines"), YuyuIcon.Routines),
-            Triple(AppSection.Usage, YuyuStrings.t("Usage"), YuyuIcon.Usage),
+            Triple(AppSection.Sessions, YuyuStrings.t("Home"), YuyuIcon.Home),
+            Triple(AppSection.Overview, YuyuStrings.t("Overview"), YuyuIcon.Overview),
+            Triple(AppSection.Library, YuyuStrings.t("Library"), YuyuIcon.FolderLibrary),
+            Triple(AppSection.Computers, YuyuStrings.t("Computers"), YuyuIcon.Computer),
         )
     }
     val dockHeight = if (showLabels) 58.dp else 54.dp
@@ -1472,11 +1505,12 @@ private fun PhoneFloatingBottomBar(
                 ) {
                     tabs.forEach { (tabSection, label, icon) ->
                         PhoneDockTabItem(
+                            app = app,
                             tabSection = tabSection,
                             label = label,
                             icon = icon,
                             selected = section == tabSection,
-                            showLabels = showLabels,
+                            showLabels = showLabels && androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.15f,
                             onSelect = {
                                 if (section != tabSection) {
                                     haptics.segmentTick()
@@ -1524,6 +1558,7 @@ private fun PhoneFloatingBottomBar(
 /** 独立的底部 Dock 单个 Tab 项：将颜色与缩放动画的每帧重组严格隔离在单个图标内。 */
 @Composable
 private fun RowScope.PhoneDockTabItem(
+    app: AppModel,
     tabSection: AppSection,
     label: String,
     icon: YuyuIcon,
@@ -1585,6 +1620,9 @@ private fun RowScope.PhoneDockTabItem(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (tabSection == AppSection.Overview) {
+            OverviewTabBadge(app, Modifier.align(Alignment.TopEnd).padding(end = 3.dp, top = 2.dp))
         }
     }
 }
@@ -2116,13 +2154,12 @@ private fun TabletMainShell(
                 }
             },
             overviewDetailContent = { sel ->
-                OverviewDetailScreen(
+                InboxView(
                     app = app,
                     hostId = sel.hostId,
                     parentId = sel.parentId,
                     onBack = { workbenchState.close() },
                     onNavigate = onNavigate,
-                    embedded = true,
                 )
             },
         )
@@ -2382,20 +2419,18 @@ private fun TabletPrimarySectionPane(
                     scrolled = { topBarScrolledBySection[section] == true },
                     modifier = Modifier.matchParentSize(),
                 )
-                TabletPrimaryTopBar(
+                if (section != AppSection.Computers) TabletPrimaryTopBar(
                     app = app,
                     section = section,
-                    hosts = hosts,
                     profile = profile,
                     showsDockedSidebar = showsDockedSidebar,
                     onOpenYou = { onNavigate(AppRoute.You) },
-                    onOpenOverview = { onNavigate(AppRoute.Overview) },
                     onOpenSearch = { onNavigate(AppRoute.Search) },
                     onNewSession = onNewSession,
                     onNavigate = onNavigate,
                 )
             }
-            if (showRequestBar) {
+            if (showRequestBar && section != AppSection.Overview) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -2419,11 +2454,9 @@ private fun TabletPrimarySectionPane(
 private fun TabletPrimaryTopBar(
     app: AppModel,
     section: AppSection,
-    hosts: List<HostModel>,
     profile: AccountProfile?,
     showsDockedSidebar: Boolean,
     onOpenYou: () -> Unit,
-    onOpenOverview: () -> Unit,
     onOpenSearch: () -> Unit,
     onNewSession: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
@@ -2471,13 +2504,7 @@ private fun TabletPrimaryTopBar(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             when (section) {
-                AppSection.Sessions -> if (!showsDockedSidebar) {
-                    OverviewGlassActionButton(
-                        app = app,
-                        hosts = hosts,
-                        onClick = onOpenOverview,
-                    )
-                }
+                AppSection.Overview, AppSection.Library, AppSection.Computers, AppSection.Sessions -> Unit
                 AppSection.Routines -> YuyuGlassIconButton(
                     icon = YuyuIcon.Plus,
                     contentDescription = YuyuStrings.t("New routine"),
@@ -2574,6 +2601,9 @@ private fun PrimarySectionContent(
             HomePlace.Computers -> HomeScreen(app = app, onNavigate = onNavigate)
             else -> TeamHome(app = app, place = place, onNavigate = onNavigate)
         }
+        AppSection.Overview,
+        AppSection.Library,
+        AppSection.Computers,
         AppSection.Artifacts,
         AppSection.Routines,
         AppSection.Usage -> SecondaryTabPlaceholder(
@@ -2705,8 +2735,10 @@ private fun RouteDispatcher(
             onBack = onBack,
             onNavigate = onNavigate,
         )
-        is AppRoute.OverviewDetail -> OverviewDetailScreen(
+        is AppRoute.OverviewDetail -> InboxView(
             app = app,
+            modifier = Modifier.fillMaxSize().topSafeInsetPadding().bottomSafeInsetPadding(),
+            sessionId = route.sessionId,
             hostId = route.hostId,
             parentId = route.parentId,
             onBack = onBack,

@@ -89,6 +89,16 @@ internal data class HomeNeedsYouItem(
     val kind: Kind,
     val destination: AppRoute,
 ) {
+    fun inboxDetail(): AppRoute.OverviewDetail {
+        val target = when (val source = kind) {
+            is Kind.Session -> "session:${source.sessionId}"
+            is Kind.Run -> "session:${source.sessionId}"
+            is Kind.Task -> "task:${source.task.id}"
+            is Kind.BotMain -> source.sessionId?.let { "session:$it" } ?: "bot:${source.bot.id}"
+        }
+        return AppRoute.OverviewDetail(hostId, target)
+    }
+
     @Immutable
     sealed class Kind {
         @Immutable
@@ -530,6 +540,7 @@ internal fun LazyListScope.homeNeedsYouItems(
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics { heading() }
+                .clickable { onOpen(AppRoute.OverviewDetail("", "")) }
                 .padding(start = 20.dp, end = 16.dp, top = 10.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -557,7 +568,7 @@ internal fun LazyListScope.homeNeedsYouItems(
             host = hostsById[row.hostId],
             several = several,
             nowMs = nowMs,
-            onClick = { onOpen(row.destination) },
+            onClick = { onOpen(row.inboxDetail()) },
         )
     }
 }
