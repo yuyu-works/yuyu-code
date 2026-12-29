@@ -18,6 +18,7 @@ import {
   botActiveChannels,
   botChatById,
   botChatCeiling,
+  botOutsideUncappedModeFooter,
   defaultBotAvatar,
   defaultBotChat,
   DockPlace,
@@ -2022,6 +2023,9 @@ export struct BotChatPage {
       if (ceiling !== '') {
         return s.outsideGroupModeFooter.replace('{level}', grantLevelTitle(ceiling, this.lang()));
       }
+    }
+    if (this.isOutsideGroup()) {
+      return botOutsideUncappedModeFooter(this.lang());
     }
     return s.botChatModeFooter;
   }

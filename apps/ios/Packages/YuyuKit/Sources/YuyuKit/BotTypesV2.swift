@@ -2194,10 +2194,16 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
   public var requestedProjectPath: String?
   public var requestedProjectName: String?
   public var requestedFolder: Bool?
+  /// True when the host checked both path and computer grants for this receipt.
+  public var grantsChecked: Bool = false
   /// True when this card asks only to register an unregistered local folder as a sidebar project.
   public var registerProjectOnly: Bool
   /// Sidebar removal can only be confirmed on a computer.
   public var unregisterProjectOnly: Bool = false
+  /// Existing exact same-path permanent folder grant level recorded on the card.
+  public var existingFolderGrantLevel: BotGrantLevel?
+  /// Existing local whole-computer grant level recorded on the card.
+  public var existingComputerGrantLevel: BotGrantLevel?
   public var availableProjects: [ProjectItem]
   public var existingProjects: [String]
   public var reason: String
@@ -2218,8 +2224,8 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case id, botId, botName, botHandle, hostId, hostName, platform, online
-    case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, registerProjectOnly,
-      unregisterProjectOnly
+    case alreadyAuthorizedHost, requestedProjectPath, requestedProjectName, requestedFolder, grantsChecked,
+      registerProjectOnly, unregisterProjectOnly, existingFolderGrantLevel, existingComputerGrantLevel
     case availableProjects, existingProjects, reason, level, handoff, expiresAt, outcome, device, after
   }
 
@@ -2231,7 +2237,8 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     registerProjectOnly: Bool = false, availableProjects: [ProjectItem] = [],
     existingProjects: [String] = [], reason: String = "", level: BotGrantLevel? = nil,
     handoff: Handoff? = nil, expiresAt: Double = 0, outcome: BotTargetAccessOutcome? = nil,
-    device: FromDevice? = nil, after: String? = nil
+    device: FromDevice? = nil, after: String? = nil, grantsChecked: Bool = false,
+    existingFolderGrantLevel: BotGrantLevel? = nil, existingComputerGrantLevel: BotGrantLevel? = nil
   ) {
     self.id = id
     self.botId = botId
@@ -2255,6 +2262,9 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     self.outcome = outcome
     self.device = device
     self.after = after
+    self.grantsChecked = grantsChecked
+    self.existingFolderGrantLevel = existingFolderGrantLevel
+    self.existingComputerGrantLevel = existingComputerGrantLevel
   }
 
   public init(from decoder: any Decoder) throws {
@@ -2271,8 +2281,13 @@ public struct BotTargetAccessEntry: Decodable, Hashable, Sendable {
     requestedProjectPath = try c.decodeIfPresent(String.self, forKey: .requestedProjectPath)
     requestedProjectName = try c.decodeIfPresent(String.self, forKey: .requestedProjectName)
     requestedFolder = try c.decodeIfPresent(Bool.self, forKey: .requestedFolder)
+    grantsChecked = (try? c.decode(Bool.self, forKey: .grantsChecked)) == true
     registerProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .registerProjectOnly) ?? false
     unregisterProjectOnly = try c.decodeIfPresent(Bool.self, forKey: .unregisterProjectOnly) ?? false
+    existingFolderGrantLevel = (try? c.decode(String.self, forKey: .existingFolderGrantLevel))
+      .flatMap(BotGrantLevel.init(rawValue:))
+    existingComputerGrantLevel = (try? c.decode(String.self, forKey: .existingComputerGrantLevel))
+      .flatMap(BotGrantLevel.init(rawValue:))
     availableProjects = try c.decodeIfPresent([ProjectItem].self, forKey: .availableProjects) ?? []
     existingProjects = try c.decodeIfPresent([String].self, forKey: .existingProjects) ?? []
     reason = try c.decodeIfPresent(String.self, forKey: .reason) ?? ""
