@@ -56,11 +56,10 @@ struct NewSessionView: View {
   @State private var draftProvider: SessionProviderArg? = nil
   /// What the host's prepared session was opened for; its options show while that is still shown.
   @State private var preparedFor: String?
-  /// Keep provider and model changes in order, and retry transient failures before the first turn.
+  /// Keep provider and model changes in order. Creation carries any unsynced choices.
   @State private var optionSyncTail: Task<Void, Never>?
   @State private var unsyncedOptions: Set<String> = []
   @State private var settingIds: [String: UUID] = [:]
-  @State private var preparation: Task<Void, Never>?
   @State private var starting = false
   @State private var failure: String?
   @State private var focused = false
@@ -1376,16 +1375,6 @@ struct NewSessionView: View {
 
   private func openPrepared(on host: HostModel, account: NewSessionAccount, project: String?, key: String) async {
     guard key == startKey, !Task.isCancelled else { return }
-    let task = Task { await receivePrepared(on: host, account: account, project: project, key: key) }
-    preparation = task
-    await withTaskCancellationHandler {
-      await task.value
-    } onCancel: {
-      task.cancel()
-    }
-  }
-
-  private func receivePrepared(on host: HostModel, account: NewSessionAccount, project: String?, key: String) async {
     let agent = account.id
     let sent = values.filter { $0.key != draftEffortId }
     let providerArg = effectiveProviderArg(for: agent, on: host)
@@ -1400,6 +1389,11 @@ struct NewSessionView: View {
     }
     host.hold(prepared: summary, for: key)
     preparedFor = key
+    if starting {
+      // An implicit adoption applies the create request's choices. Avoid racing it with new writes.
+      unsyncedOptions.formUnion(values.keys)
+      return
+    }
     let currentProvider = effectiveProviderArg(for: agent, on: host)
     if currentProvider != providerArg {
       syncProvider(currentProvider, on: summary.id, host: host)
@@ -1766,6 +1760,8 @@ struct NewSessionView: View {
     let selected = choice
     let submittedProvider = draftProvider
     let submitted = attachments?.saved
+    let preparedAtStart = preparedSession?.id
+    let waiting = optionSyncTail
     let submittedPrompt = prompt
     let key = startKey
     let connection = host.welcomeGeneration
@@ -1789,23 +1785,15 @@ struct NewSessionView: View {
     }
     Task {
       defer { starting = false }
-      if !values.isEmpty { await preparation?.value }
-      await optionSyncTail?.value
-      guard unchanged(), roleRef == role?.ref else { return }
-      if let prepared = preparedSession, !unsyncedOptions.isEmpty {
-        let retry = values.filter { $0.key != draftEffortId && unsyncedOptions.contains($0.key) }
-        for (id, value) in orderedOptionPicks(retry, in: prepared.prepared?.config ?? options)
-        where !holds(id, value, prepared.id) {
-          set(id, value, on: prepared.id, host: host)
-        }
-        await optionSyncTail?.value
-      }
+      await waiting?.value
       guard key == startKey, roleRef == role?.ref else { return }
       guard unchanged(), await finishPlacement(), unchanged(), app.lock.canProcessShares else { return }
       let revision = store.newSessionRevision(slot: app.newSessionDraftSlot)
       do {
         let providerArg = effectiveProviderArg(for: agent, on: host)
-        let preparedId = preparedSession?.id
+        // Explicit adoption uses only the prepared session's options. Omit its id when
+        // preparation or a failed option sync would otherwise drop a manual choice.
+        let preparedId = preparedSession?.id == preparedAtStart && unsyncedOptions.isEmpty ? preparedAtStart : nil
         let (config, effective, cachedEffort) = startOptions
         let options = config.filter { $0.id != cachedEffort }.startValues(picks: effective)
         let picked = SessionStart.Picks(

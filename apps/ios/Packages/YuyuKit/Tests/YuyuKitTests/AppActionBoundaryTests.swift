@@ -91,4 +91,14 @@ struct AppActionBoundaryTests {
     order.applied(refresh)
     #expect(!order.canApply(write))
   }
+
+  @Test func newSessionDoesNotWaitForAnUnfinishedPreparation() throws {
+    let start = try source(
+      "NewSession/NewSessionView", from: "private func start() {", to: "let summary = try await SendOnce.shared.startSession(")
+    #expect(!start.contains("await preparation"))
+    #expect(!start.contains("orderedOptionPicks("))
+    #expect(start.contains("unsyncedOptions.isEmpty"))
+    #expect(start.contains("preparedSession?.id == preparedAtStart"))
+    #expect(start.contains("startValues(picks: effective)"))
+  }
 }
