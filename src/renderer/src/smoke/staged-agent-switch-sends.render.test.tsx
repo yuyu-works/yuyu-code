@@ -303,6 +303,40 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
     expect(useAgentSwitchStore.getState().pending[SESSION]).toBeUndefined()
   })
 
+  it.each(['running', 'ready'] as const)(
+    'retries a file question sent while %s with the original request and destination',
+    async (status) => {
+      const next = { agentId: CODEX, values: {}, summarize: false }
+      setPendingSwitch(SESSION, next)
+      seedSession({ status })
+      const send = () =>
+        sendFileSelectionNote({
+          sessionId: SESSION,
+          path: 'src/app.ts',
+          passage: { lines: [1, 1], text: 'const x = 1' },
+          note: 'Retry after ' + status,
+        })
+      const first = status === 'running' ? 'sessions.queue' : 'sessions.switchAgent'
+      requestOverride = (method) =>
+        method === first
+          ? Promise.reject(Object.assign(new Error('Timed out'), { code: 'timeout' }))
+          : undefined
+      await expect(send()).rejects.toThrow()
+      requestOverride = null
+      seedSession({ status: status === 'running' ? 'ready' : 'running' })
+      await send()
+      const sends = calls.filter(
+        ({ method }) => method === 'sessions.queue' || method === 'sessions.switchAgent',
+      )
+      expect(sends).toHaveLength(2)
+      expect(sends[0]?.params).toMatchObject({ requestId: expect.any(String) })
+      expect(sends[1]).toEqual(sends[0])
+      expect(useAgentSwitchStore.getState().pending[SESSION]).toBe(
+        status === 'running' ? next : undefined,
+      )
+    },
+  )
+
   it.each(['running', 'awaiting_permission'] as const)(
     'queues file notes, diff questions and preview chat while %s without consuming a switch',
     async (status) => {
