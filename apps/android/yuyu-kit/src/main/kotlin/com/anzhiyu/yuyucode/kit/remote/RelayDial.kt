@@ -200,6 +200,8 @@ internal data class RelayDialOutcome(
 
 internal val RemoteChannel.RelayAccess.canUseOfficial: Boolean get() = allowed() && isSignedIn()
 
+internal class NodePlan(val routes: List<RelayEndpoint>, val credential: DialToken, val fallback: RelayEndpoint?)
+
 /** Renew once on an official refusal. A renewal can change the allowed nodes and their grants. */
 internal suspend fun RemoteChannel.RelayAccess.dial(
     id: String,
@@ -219,46 +221,45 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
     fun credential(refused: String?) = DialToken(clock, tokenTimeoutMs, waiting) {
         if (canUseOfficial && regions?.dialCurrent(generation) != false) token(refused) else null
     }
+    fun mainFallback(route: RelayEndpoint?) = DialToken(clock, tokenTimeoutMs, waiting) {
+        if (route != null && canUseOfficial && regions?.dialCurrent(generation) == true) regions.mainRelayFallback() else null
+    }
     var shared = credential(null)
     var refreshed = false
     var replanned = false
     var expiredResult: RelayDialResult = RelayDialResult.Unreachable
     while (true) {
         currentCoroutineContext().ensureActive()
-        val (endpoints, mode) = plan()
+        val (initial, mode) = plan()
+        var endpoints = initial
         val independent = !refreshed && endpoints.any { it.sendsToken } && canUseOfficial &&
             regions?.dialCurrent(generation) == true && regions.hasIndependentNodeToken()
-        val fallback = endpoints.firstOrNull { independent && it.sendsToken && it.origin == main }
+        var fallback = endpoints.firstOrNull { independent && it.sendsToken && it.origin == main }
         if (fallback != null && !replanned && endpoints.none { it.sendsToken && it.origin != main }) {
             // The vault can finish after the caller selected main but before it returned the plan.
             replanned = true
             continue
         }
-        if (independent) {
-            shared = DialToken(clock, tokenTimeoutMs, waiting) {
-                if (fallback != null && canUseOfficial && regions?.dialCurrent(generation) == true) {
-                    regions.mainRelayFallback()
-                } else null
-            }
-        }
+        if (independent) shared = mainFallback(fallback)
         val result = RelayDial.dial(
             relays = endpoints, id = id, shared = shared, timeoutMs = timeoutMs, fallback = fallback,
             staggerMs = autoStaggerMs, mode = mode, tierStaggerMs = tierStaggerMs,
             expiredResult = expiredResult, generation = generation,
+            onNodesReady = {
+                val routes = plan().first
+                if (!canUseOfficial || regions?.dialCurrent(generation) != true) null else {
+                    endpoints = routes
+                    fallback = routes.firstOrNull { it.sendsToken && it.origin == main }
+                    shared = mainFallback(fallback)
+                    NodePlan(routes, shared, fallback)
+                }
+            },
             allowAfterToken = { endpoint ->
                 allowAfterToken(endpoint) && regions?.availableAfterToken(endpoint, endpoints, comparing) != false
             },
             isCoolingDown = isCoolingDown, allowed = { canUseOfficial }, regions = regions, open = open,
             attempted = { origin, attempt -> attempted(origin, attempt, endpoints.any { it.origin == origin && it.sendsToken }) },
         )
-        // The original plan may have included only main. Keep this dial's budget and login.
-        if (shared.nodesReady && !replanned && result !is RelayDialResult.Joined &&
-            canUseOfficial && regions?.dialCurrent(generation) == true
-        ) {
-            replanned = true
-            shared = credential(null)
-            continue
-        }
         val refused = result is RelayDialResult.Forbidden ||
             (result is RelayDialResult.Refused && result.refusal == RelayRefusal.UNAUTHORIZED)
         val current = shared.refusedMainToken
@@ -301,7 +302,7 @@ object RelayDial {
             val sendsToken: Boolean = true,
             val tierIndex: Int = -1,
         ) : DialEvent()
-        data class Stagger(val marker: Int) : DialEvent()
+        data class Stagger(val marker: Int, val batch: DialToken) : DialEvent()
         data object NodesReady : DialEvent()
         data object Timeout : DialEvent()
     }
@@ -367,20 +368,26 @@ object RelayDial {
         expiredResult: RelayDialResult = RelayDialResult.Unreachable,
         generation: Long? = regions?.dialGeneration(),
         fallback: RelayEndpoint? = null,
+        onNodesReady: suspend () -> NodePlan? = { null },
         allowAfterToken: suspend (RelayEndpoint) -> Boolean = { true },
     ): RelayDialResult {
         if (shared.clock.remainingMs(timeoutMs) <= 0) return expiredResult
         if (relays.isEmpty()) return RelayDialResult.Unreachable
 
         // Keep the account credential out of the node race, including under a main-first policy.
-        val first = if (fallback == null) relays else relays - fallback
-        val ordered = if (fallback == null) relays else first + fallback
-        val priorityTiers: List<List<RelayEndpoint>>? = if (mode == RelayRoutingMode.PRIORITY) {
-            val tiers = buildPriorityTiers(first, isCoolingDown)
-            if (fallback == null) tiers else tiers + listOf(listOf(fallback))
-        } else {
-            null
+        var batch = shared
+        var mainLast = fallback
+        var ordered = relays
+        var priorityTiers: List<List<RelayEndpoint>>? = null
+        fun order(routes: List<RelayEndpoint>, last: RelayEndpoint?) {
+            val first = if (last == null) routes else routes - last
+            ordered = if (last == null) routes else first + last
+            if (mode == RelayRoutingMode.PRIORITY) {
+                val tiers = buildPriorityTiers(first, isCoolingDown)
+                priorityTiers = if (last == null) tiers else tiers + listOf(listOf(last))
+            }
         }
+        order(relays, fallback)
 
         var completedResult: RelayDialResult? = null
         try {
@@ -396,7 +403,9 @@ object RelayDial {
                 var nextTierIdx = 0
                 var frontierTierIdx = -1
                 var frontierRemaining = 0
-                var unsettled = if (priorityTiers != null) priorityTiers.sumOf { it.size } else relays.size
+                var unsettled = relays.size
+                val startedOwn = mutableSetOf<String>()
+                var pendingOwn = 0
                 val officialRefusals = ArrayList<RelayRefusal>()
                 val ownRefusals = ArrayList<RelayRefusal>()
                 var sawPinMismatch = false
@@ -439,9 +448,11 @@ object RelayDial {
 
                 fun launchAttempt(
                     endpoint: RelayEndpoint,
-                    tierIndex: Int = -1,
-                    mixed: Boolean = false,
-                    scheduled: Long = shared.clock.nowMs(),
+                    tierIndex: Int,
+                    mixed: Boolean,
+                    scheduled: Long,
+                    shared: DialToken = batch,
+                    fallback: RelayEndpoint? = mainLast,
                 ): Job = launch {
                     val relayOrigin = endpoint.origin
                     val attemptId = Any()
@@ -654,20 +665,29 @@ object RelayDial {
                 }
 
                 // Even if all nodes are silent, leave time for each remaining start and the main join.
-                fun stagger(startsLeft: Int, normal: Long): Long = if (fallback != null) {
+                fun stagger(startsLeft: Int, normal: Long): Long = if (mainLast != null) {
                     minOf(normal, shared.clock.remainingMs(timeoutMs) / (startsLeft + 1))
                 } else normal
+
+                fun start(endpoint: RelayEndpoint, tier: Int = -1, mixed: Boolean = false, scheduled: Long = shared.clock.nowMs()) {
+                    if (!endpoint.sendsToken) {
+                        startedOwn.add(endpoint.origin)
+                        pendingOwn++
+                    }
+                    jobs.add(launchAttempt(endpoint, tier, mixed, scheduled))
+                }
 
                 fun startNextAuto() {
                     if (nextIndex >= ordered.size) return
                     val endpoint = ordered[nextIndex++]
                     val startedCount = nextIndex
-                    jobs.add(launchAttempt(endpoint))
+                    start(endpoint)
                     if (nextIndex < ordered.size) {
                         val wait = stagger(ordered.size - nextIndex, staggerMs)
+                        val marker = DialEvent.Stagger(startedCount, batch)
                         jobs.add(launch {
                             delay(wait)
-                            events.trySend(DialEvent.Stagger(startedCount))
+                            events.trySend(marker)
                         })
                     }
                 }
@@ -682,13 +702,14 @@ object RelayDial {
                     val hasEarlyStart = tierEndpoints.any { !it.startsLate }
                     val scheduled = shared.clock.nowMs()
                     for (endpoint in tierEndpoints) {
-                        jobs.add(launchAttempt(endpoint, tierIndex = tierIdx, mixed = hasEarlyStart, scheduled = scheduled))
+                        start(endpoint, tierIdx, hasEarlyStart, scheduled)
                     }
                     if (nextTierIdx < tiers.size) {
                         val wait = stagger(tiers.size - nextTierIdx, tierStaggerMs)
+                        val marker = DialEvent.Stagger(tierIdx, batch)
                         jobs.add(launch {
                             delay(wait)
-                            events.trySend(DialEvent.Stagger(tierIdx))
+                            events.trySend(marker)
                         })
                     }
                 }
@@ -730,6 +751,7 @@ object RelayDial {
                             }
                             is DialEvent.Settled -> {
                                 unsettled -= 1
+                                if (!event.sendsToken) pendingOwn--
                                 if (event.refusal != null) {
                                     if (event.sendsToken) {
                                         officialRefusals.add(event.refusal)
@@ -754,6 +776,7 @@ object RelayDial {
                                 }
                             }
                             is DialEvent.Stagger -> {
+                                if (event.batch !== batch) continue
                                 if (priorityTiers != null) {
                                     if (event.marker == frontierTierIdx) {
                                         startNextTier()
@@ -762,7 +785,26 @@ object RelayDial {
                                     startNextAuto()
                                 }
                             }
-                            DialEvent.NodesReady -> chosen = RelayDialResult.Unreachable
+                            DialEvent.NodesReady -> {
+                                if (batch !== shared) continue
+                                // Every cloud attempt was waiting on the same lookup. Keep any
+                                // owner-hosted socket and replace only the pending candidates.
+                                val nextPlan = onNodesReady()
+                                if (nextPlan == null) {
+                                    chosen = verdict()
+                                    continue
+                                }
+                                batch = nextPlan.credential
+                                mainLast = nextPlan.fallback
+                                val pending = nextPlan.routes.filter { it.sendsToken || it.origin !in startedOwn }
+                                order(pending, mainLast)
+                                unsettled = pending.size + pendingOwn
+                                nextIndex = 0
+                                nextTierIdx = 0
+                                frontierTierIdx = -1
+                                if (unsettled == 0) chosen = verdict()
+                                else if (priorityTiers != null) startNextTier() else startNextAuto()
+                            }
                             DialEvent.Timeout -> {
                                 // Started relays that never answered still count as failed on round
                                 // timeout, so the next round moves past them instead of repeating them.

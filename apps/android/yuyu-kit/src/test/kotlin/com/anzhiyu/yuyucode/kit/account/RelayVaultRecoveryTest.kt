@@ -292,11 +292,17 @@ class RelayVaultRecoveryTest {
         firstDialWithNode(nodeFails = false, mode = RelayRoutingMode.AUTO, requireNodeGrant = true, duringPlan = true)
     }
 
+    @Test
+    fun nodeRecoveryLeavesAnOwnRelayThatIsAlreadyConnectingAlone() = runTest {
+        firstDialWithNode(nodeFails = false, mode = RelayRoutingMode.AUTO, withOwn = true)
+    }
+
     private suspend fun TestScope.firstDialWithNode(
         nodeFails: Boolean,
         mode: RelayRoutingMode,
         requireNodeGrant: Boolean = false,
         duringPlan: Boolean = false,
+        withOwn: Boolean = false,
     ) {
         val node = RelayToken.NodeToken(nodeToken("jp-1"), wall + hour, validUntilMs = wall + 2 * hour)
         seed(grant("old").copy(validUntilMs = wall + hour, nodeTokens = mapOf("jp-1" to node)))
@@ -336,10 +342,13 @@ class RelayVaultRecoveryTest {
             val opened = mutableListOf<String>()
             val plans = mutableListOf<List<String>>()
             val finishPlan = CompletableDeferred<Unit>()
+            val own = RelayEndpoint("https://own.example.com", sendsToken = false)
+            val ownUrl = Relay.socketUrl(own.origin, Relay.connectPath(host.id))
+            val ownMessages = mutableListOf<String>()
             val dial = async {
                 RemoteChannel.RelayAccess(main = main, regions = service, token = service::token, open = { url, _ ->
-                    opened.add(url)
-                    recordingSocket(sent) {
+                    if (url != ownUrl) opened.add(url)
+                    if (url == ownUrl) recordingSocket(ownMessages) { failNode.await() } else recordingSocket(sent) {
                         if (nodeFails && url != mainUrl) {
                             failNode.await()
                             throw IOException()
@@ -350,7 +359,7 @@ class RelayVaultRecoveryTest {
                     autoStaggerMs = 50, tierStaggerMs = 50,
                     plan = {
                         val region = if (requireNodeGrant) service.authorizedForDial(candidate) else candidate
-                        val relays = listOfNotNull(RelayEndpoint(main, tier = 0), region?.copy(tier = 1))
+                        val relays = listOfNotNull(own.takeIf { withOwn }, RelayEndpoint(main, tier = 0), region?.copy(tier = 1))
                         plans.add(relays.map { it.origin })
                         if (duringPlan) finishPlan.await()
                         relays to mode
@@ -358,10 +367,11 @@ class RelayVaultRecoveryTest {
                 )
             }
             // Every candidate in the initial plan has passed its stagger and joined the exchange.
-            advanceTimeBy(100)
+            advanceTimeBy(150)
             runCurrent()
             val initial = if (requireNodeGrant) listOf(main) else listOf(main, candidate.origin)
-            assertEquals(listOf(initial), plans)
+            assertEquals(listOf(if (withOwn) listOf(own.origin) + initial else initial), plans)
+            if (withOwn) assertEquals(listOf(Relay.connectMessage(null)), ownMessages)
             assertEquals(if (duringPlan) 0 else 1, exchanges)
             assertEquals(0, reads)
             assertTrue(opened.isEmpty())
@@ -386,6 +396,7 @@ class RelayVaultRecoveryTest {
             assertFalse(outcome.tokenTimedOut)
             val joined = outcome.result as RelayDialResult.Joined
             assertEquals(if (nodeFails) main else candidate.origin, joined.relay)
+            if (withOwn) assertEquals(listOf(Relay.connectMessage(null)), ownMessages)
             joined.socket.close()
             assertEquals(1, exchanges)
             assertFalse(exchange.isCompleted)
