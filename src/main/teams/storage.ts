@@ -186,6 +186,9 @@ export interface StoredTeamSecrets {
       full?: Record<string, Record<string, number>>
       split?: Record<string, { first: number; size: number }>
       limitedUntil?: number
+      retryAt?: number
+      retryHead?: string
+      delay?: number
       page?: { context: string; cursor: number; held: number[]; retryAt: number }
     }
   >

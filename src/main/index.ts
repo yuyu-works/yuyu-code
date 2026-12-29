@@ -715,6 +715,7 @@ async function start(): Promise<void> {
   })
   if (TEAM_INSTANCES) {
     teams = new TeamManager({
+      online: () => net.isOnline(),
       userDataPath,
       cipher: desktopCipher(safeStorage),
       ...teamConnections(instances),
@@ -1380,9 +1381,7 @@ async function start(): Promise<void> {
     }
     return { onBattery, lowPower: onBattery || thermalHigh }
   }
-  const broadcastPowerState = (): void => {
-    broadcast('power:changed', readPowerState())
-  }
+  const broadcastPowerState = (): void => broadcast('power:changed', readPowerState())
   const initialRemote = settings.get().remote
   const idleSleepBlocker = new IdleSleepBlocker({
     backend: createPowerSaveBackend({
@@ -4182,6 +4181,7 @@ async function start(): Promise<void> {
   })
   powerMonitor.on('suspend', () => {
     suspended = true
+    teams?.suspend()
     windowHangs.setSuspended(true)
     remoteDesktop.revokeComputerLive('locked')
     betaVerification.pause()
@@ -4199,9 +4199,7 @@ async function start(): Promise<void> {
     broadcastPowerState()
     if (process.platform === 'win32') agentHost.battery(false)
   })
-  powerMonitor.on('thermal-state-change', () => {
-    broadcastPowerState()
-  })
+  powerMonitor.on('thermal-state-change', broadcastPowerState)
   const resumeConnections = (jumpMs?: number): void => {
     remoteDesktop.resumePrivacy()
     betaVerification.resume()
@@ -4217,6 +4215,7 @@ async function start(): Promise<void> {
     remoteHost.resume()
     configSync?.resumed()
     externalBrowser.probeExtensionsOnResume()
+    teams?.resumed()
     teamTasks?.resumed()
   }
   clockJump = watchClockJump((jumpMs) => {

@@ -5,7 +5,7 @@ import { uuidToBytes } from '@shared/teams'
 import { readProjectKeys } from './envelope-pages'
 import { keyFailure, type TeamFailure } from './failures'
 import type { TeamHttpClient, TeamHttpError } from './http'
-import { backfillProjectKeys } from './project-backfill'
+import { backfillProjectKeys, type BackfillProject } from './project-backfill'
 import type { LocalTeam, TeamTransportContext } from './manager'
 
 interface Scope {
@@ -43,6 +43,8 @@ export async function retryParked(
   if (secrets.recoveryRekeys) return { ok: false, code: 'rekey_pending' }
   const roster = await http.listMembers(teamId)
   if (!roster.ok) return keyFailure(roster)
+  const scopes: BackfillProject[] = []
+  let current: Scope['team']
   for (const [projectId, entry] of ids) {
     if (localState.unconfirmedProjectLeaves?.includes(projectId)) continue
     if (locked(projectId) || localState.method4Confirmation)
@@ -72,22 +74,34 @@ export async function retryParked(
       await save()
       return keyFailure(missing[0]!)
     }
-    const failure = await backfillProjectKeys({
-      teamId,
-      team: team.state,
-      commits: team.verified,
-      sender: device.deviceId,
-      account: bytesToHex(uuidToBytes(ctx.accountId)),
-      members: roster.data.members,
-      http,
-      secrets,
-      scopes: [
-        { projectId, state: project.state, projectStates: project.statesBySeq, heldEpochs, keys },
-      ],
-      now,
-      save,
-      departing: true,
+    current = team
+    scopes.push({
+      projectId,
+      state: project.state,
+      projectStates: project.statesBySeq,
+      heldEpochs,
+      keys,
     })
-    if (failure) return failure
   }
+  if (!current) return
+  // One queue for the team. Each batch still rechecks both heads and the current grants.
+  let result = await backfillProjectKeys({
+    teamId,
+    team: current.state,
+    commits: current.verified,
+    sender: device.deviceId,
+    account: bytesToHex(uuidToBytes(ctx.accountId)),
+    members: roster.data.members,
+    http,
+    secrets,
+    scopes,
+    now,
+    save,
+    departing: true,
+  })
+  while (result.nextRound) {
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    result = await result.nextRound()
+  }
+  return result.failure
 }

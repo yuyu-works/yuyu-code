@@ -1925,6 +1925,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       wiped?: TeamManagerOptions['wiped']
       leftProject?: TeamManagerOptions['leftProject']
       holdProject?: TeamManagerOptions['holdProject']
+      online?: TeamManagerOptions['online']
       wait?: TeamManagerOptions['wait']
       replayBatch?: number
     },
@@ -1977,6 +1978,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       wiped: opts?.wiped,
       leftProject: opts?.leftProject,
       holdProject: opts?.holdProject,
+      online: opts?.online,
       wait: opts?.wait,
       replayBatch: opts?.replayBatch,
       log: { info: logged, warn: logged, error: logged },
@@ -6120,6 +6122,136 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       }
       return { owner, member, team, project, input, leftProject, wiped }
     }
+
+    it('discovers a new computer while idle and retries a lone upload failure after restart', async () => {
+      const {
+        owner,
+        member,
+        input: { teamId, projectId },
+      } = await setup()
+      owner.stop()
+      const next = makeManager(secondDevDir, memberId)
+      expect((await next.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+      await member.syncTeam(server.instanceId, teamId)
+      const requestId = member.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!.requestId
+      const path = new RegExp('/projects/' + projectId + '/envelopes$')
+      const writes = () => sent.filter((s) => path.test(s))
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      let peer = makeManager(ownerDir, ownerId)
+      const advance = async (ms: number) => {
+        vi.advanceTimersByTime(ms)
+        await peer.act(teamId, async () => ({ ok: true, data: undefined }))
+      }
+      try {
+        await peer.syncAllTeams()
+        sent.length = 0
+        await advance(599_999)
+        expect(sent).toEqual([])
+        await advance(46_000)
+        expect(sent).toEqual([
+          `GET /api/v1/teams/${teamId}/chain/from/${peer.snapshot().byTeamId[teamId]!.summary.chainSeq + 1}`,
+        ])
+        drop = { path, how: 'network' }
+        expect(
+          (
+            await member.approveDeviceRequest({
+              teamId,
+              requestId,
+              method: 'own-qr',
+              scannedQrPayload: codeOf(next, teamId)!,
+            })
+          ).ok,
+        ).toBe(true)
+        member.stop()
+        next.stop()
+        sent.length = 0
+        await advance(646_000)
+        expect(writes()).toHaveLength(1)
+        expect(summaryOf(peer, teamId)?.connection).toBe('online')
+        const pending = (await secretsOf(ownerDir, ownerId, teamId))!.projectBackfills![projectId]!
+        expect(pending.retryAt).toBeGreaterThan(Date.now())
+        peer.stop()
+        drop = null
+        peer = makeManager(ownerDir, ownerId)
+        await peer.syncAllTeams()
+        await advance(pending.retryAt! - Date.now() - 1)
+        expect(writes()).toHaveLength(1)
+        await advance(1)
+        expect(writes()).toHaveLength(2)
+        const done = (await secretsOf(ownerDir, ownerId, teamId))!.projectBackfills![projectId]!
+        expect(done.pending).toEqual({})
+        expect(done.retryAt).toBeUndefined()
+        await advance(646_000)
+        expect(writes()).toHaveLength(2)
+      } finally {
+        peer.stop()
+        vi.useRealTimers()
+      }
+    })
+
+    it('checks the team head on wake and never polls while suspended, offline or stopped', async () => {
+      const {
+        owner,
+        member,
+        input: { teamId },
+      } = await setup()
+      member.stop()
+      owner.stop()
+      let online = true
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      const reader = makeManager(ownerDir, ownerId, { online: () => online })
+      const drain = () => reader.act(teamId, async () => ({ ok: true, data: undefined }))
+      try {
+        await reader.syncAllTeams()
+        sent.length = 0
+        reader.suspend()
+        vi.advanceTimersByTime(700_000)
+        await drain()
+        expect(sent).toEqual([])
+        reader.resumed()
+        await drain()
+        expect(sent).toHaveLength(1)
+        expect(sent[0]).toContain('/chain/from/')
+        online = false
+        vi.advanceTimersByTime(700_000)
+        await drain()
+        expect(sent).toHaveLength(1)
+        await reader.syncAllTeams()
+        expect(sent).toHaveLength(1)
+        expect(summaryOf(reader, teamId)?.connection).toBe('offline')
+        online = true
+        await reader.syncAllTeams()
+        expect(summaryOf(reader, teamId)?.connection).toBe('online')
+        sent.length = 0
+        vi.advanceTimersByTime(646_000)
+        await drain()
+        expect(sent).toHaveLength(1)
+        reader.stop()
+        vi.advanceTimersByTime(700_000)
+        await drain()
+        expect(sent).toHaveLength(1)
+      } finally {
+        reader.stop()
+        vi.useRealTimers()
+      }
+    })
+
+    it('creates no background work for an account without teams', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+      const reader = makeManager(ownerDir, ownerId)
+      try {
+        await reader.syncAllTeams()
+        sent.length = 0
+        reader.suspend()
+        reader.resumed()
+        vi.advanceTimersByTime(3_600_000)
+        expect(vi.getTimerCount()).toBe(0)
+        expect(sent).toEqual([])
+      } finally {
+        reader.stop()
+        vi.useRealTimers()
+      }
+    })
 
     it.each(['leave', 'revoke'])(
       'rechecks parked envelopes before confirming %s',

@@ -133,7 +133,7 @@ import { canProtectSecrets } from '../secret-storage'
 import { reportAlarm, type RaisedAlarm } from './alarm'
 import {
   BACKFILL_BATCH_MAX,
-  backfillProjectKeys,
+  backfillBudget,
   buildBackfillEnvelopesForDevice,
 } from './project-backfill'
 import { openEnvelopes, readProjectKeys } from './envelope-pages'
@@ -166,6 +166,8 @@ import {
   whyLeft,
   type TeamFailure,
 } from './failures'
+import { BackfillWatch } from './backfill-watch'
+import { finishHandoffs } from './finish-handoffs'
 import { KeyChanges } from './key-changes'
 import { retryParked } from './departure-backfill'
 import { encodeEnvelopeJson, envelopeMapToWire, toSigningDevice } from './team-signing'
@@ -358,6 +360,7 @@ export interface TeamManagerOptions {
   log: TeamLogger
   /** Max auto-rekey jitter in ms (default 3000ms per protocol; set 0 in deterministic tests). */
   rekeyJitterMs?: number
+  online?: () => boolean
   now?: () => number
   /** Waits before another try. */
   wait?: (ms: number) => Promise<void>
@@ -605,7 +608,7 @@ interface Recheck {
 type Checking = ReadonlySet<TeamScopeLockState>
 
 /** What one pass over a team has read so far. */
-interface SyncPass {
+export interface SyncPass {
   ctx: TeamTransportContext
   http: TeamHttpClient
   teamId: string
@@ -875,12 +878,18 @@ export class TeamManager {
   private restoreRetryAt = new Map<string, number>()
   private retry: ReturnType<typeof setTimeout> | null = null
   private readonly now: () => number
+  private readonly handoffs: BackfillWatch
   private readonly changes: KeyChanges
 
   constructor(private readonly options: TeamManagerOptions) {
     this.departures = new DepartureCleanup(options)
     this.syncs = new TeamSyncs(() => options.listAccounts())
     this.now = options.now ?? Date.now
+    this.handoffs = new BackfillWatch(
+      options,
+      (id, run) => this.exclusive(id, run),
+      (instance, id) => this.syncTeam(instance, id),
+    )
     this.changes = new KeyChanges({
       now: this.now,
       jitter: options.rekeyJitterMs ?? 3_000,
@@ -1817,11 +1826,15 @@ export class TeamManager {
 
     // An unreachable server takes long to give up on, so what is saved shows before it is asked.
     const closed = account.access === 'closed'
+    const offline = !this.handoffs.online()
     for (const teamId of saved) {
-      if (this.details.has(teamId) && !closed) continue
-      await showSaved(teamId, account.access === 'signed-out' ? 'signed-out' : 'online')
+      if (this.details.has(teamId) && !closed && !offline) continue
+      await showSaved(
+        teamId,
+        account.access === 'signed-out' ? 'signed-out' : offline ? 'offline' : 'online',
+      )
     }
-    if (closed || !scope.current()) return
+    if (closed || offline || !scope.current()) return
     const ctx = await this.options.resolveTransport(instanceId)
     if (!scope.current() || (ctx && !sameAccount(ctx, account))) return
     const list =
@@ -1874,10 +1887,11 @@ export class TeamManager {
   ): Promise<TeamActionResult<TeamDetailSnapshot>> {
     this.teamInstances.set(teamId, account.instanceId)
     try {
-      let outcome = await this.syncPass(account, teamId, listed, recheck)
+      const budget = backfillBudget()
+      let outcome = await this.syncPass(account, teamId, listed, recheck, budget)
       // A commit made between two reads leaves one chain referring to more than was read.
       if (outcome.behind && currentSync())
-        outcome = await this.syncPass(account, teamId, listed, recheck)
+        outcome = await this.syncPass(account, teamId, listed, recheck, budget)
       if (!currentSync()) return { ok: false, code: 'unauthorized' }
       const { detail, failure } = outcome
       if (detail) this.show(detail)
@@ -1906,6 +1920,7 @@ export class TeamManager {
     teamId: string,
     listed: readonly WireTeamSummary[] | null | undefined,
     recheck: Recheck | undefined,
+    budget: { left: number },
   ): Promise<SyncOutcome> {
     const local = await this.readLocal(account, teamId, 'sync')
     if (!currentSync()) return {}
@@ -2071,7 +2086,7 @@ export class TeamManager {
     if (recheck?.accepted) goOnWith(recheck.accepted, local)
     const cutShort = pulled.ok && !ended
     const read = { ctx, http, teamId, local, replay, teams, recheck, checking, whole, cutShort }
-    return this.readTeam(read)
+    return this.readTeam({ ...read, budget })
   }
 
   /**
@@ -2296,6 +2311,7 @@ export class TeamManager {
 
   /** Reads what a checked chain leads to: keys, people, requests, projects and shared content. */
   private async readTeam(read: {
+    budget: { left: number }
     ctx: TeamTransportContext
     http: TeamHttpClient
     teamId: string
@@ -2674,98 +2690,18 @@ export class TeamManager {
       await this.saveSecrets(ctx, teamId, secrets)
     }
     await this.saveState(ctx, teamId, localState)
-    if (
-      meta &&
-      pass.whole &&
-      !cutShort &&
-      !restoring &&
-      !teamRekeys.length &&
-      !secrets?.recoveryRekeys &&
-      pass.tasks &&
-      pass.secrets?.device &&
-      !isLocked(localState) &&
-      !pass.checking.size
-    ) {
-      const account = bytesToHex(uuidToBytes(ctx.accountId))
-      // Ordinary members can help too, but a cached roster or an unread task list cannot authorize it.
-      if (
-        projectsRes.ok &&
-        membersRes.ok &&
-        rekeys.ok &&
-        !missing.some((e) => isSignInOver(e) || isShutOut(e))
-      ) {
-        await backfillProjectKeys({
-          // A limited final read must not sleep in front of the other projects.
-          http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
-          now: this.now,
-          teamId,
-          account,
-          sender: pass.secrets.device.deviceId,
-          team: replay.state,
-          commits: replay.verified,
-          members: membersRes.data.members,
-          secrets: pass.secrets,
-          scopes: pass.scopes.filter(
-            (s) =>
-              s.projectId &&
-              !s.state.recovering &&
-              !isLocked(localState, s.projectId) &&
-              !localState.unconfirmedProjectLeaves?.includes(s.projectId),
-          ),
-          save: () => this.saveSecrets(ctx, teamId, pass.secrets!),
-        })
-      }
-      if (pass.cutShort) return { detail: applyLocks(detail, localState), behind: pass.behind }
-      // A cached list can still be displayed when this pass could not verify it.
-      const ready = new Set(
-        pass.scopes
-          .filter(
-            (s) => s.listsVerified && !s.state.recovering && !isLocked(localState, s.projectId),
-          )
-          .map((s) => s.projectId),
-      )
-      const confirmed = projectsRes.ok && !pass.behind && ready.has(undefined)
-      const allVisible = confirmed && projects.every((p) => ready.has(p.projectId))
-      for (const phase of ['controls', 'resources'] as const) {
-        for (const scope of pass.scopes) {
-          const { state, projectId, wraps } = scope
-          if (isLocked(localState, projectId) || state.recovering || state.epoch <= 1) continue
-          if (projectId ? !lead(state, replay.state, account) : !isTeamManager(state, account))
-            continue
-          const active =
-            phase === 'resources' && (projectId ? confirmed && ready.has(projectId) : allVisible)
-              ? resources.filter(
-                  (r) =>
-                    r.projectId === (projectId ?? null) &&
-                    !r.withdrawn &&
-                    r.activeProjectIds?.some((id) =>
-                      projectId ? id === projectId : ready.has(id),
-                    ),
-                )
-              : []
-          if (phase === 'resources' && !active.length) continue
-          await wraps
-            .rewrapPublished({
-              http,
-              teamId,
-              projectId,
-              state,
-              team: replay.state,
-              device: pass.secrets.device,
-              keys: scope.keys,
-              teamStates: replay.statesBySeq,
-              projectStates: scope.projectStates,
-              phase,
-              active,
-              read: async (id, version) => {
-                await this.readResource({ ...pass, missing: [] }, scope, id, version)
-              },
-            })
-            .catch(() => {
-              // The next pass retries missing wraps independently of this successful sync.
-            })
-        }
-      }
+    if (meta && !cutShort) {
+      await finishHandoffs(pass, detail, {
+        watch: this.handoffs,
+        budget: read.budget,
+        now: this.now,
+        listed: projectsRes.ok,
+        members: membersRes.ok && rekeys.ok ? membersRes.data.members : undefined,
+        locked: (id) => isLocked(localState, id),
+        save: () => this.saveSecrets(ctx, teamId, pass.secrets!),
+        read: (scope, id, version) =>
+          this.readResource({ ...pass, missing: [] }, scope, id, version),
+      })
     }
     // This is evidence from the current response. Never put it in the offline cache.
     const visible = applyLocks(detail, localState)
@@ -2827,12 +2763,21 @@ export class TeamManager {
 
   private show(detail: TeamDetailSnapshot): void {
     if (!currentSync()) return
+    const { summary } = detail
+    if (
+      summary.myDeviceStatus !== 'approved' ||
+      summary.connection === 'signed-out' ||
+      summary.deviceNotAllowed ||
+      !detail.projects.length
+    )
+      this.handoffs.forget(summary.teamId)
     this.details.set(detail.summary.teamId, detail)
     if (needsRetry(detail.summary)) this.retryLater()
     this.emit()
   }
 
   private forgetTeam(teamId: string): void {
+    this.handoffs.forget(teamId)
     this.restoreRetryAt.delete(teamId)
     this.details.delete(teamId)
     this.passed.delete(teamId)
@@ -7302,7 +7247,16 @@ export class TeamManager {
     return { ok: true, data: undefined }
   }
 
+  suspend(): void {
+    this.handoffs.suspend()
+  }
+
+  resumed(): void {
+    this.handoffs.resumed()
+  }
+
   stop(): void {
+    this.handoffs.stop()
     if (this.retry) clearTimeout(this.retry)
     this.retry = null
     for (const draft of this.recoveryDrafts.values()) {
