@@ -10,6 +10,7 @@ public final class VoiceDraftRecording {
     case newSession(UUID)
   }
 
+  private var partial = ""
   private let target: Target
   private let current: @MainActor () -> Target?
   private var keep: (@MainActor (String) -> Void)?
@@ -23,13 +24,21 @@ public final class VoiceDraftRecording {
 
   public var isCurrent: Bool { keep != nil && current() == target }
 
+  /// A recognizer can clear the preview just before reporting an error or an empty final packet.
+  public func recognized(_ text: String) {
+    guard keep != nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    partial = text
+  }
+
   /// Consume before calling the editor. Saving a draft can itself change the visible chat.
   public func finish(_ text: String, using action: (@MainActor (String) -> Void)? = nil) {
     guard let keep else { return }
-    self.keep = nil
+    let fallback = partial
+    cancel()
     let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !words.isEmpty else { return }
-    if let action, current() == target {
+    if words.isEmpty {
+      if !fallback.isEmpty { keep(fallback.trimmingCharacters(in: .whitespacesAndNewlines)) }
+    } else if let action, current() == target {
       action(words)
     } else {
       keep(words)
@@ -42,6 +51,7 @@ public final class VoiceDraftRecording {
   }
 
   public func cancel() {
+    partial = ""
     keep = nil
   }
 }

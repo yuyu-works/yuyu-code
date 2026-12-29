@@ -82,6 +82,53 @@ struct VoiceDraftRecordingTests {
     #expect(result?.caretUTF16Offset == 7)
   }
 
+  @Test func interruptedFinalizationKeepsVisibleWordsOnceWithoutSending() {
+    let editor = Editor(.bot(main))
+    let recording = editor.record()
+    recording.recognized("before the call")
+    recording.recognized("")
+    recording.interrupt("")
+    recording.interrupt("timeout")
+    recording.finish("late completion", using: editor.send)
+    #expect(editor.drafts == [.bot(main): ["before the call"]])
+    #expect(editor.sent.isEmpty)
+  }
+
+  @Test func emptyFinalResponseCannotSendPartialWords() {
+    let editor = Editor(.bot(main))
+    let recording = editor.record()
+    recording.recognized("first")
+    recording.recognized("last visible words")
+    recording.finish("  ", using: editor.send)
+    #expect(editor.drafts == [.bot(main): ["last visible words"]])
+    #expect(editor.sent.isEmpty)
+  }
+
+  @Test func finalResponseReplacesPartialWordsAndHonorsTheButtonOnlyOnce() {
+    let editor = Editor(.bot(main))
+    let recording = editor.record()
+    recording.recognized("partial")
+    recording.finish("final", using: editor.send)
+    recording.interrupt("late error")
+    let automatic = editor.record()
+    automatic.recognized("draft partial")
+    automatic.finish("draft final")
+    automatic.interrupt("late timeout")
+    #expect(editor.sent == ["final"])
+    #expect(editor.drafts == [.bot(main): ["draft final"]])
+  }
+
+  @Test func explicitCancelClearsTheBackupEvenWhileFinishing() {
+    let editor = Editor(.bot(main))
+    let recording = editor.record()
+    recording.recognized("discard")
+    recording.cancel()
+    recording.interrupt("")
+    recording.finish("late result", using: editor.send)
+    #expect(editor.sent.isEmpty)
+    #expect(editor.drafts.isEmpty)
+  }
+
   @MainActor
   private final class Editor {
     var target: VoiceDraftRecording.Target

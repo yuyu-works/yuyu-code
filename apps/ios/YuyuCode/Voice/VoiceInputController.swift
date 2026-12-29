@@ -69,7 +69,9 @@ enum VoiceActiveBackend: Equatable {
 final class VoiceInputController {
   private(set) var phase: VoiceInputPhase = .idle
   private(set) var backend: VoiceActiveBackend = .onDeviceSystem
-  private(set) var transcript = ""
+  private(set) var transcript = "" {
+    didSet { recording?.recognized(transcript) }
+  }
   private(set) var elapsedSeconds = 0
   private(set) var levels: [CGFloat] = Array(repeating: 0.12, count: VoiceInputController.barCount)
   private(set) var statusNote: LocalizedStringResource?
@@ -86,7 +88,7 @@ final class VoiceInputController {
   static let barCount = 22
   static let maxDurationSeconds = VoiceInputPreferences.maxRecordingDurationSeconds
 
-  @ObservationIgnored var onAutoFinish: ((String) -> Void)?
+  @ObservationIgnored var onAutoFinish: (@MainActor (String) -> Void)?
   @ObservationIgnored var isCoveredByModal: (() -> Bool)?
   @ObservationIgnored weak var account: AccountModel?
   @ObservationIgnored private var owner: PairingAccount?
@@ -280,7 +282,8 @@ final class VoiceInputController {
   }
 
   private func fail(_ issue: VoiceInputIssue) {
-    cancel()
+    // Network, timeout and system errors all retire the attempt without invoking Send.
+    leavePage()
     phase = .error(issue)
   }
 
