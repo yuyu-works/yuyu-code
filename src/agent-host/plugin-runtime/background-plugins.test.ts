@@ -1,5 +1,8 @@
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
+import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PluginBackgroundDecl } from '@shared/plugin-background'
+import { tempFolder } from '../testing/temp'
 import { BackgroundPlugins, type BackgroundPlugin } from './background-plugins'
 import { PluginStorage } from './storage'
 
@@ -31,6 +34,7 @@ function computer(declared: PluginBackgroundDecl | null) {
         disk.set(id, JSON.parse(JSON.stringify(kept)))
         return Promise.resolve()
       },
+      moveAside: async (id) => void disk.delete(id),
       forget: () => {},
       state: () => state,
       wake: (_id, wake) => {
@@ -226,52 +230,83 @@ describe('a plugin that runs with Kettu', () => {
 })
 
 describe('recovering background schedules', () => {
-  function start(order: string[], read: (id: string) => Promise<unknown>) {
+  function start(order: string[], read: (id: string) => Promise<unknown>, store?: PluginStorage) {
     const writes: string[] = []
     const wakes: string[] = []
+    const moveAside = vi.fn(async (id: string) => store?.moveAside(id))
     const plugins = new BackgroundPlugins({
       plugins: () => order.map((id) => ({ id, on: true, declared: every15 })),
       read,
-      write: async (id) => void writes.push(id),
-      forget: () => {},
+      write: async (id, value) => {
+        writes.push(id)
+        await store?.set(id, 'background', value)
+      },
+      moveAside,
+      forget: (id) => store?.forget(id),
       state: () => 'idle',
       wake: async (id) => void wakes.push(id),
       changed: () => {},
       log: () => {},
     })
-    return { plugins, writes, wakes }
+    return { plugins, writes, wakes, moveAside }
   }
 
-  for (const order of [
-    ['bad', 'good'],
-    ['good', 'bad'],
-  ]) {
-    it(`keeps waking the healthy plugin when restoring ${order.join(' then ')}`, async () => {
-      const store = new PluginStorage(
-        (id) => id,
-        () => {},
-        'background.json',
-        async (file) => (file.startsWith('bad') ? '{broken' : '{}'),
-      )
-      const read = vi.fn((id: string) => store.get(id, 'background'))
-      const { plugins, writes, wakes } = start(order, read)
-      await plugins.begin()
-      await pass(30 * MINUTE)
-      expect(wakes).toEqual(['good', 'good'])
-      expect(writes).not.toContain('bad')
-      expect(read).toHaveBeenCalledTimes(2)
-      plugins.dispose()
-    })
-  }
-
-  it('does not replace malformed stored schedules with the manifest defaults', async () => {
-    const { plugins, writes, wakes } = start(['broken', 'good'], async (id) =>
-      id === 'broken' ? { schedules: 'damaged' } : null,
-    )
+  it.each([
+    ['{broken', ['bad', 'good']],
+    ['[]', ['good', 'bad']],
+    ['{"background":{"schedules":"damaged"}}', ['bad', 'good']],
+    ['{"background":{"cancelled":{}}}', ['good', 'bad']],
+  ] as const)('keeps the damaged file and resumes both schedules for %s', async (text, order) => {
+    const root = await tempFolder('yuyu-background-')
+    const folder = (id: string) => path.join(root, id)
+    for (const id of order) await mkdir(folder(id))
+    const file = path.join(folder('bad'), 'background.json')
+    await writeFile(file, text)
+    const reboot = () => {
+      const store = new PluginStorage(folder, () => {}, 'background.json')
+      return start([...order], (id) => store.get(id, 'background'), store)
+    }
+    const { plugins, wakes } = reboot()
     await plugins.begin()
-    await pass(30 * MINUTE)
-    expect(writes).not.toContain('broken')
-    expect(wakes).toEqual(['good', 'good'])
+    const backups = async () =>
+      (await readdir(folder('bad'))).filter((name) => name.startsWith('background.json.corrupt-'))
+    const saved = await backups()
+    expect(saved).toHaveLength(1)
+    expect(await readFile(path.join(folder('bad'), saved[0]!), 'utf8')).toBe(text)
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({
+      background: { schedules: { default: { every: 15 * MINUTE, own: false } } },
+    })
+    await pass(15 * MINUTE)
+    await plugins.list('good')
+    expect(wakes).toEqual(order)
+    plugins.dispose()
+    const next = reboot()
+    await next.plugins.begin()
+    expect(next.writes).toEqual([])
+    expect(await backups()).toEqual(saved)
+    next.plugins.dispose()
+  })
+
+  it.each(['EBUSY', 'EACCES'])('retries only the unreadable plugin after %s', async (code) => {
+    const original = '{"background":{"cancelled":["default"]}}'
+    const readText = vi.fn<(file: string) => Promise<string>>().mockResolvedValue('{}')
+    readText.mockRejectedValueOnce(Object.assign(new Error('busy'), { code }))
+    const store = new PluginStorage(
+      (id) => id,
+      () => {},
+      'background.json',
+      readText,
+    )
+    const read = vi.fn((id: string) => store.get(id, 'background'))
+    const { plugins, wakes, writes, moveAside } = start(['busy', 'good'], read)
+    await plugins.begin()
+    expect(writes).toEqual(['good'])
+    readText.mockResolvedValue(original)
+    await pass(16 * MINUTE)
+    expect(read.mock.calls.flat()).toEqual(['busy', 'good', 'busy'])
+    expect(moveAside).not.toHaveBeenCalled()
+    expect(writes).not.toContain('busy')
+    expect(wakes).toEqual(['good'])
     plugins.dispose()
   })
 
