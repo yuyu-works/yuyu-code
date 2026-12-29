@@ -420,7 +420,9 @@ function targetModeOptionOf(
     return targetConfig.find((o) => o.id === knownId && o.type === 'select') ?? null
   }
   if (preferredId !== undefined) {
-    const exact = targetConfig.find((o) => o.id === preferredId && o.type === 'select')
+    const exact = targetConfig.find(
+      (o) => o.id === preferredId && o.type === 'select' && o.category === 'mode',
+    )
     if (exact) return exact
   }
   const modes = targetConfig.filter((o) => o.category === 'mode' && o.type === 'select')

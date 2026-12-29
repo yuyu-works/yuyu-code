@@ -1766,7 +1766,11 @@ export class TaskEngine implements TaskSessionHooks {
     const ignorePlanLimits = params.ignorePlanLimits === true
 
     // Capture explicit permission intent from the caller's original params before any agent switch.
-    const rawModeKey = modeOptionIdFor(params.agentId)
+    // A Kimi adapter can expose an unrelated "mode" alongside its native permission select.
+    const rawModeKey =
+      harnessOf(params.agentId) === 'kimi' && typeof params.options[SYNTHETIC_MODE_ID] === 'string'
+        ? SYNTHETIC_MODE_ID
+        : modeOptionIdFor(params.agentId)
     const rawUnrankedModeKey =
       rawModeKey === null && typeof params.options.mode === 'string' ? 'mode' : null
     const explicitModeValue =

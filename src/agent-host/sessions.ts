@@ -1126,6 +1126,7 @@ import {
   resetFirstStart,
   finishFirstStart,
   verifyNativeStartMode,
+  nativeModeOption,
   pendingStartPermission,
   savedConfigMode,
   restoredOptions,
@@ -22028,6 +22029,19 @@ export class SessionManager {
     const parent = this.live.get(parentId)?.record ?? this.records.get(parentId)
     if (!parent) return {}
     const parentConfig = await this.toolConfig(parent)
+    // A closed Kimi session may have only a saved value. Recheck it against
+    // the child's actual select once session/new has supplied its choices.
+    if (
+      harnessOf(parent.agentId) === 'kimi' &&
+      harnessOf(targetAgentId) === 'kimi' &&
+      !effectiveModeOf(parent.agentId, parentConfig)
+    ) {
+      const saved = this.storedModeOf(parent)
+      if (saved === undefined) return {}
+      if (!targetConfig) return { mode: saved }
+      const option = nativeModeOption(targetConfig)
+      return option && isValueOf(option, saved) ? { [option.id]: saved } : {}
+    }
     const resolved = resolveInheritedParentMode({
       parentAgentId: parent.agentId,
       parentConfig,
@@ -44663,15 +44677,7 @@ export class SessionManager {
   private taskPermissionFromRecord(record: SessionRecord): TaskPermissionPolicy | null {
     const saved = record.config
     if (!saved) return null
-    const knownId = modeOptionIdFor(record.agentId)
-    const cachedModeId =
-      knownId === null
-        ? this.deps.options?.get(record.agentId)?.config.find((o) => o.category === 'mode')?.id
-        : null
-    const rawMode =
-      (knownId !== null && typeof saved[knownId] === 'string' ? saved[knownId] : undefined) ??
-      (typeof saved[SYNTHETIC_MODE_ID] === 'string' ? saved[SYNTHETIC_MODE_ID] : undefined) ??
-      (cachedModeId && typeof saved[cachedModeId] === 'string' ? saved[cachedModeId] : undefined)
+    const rawMode = this.storedModeOf(record)
     if (rawMode === undefined) return null
     const harness = harnessOf(record.agentId)
     const planning =
