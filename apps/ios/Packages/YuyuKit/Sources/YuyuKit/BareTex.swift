@@ -72,6 +72,10 @@ public enum BareTex {
     "array", "subarray", "CD",
   ]
 
+  private static let nonAmpersandEnvironments: Set<String> = [
+    "equation", "equation*", "subarray",
+  ]
+
   private static let envWithExtraArg: Set<String> = [
     "array", "alignedat", "alignat", "alignat*", "subarray",
   ]
@@ -324,6 +328,7 @@ public enum BareTex {
         || (cp >= 0x3400 && cp <= 0x4DBF)
         || (cp >= 0xF900 && cp <= 0xFAFF)
         || (cp >= 0x20000 && cp <= 0x2FA1F)
+        || (cp >= 0x30000 && cp <= 0x3347F)
         || (cp >= 0x3040 && cp <= 0x309F)
         || (cp >= 0x30A0 && cp <= 0x30FF)
         || (cp >= 0x31F0 && cp <= 0x31FF)
@@ -333,12 +338,14 @@ public enum BareTex {
         || (cp >= 0x2018 && cp <= 0x201F)
         || cp == 0x3001
         || cp == 0x3002
+        || cp == 0x3005
+        || cp == 0x3007
         || (cp >= 0x3008 && cp <= 0x3011)
         || (cp >= 0x3014 && cp <= 0x301B)
         || (cp >= 0xFF01 && cp <= 0xFF0F)
         || (cp >= 0xFF1A && cp <= 0xFF20)
         || (cp >= 0xFF3B && cp <= 0xFF40)
-        || (cp >= 0xFF5B && cp <= 0xFF65)
+        || (cp >= 0xFF5B && cp <= 0xFF9F)
       {
         return true
       }
@@ -354,7 +361,7 @@ public enum BareTex {
         i += 2
         continue
       }
-      if ch == "#" { return true }
+      if ch == "#" || ch == "&" { return true }
       i += 1
     }
     return false
@@ -534,6 +541,32 @@ public enum BareTex {
     return matched > 0 ? .matched : .none
   }
 
+  private struct EnvFrame {
+    let allowsAmp: Bool
+    let braceDepth: Int
+    let leftRightDepth: Int
+  }
+
+  private struct ScriptFrame {
+    var hasSup: Bool = false
+    var hasSub: Bool = false
+    var pendingScriptArgs: Int = 0
+    let isScriptGroup: Bool
+  }
+
+  private static func resetScript(_ frame: inout ScriptFrame) {
+    frame.hasSup = false
+    frame.hasSub = false
+  }
+
+  private static func finishAtom(_ frame: inout ScriptFrame) {
+    if frame.pendingScriptArgs > 0 {
+      frame.pendingScriptArgs -= 1
+    } else {
+      resetScript(&frame)
+    }
+  }
+
   /// Synchronous structural validator for bare display TeX when KaTeX is not run inline:
   /// checks brace balance, `\left`/`\right` balance, environment matching, required argument
   /// counts on structural commands, and rejects unknown LaTeX commands.
@@ -545,25 +578,71 @@ public enum BareTex {
     let scalars = Array(trimmed.unicodeScalars)
     var braceDepth = 0
     var leftRightBraceDepths: [Int] = []
+    var envStack: [EnvFrame] = []
+    var scriptStack: [ScriptFrame] = [ScriptFrame(isScriptGroup: false)]
     var i = 0
     while i < scalars.count {
       let ch = scalars[i]
+      let topIdx = scriptStack.count - 1
+      if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
+        i += 1
+        continue
+      }
       if ch == "{" {
+        let isScriptGroup = scriptStack[topIdx].pendingScriptArgs > 0
+        finishAtom(&scriptStack[topIdx])
+        scriptStack.append(ScriptFrame(isScriptGroup: isScriptGroup))
         braceDepth += 1
         i += 1
         continue
       }
       if ch == "}" {
+        if scriptStack[topIdx].pendingScriptArgs > 0 { return false }
         if leftRightBraceDepths.last == braceDepth { return false }
         braceDepth -= 1
         if braceDepth < 0 { return false }
+        let popped = scriptStack.removeLast()
+        if !popped.isScriptGroup && !scriptStack.isEmpty {
+          resetScript(&scriptStack[scriptStack.count - 1])
+        }
         i += 1
         continue
       }
       if ch == "#" { return false }
+      if ch == "&" {
+        if scriptStack[topIdx].pendingScriptArgs > 0 { return false }
+        guard let envTop = envStack.last,
+          envTop.allowsAmp,
+          envTop.braceDepth == braceDepth,
+          envTop.leftRightDepth == leftRightBraceDepths.count
+        else { return false }
+        resetScript(&scriptStack[topIdx])
+        i += 1
+        continue
+      }
+      if ch == "^" || ch == "_" {
+        if scriptStack[topIdx].pendingScriptArgs > 0 { return false }
+        if ch == "^" {
+          if scriptStack[topIdx].hasSup { return false }
+          scriptStack[topIdx].hasSup = true
+        } else {
+          if scriptStack[topIdx].hasSub { return false }
+          scriptStack[topIdx].hasSub = true
+        }
+        scriptStack[topIdx].pendingScriptArgs = 1
+        i += 1
+        continue
+      }
+      if ch == "'" {
+        if scriptStack[topIdx].pendingScriptArgs > 0 || scriptStack[topIdx].hasSup { return false }
+        i += 1
+        continue
+      }
       if ch == "\\" {
         guard i + 1 < scalars.count else { return false }
         if !isAsciiLetter(scalars[i + 1]) {
+          if scriptStack[topIdx].pendingScriptArgs > 0 && scalars[i + 1] == "\\" { return false }
+          finishAtom(&scriptStack[topIdx])
           i += 2
           continue
         }
@@ -571,24 +650,34 @@ public enum BareTex {
         while j < scalars.count && isAsciiLetter(scalars[j]) { j += 1 }
         let cmd = String(String.UnicodeScalarView(scalars[(i + 1)..<j]))
         if disallowedLatexCommands.contains(cmd) || !knownKatexCommands.contains(cmd) { return false }
+        let wasScriptArg = scriptStack[topIdx].pendingScriptArgs > 0
         i = j
 
+        if cmd == "limits" || cmd == "nolimits" {
+          if wasScriptArg { return false }
+          continue
+        }
         if cmd == "left" {
+          if wasScriptArg { return false }
           let delimEnd = readDelimiterEnd(scalars, start: i)
           if delimEnd == -1 { return false }
           leftRightBraceDepths.append(braceDepth)
+          resetScript(&scriptStack[topIdx])
           i = delimEnd
           continue
         }
         if cmd == "right" {
+          if wasScriptArg { return false }
           let delimEnd = readDelimiterEnd(scalars, start: i)
           if delimEnd == -1 { return false }
           guard leftRightBraceDepths.last == braceDepth else { return false }
           leftRightBraceDepths.removeLast()
+          resetScript(&scriptStack[topIdx])
           i = delimEnd
           continue
         }
         if cmd == "begin" || cmd == "end" {
+          if wasScriptArg { return false }
           while i < scalars.count && (scalars[i] == " " || scalars[i] == "\t") { i += 1 }
           let closeEnv = skipBalancedBraces(scalars, start: i)
           if closeEnv == -1 { return false }
@@ -596,12 +685,26 @@ public enum BareTex {
             .trimmingCharacters(in: .whitespacesAndNewlines)
           if !mathEnvironments.contains(envName) { return false }
           i = closeEnv
-          if cmd == "begin" && envWithExtraArg.contains(envName) {
-            while i < scalars.count && (scalars[i] == " " || scalars[i] == "\t") { i += 1 }
-            let closeExtra = skipBalancedBraces(scalars, start: i)
-            if closeExtra == -1 { return false }
-            i = closeExtra
+          if cmd == "begin" {
+            if envWithExtraArg.contains(envName) {
+              while i < scalars.count && (scalars[i] == " " || scalars[i] == "\t") { i += 1 }
+              let closeExtra = skipBalancedBraces(scalars, start: i)
+              if closeExtra == -1 { return false }
+              i = closeExtra
+            }
+            envStack.append(
+              EnvFrame(
+                allowsAmp: !nonAmpersandEnvironments.contains(envName),
+                braceDepth: braceDepth,
+                leftRightDepth: leftRightBraceDepths.count
+              ))
+          } else {
+            guard let envTop = envStack.popLast(),
+              envTop.braceDepth == braceDepth,
+              envTop.leftRightDepth == leftRightBraceDepths.count
+            else { return false }
           }
+          resetScript(&scriptStack[topIdx])
           continue
         }
         if plainTextArgCommands.contains(cmd) {
@@ -613,12 +716,14 @@ public enum BareTex {
             if closeArg == -1 { return false }
             if hasUnescapedHash(scalars, start: scan + 1, end: closeArg - 1) { return false }
             i = closeArg
+            finishAtom(&scriptStack[topIdx])
             continue
           }
           if scan >= scalars.count || scalars[scan] == "#" { return false }
           let argEnd = readTexArgEnd(scalars, start: scan)
           if argEnd == -1 { return false }
           i = argEnd
+          finishAtom(&scriptStack[topIdx])
           continue
         }
         if cmd == "color" {
@@ -627,6 +732,7 @@ public enum BareTex {
           let colorEnd = skipBalancedBraces(scalars, start: scan)
           if colorEnd == -1 { return false }
           i = colorEnd
+          finishAtom(&scriptStack[topIdx])
           continue
         }
         if cmd == "textcolor" {
@@ -643,6 +749,7 @@ public enum BareTex {
           }
           if skipBalancedBraces(scalars, start: bodyStart) == -1 { return false }
           i = bodyStart
+          if !wasScriptArg { resetScript(&scriptStack[topIdx]) }
           continue
         }
         if twoArgCommands.contains(cmd) {
@@ -654,6 +761,12 @@ public enum BareTex {
           let firstEnd = readTexArgEnd(scalars, start: scan)
           if firstEnd == -1 { return false }
           if readTexArgEnd(scalars, start: firstEnd) == -1 { return false }
+          if wasScriptArg {
+            if cmd == "stackrel" { i = scan }
+            scriptStack[topIdx].pendingScriptArgs += 1
+          } else {
+            resetScript(&scriptStack[topIdx])
+          }
           continue
         }
         if oneArgCommands.contains(cmd) {
@@ -664,14 +777,24 @@ public enum BareTex {
             if scan == -1 { return false }
           }
           if readTexArgEnd(scalars, start: scan) == -1 { return false }
+          if wasScriptArg {
+            if cmd == "sqrt" { i = scan }
+          } else {
+            resetScript(&scriptStack[topIdx])
+          }
           continue
         }
+        finishAtom(&scriptStack[topIdx])
         continue
       }
+      finishAtom(&scriptStack[topIdx])
       i += 1
     }
 
-    return braceDepth == 0 && leftRightBraceDepths.isEmpty
+    return braceDepth == 0
+      && leftRightBraceDepths.isEmpty
+      && envStack.isEmpty
+      && scriptStack[0].pendingScriptArgs == 0
   }
 
   /// Returns whether a standalone Markdown paragraph satisfies high-confidence multi-signal
