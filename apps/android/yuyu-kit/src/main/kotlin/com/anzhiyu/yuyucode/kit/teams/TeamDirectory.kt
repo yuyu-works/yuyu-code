@@ -1076,10 +1076,11 @@ class TeamDirectory internal constructor(
             stuck(if (isAwaited) TeamTrouble.RESTORING else TeamTrouble.NOT_ALLOWED)
         }
         if (row.isRestoring) stuck(TeamTrouble.RESTORING)
-        readTeam(session, row.isRestoring, depth)
+        val read = readTeam(session, row.isRestoring, depth)
         when {
             session.trouble != null -> stuck(TeamTrouble.STORAGE)
-            session.saved.view.isRestoring -> stuck(TeamTrouble.RESTORING)
+            // A short chain keeps the restore window, but signing still reports the incomplete read.
+            session.saved.view.isRestoring && (read != true || !session.isBehind) -> stuck(TeamTrouble.RESTORING)
             session.saved.stops.any { it.project == null } -> stuck(TeamTrouble.STOPPED)
             session.saved.view.ending != null || session.device == null -> stuck(TeamTrouble.NOT_ALLOWED)
             // What the server lacks may be the very thing that somebody did meanwhile.
