@@ -26,6 +26,7 @@ import { samePath } from '../paths'
 import {
   deliveryActionText,
   deliveryAfterAction,
+  deliveryChangesTarget,
   deliveryCleaned,
   DeliveryGoesOnError,
   deliveryMerged,
@@ -339,7 +340,17 @@ export class DeliveryActions {
       if (choosing && !botDeliveryCanAct(delivery)) {
         throw new HostError('conflict', 'This change already has a way to be delivered.')
       }
-      if (action === 'merge' && request.worktree && request.sessionId) {
+      const fallbackBase = normalizeWorktreeBaseBranch(request.worktreeBase ?? request.baseBranch)
+      const effectiveBase = normalizeWorktreeBaseBranch(delivery.base) ?? fallbackBase
+      const baseAwareDelivery =
+        effectiveBase !== delivery.base ? { ...delivery, base: effectiveBase } : delivery
+      // The cleanup probe also accepts a merge into the last reported target.
+      if (
+        action === 'merge' &&
+        request.worktree &&
+        request.sessionId &&
+        !deliveryChangesTarget(baseAwareDelivery)
+      ) {
         const held = this.workSessionCleanupHold(request)
         const precheck: 'removed' | 'merged_kept' | 'kept' | 'gone' =
           held !== null
@@ -365,10 +376,6 @@ export class DeliveryActions {
           return this.host.requests.get(request.id) ?? request
         }
       }
-      const fallbackBase = normalizeWorktreeBaseBranch(request.worktreeBase ?? request.baseBranch)
-      const effectiveBase = normalizeWorktreeBaseBranch(delivery.base) ?? fallbackBase
-      const baseAwareDelivery =
-        effectiveBase !== delivery.base ? { ...delivery, base: effectiveBase } : delivery
       const next = deliveryAfterAction(baseAwareDelivery, action)
       const text = deliveryActionText(action, next, note)
       request.delivery = next
