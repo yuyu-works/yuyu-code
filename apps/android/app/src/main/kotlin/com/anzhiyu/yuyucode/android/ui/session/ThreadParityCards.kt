@@ -226,10 +226,7 @@ internal fun YuyuDividerRow(
     }
 }
 
-/**
- * Quiet left-aligned event line for non-divider `FromYuyuEvent` items (e.g., `work_asks`,
- * `resumed` with `cut`/`background`/`released`, `decision_answer`, `decision_undo`, `inbox_answer`).
- */
+/** Formats display-only action text for `WorkAsks`, replacing built-in server and tool names with the app's own name. */
 internal fun formatWorkAsksAction(event: FromYuyuEvent.WorkAsks): String {
     val label = event.label.takeIf { it.isNotBlank() }
     return when (event.ask) {
@@ -249,6 +246,10 @@ internal fun formatWorkAsksAction(event: FromYuyuEvent.WorkAsks): String {
     }
 }
 
+/**
+ * Quiet left-aligned event line for non-divider `FromYuyuEvent` items (e.g., `work_asks`,
+ * `resumed` with `cut`/`background`/`released`, `decision_answer`, `decision_undo`, `inbox_answer`).
+ */
 @Composable
 internal fun YuyuEventLine(
     entry: UserEntry,
