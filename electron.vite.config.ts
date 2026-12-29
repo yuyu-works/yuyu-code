@@ -233,8 +233,9 @@ export default defineConfig({
                 priority: 39,
               },
               {
+                // The tray uses the motion preference, but only windows drawing SurfaceLight need motion/react.
                 name: 'control-shared',
-                test: /[\\/]src[\\/](?:renderer[\\/]src[\\/](?:components[\\/](?:control[\\/](?:surface-light|control-pointer|motion|overlay-runtime)\.tsx?|affect[\\/]agent-cursors\.tsx))|shared[\\/](?:control|computer-use)\.ts)$/,
+                test: /[\\/]src[\\/](?:renderer[\\/]src[\\/](?:components[\\/](?:control[\\/](?:control-pointer|motion|overlay-runtime)\.tsx?|affect[\\/]agent-cursors\.tsx))|shared[\\/](?:control|computer-use)\.ts)$/,
                 priority: 38,
               },
               {
