@@ -641,26 +641,26 @@ describe('the tokens the remote host holds', () => {
     await t.token.ready()
     t.token.unauthorized('relay-1')
     await t.token.ready()
-    t.current.mockResolvedValueOnce({ token: 'short', expiresAt: Date.now() + 150_000 })
+    t.current.mockResolvedValueOnce({ token: 'short', expiresAt: Date.now() + 105_000 })
     t.token.unauthorized('relay-2')
     await vi.advanceTimersByTimeAsync(60_000)
-    // Access is due in 90 seconds, before the 120-second refusal cooldown.
+    // Access is due in 45 seconds, before the 60-second refusal cooldown.
     t.token.unauthorized('relay-3')
     if (when === 'wake') t.token.resume(true)
-    else await vi.advanceTimersByTimeAsync(90_000)
+    else await vi.advanceTimersByTimeAsync(45_000)
     await t.token.ready()
     expect(t.sent.at(-1)?.[1]).toBe('relay-4')
     t.token.stop()
   })
 
-  it('caps consecutive 4401 waits at two minutes without capping 429 waits there', async () => {
+  it('keeps consecutive 4401 waits at one minute while 429 waits increase', async () => {
     const t = tokens({ relayTokens: true })
     await t.token.ready()
     t.token.unauthorized('relay-1')
     await t.token.ready()
-    for (const [i, delay] of [60_000, 120_000, 120_000].entries()) {
+    for (let i = 0; i < 3; i++) {
       t.token.unauthorized(`relay-${i + 2}`)
-      await vi.advanceTimersByTimeAsync(delay - 1)
+      await vi.advanceTimersByTimeAsync(59_999)
       expect(t.exchange).toHaveBeenCalledTimes(i + 2)
       await vi.advanceTimersByTimeAsync(1)
       expect(t.exchange).toHaveBeenCalledTimes(i + 3)
@@ -746,7 +746,7 @@ describe('the tokens the remote host holds', () => {
     t.token.stop()
   })
 
-  it('applies escalating cooldowns on consecutive 4401 refusals', async () => {
+  it('keeps the same cooldown after a third consecutive 4401 refusal', async () => {
     const t = tokens({ relayTokens: true })
     await t.token.ready()
 
@@ -755,18 +755,18 @@ describe('the tokens the remote host holds', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(t.exchange).toHaveBeenCalledTimes(2)
 
-    // 2nd refusal: waits 60s (1x).
+    // The second refusal waits a minute.
     t.token.unauthorized('relay-2')
     await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS - 1)
     expect(t.exchange).toHaveBeenCalledTimes(2)
     await vi.advanceTimersByTimeAsync(1)
     expect(t.exchange).toHaveBeenCalledTimes(3)
 
-    // 3rd consecutive refusal: escalates to 120s (2x).
+    // The third waits exactly as long as the second.
     t.token.unauthorized('relay-3')
-    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS)
+    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS - 1)
     expect(t.exchange).toHaveBeenCalledTimes(3)
-    await vi.advanceTimersByTimeAsync(UNAUTHORIZED_COOLDOWN_MS)
+    await vi.advanceTimersByTimeAsync(1)
     expect(t.exchange).toHaveBeenCalledTimes(4)
     t.token.stop()
   })

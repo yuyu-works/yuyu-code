@@ -153,8 +153,6 @@ export class RelayToken {
   private scheduledRefused: string | undefined = undefined
   /** Monotonic time of the last refresh triggered by a relay 4401 refusal or missing node. */
   private lastUnauthorizedAt = -Infinity
-  /** Consecutive 4401 refusals without a clean renewal in between, for escalating cooldowns. */
-  private unauthorizedStreak = 0
   private lastReconnectAt = -Infinity
   private pendingReconnect = false
   /** A clock correction must neither skip nor extend a server-requested wait. */
@@ -188,7 +186,6 @@ export class RelayToken {
       this.lastUnauthorizedAt = -Infinity
       this.lastReconnectAt = -Infinity
       this.pendingReconnect = false
-      this.unauthorizedStreak = 0
       this.rateLimitedUntil = 0
       this.rateLimitStreak = 0
       this.send(null, null)
@@ -263,11 +260,9 @@ export class RelayToken {
     const now = performance.now()
     if (now < this.rateLimitedUntil) return this.retryRefusalAt(this.rateLimitedUntil, refused)
     const elapsed = now - this.lastUnauthorizedAt
-    if (elapsed >= MAX_BACKOFF_MS) this.unauthorizedStreak = 0
-    // yuyu: 0.2.17 waited 60 seconds. Double once to keep recovery within two minutes.
-    const cooldown = UNAUTHORIZED_COOLDOWN_MS * (this.unauthorizedStreak > 1 ? 2 : 1)
-    if (elapsed >= 0 && elapsed < cooldown) {
-      return this.retryRefusalAt(this.lastUnauthorizedAt + cooldown, refused)
+    // yuyu: keep 0.2.17's fixed 60-second wait for refusals, independent of server rate limits.
+    if (elapsed >= 0 && elapsed < UNAUTHORIZED_COOLDOWN_MS) {
+      return this.retryRefusalAt(this.lastUnauthorizedAt + UNAUTHORIZED_COOLDOWN_MS, refused)
     }
     this.lastUnauthorizedAt = now
     void this.read(refused)
@@ -297,10 +292,7 @@ export class RelayToken {
 
   private read(refused?: string, renew = false): Promise<void> {
     this.clear()
-    if (refused !== undefined) {
-      this.lastUnauthorizedAt = performance.now()
-      this.unauthorizedStreak++
-    }
+    if (refused !== undefined) this.lastUnauthorizedAt = performance.now()
     // A refusal can arrive during either the access read or the relay exchange.
     const rejected = (token: string) => token === refused || token === this.pendingRefused
     const refusedAccess =
@@ -338,7 +330,6 @@ export class RelayToken {
             }
             this.rateLimitStreak = 0
             this.rateLimitedUntil = 0
-            if (refused === undefined) this.unauthorizedStreak = 0
           } catch (error) {
             if (epoch !== this.epoch) return
             failed = true
