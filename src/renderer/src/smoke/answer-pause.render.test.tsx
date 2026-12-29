@@ -104,6 +104,11 @@ const elsewhere = (...left: string[]) => act(() => waitFor(...left))
 const later = (ms: number) => {
   skipped += ms
 }
+// Time spent loading the other window's answer notice is unrelated to the simulated keypresses.
+const controlClock = () => {
+  const start = performance.now()
+  vi.mocked(performance.now).mockImplementation(() => start + skipped)
+}
 const asked = () => answers.map((answer) => answer.requestId.split(':')[1])
 const click = (control: HTMLElement) => {
   fireEvent.pointerDown(control)
@@ -389,6 +394,7 @@ describe('The session', () => {
 
   it('protects the next card even when the thread had an empty frame', async () => {
     await open()
+    controlClock()
     elsewhere()
     await settle()
     later(80)
@@ -406,6 +412,7 @@ describe('The session', () => {
     'protects the next card until the host accepts our answer (accepted=%s)',
     async (accepted) => {
       await open()
+      controlClock()
       const receipt = Promise.withResolvers<void>()
       firstReceipt = receipt.promise
       press('Enter')
@@ -437,6 +444,7 @@ describe('The session', () => {
 
   it('keeps a newer pause when a previous answer succeeds late', async () => {
     await open()
+    controlClock()
     const receipt = Promise.withResolvers<void>()
     firstReceipt = receipt.promise
     press('Enter')
