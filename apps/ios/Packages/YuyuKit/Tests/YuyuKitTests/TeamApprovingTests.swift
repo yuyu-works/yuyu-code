@@ -508,6 +508,10 @@ struct TeamApprovingTests {
       await #expect(throws: obstacle) { try await sync.approve(device, by: code, in: world.id) }
     }
     let length = setting.length
+    let chain = "\(world.id)/chain/from/\(world.chain().commits.count)"
+    world.change { $0.once[chain] = .refusal(409, "restore_replay_mode") }
+    await approve(.restoring)
+    #expect(setting.asked("/approve") == 0)
     world.change { $0.isRestoring = true }
     await approve(.restoring)
     // A server that went back to a time before the team says the same, and is told of nothing that is signed.

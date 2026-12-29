@@ -362,6 +362,7 @@ struct TeamSyncTests {
     let waiting = try await phone.look(sync)
     #expect(waiting.isRestoring && waiting.ending == nil && waiting.pause == nil && waiting.reach == .current)
     #expect(waiting.projects == before.projects && phone.box.items == kept)
+    #expect(world.now.asked.filter { $0 == "POST " }.count == 2)
     // It takes changes again before it has this team's record back, and does not say so then.
     world.change { $0.isRestoring = false }
     world.pass(6 * 86_400)
@@ -389,21 +390,52 @@ struct TeamSyncTests {
     #expect(try phone.keys == nil)
   }
 
-  @Test func oneTeamThatIsStillBeingRestoredIsEnough() async throws {
-    let setting = Setting()
-    let (world, tang) = (setting.world, setting.tang)
-    let phone = try TestPhone(world, tang)
+  @Test func aRestoreCanBeTheFirstAnswerAboutATeam() async throws {
+    let world = TeamWorld()
+    let phone = try TestPhone(world, world.join("唐棠"), isApproved: false)
     let sync = phone.start()
-    _ = try await phone.look(sync)
-    let kept = phone.box.items
-    let other: JSONValue = [
-      "id": "5a3c0000-0000-4000-8000-0000000000ff", "name": "会员组", "role": "member", "restoreReplayMode": true,
-    ]
-    world.change { ($0.standing[tang.id], $0.instead["teams"]) = (nil, .json(200, ["teams": [other]])) }
-    await sync.refresh(open: nil)
-    let team = await sync.load().first { $0.id == world.id }
-    #expect(team?.isRestoring == true && team?.ending == nil)
-    #expect(kept.allSatisfy { phone.box.items[$0.key] == $0.value })
+    #expect(await sync.load().isEmpty)
+    world.change { $0.once["chain/from/0"] = .refusal(409, "restore_replay_mode") }
+    let waiting = try await phone.look(sync)
+    #expect(waiting.isRestoring && waiting.reach == .current && waiting.ending == nil && waiting.pause == nil)
+    #expect(waiting.name == world.now.name && waiting.readAt == nil && !world.now.asked.contains("POST "))
+    #expect(await phone.start().load() == [waiting])
+    let back = try await phone.look(sync)
+    #expect(!back.isRestoring && back.reach == .current && back.ending == nil)
+  }
+
+  @Test(arguments: [(409, "team_conflict"), (503, "restore_replay_mode")])
+  func onlyARestoreRefusalMeansToWait(_ status: Int, _ code: String) async throws {
+    let world = TeamWorld()
+    let phone = try TestPhone(world, world.owner)
+    world.change { $0.once["chain/from/0"] = .refusal(status, code) }
+    let team = try await phone.look(phone.start())
+    #expect(!team.isRestoring && team.reach == .unreached && team.ending == nil)
+  }
+
+  @Test func oneTeamsRestoreDoesNotHideAnotherTeamsRemoval() async throws {
+    let setting = Setting()
+    let (active, restoring) = (setting.world, TeamWorld("会员组", number: 3))
+    let phone = try TestPhone(active, setting.tang)
+    let sync = phone.start(Self.server(active, restoring, for: setting.tang))
+    restoring.change {
+      $0.isRestoring = true
+      $0.instead["chain/from/0"] = .refusal(409, "restore_replay_mode")
+    }
+    let request = active.ask(TeamSuite.generateDevice(), of: setting.tang)
+    let team = try await phone.look(sync)
+    #expect(!team.isRestoring && team.reach == .current && team.projects.map(\.id) == [setting.project])
+    let device = try #require(team.waiting.first)
+    try await sync.decline(device, in: active.id)
+    #expect(active.request(request).status == "declined")
+
+    active.change { $0.standing[setting.tang.id] = nil }
+    await sync.refresh()
+    let teams = await sync.load()
+    let waiting = try #require(teams.first { $0.id == restoring.id })
+    #expect(waiting.isRestoring && waiting.ending == nil && waiting.reach == .current)
+    #expect(teams.first { $0.id == active.id }?.ending?.why == .removed)
+    #expect(try phone.keys == nil)
   }
 
   @Test(arguments: [(UInt64(1), TeamEnding.Why.removed), (2, .suspended), (3, .suspended)])
@@ -1112,7 +1144,7 @@ struct TeamSyncTests {
     first.change { $0.olderReceiptKeys = keys }
     let fetch: AccountService.Fetch = { request in
       let path = request.url!.path()
-      guard path.hasSuffix("/teams") else {
+      guard request.httpMethod == "GET", path.hasSuffix("/teams") else {
         return try await (path.contains(second.id) ? second : first).fetch(request)
       }
       let lists = [try await first.fetch(request), try await second.fetch(request)]
