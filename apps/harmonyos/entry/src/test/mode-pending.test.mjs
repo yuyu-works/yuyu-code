@@ -1049,6 +1049,22 @@ test('a new escalation while verifying cannot take the original answer', async (
   assert.deepEqual([...app.calls, ...app.sent], []);
 });
 
+test('the fallback button opens the escalation chat even when the work session omits its job id', () => {
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', kit);
+  const page = Object.create(SessionDetailPage.struct.prototype);
+  const app = escalatedApproval(false);
+  const opened = [];
+  delete app.store.sessions[0].bot.requestId;
+  app.store.markBotWorkDirectRestricted(app.id);
+  app.store.activeSummary = app.store.sessions[0];
+  app.store.bots = [{ id: 'agent', hostId: 'home', mainSessionId: 'main', chats: [
+    { id: 'main', kind: 'main', sessionId: 'main' }, { id: 'job-chat', kind: 'chat', sessionId: 'review' },
+  ] }];
+  Object.assign(page, { store: app.store, sessionId: app.id, onOpenBotChat: (...args) => opened.push(args) });
+  page.openBotWorkFallbackChat();
+  assert.deepEqual(opened, [['home', 'agent', 'job-chat']]);
+});
+
 test('the full request in an unread Bot chat names the recipient of a link, form or question', async () => {
   const decoded = (sessionId, row) => {
     const wire = new LiveSessions('h1', 'Mac');
@@ -1058,11 +1074,11 @@ test('the full request in an unread Bot chat names the recipient of a link, form
   };
   for (const [extra, send] of [
     [{ elicitation: { kind: 'url', server: 'app', message: 'Continue', url: 'https://example.test/go' } },
-      app => app.answer('once')],
+      (app, check) => app.store.resolveLink(app.id, 'p', 'once', 'https://example.test/go', check)],
     [{ elicitation: { kind: 'form', server: 'app', message: 'Review', fields: [] } },
-      app => app.store.submitElicitationForm(app.id, 'p', {})],
+      (app, check) => app.store.submitElicitationForm(app.id, 'p', {}, check)],
     [{ questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }] },
-      app => app.store.submitQuestion(app.id, 'p', [{ question: 0, choices: [0] }])],
+      (app, check) => app.store.submitQuestion(app.id, 'p', [{ question: 0, choices: [0] }], check)],
   ]) {
     const app = escalatedApproval();
     const permission = { requestId: 'p', options: [{ id: 'once', name: 'Allow once', kind: 'allow_once' }], ...extra };
@@ -1074,7 +1090,11 @@ test('the full request in an unread Bot chat names the recipient of a link, form
     app.store.pendingAsksBySession['home/review'] = {
       requests: kit.waitingOpenRequests(decoded('review', card).entries),
     };
-    assert.deepEqual(await send(app), {});
+    const checked = [];
+    await assert.rejects(send(app, () => { throw new kit.AnswerNotShown(''); }), kit.AnswerNotShown);
+    assert.deepEqual(app.sent, []);
+    assert.deepEqual(await send(app, id => checked.push(id)), {});
+    assert.deepEqual(checked, ['p']);
     assert.deepEqual(app.sent.map(p => [p.sessionId, p.requestId]), [['review', 'home-p']]);
   }
 });
@@ -1126,10 +1146,21 @@ test('an ambiguous, mismatched or settled job never redirects a permission, ques
     patch(app.store, app.job);
     app.store.bots = [{ id: 'agent', hostId: 'home', mainSessionId: 'wrong-chat' }];
     assert.ok((await app.answer('once')).failure);
+    assert.equal(app.store.isBotWorkDirectRestricted(app.id), true);
     assert.ok((await app.store.submitQuestion(app.id, 'q', [])).failure);
     assert.ok((await app.store.submitElicitationForm(app.id, 'form', {})).failure);
     assert.deepEqual([...app.sent, ...app.calls], []);
   }
+});
+
+test('the chat withdrawing its forwarded card cannot settle the request in the work session', async () => {
+  const app = escalatedApproval(false);
+  app.store.clients.get('home').call = async () => {
+    throw Object.assign(new Error('Request unavailable'), { code: 'not_found' });
+  };
+  const outcome = await app.store.resolvePermissionOutcome(app.id, 'p', 'once');
+  assert.equal(outcome.status, 'failed');
+  assert.equal(app.store.isBotWorkDirectRestricted(app.id), true);
 });
 
 test('a queued Bot answer cannot follow a replacement job into the same escalation chat', async () => {

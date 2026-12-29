@@ -1,3 +1,4 @@
+import type { LinkApproval } from '../components/ElicitationCards';
 import { text } from '@kit.ArkGraphics2D';
 import { transcriptHit } from '../components/TranscriptSearch';
 import type { TranscriptHit } from '../components/TranscriptSearch';
@@ -69,6 +70,7 @@ import {
   effectiveSessionPinScope,
   extractMediaReferencesFromMarkdown,
   filterSessionDockRequests,
+  findBotWorkRequest,
   findInLoadedEntries,
   goneWorktreeHidesComposer,
   parseGitHubReference,
@@ -2491,18 +2493,12 @@ export struct SessionDetailPage {
     const bot = this.store.botById(homeHostId, botRef.botId);
     let chatId = 'main';
     if (bot !== undefined) {
-      if (botRef.requestId !== undefined && botRef.requestId.length > 0) {
-        const req = this.store.requestsForBot(homeHostId, bot.id)
-          .find((r): boolean => r.id === botRef.requestId);
-        const sourceSid = req?.escalatedSessionId ?? req?.source.sessionId;
-        if (sourceSid !== undefined && sourceSid.length > 0) {
-          const matched = botChatForSessionId(bot, sourceSid);
-          if (matched !== undefined && !matched.archived) chatId = matched.id;
-        }
-      }
-      if (chatId === 'main') {
-        chatId = defaultBotChat(bot)?.id ?? 'main';
-      }
+      const jobs = this.store.requestsForBot(homeHostId, bot.id);
+      const req = this.store.isBotWorkDirectRestricted(this.sessionId)
+        ? findBotWorkRequest(jobs, rawSessionIdOf(this.sessionId), botRef.requestId, this.resolvedHostId())
+        : jobs.find(job => job.id === botRef.requestId);
+      const matched = botChatForSessionId(bot, req?.escalatedSessionId ?? req?.source.sessionId);
+      chatId = matched && !matched.archived ? matched.id : defaultBotChat(bot)?.id ?? 'main';
     }
     this.onOpenBotChat(homeHostId, botRef.botId, chatId);
   }
@@ -3265,10 +3261,17 @@ export struct SessionDetailPage {
                       this.store.activeHost?.connection !== 'offline',
                     isDark: this.isDark,
                     highlightedEntryId: this.flashEntryId,
-                    onResolvePermission: async (requestId: string, optionId: string, note?: string, accepted?: () => void): Promise<void> => {
-                      const result = await this.store.resolvePermission(this.sessionId, requestId, optionId, note,
+                    onResolvePermission: async (requestId: string, optionId: string, note?: string): Promise<void> => {
+                      await this.store.resolvePermission(this.sessionId, requestId, optionId, note,
                         this.threadAnswerCheck(row.entries[0].id));
-                      if (!result.gone && !result.failure) accepted?.();
+                    },
+                    linkApproval: (): LinkApproval => {
+                      const sessionId = this.sessionId;
+                      const entryId = row.entries[0].id;
+                      return { store: this.store, sessionId, check: this.threadAnswerCheck(entryId),
+                        current: (): boolean => !this.closed && this.hostForeground && !this.cardsWait &&
+                          this.sessionId === sessionId && this.store.readySession === sessionId &&
+                          this.store.activeThread.sessionId === sessionId && row.entries[0].id === entryId };
                     },
                     onSubmitQuestion: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
                       await this.store.submitQuestion(this.sessionId, requestId, answers,

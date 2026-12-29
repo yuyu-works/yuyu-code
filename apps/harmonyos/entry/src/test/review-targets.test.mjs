@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
 import { evaluateAnswerOutcome } from '../main/ets/state/RequestAnswerFeedback.ts';
+import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
+import { applyAgentInboxEvent, removeAgentInboxHost } from '../../../yuyu_kit/src/main/ets/index.ts';
 import { openApp } from './app-store.mjs';
 
 function component(file, names, deps = {}) {
@@ -36,22 +38,22 @@ test('swarm approval targets use both session and entry, including session-only 
 
 for (const accepted of [false, true]) {
   test('elicitation card waits for an accepted choice, accepted=' + accepted, async () => {
-    const card = component('components/ElicitationCards', ['openUrlAndAllow']);
+    const card = component('components/ElicitationCards', ['openUrlAndAllow'], { evaluateAnswerOutcome });
     const opened = [];
-    let sending;
     const receipt = Promise.withResolvers();
     Object.assign(card, {
       request: { requestId: 'one', elicitation: { url: 'https://example.org/' } },
       online: true, isBusy: () => false, allowOption: () => ({ optionId: 'yes' }),
-      pending: { run: (_, send) => { sending = send(); } },
+      pending: new PendingActionTracker(() => {}), hostForeground: true,
       openExternalUrl: url => opened.push(url),
-      onRespondOption: async (id, option, onAccepted) => {
+      linkApproval: () => ({ current: () => true, store: { resolveLink: async (_, id, option) => {
         assert.equal(id, 'one');
+        assert.equal(option, 'yes');
         await receipt.promise;
-        if (accepted) onAccepted();
-      },
+        return accepted ? {} : { gone: true };
+      } } }),
     });
-    card.openUrlAndAllow();
+    const sending = card.openUrlAndAllow();
     assert.deepEqual(opened, []);
     receipt.resolve();
     await sending;
@@ -59,26 +61,34 @@ for (const accepted of [false, true]) {
   });
 }
 
-for (const outcome of [{}, { gone: true }, { failure: 'offline' }]) {
-  test('dock opens a reviewed page for an accepted choice ' + JSON.stringify(outcome), async () => {
+for (const change of ['accepted', 'gone', 'failed', 'background', 'request', 'url', 'timeout']) {
+  test('dock rechecks the link after an answer: ' + change, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     const opened = [];
-    const dock = component('components/RequestDock', ['runAction'], {
+    const dock = component('components/RequestDock', ['runAction', 'runTracked'], {
       OPEN_TARGET: 'target', permissionAllows: () => true, evaluateAnswerOutcome,
-      openGuardedExternalLink: (_, url) => opened.push(url),
+      showAppToast() {}, AnswerNotShown: Error, openGuardedExternalLink: (_, url) => opened.push(url),
     });
     const receipt = Promise.withResolvers();
+    const permission = { requestId: 'p', options: [{ optionId: 'yes' }], elicitation: { url: 'https://example.org/' } };
+    const req = { id: 'item', kind: 'mcp_ask', entry: { permission } };
     Object.assign(dock, {
-      lang: 'en', online: true, isRefusal: () => false, allowStep: () => 'now',
-      runTracked: (_, id, send) => send(), confirmShown() {}, permissionCheck() {},
-      getUIContext: () => ({ getHostContext: () => ({}) }),
-      store: { resolvePermission: () => receipt.promise },
+      lang: 'en', online: true, hostForeground: true, isRefusal: () => false, allowStep: () => 'now',
+      current: () => req, shownKey: () => 'same', pendingGroup: () => 'choice', confirmShown() {}, permissionCheck() {},
+      pendingActions: new PendingActionTracker(() => {}), acceptAnswerOutcome: result => !result.failure,
+      onAnswered() {}, handleAnswerThrown: () => false, getUIContext: () => ({ getHostContext: () => ({}) }),
+      store: { resolveLink: () => receipt.promise },
     });
-    const permission = { options: [{ optionId: 'yes' }], elicitation: { url: 'https://example.org/' } };
-    const answer = dock.runAction({ kind: 'mcp_ask', entry: { permission } }, 'yes');
+    const answer = dock.runAction(req, 'yes');
     assert.deepEqual(opened, []);
-    receipt.resolve(outcome);
+    if (change === 'background') dock.hostForeground = false;
+    if (change === 'request') permission.requestId = 'other';
+    if (change === 'url') permission.elicitation.url += 'other';
+    if (change === 'timeout') t.mock.timers.tick(15001);
+    receipt.resolve(change === 'gone' ? { gone: true } : change === 'failed' ? { failure: 'offline' } : {});
     await answer;
-    assert.deepEqual(opened, outcome.gone || outcome.failure ? [] : ['https://example.org/']);
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, change === 'accepted' ? ['https://example.org/'] : []);
   });
 }
 
@@ -127,9 +137,6 @@ test('inbox notes follow their message across decline, failure and late receipts
   assert.equal(show('h1'), '');
   assert.equal(show('h2'), 'another');
 });
-
-import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
-import { applyAgentInboxEvent, removeAgentInboxHost } from '../../../yuyu_kit/src/main/ets/index.ts';
 
 for (const success of [true, false]) {
   for (const change of ['removed', 'account', 'connection', 'pairing', 'newer item', 'same']) {
@@ -182,8 +189,7 @@ for (const change of ['timeout', 'background', 'request', 'url', 'closed']) {
       request: { requestId: 'p', elicitation: { url: 'https://example.org/' } },
       online: true, hostForeground: true, pending, isBusy: () => pending.isGroupPending('elicitation'),
       allowOption: () => ({ optionId: 'yes' }), openExternalUrl: url => opened.push(url),
-      onRespondOption: async (id, option, accept) => { await receipt.promise; accept?.(); },
-      onAllowLink: () => receipt.promise,
+      linkApproval: () => ({ current: () => true, store: { resolveLink: () => receipt.promise } }),
     });
     card.openUrlAndAllow();
     if (change === 'timeout') {

@@ -252,6 +252,7 @@ export struct RequestDock {
   /** How these requests came to stand here; read once, when the dock comes up. */
   arrival: DockEntry = 'asked';
   private lastRequestId: string = '';
+  private linkRevision: number = 0;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
@@ -393,17 +394,33 @@ export struct RequestDock {
     send: () => Promise<AnswerOutcome | undefined>): Promise<void> {
     if (this.closed || !this.online || this.answersWait || !this.hostForeground || this.current()?.id !== reqId) return;
     const key = this.shownKey();
+    const shown = this.current();
+    const permission = shown?.kind === 'mcp_ask' ? shown.entry?.permission : undefined;
+    const option = permission?.options.find(o => o.optionId === actionId);
+    const url = option && permissionAllows(option.kind) ? permission?.elicitation?.url : undefined;
+    const requestId = permission?.requestId;
+    const revision = this.linkRevision;
     this.dockError = '';
     let outcome: AnswerOutcome | undefined = undefined;
     const result = await this.pendingActions.run(
       `${this.pendingGroup(reqId)}:${actionId}`,
       async (): Promise<void> => { outcome = await send(); },
-      { groupKey: this.pendingGroup(reqId) },
+      { groupKey: this.pendingGroup(reqId), timeoutMs: url ? 15000 : undefined },
     );
     // A late answer must never dismiss another request or overwrite its draft.
     if (this.closed || key !== this.shownKey()) return;
     if (result.status === 'completed') {
       if (outcome === undefined || !this.acceptAnswerOutcome(outcome)) return;
+      if (url && evaluateAnswerOutcome(outcome, this.lang).kind === 'accepted') {
+        const live = this.current()?.entry?.permission;
+        if (!this.hostForeground || !this.online || this.answersWait || revision !== this.linkRevision ||
+          live?.requestId !== requestId || live?.elicitation?.url !== url) return;
+        try {
+          this.check?.(live.requestId);
+          const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+          openGuardedExternalLink(ctx, url, this.lang, { appLinkingOnly: false });
+        } catch { return; }
+      }
     } else {
       const err = result.error;
       if (err === undefined || err instanceof AnswerNotShown) return;
@@ -428,6 +445,7 @@ export struct RequestDock {
   }
 
   onForegroundChanged(): void {
+    this.linkRevision++;
     this.pause.setActive(this.hostForeground);
   }
 
@@ -449,6 +467,7 @@ export struct RequestDock {
       this.comparison = undefined;
     }
     if (this.requests.length === 0) {
+      this.linkRevision++;
       this.activeIndex = 0;
       this.lastRequestId = '';
       this.extAnswerStates = {};
@@ -484,6 +503,7 @@ export struct RequestDock {
     const req = this.current();
     const answerId = requestAnswerId(req);
     if (req === undefined || answerId === this.lastRequestId) return;
+    this.linkRevision++;
     this.lastRequestId = answerId;
     if (chosen) {
       this.secondTap.choose(answerId);
@@ -1306,13 +1326,9 @@ export struct RequestDock {
           if (perm !== undefined) {
             const opt = perm.options.find((o: PermissionOption): boolean => o.optionId === actionId);
             const url = opt !== undefined && permissionAllows(opt.kind) ? perm.elicitation?.url : undefined;
-            outcome = await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.permissionCheck());
-            if (url && evaluateAnswerOutcome(outcome, this.lang).kind === 'accepted') {
-              try {
-                const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                openGuardedExternalLink(ctx, url, this.lang, { appLinkingOnly: false });
-              } catch { /* ignore */ }
-            }
+            outcome = url
+              ? await this.store.resolveLink(this.sessionId, perm.requestId, actionId, url, this.permissionCheck())
+              : await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.permissionCheck());
           }
           break;
         }

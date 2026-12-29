@@ -10,6 +10,7 @@
 //   `bindSheet` (`OverviewContextSheet`)
 // - Sticky bottom unified action dock + Undo toast
 
+import type { LinkApproval } from '../components/ElicitationCards';
 import {
   AnswerNotShown,
   AnswerPause,
@@ -1752,7 +1753,18 @@ export struct OverviewDetailPage {
             this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, requestId, original);
             return true;
           }),
-        onRespondOption: (requestId: string, optionId: string, accepted?: () => void): Promise<void> =>
+        linkApproval: (): LinkApproval => {
+          const original = this.store.pendingAsksBySession[need.sessionId!];
+          return { store: this.store, sessionId: need.sessionId!, check: this.checkFor(item),
+            current: (): boolean => !this.closed && this.hostForeground && !this.answersWait && !this.submitting &&
+              this.desk.maySend(item, this.drawn.id, req.entry!.permission!.requestId) &&
+              this.store.isCurrentOverviewResolution(item),
+            finish: (): void => {
+              this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, req.entry!.permission!.requestId, original);
+              if (!this.queueItems().some(row => row.key === item.key)) this.advanceAfterResolve(item.key);
+            } };
+        },
+        onRespondOption: (requestId: string, optionId: string): Promise<void> =>
           this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
             const original = this.store.pendingAsksBySession[need.sessionId!];
             const result = await this.store.resolvePermissionOutcome(need.sessionId!, requestId, optionId, undefined, check);
@@ -1761,7 +1773,6 @@ export struct OverviewDetailPage {
               return false;
             }
             this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, requestId, original);
-            if (result.status === 'answered') accepted?.();
             return result.status === 'answered' || result.status === 'already_answered';
           }),
       });

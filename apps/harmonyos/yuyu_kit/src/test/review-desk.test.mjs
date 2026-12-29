@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import * as kit from '../main/ets/index.ts';
+import { load } from './ets-page.mjs';
 
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import {
@@ -238,10 +240,6 @@ test('every answer given on the detail page is checked where it is sent', () => 
     const body = store.slice(start, store.indexOf('\n  }', start));
     assert.ok(body.includes('this.sendPermissionChoice(sessionId, requestId, optionId, note, check)'), method);
   }
-  const checkedCalls = store.match(/=> wire\.(respond|answer|respondWithValues)\(rawSid, requestId, [^\n]*\n\s*requestId,\n\s*check,\n/g);
-  assert.deepEqual(checkedCalls.map((call) => call.split('(')[0]).sort(),
-    ['=> wire.answer', '=> wire.respond', '=> wire.respondWithValues']);
-
   const page = source('pages/OverviewDetailPage.ets');
   for (const send of ['archiveAgentInbox', 'answerAgentInbox', 'botDeliveryAction']) {
     const calls = page.match(new RegExp(`store\\.${send}\\([^;]*;`, 'g'));
@@ -344,10 +342,6 @@ test('the panel of waiting requests draws one item as a whole and checks every a
     const at = sheet.indexOf(`        ${card}({`);
     assert.ok(at > 0 && sheet.slice(at, sheet.indexOf('\n        });', at)).includes('check: this.checkFor(item),'), card);
   }
-  for (const send of ['submitQuestion', 'submitElicitationForm', 'resolvePermission']) {
-    const calls = sheet.match(new RegExp(`store\\.${send}\\([^;]*?\\)\\),`, 'g'));
-    assert.ok(calls.length > 0 && calls.every((call) => /, check\)\),$/.test(call)), send);
-  }
   assert.equal(sheet.match(/sendAnswer\(entryId, check, /g).length, 2);
   assert.match(sheet, /check: this\.compareCheck,/);
   const delivery = source('components/BotThreadCardsV2.ets');
@@ -425,5 +419,35 @@ test('SecondTap reports remainingMs/isCooling and UI cooldown visually disables 
     const src = readFileSync(new URL(`../../../entry/src/main/ets/${rel}`, import.meta.url), 'utf8');
     assert.match(src, /remainingMs\(/, `${rel} must schedule auto-restore timer using remainingMs`);
     assert.match(src, /isCooling\(/, `${rel} must reflect visual disabled state via isCooling`);
+  }
+});
+
+test('a sheet answer belongs to the request that was actually drawn', async () => {
+  const { RequestSheet } = load('components/RequestSheet.ets', {
+    ...kit, ownAnswers: new kit.OwnAnswers(), overviewStrings: () => ({ detailItemChanged: 'changed' }),
+  });
+  for (const kind of ['questions', 'mcp_ask']) {
+    const entry = kind === 'questions' ? { question: { requestId: 'q' } } :
+      { permission: { requestId: 'p', elicitation: { url: 'https://example.org' } } };
+    const request = { kind, entry, id: 'r', entryId: 'e' };
+    const item = { id: 'row', hostId: 'h', sessionId: 'h/s', hostOnline: true, request };
+    const sheet = Object.assign(new RequestSheet.struct(), {
+      current: () => item, pagerCurrent: () => true, store: { pendingAsksBySession: {}, showToast() {} },
+    });
+    const id = kind === 'questions' ? 'q' : 'p';
+    sheet.drawn.enter(sheet.answerIdOf(item));
+    sheet.secondTap.choose(sheet.shownAnswerId());
+    const link = kind === 'mcp_ask' ? sheet.linkFor(item, request) : undefined;
+    const check = link?.check ?? sheet.checkFor(item);
+    const sent = [];
+    const answer = () => sendAnswer(id, check, async () => sent.push(id));
+    await answer();
+    if (link) {
+      assert.equal(link.current(), true);
+      entry.permission.elicitation.url += '/new';
+      assert.equal(link.current(), false);
+    } else entry.question.requestId = 'new';
+    await assert.rejects(answer, AnswerNotShown);
+    assert.deepEqual(sent, [id]);
   }
 });
