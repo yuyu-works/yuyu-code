@@ -545,3 +545,30 @@ test('creating with an unqualified plugin role sends the plugin qualifier and su
   await page.start();
   assert.equal(page.store.created[8], 'kit:inspect');
 });
+
+test('a host error reply without a message falls back to localized save and delete wording', async () => {
+  const page = manage();
+  await settle();
+  press(page, 'Review');
+  page.strings = { language: 'zh-CN' };
+  const client = new HostSessions('one', 'Mac', async () => {}, () => {});
+  let errorPayload = { code: 'invalid_params', message: '' };
+  page.store.requestHost = async (_, method) => {
+    if (method === 'roles.listEditable') return { roles: [user], rolesDir: '/roles' };
+    const request = client.wire.request(method);
+    const reply = client.call(request);
+    client.receive({ type: 'error', id: request.id, error: errorPayload });
+    return await reply;
+  };
+  press(page, '保存');
+  await settle();
+  assert.match(textOn(page), /没存成，修改还在这里/);
+  assert.ok(!textOn(page).includes('Host request failed'), textOn(page));
+
+  errorPayload = { code: 'internal' };
+  press(page, '删除');
+  press(page, '删除');
+  await settle();
+  assert.match(textOn(page), /未能删除这个角色/);
+  assert.ok(!textOn(page).includes('Host request failed'), textOn(page));
+});

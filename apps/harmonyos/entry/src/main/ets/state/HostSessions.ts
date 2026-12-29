@@ -1,6 +1,7 @@
 import type { ArchiveWriter, DiscoveryAnswerResult, DiscoveryRequestEvent, HostMessage, HostSendCheck, HostSendMode, SessionThread, UploadGate } from '../../../../../yuyu_kit/src/main/ets/index';
 import { OwnAnswers, answerNameOf, hostMessage, HostResponseError, shownLanguage, wordedText } from '../../../../../yuyu_kit/src/main/ets/index';
 import { grantsApproval, needsUnlockedApp } from './AppLockActions';
+import { friendlyErrorWords } from './ErrorWords';
 import { yuyuSecurityText } from '../yuyu/YuyuSecurityText';
 import type { ReadAheadPayload } from './DeviceCache';
 import { LiveSessions, ReportNotSubmittedError } from './LiveSessions';
@@ -87,7 +88,9 @@ export class HostCallError extends Error {
   constructor(code: string, message: string, reason?: string, params?: unknown, marketCode?: string, sharingUnchanged?: boolean) {
     const words = hostMessage(reason, params) ??
       (marketCode === undefined ? undefined : hostMessage(`market.code.${marketCode}`));
-    super(wordedText(words, message, shownLanguage()));
+    const shown = shownLanguage();
+    const resolved = wordedText(words, message, shown);
+    super(resolved.trim().length > 0 ? resolved : friendlyErrorWords({ code, message: '' }, shown));
     this.code = code;
     this.reason = reason;
     this.hostText = message;

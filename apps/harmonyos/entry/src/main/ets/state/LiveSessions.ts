@@ -502,7 +502,8 @@ function resultFailure(method: string, result: unknown): LiveSessionError | unde
   const answer = optionalObject(result);
   const reason = text(answer?.failed);
   if (reason.length === 0) return undefined;
-  const refusal: LiveSessionError = { code: 'sharing_failed', message: text(answer?.message) || 'Host request failed', reason, method };
+  const shareMsg = text(answer?.message);
+  const refusal: LiveSessionError = { code: 'sharing_failed', message: shareMsg.trim().length > 0 ? shareMsg : '', reason, method };
   if (answer?.unchanged === true) refusal.sharingUnchanged = true;
   return refusal;
 }
@@ -5009,8 +5010,9 @@ export class LiveSessions {
           if (pending.readAhead !== true) this.releaseBuffer(request);
           const error = object(raw.error);
           const data = error.data === undefined || error.data === null ? {} : object(error.data);
+          const errorMsg = text(error.message);
           return { error: { requestId: id, method: request.method, sessionId,
-            code: text(error.code) || 'internal', message: text(error.message) || 'Host request failed', reason: text(data.reason) || undefined,
+            code: text(error.code) || 'internal', message: errorMsg.trim().length > 0 ? errorMsg : '', reason: text(data.reason) || undefined,
             params: data.params, marketCode: text(data.code) || undefined } };
         }
         if (pending.removed) return { ack: { requestId: id, method: request.method, sessionId } };
