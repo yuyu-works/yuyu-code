@@ -1,5 +1,5 @@
 import type { SessionActivity } from '../agent-host'
-import { KETTU_SERVER, mcpCallOf, mcpCallsOf, parseJsonToolInput } from '../mcp-call'
+import { KETTU_SERVER, mcpCallOf, parseJsonToolInput } from '../mcp-call'
 import type { ToolKind } from '../thread'
 import { productName } from './brand-text'
 
@@ -84,17 +84,32 @@ export function allowsAmbiguousToolTitle(toolKind?: ToolKind | null, rawInput?: 
   return false
 }
 
-/** Brands only unambiguous built-in tool names (`mcp__kettu__<tool>`, `kettu: <tool>`, `kettu：<tool>`). */
+/**
+ * Brands only unambiguous built-in tool names (`mcp__kettu__<tool>`, `kettu: <tool>`,
+ * `kettu：<tool>`). Mixed comma-separated lists keep third-party `mcp__<server>__<tool>` segments
+ * verbatim and return the whole title unchanged if any segment is ambiguous or unrecognized.
+ */
 export function displayExplicitToolTitle(title: string, locale: string): string {
   if (!title.includes(KETTU_SERVER)) return title
   const parts = title.split(',')
   const names: string[] = []
+  let branded = false
   for (const part of parts) {
-    const match = EXPLICIT_BUILTIN.exec(part.trim())
-    if (!match) return title
-    names.push(builtinToolTitle(match[1] ?? match[2]!, locale))
+    const name = part.trim()
+    const match = EXPLICIT_BUILTIN.exec(name)
+    if (match) {
+      names.push(builtinToolTitle(match[1] ?? match[2]!, locale))
+      branded = true
+      continue
+    }
+    const call = mcpCallOf(name)
+    if (call && call.server !== KETTU_SERVER) {
+      names.push(name)
+      continue
+    }
+    return title
   }
-  return names.join(', ')
+  return branded ? names.join(', ') : title
 }
 
 const DOTTED_TOOL = /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/
@@ -151,16 +166,24 @@ export function displayActivityText(
   if (activity?.detail?.trim()) return activity.detail
   const title = activity?.title.trim()
   if (!title) return undefined
-  if (!allowsAmbiguousToolTitle(activity?.toolKind)) {
-    return displayExplicitToolTitle(title, locale)
+  const allowsAmbiguous = allowsAmbiguousToolTitle(activity?.toolKind)
+  const parts = title.split(',').map((part) => part.trim())
+  const names: string[] = []
+  for (const part of parts) {
+    const call = mcpCallOf(part)
+    if (!call) {
+      return allowsAmbiguous ? displayToolTitle(title, locale) : title
+    }
+    if (call.server === KETTU_SERVER) {
+      if (!allowsAmbiguous && !EXPLICIT_BUILTIN.test(part)) {
+        return title
+      }
+      names.push(builtinToolTitle(call.tool, locale))
+    } else {
+      names.push(`${call.server}: ${call.tool}`)
+    }
   }
-  const calls = mcpCallsOf(title)
-  if (!calls) return displayToolTitle(title, locale)
-  return calls
-    .map(({ server, tool }) =>
-      server === KETTU_SERVER ? builtinToolTitle(tool, locale) : `${server}: ${tool}`,
-    )
-    .join(', ')
+  return names.join(', ')
 }
 
 // Older hosts send the already translated notification with the original tool id.

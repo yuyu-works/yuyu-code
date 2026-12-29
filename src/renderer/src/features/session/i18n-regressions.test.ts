@@ -15,6 +15,7 @@ import type {
   BotReceiptJob,
   SshAccessEntry,
   SshExecEntry,
+  ThreadEntry,
   ToolEntry,
   ToolKind,
 } from '@shared/thread'
@@ -44,6 +45,9 @@ import { ElicitationSettled } from '@renderer/features/session/entries/elicitati
 import { EndedAsk } from '@renderer/features/session/entries/ended-ask'
 import { ListPart } from '@renderer/features/session/composer/usage'
 import { labelText, plainOptionName, toolLabel } from '@renderer/features/session/entries/helpers'
+import { PluginApprovalEntry } from '@renderer/features/session/entries/plugin-approval-entry'
+import { PluginDenialEntry } from '@renderer/features/session/entries/plugin-denial-entry'
+import { OptionQuestionCard, QuestionCard } from '@renderer/features/session/entries/question-card'
 import { sideChatStepLabel } from '@renderer/features/session/export-conversation'
 import { BotMcpToolGrants } from '@renderer/features/settings/bot-mcp-tools'
 import { SshAuditRecordRow } from '@renderer/features/settings/ssh-servers/ssh-audit-page'
@@ -52,6 +56,7 @@ import { applyLanguage, currentLocale, i18n } from '@renderer/lib/i18n'
 import { projectScriptErrorDescriptor, upsertProjectScript } from '@renderer/lib/workspace-popover'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
+import { useThreadsStore } from '@renderer/stores/threads'
 import {
   remoteDesktopSessionKey,
   useRemoteDesktopSessionsStore,
@@ -89,12 +94,14 @@ const initialLocale = currentLocale()
 const initialRemoteDesktopState = { ...useRemoteDesktopSessionsStore.getInitialState() }
 const initialBotsState = { ...useBotsStore.getInitialState() }
 const initialHostsState = { ...useHostsStore.getInitialState() }
+const initialThreadsState = { ...useThreadsStore.getInitialState() }
 
 afterEach(() => {
   applyLanguage(initialLocale)
   Object.assign(useRemoteDesktopSessionsStore.getInitialState(), initialRemoteDesktopState)
   Object.assign(useBotsStore.getInitialState(), initialBotsState)
   Object.assign(useHostsStore.getInitialState(), initialHostsState)
+  Object.assign(useThreadsStore.getInitialState(), initialThreadsState)
   vi.unstubAllGlobals()
 })
 
@@ -1055,6 +1062,200 @@ describe('built-in tool and server display branding (#2227)', () => {
       expect(mixedLabel).toContain('a_tool_added_later')
       expect(mixedLabel).toContain('github: search_issues')
       expect(mixedLabel).not.toMatch(/kettu/i)
+
+      // Execute calls with JSON input and a server:tool title never gain a Run prefix after branding.
+      const runVerb = language === 'zh-CN' ? '运行' : 'Run'
+      const browserTabsLabel = toolLabel(
+        {
+          title: 'kettu: browser_tabs',
+          toolKind: 'execute',
+          locations: [],
+          rawInput: '{"tab":1}',
+        },
+        '/repo',
+      )
+      expect(browserTabsLabel.verb).not.toBe(runVerb)
+      expect(labelText(browserTabsLabel)).not.toContain(runVerb)
+      expect(labelText(browserTabsLabel)).not.toMatch(/kettu/i)
+
+      const brandedColonLabel = toolLabel(
+        {
+          title: 'kettu: BrowserTabs',
+          titleTemplate: {
+            key: 'codex.approval.mcpToolTitle',
+            params: { server: 'kettu', tool: 'browser_tabs' },
+          },
+          toolKind: 'execute',
+          locations: [],
+          rawInput: '{"tab":1}',
+        },
+        '/repo',
+      )
+      expect(brandedColonLabel).toEqual({
+        verb: null,
+        target: language === 'zh-CN' ? '鱼鱼 Code：browser_tabs' : 'Yuyu Code: browser_tabs',
+        kind: 'title',
+      })
+      expect(labelText(brandedColonLabel)).not.toContain(runVerb)
+
+      // Plugin approval and denial thread rows may carry raw commands; only explicit built-in
+      // tool names are branded, keeping commands like kettu_sync and kettu/log verbatim.
+      const pluginEntries: Record<string, ThreadEntry> = {
+        'pa-sync': {
+          kind: 'plugin_approval',
+          id: 'pa-sync',
+          pluginId: 'plug-1',
+          plugin: 'Guard',
+          request: 'kettu_sync',
+          after: null,
+        },
+        'pa-log': {
+          kind: 'plugin_approval',
+          id: 'pa-log',
+          pluginId: 'plug-1',
+          plugin: 'Guard',
+          request: 'kettu/log',
+          after: null,
+        },
+        'pa-mcp': {
+          kind: 'plugin_approval',
+          id: 'pa-mcp',
+          pluginId: 'plug-1',
+          plugin: 'Guard',
+          request: 'mcp__kettu__browser_tabs',
+          after: null,
+        },
+        'pd-sync': {
+          kind: 'plugin_denial',
+          id: 'pd-sync',
+          pluginId: 'plug-1',
+          plugin: 'Guard',
+          request: 'kettu_sync',
+          reason: 'blocked',
+          after: null,
+        },
+        'pd-log': {
+          kind: 'plugin_denial',
+          id: 'pd-log',
+          pluginId: 'plug-1',
+          plugin: 'Guard',
+          request: 'kettu/log',
+          reason: 'blocked',
+          after: null,
+        },
+        'pd-mcp': {
+          kind: 'plugin_denial',
+          id: 'pd-mcp',
+          pluginId: 'plug-1',
+          plugin: 'Guard',
+          request: 'mcp__kettu__browser_tabs',
+          reason: 'blocked',
+          after: null,
+        },
+      }
+      Object.assign(useThreadsStore.getInitialState(), {
+        replicas: {
+          's-plugin-brand': {
+            state: { byId: pluginEntries },
+          } as unknown as (typeof initialThreadsState.replicas)[string],
+        },
+      })
+      for (const [id, kept] of [
+        ['pa-sync', 'kettu_sync'],
+        ['pa-log', 'kettu/log'],
+      ] as const) {
+        const html = render(
+          createElement(PluginApprovalEntry, { sessionId: 's-plugin-brand', entryId: id }),
+        )
+        expect(html, id).toContain(kept)
+        expect(html, id).not.toContain(appName)
+      }
+      for (const [id, kept] of [
+        ['pd-sync', 'kettu_sync'],
+        ['pd-log', 'kettu/log'],
+      ] as const) {
+        const html = render(
+          createElement(PluginDenialEntry, { sessionId: 's-plugin-brand', entryId: id }),
+        )
+        expect(html, id).toContain(kept)
+        expect(html, id).not.toContain(appName)
+      }
+      for (const html of [
+        render(
+          createElement(PluginApprovalEntry, { sessionId: 's-plugin-brand', entryId: 'pa-mcp' }),
+        ),
+        render(
+          createElement(PluginDenialEntry, { sessionId: 's-plugin-brand', entryId: 'pd-mcp' }),
+        ),
+      ]) {
+        expect(html).toContain(appName)
+        expect(html).toContain('browser_tabs')
+        expect(html).not.toMatch(/kettu/i)
+      }
+
+      // Question cards render agent-authored option copy verbatim (never branding backticked ids).
+      const optionQuestionEntry: ToolEntry = {
+        kind: 'tool',
+        id: 'q-opt',
+        title: 'Question',
+        toolKind: 'other',
+        status: 'in_progress',
+        locations: [],
+        content: [],
+        question: 'Which tool should I mention?',
+        permission: {
+          requestId: 'req-q-opt',
+          options: [
+            { id: 'o1', name: 'Use `mcp__kettu__x`', kind: 'allow_once' },
+            { id: 'o2', name: 'Skip `mcp__kettu__x`', kind: 'reject_once' },
+          ],
+        },
+        permissionResult: null,
+      }
+      const optionQuestionText = render(
+        createElement(OptionQuestionCard, {
+          ref: null,
+          sessionId: 's-1',
+          entry: optionQuestionEntry,
+          agentName: 'Claude',
+          agentIdOverride: 'claude-code',
+          hostIdOverride: null,
+        }),
+      ).replace(/<[^>]+>/g, '')
+      expect(optionQuestionText).toContain('Use mcp__kettu__x')
+      expect(optionQuestionText).toContain('Skip mcp__kettu__x')
+      expect(optionQuestionText).not.toContain(appName)
+
+      const structuredQuestionEntry: ToolEntry = {
+        ...optionQuestionEntry,
+        id: 'q-struct',
+        permission: {
+          requestId: 'req-q-struct',
+          options: [],
+          questions: [
+            {
+              header: 'Choice',
+              question: 'Pick one',
+              options: [{ label: 'Keep `mcp__kettu__x`' }],
+              multiSelect: false,
+              allowsText: false,
+              secret: false,
+            },
+          ],
+        },
+      }
+      const structuredQuestionText = render(
+        createElement(QuestionCard, {
+          ref: null,
+          sessionId: 's-1',
+          entry: structuredQuestionEntry,
+          agentName: 'Claude',
+          agentIdOverride: 'claude-code',
+          hostIdOverride: null,
+        }),
+      ).replace(/<[^>]+>/g, '')
+      expect(structuredQuestionText).toContain('mcp__kettu__x')
+      expect(structuredQuestionText).not.toContain(appName)
 
       const ownStep = sideChatStepLabel({ kind: 'other', title: 'kettu read_kettu_guide' })
       expect(ownStep).toContain(appName)

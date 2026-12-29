@@ -254,6 +254,15 @@ describe('Live Activity tool labels', () => {
     ['search', 'kettu_theme', 'kettu_theme'],
     ['fetch', 'kettu.dev', 'kettu.dev'],
     ['other', 'kettu_browser_tabs', 'Yuyu Code: browser_tabs'],
+    ['read', 'mcp__github__search_issues', 'github: search_issues'],
+    ['search', 'mcp__github__search_issues', 'github: search_issues'],
+    ['execute', 'mcp__github__search_issues', 'github: search_issues'],
+    [
+      'read',
+      'mcp__kettu__read_artifact, mcp__github__search_issues',
+      'Yuyu Code: read_artifact, github: search_issues',
+    ],
+    ['execute', 'kettu.log, github.search', 'kettu.log, github.search'],
   ] as const)(
     'respects toolKind %s when formatting live activity title %s (#2227)',
     (toolKind, title, expected) => {

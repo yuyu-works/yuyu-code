@@ -12,6 +12,7 @@ import {
   displayActivityText,
   displayBotMcpGrant,
   displayContextTool,
+  displayExplicitToolTitle,
   displayServerName,
   displayToolTitle,
   displayUsageServerName,
@@ -150,6 +151,45 @@ describe('shared tool name samples (#2227)', () => {
             }
           }
         }
+        // Activity titles keep third-party mcp__<server>__<tool> formatting on every kind,
+        // brand mixed explicit lists, and leave any list with ambiguous or unknown parts intact.
+        for (const kind of ['read', 'search', 'execute'] as const) {
+          expect(
+            displayActivityText(activityOf('mcp__github__search_issues', kind), locale),
+            `activity ${kind}:github`,
+          ).toBe('github: search_issues')
+        }
+        expect(
+          displayActivityText(
+            activityOf('mcp__kettu__read_artifact, mcp__github__search_issues', 'read'),
+            locale,
+          ),
+        ).toBe(`${builtinToolTitle('read_artifact', locale)}, github: search_issues`)
+        expect(displayActivityText(activityOf('kettu.log, github.search', 'execute'), locale)).toBe(
+          'kettu.log, github.search',
+        )
+        expect(
+          displayActivityText(activityOf('mcp__kettu__read_artifact, kettu.log', 'read'), locale),
+        ).toBe('mcp__kettu__read_artifact, kettu.log')
+        expect(
+          displayActivityText(activityOf('mcp__kettu__read_artifact, plain text', 'read'), locale),
+        ).toBe('mcp__kettu__read_artifact, plain text')
+
+        // Explicit mixed lists brand built-in segments and keep third-party mcp__x__y verbatim.
+        expect(
+          displayToolTitle('mcp__kettu__a, mcp__github__b', locale, { toolKind: 'read' }),
+        ).toBe(`${builtinToolTitle('a', locale)}, mcp__github__b`)
+        expect(displayToolTitle('mcp__kettu__a, kettu_sync', locale, { toolKind: 'read' })).toBe(
+          'mcp__kettu__a, kettu_sync',
+        )
+        expect(displayToolTitle('mcp__kettu__a, plain text', locale, { toolKind: 'read' })).toBe(
+          'mcp__kettu__a, plain text',
+        )
+        expect(displayExplicitToolTitle('kettu_sync', locale)).toBe('kettu_sync')
+        expect(displayExplicitToolTitle('kettu/log', locale)).toBe('kettu/log')
+        expect(displayExplicitToolTitle('mcp__kettu__browser_tabs', locale)).toBe(
+          builtinToolTitle('browser_tabs', locale),
+        )
       })
 
       it('brands permission notification bodies only when prefixed or unambiguous (rule 2)', () => {

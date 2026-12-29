@@ -172,7 +172,7 @@ export function toolLabel(
       if (titled !== '') {
         const summary = mcpToolSummaryOf(entry.rawInput, [stripped, titled])
         if (summary) return { verb: titled, target: summary, kind: 'tool' }
-        if (/^\S+\s*[:：]\s*\S+$/.test(titled)) {
+        if (/^\S+\s*[:：]\s*\S+$/.test(stripped)) {
           return { verb: null, target: titled, kind: 'title' }
         }
         return { verb: i18n.t(`${verbs}.run`), target: titled, kind: 'tool' }
