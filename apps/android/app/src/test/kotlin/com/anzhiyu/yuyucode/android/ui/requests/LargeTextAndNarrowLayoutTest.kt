@@ -407,8 +407,12 @@ class LargeTextAndNarrowLayoutTest {
                     BotDirectoryCard(item, true, {}, {}, {}, {}, {})
                 }
             }) {
-                val (_, layout) = assertTextUnclipped(bot.name)
-                assertFalse(layout.hasVisualOverflow)
+                val (name, layout) = assertTextUnclipped(bot.name)
+                assertTrue(name.boundsInRoot.width >= layout.size.width - 1f)
+                val last = layout.lineCount - 1
+                assertFalse(layout.isLineEllipsized(last))
+                assertEquals(bot.name.length, layout.getLineEnd(last, visibleEnd = true))
+                assertTrue(layout.getLineRight(last) <= name.boundsInRoot.width + 1f)
                 assertTrue(hasText("@helper"))
             }
         } finally {

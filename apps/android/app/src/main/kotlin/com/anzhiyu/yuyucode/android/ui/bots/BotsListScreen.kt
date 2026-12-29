@@ -615,7 +615,7 @@ internal fun BotDirectoryCard(
                             color = colors.ink,
                             maxLines = if (stacked) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false),
+                            modifier = Modifier.weight(1f, fill = stacked),
                         )
                     }
                     // The handle gives way first beside a badge, so the name stays readable.
