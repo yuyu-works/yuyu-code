@@ -2284,7 +2284,8 @@ export class ConfigSyncManager {
           domain !== 'settings' &&
           (asked !== 'local' ||
             pair ||
-            (domain === 'secrets' && itemId.startsWith('plugin-secret:'))) &&
+            (domain === 'secrets' &&
+              (itemId.startsWith('plugin-secret:') || itemId.startsWith('mcp-values:')))) &&
           local.gaps.has(domain, itemId)
         ) {
           throw new Error('This item cannot be read on this computer right now')
@@ -2490,6 +2491,7 @@ export class ConfigSyncManager {
                 ...(prev?.remoteItemId ? { remoteItemId: prev.remoteItemId } : {}),
                 ...(stillConflicted ? { conflictHold: true } : {}),
                 ...(needsUpload ? { pendingUpload: true } : {}),
+                ...(choice === 'local' && staging.clearedInputs(conflict) ? { hadMcp: true } : {}),
                 record: createTombstoneRecord({
                   domain: conflict.domain,
                   itemId: conflict.itemId,

@@ -1052,6 +1052,41 @@ describe('the values of a server that is not here yet', () => {
     },
   )
 
+  it.each(['readable', 'unreadable'])(
+    'settles a chosen key clear with only secrets enabled (%s vault)',
+    async (vault) => {
+      const { gateway, a, b, settle } = await computers(['secrets'])
+      put(a, at(ONE))
+      put(b, at(ONE))
+      await type(a, KEY)
+      await settle(a.sync, b.sync)
+      expect(sentBy(b)).toEqual([ONE, KEY])
+      await type(a, OTHER_KEY)
+      await b.keys.set({ serverId: ID, values: { Authorization: null } })
+      await settle(a.sync)
+      const { conflicts } = await b.sync.sync()
+      const clash = conflicts.find((c) => c.domain === 'secrets')
+      expect(clash).toBeDefined()
+      if (vault === 'unreadable') {
+        const readOnly = b.keys.isReadOnly.bind(b.keys)
+        b.keys.isReadOnly = () => true
+        await expect(b.sync.resolveConflict(clash!.id, 'local')).rejects.toThrow(/cannot be read/)
+        expect(await b.sync.listConflicts()).toHaveLength(1)
+        b.keys.isReadOnly = readOnly
+      }
+      await b.sync.resolveConflict(clash!.id, 'local')
+      const again = manager({ ...b.device, adapter: b.adapter }, gateway, 'dev-b', {
+        enabledDomains: ['secrets'],
+      })
+      gateway.requests.length = 0
+      await settle(again, a.sync, again, a.sync)
+      expect(gateway.writes('acc', 'secrets')).toHaveLength(1)
+      expect(a.keys.contentsForHost().values[ID]).toBeUndefined()
+      expect(b.keys.contentsForHost().values[ID]).toBeUndefined()
+      expect(await again.pendingLocalChanges()).toBeNull()
+    },
+  )
+
   it('stay in the cloud and arrive with it once it is approved', async () => {
     const { gateway, a, b } = await computers()
     put(b, command(['serve']))

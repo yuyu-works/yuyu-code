@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { ConfigSyncDomain, PendingExecutableApproval } from '@shared/config-sync'
+import type { ConfigSyncDomain, PendingExecutableApproval, SyncConflictCopy } from '@shared/config-sync'
 import { specInputs } from '@shared/marketplace'
 import { SyncGaps } from './availability'
 import { approvalIdFor } from './gate'
@@ -101,6 +101,15 @@ export function noteServers(
     const entry = state.items[itemKey('secrets', `mcp-values:${id}`)]
     if (entry && !entry.record.deleted) entry.hadMcp = true
   }
+}
+
+/** The user explicitly kept the local deletion against the displayed cloud version. */
+export function clearedInputs(conflict: SyncConflictCopy) {
+  return (
+    conflict.domain === 'secrets' &&
+    conflict.itemId.startsWith('mcp-values:') &&
+    conflict.localChecksum === 'deleted'
+  )
 }
 
 export function canDeleteInputs(
