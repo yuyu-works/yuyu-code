@@ -19,6 +19,20 @@ async function approvedPhone(name = 'chen') {
   return { ...team, phone };
 }
 
+test('a confirmed removal hides the team even when key deletion must be retried', async () => {
+  const { phone, world, chen } = await approvedPhone();
+  await world.remove(chen);
+  phone.safe.isLocked = true;
+  await assert.rejects(phone.sync.refresh(), /locked/);
+  assert.equal(phone.files.find('/farewell.json').length, 1);
+  assert.equal(phone.content, null);
+  assert.notEqual(phone.team.approval, 'approved');
+  assert.equal(phone.safe.keys.size, 1);
+  phone.safe.isLocked = false;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.farewell?.reason, phone.content, phone.safe.keys.size], ['removed', null, 0]);
+});
+
 /** The server goes back to a time before anybody in the team was there, or to now. */
 const forgetEverybody = (world) => { world.isMember = () => false; };
 const rememberEverybody = (world) => { delete world.isMember; };

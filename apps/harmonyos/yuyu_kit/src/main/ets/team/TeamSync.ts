@@ -18,7 +18,7 @@ import { askTwiceIfBusy, asTeamRequestError, TEAM_REQUEST_BUDGET, TeamApi, TeamR
 import type { TeamLeaveScope, TeamLinkUse, TeamListing, TeamRequestRow, TeamSender } from './TeamHttp';
 import { previewTeamInvitation } from './TeamInvites';
 import type { TeamInvitation, TeamPreview } from './TeamInvites';
-import { teamIdBytes, teamIdText, TeamSecret, wipeTeamKeys } from './TeamKeys';
+import { newTeamKeys, teamIdBytes, teamIdText, TeamSecret, wipeTeamKeys } from './TeamKeys';
 import type { TeamOwnInvite, TeamScopeKeys } from './TeamKeys';
 import {
   checkProjectLeave, clearLeftProject, confirmsRemoval, hasLeft, leaveFailure, withoutProject,
@@ -124,6 +124,7 @@ interface Entry {
   /** Its files are gone, and none are written any more. */
   isForgotten: boolean;
   departure: TeamDeparture | null;
+  pendingFarewell?: TeamFarewell;
   /** Which refresh asked about it last. */
   askedIn: number;
   /** Which requests waited when a page looked last that waits for some, or null before that. */
@@ -991,7 +992,7 @@ export class TeamSync {
       if (entry === null) {
         throw new TeamObstacle(isKnown ? 'cannot-keep' : 'gone');
       }
-      if (entry.departure !== null) {
+      if (entry.departure !== null || entry.pendingFarewell) {
         throw new TeamObstacle('cannot-keep');
       }
       entry.listing = listing;
@@ -1054,7 +1055,7 @@ export class TeamSync {
       if (this.isClosed || entry === undefined) {
         throw new TeamObstacle('gone');
       }
-      if (entry.departure !== null) {
+      if (entry.departure !== null || entry.pendingFarewell) {
         throw new TeamObstacle('cannot-keep');
       }
       const api = new TeamApi(this.sender, true);
@@ -1206,7 +1207,7 @@ export class TeamSync {
     if (!current() || this.isClosed || entry === undefined) {
       return false;
     }
-    if (entry.departure !== null) {
+    if (entry.departure !== null || entry.pendingFarewell) {
       return false;
     }
     const goesOn = await this.renewer(entry, this.refreshApi(true, current)).renew();
@@ -1463,8 +1464,9 @@ export class TeamSync {
   private async refreshAll(isQuiet: boolean, timed: boolean, current: () => boolean): Promise<void> {
     // A confirmed leave needs only the local files, including when the network is still down.
     for (const entry of this.entries.values()) {
-      if (entry.departure?.confirmed) {
-        await this.inTurn(entry.work.teamId, (): Promise<void> => this.completeDeparture(entry)).catch((): void => {
+      if (entry.pendingFarewell || entry.departure?.confirmed) {
+        await this.inTurn(entry.work.teamId, (): Promise<void> => entry.pendingFarewell
+          ? this.leave(entry, entry.pendingFarewell) : this.completeDeparture(entry)).catch((): void => {
           // Keep it hidden and let the other teams refresh.
         });
       }
@@ -1551,7 +1553,7 @@ export class TeamSync {
   ): Promise<TeamPassEnd | null> {
     const listing = listings.find(({ id }: TeamListing): boolean => id === teamId) ?? null;
     const entry = await this.entry(teamId, listing?.name ?? '');
-    if (entry === null) {
+    if (entry === null || entry.pendingFarewell) {
       this.show();
       return null;
     }
@@ -1659,11 +1661,17 @@ export class TeamSync {
   /** Destroys what this device has of a team that it is out of. */
   private leave(entry: Entry, farewell: TeamFarewell): Promise<void> {
     const { saved, teamId } = entry.work;
+    // Losing access takes effect before waiting for queued writes or the system key store.
+    entry.pendingFarewell = farewell;
+    entry.departure = null;
+    this.show();
     return this.inFiles(entry, async (): Promise<void> => {
-      await this.store.sayFarewell(teamId, farewell);
-      entry.departure = null;
       wipeTeamKeys(saved.keys);
+      saved.keys = newTeamKeys();
+      entry.work.content = null;
+      await this.store.sayFarewell(teamId, farewell);
       await this.renew(entry);
+      entry.pendingFarewell = undefined;
     });
   }
 
@@ -1688,7 +1696,7 @@ export class TeamSync {
   private async write(entry: Entry, clearing: boolean = false): Promise<void> {
     const { work } = entry;
     const { content, saved, teamId } = work;
-    if (entry.isForgotten || (!clearing && this.isClosed)) {
+    if (entry.isForgotten || entry.pendingFarewell || (!clearing && this.isClosed)) {
       return;
     }
     // An unresolved leave hides the old view, but the restore window must survive a restart.
@@ -1842,9 +1850,10 @@ export class TeamSync {
       }
     });
     const departure = entry.departure;
-    if (departure?.projectId === null) {
+    if (entry.pendingFarewell || departure?.projectId === null) {
       return {
-        teamId, name: this.nameOf(entry), connection: entry.connection, farewell: null, departure,
+        teamId, name: this.nameOf(entry), connection: entry.connection, farewell: entry.pendingFarewell ?? null,
+        departure: departure ?? undefined,
         approval: 'unknown', deviceId: '', needsDigits: true, isGuest: false, asking: null,
         checks: new Map<string, TeamCheck>(), isRestoring: false, isChecking: false, pauses, content: null,
       };
