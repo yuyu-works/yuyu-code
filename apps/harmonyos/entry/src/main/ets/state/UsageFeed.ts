@@ -12,8 +12,8 @@ export interface UsageCacheHost extends UsageHostState {
 
 interface UsageReading { page: UsagePage; host: UsageCacheHost; }
 interface SavedUsage { page: UsagePage; readAt: number; file?: UsageFile; }
-interface TodayUsage { day: number; offset: number; total: UsageTotal; }
-interface UsageReader { query: UsageQuery; done: Promise<void>; waiting?: ReturnType<typeof setTimeout>; }
+interface TodayUsage { day: number; offset: number; total: UsageTotal; file?: UsageFile; }
+interface UsageReader { query: UsageQuery; done: Promise<void>; received?: boolean; waiting?: ReturnType<typeof setTimeout>; }
 const CHANGE_INTERVAL = 15000;
 
 interface UsageQuery {
@@ -36,7 +36,7 @@ function cacheableUsage(query: UsageQuery): boolean {
 
 // A numeric daily aggregate only. Never persist rows indexed by agent, model or project.
 function encodeUsage(page: UsagePage, readAt: number): string {
-  const rows = [[1, readAt, page.summary.first ?? -1], page.starts];
+  const rows = [[2, readAt, page.summary.first ?? -1, page.range.from, page.range.to], page.starts];
   usageDayTotals(page.summary.days, page.starts).forEach((day, index): void => {
     if (!day.agents.size) return;
     const p = day.parts;
@@ -51,8 +51,8 @@ function decodeUsage(text: string, query: UsageQuery, file: UsageFile): SavedUsa
   if (!Array.isArray(rows) || rows.length < 2 || rows.length > query.starts.length + 1 ||
     !rows.every(row => Array.isArray(row) && row.every(Number.isFinite))) return;
   const meta = rows[0];
-  if (meta.length !== 3 || meta[0] !== 1 || query.calendar.day(meta[1]) !== query.today ||
-    !sameNumbers(rows[1], query.starts)) return;
+  if (meta.length !== 5 || meta[0] !== 2 || query.calendar.day(meta[1]) !== query.today ||
+    meta[3] !== query.range.from || meta[4] !== query.range.to || !sameNumbers(rows[1], query.starts)) return;
   const summary = mergeUsageSummaries([]);
   summary.first = meta[2] === -1 ? null : meta[2];
   let previous = -1;
@@ -67,7 +67,7 @@ function decodeUsage(text: string, query: UsageQuery, file: UsageFile): SavedUsa
   }
   return { readAt: meta[1], file, page: { calendar: query.calendar, today: query.today,
     starts: query.starts, range: query.range, clock: query.clock, scope: query.scope, summary, hours: null,
-    cached: true, dailyOnly: true } };
+    cached: true, provisional: true, dailyOnly: true } };
 }
 
 function samePage(page: UsagePage, query: UsageQuery): boolean {
@@ -269,7 +269,6 @@ export class UsageFeed {
   private totalReaders: Map<string, Promise<void>> = new Map();
   private first: Map<string, number> = new Map();
   private readers: Map<string, UsageReader> = new Map();
-  private freshPages: Map<string, UsagePage> = new Map();
   private foreground: boolean = true;
   private lastRead: Map<string, number> = new Map();
   private pending: Map<string, ReturnType<typeof setTimeout>> = new Map();
@@ -285,11 +284,13 @@ export class UsageFeed {
   private readonly calendar: () => UsageCalendar;
   private readonly now: () => number;
   private readonly cache?: DeviceCache;
+  private readonly filtered: boolean;
 
   constructor(call: (hostId: string, method: string, params: Object | null) => Promise<unknown>,
     publish: (state: UsageState) => void, calendar: () => UsageCalendar = (): UsageCalendar => new UsageCalendar(),
-    now: () => number = Date.now, cache?: DeviceCache) {
+    now: () => number = Date.now, cache?: DeviceCache, filtered: boolean = false) {
     this.cache = cache;
+    this.filtered = filtered;
     this.call = call;
     this.publish = publish;
     this.calendar = calendar;
@@ -298,7 +299,6 @@ export class UsageFeed {
 
   open(hosts: UsageHost[], availableHosts: UsageHost[] = hosts): void {
     this.active = true;
-    this.freshPages.clear();
     this.hosts = hosts.slice();
     this.availableHosts = availableHosts.slice();
     this.calendarStamp = this.stamp();
@@ -310,6 +310,7 @@ export class UsageFeed {
   }
 
   private async restore(id: string): Promise<void> {
+    if (this.filtered) return;
     const file = this.cache?.usageFile(id);
     if (!file?.valid() || this.saved.has(id)) return;
     const text = await file.read();
@@ -342,7 +343,6 @@ export class UsageFeed {
 
   private stop(id: string): void {
     this.cancelChange(id);
-    this.freshPages.delete(id);
     clearTimeout(this.readers.get(id)?.waiting);
     this.readers.delete(id);
     this.lastRead.delete(id);
@@ -398,10 +398,13 @@ export class UsageFeed {
   }
 
   private load(): void {
-    this.freshPages.clear();
     this.failures.clear();
     this.show();
-    if (this.active) for (const host of this.hosts) if (host.online) void this.read(host.id);
+    if (!this.active) return;
+    for (const host of this.hosts) {
+      void this.restore(host.id);
+      if (host.online) void this.read(host.id);
+    }
   }
 
   private cancelChange(id: string): void {
@@ -450,6 +453,7 @@ export class UsageFeed {
     this.statuses.delete(hostId);
     this.statusVersions.set(hostId, (this.statusVersions.get(hostId) ?? 0) + 1);
     this.totals.delete(hostId);
+    this.totalReaders.delete(hostId);
     this.first.delete(hostId + '/computer');
     this.first.delete(hostId + '/kettu');
     this.failures.delete(hostId);
@@ -460,7 +464,6 @@ export class UsageFeed {
 
   async refresh(): Promise<void> {
     this.syncError = null;
-    this.freshPages.clear();
     await Promise.all(this.hosts.filter((host: UsageHost): boolean => host.online).map(async (host: UsageHost): Promise<void> => {
       await Promise.all([this.read(host.id), this.readStatus(host.id).then((): Promise<void> => this.sync(host.id))]);
     }));
@@ -471,7 +474,7 @@ export class UsageFeed {
     const today = calendar.day(this.now());
     for (const host of this.availableHosts) {
       const total = this.totals.get(host.id);
-      if (host.online && (total === undefined || total.day !== today || total.offset !== new Date(today).getTimezoneOffset())) {
+      if (host.online && (total === undefined || total.file?.valid() === false || total.day !== today || total.offset !== new Date(today).getTimezoneOffset())) {
         void this.readToday(host.id);
       }
     }
@@ -498,7 +501,6 @@ export class UsageFeed {
     }
     this.cancelChange(hostId);
     clearTimeout(existing?.waiting);
-    this.freshPages.delete(hostId);
     this.late.delete(hostId);
     const query = this.query();
     this.lastRead.set(hostId, this.now());
@@ -558,7 +560,7 @@ export class UsageFeed {
         throw new Error('Could not confirm empty usage');
       }
     }
-    if (!current()) return;
+    if (!current() || (file && !file.valid())) return;
     const firstKey = hostId + '/' + query.scope;
     if (summary.first === null) this.first.delete(firstKey);
     else this.first.set(firstKey, summary.first);
@@ -566,9 +568,10 @@ export class UsageFeed {
       summary, hours: null, clock: query.clock, scope: query.scope };
     const saved = (this.saved.get(hostId) ?? []).filter(item => !samePage(item.page, query));
     const readAt = this.now();
-    if (file?.valid() && cacheableUsage(query)) void file.write(encodeUsage(page, readAt));
+    if (!this.filtered && file && cacheableUsage(query)) void file.write(encodeUsage(page, readAt));
     saved.push({ page, readAt, file });
-    this.freshPages.set(hostId, page);
+    const reader = this.readers.get(hostId);
+    if (reader) reader.received = true;
     this.saved.set(hostId, saved.slice(-16));
     if (!this.matches(query) && this.active) {
       for (const host of this.hosts) if (host.online) {
@@ -601,21 +604,24 @@ export class UsageFeed {
 
   private async readTodayOnce(hostId: string): Promise<void> {
     const epoch = this.epochs.get(hostId);
+    const entry = this.cache?.usageFile(hostId);
+    const file = entry?.valid() ? entry : undefined;
     await Promise.resolve();
     const calendar = this.calendar();
     const day = calendar.day(this.now());
     const offset = new Date(day).getTimezoneOffset();
     try {
+      if (this.epochs.get(hostId) !== epoch) return;
       if (!this.active || !this.foreground || !this.availableHosts.some(host => host.id === hostId && host.online)) {
         this.totalReaders.delete(hostId);
         return;
       }
       const total = parseUsageTotal(await this.call(hostId, 'usage.total', { from: day, to: calendar.add(1, day) }));
       if (this.epochs.get(hostId) === epoch && this.availableHosts.some((host: UsageHost): boolean => host.id === hostId)) {
-        this.totals.set(hostId, { day, offset, total });
+        this.totals.set(hostId, { day, offset, total, file });
       }
     } catch { /* Keep the last successful reading for today. */ }
-    this.totalReaders.delete(hostId);
+    if (this.epochs.get(hostId) === epoch) this.totalReaders.delete(hostId);
     this.show();
   }
 
@@ -667,10 +673,14 @@ export class UsageFeed {
     if (!this.online(hostId)) throw new Error('offline');
     const file = this.cache?.usageFile(hostId);
     await this.call(hostId, 'usage.clearRecord', null);
-    void file?.write();
     this.stop(hostId);
     this.saved.delete(hostId);
+    this.epochs.set(hostId, (this.epochs.get(hostId) ?? 0) + 1);
     this.totals.delete(hostId);
+    this.totalReaders.delete(hostId);
+    const cleared = file?.clear();
+    this.show();
+    await cleared;
     await this.readStatus(hostId);
     if (this.active && this.online(hostId)) {
       void this.read(hostId, true);
@@ -690,7 +700,7 @@ export class UsageFeed {
     const used: Record<string, string[]> = {};
     for (const host of this.hosts) {
       const saved = (this.saved.get(host.id) ?? []).filter(item => (!item.file || item.file.valid()) &&
-        (!item.page.cached || (cacheableUsage(query) && samePage(item.page, query))));
+        (!item.page.provisional || (cacheableUsage(query) && samePage(item.page, query))));
       const candidates = saved.filter((item: SavedUsage): boolean => item.page.scope === query.scope);
       const match = host.online ? candidates.find((item: SavedUsage): boolean => samePage(item.page, query)) :
         offlineMatch(candidates, query);
@@ -700,8 +710,9 @@ export class UsageFeed {
       const state: UsageCacheHost = { id: host.id, name: host.name, online: host.online, readAt: match?.readAt ?? null,
         error: this.failures.get(host.id) ?? null, status };
       if (host.online && match) {
-        if (match.page !== this.freshPages.get(host.id)) state.cached = true;
-        else if (!fresh) fresh = match.page;
+        const reader = this.readers.get(host.id);
+        if (match.page.provisional || (reader && !reader.received)) state.cached = true;
+        if (!fresh && !match.page.provisional) fresh = match.page;
       }
       if (!host.online && match === undefined && (saved.length > 0 || status?.fromComputer || this.scope === 'kettu')) {
         state.cacheMiss = candidates.length === 0 ? this.scope : query.range;
@@ -711,9 +722,9 @@ export class UsageFeed {
       used[host.id] = last?.page.summary.agents ?? [];
     }
     for (const host of this.availableHosts) {
-      if (fresh && this.online(host.id) && !this.freshPages.has(host.id)) continue;
       const total = this.totals.get(host.id);
-      if (total !== undefined && total.day === query.today && total.offset === new Date(query.today).getTimezoneOffset()) today[host.id] = total.total;
+      if (total && total.file?.valid() !== false && total.day === query.today &&
+        total.offset === new Date(query.today).getTimezoneOffset()) today[host.id] = total.total;
     }
     let page: UsagePage | null = null;
     if (found.length > 0) {
@@ -735,8 +746,12 @@ export class UsageFeed {
         }
       }
       const included = found.filter((item: UsageReading): boolean => {
-        // Previous readings from online computers are placeholders only until the first success.
-        if (fresh && item.host.online && item.host.cached) return false;
+        // Keep full in-memory results through retries. Disk totals only stand in for a
+        // pending computer, or for the whole page when no computer answered.
+        if (fresh && item.page.provisional && (!item.host.online || item.host.error !== null)) {
+          item.host.readAt = null;
+          return false;
+        }
         const from = Math.max(range.from, item.page.range.from);
         const to = Math.min(range.to, item.page.range.to);
         if (from >= to || !item.page.starts.includes(from) || !item.page.starts.includes(to) ||
@@ -755,6 +770,7 @@ export class UsageFeed {
       page.hostNames = included.map(item => item.host.name);
       page.hostRanges = included.map(item => item.host.cachedRange);
       page.cached = included.some(item => item.host.cached || !item.host.online || item.host.error !== null);
+      if (included.some(item => item.page.provisional)) page.provisional = true;
       page.dailyOnly = included.some(item => item.page.dailyOnly === true ||
         item.page.range.from !== range.from || item.page.range.to !== range.to);
       if (!page.dailyOnly && first.hours !== null && included.every(item =>

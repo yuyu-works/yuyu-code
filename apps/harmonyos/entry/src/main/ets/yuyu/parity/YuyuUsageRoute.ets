@@ -298,7 +298,7 @@ export struct YuyuUsageRoute {
     }, (): UsageCalendar => {
       const calendar = new UsageCalendar(i18n.getCalendar(this.language).getFirstDayOfWeek() - 1, i18n.getTimeZone().getID());
       return usageCalendar(calendar, this.focus);
-    }, Date.now, this.focus ? undefined : this.store.deviceCache ?? undefined);
+    }, Date.now, this.store.deviceCache ?? undefined, this.focus !== null);
     this.feed.setForeground(this.store.inForeground !== false);
     const previous = this.input?.usage;
     if (previous) {

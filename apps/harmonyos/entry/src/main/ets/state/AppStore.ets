@@ -2401,7 +2401,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (this.usageFeed !== null) {
       await this.usageFeed.clearRecord(hostId);
     } else {
+      const file = this.deviceCache?.usageFile(hostId);
       await this.requestHost(hostId, 'usage.clearRecord', null);
+      await file?.clear();
     }
   }
 

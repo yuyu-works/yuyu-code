@@ -15,7 +15,8 @@ import { currentCryptoPrimitives, encodeHex, utf8Encode } from '../../../../../y
 export interface UsageFile {
   valid(): boolean;
   read(): Promise<string | undefined>;
-  write(text?: string): Promise<void>;
+  write(text: string): Promise<void>;
+  clear(): Promise<void>;
 }
 
 async function usageDigest(id: string): Promise<string> {
@@ -712,6 +713,8 @@ export class DeviceCache {
 
   private usageOwner?: string;
   private usageKey?: Promise<string>;
+  private usageResets: Map<string, number> = new Map();
+  private blockedUsage: Set<string> = new Set();
 
   selectUsageOwner(owner: string): void {
     if (owner === this.usageOwner && this.usageKey) return;
@@ -737,7 +740,9 @@ export class DeviceCache {
   usageFile(hostId: string): UsageFile {
     const revision = this.projectTreeRevision(hostId);
     const owner = this.usageKey;
-    const valid = (): boolean => owner !== undefined && owner === this.usageKey && revision === this.projectTreeRevision(hostId);
+    const reset = this.usageResets.get(hostId);
+    const sameHost = (): boolean => owner !== undefined && owner === this.usageKey && revision === this.projectTreeRevision(hostId);
+    const valid = (): boolean => sameHost() && reset === this.usageResets.get(hostId);
     const path = async (): Promise<string> => {
       const key = await owner;
       if (!key) throw new Error('No usage cache owner');
@@ -748,18 +753,30 @@ export class DeviceCache {
       read: async (): Promise<string | undefined> => {
         try {
           const file = await path();
-          return valid() ? this.files.read(file) : undefined;
+          return valid() && !this.blockedUsage.has(hostId) ? this.files.read(file) : undefined;
         } catch { return undefined; }
       },
-      write: (text?: string): Promise<void> => this.enqueue(async (): Promise<void> => {
+      write: (text: string): Promise<void> => this.enqueue(async (): Promise<void> => {
         try {
           const file = await path();
           if (!valid()) return;
-          if (text === undefined) this.files.remove(file, false);
-          else if (this.pictures) await this.pictures.files.write(file, utf8Encode(text));
+          if (this.pictures) await this.pictures.files.write(file, utf8Encode(text));
           else this.files.write(file, text);
+          if (valid()) this.blockedUsage.delete(hostId);
         } catch { /* The network reading remains usable. */ }
       }),
+      clear: async (): Promise<void> => {
+        if (!sameHost()) return;
+        // Retire every open page's reads before waiting for pending disk writes.
+        this.usageResets.set(hostId, (this.usageResets.get(hostId) ?? 0) + 1);
+        this.blockedUsage.add(hostId);
+        await this.enqueue(async (): Promise<void> => {
+          const file = await path();
+          if (!sameHost()) return;
+          try { this.files.remove(file, false); } catch { /* Fall back to invalidating the contents. */ }
+          if (this.files.exists?.(file) ?? this.files.read(file) !== undefined) this.files.write(file, '');
+        }).catch((): void => { /* Keep the old file blocked until a new reading is saved. */ });
+      },
     };
   }
 

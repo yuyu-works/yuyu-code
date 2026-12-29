@@ -73,6 +73,7 @@ export interface UsagePage {
   hostIds?: string[];
   hostRanges?: Array<DayRange | undefined>;
   cached?: boolean;
+  provisional?: boolean;
   dailyOnly?: boolean;
   calendar: UsageCalendar;
   today: number;

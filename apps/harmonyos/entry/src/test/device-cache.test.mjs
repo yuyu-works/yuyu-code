@@ -1039,7 +1039,17 @@ test('usage caches only daily numbers, restores before the new answer and retire
   next.selectUsageOwner('private-owner');
   assert.equal(await next.usageFile(host.id).read(), saved);
   const gate = Promise.withResolvers();
-  const fresh = open(next, gate.promise, now + 60000, 7);
+  const otherRange = open(next, gate.promise, now + 60000, 7);
+  await settle();
+  assert.equal(otherRange.state().page, null, 'a 30-day reading cannot stand in for seven days');
+  otherRange.feed.updateHosts([{ ...host, online: false }]);
+  otherRange.feed.setRange({ kind: 'days', days: 30 });
+  await settle();
+  assert.equal(otherRange.state().page?.summary.days[0].parts.input, 30, 'selecting the saved dates works offline');
+  otherRange.feed.setRange({ kind: 'days', days: 1 });
+  assert.equal(otherRange.state().page, null);
+  otherRange.feed.close();
+  const fresh = open(next, gate.promise, now + 60000, 30);
   await settle();
   assert.equal(fresh.state().hosts[0].readAt, now);
   assert.equal(fresh.state().page.cached, true);
