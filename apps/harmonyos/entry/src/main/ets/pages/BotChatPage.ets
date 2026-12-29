@@ -1034,12 +1034,12 @@ export struct BotChatPage {
           this.firstDraftId === id && !this.isSendingFirst() && this.voice === null && unchanged()));
     };
     if (box && !discard && (this.firstDraft.length > 0 || box.items.length > 0 || this.firstUnsure)) {
-      const copy = botV2Strings(this.lang());
+      const copy = this.personalCopy();
       showAppAlert(this.getUIContext(), {
-        title: copy.closeEmptyChat,
+        title: botV2Strings(this.lang()).closeEmptyChat,
         message: copy.closeDraftBody,
         primaryButton: { value: copy.keepDraft, action: (): void => {} },
-        secondaryButton: { value: copy.discard, fontColor: this.palette.dangerStrong,
+        secondaryButton: { value: botV2Strings(this.lang()).discard, fontColor: this.palette.dangerStrong,
           action: (): void => { void this.archiveCurrentChat(true); } },
       }, current, (): void => { void this.archiveCurrentChat(); });
       return;
@@ -1065,7 +1065,7 @@ export struct BotChatPage {
             }
             this.store.discardClosedBotDraft(id, box);
           }
-          this.store.showToast(s.closedChatToast.replace('{title}', title), '', undefined, 'archive');
+          this.store.showToast(this.personalCopy().closedChatToast.replace('{title}', title), '', undefined, 'archive');
           if (!this.closed && this.hostId === hostId && this.botId === bot.id && this.currentChatId === chat.id) this.onBack();
           return;
         }

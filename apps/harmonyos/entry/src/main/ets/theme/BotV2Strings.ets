@@ -115,9 +115,6 @@ export interface BotV2Strings {
   chatTitlePlaceholder: string;
   setAsDefaultChat: string;
   closeEmptyChat: string;
-  closeDraftBody: string;
-  keepDraft: string;
-  closedChatToast: string;
   archiveChat: string;
   archiveThisChat: string;
   restoreChat: string;
@@ -930,9 +927,6 @@ const EN_BOT_V2: BotV2Strings = {
   chatTitlePlaceholder: 'Chat title',
   setAsDefaultChat: 'Set as default chat',
   closeEmptyChat: 'Close empty chat',
-  closeDraftBody: 'Closing this chat discards your unsent draft. Keep the chat or discard the draft?',
-  keepDraft: 'Keep chat',
-  closedChatToast: 'Closed “{title}”',
   archiveChat: 'Archive chat',
   archiveThisChat: 'Archive this chat',
   restoreChat: 'Restore chat',
@@ -1732,9 +1726,6 @@ const ZH_BOT_V2: BotV2Strings = {
   chatTitlePlaceholder: '对话标题',
   setAsDefaultChat: '设为默认对话',
   closeEmptyChat: '关闭空白对话',
-  closeDraftBody: '这个对话里还有没发出的草稿。要留下对话，还是丢掉草稿并关闭？',
-  keepDraft: '留下对话',
-  closedChatToast: '已关闭“{title}”',
   archiveChat: '归档对话',
   archiveThisChat: '归档此对话',
   restoreChat: '恢复对话',
