@@ -21,10 +21,12 @@ import {
   isDestructivePermission,
   isQuietTurnNotice,
   parseArtifactLink,
+  botChatForSessionId,
   botWorkEditMissing,
   permissionNotice,
   permissionRiskOf,
   planExternalSession,
+  rawSessionIdOf,
   resolveAdaptiveLayout,
   resolveArtifactDeepLinkTarget,
   resolvedColorModeIsDark,
@@ -1069,6 +1071,11 @@ struct Index {
     this.navStack = this.navStack.concat([route]);
   }
 
+  private shellRoute(page: ParityRoute): NavRoute {
+    return { id: this.nextRouteId(), kind: 'parity', hostId: page.hostId, botId: page.botId,
+      agentId: page.agentId, parity: page, parityOwner: this.shellOwner };
+  }
+
   private pushShell(page: ParityRoute): void {
     if (!IOS_PARITY_UI || this.security.locked || securityLock.isLocked || this.isGated()) return;
     if (page.kind === 'youDetail' && page.setting) {
@@ -1076,8 +1083,7 @@ struct Index {
     } else if (page.kind === 'search' || page.kind === 'need') {
       this.pushRoute({ id: this.nextRouteId(), kind: page.kind === 'need' ? 'overview' : 'search' });
     } else {
-      this.pushRoute({ id: this.nextRouteId(), kind: 'parity', hostId: page.hostId,
-        botId: page.botId, agentId: page.agentId, parity: page });
+      this.pushRoute(this.shellRoute(page));
     }
   }
 
@@ -1171,8 +1177,7 @@ struct Index {
         this.openNewSession(host, undefined, undefined, undefined, undefined, undefined, action === 'commands');
       }
       else if (action === 'workflows') this.openWorkflowLibrary(host);
-      else if (action === 'details') this.openHostView(host);
-      else if (action === 'network') this.openHostView(host, action);
+      else if (action === 'details' || action === 'network') this.openHostDetails(host, action);
       else if (action === 'sessions' || action === 'saved') {
         this.pushRoute({ id: this.nextRouteId(), kind: 'host_sessions', hostId: host, computerList: action });
       } else if (action === 'permissions' || action === 'developerTools') {
@@ -1971,8 +1976,15 @@ struct Index {
     });
   }
 
-  private openHostView(hostId: string, computerSection?: 'network'): void {
-    this.pushRoute({ id: this.nextRouteId(), kind: 'host_view', hostId, computerSection });
+  private openHostView(hostId: string): void {
+    if (IOS_PARITY_UI && this.store.hostById(hostId)?.connectionReason !== 'other_account') {
+      this.pushShell({ kind: 'computers', hostId });
+    } else this.openHostDetails(hostId);
+  }
+
+  private openHostDetails(hostId: string, action?: 'details' | 'network'): void {
+    this.pushRoute({ id: this.nextRouteId(), kind: 'host_view', hostId,
+      computerSection: action === 'network' ? action : undefined });
   }
 
   private openArtifactViewer(
@@ -2113,6 +2125,11 @@ struct Index {
   }
 
   private openBot(hostId: string, botId: string, botAction?: 'dispatch' | 'pausedCalls'): void {
+    // Dispatch and paused calls still live in the original hub.
+    if (IOS_PARITY_UI && !botAction) {
+      this.pushShell({ kind: 'botAbout', hostId, botId });
+      return;
+    }
     this.activeBotHostId = hostId;
     this.activeBotId = botId;
     this.sidebarOpenCompact = false;
@@ -2336,7 +2353,9 @@ struct Index {
       } else if (r.kind === 'no_project') {
         routes.push({ id: this.nextRouteId(), kind: 'noProject', hostId: r.hostId, projectPath: null });
       } else if (r.kind === 'bot' && r.hostId !== undefined && r.botId !== undefined) {
-        routes.push({ id: this.nextRouteId(), kind: 'bot_hub', hostId: r.hostId, botId: r.botId });
+        if (IOS_PARITY_UI) {
+          routes.push(this.shellRoute({ kind: 'botAbout', hostId: r.hostId, botId: r.botId }));
+        } else routes.push({ id: this.nextRouteId(), kind: 'bot_hub', hostId: r.hostId, botId: r.botId });
       } else if (r.kind === 'session' || r.kind === 'routine_run') {
         routes.push({ id: this.nextRouteId(), kind: 'session', hostId: r.hostId, sessionId: r.sessionId ?? fallbackSessionId, entryId });
       }
@@ -2350,17 +2369,23 @@ struct Index {
   /** Uses ExternalNavigationPlan so jumping to a session from Search/Overview/RequestSheet pushes its project below it. */
   private openSessionWithExternalPlan(fullSessionId: string, entryId: string = ''): void {
     const summary = this.store.findSession(fullSessionId);
-    if (IOS_PARITY_UI) {
-      // Rebuilding parents loses the selected Bot chat and the routine's in-memory answers.
-      // A Bot's main conversation still needs the external plan to resolve its home.
-      const source = this.topRoute()?.kind;
-      const keepSource = source === 'session' ||
-        ((source === 'bot_chat' || source === 'routine_detail') && summary?.origin !== 'bot_main');
-      if (keepSource || this.navStack.some((r: NavRoute): boolean =>
-        r.kind === 'session' && r.sessionId === fullSessionId)) {
-        this.openSessionInStack(fullSessionId, entryId);
+    const resolvedBotHomeHostId = summary?.bot !== undefined
+      ? this.store.resolveBotHomeHost(summary.hostId, summary.bot)
+      : undefined;
+    if (IOS_PARITY_UI && summary?.origin === 'bot_main' && summary.bot?.botId &&
+      resolvedBotHomeHostId && this.store.hasPairedHost(resolvedBotHomeHostId)) {
+      const bot = this.store.botById(resolvedBotHomeHostId, summary.bot.botId);
+      if (bot) {
+        // A Bot profile must not leave a hidden active session behind on Back.
+        const chat = entryId ? botChatForSessionId(bot, rawSessionIdOf(fullSessionId, summary.hostId)) : undefined;
+        if (chat) this.openBotChat(resolvedBotHomeHostId, summary.bot.botId, chat.id, '', entryId);
+        else this.openBot(resolvedBotHomeHostId, summary.bot.botId);
         return;
       }
+    }
+    if (IOS_PARITY_UI && this.topRoute()) {
+      this.openSessionInStack(fullSessionId, entryId);
+      return;
     }
     void this.store.openSession(fullSessionId);
     if (!this.useShellTabs() && this.isSplitLayout()) {
@@ -2372,9 +2397,6 @@ struct Index {
     const stacks: Record<string, ExternalNavRoute[]> = {};
     stacks[tab] = this.currentExternalStack();
     const hostId = summary?.hostId ?? fullSessionId.split('/')[0];
-    const resolvedBotHomeHostId = summary?.bot !== undefined
-      ? this.store.resolveBotHomeHost(summary.hostId, summary.bot)
-      : undefined;
     const ctx: ExternalSessionContext | undefined = summary !== undefined ? {
       hostId: summary.hostId,
       sessionId: fullSessionId,
@@ -3393,7 +3415,9 @@ struct Index {
       // A market trial owns its unsent files until the user leaves its route.
       const keepTrial = IOS_PARITY_UI && this.navStack.some((r: NavRoute): boolean =>
         !!r.roleDraft?.trial && !r.roleDraft.trial.closed);
-      if (!keepTrial) {
+      const keepSource = IOS_PARITY_UI && !retryHost && !target.notice &&
+        !!(target.sessionId || target.projectPath || target.botId);
+      if (!keepTrial && !keepSource) {
         this.clearRoutes();
         this.switchToTab(0);
       }
@@ -5972,7 +5996,7 @@ struct Index {
       const kind = route.parity?.kind;
       return route.kind === 'project' || route.kind === 'noProject' ||
         route.kind === 'host_sessions' || route.kind === 'archived' || kind === 'search' || kind === 'computers' ||
-        kind === 'library' || kind === 'tasks' || kind === 'routines';
+        kind === 'library' || kind === 'tasks' || kind === 'routines' || kind === 'botChats';
     });
   }
 

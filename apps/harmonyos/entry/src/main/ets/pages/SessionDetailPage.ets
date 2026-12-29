@@ -3978,6 +3978,11 @@ export struct SessionDetailPage {
           },
           onDelete: (): void => this.confirmDeleteSession(),
           onOpenBotChat: (botId: string): void => {
+            if (IOS_PARITY_UI) {
+              if (this.store.activeSummary?.id === this.sessionId &&
+                this.store.activeSummary?.bot?.botId === botId) this.openBotWorkFallbackChat();
+              return;
+            }
             const homeHostId = this.activeBotHomeHostId();
             if (this.store.hasPairedHost(homeHostId)) {
               this.onOpenBot(homeHostId, botId);
