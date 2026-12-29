@@ -131,7 +131,7 @@ test('the four icon tabs mount once on demand, preserve their own choices across
     libraryOwner: () => 's', tabComputers: hosts => hosts, chosenComputer: () => '',
     YuyuLibraryPage() { return { layoutWeight() {} }; }, YuyuRoutineCardsPage(props) { shownRoot = props.root; },
     YuyuComputersPage(props) { shownComputer = props.choice; } };
-  Object.assign(scope, { backSteps: new BackSteps(), $detail: '', YuyuOverviewView() {} });
+  Object.assign(scope, { backSteps: new BackSteps(), MEDIUM_SPLIT_MIN_VP: 820, WINDOW_WIDTH_KEY: 'w', $detail: '', YuyuOverviewView() {} });
   Object.assign(scope, load(path + 'OverviewShell.ets', scope));
   for (const name of ['Library', 'Routines', 'Computers']) {
     Object.assign(scope, load(path + name + 'Route.ets', scope));
@@ -477,7 +477,7 @@ test('the third column opens, resizes from its leading edge and yields room for 
   assert.equal(f.slot('detail').width[0], 540);
   press(f.page, 'Close Workbench');
   assert.equal(f.slot('root').visibility[0], 'Visibility.Visible');
-  assert.equal(f.slot('detail').width[0], 604);
+  assert.equal(f.slot('detail').width[0], 580);
 });
 
 test('desktop, artifact and terminal take the full width without discarding the visited roots', () => {

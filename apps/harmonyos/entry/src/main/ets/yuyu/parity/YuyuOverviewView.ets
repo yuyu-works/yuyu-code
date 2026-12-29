@@ -595,7 +595,8 @@ export struct YuyuOverviewView {
       if (this.editing) {
         this.BatchBar();
       }
-    }.height('100%').layoutWeight(1);
+    }.height('100%').layoutWeight(1)
+    .constraintSize({ maxWidth: this.isWide ? 420 : 720 });
   }
 
   @Builder
@@ -607,7 +608,7 @@ export struct YuyuOverviewView {
       onOpenRoutine: this.onOpenRoutine, onOpenBot: this.onOpenBot, onOpenRequest: this.onOpenRequest,
       onOpenInbox: this.onOpenInbox, onOpenDocument: this.onOpenDocument, onOpenArtifact: this.onOpenArtifact,
       onOpenArtifactLink: this.onOpenArtifactLink, onAct: (row, action, title) => this.act(row, action, title),
-    }).layoutWeight(this.isWide ? 1.25 : 1).height('100%');
+    }).layoutWeight(1).height('100%');
   }
 
   build() {
@@ -622,8 +623,10 @@ export struct YuyuOverviewView {
         this.Detail();
       } else if (this.isWide) {
         Text(this.w().selectItem).fontSize(this.font(16)).fontColor(this.palette.ink2)
-          .layoutWeight(1.25).textAlign(TextAlign.Center);
+          .layoutWeight(1).padding(24).textAlign(TextAlign.Center);
       }
-    }.width('100%').height('100%').padding({ top: this.topInset }).backgroundColor(this.palette.desk);
+    }.width('100%').height('100%')
+    .justifyContent(this.isWide || this.detail() ? FlexAlign.Start : FlexAlign.Center)
+    .padding({ top: this.topInset }).backgroundColor(this.palette.desk);
   }
 }

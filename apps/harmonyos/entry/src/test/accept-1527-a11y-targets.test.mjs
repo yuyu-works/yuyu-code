@@ -48,7 +48,7 @@ test('YuyuOverviewShell pushed route has a clickable 48x48 labeled Back button',
   const nav = new ShellNav();
   nav.back = () => { left += 1; };
   const bindings = {
-    $detail: '', backSteps, ShellNav, inboxTabDot, needWords, scaledFont: s => s,
+    $detail: '', backSteps, ShellNav, inboxTabDot, MEDIUM_SPLIT_MIN_VP: 820, WINDOW_WIDTH_KEY: 'w', needWords, scaledFont: s => s,
     ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
     YuyuNeedRoute() {},
     YuyuOverviewView() {},

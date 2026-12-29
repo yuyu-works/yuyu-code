@@ -528,7 +528,12 @@ export struct YuyuNeedRoute {
             onMarkAllRead: ids => { void this.markAll(ids); },
             onThreadAction: (thread, action) => { void this.threadAction(thread, action); },
           });
-        }.width(this.isWide ? '40%' : '100%').height('100%');
+        }.width(this.isWide ? '34%' : '100%')
+        .constraintSize(this.isWide ? { minWidth: 320, maxWidth: 380 } : {})
+        .height('100%');
+      }
+      if (this.isWide) {
+        Divider().vertical(true).height('100%').strokeWidth(0.5).color(this.palette.line);
       }
       if (this.isWide || this.targetId) {
         Column({ space: 16 }) {
@@ -542,9 +547,11 @@ export struct YuyuNeedRoute {
             }
           }
         }
-        .layoutWeight(1).height('100%').justifyContent(FlexAlign.Center).backgroundColor(this.palette.app);
+        .layoutWeight(1).height('100%').justifyContent(FlexAlign.Center)
+        .padding(this.selected.key ? 0 : 24)
+        .backgroundColor(this.selected.key ? this.palette.app : this.palette.desk);
       }
-    }.width('100%').height('100%');
+    }.width('100%').height('100%').backgroundColor(this.palette.desk);
   }
 }
 
