@@ -14,6 +14,7 @@ export class ServerCleanup {
     private readonly store: SessionStore,
     private readonly save: () => Promise<void>,
     private readonly log: Logger,
+    private readonly invalidate?: (key: string) => Promise<void> | undefined,
   ) {}
 
   records() {
@@ -72,6 +73,7 @@ export class ServerCleanup {
   private async finish(key: string): Promise<boolean> {
     const id = this.directories.get(key)
     try {
+      await this.invalidate?.(key)
       // Wait for sign-in writes. Code copies live separately and need their own confirmation.
       await this.store.exclusive(key, () => removeInstanceStorage(this.userDataPath, key))
       this.pending.delete(key)

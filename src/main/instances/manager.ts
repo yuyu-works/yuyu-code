@@ -169,6 +169,7 @@ export interface InstanceManagerOptions {
   cipher?: IdentityCipher
   /** How this computer is called in the list of a company account's devices. */
   deviceInfo?: () => Promise<{ name: string; os: string; arch: string; version: string | null }>
+  invalidateTeamInstance?: (key: string) => Promise<void> | undefined
   changed: (snapshot: InstancesSnapshot) => void
   /** A new sign-in failed in the browser, and the one from before still holds. */
   signInFailed?: (failed: FailedSignIn) => void
@@ -276,6 +277,7 @@ export class InstanceManager {
       this.store,
       () => this.persistRegistry(),
       options.log,
+      options.invalidateTeamInstance,
     )
     this.renewal = new SessionRenewal({
       clientVersion: options.clientVersion,

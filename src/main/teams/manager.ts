@@ -207,6 +207,15 @@ import {
   type StoredWithdrawal,
 } from './storage'
 import { PublishedWraps, resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
+import { unreadProject, withoutCodes } from './sync-detail'
+import {
+  activeScope,
+  currentSync,
+  outsideSync,
+  sameAccount,
+  TeamSyncs,
+  type SyncScope,
+} from './sync-scope'
 import { noteDigests, resourceKey } from './withdrawals'
 
 export interface TeamLogger {
@@ -1100,52 +1109,9 @@ function inviteOf(
   return { open, projectId: open?.projectId ?? null }
 }
 
-/** What may be saved: invite links and safety codes are only for the run that made them. */
-function withoutCodes(detail: TeamDetailSnapshot): TeamDetailSnapshot {
-  return {
-    ...detail,
-    invites: detail.invites.map((invite) => ({
-      ...invite,
-      webLink: '',
-      nativeLink: null,
-      fourPartCode: null,
-    })),
-    myPendingEnrollment: null,
-  }
-}
-
-/** A listed project of which nothing has been read yet. */
-function unreadProject(teamId: string, projectId: string): TeamProjectSummary {
-  return {
-    projectId,
-    teamId,
-    code: '',
-    name: null,
-    description: null,
-    myRole: null,
-    leadCount: 0,
-    memberCount: 0,
-    leaderless: false,
-    empty: false,
-    members: [],
-    hasProjectRecovery: false,
-    projectRecoveryCustodianId: null,
-    projectRecoveryCustodianName: null,
-    chainSeq: 0,
-    keyEpoch: 0,
-    rekeyPending: false,
-    recovering: false,
-    writesPaused: true,
-    markedPublicationsCount: 0,
-    repo: null,
-    localBinding: null,
-    activeResourcesCount: 0,
-    lockState: { level: 'none' },
-  }
-}
-
 export class TeamManager {
   private readonly departures: DepartureCleanup
+  private readonly syncs: TeamSyncs
   private activeTeamId: string | null = null
   private keyringAvailable = true
   /** Why the alarms that stand were raised, by team and project. */
@@ -1161,7 +1127,7 @@ export class TeamManager {
   private queues = new Map<string, Promise<unknown>>()
   /** Checking a signature is slow, so a chain that grew only has its new commits checked. */
   private passed = new Map<string, PassedTeam>()
-  private knownAccounts = ''
+  private knownAccounts?: string
   private restoreRetryAt = new Map<string, number>()
   private retry: ReturnType<typeof setTimeout> | null = null
   private readonly now: () => number
@@ -1169,21 +1135,23 @@ export class TeamManager {
 
   constructor(private readonly options: TeamManagerOptions) {
     this.departures = new DepartureCleanup(options)
+    this.syncs = new TeamSyncs(() => options.listAccounts())
     this.now = options.now ?? Date.now
     this.rekeyJitterMs = options.rekeyJitterMs ?? 3_000
   }
 
   private emit(): void {
-    this.options.changed(this.snapshot())
+    outsideSync(() => this.options.changed(this.snapshot()))
   }
 
   /** Runs one action on a team in its turn. What it throws comes back as a failure. */
   async act<T>(
     teamId: string,
     run: () => Promise<TeamActionResult<T>>,
+    account = this.accountOf(teamId),
   ): Promise<TeamActionResult<T>> {
     try {
-      return await this.exclusive(teamId, run)
+      return await this.exclusive(teamId, this.syncs.action(account, run))
     } catch (err) {
       return mapProtocolError(err)
     }
@@ -1846,7 +1814,8 @@ export class TeamManager {
   /** Creates a new team with verified 4-group YTRK backup, genesis commit, and epoch-1 envelopes. */
   createTeam(input: CreateTeamInput): Promise<TeamActionResult<{ teamId: string }>> {
     const teamId = generateUuidV4()
-    return this.exclusive(teamId, () => this.createTeamAs(teamId, input))
+    const account = this.syncs.find(input.instanceId)
+    return this.act(teamId, () => this.createTeamAs(teamId, input), account)
   }
 
   private async createTeamAs(
@@ -1859,7 +1828,10 @@ export class TeamManager {
       return { ok: false, code: 'validation', message: 'Invalid team name' }
 
     const ctx = await this.options.resolveTransport(input.instanceId)
-    if (!ctx) return { ok: false, code: 'unauthorized' }
+    const scope = activeScope()
+    if (!ctx || (scope && (!scope.current() || !sameAccount(ctx, scope.account)))) {
+      return { ok: false, code: 'unauthorized' }
+    }
     if (input.recoveryMode === 'company') {
       if (
         ctx.mode !== 'self-hosted' ||
@@ -1911,6 +1883,7 @@ export class TeamManager {
       }
 
       const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher)
+      if (!currentSync()) return { ok: false, code: 'unauthorized' }
       const res = await http.createTeam({
         id: teamId,
         name,
@@ -1965,8 +1938,10 @@ export class TeamManager {
         localState,
       )
 
+      if (!currentSync()) return { ok: false, code: 'unauthorized' }
       this.teamInstances.set(teamId, ctx.instanceId)
       await this.syncTeam(ctx.instanceId, teamId)
+      if (!currentSync()) return { ok: false, code: 'unauthorized' }
       this.activeTeamId = teamId
       this.emit()
       return { ok: true, data: { teamId } }
@@ -1979,14 +1954,26 @@ export class TeamManager {
     }
   }
 
+  /** A new sign-in may reuse the exact same directory. Never let an earlier sync write to it. */
+  async invalidateInstance(storageKey: string): Promise<void> {
+    await this.syncs.invalidate(storageKey)
+    this.departures.forgetInstance(storageKey)
+  }
+
   /** Syncs again when an account was added, left, or signed in or out since the last call. */
   accountsChanged(): void {
     const accounts = this.options.listAccounts()
-    const known = accounts.map((a) => [a.instanceId, a.accountId, a.access].join(' ')).join('\n')
+    const known = accounts
+      .map((a) => [a.instanceId, a.storageKey, a.accountId, a.access].join(' '))
+      .join('\n')
     if (known === this.knownAccounts) return
     this.knownAccounts = known
     this.teamLists.clear()
-    void this.syncAllTeams()
+    // No other server or keyring read should delay taking an old account off screen.
+    const count = this.details.size
+    this.dropMissingTeams(accounts)
+    if (this.details.size !== count) this.emit()
+    void outsideSync(() => this.syncAllTeams())
   }
 
   /**
@@ -2006,10 +1993,11 @@ export class TeamManager {
         else waiting.add(summary.instanceId)
       }
       for (const account of this.options.listAccounts()) {
+        const scope = this.syncs.capture(account)
         for (const id of this.departures.pendingFor(account)) {
-          void this.exclusive(id, () => this.departures.readState(account, id)).catch(() =>
-            this.retryLater(),
-          )
+          void this.exclusive(id, () =>
+            this.syncs.run(scope, () => this.departures.readState(account, id)),
+          ).catch(() => this.retryLater())
         }
         if (waiting.has(account.instanceId)) void this.syncAccount(account, true)
       }
@@ -2017,16 +2005,23 @@ export class TeamManager {
     this.retry.unref()
   }
 
+  private dropMissingTeams(accounts: TeamAccount[]): void {
+    for (const [teamId, { summary }] of this.details) {
+      const known = accounts.some(
+        (a) =>
+          a.instanceId === summary.instanceId &&
+          a.origin === summary.instanceOrigin &&
+          a.accountId === summary.myAccountId,
+      )
+      if (!known) this.forgetTeam(teamId)
+    }
+  }
+
   /** Syncs the teams of every known account. One that cannot be reached shows what was saved. */
   async syncAllTeams(): Promise<TeamsSnapshot> {
     await this.refreshKeyringStatus()
     const accounts = this.options.listAccounts()
-    for (const [teamId, { summary }] of this.details) {
-      const known = accounts.some(
-        (a) => a.instanceId === summary.instanceId && a.accountId === summary.myAccountId,
-      )
-      if (!known) this.forgetTeam(teamId)
-    }
+    this.dropMissingTeams(accounts)
     await Promise.all(accounts.map((account) => this.syncAccount(account)))
     this.emit()
     return this.snapshot()
@@ -2038,7 +2033,9 @@ export class TeamManager {
 
   private async syncAccount(account: TeamAccount, timed = false): Promise<void> {
     const { instanceId, storageKey, accountId } = account
+    const scope = this.syncs.capture(account)
     const saved = await listLocalTeamIds(this.options.userDataPath, storageKey, accountId)
+    if (!scope.current()) return
     const each = async (teamId: string, run: () => Promise<unknown>) => {
       if (
         timed &&
@@ -2046,7 +2043,7 @@ export class TeamManager {
       )
         return
       try {
-        await this.exclusive(teamId, run)
+        await this.exclusive(teamId, () => this.syncs.run(scope, run))
       } catch (err) {
         if (this.departures.pendingFor(account).length) this.retryLater()
         this.options.log.warn('Team sync failed', { teamId, error: String(err) })
@@ -2055,6 +2052,7 @@ export class TeamManager {
     const showSaved = (teamId: string, connection: TeamConnection) =>
       each(teamId, async () => {
         const local = await this.readLocal(account, teamId, 'saved')
+        if (!scope.current()) return
         if (local.localState.leftVoluntarily) return this.forgetTeam(teamId)
         this.teamInstances.set(teamId, instanceId)
         this.show(this.savedDetail(account, teamId, local, connection))
@@ -2066,15 +2064,16 @@ export class TeamManager {
       if (this.details.has(teamId) && !closed) continue
       await showSaved(teamId, account.access === 'signed-out' ? 'signed-out' : 'online')
     }
-    if (closed) return
+    if (closed || !scope.current()) return
     const ctx = await this.options.resolveTransport(instanceId)
-    if (ctx && ctx.accountId !== accountId) return
+    if (!scope.current() || (ctx && !sameAccount(ctx, account))) return
     const list =
       ctx &&
       (await this.unlessBusy(
         () => new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher).listTeams(),
         REPLAY_WAIT_MAX_S,
       ))
+    if (!scope.current()) return
     if (account.access !== 'signed-out') {
       this.teamLists.set(instanceId, list?.ok ? 'read' : 'failed')
       if (!list?.ok) this.retryLater()
@@ -2085,7 +2084,7 @@ export class TeamManager {
     }
     const listed = list?.ok ? list.data.teams : null
     for (const teamId of new Set([...(listed ?? []).map((t) => t.id), ...saved])) {
-      await each(teamId, () => this.syncTeam(instanceId, teamId, listed))
+      await each(teamId, () => this.syncTeam(instanceId, teamId, listed, undefined, scope))
     }
   }
 
@@ -2101,20 +2100,35 @@ export class TeamManager {
     teamId: string,
     listed?: readonly WireTeamSummary[] | null,
     recheck?: Recheck,
+    expected: SyncScope | undefined = activeScope(),
   ): Promise<TeamActionResult<TeamDetailSnapshot>> {
-    const account = this.options.listAccounts().find((a) => a.instanceId === instanceId)
-    if (!account) return { ok: false, code: 'unauthorized' }
-    this.teamInstances.set(teamId, instanceId)
+    const account = expected?.account ?? this.syncs.find(instanceId)
+    if (!account || account.instanceId !== instanceId) return { ok: false, code: 'unauthorized' }
+    const scope = expected ?? this.syncs.capture(account)
+    if (!scope.current()) return { ok: false, code: 'unauthorized' }
+    return this.syncs.run(scope, () => this.syncCurrent(account, teamId, listed, recheck))
+  }
+
+  private async syncCurrent(
+    account: TeamAccount,
+    teamId: string,
+    listed?: readonly WireTeamSummary[] | null,
+    recheck?: Recheck,
+  ): Promise<TeamActionResult<TeamDetailSnapshot>> {
+    this.teamInstances.set(teamId, account.instanceId)
     try {
       let outcome = await this.syncPass(account, teamId, listed, recheck)
       // A commit made between two reads leaves one chain referring to more than was read.
-      if (outcome.behind) outcome = await this.syncPass(account, teamId, listed, recheck)
+      if (outcome.behind && currentSync())
+        outcome = await this.syncPass(account, teamId, listed, recheck)
+      if (!currentSync()) return { ok: false, code: 'unauthorized' }
       const { detail, failure } = outcome
       if (detail) this.show(detail)
       else this.forgetTeam(teamId)
       if (failure || !detail) return failure ?? { ok: false, code: 'not_found' }
       return { ok: true, data: detail }
     } catch (err) {
+      if (!currentSync()) return { ok: false, code: 'unauthorized' }
       if (err instanceof ReceiptKeysUnreadError) {
         const local = await this.readLocal(account, teamId)
         if (!local.localState.leftVoluntarily)
@@ -2132,6 +2146,7 @@ export class TeamManager {
     recheck: Recheck | undefined,
   ): Promise<SyncOutcome> {
     const local = await this.readLocal(account, teamId, 'sync')
+    if (!currentSync()) return {}
     const { localState } = local
     const asSaved = (connection: TeamConnection, failure?: TeamFailure): SyncOutcome => ({
       detail: localState.leftVoluntarily
@@ -2146,7 +2161,7 @@ export class TeamManager {
     }
 
     const ctx = await this.options.resolveTransport(account.instanceId)
-    if (!ctx || ctx.accountId !== account.accountId) {
+    if (!ctx || !sameAccount(ctx, account) || !currentSync()) {
       return account.access === 'signed-out'
         ? asSaved('signed-out', { ok: false, code: 'unauthorized' })
         : asSaved('offline', { ok: false, code: 'network' })
@@ -2165,6 +2180,7 @@ export class TeamManager {
         : listed,
       this.pullChain(localState.teamChain, (seq) => http.getTeamChain(teamId, seq)),
     ])
+    if (!currentSync()) return {}
     const meta = teams?.find((t) => t.id === teamId)
     this.restoreRetryAt.delete(teamId)
     if (localState.leftVoluntarily && !pulled.ok) return {}
@@ -2560,6 +2576,7 @@ export class TeamManager {
       http.listTransferAccepts(teamId),
       http.listProjects(teamId),
     ])
+    if (!currentSync()) return {}
     const memberRows = itemsOf(membersRes, (data) => data.members, missing)
     const requestRows = itemsOf(requestsRes, (data) => data.requests, missing)
     const inviteRows = itemsOf(invitesRes, (data) => data.invites, missing)
@@ -2683,6 +2700,7 @@ export class TeamManager {
       const held = localState.unconfirmedProjectLeaves
       if (held) localState.unconfirmedProjectLeaves = held.filter((id) => !listed.has(id))
       for (const projectId of Object.keys(localState.projectChains)) {
+        if (!currentSync()) return {}
         if (listed.has(projectId)) continue
         if (held?.includes(projectId)) {
           this.options.holdProject?.(dir, projectId)
@@ -2925,6 +2943,7 @@ export class TeamManager {
   }
 
   private show(detail: TeamDetailSnapshot): void {
+    if (!currentSync()) return
     this.details.set(detail.summary.teamId, detail)
     if (needsRetry(detail.summary)) this.retryLater()
     this.emit()
@@ -4762,7 +4781,7 @@ export class TeamManager {
     const { anchorVerified, recoveryMode, companyRecoveryFingerprint, teamId, teamName } =
       preview.data
 
-    return this.act<Joined>(teamId, async () => {
+    const join = async (): Promise<TeamActionResult<Joined>> => {
       const held = await this.takeStock(ctx, teamId, acknowledgedAlarmId)
       if (!held.ok) return held
       if (held.device) return { ok: true, data: { teamId, status: 'active', requestId: null } }
@@ -4794,7 +4813,8 @@ export class TeamManager {
       if (!enrolled.ok) return enrolled
       await this.syncTeam(ctx.instanceId, teamId)
       return { ok: true, data: { teamId, status, requestId: enrolled.data.requestId } }
-    })
+    }
+    return this.act(teamId, join, this.syncs.find(ctx.instanceId))
   }
 
   /** Asks for this computer to be approved, again when an earlier request ran out. */
@@ -7426,7 +7446,9 @@ export class TeamManager {
     pull = false,
     renewReceiptKeys = false,
   ): Promise<TeamProjectScope | null> {
-    const run = () => this.readProjectScope(teamId, projectId, pull, renewReceiptKeys)
+    const run = this.syncs.project(this.accountOf(teamId), () =>
+      this.readProjectScope(teamId, projectId, pull, renewReceiptKeys),
+    )
     return pull ? this.exclusive(teamId, run) : run()
   }
 
@@ -7517,7 +7539,7 @@ export class TeamManager {
    * without a list just checked nobody can say that nothing in it was withdrawn.
    */
   runContent(teamId: string, projectId: string): Promise<TeamRunContent | null> {
-    return this.exclusive(teamId, async () => {
+    const run = this.syncs.project<TeamRunContent>(this.accountOf(teamId), async () => {
       const account = this.accountOf(teamId)
       const open = await this.resolveTeamContext(teamId)
       if (!account || open?.ctx.accountId !== account.accountId) return null
@@ -7583,6 +7605,7 @@ export class TeamManager {
         }),
       }
     })
+    return this.exclusive(teamId, run)
   }
 
   /** The chains as saved. One that no longer checks out is left to the next sync to report. */
@@ -7667,6 +7690,7 @@ export class TeamManager {
     const { storageKey, accountId } = account
     const { userDataPath, wiped } = this.options
     await deleteTeamLocalDirectory(userDataPath, storageKey, accountId, teamId)
+    if (!currentSync()) return { ok: false, code: 'unauthorized' }
     this.forgetTeam(teamId)
     wiped?.(teamId, teamDirPath(userDataPath, storageKey, accountId, teamId))
     this.emit()

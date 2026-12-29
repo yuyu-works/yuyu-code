@@ -24,6 +24,7 @@ import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
 import { canProtectSecrets } from '../secret-storage'
 import { instanceDataDir, instancesRootDir } from '../instances/storage'
+import { teamFile } from './sync-scope'
 
 const FILE_MODE = 0o600
 const DIR_MODE = 0o700
@@ -397,7 +398,9 @@ export async function readTeamFile(
 }
 
 /** Reads encrypted team secrets from disk; fails closed when keyring protection is unavailable. */
-export async function readTeamSecrets(
+export const readTeamSecrets = teamFile(readTeamSecretsOnDisk)
+
+async function readTeamSecretsOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -425,7 +428,9 @@ export async function readTeamSecrets(
  * `unread` says that the keyring would not open the ones saved before. It may open them later, so
  * they are moved aside.
  */
-export async function writeTeamSecrets(
+export const writeTeamSecrets = teamFile(writeTeamSecretsOnDisk)
+
+async function writeTeamSecretsOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -448,7 +453,9 @@ export async function writeTeamSecrets(
   )
 }
 
-export async function readTeamState(
+export const readTeamState = teamFile(readTeamStateOnDisk)
+
+async function readTeamStateOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -486,7 +493,9 @@ export async function readTeamState(
   return state
 }
 
-export async function writeTeamState(
+export const writeTeamState = teamFile(writeTeamStateOnDisk)
+
+async function writeTeamStateOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -498,7 +507,9 @@ export async function writeTeamState(
   await writeFileAtomic(file, `${JSON.stringify(state, null, 2)}\n`, FILE_MODE)
 }
 
-export async function readTeamRepoBindings(
+export const readTeamRepoBindings = teamFile(readTeamRepoBindingsOnDisk)
+
+async function readTeamRepoBindingsOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -522,7 +533,9 @@ export async function readTeamRepoBindings(
   return {}
 }
 
-export async function writeTeamRepoBindings(
+export const writeTeamRepoBindings = teamFile(writeTeamRepoBindingsOnDisk)
+
+async function writeTeamRepoBindingsOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -539,7 +552,9 @@ export async function writeTeamRepoBindings(
  * single team, without touching any other team or instance. After a removal, `removedInfo` and the
  * team's name stay for the notice until the user dismisses the team from their list.
  */
-export async function wipeTeamSecretsAndCache(
+export const wipeTeamSecretsAndCache = teamFile(wipeTeamSecretsAndCacheOnDisk)
+
+async function wipeTeamSecretsAndCacheOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,
@@ -571,7 +586,9 @@ async function clearTeamFiles(file: string): Promise<void> {
 }
 
 /** Completely removes a dismissed team's local directory (secrets, state, and local bindings). */
-export async function deleteTeamLocalDirectory(
+export const deleteTeamLocalDirectory = teamFile(deleteTeamLocalDirectoryOnDisk)
+
+async function deleteTeamLocalDirectoryOnDisk(
   userDataPath: string,
   instanceStorageKey: string,
   accountId: string,

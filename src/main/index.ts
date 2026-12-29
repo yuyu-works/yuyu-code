@@ -654,8 +654,7 @@ async function start(): Promise<void> {
     keyringLocked = true
     broadcast('keyring:changed', true)
   })
-  // Load server instances and managed device policy before any outbound network client initializes
-  // so private/internal instances never fire official startup requests.
+  // Load instance policy before network clients so internal servers send no official requests.
   let accountRef: Account | null = null
   let accountFetchRef: ((url: string, init?: RequestInit) => Promise<Response>) | null = null
   let onInstancePolicyChanged: (() => void) | null = null
@@ -706,6 +705,7 @@ async function start(): Promise<void> {
       broadcast('instances:changed', snapshot)
       teams?.accountsChanged()
     },
+    invalidateTeamInstance: (key) => teams?.invalidateInstance(key),
     signInFailed: (failed) => broadcast('instances:sign-in-failed', failed),
     onPolicyOrInstanceChanged: () => onInstancePolicyChanged?.(),
     log: createLogger('instances'),
