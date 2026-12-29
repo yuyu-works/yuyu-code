@@ -274,7 +274,7 @@ export function OverviewDetailPane({
   }, [item.kind, item.id, item.subsessions, item.routine, requests])
 
   const primary = matchingRequests[0]
-  const noteRequest = primary?.source === 'entry' && primary.requestKind === 'permission' ? primary : undefined
+  const noteRequest = primary?.source === 'entry' ? primary : undefined
   const {
     draft: replyText,
     setDraft: setReplyText,

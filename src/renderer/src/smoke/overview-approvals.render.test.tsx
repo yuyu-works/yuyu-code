@@ -292,6 +292,35 @@ function formatReplica(session: SessionSummary, version = 1) {
   return { status: 'ready', state: { order: [entry.id], byId: { [entry.id]: entry }, session } }
 }
 
+it('keeps overview notes with the decision version shown when they were typed', async () => {
+  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  const session = useSessionsStore.getState().byId[SESSION]!
+  const show = (version: number) => {
+    useThreadsStore.setState({ replicas: { [SESSION]: formatReplica(session, version) } as never })
+  }
+  show(1)
+  useOverviewUiStore.getState().resetForTests()
+  onTestFinished(() => {
+    useOverviewUiStore.getState().resetForTests()
+    useInboxUiStore.setState(useInboxUiStore.getInitialState())
+  })
+  openOverview()
+  const { container } = render(<TooltipProvider><OverviewPage /></TooltipProvider>)
+  await settle()
+  fireEvent.click(container.querySelector(`[data-overview-row="session:${SESSION}"]`)!)
+  await settle()
+  const field = () => container.querySelector<HTMLInputElement>('.k-ov-say input')!
+  fireEvent.change(field(), { target: { value: 'First version' } })
+  act(() => show(2))
+  await settle()
+  expect(field().value).toBe('')
+  fireEvent.change(field(), { target: { value: '  Second version  ' } })
+  later(ANSWER_PAUSE_MS + 50)
+  fireEvent.click(queryOne<HTMLButtonElement>(container, '.k-ib-opt')!)
+  await settle()
+  expect(decisions).toMatchObject([{ version: 2, note: 'Second version' }])
+})
+
 it('pauses an already loaded decision when switching overview sessions', async () => {
   const now = vi.mocked(performance.now).mockReturnValue(1000)
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
