@@ -932,7 +932,9 @@ function sessionStateAnswer(
   ) {
     return { ok: true, data: null }
   }
-  return { ok: true, data: remoteSessionState(summary) }
+  const state = remoteSessionState(summary)
+  if (summary.botDeliveryAt !== undefined) state.deliveryAt = summary.botDeliveryAt
+  return { ok: true, data: state }
 }
 
 /** Reads a Bot work session's state on another computer, as its summary says it. */
