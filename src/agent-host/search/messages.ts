@@ -514,7 +514,7 @@ function elicitationCardText(entry: ToolEntry): string {
   const collector = createCollector()
   const pending = entry.permission?.elicitation
   if (pending) {
-    pushText(collector, pending.server)
+    if (pending.server !== KETTU_SERVER) pushText(collector, pending.server)
     pushText(collector, pending.message)
     if (pending.kind === 'url') {
       pushText(collector, pending.url)
@@ -529,7 +529,7 @@ function elicitationCardText(entry: ToolEntry): string {
     }
   }
   if (entry.elicitation) {
-    pushText(collector, entry.elicitation.server)
+    if (entry.elicitation.server !== KETTU_SERVER) pushText(collector, entry.elicitation.server)
     pushText(collector, entry.elicitation.url)
   }
   if (typeof entry.permissionResult === 'object' && entry.permissionResult !== null) {
