@@ -84,9 +84,7 @@ export function SyncLogs() {
         icon={<Icon icon={refresh.phase === 'done' ? Tick02Icon : RefreshIcon} size={14} />}
         onClick={() => {
           setError(null)
-          void refresh
-            .run(() => syncUsage(hostId))
-            .catch((e: unknown) => setError(errorMessage(e)))
+          void refresh.run(() => syncUsage(hostId)).catch((e: unknown) => setError(errorMessage(e)))
         }}
       >
         {t('page.sync')}
