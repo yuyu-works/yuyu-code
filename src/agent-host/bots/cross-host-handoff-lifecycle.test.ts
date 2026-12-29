@@ -765,6 +765,53 @@ describe('Cross-host Bot handoff lifecycle, restart reconciliation, and cancel/r
   )
 
   describe('#13178: Cross-host reconnect reconciliation preserves completed results after target host restarts', () => {
+    it('recovers a caller restart while the receipt is in flight without another online event', async () => {
+      currentMgrB = makeManagerB()
+      const original = makeManagerA(() => currentMgrB)
+      await Promise.all([loadAndRecover(original), loadAndRecover(currentMgrB)])
+      const bot = await currentMgrB.create({
+        name: 'Worker B',
+        handle: 'worker-b',
+        agentId: 'claude-code',
+      })
+      const rpc = botRemoteHandoffRpcHandlers(currentMgrB, new Sends(null))
+      let sent!: RemoteAgentHandoffParams
+      const remote = original['deps'].remote!
+      original['deps'].remote = async (call) => {
+        if (call.kind !== 'agent_handoff') return remote(call)
+        sent = call.payload
+        const data = await rpc['bots.agentHandoff'](sent)
+        await original.dispose()
+        return { ok: true, data }
+      }
+      await original.remoteHandoffs.startRemoteHandoff({
+        target: { hostId: 'host-b', hostName: 'Host B', platform: 'darwin', bot },
+        sessionId: 'caller',
+        text: 'Check release',
+      })
+      await finishWorkTurn(currentMgrB, fakeB, fakeB.createdWork[0]!.sessionId, 'Ready')
+      const restarted = makeManagerA(() => currentMgrB)
+      const calls = vi.fn(async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
+        if (call.kind !== 'read_remote_handoff') return remote(call)
+        return { ok: true, data: await rpc['bots.agentHandoffResult'](call) }
+      })
+      restarted['deps'].remote = calls
+      await loadAndRecover(restarted)
+      await vi.waitFor(() => expect(fakeA.reports).toHaveLength(1))
+      expect(calls).toHaveBeenCalledWith({
+        kind: 'read_remote_handoff',
+        hostId: 'host-b',
+        handoffId: sent.requestId,
+        requestBotId: bot.id,
+      })
+      await forwardLatestSettledEvent(restarted)
+      expect(fakeA.reports).toMatchObject([
+        { sessionId: 'caller', from: { handoff: { status: 'completed', result: 'Ready' } } },
+      ])
+      expect(fakeB.createdWork).toHaveLength(1)
+      expect(restarted.remoteHandoffs.hasActiveOutbound()).toBe(false)
+    })
+
     it.each(['running', 'completed'])(
       'recovers a lost receipt when B restarts with the job %s and no send cache',
       async (state) => {

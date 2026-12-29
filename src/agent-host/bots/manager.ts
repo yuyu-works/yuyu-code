@@ -1638,6 +1638,7 @@ export class BotManager {
   /** 启动恢复主入口：先统一探测并限流恢复中断任务，再按序放行各 Bot 排队中的普通任务。 */
   private async runStartupRecovery(): Promise<void> {
     if (this.disposed) return
+    this.remoteHandoffs.resumeResultReads()
     await this.moves.finishCutMoves()
     if (this.disposed) return
     await this.settleCutWork(undefined, { startup: true })
