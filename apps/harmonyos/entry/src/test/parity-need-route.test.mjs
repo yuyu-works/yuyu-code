@@ -61,8 +61,11 @@ Object.assign(scope, load('components/RequestSheet.ets', scope));
 const { YuyuNeedPage } = load('yuyu/parity/YuyuNeedPage.ets', scope);
 Object.assign(scope, load('yuyu/parity/YuyuNeedActions.ets', scope));
 
+const notices = { replyKey: async () => '' };
+const questionCards = [];
 const { YuyuInboxDetailPage } = load('yuyu/parity/YuyuInboxDetailPage.ets', {
-  ...scope, ...decisionNote, ownAnswers, pendingErrorMessage, permissionOptionLabel: option => option.label,
+  ...scope, ...decisionNote, ...requestFeedback, ownAnswers, pendingErrorMessage, permissionOptionLabel: option => option.label,
+  NoticeSubjects: notices, QuestionCard: props => questionCards.push(props),
   ANSWER_WAIT_OPACITY: 0.5, showSwitchedTitle() {}, showsAskedAccess: () => false,
 });
 const { YuyuNeedRoute } = load('yuyu/parity/YuyuNeedRoute.ets', {
@@ -1922,4 +1925,69 @@ test('a late decision note cannot create an undo toast in a replacement account'
   gate.resolve({ delivered: true });
   await sending;
   assert.equal(notices.length, 0);
+});
+
+function noticeQuestion(t, secret = false) {
+  const need = request('a');
+  [need.request] = kit.waitingOpenRequests([{
+    id: 'entry', kind: 'question', createdAt: 100,
+    question: { requestId: 'question', prompt: 'Next?', choices: [], secret },
+  }]);
+  const key = 'a/notice/original';
+  const drafts = new Map([[key, { text: 'From notification' }]]);
+  const { page, child, store } = mount(t, {
+    globalNeedItems: () => [need], inboxNotes: drafts,
+    markRequestAnsweredOptimistically() {}, submitQuestion: async () => ({}),
+  });
+  const detail = detailFor(t, page, child.view.waiting[0]);
+  const card = () => {
+    questionCards.length = 0;
+    detail.BlockingRequestView(detail.view.item, need, need.request);
+    return questionCards[0];
+  };
+  return { key, store, drafts, detail, card, need };
+}
+
+test('the original question recovers a failed notification reply and a receipt only clears that edit', async t => {
+  for (const result of ['sent', 'replaced', 'gone']) {
+    notices.replyKey = async (need, owner, pairing) => {
+      assert.equal(pairing(need.hostId), 'pair-a');
+      assert.equal(owner, 'me');
+      return 'a/notice/original';
+    };
+    const { key, store, drafts, card } = noticeQuestion(t);
+    assert.equal(card(), undefined);
+    await tick();
+    const { draft, onSubmit } = card();
+    assert.deepEqual(draft.read(), [{ question: 0, choices: [], text: 'From notification' }]);
+    const answers = [{ question: 0, choices: [], text: 'Edited' }];
+    draft.write(answers);
+    assert.equal(drafts.get(key).text, 'Edited');
+    const gate = Promise.withResolvers();
+    store.submitQuestion = () => gate.promise;
+    const sending = onSubmit('question', answers);
+    if (result === 'replaced') drafts.set(key, { text: 'Newer' });
+    gate.resolve({ gone: result === 'gone' });
+    await sending;
+    assert.equal(drafts.get(key)?.text, result === 'sent' ? undefined : result === 'replaced' ? 'Newer' : 'Edited');
+  }
+});
+
+test('a late notification draft never fills another visit, a secret field or a replacement account', async t => {
+  for (const change of ['secret', 'moved', 'owner']) {
+    const gate = Promise.withResolvers();
+    let reads = 0;
+    notices.replyKey = () => { reads++; return gate.promise; };
+    const { key, store, drafts, card, detail } = noticeQuestion(t, change === 'secret');
+    if (change === 'moved') {
+      drafts.clear();
+      detail.syncDraftForActiveItem();
+      drafts.set(key, { text: 'Different' });
+    }
+    if (change === 'owner') store.overviewResolutionScope = () => 'other';
+    gate.resolve(key);
+    await tick();
+    assert.equal(reads, change === 'secret' ? 0 : 1);
+    assert.equal(card().draft, undefined);
+  }
 });

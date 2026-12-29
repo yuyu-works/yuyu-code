@@ -89,6 +89,7 @@ import { evaluateAnswerOutcome } from '../../state/RequestAnswerFeedback';
 import { botActionFailedLead, formatBotActionFailure } from '../../state/BotActionFeedback';
 import type { BotActionError } from '../../state/BotActionFeedback';
 import { HOST_FOREGROUND_KEY } from '../../entryability/EntryAbility';
+import { NoticeSubjects } from '../../state/NotificationAnswers';
 import { ownAnswers } from '../../state/HostSessions';
 import {
   permissionAnswerNote,
@@ -147,6 +148,7 @@ import {
   reviewItemTone,
 } from '../../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../../components/OverviewReviewTypes';
+import type { QuestionDraft } from '../../components/QuestionCard';
 import { QuestionCard } from '../../components/QuestionCard';
 import { permissionOptionLabel, ReadOnlyStepScope } from '../../components/RequestCardParts';
 import { RequestDock } from '../../components/RequestDock';
@@ -211,6 +213,8 @@ export struct YuyuInboxDetailPage {
   @State view: ReviewView<UnifiedReviewItem> = { index: -1, count: 0, gone: false };
   @State selectedOptionId: string = '';
   @State noteText: string = '';
+  @State questionDraftKey: string | undefined = '';
+  private draftVisit: number = 0;
   @State openedKey: string = '';
   @State accessOpenedKey: string = '';
   @State diffOpenedKey: string = '';
@@ -473,7 +477,54 @@ export struct YuyuInboxDetailPage {
     else this.store.inboxNotes.set(key, { text });
   }
 
+  // QuestionCard reads once on mount. Resolve a possible notification draft before mounting
+  // the editor so a late lookup can never replace text the user has already started typing.
+  private prepareQuestionDraft(item: UnifiedReviewItem, need: NeedItem): void {
+    const question = need.request?.entry?.question;
+    if (!question || question.secret || question.prompts?.some(prompt => prompt.secret)) return;
+    const prefix = need.hostId + '/notice/';
+    for (const key of this.store.inboxNotes.keys()) {
+      if (!key.startsWith(prefix)) continue;
+      this.questionDraftKey = undefined;
+      const visit = this.draftVisit;
+      const answer = reviewItemAnswerId(item);
+      void NoticeSubjects.replyKey(need, this.store.workflowOwner(), id => this.store.hostPairingKey(id))
+        .then((result: string): void => {
+          if (this.closed || this.draftVisit !== visit) return;
+          const active = this.view.item;
+          this.questionDraftKey = active !== undefined && active.key === item.key && this.store.isCurrentOverviewResolution(item) &&
+            reviewItemAnswerId(active) === answer && this.store.inboxNotes.has(result) ? result : '';
+        }).catch((): void => {
+          if (!this.closed && this.draftVisit === visit) this.questionDraftKey = '';
+        });
+      return;
+    }
+  }
+
+  private questionDraft(item: UnifiedReviewItem): QuestionDraft | undefined {
+    const key = this.questionDraftKey;
+    if (!key) return undefined;
+    const visit = this.draftVisit;
+    let saved = this.store.inboxNotes.get(key);
+    const current = (): boolean => !this.closed && this.draftVisit === visit &&
+      this.store.isCurrentOverviewResolution(item) && this.store.inboxNotes.get(key) === saved;
+    const write = (answers: QuestionAnswer[]): void => {
+      if (!current()) return;
+      const text = answers.find(answer => answer.question === 0)?.text ?? '';
+      if (text.length > 0) this.store.inboxNotes.set(key, { text });
+      else this.store.inboxNotes.delete(key);
+      saved = this.store.inboxNotes.get(key);
+    };
+    return {
+      read: (): QuestionAnswer[] => current() && saved?.text ? [{ question: 0, choices: [], text: saved.text }] : [],
+      write,
+      discard: (): void => write([]),
+    };
+  }
+
   private syncDraftForActiveItem(): void {
+    this.draftVisit++;
+    this.questionDraftKey = '';
     this.noteText = '';
     this.selectedOptionId = '';
     const item = this.view.item;
@@ -500,6 +551,7 @@ export struct YuyuInboxDetailPage {
         }
       }
     } else if (item.kind === 'blocking') {
+      if (item.needItem?.request?.kind === 'questions') this.prepareQuestionDraft(item, item.needItem);
       const key = this.decisionNoteKey(item);
       if (key !== undefined) this.noteText = this.store.inboxNotes.get(key)?.text ?? '';
     }
@@ -1874,23 +1926,32 @@ export struct YuyuInboxDetailPage {
         },
       });
     } else if (req !== undefined && req.kind === 'questions' && req.entry?.question !== undefined && need.sessionId !== undefined) {
-      QuestionCard({
-        question: req.entry.question,
-        agentId: need.session?.agentId ?? '',
-        agentName: need.session?.agentName ?? '',
-        palette: this.approvalPalette(),
-        strings: stringsFor(this.lang),
-        textSizeIndex: this.textStep(),
-        online: need.hostOnline,
-        isDark: this.isDark,
-        onSubmit: (requestId: string, answers: QuestionAnswer[]): Promise<void> =>
-          this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
-            const outcome = await this.store.submitQuestion(need.sessionId!, requestId, answers, check);
-            if (!this.acceptCardAnswer(outcome)) return false;
-            this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
-            return true;
-          }),
-      });
+      if (this.questionDraftKey !== undefined) {
+        QuestionCard({
+          question: req.entry.question,
+          draft: this.questionDraft(item),
+          agentId: need.session?.agentId ?? '',
+          agentName: need.session?.agentName ?? '',
+          palette: this.approvalPalette(),
+          strings: stringsFor(this.lang),
+          textSizeIndex: this.textStep(),
+          online: need.hostOnline,
+          isDark: this.isDark,
+          onSubmit: (requestId: string, answers: QuestionAnswer[]): Promise<void> =>
+            this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
+              const key = this.questionDraftKey;
+              const submitted = key ? this.store.inboxNotes.get(key) : undefined;
+              const outcome = await this.store.submitQuestion(need.sessionId!, requestId, answers, check);
+              if (!this.store.isCurrentOverviewResolution(item) || !this.acceptCardAnswer(outcome)) return false;
+              if (key && submitted && this.store.inboxNotes.get(key) === submitted &&
+                answers.find(answer => answer.question === 0)?.text?.trim() === submitted.text.trim()) {
+                this.store.inboxNotes.delete(key);
+              }
+              this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id);
+              return true;
+            }),
+        });
+      }
     } else if (req !== undefined && req.kind === 'mcp_ask' && req.entry?.permission !== undefined && need.sessionId !== undefined) {
       ElicitationCard({
         request: req.entry.permission,
