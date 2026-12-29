@@ -27,6 +27,24 @@ import kotlinx.coroutines.Dispatchers
 class FileEditorDraftStoreTest {
 
     @Test
+    fun `a restored new file with no base version still needs resolution`(@TempDir tempDir: File) {
+        val id = FileEditorDraftStore.newDraftId()
+        val draft = FileEditorDraft(
+            hostId = "h", projectPath = "/p", filePath = "new.txt",
+            text = "phone", updatedAtMs = System.currentTimeMillis(),
+        )
+        assertTrue(FileEditorDraftStore(tempDir).save(id, draft))
+        val restored = FileEditorDraftStore(tempDir).readMatching(id, "h", "/p", "new.txt")
+        val initial = resolveFileEditorInitialState("", null, restored)
+        assertEquals("phone", initial.editorText)
+        assertTrue(initial.restoredNeedsResolution)
+
+        val changed = resolveFileEditorInitialState("computer", "newer", restored)
+        assertTrue(changed.restoredNeedsResolution)
+        assertNull(changed.fileVersion)
+    }
+
+    @Test
     fun `persists and restores draft across store instances without losing unsaved state`(@TempDir tempDir: File) {
         val draftDir = File(tempDir, "file_editor_drafts")
         val storeA = FileEditorDraftStore(draftDir)

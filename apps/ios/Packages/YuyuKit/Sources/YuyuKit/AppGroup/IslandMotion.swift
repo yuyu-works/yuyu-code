@@ -6,8 +6,9 @@ import Foundation
 public enum IslandMotion: String, Codable, CaseIterable, Hashable, Sendable {
   case still, gentle, balanced, smooth, smoothest
 
-  /// What everyone starts with: the best it can look. Who minds the battery turns it down.
-  public static let standard = IslandMotion.smoothest
+  /// Animation timers keep a mirrored Live Activity redrawing in the Mac menu bar.
+  /// Start them only when the user chooses motion in Settings › Notifications.
+  public static let standard = IslandMotion.still
 
   /// The seconds one round of pictures takes, which the font that turns the pages sets.
   public static let round = 2

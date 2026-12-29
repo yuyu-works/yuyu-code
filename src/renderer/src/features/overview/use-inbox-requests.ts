@@ -22,6 +22,7 @@ import {
   isEntryWaiting,
   sortInboxItems,
   suggestionToInboxItem,
+  type InboxEntryItem,
   type InboxRequestItem,
 } from './inbox-model'
 import type { OverviewRow } from './model'
@@ -296,6 +297,19 @@ export function openRequestSession(item: InboxRequestItem): void {
   if (entryId) {
     revealMessage({ sessionId: item.sessionId, entryId, pos: null })
   }
+}
+
+/** Recheck the same sources as useInboxRequests in case a click precedes the next render. */
+export function isCurrentBatchRequest(item: InboxEntryItem): boolean {
+  const { sessionId, entryId, batchOptions } = item
+  const entry =
+    useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId] ??
+    useInboxRequestsStore.getState().bySession[sessionId]?.entries.find((e) => e.id === entryId)
+  return (
+    batchOptions !== null &&
+    (entry?.kind === 'tool' || entry?.kind === 'bot_work_request') &&
+    entry.permission?.requestId === batchOptions.requestId
+  )
 }
 
 /** Forces a fresh `sessions.requests` read for a session (e.g. after an answer settles). */

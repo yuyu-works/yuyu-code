@@ -2185,7 +2185,7 @@ describe('Overview bare Enter guard for confirmKey="mod-enter" cards', () => {
   })
 })
 
-describe('Overview narrow batch review flow', () => {
+describe('Overview batch review flow', () => {
   function seedTwoSafe() {
     const safe1: ToolEntry = {
       ...makePermissionEntry('narrow-safe-1', 'req-narrow-1', 'git status'),
@@ -2210,7 +2210,86 @@ describe('Overview narrow batch review flow', () => {
       },
     }
     seedEntries([safe1, safe2])
+    return [safe1, safe2] as const
   }
+
+  function replaceCommand(entry: ToolEntry): ToolEntry {
+    return {
+      ...entry,
+      rawInput: 'pwd',
+      permission: { ...entry.permission!, requestId: 'replacement', mustAsk: true },
+    }
+  }
+
+  it.each([1200, 600])('keeps only unchanged requests in a batch at width %i', async (width) => {
+    Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {
+      configurable: true,
+      get: () => width,
+    })
+    const [first, second] = seedTwoSafe()
+    const { container } = await renderOverview()
+    const enter = () => {
+      act(() => {
+        document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+      })
+    }
+    act(() => container.querySelector<HTMLButtonElement>('.k-ov-q-group__act')!.click())
+    await flushRender()
+    if (width === 600) enter()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(700)
+    })
+    act(() => seedEntries([replaceCommand(first), second]))
+    await flushRender()
+    enter()
+    expect(rpcsOf('permissions.respond')).toHaveLength(0)
+    const list = queryInTree(container, '.k-ov-batch-list')
+    expect(list?.textContent).toContain('ls -la')
+    expect(list?.textContent).not.toContain('pwd')
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(700)
+    })
+    enter()
+    await flushRender()
+    expect(rpcsOf('permissions.respond').map((call) => call.params.requestId)).toEqual([
+      'req-narrow-2',
+    ])
+    guard.expectNoCrash('batch changes during review')
+  })
+
+  it('rechecks the batch before sending and lets the user select the new request', async () => {
+    const [first, second] = seedTwoSafe()
+    const { container } = await renderOverview()
+    const toggleFirst = () =>
+      container.querySelector<HTMLElement>('.k-ov-q-row .k-ov-q-row__slot')!.click()
+    act(toggleFirst)
+    await flushRender()
+    act(() => useOverviewUiStore.getState().setHostFilter('studio'))
+    expect(container.querySelector('.k-ov-queue-batch')).toBeNull()
+    act(() => useOverviewUiStore.getState().setHostFilter(null))
+    expect(queryInTree(container, '.k-ov-batch-list')?.textContent).toContain('git status')
+    act(() => {
+      seedEntries([replaceCommand(first), second])
+      // The store changed before the button from the last render was clicked.
+      queryInTree<HTMLButtonElement>(container, '[data-ov-primary]')!.click()
+    })
+    await flushRender()
+    expect(rpcsOf('permissions.respond')).toHaveLength(0)
+    expect(container.querySelector('.k-ov-queue-batch')).toBeNull()
+    // A session that is not open has only the inbox snapshot.
+    act(() => {
+      useThreadsStore.setState({ replicas: {} })
+    })
+    act(toggleFirst)
+    await flushRender()
+    expect(queryInTree(container, '.k-ov-batch-list')?.textContent).toContain('pwd')
+    act(() => queryInTree<HTMLButtonElement>(container, '[data-ov-primary]')!.click())
+    await flushRender()
+    expect(rpcsOf('permissions.respond').map((call) => call.params.requestId)).toEqual([
+      'replacement',
+    ])
+    guard.expectNoCrash('batch reselected after a replacement')
+  })
 
   it('shows Review in narrow batch bar to open detail, preserves selection on back, and returns to list on clear', async () => {
     Object.defineProperty(HTMLElement.prototype, 'offsetWidth', {

@@ -787,7 +787,6 @@ import {
 import {
   MAX_DISMISSED_REFERENCES,
   MAX_SESSION_PULL_REQUESTS,
-  type CancelledLimitWindow,
   type JsonFile,
   type PendingCarry,
   type PromptPrefixPayload,
@@ -1336,6 +1335,12 @@ import { CommandLists } from './sessions/command-lists'
 import { SessionPermissionScope } from './sessions/permission-scope'
 import { MappedSessionLaunch } from './sessions/mapped-launch'
 import { StreamedText } from './sessions/streamed-text'
+import {
+  closeStreamingPatches,
+  markChosenTurnHandoff,
+  sendingSteer,
+  settleChosenTurnHandoff,
+} from './sessions/steer-flush'
 import { SubagentRecords } from './sessions/subagent-records'
 import { subagentTurnUsage } from './sessions/subagent-turn-usage'
 import { tellOwnPlan } from './sessions/own-plan'
@@ -4668,7 +4673,7 @@ export class SessionManager {
     if (!record.bot || record.origin === 'subagent') return false
     if (status !== 'ready' && status !== 'closed') return false
     const live = this.live.get(record.id)
-    if (live && this.goesOnAfterRestart(live)) return true
+    if (live && (live.handoffSendNext || this.goesOnAfterRestart(live))) return true
     if (this.hasPausedTurnFailure(record, live)) return false
     return this.familyBusy(record.id, false)
   }
@@ -8659,7 +8664,7 @@ export class SessionManager {
    */
   chatTurn(sessionId: string): ChatTurn | null {
     const thread = this.openThread(sessionId)
-    return thread && chatTurnOf(threadEntries(thread))
+    return thread && chatTurnOf(threadEntries(thread), this.live.get(sessionId)?.userStoppedTurnId)
   }
 
   readonly openThread = (id: string) =>
@@ -16862,7 +16867,7 @@ export class SessionManager {
     sessionId: string,
     text: string,
     due?: () => boolean,
-    options?: StepSendOptions & { source?: TurnSource },
+    options?: StepSendOptions & { source?: TurnSource; immediateOnly?: boolean },
   ): Promise<StepSendDelivery> {
     const content: UserContent[] = [{ type: 'text', text }]
     this.refuseIfClosing(sessionId)
@@ -16902,7 +16907,7 @@ export class SessionManager {
     if (!canSend(status) && status !== 'running' && status !== 'awaiting_permission') {
       throw busyError(status)
     }
-    if (due && !due()) return 'dropped'
+    if (options?.immediateOnly || (due && !due())) return 'dropped'
     const id = randomUUID()
     const meta: YuyuQueuedMeta = {
       ...(due ? { due } : {}),
@@ -30312,6 +30317,7 @@ export class SessionManager {
       this.toolReminders.sent(live)
       if (botContext) this.dirtyBotContextSessions.delete(live.id)
       const now = this.now()
+      this.closeStreamingEntries(live, true, now)
       // A follow-up sent while idle waiting on background work begins a new turn rather than
       // steering mid-reply, so it is emitted as a normal user entry (not `steered: true`).
       const entry: ThreadEntry = {
@@ -30428,13 +30434,6 @@ export class SessionManager {
         if (attempt.phase === 'preparing') attempts.delete(id)
       }
     }
-  }
-
-  private hasSendingSteer(live: Live): boolean {
-    for (const attempt of this.steeringInFlightOf(live).values()) {
-      if (attempt.phase === 'sending') return true
-    }
-    return false
   }
 
   async unqueue(
@@ -30889,6 +30888,7 @@ export class SessionManager {
         const returns = steerWithReturns(live, steerWire, item, opensWithSlash(resolved.wire))
         const requeueContent = steerRequeueContent(resolved.shown)
         let outcome
+        this.flushPatches(live)
         try {
           outcome = await returns.during(
             live.connection.steer(
@@ -30902,6 +30902,7 @@ export class SessionManager {
         }
         const { queue } = live.thread.session
         if (outcome === 'promptRequired') {
+          this.flushPatches(live)
           if (attempts.get(itemId) === attempt) attempts.delete(itemId)
           if (!attempt.cancelled) this.queueFirst(live, item)
           return 'promptRequired'
@@ -30911,6 +30912,7 @@ export class SessionManager {
         this.toolReminders.sent(live)
         if (botContext) this.dirtyBotContextSessions.delete(live.id)
         const now = this.now()
+        this.closeStreamingEntries(live, true, now)
         const steered: ThreadEntry = {
           kind: 'user',
           id: this.nextId(live),
@@ -31060,6 +31062,7 @@ export class SessionManager {
     const live = await this.revive(sessionId)
     live.sentOn.add(itemId)
     await this.sendItemNow(live, itemId)
+    this.flushPatches(live)
   }
 
   private async cancelToSendNext(live: Live, itemId: string): Promise<'interrupted'> {
@@ -31180,7 +31183,7 @@ export class SessionManager {
       live.applyingPendingSwitch ||
       this.hasActiveTransition(live) ||
       this.isTeardownPending(live.id) ||
-      this.hasSendingSteer(live)
+      sendingSteer(live) !== undefined
     ) {
       return
     }
@@ -33780,30 +33783,11 @@ export class SessionManager {
     this.touch(live.id)
   }
 
-  /**
-   * Ends streaming on open agent and thought entries without touching in-progress tool calls,
-   * used when an agent finishes speaking and pauses to wait for background tasks.
-   */
-  private closeStreamingEntries(live: Live): void {
-    const now = this.now()
-    const patches: Patch[] = []
-    for (const id of live.thread.order) {
-      const entry = live.thread.byId[id]
-      if ((entry?.kind === 'agent' || entry?.kind === 'thought') && entry.streaming) {
-        const startedAt = live.scope.thoughts.get(id)
-        patches.push({
-          op: 'entry.update',
-          id,
-          changes:
-            entry.kind === 'thought' && startedAt !== undefined
-              ? { streaming: false, durationMs: Math.max(0, now - startedAt) }
-              : { streaming: false },
-        })
-      }
-    }
-    live.scope.thoughts.clear()
-    live.scope.thoughtStarts.clear()
+  /** Close open text before a steer or background wait, leaving tool calls in progress. */
+  private closeStreamingEntries(live: Live, flush = false, now = this.now()): void {
+    const patches = closeStreamingPatches(live, now)
     if (patches.length > 0) this.emit(live, patches)
+    if (flush) this.flushPatches(live)
   }
 
   /** Number of pending requests currently blocking the running turn. */
@@ -35129,6 +35113,9 @@ export class SessionManager {
     // skip adding a second `end_turn` if the prompt later resolves without new wakeup output.
     if (turn.settledByWait && stopReason === 'end_turn') return null
     const id = this.nextId(live)
+    if (turn.suppressReport || (turn.cancelRequested && !turn.stoppedForMessage)) {
+      live.userStoppedTurnId = id
+    }
     if (live.record.bot?.role === 'work' && live.record.lastTurn)
       live.record.lastTurn.botTurnId = id
     const currentUsage = live.thread.session.usage
@@ -35342,12 +35329,8 @@ export class SessionManager {
   private planContinue(record: SessionRecord): void {
     const turn = record.lastTurn
     if (turn?.reason !== 'limit' || !turn.limit?.resetsAt) return
-    const currentWindow: CancelledLimitWindow = {
-      window: turn.limit.window,
-      resetsAt: turn.limit.resetsAt,
-    }
     if (record.cancelledLimit) {
-      if (sameLimitWindow(record.cancelledLimit, currentWindow)) {
+      if (sameTurnLimitWindow(record.cancelledLimit, turn.limit)) {
         // 同一限额窗口已被用户主动取消自动继续：保持 continuesAt: null，不重新排期。
         if (record.origin !== 'subagent' && !this.isArchived(record)) {
           turn.continuesAt = null
@@ -35590,44 +35573,49 @@ export class SessionManager {
       }
       return
     }
-    // A failed reconnect never delivered the prompt. Retry it before any queued follow-up.
-    if (unsent) {
-      if (
-        !this.isLiveCurrent(sessionId, live) ||
-        this.hasActiveTransition(live) ||
-        this.isTeardownPending(sessionId) ||
-        live.turn ||
-        live.opening ||
-        this.waitsForWorktree(live)
-      ) {
-        this.dropContinue(sessionId)
+    const due = () => this.records.get(sessionId)?.lastTurn === current
+    const reserve = live.record.origin === 'bot_work' ? this.deps.reserveBotLimitSlot : undefined
+    const release = reserve?.(sessionId, () => {
+      if (due()) this.scheduleContinue(sessionId, this.now())
+    })
+    const retry = () => this.scheduleContinue(sessionId, this.now() + CONTINUE_RETRY_MS)
+    if (release === false) return retry()
+    try {
+      // Retry an undelivered prompt before any queued follow-up.
+      if (unsent) {
+        if (
+          !this.isLiveCurrent(sessionId, live) ||
+          this.hasActiveTransition(live) ||
+          this.isTeardownPending(sessionId) ||
+          live.turn ||
+          live.opening ||
+          this.waitsForWorktree(live)
+        ) {
+          this.dropContinue(sessionId)
+          return
+        }
+        this.retryUnsentPrompt(live, unsent)
         return
       }
-      this.retryUnsentPrompt(live, unsent)
-      return
-    }
-    if (queue.length > 0) {
-      this.resumeBackgroundQueue(live)
-      this.drainQueue(live)
-      if (live.turn) return
-    }
-    try {
-      // Dropped when the user carried the session on meanwhile, so it does not go twice.
-      await this.sendFromKettu(
-        sessionId,
-        CONTINUE_PROMPT,
-        () => {
-          const last = this.records.get(sessionId)?.lastTurn
-          return last?.reason === 'limit' && last.endedAt === current.endedAt
-        },
-        { source: 'resume' },
-      )
+      if (queue.length > 0) {
+        this.resumeBackgroundQueue(live)
+        this.drainQueue(live)
+        if (live.turn) return
+      }
+      // A queued message would outlive the slot held for this send.
+      const sent = await this.sendFromKettu(sessionId, CONTINUE_PROMPT, due, {
+        source: 'resume',
+        immediateOnly: !!release,
+      })
+      if (release && sent === 'dropped' && due()) retry()
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
         `Could not carry session ${sessionId} on: ${(error as Error).message}`,
       )
       this.dropContinue(sessionId)
+    } finally {
+      release?.()
     }
   }
 
@@ -35927,6 +35915,8 @@ export class SessionManager {
     } else if (effectiveUsage?.pending) {
       changes.cacheDrop = null
     }
+    // yuyu: Leaving other messages for the user can publish a ready summary before dispatch.
+    markChosenTurnHandoff(live, chosen, chosenInterSession)
     this.update(live, changes)
     this.logCancelCompleted(live, turn, stopReason)
     if (live.thread.session.usage?.cache) this.scheduleCacheRead(live)
@@ -36123,6 +36113,7 @@ export class SessionManager {
       this.pauseQueue(live)
       this.applyPendingSwitchAfterTurn(live)
     }
+    settleChosenTurnHandoff(live, (id) => this.touch(id))
     if (live.turn === null) {
       this.idleCompacts.arm(live.id)
       this.rescheduleIdleCompact(live.id)
@@ -45643,6 +45634,7 @@ export class SessionManager {
       for (const item of batch) live.heldInterSession.add(item.id)
     }
     let outcome: SteerOutcome = 'promptRequired'
+    this.flushPatches(live)
     try {
       outcome = await this.steerUntilTurnEnds(
         live.turn,
@@ -45661,7 +45653,10 @@ export class SessionManager {
     } finally {
       if (outcome !== 'held') release()
     }
-    if (outcome === 'promptRequired') return outcome
+    if (outcome === 'promptRequired') {
+      this.flushPatches(live)
+      return outcome
+    }
     if (botContext) this.dirtyBotContextSessions.delete(live.id)
     if (outcome === 'injected') {
       this.interSessionInjected(live, batch, resolved, fromWaiting, turn, urgent, read)
@@ -45683,6 +45678,7 @@ export class SessionManager {
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
     this.syncPendingInterSessionView(live)
     const now = this.now()
+    this.closeStreamingEntries(live, true, now)
     if (fromWaiting && live.turn && !live.turn.ended) {
       this.recordTurnReportEntry(live, live.turn, live.turn.entryId)
     }

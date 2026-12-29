@@ -51,6 +51,7 @@ import type { PermissionRequest, PromptBlock, SessionTarget } from '../connectio
 import { Diagnostics } from '../diagnostics'
 import { HostError } from '../errors'
 import { currentLocale, setLocale } from '../i18n'
+import { displayExplicitToolTitle } from '@shared/yuyu/tool-labels'
 import { workAskEvent, workWaitingTitle } from './work-permissions'
 import { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -6646,5 +6647,106 @@ describe('workWaitingTitle and workAskEvent locale-neutral storage (#2227)', () 
       }),
     )
     expect(blocked).toEqual({ kind: 'work_asks', ask: 'permission', label: 'kettu_sync' })
+
+    // Mixed dotted script titles normalize built-in to `kettu: <tool>` and third-party to
+    // `mcp__<server>__<tool>` so strict displays brand ours and keep third-party verbatim.
+    const mixedAsk = workAskEvent(
+      makePermissionSnapshot({
+        workSessionId: 'ws-ask-mixed',
+        botId: 'bot-1',
+        requestId: 'req-ask-mixed',
+        toolKind: 'other',
+        toolTitle: 'kettu.list_sessions, github.search',
+      }),
+    )
+    expect(mixedAsk).toEqual({
+      kind: 'work_asks',
+      ask: 'permission',
+      label: 'kettu: list_sessions, mcp__github__search',
+    })
+    const mixedLabel = mixedAsk.kind === 'work_asks' ? mixedAsk.label : ''
+    expect(displayExplicitToolTitle(mixedLabel, 'en')).toBe(
+      'Yuyu Code: list_sessions, mcp__github__search',
+    )
+    expect(displayExplicitToolTitle(mixedLabel, 'zh-CN')).toBe(
+      '鱼鱼 Code：list_sessions, mcp__github__search',
+    )
+
+    // Authorization waitingTitle normalizes allowed ambiguous and mixed dotted titles too,
+    // without touching titleTemplate or disallowed/unrecognized strings.
+    const waitSingle = workWaitingTitle(
+      makePermissionSnapshot({
+        workSessionId: 'ws-wait-single',
+        botId: 'bot-1',
+        requestId: 'req-wait-single',
+        toolKind: 'other',
+        toolTitle: 'kettu_browser_tabs',
+      }),
+      'Fallback',
+    )
+    expect(waitSingle).toEqual({ title: 'kettu: browser_tabs', titleTemplate: undefined })
+
+    const waitDotted = workWaitingTitle(
+      makePermissionSnapshot({
+        workSessionId: 'ws-wait-dotted',
+        botId: 'bot-1',
+        requestId: 'req-wait-dotted',
+        toolKind: 'other',
+        toolTitle: 'kettu.list_sessions',
+      }),
+      'Fallback',
+    )
+    expect(waitDotted).toEqual({ title: 'kettu: list_sessions', titleTemplate: undefined })
+
+    const tpl = {
+      key: 'codex.approval.mcpToolTitle' as const,
+      params: { server: 'kettu', tool: 'browser_tabs' },
+    }
+    const waitTemplated = workWaitingTitle(
+      makePermissionSnapshot({
+        workSessionId: 'ws-wait-tpl',
+        botId: 'bot-1',
+        requestId: 'req-wait-tpl',
+        toolKind: 'other',
+        toolTitle: 'kettu_browser_tabs',
+        toolTitleTemplate: tpl,
+      }),
+      'Fallback',
+    )
+    expect(waitTemplated).toEqual({ title: 'kettu: browser_tabs', titleTemplate: tpl })
+
+    const waitMixed = workWaitingTitle(
+      makePermissionSnapshot({
+        workSessionId: 'ws-wait-mixed',
+        botId: 'bot-1',
+        requestId: 'req-wait-mixed',
+        toolKind: 'other',
+        toolTitle: 'kettu.list_sessions, github.search',
+      }),
+      'Fallback',
+    )
+    expect(waitMixed).toEqual({
+      title: 'kettu: list_sessions, mcp__github__search',
+      titleTemplate: undefined,
+    })
+
+    for (const [kind, kept] of [
+      ['execute', 'kettu_sync'],
+      ['other', 'kettu.list_sessions, not a tool'],
+      ['other', 'kettu-fork.search, github.search'],
+      ['other', 'Use Kettu here'],
+    ] as const) {
+      const res = workWaitingTitle(
+        makePermissionSnapshot({
+          workSessionId: `ws-wait-keep-${kept}`,
+          botId: 'bot-1',
+          requestId: `req-wait-keep-${kept}`,
+          toolKind: kind,
+          toolTitle: kept,
+        }),
+        'Fallback',
+      )
+      expect(res.title, kept).toBe(kept)
+    }
   })
 })

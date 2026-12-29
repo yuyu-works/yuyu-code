@@ -68,17 +68,19 @@ export function clearRunsForDelete<T extends DeletableLiveRun>(
   queued.splice(0, queued.length, ...queued.filter((runId) => runs.has(runId)))
 }
 
-/** Paginates stored runs and deletes all run sessions of a routine with bounded concurrency. */
-export async function deleteRoutineSessions(params: {
+interface RunSessionSource {
   readPage: (
     before: number | null,
     limit: number,
   ) => Promise<{ runs: RoutineRun[]; older: number | null }>
   liveSessionIds: () => string[]
-  sessions: Pick<RoutineSessions, 'has' | 'delete'>
-  onError: (error: unknown) => void
-}): Promise<void> {
-  const { readPage, liveSessionIds, sessions, onError } = params
+}
+
+/** Collect stored and live sessions in the same order for local and synced deletions. */
+export async function collectRunSessions({
+  readPage,
+  liveSessionIds,
+}: RunSessionSource): Promise<Set<string>> {
   const collected = new Set<string>()
   let before: number | null = null
   for (;;) {
@@ -88,6 +90,18 @@ export async function deleteRoutineSessions(params: {
     before = page.older
   }
   for (const sessionId of liveSessionIds()) collected.add(sessionId)
+  return collected
+}
+
+/** Paginates stored runs and deletes all run sessions of a routine with bounded concurrency. */
+export async function deleteRoutineSessions(
+  params: RunSessionSource & {
+    sessions: Pick<RoutineSessions, 'has' | 'delete'>
+    onError: (error: unknown) => void
+  },
+): Promise<void> {
+  const { liveSessionIds, sessions, onError } = params
+  const collected = await collectRunSessions(params)
 
   const runBatch = async (ids: readonly string[]): Promise<void> => {
     const present = ids.filter((sessionId) => sessions.has(sessionId))

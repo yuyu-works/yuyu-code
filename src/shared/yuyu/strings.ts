@@ -65,7 +65,13 @@ export const YUYU_STRINGS: Strings = {
       'computerPane.remoteRelayBlocked':
         'The official relay does not carry live video. Connect over LAN/VPN, P2P, or your own relay to watch {{host}} live.',
     },
+    composer: {
+      'areaCapture.permissionBody':
+        'In Privacy & Security › {{macScreen}}, turn on Yuyu Code and reopen it.',
+    },
     remoteDesktop: {
+      'viewer.shortcutAccess':
+        'Allow {{macControl}} access in System Settings to send shortcuts like ⌘Tab to the remote computer.',
       // Another computer's, whose system may be any version.
       'entry.permissionLocalHint':
         'Allow screen recording and control in System Settings on this computer first',
@@ -370,7 +376,12 @@ export const YUYU_STRINGS: Strings = {
       'computerPane.remoteRelayBlocked':
         '官方中继不传输实时画面。请通过局域网/VPN、P2P 或自建中继实时旁观 {{host}}。',
     },
+    composer: {
+      'areaCapture.permissionBody':
+        '在“隐私与安全性 › {{macScreen}}”里打开鱼鱼 Code，然后重新打开鱼鱼 Code。',
+    },
     remoteDesktop: {
+      'viewer.shortcutAccess': '给了{{macControl}}权限，⌘Tab 这类快捷键也能送过去。',
       // Another computer's, whose system may be any version.
       'entry.permissionLocalHint': '需先在该电脑的系统设置里允许录屏和控制电脑',
       'viewer.permissionLostBanner': '那台电脑上的录屏或控制电脑权限已被撤销。',

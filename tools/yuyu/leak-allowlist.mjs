@@ -27,6 +27,13 @@ const ALLOW = [
   [/^src\/renderer\/src\/features\/bots\/webhook-setup\.tsx$/, /X-Kettu-Key/g],
   // Shared cross-platform test fixture verifying that plain shell commands stay unbranded.
   [/^src\/shared\/yuyu\/tool-name-samples\.json$/, /"kettu browser_tabs --help"/g],
+  // Legacy upstream APK filename prefix used to recognize or clean up earlier downloads.
+  [/\/AppUpdateController\.kt$/, /LEGACY_APK_FILE_PREFIX\s*=\s*"Kettu-"/g],
+  // Unreachable behind YuyuBrand.picksAppIcon == false; upstream copy lacks an .xcstrings override.
+  [
+    /\/AppIconView\.swift$/,
+    /"Kettu follows the Home Screen's dark and tinted icon styles\. The plain and origami ones stay as they are\."/g,
+  ],
 ]
 
 function swiftKey(key) {
@@ -84,8 +91,13 @@ function withoutSwiftKeys(file, line, previous, keys) {
   return [stripKeys(line, previous), ...expressions].join(' ')
 }
 
+export function withoutAllowRules(file, text) {
+  for (const [path, rule] of ALLOW) if (path.test(file)) text = text.replace(rule, '')
+  return text
+}
+
 export function withoutAllowedText(file, line, previous, keys) {
-  for (const [path, rule] of ALLOW) if (path.test(file)) line = line.replace(rule, '')
+  line = withoutAllowRules(file, line)
   // Check generated values, including the text Xcode shows if a translation is missing.
   if (file.endsWith('.xcstrings'))
     return line.replace(/^\s*"((?:\\.|[^"\\])*)"\s*:\s*\{/, (entry, key) =>

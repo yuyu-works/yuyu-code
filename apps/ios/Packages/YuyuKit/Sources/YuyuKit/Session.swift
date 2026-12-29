@@ -1272,12 +1272,12 @@ public enum ContentRef: Codable, Hashable, Sendable {
       self = .audio(
         mimeType: try c.decode(String.self, forKey: .mimeType), data: try c.decode(String.self, forKey: .data),
         size: try c.decode(Int.self, forKey: .size),
-        name: try c.decodeIfPresent(String.self, forKey: .name))
+        name: MediaFileSafety.sanitizeAttachmentName(try c.decodeIfPresent(String.self, forKey: .name)))
     case "video":
       self = .video(
         mimeType: try c.decode(String.self, forKey: .mimeType), data: try c.decode(String.self, forKey: .data),
         size: try c.decode(Int.self, forKey: .size),
-        name: try c.decodeIfPresent(String.self, forKey: .name))
+        name: MediaFileSafety.sanitizeAttachmentName(try c.decodeIfPresent(String.self, forKey: .name)))
     case "link":
       self = .link(uri: try c.decode(String.self, forKey: .uri), name: try c.decode(String.self, forKey: .name))
     case "attachment":
