@@ -355,10 +355,18 @@ describe('workflow flowchart model snapshot stability (#13054, #13543)', () => {
     render(
       <TooltipProvider>
         <div style={{ width: 900, height: 600 }}>
-          <Flowchart view={view} selectedStepId="audit" onSelectStep={() => {}} />
+          <Flowchart
+            view={view}
+            source={{ kind: 'none' }}
+            selectedStepId="audit"
+            onSelectStep={() => {}}
+          />
         </div>
         <TaskInspector
           view={view}
+          source={{ kind: 'none' }}
+          redoing={false}
+          onRedo={() => {}}
           selectedStepId="audit"
           tab="step"
           onTabChange={() => {}}
@@ -458,7 +466,12 @@ describe('workflow flowchart step transition null-safety and remote qualificatio
     render(
       <TooltipProvider>
         <div style={{ width: 900, height: 600 }}>
-          <Flowchart view={qualified.task} selectedStepId="clean" onSelectStep={() => {}} />
+          <Flowchart
+            view={qualified.task}
+            source={{ kind: 'none' }}
+            selectedStepId="clean"
+            onSelectStep={() => {}}
+          />
         </div>
       </TooltipProvider>,
       guard.rootOptions,
@@ -484,7 +497,12 @@ describe('workflow flowchart step transition null-safety and remote qualificatio
     const { rerender } = render(
       <TooltipProvider>
         <div style={{ width: 900, height: 600 }}>
-          <Flowchart view={initial} selectedStepId="audit" onSelectStep={() => {}} />
+          <Flowchart
+            view={initial}
+            source={{ kind: 'none' }}
+            selectedStepId="audit"
+            onSelectStep={() => {}}
+          />
         </div>
       </TooltipProvider>,
       guard.rootOptions,
@@ -512,7 +530,12 @@ describe('workflow flowchart step transition null-safety and remote qualificatio
     rerender(
       <TooltipProvider>
         <div style={{ width: 900, height: 600 }}>
-          <Flowchart view={transitioning} selectedStepId="clean" onSelectStep={() => {}} />
+          <Flowchart
+            view={transitioning}
+            source={{ kind: 'none' }}
+            selectedStepId="clean"
+            onSelectStep={() => {}}
+          />
         </div>
       </TooltipProvider>,
     )
