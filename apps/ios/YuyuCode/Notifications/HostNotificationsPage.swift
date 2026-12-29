@@ -28,7 +28,7 @@ struct HostNotificationsPage: View {
               Text(
                 "\(host.displayName) isn't signed in to a Kettu account, so it can't send notifications. Sign in on \(host.displayName) in Settings › Account."
               )
-              .foregroundStyle(Palette.att)
+              .foregroundStyle(Palette.warning)
             } else if !host.state.isConnected {
               Text("\(host.displayName) is offline. Its choices can change when it is back.")
             }

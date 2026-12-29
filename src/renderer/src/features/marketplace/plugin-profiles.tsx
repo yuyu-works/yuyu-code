@@ -126,9 +126,7 @@ function ProfileList({ view, choose }: { view: ProfileView; choose: (action: Sel
                       name={
                         <span className="flex flex-wrap items-center gap-1.5">
                           <bdi className="wrap-anywhere">{row.label}</bdi>
-                          {row.isDefault && (
-                            <Pill tone="primary">{t('plugin.profiles.default')}</Pill>
-                          )}
+                          {row.isDefault && <Pill>{t('plugin.profiles.default')}</Pill>}
                           {!row.enabled && <Pill>{t('plugin.profiles.disabled')}</Pill>}
                         </span>
                       }

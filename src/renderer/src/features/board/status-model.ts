@@ -158,7 +158,7 @@ export function classifyPullRequest(
       kind: 'pull',
       stateKey: 'checking',
       priorityTier: STATUS_PRIORITY_TIER.LIVE_ACTION,
-      tone: 'info',
+      tone: 'draft',
       markTone: 'success',
       icon: GitPullRequestIcon,
     }
@@ -180,7 +180,7 @@ export function classifyPullRequest(
     kind: 'pull',
     stateKey: 'review',
     priorityTier: STATUS_PRIORITY_TIER.LIVE_ACTION,
-    tone: 'warn',
+    tone: 'draft',
     markTone: 'success',
     icon: GitPullRequestIcon,
   }
@@ -231,7 +231,7 @@ export function classifyIssue(issue: Issue | null): ClassifiedStatus {
       kind: 'issue',
       stateKey: 'in_review',
       priorityTier: STATUS_PRIORITY_TIER.LIVE_ACTION,
-      tone: 'verify',
+      tone: 'draft',
       markTone: 'success',
       icon: CheckmarkCircle02Icon,
     }
@@ -241,7 +241,7 @@ export function classifyIssue(issue: Issue | null): ClassifiedStatus {
       kind: 'issue',
       stateKey: 'in_progress',
       priorityTier: STATUS_PRIORITY_TIER.LIVE_ACTION,
-      tone: 'warn',
+      tone: 'draft',
       markTone: 'success',
       icon: Loading03Icon,
       spin: true,
@@ -252,7 +252,7 @@ export function classifyIssue(issue: Issue | null): ClassifiedStatus {
       kind: 'issue',
       stateKey: 'todo',
       priorityTier: STATUS_PRIORITY_TIER.OPEN_BACKLOG,
-      tone: 'info',
+      tone: 'draft',
       markTone: 'success',
       icon: RadioButtonIcon,
     }
@@ -261,7 +261,7 @@ export function classifyIssue(issue: Issue | null): ClassifiedStatus {
     kind: 'issue',
     stateKey: 'open',
     priorityTier: STATUS_PRIORITY_TIER.OPEN_BACKLOG,
-    tone: 'info',
+    tone: 'draft',
     markTone: 'success',
     icon: RadioButtonIcon,
   }
@@ -274,7 +274,7 @@ export function classifyStack(stack: PullRequestStack | null): ClassifiedStatus 
     kind: 'stack',
     stateKey: closed ? 'closed' : 'open',
     priorityTier: closed ? STATUS_PRIORITY_TIER.SETTLED : STATUS_PRIORITY_TIER.OPEN_BACKLOG,
-    tone: closed ? 'draft' : 'info',
+    tone: 'draft',
     markTone: closed ? 'draft' : 'success',
     icon: Layers01Icon,
   }

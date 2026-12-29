@@ -6,16 +6,22 @@ import path from 'node:path'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { isFullAccessMode } from '@shared/agents'
 import { commandOf, filesOf, howShown } from '@shared/asked-text'
+import { maskCommand } from '@shared/command-preview'
+import { requestFacts } from './plugin-runtime/hooks'
+import type { SessionEvents } from './sessions/deps'
 import { MAX_BODY } from '@shared/attention'
 import { clippedParts, type RequestParts } from '@shared/attention-parts'
 import { diffHunkStats } from '@shared/diff-hunks'
+import { isExternalStarter } from '@shared/external-mcp'
 import type { AttentionRequest } from '@shared/host-control'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import { plainLine } from '@shared/plain-line'
-import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import { isSessionGrantOption } from '@shared/permission-modes'
+import { isPluginStarter } from '@shared/plugins'
 import { splitRecommended } from '@shared/recommended'
 import type { LiveQuickOptions } from '@shared/remote/push'
+import type { HostSettings } from '@shared/settings'
 import { cutText } from '@shared/whole-text'
 import {
   askedAccessOf,
@@ -29,8 +35,10 @@ import {
   type ThreadState,
   type ToolEntry,
 } from '@shared/thread'
+import { withoutReplyCards } from '@shared/reply-cards'
 import { currentLocale, t } from './i18n'
 import { TOOL_PATH_INPUT_KEYS } from './tool-path-fields'
+import type { SessionManager } from './sessions'
 
 /** A path inside the project as relative to it; one elsewhere as it is. */
 function shown(file: string, projectPath: string): string {
@@ -49,14 +57,32 @@ interface Asked {
   whole: boolean
 }
 
+/** A redacted alternative for devices that rebuild a widget from a live request. */
+export function commandPreview(tool: ToolEntry | undefined): string | undefined {
+  if (!tool || (tool.toolKind !== 'execute' && !tool.commandInput)) return undefined
+  const raw = tool.rawInput ?? tool.title
+  const masked = maskCommand(raw, tool.commandInput)
+  if (
+    masked === raw &&
+    maskCommand(tool.title, tool.commandInput) === tool.title &&
+    (!tool.commandInput || maskCommand(tool.commandInput) === tool.commandInput)
+  )
+    return undefined
+  return cutText(masked.trim().split(/\r\n?|\n/, 1)[0] || '<redacted>', MAX_FIRST_LINE)
+}
+
 function askedCommand(tool: ToolEntry): Asked {
   const command = commandOf(tool.rawInput)
   if (command === null) {
     // The title is the agent's own words, which may be anything but the command.
-    const agentWords = cutText(tool.title.replace(/\s+/g, ' ').trim(), MAX_AGENT_WORDS)
+    const agentWords = cutText(
+      maskCommand(tool.title, tool.commandInput).replace(/\s+/g, ' ').trim(),
+      MAX_AGENT_WORDS,
+    )
     return { parts: { kind: 'run', ...(agentWords ? { agentWords } : {}) }, whole: false }
   }
-  const lines = command.split(/\r\n?|\n/).filter((line) => line.trim() !== '')
+  const masked = maskCommand(command, tool.commandInput)
+  const lines = masked.split(/\r\n?|\n/).filter((line) => line.trim() !== '')
   const first = lines[0]!.trim()
   const moreLines = lines.length - 1
   return {
@@ -64,7 +90,7 @@ function askedCommand(tool: ToolEntry): Asked {
       moreLines > 0
         ? { kind: 'run', command: cutText(first, MAX_FIRST_LINE), moreLines }
         : { kind: 'run', command: first },
-    whole: howShown(command, !previewsCommand(command)) === 'whole',
+    whole: masked === command && howShown(command, !previewsCommand(command)) === 'whole',
   }
 }
 
@@ -98,7 +124,7 @@ function askedOf(tool: ToolEntry | undefined, projectPath: string): Asked {
       return askedFiles(tool, tool.toolKind, projectPath)
   }
   return {
-    parts: { kind: 'use', tool: displayToolTitle(tool.title, currentLocale()) },
+    parts: { kind: 'use', tool: maskCommand(displayToolTitle(tool.title, currentLocale())) },
     whole: false,
   }
 }
@@ -326,7 +352,13 @@ export function allowOnceOption(
   projectPath: string,
   rules?: { requireEditChanges?: boolean },
 ): string | null {
-  if (!tool || tool.question !== undefined) return null
+  if (
+    !tool ||
+    tool.question !== undefined ||
+    tool.commandInput != null ||
+    tool.permission?.commandPreview !== undefined
+  )
+    return null
   if (askedAccessOf({ permission: { options }, content: tool.content }) !== null) return null
   const asks = tool.permission
   if (asks?.plan || asks?.questions || asks?.elicitation) return null
@@ -341,6 +373,60 @@ export function allowOnceOption(
   // Marks and joined emoji take few cells but many characters, which a notification cuts.
   if (!asked.whole || wordsOf(asked.parts).length > MAX_BODY) return null
   return options.find((option) => option.kind === 'allow_once')?.id ?? null
+}
+
+export function permissionNotice(
+  tool: ToolEntry | undefined,
+  request: Pick<PendingPermission, 'requestId' | 'options' | 'questions' | 'risky'>,
+  folder: string,
+): [
+  string,
+  AttentionRequest,
+  ReturnType<typeof requestFacts>,
+  Parameters<SessionEvents['attention']>[6],
+] {
+  const { requestId, options, risky = false } = request
+  const optionId = allowOnceOption(tool, options, folder)
+  const allow = options.find((option) => option.id === optionId)
+  const deny = options.find((option) => option.kind === 'reject_once')
+  const quick = liveQuickOptions(tool, options, request.questions, risky, folder)
+  const diff = permissionDiffCounts(tool)
+  const parts = requestParts(tool, folder, request.questions)
+  const body =
+    request.questions && request.questions.length > 0 && request.questions[0]!.question
+      ? request.questions[0]!.question
+      : requestMessage(tool, folder)
+  const bodyText = typeof body === 'string' ? body : requestText(tool, folder, request.questions)
+  const meta =
+    parts || typeof body !== 'string'
+      ? {
+          ...(parts ? { parts } : {}),
+          ...(typeof body !== 'string' ? { bodyTemplate: body } : {}),
+        }
+      : undefined
+  const facts = requestFacts(
+    tool && (tool.toolKind === 'execute' || tool.commandInput)
+      ? {
+          ...tool,
+          title: maskCommand(tool.title, tool.commandInput),
+          rawInput: maskCommand(tool.rawInput ?? tool.title, tool.commandInput),
+        }
+      : tool,
+  )
+  return [
+    bodyText,
+    {
+      id: requestId,
+      ...(allow ? { allow: { optionId: allow.id, name: allow.name } } : {}),
+      ...(allow && deny ? { deny: { optionId: deny.id, name: deny.name } } : {}),
+      ...(quick.actionKind ? { actionKind: quick.actionKind } : {}),
+      ...(quick.quickOptions ? { quickOptions: quick.quickOptions } : {}),
+      ...(diff.diffAdded !== undefined ? { diffAdded: diff.diffAdded } : {}),
+      ...(diff.diffRemoved !== undefined ? { diffRemoved: diff.diffRemoved } : {}),
+    },
+    facts,
+    meta,
+  ]
 }
 
 /** What a Bot's chat notifies of a request of its work session, and the answers it may give. */
@@ -358,13 +444,15 @@ export function workRequestNotice(
     locations: draft.locations,
     content: draft.content ?? [],
     ...(draft.rawInput !== undefined ? { rawInput: draft.rawInput } : {}),
+    ...(draft.commandInput !== undefined ? { commandInput: draft.commandInput } : {}),
     permission,
     permissionResult: null,
   }
   const acts =
     !permission.plan &&
     !permission.elicitation &&
-    ['execute', 'edit', 'delete', 'move'].includes(draft.toolKind)
+    (permission.commandPreview !== undefined ||
+      ['execute', 'edit', 'delete', 'move'].includes(draft.toolKind))
   const allowId = allowOnceOption(tool, permission.options, projectPath, {
     requireEditChanges: true,
   })
@@ -373,7 +461,10 @@ export function workRequestNotice(
   return {
     body: acts
       ? requestText(tool, projectPath, permission.questions)
-      : permission.questions?.[0]?.question || draft.toolTitle || draft.workSessionTitle,
+      : permission.questions?.[0]?.question ||
+        permission.commandPreview ||
+        maskCommand(draft.toolTitle) ||
+        draft.workSessionTitle,
     parts: acts ? requestParts(tool, projectPath, permission.questions) : null,
     request: {
       id: permission.requestId,
@@ -495,10 +586,7 @@ export function liveQuickOptions(
   if (!risky && allowOnceId) {
     const allowOnce = options.find((o) => o.id === allowOnceId)
     const allowAlways = options.find(
-      (o) =>
-        o.kind === 'allow_always' &&
-        o.id !== KETTU_ALLOW_SESSION_OPTION_ID &&
-        !isFullAccessMode(o.id),
+      (o) => o.kind === 'allow_always' && !isSessionGrantOption(o.id) && !isFullAccessMode(o.id),
     )
     const deny =
       options.find((o) => o.kind === 'reject_once') ??
@@ -549,13 +637,14 @@ function* finishedTurn(thread: ThreadState): Generator<ThreadEntry> {
 export function replySummary(thread: ThreadState): string | null {
   for (const entry of finishedTurn(thread)) {
     if (entry.kind !== 'agent' || !entry.markdown.trim()) continue
-    const paragraphs = entry.markdown
+    const paragraphs = withoutReplyCards(entry.markdown)
       .replace(/```[\s\S]*?(```|$)/g, '')
       .split(/\n\s*\n/)
       .map((part) => part.trim())
       .filter((part) => part !== '')
     // A heading names the reply; the paragraph under it says what happened.
-    const paragraph = paragraphs.find((part) => !/^#{1,6}\s/.test(part)) ?? paragraphs[0] ?? ''
+    const paragraph =
+      paragraphs.find((part) => !/^(?:#{1,6}\s|\|)/.test(part)) ?? paragraphs[0] ?? ''
     const text = plainLine(paragraph)
     return text || null
   }
@@ -649,4 +738,48 @@ export function shouldSuppressBotWorkAttention(
   notifyBotWork: boolean,
 ): boolean {
   return isBotWork && (kind === 'turn-ended' || kind === 'error') && !notifyBotWork
+}
+
+/**
+ * Whether how a session's turn ended stays with the session whose agent started it, which gets
+ * the report and answers the user, unless they opted in via `notifications.subSessions`. Requests
+ * always notify, as only the user can answer them. A sub-session the user opened is their own, and
+ * one a plugin, the CLI or an external MCP client started has no session here to report to.
+ */
+export function shouldSuppressSubSessionAttention(
+  kind: 'permission' | 'turn-ended' | 'error',
+  origin: SessionView['origin'] | null,
+  startedBy: string | null,
+  notifySubSessions: boolean,
+): boolean {
+  if (kind === 'permission' || notifySubSessions) return false
+  if (origin === 'subagent') return true
+  return (
+    origin === 'user' &&
+    startedBy !== null &&
+    !isPluginStarter(startedBy) &&
+    !isExternalStarter(startedBy)
+  )
+}
+
+/** Whether the user's settings keep the end of this Bot work or sub-session from notifying. */
+export function endStaysQuiet(
+  kind: 'permission' | 'turn-ended' | 'error',
+  sessions: Pick<SessionManager, 'isBotWork' | 'botRefOf' | 'sessionOrigin' | 'sessionInfo'>,
+  sessionId: string,
+  settings: Pick<HostSettings, 'botWorkNotifications' | 'subSessionNotifications'>,
+): boolean {
+  // The side chat's icon in its session shows that it has answered.
+  const info = sessions.sessionInfo(sessionId)
+  if (kind === 'turn-ended' && info?.sideOf) return true
+  const isBotWork = sessions.isBotWork(sessionId) || sessions.botRefOf(sessionId)?.role === 'work'
+  return (
+    shouldSuppressBotWorkAttention(kind, isBotWork, settings.botWorkNotifications === true) ||
+    shouldSuppressSubSessionAttention(
+      kind,
+      sessions.sessionOrigin(sessionId),
+      info?.startedBy ?? null,
+      settings.subSessionNotifications === true,
+    )
+  )
 }

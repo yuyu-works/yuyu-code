@@ -297,12 +297,12 @@ export struct OverviewContextSheet {
           (art: AgentInboxArtifact) => {
             Row({ space: 10 }) {
               Stack({ alignContent: Alignment.Center }) {
-                YuyuIcon({ icon: 'doc', iconSize: 16, tint: this.palette.control });
+                YuyuIcon({ icon: 'doc', iconSize: 16, tint: this.palette.iconInk });
               }
               .width(34)
               .height(34)
               .borderRadius(10)
-              .backgroundColor(this.palette.controlTint);
+              .backgroundColor(this.palette.subtle);
 
               Column({ space: 2 }) {
                 Text(art.title)
@@ -378,7 +378,7 @@ export struct OverviewContextSheet {
               Text(msg.isUser ? overviewStrings(this.lang).sheetYou : overviewStrings(this.lang).sheetAgent)
                 .fontSize(scaledFont(11, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor(msg.isUser ? this.palette.control : this.palette.ink3);
+                .fontColor(msg.isUser ? this.palette.ink2 : this.palette.ink3);
               if (containsArtifactLink(msg.text)) {
                 MarkdownText({
                   blocks: parseMarkdown(msg.text),

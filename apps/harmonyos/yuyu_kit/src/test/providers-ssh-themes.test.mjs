@@ -35,9 +35,10 @@ import {
   routeUpstreamProtocol,
   shouldBlockNewSessionSignIn,
   shouldUseGroupedModelMenu,
-  sshServerEndpoint,
+  sshServerEndpoint, sshPortFrom, sshVaultServerName,
   supportsModelProviders,
   trustableSshHostKeyEntries,
+  SYNC_CORE_DOMAIN_KEYS, SYNC_OPTIONAL_DOMAIN_KEYS,
   syncActiveHandoff,
   syncFullCommandLine,
   syncPendingApprovals,
@@ -74,6 +75,8 @@ import {
 import { LiveSessions } from '../../../entry/src/main/ets/state/LiveSessions.ts';
 import {
   fetchSshVault,
+  encodeSshServerUpsertInput, encodeSshCredentialUpsertInput, exportSshAuditJsonl,
+  listSshForwards, listSshLeases, revokeAllSshLeases, querySshAudit,
   parseSshAuditRecords,
   parseSshLeases,
   parseSshPortForwards,
@@ -99,7 +102,7 @@ import {
 } from '../../../entry/src/main/ets/state/ThemesProtocol.ts';
 import {
   isSyncRpcRestrictedError,
-  parseHostConfigSyncState,
+  parseHostConfigSyncState, requestCloudSyncHandoff,
 } from '../../../entry/src/main/ets/state/RemoteFilesSyncProtocol.ts';
 
 test('Model Providers parsers, formatters, and RPC wrappers', async () => {
@@ -673,6 +676,135 @@ test('SSH accepts complete wrapped and empty lists and refuses incomplete or dam
   }
 });
 
+const SSH_SNAPSHOT = {
+  enabled: true,
+  plainTextSecrets: false,
+  servers: [
+    {
+      id: 'srv-prod', alias: '10-0-1-5', name: 'Prod', host: '10.0.1.5', port: 2222, username: 'deploy',
+      groups: ['Web'], tier: 'production', note: 'Main', signIn: 'credential', source: 'manual', credentialId: 'c1',
+      hostKey: { algorithm: 'ssh-ed25519', fingerprint: 'SHA256:AAAA', verifiedAt: 1700000000000 },
+      lastCheck: { status: 'host_key_changed', checkedAt: 1700000000001 }, updatedAt: 1,
+    },
+    {
+      id: 'srv-config', alias: 'box', host: 'box.example.com', port: 22, username: 'me', groups: [], tier: 'standard',
+      note: '', signIn: 'ssh_config', source: 'ssh_config', lastCheck: { status: 'ready', checkedAt: 1 }, updatedAt: 1,
+    },
+    {
+      id: 'srv-deleted', alias: 'old', host: '10.0.1.9', port: 22, username: 'root', groups: [], tier: 'standard', note: '',
+      lastCheck: { status: 'host_key_changed', checkedAt: 1 }, updatedAt: 1, deletedAt: 1700000001000,
+    },
+  ],
+  credentials: [
+    { id: 'c1', name: 'Prod key', authType: 'managed_key', keyAlgorithm: 'ssh-ed25519', hasPassphrase: true, updatedAt: 1 },
+    { id: 'c2', name: 'Agent', authType: 'ssh_agent', agentProvider: 'custom', agentSocketPath: '~/agent.sock', agentPublicKey: 'ssh-ed25519 AAAA', updatedAt: 1 },
+    { id: 'c3', name: 'File', authType: 'key_file', keyFilePath: '~/.ssh/id_ed25519', updatedAt: 1 },
+    { id: 'c4', name: 'Old', authType: 'managed_password', updatedAt: 1, deletedAt: 2 },
+  ],
+};
+
+test('SSH servers and credentials are read as the computer names them', () => {
+  const snapshot = parseSshVaultSnapshot(SSH_SNAPSHOT);
+  const servers = activeSshVaultServers(snapshot.servers);
+  assert.deepEqual(servers.map(sshVaultServerName), ['Prod', 'box']);
+  assert.equal(sshServerEndpoint(servers[0]), 'deploy@10.0.1.5:2222');
+  assert.deepEqual(servers[0].groups, ['Web']);
+  assert.equal(servers[0].note, 'Main');
+  assert.deepEqual(servers.map((s) => s.signsInBySshConfig), [false, true]);
+  const imported = parseSshVaultSnapshot({ ...SSH_SNAPSHOT,
+    servers: [{ ...SSH_SNAPSHOT.servers[0], source: 'ssh_config', signIn: 'credential' }],
+  }).servers[0];
+  assert.equal(imported.fromSshConfig, true);
+  assert.equal(imported.signsInBySshConfig, false);
+  assert.equal(imported.credentialId, 'c1');
+  assert.deepEqual(snapshot.mismatchServerIds, ['srv-prod']);
+  const credentials = activeSshVaultCredentials(snapshot.credentials);
+  assert.deepEqual(credentials.map((c) => [c.label, c.authType]), [
+    ['Prod key', 'key'], ['Agent', 'agent'], ['File', 'key_file'],
+  ]);
+  assert.equal(credentials[1].customAgentSocket, '~/agent.sock');
+  assert.equal(credentials[2].keyFilePath, '~/.ssh/id_ed25519');
+  assert.throws(() => parseSshVaultSnapshot(null));
+});
+
+test('Saving an SSH server sends all the computer keeps of it', () => {
+  const server = { name: ' Prod ', host: '10.0.0.1', port: 22, username: 'me', tier: 'standard', groups: ['Web'], note: 'Main', credentialId: 'c1', signsInBySshConfig: false };
+  assert.deepEqual(encodeSshServerUpsertInput({ ...server, id: 's1' }), {
+    id: 's1', name: 'Prod', host: '10.0.0.1', port: 22, username: 'me', tier: 'standard', groups: ['Web'], note: 'Main',
+    signIn: 'credential', credentialId: 'c1',
+  });
+  // None chosen takes the old one away; the computer keeps one that is left out.
+  assert.equal(encodeSshServerUpsertInput({ ...server, credentialId: '' }).credentialId, null);
+  assert.equal(encodeSshServerUpsertInput({ ...server, name: ' ' }).name, null);
+  const byConfig = encodeSshServerUpsertInput({ ...server, signsInBySshConfig: true });
+  assert.equal(byConfig.signIn, 'ssh_config');
+  assert.equal(byConfig.credentialId, null);
+});
+
+test('A typed SSH port is taken as it is or refused', () => {
+  assert.deepEqual(['', ' 2222 ', '65535', '0', '65536', '22a', '2.5'].map(sshPortFrom), [22, 2222, 65535, undefined, undefined, undefined, undefined]);
+});
+
+test('key-file logins remain read-only, even with a host path supplied', () => {
+  assert.throws(() => encodeSshCredentialUpsertInput({ label: 'File', authType: 'key_file', keyFilePath: '~/.ssh/id' }));
+});
+
+test('Host keys an SSH check found are trusted only when a changed one is confirmed', () => {
+  const at = { host: '10.0.2.4', port: 22, username: 'me' };
+  const probes = parseSshProbeResults([
+    { ...at, serverId: 'srv-new', alias: 'staging', status: 'new_fingerprint', algorithm: 'ssh-ed25519', fingerprint: 'SHA256:NEWKEY', publicKeyBase64: 'AAAAC3', hostPattern: '10.0.2.4' },
+    { ...at, serverId: 'srv-prod', alias: 'prod', status: 'mismatch', expectedAlgorithm: 'ssh-ed25519', expectedFingerprint: 'SHA256:AAAA', algorithm: 'ssh-rsa', fingerprint: 'SHA256:BBBB' },
+  ]);
+  assert.deepEqual(probes.map((p) => [p.status, p.receivedAlgorithm, p.receivedFingerprint, p.publicKeyBase64, p.hostPattern]), [
+    ['unverified', 'ssh-ed25519', 'SHA256:NEWKEY', 'AAAAC3', '10.0.2.4'],
+    ['mismatch', 'ssh-rsa', 'SHA256:BBBB', undefined, undefined],
+  ]);
+  // Must block trusting while any mismatch lacks explicit confirmation!
+  assert.equal(canTrustSshProbes(probes, []), false);
+  assert.equal(canTrustSshProbes(probes, ['srv-prod']), true);
+  const others = parseSshProbeResults(['verified', 'auth_failed', 'git_only', 'unreachable', 'error']
+    .map((status) => ({ ...at, serverId: status, alias: status, status, algorithm: 'ssh-ed25519', fingerprint: 'SHA256:AAAA' })));
+  assert.deepEqual(others.map((p) => p.status), ['matched', 'auth_failed', 'git_only', 'unreachable', 'error']);
+  assert.equal(canTrustSshProbes(others, []), false);
+});
+
+test('SSH requests carry what the computer takes', async () => {
+  const calls = [];
+  const answers = {
+    'sshVault.upsertServer': SSH_SNAPSHOT.servers[0],
+    'sshVault.trustHostKeys': SSH_SNAPSHOT,
+    'ssh.probeServers': [],
+    'ssh.listLeases': [{ id: 'l1', sessionId: 's1', agentName: 'Claude', serverIds: ['srv-prod'], serverAliases: ['prod-1'], tier: 'production', level: 'exec', createdAt: 1, expiresAt: null, approvedByDevice: 'Phone' }],
+    'ssh.listForwards': [{ id: 'f1', sessionId: 's1', serverId: 'srv-prod', serverAlias: 'prod-1', localHost: '127.0.0.1', localPort: 5432, remoteHost: 'localhost', remotePort: 5432, createdAt: 1 }],
+    'ssh.revokeLease': { revoked: 1 },
+    'sshVault.queryAudit': [{ id: 'a1', timestamp: 5, hostName: 'Mac', sessionId: 's1', agentName: 'Claude', action: 'exec', servers: ['prod-1', 'prod-2'], command: 'uptime', summary: 'Ran uptime', exitCodes: { 'prod-1': 0 }, ok: false }],
+    'sshVault.exportAudit': '{"id":"a1"}\n',
+  };
+  const rpc = async (method, params) => {
+    calls.push([method, params]);
+    return answers[method];
+  };
+  await upsertSshServer(rpc, { name: 'dev', host: '10.0.0.1', port: 22, username: 'me', tier: 'standard', credentialId: '', signsInBySshConfig: false, groups: [], note: '' });
+  await probeSshServers(rpc, ['srv-prod']);
+  await trustSshHostKeys(rpc, [{ serverId: 'srv-prod', algorithm: 'ssh-ed25519', fingerprint: 'SHA256:BBBB', publicKeyBase64: 'AAAAC3', hostPattern: '10.0.1.5', replaceExisting: true }]);
+  assert.equal((await listSshLeases(rpc))[0].level, 'exec');
+  assert.equal((await listSshForwards(rpc))[0].remoteHost, 'localhost');
+  await revokeAllSshLeases(rpc);
+  const [record] = await querySshAudit(rpc, { query: ' uptime ', action: 'exec', limit: 100 });
+  assert.deepEqual([record.servers, record.command, record.summary, record.ok], [['prod-1', 'prod-2'], 'uptime', 'Ran uptime', false]);
+  assert.equal(await exportSshAuditJsonl(rpc), '{"id":"a1"}\n');
+  assert.deepEqual(calls.slice(1), [
+    ['ssh.probeServers', { serverIds: ['srv-prod'] }],
+    ['sshVault.trustHostKeys', { entries: [{ serverId: 'srv-prod', algorithm: 'ssh-ed25519', fingerprint: 'SHA256:BBBB', replace: true, publicKeyBase64: 'AAAAC3', hostPattern: '10.0.1.5' }] }],
+    // The computer refuses these two without an object.
+    ['ssh.listLeases', {}],
+    ['ssh.listForwards', {}],
+    ['ssh.revokeLease', { all: true }],
+    ['sshVault.queryAudit', { query: { query: 'uptime', action: 'exec', limit: 100 } }],
+    ['sshVault.exportAudit', null],
+  ]);
+});
+
 test('Dynamic Themes CSS color parser (#hex, rgb, hsl, oklch, oklab), fallback inheritance, and RPC parsing', async () => {
   // Hex formats
   assert.equal(rgbaToArkHex(parseThemeColorRgba('#3c85e9')), '#3C85E9');
@@ -770,6 +902,60 @@ test('Cloud Sync counts what waits for the user and shows the command an approva
 
   assert.equal(isSyncRpcRestrictedError('Method not supported: local only'), true);
   assert.equal(isSyncRpcRestrictedError('network timeout'), false);
+});
+
+const SYNC_STATE = {
+  enabled: true, status: 'idle', plan: 'pro', cloudOff: false, keyInitialized: true, keyFingerprint: 'kt-9a8b7c6d',
+  lastKeyVerifiedAt: null, lastSyncAt: 1700001000000, vaultGeneration: 14, objectCount: 88, syncedDomainCount: 12,
+  usedBytes: 512000, quotaBytes: 52428800,
+  coreDomains: {
+    settings: true, themes: true, skills: true, mcp: true, workflows: true, 'commands-roles': true, plugins: false,
+    memory: true, secrets: true, 'hosts-network': true, 'tasks-board': true, 'client-prefs': true,
+  },
+  optionalDomains: { botPersonas: true, routines: false, sshBookmarks: false, modelProviders: false },
+  backendId: 'own', availableBackends: [{ id: 'own', name: 'Own relay', kind: 'own-relay' }],
+  relayPushEnabled: false, autoTrustPairedKeyHandoff: true, requireExecutableGate: true,
+  pendingApprovals: [
+    { id: 'g1', kind: 'mcp_stdio', domain: 'mcp', itemId: 'docs', sourceDevice: 'Laptop', summary: 'docs', command: 'npx', args: ['-y', 'docs-server'], checksum: 'x', status: 'pending', createdAt: 1, updatedAt: 1 },
+    { id: 'g2', kind: 'workflow', domain: 'workflows', itemId: 'w', sourceDevice: null, summary: 'w', checksum: 'x', status: 'approved', createdAt: 1, updatedAt: 1 },
+  ],
+  conflicts: [{ id: 'cf1', domain: 'memory', itemId: 'm', title: 'Build notes', canKeepBoth: true }],
+  snapshots: [], maxSnapshots: 10, onlinePeers: [], error: null,
+  handoff: { requestId: 'h1', direction: 'incoming', peerDeviceId: 'd2', peerDeviceName: 'Studio', viaLabel: '', sasCode: '482 910', createdAt: 1, expiresAt: 2, status: 'pending' },
+};
+
+test('Cloud sync is read as the computer sends it', () => {
+  const state = parseHostConfigSyncState(SYNC_STATE);
+  assert.equal(state.keyInitialized, true);
+  assert.equal(state.availableBackends.find((b) => b.id === state.backendId)?.name, 'Own relay');
+  // Every domain the computer has is listed, and says whether it is on.
+  assert.deepEqual([...SYNC_CORE_DOMAIN_KEYS].sort(), Object.keys(SYNC_STATE.coreDomains).sort());
+  assert.deepEqual([...SYNC_OPTIONAL_DOMAIN_KEYS].sort(), Object.keys(SYNC_STATE.optionalDomains).sort());
+  assert.ok(state.coreDomains.get('memory'));
+  assert.ok(state.optionalDomains.get('botPersonas'));
+  assert.ok(!state.coreDomains.get('plugins'));
+  assert.ok(!state.optionalDomains.get('routines'));
+  assert.deepEqual(syncPendingApprovals(state).map(syncFullCommandLine), ['npx -y docs-server']);
+  assert.equal(state.conflicts?.[0].title, 'Build notes');
+  assert.equal(syncPendingAttentionCount(state), 3);
+  assert.equal(isSyncRpcRestrictedError('Method not supported: local only'), true);
+  assert.equal(isSyncRpcRestrictedError('network timeout'), false);
+});
+
+test('A sync key on its way is shown only while it waits', async () => {
+  const handoff = (change) => parseHostConfigSyncState({ ...SYNC_STATE, handoff: change && { ...SYNC_STATE.handoff, ...change } });
+  const incoming = syncActiveHandoff(handoff({}));
+  assert.deepEqual([incoming?.incoming, incoming?.peerDeviceName, incoming?.sasCode], [true, 'Studio', '482 910']);
+  assert.equal(syncActiveHandoff(handoff({ direction: 'outgoing' }))?.incoming, false);
+  for (const status of ['approved', 'rejected', 'expired', 'completed', 'failed']) assert.equal(syncActiveHandoff(handoff({ status })), undefined, status);
+  assert.equal(syncActiveHandoff(handoff(null)), undefined);
+
+  const asked = await requestCloudSyncHandoff(async (method, params) => {
+    assert.deepEqual([method, params], ['sync.handoff', {}]);
+    return { ...SYNC_STATE, keyInitialized: false, handoff: { ...SYNC_STATE.handoff, direction: 'outgoing', status: 'failed', error: 'No answer' } };
+  });
+  assert.equal(asked.keyInitialized, false);
+  assert.equal(asked.handoff?.error, 'No answer');
 });
 
 test('Owner-editable Remote Access D2 disconnect guard, HostSettings round-trip, and HostLoad 5m/15m/1h windows', () => {

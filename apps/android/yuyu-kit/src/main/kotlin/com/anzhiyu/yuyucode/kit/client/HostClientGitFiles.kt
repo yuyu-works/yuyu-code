@@ -30,6 +30,7 @@ import com.anzhiyu.yuyucode.kit.model.MediaRead
 import com.anzhiyu.yuyucode.kit.model.MediaReferences
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.NoProject
+import com.anzhiyu.yuyucode.kit.model.PinScope
 import com.anzhiyu.yuyucode.kit.model.Project
 import com.anzhiyu.yuyucode.kit.model.ProjectIcon
 import com.anzhiyu.yuyucode.kit.model.ProjectWorktreeSettings
@@ -99,6 +100,30 @@ suspend fun HostClient.moveProject(path: String, before: String?) {
 
 /** Fetches the No project group's sort orders and the Pinned group's sort orders. */
 suspend fun HostClient.noProject(): NoProject = call("projects.noProject")
+
+/**
+ * Pins or unpins a project (`path != null`) or No project (`path == null`) via `projects.pin`.
+ * Without [sidebarPins], `scope` is never sent.
+ */
+suspend fun HostClient.pinProject(
+    path: String?,
+    pinned: Boolean,
+    scope: PinScope? = null,
+    sidebarPins: Boolean = false,
+) {
+    if (pinned && scope == PinScope.PROJECT) {
+        throw HostRpcException("invalid_params", "Projects cannot be pinned in project scope")
+    }
+    if (pinned && scope == PinScope.SIDEBAR && !sidebarPins) {
+        throw HostRpcException("unsupported", "Host does not support global sidebar pins")
+    }
+    val wireScope = if (pinned && sidebarPins) scope else null
+    send("projects.pin", buildJsonObject {
+        put("path", path?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("pinned", pinned)
+        if (wireScope != null) put("scope", wireScope.rawValue)
+    })
+}
 
 /** Sets how a project, No project, or Pinned group orders its sessions and tasks. */
 suspend fun HostClient.setSessionSort(

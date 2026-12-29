@@ -75,6 +75,7 @@ struct InboxDetailPage: View {
       }
     }
     .background(Palette.app)
+    .yuyuScrollEdgeSoftTop()
     .navigationBarTitleDisplayMode(.inline)
     .toolbar(.hidden, for: .tabBar)
     .toolbar {
@@ -85,6 +86,7 @@ struct InboxDetailPage: View {
             .foregroundStyle(Palette.ink3)
             .monospacedDigit()
             .lineLimit(1)
+            .modifier(TitleGround())
         }
       }
       if section.routes.count > 1 {
@@ -448,7 +450,7 @@ struct InboxDetailPage: View {
                 if isOn {
                   Image(icon: .check)
                     .font(Typography.icon(12, .bold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Palette.onFill)
                     .frame(width: 22, height: 22)
                     .background(Palette.control, in: Circle())
                     .padding(6)
@@ -511,7 +513,7 @@ struct InboxDetailPage: View {
             HStack(alignment: .top, spacing: 10) {
               Text(verbatim: "\(idx + 1)")
                 .font(Typography.scaled(13, .semibold, relativeTo: .caption))
-                .foregroundStyle(isOn ? .white : Palette.ink2)
+                .foregroundStyle(isOn ? Palette.onFill : Palette.ink2)
                 .frame(width: 24, height: 24)
                 .background(isOn ? Palette.control : Palette.subtle, in: Circle())
                 .padding(.top, 1)
@@ -589,7 +591,7 @@ struct InboxDetailPage: View {
           HStack(spacing: 12) {
             Image(icon: .artifacts)
               .font(Typography.icon(18))
-              .foregroundStyle(Palette.control)
+              .foregroundStyle(Palette.iconInk)
               .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
               Text(verbatim: artifact.title)
@@ -690,8 +692,7 @@ struct InboxDetailPage: View {
       if let task, !task.steps.isEmpty {
         let done = task.steps.count { $0.state == .done }
         if task.status == .running {
-          let at = task.at ?? min(task.steps.count, done + 1)
-          parts.append(String(localized: "Step \(at) of \(task.steps.count)"))
+          parts.append(String(localized: "Step \(task.workflowStepAt) of \(task.steps.count)"))
         } else {
           parts.append(String(localized: "\(done) of \(task.steps.count) steps"))
         }
@@ -1142,7 +1143,7 @@ struct InboxDetailPage: View {
         InboxTagPill(text: tagLabel, tone: tagTone)
         Spacer(minLength: 4)
         TimelineView(.periodic(from: .now, by: 30)) { context in
-          Text(verbatim: RelativeTime.short(timestampMs, now: context.date))
+          Text(verbatim: RelativeTime.short(host?.clock.local(timestampMs) ?? timestampMs, now: context.date))
             .font(Typography.scaled(14, relativeTo: .subheadline))
             .foregroundStyle(Palette.ink3)
             .monospacedDigit()
@@ -1253,7 +1254,7 @@ private struct InboxGlassDock<Actions: View>: View {
         Button(action: onSendText) {
           Image(icon: .send)
             .font(Typography.icon(15, .medium))
-            .foregroundStyle(canSendText ? .white : Palette.faint)
+            .foregroundStyle(canSendText ? Palette.onFill : Palette.faint)
             .frame(width: 30, height: 30)
             .background(canSendText ? Palette.control : Palette.subtle, in: Circle())
         }

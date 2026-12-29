@@ -1,6 +1,7 @@
-import { formatTerminalNameList } from '@yuyu/kit';
+import { image } from '@kit.ImageKit';
+import { formatTerminalNameList, workflowStepAt } from '@yuyu/kit';
 import type { ArtifactSummary, MarketplaceInstalledItem, TaskViewSummary } from '@yuyu/kit';
-import { ArtifactPreview } from '../../components/ArtifactPreview';
+import { cachedArtifactPreview } from '../../components/ArtifactPreview';
 import { GlassButton, TitlePill } from '../../components/GlassParts';
 import { PopEntry, PopMenu } from '../../components/PopMenu';
 import { YuyuIcon } from '../../components/YuyuIcon';
@@ -9,7 +10,7 @@ import { emptyInstanceSnapshot, INSTANCE_STATE_KEY, InstanceViewSnapshot } from 
 import { artifactCopy } from '../../theme/ArtifactStrings';
 import { botV2Strings } from '../../theme/BotV2Strings';
 import { homeNewSessionStrings } from '../../theme/HomeNewSessionStrings';
-import { marketplaceKindIcon, marketplaceStrings } from '../../theme/MarketplaceStrings';
+import { marketplaceCategoryLabel, marketplaceKindIcon, marketplaceStrings } from '../../theme/MarketplaceStrings';
 import { BarSize, DrawerSize, HomeSize, TypeSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import type { PopAnchor } from '../../theme/PopPlace';
@@ -21,8 +22,8 @@ import { usageFilterStrings } from '../../theme/UsageFilterStrings';
 import { blockedReasonText, formatRelativeTimestamp } from '../../theme/WorkflowStrings';
 import { partsWords } from '../YuyuParityText';
 import { currentRetryStep, libraryModel } from './YuyuLibraryModel';
-import type { LibraryArea, LibraryDisplay, LibraryGroup, LibraryItem, LibraryNotice, LibraryProject, LibraryRead,
-  LibraryScope, LibraryTask, TaskStand } from './YuyuLibraryModel';
+import type { LibraryArea, LibraryDisplay, LibraryGroup, LibraryInstalledGroup, LibraryItem, LibraryNotice,
+  LibraryProject, LibraryRead, LibraryScope, LibraryTask, TaskStand } from './YuyuLibraryModel';
 import { libraryWords, LibraryWords } from './YuyuLibraryText';
 
 export type ArtifactDestination = 'all' | 'byProject' | 'trash';
@@ -61,6 +62,7 @@ export struct YuyuLibraryPage {
   @State private page: LibraryDisplay = libraryModel({ hosts: [], projects: [], reads: [], artifacts: [],
     tasks: [], views: [], taskSessions: [], language: 'en', allowMarket: false, loading: true }, {}, false);
   @State private menu: boolean = false;
+  @State private installedExpanded: boolean = false;
   @State private anchor: PopAnchor = { x: 0, y: 0, width: 0, height: 0, hostWidth: 0, hostHeight: 0 };
   @State private stageWidth: number = 0;
   @State private now: number = Date.now();
@@ -121,6 +123,7 @@ export struct YuyuLibraryPage {
   }
 
   private select(next: LibraryScope): void {
+    this.installedExpanded = false;
     this.selection = next;
     this.refresh();
   }
@@ -152,10 +155,14 @@ export struct YuyuLibraryPage {
       if (!projects.length) continue;
       items.push(PopEntry.line());
       if (several) items.push(PopEntry.head(h.name));
-      for (const project of projects) {
-        items.push(PopEntry.row(project.name, 'folder',
-          (): void => this.select({ hostId: h.id, project: project.path }))
+      const rows = projects.map((project: LibraryProject): PopEntry =>
+        PopEntry.row(project.name, 'folder', (): void => this.select({ hostId: h.id, project: project.path }))
           .checked(scope.hostId === h.id && scope.project === project.path));
+      for (const item of rows.slice(0, 12)) items.push(item);
+      if (rows.length > 12) {
+        const rest = rows.slice(12);
+        items.push(PopEntry.further(this.strings.ovMore, 'more', String(rest.length), rest)
+          .checked(rest.some(item => item.on)));
       }
     }
     return items;
@@ -220,7 +227,7 @@ export struct YuyuLibraryPage {
     }
     if (line.stand === 'stopped') return this.stopNote(line);
     if (task.at === undefined || (task.status !== 'running' && task.status !== 'unknown')) return line.workflow;
-    const step = w.step.replace('{at}', String(task.at)).replace('{count}', String(task.steps.length));
+    const step = w.step.replace('{at}', String(workflowStepAt(task))).replace('{count}', String(task.steps.length));
     const what = task.needsYou ? w.review : line.step;
     return line.workflow + ' · ' + step + (what ? (this.strings.language === 'zh-CN' ? '：' : ', ') + what : '');
   }
@@ -242,21 +249,54 @@ export struct YuyuLibraryPage {
     else this.onOpenTask(id, line.task.id);
   }
 
-  private marketHost(): string {
-    return this.store.hosts.length > 1 ? this.page.scope.hostId ?? '' : '';
-  }
-
   private canBrowse(): boolean {
     return this.instance.initialized && this.instance.policy.allowPublicMarketplace &&
       this.page.market.state !== 'hidden' && this.page.scope.project === undefined;
   }
 
-  private browse(space: 'discover' | 'installed'): void {
-    if (this.canBrowse()) this.onOpenMarket(this.marketHost(), space);
+  private browse(): void {
+    const host = this.store.hosts.length > 1 ? this.page.scope.hostId ?? '' : '';
+    if (this.canBrowse()) this.onOpenMarket(host, 'discover');
   }
 
-  private answer(item: LibraryItem, resolve: boolean): void {
-    if (this.canBrowse() && this.store.hostOnline(item.hostId)) this.onMarketItem(item.hostId, item.item, resolve);
+  private installedRows(hostId: string): LibraryItem[] {
+    return this.page.installed.find(group => group.hostId === hostId)?.rows ?? [];
+  }
+
+  private showingGroups(): boolean {
+    return this.installedExpanded && this.page.installed.length > 1;
+  }
+
+  private openInstalled(hostId: string): void {
+    if (this.active && this.canBrowse() && this.store.hostOnline(hostId) && this.installedRows(hostId).length) {
+      this.onOpenMarket(hostId, 'installed');
+    }
+  }
+
+  private showInstalled(): void {
+    if (!this.active || !this.canBrowse()) return;
+    if (this.page.installed.length === 1) this.openInstalled(this.page.installed[0].hostId);
+    else this.installedExpanded = !this.installedExpanded;
+  }
+
+  private answer(row: LibraryItem, resolve: boolean): void {
+    if (!this.active || !this.canBrowse() || !this.store.hostOnline(row.hostId)) return;
+    const current = this.installedRows(row.hostId).find(r => r.revision === row.revision &&
+      r.item.kind === row.item.kind && r.item.id === row.item.id);
+    if (current && (!resolve || current.item.isProblem)) this.onMarketItem(row.hostId, current.item, resolve);
+  }
+
+  private marketNote(row: LibraryItem): string {
+    const m = marketplaceStrings(this.strings.language);
+    const item = row.item;
+    if (item.isProblem) return item.attentionReason || item.statusDetail || m.installedNeedsAttentionTitle;
+    const kind = marketplaceCategoryLabel(item.kind, m);
+    return row.updateAvailable ? kind + ' · ' + m.installedStatusUpdateAvailable : kind;
+  }
+
+  private marketKey(row: LibraryItem): string {
+    return JSON.stringify([row.hostId, row.host, row.revision, row.item.kind, row.item.id, row.item.name,
+      row.item.isProblem, this.marketNote(row), this.marketAction(row.item)]);
   }
 
   private marketAction(item: MarketplaceInstalledItem): string {
@@ -276,7 +316,8 @@ export struct YuyuLibraryPage {
   @Builder
   private Link(label: string, tap: () => void) {
     Text(label).fontSize(this.font(TypeSize.detail)).fontColor(this.palette.control)
-      .constraintSize({ minHeight: BarSize.button }).padding({ left: 6, right: 6 })
+      .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button, maxWidth: '48%' })
+      .wordBreak(WordBreak.BREAK_WORD).padding({ left: 6, right: 6, top: 5, bottom: 5 })
       .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(label).onClick(tap);
   }
 
@@ -299,10 +340,11 @@ export struct YuyuLibraryPage {
     Row({ space: 8 }) {
       Row({ space: 10 }) {
         YuyuIcon({ icon: row.stand !== 'finished' ? 'branch' : row.task.status === 'done' ? 'check-circle' : 'close',
-          iconSize: HomeSize.endMark, tint: this.palette.ink2 });
+          iconSize: HomeSize.endMark, tint: this.palette.ink2 })
+          .accessibilityLevel('no-hide-descendants');
         Column({ space: 4 }) {
           Text(row.task.title).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink);
-          Text(this.taskNote(row) + (this.allTasks && this.store.hosts.length > 1 ? ' · ' + row.host : ''))
+          Text(this.taskNote(row) + (this.allTasks && row.stand !== 'finished' && this.store.hosts.length > 1 ? ' · ' + row.host : ''))
             .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
           if (row.stand === 'finished') {
             Text(formatRelativeTimestamp(row.task.endedAt ?? row.task.updatedAt, this.strings.language, this.now))
@@ -316,7 +358,8 @@ export struct YuyuLibraryPage {
           }
         }.alignItems(HorizontalAlign.Start).layoutWeight(1);
         if (row.stand !== 'stopped') {
-          YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
         }
       }.layoutWeight(1).constraintSize({ minHeight: HomeSize.row })
       .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
@@ -377,24 +420,48 @@ export struct YuyuLibraryPage {
     }, (group: LibraryGroup) => JSON.stringify(group));
   }
 
+  // Opening a dock tab must not start a Web renderer for each visible artifact.
+  @Builder
+  private Thumbnail(art: ArtifactSummary, picture: image.PixelMap | undefined) {
+    Stack() {
+      if (picture) {
+        Image(picture).objectFit(ImageFit.Contain).width('100%').height('100%')
+          .accessibilityLevel('no');
+      } else {
+        Column({ space: 7 }) {
+          YuyuIcon({ icon: art.kind === 'page' ? 'globe' : art.kind === 'slides' ? 'layers' :
+            art.kind === 'sheet' ? 'chart' : art.kind === 'canvas' ? 'panel' : 'file',
+            iconSize: 28, tint: this.palette.control }).accessibilityLevel('no-hide-descendants');
+          Text(this.words().kinds[art.kind] ?? this.strings.tabArtifacts)
+            .fontSize(this.font(TypeSize.detail)).fontColor(this.palette.ink2);
+        }
+      }
+    }.width('100%').height(112).backgroundColor(this.palette.subtle).clip(true).borderRadius(10)
+    .focusable(false).onKeyEventDispatch((): boolean => false)
+    .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS);
+  }
+
   @Builder
   private Preview(art: ArtifactSummary) {
     Column({ space: 6 }) {
-      Stack() {
-        ArtifactPreview({ store: this.store, art, palette: this.palette, dark: this.isDark,
-          offline: !this.store.hostOnline(art.hostId), zh: this.strings.language === 'zh-CN' })
-          .hitTestBehavior(HitTestMode.BLOCK_DESCENDANTS);
-      }.width('100%').height(112).clip(true).borderRadius(10);
+      this.Thumbnail(art, cachedArtifactPreview(art, this.isDark));
       Text(art.title).fontSize(this.font(TypeSize.detail)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
-      Text(art.hostName + ' · ' + formatRelativeTimestamp(art.updatedAt, this.strings.language, this.now))
-        .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink3);
+      Column({ space: 2 }) {
+        Text(art.hostName).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink3)
+          .wordBreak(WordBreak.BREAK_WORD);
+        Text(formatRelativeTimestamp(art.updatedAt, this.strings.language, this.now))
+          .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink3);
+      }.alignItems(HorizontalAlign.Start);
       if (art.writing) {
         Text(artifactCopy(this.strings.language).writing).fontSize(this.font(TypeSize.facts))
-          .fontColor(this.palette.control).backgroundColor(this.palette.controlTint).borderRadius(10).padding(4);
+          .fontColor(this.palette.att).backgroundColor(this.palette.attTint).borderRadius(10).padding(4);
       }
-    }.alignItems(HorizontalAlign.Start).width(164).padding(10).backgroundColor(this.palette.card)
+    }.alignItems(HorizontalAlign.Start).width(this.store.textSizeIndex > 2 ? 210 : 164)
+    .constraintSize({ minHeight: HomeSize.row }).padding(10).backgroundColor(this.palette.card)
     .borderRadius(HomeSize.selectedRadius).opacity(this.store.hostOnline(art.hostId) ? 1 : HomeSize.dimmed)
-    .accessibilityGroup(true).accessibilityText(art.title + ' ' + art.hostName).accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
+    .accessibilityText([art.title, art.hostName, formatRelativeTimestamp(art.updatedAt, this.strings.language, this.now),
+      art.writing ? artifactCopy(this.strings.language).writing : ''].join(' ').trim())
     .onClick((): void => this.onOpenArtifact(art));
   }
 
@@ -458,21 +525,44 @@ export struct YuyuLibraryPage {
   }
 
   @Builder
-  private Need(need: LibraryItem) {
+  private MarketRow(row: LibraryItem) {
     Row({ space: 8 }) {
       Row({ space: 10 }) {
-        YuyuIcon({ icon: marketplaceKindIcon(need.item.kind), iconSize: HomeSize.mark, tint: this.palette.ink2 });
+        YuyuIcon({ icon: marketplaceKindIcon(row.item.kind), iconSize: HomeSize.mark, tint: this.palette.ink2 })
+          .accessibilityLevel('no-hide-descendants');
         Column({ space: 3 }) {
-          Text(need.item.name).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink);
-          Text((need.item.attentionReason || need.item.statusDetail ||
-            marketplaceStrings(this.strings.language).installedNeedsAttentionTitle) + (this.store.hosts.length > 1 && !this.page.scope.hostId ? ' · ' + need.host : ''))
+          Text(row.item.name).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink);
+          Text(this.marketNote(row) + (this.store.hosts.length > 1 && !this.page.scope.hostId &&
+            !this.showingGroups() ? ' · ' + row.host : ''))
             .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
         }.layoutWeight(1).alignItems(HorizontalAlign.Start);
+        if (!row.item.isProblem) {
+          YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 }).accessibilityLevel('no');
+        }
       }.layoutWeight(1).constraintSize({ minHeight: BarSize.button })
       .accessibilityGroup(true).accessibilityRole(AccessibilityRoleType.BUTTON)
-      .onClick((): void => this.answer(need, false));
-      this.Link(this.marketAction(need.item), (): void => this.answer(need, true));
+      .accessibilityText(row.item.name + ' ' + this.marketNote(row) + ' ' + row.host)
+      .onClick((): void => this.answer(row, false));
+      if (row.item.isProblem) {
+        this.Link(this.marketAction(row.item), (): void => this.answer(row, true));
+      }
     }.width('100%').padding({ top: 6, bottom: 6 });
+  }
+
+  @Builder
+  private InstalledGroups() {
+    ForEach(this.page.installed, (group: LibraryInstalledGroup) => {
+      Row({ space: 8 }) {
+        Text(group.host).fontSize(this.font(TypeSize.detail)).fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink).layoutWeight(1);
+        Text(String(group.rows.length)).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
+        YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 }).accessibilityLevel('no');
+      }.width('100%').constraintSize({ minHeight: BarSize.button }).accessibilityGroup(true)
+      .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.openInstalled(group.hostId));
+      ForEach(this.installedRows(group.hostId), (row: LibraryItem) => {
+        this.MarketRow(row);
+      }, (row: LibraryItem) => this.marketKey(row));
+    }, (group: LibraryInstalledGroup) => JSON.stringify([group.hostId, group.host, group.rows.length]));
   }
 
   private updateAction(): () => void {
@@ -487,16 +577,19 @@ export struct YuyuLibraryPage {
     Row() {
       Text(marketplaceStrings(this.strings.language).pageTitle + (this.page.market.total ? '  ' + this.page.market.total : ''))
         .fontSize(this.font(TypeSize.title)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1);
-      this.Link(this.words().browse, (): void => this.browse('discover'));
+      this.Link(this.words().browse, (): void => this.browse());
     }.width('100%').constraintSize({ minHeight: BarSize.button });
     if (this.page.market.state === 'results' || this.page.market.state === 'empty') {
       Column({ space: 6 }) {
-        ForEach(this.page.market.rows, (need: LibraryItem) => {
-          this.Need(need);
-        }, (need: LibraryItem) => JSON.stringify(need));
+        if (!this.showingGroups()) {
+          ForEach(this.page.market.rows, (row: LibraryItem) => {
+            this.MarketRow(row);
+          }, (row: LibraryItem) => this.marketKey(row));
+        }
         if (this.page.updates.length > 0) {
           Row({ space: 10 }) {
-            YuyuIcon({ icon: 'download', iconSize: HomeSize.mark, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'download', iconSize: HomeSize.mark, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
             Column({ space: 4 }) {
               Text(this.page.updates.length === 1 ? marketplaceStrings(this.strings.language).installedUpdatesCountOne :
                 marketplaceStrings(this.strings.language).installedUpdatesCountMany.replace('{n}', String(this.page.updates.length)))
@@ -508,22 +601,29 @@ export struct YuyuLibraryPage {
               this.page.updates.length === 1 ? marketplaceStrings(this.strings.language).installedActionUpdate :
               marketplaceStrings(this.strings.language).installedUpdateAll)
               .fontSize(this.font(TypeSize.detail)).fontColor(this.palette.control)
-              .constraintSize({ minHeight: BarSize.button }).enabled(!this.page.updating)
+              .constraintSize({ minHeight: BarSize.button, minWidth: BarSize.button, maxWidth: '44%' })
+              .wordBreak(WordBreak.BREAK_WORD).enabled(!this.page.updating)
               .accessibilityRole(AccessibilityRoleType.BUTTON).onClick(this.updateAction());
           }.width('100%');
         }
         if (this.page.market.total > 0) {
           Row({ space: 8 }) {
-            YuyuIcon({ icon: 'marketplace', iconSize: HomeSize.mark, tint: this.palette.ink2 });
+            YuyuIcon({ icon: 'marketplace', iconSize: HomeSize.mark, tint: this.palette.ink2 })
+              .accessibilityLevel('no-hide-descendants');
             Text(marketplaceStrings(this.strings.language).spaceInstalled).fontSize(this.font(TypeSize.row))
               .fontColor(this.palette.ink).layoutWeight(1);
             Text(String(this.page.market.total)).fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
-            YuyuIcon({ icon: 'chevron-right', iconSize: 14, tint: this.palette.ink3 });
+            YuyuIcon({ icon: this.page.installed.length === 1 ? 'chevron-right' :
+              this.installedExpanded ? 'chevron-up' : 'chevron-down', iconSize: 14, tint: this.palette.ink3 })
+                .accessibilityLevel('no');
           }.width('100%').constraintSize({ minHeight: BarSize.button }).accessibilityGroup(true)
-          .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.browse('installed'));
+          .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.showInstalled());
+          if (this.showingGroups()) {
+            this.InstalledGroups();
+          }
         } else {
           Text(this.words().noMarket).fontSize(this.font(TypeSize.detail)).fontColor(this.palette.ink2);
-          this.Link(this.words().browse, (): void => this.browse('discover'));
+          this.Link(this.words().browse, (): void => this.browse());
         }
       }.width('100%').padding(14).borderRadius(DrawerSize.groupRadius).backgroundColor(this.palette.card);
     } else if (this.page.market.state === 'offline') {
@@ -539,7 +639,10 @@ export struct YuyuLibraryPage {
         GlassButton({ icon: 'back', label: this.strings.back, palette: this.palette, isDark: this.isDark,
           buttonSize: BarSize.button, onTap: this.onBack });
         Column({ space: 3 }) {
-          Text(this.words().tasks).fontSize(this.font(TypeSize.navTitle)).fontWeight(FontWeight.Medium)
+          Text(this.words().tasks)
+            .maxFontSize(this.font(TypeSize.navTitle)).minFontSize(Math.min(13, this.font(TypeSize.navTitle)))
+            .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD).fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink);
           Text(this.store.hosts.length === 1 ? this.store.hosts[0].name : this.strings.allComputers)
             .fontSize(this.font(TypeSize.facts)).fontColor(this.palette.ink2);
@@ -551,7 +654,10 @@ export struct YuyuLibraryPage {
       }.width('100%').constraintSize({ minHeight: BarSize.top });
     } else {
       Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
-        Text(this.words().title).fontSize(this.font(TypeSize.tabTitle)).fontWeight(FontWeight.Bold)
+        Text(this.words().title)
+          .maxFontSize(this.font(TypeSize.tabTitle)).minFontSize(Math.min(16, this.font(TypeSize.tabTitle)))
+          .heightAdaptivePolicy(TextHeightAdaptivePolicy.MIN_FONT_SIZE_FIRST).maxLines(2)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).wordBreak(WordBreak.BREAK_WORD).fontWeight(FontWeight.Bold)
           .fontColor(this.palette.ink);
         if (this.store.hosts.length) {
           TitlePill({ title: this.longFilter() ? usageFilterStrings(this.strings.language).filters : this.filterName(),
@@ -561,6 +667,7 @@ export struct YuyuLibraryPage {
             .id('library-filter').constraintSize({ minHeight: BarSize.button, maxWidth: '100%' })
             .accessibilityRole(AccessibilityRoleType.BUTTON)
             .accessibilityText(usageFilterStrings(this.strings.language).filters + ' ' + this.filterName())
+            .accessibilityDescription(this.menu ? (this.strings.language === 'zh-CN' ? '已展开' : 'Expanded') : '')
             .onClick((): void => this.showMenu());
         }
       }.width('100%').constraintSize({ minHeight: BarSize.top });
@@ -587,7 +694,8 @@ export struct YuyuLibraryPage {
     } else if (this.page.state !== 'failed') {
       if (this.page.state === 'empty') {
         Column({ space: 10 }) {
-          YuyuIcon({ icon: 'library', iconSize: HomeSize.face, tint: this.palette.ink3 });
+          YuyuIcon({ icon: 'library', iconSize: HomeSize.face, tint: this.palette.ink3 })
+            .accessibilityLevel('no-hide-descendants');
           Text(this.strings.addComputer).fontSize(this.font(TypeSize.title)).fontColor(this.palette.ink);
           Text(this.words().addBody).fontSize(this.font(TypeSize.detail)).fontColor(this.palette.ink2)
             .textAlign(TextAlign.Center);
@@ -623,7 +731,7 @@ export struct YuyuLibraryPage {
       .padding({ left: BarSize.edge, right: BarSize.edge, top: this.topInset, bottom: this.bottomInset })
       .accessibilityLevel(this.menu ? 'no-hide-descendants' : 'auto');
       if (!this.allTasks) {
-        PopMenu({ open: this.menu, anchor: this.anchor, entries: (): PopEntry[] => this.filters(),
+        PopMenu({ bottomInset: this.bottomInset, open: this.menu, anchor: this.anchor, entries: (): PopEntry[] => this.filters(),
           palette: this.palette, isDark: this.isDark, textSizeIndex: this.store.textSizeIndex,
           reduceMotion: this.reduceMotion, closeLabel: partsWords(this.strings.language).closeMenu,
           onClose: (): void => { this.menu = false; } });

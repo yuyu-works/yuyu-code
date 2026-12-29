@@ -1,4 +1,4 @@
-/** How far down each page of You was left: one that is opened starts at its top, one gone back to keeps its place. */
+/** How far down each page was left, of You or by its route: one that is opened starts at its top, one gone back to keeps its place. */
 export class SettingsScroll<Page> {
   private offsets: Map<Page, number> = new Map();
 

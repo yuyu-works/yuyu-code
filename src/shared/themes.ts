@@ -135,6 +135,11 @@ export const THEME_TOKENS = [
   'diff-add-word',
   'diff-del',
   'diff-del-word',
+  'diff-mod',
+  'diff-mod-word',
+  'diff-mod-accent',
+  'diff-gone',
+  'diff-gone-word',
   'code-success',
   'code-danger',
   'code-inline',
@@ -416,7 +421,7 @@ const THEME_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
   ['subagent-stopped-border', 'border-subtle'],
   ['subagent-failed', 'danger'],
   ['subagent-failed-border', 'border-subtle'],
-  ['status-dot-running', 'control-on'],
+  ['status-dot-running', 'send'],
   ['status-dot-active', 'send'],
   ['status-dot-waiting', 'attention-dot'],
   ['status-dot-done', 'success'],
@@ -448,6 +453,7 @@ const THEME_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
   ['syntax-comment', 'text-tertiary'],
   ['diff-bg', 'bg-code-block'],
   ['diff-modified', 'control-on'],
+  ['diff-mod-accent', 'diff-modified'],
   ['diff-gutter-fg', 'syntax-comment'],
   ['diff-separator-bg', 'bg-subtle'],
   ['diff-selection-bg', 'selection'],
@@ -493,7 +499,7 @@ const THEME_FALLBACKS: readonly (readonly [ThemeToken, ThemeToken])[] = [
   ['project-folder-tab', 'ansi-blue'],
   // Panes, composer effort and semantic fills.
   ['pane-agent', 'send'],
-  ['pane-asks', 'merged'],
+  ['pane-asks', 'attention-dot'],
   ['pane-you', 'info'],
   ['composer-ultra-text', 'ansi-magenta'],
   ['destructive-foreground', 'bg-surface'],
@@ -553,6 +559,13 @@ export const PREVIEW_TOKENS = [
   'primary-from',
   'primary-to',
   'primary-foreground',
+] as const satisfies readonly ThemeToken[]
+
+/** What a listing's summary gives besides, for its picture: the accent, the text and the code. */
+export const LISTING_PREVIEW_TOKENS = [
+  'send',
+  'text-primary',
+  'bg-code-block',
 ] as const satisfies readonly ThemeToken[]
 
 /**

@@ -92,6 +92,7 @@ import com.anzhiyu.yuyucode.android.ui.common.KeyedEach
 import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
 import com.anzhiyu.yuyucode.android.ui.common.collectSliceAsState
 import com.anzhiyu.yuyucode.android.ui.common.yuyuGlass
 import com.anzhiyu.yuyucode.android.ui.common.yuyuPressScale
@@ -667,9 +668,7 @@ internal fun ComputerPickerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .navigationBarsPadding()
-                .verticalScroll(scrollState, enabled = draggedHostId == null)
-                .padding(bottom = 12.dp),
+                .navigationBarsPadding(),
         ) {
             // 左右对称居中顶栏：视觉 30dp 圆钮与下方 16dp 卡片边线竖直对齐，同时保留 40dp 触控热区。
             Box(
@@ -714,7 +713,10 @@ internal fun ComputerPickerSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 16.dp, end = 16.dp, top = 6.dp),
+                    .weight(1f, fill = false)
+                    .sheetProtectedBody()
+                    .verticalScroll(scrollState, enabled = draggedHostId == null)
+                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (hosts.isNotEmpty()) {

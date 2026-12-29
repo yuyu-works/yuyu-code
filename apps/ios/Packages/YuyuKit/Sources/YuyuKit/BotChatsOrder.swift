@@ -10,7 +10,9 @@
 struct BotChatsOrder: Sendable {
   /// Where the shown chats of a Bot come from.
   private struct Source: Sendable {
+    // Compare host windows to host windows, even after the drawer has read further.
     let bot: BotView
+    var loaded: BotView?
     /// `taken` once they were, so a list can tell whether that was after it was asked for.
     let seq: Int
     /// The `bot.changed` of an answer is still to come, so others may come before it that are older.
@@ -46,17 +48,29 @@ struct BotChatsOrder: Sendable {
 
   /// The Bot with the newest chats its host has given.
   func withHostChats(_ bot: BotView) -> BotView {
-    guard let newest = sources[bot.id]?.bot else { return bot }
+    guard let source = sources[bot.id] else { return bot }
+    let newest = source.loaded ?? source.bot
     var bot = bot
     bot.chats = newest.chats
+    bot.chatPage = newest.chatPage
     bot.mainSessionId = newest.mainSessionId
     bot.defaultChatId = newest.defaultChatId
     return bot
   }
 
+  mutating func append(
+    _ result: BotChatsResult, to botId: String, archived: Bool, before: BotChatPage.Cursor, askedAt: Int
+  ) -> Bool {
+    guard let seq = sources[botId]?.seq, seq <= askedAt else { return false }
+    return sources[botId]?.loaded?.appendChats(result, archived: archived, before: before) == true
+  }
+
   /// The host is on a new connection.
   mutating func reconnected() {
-    for id in sources.keys { sources[id]?.ahead = false }
+    for id in sources.keys {
+      sources[id]?.ahead = false
+      sources[id]?.loaded = nil
+    }
   }
 
   /// Forgets every Bot that is not among `botIds`.
@@ -66,8 +80,9 @@ struct BotChatsOrder: Sendable {
 
   private mutating func take(_ bot: BotView, ahead: Bool) -> BotView {
     taken += 1
-    sources[bot.id] = Source(bot: bot, seq: taken, ahead: ahead)
-    return bot
+    let loaded = bot.keepingPages(from: sources[bot.id]?.loaded)
+    sources[bot.id] = Source(bot: bot, loaded: bot.chatPage == nil ? nil : loaded, seq: taken, ahead: ahead)
+    return loaded
   }
 
   /// When a Bot or one of its chats last changed, by its host's clock.
@@ -77,7 +92,7 @@ struct BotChatsOrder: Sendable {
 
   private static func sameChats(_ a: BotView, _ b: BotView) -> Bool {
     changedAt(a) == changedAt(b) && a.mainSessionId == b.mainSessionId && a.defaultChatId == b.defaultChatId
-      && (a.chats ?? []) == (b.chats ?? [])
+      && (a.chats ?? []) == (b.chats ?? []) && a.chatPage == b.chatPage
   }
 
   /// Two changes can share a millisecond, so other chats at the same time are not newer.

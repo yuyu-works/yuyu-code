@@ -22,7 +22,6 @@ import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentUploadRequest
 import com.anzhiyu.yuyucode.android.ui.composer.PendingComposerUpload
 import com.anzhiyu.yuyucode.android.ui.composer.formatAttachmentBatchError
 import com.anzhiyu.yuyucode.android.ui.composer.planAttachmentBatch
-import com.anzhiyu.yuyucode.android.ui.composer.splitModelChoice
 import com.anzhiyu.yuyucode.android.ui.session.createImageThumbnailDataUrl
 import com.anzhiyu.yuyucode.kit.client.PendingSend
 import com.anzhiyu.yuyucode.kit.client.addAttachment
@@ -47,6 +46,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionProviderView
 import com.anzhiyu.yuyucode.kit.model.UnsentMessage
 import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.applyConfigOptionPick
+import com.anzhiyu.yuyucode.kit.model.modelName
 
 /**
  * Resolves the config options displayed in a Bot conversation's model picker.
@@ -154,7 +154,7 @@ internal fun resolveBotActiveModelLabel(
     if (modelOption != null) {
         val curVal = (modelOption.value as? ConfigValue.Text)?.value
         val choice = modelOption.choices?.firstOrNull { it.value == curVal }
-        val resolved = if (choice != null) splitModelChoice(choice).first else modelOption.valueName
+        val resolved = choice?.modelName?.short ?: modelOption.valueName
         if (resolved.isNotBlank()) return resolved
     }
     val fallbackBotModel = if (effectiveAgentId == bot.agentId) {

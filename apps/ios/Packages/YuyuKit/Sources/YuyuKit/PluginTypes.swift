@@ -814,7 +814,7 @@ public struct PluginHeldUpdate: Hashable, Sendable, Codable {
   public var declared: [String]?
   public var foundAt: Double
 
-  /// Echo the token for the exact update shown. A full package review stays on the desktop.
+  /// Updates requiring a package token or a full contents review stay on the desktop.
   public var updateToken: String?
   public var contents: JSONValue?
   public var native: Bool?
@@ -822,7 +822,8 @@ public struct PluginHeldUpdate: Hashable, Sendable, Codable {
   public var allows: [JSONValue]?
 
   public var requiresDesktopUpdate: Bool {
-    if contents != nil || native == true || servers?.isEmpty == false || allows?.isEmpty == false {
+    if updateToken != nil || contents != nil || native == true || servers?.isEmpty == false || allows?.isEmpty == false
+    {
       return true
     }
     // Hosts without package tokens still check the access details for newer permissions.
@@ -891,7 +892,9 @@ public struct InstalledYuyuPlugin: Hashable, Sendable, Codable, Identifiable {
   /// Compare the reviewed package and its installed baseline, ignoring live status updates.
   public func matchesReviewedUpdate(_ current: InstalledYuyuPlugin?) -> Bool {
     guard let current, let held else { return false }
-    return current.id == id && current.source == source && current.installedAt == installedAt
+    return current.id == id && current.source == source && current.origin == origin
+      && current.development == development && current.enabled == enabled
+      && current.installedAt == installedAt && current.updatedAt == updatedAt
       && current.revision == revision && current.contents == contents && current.held == held
   }
 

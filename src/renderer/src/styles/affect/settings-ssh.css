@@ -207,6 +207,9 @@
   line-height: calc(16px * var(--ui-scale));
   color: var(--muted);
 }
+:is(.kettu-settings, .kettu-sd) .k-block-note[data-invalid] {
+  color: var(--danger);
+}
 :is(.kettu-settings, .kettu-sd) .k-input.k-mono {
   font-family: var(--code-face);
   font-size: calc(12.5px * var(--type-scale-small) * var(--ui-scale));
@@ -409,7 +412,7 @@
   color: var(--danger);
 }
 :is(.kettu-settings, .kettu-sd) .k-dot[data-tone='warn'] {
-  background: var(--warning);
+  background: var(--status-dot-warning);
 }
 :is(.kettu-settings, .kettu-sd) .ui-sg-label small .k-mono {
   font-size: calc(11.5px * var(--type-scale-caption) * var(--ui-scale));

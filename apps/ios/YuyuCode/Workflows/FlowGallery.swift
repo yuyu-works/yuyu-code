@@ -11,10 +11,25 @@
     static var isOn: Bool { UserDefaults.standard.string(forKey: "KettuGallery") == "flow" }
     private static var cardState: String { UserDefaults.standard.string(forKey: "KettuFlowCard") ?? "waiting" }
 
+    /// Open the real conversation or timeline on the fixture host for visual regression checks.
+    @MainActor static func stage(_ app: AppModel) {
+      let host = "gallery-macbook"
+      app.folds.setMany([(homeProjectFoldKey(hostId: host, projectPath: tracker), true)])
+      guard let page = UserDefaults.standard.string(forKey: "KettuFlowOpen") else { return }
+      Task {
+        for _ in 0..<100 where !app.hosts.allSatisfy(\.loaded) { try? await Task.sleep(for: .milliseconds(50)) }
+        if page == "source" {
+          app.open(.session(SessionRef(hostId: host, sessionId: originId)))
+        } else if page == "timeline" {
+          app.open(TaskRef(hostId: host, taskId: FlowTaskGallery.taskId))
+        }
+      }
+    }
+
     static func hosts() -> [HostModel] {
       let now = Date.now.timeIntervalSince1970 * 1000
       var answers = ComputersGallery.answers()
-      let started = cardState == "started" || delivered
+      let started = cardState == "started" || linked
       answers["sessions.list"] = [origin(now)]
       answers["sessions.watch"] = .null
       answers["sessions.unwatch"] = .null
@@ -36,6 +51,9 @@
 
     /// The task the card started has ended and come back into the conversation.
     private static var delivered: Bool { FlowTaskGallery.state == "done" }
+    private static var linked: Bool {
+      ["active", "quick", "stopped", "past", "done"].contains(FlowTaskGallery.state ?? "")
+    }
 
     private static let originId = "g-origin"
     private static let cardId = "wfs-gallerycard2"
@@ -130,6 +148,13 @@
       }
       entries.append(["kind": "turn_end", "id": "e-end", "stopReason": "end_turn", "durationMs": 41_000, "after": nil])
       if delivered { entries += delivery(now) }
+      if FlowTaskGallery.state == "stopped" {
+        entries.append([
+          "kind": "task_delivery", "id": "d-1", "taskId": .string(FlowTaskGallery.taskId), "title": "Prepare export",
+          "status": "cancelled", "steps": 2, "durationMs": 480_000,
+          "deliverables": [["kind": "file", "title": "Research report", "path": "docs/report.md"]],
+        ])
+      }
       return [
         "session": [
           "id": .string(originId), "agentId": "claude-code", "projectPath": .string(tracker), "acpSessionId": nil,
@@ -188,6 +213,7 @@
         [
           "kind": "task_delivery", "id": "d-1", "taskId": .string(FlowTaskGallery.taskId), "title": "Export shortcut",
           "status": "done", "steps": 6, "durationMs": 2_880_000,
+          "heldForUser": true, "conclusion": "The Export shortcut now works in text fields.",
           "deliverables": [
             ["kind": "pull_request", "url": "https://github.com/kettu/habit-tracker/pull/214"],
             [
@@ -212,7 +238,7 @@
             "kind": "starting",
             "items": [done(connected), done(add), ["item": first, "state": "running", "error": nil]],
           ]
-        case _ where delivered:
+        case _ where linked:
           [
             "kind": "started", "taskId": .string(FlowTaskGallery.taskId),
             "items": [done(connected), done(add), done(first)],
@@ -253,7 +279,8 @@
     private static func task(_ now: Double) -> JSONValue {
       let start = now - 50_000
       return [
-        "id": .string(taskId), "projectPath": .string(tracker), "title": "Export shortcut",
+        "id": .string(taskId), "projectPath": .string(tracker), "title": "Prepare export",
+        "from": ["sessionId": .string(originId)],
         "workflowId": "feature-development", "workflowName": "Feature development", "status": "running", "end": nil,
         "steps": .array(
           steps.enumerated().map { index, step in

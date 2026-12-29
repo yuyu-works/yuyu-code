@@ -685,13 +685,37 @@ export class AccountApi {
     )
   }
 
+  async supportsReportAssistant(accessToken: string): Promise<boolean> {
+    if (this.base !== ACCOUNT_URL) return false
+    try {
+      const body = await this.request(
+        '/api/v1/reports/capabilities',
+        { method: 'GET', headers: { authorization: `Bearer ${accessToken}` }, cache: 'no-store' },
+        5000,
+        200,
+      )
+      return body?.assistantConsent === 'v1'
+    } catch {
+      return false
+    }
+  }
+
   /** Submits a problem report; the id it was given, such as KR-7F3K2Q. */
-  async submitReport(accessToken: string, upload: ReportUpload): Promise<string> {
+  async submitReport(
+    accessToken: string,
+    upload: ReportUpload,
+    assistantConsent = false,
+    submissionId?: string,
+  ): Promise<string> {
     const form = new FormData()
     form.set('bundle', new Blob([upload.bundle], { type: 'application/zip' }), 'report.zip')
     form.set('description', upload.description)
     form.set('version', upload.version)
     form.set('platform', upload.platform)
+    if (submissionId && this.base === ACCOUNT_URL) {
+      form.set('submissionId', submissionId)
+      if (assistantConsent === true) form.set('assistantConsent', 'v1')
+    }
     const body = await this.request(
       '/api/v1/reports',
       { method: 'POST', headers: { authorization: `Bearer ${accessToken}` }, body: form },
@@ -840,6 +864,10 @@ export class AccountApi {
         response.status,
       )
     }
+    if (path === '/api/v1/reports' && code !== 'report_quota_exceeded') {
+      const safeCode = reportErrorCode(code)
+      throw new AccountServiceError(safeCode, safeCode, response.status)
+    }
     // For report quotas only message is localized. error_description just spells out the code.
     const description = code === 'report_quota_exceeded' ? undefined : body?.error_description
     const message = description ?? body?.message
@@ -864,6 +892,31 @@ export class AccountApi {
       200,
     )
   }
+}
+
+function reportErrorCode(code: string): string {
+  return /^[a-z_]{1,48}$/.test(code) ? code : 'server_error'
+}
+
+/** Service messages may include text from the report. */
+export function reportFailureLog(error: unknown): string {
+  const detail =
+    error instanceof AccountServiceError
+      ? `${reportErrorCode(error.code)} (${error.status})`
+      : error instanceof AccountNetworkError
+        ? 'network'
+        : 'failed'
+  return `Could not submit a problem report: ${detail}`
+}
+
+/** A timeout, a gateway error or an unreadable success can hide a completed upload. */
+export function isReportRefused(error: unknown): boolean {
+  return (
+    error instanceof AccountServiceError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.status !== 408
+  )
 }
 
 /** Only a refused access token warrants another upload with a fresh token. */

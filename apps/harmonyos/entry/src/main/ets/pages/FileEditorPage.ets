@@ -8,14 +8,12 @@ import type { common } from '@kit.AbilityKit';
 import type { UIContext } from '@kit.ArkUI';
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
-  adjustEditorIndent,
+  FileEditorState,
   computeEditorLineChanges,
   fileWriteLimitFor,
   isValidProjectRelativePath,
   findEditorMatches,
   parseMarkdown,
-  replaceAllEditorMatches,
-  replaceEditorMatch,
   resolveGitFileDiffView,
   tokenizeCodeLine,
   utf8ByteLength,
@@ -36,6 +34,7 @@ import { fileDrafts, rejectedFileWrite } from '../state/FileDrafts';
 import type { FileDraftItem, FileDraftSession } from '../state/FileDrafts';
 import { fileExportError, hostFilesCopy } from '../yuyu/YuyuHostFilesText';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import {
   buildFilesWriteParams,
   isFileConflictError,
@@ -55,7 +54,6 @@ import { projectFilesText } from '../yuyu/YuyuProjectToolsText';
 import { gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow, BackStep } from '../components/BackStep';
 
-const MAX_UNDO_STACK: number = 60;
 const EDITOR_LINE_HEIGHT: number = 20;
 
 export interface FileEditorExit {
@@ -155,6 +153,7 @@ export struct FileEditorPage {
   @State private closeAfterSave: boolean = false;
   private textController: TextAreaController = new TextAreaController();
   private suppressUndoPush: boolean = false;
+  private editorState: FileEditorState = new FileEditorState();
 
   private attempt: number = 0;
   private closed: boolean = false;
@@ -163,14 +162,15 @@ export struct FileEditorPage {
 
   aboutToAppear(): void {
     const saved = this.session()?.snapshot();
-    this.text = saved?.text ?? this.initialText;
+    this.editorState.reset(saved?.savedText ?? this.initialText, saved?.version ?? this.initialVersion);
+    this.editorState.text = saved?.text ?? this.initialText;
     this.saveUnconfirmed = saved?.saveUnconfirmed ?? false;
-    this.savedText = saved?.savedText ?? this.initialText;
-    this.currentVersion = saved?.version ?? this.initialVersion;
+    this.syncEditorDraft();
     if (this.exit !== undefined) this.exit.cancel = this.cancel;
   }
 
   aboutToDisappear(): void {
+    this.editorState.dispose();
     this.closed = true;
     if (this.exit !== undefined && this.exit.cancel === this.cancel) this.exit.cancel = undefined;
   }
@@ -183,11 +183,29 @@ export struct FileEditorPage {
     return !this.closed && this.attempt === attempt && this.session()?.current() !== false;
   }
 
+  private syncEditorDraft(unconfirmed: boolean = this.saveUnconfirmed): void {
+    this.text = this.editorState.text;
+    this.savedText = this.editorState.savedText;
+    this.currentVersion = this.editorState.currentVersion;
+    this.undoStack = this.editorState.undoStack;
+    this.redoStack = this.editorState.redoStack;
+    this.saving = this.editorState.saving;
+    this.closeAfterSave = this.editorState.closeAfterSave;
+    this.rememberDraft(unconfirmed);
+  }
+
   private closeEditor(): void {
     if (!this.current()) return;
     this.session()?.discard();
     this.closed = true;
+    this.editorState.dispose();
     this.onClose();
+  }
+
+  private cancelConflict(): void {
+    this.conflictConfirmOpen = false;
+    this.editorState.cancelConflict();
+    this.closeAfterSave = this.editorState.closeAfterSave;
   }
 
   private copy(): GitFilesCopy {
@@ -248,44 +266,29 @@ export struct FileEditorPage {
   }
 
   private applyTextChange(next: string, recordUndo: boolean): void {
-    if (next === this.text) return;
-    if (recordUndo && !this.suppressUndoPush) {
-      const nextUndo = this.undoStack.concat([this.text]);
-      this.undoStack = nextUndo.length > MAX_UNDO_STACK
-        ? nextUndo.slice(nextUndo.length - MAX_UNDO_STACK)
-        : nextUndo;
-      this.redoStack = [];
-    }
-    this.text = next;
-    this.rememberDraft();
+    if (!this.editorState.applyChange(next, recordUndo && !this.suppressUndoPush)) return;
+    this.syncEditorDraft();
     this.errorText = '';
   }
 
   private performUndo(): void {
-    if (this.undoStack.length === 0) return;
-    const prev = this.undoStack[this.undoStack.length - 1];
-    this.undoStack = this.undoStack.slice(0, this.undoStack.length - 1);
-    this.redoStack = this.redoStack.concat([this.text]);
+    if (!this.editorState.undo()) return;
     this.suppressUndoPush = true;
-    this.text = prev;
-    this.rememberDraft();
+    this.syncEditorDraft();
     this.suppressUndoPush = false;
   }
 
   private performRedo(): void {
-    if (this.redoStack.length === 0) return;
-    const next = this.redoStack[this.redoStack.length - 1];
-    this.redoStack = this.redoStack.slice(0, this.redoStack.length - 1);
-    this.undoStack = this.undoStack.concat([this.text]);
+    if (!this.editorState.redo()) return;
     this.suppressUndoPush = true;
-    this.text = next;
-    this.rememberDraft();
+    this.syncEditorDraft();
     this.suppressUndoPush = false;
   }
 
   private performIndent(outdent: boolean): void {
-    const res = adjustEditorIndent(this.text, this.selStart, this.selEnd, outdent);
-    this.applyTextChange(res.text, true);
+    const res = this.editorState.indent(this.selStart, this.selEnd, outdent);
+    this.syncEditorDraft();
+    this.errorText = '';
     this.selStart = res.start;
     this.selEnd = res.end;
   }
@@ -307,9 +310,10 @@ export struct FileEditorPage {
     const idx = this.clampedMatchIndex(matches);
     if (idx < 0) return;
     const target = matches[idx];
-    const next = replaceEditorMatch(this.text, target, this.replaceQuery);
-    this.applyTextChange(next, true);
-    const after = findEditorMatches(next, this.findQuery, this.findOptions());
+    if (!this.editorState.replaceMatch(target, this.replaceQuery)) return;
+    this.syncEditorDraft();
+    this.errorText = '';
+    const after = findEditorMatches(this.text, this.findQuery, this.findOptions());
     if (after.length === 0) {
       this.activeMatchIndex = 0;
     } else {
@@ -319,9 +323,9 @@ export struct FileEditorPage {
 
   private replaceAllMatches(): void {
     if (this.findQuery.length === 0) return;
-    const next = replaceAllEditorMatches(this.text, this.findQuery, this.replaceQuery, this.findOptions());
-    if (next !== this.text) {
-      this.applyTextChange(next, true);
+    if (this.editorState.replaceAll(this.findQuery, this.replaceQuery, this.findOptions())) {
+      this.syncEditorDraft();
+      this.errorText = '';
       this.activeMatchIndex = 0;
     }
   }
@@ -390,86 +394,105 @@ export struct FileEditorPage {
       this.errorText = hostFilesCopy(this.language).hostVersion;
       return;
     }
-    const submittedText = this.text;
+    this.editorState.closeAfterSave = this.closeAfterSave;
     const limit = this.writeLimit > 0 ? Math.min(this.writeLimit, fileWriteLimitFor(this.relativePath)) :
       fileWriteLimitFor(this.relativePath);
-    if (utf8ByteLength(submittedText) > limit) {
-      this.errorText = this.copy().tooLargeSaveError;
+    const begin = this.editorState.beginSave(forceOverwrite, limit);
+    if (!begin.started || begin.snapshot === null) {
+      if (begin.tooLarge) {
+        this.closeAfterSave = this.editorState.closeAfterSave;
+        this.errorText = this.copy().tooLargeSaveError;
+      }
       return;
     }
+    const snapshot = begin.snapshot;
     const attempt = ++this.attempt;
-    this.saving = true;
+    this.saving = this.editorState.saving;
     this.errorText = '';
     try {
-      const written = await this.fileAccess().write(submittedText, forceOverwrite ? null : this.currentVersion,
+      const written = await this.fileAccess().write(snapshot.sentText, snapshot.versionToSend,
         (unconfirmed: boolean): void => {
           if (this.current(attempt)) this.rememberDraft(unconfirmed);
         });
       if (!this.current(attempt)) return;
       if (this.projectGeneration() !== generation) throw new Error('unconfirmed');
-      const nextVersion = written.version;
-      const nextSize = written.size;
-      this.currentVersion = nextVersion;
-      this.savedText = submittedText;
-      this.rememberDraft(false);
+      const effect = this.editorState.finishSaveSuccess(snapshot, written);
+      if (effect.ignored) return;
+      this.syncEditorDraft(false);
       this.conflictConfirmOpen = false;
-      this.unsavedConfirmOpen = false;
-      if (this.isDirty()) this.closeAfterSave = false;
-      else this.store.showToast(this.copy().fileSaved);
-      this.onSaved(submittedText, nextVersion, nextSize);
-      if (this.closeAfterSave) {
-        this.closeAfterSave = false;
+      if (!effect.dirtyAfter) {
+        this.unsavedConfirmOpen = false;
+      }
+      if (effect.showSavedToast && !effect.dirtyAfter) {
+        this.store.showToast(this.copy().fileSaved);
+      }
+      if (effect.notifySaved) {
+        this.onSaved(effect.savedText, effect.nextVersion, effect.nextSize);
+      }
+      if (effect.shouldClose) {
         this.closeEditor();
       }
     } catch (err) {
       if (!this.current(attempt)) return;
-      if (!forceOverwrite && this.projectGeneration() === generation && isFileConflictError(err)) {
+      const effect = this.editorState.finishSaveFailure(snapshot,
+        this.projectGeneration() === generation && isFileConflictError(err));
+      if (effect.ignored) return;
+      this.syncEditorDraft();
+      if (effect.conflict) {
         this.conflictGeneration = generation;
         this.conflictConfirmOpen = true;
       } else {
         this.conflictConfirmOpen = false;
         this.errorText = this.fileError(err as Error);
       }
-    } finally {
-      if (this.current(attempt)) this.saving = false;
     }
   }
 
   private async reloadLatestFromHost(): Promise<void> {
     if (!this.current() || this.saving) return;
     const attempt = ++this.attempt;
-    const previous = this.text;
     const generation = this.projectGeneration();
-    this.saving = true;
+    const snapshot = this.editorState.beginReload();
+    if (snapshot === null) return;
+    this.saving = this.editorState.saving;
+    this.closeAfterSave = this.editorState.closeAfterSave;
     this.errorText = '';
     try {
       const content = await this.fileAccess().read();
-      if (!this.current(attempt) || this.text !== previous) return;
+      if (!this.current(attempt)) return;
       if (this.projectGeneration() !== generation) throw new Error('offline');
       if (content.kind !== 'text' || content.editable === false || content.text === undefined || !content.version ||
           (this.draft !== undefined && content.path !== this.relativePath) ||
           (content.size ?? utf8ByteLength(content.text)) > (content.limit ?? fileWriteLimitFor(this.relativePath))) {
         throw new Error('readOnly');
       }
-      const nextText = content.text;
-      const nextVersion = content.version;
+      const effect = this.editorState.finishReloadSuccess(
+        snapshot,
+        content.text,
+        content.version,
+        content.size,
+      );
+      if (effect.ignored) return;
       this.suppressUndoPush = true;
-      this.text = nextText;
-      this.savedText = nextText;
-      this.currentVersion = nextVersion;
-      this.rememberDraft(false);
-      this.undoStack = [];
-      this.redoStack = [];
+      this.syncEditorDraft(effect.conflictReopened ? this.saveUnconfirmed : false);
       this.suppressUndoPush = false;
+      if (effect.conflictReopened) {
+        this.conflictGeneration = generation;
+        this.conflictConfirmOpen = true;
+        return;
+      }
       this.conflictConfirmOpen = false;
-      this.store.showToast(this.copy().fileReloaded);
-      this.onSaved(nextText, nextVersion, content.size ?? utf8ByteLength(nextText));
+      if (effect.showReloadedToast) {
+        this.store.showToast(this.copy().fileReloaded);
+      }
+      if (effect.notifySaved) {
+        this.onSaved(effect.nextText, effect.nextVersion, effect.nextSize);
+      }
     } catch (err) {
-      if (!this.current(attempt)) return;
+      if (!this.current(attempt) || !this.editorState.finishReloadFailure()) return;
+      this.syncEditorDraft();
       this.conflictConfirmOpen = false;
       this.errorText = this.fileError(err as Error);
-    } finally {
-      if (this.current(attempt)) this.saving = false;
     }
   }
 
@@ -703,7 +726,7 @@ export struct FileEditorPage {
           .fontColor(this.palette.ink)
           .backgroundColor(this.palette.subtle)
           .borderRadius(12)
-          .onClick((): void => { this.conflictConfirmOpen = false; });
+          .onClick((): void => { this.cancelConflict(); });
       }.width('100%');
     }
     .padding(20)
@@ -1122,7 +1145,7 @@ export struct FilePreviewPage {
     } catch (err) {
       if (!current()) return;
       if (changed && protectedText()) this.changedOnHost = true;
-      if (!quiet) this.errorText = err instanceof Error ? err.message : String(err);
+      if (!quiet) this.errorText = friendlyErrorWords(err, this.language);
     } finally {
       if (version === this.readVersion) this.loading = false;
     }
@@ -1268,8 +1291,16 @@ export struct FilePreviewPage {
     return out;
   }
 
+  private cachedMarkdownSource: string = '';
+  private cachedMarkdownBlocks: MarkdownBlock[] = [];
+
   private markdownBlocks(): MarkdownBlock[] {
-    return parseMarkdown(this.fileText());
+    const text = this.fileText();
+    if (text !== this.cachedMarkdownSource || this.cachedMarkdownBlocks.length === 0) {
+      this.cachedMarkdownSource = text;
+      this.cachedMarkdownBlocks = parseMarkdown(text);
+    }
+    return this.cachedMarkdownBlocks;
   }
 
   private tokenColor(kind: string): string {

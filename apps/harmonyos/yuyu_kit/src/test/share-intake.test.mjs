@@ -9,6 +9,7 @@ import { load, open, textOn } from './ets-page.mjs';
 import { openApp } from '../../../entry/src/test/app-store.mjs';
 import { ATTACHMENT_COUNT, attachmentsReady } from '../../../entry/src/main/ets/state/AttachmentDraft.ts';
 import { HostCallError } from '../../../entry/src/main/ets/state/HostSessions.ts';
+import { yuyuAgentText } from '../../../entry/src/main/ets/yuyu/YuyuAgentText.ts';
 import { personalAgentCopy } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { rpcFailureWords } from '../../../entry/src/main/ets/yuyu/YuyuServerCopy.ts';
 
@@ -150,7 +151,7 @@ const parts = { ...kit, personalAgentCopy, attachmentsReady, NEW_SESSION_DRAFT: 
   ...load('theme/HomeNewSessionStrings.ets') };
 const { SystemShareSheet } = load('components/SystemShareSheet.ets', parts);
 const { NewSessionPage } = load('pages/NewSessionPage.ets', {
-  ...parts, ATTACHMENT_COUNT, HostCallError, rpcFailureWords, scaledFont: size => size,
+  ...parts, IOS_PARITY_UI: false, ATTACHMENT_COUNT, HostCallError, rpcFailureWords, yuyuAgentText, scaledFont: size => size,
 });
 const tick = () => new Promise(setImmediate);
 const photo = { uri: 'file:///staged/a.jpg', title: 'a.jpg' };
@@ -177,6 +178,7 @@ function computers(records = [photo], disk = new Map(), previousUploads = 0) {
       async call(req, bytes, guard, mode) {
         if (req.method === 'projects.list') return { projects: state.projects };
         if (req.method === 'agents.list') return { agents: await store.availableAgents(id) };
+        if (req.method === 'settings.get') return { hostSettings: { general: {}, disabledAgents: [] } };
         if (req.method === 'attachments.held') return { heldAttachments: state.expired ? [] : req.params.ids };
         if (guard && !guard()) throw new Error('stale');
         state.writes.push([id, req.method, req.params, mode]);
@@ -187,7 +189,12 @@ function computers(records = [photo], disk = new Map(), previousUploads = 0) {
     });
   }
   Object.assign(store, {
-    availableAgents: async () => [{ id: 'pi' }], refreshWorkflows() {}, refreshHostModelProviders() {},
+    hostAgentsByHost: { h1: [{ id: 'pi' }], h2: [{ id: 'pi' }] },
+    hostRichAgentsByHost: {
+      h1: [{ id: 'pi', account: { id: 'pi-1' } }],
+      h2: [{ id: 'pi', account: { id: 'pi-2' } }, { id: 'codex', account: { id: 'codex-2' } }],
+    },
+    availableAgents: async hostId => store.hostAgentsByHost[hostId], refreshWorkflows() {}, refreshHostModelProviders() {},
     refreshAgentOptions() {}, refreshPluginRefs() {}, projectWorkflow: () => 'wrong',
     resolveProviderForStart() {},
   });
@@ -335,6 +342,8 @@ test('a project share restores its agent, keeps later edits and opens the create
   original.picks = new Map([['old', true]]);
   original.aboutToDisappear();
   assert.equal(app.store.draftOptions(original.draftId()).agentId, 'pi');
+  assert.equal(app.store.draftOptions(original.draftId()).automaticAgent, true);
+  assert.equal(app.record.agentId, undefined);
 
   app.sheet.agentMenu().find(item => item.value === 'Codex').action();
   assert.equal(app.record.agentId, 'codex');
@@ -358,6 +367,8 @@ test('a project share restores its agent, keeps later edits and opens the create
   const page = app.editor(props);
   await tick();
   assert.equal(page.agentId, 'codex');
+  assert.equal(page.explicitAgent, true);
+  assert.equal(page.accountId, 'codex-2');
   assert.equal(page.picks.size, 0);
   app.lock.isLocked = true;
   assert.equal(page.chooseAgent('pi'), false);
@@ -375,19 +386,25 @@ test('a project share restores its agent, keeps later edits and opens the create
   assert.deepEqual(home.navStack, []);
 });
 
-test('an agent removed after sharing is named before the draft can be sent with the available agent', async () => {
+test('an agent removed after sharing is named and requires an explicit replacement', async () => {
   const app = computers([{ content: 'hello' }]);
   app.store.hostAgentsByHost = { h2: [{ id: 'pi', name: 'Pi' }, { id: 'codex', name: 'Codex' }] };
   await app.sheet.loadProjects('h2');
   app.sheet.pickProject('/p');
   app.sheet.agentMenu()[1].action();
   await app.sheet.submitSaveDraft();
-  app.store.availableAgents = async () => [{ id: 'pi', name: 'Pi' }];
-  const page = app.editor();
+  app.store.hostAgentsByHost.h2 = [{ id: 'pi', name: 'Pi' }];
+  const page = app.editor({ onShareAgentChange: id => { app.record.agentId = id; return true; } });
   await tick();
-  assert.equal(page.agentId, 'pi');
-  assert.match(page.agentSwitchNote, /codex.*Pi/);
+  assert.equal(page.agentId, 'codex');
+  assert.match(page.agentSwitchNote, /codex/);
+  await page.start();
   assert.deepEqual(app.writes, []);
+  assert.equal(page.chooseAgent('pi'), true);
+  page.keepOptions();
+  await page.start();
+  assert.equal(app.writes[0][2].agentId, 'pi');
+  assert.equal(app.writes[0][3], 'noReplay');
 });
 
 test('a shared draft stays in session mode when a remembered workflow loads', async () => {
@@ -665,6 +682,84 @@ test('an unsent edit shows its reason alongside the earlier unanswered share', a
     assert.equal(page.failed, false);
   }
 });
+
+test('an offline share retry keeps its warning and cannot resume under a replacement login', async () => {
+  const { app, page, send } = await atDestination(new Map(), 'h1');
+  const original = await send();
+  const host = app.store.hosts.find(item => item.id === 'h1');
+  host.signal = 'offline';
+  await page.start();
+  const copy = personalAgentCopy('en');
+  assert.equal(page.shareFailure, copy.shareNotSent.replace('{reason}', copy.shareHostOffline));
+  assert.equal(page.shareUnconfirmed, true);
+  assert.equal(app.writes.length, 1);
+
+  host.signal = 'connected';
+  app.store.hostRichAgentsByHost.h1 = [{ id: 'pi', account: { id: 'replacement' } }];
+  await page.start();
+  assert.equal(page.accountUnavailable(), true);
+  assert.equal(app.writes.length, 1);
+  const draft = app.store.loadDraft(page.draftId());
+  assert.equal(draft.text, 'first');
+  assert.equal(draft.options.accountId, 'pi-1');
+  assert.deepEqual(draft.shareSends.map(send => send.requestId), [original]);
+});
+
+for (const reopen of [false, true]) {
+  test(`a share opened before agents load keeps its account on ${reopen ? 'exit and reopen' : 'retry'}`, async () => {
+    const app = computers([photo, { content: 'first' }]);
+    const { store, writes } = app;
+    const agents = Promise.withResolvers();
+    store.hostAgentsByHost = {};
+    store.hostRichAgentsByHost = {};
+    store.availableAgents = () => agents.promise;
+    await choose(app, 'h1');
+    assert.deepEqual(app.routes, [['h1', '/p', 'share-one']]);
+    assert.equal(app.record.agentId, undefined);
+    const openEditor = () => app.editor({
+      onShareAgentChange: agentId => { app.record = { ...app.record, agentId }; return true; },
+    });
+    let page = openEditor();
+    store.hostAgentsByHost.h1 = [{ id: 'pi' }];
+    store.hostRichAgentsByHost.h1 = [{ id: 'pi', account: { id: 'original' } }];
+    agents.resolve(store.hostAgentsByHost.h1);
+    await tick();
+    app.create = () => { throw new Error('host_restarted'); };
+    await page.start();
+    assert.deepEqual(writes.map(([, method]) => method), ['attachments.add', 'sessions.create']);
+    const first = writes[1][2];
+    assert.ok(first.requestId);
+    assert.equal(app.disk.get(page.draftId()).options.accountId, 'original');
+    assert.equal(first.prompt[1].ref.attachment.id, 'up-1');
+    assert.equal(page.shareUnconfirmed, true);
+    page.editPrompt('edited');
+    store.hostRichAgentsByHost.h1 = [{ id: 'pi', account: { id: 'replacement' } }];
+    app.create = undefined;
+    if (reopen) {
+      page.aboutToDisappear();
+      await tick();
+      assert.equal(app.disk.get(page.draftId()).options.accountId, 'original');
+      page = openEditor();
+      await tick();
+    }
+    await page.start();
+    await page.start();
+    assert.deepEqual(writes.map(([, method]) => method), ['attachments.add', 'sessions.create']);
+    assert.equal(page.shareUnconfirmed, true);
+    assert.equal(store.draftOptions(page.draftId()).accountId, 'original');
+    assert.equal(page.chooseAgent('pi'), true);
+    assert.equal(store.draftOptions(page.draftId()).accountId, 'replacement');
+    await page.start();
+    assert.equal(writes.length, 3);
+    const [, method, retry] = writes[2];
+    assert.equal(method, 'sessions.create');
+    assert.ok(retry.requestId);
+    assert.notEqual(retry.requestId, first.requestId);
+    assert.equal(retry.prompt[0].text, 'edited');
+    assert.deepEqual(retry.prompt[1], first.prompt[1]);
+    assert.deepEqual(app.disk.get(page.draftId()).shareSends.map(send => send.requestId), [first.requestId]);
+  });
+}
 
 test('editing keeps the warning but only matching content can reuse a request', async () => {
   const disk = new Map();

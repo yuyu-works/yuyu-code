@@ -136,4 +136,34 @@ struct FloatingMenuLayoutTests {
     // It does not give way before it was measured.
     #expect(FloatingMenuLayout.dockedCardMaxHeight(cardBottom: 0, containerTop: nil, finding: false) > 200)
   }
+
+  @Test("A row's value stays whole while its long title is cut short")
+  func rowKeepsItsValue() {
+    // Both fit: neither changes.
+    #expect(FloatingMenuLayout.rowWidths(title: 90, value: 60, room: 150) == (90, 60))
+    #expect(FloatingMenuLayout.rowWidths(title: 90, value: 60, room: 400) == (90, 60))
+    // A long title gives way to a time.
+    #expect(FloatingMenuLayout.rowWidths(title: 900, value: 60, room: 270) == (210, 60))
+    // Without a value the title has all the room.
+    #expect(FloatingMenuLayout.rowWidths(title: 900, value: 0, room: 270) == (270, 0))
+    // A long value leaves the title a third, or all it needs when that is less.
+    #expect(FloatingMenuLayout.rowWidths(title: 900, value: 900, room: 270) == (90, 180))
+    #expect(FloatingMenuLayout.rowWidths(title: 40, value: 900, room: 270) == (40, 230))
+    #expect(FloatingMenuLayout.rowWidths(title: 900, value: 60, room: -5) == (0, 0))
+  }
+
+  @Test("A card as wide as the margins allow stays inside them from either end")
+  func wideCardStaysInside() {
+    func leading(_ x: CGFloat, _ width: CGFloat) -> CGFloat {
+      FloatingMenuLayout.leadingOffset(
+        anchorMinX: x, anchorLeadInset: 0, menuWidth: width, containerWidth: 390, horizontalMargin: 10)
+    }
+    // From a button at the right, at the left, and in the middle.
+    #expect(leading(380 - 370, 370) == 10)
+    #expect(leading(8, 370) == 10)
+    #expect(leading(230 - 370, 370) == 10)
+    // A narrow card stays at its button.
+    #expect(leading(380 - 236, 236) == 144)
+    #expect(leading(100, 236) == 100)
+  }
 }

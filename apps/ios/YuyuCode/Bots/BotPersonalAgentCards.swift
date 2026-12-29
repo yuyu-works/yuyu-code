@@ -26,10 +26,10 @@ struct PersonalAgentBadgePill: View {
           relativeTo: compact ? .caption2 : .caption
         )
       )
-      .foregroundStyle(Palette.primaryInk)
+      .foregroundStyle(Palette.ink2)
       .padding(.horizontal, compact ? 6 : 7.5)
       .padding(.vertical, compact ? 1.5 : 2.5)
-      .background(Palette.primaryBg, in: Capsule())
+      .background(Palette.subtle, in: Capsule())
       .fixedSize()
       .accessibilityLabel(Text("Assistant", tableName: "Yuyu"))
   }
@@ -206,10 +206,11 @@ struct AskingBotAnswers: View {
 struct OfflineBotSharesBanner: View {
   let shares: [PendingShare]
   let host: HostModel?
-  let canSendNow: (PendingShare) -> Bool
+  var canSendNow: ((PendingShare) -> Bool)? = nil
   let onRetry: (PendingShare) -> Void
   let onCancel: (UUID) -> Void
 
+  @Environment(AppModel.self) private var app
   @Environment(\.dynamicTypeSize) private var typeSize
   @State private var copiedId: UUID?
 
@@ -221,7 +222,7 @@ struct OfflineBotSharesBanner: View {
   }
 
   var body: some View {
-    if !shares.isEmpty {
+    if app.lock.canProcessShares, !shares.isEmpty {
       let anyFailed = shares.contains(where: \.isFailed)
       let allSending = shares.allSatisfy(\.isSending)
       let tone = anyFailed ? Palette.danger : Palette.warning
@@ -341,24 +342,13 @@ struct OfflineBotSharesBanner: View {
     }
   }
 
-  @ViewBuilder private func retryButton(_ share: PendingShare) -> some View {
-    if !share.isSending, canSendNow(share) {
-      Button {
-        onRetry(share)
-      } label: {
-        if share.isFailed {
-          Text("Try again", tableName: "Yuyu")
-        } else {
-          Text("Send now", tableName: "Yuyu")
-        }
-      }
-      .buttonStyle(.primary(.small))
-    }
-  }
-
   /// What was shared and, where it was not sent, why.
   private func item(_ share: PendingShare) -> some View {
     VStack(alignment: .leading, spacing: 2) {
+      if shares.count > 1, let computer = app.host(share.destination.hostId) {
+        Text(verbatim: [computer.displayName, botName(of: share)].compactMap { $0 }.joined(separator: " · "))
+          .font(.caption).foregroundStyle(Palette.ink2)
+      }
       Text(verbatim: previewLabel(for: share))
         .font(Typography.scaled(12.5, relativeTo: .caption))
         .foregroundStyle(Palette.ink2)
@@ -384,7 +374,8 @@ struct OfflineBotSharesBanner: View {
   private func copyButton(_ share: PendingShare, compact: Bool = false) -> some View {
     if let text = share.text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
       Button {
-        UIPasteboard.general.string = text
+        guard app.lock.canProcessShares else { return }
+        SensitiveClipboard.copy(text)
         UINotificationFeedbackGenerator().notificationOccurred(.success)
         copiedId = share.id
       } label: {
@@ -406,18 +397,39 @@ struct OfflineBotSharesBanner: View {
     }
   }
 
+  @ViewBuilder private func retryButton(_ preview: PendingShare) -> some View {
+    if !preview.isSending, preview.effectiveAction == .sendNow,
+      canSendNow?(preview) != false, app.canRetryOfflineBotShare(preview)
+    {
+      Button {
+        onRetry(preview)
+      } label: {
+        if preview.isFailed {
+          Text("Retry")
+        } else {
+          Text("Send now", tableName: "Yuyu")
+        }
+      }
+      .buttonStyle(.primary(.small))
+    }
+  }
+
   private func cancelButton(_ share: PendingShare) -> some View {
     Button(role: .destructive) {
       onCancel(share.id)
     } label: {
-      Text("Cancel")
+      if share.isFailed {
+        Text("Remove")
+      } else {
+        Text("Cancel")
+      }
     }
     .buttonStyle(.quiet(.small))
   }
 
   private func botName(of share: PendingShare) -> String? {
-    guard case .bot(_, let botId, let name) = share.destination else { return nil }
-    return host?.bot(botId)?.name.nilIfEmpty ?? name?.nilIfEmpty
+    guard case .bot(let hostId, let botId, let name) = share.destination else { return nil }
+    return app.host(hostId)?.bot(botId)?.name.nilIfEmpty ?? name?.nilIfEmpty
   }
 
   private func previewLabel(for share: PendingShare) -> String {
@@ -684,21 +696,21 @@ struct BotRoutingReceiptCard: View {
       switch job.status {
       case .received, .running:
         HStack(spacing: 5) {
-          DotMatrix(phase: .chase, size: 10, tint: Palette.online)
+          DotMatrix(phase: .chase, size: 10)
           Text(verbatim: words)
             .font(Typography.scaled(11, .semibold, relativeTo: .caption2))
-            .foregroundStyle(Palette.success)
+            .foregroundStyle(Palette.att)
         }
         .padding(.horizontal, 7.5)
         .padding(.vertical, 3)
-        .background(Palette.online.opacity(0.12), in: Capsule())
+        .background(Palette.attTint, in: Capsule())
         .fixedSize()
       case .waitingUser, .approvalTimeout:
         pill(words, ink: Palette.att, bg: Palette.att.opacity(0.12))
       case .waitingHost:
         pill(words, ink: Palette.warning, bg: Palette.warningTint)
       case .delivered:
-        pill(words, ink: Palette.primaryInk, bg: Palette.primaryBg)
+        pill(words, ink: Palette.success, bg: Palette.successTint)
       case .failed:
         pill(words, ink: Palette.danger, bg: Palette.dangerTint)
       case .queued, .expired, .cancelled, .other:
@@ -735,7 +747,7 @@ struct BotRoutingReceiptCard: View {
   }
 
   private func interruptedStrip(_ job: JobPresentation) -> some View {
-    strip(icon: .pause, ink: Palette.att, tint: Palette.attTint, text: BotV2Labels.interruptedNote) {
+    strip(icon: .pause, ink: Palette.warning, tint: Palette.warningTint, text: BotV2Labels.interruptedNote) {
       Button {
         retryJob(job)
       } label: {
@@ -1366,9 +1378,9 @@ struct BotReassignSheet: View {
         } else {
           Image(icon: .sparkles)
             .font(Typography.icon(17))
-            .foregroundStyle(Palette.primaryInk)
+            .foregroundStyle(Palette.ink2)
             .frame(width: 36, height: 36)
-            .background(Palette.primaryBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         VStack(alignment: .leading, spacing: 2) {
           HStack(spacing: 6) {
@@ -2258,29 +2270,9 @@ struct BotSendBackSheet: View {
   /// The words to send on, offered instead of the summary.
   var reply: String?
 
-  private enum Choice {
-    case files, pdf
-  }
-
-  private struct SharedFiles: Identifiable {
-    let id = UUID()
-    let urls: [URL]
-  }
-
-  /// An artifact and the computer it is on, nil for the Bot's own.
-  private struct ArtifactRef {
-    let id: String
-    let version: Int
-    let title: String
-    let kind: ArtifactKind
-    let hostId: String?
-  }
-
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
-  @State private var exporting: Choice?
-  @State private var sharing: SharedFiles?
-  @State private var failure: String?
+  @State private var sharing = ArtifactSharing()
 
   private var source: DeliverableSource { DeliverableSource(host: host, app: app) }
 
@@ -2298,24 +2290,13 @@ struct BotSendBackSheet: View {
     summary.map { MarkdownBlock.plainText($0) }?.nilIfEmpty
   }
 
-  /// The first artifact to send as a PDF, unless Share files sends just that.
-  private var pdf: ArtifactRef? {
-    let reachable = files.filter { source.reaches($0) }
-    for item in reachable {
-      guard let artifact = artifact(item) else { continue }
-      switch artifact.kind {
-      case .web, .canvas:
-        if reachable.count > 1 { return artifact }
-      case .document, .slides, .sheet:
-        // Another computer's cannot be printed through the Bot's.
-        if artifact.hostId == nil { return artifact }
-      }
-    }
-    return nil
+  private func reachable(_ item: BotDeliverable) -> Bool {
+    artifact(item)?.reachable ?? source.reaches(item)
   }
 
   var body: some View {
-    let reachable = files.filter { source.reaches($0) }
+    let reachable = files.filter { self.reachable($0) }
+    let printable = reachable.compactMap(artifact).first { $0.canPrint }
     let summary = plainSummary
     NavigationStack {
       Form {
@@ -2329,12 +2310,13 @@ struct BotSendBackSheet: View {
           if !files.isEmpty {
             row(
               icon: .share, ink: Palette.primaryInk, title: Text("Share files…", tableName: "Yuyu"),
-              detail: (reachable.isEmpty ? files : reachable).compactMap(fileName).formatted(.list(type: .and)),
-              busy: exporting == .files
+              detail: (reachable.isEmpty ? files : reachable).compactMap(fileName).formatted(.list(type: .and))
             ) {
-              export(.files) { try await shareAll(reachable) }
+              sharing.start(available: { reachable.allSatisfy(self.reachable) }) { context in
+                try await shareAll(reachable, context: context)
+              }
             }
-            .disabled(reachable.isEmpty || exporting != nil)
+            .disabled(reachable.isEmpty || sharing.busy)
           }
 
           if let reply {
@@ -2350,14 +2332,18 @@ struct BotSendBackSheet: View {
             }
           }
 
-          if let pdf {
-            row(
-              icon: .pdf, title: Text("Send PDF only", tableName: "Yuyu"), detail: pdf.title + ".pdf",
-              busy: exporting == .pdf
-            ) {
-              export(.pdf) { [try await printed(pdf)] }
+          if let printable {
+            if reachable.count > 1 || format(of: printable.kind) != .pdf {
+              row(icon: .pdf, title: Text("Send PDF only", tableName: "Yuyu"), detail: printable.title + ".pdf") {
+                sharing.export(printable)
+              }
             }
-            .disabled(exporting != nil)
+            row(
+              icon: .image, title: Text("Share preview image", tableName: "Yuyu"),
+              detail: String(localized: "Image only. You can also send the full PDF.", table: "Yuyu")
+            ) {
+              sharing.export(printable, preview: true)
+            }
           }
 
           if files.isEmpty && summary == nil && reply == nil {
@@ -2378,9 +2364,8 @@ struct BotSendBackSheet: View {
           Button("Close", image: .close) { dismiss() }
         }
       }
-      .sheet(item: $sharing) { files in
-        BotActivityShareSheet(items: files.urls)
-      }
+      .disabled(sharing.busy)
+      .artifactSharing(sharing)
     }
     .presentationDetents([.medium, .large])
     .presentationDragIndicator(.visible)
@@ -2388,9 +2373,6 @@ struct BotSendBackSheet: View {
 
   /// What went wrong, or what cannot be sent now.
   private func notice(allReachable: Bool) -> Banner<Text>? {
-    if let failure {
-      return Banner(tone: .bad, icon: .alertCircle) { Text(verbatim: failure) }
-    }
     if !files.isEmpty, !host.state.isConnected {
       return Banner(tone: .warn, icon: .wifiOff) {
         Text("Connect \(host.displayName) to export this deliverable.", tableName: "Yuyu")
@@ -2415,7 +2397,7 @@ struct BotSendBackSheet: View {
   }
 
   private func row(
-    icon: ImageResource, ink: Color = Palette.ink2, title: Text, detail: String, busy: Bool = false,
+    icon: ImageResource, ink: Color = Palette.ink2, title: Text, detail: String,
     action: @escaping () -> Void
   ) -> some View {
     Button(action: action) {
@@ -2435,16 +2417,15 @@ struct BotSendBackSheet: View {
             .multilineTextAlignment(.leading)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        if busy { ProgressView().controlSize(.small) }
       }
     }
   }
 
-  private func artifact(_ item: BotDeliverable) -> ArtifactRef? {
+  private func artifact(_ item: BotDeliverable) -> ArtifactExportRequest? {
     guard case .artifact(let id, let version, let title, let type, let hostId, _) = item else { return nil }
-    return ArtifactRef(
-      id: id, version: version, title: title.nilIfEmpty ?? id, kind: type.artifactKind,
-      hostId: source.otherHostId(hostId))
+    return ArtifactExportRequest(
+      host: host, id: id, version: version, title: title.nilIfEmpty ?? id, kind: type.artifactKind,
+      sourceHostId: hostId, sessionId: sessionId)
   }
 
   private func fileName(_ item: BotDeliverable) -> String? {
@@ -2463,90 +2444,21 @@ struct BotSendBackSheet: View {
 
   // MARK: Files to share
 
-  private func export(_ choice: Choice, _ files: @escaping () async throws -> [URL]) {
-    exporting = choice
-    failure = nil
-    Task {
-      defer { exporting = nil }
-      do {
-        sharing = SharedFiles(urls: try await files())
-      } catch {
-        failure =
-          host.botWords(for: error) ?? String(localized: "Couldn’t prepare file for sharing", table: "Yuyu")
-      }
-    }
-  }
-
-  private func shareAll(_ items: [BotDeliverable]) async throws -> [URL] {
-    var urls: [URL] = []
+  private func shareAll(_ items: [BotDeliverable], context: ArtifactShareContext) async throws -> [ArtifactShareFile] {
+    var files: [ArtifactShareFile] = []
     for item in items {
-      if let artifact = artifact(item) {
-        urls.append(try await exported(artifact))
-      } else if case .file(let name, let relativePath, _, _, let hostId) = item {
+      try Task.checkCancellation()
+      context.progress(.preparing)
+      if let request = artifact(item) {
+        files.append(try await request.file(context, format: format(of: request.kind)))
+      } else if case .file(let name, let path, _, let mimeType, let hostId) = item {
         guard let fileHost = source.fileHost(hostId) else { throw ArtifactFiles.failure }
-        urls.append(try await downloaded(name: name, relativePath: relativePath, from: fileHost))
+        let file = try await fileHost.botWorkspaceRead(botId, path: path)
+        files.append(try await fileHost.client.artifactShareFile(file, path: path, name: name, mimeType: mimeType))
       }
     }
-    return urls
+    return files
   }
-
-  private func exported(_ artifact: ArtifactRef) async throws -> URL {
-    let format = format(of: artifact.kind)
-    guard format != .pdf else { return try await printed(artifact) }
-    let scope = scope(of: artifact)
-    let file = try await host.client.exportTypedArtifact(
-      artifact.id, version: artifact.version, kind: artifact.kind, format: format, title: artifact.title,
-      hostId: scope.hostId, sessionId: scope.sessionId)
-    return try ArtifactFiles.write(file.data, title: file.title, ext: file.fileExtension)
-  }
-
-  private func printed(_ artifact: ArtifactRef) async throws -> URL {
-    let data: Data
-    switch artifact.kind {
-    case .document, .slides, .sheet:
-      data = try await host.client.printArtifactPdf(artifact.id, version: artifact.version)
-    case .web, .canvas:
-      let scope = scope(of: artifact)
-      data = try await ArtifactPDF(
-        client: host.client, id: artifact.id, version: artifact.version, title: artifact.title,
-        hostId: scope.hostId, sessionId: scope.sessionId
-      ).renderData()
-    }
-    return try ArtifactFiles.write(data, title: artifact.title, ext: "pdf")
-  }
-
-  private func scope(of artifact: ArtifactRef) -> PersonalAgentHelpers.DeliverableRPCScope {
-    PersonalAgentHelpers.deliverableRPCScope(
-      supportsPersonalAgent: host.supportsPersonalAgent, sourceHostId: artifact.hostId, sessionId: sessionId,
-      localHostId: host.id)
-  }
-
-  private func downloaded(name: String, relativePath: String, from fileHost: HostModel) async throws -> URL {
-    let file = try await fileHost.botWorkspaceRead(botId, path: relativePath)
-    if let folder = file.workspacePath?.nilIfEmpty {
-      // The file itself: the preview is cut at 512 KB and reads other encodings as UTF-8.
-      return try await fileHost.client.downloadFileToTemp(path: relativePath, projectPath: folder).url
-    }
-    guard !file.binary, !file.truncated else { throw ArtifactFiles.failure }
-    let name = name.replacingOccurrences(of: "/", with: "-").trimmingCharacters(in: .whitespacesAndNewlines)
-    let folder = FileManager.default.temporaryDirectory.appending(
-      path: UUID().uuidString, directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let url = folder.appending(path: name.nilIfEmpty ?? "file")
-    try Data(file.content.utf8).write(to: url, options: .atomic)
-    return url
-  }
-}
-
-/// UIKit share sheet bridge used by Deliverable Send Back and ArtifactViewer Forward bar.
-struct BotActivityShareSheet: UIViewControllerRepresentable {
-  let items: [Any]
-
-  func makeUIViewController(context: Context) -> UIActivityViewController {
-    UIActivityViewController(activityItems: items, applicationActivities: nil)
-  }
-
-  func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }
 
 private extension String {
@@ -2554,19 +2466,21 @@ private extension String {
 }
 
 /// Two answers in equal halves while each fits its half, otherwise one under the other with the
-/// last, the main one, on top.
+/// last, the main one, on top by default.
 struct AnswerPairLayout: Layout {
-  private static let spacing: CGFloat = 8
+  var horizontalSpacing: CGFloat = 8
+  var mainFirstWhenStacked = true
+  private static let verticalSpacing: CGFloat = 8
 
   func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
     let widest = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
     let count = CGFloat(subviews.count)
-    let width = proposal.width ?? widest * count + Self.spacing * max(0, count - 1)
+    let width = proposal.width ?? widest * count + horizontalSpacing * max(0, count - 1)
     let heights = answerHeights(width: width, subviews)
     guard halfWidth(of: width, subviews) == nil else {
       return CGSize(width: width, height: heights.max() ?? 0)
     }
-    return CGSize(width: width, height: heights.reduce(0, +) + Self.spacing * max(0, count - 1))
+    return CGSize(width: width, height: heights.reduce(0, +) + Self.verticalSpacing * max(0, count - 1))
   }
 
   func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
@@ -2574,15 +2488,17 @@ struct AnswerPairLayout: Layout {
     if let half = halfWidth(of: bounds.width, subviews) {
       for (index, view) in subviews.enumerated() {
         view.place(
-          at: CGPoint(x: bounds.minX + CGFloat(index) * (half + Self.spacing), y: bounds.minY),
+          at: CGPoint(x: bounds.minX + CGFloat(index) * (half + horizontalSpacing), y: bounds.minY),
           proposal: ProposedViewSize(width: half, height: bounds.height))
       }
     } else {
       var top = bounds.minY
-      for (view, height) in zip(subviews, heights).reversed() {
-        view.place(
+      for offset in subviews.indices {
+        let index = mainFirstWhenStacked ? subviews.count - 1 - offset : offset
+        let height = heights[index]
+        subviews[index].place(
           at: CGPoint(x: bounds.minX, y: top), proposal: ProposedViewSize(width: bounds.width, height: height))
-        top += height + Self.spacing
+        top += height + Self.verticalSpacing
       }
     }
   }
@@ -2590,7 +2506,7 @@ struct AnswerPairLayout: Layout {
   /// The width of each half, or nil when an answer needs more.
   private func halfWidth(of width: CGFloat, _ subviews: Subviews) -> CGFloat? {
     let count = CGFloat(max(1, subviews.count))
-    let half = (width - Self.spacing * (count - 1)) / count
+    let half = (width - horizontalSpacing * (count - 1)) / count
     return subviews.allSatisfy { $0.sizeThatFits(.unspecified).width <= half } ? half : nil
   }
 

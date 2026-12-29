@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -11,6 +12,21 @@ import (
 )
 
 const anthropicVersionHeaderValue = "2023-06-01"
+
+var errUpstreamRedirect = errors.New("upstream redirect refused; configure the final provider URL")
+
+// A lease authorizes just the configured endpoint. Stop before net/http can parse or
+// disclose Location, change the method, or replay a prompt and custom headers.
+type noRedirectTransport struct{ http.RoundTripper }
+
+func (t noRedirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if err == nil && resp.StatusCode >= 300 && resp.StatusCode < 400 {
+		_ = resp.Body.Close()
+		return nil, errUpstreamRedirect
+	}
+	return resp, err
+}
 
 type transportPool struct {
 	mu         sync.RWMutex
@@ -50,16 +66,16 @@ func buildTransport(proxyURL *url.URL) *http.Transport {
 	}
 }
 
-func (p *transportPool) Client(proxyRaw string) (*http.Client, error) {
+func (p *transportPool) transportFor(proxyRaw string) (*http.Transport, error) {
 	trimmed := strings.TrimSpace(proxyRaw)
 	if trimmed == "" {
-		return &http.Client{Transport: p.direct}, nil
+		return p.direct, nil
 	}
 	p.mu.RLock()
 	tr, ok := p.byProxyURL[trimmed]
 	p.mu.RUnlock()
 	if ok {
-		return &http.Client{Transport: tr}, nil
+		return tr, nil
 	}
 
 	parsed, err := url.Parse(trimmed)
@@ -75,11 +91,19 @@ func (p *transportPool) Client(proxyRaw string) (*http.Client, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if existing, exists := p.byProxyURL[trimmed]; exists {
-		return &http.Client{Transport: existing}, nil
+		return existing, nil
 	}
 	tr = buildTransport(parsed)
 	p.byProxyURL[trimmed] = tr
-	return &http.Client{Transport: tr}, nil
+	return tr, nil
+}
+
+func (p *transportPool) Client(proxyRaw string) (*http.Client, error) {
+	tr, err := p.transportFor(proxyRaw)
+	if err != nil {
+		return nil, err
+	}
+	return &http.Client{Transport: noRedirectTransport{tr}}, nil
 }
 
 func (p *transportPool) CloseIdleConnections() {

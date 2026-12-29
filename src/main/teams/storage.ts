@@ -196,6 +196,14 @@ export interface StoredTeamState {
   method4Confirmation: Method4PreviewConfirmation | null
   deviceResetNotices: TeamDeviceResetNotice[]
   removedInfo: { byName: string | null; at: number | null; keysCleared: boolean } | null
+  /** A voluntary departure keeps the task run directory but has no removal notice. */
+  leftVoluntarily?: true
+  /** Written before sending a leave. Null scopes it to the team. No receipt is implied. */
+  pendingLeave?: string | null
+  /** Missing after a lost reply. A lead's retained keys cannot grant access on their own. */
+  unconfirmedProjectLeaves?: string[]
+  /** The server confirmed this departure before the local keys could be rewritten. */
+  clearingProject?: string
   postRemovalChecklists: TeamPostRemovalChecklist[]
   companyRecoveryNotice: NonNullable<TeamDetailSnapshot['companyRecoveryNotice']> | null
   /** This computer dropped its keys here, so the server may not let it in again on its word. */

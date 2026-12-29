@@ -1,8 +1,11 @@
+import { settingsRouteIndex } from '../main/ets/state/SettingsTrail.ts';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
 import * as copy from '../main/ets/yuyu/YuyuMarketText.ts';
+import { RECORD_SINCE_KEY, RECORD_SINCE_UNSET } from '../main/ets/yuyu/YuyuWorkflowRecord.ts';
 
 // Run both system entry points and their real Want parser. Stub only platform initialization.
 function abilityFor(page, parts) {
@@ -13,7 +16,8 @@ function abilityFor(page, parts) {
   const startup = { initialize: noop, ensureStorageInitialized: noop };
   const names = {
     ...kit, NOTIFICATION_INLINE_REPLY_KEY: 'kettuReplyText', UIAbility: class {}, PENDING_NOTIFICATION_ACTION_STORAGE_KEY: 'notice', BuildProfile: { DEBUG: false },
-    AppStorage: { setOrCreate: (_key, value) => { page.pendingDeepLink = value; } },
+    PersistentStorage: { persistProp: noop }, RECORD_SINCE_KEY, RECORD_SINCE_UNSET,
+    AppStorage: { get: () => 1, setOrCreate: (_key, value) => { page.pendingDeepLink = value; } },
     securityLock: { ...startup, lockIfDue() {} }, notificationController: { ...startup, takePress: () => null },
     registerHarmonyCrypto: noop, initializeAppearancePrefs: noop, initializeDeviceCache: noop,
     accountSession: {}, accountScopeKey: () => 'official', SecureAccountVault: { relayVault: () => ({}) },
@@ -40,7 +44,8 @@ export function launch(parts = {}, abilityParts = {}) {
     onHostEvent() {}, loadAppearance() {}, loadOfflineBotShares() {}, syncNotificationsNow() {},
   };
   const { Index } = load('pages/Index.ets', {
-    ...kit, ...copy, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
+    // This harness mounts the classic tab controller unless a shell is supplied.
+    ...kit, ...copy, IOS_PARITY_UI: false, SettingsScroll, settingsRouteIndex, accountSession: { state: {} }, backSteps: { tick: () => ++seq },
     emptyInstanceSnapshot: () => ({}), emptySecuritySnapshot: () => ({ locked: false }),
     notificationController: {}, updateSessionCard() {},
     closedShareSheet: () => ({}), deviceCache: () => null, botAvatarImageStore: {}, artifactTitles: {},

@@ -245,6 +245,43 @@ describe('report-dialog', () => {
       expect(discard).toHaveBeenCalledWith('rep-2')
     })
 
+    it('drops a replaced draft selection and ignores receipts after an owner switch', async () => {
+      let current = true
+      const onDraftReplaced = vi.fn()
+      const onEntryAnswered = vi.fn()
+      const response = deferred<ReportSubmitResult>()
+      const form = createReportFormController({
+        dialogKey: 1,
+        initialDescription: 'original',
+        initialRange: { kind: 'hour' },
+        initialExtras: [],
+        offeredExtras: [],
+        context: null,
+        isDialogActive: () => true,
+        isOwnerCurrent: () => current,
+        closeDialog: vi.fn(),
+        prepare: async () => ({ ok: true, report: makePreparedReport('rep'), ref: null }),
+        submit: () => response.promise,
+        discard: vi.fn(),
+        save: vi.fn(),
+        onDraftReplaced,
+        onEntryAnswered,
+      })
+      form.applyAgentDraft('original')
+      expect(onDraftReplaced).not.toHaveBeenCalled()
+      form.applyAgentDraft('updated')
+      expect.soft(onDraftReplaced).toHaveBeenCalledOnce()
+      await form.run('view')
+      form.setViewing(false)
+      expect.soft(onDraftReplaced).toHaveBeenCalledOnce()
+      const pending = form.run('submit', 'selected')
+      current = false
+      response.resolve({ ok: true, id: 'KR-ABCDEF', version: '1', system: 'macOS' })
+      await pending
+      expect(onEntryAnswered).not.toHaveBeenCalled()
+      expect(form.getSnapshot().submitted).toBeNull()
+    })
+
     it('locks edits during submit packaging and submission, and handles submit failure vs success', async () => {
       const { slot } = makeSlot()
       const dialog = (await slot.open(null, (key) => ({ key, label: 'submit-1' })))!
@@ -274,14 +311,15 @@ describe('report-dialog', () => {
       })
       controller.mount()
 
-      const firstAttempt = controller.run('submit')
+      const firstAttempt = controller.run('submit', 'selected')
       expect(controller.getSnapshot().busy).toBe('submit')
       expect(controller.setDescription('Description B')).toBe(false)
 
-      prepareDeferred.resolve({ ok: true, report: makePreparedReport('rep-sub'), ref: 'remote-1' })
+      prepareDeferred.resolve({ ok: true, report: makePreparedReport('rep-sub'), ref: null })
       await flushMicrotasks()
 
       expect(submit).toHaveBeenCalledTimes(1)
+      expect(submit).toHaveBeenCalledWith(expect.objectContaining({ offer: 'selected' }))
       expect(controller.setDescription('Description B')).toBe(false)
 
       // First submit fails with network error -> unlocks form and preserves cached bundle.
@@ -289,15 +327,27 @@ describe('report-dialog', () => {
       await firstAttempt
 
       expect(controller.getSnapshot().busy).toBeNull()
-      expect(controller.getSnapshot().error).toEqual({ kind: 'submit', reason: 'network' })
+      expect(controller.getSnapshot().error).toBeNull()
+      expect(controller.getSnapshot().checkFeedback).toBe(true)
       expect(controller.getSnapshot().submitted).toBeNull()
       expect(controller.getSnapshot().description).toBe('Description A')
       expect(discard).not.toHaveBeenCalled()
+
+      // Unchecking does not withdraw the earlier grant or unblock a retry.
+      await controller.run('submit')
+      await controller.run('view')
+      controller.setViewing(false)
+      await controller.run('submit', 'selected')
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(controller.getSnapshot().checkFeedback).toBe(true)
+      controller.confirmReportMissing()
 
       // Retrying without editing reuses the prepared bundle and succeeds.
       const submitDeferred2 = deferred<ReportSubmitResult>()
       submit.mockReturnValueOnce(submitDeferred2.promise)
       const secondAttempt = controller.run('submit')
+      // Reusing the prepared ZIP must not carry the first attempt's consent.
+      expect(submit).toHaveBeenLastCalledWith({ report: makePreparedReport('rep-sub'), ref: null })
       expect(prepare).toHaveBeenCalledTimes(1)
       expect(controller.setDescription('Description B')).toBe(false)
 
@@ -375,6 +425,48 @@ describe('report-dialog', () => {
       expect(controller.getSnapshot().description).toBe('Edited after preview')
       // Once settled by user edit or run, late agent drafts are ignored.
       expect(controller.applyAgentDraft('Late agent draft')).toBe(false)
+    })
+
+    it('guards a lost IPC reply across edits and dismissal', async () => {
+      const { slot } = makeSlot()
+      const dialog = (await slot.open(null, (key) => ({ key, label: 'receipt' })))!
+      const submit = vi
+        .fn<() => Promise<ReportSubmitResult>>()
+        .mockRejectedValue(new Error('IPC lost'))
+      const discard = vi.fn()
+      const form = createReportFormController({
+        dialogKey: dialog.key,
+        initialDescription: 'Sample',
+        initialRange: { kind: 'hour' },
+        initialExtras: [],
+        offeredExtras: [],
+        context: null,
+        isDialogActive: slot.isActive,
+        closeDialog: slot.close,
+        prepare: vi
+          .fn<() => Promise<ReportPrepareOutcome>>()
+          .mockRejectedValueOnce(new Error('Packaging failed'))
+          .mockResolvedValue({ ok: true, report: makePreparedReport('sample'), ref: null }),
+        submit,
+        save: async () => null,
+        discard,
+      })
+      await form.run('submit', 'selected')
+      expect(form.getSnapshot().checkFeedback).toBe(false)
+      await form.run('submit')
+      expect(form.getSnapshot().checkFeedback).toBe(false)
+      await form.run('submit', 'selected')
+      expect(form.getSnapshot().checkFeedback).toBe(true)
+      form.setDescription('Edited')
+      await form.run('save')
+      await form.run('submit', 'selected')
+      expect(submit).toHaveBeenCalledTimes(2)
+      slot.close(dialog.key)
+      form.dispose()
+      form.confirmReportMissing()
+      await form.run('submit', 'selected')
+      expect(submit).toHaveBeenCalledTimes(2)
+      expect(discard).toHaveBeenCalledWith('sample')
     })
 
     it('unlocks cleanly on prepare failure or unexpected rejection', async () => {

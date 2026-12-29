@@ -7,7 +7,20 @@
     <string name="widget_sessions">会话</string>
     <string name="widget_sessions_desc">等待你处理的请求与正在运行的会话</string>
     <string name="widget_overview">总览</string>
-    <string name="widget_overview_desc">待处理请求与套餐限额概览</string>
+    <string name="widget_overview_desc">待处理请求、运行中会话与套餐限额</string>
+    <string name="widget_loading">正在加载…</string>
+    <string name="widget_preview_used">已用</string>
+    <string name="widget_preview_needs_you">1 个等你处理</string>
+    <string name="widget_preview_running">1 个运行中</string>
+    <string name="widget_preview_new">+ 新建</string>
+    <string name="widget_preview_session_waiting">修复结账测试</string>
+    <string name="widget_preview_request_summary">运行 pnpm test</string>
+    <string name="widget_preview_deny">拒绝</string>
+    <string name="widget_preview_allow_once">允许一次</string>
+    <string name="widget_preview_allow">允许</string>
+    <string name="widget_preview_session_running">重构认证模块</string>
+    <string name="widget_preview_window_5h">5小时</string>
+    <string name="widget_preview_window_7d">7天</string>
     <!-- Retained from upstream syncs; Kotlin UI strings are served by YuyuStrings.kt. -->
     <string name="genui_interactive_ui">交互界面</string>
     <string name="genui_waiting">等待中</string>

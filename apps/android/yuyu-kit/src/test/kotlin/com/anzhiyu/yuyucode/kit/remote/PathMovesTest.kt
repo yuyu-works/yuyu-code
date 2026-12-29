@@ -234,6 +234,101 @@ class PathMovesTest {
     }
 
     @Test
+    fun `late Wi-Fi capabilities retry the online comparison only once`() = onTestClock {
+        trials = true
+        here.ms = 250
+        there.ms = 600
+        connect()
+        delay(1_000)
+        channel.networkChanged(cellularOnly = null)
+        delay(1_500)
+        assertEquals(1, there.dials)
+        assertTrue(relays.all { it.pads.isEmpty() })
+        assertEquals(here.name, path())
+
+        // Android supplies the type for the same network after the handshake-only comparison.
+        there.ms = 40
+        channel.setCellularOnly(false)
+        delay(500)
+        assertEquals(2, there.dials)
+        assertTrue(there.pads.isNotEmpty())
+        channel.setCellularOnly(false)
+        delay(6_000)
+        assertEquals(there.name, path())
+        assertEquals(2, there.dials)
+    }
+
+    @Test
+    fun `late unknown or cellular capabilities never start a padded trial`() = onTestClock {
+        trials = true
+        here.ms = 250
+        there.ms = 600
+        connect()
+        delay(1_000)
+        channel.networkChanged(cellularOnly = null)
+        delay(1_500)
+        there.ms = 40
+        channel.setCellularOnly(null)
+        delay(500)
+        assertEquals(1, there.dials)
+        channel.setCellularOnly(true)
+        delay(1_000)
+        assertEquals(1, there.dials)
+        assertTrue(relays.all { it.pads.isEmpty() })
+        assertEquals(here.name, path())
+    }
+
+    @Test
+    fun `Wi-Fi before the first comparison leaves its timer alone`() = onTestClock {
+        trials = true
+        here.ms = 250
+        there.ms = 40
+        connect()
+        channel.setCellularOnly(null)
+        channel.setCellularOnly(false)
+        delay(1_000)
+        assertEquals(0, there.dials)
+        delay(3_000)
+        assertEquals(1, there.dials)
+        assertTrue(there.pads.isNotEmpty())
+    }
+
+    @Test
+    fun `Wi-Fi during a handshake-only comparison queues just one trial`() = onTestClock {
+        trials = true
+        here.ms = 250
+        there.ms = 40
+        there.heldUp.addLast(600L)
+        connect()
+        delay(1_000)
+        channel.networkChanged(cellularOnly = null)
+        until { there.dials == 1 }
+        channel.setCellularOnly(false)
+        channel.setCellularOnly(false)
+        delay(100)
+        assertEquals(1, there.dials)
+        assertTrue(there.pads.isEmpty())
+        delay(2_000)
+        assertEquals(2, there.dials)
+        assertTrue(there.pads.isNotEmpty())
+    }
+
+    @Test
+    fun `late Wi-Fi does not retry a comparison on hosts without path trials`() = onTestClock {
+        here.ms = 250
+        there.ms = 600
+        connect()
+        delay(1_000)
+        channel.networkChanged(cellularOnly = null)
+        delay(1_500)
+        assertEquals(1, there.dials)
+        channel.setCellularOnly(false)
+        delay(1_000)
+        assertEquals(1, there.dials)
+        assertTrue(relays.all { it.pads.isEmpty() })
+    }
+
+    @Test
     fun `a freshly paired channel on cellular compares without padded pings`() =
         compareAfterPairing(ADDRESS, cellularOnly = true)
 

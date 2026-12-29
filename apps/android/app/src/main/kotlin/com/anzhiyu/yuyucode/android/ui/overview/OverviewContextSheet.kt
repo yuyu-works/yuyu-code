@@ -59,14 +59,17 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
+import com.anzhiyu.yuyucode.android.ui.artifacts.artifactKindPalette
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.artifactIconContent
+import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
 import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
 import com.anzhiyu.yuyucode.kit.client.artifactFile
 import com.anzhiyu.yuyucode.kit.client.readArtifact
 import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.model.AgentInboxArtifact
 import com.anzhiyu.yuyucode.kit.model.ArtifactContent
+import com.anzhiyu.yuyucode.kit.model.ArtifactKind
 import com.anzhiyu.yuyucode.kit.model.DiffLine
 import com.anzhiyu.yuyucode.kit.model.PlanItem
 import com.anzhiyu.yuyucode.kit.model.SessionOutputs
@@ -123,8 +126,9 @@ internal fun ReviewContextChipsRow(
             )
         }
         artifacts.take(2).forEach { art ->
+            val chipKind = ArtifactKind.fromWireKind(art.kind)
             ContextChipPill(
-                icon = YuyuIcon.File,
+                icon = artifactKindPalette(chipKind).symbolIcon,
                 label = YuyuStrings.tf("Artifact · %@", art.title),
                 onClick = { onOpenArtifact(art.id) },
             )
@@ -260,7 +264,7 @@ internal fun OverviewContextBottomSheet(
         artifactPreviewMarkdown = null
         val loaded = runCatching { subject.host.client.readArtifact(art.id, art.version) }.getOrNull()
         artifactContent = loaded
-        if (loaded != null) {
+        if (loaded != null && !loaded.isUnknown) {
             val mdFile = loaded.files.firstOrNull {
                 it.path.endsWith(".md", ignoreCase = true) || it.path.endsWith(".txt", ignoreCase = true)
             }
@@ -371,7 +375,7 @@ private fun ContextDiffTabBody(
                 .padding(32.dp),
             contentAlignment = Alignment.Center,
         ) {
-            DotMatrix(Modifier.progressSemantics(), size = 20.dp, color = colors.fox)
+            DotMatrix(Modifier.progressSemantics(), size = 20.dp, color = colors.ink3)
         }
         return
     }
@@ -601,11 +605,44 @@ private fun ContextArtifactTabBody(
                         .padding(vertical = 24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    DotMatrix(Modifier.progressSemantics(), size = 20.dp, color = colors.fox)
+                    DotMatrix(Modifier.progressSemantics(), size = 20.dp, color = colors.ink3)
                 }
             } else {
                 val previewText = previewMarkdown?.trim()?.takeIf { it.isNotEmpty() }
-                if (previewText != null) {
+                val isUnknown = content?.isUnknown == true ||
+                    (content == null && activeArtifact.kind != null && ArtifactKind.fromWireKind(activeArtifact.kind) == ArtifactKind.UNKNOWN)
+                if (isUnknown) {
+                    val rawType = content?.unknownTypeName ?: activeArtifact.kind?.trim()?.takeIf { it.isNotEmpty() }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(colors.subtle)
+                            .border(0.5.dp, colors.line, RoundedCornerShape(10.dp))
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = YuyuStrings.t("This Kettu can't show it yet"),
+                            style = YuyuType.rowTitle,
+                            color = colors.ink,
+                        )
+                        Text(
+                            text = YuyuStrings.t("It was made with a newer Kettu. Update this app to see it, or open it on your computer."),
+                            style = YuyuType.facts,
+                            color = colors.ink3,
+                        )
+                        if (rawType != null) {
+                            Text(
+                                text = rawType.take(32),
+                                style = YuyuType.tag,
+                                color = colors.ink2,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                } else if (previewText != null) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -618,8 +655,18 @@ private fun ContextArtifactTabBody(
                     }
                 } else {
                     val meta = buildList {
-                        content?.type?.name?.takeIf { it.isNotBlank() }?.let { add(it) }
-                            ?: activeArtifact.kind?.takeIf { it.isNotBlank() }?.let { add(it) }
+                        val rawType = content?.type?.name?.takeIf { it.isNotBlank() }
+                            ?: activeArtifact.kind?.takeIf { it.isNotBlank() }
+                        val resolvedKind = ArtifactKind.fromWireKind(rawType)
+                        if (rawType != null) {
+                            add(
+                                if (resolvedKind != ArtifactKind.UNKNOWN) {
+                                    com.anzhiyu.yuyucode.android.ui.artifacts.artifactKindShortName(resolvedKind)
+                                } else {
+                                    rawType
+                                },
+                            )
+                        }
                         content?.version?.let { add("v$it") }
                         val count = content?.files?.size ?: 0
                         if (count > 0) add(YuyuStrings.tf("%lld files (overview)", count.toLong()))
@@ -647,7 +694,7 @@ private fun ContextThreadTabBody(
     val colors = Palette.colors
     val taskSummary = subject.taskId?.let { tid -> subject.hostState.tasks.firstOrNull { it.id == tid } }
     val goal = taskView?.text?.trim()?.takeIf { it.isNotEmpty() }
-        ?: sessionOutputs?.reply?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
+        ?: sessionOutputs?.reply?.visibleReplyMarkdown()?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
 
     val steps: List<Triple<String, Boolean, Boolean>> = remember(taskSummary, sessionOutputs) {
         when {
@@ -676,7 +723,7 @@ private fun ContextThreadTabBody(
                 .padding(32.dp),
             contentAlignment = Alignment.Center,
         ) {
-            DotMatrix(Modifier.progressSemantics(), size = 20.dp, color = colors.fox)
+            DotMatrix(Modifier.progressSemantics(), size = 20.dp, color = colors.ink3)
         }
         return
     }

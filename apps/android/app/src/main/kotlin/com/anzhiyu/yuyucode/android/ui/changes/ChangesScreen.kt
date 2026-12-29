@@ -67,6 +67,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.CountForms
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
@@ -86,6 +87,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
@@ -389,7 +391,7 @@ fun ChangesPanelScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         if (loading && currentStatus != null) {
-                            DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                            DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                         } else {
                             YuyuIconView(icon = YuyuIcon.Refresh, size = 16.dp, tint = colors.ink)
                         }
@@ -402,7 +404,7 @@ fun ChangesPanelScreen(
             when {
                 loading && currentStatus == null -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                        DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                     }
                 }
                 loadError != null && currentStatus == null -> {
@@ -1145,7 +1147,7 @@ fun DiffViewerScreen(
         when {
             loading -> {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 20.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 20.dp, color = colors.ink3, animated = true)
                 }
             }
             errorText != null -> {
@@ -1391,7 +1393,7 @@ private fun BranchHeaderCard(
                 horizontalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 if (fetching) {
-                    DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                 } else {
                     YuyuIconView(icon = YuyuIcon.Refresh, size = 14.dp, tint = if (canFetch) colors.ink else colors.disabled)
                 }
@@ -1415,7 +1417,7 @@ private fun GitJourneyStrip(steps: List<GitJourneyStep>) {
             val (fill, halo, ink) = when (step.tone) {
                 GitJourneyStep.Tone.TODO -> Triple(colors.card, null, colors.disabled)
                 GitJourneyStep.Tone.HOLD -> Triple(colors.warning, colors.warning.copy(alpha = 0.16f), Color.White)
-                GitJourneyStep.Tone.NOW -> Triple(colors.control, colors.primaryBg, Color.White)
+                GitJourneyStep.Tone.NOW -> Triple(colors.control, colors.primaryBg, colors.onFill)
                 GitJourneyStep.Tone.DONE -> Triple(colors.ok, null, Color.White)
                 GitJourneyStep.Tone.FAIL -> Triple(colors.dangerStrong, colors.dangerStrong.copy(alpha = 0.16f), Color.White)
                 GitJourneyStep.Tone.MERGED -> Triple(colors.ghMerged, null, Color.White)
@@ -1535,14 +1537,14 @@ private fun GitTickBox(
         contentAlignment = Alignment.Center,
     ) {
         if (checked) {
-            YuyuIconView(icon = YuyuIcon.Check, size = 13.dp, tint = Color.White)
+            YuyuIconView(icon = YuyuIcon.Check, size = 13.dp, tint = colors.onFill)
         } else if (partial) {
             Box(
                 modifier = Modifier
                     .width(9.dp)
                     .height(2.dp)
                     .clip(CircleShape)
-                    .background(Color.White),
+                    .background(colors.onFill),
             )
         }
     }
@@ -1735,7 +1737,7 @@ private fun BranchPullRequestCard(
                             .weight(pr.checks.pending.toFloat())
                             .height(6.dp)
                             .clip(CircleShape)
-                            .background(colors.warning),
+                            .background(colors.lineStrong),
                     )
                 }
             }
@@ -1772,14 +1774,10 @@ private fun BranchPullRequestCard(
                 )
                 PullRequest.Review.CHANGES_REQUESTED -> YuyuTag(
                     text = YuyuStrings.t("Changes requested"),
-                    color = colors.dangerStrong,
-                    background = colors.dangerTint,
-                )
-                PullRequest.Review.REVIEW_REQUIRED -> YuyuTag(
-                    text = YuyuStrings.t("Review required"),
                     color = colors.warning,
                     background = colors.warningTint,
                 )
+                PullRequest.Review.REVIEW_REQUIRED -> YuyuTag(text = YuyuStrings.t("Review required"))
                 else -> Unit
             }
         }
@@ -2108,7 +2106,7 @@ private fun ExpandableCommitRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(text = commit.oid.take(7), style = YuyuType.tag, color = colors.control)
+                    Text(text = commit.oid.take(7), style = YuyuType.tag, color = colors.ink3)
                     Text(text = formatCommitDate(commit.authoredAt), style = YuyuType.tag, color = colors.ink3)
                 }
             }
@@ -2127,7 +2125,7 @@ private fun ExpandableCommitRow(
                 verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
                 if (details == null) {
-                    DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                 } else {
                     if (!details.body.isNullOrBlank()) {
                         Text(text = details.body!!, style = YuyuType.facts, color = colors.ink2)
@@ -2373,7 +2371,7 @@ private fun CommitModalSheet(
                 contentAlignment = Alignment.Center,
             ) {
                 if (drafting) {
-                    DotMatrix(size = 13.dp, color = colors.fox, animated = true)
+                    DotMatrix(size = 13.dp, color = colors.ink3, animated = true)
                 } else {
                     YuyuIconView(icon = YuyuIcon.Refresh, size = 15.dp, tint = colors.iconInk)
                 }
@@ -2511,7 +2509,7 @@ private fun CreatePullRequestModalSheet(
         )
         if (drafting) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                DotMatrix(size = 12.dp, color = colors.fox, animated = true)
+                DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
                 Text(text = YuyuStrings.t("Drafting…"), style = YuyuType.tag, color = colors.ink3)
             }
         }
@@ -2547,6 +2545,10 @@ private fun CreatePullRequestModalSheet(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(colors.subtle)
+                .kettuSwitchRow(
+                    checked = draft,
+                    onCheckedChange = { draft = it },
+                )
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -2556,7 +2558,7 @@ private fun CreatePullRequestModalSheet(
                 color = colors.ink,
                 modifier = Modifier.weight(1f),
             )
-            YuyuSwitch(checked = draft, onCheckedChange = { draft = it })
+            YuyuSwitch(checked = draft, onCheckedChange = { draft = it }, decorative = true)
         }
         if (unpushed > 0) {
             Text(
@@ -2945,7 +2947,8 @@ internal fun fileDiffPartialPatchNotice(): String =
     if (YuyuStrings.isChinese()) "文件超过 1 MB，仅展示变更片段。" else "File exceeds 1 MB — showing changed hunks only."
 
 internal fun fileDiffShowMoreLinesLabel(remaining: Int): String =
-    if (YuyuStrings.isChinese()) "显示更多（剩余 $remaining 行）" else "Show more ($remaining lines left)"
+    if (YuyuStrings.isChinese()) "显示更多（剩余 $remaining 行）"
+    else CountForms.english("Show more (%d {line|lines} left)", remaining)
 
 // ============================================================================
 // Git Copy & Formatting Helpers (aligned with iOS GitWords.swift)

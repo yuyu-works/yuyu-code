@@ -475,7 +475,11 @@ test('what cannot be read now is not taken for missing', async (t) => {
   const notesPath = join(folder, notesRel);
   chmodSync(notesPath, 0o000);
 
-  const next = new DeviceCache(folder, diskFiles(), limits);
+  // Privileged test runners can read mode 000. Model the same temporary read failure there.
+  const locked = diskFiles();
+  const read = locked.read;
+  locked.read = path => path === notesPath && !(statSync(path).mode & 0o444) ? undefined : read(path);
+  const next = new DeviceCache(folder, locked, limits);
   assert.equal(await next.notes(HOST), undefined);
   await readAhead(next, HOST, 'more');
   // Cannot read notes -> must not evict the existing read-ahead thread.

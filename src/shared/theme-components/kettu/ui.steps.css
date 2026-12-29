@@ -10,7 +10,7 @@
   stroke: var(--thread-fox);
 }
 .step[data-state='needs_you'] {
-  stroke: var(--warning);
+  stroke: var(--attention-dot);
 }
 .step[data-state='error'] {
   stroke: var(--danger);

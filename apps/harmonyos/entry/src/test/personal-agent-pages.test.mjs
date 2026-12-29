@@ -1,3 +1,8 @@
+import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
+import * as choiceMenu from '../main/ets/state/ChoiceMenuModel.ts';
+import { PublishedNotices } from '../main/ets/state/PublishedNotices.ts';
+import { formatBotCount } from '../main/ets/state/BotCountText.ts';
+import * as botFeedback from '../main/ets/state/BotActionFeedback.ts';
 // The share sheet, the notification of a finished job and a Bot's settings (#408), pressed through on the
 // app's own store. Every request is judged by the host's own checks.
 
@@ -21,7 +26,6 @@ import { botActionErrorWords, shareRefusal } from '../main/ets/yuyu/YuyuBotRefus
 import { personalAgentCopy, shareFailureReason, shareFailureText, shareFailureTitle } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { teamForPage, teamInFront } from '../main/ets/yuyu/YuyuTeamPageText.ts';
 import { teamOverviewRows } from '../main/ets/yuyu/YuyuTeamViewText.ts';
-import { waitingNotification } from '../main/ets/yuyu/YuyuWaitingText.ts';
 import { openApp } from './app-store.mjs';
 
 const { createValidators } = await hostModule('agent-host/validate.ts');
@@ -51,6 +55,7 @@ function paired({ signal = 'connected', personal = 'bot-assist', bots = [ASSISTA
   const told = [];
   const removed = [];
   const app = openApp(new Map(), {
+    ...botFeedback, LiveHost: { pairingKey: id => id },
     showAppToast: (message) => told.push(message),
     cleanupStagedShareFiles: (uris) => removed.push(...uris),
     SharedFileError: class extends Error {}, botActionErrorWords, shareFailureText, shareRefusal,
@@ -101,7 +106,9 @@ function paired({ signal = 'connected', personal = 'bot-assist', bots = [ASSISTA
     if (mac.refuse) return reply({ type: 'error', error: { code: 'internal', message: mac.refuse } });
     if (answers[method] === undefined) return reply({ type: 'error', error: { code: 'internal', message: 'No answer' } });
     return reply({ type: 'response', result: answers[method](taken) });
-  }, () => {});
+  }, update => {
+    if (update.notificationsState) store.receiveUpdate('h1', update);
+  });
   store.clients.set('h1', client);
   store.hosts = [{ id: 'h1', name: 'Mac', connection: signal === 'offline' ? 'offline' : 'direct', signal }];
   store.hostAgentsByHost = { h1: [{ id: 'pi', name: 'Pi' }] };
@@ -266,7 +273,7 @@ test('a replaced computer offers removal and explains how to share again in both
     const words = personalAgentCopy(lang);
     assert.match(textOn(card), lang === 'zh' ? /没送到/ : /not delivered/i);
     assert.match(textOn(card), lang === 'zh' ? /这台电脑重新配对过，请重新分享/ : /paired again.*share/i);
-    assert.ok(!labels(card).includes(words.shareQueueRetry));
+    assert.ok(!labels(card).includes(words.shareRetry));
     assert.ok(labels(card).includes(words.shareQueueRemove));
     if (lang === 'zh') await press(card, words.shareQueueRemove);
   }
@@ -408,8 +415,7 @@ test('a share that takes the place of another is the one on screen', () => {
 function phone(mac) {
   const published = [];
   const system = {
-    ...parts, ...noticeAnswers, waitingNotification, notificationPermissionOption,
-    canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
+    ...parts, ...noticeAnswers, PublishedNotices, notificationPermissionOption, canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
     NOTIFICATION_STATE_KEY: 'n', NOTIFICATION_INLINE_REPLY_KEY: 'r',
     preferences: { getPreferencesSync: () => ({ getSync: (_, or) => or, putSync() {}, flush: async () => {} }) },
     util: { generateRandomUUID: () => `button-${published.length}` },
@@ -425,7 +431,7 @@ function phone(mac) {
   const controller = new NotificationController();
   controller.initialize({});
   const { Index } = load('pages/Index.ets', {
-    ...system, teamForPage, teamInFront, teamOverviewRows, notificationController: controller,
+    ...system, IOS_PARITY_UI: false, teamForPage, teamInFront, teamOverviewRows, notificationController: controller,
     backSteps: new BackSteps(), SettingsScroll, settingsBack,
     resolveLanguage: () => 'en', deviceCache: () => undefined, artifactTitles: undefined,
     botAvatarImageStore: undefined, instanceStore: { activePolicy: () => ({}), markServerChosen() {} },
@@ -497,6 +503,7 @@ for (const signal of ['connected', 'connecting', 'offline']) {
     const after = await tap(buttons.get('Mute'));
     // What was silent stays so. Without the computer the chat opens, to mute it from there later.
     assert.deepEqual(mac.muted, signal === 'connected' ? ['s-9', 's-2'] : ['s-9']);
+    assert.equal(mac.store.isSessionMuted('h1/s-2'), signal === 'connected');
     assert.equal(after.kind, signal === 'connected' ? 'artifact_viewer' : 'session');
   });
 }
@@ -518,7 +525,8 @@ test('a finished job without an artifact opens its chat, also without an assista
 let switches = [];
 const { BotSettingsPage } = load('pages/BotSettingsPage.ets', {
   securityLock: { mayChooseFullAccess: async () => true }, ...accessText,
-  ...parts, HostSwitch: (props) => switches.push(props), saveBotExportZip: async () => 'saved',
+  ...parts, ...load('components/ChoiceMenu.ets', choiceMenu), friendlyErrorWords, formatBotCount, ...botFeedback,
+  HostSwitch: (props) => switches.push(props), saveBotExportZip: async () => 'saved',
   botHandoffState: botHelpers.botHandoffState, botHasDeliveryRules: () => false, movedBotChatsText,
 });
 
@@ -782,21 +790,27 @@ test('a share picks an agent per computer and ignores actions from the previous 
     save: next => { record = next; return true; },
   });
   const page = openShare();
+  store.hostRichAgentsByHost = { h1: [{ id: 'codex', account: { id: 'first' } }] };
+  store.defaultStartAgentForHost = () => store.hostAgentsByHost.h1[1];
   const menu = () => all(page, 'Row').find(row => row.bindMenu)?.bindMenu[0];
   await press(page, copy.shareNewSession);
   await press(page, 'Mac');
   assert.equal(menu(), undefined);
   await press(page, 'App Mac · /app');
+  assert.equal(record.agentId, undefined);
+  assert.ok(textOn(page).includes('Codex'));
   const choices = menu();
   assert.deepEqual(choices?.map(item => item.value), ['Pi', 'Codex']);
   choices[1].action();
+  assert.equal(record.agentAccountId, 'first');
+  assert.equal(record.payload.agentAccountId, undefined);
   assert.equal(record.agentId, 'codex');
   assert.ok(textOn(page).includes('Codex'));
   await press(page, 'Laptop');
   await press(page, 'App Laptop · /app');
   choices[0].action();
   assert.equal(menu(), undefined);
-  assert.equal(record.agentId, 'other');
+  assert.equal(record.agentId, undefined);
   await press(page, 'Mac');
   await press(page, 'App Mac · /app');
   assert.equal(record.agentId, 'codex');
@@ -945,4 +959,21 @@ test('a covered share sheet leaves its original item available', async () => {
   assert.deepEqual(mac.store.offlineBotShares, []);
   assert.deepEqual(mac.asked, []);
   assert.deepEqual(mac.told, []);
+});
+
+test('both share actions have equal space for their English labels', () => {
+  const { page } = sharing(paired(), shared([note]));
+  const buttons = all(page, 'Button').filter(b => [DRAFT, HAND].includes(b.accessibilityText?.[0]));
+  assert.equal(buttons.length, 2);
+  assert.equal(buttons[0].layoutWeight[0], buttons[1].layoutWeight[0]);
+});
+
+test('failed shares offer retry, copy text and remove in order', () => {
+  const { store } = paired();
+  const { BotShareQueueCard } = load('components/BotShareQueueCard.ets', { ...parts, shareFailureReason, shareFailureTitle });
+  const share = { id: 'one', botId: 'bot', hostId: 'h1', botName: 'Helper', promptText: 'Hello', status: 'failed', fileNames: [] };
+  for (const lang of ['en', 'zh']) {
+    const card = open(BotShareQueueCard, { store, palette: {}, lang, shares: [share] });
+    assert.deepEqual(labels(card), lang === 'en' ? ['Retry', 'Copy text', 'Remove'] : ['重试', '复制文本', '移除']);
+  }
 });

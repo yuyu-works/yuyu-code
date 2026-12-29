@@ -23,6 +23,8 @@ import {
   resolveSwitchAgentTargets,
   resolveWorktreeGoneBarState,
 } from '@yuyu/kit';
+import { openApp } from './app-store.mjs';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import { LiveSessions } from '../main/ets/state/LiveSessions.ts';
 import {
   isBackupAccountAvailable,
@@ -229,6 +231,125 @@ test('#792: quota pool exhaustion without live reading or reset time shows quota
   const resumeReq = wire.sessionAction('resumeQueue', summary.id);
   assert.equal(resumeReq.method, 'sessions.resumeQueue');
   assert.deepEqual(resumeReq.params, { sessionId: 's-quota' });
+});
+
+test('a second tap is ignored while a retry is pending on the session page', async () => {
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', { resolvePlainRetryExecution });
+  const page = Object.create(SessionDetailPage.struct.prototype);
+  const sent = [];
+  const failure = { noticeId: 'n', turnId: 'turn-a' };
+  const pending = Promise.withResolvers();
+  page.sessionId = 'h1/s';
+  page.store = {
+    activeThread: { queuePaused: false, queuedMessages: [] },
+    retrySessionTurn: (...args) => { sent.push(args); return pending.promise; },
+  };
+  const one = page.handleRetryNotice(failure);
+  const two = page.handleRetryNotice(failure);
+  pending.resolve(false);
+  await Promise.all([one, two]);
+  assert.deepEqual(sent, [['h1/s', undefined, failure]]);
+  assert.equal(page.noticeActionBusy, false);
+});
+
+for (const scenario of ['empty', 'wakeup', 'dismissed', 'replaced', 'new failure', 'ordinary failure']) {
+  test(`limit backup retry with ${scenario}`, async () => {
+    const notice = {
+      kind: 'notice', id: 'n', severity: 'error', title: 'Stopped',
+      cause: scenario === 'wakeup' ? undefined : 'turn_failed',
+      dismissed: scenario === 'dismissed', retryTurnId: 'first',
+    };
+    const entries = [{ kind: 'user', id: 'q', content: [{ type: 'text', text: 'Question' }] }];
+    if (scenario !== 'empty' && scenario !== 'ordinary failure') entries.push(notice);
+    const { summary, thread } = openSessionFromWire(makeWire(), {
+      summary: {
+        id: 's', agentId: 'codex', projectPath: '/repo', status: 'ready', updatedAt: NOW,
+        supportsTargetedRetry: true,
+        lastTurn: { reason: scenario === 'ordinary failure' ? 'failed' : 'limit', endedAt: NOW },
+      },
+      entries,
+    });
+    const { store, calls, answers } = openApp();
+    const current = store.qualifySession('h1', summary);
+    store.sessions = [current];
+    store.activeSessionId = store.readySession = current.id;
+    store.activeSummary = current;
+    store.activeThread = { ...thread, sessionId: current.id };
+    store.loadSession = async () => {};
+    answers['sessions.retry'] = { result: 'started' };
+    const { SessionDetailPage } = load('pages/SessionDetailPage.ets', {
+      resolveBackupRetryExecution, resolveNoticeCardActionsMap,
+    });
+    const page = Object.create(SessionDetailPage.struct.prototype);
+    page.store = store;
+    page.sessionId = current.id;
+    page.strings = { language: 'en' };
+    page.activeHostVersion = () => 'dev';
+    page.resolvedAgentId = () => 'codex';
+    const clicked = page.currentFailure();
+    const replaced = scenario === 'replaced' || scenario === 'new failure';
+    if (replaced) {
+      assert.deepEqual(clicked, { noticeId: 'n', turnId: 'first' });
+      store.activeThread.entries.at(-1).retryTurnId = 'second';
+      if (scenario === 'new failure') {
+        store.activeSummary = { ...current, lastTurn: { reason: 'failed', endedAt: NOW + 1 } };
+      }
+    } else {
+      assert.equal(clicked, undefined);
+    }
+    await page.handleRetryWithBackup({ agentId: 'backup', options: {} }, clicked);
+    const sent = calls.filter(call => call.method === 'sessions.retry');
+    if (replaced || scenario === 'ordinary failure') {
+      assert.equal(sent.length, 0);
+    } else {
+      assert.equal(sent.length, 1);
+      assert.equal(sent[0].params.switchAgent.agentId, 'backup');
+      assert.equal('failure' in sent[0].params, false);
+    }
+  });
+}
+
+test('a retry after a late plan keeps the displayed failure through a switch and refreshes a stale card', async () => {
+  const wire = makeWire();
+  const { summary, thread } = openSessionFromWire(wire, {
+    summary: {
+      id: 's', agentId: 'codex', projectPath: '/repo', status: 'ready', updatedAt: NOW,
+      supportsTargetedRetry: true, lastTurn: { reason: 'failed', endedAt: NOW },
+    },
+    entries: [
+      { kind: 'user', id: 'q', content: [{ type: 'text', text: 'Question A' }] },
+      { kind: 'notice', id: 'n', cause: 'turn_failed', retryTurnId: 'turn-a', severity: 'error', title: 'Failed' },
+      { kind: 'plan', id: 'p', items: [] },
+    ],
+  });
+  const actions = resolveNoticeCardActionsMap({
+    entries: thread.entries, hasOlder: false, status: thread.status, origin: summary.origin, online: true, summary,
+  });
+  assert.equal(actions.n?.primaryAction, 'retry');
+  const failure = actions.n.failure;
+  assert.deepEqual(failure, { noticeId: 'n', turnId: 'turn-a' });
+  const { store, calls, answers } = openApp();
+  const current = store.qualifySession('h1', summary);
+  store.sessions = [current];
+  store.activeSessionId = store.readySession = current.id;
+  store.activeSummary = current;
+  store.activeThread = { ...thread, sessionId: current.id };
+  const refreshed = [];
+  store.loadSession = async id => { refreshed.push(id); };
+  answers['sessions.retry'] = { result: 'skipped' };
+  for (const agent of [undefined, { agentId: 'backup' }]) {
+    assert.equal(await store.retrySessionTurn(current.id, agent, failure), false);
+    const sent = calls.at(-1);
+    assert.equal(sent.method, 'sessions.retry');
+    assert.deepEqual(sent.params.failure, { noticeId: 'n', turnId: 'turn-a' });
+    assert.deepEqual(sent.params.switchAgent, agent);
+  }
+  assert.deepEqual(refreshed, [current.id, current.id]);
+  assert.equal(store.threadError, null);
+  store.activeSummary = { ...current, supportsTargetedRetry: undefined };
+  answers['sessions.retry'] = {};
+  assert.equal(await store.retrySessionTurn(current.id), true);
+  assert.deepEqual(calls.at(-1).params, { sessionId: 's' });
 });
 
 test('#399: account or model failure notice offers Switch agent on the marked notice only and retries via sessions.retry', () => {
@@ -1127,6 +1248,33 @@ test('#399: UsageLimitsFeed decodes extraUsage and lastTurn fallback clears on f
     }),
     null,
   );
+});
+
+test("a workflow's result that comes after a failure leaves its Retry", () => {
+  const wire = makeWire();
+  const actions = (cause, summary, status = summary.status) => {
+    const opened = openSessionFromWire(wire, {
+      summary: { id: 's-result', agentId: 'codex', projectPath: '/repo', updatedAt: NOW, ...summary },
+      entries: [
+        { id: 'u-1', kind: 'user', createdAt: NOW - 10_000, content: [{ type: 'text', text: 'Run' }] },
+        { id: 'n-failed', kind: 'notice', createdAt: NOW - 5_000, severity: 'error', cause, title: 'Failed' },
+        { id: 'result', kind: 'task_delivery', createdAt: NOW, taskId: 't', title: 'Export', status: 'done', steps: 1,
+          durationMs: 1, deliverables: [] },
+      ],
+    });
+    assert.equal(opened.thread.entries[2].kind, 'task_delivery');
+    const { origin } = summary;
+    return [
+      resolveNoticeCardActionsMap({ entries: opened.thread.entries, hasOlder: false, status, origin, online: true,
+        summary: opened.summary, activeAgentId: 'codex' })['n-failed']?.primaryAction,
+      resolveBotWorkFailure(opened.thread.entries, status, origin, opened.summary, 'codex', false, true)?.entryId,
+    ];
+  };
+  assert.deepEqual(actions('turn_failed', { origin: 'user', status: 'ready' }), ['retry', undefined]);
+  const work = { origin: 'bot_work', canRetryBotWorkWithAgent: true, lastTurn: { reason: 'failed', endedAt: NOW } };
+  assert.deepEqual(actions('turn_failed', { ...work, status: 'ready' }), ['retry', 'n-failed']);
+  // It could not start, which has a rule of its own.
+  assert.deepEqual(actions('start_failed', { ...work, status: 'failed' }), ['retry', 'n-failed']);
 });
 
 test('#418 & #399: dismissed notices, paged threads, update_resume_blocked, sub-session WorktreeGoneBar, and bot_work startup failures', () => {

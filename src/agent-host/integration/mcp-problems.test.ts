@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { expect, it, onTestFinished } from 'vitest'
+import { pluginItemId } from '@shared/plugins'
 import type { MarketServer } from '@shared/marketplace'
 import type { AgentConnection } from '../connection'
 import type { McpRouter } from '../mcp-router/router'
@@ -59,6 +60,41 @@ function remote(name: string, url: string, more: object = {}): MarketServer {
     on: true,
   }
 }
+
+it.each([
+  ['en', 'notes is missing a required value', 'plugin settings'],
+  ['zh-CN', 'notes 缺少必填项', '插件设置'],
+] as const)('shows the sign-in input failure kind in %s', async (locale, required, plugin) => {
+  const host = await startTestHost()
+  onTestFinished(() => host.stop())
+  const window = host.connect()
+  const settings = structuredClone(host.host['settings'])
+  settings.locale = locale
+  const oauth = { flow: 'browser' }
+  const url = 'https://notes.example/mcp'
+  const notes = remote('notes', url, {
+    oauth,
+    headers: [
+      { name: 'X-Other', value: 'sample-setting' },
+      { name: 'X-Team', input: true, secret: true, required: true },
+    ],
+  })
+  notes.id = 'manual:00000000-0000-4000-8000-000000000001'
+  const extra: MarketServer = {
+    ...remote('extra', url, { oauth, headers: [{ name: 'X-Token', value: '{{secret:token}}' }] }),
+    id: pluginItemId('p000000000001', 'extra'),
+    source: 'plugin',
+  }
+  settings.marketplace.mcp = [notes, extra]
+  await host.host.updateSettings(settings)
+  const request = window.request('market.connect', { serverId: notes.id })
+  await expect(request).rejects.toThrow(required)
+  await expect(request).rejects.toThrow('X-Team')
+  await expect(request).rejects.not.toThrow('sample-setting')
+  const internal = host.host['marketConnections'].connect(extra.id)
+  await expect(internal).rejects.toThrow(plugin)
+  await expect(internal).rejects.toThrow('token')
+})
 
 it('names each server the agent does not have, once, and tells the agent of held tools', async () => {
   const state = { description: 'Searches.' }

@@ -58,6 +58,7 @@ import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.SessionRef
+import com.anzhiyu.yuyucode.android.app.formatModelChoiceLabel
 import com.anzhiyu.yuyucode.android.app.work
 import com.anzhiyu.yuyucode.android.theme.AgentMark
 import com.anzhiyu.yuyucode.android.theme.HostSystemIcon
@@ -76,6 +77,7 @@ import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRevealRow
 import com.anzhiyu.yuyucode.android.ui.common.SwipeRowAction
+import com.anzhiyu.yuyucode.android.ui.common.swipeRevealSemantics
 import com.anzhiyu.yuyucode.android.ui.session.SessionBackButton
 import com.anzhiyu.yuyucode.kit.model.BotChannelReplyWait
 import com.anzhiyu.yuyucode.kit.model.BotGrantAsk
@@ -86,6 +88,7 @@ import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotTargetAuthorization
 import com.anzhiyu.yuyucode.kit.model.BotTaskSections
 import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.ReplyCard
 import com.anzhiyu.yuyucode.kit.model.awaitsDeliveryAction
 import com.anzhiyu.yuyucode.kit.model.canArchive
 import com.anzhiyu.yuyucode.kit.model.endTimestampMs
@@ -346,7 +349,7 @@ fun BotTasksView(
                     BotTaskSectionHeader(
                         title = YuyuStrings.t("Running"),
                         count = sections.running.size + handedOff.running.size,
-                        tint = colors.fox,
+                        tint = colors.att,
                     )
                 }
                 items(LazyListKeyUtils.deduplicateByKey(sections.running) { it.id }, key = { "run_${it.id}" }) { req ->
@@ -618,7 +621,7 @@ private fun BotQuotaMeterCard(
                     // A job handed on takes a slot of the Bot doing it.
                     text = if (maxSlots != null) "$activeCount / $maxSlots" else "${activeCount + handedOffCount}",
                     style = YuyuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.SemiBold),
-                    color = if (maxSlots != null && activeCount >= maxSlots) colors.att else colors.ink,
+                    color = if (maxSlots != null && activeCount >= maxSlots) colors.warning else colors.ink,
                 )
             }
             Box(
@@ -677,15 +680,15 @@ private fun BotFilterChip(
     Box(
         modifier = Modifier
             .clip(shape)
-            .background(if (selected) colors.primaryInk else colors.card)
-            .border(0.5.dp, if (selected) colors.primaryInk else colors.line, shape)
+            .background(if (selected) colors.control else colors.card)
+            .border(0.5.dp, if (selected) colors.control else colors.line, shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 6.dp),
     ) {
         Text(
             text = label,
             style = YuyuType.tag.copy(fontSize = 12.5.sp, fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
-            color = if (selected) Color.White else colors.ink2,
+            color = if (selected) colors.onFill else colors.ink2,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -891,6 +894,7 @@ private fun BotTaskRequestRow(
         modifier = Modifier
             .fillMaxWidth()
             .clip(shape)
+            .swipeRevealSemantics()
             .clickable(onClick = onClick),
     ) {
         Column(
@@ -928,8 +932,7 @@ private fun BotTaskRequestRow(
                         interrupted -> "${YuyuStrings.t("Interrupted")} · ${YuyuStrings.t("What it did so far is kept")}"
                         req.awaitsDeliveryAction && req.delivery != null -> BotV2Labels.deliveryHeadline(req.delivery!!)
                         !req.failureLine.isNullOrBlank() -> req.failureLine!!
-                        !req.shownSummary.isNullOrBlank() -> req.shownSummary!!
-                        else -> null
+                        else -> req.shownSummary?.let { ReplyCard.plain(it) }
                     }
                     if (!detailLine.isNullOrBlank()) {
                         Text(
@@ -937,7 +940,7 @@ private fun BotTaskRequestRow(
                             style = YuyuType.tag,
                             color = when {
                                 req.interruptedRoutineId != null -> colors.ink2
-                                interrupted -> colors.att
+                                interrupted -> colors.warning
                                 !req.failureLine.isNullOrBlank() -> colors.dangerStrong
                                 else -> colors.ink2
                             },
@@ -1286,7 +1289,7 @@ fun BotMoveRequestSheet(
                                 )
                             }
                             if (moving) {
-                                DotMatrix(size = 14.dp, color = colors.fox, animated = true)
+                                DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
                             } else {
                                 YuyuIconView(icon = YuyuIcon.ChevronRight, size = 14.dp, tint = colors.faint)
                             }
@@ -1561,14 +1564,14 @@ fun BotTaskDetailScreen(
                                 text = BotV2Labels.requestStatusLabel(req.status, req),
                                 fg = if (req.interruptedRoutineId != null) colors.ink2 else when (req.status) {
                                     BotRequestStatus.WaitingUser -> colors.att
-                                    BotRequestStatus.Running -> colors.fox
+                                    BotRequestStatus.Running -> colors.att
                                     BotRequestStatus.Delivered -> colors.success
                                     BotRequestStatus.Failed, BotRequestStatus.ApprovalTimeout -> colors.dangerStrong
                                     else -> colors.ink2
                                 },
                                 bg = if (req.interruptedRoutineId != null) colors.subtle else when (req.status) {
                                     BotRequestStatus.WaitingUser -> colors.attTint
-                                    BotRequestStatus.Running -> colors.controlTint
+                                    BotRequestStatus.Running -> colors.attTint
                                     BotRequestStatus.Delivered -> colors.successTint
                                     BotRequestStatus.Failed, BotRequestStatus.ApprovalTimeout -> colors.dangerTint
                                     else -> colors.subtle
@@ -1595,8 +1598,8 @@ fun BotTaskDetailScreen(
                                 color = colors.ink2,
                             )
                         }
-                        if (!req.shownSummary.isNullOrBlank()) {
-                            Text(text = req.shownSummary!!, style = YuyuType.facts, color = colors.ink2)
+                        req.shownSummary?.let { ReplyCard.plain(it) }?.takeIf { it.isNotBlank() }?.let { summary ->
+                            Text(text = summary, style = YuyuType.facts, color = colors.ink2)
                         }
                     }
                 }

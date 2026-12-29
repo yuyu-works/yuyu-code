@@ -156,7 +156,7 @@ describe('the fetch guard', () => {
     }
     expect(fetch).not.toHaveBeenCalled()
 
-    // With catalog on in Local mode, all 6 public read-only calls pass with credentials omitted.
+    // With catalog on in Local mode, all public read-only calls pass with credentials omitted.
     catalogOn = true
     for (const [url, init] of publicRequests) {
       await guarded(url, init)
@@ -208,6 +208,38 @@ describe('the fetch guard', () => {
       ['https://code.anzhiyu.com/api/oauth/token', { method: 'POST' }],
       ['https://code.anzhiyu.com/api/v1/shares', { method: 'POST' }],
       ['https://www.kettu.sh/api/v1/marketplace/directory', { method: 'GET' }],
+      [
+        'https://code.anzhiyu.com/api/v1/marketplace/listings/abcdefgh23/history',
+        { method: 'GET' },
+      ],
+      ['https://code.anzhiyu.com/api/v1/marketplace/listings/abcdefgh23/issues', { method: 'GET' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/listings/abcdefgh23/tips', { method: 'GET' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/issues/i_4f', { method: 'GET' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/authors/miyuu', { method: 'GET' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/authors/miyuu/avatar?v=3', { method: 'GET' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/counts', { method: 'GET' }],
+      [
+        'https://code.anzhiyu.com/api/v1/marketplace/listings/abcdefgh23/issues',
+        { method: 'POST' },
+      ],
+      ['https://code.anzhiyu.com/api/v1/marketplace/listings/abcdefgh23/tips', { method: 'POST' }],
+      [
+        'https://code.anzhiyu.com/api/v1/marketplace/listings/abcdefgh23/tips?all=1',
+        { method: 'GET' },
+      ],
+      ['https://code.anzhiyu.com/api/v1/marketplace/issues/i_4f', { method: 'PATCH' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/issues/i_4f/log', { method: 'GET' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/issues/i_4f/replies', { method: 'POST' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/authors/miyuu/reports', { method: 'POST' }],
+      [
+        'https://code.anzhiyu.com/api/v1/marketplace/authors/miyuu/avatar?v=3&by=me',
+        { method: 'GET' },
+      ],
+      ['https://code.anzhiyu.com/api/v1/marketplace/counts', { method: 'POST' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/points', { method: 'GET' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/heard', { method: 'GET' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/tips/received', { method: 'GET' }],
+      ['https://code.anzhiyu.com/api/v1/marketplace/publisher/issues', { method: 'GET' }],
       ['https://relay.kettu.sh/api/v1/marketplace/directory', { method: 'GET' }],
       ['https://push.kettu.sh/api/v1/marketplace/directory', { method: 'GET' }],
       ['https://x.kettu.page/api/v1/marketplace/directory', { method: 'GET' }],

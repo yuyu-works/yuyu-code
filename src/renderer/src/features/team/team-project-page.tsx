@@ -37,6 +37,7 @@ import { TeamPausedNotice, TeamWebNotice } from './team-notices'
 import { RolledBackNotice } from './team-restore'
 import { formatResyncError, formatTeamError, useTeamWorkspaceText } from './team-i18n'
 import { useConfirmDialog } from './confirm-dialog'
+import { LeaveMembership } from './leave-membership'
 import { emptyText, personName } from './team-status-format'
 import {
   buildConfirmedGroups,
@@ -607,16 +608,16 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
       case 'bound':
         return { tone: 'success' as const, text: t('teamWorkspace.project.bindStatusMatched') }
       case 'fork-mismatch':
-        return { tone: 'attention' as const, text: t('teamWorkspace.project.bindStatusFork') }
+        return { tone: 'warning' as const, text: t('teamWorkspace.project.bindStatusFork') }
       case 'host-disallowed':
         return {
-          tone: 'attention' as const,
+          tone: 'warning' as const,
           text: t('teamWorkspace.project.bindStatusHostDisallowed'),
         }
       case 'needs-sync':
         return { tone: 'neutral' as const, text: t('teamWorkspace.project.bindStatusNeedsFetch') }
       case 'needs-rebind':
-        return { tone: 'attention' as const, text: t('teamWorkspace.project.bindStatusMissing') }
+        return { tone: 'warning' as const, text: t('teamWorkspace.project.bindStatusMissing') }
       default:
         return { tone: 'neutral' as const, text: t('teamWorkspace.project.bindNotBound') }
     }
@@ -1026,7 +1027,7 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                 name={labelName}
                 badge={
                   <span className="inline-flex items-center gap-1.5">
-                    {isSelfMember && <Pill tone="primary">{t('teamWorkspace.common.you')}</Pill>}
+                    {isSelfMember && <Pill>{t('teamWorkspace.common.you')}</Pill>}
                     <Pill tone="neutral">
                       {pm.role === 'lead'
                         ? t('teamWorkspace.common.roleLead')
@@ -1036,6 +1037,14 @@ export default function TeamProjectPage({ teamId, projectId }: TeamProjectPagePr
                 }
               >
                 <div className="yy-team-buttons">
+                  {isSelfMember && !isWebShrinkOnly && (
+                    <LeaveMembership
+                      key={`${detail.summary.instanceId}/${teamId}/${projectId}`}
+                      detail={detail}
+                      project={project}
+                      disabled={away || busy !== null}
+                    />
+                  )}
                   {canToggleRole && (
                     <Button
                       size="sm"

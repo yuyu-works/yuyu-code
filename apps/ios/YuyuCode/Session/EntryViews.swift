@@ -86,6 +86,8 @@ struct ConversationItemView: View, Equatable {
     case .subagent(let entry): ThreadSessionCard(entry: entry, host: model.host)
     case .notice(let entry): NoticeCard(entry: entry, model: model)
     case .turnEnd(let entry, let afterUser): TurnEndLine(entry: entry, model: model, trailing: afterUser)
+    case .emptyReply(let endId, let promptId, let retryable):
+      EmptyReplyNotice(endId: endId, promptId: promptId, retryable: retryable, model: model)
     case .git(let entry): GitLine(entry: entry, model: model)
     case .artifact(let entry): ThreadArtifactCard(entry: entry, model: model)
     case .compaction(let entry): CompactionMarker(entry: entry)
@@ -158,7 +160,7 @@ struct ConversationItemView: View, Equatable {
     case .botNotice(let entry):
       BotNoticeCard(entry: entry, model: model)
     case .botEvent(let entry):
-      BotEventLine(entry: entry)
+      BotEventLine(entry: entry, clock: model.host.clock)
     case .botDelivery(let entry):
       if model.host.supportsPersonalAgent, entry.deliverables?.isEmpty == false {
         if entry.delivery.empty == true {
@@ -254,7 +256,10 @@ struct ConversationItemView: View, Equatable {
       SurfaceAccessCard(entry: entry, agentId: model.agentId ?? "", agentName: model.agentName)
     case .elicitation(let tool, let asked): ElicitationLine(tool: tool, asked: asked, model: model)
     case .stepCheck(let tool, let kind): StepCheckCard(tool: tool, kind: kind, model: model)
-    case .taskDelivery(let entry): TaskDeliveryBlock(entry: entry, model: model)
+    case .taskDelivery(let entry):
+      if !model.displaysWorkflowCard(entry.taskId) {
+        WorkflowReturnCard(model: model, taskId: entry.taskId, entry: entry)
+      }
     case .pluginDenial(let entry): PluginDenialLine(entry: entry)
     case .changes(_, let files): ChangesCard(files: files, model: model)
     case .turnFooter(_, let reply, let durationMs): TurnFooter(reply: reply, durationMs: durationMs, model: model)
@@ -281,6 +286,7 @@ struct UserMessage: View {
   let entry: UserEntry
   let model: SessionModel
   let botPrompt: BotOpeningPrompt?
+  @Environment(\.openInPlace) private var openInPlace
   @Environment(AppModel.self) private var app
   @Environment(\.sessionUserBubbleLeadingInset) private var bubbleLeadingInset
   @State private var expanded = false
@@ -553,7 +559,7 @@ struct UserMessage: View {
           }
           if folded {
             Button {
-              withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { expanded = true }
+              openInPlace { expanded = true }
             } label: {
               Text("Show more").threadFont(13.5, .semibold, relativeTo: .footnote).foregroundStyle(Palette.control)
             }
@@ -759,7 +765,7 @@ struct TurnFooter: View {
     HStack(spacing: 8) {
       HStack(spacing: 0) {
         Button {
-          UIPasteboard.general.string = reply.markdown
+          UIPasteboard.general.string = ReplyCard.plain(reply.markdown)
           copied = true
         } label: {
           Image(icon: copied ? .check : .copy).font(Typography.icon(16))
@@ -803,8 +809,8 @@ struct TurnFooter: View {
   }
 }
 
-/// A subagent as one card that opens its own page: its agent, what it was asked, and whether it
-/// runs, failed or is done.
+/// A sub-agent as one card that opens its own page: the agent that runs it, its title over its
+/// model, effort, tools and time, and its state.
 struct SubagentCard: View {
   let entry: SubagentEntry
   let host: HostModel
@@ -813,60 +819,64 @@ struct SubagentCard: View {
   var body: some View {
     let summary = host.summary(entry.sessionId)
     let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
-    let running = summary?.status.isRunning == true
-    let failed = summary?.attention == .error || summary?.status == .failed
-    let waiting = summary?.attention == .permission
     Button {
       app.open(.session(SessionRef(hostId: host.id, sessionId: entry.sessionId)))
     } label: {
-      HStack(spacing: 11) {
-        SessionCardMark { Image(icon: .subagent).font(Typography.icon(17)).foregroundStyle(Palette.iconInk) }
-        VStack(alignment: .leading, spacing: 2) {
-          Text(summary?.title ?? summary?.description ?? String(localized: "Subagent"))
-            .threadFont(15, .medium, relativeTo: .subheadline)
-            .foregroundStyle(Palette.threadInk)
-            .lineLimit(1)
-          HStack(spacing: 6) {
-            if waiting {
-              NeedsApprovalTag()
-            } else if running {
-              DotMatrix(phase: .chase, size: 11)
-              Text("Running")
-            } else if failed {
-              Image(icon: .alertCircle).font(Typography.icon(12)).foregroundStyle(Palette.dangerStrong)
-              Text("Failed").foregroundStyle(Palette.dangerStrong)
-            } else {
-              Image(icon: .check).font(Typography.icon(12)).foregroundStyle(Palette.ok)
-              Text("Done")
+      Group {
+        if let summary {
+          let facts = SubagentFacts(host: host, summary: summary, detail: host.subSessionDetails[summary.id])
+          SubagentClock(facts: facts) { now in
+            row(title: facts.title, state: facts.state) {
+              SubagentMark(host: host, agentId: summary.agentId, size: 17)
+            } line: {
+              line(facts.line(at: now))
             }
-            if let detail = detail(summary, waiting: waiting) {
-              if !waiting { Text(verbatim: "·") }
-              Text(verbatim: detail).lineLimit(1)
-            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(facts.spoken(at: now))
           }
-          .threadFont(13, relativeTo: .footnote)
-          .foregroundStyle(Palette.threadMuted)
+        } else {
+          row(title: String(localized: "Subagent"), state: nil) {
+            Image(icon: .subagents).font(Typography.icon(17)).foregroundStyle(Palette.iconInk)
+          } line: {
+            EmptyView()
+          }
         }
-        Spacer(minLength: 2)
-        Image(icon: .chevronRight).font(Typography.icon(16)).foregroundStyle(Palette.threadFaint)
       }
       .padding(.leading, 12)
       .padding(.trailing, 10)
       .padding(.vertical, 10)
-      .sessionCard(attention: waiting, in: shape)
+      .sessionCard(attention: summary?.needsAnswer == true, in: shape)
       .contentShape(shape)
     }
     .buttonStyle(.plain)
+    .task(id: summary.map { SubSessionDetails.key(host, [$0]) }) {
+      if let summary { await host.subSessionDetails.refresh(host, [summary]) }
+    }
   }
 
-  /// Its steps, counted only from a thread this device already holds, else what it was asked.
-  private func detail(_ summary: SessionSummary?, waiting: Bool) -> String? {
-    if let thread = host.loadedThread(entry.sessionId) {
-      let steps = thread.entries.count { if case .tool = $0 { true } else { false } }
-      if steps > 0 { return String(localized: "\(steps) steps") }
+  private func line(_ line: SubagentLine) -> some View {
+    var line = line
+    line.ink = Palette.threadInk
+    line.quiet = Palette.threadMuted
+    return line.threadFont(13, relativeTo: .footnote)
+  }
+
+  private func row(
+    title: String, state: SubagentState?, @ViewBuilder mark: () -> some View, @ViewBuilder line: () -> some View
+  ) -> some View {
+    let mark = mark()
+    return HStack(spacing: 11) {
+      SessionCardMark { mark }
+      VStack(alignment: .leading, spacing: 2) {
+        SubagentTitle(title)
+          .threadFont(15, .medium, relativeTo: .subheadline)
+          .foregroundStyle(Palette.threadInk)
+        line()
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      if let state { SubagentStateMark(state: state, live: host.state.isConnected) }
+      Image(icon: .chevronRight).font(Typography.icon(16)).foregroundStyle(Palette.threadFaint)
     }
-    guard let summary, summary.title != nil else { return nil }
-    return summary.description
   }
 }
 
@@ -876,15 +886,18 @@ struct SubagentCard: View {
 struct NoticeCard: View {
   let entry: NoticeEntry
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @Environment(AppModel.self) private var app
   @State private var opened = false
   @State private var choosingAgent = false
+  @State private var switchingFailure: RetryTarget = .stale
 
   /// A notice that ended the last turn offers to run it again; one for want of credit also leads
   /// to the usage page. Not once the worktree's record is unreadable: the host never runs the
   /// session again then.
   private var endsLastTurn: Bool {
-    guard entry.cause != nil || entry.severity == .error, model.entries.last?.id == entry.id,
+    guard entry.cause != nil || entry.severity == .error,
+      model.entries.last?.id == entry.id || model.retryNotice?.id == entry.id,
       model.summary?.worktree?.isUnreadable != true
     else {
       return false
@@ -987,7 +1000,7 @@ struct NoticeCard: View {
             .padding(.leading, 26)
             .padding(.top, 3)
             .contentShape(Rectangle())
-            .onTapGesture { withAnimation(.easeOut(duration: 0.18)) { opened.toggle() } }
+            .onTapGesture { openInPlace { opened.toggle() } }
             .environment(\.openURL, OpenURLAction { LinkConfirmation.shared.ask($0) ? .handled : .discarded })
         }
         if model.botWorkFailure == .notice(entry.id) {
@@ -1038,6 +1051,7 @@ struct NoticeCard: View {
 
   @ViewBuilder private var actions: some View {
     if model.origin != .botWork, agentStopped ? resumable : endsLastTurn {
+      let failure = RetryTarget(notice: entry, summary: model.summary, status: model.status)
       WrapLayout(spacing: 8, lineSpacing: 8) {
         if entry.cause == "out_of_credit" {
           Button("View usage") { app.open(.usage(hostId: model.host.id, agent: model.summary?.agentId)) }
@@ -1049,12 +1063,13 @@ struct NoticeCard: View {
           }
           .buttonStyle(.asking(.secondary(.small)))
         } else {
-          Button("Retry") { model.retry() }
+          Button("Retry") { model.retry(failure) }
             .buttonStyle(.asking(.secondary(.small)))
             .disabled(model.retrying)
         }
         if offersAgentSwitch {
           Button {
+            switchingFailure = failure
             choosingAgent = true
           } label: {
             Label("Switch agent", image: .swap).wrapsLargeText()
@@ -1065,8 +1080,78 @@ struct NoticeCard: View {
       }
       .fixedSize()
       .drawer(isPresented: $choosingAgent) {
-        RetryAgentMenu(model: model, retry: { model.retry(switchingTo: $0) }, close: { choosingAgent = false })
+        RetryAgentMenu(
+          model: model, retry: { model.retry(switchingFailure, switchingTo: $0) }, close: { choosingAgent = false })
       }
+    }
+  }
+}
+
+/// Under a turn that ended normally though the agent gave nothing: a quiet box that says so, and
+/// while the turn is the latest, Retry, which sends its message again.
+struct EmptyReplyNotice: View {
+  let endId: String
+  let promptId: String
+  /// The turn itself allows Retry.
+  let retryable: Bool
+  let model: SessionModel
+
+  private var offered: Bool {
+    retryable && model.latestTurnStartId == promptId && EmptyReply.allowsRetry(model.origin)
+      && !model.host.isArchived(model.id)
+  }
+
+  /// Off while a turn runs, and while the session cannot take a message.
+  private var free: Bool {
+    (model.status == .ready || model.status == .closed) && model.session?.heldOutside != true
+  }
+
+  var body: some View {
+    if !model.overtakenEndIds.contains(endId) {
+      HStack(alignment: .top, spacing: 10) {
+        Image(icon: .info).font(Typography.icon(16))
+          .foregroundStyle(Palette.threadMuted)
+          .padding(.top, 1)
+          .accessibilityHidden(true)
+        VStack(alignment: .leading, spacing: 8) {
+          // Retry beside the words, or under them where both do not fit.
+          ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+              title.lineLimit(1)
+              Spacer(minLength: 8)
+              retry
+            }
+            VStack(alignment: .leading, spacing: 8) {
+              title.fixedSize(horizontal: false, vertical: true)
+              retry
+            }
+          }
+          if offered, let failure = model.retryFailures[endId] {
+            Text(verbatim: failure)
+              .threadFont(14, relativeTo: .subheadline)
+              .foregroundStyle(Palette.threadMuted)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+      .padding(.horizontal, 14)
+      .padding(.vertical, 12)
+      .background(Palette.subtle, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+    }
+  }
+
+  private var title: some View {
+    Text("The agent returned nothing.")
+      .threadFont(15.5, .medium, relativeTo: .callout)
+      .foregroundStyle(Palette.threadInk)
+  }
+
+  @ViewBuilder private var retry: some View {
+    if offered {
+      Button("Retry") { model.retryEmptyReply(endId) }
+        .buttonStyle(.secondary(.small))
+        .disabled(!free || model.retryingReplies.contains(endId))
     }
   }
 }
@@ -1279,6 +1364,7 @@ struct QuietLine: View {
 struct TakeoverLine: View {
   let entry: TakeoverEntry
   let host: HostModel
+  @Environment(\.openInPlace) private var openInPlace
   /// 默认折叠交接上下文，点击分隔条后再展开（与桌面端保持一致）
   @State private var open = false
   @State private var whole = false
@@ -1288,7 +1374,7 @@ struct TakeoverLine: View {
     let carried = entry.carried.flatMap { $0.isEmpty ? nil : $0 }
     VStack(spacing: 0) {
       Button {
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { open.toggle() }
+        openInPlace { open.toggle() }
       } label: {
         ThreadDivider {
           AgentMark(entry.agentId, size: 14)
@@ -1351,7 +1437,7 @@ struct TakeoverLine: View {
         }
       }
       Button {
-        withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { whole.toggle() }
+        openInPlace { whole.toggle() }
       } label: {
         HStack(spacing: 4) {
           Image(icon: whole ? .chevronUp : .chevronDown).font(Typography.icon(13))
@@ -1531,7 +1617,7 @@ struct ThreadArtifactCard: View {
     .raised(.card, in: shape)
     .overlay {
       if isWriting {
-        shape.strokeBorder(Palette.control.opacity(0.45), lineWidth: 1)
+        shape.strokeBorder(Palette.fox.opacity(0.45), lineWidth: 1)
       }
     }
     .opacity(live ? 1 : 0.55)
@@ -1548,10 +1634,10 @@ struct ThreadArtifactCard: View {
           Text(verbatim: "·")
             .foregroundStyle(Palette.ink3)
         }
-        DotMatrix(phase: .write, size: 10, tint: Palette.control)
+        DotMatrix(phase: .write, size: 10)
         Text("Writing…")
           .fontWeight(.medium)
-          .foregroundStyle(Palette.control)
+          .foregroundStyle(Palette.att)
         if let v = entry.version ?? artifact?.version {
           Text(verbatim: "· v\(v)")
             .foregroundStyle(Palette.ink3)
@@ -2016,6 +2102,7 @@ struct AnsweredStep: View {
   let tool: ToolEntry
   let model: SessionModel
 
+  @Environment(\.openInPlace) private var openInPlace
   /// 仅失败且非用户拒绝的工具默认展开；运行中默认折叠为精炼摘要。
   private var defaultOpen: Bool {
     tool.status == .failed && !Self.denied(tool) && ToolCallCard.hasDetails(tool)
@@ -2075,6 +2162,6 @@ struct AnsweredStep: View {
   }
 
   private func toggle() {
-    model.toggleToolExpanded(tool.id, defaultOpen: defaultOpen)
+    openInPlace { model.toggleToolExpanded(tool.id, defaultOpen: defaultOpen) }
   }
 }

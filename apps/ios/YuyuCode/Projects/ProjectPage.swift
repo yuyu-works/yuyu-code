@@ -31,6 +31,7 @@ struct ProjectPage: View {
   @State private var failure: String?
   @State private var pushed: Pushed?
   @State private var expandedDates: Set<ProjectSessionGroup.Kind> = []
+  @State private var record = false
 
   init(host: HostModel, path: String?) {
     self.host = host
@@ -89,7 +90,7 @@ struct ProjectPage: View {
   private func page(_ list: HomeProject) -> some View {
     let nodes = list.nodes
     let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    let shown = trimmed.isEmpty ? nodes : nodes.filter { $0.matches(trimmed) }
+    let shown = trimmed.isEmpty ? nodes : (nodes + recorded(list)).filter { $0.matches(trimmed) }
     // Group a Bot's work before assigning its section, so one batch never splits across dates.
     let sections = groups(shown, foldingIn: trimmed.isEmpty ? project?.path : nil)
     let archived = archivedCount
@@ -100,7 +101,21 @@ struct ProjectPage: View {
         SessionListSearch(query: $query, prompt: Text("Search ^[\(list.sessionCount) session](inflect: true)"))
       }
       listed(sections, searching: !trimmed.isEmpty)
-      if archived > 0 && trimmed.isEmpty { SessionListArchive(count: archived) { pushed = .archived }.plainRow() }
+      if trimmed.isEmpty {
+        let ended = list.workflowHistory.count
+        if ended > 0 {
+          SessionListMore(
+            icon: .flow, title: Text("Stopped and finished workflows", tableName: "Yuyu"), count: ended
+          ) { record = true }
+          .plainRow()
+        }
+        if archived > 0 {
+          SessionListMore(
+            icon: .archive, title: Text("Archived sessions"), count: archived, apart: ended == 0
+          ) { pushed = .archived }
+          .plainRow()
+        }
+      }
       if shown.isEmpty { empty(trimmed).plainRow() }
     }
     .sessionCardList()
@@ -115,6 +130,7 @@ struct ProjectPage: View {
     }
     .toolbar { toolbar }
     .navigationDestination(item: $pushed) { page in destination(page) }
+    .drawer(isPresented: $record) { WorkflowRecord(item: item) }
     .sheet(isPresented: $importing) {
       if let project { ImportSessionsSheet(host: host, project: project).popHost() }
     }
@@ -173,6 +189,13 @@ struct ProjectPage: View {
     }
   }
 
+  /// The workflows in the record, which a search finds as well.
+  private func recorded(_ list: HomeProject) -> [HomeNode] {
+    list.workflowHistory.map { task in
+      HomeNode(host: host, core: HomeTreeBuilder.taskNode(task, summaries: host.summaries, index: host.homeIndex))
+    }
+  }
+
   @ViewBuilder private func empty(_ trimmed: String) -> some View {
     if trimmed.isEmpty, let notice = ListGapNotice(host, of: [.sessions]) {
       notice.padding(.top, 14)
@@ -200,8 +223,11 @@ struct ProjectPage: View {
 
   // MARK: Rows
 
+  private var sort: SessionSort {
+    (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
+  }
+
   private func groups(_ nodes: [HomeNode], foldingIn path: String?) -> [ProjectSessionGroup] {
-    let sort = (project == nil ? host.noProject?.sessionSort : project?.sessionSort) ?? .activity
     let order = project == nil ? host.noProject?.sessionOrder : project?.sessionOrder
     return ProjectSessionOrder.groups(
       nodes, foldingIn: path, sort: sort, order: order, pinnedSort: host.noProject?.pinnedSessionSort ?? .pin,
@@ -209,7 +235,7 @@ struct ProjectPage: View {
   }
 
   @ViewBuilder private func listed(_ groups: [ProjectSessionGroup], searching: Bool) -> some View {
-    let sections = ProjectListSections(groups)
+    let sections = ProjectListSections(groups, byHand: sort == .custom)
     let dates = sections.rest.map(\.kind).filter(\.startsClosed)
     let folds = SessionListFold.groups(dates, expanded: $expandedDates)
     section(Text("Needs you").foregroundStyle(Palette.att), sections.waiting, state: .needsYou)
@@ -282,9 +308,13 @@ struct ProjectPage: View {
   @ViewBuilder private var titleControl: some View {
     let choices = switcherChoices
     if choices.count > 1 {
-      PopButton(items: { switcher(choices) }) { titleLabel(caret: true) }
-        .buttonStyle(.plain)
-        .accessibilityHint(Text("Switch project"))
+      PickButton(
+        title: Text("Switch project"), prompt: Text("Search projects"), items: switcher(choices)
+      ) {
+        titleLabel(caret: true)
+      }
+      .buttonStyle(.plain)
+      .accessibilityHint(Text("Switch project"))
     } else {
       titleLabel(caret: false)
     }
@@ -330,6 +360,7 @@ struct ProjectPage: View {
       .truncationMode(.middle)
     }
     .lineLimit(1)
+    .modifier(TitleGround())
     .frame(maxWidth: 238)
     .contentShape(Rectangle())
     .accessibilityElement(children: .combine)
@@ -400,8 +431,10 @@ struct ProjectPage: View {
     let extra = work.map { summary in
       HomeNode(host: host, core: HomeTreeBuilder.sessionNode(summary, summaries: host.summaries, index: host.homeIndex))
     }
-    return HomeProject(
+    var whole = HomeProject(
       host: host, project: current.project, nodes: current.nodes + extra, sessionCount: current.sessionCount)
+    whole.workflowHistory = current.workflowHistory
+    return whole
   }
 
   private var newSessionBar: some View {

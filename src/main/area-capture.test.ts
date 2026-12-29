@@ -70,6 +70,13 @@ describe('AreaCapture', () => {
     await second
   })
 
+  it('waits for the fresh screen permission answer before opening the picker', async () => {
+    const h = setup({ mayRecordScreen: async () => false })
+    await h.capture.start()
+    expect(h.run).not.toHaveBeenCalled()
+    expect(h.capture.take()).toEqual({ kind: 'no-permission' })
+  })
+
   it('opens no picker without the permission, or on another system', async () => {
     const refused = setup({ mayRecordScreen: () => false })
     await refused.capture.start()

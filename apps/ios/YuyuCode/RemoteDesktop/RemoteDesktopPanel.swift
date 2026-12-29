@@ -81,10 +81,22 @@ struct RemoteDesktopPanel: View {
       }
   }
 
+  private var privacyRestriction: Text {
+    Text("Only the device in control can uncover the screen", tableName: "Yuyu")
+  }
+
   private var content: some View {
     VStack(spacing: 12) {
       status
-      tiles
+      VStack(alignment: .leading, spacing: 8) {
+        tiles
+        if stream.privacy.removalRestricted {
+          privacyRestriction
+            .font(.desktop(12.5))
+            .foregroundStyle(.white.opacity(0.6))
+            .fixedSize(horizontal: false, vertical: true)
+        }
+      }
       RemoteDesktopChoices(
         selection: $touchMode,
         choices: [
@@ -152,7 +164,7 @@ struct RemoteDesktopPanel: View {
     } label: {
       Group {
         if stream.isTakingOver {
-          ProgressView().loadingInk(.white)
+          ProgressView().loadingInk(Palette.onFill)
         } else if stream.controlledByAnotherDevice {
           Text("Take Over")
         } else {
@@ -160,10 +172,10 @@ struct RemoteDesktopPanel: View {
         }
       }
       .font(.desktop(14, .semibold))
-      .foregroundStyle(.white)
+      .foregroundStyle(Palette.onFill)
       .padding(.horizontal, 16)
       .frame(minWidth: 64, minHeight: 48)
-      .background(Palette.switchOn, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+      .background(Palette.control, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
     .buttonStyle(RemoteDesktopPressStyle())
     .disabled(stream.isTakingOver)
@@ -191,7 +203,7 @@ struct RemoteDesktopPanel: View {
   // MARK: - Tiles
 
   private struct Tile: Identifiable {
-    enum Kind { case disconnect, rotate, viewOnly, voice, display, node, fit }
+    enum Kind { case disconnect, rotate, viewOnly, privacy, voice, display, node, fit }
 
     let id: Kind
     let icon: ImageResource
@@ -213,6 +225,12 @@ struct RemoteDesktopPanel: View {
         id: .viewOnly, icon: .eye, name: Text("View only", tableName: "Yuyu"),
         isOn: stream.touchLocked || stream.mode == .view, works: !needsTakeOver
       ) { stream.setTouchLocked(!stream.touchLocked) })
+    if stream.privacy.visible {
+      tiles.append(
+        Tile(
+          id: .privacy, icon: .privacyScreen, name: Text("Privacy screen", tableName: "Yuyu"),
+          isOn: stream.privacy.selected, works: stream.privacy.enabled, action: stream.togglePrivacy))
+    }
     tiles.append(
       Tile(
         id: .voice, icon: .mic, name: Text("Voice input", tableName: "Yuyu"), works: stream.canControl, action: onVoice)
@@ -244,6 +262,8 @@ struct RemoteDesktopPanel: View {
               .buttonStyle(RemoteDesktopPressStyle())
               .disabled(!tile.works)
               .accessibilityAddTraits(tile.isOn ? .isSelected : [])
+              .accessibilityHint(
+                tile.id == .privacy && stream.privacy.removalRestricted ? privacyRestriction : Text(verbatim: ""))
           }
         }
       }
@@ -272,11 +292,11 @@ struct RemoteDesktopPanel: View {
         .lineLimit(2)
         .minimumScaleFactor(0.8)
     }
-    .foregroundStyle(warns ? Color(red: 1, green: 0.68, blue: 0.66) : .white)
+    .foregroundStyle(warns ? Color(red: 1, green: 0.68, blue: 0.66) : tile.isOn ? Palette.onFill : .white)
     .padding(.horizontal, 4)
     .frame(width: width, height: 80)
     .background(
-      warns ? Palette.dangerStrong.opacity(0.24) : tile.isOn ? Palette.switchOn : .white.opacity(0.09), in: shape
+      warns ? Palette.dangerStrong.opacity(0.24) : tile.isOn ? Palette.control : .white.opacity(0.09), in: shape
     )
     .contentShape(shape)
     .opacity(tile.works ? 1 : 0.38)

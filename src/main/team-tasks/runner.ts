@@ -9,6 +9,7 @@ import {
   generateUuidV4,
   toBase64,
   type AnswerTeamTaskConfirmationInput,
+  type MembershipScope,
   type PreviewTeamTaskRunInput,
   type StartTeamTaskRunInput,
   type StopTeamTaskInput,
@@ -59,6 +60,8 @@ interface Known {
   live: TaskRun | null
   /** The member was taken out, so it never begins if it has not yet. */
   left?: boolean
+  /** A lock or a stop receipt can be saved while the member deletes this copy. */
+  saving?: Promise<void>
 }
 
 /** What was shown, by the ID that starts it. */
@@ -135,12 +138,22 @@ export class TeamTaskRunner {
   }
 
   /** The runs of this computer, newest first. */
-  runs(): Promise<TeamTaskResult<TeamTaskRun[]>> {
+  runs(scope?: MembershipScope): Promise<TeamTaskResult<TeamTaskRun[]>> {
     return this.guarded(async () => {
-      await this.load()
-      const runs = [...this.known.values()].flatMap(({ live, stored }) =>
-        live ? [live.view] : stored.launched ? [shownRun(stored)] : [],
-      )
+      const dirs = this.options.teams.teamDirs(scope)
+      const read = await this.load(dirs)
+      // A partial list is useful in the task board, but not a basis for deleting copies.
+      if (scope && (!read || !dirs.length)) return fail('service')
+      const runs = [...this.known.values()].flatMap(({ live, stored, store }) => {
+        if (
+          scope &&
+          (!dirs.includes(store.teamDir) ||
+            stored.teamId !== scope.teamId ||
+            (scope.projectId !== null && stored.projectId !== scope.projectId))
+        )
+          return []
+        return live ? [live.view] : stored.launched ? [shownRun(stored)] : []
+      })
       return ok(runs.sort((a, b) => b.startedAt - a.startedAt))
     })
   }
@@ -178,14 +191,31 @@ export class TeamTaskRunner {
     })
   }
 
-  removeWorktree({ runId }: { runId: string }): Promise<TeamTaskResult> {
-    return this.guarded(async () => {
+  removeWorktree({
+    runId,
+    expectedDigest,
+  }: {
+    runId: string
+    expectedDigest?: string
+  }): Promise<TeamTaskResult<void | { recordPending: true }>> {
+    return this.guarded<void | { recordPending: true }>(async () => {
       const run = await this.find(runId)
       if (!run) return fail('not_found')
       if (run.live && !run.live.over) return fail('not_allowed', 'The run goes on')
-      await this.host.request('teamIsolation.cleanupWorktree', { runId, confirmed: true })
+      const result = await this.host.request('teamIsolation.cleanupWorktree', {
+        runId,
+        confirmed: true,
+        expectedDigest,
+      })
+      if (!result.removed) return fail(expectedDigest ? 'preview_outdated' : 'service')
       this.known.delete(runId)
-      await run.store.removeRun(runId)
+      await run.saving?.catch(() => {})
+      try {
+        await run.store.removeRun(runId)
+      } catch (error) {
+        this.options.log.warn('The worktree was removed but its run record remains', error)
+        return ok({ recordPending: true })
+      }
       return ok(undefined)
     })
   }
@@ -247,11 +277,20 @@ export class TeamTaskRunner {
       }
     }
   }
-  private async lock({ stored, store, live }: Known): Promise<void> {
+  private async lock(run: Known): Promise<void> {
+    const { stored, live } = run
     await live?.stop('member_revoked')
     await this.host.request('teamIsolation.lockWorktree', { runId: stored.attemptId })
     stored.locked = true
-    await store.writeRun(stored)
+    await this.saveRun(run, stored)
+  }
+
+  /** Drain writes already started before removing a record. Never recreate it afterwards. */
+  private saveRun(run: Known, stored: StoredRun): Promise<void> {
+    if (this.known.get(stored.attemptId) !== run) return Promise.resolve()
+    const previous = run.saving ?? Promise.resolve()
+    run.saving = previous.catch(() => {}).then(() => run.store.writeRun(stored))
+    return run.saving
   }
 
   /** Ends all runs before the app goes, and waits a moment for the server to hear of it. */
@@ -372,7 +411,8 @@ export class TeamTaskRunner {
       const { teamId, projectId } = ref
       const { resources, latest } = loads
       const run = new TaskRun({
-        ...{ stored, store, client, clock, host: this.host, leaseGen: answer.data.leaseGen },
+        ...{ stored, client, clock, host: this.host, leaseGen: answer.data.leaseGen },
+        store: { writeRun: (state) => this.saveRun(known, state) },
         loads: { resources: resources.map(({ entry }) => entry), latest },
         readContent: () => this.options.teams.runContent(teamId, projectId),
         ...{ changed: this.options.changed, gone: release },
@@ -451,9 +491,9 @@ export class TeamTaskRunner {
    * Reads what earlier runs of the app have left, once for each team, and says whether that was
    * all. A team's folder that could not be read is read again the next time.
    */
-  private async load(): Promise<boolean> {
+  private async load(dirs = this.options.teams.teamDirs()): Promise<boolean> {
     const read = await Promise.all(
-      this.options.teams.teamDirs().map((dir) => {
+      dirs.map((dir) => {
         let loading = this.folders.get(dir)
         if (!loading) {
           loading = this.loadFolder(new TaskStore(dir)).then(

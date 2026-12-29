@@ -44,6 +44,8 @@ import type {
   MemoryQueryMode,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { formatBotActionFailure } from '../state/BotActionFeedback';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botV2Strings, relativeTimeText } from '../theme/BotV2Strings';
@@ -66,7 +68,6 @@ import {
 import { TurnDots } from './TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
-import { pendingErrorMessage } from '../yuyu/YuyuPendingText';
 import { BackStep } from './BackStep';
 import { Scrim } from './Scrim';
 
@@ -238,7 +239,7 @@ export struct BotMemoryView {
       this.onWriteCapabilityChanged(canWriteMemoryLayer(this.botLayerStatus()));
       await this.loadBotEntries(false);
     } catch (error) {
-      this.loadError = (error as Error).message;
+      this.loadError = friendlyErrorWords(error, this.lang);
     } finally {
       this.loading = false;
     }
@@ -312,7 +313,7 @@ export struct BotMemoryView {
     this.searchTimerId = setTimeout((): void => {
       this.searchTimerId = -1;
       void this.loadBotEntries(false).catch((error: Error): void => {
-        this.loadError = error.message;
+        this.loadError = friendlyErrorWords(error, this.lang);
       });
     }, BOT_SEARCH_DEBOUNCE_MS);
   }
@@ -336,7 +337,7 @@ export struct BotMemoryView {
       );
       await this.reloadAll();
     } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      this.store.showToast(friendlyErrorWords(error, this.lang), '', undefined, 'alert');
     } finally {
       this.resettingProvider = false;
     }
@@ -412,7 +413,7 @@ export struct BotMemoryView {
       this.readingEntry = null;
       this.store.showToast(botV2Strings(this.lang).movedToGlobalToast, '', undefined, 'check-circle');
     } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      this.store.showToast(friendlyErrorWords(error, this.lang), '', undefined, 'alert');
     } finally {
       this.movingEntry = false;
     }
@@ -442,7 +443,7 @@ export struct BotMemoryView {
       this.entries = next;
       this.editorOpen = false;
     } catch (error) {
-      this.saveError = (error as Error).message;
+      this.saveError = friendlyErrorWords(error, this.lang);
     } finally {
       this.saving = false;
     }
@@ -481,7 +482,7 @@ export struct BotMemoryView {
         this.readingEntry = null;
       }
     } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      this.store.showToast(friendlyErrorWords(error, this.lang), '', undefined, 'alert');
     }
   }
 
@@ -530,7 +531,8 @@ export struct BotMemoryView {
       {
         groupKey: `prop:${prop.id}`,
         onError: (err: Error, timedOut: boolean): void => {
-          this.store.showToast(pendingErrorMessage(err, timedOut, this.lang), '', undefined, 'alert');
+          const msg = formatBotActionFailure('', timedOut ? 'timeout' : err, this.lang);
+          this.store.showToast(msg, '', undefined, 'alert');
         },
       },
     );
@@ -566,7 +568,7 @@ export struct BotMemoryView {
           Button(botV2Strings(this.lang).editAction, { type: ButtonType.Normal })
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.palette.onFill)
             .backgroundColor(this.palette.control)
             .borderRadius(12)
             .height('100%')
@@ -608,15 +610,15 @@ export struct BotMemoryView {
           .onClick((): void => { this.readingEntry = null; });
 
           Row({ space: 5 }) {
-            YuyuIcon({ icon: 'bot', iconSize: 12, tint: this.palette.control });
+            YuyuIcon({ icon: 'bot', iconSize: 12, tint: this.palette.ink2 });
             Text(this.bot.name)
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.control)
+              .fontColor(this.palette.ink2)
               .maxLines(1);
           }
           .padding({ left: 9, right: 9, top: 4, bottom: 4 })
-          .backgroundColor(this.palette.controlTint)
+          .backgroundColor(this.palette.subtle)
           .borderRadius(999);
 
           if (!this.canEditEntry(this.readingEntry)) {
@@ -1173,7 +1175,7 @@ export struct BotMemoryView {
               Row({ space: 8 }) {
                 TurnDots({
                   phase: 'chase',
-                  color: this.palette.control,
+                  color: this.palette.ink3,
                   dotGridSize: 16,
                   reduceMotion: this.store.reduceMotion,
                 });
@@ -1295,7 +1297,7 @@ export struct BotMemoryView {
                   .onClick((): void => {
                     if (!this.loadingMore) {
                       void this.loadBotEntries(true).catch((error: Error): void => {
-                        this.loadError = error.message;
+                        this.loadError = friendlyErrorWords(error, this.lang);
                       });
                     }
                   });

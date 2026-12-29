@@ -83,7 +83,9 @@ async function createDaemonHarness(options: {
     addresses: () => [{ host: '127.0.0.1', port: 4444 }],
     send: (codeId, state) => {
       if (state.state === 'waiting') pairingLink = state.link
-      if (state.state === 'confirm') pairing.answer(codeId, { add: true, name: 'Laptop' })
+      if (state.state === 'confirm') {
+        pairing.answer(codeId, { add: true, name: 'Laptop', attempt: state.attempt ?? '' })
+      }
     },
   })
 

@@ -11,6 +11,13 @@ nonisolated enum UsageFormat {
 
   static func count(_ value: Int) -> String { count(Double(value)) }
 
+  /// `count` for tokens: in the unit this device shows them in.
+  static func tokens(_ value: Double) -> String {
+    TokenUnitStore.shared.unit.text(GeometrySafety.finite(value)) { count($0) }
+  }
+
+  static func tokens(_ value: Int) -> String { tokens(Double(value)) }
+
   /// A count in full with the locale's grouping: "1,284".
   static func whole(_ value: Double) -> String {
     let safe = GeometrySafety.finite(value)
@@ -210,6 +217,11 @@ nonisolated enum UsageFormat {
   /// A figure to three digits at most, as the overview's large numbers read: "1.95M", "840K".
   static func figure(_ value: Double) -> String {
     GeometrySafety.finite(value).formatted(.number.notation(.compactName).precision(.significantDigits(1...3)))
+  }
+
+  /// `figure` for tokens: in the unit this device shows them in.
+  static func tokenFigure(_ value: Double) -> String {
+    TokenUnitStore.shared.unit.text(GeometrySafety.finite(value)) { figure($0) }
   }
 }
 

@@ -115,11 +115,11 @@ struct WorkflowPage: View {
 
   private func approval(_ entry: WorkflowEntry) -> some View {
     Section {
-      Banner(tone: .warn, icon: .shield) {
+      Banner(tone: .fox, icon: .shield) {
         VStack(alignment: .leading, spacing: 6) {
           Text(verbatim: approvalText(entry))
           if entry.approval == .changed, entry.approvedAt != nil || entry.changedAt != nil {
-            WorkflowChangedTimes(approvedAt: entry.approvedAt, changedAt: entry.changedAt)
+            WorkflowChangedTimes(approvedAt: entry.approvedAt, changedAt: entry.changedAt, clock: host.clock)
               .yuyuFont(.scaled(12.5, relativeTo: .caption))
               .opacity(0.85)
           }
@@ -316,7 +316,7 @@ struct WorkflowPage: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       .alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
-      if step.youReview || step.by == .you { Pill(Text("You approve"), tone: .fox) }
+      if step.youReview || step.by == .you { Pill(Text("You approve")) }
     }
     .contentShape(Rectangle())
     .accessibilityElement(children: .combine)
@@ -330,7 +330,9 @@ struct WorkflowPage: View {
       parts.append(ask.isEmpty ? String(localized: "You") : ask)
     } else if let pin = entry.pins[step.id] {
       parts.append(host.agentName(pin.agentId))
-      if let model = host.pickNames(pin).model { parts.append(model) }
+      if let model = pin.model {
+        parts.append(host.modelTitle(model, agentId: pin.agentId).words)
+      }
     } else if !step.reviewOf.isEmpty {
       let others = step.reviewOf.map { workflow.shownName($0) }.formatted(.list(type: .or))
       parts.append(String(localized: "Another agent than \(others)"))
@@ -365,7 +367,7 @@ struct WorkflowPage: View {
           let skill = kept?.skills.first { $0.name == name || $0.id == name }
           useRow(
             art: MarketTileArt.skillArt(skill?.name ?? name), name: MarketText.title(skill?.name ?? name),
-            state: skill == nil ? Text("Not installed").foregroundStyle(Palette.att) : Text("Ready"))
+            state: skill == nil ? Text("Not installed").foregroundStyle(Palette.warning) : Text("Ready"))
         }
       } header: {
         Text("Uses")
@@ -385,11 +387,11 @@ struct WorkflowPage: View {
   }
 
   private func serverState(_ server: MarketServer?) -> Text {
-    guard let server else { return Text("Not installed").foregroundStyle(Palette.att) }
+    guard let server else { return Text("Not installed").foregroundStyle(Palette.warning) }
     if !server.on { return Text("Off") }
     guard server.spec.oauthFlow != nil else { return Text("Ready") }
     if case .connected? = connections[server.id] { return Text("Ready") }
-    return Text("Not signed in").foregroundStyle(Palette.att)
+    return Text("Not signed in").foregroundStyle(Palette.warning)
   }
 
   private static func unique(_ names: [String]) -> [String] {
@@ -586,10 +588,11 @@ struct WorkflowPage: View {
 struct WorkflowChangedTimes: View {
   let approvedAt: Double?
   let changedAt: Double?
+  let clock: HostClock
   @State private var exact = false
 
   var body: some View {
-    if let text = Self.line(approvedAt: approvedAt, changedAt: changedAt, exact: exact) {
+    if let text = Self.line(approvedAt: approvedAt, changedAt: changedAt, clock: clock, exact: exact) {
       Button {
         exact.toggle()
       } label: {
@@ -598,17 +601,18 @@ struct WorkflowChangedTimes: View {
           .fixedSize(horizontal: false, vertical: true)
       }
       .buttonStyle(.plain)
-      .accessibilityLabel(Text(verbatim: Self.line(approvedAt: approvedAt, changedAt: changedAt, exact: true) ?? text))
+      .accessibilityLabel(
+        Text(verbatim: Self.line(approvedAt: approvedAt, changedAt: changedAt, clock: clock, exact: true) ?? text))
     }
   }
 
-  static func line(approvedAt: Double?, changedAt: Double?, exact: Bool = false) -> String? {
+  static func line(approvedAt: Double?, changedAt: Double?, clock: HostClock, exact: Bool = false) -> String? {
     var parts: [String] = []
     if let approvedAt {
-      parts.append(String(localized: "Approved \(format(approvedAt, exact: exact))"))
+      parts.append(String(localized: "Approved \(format(exact ? approvedAt : clock.local(approvedAt), exact: exact))"))
     }
     if let changedAt {
-      parts.append(String(localized: "Changed \(format(changedAt, exact: exact))"))
+      parts.append(String(localized: "Changed \(format(exact ? changedAt : clock.local(changedAt), exact: exact))"))
     }
     return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
   }
@@ -663,7 +667,7 @@ struct WorkflowFileSheet: View {
         if read, failure == nil, hasDiff || hasTimes { header }
         content
       }
-      .navigationTitle(Text(verbatim: title))
+      .yuyuNavigationTitle(Text(verbatim: title), ground: Color(.systemBackground))
       .navigationBarTitleDisplayMode(.inline)
       .toolbar {
         ToolbarItem(placement: .cancellationAction) { SheetCloseButton() }
@@ -689,7 +693,7 @@ struct WorkflowFileSheet: View {
       if hasTimes || hasCounts {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
           if hasTimes {
-            WorkflowChangedTimes(approvedAt: approvedAt, changedAt: changedAt)
+            WorkflowChangedTimes(approvedAt: approvedAt, changedAt: changedAt, clock: host.clock)
               .font(Typography.scaled(12.5, relativeTo: .caption))
               .foregroundStyle(Palette.ink3)
           }
@@ -713,7 +717,6 @@ struct WorkflowFileSheet: View {
         }
         .padding(.bottom, 24)
       }
-      .yuyuScrollEdgeHardTop()
     } else if let code {
       CodeView(code: code)
     } else if let failure {

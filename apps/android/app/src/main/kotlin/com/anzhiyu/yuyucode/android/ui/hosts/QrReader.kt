@@ -98,11 +98,11 @@ internal fun QrReader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = Color.White)
+            YuyuIconView(icon = YuyuIcon.Bolt, size = 16.dp, tint = if (isTorchOn) colors.onFill else Color.White)
             Text(
                 text = if (isTorchOn) YuyuStrings.t("Flashlight on") else YuyuStrings.t("Flashlight"),
                 style = YuyuType.buttonSmall,
-                color = Color.White,
+                color = if (isTorchOn) colors.onFill else Color.White,
             )
         }
     }

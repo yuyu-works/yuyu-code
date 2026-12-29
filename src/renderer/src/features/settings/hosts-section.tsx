@@ -6,7 +6,7 @@ import { isActionableManualSkipReason } from '@shared/fleet-updates'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS, type ThisComputerName } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -313,7 +313,7 @@ export function HostState({
   }
   return (
     <span className="k-end">
-      {state === 'connecting' && <TurnDots phase="working" className="size-3" />}
+      {state === 'connecting' && <WaitDots className="size-3" />}
       <Pill className={className}>{text}</Pill>
     </span>
   )
@@ -343,7 +343,7 @@ function HostUpdateLink({ hostId }: { hostId: string | null }) {
   return (
     <button
       type="button"
-      data-tone={hasAttention ? 'attention' : undefined}
+      data-tone={hasAttention ? 'warning' : undefined}
       className="k-host-update-link"
       onClick={(event) => {
         event.stopPropagation()

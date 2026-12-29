@@ -17,11 +17,15 @@ import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotSessionRef
 import com.anzhiyu.yuyucode.kit.model.BotStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
+import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.remote.ClosingReason
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ToolEntry
 
 class HomeNeedsYouAggregationTest {
 
@@ -540,5 +544,95 @@ class HomeNeedsYouAggregationTest {
             assertEquals(null, (row.kind as HomeNeedsYouItem.Kind.Session).bot)
             assertEquals(AppRoute.Session(SessionRef(hostB, "s-work-a")), row.destination)
         }
+    }
+
+    private fun permission(requestId: String, command: String = "npm test") = ThreadRequest.Permission(
+        tool = ToolEntry(id = "tool-$requestId", title = command),
+        permission = PendingPermission(requestId = requestId),
+    )
+
+    private fun passedOn(requestId: String, workSessionId: String = "s-work", workHostId: String? = null) =
+        ThreadRequest.BotWorkRequest(
+            BotWorkRequestEntry(
+                id = "card-$requestId",
+                workSessionId = workSessionId,
+                workHostId = workHostId,
+                permission = PendingPermission(requestId = requestId),
+            ),
+        )
+
+    /** Home with the Bot's chat `s-main` and its work `s-work`, on `workHost`, and what each waits for. */
+    private fun botAtWork(
+        waiting: Map<String, List<ThreadRequest>>,
+        workHost: String = "host-1",
+        answered: Set<String> = emptySet(),
+    ): List<HomeNeedsYouItem> {
+        val main = botMainSession("s-main", "bot-ops", "Ops Assistant", updatedAt = 9_000.0)
+        val work = botWorkSession("s-work", "bot-ops", "Ops Assistant", updatedAt = 9_000.0)
+        val bot = botView(id = "bot-ops", name = "Ops Assistant", mainSessionId = "s-main", defaultChatId = "chat-1")
+        return HomeNeedsYouAggregator.aggregate(
+            hosts = listOf(
+                // The computer with the work comes first, so the order they are read in does not matter.
+                HomeNeedsYouHostData("host-2", "Studio", sessions = if (workHost == "host-2") listOf(work) else emptyList()),
+                HomeNeedsYouHostData(
+                    "host-1",
+                    "Mac",
+                    sessions = if (workHost == "host-1") listOf(work, main) else listOf(main),
+                    bots = listOf(bot),
+                ),
+            ),
+            isAnsweredResolver = { _, id -> id in answered },
+            waitingResolver = { _, id -> waiting[id].orEmpty() },
+            requestSummary = { _, request -> (request as ThreadRequest.Permission).tool.title },
+        )
+    }
+
+    private val chat = AppRoute.BotChat(hostId = "host-1", botId = "bot-ops", chatId = "chat-1")
+
+    @Test
+    fun `a request of a Bot's work that its chat shows has one row, the chat's`() {
+        val one = botAtWork(mapOf("s-main" to listOf(passedOn("p1")), "s-work" to listOf(permission("p1"))))
+        assertEquals(listOf<AppRoute>(chat), one.map { it.destination })
+
+        val elsewhere = botAtWork(
+            mapOf("s-main" to listOf(passedOn("p1", workHostId = "host-2")), "s-work" to listOf(permission("p1"))),
+            workHost = "host-2",
+        )
+        assertEquals(listOf<AppRoute>(chat), elsewhere.map { it.destination })
+    }
+
+    @Test
+    fun `answering it in the chat does not bring the work back`() {
+        val result = botAtWork(
+            mapOf("s-main" to listOf(passedOn("p1")), "s-work" to listOf(permission("p1"))),
+            answered = setOf("s-main"),
+        )
+        assertTrue(result.isEmpty())
+    }
+
+    @Test
+    fun `a chat and a work that wait for different things both stay`() {
+        val different = listOf(
+            mapOf("s-main" to listOf(permission("p1")), "s-work" to listOf(permission("p1"))),
+            mapOf("s-main" to listOf(passedOn("p1")), "s-work" to listOf(permission("p2"))),
+            mapOf("s-main" to listOf(passedOn("p1", workSessionId = "s-other")), "s-work" to listOf(permission("p1"))),
+            mapOf("s-main" to listOf(passedOn("p1", workHostId = "host-2")), "s-work" to listOf(permission("p1"))),
+            mapOf("s-main" to listOf(passedOn("p1"))),
+        )
+        for (waiting in different) {
+            assertEquals(2, botAtWork(waiting).size, waiting.toString())
+        }
+    }
+
+    @Test
+    fun `a work that waits for more than its chat shows says what is left`() {
+        val result = botAtWork(
+            mapOf(
+                "s-main" to listOf(passedOn("p1")),
+                "s-work" to listOf(permission("p1", "npm test"), permission("p2", "npm publish")),
+            ),
+        )
+        assertEquals(2, result.size)
+        assertEquals("npm publish", result.single { it.destination != chat }.summary)
     }
 }

@@ -16,13 +16,22 @@
 // sync and runs it again, so a change belongs in these rules, not in the files.
 //
 //   node tools/yuyu/android-strings.mjs           # write them
-//   node tools/yuyu/android-strings.mjs --check   # exit 1 while one still says Kettu
+//   node tools/yuyu/android-strings.mjs --check   # also reject retired routine keys in Kotlin
 
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { WORKFLOW_TEXT } from './android-workflow-strings.mjs'
 import {
   brand,
   MAC_CONTROL,
@@ -30,6 +39,7 @@ import {
   MAC_SCREEN,
   MOBILE_ACCOUNT_TEXT,
   OLD_DEVICE_LIMIT_KEYS,
+  OLD_ROUTINE_LIMIT_KEYS,
 } from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
@@ -40,6 +50,10 @@ const STALE_DEVICE_KEYS = [
   ...OLD_DEVICE_LIMIT_KEYS,
   'Device limit reached (%@ of %@ devices used). Remove an unused device or upgrade your plan.',
   'Device limit reached for your Kettu account. Remove an unused device or upgrade your plan.',
+]
+const STALE_ROUTINE_KEYS = [
+  ...OLD_ROUTINE_LIMIT_KEYS,
+  'Anything else needs your approval. Runs stop at the time limit, excluding time waiting for you.',
 ]
 const COUNT_FORMS = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt'
 const RESOURCES = [
@@ -166,6 +180,11 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    [
+      'This removes all imported history on %@ for this agent and other instances sharing its logs, then reads the logs again. Entries missing from the logs cannot be recovered.',
+      '将清除 %@ 上这个智能体和共用这份日志的其他实例在所有日期的已导入记录，再重新读取日志。原始日志中已不存在的记录无法恢复。',
+    ],
+    ['The logs changed. Review them before re-importing.', '日志记录已变化，请核对后再重新导入。'],
     ['Set as main chat', '设为主对话'],
     ['Dispatched by %@', '%@ 派出去的'],
     ['Start a new chat with %@', '跟 %@ 开新对话'],
@@ -180,6 +199,25 @@ function brandTable(source) {
       '一个 Bot、一个项目在首页列几个，其余的收在最后一叠。等你处理的没列进来时，会多列一个。',
     ],
     ['Account limits', '账号额度'],
+    ['This account is unavailable. Choose another account.', '此账号不可用，请重新选择账号。'],
+    ['Viewing %@', '正在查看 %@'],
+    ['New session default', '新会话默认'],
+    ['Set as default for new sessions', '设为新会话默认'],
+    ['Remove from this computer…', '从这台电脑移除…'],
+    ['Remove %@ from %@?', '从 %2$@ 移除 %1$@？'],
+    [
+      'The account list changed. Check the account and confirm again.',
+      '账号列表已变化，请核对账号后重新确认。',
+    ],
+    ['Disable %@ on %@?', '在 %2$@ 上停用 %1$@？'],
+    [
+      'Running sessions will stop. Sign-in and settings stay.',
+      '运行中的会话将停止。保留登录状态和设置。',
+    ],
+    [
+      'Running sessions will stop. History, files and the program stay. This does not sign you out.',
+      '运行中的会话将停止。保留会话历史、文件和程序，不会退出登录。',
+    ],
     [ACCOUNT_SEARCH, '你 › 登录、资料与账号额度'],
     ['Loading server details…', '正在读取服务器资料…'],
     ['Could not load SSH server details.', '未能读取 SSH 服务器资料。'],
@@ -229,6 +267,11 @@ function brandTable(source) {
     ['Routines paused', '定时任务先停着'],
     ['Routines paused near a plan limit', '套餐额度快用完了，定时任务先停着'],
     ['Off (routine)', '关着'],
+    [
+      'A run stops at its time limit, including time spent waiting for approval.',
+      '每次运行到时限就会停止，等你批准的时间也算在内。',
+    ],
+    ['Waiting for you · Timer still running', '正在等你确认，等待时间计入时限'],
     ['Started "%@"', '「%@」开始跑了'],
     [
       'The %@ data connection opened, but the host blocked Remote Desktop. Other route results are unavailable.',
@@ -781,6 +824,7 @@ function brandTable(source) {
     ['Who can use it', '谁可以用'],
     ['You decide', '由你决定'],
     // Localized messages for structured client-side errors in yuyu-kit and RequestAnswers.
+    ['This request changed. Review it and confirm again.', '请求已变更，请重新核对并确认。'],
     ['%@ took too long to answer. Try again.', '%@ 响应超时，请重试。'],
     ['Request is too large to send.', '请求体过大，无法发送。'],
     ["Device name can't be empty.", '设备名称不能为空。'],
@@ -1026,6 +1070,12 @@ function brandTable(source) {
     ['Pointer (remote desktop)', '鼠标指针'],
     ['Hide keyboard (remote desktop)', '收起'],
     ['View only', '仅观看'],
+    ['Privacy screen', '隐私屏'],
+    ['Only the device in control can uncover the screen', '正在控制的那台设备才能撤掉隐私屏'],
+    [
+      'Couldn’t cover %@’s screen. People nearby can still see it.',
+      '没能盖住 %@ 的屏幕，旁边的人还看得到。',
+    ],
     ['Voice input', '语音输入'],
     ['Switch display', '换显示器'],
     ['Switch node', '切换节点'],
@@ -1205,6 +1255,70 @@ function brandTable(source) {
       '搜索 OpenCode 支持的服务商，然后添加 API key。key 由 OpenCode 保存在 %@ 上；鱼鱼 Code 仅用它向对应服务商查询用量。',
     ],
     ['Your own key and provider, in place of a sign-in.', '用你自己的 key 和服务商，代替登录。'],
+    ['Results', '结果'],
+    ['Open this run', '打开这次运行'],
+    ['By hand', '手动'],
+    ['Earlier runs', '更早的运行记录'],
+    ['Finished without leaving a message.', '已完成，没有留下内容。'],
+    ['Last ^[%lld run](inflect: true)', '最近 %lld 次'],
+    ['%lld succeeded', '成功 %lld'],
+    ['%lld skipped', '跳过 %lld'],
+    ['Skipped ^[%lld time](inflect: true), near the plan limit', '跳过 %lld 次，额度快用完了'],
+    [
+      'Skipped ^[%lld time](inflect: true), %@ of the plan limit used',
+      '跳过 %1$lld 次，套餐额度用了 %2$@',
+    ],
+    ['First run %@. Tap Run now to try it first.', '第一次在%@。点「现在跑」可以先试一次。'],
+    ['Hasn’t run yet', '还没跑过'],
+    ['<1 min', '不到 1 分钟'],
+    ['in <1 min', '不到 1 分钟后'],
+    ['Stop requested', '已请求停止运行'],
+    ['Failed to stop run', '停止运行失败'],
+    ['Couldn’t load artifacts', '没能读取产物'],
+    ['Increase interval', '增加间隔'],
+    ['Decrease interval', '缩短间隔'],
+    ['Select at least one day', '至少保留一天'],
+    ['This computer is offline. Changes can’t be saved.', '电脑离线，无法保存修改。'],
+    ['This routine changed. Review it and confirm again.', '任务已被修改，请重新确认'],
+    ['Failed to save routine', '保存修改失败'],
+    [
+      'Save “Edit and run commands” first to enable Full access.',
+      '请先保存「可以改项目并运行命令」，再确认完全访问。',
+    ],
+    ['Anything else needs your approval.', '除此之外的事，运行时都会先问你。'],
+    [
+      'Each project session uses the lower of this routine’s permissions and the Bot’s grant for that target. The Bot’s own workspace is limited to editing and running commands.',
+      '每个项目会话都按本任务的权限和 Bot 对该目标的授权中较低的一档运行。Bot 自己的工作目录最高只允许编辑并运行命令。',
+    ],
+    ['Full access was not saved.', '完全访问未保存。'],
+    ['Once on, runs %@', '打开以后，%@ 跑'],
+    ['Once, ran %@', '只一次，%@ 跑过了'],
+    ['%@ used, resumes %@', '额度用了 %1$@，%2$@ 恢复'],
+    ['%@ used, paused', '额度用了 %@，先停着'],
+    ['Who runs it', '由谁运行'],
+    ['What it can do', '允许做的事'],
+    ['What %@ can do', '%@ 能做的事'],
+    [
+      'Anything else needs your approval. The run stops at the time limit, including time spent waiting for approval.',
+      '除此之外的事，运行时都会先问你。到时限就停止，等你批准的时间也算在内。',
+    ],
+    ['Routine no longer exists', '该定时任务已不存在'],
+    ['Routine deleted', '已删除定时任务'],
+    ['Failed to delete routine', '删除失败'],
+    ['Run started', '已触发运行'],
+    ['Could not start run', '启动运行失败'],
+    ['%@ (copy)', '%@（副本）'],
+    ['The change wasn’t saved.', '修改未保存。'],
+    ['Current value on the computer', '电脑上的当前内容'],
+    ['Ask %@ to fix it', '让 %@ 修复'],
+    ['Failed ^[%lld time](inflect: true) in a row', '没跑成，连着 %lld 次了'],
+    ['Waiting %@', '等了 %@'],
+    ['Wants to open %@', '想打开 %@'],
+    ['^[%lld request](inflect: true) need your OK', '有 %lld 件事等你点头'],
+    [
+      'The routine “%@” failed. Find out why and fix it.\n\nPrompt\n%@\n\nFailure\n%@',
+      '定时任务“%1$@”没跑成。请找出原因并修复。\n\n它收到的提示词\n%2$@\n\n停止的原因\n%3$@',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
@@ -1213,6 +1327,7 @@ function brandTable(source) {
     }
   }
   for (const key of [
+    'Preview uses this phone’s time zone.',
     'If direct and P2P connections fail, two signed-in devices can send end-to-end encrypted video through a sponsored node marked for Remote Desktop. The node sees connection addresses, timing and traffic volume. It cannot see the video. Turn on “Official nodes only” to disable this.',
     'View only. On the Mac, allow Yuyu Code in System Settings → Privacy & Security → Accessibility to take over.',
     'Check Screen Recording and Accessibility permissions on the computer, then try again.',
@@ -1257,16 +1372,26 @@ function brandTable(source) {
     ],
     ['%lld more running', '%lld more running', '另有 %lld 个运行中'],
     ['%lld new (Home)', '%lld new', '%lld 个有新结果'],
+    ['Failed (routine)', 'Failed', '没跑成'],
+    ['%lld failed (routine)', '%lld failed', '没跑成 %lld'],
+    ['Next (routine)', 'Next', '下一次'],
+    ['On hold (routine)', 'On hold', '先停着'],
+    ['Once (routine)', 'Once', '只一次'],
+    ['Every %@ (routine)', 'Every %@', '每%@'],
+    ['Review (routine)', 'Review', '去处理'],
+    ['Asks: %@ (routine)', 'Asks: %@', '问你：%@'],
     ...MOBILE_ACCOUNT_TEXT,
     ...MAC_PERMISSION_TEXT,
     ...ANDROID_MAC_PERMISSION_TEXT,
+    ...WORKFLOW_TEXT,
   ]) {
     if (en !== key) english.set(key, ours(english.get(key), en))
     chinese.set(key, ours(chinese.get(key), zh))
   }
-  // Drop old pairing prompts and dormant Pro relay entitlement copy.
+  // Drop superseded prompts and dormant Pro relay entitlement copy.
   for (const key of [
     ...STALE_DEVICE_KEYS,
+    ...STALE_ROUTINE_KEYS,
     'Official Relay nodes require Official Relay access on your account. Community Sponsored Pool nodes below remain available.',
   ]) {
     if (chinese.delete(key)) changed++
@@ -1461,15 +1586,29 @@ export function brandStrings({ check = false } = {}) {
   return changed
 }
 
+// A removed key still renders its English text when a screen keeps using it.
+function routineKeyErrors() {
+  const dir = join(ANDROID, 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/routines')
+  return readdirSync(dir, { recursive: true }).flatMap((path) => {
+    if (!path.endsWith('.kt')) return []
+    const source = readFileSync(join(dir, path), 'utf8')
+    return STALE_ROUTINE_KEYS.filter((key) => source.includes(`"${key}"`)).map(
+      (key) => `${path}: retired routine time limit key ${JSON.stringify(key)}`,
+    )
+  })
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const check = process.argv.includes('--check')
   const changed = brandStrings({ check })
+  const errors = check ? routineKeyErrors() : []
   if (check && changed) {
     console.error(
-      `${changed} strings in the Android app still say Kettu: run node tools/yuyu/android-strings.mjs`,
+      `${changed} strings in the Android app are out of date: run node tools/yuyu/android-strings.mjs`,
     )
-    process.exit(1)
   }
+  if (errors.length) console.error(errors.join('\n'))
+  if (check && (changed || errors.length)) process.exit(1)
   console.log(
     check ? 'The Android app says Yuyu Code.' : `Branded ${changed} strings in the Android app.`,
   )

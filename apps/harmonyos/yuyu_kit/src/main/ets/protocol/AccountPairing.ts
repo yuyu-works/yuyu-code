@@ -10,7 +10,7 @@ import { NoiseHandshake } from '../crypto/Noise';
 import type { X25519KeyPair } from '../crypto/Primitives';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import { EncryptedChannel } from './Channel';
-import type { ChannelMessage } from './Channel';
+import type { ChannelCompression, ChannelMessage } from './Channel';
 import type { DiscoveryPairGroup, DiscoveryTranscript, GroupTranscriptInput } from './Discovery';
 import { DISCOVER_PROLOGUE, groupCodeOf, pairCode, pairCommit } from './Discovery';
 import { isOwnRelayDiscoveredHost } from './AccountDevices';
@@ -127,6 +127,7 @@ export class AccountPairing {
   private readonly connect: AccountPairingConnect;
   private readonly controller = new CancelController();
   private readonly onStep: (step: AccountPairingStep) => void;
+  private readonly compression?: ChannelCompression;
   private transport: FrameTransport | null = null;
   private channel: EncryptedChannel | null = null;
   private channelInflight: Promise<void> | null = null;
@@ -142,6 +143,7 @@ export class AccountPairing {
     connect: AccountPairingConnect,
     onStep: (step: AccountPairingStep) => void,
     group?: DiscoveryPairGroup,
+    compression?: ChannelCompression,
   ) {
     if (group !== undefined) {
       if (!group.hosts.includes(host.relayId) || isOwnRelayDiscoveredHost(host)) throw new Error('Invalid group');
@@ -152,6 +154,7 @@ export class AccountPairing {
     this.hello = hello;
     this.connect = connect;
     this.onStep = onStep;
+    this.compression = compression;
   }
 
   private step(step: AccountPairingStep): void {
@@ -221,7 +224,7 @@ export class AccountPairing {
           reader.deliver(message);
         },
         end: (error: Error): void => reader.end(error),
-      });
+      }, { compression: this.compression });
       this.channel = channel;
       // Raw frames go into the channel from here on; its messages queue for `next()`.
       void (async (): Promise<void> => {

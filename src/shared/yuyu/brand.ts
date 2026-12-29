@@ -78,6 +78,9 @@ export const DESKTOP_CLIENT_ID = 'yuyu-desktop'
 export const DAEMON_CLIENT_ID = 'yuyu-daemon'
 export const WEB_CLIENT_ID = 'yuyu-web'
 
+/** Public client ID of the Yuyu Code OAuth app for GitHub MCP device sign-in. */
+export const GITHUB_MCP_CLIENT_ID = 'Ov23liOzMpOSO578D4Ps'
+
 /** The website and its account API. */
 export const ACCOUNT_URL = 'https://code.anzhiyu.com'
 /** The main relay. */
@@ -133,3 +136,11 @@ export const SERVICE_DOMAINS: readonly string[] = [
  * only for the relays named after it, not for the rest of the domain (src/shared/yuyu/relays.ts).
  */
 export const SHARED_DOMAIN = 'anzhiyu.com'
+
+export const PRODUCT_NAME = 'Yuyu Code'
+export const PRODUCT_NAME_ZH = '鱼鱼 Code'
+
+/** Yuyu Code's name as text in `locale` writes it: 鱼鱼 Code in Chinese, Yuyu Code otherwise. */
+export function productName(locale = 'en'): string {
+  return locale.startsWith('zh') ? PRODUCT_NAME_ZH : PRODUCT_NAME
+}

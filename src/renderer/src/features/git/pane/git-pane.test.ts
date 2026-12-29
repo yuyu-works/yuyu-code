@@ -47,6 +47,7 @@ vi.mock('@renderer/features/shell/panel-button', () => ({
   PaneIcon: none,
 }))
 vi.mock('@renderer/lib/host', () => ({ errorMessage: String, host: async () => null }))
+vi.mock('@renderer/lib/workflow-host-save', () => ({ hostVersionOf: () => null }))
 vi.mock('@renderer/stores/git', async () => {
   const { create } = await import('zustand')
   git.store = create<GitState>(() => ({
@@ -58,6 +59,8 @@ vi.mock('@renderer/stores/git', async () => {
     selectedRepo: {},
     currentPr: {},
     deepScan: {},
+    failed: {},
+    running: {},
   }))
   return {
     useGitStore: git.store,
@@ -77,21 +80,60 @@ vi.mock('@renderer/stores/sessions', () => ({ useSessionsStore: () => undefined 
 vi.mock('@renderer/stores/view', () => ({ panelSession: () => null }))
 vi.mock('../pr-part', () => ({ PILL: '' }))
 vi.mock('../pr-text', () => ({ BADGE: {} }))
+vi.mock('@renderer/lib/platform', () => ({ platform: 'darwin' }))
+vi.mock('@renderer/lib/shortcuts', () => ({ isShortcutRecordingActive: () => false }))
+vi.mock('@renderer/stores/git-commit-action', () => ({ getCommitAction: () => 'commit' }))
+vi.mock('@renderer/stores/git-partial-selection', () => ({ prunePartialSelections: () => {} }))
+vi.mock('@renderer/stores/panel-owner', () => ({ usePanelProjectOwner: () => null }))
+vi.mock('@renderer/stores/settings', () => ({ useSettingsStore: () => undefined }))
 vi.mock('../use-git-data', () => ({
+  useBranches: () => ({ data: [] }),
+  useStashes: () => ({ data: [], refresh: () => {} }),
   useChanges: (path: string) => ({
     data: (git.store.getState().status[path] as { files: unknown[] } | undefined)?.files ?? null,
     error: null,
   }),
 }))
 vi.mock('./changes-page', () => ({ ChangesPage: none }))
-vi.mock('./commits-page', () => ({ CommitsPage: none }))
-vi.mock('./pr-page', () => ({ PullRequestPage: none }))
-vi.mock('./pane-ui', () => ({ Note: none }))
-vi.mock('./pane-top', () => ({ PaneTools: none, PaneTop: none, SyncStrip: none }))
+vi.mock('../hand-off', () => ({}))
+vi.mock('../history/history-controls', () => ({
+  HistoryScopePicker: none,
+  HistorySearchButton: none,
+}))
+vi.mock('../history/history-filter-field', () => ({ HistoryFilterField: none }))
+vi.mock('../history/history-filter-model', () => ({ branchGraphFilterKey: () => '' }))
+vi.mock('../history/history-page', () => ({ HistoryPage: none }))
+vi.mock('../history/history-scope', () => ({ useHistoryScope: () => ['all', none] }))
+vi.mock('../history/history-search', () => ({
+  useHistoryFilter: () => ({ filter: null, hasActiveFilter: false }),
+  useHistoryMatchStepper: () => ({ matchedOids: [] }),
+}))
+vi.mock('../history/history-sources', () => ({ HistorySourcesPopover: none }))
+vi.mock('../history/maximized-history', () => ({ MaximizedHistory: none }))
+vi.mock('../history/use-history-graph', () => ({
+  useHistoryGraph: () => ({ commits: [], loaded: true }),
+}))
+vi.mock('../open-change-diff', () => ({}))
+vi.mock('../parts/bar', () => ({ GitBar: none, GitNotice: none }))
+vi.mock('../parts/button', () => ({ GitIconButton: none }))
+vi.mock('./changes-view-prefs', () => ({ useChangesViewPrefs: () => ({}) }))
+vi.mock('./maximized-changes', () => ({ MaximizedChanges: none }))
+vi.mock('./maximized-pr', () => ({ MaximizedPullRequest: none }))
+vi.mock('./maximized-prefs', () => ({
+  DEFAULT_HISTORY_SORT: { column: 'time', direction: 'desc' },
+  useMaximizedGitPrefs: () => ({ visibleColumns: [] }),
+}))
+vi.mock('./maximized-toolbar', () => ({ MaximizedToolbar: none }))
+vi.mock('./open-pane', () => ({}))
+vi.mock('./pane-header', () => ({ PaneHeader: ({ more }: { more: ReactNode }) => more }))
+vi.mock('./pane-sync', () => ({ SyncButton: none, RefusedPush: none }))
+vi.mock('./pr-data', () => ({ prPageHasPrimaryAction: () => false }))
+vi.mock('./pr-page', () => ({ PullRequestPage: none, PrHeaderTools: none }))
 vi.mock('./repo-discovery', () => ({}))
-vi.mock('./stash-section', () => ({
-  StashSection: ({ status }: { status: { projectPath: string } }) =>
-    createElement('stash-row', { path: status.projectPath }),
+vi.mock('./session-changes', () => ({ useSessionTouchedPaths: () => null }))
+vi.mock('./changes-more-menu', () => ({
+  ChangesMoreItems: ({ status }: { status: { projectPath: string } }) =>
+    createElement('stash-menu', { path: status.projectPath }),
 }))
 vi.mock('./commit-box', () => ({
   CommitBox: ({ status }: { status: { projectPath: string } }) =>
@@ -162,6 +204,8 @@ let act: (change: () => void) => void
 const status = (projectPath: string, files: number) => ({
   projectPath,
   repo: { root: projectPath },
+  head: { branch: 'main', oid: null },
+  changes: { conflicted: 0 },
   files: Array.from({ length: files }, (_, i) => ({ path: `${i}.txt`, status: 'modified' })),
 })
 const setChanges = (path: string, files: number) =>
@@ -202,30 +246,30 @@ afterEach(() => {
   act(() => root.unmount())
 })
 
-it('keeps one Stash row on Changes, and none on the other pages', () => {
+it('keeps one Stash menu on Changes, and none on the other pages', () => {
   render('/one')
   for (let i = 0; i < 3; i++) {
     openTab('changes')
-    expect(page.paths('stash-row')).toEqual(['/one'])
+    expect(page.paths('stash-menu')).toEqual(['/one'])
     expect(page.paths('commit-box')).toEqual(['/one'])
-    openTab('commits')
-    expect(page.paths('stash-row')).toEqual([])
+    openTab('history')
+    expect(page.paths('stash-menu')).toEqual([])
     expect(page.paths('commit-box')).toEqual([])
   }
 })
 
-it('keeps one Stash row while the changes come and go', () => {
+it('keeps one Stash menu while the changes come and go', () => {
   render('/one')
   for (const files of [0, 1, 0, 2]) {
     setChanges('/one', files)
-    expect(page.paths('stash-row')).toEqual(['/one'])
+    expect(page.paths('stash-menu')).toEqual(['/one'])
     expect(page.paths('commit-box')).toEqual(files > 0 ? ['/one'] : [])
   }
 })
 
-it('leaves no Stash row of the project before', () => {
+it('leaves no Stash menu of the project before', () => {
   render('/one')
   render('/two')
-  expect(page.paths('stash-row')).toEqual(['/two'])
+  expect(page.paths('stash-menu')).toEqual(['/two'])
   expect(page.paths('commit-box')).toEqual(['/two'])
 })

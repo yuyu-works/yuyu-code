@@ -95,6 +95,21 @@ class PickedEffortTest {
     }
 
     @Test
+    fun `a relay's Claude model has the levels its name stands for`() {
+        val all = listOf("low", "medium", "high", "xhigh", "max")
+        val usual = listOf("low", "medium", "high", "max")
+        fun levels(id: String, listed: List<String>? = null) =
+            AgentProviderRouting.effortLevels("claude-code", ProviderModel(id = id, reasoningLevels = listed, enabled = true))
+
+        listOf("claude-opus-5-6", "anthropic/claude-sonnet-5.6", "claude-haiku-5-5", "claude-fable-5-2", "claude-opus-4-7")
+            .forEach { assertEquals(all, levels(it), it) }
+        listOf("claude-opus-4-6", "claude-haiku-4-5-20251001", "claude-sonnet-4-20250514", "claude-3-5-sonnet-20241022", "sol")
+            .forEach { assertEquals(usual, levels(it), it) }
+        // What the provider lists goes first.
+        assertEquals(listOf("low", "high"), levels("claude-opus-5-6", listOf("low", "high")))
+    }
+
+    @Test
     fun `on a provider the agent's own models keep the user's names`() {
         fun named(name: String) = ConfigOption(
             id = "model",

@@ -1,6 +1,6 @@
 
 import { LengthMetricsUnit } from '@kit.ArkUI';
-import { HOME_TREE_ROWS_SHOWN, homeNodeTitle, homeNodeUnseen } from '@yuyu/kit';
+import { HOME_TREE_ROWS_SHOWN, effectiveSessionPinScope, homeNodeTitle, homeNodeUnseen } from '@yuyu/kit';
 import type { HomeNode, HomeProjectRowModel, SessionSummary, TaskStepSummary } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import type { SwarmSidebarMember } from '../state/SwarmProtocol';
@@ -8,10 +8,11 @@ import type { ThemePalette } from '../theme/Palette';
 import { projectStrings } from '../theme/ProjectStrings';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
-import { agentMarkMedia } from './AgentMark';
+import { AgentMark } from './AgentMark';
 import { HostIcon } from './HostIcon';
 import { YuyuIcon } from './YuyuIcon';
 import { ProjectIconMark } from './ProjectIconMark';
+import { SubagentCountBadge } from './SubagentRows';
 import { SwarmSidebarMemberRows } from './SwarmMarks';
 import { BackgroundWait } from './BackgroundWait';
 import { TaskRing } from './TaskRing';
@@ -439,12 +440,6 @@ export struct HomeTreeSessionRow {
     return formatTreeSessionRelative(this.node.updatedAt, now, this.strings);
   }
 
-  private sessionAgentInitial(): string {
-    const s = this.node.session;
-    const raw = s !== undefined ? (s.agentName.length > 0 ? s.agentName : s.agentId) : '?';
-    return raw.length > 0 ? raw.substring(0, 1).toUpperCase() : '?';
-  }
-
   private isTaskNode(): boolean {
     return this.node.kind === 'task' && this.node.task !== undefined;
   }
@@ -457,12 +452,6 @@ export struct HomeTreeSessionRow {
   private taskEnded(): boolean {
     const t = this.node.task;
     return t !== undefined && (t.status === 'dropped' || t.status === 'cancelled');
-  }
-
-  private sessionAgentMedia(): Resource | null {
-    const s = this.node.session;
-    if (s === undefined) return null;
-    return agentMarkMedia(s.agentId, this.isDark);
   }
 
   private hasPlanProgress(): boolean {
@@ -493,9 +482,8 @@ export struct HomeTreeSessionRow {
   private SessionContextMenu() {
     Menu() {
       MenuItem({
-        content: this.node.pinnedAt !== undefined
-          ? this.strings.homeSessionUnpin
-          : this.strings.homeSessionPin,
+        content: this.strings.homeSessionPin,
+        labelInfo: '›',
       })
         .contentFontColor(this.palette.ink)
         .onClick((): void => this.onTogglePin());
@@ -530,28 +518,22 @@ export struct HomeTreeSessionRow {
             strokeWidth: 2.2,
             okColor: this.palette.ok,
             foxColor: this.palette.fox,
-            amberColor: this.palette.limitWarn,
+            waitsColor: this.palette.attDot,
             dangerColor: this.palette.dangerStrong,
             trackColor: this.palette.ringTrack,
             offColor: this.palette.lineSubtle,
             reduceMotion: !this.hostOnline || this.store.reduceMotion,
           });
-        } else if (this.sessionAgentMedia() !== null) {
-          Image(this.sessionAgentMedia() as Resource)
-            .width(18)
-            .height(18)
-            .objectFit(ImageFit.Contain);
-        } else {
-          Stack({ alignContent: Alignment.Center }) {
-            Text(this.sessionAgentInitial())
-              .fontSize(10.5)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.palette.ink2);
-          }
-          .width(18)
-          .height(18)
-          .borderRadius(9)
-          .backgroundColor(this.palette.subtle);
+        } else if (this.node.session !== undefined) {
+          AgentMark({
+            agentId: this.node.session.agentId,
+            agentName: this.node.session.agentName,
+            isDark: this.isDark,
+            ink: this.palette.ink,
+            markSize: 18,
+            accountColor: this.store.agentDotColor(this.node.session.hostId, this.node.session.agentId),
+            dotRingColor: this.isSelectedSession() ? this.palette.selected : this.palette.app,
+          });
         }
       }
       .width(20)
@@ -567,7 +549,7 @@ export struct HomeTreeSessionRow {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .flexShrink(1);
 
-        if (this.node.pinnedAt !== undefined) {
+        if (effectiveSessionPinScope(this.node.pinnedAt, this.node.pinScope) === 'project') {
           YuyuIcon({ icon: 'pin', iconSize: 11, tint: this.palette.faint })
             .flexShrink(0);
         }
@@ -576,6 +558,15 @@ export struct HomeTreeSessionRow {
       .alignItems(VerticalAlign.Center);
 
       Row({ space: 6 }) {
+        if (this.node.session !== undefined) {
+          SubagentCountBadge({
+            store: this.store,
+            sessionId: this.node.session.id,
+            palette: this.palette,
+            strings: this.strings,
+            compact: true,
+          });
+        }
         if (this.node.children.length > 0) {
           Row({ space: 2.5 }) {
             YuyuIcon({ icon: 'subsession', iconSize: 11, tint: this.palette.faint });

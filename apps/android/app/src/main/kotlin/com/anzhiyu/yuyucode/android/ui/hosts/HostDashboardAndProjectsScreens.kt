@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -62,8 +63,9 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostManagePage
 import com.anzhiyu.yuyucode.android.app.HostModel
-import com.anzhiyu.yuyucode.android.app.HostUpdateBadge
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.app.shouldApplyDeferredNavigation
+import java.util.concurrent.atomic.AtomicBoolean
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
 import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.RelayDisplay
@@ -90,11 +92,21 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.sheetProtectedBody
+import com.anzhiyu.yuyucode.android.ui.common.PinActionRunner
+import com.anzhiyu.yuyucode.android.ui.common.PinPlacesBottomSheet
+import com.anzhiyu.yuyucode.android.ui.common.PinSheetRequest
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconMark
 import com.anzhiyu.yuyucode.android.ui.common.ProjectIconPickerSheet
+import com.anzhiyu.yuyucode.android.ui.common.showsComputerPinPlace
+import com.anzhiyu.yuyucode.kit.model.PinMenuSpec
+import com.anzhiyu.yuyucode.kit.model.PinPlaceOption
+import com.anzhiyu.yuyucode.kit.model.PinTargetKind
+import com.anzhiyu.yuyucode.kit.model.buildPinMenuSpec
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.RemoteDesktopHostNavEntry
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.rememberRemoteDesktopStatus
 import com.anzhiyu.yuyucode.android.ui.remotedesktop.remoteDesktopPathText
@@ -438,7 +450,7 @@ fun HostDashboardScreen(
                         title = YuyuStrings.tf("%@ is restarting to install an update.", hostUi.name),
                         text = YuyuStrings.t("This device will reconnect automatically once it finishes."),
                         icon = YuyuIcon.Refresh,
-                        tone = "info",
+                        tone = "neutral",
                         actionLabel = YuyuStrings.t("Details"),
                         onAction = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Updates)) },
                         modifier = Modifier.padding(horizontal = 16.dp),
@@ -486,7 +498,7 @@ fun HostDashboardScreen(
                         HostBanner(
                             text = YuyuStrings.t("Waiting to restart"),
                             icon = YuyuIcon.Clock,
-                            tone = "info",
+                            tone = "neutral",
                             actionLabel = YuyuStrings.t("Details"),
                             onAction = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Updates)) },
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -499,7 +511,7 @@ fun HostDashboardScreen(
                         HostBanner(
                             text = YuyuStrings.tf("Downloading %@ (%lld%%)", target, pct),
                             icon = YuyuIcon.Download,
-                            tone = "info",
+                            tone = "neutral",
                             actionLabel = YuyuStrings.t("Details"),
                             onAction = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Updates)) },
                             modifier = Modifier.padding(horizontal = 16.dp),
@@ -1033,8 +1045,8 @@ fun HostDashboardScreen(
                         title = YuyuStrings.t("Updates"),
                         icon = YuyuIcon.Download,
                         tagText = updateBadge?.label,
-                        tagColor = if (updateBadge?.tone == HostUpdateBadge.Tone.Fox) colors.att else colors.primaryInk,
-                        tagBg = if (updateBadge?.tone == HostUpdateBadge.Tone.Fox) colors.attTint else colors.primaryBg,
+                        tagColor = updateBadgeColors(updateBadge?.tone).first,
+                        tagBg = updateBadgeColors(updateBadge?.tone).second,
                         enabled = online || hostUi.isRestartingForUpdate,
                         onClick = { onNavigate(AppRoute.HostManage(host.id, HostManagePage.Updates)) },
                     )
@@ -1365,7 +1377,7 @@ fun HostLoadScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             if (hostUi.linkVisual == HostLinkVisual.Online) {
-                                DotMatrix(size = 22.dp, color = colors.control)
+                                DotMatrix(size = 22.dp, color = colors.ink3)
                                 Text(
                                     text = YuyuStrings.t("Waiting for live metrics…"),
                                     style = YuyuType.facts,
@@ -1383,7 +1395,7 @@ fun HostLoadScreen(
                     }
                 }
             } else {
-                // 实时双折线图卡片（CPU 蓝线 + Memory 橙/压力色线）
+                // 实时双折线图卡片（CPU 蓝线 + Memory 紫/压力色线）
                 item {
                     val now = System.currentTimeMillis()
                     val filtered = remember(live?.readings, window) {
@@ -1392,7 +1404,7 @@ fun HostLoadScreen(
                     val memLineColor = when (load.memory.level) {
                         LoadLevel.CRITICAL -> colors.dangerStrong
                         LoadLevel.WARN -> colors.limitWarn
-                        LoadLevel.OK -> colors.fox
+                        LoadLevel.OK -> colors.violet
                     }
 
                     val powerSpec = buildHostPowerDisplaySpec(load.power)
@@ -1462,19 +1474,15 @@ fun HostLoadScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            YuyuIconView(icon = YuyuIcon.Cpu, size = 18.dp, tint = colors.control)
+                            YuyuIconView(icon = YuyuIcon.Cpu, size = 18.dp, tint = colors.ink2)
                             Text(text = "CPU", style = YuyuType.rowTitle, color = colors.ink, modifier = Modifier.weight(1f))
                             if (load.container) {
-                                YuyuTag(
-                                    text = YuyuStrings.t("Container quota"),
-                                    color = colors.primaryInk,
-                                    background = colors.primaryBg,
-                                )
+                                YuyuTag(text = YuyuStrings.t("Container quota"))
                             }
                             Text(
                                 text = "${load.cpu.percent.roundToInt()}%",
                                 style = YuyuType.navTitle,
-                                color = colors.control,
+                                color = colors.ink,
                             )
                         }
                         Spacer(Modifier.height(6.dp))
@@ -1599,7 +1607,7 @@ fun HostLoadScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                YuyuIconView(icon = YuyuIcon.Network, size = 18.dp, tint = colors.control)
+                                YuyuIconView(icon = YuyuIcon.Network, size = 18.dp, tint = colors.ink2)
                                 Text(
                                     text = YuyuStrings.t("Network"),
                                     style = YuyuType.rowTitle,
@@ -2022,6 +2030,7 @@ private fun AddProjectPathBrowserSheet(
     Column(
         modifier = Modifier
             .fillMaxWidth()
+            .imePadding()
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -2095,12 +2104,13 @@ private fun AddProjectPathBrowserSheet(
         YuyuCard(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(230.dp),
+                .height(230.dp)
+                .sheetProtectedBody(),
             padding = PaddingValues(0.dp),
         ) {
             if (loading && folders.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    DotMatrix(size = 20.dp, color = colors.control)
+                    DotMatrix(size = 20.dp, color = colors.ink3)
                 }
             } else if (folders.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2190,6 +2200,10 @@ fun ProjectDetailScreen(
     val hostUi by host.state.collectAsState()
     val colors = Palette.colors
     val scope = rememberCoroutineScope()
+    val screenActive = remember { AtomicBoolean(true) }
+    DisposableEffect(Unit) {
+        onDispose { screenActive.set(false) }
+    }
     val online = hostUi.linkVisual == HostLinkVisual.Online
 
     val project = remember(hostUi.projects, projectPath) {
@@ -2520,7 +2534,13 @@ fun ProjectDetailScreen(
                         }
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = wtWaitForSetup,
+                                    enabled = online && !wtSaving,
+                                    onCheckedChange = { wtWaitForSetup = it },
+                                ),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
@@ -2540,6 +2560,7 @@ fun ProjectDetailScreen(
                                 checked = wtWaitForSetup,
                                 onCheckedChange = { wtWaitForSetup = it },
                                 enabled = online && !wtSaving,
+                                decorative = true,
                             )
                         }
 
@@ -2622,15 +2643,18 @@ fun ProjectDetailScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
+                        val originPlace = app.currentNavigationPlace()
                         confirmRemoveProject = false
-                        scope.launch {
-                            runCatching {
-                                host.client.removeProject(projectPath)
-                                host.refreshAll()
-                                onBack()
-                            }.onFailure {
-                                app.showToast(it.message ?: YuyuStrings.t("Could not remove project"))
-                            }
+                        app.launchPersistentAction {
+                            host.removeProject(projectPath)
+                                .onSuccess {
+                                    if (shouldApplyDeferredNavigation(originPlace, app.currentNavigationPlace(), screenActive.get())) {
+                                        onBack()
+                                    }
+                                }
+                                .onFailure {
+                                    app.showToast(it.message ?: YuyuStrings.t("Could not remove project"))
+                                }
                         }
                     },
                 ) {
@@ -2681,6 +2705,7 @@ fun HostSessionsScreen(
     val _recomposeGuard = langVersion
     val hostUi by host.state.collectAsState()
     val colors = Palette.colors
+    var pinSheetRequest by remember { mutableStateOf<PinSheetRequest?>(null) }
 
     var currentFilter by remember(filter) {
         mutableStateOf(
@@ -2762,6 +2787,7 @@ fun HostSessionsScreen(
                     } else {
                         hostUi.projects.firstOrNull { it.path == session.projectPath }
                     }
+                    val canPin = session.parentId == null && !session.isBotWork && !session.isBotMain
                     YuyuCard(
                         modifier = Modifier.fillMaxWidth(),
                         padding = PaddingValues(0.dp),
@@ -2771,13 +2797,66 @@ fun HostSessionsScreen(
                             projectName = matchedProject?.name,
                             projectIcon = matchedProject?.icon,
                             onClick = { onNavigate(AppRoute.Session(SessionRef(host.id, session.id))) },
-                            onTogglePin = { host.togglePinSession(session.id, !session.isPinned) },
+                            onTogglePin = if (canPin) {
+                                {
+                                    val showComputerPlace = app.state.value.showsComputerPinPlace()
+                                    val spec = buildPinMenuSpec(
+                                        kind = if (session.scratch) PinTargetKind.SCRATCH_SESSION else PinTargetKind.SESSION,
+                                        isPinned = session.isPinned,
+                                        rawScope = session.pinScope,
+                                        showComputerPlace = showComputerPlace,
+                                        hostSupportsSidebarPins = hostUi.supportsSidebarPins,
+                                    )
+                                    val placesSpec = when (spec) {
+                                        is PinMenuSpec.Places -> spec
+                                        is PinMenuSpec.PlainToggle -> PinMenuSpec.Places(
+                                            options = listOf(PinPlaceOption(spec.targetPlace, selected = spec.isPinned, enabled = true)),
+                                            showUnpin = spec.isPinned,
+                                            currentPlace = if (spec.isPinned) spec.targetPlace else null,
+                                        )
+                                    }
+                                    pinSheetRequest = PinSheetRequest(
+                                        title = session.title?.takeIf { it.isNotBlank() } ?: YuyuStrings.t("Untitled session"),
+                                        hostName = hostUi.name,
+                                        spec = placesSpec,
+                                        onPickPlace = { place ->
+                                            PinActionRunner.pinSession(
+                                                app = app,
+                                                host = host,
+                                                sessionId = session.id,
+                                                place = place,
+                                                showComputerPlace = showComputerPlace,
+                                                alwaysShowToast = true,
+                                            )
+                                        },
+                                        onUnpin = {
+                                            PinActionRunner.pinSession(
+                                                app = app,
+                                                host = host,
+                                                sessionId = session.id,
+                                                place = null,
+                                                showComputerPlace = showComputerPlace,
+                                                alwaysShowToast = true,
+                                            )
+                                        },
+                                    )
+                                }
+                            } else {
+                                null
+                            },
                             onArchive = { host.archiveSession(session.id) },
                         )
                     }
                 }
             }
         }
+    }
+
+    pinSheetRequest?.let { request ->
+        PinPlacesBottomSheet(
+            request = request,
+            onDismiss = { pinSheetRequest = null },
+        )
     }
 }
 
@@ -2866,9 +2945,9 @@ private fun HostSessionRow(
                 contentAlignment = Alignment.Center,
             ) {
                 YuyuIconView(
-                    icon = if (session.isPinned) YuyuIcon.Unpin else YuyuIcon.Pin,
+                    icon = YuyuIcon.Pin,
                     size = 15.dp,
-                    tint = colors.ink3,
+                    tint = if (session.isPinned) colors.control else colors.ink3,
                 )
             }
         }

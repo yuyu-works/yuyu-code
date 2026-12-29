@@ -276,6 +276,48 @@ describe('shown part gates on approval cards', () => {
     )
     await expect(asked.answer).resolves.toMatchObject({ decision: 'allow_once' })
 
+    const ask = makeAsk()
+    const long = 'a'.repeat(501)
+    const request = (text: string) =>
+      sessions.botTargetAccessAsked(
+        sessionId,
+        {
+          ...ask,
+          reason: long.slice(0, 500),
+          handoff: { ...ask.handoff, text, textLength: long.length },
+        },
+        60_000,
+      )!
+    const allow = (id: string, full: boolean) =>
+      sessions.answerBotTargetAccess(
+        sessionId,
+        id,
+        'allow_once',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        full ? ['handoff', 'handoffFullText'] : ['handoff'],
+      )
+    for (const full of [false, true]) {
+      const whole = request(long)
+      allow(whole.entryId, full)
+      await expect(whole.answer).resolves.toMatchObject({
+        decision: 'allow_once',
+        projectPaths: [],
+      })
+      for (const text of ['', long.slice(0, 500)]) {
+        const partial = request(text)
+        expect(() => allow(partial.entryId, full)).toThrowError(
+          expect.objectContaining({ code: 'restricted' }),
+        )
+        sessions.answerBotTargetAccess(sessionId, partial.entryId, 'decline')
+        await expect(partial.answer).resolves.toEqual({ decision: 'decline' })
+      }
+    }
+
     const declineAsked = sessions.botTargetAccessAsked(sessionId, makeAsk(), 60_000)!
     sessions.answerBotTargetAccess(sessionId, declineAsked.entryId, 'decline')
     await expect(declineAsked.answer).resolves.toEqual({ decision: 'decline' })

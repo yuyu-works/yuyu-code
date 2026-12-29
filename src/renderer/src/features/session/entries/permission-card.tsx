@@ -1,3 +1,4 @@
+import { templateText } from '@shared/template-text'
 import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
@@ -19,8 +20,10 @@ import { isFullAccessMode } from '@shared/agents'
 import {
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
+  KETTU_ALLOW_READ_ONLY_OPTION_ID,
   resolveSessionAlwaysAllowAction,
 } from '@shared/permission-modes'
+import { routineApprovalContext } from '@shared/routine-hold'
 import {
   askedAccessOf,
   previewsCommand,
@@ -42,8 +45,10 @@ import {
 } from '@renderer/components/affect/permission-request'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { basename, relativePath } from '@renderer/lib/format'
+import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
   choiceWords,
@@ -68,8 +73,10 @@ import { StepCard } from './tool-call'
 import { KIND_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
 import { RequestFoldsContext, useCardRequestFolds, useRegisterRequestFold } from './request-folds'
 import {
+  clippedApprovalDetails,
   hasMarkedHidden,
   hasMarkedHiddenLines,
+  isHostClippedText,
   isHostTruncatedInput,
   markHiddenLines,
 } from './approval-text'
@@ -296,7 +303,7 @@ function previewOf(
 export function PermissionEntry({
   ref,
   sessionId,
-  entry,
+  entry: source,
   projectPath,
   agentName,
   media,
@@ -320,18 +327,28 @@ export function PermissionEntry({
   respondSessionId?: string
   configSessionId?: string
 }) {
-  const { t } = useTranslation(['session', 'routines'])
+  const { t } = useTranslation(['session', 'routines', 'common', 'yuyu'])
+  const [review, setReview] = useState<{
+    source: ToolEntry
+    sessionId: string
+    full?: ToolEntry
+    error?: string
+  } | null>(null)
+  const currentReview = review?.source === source && review.sessionId === sessionId ? review : null
+  const entry = currentReview?.full ?? source
   const sessionAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
   const sessionHostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
   const agentId = agentIdOverride !== undefined ? agentIdOverride : sessionAgentId
   const hostId = hostIdOverride !== undefined ? hostIdOverride : sessionHostId
   const routine = useSessionsStore((s) => s.byId[sessionId]?.routine ?? null)
-  const level = useRoutinesStore((s) =>
-    routine ? (s.byId[routine.routineId]?.scope.level ?? null) : null,
-  )
   const targetSessionId = respondSessionId ?? sessionId
   const configTargetSessionId = configSessionId ?? targetSessionId
   const sessionView = useThreadsStore((s) => s.replicas[configTargetSessionId]?.state?.session)
+  const routineContext = useRoutinesStore((s) =>
+    routine && entry.permission
+      ? routineApprovalContext(s.byId[routine.routineId], sessionView, entry.permission)
+      : null,
+  )
   const isScratch = useSessionsStore((s) => Boolean(s.byId[configTargetSessionId]?.scratch))
   const optionNames = useOptionNames()
   const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
@@ -354,7 +371,11 @@ export function PermissionEntry({
   // A request stored before the host marked it keeps the old rule: every command and deletion.
   const risky = permission?.risky ?? (entry.toolKind === 'execute' || entry.toolKind === 'delete')
   const risk = permission?.risk ?? (risky ? 'risky' : 'safe')
-  const answers = useMemo(() => answersOf(permission?.options ?? []), [permission])
+  const detailsClipped = Boolean(permission && clippedApprovalDetails(entry))
+  const answers = useMemo(() => {
+    const options = permission?.options ?? []
+    return answersOf(detailsClipped ? options.filter((option) => !isAllow(option)) : options)
+  }, [permission, detailsClipped])
   const label = toolLabel(entry, projectPath)
   const command = label.kind === 'command' && isRealCommandInput(entry) ? label.target : null
   const displayKind =
@@ -395,7 +416,7 @@ export function PermissionEntry({
     () => (permission ? approvalInputOf(entry) : undefined),
     [entry, permission],
   )
-  const inputTruncated = isHostTruncatedInput(approvalInput)
+  const inputTruncated = isHostTruncatedInput(approvalInput) || detailsClipped
   const disallowAlways = risk === 'destructive' || inputTruncated
 
   const sessionAllowTarget = useMemo(() => {
@@ -465,6 +486,8 @@ export function PermissionEntry({
   const allowWords = (s: PermissionScope): string => {
     const option = answers.allows[s]
     if (!option) return t('permission.card.allowOnce')
+    if (option.kind === 'allow_always' && option.id === KETTU_ALLOW_READ_ONLY_OPTION_ID)
+      return optionName(option)
     if (isSessionAllowOption(option)) return sessionAllowLabel
     if (isBotMcpAllowOption(option)) return t('permission.card.allowBotMcp')
     const alike = answers.scopes.filter((x) => answers.allows[x]?.kind === option.kind).length
@@ -535,6 +558,12 @@ export function PermissionEntry({
       return {
         headline: t('permission.answer.withdrawn'),
         note: t('permission.card.note.withdrawn', { agent: agentName }),
+      }
+    }
+    if (result.kind === 'allow_always' && result.optionId === KETTU_ALLOW_READ_ONLY_OPTION_ID) {
+      return {
+        headline: templateText({ key: 'permission.allowReadOnly' }, currentLocale())!,
+        note: templateText({ key: 'permission.allowReadOnlyDescription' }, currentLocale())!,
       }
     }
     const isSessionAllow =
@@ -631,10 +660,67 @@ export function PermissionEntry({
       )
     }
     if (inputTruncated) more.push(<TruncatedInputNotice key="truncated" />)
+    if (detailsClipped) {
+      const loading =
+        currentReview !== null && currentReview.error === undefined && !currentReview.full
+      const loadDetails = async () => {
+        setReview({ source, sessionId })
+        try {
+          const full = await host('sessions.entry', { sessionId, entryId: source.id })
+          if (
+            full.kind !== 'tool' ||
+            full.id !== source.id ||
+            full.permission?.requestId !== requestId ||
+            full.toolKind !== source.toolKind ||
+            approvalInputOf(full) !== approvalInput ||
+            full.content.length < source.content.length ||
+            full.locations.length < source.locations.length ||
+            clippedApprovalDetails(full)
+          ) {
+            setReview({ source, sessionId, error: t('yuyu:approvalStillClipped') })
+            return
+          }
+          setReview({ source, sessionId, full })
+        } catch (err) {
+          setReview({ source, sessionId, error: errorMessage(err) })
+        }
+      }
+      more.push(
+        <div key="load-details">
+          <Button
+            size="xs"
+            variant="outline"
+            data-load-approval=""
+            disabled={busy || loading}
+            onClick={() => void loadDetails()}
+          >
+            {loading && <Spinner />}
+            {currentReview?.error !== undefined ? t('common:actions.retry') : t('tool.showAll')}
+          </Button>
+          {currentReview?.error && (
+            <p role="alert" className="ks-card-error">
+              {currentReview.error}
+            </p>
+          )}
+        </div>,
+      )
+    }
     if (askedAccessOf(entry)?.length === 0) more.push(<UnlistedAccess key="unlisted" />)
     if (workChangesNotice) more.push(workChangesNotice)
     entry.content.forEach((content, i) => {
       if (command && isCommandEcho(content, command)) return
+      if (content.type === 'ref' && content.ref.kind === 'link' && content.ref.name) {
+        if (isHostClippedText(content.ref.name) && !inputTruncated) {
+          more.push(<TruncatedInputNotice key={`name:${i}`} />)
+        }
+        if (content.ref.name !== content.ref.uri) {
+          more.push(
+            <div key={`uri:${i}`} data-selectable="" className="text-xs wrap-anywhere">
+              {markHidden(content.ref.uri)}
+            </div>,
+          )
+        }
+      }
       more.push(
         <ContentBlock
           key={`content:${i}`}
@@ -666,10 +752,16 @@ export function PermissionEntry({
         />,
       )
     }
-    if (level) {
+    if (routine) {
       more.push(
         <p key="scope" className="ks-permission__note">
-          {t('permission.outsideScope', { level: t(`routines:permission.level.${level}.name`) })}
+          {routineContext === 'no-full-access-mode'
+            ? t('permission.routineModeUnavailable')
+            : routineContext
+              ? t('permission.outsideScope', {
+                  level: t(`routines:permission.level.${routineContext}.name`),
+                })
+              : t('permission.routineNeedsApproval')}
         </p>,
       )
     }
@@ -677,14 +769,17 @@ export function PermissionEntry({
 
   const reasonText = permission?.reason ?? entry.description
   const autoReview = permission?.autoReview
-  const reasonNode: ReactNode = autoReview ? (
-    <div className="ks-permission__why-stack">
-      {reasonText && <div className="ks-permission__reason-text">{reasonText}</div>}
-      <AutoReviewMeta review={autoReview} />
-    </div>
-  ) : (
-    reasonText
-  )
+  const reasonClipped = isHostClippedText(reasonText)
+  const reasonNode: ReactNode =
+    autoReview || reasonClipped ? (
+      <div className="ks-permission__why-stack">
+        {reasonText && <div className="ks-permission__reason-text">{reasonText}</div>}
+        {reasonClipped && <TruncatedInputNotice />}
+        {autoReview && <AutoReviewMeta review={autoReview} />}
+      </div>
+    ) : (
+      reasonText
+    )
 
   return (
     <div

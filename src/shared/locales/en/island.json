@@ -155,6 +155,7 @@
       "allowAlways": "Always allow"
     },
     "agentSays": "The agent says: {{words}}",
+    "pathsOnly": "{{title}} · file paths only",
     "notWhole": {
       "missing": "{{title}} · the agent did not say what",
       "hidden": "{{title}} · holds characters that do not show",

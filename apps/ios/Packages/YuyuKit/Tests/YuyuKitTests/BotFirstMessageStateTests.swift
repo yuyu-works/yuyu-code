@@ -81,6 +81,284 @@ struct BotFirstMessageStateTests {
     #expect(cold.draft(target.draftKey, on: target.hostId) == newer)
   }
 
+  @Test(arguments: [false, true])
+  func adoptsOnlyAnUnsentDraftIntoAnEmptySessionWithInboxProgress(cold: Bool) throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let inbox = PendingShareStore(folder: root.appending(path: "inbox"))
+    let folder = root.appending(path: "drafts")
+    func reopen() -> DraftStore { DraftStore(folder: folder) }
+    let source = root.appending(path: "source")
+    let bytes = Data([7, 8, 9])
+    try bytes.write(to: source)
+    let share = PendingShare(
+      destination: .bot(hostId: mainTarget.hostId, botId: mainTarget.botId),
+      text: "offline", files: [.init(name: "file", kind: .file)])
+    try inbox.add(share, copying: [source])
+    let keyForFile = PendingShare.shareKey(shareId: share.id, fileIndex: 0)
+    let item = SessionDraft.Item(
+      attachment: YuyuKit.Attachment(id: "remote", type: "file", name: "file"),
+      shareKey: keyForFile, shareDestination: share.destination)
+    let first = SessionDraft(text: share.text, items: [item], appliedShares: [share.id])
+    let store = reopen()
+    let key = mainTarget.draftKey
+    let host = mainTarget.hostId
+    store.save(first, for: key, on: host)
+    store.flushNow()
+    try FileManager.default.removeItem(at: source)
+    let current = cold ? reopen() : store
+    #expect(current.adoptFirstDraft(from: otherHostMain, into: "sid") == nil)
+    #expect(current.adoptFirstDraft(from: otherBotMain, into: "sid") == nil)
+    #expect(current.adoptFirstDraft(from: chatBTarget, into: "sid") == nil)
+    let existing = SessionDraft(text: "existing")
+    current.save(existing, for: "sid", on: host)
+    #expect(current.adoptFirstDraft(from: mainTarget, into: "sid") == nil)
+    current.flushNow()
+    #expect(current.adoptFirstDraft(from: mainTarget, into: "sid") == nil)
+    #expect(current.draft("sid", on: host) == existing)
+    #expect(current.draft(key, on: host) == first)
+    current.remove("sid", on: host)
+    current.flushNow()
+    #expect(current.adoptFirstDraft(from: mainTarget, into: "sid") == first)
+    let after = reopen()
+    #expect(after.draft(key, on: host) == nil)
+    #expect(after.draft("sid", on: host) == first)
+    let file = try #require(
+      inbox.draftFile(key: keyForFile, hostId: host, accountId: nil, destination: share.destination))
+    #expect(try Data(contentsOf: file.entry.fileURLs[file.index]) == bytes)
+    after.remove("sid", on: host)
+    after.flushNow()
+    #expect(reopen().adoptFirstDraft(from: mainTarget, into: "sid") == nil)
+  }
+
+  @Test func neverAdoptsUnconfirmedOrSentFirstMessagesWithInboxProgress() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftStore(folder: root)
+    let target = mainTarget
+    let send = PendingSend(scope: target.botId, message: PendingSend.message(text: "sent"), options: "")
+    let draft = SessionDraft(text: "sent", pending: send.awaitingReply)
+    store.save(draft, for: target.draftKey, on: target.hostId)
+    store.flushNow()
+    let cold = DraftStore(folder: root)
+    #expect(cold.adoptFirstDraft(from: target, into: "sid") == nil)
+    #expect(cold.draft(target.draftKey, on: target.hostId)?.pending?.unsure == true)
+    let other = PendingSend(scope: target.botId, message: send.message, options: "")
+    cold.finishFirstSend(other, for: target)
+    #expect(cold.draft(target.draftKey, on: target.hostId) == draft)
+    cold.finishFirstSend(send, for: target)
+    cold.flushNow()
+    #expect(cold.adoptFirstDraft(from: target, into: "sid") == nil)
+    #expect(cold.draft(target.draftKey, on: target.hostId) == nil)
+    var edited = draft
+    edited.text = "edited while awaiting a reply"
+    cold.save(edited, for: target.draftKey, on: target.hostId)
+    cold.finishFirstSend(send, for: target)
+    cold.flushNow()
+    #expect(cold.draft(target.draftKey, on: target.hostId)?.text == edited.text)
+    #expect(cold.draft(target.draftKey, on: target.hostId)?.pending == nil)
+    let newer = SessionDraft(text: "new draft")
+    cold.save(newer, for: target.draftKey, on: target.hostId)
+    cold.finishFirstSend(send, for: target)
+    cold.flushNow()
+    #expect(cold.draft(target.draftKey, on: target.hostId) == newer)
+  }
+
+  @Test(arguments: [false, true])
+  func firstSendSurvivesEditingAndClearingBeforeRestart(clear: Bool) async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    func reopen() -> DraftStore { DraftStore(folder: folder) }
+    let target = mainTarget
+    let host = target.hostId
+    let key = target.draftKey
+    let a = sharedDraft("A")
+    let b = sharedDraft("B")
+    let send = PendingSend(scope: target.botId, message: a.message, options: "model")
+    let store = reopen()
+    let waiting = a.sendingFirst(send)
+    #expect(store.saveFirstDraft(waiting, for: target, replacing: SessionDraft(text: "")))
+    #expect(await store.flushFirstSend(send, for: target))
+    #expect(store.saveFirstDraft(waiting.editingFirst(b), for: target, replacing: waiting))
+    store.flushNow()
+    if clear {
+      let changed = try #require(store.draft(key, on: host))
+      #expect(store.saveFirstDraft(changed.editingFirst(SessionDraft(text: "")), for: target, replacing: changed))
+      store.flushNow()
+    }
+
+    let cold = reopen()
+    let saved = try #require(cold.draft(key, on: host))
+    #expect(saved.pending == send.awaitingReply)
+    #expect(saved.firstMessage == a)
+    #expect(saved.text == (clear ? "" : b.text))
+    #expect(saved.items == (clear ? [] : b.items))
+    #expect(cold.adoptFirstDraft(from: target, into: "sid") == nil)
+    #expect(!cold.saveFirstDraft(b, for: target, replacing: saved))
+    #expect(!cold.saveFirstDraft(SessionDraft(text: ""), for: target, replacing: saved))
+    let wrong = PendingSend(scope: target.botId, message: send.message, options: send.options)
+    #expect(cold.finishFirstSend(wrong, for: target) == nil)
+    #expect(cold.finishFirstSend(wrong, for: target, rejected: true) == nil)
+    for other in [otherHostMain, otherBotMain, chatBTarget] {
+      #expect(cold.finishFirstSend(send, for: other) == nil)
+    }
+    #expect(cold.draft(key, on: host) == saved)
+    #expect(cold.finishFirstSend(send, for: target) == (clear ? SessionDraft(text: "") : b))
+    cold.flushNow()
+    #expect(reopen().draft(key, on: host) == (clear ? nil : b))
+    #expect(reopen().adoptFirstDraft(from: target, into: "sid") == (clear ? nil : b))
+  }
+
+  @Test func refusalRestoresOnlyTheMatchingMessageAheadOfLaterEdits() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder)
+    let target = mainTarget
+    let a = sharedDraft("A")
+    let b = sharedDraft("B")
+    let send = PendingSend(scope: target.botId, message: a.message, options: "")
+    let waiting = a.sendingFirst(send)
+    store.save(waiting.editingFirst(b), for: target.draftKey, on: target.hostId)
+    let merged = try #require(store.finishFirstSend(send, for: target, rejected: true))
+    #expect(merged.text == "A\nB")
+    #expect(merged.items == a.items + b.items)
+    #expect(merged.surfaces == a.surfaces + b.surfaces)
+    #expect(Set(merged.appliedShares ?? []) == Set((a.appliedShares ?? []) + (b.appliedShares ?? [])))
+    #expect(merged.pending == nil && merged.firstMessage == nil)
+    #expect(store.finishFirstSend(send, for: target, rejected: true) == nil)
+    #expect(store.finishFirstSend(send, for: target) == nil)
+    store.flushNow()
+    #expect(DraftStore(folder: folder).draft(target.draftKey, on: target.hostId) == merged)
+  }
+
+  @Test func anIdenticalFollowupIsNotTheAcknowledgedFirstMessage() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder)
+    let target = mainTarget
+    let a = SessionDraft(text: "same")
+    let send = PendingSend(scope: target.botId, message: a.message, options: "")
+    store.save(a.sendingFirst(send).editingFirst(a), for: target.draftKey, on: target.hostId)
+    #expect(store.finishFirstSend(send, for: target) == a)
+    store.flushNow()
+    #expect(DraftStore(folder: folder).draft(target.draftKey, on: target.hostId) == a)
+  }
+
+  @Test func anEditDuringTheFirstWriteKeepsItsOwnReceipt() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let target = mainTarget
+    let a = sharedDraft("A")
+    let b = sharedDraft("B")
+    let send = PendingSend(scope: target.botId, message: a.message, options: "")
+    let waiting = a.sendingFirst(send)
+    let (started, signal) = AsyncStream<Void>.makeStream()
+    let resume = DispatchSemaphore(value: 0)
+    let store = DraftStore(
+      folder: folder,
+      beforeWrite: { _ in
+        signal.yield(())
+        resume.wait()
+      }, schedule: { _, _ in })
+    store.save(waiting, for: target.draftKey, on: target.hostId)
+    let attempt = Task { await store.flushFirstSend(send, for: target) }
+    for await _ in started { break }
+    let edited = waiting.editingFirst(b)
+    #expect(store.saveFirstDraft(edited, for: target, replacing: waiting))
+    resume.signal()
+    resume.signal()
+    #expect(await attempt.value)
+    #expect(!store.saveFirstDraft(waiting, for: target, replacing: waiting))
+    #expect(!(await store.flushFirstDraft(waiting, for: target)))
+    #expect(DraftStore(folder: folder).draft(target.draftKey, on: target.hostId) == edited)
+  }
+
+  @Test func legacyPendingSurvivesANewEditAndAnExplicitSecondSend() throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder)
+    let target = mainTarget
+    let a = sharedDraft("A")
+    let b = sharedDraft("B")
+    let first = PendingSend(scope: target.botId, message: a.message, options: "")
+    let second = PendingSend(scope: target.botId, message: b.message, options: "")
+    var legacy = a
+    legacy.pending = first.awaitingReply
+    store.save(legacy, for: target.draftKey, on: target.hostId)
+    store.flushNow()
+    let cold = DraftStore(folder: folder)
+    let loaded = try #require(cold.draft(target.draftKey, on: target.hostId))
+    let next = loaded.editingFirst(b).sendingFirst(second)
+    #expect(cold.saveFirstDraft(next, for: target, replacing: loaded))
+    #expect(cold.finishFirstSend(first, for: target) == nil)
+    let remaining = try #require(cold.finishFirstSend(second, for: target))
+    #expect(remaining.pending == first.awaitingReply)
+    #expect(remaining.firstMessage == a)
+    #expect(cold.finishFirstSend(first, for: target)?.isEmpty == true)
+    cold.flushNow()
+  }
+
+  private func sharedDraft(_ id: String) -> SessionDraft {
+    let share = UUID()
+    let item = SessionDraft.Item(
+      attachment: YuyuKit.Attachment(id: id, type: "file", name: id), mention: "@\(id)",
+      shareKey: PendingShare.shareKey(shareId: share, fileIndex: 0),
+      shareDestination: .bot(hostId: mainTarget.hostId, botId: mainTarget.botId))
+    let surface = SessionDraft.Surface(token: "@page:\(id)", ref: .page(tabId: id, name: id))
+    return SessionDraft(text: id, items: [item], surfaces: [surface], appliedShares: [share])
+  }
+
+  @Test func inFlightDraftStaysVisibleButCannotMove() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let (started, signal) = AsyncStream<Void>.makeStream()
+    let resume = DispatchSemaphore(value: 0)
+    let store = DraftStore(
+      folder: root,
+      beforeWrite: { _ in
+        signal.yield(())
+        resume.wait()
+      }, schedule: nil)
+    let draft = SessionDraft(text: "saving")
+    store.save(draft, for: mainTarget.draftKey, on: mainTarget.hostId, immediate: true)
+    for await _ in started { break }
+    #expect(store.draft(mainTarget.draftKey, on: mainTarget.hostId) == draft)
+    #expect(store.adoptFirstDraft(from: mainTarget, into: "sid") == nil)
+    resume.signal()
+    store.waitForQueue()
+    #expect(store.adoptFirstDraft(from: mainTarget, into: "sid") == draft)
+  }
+
+  @Test func undoRequiresAStableDraftAndANewSlot() throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = DraftStore(folder: root, beforeWrite: nil, schedule: { _, _ in })
+    let host = mainTarget.hostId
+    let key = mainTarget.draftKey
+    let undo = "\(key)/undo/reserved"
+    let original = SessionDraft(text: "original", appliedShares: [UUID()])
+    let replacement = SessionDraft(text: "new chat")
+    store.save(original, for: key, on: host)
+    #expect(!store.moveDraft(from: key, to: undo, on: host, matching: original))
+    store.flushNow()
+    #expect(!store.moveDraft(from: key, to: undo, on: host, matching: replacement))
+    #expect(store.moveDraft(from: key, to: undo, on: host, matching: original))
+    store.save(replacement, for: key, on: host)
+    store.flushNow()
+    #expect(!store.moveDraft(from: undo, to: key, on: host, matching: original))
+    #expect(store.moveDraft(from: undo, to: chatBTarget.draftKey, on: host, matching: original))
+    let cold = DraftStore(folder: root)
+    #expect(cold.draft(chatBTarget.draftKey, on: host) == original)
+    #expect(cold.draft(key, on: host) == replacement)
+    #expect(cold.canReceiveDraft(undo, on: host))
+    let held = SessionDraft(text: "", held: [.init(text: "offline")])
+    store.save(held, for: key, on: host)
+    store.flushNow()
+    #expect(store.adoptFirstDraft(from: mainTarget, into: "sid") == nil)
+    #expect(store.draft(key, on: host) == held)
+  }
+
   private let mainTarget = BotFirstMessageTarget(hostId: "host-1", botId: "bot-1", chatId: "main")
   private let chatBTarget = BotFirstMessageTarget(hostId: "host-1", botId: "bot-1", chatId: "chat-b")
   private let chatCTarget = BotFirstMessageTarget(hostId: "host-1", botId: "bot-1", chatId: "chat-c")

@@ -405,7 +405,7 @@ struct UsageLimitsCardView {
         } else {
           Row({ space: 7 }) {
             if (this.card.state === 'reading') {
-              TurnDots({ phase: 'fetch', color: this.palette.control, dotGridSize: 20 });
+              TurnDots({ phase: 'fetch', color: this.palette.ink3, dotGridSize: 20 });
             } else {
               UsageLimitsRings({ palette: this.palette, ringSize: 34 });
             }

@@ -125,7 +125,10 @@ class SessionPicturesTest {
     }
 
     @AfterEach
-    fun forget() = sessionBlobCache.clear()
+    fun forget() {
+        drafts.stopWriting()
+        sessionBlobCache.clear()
+    }
 
     @Test
     fun `a photo taken here opens in the composer without the computer`() = runBlocking {

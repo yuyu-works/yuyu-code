@@ -1,17 +1,13 @@
-import YuyuKit
 import Observation
 import SwiftUI
+import YuyuKit
 
 /// What the owner manages on one host, as the host last said it: its settings, remote access and
 /// devices, its facts and its updates. It is read at each connection and kept current by the
 /// host's events, so a change made on any device of the owner's shows here at once.
 @Observable
 final class HostAdminModel {
-  private(set) var settings: HostSettings? {
-    didSet {
-      if let settings { host?.setCloudEnabled(settings.cloudEnabled) }
-    }
-  }
+  var settings: HostSettings? { host?.hostSettings }
   private(set) var remote: RemoteAccessStatus? {
     didSet {
       if let remote { host?.applyRemoteStatus(remote) }
@@ -36,7 +32,7 @@ final class HostAdminModel {
   }
   /// What the host publishes and with which accounts; nil until read, and on a host that
   /// publishes nothing.
-  private(set) var sharing: SharingStatus?
+  var sharing: SharingStatus? { client?.shareWrites.settings?.available() }
   /// Read-only computer use runtime status of the host; nil until read, when unsupported, or on failure.
   private(set) var computerStatus: ComputerUseStatus?
   /// Whether the last `computer.status` read failed on a host that supports computer use.
@@ -132,11 +128,12 @@ final class HostAdminModel {
     reading?.cancel()
     reading = Task {
       do {
+        let asked = host?.settingsRevision
         async let settings = client.hostSettings()
         async let remote = client.remoteStatus()
         async let details = client.hostDetails()
         let (readSettings, readRemote, readDetails) = try await (settings, remote, details)
-        self.settings = readSettings
+        host?.acceptSettings(readSettings, askedAt: asked)
         self.remote = readRemote
         self.details = readDetails
         readError = nil
@@ -147,7 +144,9 @@ final class HostAdminModel {
         } else {
           updateTracker.reconciledAfterReconnect(detailsVersion: readDetails.version, status: nil)
         }
-        if readDetails.sharing { self.sharing = try? await client.sharingStatus().available() }
+        if readDetails.sharing {
+          await client.shareWrites.read { try? await client.sharingStatus().available() }
+        }
         if readDetails.computerUse == true {
           do {
             self.computerStatus = try await client.computerStatus()
@@ -262,10 +261,11 @@ final class HostAdminModel {
   func refreshComputerUse() async {
     guard let client, host?.state.isConnected == true else { return }
     do {
+      let asked = host?.settingsRevision
       async let readSettings = client.hostSettings()
       async let readDetails = client.hostDetails()
       let (nextSettings, nextDetails) = try await (readSettings, readDetails)
-      settings = nextSettings
+      host?.acceptSettings(nextSettings, askedAt: asked)
       details = nextDetails
       readError = nil
       if nextDetails.computerUse == true {
@@ -298,11 +298,10 @@ final class HostAdminModel {
   }
   private func apply(_ event: HostAdminEvent) {
     switch event {
-    case .settingsChanged(let settings):
-      self.settings = settings
+    case .settingsChanged:
       refreshComputerStatusIfNeeded()
     case .remoteChanged(let status): remote = status
-    case .sharingChanged(let status): sharing = status.available()
+    case .sharingChanged(let status): client?.shareWrites.receive(status.available())
     case .updatesChanged(let status):
       updateTracker.apply(status: status)
       onUpdateStatusChanged?(status)
@@ -527,7 +526,9 @@ final class HostAdminModel {
   /// Writes the host's settings; the host's answer is what is shown.
   func update(_ patch: HostSettingsPatch) async throws {
     guard let client else { return }
-    settings = try await client.updateHostSettings(patch)
+    let asked = host?.settingsRevision
+    let result = try await client.updateHostSettings(patch)
+    host?.acceptSettings(result, askedAt: asked)
   }
 
   /// Hands the owner's own relay to the host, which checks it and switches to it once it passes;
@@ -543,50 +544,58 @@ final class HostAdminModel {
 
   private func refreshRemoteAndSettings() async {
     guard let client else { return }
-    if let read = try? await client.hostSettings() { settings = read }
+    let asked = host?.settingsRevision
+    if let read = try? await client.hostSettings() { host?.acceptSettings(read, askedAt: asked) }
     if let status = try? await client.remoteStatus() { remote = status }
   }
 
   func setAgentBinary(harnessId: String, path: String) async throws {
     guard let client else { return }
-    settings = try await client.setAgentBinary(harnessId: harnessId, path: path)
+    let asked = host?.settingsRevision
+    let result = try await client.setAgentBinary(harnessId: harnessId, path: path)
+    host?.acceptSettings(result, askedAt: asked)
   }
 
   func setShellPath(_ path: String) async throws {
     guard let client else { return }
-    settings = try await client.setShellPath(path)
+    let asked = host?.settingsRevision
+    let result = try await client.setShellPath(path)
+    host?.acceptSettings(result, askedAt: asked)
   }
 
   func setAutoPublish(_ enabled: Bool) async throws {
     guard let client else { return }
-    sharing = try await client.setAutoPublish(enabled).available()
+    try await client.shareWrites.read { try await client.setAutoPublish(enabled).available() }
   }
 
   /// Reads the Kettu account's storage and pages again.
   func refreshSharing() async {
-    guard let client, details?.sharing == true, let status = try? await client.refreshSharing() else { return }
-    sharing = status
+    guard let client, details?.sharing == true else { return }
+    await client.shareWrites.read(refresh: true) { try? await client.refreshSharing() }
   }
 
   /// The accounts to choose from when the token reaches several; nil once one is connected.
   func connectCloudflare(token: String, accountId: String?) async throws -> [CloudflareAccountChoice]? {
     guard let client else { return nil }
-    switch try await client.connectCloudflare(token: token, accountId: accountId) {
-    case .connected(let status):
-      sharing = status.available()
-      return nil
-    case .choose(let accounts):
-      return accounts
+    var choices: [CloudflareAccountChoice]?
+    try await client.shareWrites.read {
+      switch try await client.connectCloudflare(token: token, accountId: accountId) {
+      case .connected(let status): return status.available()
+      case .choose(let accounts):
+        choices = accounts
+        return nil
+      }
     }
+    return choices
   }
 
   func removeCloudflare() async throws {
     guard let client else { return }
-    sharing = try await client.removeCloudflare().available()
+    try await client.shareWrites.read { try await client.removeCloudflare().available() }
   }
 
-  func unpublish(_ artifactId: String) async throws {
+  func unpublish(_ page: PublishedArtifact, in status: SharingStatus) async throws {
     guard let client else { return }
-    sharing = try await client.unpublish(artifactId).available()
+    try await client.unpublishFromSettings(page, in: status)
   }
 }

@@ -7,6 +7,7 @@
     "hide": "隐藏 {{name}}",
     "hideOthers": "隐藏其他",
     "showAll": "全部显示",
+    "restart": "重启 {{name}}",
     "quit": "退出 {{name}}",
     "file": "文件",
     "openProject": "打开项目…",
@@ -40,6 +41,21 @@
     "back": "后退",
     "forward": "前进",
     "showAllHistory": "显示所有历史记录",
+    "git": "Git",
+    "gitCommit": "提交…",
+    "gitCommitAndPush": "提交并推送…",
+    "gitFetch": "抓取",
+    "gitPull": "拉取",
+    "gitPullCount_other": "拉取 {{count}} 个提交",
+    "gitPush": "推送",
+    "gitPushCount_other": "推送 {{count}} 个提交",
+    "gitPublishBranch": "发布分支",
+    "gitPublishRepo": "发布仓库…",
+    "gitSwitchBranch": "切换分支…",
+    "gitNewBranch": "新建分支…",
+    "gitNextChange": "下一处改动",
+    "gitPreviousChange": "上一处改动",
+    "gitInit": "初始化 Git",
     "window": "窗口",
     "minimize": "最小化",
     "zoom": "缩放",
@@ -82,6 +98,7 @@
     "chooseMigrationFolder": "选择外部工具目录",
     "chooseMigrationPackage": "选择标准迁移目录或 Bot 导出包（.zip）",
     "chooseEditor": "选择编辑器",
+    "chooseApp": "选择应用",
     "chooseSshKey": "选择 SSH 密钥文件",
     "chooseInboxDir": "选择文件收件箱接收目录",
     "chooseScratchRoot": "选择无项目会话根目录",
@@ -162,6 +179,7 @@
     "open": "打开 {{name}}",
     "newSession": "新建会话",
     "reloadWindow": "重新加载窗口",
+    "restart": "重启 {{name}}",
     "quit": "退出 {{name}}",
     "remoteAccess": "远程访问",
     "checkForUpdates": "检查更新…",
@@ -310,6 +328,9 @@
     "ended": "和这台电脑的连接已断开"
   },
   "hostAdmin": {
+    "settingLocalOnly": "这一项只能在那台电脑上改。",
+    "privacyLocalOnly": "隐私屏只能在那台电脑上关。",
+    "privacyUnavailable": "暂时无法设置隐私屏。",
     "settingsUnread": "鱼鱼 Code 没能读取那台电脑上的设置，所以无法保存更改。请在那台电脑上重启鱼鱼 Code 再试。",
     "starting": "Kettu 正在启动",
     "deviceNeedsName": "设备需要一个名字",
@@ -347,6 +368,7 @@
     "resetFailed": "远程访问没能重置",
     "noAdmin": "这台电脑不接受这类调用",
     "messageNeedsUpdate": "消息没有发出：{{name}} 上的鱼鱼 Code 版本太旧，无法保留消息的来源和权限级别。请把 {{name}} 上的鱼鱼 Code 更新到 {{version}} 或更高版本后再试。",
+    "moveNeedsUpdate": "{{name}} 上的版本暂不支持搬迁后校验 Bot 文件。两边都没有改动。",
     "resumeUnsure": "让 {{name}} 接着做这项工作时没有收到回答，而它的鱼鱼 Code 版本太旧，无法确认是否已经接着做了。请先查看这项工作的会话，再选择恢复；想从头再做，就先停止，再重新运行。{{name}} 更新到 {{version}} 或更高版本后，鱼鱼 Code 会自动确认。"
   },
   "island": {
@@ -422,6 +444,7 @@
     "offDevelopment": "开发版不会更新",
     "offPackageManager": "这份安装的更新由包管理器提供",
     "nothingToDownload": "没有可下载的更新",
+    "alreadyHandedToSystem": "这个更新已交给 macOS，退出应用时仍会安装，无法改为“仅下载”。",
     "nothingReady": "没有可以安装的更新",
     "readOnlyVolume": "应用在只读磁盘上的“应用程序”文件夹里",
     "moveByHand": "Kettu 在另一块磁盘的“应用程序”文件夹里。请先退出，在访达中把它移到这台 Mac 启动磁盘的“应用程序”文件夹，再更新。",
@@ -467,7 +490,14 @@
     "serverChanged": "这个服务器的地址、请求头或命令刚才又变了，请重新核对后再确认"
   },
   "settings": {
+    "newerFile": "设置由更新版本保存。请更新 Yuyu Code 后再保存更改。",
+    "syncDamaged": "同步设置文件损坏，已留存备份，暂时停止同步。请重新选择要同步的内容，再打开同步。",
+    "syncBackupFailed": "同步设置文件损坏，无法保存备份，暂时停止同步。请检查数据文件夹是否可写。",
     "tooManyServers": "Kettu 最多保存 {{max}} 个服务器",
+    "mcpProjectsChanged": "此服务器已被修改或移除。请核对最新设置后再保存项目范围。",
+    "mcpProjectsManaged": "此服务器的项目范围由插件管理。",
+    "mcpProjectsReadOnly": "设置文件只读，项目范围未更改。",
+    "mcpProjectsSaveFailed": "无法保存项目范围。请检查设置文件是否可写后重试。",
     "ownRelayUnset": "先用“使用这个中继”选上自己的中继，让 Kettu 检查它。",
     "tooManySkills": "Kettu 最多保存 {{max}} 个 Skill",
     "repeatedServer": "已经有一个叫“{{name}}”的服务器",
@@ -524,6 +554,9 @@
     "openTitle": "允许 Kettu 读取这个文件",
     "openButton": "允许",
     "macOnly": "仅在 macOS 上可用。"
+  },
+  "computer": {
+    "cannotIdentifyApp": "无法读取“{{name}}”的应用标识，没有加入禁止名单。请改用手动输入标识。"
   },
   "browser": {
     "devtoolsTitle": "开发者工具 - {{label}}",

@@ -36,7 +36,8 @@ data class ProviderImportLink(
  *
  * Aligns with desktop's `kettu://artifact/<id>` location format (`/page/<id>`, `/frame/<id>`,
  * `/file/<path>`, `/section/<slug>[/<n>[-<slug>]]`, `/slide/<n>[-<slug>]`, `/range/<sheet>/<range>`)
- * while preserving OAuth callback detection and producing structured reasons for invalid links.
+ * and dispatches strictly by exact host (`artifact`, `session`, `provider`), producing structured
+ * reasons for invalid links.
  */
 sealed class YuyuLink {
     /** Link to an artifact and an optional sub-location inside it. */
@@ -91,9 +92,6 @@ sealed class YuyuLink {
     data class ProviderImport(
         val draft: ProviderImportLink,
     ) : YuyuLink()
-
-    /** OAuth redirect callback (`kettu://callback?...` or carrying a `code` query parameter). */
-    data object OAuthCallback : YuyuLink()
 
     /** Recognized `kettu://` URI whose route, identifier, or sub-location is unsupported or malformed. */
     data class Invalid(
@@ -240,10 +238,6 @@ sealed class YuyuLink {
                 .lowercase(Locale.ROOT)
             val path = if (slashIdx >= 0) authorityAndPath.substring(slashIdx) else ""
 
-            if (isOAuthCallback(host, path, rawQuery)) {
-                return OAuthCallback
-            }
-
             return when (host) {
                 "artifact" -> parseArtifact(trimmed, path)
                 "session" -> parseSession(trimmed, path)
@@ -306,16 +300,6 @@ sealed class YuyuLink {
                 .filterIsInstance<SlideElement.Text>()
                 .firstOrNull { it.role == "title" }
                 ?.text
-        }
-
-        private fun isOAuthCallback(host: String, path: String, rawQuery: String?): Boolean {
-            if (host == "callback" || (host != "artifact" && path.contains("callback", ignoreCase = true))) return true
-            if (rawQuery.isNullOrEmpty()) return false
-            return rawQuery.split('&').any { param ->
-                val eq = param.indexOf('=')
-                val key = if (eq >= 0) param.substring(0, eq) else param
-                key == "code"
-            }
         }
 
         private fun parseArtifact(raw: String, path: String): YuyuLink {

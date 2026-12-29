@@ -2,8 +2,16 @@
 // failed operation is said in the user's terms. Pure, so the rules are tested on their own.
 
 import { pullRequestTargetOf, type GitStatus, type GitTools, type PushTarget } from '@shared/git'
-import { hostPath } from '@renderer/lib/host-paths'
-import type { GitOperationRequest } from '@renderer/stores/git'
+import { hostKnownSince, SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
+import { hostVersionOf } from '@renderer/lib/workflow-host-save'
+import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import type { FailedOperation, GitOperationRequest } from '@renderer/stores/git'
+
+// Older hosts can ignore the selection and write every change.
+export function canScopeGitWrite(projectPath: string): boolean {
+  const version = hostVersionOf(hostOfPath(projectPath))
+  return version === null || hostKnownSince(version, SINCE_KETTU_0_1_109)
+}
 
 export type OperationKind = 'fetch' | 'pull' | 'push' | 'publishBranch' | 'publishRepo'
 
@@ -231,6 +239,29 @@ const FAILURES: [FailureKind, RegExp][] = [
 export function failureOf(log: string): FailureKind {
   for (const [kind, pattern] of FAILURES) if (pattern.test(log)) return kind
   return 'other'
+}
+
+/**
+ * Whether the remote refused a push because it has commits the branch does not. One that a hook or
+ * a rule of the remote turned down reads as rejected too, but a rebase would not get it through.
+ */
+export function refusedForNewCommits(log: string): boolean {
+  return failureOf(log) === 'rejected' && !/\[remote rejected\]/i.test(log)
+}
+
+/**
+ * Whether the remote refused the last push for having newer commits, and the branch has not moved
+ * since.
+ */
+export function pushRefused(status: GitStatus, failed: FailedOperation | null): boolean {
+  return (
+    failed?.kind === 'push' &&
+    !failed.busy &&
+    failed.head === status.head.oid &&
+    !status.operation &&
+    status.changes.conflicted === 0 &&
+    refusedForNewCommits(failed.log)
+  )
 }
 
 /** The log's last meaningful line, for a failure with no sentence of its own. */

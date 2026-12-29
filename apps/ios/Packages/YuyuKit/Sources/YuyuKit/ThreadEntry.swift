@@ -164,7 +164,7 @@ public indirect enum ThreadEntry: Hashable, Sendable, Identifiable {
     case "session_started": self = decode(ThreadEntry.subagent)
     case "session_message":
       self = decode { (message: SessionMessage) in
-        .user(UserEntry(id: message.id, content: message.content, from: message.sender))
+        .user(UserEntry(id: message.id, content: message.content, from: message.sender, sessionMessage: true))
       }
     case "browser_origin", "computer_app", "computer_setup":
       self = HostRequestEntry(kind: kind, json: json).map(ThreadEntry.hostRequest) ?? .unsupported(id: id, kind: kind)
@@ -269,15 +269,23 @@ public struct UserEntry: Codable, Hashable, Sendable {
   public var channel: FromChannel?
   /// Structured Kettu system event parsed from `from.event` (e.g. update resume or retry divider).
   public var kettuEvent: FromYuyuEvent?
+  /// Only shown to the user, and never sent to the agent, such as a Bot's report while reports are
+  /// paused.
+  public var shown: Bool?
+  /// Made from the host's `session_message` entry: another session's message, which started no
+  /// turn of its own.
+  public var sessionMessage = false
+  /// It names a channel this version could not read into `channel`.
+  public var channelUnread = false
 
   private enum CodingKeys: String, CodingKey {
-    case id, content, at, steered, from, device, approval, kettu, attached, channel, event
+    case id, content, at, steered, from, device, approval, kettu, attached, channel, event, shown
   }
 
   public init(
     id: String, content: [UserContent], at: Double? = nil, steered: Bool? = nil, from: FromSession? = nil,
     device: FromDevice? = nil, approval: Bool? = nil, kettu: Bool? = nil, attached: [PluginAttached]? = nil,
-    channel: FromChannel? = nil, kettuEvent: FromYuyuEvent? = nil
+    channel: FromChannel? = nil, kettuEvent: FromYuyuEvent? = nil, shown: Bool? = nil, sessionMessage: Bool = false
   ) {
     self.id = id
     self.content = content
@@ -290,6 +298,8 @@ public struct UserEntry: Codable, Hashable, Sendable {
     self.attached = attached
     self.channel = channel
     self.kettuEvent = kettuEvent
+    self.shown = shown
+    self.sessionMessage = sessionMessage
   }
 
   public init(from decoder: any Decoder) throws {
@@ -304,6 +314,8 @@ public struct UserEntry: Codable, Hashable, Sendable {
     kettu = try c.decodeIfPresent(Bool.self, forKey: .kettu)
     attached = try c.decodeIfPresent([PluginAttached].self, forKey: .attached)
     channel = try? c.decodeIfPresent(FromChannel.self, forKey: .channel)
+    channelUnread = channel == nil && ((try? c.decodeNil(forKey: .channel)) == false)
+    shown = try c.decodeIfPresent(Bool.self, forKey: .shown)
     if let rawFrom = try? c.decodeIfPresent(JSONValue.self, forKey: .from),
       let rawEvent = rawFrom["event"]
     {
@@ -327,6 +339,7 @@ public struct UserEntry: Codable, Hashable, Sendable {
     try c.encodeIfPresent(kettu, forKey: .kettu)
     try c.encodeIfPresent(attached, forKey: .attached)
     try c.encodeIfPresent(channel, forKey: .channel)
+    try c.encodeIfPresent(shown, forKey: .shown)
   }
 }
 
@@ -777,8 +790,11 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   /// The host distinguishes the grant target from an identity for display only.
   public var mcpTool: McpTool?
   public var displayMcpTool: McpTool?
+  public var commandPreview: String?
   public var requestId: String
   public var options: [Option]
+  /// Absent on older hosts. An empty list confirms that all details arrived in full.
+  public var clippedDetails: [String]?
   /// An ask's questions, answered together; `options` then holds the first question's choices for
   /// a client that does not know them.
   public var questions: [PendingQuestion]?
@@ -795,10 +811,11 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public init(
     requestId: String, options: [Option], questions: [PendingQuestion]? = nil, plan: Plan? = nil,
     elicitation: PendingElicitation? = nil, risky: Bool? = nil, risk: PermissionRisk? = nil,
-    reason: String? = nil
+    reason: String? = nil, clippedDetails: [String]? = nil
   ) {
     self.requestId = requestId
     self.options = options
+    self.clippedDetails = clippedDetails
     self.questions = questions
     self.plan = plan
     self.elicitation = elicitation
@@ -953,6 +970,7 @@ public struct NoticeEntry: Codable, Hashable, Sendable {
   public var title: String
   public var description: String?
   public var cause: String?
+  public var retryTurnId: String?
   /// What the title and description say, for `shownTitle` and `shownDescription`; none from an
   /// older host. A provider's failure adds another way to reach it, a page and its own words.
   public var titleTemplate: HostMessage?
@@ -960,6 +978,12 @@ public struct NoticeEntry: Codable, Hashable, Sendable {
   public var routeTemplate: HostMessage?
   public var link: String?
   public var detail: String?
+  /// What marks a line about the session's setup, or the end of background work before a round it
+  /// set off. Hosts that send none leave a notice counting as an answer.
+  public var configWarning: JSONValue?
+  public var restarted: Bool?
+  public var runsOn: JSONValue?
+  public var backgroundEnded: Bool?
 }
 
 public struct CompactionEntry: Codable, Hashable, Sendable {
@@ -976,11 +1000,25 @@ public struct TurnEndEntry: Codable, Hashable, Sendable {
   /// nil from older hosts or when omitted.
   public var used: Int?
 
+  /// The host gave a reason this version does not know, which `stopReason` reads as `endTurn`.
+  public var reasonUnknown = false
+
+  private enum CodingKeys: String, CodingKey { case id, stopReason, durationMs, used }
+
   public init(id: String, stopReason: StopReason, durationMs: Double, used: Int? = nil) {
     self.id = id
     self.stopReason = stopReason
     self.durationMs = durationMs
     self.used = used
+  }
+
+  public init(from decoder: any Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = try c.decode(String.self, forKey: .id)
+    stopReason = try c.decode(StopReason.self, forKey: .stopReason)
+    durationMs = try c.decode(Double.self, forKey: .durationMs)
+    used = try c.decodeIfPresent(Int.self, forKey: .used)
+    reasonUnknown = StopReason(rawValue: try c.decode(String.self, forKey: .stopReason)) == nil
   }
 }
 

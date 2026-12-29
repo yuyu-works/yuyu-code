@@ -308,7 +308,9 @@ test('H-03, H-04, H-05, H-07, H-08, H-24: pages and components avoid hardcoded E
   assert.match(botChan, /yuyuUiCopy\(this\.lang\)\.scopePlaceholder/);
 
   const hostGen = readEts('pages/HostGeneralSettingsPage.ets');
-  assert.match(hostGen, /yuyuUiCopy\(this\.strings\.language\)\.generalIdleReleaseSummary/);
+  assert.match(hostGen, /hostAdminStrings\(this\.strings\.language\)\.generalIdleRule/);
+  assert.match(hostGen, /\.replace\('\{out\}'[\s\S]*?\.replace\('\{in\}'/);
+  assert.equal((readEts('theme/HostAdminStrings.ets').match(/generalIdleRule: '[^'\n]*\{out\}[^'\n]*\{in\}/g) ?? []).length, 2);
 
   const providersPage = readEts('pages/ModelProvidersPage.ets');
   assert.ok(!providersPage.includes("|| 'Ctx'"));
@@ -321,7 +323,7 @@ test('H-03, H-04, H-05, H-07, H-08, H-24: pages and components avoid hardcoded E
   const artSheets = readEts('components/ArtifactSheets.ets');
   assert.ok(!artSheets.includes('`Version ${v.version}`'));
   assert.match(artSheets, /yuyuUiCopy\(this\.language\)\.versionNumber/);
-  assert.match(artSheets, /sharingErrorWords\(/);
+  assert.match(readEts('yuyu/share/SharePageText.ts'), /sharingErrorWords\(/);
 
   const sharingPage = readEts('pages/HostSharingSettingsPage.ets');
   assert.ok(!sharingPage.includes('err instanceof Error ? err.message'));

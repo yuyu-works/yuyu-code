@@ -5,9 +5,13 @@ import {
   botChannelBadgeLabel,
   botChannelTitle,
   botTargetDisplayName,
+  groupBotRequestAttempts,
   interruptedRoutineId,
+  isUnseenBotFailure,
   isBotRequestInterrupted,
   isBotRequestWorking,
+  modelNameOnly,
+  resolveBotContactSubtitle,
   standardBotLimits,
   wordedText,
 } from '@yuyu/kit';
@@ -21,11 +25,10 @@ import type {
   BotRequestStatus,
   BotSessionRef,
   BotView,
-  ConfigChoice,
+  ModelWords,
   PermissionScope,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
-import type { AgentStartOptions } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { botPlural, botRequestStatusLabel, botStrings } from '../theme/BotStrings';
@@ -158,47 +161,41 @@ export function botStarterSuggestions(
   ];
 }
 
-export function botContactSubtitle(bot: BotView, requests: BotRequest[], lang: AppLanguage): BotContactSubtitle {
+export function botContactSubtitle(
+  bot: BotView,
+  requests: BotRequest[],
+  lang: AppLanguage,
+  nowMs: number = Date.now(),
+): BotContactSubtitle {
   const s = botStrings(lang);
-  const sorted = requests
-    .filter((r: BotRequest): boolean => r.archivedAt === undefined)
+  const active = groupBotRequestAttempts(requests).rows
+    .filter((r: BotRequest): boolean => r.archivedAt === undefined && !r.supersededBy)
     .sort((a: BotRequest, b: BotRequest): number => b.updatedAt - a.updatedAt);
-
-  const waiting = sorted.find((r: BotRequest): boolean => r.status === 'waiting_user');
-  if (waiting !== undefined) {
-    const detail = waiting.projectName.length === 0 ? waiting.title : `${waiting.projectName} · ${waiting.title}`;
-    const prefix = isBotRequestInterrupted(waiting) ? personalAgentCopy(lang).statusInterrupted : s.needsApproval;
-    return { prefix, text: detail, attention: true };
+  const waiting = active.find((r: BotRequest): boolean => r.status === 'waiting_user');
+  const latest = active[0];
+  if (latest !== undefined && interruptedRoutineId(latest) && waiting === undefined &&
+    !active.some((r: BotRequest): boolean => isBotRequestWorking(r.status) || r.status === 'waiting_host')) {
+    return { prefix: personalAgentCopy(lang).statusInterrupted, text: latest.title, attention: false };
   }
-  const running = sorted.find((r: BotRequest): boolean => isBotRequestWorking(r.status));
-  if (running !== undefined) {
-    const detail = running.projectName.length === 0 ? running.title : `${running.projectName} · ${running.title}`;
-    return { prefix: lang === 'zh-CN' ? '运行中' : 'Working', text: detail, attention: false };
+  const subtitle = resolveBotContactSubtitle(
+    bot,
+    requests,
+    {
+      needsApproval: waiting !== undefined && isBotRequestInterrupted(waiting)
+        ? personalAgentCopy(lang).statusInterrupted : s.needsApproval,
+      working: lang === 'zh-CN' ? '运行中' : 'Working',
+      waitingHost: s.waitingHost,
+      failed: s.failed,
+      paused: s.paused,
+      ready: s.ready,
+    },
+    nowMs,
+  );
+  if (subtitle.prefix === s.failed) {
+    const failed = active.find((r: BotRequest): boolean => isUnseenBotFailure(r) && r.error === subtitle.text);
+    if (failed !== undefined) subtitle.text = wordedText(failed.errorMessage, subtitle.text, lang);
   }
-  const pending = sorted.find((r: BotRequest): boolean => r.status === 'waiting_host');
-  if (pending !== undefined) {
-    const detail = pending.targetHostName.length === 0 ? pending.title : `${pending.targetHostName} · ${pending.title}`;
-    return { prefix: s.waitingHost, text: detail, attention: false };
-  }
-  const latest = sorted[0];
-  if (latest !== undefined) {
-    if (interruptedRoutineId(latest)) {
-      return { prefix: personalAgentCopy(lang).statusInterrupted, text: latest.title, attention: false };
-    }
-    if (latest.summary !== undefined && latest.summary.length > 0) {
-      return { prefix: null, text: latest.summary, attention: false };
-    }
-    if (latest.status === 'failed' && latest.error !== undefined && latest.error.length > 0) {
-      return { prefix: s.failed, text: wordedText(latest.errorMessage, latest.error, lang), attention: true };
-    }
-    if (latest.title.length > 0) {
-      return { prefix: null, text: latest.title, attention: false };
-    }
-  }
-  if (bot.paused) return { prefix: null, text: s.paused, attention: false };
-  if (bot.description.length > 0) return { prefix: null, text: bot.description, attention: false };
-  if (bot.handle.length > 0) return { prefix: null, text: `@${bot.handle}`, attention: false };
-  return { prefix: null, text: s.ready, attention: false };
+  return subtitle;
 }
 
 export function botProjectsChipLabel(bot: BotView, lang: AppLanguage): string {
@@ -323,6 +320,12 @@ export function botModelDisplayName(bot: BotView, store: AppStore, hostId: strin
   return store.agentNameForHost(hostId, bot.agentId);
 }
 
+/** The words for a Bot's own model, or its agent's name while it takes the agent's default. */
+export function botModelWords(bot: BotView, store: AppStore, hostId: string): ModelWords {
+  if (bot.model !== undefined && bot.model.length > 0) return store.modelWordsFor(hostId, bot.agentId, bot.model);
+  return modelNameOnly(store.agentNameForHost(hostId, bot.agentId));
+}
+
 @Component
 export struct BotSourceBadge {
   @Prop kind: BotRequestSourceKind;
@@ -350,7 +353,7 @@ export struct BotSourceBadge {
   }
 
   private tone(): BotToneStyle {
-    if (this.kind === 'routine') return { ink: this.palette.warning, tint: this.palette.warningTint };
+    if (this.kind === 'routine') return { ink: this.palette.ink2, tint: this.palette.subtle };
     if (this.kind === 'handoff' || this.kind === 'mention' || this.kind === 'main') {
       return { ink: this.palette.info, tint: this.palette.infoTint };
     }
@@ -481,10 +484,10 @@ export struct BotRequestStatusPill {
 
   private fg(): string {
     switch (this.status) {
-      case 'waiting_user': return this.palette.att;
-      case 'running':
+      case 'waiting_user': return this.interrupted ? this.palette.warning : this.palette.att;
+      case 'running': return this.palette.att;
       case 'received':
-      case 'queued': return this.palette.primaryInk;
+      case 'queued': return this.palette.ink2;
       case 'waiting_host': return this.palette.warning;
       case 'delivered': return this.palette.success;
       case 'failed': return this.palette.danger;
@@ -494,10 +497,10 @@ export struct BotRequestStatusPill {
 
   private bg(): string {
     switch (this.status) {
-      case 'waiting_user': return this.palette.attTint;
-      case 'running':
+      case 'waiting_user': return this.interrupted ? this.palette.warningTint : this.palette.attTint;
+      case 'running': return this.palette.attTint;
       case 'received':
-      case 'queued': return this.palette.primaryBg;
+      case 'queued': return this.palette.subtle;
       case 'waiting_host': return this.palette.warningTint;
       case 'delivered': return this.palette.successTint;
       case 'failed': return this.palette.dangerTint;

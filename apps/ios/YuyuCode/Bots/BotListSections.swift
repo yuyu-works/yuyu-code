@@ -121,10 +121,11 @@ struct BotListTitle: View {
           } else {
             Text(verbatim: item.bot.name)
           }
-        }.font(Typography.scaled(17, .semibold, relativeTo: .body))
+        }.font(Typography.scaled(17, .semibold, relativeTo: .body, maximumPointSize: 19))
       }
       Text(verbatim: project ?? item.host.displayName)
-        .font(Typography.scaled(13, relativeTo: .footnote)).foregroundStyle(Palette.ink3)
+        .font(Typography.scaled(13, relativeTo: .footnote, maximumPointSize: 15))
+        .foregroundStyle(Palette.ink3)
     }
     .lineLimit(1).accessibilityElement(children: .combine)
   }
@@ -169,7 +170,7 @@ struct BotListPick<Content: View>: View {
         ZStack {
           if on {
             Circle().fill(Palette.control)
-            Image(icon: .check).font(Typography.icon(13, .bold)).foregroundStyle(.white)
+            Image(icon: .check).font(Typography.icon(13, .bold)).foregroundStyle(Palette.onFill)
           } else {
             Circle().strokeBorder(Palette.faint, lineWidth: 1.4)
           }

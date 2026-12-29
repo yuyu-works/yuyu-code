@@ -54,10 +54,7 @@ internal fun CardHomeControls(
                     }
                     .onFailure(::report)
             }
-            task != null -> {
-                host.archiveTask(task.id, true)
-                app.showToast(YuyuStrings.t("Archived"), YuyuStrings.t("Undo")) { host.archiveTask(task.id, false) }
-            }
+            task != null -> host.archiveTask(task.id)
             session != null -> actions.archive(host, session)
         }
     }
@@ -74,28 +71,33 @@ internal fun CardHomeControls(
         if (session != null) host.markSessionUnread(session.id, !unread)
         if (task != null) host.markTaskUnread(task.id, !unread)
     }
+    val canPin = task != null || (session != null && session.parentId == null && !session.isBotWork &&
+        (chat != null || !session.isBotMain))
     fun pin() {
-        if (!host.isOnline) return
-        if (session != null) host.togglePinSession(session.id, !pinned)
-        if (task != null) host.togglePinTask(task.id, !pinned)
+        if (!host.isOnline || !canPin) return
+        when {
+            task != null -> actions.openPinTask(host, task)
+            session != null && chat != null -> host.togglePinSession(session.id, !pinned)
+            session != null -> actions.openPinSession(host, session)
+        }
     }
     val single = row.batch.isEmpty()
     val editable = online && single
-    val leading = if (!editable || (session == null && task == null)) emptyList() else listOf(
+    val leading = if (!editable || (session == null && task == null)) emptyList() else listOfNotNull(
         SwipeRowAction(
             if (unread) YuyuIcon.MailOpen else YuyuIcon.Mail,
             YuyuStrings.t(if (unread) "Read (mark read)" else "Unread"), colors.control, onClick = ::mark,
         ),
-        SwipeRowAction(
-            if (pinned) YuyuIcon.Unpin else YuyuIcon.Pin,
-            YuyuStrings.t(if (pinned) "Unpin" else "Pin"), colors.usageOrange, onClick = ::pin,
-        ),
+        if (canPin) SwipeRowAction(
+            if (pinned && chat != null) YuyuIcon.Unpin else YuyuIcon.Pin,
+            YuyuStrings.t(if (pinned && chat != null) "Unpin" else "Pin"), colors.info, onClick = ::pin,
+        ) else null,
     )
     val erase = if (editable && canRemove) SwipeRowAction(
         YuyuIcon.Trash, YuyuStrings.t("Delete"), colors.danger, onClick = ::delete,
     ) else null
     val store = if (editable && canRemove) SwipeRowAction(
-        YuyuIcon.Archive, YuyuStrings.t("Archive"), colors.violet, onClick = ::archive,
+        YuyuIcon.Archive, YuyuStrings.t("Archive"), colors.info, onClick = ::archive,
     ) else null
 
     HomeCardSwipe(row.key, state.opened, leading, erase, store, modifier, horizontalInset = 12.dp) { close ->
@@ -108,7 +110,9 @@ internal fun CardHomeControls(
                 HomeSessionContextMenuItems(
                     app = app, host = host, session = session, hasKids = row.node.children.isNotEmpty(),
                     online = online, onDismiss = { menu = false }, onNavigate = actions.navigate,
-                    onPinToggle = ::pin, onMarkReadToggle = ::mark, onRename = { actions.rename(host, session) },
+                    showComputerPlace = actions.showComputerPlace, onOpenPinPlaces = ::pin,
+                    onPinDirect = { actions.pinSession(host, session, it) },
+                    onMarkReadToggle = ::mark, onRename = { actions.rename(host, session) },
                     onArchiveAll = ::archive, onArchiveOnlyThis = { archiveSessionWithUndo(app, host, session, false) },
                     onDelete = ::delete,
                 )

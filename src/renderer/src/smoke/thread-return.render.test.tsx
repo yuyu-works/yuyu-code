@@ -20,7 +20,7 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import * as messageScroller from '@renderer/components/ui/message-scroller'
 import { SessionView } from '@renderer/features/session/session-view'
 import { Thread } from '@renderer/features/session/thread'
-import SideChatPane from '@renderer/features/side-chat/side-chat-rail'
+import LegacySideChat from '@renderer/features/side-window/legacy-side'
 import { PreviewFloatingChat } from '@renderer/features/files/preview-floating-chat'
 import { Composer } from '@renderer/features/session/composer/composer'
 import { ChangesCard } from '@renderer/features/session/entries/changes-card'
@@ -231,6 +231,19 @@ describe('returning to a reading position from a kept page', () => {
       after: null,
       ...(cause ? { cause } : {}),
     }
+    const retryable = cause === 'turn_failed' || cause === 'protocol_conversion_failed'
+    if (retryable) {
+      notice.retryTurnId = 'turn-1'
+      const { byId, upsert } = useSessionsStore.getState()
+      upsert({
+        ...byId[SESSION]!,
+        status: page.session.status,
+        turnStartedAt: null,
+        phase: null,
+        supportsTargetedRetry: true,
+        lastTurn: { reason: 'failed', endedAt: page.session.updatedAt },
+      })
+    }
     page.entries = [page.entries[0]!, notice]
     const install = (kept: boolean) => {
       const replica = useThreadsStore.getState().replicas[SESSION]!
@@ -266,11 +279,18 @@ describe('returning to a reading position from a kept page', () => {
     }
     act(() => install(false))
     await settle()
-    if (cause === 'turn_failed' || cause === 'protocol_conversion_failed') {
+    if (retryable) {
       expect(enabledActions()).toContain('Retry')
-    }
-    if (cause === 'protocol_conversion_failed') {
-      expect(enabledActions()).toContain('Use another provider')
+      if (cause === 'protocol_conversion_failed') {
+        expect(enabledActions()).toContain('Use another provider')
+      }
+
+      const { byId, upsert } = useSessionsStore.getState()
+      const summary = byId[SESSION]!
+      act(() => upsert({ ...summary, supportsTargetedRetry: undefined }))
+      expect(enabledActions()).not.toContain('Retry')
+      act(() => upsert({ ...summary, lastTurn: null }))
+      expect(enabledActions()).not.toContain('Retry')
     }
     if (cause === 'agent_stopped' || cause === 'update_resume_blocked') {
       expect(enabledActions()).toContain('Resume')
@@ -1844,6 +1864,8 @@ describe('returning to a reading position from a kept page', () => {
       'host.shortage.watch',
       'providers.list',
       'agentProviders.listAll',
+      'plugins.list',
+      'sessions.sides',
       'plugins.refs',
       'browser.tabs',
       'roles.list',
@@ -2011,7 +2033,7 @@ describe('returning to a reading position from a kept page', () => {
     const guard = mountGuard()
     const view = render(
       <TooltipProvider>
-        <SideChatPane sessionId={SESSION} />
+        <LegacySideChat sessionId={SESSION} />
         <PreviewFloatingChat
           panel="test-preview"
           sessionId={SESSION}
@@ -2177,7 +2199,7 @@ describe('returning to a reading position from a kept page', () => {
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
     await settle()
-    const firstRead = refreshes.find((request) => request.method.startsWith('sessions.'))
+    const firstRead = refreshes.find((request) => request.method === 'sessions.open')
     expect(firstRead).toBeDefined()
     await act(async () => {
       firstRead!.fail(Object.assign(new Error('offline'), { code: 'host_offline' }))
@@ -2308,7 +2330,7 @@ describe('returning to a reading position from a kept page', () => {
     const guard = mountGuard()
     render(<SessionView sessionId={SESSION} />, guard.rootOptions)
     await settle()
-    const firstRead = refreshes.find((request) => request.method.startsWith('sessions.'))!
+    const firstRead = refreshes.find((request) => request.method === 'sessions.open')!
     await act(async () => {
       firstRead.fail(Object.assign(new Error('offline'), { code: 'host_offline' }))
       await settle()
@@ -2969,7 +2991,7 @@ describe('returning to a reading position from a kept page', () => {
     const guard = mountGuard()
     const view = render(
       <TooltipProvider>
-        <SideChatPane sessionId={SESSION} />
+        <LegacySideChat sessionId={SESSION} />
       </TooltipProvider>,
       guard.rootOptions,
     )

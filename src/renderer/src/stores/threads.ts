@@ -2,6 +2,10 @@ import { useEffect } from 'react'
 import { create } from 'zustand'
 import { harnessOf, type HarnessId } from '@shared/agents'
 import {
+  cleanupSettledCardDrafts,
+  pruneThreadCardDrafts,
+} from '@renderer/features/session/composer/card-draft-sync'
+import {
   applyPatches,
   coalescePatches,
   hasToolDigest,
@@ -13,14 +17,12 @@ import {
   sameEpoch,
   threadFromSnapshot,
   UnknownEntryError,
-  type ContentRef,
   type OlderPage,
   type PageWindow,
   type Patch,
   type PatchBatch,
   type PlanEntry,
   type SessionSnapshot,
-  type SessionStatus,
   type ThreadEntry,
   type ThreadState,
   type UserContent,
@@ -73,8 +75,20 @@ import {
 } from './frame-batch'
 import { useSessionsStore } from './sessions'
 import { gapAfter, joinLatestPage } from './thread-refresh'
+import { reconcilePendingSwitch } from './agent-switch'
+import {
+  KEEP_OBSERVED_DESKTOP,
+  KEEP_OBSERVED_WEB,
+  KEEP_WATCHED_DESKTOP,
+  KEEP_WATCHED_WEB,
+  MAX_KEEP_OBSERVED_DESKTOP,
+  MAX_KEEP_OBSERVED_WEB,
+  MAX_KEEP_WATCHED_DESKTOP,
+  pickObservedDrops,
+} from './thread-watch'
 import { translateFinishedThought, useThoughtTranslationsStore } from './thought-translations'
 import { clearSessionContext } from './usage'
+import { sameContent, isIdleStatus, hasSuggestionAfter } from './thread-content'
 
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
 // page of the thread, takes older pages as the thread scrolls back, and applies patch batches in
@@ -185,10 +199,6 @@ export function followKeptPages(pages: KeptPages | null): void {
   keptPages = pages
 }
 
-/** 最近查看并保持观察的会话数：桌面端提升至 8 以覆盖多并发切换，并额外豁免运行中会话（硬上限 12）。 */
-const KEEP_WATCHED_DESKTOP = 8
-const MAX_KEEP_WATCHED_DESKTOP = 12
-const KEEP_WATCHED_WEB = 1
 /**
  * 非置顶且非运行中的后台缓存会话保留的尾部条目上限（高于单页 PAGE_LIMIT=500，避免单页或
  * 单次补屏会话在切走时被立刻淘汰）；超限时优先按分页边界裁剪回尾部窗口并更新 `older` 游标。
@@ -198,8 +208,13 @@ const isWebClient = (): boolean =>
   typeof window !== 'undefined' &&
   (window as { kettu?: { client?: string } }).kettu?.client === 'web'
 const keepWatchedLimit = (): number => (isWebClient() ? KEEP_WATCHED_WEB : KEEP_WATCHED_DESKTOP)
+const observedLimits = () =>
+  isWebClient()
+    ? { soft: KEEP_OBSERVED_WEB, hard: MAX_KEEP_OBSERVED_WEB }
+    : { soft: KEEP_OBSERVED_DESKTOP, hard: MAX_KEEP_OBSERVED_DESKTOP }
 
 const watched: string[] = [] // most recent last
+const observed: string[] = [] // secondary card observers, disjoint from `watched`
 const rewatches = new KeepTrying()
 // The sessions the split shows, folded panes included; they stay watched however many there are.
 let pinned: string[] = []
@@ -613,11 +628,15 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
     writingStalled,
     clockOffset: clockOffsetOf(snapshot),
   })
+  reconcilePendingSwitch(sessionId, state.session)
   // The snapshot does not say which tools finished since this window last followed the thread.
   const advanced = seq > (previous?.seq ?? 0) || previous?.epoch !== snapshot.epoch
   if (previous?.state ? advanced : isTurnRunning(state.session)) {
     markSessionMediaStale(sessionId, mediaFolders(sessionId, state))
     if (!isTurnRunning(state.session)) recheckStaleMedia()
+  }
+  if (gap === null) {
+    pruneThreadCardDrafts(sessionId, state)
   }
   scheduleWritingStallCheck(now)
   if (overflowed) {
@@ -909,6 +928,8 @@ function flush(mode: ThreadFlushMode = 'all'): void {
         writingStalled,
       }
       noteMediaChanges(batch.sessionId, prevState, state, batch.patches)
+      cleanupSettledCardDrafts(batch.sessionId, prevState, state, batch.patches, resets)
+      reconcilePendingSwitch(batch.sessionId, state.session)
     } catch (error) {
       if (!(error instanceof UnknownEntryError)) console.error(error)
       refetch.add(batch.sessionId)
@@ -1808,16 +1829,40 @@ function dropUnwatched(): void {
   })
 }
 
-/** Shows a session: watches it, loads its replica if needed, and keeps a few recent ones live. */
-export function focusSession(sessionId: string): Promise<void> {
-  const at = watched.indexOf(sessionId)
-  const wasWatched = at >= 0
-  if (at >= 0) watched.splice(at, 1)
-  watched.push(sessionId)
-  dropUnwatched()
+/** Evicts excess secondary card observers without touching user-watched or pinned sessions. */
+function dropObserved(): void {
+  const replicas = useThreadsStore.getState().replicas
+  const dropped = pickObservedDrops(observed, observedLimits(), {
+    isPinned: (id) => pinnedSet.has(id),
+    hasLiveViewer: (id) => liveViewers.has(id),
+    isActive: (id) => isActiveReplica(replicas[id]),
+  })
+  if (dropped.size === 0) return
+  for (let i = observed.length - 1; i >= 0; i--) {
+    const sessionId = observed[i]!
+    if (!dropped.has(sessionId)) continue
+    observed.splice(i, 1)
+    keptPages?.leaving(sessionId)
+    invalidateReplica(sessionId)
+    void host('sessions.unwatch', { sessionId }).catch(() => {})
+    clearSessionBuffers(sessionId)
+  }
+  useThreadsStore.setState((s) => {
+    let changed = false
+    const next = { ...s.replicas }
+    for (const sessionId of dropped) {
+      if (sessionId in next) {
+        delete next[sessionId]
+        changed = true
+      }
+    }
+    return changed ? { replicas: next } : s
+  })
+}
 
+function openTrackedSession(sessionId: string, wasTracked: boolean): Promise<void> {
   const replica = useThreadsStore.getState().replicas[sessionId]
-  if (wasWatched && replica?.status === 'ready' && !awaitingTurn.has(sessionId)) {
+  if (wasTracked && replica?.status === 'ready' && !awaitingTurn.has(sessionId)) {
     if (queuedLast.has(sessionId) || resync.has(sessionId)) {
       urgentSessions.add(sessionId)
       scheduleFrameFlush()
@@ -1826,11 +1871,9 @@ export function focusSession(sessionId: string): Promise<void> {
     return Promise.resolve()
   }
   ensureReplicaGen(sessionId)
-  if (!replica) {
-    setReplica(sessionId, { ...EMPTY, status: 'loading' })
-  } else if (replica.status === 'error') {
+  if (!replica) setReplica(sessionId, { ...EMPTY, status: 'loading' })
+  else if (replica.status === 'error')
     setReplica(sessionId, { ...replica, status: 'loading', error: null })
-  }
   if (!replica?.state) void showKept(sessionId)
   const loaded = replica?.state && !replica.kept
   return fetchSnapshot(sessionId, loaded ? 'sessions.snapshot' : 'sessions.open')
@@ -1888,6 +1931,31 @@ export function latestPage(sessionId: string): SessionSnapshot | null {
   return { session, entries, seq: replica.seq, older, plan }
 }
 
+/** Shows a session: watches it, loads its replica if needed, and keeps a few recent ones live. */
+export function focusSession(sessionId: string): Promise<void> {
+  const at = watched.indexOf(sessionId)
+  if (at >= 0) watched.splice(at, 1)
+  const obsAt = observed.indexOf(sessionId)
+  if (obsAt >= 0) observed.splice(obsAt, 1)
+  watched.push(sessionId)
+  dropUnwatched()
+  return openTrackedSession(sessionId, at >= 0 || obsAt >= 0)
+}
+
+/** Watches a session for a secondary card without taking a user `watched` slot or evicting user chats. */
+export function observeSession(sessionId: string): Promise<void> {
+  const inWatched = watched.includes(sessionId)
+  let wasObserved = false
+  if (!inWatched) {
+    const at = observed.indexOf(sessionId)
+    wasObserved = at >= 0
+    if (at >= 0) observed.splice(at, 1)
+    observed.push(sessionId)
+    dropObserved()
+  }
+  return openTrackedSession(sessionId, inWatched || wasObserved)
+}
+
 /**
  * After the agent host restarts, every watched session is watched again from a new snapshot; with
  * `only`, the sessions it picks, as those on a host whose connection opened again. They go one
@@ -1899,7 +1967,7 @@ export function latestPage(sessionId: string): SessionSnapshot | null {
 export function rewatchAll(only?: (sessionId: string) => boolean): void {
   invalidateOutlines(only)
   if (!only) legacyPageWindowHosts.clear()
-  const turns = watched
+  const turns = [...observed, ...watched]
     .filter((sessionId) => !only || only(sessionId))
     .reverse()
     .sort((a, b) => Number(isShown(b)) - Number(isShown(a)))
@@ -1921,7 +1989,8 @@ export function rewatchAll(only?: (sessionId: string) => boolean): void {
     for (const { sessionId, gen } of turns) {
       if (!isCurrentReplicaGen(sessionId, gen) || !awaitingTurn.has(sessionId)) continue
       const shown = (): boolean =>
-        isCurrentReplicaGen(sessionId, gen) && watched.includes(sessionId)
+        isCurrentReplicaGen(sessionId, gen) &&
+        (watched.includes(sessionId) || observed.includes(sessionId))
       await rewatches.start(
         sessionId,
         async () => {
@@ -1954,14 +2023,22 @@ export function rewatchHost(hostId: string, { failed = false } = {}): void {
   )
 }
 
+/** Older hosts keep side answers in the parent session but in a separate scroll area. */
+export function sideChatPlace(sessionId: string): string {
+  return `side-chat:${sessionId}`
+}
+
 export function forgetSession(sessionId: string): void {
   const at = watched.indexOf(sessionId)
   if (at >= 0) watched.splice(at, 1)
+  const obsAt = observed.indexOf(sessionId)
+  if (obsAt >= 0) observed.splice(obsAt, 1)
   invalidateReplica(sessionId)
   clearSessionBuffers(sessionId)
   suggestionHolds.delete(sessionId)
   forgetOutline(sessionId)
   forgetReadingPosition(sessionId)
+  forgetReadingPosition(sideChatPlace(sessionId))
   endedEpochs.delete(sessionId)
   useThoughtTranslationsStore.getState().clearSession(sessionId)
   clearSessionContext(sessionId)
@@ -2001,73 +2078,6 @@ export async function catchUpSession(sessionId: string): Promise<boolean> {
 export function reloadSession(sessionId: string): Promise<void> {
   invalidateMediaForSession(sessionId)
   return fetchSnapshot(sessionId, 'sessions.open')
-}
-
-const textOf = (content: readonly UserContent[]) =>
-  content.map((part) => (part.type === 'text' ? part.text : '')).join('')
-
-function refsOf(content: readonly UserContent[]): ContentRef[] {
-  const refs: ContentRef[] = []
-  for (const part of content) {
-    if (part.type === 'ref') refs.push(part.ref)
-  }
-  return refs
-}
-
-function sameRef(a: ContentRef, b: ContentRef): boolean {
-  switch (a.kind) {
-    case 'attachment':
-      if (b.kind !== 'attachment') return false
-      if (a.attachment.id && b.attachment.id) return a.attachment.id === b.attachment.id
-      return a.attachment.type === b.attachment.type && a.attachment.name === b.attachment.name
-    case 'image':
-      if (b.kind !== 'image' || a.mimeType !== b.mimeType) return false
-      if ('blob' in a && 'blob' in b) return a.blob === b.blob
-      if ('data' in a && 'data' in b) return a.data === b.data
-      return true
-    case 'audio':
-      return (
-        b.kind === 'audio' && a.mimeType === b.mimeType && a.size === b.size && a.name === b.name
-      )
-    case 'video':
-      return (
-        b.kind === 'video' && a.mimeType === b.mimeType && a.size === b.size && a.name === b.name
-      )
-    case 'link':
-      return b.kind === 'link' && a.uri === b.uri && a.name === b.name
-    case 'terminal':
-      return b.kind === 'terminal' && a.terminalId === b.terminalId
-    case 'page':
-      return b.kind === 'page' && a.tabId === b.tabId
-    case 'device':
-      return b.kind === 'device' && a.deviceId === b.deviceId
-    case 'plugin':
-      return (
-        b.kind === 'plugin' &&
-        a.pluginId === b.pluginId &&
-        a.source === b.source &&
-        a.item === b.item
-      )
-    case 'unsupported':
-      return b.kind === 'unsupported' && a.label === b.label
-  }
-}
-
-/**
- * Whether a host user entry carries the same text and attachment/ref fingerprint as an optimistic
- * send, allowing host-enriched fields such as expanded slash commands, settled attachment metadata,
- * or stored image blobs.
- */
-function sameContent(a: readonly UserContent[], b: readonly UserContent[]): boolean {
-  if (textOf(a) !== textOf(b)) return false
-  const refsA = refsOf(a)
-  const refsB = refsOf(b)
-  if (refsA.length !== refsB.length) return false
-  return refsA.every((ref, i) => sameRef(ref, refsB[i]!))
-}
-
-function isIdleStatus(status: SessionStatus): boolean {
-  return status === 'ready' || status === 'closed'
 }
 
 function hasPendingSend(sessionId: string): boolean {
@@ -2124,17 +2134,6 @@ function markSupersededFromSnapshot(sessionId: string, state: ThreadState): void
   for (const hold of suggestionHolds.get(sessionId) ?? []) {
     if (!idle || reported !== hold.clearedSuggestion) hold.superseded = true
   }
-}
-
-function hasSuggestionAfter(patches: readonly Patch[], index: number): boolean {
-  let latest: string | null | undefined
-  for (let i = index + 1; i < patches.length; i++) {
-    const patch = patches[i]!
-    if (patch.op === 'session.update' && 'suggestion' in patch.changes) {
-      latest = patch.changes.suggestion
-    }
-  }
-  return latest != null
 }
 
 /**

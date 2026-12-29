@@ -34,12 +34,9 @@ import {
   type BrowserOriginDecision,
   type SessionBrowserTab,
 } from '@shared/browser'
-import {
-  type ArtifactExportFormat,
-  type ExportedFile,
-  isArtifactTypeName,
-} from '@shared/artifact-types'
+import { type ArtifactExportFormat, isArtifactTypeName } from '@shared/artifact-types'
 import type { SheetResults } from '@shared/artifact-sheet'
+import type { DiagramExportPictures } from '@shared/diagram-embed'
 import {
   HostSyncWriteError,
   type HostSyncApplyRequest,
@@ -49,6 +46,7 @@ import {
 import type {
   ArtifactBrief,
   ArtifactContentResult,
+  ArtifactEmbeddedDiagramsResult,
   ArtifactExportResult,
   BackgroundWork,
   BotFileResult,
@@ -121,6 +119,7 @@ import { HostPort } from './host-port'
 import type { AgentStatus } from '@shared/agent-host'
 import { withoutDesktop, type PluginSystemEvent } from '@shared/plugin-system'
 import { createLogger } from './log'
+import { processControlPath } from './process-control'
 import { ChangeHandover } from './sync/change-handover'
 import { readRecallList } from '../agent-host/plugins/recall-match'
 import { protocolBridgeFailure } from './native-plugins/protocol-bridge'
@@ -135,6 +134,7 @@ import {
   type UtilityHostEvent,
   type UtilityHostState,
 } from './utility-host'
+import { isExportResult, isEmbeddedDiagramsResult } from './artifact-results'
 
 const log = createLogger('agent-host')
 
@@ -220,6 +220,7 @@ export interface AgentHostDeps {
   onBattery?(): boolean | null
   /** Local sessions' current desktop browser tabs, synced right after init at every start. */
   browserTabs?(): Record<string, SessionBrowserTab[]>
+  selectBrowserTab?(event: unknown): void
   /** Local sessions with explicit external browser bindings, synced right after init at start. */
   browserBoundSessions?(): string[]
   /** Makes a Marketplace API call of the host's with the account's access token. */
@@ -455,31 +456,12 @@ function isTypeInfo(value: unknown): boolean {
   )
 }
 
-function isExportedFile(value: unknown): value is ExportedFile {
-  if (typeof value !== 'object' || value === null) return false
-  const { path, bytes } = value as Record<string, unknown>
-  return (
-    typeof path === 'string' && artifactPathProblem(path) === null && bytes instanceof Uint8Array
-  )
-}
-
-function isExportResult(value: unknown): value is ArtifactExportResult {
-  if (typeof value !== 'object' || value === null) return false
-  const { kind, title, files, message } = value as Record<string, unknown>
-  if (kind === 'not_found') return true
-  if (kind === 'failed') return typeof message === 'string'
-  return (
-    kind === 'exported' &&
-    typeof title === 'string' &&
-    Array.isArray(files) &&
-    files.length >= 1 &&
-    files.length <= VERSION_FILES &&
-    files.every(isExportedFile)
-  )
-}
-
 /** Built when needed, so its words follow the interface language. */
 function failedExport(message = t('agentHost.down')): ArtifactExportResult {
+  return { kind: 'failed', message }
+}
+
+function failedEmbeddedDiagrams(message = t('agentHost.down')): ArtifactEmbeddedDiagramsResult {
   return { kind: 'failed', message }
 }
 
@@ -644,6 +626,11 @@ export class AgentHost {
   private nextImportId = 1
   private readonly exportRequests = new Map<number, (result: ArtifactExportResult) => void>()
   private nextExportId = 1
+  private readonly embeddedDiagramsRequests = new Map<
+    number,
+    (result: ArtifactEmbeddedDiagramsResult) => void
+  >()
+  private nextEmbeddedDiagramsId = 1
   private readonly listRequests = new Map<number, (list: ArtifactBrief[] | null) => void>()
   private nextListId = 1
   private readonly botFileRequests = new Map<number, (result: BotFileResult) => void>()
@@ -691,6 +678,7 @@ export class AgentHost {
         mcpBridgePath: app.isPackaged
           ? join(process.resourcesPath, 'helpers', mcpBridgeFile(process.platform))
           : join(app.getAppPath(), 'out', 'helpers', mcpBridgeFile(process.platform)),
+        processControlPath: processControlPath(),
         appImagePath:
           app.isPackaged && process.platform === 'linux' ? (process.env.APPIMAGE ?? null) : null,
         settings: deps.settings(),
@@ -738,6 +726,7 @@ export class AgentHost {
       stoppedType: 'host:stopped',
       renewingType: 'host:renewing',
       slowStartType: 'host:slow-start',
+      progressType: 'host:startup-progress',
       stuckType: 'host:stuck',
       onMessage: (message) => this.receive(message),
       onReady: () => this.deps.onReady?.(),
@@ -1414,6 +1403,7 @@ export class AgentHost {
     format: ArtifactExportFormat,
     sheet?: number,
     results?: unknown,
+    diagrams?: DiagramExportPictures,
   ): Promise<ArtifactExportResult> {
     if (this.host.state !== 'ready') return Promise.resolve(failedExport())
     const requestId = this.nextExportId++
@@ -1436,10 +1426,42 @@ export class AgentHost {
           format,
           ...(sheet !== undefined && { sheet }),
           ...(results !== undefined && { results: results as SheetResults }),
+          ...(diagrams !== undefined && { diagrams }),
         })
       ) {
         this.exportRequests.get(requestId)?.(failedExport())
         this.exportRequests.delete(requestId)
+      }
+    })
+  }
+
+  /** Resolved embedded diagrams of a document or slide version for print, thumbnails, export and publishing. */
+  artifactEmbeddedDiagrams(
+    id: string,
+    version: number | null,
+  ): Promise<ArtifactEmbeddedDiagramsResult> {
+    if (this.host.state !== 'ready') return Promise.resolve(failedEmbeddedDiagrams())
+    const requestId = this.nextEmbeddedDiagramsId++
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        this.embeddedDiagramsRequests.delete(requestId)
+        log.warn(`No embedded diagrams answer within ${CONTENT_TIMEOUT_MS} ms`)
+        resolve(failedEmbeddedDiagrams(t('agentHost.silent')))
+      }, CONTENT_TIMEOUT_MS)
+      this.embeddedDiagramsRequests.set(requestId, (result) => {
+        clearTimeout(timer)
+        resolve(result)
+      })
+      if (
+        !this.host.post({
+          type: 'host:artifact-embedded-diagrams-request',
+          requestId,
+          id,
+          version,
+        })
+      ) {
+        this.embeddedDiagramsRequests.get(requestId)?.(failedEmbeddedDiagrams())
+        this.embeddedDiagramsRequests.delete(requestId)
       }
     })
   }
@@ -2185,6 +2207,15 @@ export class AgentHost {
         resolve(isExportResult(message.result) ? message.result : failedExport())
         break
       }
+      case 'host:artifact-embedded-diagrams': {
+        const resolve = this.embeddedDiagramsRequests.get(message.requestId)
+        if (!resolve) break
+        this.embeddedDiagramsRequests.delete(message.requestId)
+        resolve(
+          isEmbeddedDiagramsResult(message.result) ? message.result : failedEmbeddedDiagrams(),
+        )
+        break
+      }
       case 'host:artifact-import': {
         const resolve = this.importRequests.get(message.requestId)
         if (!resolve) break
@@ -2237,6 +2268,9 @@ export class AgentHost {
         if (typeof message.sessionId === 'string') {
           this.deps.onTerminalTurnEnded?.(message.sessionId)
         }
+        break
+      case 'host:browser-select-tab':
+        this.deps.selectBrowserTab?.(message)
         break
       case 'host:browser-turn-ended':
         if (typeof message.sessionId === 'string') this.deps.onBrowserTurnEnded?.(message.sessionId)
@@ -2396,6 +2430,8 @@ export class AgentHost {
     this.importRequests.clear()
     for (const resolve of this.exportRequests.values()) resolve(failedExport())
     this.exportRequests.clear()
+    for (const resolve of this.embeddedDiagramsRequests.values()) resolve(failedEmbeddedDiagrams())
+    this.embeddedDiagramsRequests.clear()
     for (const resolve of this.listRequests.values()) resolve(null)
     this.listRequests.clear()
     for (const resolve of this.botFileRequests.values()) resolve({ kind: 'failed' })

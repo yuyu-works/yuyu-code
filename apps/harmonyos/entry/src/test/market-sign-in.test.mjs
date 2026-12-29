@@ -2,12 +2,13 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { friendlyServiceErrorWords } from '../main/ets/state/ErrorWords.ts';
 import * as protocol from '../main/ets/state/McpProtocol.ts';
 
-const { McpConnectSheet } = load('components/McpImportSheet.ets', { ...kit, ...protocol });
+const { McpConnectSheet } = load('components/McpImportSheet.ets', { ...kit, ...protocol, friendlyServiceErrorWords });
 let sheet;
 const { McpServerPage } = load('pages/McpServerPage.ets', {
-  ...kit, ...protocol, McpConnectSheet: props => { sheet = Object.assign(new McpConnectSheet.struct(), props); },
+  ...kit, ...protocol, friendlyServiceErrorWords, McpConnectSheet: props => { sheet = Object.assign(new McpConnectSheet.struct(), props); },
 });
 const url = 'https://example.org/mcp';
 const server = (spec = {}) => protocol.parseMcpLibraryServer({

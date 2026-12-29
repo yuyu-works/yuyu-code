@@ -1,12 +1,19 @@
+import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { AgentStatus, YuyuRole } from '@shared/agent-host'
+import {
+  providerEffortOptionId,
+  resolveProviderEffortOption,
+  type ResolveProviderEffortParams,
+} from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
-import type { AgentId, ConfigOption } from '@shared/thread'
+import { isConfigValue, type AgentId, type ConfigOption } from '@shared/thread'
+import { loadYuyuRoles, useYuyuRoles } from '@renderer/stores/yuyu-roles'
 import { isSelect } from '@renderer/features/session/composer/options'
-import { setOption } from './prepared'
+import { agentKey, type OptionValues } from '@renderer/stores/agent-options'
 
 // The role New session starts the next session as, by its reference. It lasts until that session
-// starts or the user picks it again to drop it; what it suggests is applied to the tray once.
+// starts or the user picks it again to drop it; the tray resolves suggestions over the current options.
 
 /** A suggestion of the role that the tray could not take, and what it starts with instead. */
 export interface RoleNotice {
@@ -17,29 +24,54 @@ export interface RoleNotice {
 
 interface RoleChoiceStore {
   ref: string | null
-  /** What of the role's suggestions was applied for this agent already. */
-  applied: { key: string; model: boolean; effort: boolean } | null
-  notices: RoleNotice[]
+  overrides: Record<string, { model?: true; effort?: true }>
 }
 
 export const useRoleChoice = create<RoleChoiceStore>(() => ({
   ref: null,
-  applied: null,
-  notices: [],
+  overrides: {},
 }))
+
+/** Workflow steps supply their own roles. */
+export function useStartRole(
+  hostId: string | null,
+  workflowMode: boolean,
+): {
+  roles: YuyuRole[]
+  role: YuyuRole | null
+} {
+  const roles = useYuyuRoles(hostId)
+  useEffect(() => {
+    void loadYuyuRoles(hostId)
+  }, [hostId])
+  const roleRef = useRoleChoice((s) => s.ref)
+  const role = workflowMode ? null : (roles.find((r) => r.ref === roleRef) ?? null)
+  return { roles, role }
+}
 
 /** Picks the role, or drops it when it is the one chosen. */
 export function toggleRole(ref: string): void {
   useRoleChoice.setState((s) => ({
     ref: s.ref === ref ? null : ref,
-    applied: null,
-    notices: [],
+    overrides: s.ref === ref ? {} : s.overrides,
   }))
 }
 
 /** The session started; the next one starts with no role. */
 export function roleStarted(): void {
-  useRoleChoice.setState({ ref: null, applied: null, notices: [] })
+  useRoleChoice.setState({ ref: null, overrides: {} })
+}
+
+/** Record the destination even when its options have not arrived yet. */
+export function overrideRole(
+  kind: 'model' | 'effort',
+  hostId: string | null,
+  agentId: AgentId,
+): void {
+  const key = agentKey(hostId, agentId)
+  useRoleChoice.setState(({ overrides }) => ({
+    overrides: { ...overrides, [key]: { ...overrides[key], [kind]: true } },
+  }))
 }
 
 /** The agent a role suggests among the host's: by its id, or the first of the harness named. */
@@ -99,60 +131,76 @@ export function suggestedRoleValues(
 const shown = (option: ConfigOption | undefined): string =>
   isSelect(option) ? (option.choices.find((c) => c.value === option.value)?.name ?? '') : ''
 
-/**
- * Puts what the role suggests on the tray: its model, then once that shows, its effort, each
- * only once for a role and agent, so the user's own change after it stays. What the agent does
- * not offer is kept as a notice. Does nothing while the agent's options are not known, or when
- * the user chose another agent than the role suggests.
- */
-export function applyRole(
-  role: YuyuRole,
+/** Recompute from manual picks each time. A role's old level must never be rounded to a
+ * different level when the model changes or its own choices arrive. */
+export function resolveRoleDraft(
+  role: YuyuRole | null,
   agentId: AgentId | null,
   agents: readonly Pick<AgentStatus, 'id'>[],
   hostId: string | null,
-  config: readonly ConfigOption[] | null,
-): void {
-  const { suggests } = role
-  const store = useRoleChoice.getState()
-  const fits =
-    !suggests.agent || (agentId !== null && suggestedAgent(agents, suggests.agent) === agentId)
-  if (!agentId || !fits) {
-    if (store.applied || store.notices.length > 0)
-      useRoleChoice.setState({ applied: null, notices: [] })
-    return
+  overrides: RoleChoiceStore['overrides'],
+  manual: OptionValues | undefined,
+  nativeConfig: (picks: OptionValues | undefined) => ConfigOption[] | null,
+  provider?: Pick<
+    ResolveProviderEffortParams,
+    'harnessId' | 'providerView' | 'providerRecord' | 'knownLevels' | 'rememberedEfforts'
+  > | null,
+): {
+  config: ConfigOption[] | null
+  picks: OptionValues | undefined
+  notices: RoleNotice[]
+  localModel: boolean
+} {
+  const picks = { ...manual }
+  const providerId = provider?.harnessId && providerEffortOptionId(provider.harnessId)
+  const resolve = (values: OptionValues): ConfigOption[] | null => {
+    const config = nativeConfig(values)
+    if (!provider?.providerView) return config
+    const fallback = config?.find((o) => o.category === 'thought_level')
+    const picked = providerId ? values[providerId] : undefined
+    const effort = resolveProviderEffortOption({
+      ...provider,
+      fallbackOption: isSelect(fallback) ? fallback : undefined,
+      pickedValue: typeof picked === 'string' ? picked : undefined,
+    })
+    const rest = config?.filter((o) => o.category !== 'thought_level') ?? []
+    return effort ? [...rest, effort] : rest
   }
-  if (!config) return
-  const key = `${role.ref}|${agentId}`
-  const fresh = store.applied?.key !== key
-  const applied =
-    fresh || !store.applied ? { key, model: false, effort: false } : { ...store.applied }
-  const found: RoleNotice[] = []
-  const model = config.find((o) => o.category === 'model' && isSelect(o))
-  const effort = config.find((o) => o.category === 'thought_level' && isSelect(o))
-  let waits = false
-  if (!applied.model) {
-    applied.model = true
-    if (suggests.model) {
-      const value = matchChoice(model, suggests.model)
-      if (value === null) {
-        found.push({ kind: 'model', wanted: suggests.model, actual: shown(model) })
-      } else if (model && value !== model.value) {
-        setOption(hostId, agentId, model.id, value)
-        // The model's own efforts show once it is picked.
-        waits = true
-      }
+  let config = resolve(picks)
+  const notices: RoleNotice[] = []
+  const wanted = role?.suggests.agent
+  const applies = role && agentId && (!wanted || suggestedAgent(agents, wanted) === agentId)
+  const overridden = agentId ? overrides[agentKey(hostId, agentId)] : undefined
+  const suggest = (kind: 'model' | 'effort', option: ConfigOption | undefined): boolean => {
+    const hint = applies && role?.suggests[kind]
+    if (!hint || overridden?.[kind]) return false
+    const value = matchChoice(option, hint)
+    if (!option || value === null) {
+      notices.push({ kind, wanted: hint, actual: shown(option) })
+      return false
+    }
+    picks[option.id] = value
+    return true
+  }
+  const model = config?.find((o) => o.category === 'model' && isSelect(o))
+  const localModel = !provider?.providerView && suggest('model', model)
+  if (localModel) config = resolve(picks)
+  const level = config?.find((o) => o.category === 'thought_level' && isSelect(o))
+  const id = level?.id ?? providerId
+  if (id && picks[id] !== undefined && (!level || !isConfigValue(level, picks[id]))) {
+    delete picks[id]
+    config = resolve(picks)
+  }
+  if (suggest('effort', level)) {
+    config = resolve(picks)
+  } else if (localModel && level && picks[level.id] === undefined) {
+    const base = { ...manual }
+    delete base[level.id]
+    const original = resolve(base)?.find((o) => o.category === 'thought_level')
+    if (original && isConfigValue(level, original.value)) {
+      picks[level.id] = original.value
+      config = resolve(picks)
     }
   }
-  if (!applied.effort && !waits) {
-    applied.effort = true
-    if (suggests.effort) {
-      const value = matchChoice(effort, suggests.effort)
-      if (value === null) {
-        found.push({ kind: 'effort', wanted: suggests.effort, actual: shown(effort) })
-      } else if (effort && value !== effort.value) {
-        setOption(hostId, agentId, effort.id, value)
-      }
-    }
-  }
-  useRoleChoice.setState({ applied, notices: [...(fresh ? [] : store.notices), ...found] })
+  return { config, picks, notices, localModel }
 }

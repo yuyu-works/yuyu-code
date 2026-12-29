@@ -148,10 +148,10 @@ export struct SwarmYouMark {
           Text(this.displayInitial())
             .fontSize(Math.max(8.5, Math.round(this.markSize * 0.56)))
             .fontWeight(600)
-            .fontColor('#FFFFFF')
+            .fontColor('#FFFFFF')  // color-role: the fallback avatar keeps its white mark
             .maxLines(1);
         } else {
-          YuyuIcon({ icon: 'user', iconSize: Math.max(9, Math.round(this.markSize * 0.62)), tint: '#FFFFFF' });
+          YuyuIcon({ icon: 'user', iconSize: Math.max(9, Math.round(this.markSize * 0.62)), tint: '#FFFFFF' });  // color-role: the fallback avatar keeps its white mark
         }
       }
     }
@@ -317,7 +317,7 @@ export struct SwarmThreadApprovalRows {
 
 /**
  * Indented Swarm member rows shown underneath a Coordinator row in the session list:
- * shared 16 vp member mark, member name, and trailing working dots or amber needs-you dot.
+ * shared 16 vp member mark, member name, and trailing working dots or orange needs-you dot.
  */
 @Component
 export struct SwarmSidebarMemberRows {

@@ -274,6 +274,27 @@ class TabletLayoutLogicTest {
         assertNull(
             matchTabletKeyStroke(Key.Three, isCtrl = false, isShift = false, isAlt = false, textInputActive = true),
         )
+        assertNull(
+            matchTabletKeyStroke(Key.Escape, isCtrl = false, isShift = false, isAlt = false, textInputActive = true),
+        )
+        // With Ctrl it is a shortcut in a text field too.
+        assertEquals(
+            TabletShortcutAction.FocusComposer,
+            matchTabletKeyStroke(Key.L, isCtrl = true, isShift = false, isAlt = false, textInputActive = true),
+        )
+    }
+
+    @Test
+    fun `a digit is only taken when a request on screen uses it`() {
+        val digit = TabletShortcutAction.AnswerRequest(2)
+        assertFalse(dispatchTabletShortcut(digit, TabletKeyboardShortcutHandlers()))
+
+        val answered = mutableListOf<Int>()
+        val withRequest = TabletKeyboardShortcutHandlers(answerRequest = { it <= 3 && answered.add(it) })
+        assertTrue(dispatchTabletShortcut(digit, withRequest))
+        assertFalse(dispatchTabletShortcut(TabletShortcutAction.AnswerRequest(4), withRequest))
+        assertEquals(listOf(2), answered)
+        assertTrue(dispatchTabletShortcut(TabletShortcutAction.NewSession, TabletKeyboardShortcutHandlers()))
     }
 
     @Test

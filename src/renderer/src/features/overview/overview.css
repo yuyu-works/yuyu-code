@@ -60,54 +60,6 @@
   color: var(--danger);
 }
 
-/* ---------- Status Dots (quiet 6px semantic dots, zero loud pills) ---------- */
-
-.k-ov-dot {
-  display: inline-block;
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--info);
-}
-
-.k-ov-dot[data-tone='waiting'] {
-  background: var(--attention-dot);
-}
-
-.k-ov-dot[data-tone='running'] {
-  background: var(--info);
-  animation: k-ov-pulse 1.8s ease-in-out infinite;
-}
-
-.k-ov-dot[data-tone='primary'] {
-  background: var(--control-on);
-}
-
-.k-ov-dot[data-tone='ok'] {
-  background: var(--thread-done);
-}
-
-.k-ov-dot[data-tone='danger'] {
-  background: var(--danger);
-}
-
-.k-ov-dot[data-tone='muted'] {
-  background: var(--text-tertiary);
-}
-
-@keyframes k-ov-pulse {
-  0%,
-  100% {
-    opacity: 0.38;
-    transform: scale(0.92);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.06);
-  }
-}
-
 /* ==========================================================================
    1. Three-Column Head in the Title Row
    ========================================================================== */
@@ -282,6 +234,10 @@
 
 .k-ov-alert[data-tone='danger'] .k-ov-alert__icon {
   color: var(--danger);
+}
+
+.k-ov-alert[data-tone='new'] .k-ov-alert__icon {
+  color: var(--control-on);
 }
 
 .k-ov-alert__text {
@@ -583,7 +539,7 @@
 }
 
 .k-ov-q-row__kind[data-tone='waiting'] {
-  background: var(--warning-tint);
+  background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
   color: var(--attention);
 }
 
@@ -2737,7 +2693,7 @@
 }
 
 .k-ov-bot-card__status[data-tone='waiting'] {
-  background: var(--warning-tint);
+  background: color-mix(in srgb, var(--attention-dot) 12%, transparent);
   color: var(--attention);
 }
 
@@ -2991,7 +2947,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .k-ov-dot[data-tone='running'],
   .k-ov-shimmer {
     animation: none;
   }

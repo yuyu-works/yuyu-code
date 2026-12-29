@@ -240,6 +240,28 @@ export function parseCpuUsage(text: string): number | null {
 }
 
 /**
+ * `vm_stat` on macOS: used memory bytes matching Activity Monitor
+ * (`(Anonymous pages - Pages purgeable + Pages wired down + Pages occupied by compressor) * pageSize`).
+ * Returns null when the page size header or any required page count is missing or invalid.
+ */
+export function parseVmStat(text: string): number | null {
+  const pageSize = num(/page size of (\d+) bytes/i.exec(text)?.[1])
+  if (pageSize === null || pageSize <= 0) return null
+  const field = (label: string): number | null =>
+    num(new RegExp(`^\\s*${label}:\\s+(\\d+)\\.?\\s*$`, 'm').exec(text)?.[1])
+  const anonymous = field('Anonymous pages')
+  const purgeable = field('Pages purgeable')
+  const wired = field('Pages wired down')
+  const compressor = field('Pages occupied by compressor')
+  if (anonymous === null || purgeable === null || wired === null || compressor === null) {
+    return null
+  }
+  const pages = Math.max(0, anonymous - purgeable) + wired + compressor
+  const bytes = pages * pageSize
+  return Number.isSafeInteger(bytes) && bytes >= 0 ? bytes : null
+}
+
+/**
  * The group's memory: `memory.current` less the inactive file cache in `memory.stat`, which the
  * kernel takes back first, out of `memory.max`. Null without a limit.
  */
@@ -985,20 +1007,6 @@ export interface SystemFigures {
   reading: MemoryReading | null
 }
 
-/** `vm_stat`: the memory that is neither in use by apps, wired nor compressed, in bytes. */
-export function parseVmStat(text: string, total: number): number | null {
-  const page = Number(/page size of (\d+) bytes/.exec(text)?.[1])
-  const pages = (name: string): number =>
-    Number(new RegExp(`^${name}:\\s+(\\d+)`, 'm').exec(text)?.[1] ?? NaN)
-  const used =
-    pages('Anonymous pages') -
-    pages('Pages purgeable') +
-    pages('Pages wired down') +
-    pages('Pages occupied by compressor')
-  const unused = total - used * page
-  return Number.isFinite(unused) ? Math.min(total, Math.max(0, unused)) : null
-}
-
 /** The counters a load is measured between: the CPU's, the disks', the network's and RAPL's. */
 export interface LoadSample {
   cpu: CpuSample
@@ -1106,10 +1114,7 @@ export class SystemReader {
     const [memory, found] = await Promise.all([this.memory(limits), this.volumes()])
     const volumes = found.filter((volume) => volume.total > 0)
     const { reading } = memory
-    let available = memory.total - memory.used
-    if (reading?.pressure !== undefined) {
-      available = (await this.macUnused().catch(() => null)) ?? available
-    }
+    const available = memory.total - memory.used
     if (this.deps.platform === 'darwin') {
       const low = volumes.filter((volume) => diskRoom(volume) !== 'room')
       if (low.length > 0) await this.addPurgeable(low)
@@ -1126,11 +1131,6 @@ export class SystemReader {
       disk: disk ? { name: disk.name, free: disk.free, total: disk.total } : null,
       reading,
     }
-  }
-
-  /** What Activity Monitor leaves out of Memory Used: free memory and the cached files. */
-  private async macUnused(): Promise<number | null> {
-    return parseVmStat(await this.exec('/usr/bin/vm_stat', []), os.totalmem())
   }
 
   private limits(): Promise<ContainerLimits | null> {
@@ -1326,19 +1326,34 @@ export class SystemReader {
       }
     }
     const total = os.totalmem()
-    let reading: MemoryReading
-    try {
-      reading = await (this.deps.readMemory ?? readMemory)(this.deps.platform)
-      this.failed.delete('memory')
-    } catch (error) {
-      this.warnOnce('memory', `Could not read the system's memory: ${(error as Error).message}`)
-      reading = { state: 'unknown', available: null }
-    }
+    const [reading, macUsed] = await Promise.all([
+      (this.deps.readMemory ?? readMemory)(this.deps.platform).then(
+        (value) => {
+          this.failed.delete('memory')
+          return value
+        },
+        (error: unknown) => {
+          this.warnOnce('memory', `Could not read the system's memory: ${(error as Error).message}`)
+          return { state: 'unknown', available: null } as MemoryReading
+        },
+      ),
+      this.deps.platform === 'darwin' ? this.macUsedMemory() : Promise.resolve(null),
+    ])
     const used =
-      reading.available === null
-        ? total - os.freemem()
-        : Math.round(total * (1 - reading.available / 100))
+      macUsed !== null
+        ? Math.min(total, macUsed)
+        : reading.available === null
+          ? total - os.freemem()
+          : Math.round(total * (1 - reading.available / 100))
     return { state: reading.state, used: Math.max(0, used), total, reading }
+  }
+
+  private async macUsedMemory(): Promise<number | null> {
+    try {
+      return parseVmStat(await this.exec('/usr/bin/vm_stat', []))
+    } catch {
+      return null
+    }
   }
 
   /** Of the volumes with a project or Kettu's data, the one with the least free space. */

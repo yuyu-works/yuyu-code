@@ -72,7 +72,7 @@ struct ServerListView: View {
   private var current: some View {
     Section {
       HStack(spacing: 12) {
-        Tile(icon: active.isOfficial ? .cloud : .serverStack, tone: active.isOfficial ? .blue : .neutral)
+        Tile(icon: active.isOfficial ? .cloud : .serverStack, tone: .neutral)
         VStack(alignment: .leading, spacing: 2) {
           Text(verbatim: active.displayTitle)
             .font(Typography.scaled(17, .semibold, relativeTo: .headline))

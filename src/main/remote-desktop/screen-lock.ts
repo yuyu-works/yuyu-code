@@ -3,23 +3,32 @@
 
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
+import { createLogger } from '../log'
 
 const execFileAsync = promisify(execFile)
+const log = createLogger('remote-desktop')
 
 export type ScreenLocker = () => Promise<boolean> | boolean
 
-const MACOS_CG_SESSION =
-  '/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession'
+const MAC_LOCK_SCRIPT = `
+ObjC.import('Foundation')
+$.NSBundle.bundleWithPath('/System/Library/PrivateFrameworks/login.framework').load
+ObjC.bindFunction('SACLockScreenImmediate', ['int', []])
+$.SACLockScreenImmediate()
+`
+const MAC_LOCK_POLL_MS = 250
+const MAC_LOCK_WAIT_MS = 2_500
+const IOREG_TIMEOUT_MS = 2_000
 
 /**
  * Whether the Mac's screen is locked now. Electron's `getSystemIdleState` only knows of a lock that
  * happened while it was watching, and the computer is often locked long before a viewer connects.
  * Null when the system gives no answer.
  */
-export async function isMacScreenLocked(): Promise<boolean | null> {
+export async function isMacScreenLocked(timeout = IOREG_TIMEOUT_MS): Promise<boolean | null> {
   try {
     const { stdout } = await execFileAsync('/usr/sbin/ioreg', ['-n', 'Root', '-d1', '-a'], {
-      timeout: 2_000,
+      timeout,
       maxBuffer: 8 * 1024 * 1024,
     })
     const locked = /<key>IOConsoleLocked<\/key>\s*<(true|false)\/>/.exec(stdout)?.[1]
@@ -29,22 +38,43 @@ export async function isMacScreenLocked(): Promise<boolean | null> {
   }
 }
 
+async function tryMacLock(file: string, args: string[]) {
+  try {
+    await execFileAsync(file, args, { timeout: 5_000 })
+  } catch {
+    return 'command failed'
+  }
+
+  // The console can take a moment to reflect a lock. Include slow reads in the wait budget.
+  const deadline = performance.now() + MAC_LOCK_WAIT_MS
+  let locked: boolean | null = null
+  while (true) {
+    const remaining = Math.ceil(deadline - performance.now())
+    if (remaining <= 0) break
+    locked = await isMacScreenLocked(Math.min(remaining, IOREG_TIMEOUT_MS))
+    if (locked) return 'locked'
+    if (performance.now() + MAC_LOCK_POLL_MS >= deadline) break
+    await new Promise((resolve) => setTimeout(resolve, MAC_LOCK_POLL_MS))
+  }
+  return locked === null ? 'unknown' : 'unlocked'
+}
+
 /** Locks the local operating system screen; never throws on unsupported or headless environments. */
 export async function lockHostScreen(
   platform: NodeJS.Platform = process.platform,
 ): Promise<boolean> {
   if (platform === 'darwin') {
-    try {
-      await execFileAsync(MACOS_CG_SESSION, ['-suspend'], { timeout: 5_000 })
-      return true
-    } catch {
-      try {
-        await execFileAsync('/usr/bin/pmset', ['displaysleepnow'], { timeout: 5_000 })
-        return true
-      } catch {
-        return false
-      }
-    }
+    const osascript = await tryMacLock('/usr/bin/osascript', [
+      '-l',
+      'JavaScript',
+      '-e',
+      MAC_LOCK_SCRIPT,
+    ])
+    if (osascript === 'locked') return true
+    const pmset = await tryMacLock('/usr/bin/pmset', ['displaysleepnow'])
+    if (pmset === 'locked') return true
+    log.warn('Could not confirm the Mac screen lock after disconnect', { osascript, pmset })
+    return false
   }
   if (platform === 'win32') {
     try {

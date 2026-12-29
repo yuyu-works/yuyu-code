@@ -871,6 +871,60 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
     expect(sent).not.toContain('tok-1')
   })
 
+  it('drops queued quota alerts from a previous account while rebuilding notifications', async () => {
+    const { harness, initMessage } = await createHarness()
+    harness.send({ type: 'remote-host:account', account: 'one' })
+    await harness.stop()
+    const attention = vi.spyOn(DeviceNotifications.prototype, 'attention')
+    const quota = (key: string, limitAccount?: string) =>
+      harness.send({
+        type: 'remote-host:attention',
+        attention: {
+          type: 'host:attention',
+          kind: 'plan-limit',
+          limitAccount,
+          agentId: 'codex',
+          level: 'reached',
+          usedPercent: 100,
+          key,
+          title: key,
+          body: '',
+        },
+      })
+    try {
+      harness.send({
+        type: 'remote-host:serve',
+        privateKey: initMessage.privateKey!,
+        plainTextKey: initMessage.plainTextKey,
+        direct: initMessage.direct!,
+        relayKey: initMessage.relay!.key!,
+      })
+      quota('first', 'one')
+      harness.send({
+        type: 'remote-host:attention',
+        attention: {
+          type: 'host:attention',
+          kind: 'error',
+          sessionId: 'session',
+          title: 'Error',
+          body: '',
+        },
+      })
+      harness.send({ type: 'remote-host:account', account: null })
+      quota('unknown')
+      harness.send({ type: 'remote-host:account', account: 'two' })
+      quota('late first', 'one')
+      quota('unowned')
+      quota('second', 'two')
+      await expect
+        .poll(() => attention.mock.calls.at(-1)?.[0].limitKey, { timeout: 10_000 })
+        .toBe('second')
+      expect(attention.mock.calls.map(([notice]) => notice.title)).toEqual(['Error', 'second'])
+    } finally {
+      attention.mockRestore()
+    }
+  })
+
   it('clears cached liveActivity on stop-serving so re-enabling does not replay stale activity', async () => {
     const setActivitySpy = vi.spyOn(DeviceNotifications.prototype, 'setActivity')
     try {
@@ -928,6 +982,29 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
       expect(setActivitySpy).not.toHaveBeenCalled()
     } finally {
       setActivitySpy.mockRestore()
+    }
+  })
+
+  it('notifies DeviceNotifications on remote-host:token recovery and remote-host:account change', async () => {
+    const tokenSpy = vi.spyOn(DeviceNotifications.prototype, 'tokenChanged')
+    const accountSpy = vi.spyOn(DeviceNotifications.prototype, 'accountChanged')
+    try {
+      const { harness } = await createHarness()
+      tokenSpy.mockClear()
+      accountSpy.mockClear()
+
+      harness.send({ type: 'remote-host:account', account: 'acct-1' })
+      await expect.poll(() => accountSpy.mock.calls.length, { timeout: 5_000 }).toBe(1)
+
+      harness.send({ type: 'remote-host:token', token: null, relay: null })
+      harness.send({ type: 'remote-host:token', token: 'tok-1', relay: null })
+      await expect.poll(() => tokenSpy.mock.calls.length, { timeout: 5_000 }).toBe(1)
+
+      harness.send({ type: 'remote-host:account', account: null })
+      await expect.poll(() => accountSpy.mock.calls.length, { timeout: 5_000 }).toBe(2)
+    } finally {
+      tokenSpy.mockRestore()
+      accountSpy.mockRestore()
     }
   })
 

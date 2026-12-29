@@ -62,6 +62,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuCard
 import com.anzhiyu.yuyucode.android.ui.common.YuyuMarkdown
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSectionHeader
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.hosts.formatMemoryLayersList
@@ -314,8 +315,21 @@ fun PluginHomeScreen(
             // 1. 页头：图标、状态点、来源、档位与主启停开关
             item(key = "plugin_header") {
                 YuyuCard(modifier = Modifier.fillMaxWidth()) {
+                    val onTogglePluginEnabled: (Boolean) -> Unit = { on ->
+                        scope.launch {
+                            runCatching {
+                                plugin = host.client.setPluginEnabled(current.id, on)
+                                host.marketplaceState.markInstalledDirty()
+                            }.onFailure { error = it.message }
+                        }
+                    }
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = current.enabled,
+                                onCheckedChange = onTogglePluginEnabled,
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
@@ -352,14 +366,8 @@ fun PluginHomeScreen(
                         }
                         YuyuSwitch(
                             checked = current.enabled,
-                            onCheckedChange = { on ->
-                                scope.launch {
-                                    runCatching {
-                                        plugin = host.client.setPluginEnabled(current.id, on)
-                                        host.marketplaceState.markInstalledDirty()
-                                    }.onFailure { error = it.message }
-                                }
-                            },
+                            onCheckedChange = onTogglePluginEnabled,
+                            decorative = true,
                         )
                     }
 
@@ -602,6 +610,7 @@ fun PluginHomeScreen(
                                             val checked = ((current.setting(setting.key) ?: setting.defaultValue) as? PluginSettingValue.BoolVal)?.value ?: false
                                             YuyuSwitch(
                                                 checked = checked,
+                                                label = setting.shownTitle(locale),
                                                 onCheckedChange = { on ->
                                                     scope.launch {
                                                         runCatching {
@@ -712,9 +721,22 @@ fun PluginHomeScreen(
                                     PluginNoticeKind.entries.forEachIndexed { nkIdx, nk ->
                                         if (nkIdx > 0) MarketCardDivider(startIndent = 0.dp)
                                         val on = nk.rawValue in enabledKinds
+                                        val onToggleNoticeKind: (Boolean) -> Unit = { nextOn ->
+                                            val next = enabledKinds.toMutableSet()
+                                            if (nextOn) next.add(nk.rawValue) else next.remove(nk.rawValue)
+                                            scope.launch {
+                                                runCatching {
+                                                    plugin = host.client.setPluginChannelKinds(current.id, channel.id, next.toList())
+                                                }.onFailure { error = it.message }
+                                            }
+                                        }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
+                                                .kettuSwitchRow(
+                                                    checked = on,
+                                                    onCheckedChange = onToggleNoticeKind,
+                                                )
                                                 .padding(vertical = 2.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -727,15 +749,8 @@ fun PluginHomeScreen(
                                             )
                                             YuyuSwitch(
                                                 checked = on,
-                                                onCheckedChange = { nextOn ->
-                                                    val next = enabledKinds.toMutableSet()
-                                                    if (nextOn) next.add(nk.rawValue) else next.remove(nk.rawValue)
-                                                    scope.launch {
-                                                        runCatching {
-                                                            plugin = host.client.setPluginChannelKinds(current.id, channel.id, next.toList())
-                                                        }.onFailure { error = it.message }
-                                                    }
-                                                },
+                                                onCheckedChange = onToggleNoticeKind,
+                                                decorative = true,
                                             )
                                         }
                                     }
@@ -1148,7 +1163,12 @@ fun PluginHomeScreen(
             ) {
                 Text(text = YuyuStrings.t("Tools for agents"), style = YuyuType.navTitle, color = colors.ink)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .kettuSwitchRow(
+                            checked = allSelected,
+                            onCheckedChange = { allSelected = it },
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -1156,6 +1176,7 @@ fun PluginHomeScreen(
                     YuyuSwitch(
                         checked = allSelected,
                         onCheckedChange = { allSelected = it },
+                        decorative = true,
                     )
                 }
                 if (!allSelected) {
@@ -1163,12 +1184,16 @@ fun PluginHomeScreen(
                         hostUi.agents.forEachIndexed { idx, ag ->
                             if (idx > 0) MarketCardDivider()
                             val checked = ag.id in pickedIds
+                            val onTogglePicked: (Boolean) -> Unit = { on ->
+                                pickedIds = if (on) pickedIds + ag.id else pickedIds - ag.id
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        pickedIds = if (checked) pickedIds - ag.id else pickedIds + ag.id
-                                    }
+                                    .kettuSwitchRow(
+                                        checked = checked,
+                                        onCheckedChange = onTogglePicked,
+                                    )
                                     .padding(horizontal = 14.dp, vertical = 11.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1177,9 +1202,8 @@ fun PluginHomeScreen(
                                 Text(text = ag.name, style = YuyuType.rowTitle, color = colors.ink, modifier = Modifier.weight(1f))
                                 YuyuSwitch(
                                     checked = checked,
-                                    onCheckedChange = { on ->
-                                        pickedIds = if (on) pickedIds + ag.id else pickedIds - ag.id
-                                    },
+                                    onCheckedChange = onTogglePicked,
+                                    decorative = true,
                                 )
                             }
                         }

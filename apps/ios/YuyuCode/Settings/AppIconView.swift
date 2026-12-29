@@ -2,7 +2,7 @@ import YuyuKit
 import SwiftUI
 import UIKit
 
-/// The app's icon: the default fox-orange Kettu, five plain versions, and nine origami variants.
+/// The app's default and alternate icons.
 enum AppIconChoice: String, CaseIterable, Identifiable {
   case yuyu, ink, paper, orangeFlat, inkSheets, paperSheets
   case origamiYuyu, origamiWarm, origamiOrange, origamiInk, origamiPaper, origamiNight

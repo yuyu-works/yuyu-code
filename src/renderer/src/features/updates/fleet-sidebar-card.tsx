@@ -37,7 +37,7 @@ import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { undoToast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { WaveFill } from '@renderer/components/wave-fill'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import {
   openFleetUpdatesSettings,
   openHostSettingsItem,
@@ -243,7 +243,7 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
     }
 
     case 'updating': {
-      icon = <TurnDots phase="working" className="size-3.5" />
+      icon = <WaitDots className="size-3.5" />
       fill = (
         <ProgressPrimitive.Root
           value={view.progressPercent}
@@ -266,7 +266,7 @@ export function FleetSidebarCard({ fleet }: { fleet: FleetSidebarState }) {
       )
       if (view.updatingAside) {
         action = (
-          <span className="shrink-0 text-small font-medium text-(--control-on) tabular">
+          <span className="shrink-0 text-small font-medium text-secondary tabular">
             {view.updatingAside}
           </span>
         )
@@ -554,7 +554,7 @@ function FleetReviewPopover({
     <div className="flex flex-col">
       <div className="flex items-center px-3 py-2.5 shadow-[inset_0_calc(var(--hairline)*-1)_0_var(--border-subtle)]">
         <PopoverTitle className="flex flex-1 items-center gap-2 text-control leading-4 font-semibold">
-          {view.state === 'updating' && <TurnDots phase="working" />}
+          {view.state === 'updating' && <WaitDots />}
           {view.title}
         </PopoverTitle>
         <div className="flex items-center gap-2.5">

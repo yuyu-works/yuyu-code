@@ -2,6 +2,7 @@ import Foundation
 import LocalAuthentication
 import Observation
 import SwiftUI
+import UIKit
 import YuyuKit
 import os
 
@@ -17,9 +18,10 @@ final class AppLock {
   static let delays = [0, 60, 300, 900]
 
   typealias Cover = AppLockState.Cover
+  typealias Outcome = AppLockState.ConfirmationOutcome
 
   @ObservationIgnored private(set) var shareRequests = ShareRequestGate()
-  private var state: AppLockState {
+  private var coordinator: MultiSceneAppLockState<ObjectIdentifier> {
     didSet { shareRequests.setReady(canProcessShares) }
   }
   private(set) var unlocking = false {
@@ -27,6 +29,7 @@ final class AppLock {
   }
   var failure: String?
   @ObservationIgnored private let window = LockCoverWindow()
+  @ObservationIgnored nonisolated(unsafe) private var sceneObservers: [any NSObjectProtocol] = []
 
   init() {
     let enabled = UserDefaults.standard.bool(forKey: Self.unlockKey)
@@ -35,12 +38,21 @@ final class AppLock {
       // A gallery shows the pages behind the lock, for pictures of them.
       if UserDefaults.standard.string(forKey: "KettuGallery") != nil { initialLocked = false }
     #endif
-    state = AppLockState(isEnabled: enabled, locked: initialLocked)
+    coordinator = MultiSceneAppLockState(isEnabled: enabled, locked: initialLocked)
+    observeScenes()
+    reconcileConnectedScenes()
     shareRequests.setReady(canProcessShares)
   }
 
-  var locked: Bool { state.locked }
-  var canProcessShares: Bool { state.canProcessShares && !unlocking }
+  deinit {
+    for observer in sceneObservers {
+      NotificationCenter.default.removeObserver(observer)
+    }
+  }
+
+  var locked: Bool { coordinator.lock.locked }
+
+  var canProcessShares: Bool { coordinator.lock.canProcessShares && !unlocking }
 
   func bindShareRequests(to owner: PairingAccount) {
     guard shareRequests.owner !== owner else { return }
@@ -62,59 +74,71 @@ final class AppLock {
   /// Whether the user asked for Face ID before Kettu shows.
   var isOn: Bool { UserDefaults.standard.bool(forKey: Self.unlockKey) }
 
+  private var delaySeconds: Int { UserDefaults.standard.integer(forKey: Self.delayKey) }
+
   /// What covers Kettu's main pages: the locked page while locked, or a blur in `.background`
   /// when App Lock is enabled so the App Switcher snapshot stays private.
   var cover: Cover {
-    var current = state
+    var current = coordinator.lock
     current.setEnabled(isOn)
     return current.cover
   }
 
   func showsMain(_ shows: Bool) {
-    state.setEnabled(isOn)
-    let effect = state.setGuardsMain(shows)
-    window.show(effect.cover, lock: self, animated: effect.animated)
+    reconcileConnectedScenes()
+    _ = coordinator.setEnabled(isOn)
+    let update = coordinator.setGuardsMain(shows)
+    apply(update)
   }
 
   /// Applies a change to the "Require Face ID to open Kettu" setting immediately.
   func setEnabled(_ enabled: Bool) {
-    let effect = state.setEnabled(enabled)
+    reconcileConnectedScenes()
+    let update = coordinator.setEnabled(enabled)
     if !enabled { failure = nil }
-    window.show(effect.cover, lock: self, animated: effect.animated)
+    apply(update)
   }
 
-  /// The scene moved: Kettu locks on its way to the background, or once back after longer than the
-  /// chosen delay, and asks for Face ID as it comes to the front.
+  /// Reconciles scene lifecycle updates across all connected iPad/iPhone windows.
+  ///
+  /// When `UIWindowScene`s are connected, `UIScene` notifications provide authoritative per-scene
+  /// transitions so closing or backgrounding one iPad window never drops covers on or falsely locks
+  /// another remaining window.
   func sceneChanged(from old: ScenePhase, to new: ScenePhase) {
     if new == .active { Self.publishShareLock(isOn) }
-    let effect = state.sceneChanged(
+    let scenes = Self.connectedWindowScenes()
+    if !scenes.isEmpty {
+      reconcileConnectedScenes(scenes: scenes)
+      return
+    }
+    let update = coordinator.fallbackSceneChanged(
       from: AppLockState.ScenePhase(old),
       to: AppLockState.ScenePhase(new),
       isEnabled: isOn,
-      delaySeconds: UserDefaults.standard.integer(forKey: Self.delayKey))
-    window.show(effect.cover, lock: self, animated: effect.animated)
-    if effect.shouldAutoUnlock { Task { await unlock(automatic: true) } }
+      delaySeconds: delaySeconds
+    )
+    apply(update, scenes: scenes)
   }
 
   /// `automatic` as Kettu comes to the front, which asks only until the user has declined once, and
   /// only while still in front: locking the phone passes through active on its way to the
   /// background, and an ask from there fails at once and would count as declined.
   func unlock(automatic: Bool = false) async {
-    state.setEnabled(isOn)
-    guard state.canUnlock(automatic: automatic, unlocking: unlocking) else { return }
+    _ = coordinator.setEnabled(isOn)
+    guard coordinator.lock.canUnlock(automatic: automatic, unlocking: unlocking) else { return }
     unlocking = true
     defer { unlocking = false }
     switch await Self.confirm(reason: String(localized: "Unlock Kettu")) {
     case .confirmed:
       failure = nil
-      let effect = state.didUnlock()
-      window.show(effect.cover, lock: self, animated: effect.animated)
+      let update = coordinator.didUnlock()
+      apply(update)
     case .cancelled:
       failure = nil
-      state.didDeclineUnlock()
+      coordinator.didDeclineUnlock()
     case .failed(let message):
       failure = message
-      state.didDeclineUnlock()
+      coordinator.didDeclineUnlock()
     }
   }
 
@@ -157,15 +181,113 @@ final class AppLock {
     return await gate.authorize(allow: mayAllow, fullAccess: mayChooseFullAccess)
   }
 
-  /// Whether a lock setting may be turned off: only once Face ID or the passcode has confirmed it.
+  /// Confirm changes to lock settings when the device has a passcode.
   static func mayTurnOff(reason: String) async -> Bool {
-    if case .confirmed = await confirm(reason: reason) { return true }
-    return false
+    AppLockState.canDisable(confirmation: await confirm(reason: reason))
   }
 
-  enum Outcome {
-    case confirmed, cancelled
-    case failed(String)
+  private func observeScenes() {
+    let center = NotificationCenter.default
+    let handlers: [(Notification.Name, @MainActor @Sendable (AppLock, UIWindowScene) -> Void)] = [
+      (UIScene.willConnectNotification, { $0.handleSceneConnect($1) }),
+      (UIScene.didDisconnectNotification, { $0.handleSceneDisconnect($1) }),
+      (UIScene.willEnterForegroundNotification, { $0.handleScenePhase($1, phase: .inactive) }),
+      (UIScene.didActivateNotification, { $0.handleScenePhase($1, phase: .active) }),
+      (UIScene.willDeactivateNotification, { $0.handleScenePhase($1, phase: .inactive) }),
+      (UIScene.didEnterBackgroundNotification, { $0.handleScenePhase($1, phase: .background) }),
+    ]
+    // Use `queue: nil` so UIKit scene notifications apply synchronously before App Switcher
+    // snapshots are captured or a newly connected iPad window renders its first frame.
+    sceneObservers = handlers.map { name, handle in
+      center.addObserver(forName: name, object: nil, queue: nil) { [weak self] notification in
+        guard let scene = notification.object as? UIWindowScene else { return }
+        MainActor.assumeIsolated {
+          guard let self else { return }
+          handle(self, scene)
+        }
+      }
+    }
+  }
+
+  private func handleSceneConnect(_ scene: UIWindowScene) {
+    let update = coordinator.connect(
+      scene: ObjectIdentifier(scene),
+      phase: AppLockState.ScenePhase(scene.activationState),
+      isEnabled: isOn,
+      delaySeconds: delaySeconds
+    )
+    apply(update, scenes: Self.connectedWindowScenes(including: scene))
+  }
+
+  private func handleScenePhase(_ scene: UIWindowScene, phase: AppLockState.ScenePhase) {
+    let update = coordinator.scenePhaseChanged(
+      scene: ObjectIdentifier(scene),
+      to: phase,
+      isEnabled: isOn,
+      delaySeconds: delaySeconds
+    )
+    apply(update, scenes: Self.connectedWindowScenes(including: scene))
+  }
+
+  private func handleSceneDisconnect(_ scene: UIWindowScene) {
+    let id = ObjectIdentifier(scene)
+    let update = coordinator.disconnect(
+      scene: id,
+      isEnabled: isOn,
+      delaySeconds: delaySeconds
+    )
+    apply(update, scenes: Self.connectedWindowScenes(excluding: id))
+  }
+
+  private func reconcileConnectedScenes(scenes: [UIWindowScene]? = nil) {
+    let liveScenes = scenes ?? Self.connectedWindowScenes()
+    let map = Dictionary(
+      uniqueKeysWithValues: liveScenes.map { (ObjectIdentifier($0), AppLockState.ScenePhase($0.activationState)) }
+    )
+    let update = coordinator.reconcile(
+      connectedScenes: map,
+      isEnabled: isOn,
+      delaySeconds: delaySeconds
+    )
+    apply(update, scenes: liveScenes)
+  }
+
+  private func apply(
+    _ update: MultiSceneAppLockState<ObjectIdentifier>.Update,
+    scenes: [UIWindowScene]? = nil
+  ) {
+    window.apply(
+      scenes: scenes ?? Self.connectedWindowScenes(),
+      coversByScene: update.coversByScene,
+      fallbackCover: coordinator.lock.cover,
+      removedScenes: update.removedScenes,
+      lock: self,
+      animated: update.animated
+    )
+    if update.shouldAutoUnlock {
+      Task { await unlock(automatic: true) }
+    }
+  }
+
+  private static func connectedWindowScenes(
+    including extra: UIWindowScene? = nil,
+    excluding excludedID: ObjectIdentifier? = nil
+  ) -> [UIWindowScene] {
+    var scenes: [UIWindowScene] = []
+    var seen: Set<ObjectIdentifier> = []
+    for candidate in UIApplication.shared.connectedScenes {
+      guard let scene = candidate as? UIWindowScene else { continue }
+      let id = ObjectIdentifier(scene)
+      guard id != excludedID, seen.insert(id).inserted else { continue }
+      scenes.append(scene)
+    }
+    if let extra {
+      let id = ObjectIdentifier(extra)
+      if id != excludedID, seen.insert(id).inserted {
+        scenes.append(extra)
+      }
+    }
+    return scenes
   }
 
   /// The biometry currently configured on this device.
@@ -288,6 +410,15 @@ extension AppLockState.ScenePhase {
     @unknown default: self = .background
     }
   }
+
+  init(_ activationState: UIScene.ActivationState) {
+    switch activationState {
+    case .foregroundActive: self = .active
+    case .foregroundInactive, .unattached: self = .inactive
+    case .background: self = .background
+    @unknown default: self = .background
+    }
+  }
 }
 
 /// Kettu locked: the app's icon and "Kettu is locked", the biometry glyph on a glass disc at the
@@ -308,7 +439,7 @@ struct AppLockedView: View {
             .resizable()
             .frame(width: 88, height: 88)
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .shadow(color: Color(red: 180 / 255, green: 60 / 255, blue: 10 / 255).opacity(0.3), radius: 15, y: 14)
+            .shadow(color: Color(red: 20 / 255, green: 30 / 255, blue: 60 / 255).opacity(0.3), radius: 15, y: 14)
             .accessibilityHidden(true)
           Text("Kettu is locked")
             .font(.system(size: 22, weight: .semibold))

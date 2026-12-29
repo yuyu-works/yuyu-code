@@ -150,7 +150,7 @@ struct AgentListRow: View {
       }
       if needsSignIn {
         Spacer(minLength: 8)
-        Pill("Sign in", tone: .fox)
+        Pill("Sign in", tone: .warn)
       } else {
         Spacer(minLength: 0)
       }
@@ -163,11 +163,11 @@ struct AgentListRow: View {
   /// "account · plan", the account giving way to keep the plan whole.
   @ViewBuilder private func second(needsSignIn: Bool, officialDisabled: Bool) -> some View {
     if needsSignIn {
-      Text("Needs sign-in").foregroundStyle(Palette.att)
+      Text("Needs sign-in").foregroundStyle(Palette.warning)
     } else if officialDisabled {
       let bound = host.boundProviders(for: agent.id)
       if bound.isEmpty {
-        Text("No model sources").foregroundStyle(Palette.att)
+        Text("No model sources").foregroundStyle(Palette.warning)
       } else {
         Text(verbatim: bound.map(\.provider.name).joined(separator: " · "))
           .foregroundStyle(Palette.ink3)

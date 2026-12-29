@@ -38,7 +38,8 @@ export interface BotAbout {
   bot?: BotView;
   newChat: boolean;
   dispatch: boolean;
-  canStart: boolean;
+  canChat: boolean;
+  canDispatch: boolean;
   togglePause: boolean;
   hub: boolean;
   files?: number;
@@ -89,10 +90,13 @@ export function botAbout(
   if (!missing.includes('bots.get')) panels.push('tasks');
   if (!missing.includes('memory.list')) panels.push('memory');
   if (hasSpace) panels.push('space');
+  const newChat = !missing.includes('bots.newChat');
+  const dispatch = !missing.includes('bots.dispatch');
   return {
-    state, hostName: host?.name || hostId, bot,
-    newChat: !missing.includes('bots.newChat'), dispatch: !missing.includes('bots.dispatch'),
-    canStart: online && bot !== undefined && !bot.paused, togglePause: online && !missing.includes('bots.setPaused'),
+    state, hostName: host?.name || hostId, bot, newChat, dispatch,
+    canChat: newChat && online && bot !== undefined,
+    canDispatch: dispatch && online && bot !== undefined && !bot.paused,
+    togglePause: !missing.includes('bots.setPaused'),
     hub: !missing.includes('bots.get'),
     files: space ? botSpaceTotalFileCount(space) : undefined,
     bytes: space?.totalBytes, panels, groups: settings(missing, hasSpace),

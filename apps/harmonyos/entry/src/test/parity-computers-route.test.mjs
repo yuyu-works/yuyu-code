@@ -2,14 +2,18 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setImmediate as settle } from 'node:timers/promises';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
 import { FileDrafts } from '../main/ets/state/FileDrafts.ts';
 import { openApp } from './app-store.mjs';
+import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuComputersModel.ts';
 import { rpcFailureWords } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { hostRenamedText } from '../main/ets/yuyu/YuyuHostText.ts';
+import { yuyuAppText } from '../main/ets/yuyu/YuyuAppText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import { HostStorageClient } from '../main/ets/state/HostStorageProtocol.ts';
 import { RolesProtocol, rolesUnsupported } from '../main/ets/state/RolesProtocol.ts';
 
 const screen = { supported: true, installed: true, enabled: true, permissionsReady: true };
@@ -17,7 +21,8 @@ const { stringsFor } = load('theme/Strings.ets');
 const device = id => ({ id, name: 'Desk ' + id, state: { kind: 'connect', host: {
   relayId: id.repeat(26), publicKey: 'key-' + id, relays: ['relay'],
 } } });
-function mount(t, hostId = '') {
+function mount(t, hostId = '', showBack = false, extra = {}) {
+  const backSteps = new BackSteps();
   const connections = new Set(), watching = new Set(), events = new Set(), calls = [], opened = [];
   const failed = new Set(['b']), old = new Set(['old']), responses = new Map();
   const account = { status: 'signedIn', instanceId: 'one', reading: { account: { id: 'me' } } };
@@ -65,8 +70,11 @@ function mount(t, hostId = '') {
   };
   let child;
   const parts = {
-    ...kit, ...model, accountSession, HostCallError, RolesProtocol, rolesUnsupported,
-    rpcFailureWords, hostRenamedText, yuyuUiCopy, showAppToast: msg => messages.push(msg),
+    ...kit, ...model, PersistentStorage: { persistProp() {} }, securityLock: { lockCount: 0, isLocked: false }, backSteps, accountSession, HostCallError, HostStorageClient, RolesProtocol, rolesUnsupported,
+    instanceStore: { activeInstance: () => ({ id: instance.activeId }), activePolicy: () => instance.policy, gate: () => false },
+    ACCOUNT_COMPUTERS_KEY: 'account_computers', AppStorage: { get: key => key === 'account_computers' ? devices : undefined },
+    emptySecuritySnapshot: () => ({ locked: false, rev: 0 }),
+    rpcFailureWords, hostRenamedText, yuyuAppText, yuyuUiCopy, showAppToast: msg => messages.push(msg),
     ...load('theme/HostAdminStrings.ets', kit), ...load('theme/Typography.ets'), emptyInstanceSnapshot: () => instance,
     emptyAccountComputers: () => ({ status: 'ready', computers: [] }),
     emptyOwnRelayComputers: () => ({ status: 'ready', computers: [] }),
@@ -76,20 +84,55 @@ function mount(t, hostId = '') {
     ...parts, ...load('yuyu/parity/YuyuComputersActions.ets', parts), ...rename,
     YuyuComputersPage: props => { child = props; },
   });
-  const page = open(YuyuComputersRoute, { store, hostId, account, instance, devices, strings: stringsFor('en'),
-    palette: { ink2: '#606064', faint: '#88888C' },
+  const page = open(YuyuComputersRoute, { store, hostId, showBack, ...extra, account, instance, devices, strings: stringsFor('en'), palette: { ink2: '#606064', faint: '#88888C' },
     getUIContext: () => ({ showAlertDialog: options => dialogs.push(options) }),
     onOpen: link => opened.push(link), onHost: (...args) => opened.push(args) });
   t.after(() => page.aboutToDisappear());
   const props = () => { textOn(page); return child; };
   const view = () => model.computersModel(store, props().pairingsRead, child.choice, child.facts, {});
   props();
-  return { accountSession, calls, connections, devices, dialogs, events, failed, generation, messages, opened,
+  return { accountSession, backSteps, calls, connections, devices, dialogs, events, failed, generation, messages, opened,
     page, props, parts: { ...parts, ...rename }, responses, store, view, watching, writes };
 }
 
-test('computers distinguish loaded, failed, offline and unsupported session lists', async t => {
+test('root picks the first computer until an explicit choice, without changing the global selection', t => {
   const f = mount(t);
+  assert.equal(f.view().chosen?.id, 'a');
+  assert.equal(f.store.selectedHostId, 'c');
+  f.props().onChoose('');
+  f.page.sync();
+  assert.equal(f.view().chosen, undefined);
+  f.accountSession.sessionGeneration++;
+  f.page.account = { ...f.page.account, reading: { account: { id: 'different' } } };
+  const paired = f.store.hosts;
+  f.store.hosts = [];
+  f.page.sync();
+  f.store.hosts = [{ ...paired[0], connectionReason: 'other_account' }, ...paired.slice(1)];
+  f.page.sync();
+  assert.equal(f.view().chosen?.id, 'b');
+  assert.equal(mount(t, 'c').view().chosen?.id, 'c');
+  assert.equal(mount(t, '', true).view().chosen, undefined);
+});
+
+test('refresh reads only the selected screen or the discovery list on All', async t => {
+  const f = mount(t, 'a');
+  await settle();
+  f.calls.length = 0;
+  f.props().onOpen('refresh');
+  await settle();
+  assert.deepEqual(f.calls.filter(([, method]) => method === 'remoteDesktop.status'), [['a', 'remoteDesktop.status']]);
+  assert.ok(!f.calls.some(([id]) => id === 'devices'));
+  f.props().onChoose('');
+  await settle();
+  f.calls.length = 0;
+  f.props().onOpen('refresh');
+  await settle();
+  assert.equal(f.calls.filter(([id]) => id === 'devices').length, 1);
+  assert.ok(!f.calls.some(([, method]) => method === 'remoteDesktop.status'));
+});
+
+test('computers distinguish loaded, failed, offline and unsupported session lists', async t => {
+  const f = mount(t, '', true);
   await settle();
   assert.deepEqual(f.view().rows.map(row => row.state), ['ready', 'failed', 'offline', 'unsupported']);
   assert.equal(f.view().rows[0].counts.running, 1);
@@ -117,6 +160,447 @@ test('retry distinguishes a confirmed empty list and keeps local navigation and 
   assert.ok(!f.view().chosen.quick.includes('files'));
   assert.ok(!f.view().chosen.quick.includes('remoteDesktop'));
   assert.ok(!f.view().chosen.sections.some(group => group.actions.includes('roles')));
+});
+
+test('computer reads limits only for the current detail, ignoring late agents after a reconnect', async t => {
+  const f = mount(t, '', true);
+  await settle();
+  const agents = () => f.calls.filter(([, method]) => method === 'agents.list');
+  assert.equal(agents().length, 0);
+  const old = Promise.withResolvers();
+  const reply = value => [{ id: 'one', name: 'One', state: 'ready', limits: [
+    { window: '5h', label: 'Hours', usedPercent: value, state: 'ok', observedAt: 25 },
+  ] }];
+  const request = f.store.requestHost;
+  f.store.requestHost = async (id, method) => {
+    if (method !== 'agents.list') return request(id, method);
+    f.calls.push([id, method]);
+    return agents().length === 1 ? old.promise : reply(55);
+  };
+  f.props().onChoose('a');
+  await settle();
+  assert.deepEqual(agents(), [['a', 'agents.list']]);
+  f.generation.a++;
+  f.page.sync();
+  await settle();
+  old.resolve(reply(99));
+  await settle();
+  assert.equal(f.view().chosen.summary.quotas[0].limits[0].usedPercent, 55);
+  assert.equal(agents().length, 2);
+});
+
+test('computer summaries discard a previous pairing even when the host ID and connection counter are reused', async t => {
+  const f = mount(t, 'a');
+  const delayed = Promise.withResolvers();
+  const request = f.store.requestHost;
+  let started = 0;
+  f.store.requestHost = async (id, method) => {
+    if (method !== 'agents.list') return request(id, method);
+    started++;
+    return started === 1 ? delayed.promise : [];
+  };
+  f.props().onOpen('refresh');
+  await settle();
+  f.store.hostPairingKey = () => 'replacement';
+  f.page.sync();
+  await settle();
+  delayed.resolve([{ id: 'one', name: 'One', state: 'ready', balances: [{ label: 'Money', currency: 'USD', amount: 10 }] }]);
+  await settle();
+  assert.equal(started, 2);
+  assert.deepEqual(f.view().chosen.summary.quotas, []);
+});
+
+test('computer detail reads the top controls first and drops queued reports when hidden', async t => {
+  const f = mount(t, '', true);
+  await settle();
+  const gate = Promise.withResolvers();
+  const request = f.store.requestHost;
+  const started = [];
+  let active = 0;
+  let peak = 0;
+  f.store.hostDetails = () => ({ storage: true, configSync: true });
+  f.store.requestHost = async (id, method) => {
+    started.push(method);
+    peak = Math.max(peak, ++active);
+    await gate.promise;
+    active--;
+    return request(id, method);
+  };
+  f.props().onChoose('a');
+  assert.ok(started.includes('diagnostics.status'));
+  assert.ok(started.includes('remoteDesktop.status'));
+  assert.ok(!started.includes('storage.scan'));
+  assert.ok(peak <= 3);
+  const first = started.slice();
+  f.page.pageVisible = false;
+  f.page.sync();
+  gate.resolve();
+  await settle();
+  assert.deepEqual(started, first);
+  f.page.pageVisible = true;
+  f.page.sync();
+  await settle();
+  assert.ok(peak <= 3);
+  assert.equal(started.filter(s => s === 'storage.scan').length, 1);
+  assert.equal(started.filter(s => s === 'memory.overview').length, 1);
+});
+
+test('computer management reads cover global and project memory, active servers and both consent lists', async t => {
+  const f = mount(t, '', true);
+  const reports = {
+    'memory.overview': { enabled: true, global: [{ id: 'a', title: 'Global' }],
+      projects: [{ path: '/one', count: 3 }, { path: '/two', count: 2 }] },
+    'sshVault.get': { vault: { enabled: true, servers: [{ id: 's', host: 'one' },
+      { id: 'gone', host: 'two', deletedAt: 42 }], credentials: [], activeLeasesCount: 2 } },
+    'artifacts.consents': [{ artifactId: 'doc' }],
+    'devices.allowed': { deviceIds: ['one', 'two'] },
+  };
+  assert.ok(!f.calls.some(([, method]) => method in reports));
+  const request = f.store.requestHost;
+  const reads = [];
+  f.store.requestHost = async (id, method) => {
+    if (!(method in reports)) return request(id, method);
+    reads.push([id, method]);
+    return reports[method];
+  };
+  f.props().onChoose('a');
+  await settle();
+  const get = () => f.view().chosen.summary;
+  assert.equal(get().memories, 6);
+  assert.equal(get().servers, 1);
+  assert.equal(get().leases, 2);
+  assert.equal(get().pages, 1);
+  assert.equal(get().devicesAllowed, 2);
+  assert.deepEqual(reads.sort(), Object.keys(reports).map(method => ['a', method]).sort());
+  reports['memory.overview'] = { enabled: true, global: [], projects: [{ path: 'bad' }] };
+  reports['sshVault.get'] = { credentials: [], servers: [] };
+  reports['artifacts.consents'] = null;
+  reports['devices.allowed'] = {};
+  f.props().onOpen('refresh');
+  await settle();
+  for (const field of ['memories', 'vaultOn', 'pages', 'devicesAllowed']) assert.equal(get()[field], undefined);
+  assert.ok(!f.view().chosen.detailsFailed);
+});
+
+test('computer management reads are cancelled on leaving and cannot follow the user to another host', async t => {
+  const f = mount(t, '', true);
+  const delayed = Promise.withResolvers();
+  const request = f.store.requestHost;
+  let cancelled = 0;
+  f.store.requestHost = async (id, method, params, start, canSend) => {
+    if (method !== 'memory.overview') return request(id, method);
+    assert.equal(canSend(), true);
+    start(() => { cancelled++; });
+    return delayed.promise;
+  };
+  f.props().onChoose('a');
+  await settle();
+  f.props().onChoose('b');
+  assert.equal(cancelled, 1);
+  await settle();
+  f.page.aboutToDisappear();
+  assert.equal(cancelled, 2);
+  delayed.resolve({ enabled: false });
+  await settle();
+  assert.ok(!f.props().facts.some(item => item.summary?.memoryOn === false));
+});
+
+test('computer recording keeps the span, never repeats the stop and only reports the original target', async t => {
+  const f = mount(t, 'a');
+  await settle();
+  const recording = { startedAt: 42, sessionId: 'one' };
+  const span = { from: 42, to: 100 };
+  let current = recording;
+  f.store.hostDiagnostics = () => ({ recording: current });
+  const gate = Promise.withResolvers();
+  const calls = [];
+  f.store.stopDiagnosticsRecording = async (id, canSend) => {
+    calls.push([id, canSend()]);
+    await gate.promise;
+    current = undefined;
+    return { span };
+  };
+  f.page.onReport = (...args) => f.opened.push(args);
+  const tap = f.props().onStopRecording;
+  assert.ok(tap);
+  const target = { host: 'a', attempt: f.view().chosen.summary.diagnostics, locks: 0, ...recording };
+  tap(target);
+  tap(target);
+  assert.deepEqual(calls, [['a', true]]);
+  gate.resolve();
+  await settle();
+  assert.deepEqual(f.opened, [['a', span]]);
+});
+
+test('computer recording rechecks the lock, pairing, account, connection, selection and recording before send', async t => {
+  for (const change of ['lock', 'pairing', 'account', 'connection', 'selection', 'recording', 'leave']) {
+    const f = mount(t, 'a');
+    await settle();
+    let recording = { startedAt: 42, sessionId: 'one' };
+    f.store.hostDiagnostics = () => ({ recording });
+    const tap = f.props().onStopRecording;
+    assert.ok(tap);
+    const target = { host: 'a', attempt: f.view().chosen.summary.diagnostics, locks: 0, ...recording };
+    const gate = Promise.withResolvers();
+    let guard;
+    let calls = 0;
+    f.store.stopDiagnosticsRecording = async (id, canSend) => {
+      calls++;
+      guard = canSend;
+      return gate.promise;
+    };
+    f.page.onReport = (...args) => f.opened.push(args);
+    tap(target);
+    assert.equal(guard(), true);
+    if (change === 'lock') f.parts.securityLock.lockCount++;
+    if (change === 'pairing') f.store.hostPairingKey = () => 'different';
+    if (change === 'account') f.accountSession.sessionGeneration++;
+    if (change === 'connection') f.generation.a++;
+    if (change === 'selection') { f.props().onChoose('b'); f.props().onChoose('a'); }
+    if (change === 'recording') recording = { ...recording, sessionId: 'new' };
+    if (change === 'leave') f.page.aboutToDisappear();
+    assert.equal(guard(), false, change);
+    gate.resolve({ span: { from: 42, to: 100 } });
+    await settle();
+    assert.deepEqual(f.opened, [], change);
+    tap(target);
+    assert.equal(calls, 1);
+  }
+});
+
+test('computer diagnostics and summaries release their reads while a mounted tab is hidden', async t => {
+  const f = mount(t, 'a');
+  await settle();
+  assert.ok(f.props().facts.length > 0);
+  f.page.pageVisible = false;
+  f.page.sync();
+  assert.equal(f.props().facts.length, 0);
+  assert.equal(f.watching.size, 0);
+  f.calls.length = 0;
+  f.generation.a++;
+  f.page.sync();
+  assert.equal(f.calls.length, 0);
+  f.page.pageVisible = true;
+  f.page.sync();
+  await settle();
+  assert.equal(f.calls.filter(([, method]) => method === 'memory.overview').length, 1);
+});
+
+test('computer management reports wait for capabilities and policy, read once and expire with the connection', async t => {
+  const f = mount(t, '', true);
+  const reads = [];
+  let details = {};
+  f.store.hostDetails = () => details;
+  const request = f.store.requestHost;
+  const replies = {
+    'remote.status': { devices: [{ id: 'one' }, { id: 'two' }] },
+    'storage.scan': { totalBytes: 2048, cleanableBytes: 0, scannedAt: 1, categories: [] },
+    'sync.status': { status: 'idle', keyInitialized: true, enabled: true, lastSyncAt: 1,
+      conflicts: [{ id: 'x' }], pendingApprovals: [{ status: 'pending' }, { status: 'approved' }] },
+  };
+  f.store.requestHost = async (id, method) => {
+    if (!(method in replies)) return request(id, method);
+    reads.push([id, method]);
+    return replies[method];
+  };
+  f.props().onChoose('a');
+  await settle();
+  assert.deepEqual(reads, [['a', 'remote.status']]);
+  details = { storage: true, configSync: true };
+  f.page.sync();
+  await settle();
+  assert.deepEqual(reads.at(-1), ['a', 'storage.scan']);
+  f.page.instance.policy.allowCloudSync = true;
+  f.page.sync();
+  f.page.sync();
+  await settle();
+  assert.deepEqual(reads.map(row => row[1]), Object.keys(replies));
+  const get = () => f.view().chosen.summary;
+  assert.equal(get().devices, 2);
+  assert.equal(get().bytes, 2048);
+  assert.equal(get().sync, 'synced');
+  assert.equal(get().pending, 2);
+  replies['remote.status'] = {};
+  replies['sync.status'] = {};
+  replies['storage.scan'] = { totalBytes: 0 };
+  f.generation.a++;
+  f.page.sync();
+  await settle();
+  for (const field of ['devices', 'bytes', 'sync', 'pending']) assert.equal(get()[field], undefined);
+  assert.ok(!f.view().chosen.detailsFailed);
+});
+
+test('a lock or a completed lock cycle dismisses rename and the next edit can save', async t => {
+  for (const locked of [true, false]) {
+    const f = mount(t, 'a');
+    f.props().onHost('a', 'rename');
+    all(f.page, 'TextInput')[0].onChange[0]('Discarded');
+    const save = controls(f.page).find(c => c.label === 'Save').press;
+    const guard = f.page.renameGuard();
+    f.parts.securityLock.isLocked = locked;
+    f.parts.securityLock.lockCount++;
+    f.page.security = { locked, rev: 1 };
+    assert.equal(all(f.page, 'TextInput').length, 0);
+    assert.doesNotMatch(textOn(f.page), /Cancel|Save/);
+    if (locked) {
+      f.props().onHost('a', 'rename');
+      assert.equal(all(f.page, 'TextInput').length, 0);
+    }
+    f.parts.securityLock.isLocked = false;
+    f.page.security = { locked: false, rev: 2 };
+    assert.equal(all(f.page, 'TextInput').length, 0);
+    f.props().onHost('a', 'rename');
+    assert.equal(guard(), false);
+    save();
+    assert.deepEqual(f.writes, []);
+    saveName(f.page, 'Fresh');
+    await settle();
+    assert.deepEqual(f.writes.map(write => write.slice(0, 3)), [['rename', 'a', 'Fresh']]);
+    assert.equal(all(f.page, 'TextInput').length, 0);
+  }
+});
+
+test('computer advanced is one back step and an old rename guard expires on lock', async t => {
+  const f = mount(t, 'a');
+  await settle();
+  const mark = f.backSteps.tick();
+  assert.equal(typeof f.props().onAdvanced, 'function');
+  f.props().onAdvanced('b');
+  assert.equal(f.props().advanced, false);
+  f.props().onAdvanced('a');
+  assert.equal(f.props().advanced, true);
+  assert.equal(f.backSteps.back(mark), true);
+  assert.equal(f.props().advanced, false);
+  f.props().onAdvanced('a');
+  f.props().onHost('a', 'rename');
+  const current = f.page.renameGuard();
+  assert.ok(current());
+  f.parts.securityLock.lockCount++;
+  assert.equal(current(), false);
+  f.generation.a++;
+  f.page.sync();
+  assert.equal(f.props().advanced, false);
+  assert.equal(f.backSteps.back(mark), false);
+});
+
+test('phone computer choice survives reopening and falls back when that pairing is gone', t => {
+  const first = mount(t);
+  first.props().onChoose('b');
+  const saved = { remembered: first.page.remembered };
+  const next = mount(t, '', false, saved);
+  assert.equal(next.props().choice, 'b');
+  assert.equal(next.store.selectedHostId, 'c');
+  const link = mount(t, 'c', true, saved);
+  assert.equal(link.props().choice, 'c');
+  link.props().onChoose('a');
+  assert.equal(link.page.remembered, saved.remembered);
+  next.store.hosts = next.store.hosts.filter(host => host.id !== 'b');
+  next.page.sync();
+  assert.equal(next.props().choice, 'a');
+  const replaced = mount(t, '', false, saved);
+  replaced.store.hostPairingKey = id => JSON.stringify(['one', id, id === 'b' ? 1 : 0]);
+  replaced.page.sync();
+  assert.equal(replaced.props().choice, 'a');
+});
+
+test('phone computer choices including All are independent per server and account', t => {
+  const f = mount(t);
+  const switchTo = (server, owner) => {
+    f.page.instance.activeId = server;
+    f.page.account.instanceId = server;
+    f.page.account.reading.account.id = owner;
+    f.accountSession.sessionGeneration++;
+    f.page.sync();
+    return f.props().choice;
+  };
+  f.props().onChoose('c');
+  assert.equal(switchTo('one', 'other'), 'a');
+  f.props().onChoose('');
+  assert.equal(switchTo('two', 'me'), 'a');
+  f.props().onChoose('b');
+  assert.equal(switchTo('one', 'me'), 'c');
+  assert.equal(switchTo('one', 'other'), '');
+  assert.equal(switchTo('two', 'me'), 'b');
+  assert.equal(mount(t, '', false, { remembered: f.page.remembered }).props().choice, 'c');
+});
+
+test('wide computer choice survives a fresh route, including All, without affecting a direct link', t => {
+  const first = mount(t, '', false, { isWide: true });
+  first.props().onChoose('b');
+  assert.ok(first.page.remembered);
+  const saved = { isWide: true, remembered: first.page.remembered };
+  const next = mount(t, '', false, saved);
+  assert.equal(next.props().choice, 'b');
+  assert.equal(next.store.selectedHostId, 'c');
+  assert.equal(mount(t, 'a', true, saved).props().choice, 'a');
+  assert.equal(mount(t, '', true, saved).props().choice, '');
+  next.props().onChoose('');
+  assert.equal(mount(t, '', false, { ...saved, remembered: next.page.remembered }).props().choice, '');
+  assert.equal(mount(t, '', false, { ...saved, remembered: '{' }).props().choice, 'a');
+});
+
+test('wide computer choice ignores a new restore time but rejects a replacement at the same time', t => {
+  const first = mount(t, '', false, { isWide: true });
+  first.store.hosts[1].pairedAt = 10000;
+  first.props().onChoose('b');
+  const next = mount(t, '', false, { isWide: true });
+  next.store.hosts[1].pairedAt = 20000;
+  next.page.remembered = first.page.remembered;
+  next.accountSession.sessionGeneration++;
+  next.page.sync();
+  assert.equal(next.props().choice, 'b');
+  next.store.hostPairingKey = id => JSON.stringify(['one', id, 1]);
+  next.page.sync();
+  assert.equal(next.props().choice, 'a');
+  next.accountSession.sessionGeneration++;
+  next.page.sync();
+  assert.equal(next.props().choice, 'a');
+});
+
+test('wide computer choice waits for pairings and cannot follow an ID to a new pairing or owner', t => {
+  const first = mount(t, '', false, { isWide: true });
+  first.props().onChoose('b');
+  const saved = { isWide: true, remembered: first.page.remembered };
+  const next = mount(t, '', false, saved);
+  assert.equal(next.props().choice, 'b');
+  const hosts = next.store.hosts;
+  next.store.hosts = [];
+  next.accountSession.sessionGeneration++;
+  next.page.sync();
+  assert.equal(next.page.choice, undefined);
+  next.store.hosts = hosts;
+  next.page.sync();
+  assert.equal(next.props().choice, 'b');
+  next.store.hosts[1].pairedAt++;
+  next.store.hostPairingKey = id => JSON.stringify(['one', id, id === 'b' ? 1 : 0]);
+  next.page.sync();
+  assert.equal(next.props().choice, 'a');
+  const other = mount(t, '', false, saved);
+  other.page.account = { ...other.page.account, reading: { account: { id: 'different' } } };
+  other.page.sync();
+  assert.equal(other.props().choice, 'a');
+  const switched = mount(t, '', false, saved);
+  switched.page.instance = { ...switched.page.instance, activeId: 'different' };
+  switched.page.sync();
+  assert.equal(switched.props().choice, 'a');
+});
+
+test('the existing roles probe passes its count to the selected computer without a second read', async t => {
+  const f = mount(t, 'a');
+  await settle();
+  f.calls.length = 0;
+  const request = f.store.requestHost;
+  f.store.requestHost = async (id, method) => {
+    if (method !== 'roles.listEditable') return request(id, method);
+    f.calls.push([id, method]);
+    return { roles: [{ slug: 'helper', body: 'Help', origin: { kind: 'user' } }], rolesDir: '/roles' };
+  };
+  f.props().onOpen('refresh');
+  await settle();
+  assert.equal(f.view().chosen.roleCount, 1);
+  assert.deepEqual(f.calls.filter(([, method]) => method.startsWith('roles.')), [['a', 'roles.listEditable']]);
+  f.props().onChoose('b');
+  assert.equal(f.view().chosen.roleCount, undefined);
 });
 
 test('a delayed screen check belongs to one selection, connection, account and attempt', async t => {
@@ -185,6 +669,44 @@ test('a failed store list is retried once and an empty result survives a local s
   assert.equal(f.calls.filter(([id, method]) => id === 'b' && method === 'sessions.list').length, 1);
 });
 
+test('offline detail uses the last connected list, not the time a cold reconnect failed', t => {
+  const f = mount(t);
+  const cached = Date.now() - 86400000;
+  const since = Date.now() - 120000;
+  const cacheReads = [];
+  f.store.deviceCache = { lists(id) { cacheReads.push(id); return { savedAt: cached }; } };
+  f.store.hostOfflineSince = { c: since };
+  f.props().onChoose('');
+  assert.deepEqual(cacheReads, []);
+  f.props().onChoose('c');
+  assert.equal(f.view().chosen.summary.lastOnline, cached);
+  assert.deepEqual(cacheReads, ['c']);
+  f.store.sessionListReads.c = 1;
+  f.props().onOpen('refresh');
+  assert.equal(f.view().chosen.summary.lastOnline, since);
+  assert.deepEqual(cacheReads, ['c']);
+  assert.equal(f.calls.filter(([id]) => id === 'c').length, 0);
+});
+
+test('a cold connection that goes offline without a generation change recovers the last contact once', t => {
+  const f = mount(t);
+  const cached = Date.now() - 86400000;
+  const reads = [];
+  f.store.deviceCache = { lists(id) { reads.push(id); return { savedAt: cached }; } };
+  const host = f.store.hosts.find(item => item.id === 'c');
+  host.signal = 'connecting';
+  f.props().onChoose('c');
+  assert.equal(f.view().chosen.state, 'reading');
+  assert.deepEqual(reads, []);
+  host.signal = 'unreachable';
+  f.store.hostOfflineSince = { c: Date.now() };
+  f.connections.forEach(notify => notify('c'));
+  f.page.sync();
+  assert.equal(f.view().chosen.summary.lastOnline, cached);
+  assert.deepEqual(reads, ['c']);
+  assert.ok(!f.calls.some(([id]) => id === 'c'));
+});
+
 test('offline details are navigable and reconnect is local, guarded and only started once', async t => {
   const f = mount(t, 'c');
   assert.ok(f.view().chosen.sections.some(s => s.group !== 'later' && s.actions.includes('details')));
@@ -205,6 +727,62 @@ test('offline details are navigable and reconnect is local, guarded and only sta
   stale.generation.c++;
   action('c', 'retry');
   assert.deepEqual(stale.writes, []);
+});
+
+test('the old list reached from Computers cannot remove a renamed or reconnected target', async t => {
+  const f = mount(t, 'c');
+  const { HostsView } = load('pages/HostsView.ets', {
+    ...f.parts, ...load('yuyu/parity/YuyuComputersActions.ets', f.parts), IOS_PARITY_UI: true,
+    emptyRelaySnapshot: () => ({ rows: [] }),
+  });
+  const page = Object.assign(new HostsView.struct(), {
+    store: f.store, palette: {}, strings: f.page.strings, build() { this.RemoveConfirmDialog(); },
+  });
+  const confirm = () => {
+    page.askRemove(f.store.hosts[2]);
+    return controls(page).find(c => c.label === page.strings.hostsRemoveAction).press;
+  };
+  const beforeReconnect = confirm();
+  f.store.hosts[2] = { ...f.store.hosts[2], name: 'New name', connection: 'direct', signal: 'connected' };
+  f.store.hostOnline = () => true;
+  f.generation.c++;
+  beforeReconnect();
+  assert.deepEqual(f.writes, []);
+  const beforeRename = confirm();
+  f.store.hosts[2].name = 'Another';
+  beforeRename();
+  const beforePairing = confirm();
+  f.store.hostPairingKey = id => id + 'new';
+  beforePairing();
+  const beforeAccount = confirm();
+  f.accountSession.sessionGeneration++;
+  beforeAccount();
+  assert.deepEqual(f.writes, []);
+  confirm()();
+  assert.deepEqual(f.writes, [['remove', 'c']]);
+});
+
+test('the detail menu reached from Computers pins its removal to the displayed host', t => {
+  const f = mount(t, 'a');
+  let menu;
+  const { HostViewPage } = load('pages/HostViewPage.ets', {
+    ...f.parts, ...load('yuyu/parity/YuyuComputersActions.ets', f.parts), IOS_PARITY_UI: true,
+    SettingsScroll, emptyRelaySnapshot: () => ({ rows: [] }), $r: id => id,
+    PageTitleBar: props => { menu = props.menu; },
+  });
+  const page = Object.assign(new HostViewPage.struct(), {
+    store: f.store, hostId: 'a', host: () => undefined, palette: {}, strings: f.page.strings,
+  });
+  textOn(page);
+  menu.value[2].content.action();
+  assert.equal(page.confirmRemoveHost, true);
+  f.generation.a++;
+  page.removeConfirmedHost();
+  assert.deepEqual(f.writes, []);
+  assert.equal(page.confirmRemoveHost, false);
+  menu.value[2].content.action();
+  page.removeConfirmedHost();
+  assert.deepEqual(f.writes, [['remove', 'a']]);
 });
 
 test('removal needs explicit confirmation of the same pairing, connection and account', async t => {
@@ -317,7 +895,7 @@ test('host rename uses the host sheet, guards its send and retains input on fail
 
 test('only a newer shared list for the failed computer replaces its error, including an empty list', async t => {
   for (const total of [0, 250]) {
-    const f = mount(t);
+    const f = mount(t, '', true);
     await settle();
     const row = () => f.view().rows.find(item => item.id === 'b');
     assert.equal(row().state, 'failed');
@@ -346,8 +924,17 @@ test('a late page failure cannot hide a shared success during the same read', as
   assert.equal(f.view().chosen.state, 'empty');
 });
 
+test('a shared list in the legacy layout does not publish a computer page revision', async () => {
+  const { store } = openApp(new Map(), { IOS_PARITY_UI: false });
+  const client = store.clients.get('h1');
+  client.call = async req => client.wire.receive({ type: 'response', id: req.id, result: [] });
+  await store.loadHostList('h1', client);
+  assert.equal(client.wire.sessionListReady, true);
+  assert.deepEqual(store.sessionListReads, {});
+});
+
 test('shared list versions advance only for accepted lists on the same connection', async () => {
-  const { store } = openApp();
+  const { store } = openApp(new Map(), { IOS_PARITY_UI: true });
   const client = store.clients.get('h1');
   const link = store.connections.get('h1');
   link.connectionGeneration = 1;
@@ -369,6 +956,27 @@ test('shared list versions advance only for accepted lists on the same connectio
   client.call = async req => reply(req);
   await loadList();
   assert.equal(store.sessionListReads.h1, 2);
+});
+
+test('a computer choice is one local back step below the menu and above its page', t => {
+  const f = mount(t);
+  const page = f.backSteps.tick();
+  f.props().onChoose('a');
+  f.props().onChoose('b');
+  const menu = f.backSteps.open(() => f.backSteps.close(menu), true);
+  assert.equal(f.backSteps.back(page), true);
+  assert.equal(f.props().choice, 'b');
+  assert.equal(f.backSteps.back(page), true);
+  assert.equal(f.props().choice, '');
+  assert.equal(f.backSteps.back(page), false);
+  f.props().onChoose('a');
+  f.props().onOpen('back');
+  assert.equal(f.props().choice, '');
+  assert.equal(f.backSteps.back(page), false);
+  f.props().onChoose('c');
+  f.accountSession.sessionGeneration++;
+  f.page.sync();
+  assert.equal(f.backSteps.back(page), false);
 });
 
 for (const change of ['replacement', 'server', 'disconnect']) {
@@ -439,7 +1047,7 @@ test('a stale single discovery row refreshes instead of starting another round',
 function detailRename(f, hostId) {
   let menu;
   const { HostViewPage } = load('pages/HostViewPage.ets', {
-    ...f.parts, emptyRelaySnapshot: () => ({ rows: [] }), $r: id => id,
+    ...f.parts, SettingsScroll, emptyRelaySnapshot: () => ({ rows: [] }), $r: id => id,
     PageTitleBar: props => { menu = props.menu; },
   });
   const page = Object.assign(new HostViewPage.struct(), {
@@ -505,4 +1113,56 @@ test('a pending rename is shared by both pages only for that computer', async t 
   await settle();
   assert.equal(f.messages.length, 1);
   assert.equal(all(f.page, 'TextInput').length, 1);
+});
+
+test('a chosen pairing batch resolves only the displayed identities in the current account list', async t => {
+  for (const result of ['ready', 'one', 'stale', 'owner', 'server', 'generation', 'locked', 'policy', 'offline',
+    'replacement', 'duplicate', 'empty', 'too many', 'private', 'away', 'busy']) {
+    const f = mount(t, '', true, { adding: true });
+    const ui = f.props();
+    const scope = model.pairingScope('me', 'one', ui.actionEpoch, f.parts.securityLock.lockCount);
+    const shown = structuredClone(f.devices.computers);
+    const keys = shown.map(model.computerPickKey);
+    f.devices.computers = [device('p'), device('n'), device('m')];
+    if (result === 'one') keys.pop();
+    if (result === 'stale') f.devices.owner = 'other';
+    if (result === 'owner') f.accountSession.state.reading.account.id = 'other';
+    if (result === 'server') f.page.instance.activeId = 'other';
+    if (result === 'generation') { f.accountSession.sessionGeneration++; f.page.sync(); }
+    if (result === 'locked') f.parts.securityLock.lockCount++;
+    if (result === 'policy') f.page.instance.policy.allowOfficialRelay = false;
+    if (result === 'offline') f.devices.computers[1].state = { kind: 'offline' };
+    if (result === 'replacement') f.devices.computers[1].state.host.publicKey = 'other';
+    if (result === 'duplicate') keys[1] = keys[0];
+    if (result === 'empty') keys.length = 0;
+    if (result === 'too many') {
+      f.devices.computers = Array.from('abcdefghijklmnopq', id => device(id));
+      keys.splice(0, keys.length, ...f.devices.computers.map(model.computerPickKey));
+    }
+    if (result === 'private') f.devices.computers[1].state.host.own = true;
+    if (result === 'away') f.page.pageVisible = false;
+    if (result === 'busy') f.store.pairing.active = true;
+    ui.onConnectSelected(keys, scope);
+    ui.onConnectSelected(keys, scope);
+    await settle();
+    const expected = result === 'ready' ? [['all', 'me', 'm', 'n']] : result === 'one' ? [['all', 'me', 'm']] : [];
+    assert.deepEqual(f.writes, expected, result);
+  }
+});
+
+test('a chosen pairing batch checks live records before a pending page refresh', async t => {
+  for (const change of ['devices', 'server', 'policy', 'leaving', 'gate']) {
+    const f = mount(t, '', true, { adding: true });
+    const ui = f.props();
+    const scope = model.pairingScope('me', 'one', ui.actionEpoch, f.parts.securityLock.lockCount);
+    const keys = f.devices.computers.map(model.computerPickKey);
+    if (change === 'devices') f.parts.AppStorage.get = () => ({ ...f.devices, computers: [device('p'), device('n')] });
+    if (change === 'server') f.parts.instanceStore.activeInstance = () => ({ id: 'another' });
+    if (change === 'policy') f.parts.instanceStore.activePolicy = () => ({ ...f.page.instance.policy, allowDeviceListManagement: false });
+    if (change === 'leaving') f.page.instance.leavingId = 'one';
+    if (change === 'gate') f.parts.instanceStore.gate = () => true;
+    ui.onConnectSelected(keys, scope);
+    await settle();
+    assert.deepEqual(f.writes, [], change);
+  }
 });

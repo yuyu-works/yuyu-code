@@ -228,7 +228,7 @@ export struct ExtensionChangeCard {
     if (this.cardState().settled) {
       if (this.cardState().kind === 'approved_pending') {
         Row({ space: 7 }) {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 13 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 13 });
           Text(extensionChangeSettledLineText(this.entry, this.cardState(), this.lang))
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.threadMuted)
@@ -290,7 +290,7 @@ export struct ExtensionChangeCard {
         if (this.cardState().kind === 'approved_pending') {
           Divider().color(this.palette.line).strokeWidth(0.5);
           Row({ space: 7 }) {
-            TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 13 });
+            TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 13 });
             Text(extensionChangeStatusLabel(this.cardState(), this.lang))
               .fontSize(scaledFont(12.5, this.textSizeIndex))
               .fontColor(this.palette.ink2)
@@ -492,7 +492,7 @@ export struct ExtensionChangeDock {
         .alignItems(VerticalAlign.Center);
       } else if (this.cardState().kind === 'approved_pending') {
         Row({ space: 8 }) {
-          TurnDots({ phase: 'chase', color: this.palette.control, dotGridSize: 14 });
+          TurnDots({ phase: 'chase', color: this.palette.ink3, dotGridSize: 14 });
           Text(extensionChangeStatusLabel(this.cardState(), this.lang))
             .fontSize(scaledFont(13.5, this.textSizeIndex))
             .fontColor(this.palette.ink2);

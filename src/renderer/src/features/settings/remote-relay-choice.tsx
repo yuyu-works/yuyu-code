@@ -41,7 +41,7 @@ import {
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
 import { TextField } from '@renderer/components/affect/text-field'
-import { TurnDots } from '@renderer/features/session/turn-dots'
+import { WaitDots } from '@renderer/features/session/turn-dots'
 import { SortableGroup, SortableList } from '@renderer/features/sidebar/sortable-list'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
@@ -1372,7 +1372,7 @@ function MultiOwnRelayForm({
               variant="primary"
               type="submit"
               disabled={checking}
-              icon={checking ? <TurnDots phase="working" className="size-3" /> : undefined}
+              icon={checking ? <WaitDots className="size-3 text-current" /> : undefined}
             >
               {t(
                 checking
@@ -2021,7 +2021,7 @@ function LegacyOwnRelayForm({
               variant="primary"
               type="submit"
               disabled={checking}
-              icon={checking ? <TurnDots phase="working" className="size-3" /> : undefined}
+              icon={checking ? <WaitDots className="size-3 text-current" /> : undefined}
             >
               {t(checking ? 'remote.relay.own.checking' : 'remote.relay.own.use')}
             </SetButton>

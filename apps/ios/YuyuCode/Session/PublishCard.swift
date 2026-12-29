@@ -638,6 +638,7 @@ extension MarketPublishEntry.Adds {
 struct PublishLine: View {
   let entry: MarketPublishEntry
   let model: SessionModel
+  @Environment(\.openInPlace) private var openInPlace
   @State private var open = false
 
   var body: some View {
@@ -645,7 +646,7 @@ struct PublishLine: View {
       AnsweredRequestLine(mark: mark, answer: title, subject: subject, device: model.otherDevice(entry.device)) {
         if case .failed(_, let problems) = entry.outcome, !problems.isEmpty {
           Button {
-            withAnimation(.snappy(duration: 0.25)) { open.toggle() }
+            openInPlace { open.toggle() }
           } label: {
             HStack(spacing: 4) {
               Text(open ? "Hide problems" : "Show ^[\(problems.count) problem](inflect: true)")

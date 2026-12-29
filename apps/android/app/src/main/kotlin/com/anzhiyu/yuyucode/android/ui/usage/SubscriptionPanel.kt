@@ -12,8 +12,6 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
@@ -47,12 +45,12 @@ internal fun SubscriptionPanel(
         val badge = card.status.badge(today)
         val background = when {
             stopped != null -> colors.dangerTint
-            badge != null -> colors.warningTint
+            badge != null -> colors.attTint
             else -> colors.card
         }
         val ink = when {
             stopped != null -> colors.danger
-            badge != null -> colors.warning
+            badge != null -> colors.att
             else -> colors.ink
         }
         YuyuCard(Modifier.fillMaxWidth(), backgroundColor = background) {
@@ -80,7 +78,7 @@ internal fun SubscriptionPanel(
                         style = YuyuType.facts, color = colors.ink2)
                 }
                 for (ref in card.hosts.filter { it.loginRequired }) {
-                    Text(tf("Sign in again on %@", ref.hostName), style = YuyuType.rowTitle, color = colors.warning)
+                    Text(tf("Sign in again on %@", ref.hostName), style = YuyuType.rowTitle, color = colors.att)
                     if (!inAgent && ref.deviceCode) YuyuButton(text = t("Sign in with a device code"),
                         compact = true, onClick = { onNavigate(AppRoute.AgentDetail(ref.hostId, ref.agentId)) })
                 }
@@ -118,7 +116,7 @@ private fun SubscriptionEditor(card: PlanCardItem, sub: Subscription, actions: S
             Text(t("Only remind me if renewal fails."), style = YuyuType.facts, color = colors.ink2)
         }
         YuyuSwitch(checked = sub.renews, enabled = enabled,
-            modifier = Modifier.semantics { contentDescription = label },
+            label = label,
             onCheckedChange = { actions.run(card, SubscriptionChange.Renews(it)) })
     }
     if (sub.renewsSet == true) TextButton(enabled = enabled,

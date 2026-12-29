@@ -194,6 +194,22 @@ internal fun artifactKindPalette(kind: ArtifactKind): ArtifactKindPalette {
             tileIcon = YuyuIcon.Table,
             symbolIcon = YuyuIcon.Table,
         )
+        ArtifactKind.DIAGRAM -> ArtifactKindPalette(
+            color = if (isDark) Color(0xFFEF93B8) else Color(0xFFA8386B),
+            tint = if (isDark) Color(0xFF38232D) else Color(0xFFF6E9EF),
+            glowPrimary = Color(0xFFEF93B8),
+            glowSecondary = glowCanvas,
+            tileIcon = YuyuIcon.Flowchart,
+            symbolIcon = YuyuIcon.Flowchart,
+        )
+        ArtifactKind.UNKNOWN -> ArtifactKindPalette(
+            color = Palette.colors.ink2,
+            tint = Palette.colors.subtle,
+            glowPrimary = Palette.colors.ink3,
+            glowSecondary = Palette.colors.line,
+            tileIcon = YuyuIcon.Artifacts,
+            symbolIcon = YuyuIcon.Artifacts,
+        )
     }
 }
 
@@ -203,6 +219,8 @@ internal fun artifactKindShortName(kind: ArtifactKind): String = when (kind) {
     ArtifactKind.DOCUMENT -> YuyuStrings.t("Document")
     ArtifactKind.SLIDES -> YuyuStrings.t("Slides")
     ArtifactKind.SHEET -> YuyuStrings.t("Sheet")
+    ArtifactKind.DIAGRAM -> YuyuStrings.t("Diagram")
+    ArtifactKind.UNKNOWN -> YuyuStrings.t("Artifact")
 }
 
 internal fun artifactKindPluralName(kind: ArtifactKind): String = when (kind) {
@@ -211,6 +229,8 @@ internal fun artifactKindPluralName(kind: ArtifactKind): String = when (kind) {
     ArtifactKind.DOCUMENT -> YuyuStrings.t("Documents")
     ArtifactKind.SLIDES -> YuyuStrings.t("Slides")
     ArtifactKind.SHEET -> YuyuStrings.t("Sheets")
+    ArtifactKind.DIAGRAM -> YuyuStrings.t("Diagrams")
+    ArtifactKind.UNKNOWN -> YuyuStrings.t("Artifacts")
 }
 
 internal fun artifactHostProjectName(host: HostModel, projectPath: String, scratch: Boolean): String {
@@ -303,6 +323,7 @@ private enum class ArtifactTabFilter {
     DOCUMENTS,
     SLIDES,
     SHEETS,
+    DIAGRAMS,
     CANVASES,
 }
 
@@ -573,6 +594,7 @@ fun ArtifactsTabScreen(
                     ArtifactTabFilter.DOCUMENTS -> item.artifact.kind == ArtifactKind.DOCUMENT
                     ArtifactTabFilter.SLIDES -> item.artifact.kind == ArtifactKind.SLIDES
                     ArtifactTabFilter.SHEETS -> item.artifact.kind == ArtifactKind.SHEET
+                    ArtifactTabFilter.DIAGRAMS -> item.artifact.kind == ArtifactKind.DIAGRAM
                     ArtifactTabFilter.CANVASES -> item.artifact.kind == ArtifactKind.CANVAS
                 }
                 if (!kindOk) return@filter false
@@ -700,7 +722,7 @@ fun ArtifactsTabScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            DotMatrix(size = 12.dp, color = colors.fox, animated = true)
+                                            DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
                                             Text(
                                                 text = YuyuStrings.t("Reading the artifacts…"),
                                                 style = YuyuType.facts,
@@ -720,7 +742,7 @@ fun ArtifactsTabScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                                         ) {
-                                            DotMatrix(size = 12.dp, color = colors.control, animated = true)
+                                            DotMatrix(size = 12.dp, color = colors.ink3, animated = true)
                                             Text(
                                                 text = YuyuStrings.t("Exporting…"),
                                                 style = YuyuType.facts,
@@ -853,6 +875,7 @@ fun ArtifactsTabScreen(
                                         ArtifactTabFilter.DOCUMENTS to YuyuStrings.t("Documents"),
                                         ArtifactTabFilter.SLIDES to YuyuStrings.t("Slides"),
                                         ArtifactTabFilter.SHEETS to YuyuStrings.t("Sheets"),
+                                        ArtifactTabFilter.DIAGRAMS to YuyuStrings.t("Diagrams"),
                                         ArtifactTabFilter.CANVASES to YuyuStrings.t("Canvases"),
                                     )
                                     chips.forEach { (kind, label) ->
@@ -1482,7 +1505,7 @@ fun ArtifactsTabScreen(
                         },
                     )
                 } else {
-                    item.published?.takeUnless { it.takenDown }?.let { pub ->
+                    item.published?.takeUnless { it.takenDown || item.artifact.isUnknownType }?.let { pub ->
                         SheetActionRow(
                             icon = YuyuIcon.External,
                             title = YuyuStrings.t("Open in browser"),
@@ -1508,14 +1531,18 @@ fun ArtifactsTabScreen(
                             },
                         )
                     }
-                    if (buckets[item.host.id]?.sharing?.canShare(item.artifact.id) != false) SheetActionRow(
-                        icon = YuyuIcon.Share,
-                        title = YuyuStrings.t("Share…"),
-                        onClick = {
-                            actionTarget = null
-                            openArtifactItem(item, initialSheet = "share")
-                        },
-                    )
+                    val hostSupportsSharing = buckets[item.host.id]?.sharing?.canShare(item.artifact.id) == true
+                    val canShareItem = hostSupportsSharing && !item.artifact.isUnknownType
+                    if (canShareItem) {
+                        SheetActionRow(
+                            icon = YuyuIcon.Share,
+                            title = YuyuStrings.t("Share…"),
+                            onClick = {
+                                actionTarget = null
+                                openArtifactItem(item, initialSheet = "share")
+                            },
+                        )
+                    }
                     SheetActionRow(
                         icon = YuyuIcon.History,
                         title = YuyuStrings.t("Version history"),
@@ -1524,14 +1551,16 @@ fun ArtifactsTabScreen(
                             openArtifactItem(item, initialSheet = "versions")
                         },
                     )
-                    SheetActionRow(
-                        icon = YuyuIcon.Comment,
-                        title = YuyuStrings.t("Comments"),
-                        onClick = {
-                            actionTarget = null
-                            openArtifactItem(item, initialSheet = "comments")
-                        },
-                    )
+                    if (!item.artifact.isUnknownType || item.openComments > 0) {
+                        SheetActionRow(
+                            icon = YuyuIcon.Comment,
+                            title = YuyuStrings.t("Comments"),
+                            onClick = {
+                                actionTarget = null
+                                openArtifactItem(item, initialSheet = "comments")
+                            },
+                        )
+                    }
                     exportFormatsForKind(item.artifact.kind).forEach { format ->
                         SheetActionRow(
                             icon = if (format == ArtifactExportFormat.PDF) YuyuIcon.Pdf else YuyuIcon.Download,
@@ -1777,6 +1806,7 @@ fun ArtifactsTabScreen(
                         scope.launch {
                             runCatching { item.host.client.deleteArtifact(item.artifact.id, permanently = true) }
                                 .onSuccess {
+                                    clearArtifactWebStorage(item.host.id, item.artifact.id)
                                     loadHost(item.host)
                                     app.showToast(YuyuStrings.t("Deleted"))
                                 }
@@ -2105,7 +2135,7 @@ private fun ArtifactGalleryCard(
     val kindPal = artifactKindPalette(art.kind)
     val agentId = item.host.sessionSummary(art.sessionId)?.agentId
     val projectName = artifactHostProjectName(item.host, art.project, art.scratch)
-    val versionLabel = if (art.kind == ArtifactKind.CANVAS && art.pages >= 2) {
+    val versionLabel = if ((art.kind == ArtifactKind.CANVAS || art.kind == ArtifactKind.DIAGRAM) && art.pages >= 2) {
         YuyuStrings.tf("%lld pages", art.pages)
     } else {
         "v${art.version}"
@@ -2157,7 +2187,7 @@ private fun ArtifactGalleryCard(
                     contentAlignment = Alignment.Center,
                 ) {
                     if (selected) {
-                        YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = Color.White)
+                        YuyuIconView(icon = YuyuIcon.Check, size = 12.dp, tint = colors.onFill)
                     }
                 }
             }
@@ -2197,8 +2227,9 @@ private fun ArtifactGalleryCard(
             }
             when (item.access) {
                 ShareAccess.PUBLIC -> YuyuIconView(icon = YuyuIcon.Globe, size = 12.dp, tint = colors.ink3)
-                ShareAccess.CODE -> YuyuIconView(icon = YuyuIcon.Lock, size = 12.dp, tint = colors.ink3)
-                ShareAccess.PRIVATE, null -> if (item.published?.takenDown == true) {
+                ShareAccess.CODE -> YuyuIconView(icon = YuyuIcon.Key, size = 12.dp, tint = colors.ink3)
+                ShareAccess.PRIVATE -> YuyuIconView(icon = YuyuIcon.Lock, size = 12.dp, tint = colors.ink3)
+                null -> if (item.published?.takenDown == true) {
                     YuyuIconView(
                         icon = YuyuIcon.Alert,
                         size = 12.dp,
@@ -2224,7 +2255,7 @@ private fun ArtifactGalleryCard(
                 modifier = Modifier.weight(1f),
             )
             if (inTrash && art.deletedAt != null) {
-                val daysLeft = Artifacts.daysLeft(art.deletedAt!!, System.currentTimeMillis().toDouble())
+                val daysLeft = Artifacts.daysLeft(art.deletedAt!!, item.host.state.value.hostNow())
                 Text(
                     text = YuyuStrings.tf("%lld days left", daysLeft),
                     style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
@@ -2481,6 +2512,91 @@ internal fun ArtifactCardPreviewPanel(
                     }
                 }
             }
+            ArtifactKind.DIAGRAM -> {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 14.dp)
+                        .width(114.dp)
+                        .height(100.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(pageBg)
+                        .border(0.5.dp, colors.line, RoundedCornerShape(6.dp))
+                        .padding(8.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val w = size.width
+                        val h = size.height
+                        val stroke = androidx.compose.ui.graphics.drawscope.Stroke(width = 1.4f)
+                        val edgeColor = strongColor
+                        val accent = kindPal.color
+                        val tint = kindPal.tint
+                        // Top rounded node
+                        drawRoundRect(
+                            color = tint,
+                            topLeft = Offset(w * 0.28f, h * 0.04f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.44f, h * 0.22f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f),
+                        )
+                        drawRoundRect(
+                            color = accent.copy(alpha = 0.8f),
+                            topLeft = Offset(w * 0.28f, h * 0.04f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.44f, h * 0.22f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(6f, 6f),
+                            style = stroke,
+                        )
+                        // Center connector down to diamond
+                        drawLine(edgeColor, Offset(w * 0.5f, h * 0.26f), Offset(w * 0.5f, h * 0.37f), strokeWidth = 1.4f)
+                        // Decision diamond
+                        val diamond = androidx.compose.ui.graphics.Path().apply {
+                            moveTo(w * 0.5f, h * 0.37f)
+                            lineTo(w * 0.66f, h * 0.51f)
+                            lineTo(w * 0.5f, h * 0.65f)
+                            lineTo(w * 0.34f, h * 0.51f)
+                            close()
+                        }
+                        drawPath(diamond, color = pageBg)
+                        drawPath(diamond, color = accent.copy(alpha = 0.85f), style = stroke)
+                        // Branch connectors to bottom two nodes
+                        drawLine(edgeColor, Offset(w * 0.34f, h * 0.51f), Offset(w * 0.22f, h * 0.51f), strokeWidth = 1.4f)
+                        drawLine(edgeColor, Offset(w * 0.22f, h * 0.51f), Offset(w * 0.22f, h * 0.74f), strokeWidth = 1.4f)
+                        drawLine(edgeColor, Offset(w * 0.66f, h * 0.51f), Offset(w * 0.78f, h * 0.51f), strokeWidth = 1.4f)
+                        drawLine(edgeColor, Offset(w * 0.78f, h * 0.51f), Offset(w * 0.78f, h * 0.74f), strokeWidth = 1.4f)
+                        // Two bottom nodes
+                        drawRoundRect(
+                            color = lineColor,
+                            topLeft = Offset(w * 0.04f, h * 0.74f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.36f, h * 0.22f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(5f, 5f),
+                        )
+                        drawRoundRect(
+                            color = tint,
+                            topLeft = Offset(w * 0.60f, h * 0.74f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.36f, h * 0.22f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(5f, 5f),
+                        )
+                        drawRoundRect(
+                            color = accent.copy(alpha = 0.75f),
+                            topLeft = Offset(w * 0.60f, h * 0.74f),
+                            size = androidx.compose.ui.geometry.Size(w * 0.36f, h * 0.22f),
+                            cornerRadius = androidx.compose.ui.geometry.CornerRadius(5f, 5f),
+                            style = stroke,
+                        )
+                    }
+                }
+            }
+            ArtifactKind.UNKNOWN -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    YuyuIconView(
+                        icon = YuyuIcon.Artifacts,
+                        size = 24.dp,
+                        tint = colors.ink3,
+                    )
+                }
+            }
         }
 
         // Loading diagonal shimmer sweep locked to the shared 30 fps draw-phase clock
@@ -2534,7 +2650,7 @@ internal fun ArtifactCardPreviewPanel(
                 Text(
                     text = YuyuStrings.t("This session"),
                     style = YuyuType.tag.copy(fontWeight = FontWeight.Medium),
-                    color = colors.primaryInk,
+                    color = colors.ink2,
                 )
             }
         }
@@ -2622,6 +2738,11 @@ private fun ArtifactsEmptyGuide(onNavigate: (AppRoute) -> Unit) {
             ArtifactKind.SHEET,
             YuyuStrings.t("A spreadsheet workbook, exports to Excel or CSV"),
             YuyuStrings.t("Make a spreadsheet artifact: "),
+        ),
+        Triple(
+            ArtifactKind.DIAGRAM,
+            YuyuStrings.t("A flowchart, swimlanes or architecture map"),
+            YuyuStrings.t("Make a diagram artifact: "),
         ),
         Triple(
             ArtifactKind.WEB,

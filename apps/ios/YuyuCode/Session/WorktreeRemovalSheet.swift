@@ -139,13 +139,13 @@ struct WorktreeRemovalSheet: View {
     } else if let inspected = removal.inspected {
       let loose = looseEntries(for: inspected)
       if removal.changed {
-        fact(.alert, Palette.att, Text("The worktree changed since you looked."))
+        fact(.alert, Palette.warning, Text("The worktree changed since you looked."))
       }
       if !inspected.others.isEmpty { others(inspected.others.count, allowsStop: loose.isEmpty) }
       switch inspected.choice {
       case _ where inspected.isUnreachable:
         // Nothing is removed while the drive is away, so nothing is lost either.
-        fact(.alert, Palette.att, Text("Could not be checked. Its drive may not be connected."))
+        fact(.alert, Palette.warning, Text("Could not be checked. Its drive may not be connected."))
       case .atStake: atStake(inspected, loose: loose)
       case .branch, .worktree:
         if question.dropsBranch {
@@ -250,14 +250,14 @@ struct WorktreeRemovalSheet: View {
     }
     if commits.onBranch > 0 {
       fact(
-        .upload, Palette.control,
+        .upload, Palette.ink2,
         commits.onBranch == 1
           ? Text("\(strong(counted(1))) isn't pushed. It stays on the branch, which is kept.")
           : Text("\(strong(counted(commits.onBranch))) aren't pushed. They stay on the branch, which is kept."))
     }
     ForEach(commits.elsewhere, id: \.self) { kept in
       fact(
-        .upload, Palette.control,
+        .upload, Palette.ink2,
         kept.count == 1
           ? Text("\(strong(counted(1))) isn't pushed. It stays on the branch \(kept.branch).")
           : Text("\(strong(counted(kept.count))) aren't pushed. They stay on the branch \(kept.branch)."))

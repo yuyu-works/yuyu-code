@@ -291,7 +291,7 @@ export struct HomeProjectsSectionBar {
         Button(projectStrings(this.lang()).done, { type: ButtonType.Normal })
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
-          .fontColor('#FFFFFF')
+          .fontColor(this.palette.onFill)
           .backgroundColor(this.palette.control)
           .borderRadius(999)
           .height(28)

@@ -1,16 +1,16 @@
-import YuyuKit
 import SwiftUI
+import YuyuKit
 
 /// A Home row's long-press menu, as the desktop's session menu has it: Stop while it runs, then
-/// pin, read state, rename and notifications, fork and New sub-session, its pull request and the
-/// resume command, the archives and Delete last.
+/// pin, read state, rename and notifications, fork and New sub-session, its pull request, the
+/// resume command and the session ID, the archives and Delete last.
 struct HomeSessionMenu: View {
   let host: HostModel
   let summary: SessionSummary
   /// Sessions hang under it: Archive all and Archive only this session stand side by side.
   let hasKids: Bool
   let rename: () -> Void
-  let archive: () -> Void
+  let archive: (_ subSessions: Bool) -> Void
   let delete: () -> Void
   @Environment(AppModel.self) private var app
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
@@ -38,15 +38,8 @@ struct HomeSessionMenu: View {
     Section {
       // The computer pins and archives only top-level user sessions; sub-sessions and read-only bot_work cannot be pinned.
       if summary.parentId == nil && !summary.isBotWork {
-        Button {
-          host.pin(summary.id, summary.pinnedAt == nil)
-        } label: {
-          Label {
-            summary.pinnedAt == nil ? Text("Pin") : Text("Unpin")
-          } icon: {
-            Image(icon: summary.pinnedAt == nil ? .pin : .unpin)
-          }
-        }
+        PinSystemMenuItem(
+          target: PinPickerTarget(subject: .session(host, summary)), disabled: !host.state.isConnected)
       }
       Button {
         host.markUnread(summary.id, summary.attention != .unread)
@@ -95,7 +88,9 @@ struct HomeSessionMenu: View {
     }
     let pr = summary.pr.flatMap { pr in URL(string: pr.url).map { (pr.number, $0) } }
     let resume = ResumeCommand.of(summary)
-    if pr != nil || resume != nil {
+    // A prepared session has had no first message yet, so it has no ID to hand on.
+    let started = summary.prepared == nil
+    if pr != nil || resume != nil || started {
       Section {
         if let (number, url) = pr {
           Button {
@@ -111,21 +106,32 @@ struct HomeSessionMenu: View {
             Label("Copy resume command", image: .terminal)
           }
         }
+        if started {
+          Button {
+            app.copySessionID(summary.copyableID)
+          } label: {
+            Label("Copy session ID", image: .copy)
+          }
+        }
       }
     }
     Section {
       if summary.parentId == nil {
         if hasKids {
-          Button(action: archive) {
+          Button {
+            archive(true)
+          } label: {
             Label("Archive all", image: .archive)
           }
           Button {
-            archiveOnly(app: app, host: host, summary: summary)
+            archive(false)
           } label: {
             Label("Archive only this session", image: .doc)
           }
         } else {
-          Button(action: archive) {
+          Button {
+            archive(true)
+          } label: {
             Label("Archive", image: .archive)
           }
         }
@@ -133,6 +139,54 @@ struct HomeSessionMenu: View {
       Button("Delete…", image: .trash, role: .destructive, action: delete)
         .destructiveMenuIcon()
     }
+  }
+}
+
+extension SessionSummary {
+  /// The ID the desktop copies, which session tools take: the agent's own once it is known.
+  var copyableID: String { acpSessionId ?? id }
+}
+
+extension AppModel {
+  /// Copies a session ID from a menu that closes on the pick, and says so.
+  func copySessionID(_ id: String) {
+    UIPasteboard.general.string = id
+    toast = Toast(message: String(localized: "Copied the session ID"), action: String(localized: "OK")) {}
+  }
+}
+
+/// A session in an archive confirm sheet, with what it runs.
+struct ArchiveSessionRow: View {
+  let host: HostModel
+  let session: SessionSummary
+  let work: RunningWork?
+
+  var body: some View {
+    HStack(spacing: 10) {
+      Bubble(size: 24) { AgentMark(session.agentId, size: 13) }
+        .overlay(alignment: .bottomTrailing) {
+          if session.working { TypingBadge(live: true).scaleEffect(0.8).offset(x: 6, y: 4) }
+        }
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: session.shownTitle).font(Typography.scaled(15, relativeTo: .subheadline))
+          .foregroundStyle(Palette.ink).lineLimit(1)
+        line.font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3).lineLimit(1)
+      }
+      Spacer(minLength: 0)
+    }
+    .frame(minHeight: 52)
+  }
+
+  /// "Running pnpm bench", "Running", or "Idle · finished 4 min ago".
+  private var line: Text {
+    if let command = work?.commands.first {
+      return Text("Running \(Text(verbatim: command).font(Typography.mono(12.5, relativeTo: .caption)))")
+    }
+    if session.working || work?.turn == true { return Text("Running") }
+    let updatedAt = host.clock.local(session.updatedAt)
+    if Date.now.timeIntervalSince1970 * 1000 - updatedAt < 60_000 { return Text("Idle") }
+    let ago = RelativeTime.short(updatedAt)
+    return Text("Idle · finished \(ago) ago")
   }
 }
 
@@ -232,31 +286,85 @@ private struct RenameSessionAlert: ViewModifier {
   }
 }
 
-/// Archiving a session while sessions under it still run.
+/// Archiving a session while it, or a session under it, still runs.
 struct ArchiveAsk: Identifiable {
   let host: HostModel
   let summary: SessionSummary
   let kids: [SessionSummary]
+  let subSessions: Bool
   var id: String { summary.id }
 }
 
-/// The confirm sheet before archiving with sub-sessions that run: each sub-session with what it
-/// runs, a warning that archiving all stops it, then Archive only this, Stop and archive all and
-/// Cancel.
+extension ArchiveAsk {
+  /// Nil when archiving the session stops nothing that runs, so it needs no question.
+  @MainActor init?(host: HostModel, stopping summary: SessionSummary, subSessions: Bool = true) {
+    let kids = subSessions ? host.subSessions(of: summary.id) : []
+    guard ArchiveStake(summary, subSessions: kids).asks else { return nil }
+    self.init(host: host, summary: summary, kids: kids, subSessions: subSessions)
+  }
+}
+
+/// The confirm sheet before archiving stops work. With sub-sessions: each one with what it runs, a
+/// warning, then Archive only this, Stop and archive all and Cancel. Without: the warning, then
+/// Stop and archive and Cancel.
 struct ArchiveSheet: View {
   let ask: ArchiveAsk
+  /// Called once the session is archived, by either button.
+  var archived: () -> Void = {}
   @Environment(AppModel.self) private var app
   @Environment(\.dismiss) private var dismiss
   @State private var work: [String: RunningWork] = [:]
 
   var body: some View {
+    if ask.kids.isEmpty { alone } else { tree }
+  }
+
+  private var title: some View {
+    Text("Archive \u{201C}\(ask.summary.shownTitle)\u{201D}?")
+      .font(Typography.scaled(20, .semibold, relativeTo: .title3))
+      .foregroundStyle(Palette.ink)
+      .lineLimit(2)
+      .padding(.horizontal, 20)
+      .padding(.top, 28)
+  }
+
+  /// What archiving stops that Undo does not bring back.
+  private var warning: Text {
+    Text("Archiving stops what these sessions are running, and Undo does not bring it back.")
+  }
+
+  /// The session by itself, while its own turn runs.
+  private var alone: some View {
     VStack(alignment: .leading, spacing: 0) {
-      Text("Archive \u{201C}\(ask.summary.shownTitle)\u{201D}?")
-        .font(Typography.scaled(20, .semibold, relativeTo: .title3))
-        .foregroundStyle(Palette.ink)
-        .lineLimit(2)
-        .padding(.horizontal, 20)
-        .padding(.top, 28)
+      title
+      Banner(tone: .warn, icon: .alert) {
+        warning.fixedSize(horizontal: false, vertical: true)
+      }
+      .padding(.horizontal, 20)
+      .padding(.top, 14)
+      VStack(spacing: 8) {
+        Button {
+          app.archive(ask.host, ask.summary, subSessions: ask.subSessions)
+          dismiss()
+          archived()
+        } label: {
+          Text("Stop and archive")
+        }
+        .buttonStyle(.danger(.large, fill: true))
+        Button("Cancel") { dismiss() }
+          .buttonStyle(.ghost(.large, fill: true))
+      }
+      .padding(.horizontal, 16)
+      .padding(.top, 16)
+      Spacer(minLength: 0)
+    }
+    .presentationDetents([.medium, .large])
+    .yuyuSheet()
+  }
+
+  private var tree: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      title
       Text("It has \(ask.kids.count) sub-sessions:")
         .font(Typography.scaled(15, relativeTo: .subheadline))
         .foregroundStyle(Palette.ink2)
@@ -264,7 +372,7 @@ struct ArchiveSheet: View {
         .padding(.top, 14)
       VStack(spacing: 0) {
         ForEach(Array(ask.kids.enumerated()), id: \.element.id) { index, kid in
-          kidRow(kid)
+          ArchiveSessionRow(host: ask.host, session: kid, work: work[kid.id])
             .overlay(alignment: .top) {
               if index > 0 { Rectangle().fill(Palette.line).frame(height: 0.5) }
             }
@@ -276,8 +384,7 @@ struct ArchiveSheet: View {
       .padding(.horizontal, 20)
       .padding(.top, 8)
       Banner(tone: .warn, icon: .alert) {
-        Text("Archiving all stops what the sub-sessions are running, and Undo does not bring it back.")
-          .fixedSize(horizontal: false, vertical: true)
+        warning.fixedSize(horizontal: false, vertical: true)
       }
       .padding(.horizontal, 20)
       .padding(.top, 12)
@@ -285,6 +392,7 @@ struct ArchiveSheet: View {
         Button {
           archiveOnly(app: app, host: ask.host, summary: ask.summary)
           dismiss()
+          archived()
         } label: {
           Text("Archive only this")
         }
@@ -292,6 +400,7 @@ struct ArchiveSheet: View {
         Button {
           app.archive(ask.host, ask.summary)
           dismiss()
+          archived()
         } label: {
           Text("Stop and archive all")
         }
@@ -310,32 +419,5 @@ struct ArchiveSheet: View {
       guard let found = try? await ask.host.client.runningWork(ids) else { return }
       work = Dictionary(found.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, _ in a })
     }
-  }
-
-  private func kidRow(_ kid: SessionSummary) -> some View {
-    HStack(spacing: 10) {
-      Bubble(size: 24) { AgentMark(kid.agentId, size: 13) }
-        .overlay(alignment: .bottomTrailing) {
-          if kid.working { TypingBadge(live: true).scaleEffect(0.8).offset(x: 6, y: 4) }
-        }
-      VStack(alignment: .leading, spacing: 1) {
-        Text(verbatim: kid.shownTitle).font(Typography.scaled(15, relativeTo: .subheadline))
-          .foregroundStyle(Palette.ink).lineLimit(1)
-        line(kid).font(Typography.scaled(12.5, relativeTo: .caption)).foregroundStyle(Palette.ink3).lineLimit(1)
-      }
-      Spacer(minLength: 0)
-    }
-    .frame(minHeight: 52)
-  }
-
-  /// "Running pnpm bench", "Running", or "Idle · finished 4 min ago".
-  private func line(_ kid: SessionSummary) -> Text {
-    if let command = work[kid.id]?.commands.first {
-      return Text("Running \(Text(verbatim: command).font(Typography.mono(12.5, relativeTo: .caption)))")
-    }
-    if kid.working || work[kid.id]?.turn == true { return Text("Running") }
-    if Date.now.timeIntervalSince1970 * 1000 - kid.updatedAt < 60_000 { return Text("Idle") }
-    let ago = RelativeTime.short(kid.updatedAt)
-    return Text("Idle · finished \(ago) ago")
   }
 }

@@ -23,6 +23,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.ExperimentalTextApi
@@ -43,6 +44,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuPressIndication
 import com.anzhiyu.yuyucode.kit.model.YuyuColorModePolicy
 import com.anzhiyu.yuyucode.kit.model.YuyuColorModePreference
 import com.anzhiyu.yuyucode.kit.model.YuyuResolvedRadii
+import kotlin.math.roundToInt
 
 /** In-app appearance mode (follow system, light, or dark). */
 enum class AppearanceMode(val key: String) {
@@ -75,6 +77,32 @@ enum class TextSizeStep(val index: Int, val scale: Float, val label: String) {
         fun fromIndex(index: Int?): TextSizeStep? = index?.let { i -> entries.firstOrNull { it.index == i } }
     }
 }
+
+internal const val MIN_EFFECTIVE_FONT_SCALE: Float = 0.75f
+internal const val MAX_MULTIPLIED_FONT_SCALE: Float = 2.35f
+
+/**
+ * Multiplies the OS [systemFontScale] by the chosen in-app [TextSizeStep] factor instead of
+ * replacing it with an absolute value.
+ *
+ * - Default system font scale (`1.0f`) keeps every step (`0.85..1.30`) identical across upgrades.
+ * - Large system scales (e.g. `2.0f`) scale proportionally while staying within readable and
+ *   layout-safe bounds (`[MIN_EFFECTIVE_FONT_SCALE, max(base, MAX_MULTIPLIED_FONT_SCALE)]`).
+ */
+internal fun resolveEffectiveFontScale(
+    systemFontScale: Float,
+    step: TextSizeStep?,
+): Float {
+    val base = systemFontScale.takeIf { it.isFinite() && it > 0f } ?: 1.0f
+    if (step == null) return base
+    val upperBound = maxOf(base, MAX_MULTIPLIED_FONT_SCALE)
+    return (base * step.scale).coerceIn(MIN_EFFECTIVE_FONT_SCALE, upperBound)
+}
+
+internal fun displayedTextSizePercent(
+    systemFontScale: Float,
+    step: TextSizeStep?,
+): Int = (resolveEffectiveFontScale(systemFontScale, step) * 100f).roundToInt()
 
 @OptIn(ExperimentalTextApi::class)
 val YuyuMonoFont = FontFamily(
@@ -365,7 +393,7 @@ private fun buildMaterialColorScheme(colors: YuyuColors) = if (colors.isDark) {
     darkColorScheme(
         primary = colors.control,
         onPrimary = colors.onFill,
-        secondary = colors.fox,
+        secondary = colors.control,
         background = colors.app,
         onBackground = colors.ink,
         surface = colors.card,
@@ -380,7 +408,7 @@ private fun buildMaterialColorScheme(colors: YuyuColors) = if (colors.isDark) {
     lightColorScheme(
         primary = colors.control,
         onPrimary = colors.onFill,
-        secondary = colors.fox,
+        secondary = colors.control,
         background = colors.app,
         onBackground = colors.ink,
         surface = colors.card,
@@ -447,10 +475,12 @@ fun YuyuTheme(
     }
     val m3Scheme = remember(colors) { buildMaterialColorScheme(colors) }
 
-    // Text size stays strictly controlled by the user's Appearance setting; themes never override it.
+    // Text size multiplies the OS font scale rather than replacing it; themes never override it.
     val currentDensity = LocalDensity.current
-    val effectiveDensity = if (textSizeStep != null) {
-        Density(density = currentDensity.density, fontScale = textSizeStep.scale)
+    val systemFontScale = LocalConfiguration.current.fontScale
+    val effectiveFontScale = resolveEffectiveFontScale(systemFontScale, textSizeStep)
+    val effectiveDensity = if (effectiveFontScale != currentDensity.fontScale) {
+        Density(density = currentDensity.density, fontScale = effectiveFontScale)
     } else {
         currentDensity
     }

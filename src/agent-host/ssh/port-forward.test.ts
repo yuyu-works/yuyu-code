@@ -2,6 +2,7 @@
 
 import { generateKeyPairSync } from 'node:crypto'
 import http from 'node:http'
+import { Duplex } from 'node:stream'
 import net, { type AddressInfo } from 'node:net'
 import { Server as SshServer, utils as sshUtils, type Connection } from 'ssh2'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -14,7 +15,11 @@ import type {
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import { formatHostKeyFingerprint } from '../../main/ssh-secrets'
-import { parseRemoteListeningPorts, parseRemoteListeningPortsOutput } from './port-forward'
+import {
+  parseRemoteListeningPorts,
+  parseRemoteListeningPortsOutput,
+  SshPortForwardManager,
+} from './port-forward'
 import {
   SSH_FORWARD_PORT,
   SSH_LIST_PORTS,
@@ -241,6 +246,47 @@ async function startMockForwardSshd(options: {
 function testCaller(sessionId: string): { sessionId: string; project: string } {
   return { sessionId, project: '/tmp/kettu-ssh-test' }
 }
+
+it('drains forwarded bytes before closing a slow local socket', async () => {
+  const manager = new SshPortForwardManager()
+  const size = 4 * 1024 * 1024
+  const sessionId = 'slow'
+  const serverId = 'test'
+  const { forward } = await manager.start({
+    sessionId,
+    serverId,
+    serverAlias: serverId,
+    remotePort: 8080,
+    acquireLease: async () => ({
+      sessionId,
+      serverId,
+      isClosed: () => false,
+      onDisconnect: () => () => {},
+      release: () => {},
+      openForwardStream(_ip, _port, _host, _remote, callback) {
+        const stream = new Duplex({
+          read() {
+            this.push(Buffer.alloc(size))
+            this.push(null)
+          },
+        })
+        stream.end()
+        callback(undefined, stream)
+      },
+    }),
+  })
+  const client = net.connect(forward.localPort, '127.0.0.1')
+  try {
+    // real-time: let the TCP send buffer fill before the client starts reading.
+    await new Promise((resolve) => setTimeout(resolve, 200))
+    let received = 0
+    for await (const chunk of client) received += chunk.length
+    expect(received).toBe(size)
+  } finally {
+    client.destroy()
+    manager.stopAll()
+  }
+})
 
 describe('parseRemoteListeningPortsOutput', () => {
   it('parses Linux ss -tlnp output including IPv4, IPv6, zone suffix and unprivileged rows', () => {

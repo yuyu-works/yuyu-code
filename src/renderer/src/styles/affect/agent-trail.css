@@ -1,4 +1,20 @@
-/* Agent Lanes & Collaboration Stream: follow installed theme packages and Reduce motion setting. */
+/* Agent Lanes & Collaboration Stream: a lane at work and one that waits for the user are orange, as
+   everywhere (docs/colors.md). color-role: "warn" is the component's word for waiting for the user */
+.ui-alc.ui-alc {
+  --ui-alc-run-bg: color-mix(in srgb, var(--attention-dot) 9%, transparent);
+  --ui-alc-run-fg: var(--attention);
+  --ui-alc-run-edge: color-mix(in srgb, var(--attention-dot) 55%, transparent);
+  --ui-alc-warn-bg: color-mix(in srgb, var(--attention-dot) 18%, transparent);
+  --ui-alc-warn-fg: var(--attention);
+}
+.ui-crsc.ui-crsc {
+  --ui-crsc-wait-bg: color-mix(in srgb, var(--attention-dot) 15%, transparent);
+  --ui-crsc-wait-fg: var(--attention);
+}
+.ui-crsc.ui-crsc .ui-crsc__pulse {
+  background: var(--thread-fox);
+}
+/* They follow installed theme packages and the Reduce motion setting. */
 [data-installed-theme] .ui-alc.ui-alc {
   --ui-alc-card: var(--shell-card);
   --ui-alc-strong: var(--text-primary);
@@ -13,11 +29,6 @@
   --ui-alc-done: var(--bg-subtle);
   --ui-alc-solid: var(--primary-from);
   --ui-alc-on-solid: var(--primary-foreground);
-  --ui-alc-run-bg: color-mix(in srgb, var(--control-on) 12%, transparent);
-  --ui-alc-run-fg: var(--control-on);
-  --ui-alc-run-edge: color-mix(in srgb, var(--control-on) 55%, transparent);
-  --ui-alc-warn-bg: color-mix(in srgb, var(--attention-dot) 15%, transparent);
-  --ui-alc-warn-fg: var(--attention);
   --ui-alc-danger-bg: color-mix(in srgb, var(--danger) 12%, transparent);
   --ui-alc-danger-fg: var(--danger);
   --ui-alc-focus: var(--focus-ring-color);
@@ -38,8 +49,6 @@
   --ui-crsc-accent: var(--control-on);
   --ui-crsc-solid: var(--primary-from);
   --ui-crsc-on-solid: var(--primary-foreground);
-  --ui-crsc-wait-bg: color-mix(in srgb, var(--attention-dot) 15%, transparent);
-  --ui-crsc-wait-fg: var(--attention);
   --ui-crsc-focus: var(--focus-ring-color);
   --ui-crsc-shadow: 0 0 0 0.5px var(--border-subtle), var(--elevation-card);
 }

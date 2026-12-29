@@ -54,6 +54,9 @@ export interface ProjectStrings {
   needYouCount: string;
   readingRequest: string;
   waitingForYou: string;
+  waitingForAnswer: string;
+  waitingForPlan: string;
+  waitingForSignIn: string;
   allClear: string;
   requestOfflineHost: string;
   suggestsWorkflow: string;
@@ -125,12 +128,14 @@ export interface ProjectStrings {
   removeProjectTitle: string;
   removeProjectAction: string;
   removeProjectSessionsLeave: string;
+  removeProjectRunningStopOne: string;
   removeProjectRunningStop: string;
   removeProjectFolderStays: string;
   couldNotRemoveProject: string;
 
   // ProjectPage & NoProjectPage
   projectGone: string;
+  searchSessionsPromptOne: string;
   searchSessionsPrompt: string;
   noSessionsOutsideProject: string;
   sessionsStartedInProject: string;
@@ -280,6 +285,9 @@ const EN_PROJECT_STRINGS: ProjectStrings = {
   needYouCount: '{n} need you',
   readingRequest: 'Reading the request…',
   waitingForYou: 'Waiting for you',
+  waitingForAnswer: 'Waiting for your answer',
+  waitingForPlan: 'Plan ready for your review',
+  waitingForSignIn: 'Sign in required',
   allClear: 'All caught up',
   requestOfflineHost: '{host} is offline — reconnect to answer',
   suggestsWorkflow: 'Suggests a workflow: {title}',
@@ -350,11 +358,13 @@ const EN_PROJECT_STRINGS: ProjectStrings = {
   removeProjectTitle: 'Remove {name}?',
   removeProjectAction: 'Remove',
   removeProjectSessionsLeave: 'Its {n} sessions leave Yuyu Code.',
+  removeProjectRunningStopOne: '1 running session stops.',
   removeProjectRunningStop: '{n} running sessions stop.',
   removeProjectFolderStays: 'The folder and its files stay on {host}.',
   couldNotRemoveProject: 'Couldn’t remove the project',
 
   projectGone: 'This project is gone',
+  searchSessionsPromptOne: 'Search 1 session',
   searchSessionsPrompt: 'Search {n} sessions',
   noSessionsOutsideProject: 'No sessions outside a project on {host}.',
   sessionsStartedInProject: 'Sessions started in {name} show here.',
@@ -501,6 +511,9 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   needYouCount: '{n} 项需要你',
   readingRequest: '正在读取请求…',
   waitingForYou: '等待你处理',
+  waitingForAnswer: '等待你的答复',
+  waitingForPlan: '计划等待你确认',
+  waitingForSignIn: '需要登录',
   allClear: '已全部处理',
   requestOfflineHost: '{host} 当前离线，重新连接后可回复',
   suggestsWorkflow: '建议工作流：{title}',
@@ -571,11 +584,13 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   removeProjectTitle: '移除「{name}」？',
   removeProjectAction: '移除',
   removeProjectSessionsLeave: '该项目下的 {n} 个会话将从鱼鱼 Code 中移除。',
+  removeProjectRunningStopOne: '1 个运行中的会话将停止。',
   removeProjectRunningStop: '{n} 个运行中的会话将停止。',
   removeProjectFolderStays: '{host} 上的文件夹和本地文件不会被删除。',
   couldNotRemoveProject: '无法移除项目',
 
   projectGone: '此项目已不存在',
+  searchSessionsPromptOne: '搜索 1 个会话',
   searchSessionsPrompt: '搜索 {n} 个会话',
   noSessionsOutsideProject: '{host} 上暂无无项目会话。',
   sessionsStartedInProject: '在 {name} 中发起的会话会显示在这里。',
@@ -740,6 +755,23 @@ export function localizedProjectIconName(name: ProjectIconName, lang: AppLanguag
     case 'music': return zh ? '音乐' : 'Music';
     case 'camera': return zh ? '影像' : 'Media';
     case 'bookmark': return zh ? '书签' : 'Bookmark';
+  }
+}
+
+/** What a session waits for, in words: `reason` is its state as the computer sends it. */
+export function needsYouWords(reason: string, lang: AppLanguage): string {
+  const s = projectStrings(lang);
+  switch (reason) {
+    case 'awaiting_permission':
+    case 'awaiting_question':
+      return s.waitingForAnswer;
+    case 'plan_approval':
+      return s.waitingForPlan;
+    case 'auth_required':
+      return s.waitingForSignIn;
+    // The other states say how the session runs, not what it waits for.
+    default:
+      return s.waitingForYou;
   }
 }
 

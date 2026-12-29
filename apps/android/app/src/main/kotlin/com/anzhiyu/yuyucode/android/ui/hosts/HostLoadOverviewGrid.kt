@@ -403,7 +403,7 @@ internal fun HostLoadOverviewCard(
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                DotMatrix(size = 16.dp, color = colors.control)
+                DotMatrix(size = 16.dp, color = colors.ink3)
                 Spacer(Modifier.width(10.dp))
                 Text(text = YuyuStrings.t("Reading live load…"), style = YuyuType.facts, color = colors.ink3)
             }

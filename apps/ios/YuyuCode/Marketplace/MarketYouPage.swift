@@ -25,9 +25,15 @@ struct MarketYouPage: View {
   var body: some View {
     Form {
       if !model.accountLoaded {
-        Section {
-          FormLoadingRow().padding(.vertical, 40).formBareRow()
+        if let error = model.accountError {
+          accountReadFailed(error)
+        } else {
+          Section {
+            FormLoadingRow().padding(.vertical, 40).formBareRow()
+          }
         }
+      } else if let error = model.accountError {
+        accountReadFailed(error)
       } else if model.account == nil {
         signedOutBody
       } else if let error = model.publishedError {
@@ -47,7 +53,7 @@ struct MarketYouPage: View {
     }
     .deskForm()
     .contentMargins(.top, -10, for: .scrollContent)
-    .navigationTitle(Text("Your page"))
+    .yuyuNavigationTitle(Text("Your page"), ground: Palette.desk)
     .navigationBarTitleDisplayMode(.inline)
     .navigationDestination(isPresented: $openPublicProfile) {
       if let handle = publisherHandle {
@@ -62,6 +68,19 @@ struct MarketYouPage: View {
     .marketSheets(model, $sheet)
     .marketToasts(quiet: sheet != nil)
     .refreshable { await model.loadAccount() }
+    .task(id: host.state.isConnected) {
+      guard host.state.isConnected, !model.accountLoaded || model.accountError != nil else { return }
+      await model.loadAccount(refresh: false)
+    }
+  }
+
+  private func accountReadFailed(_ error: String) -> some View {
+    Section {
+      Text("Couldn't check sign-in status: \(error)")
+        .font(Typography.scaled(14, relativeTo: .subheadline))
+        .foregroundStyle(Palette.ink2)
+      Button("Try again") { Task { await model.loadAccount() } }
+    }
   }
 
   // MARK: Signed-out guide
@@ -288,7 +307,7 @@ struct MarketYouPage: View {
                 .lineLimit(1)
               Pill(
                 refused ? Text("Changes requested") : Text("In review"),
-                tone: refused ? .bad : .warn)
+                tone: refused ? .warn : .neutral)
             }
             Text(
               refused
@@ -315,7 +334,7 @@ struct MarketYouPage: View {
           } label: {
             Label("Fix in a session", image: .chat)
               .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
-              .foregroundStyle(.white)
+              .foregroundStyle(Palette.onFill)
               .padding(.horizontal, 14)
               .frame(minHeight: 32)
               .background(Palette.control, in: Capsule())
@@ -365,7 +384,7 @@ struct MarketYouPage: View {
             } label: {
               Label("Fix in a session", image: .chat)
                 .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
-                .foregroundStyle(.white)
+                .foregroundStyle(Palette.onFill)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 32)
                 .background(Palette.control, in: Capsule())
@@ -380,7 +399,7 @@ struct MarketYouPage: View {
             } label: {
               Text("Review and publish")
                 .font(Typography.scaled(13.5, .semibold, relativeTo: .footnote))
-                .foregroundStyle(.white)
+                .foregroundStyle(Palette.onFill)
                 .padding(.horizontal, 14)
                 .frame(minHeight: 32)
                 .background(Palette.control, in: Capsule())
@@ -520,12 +539,12 @@ struct MarketYouPage: View {
   private func listingStatusPill(listing: MineListing, refused: Bool) -> (label: String, tone: Tone) {
     if listing.takenDown != nil { return (String(localized: "Taken down"), .bad) }
     if refused || listing.reviewVersions.contains(where: { $0.status == .refused }) {
-      return (String(localized: "Changes requested"), .bad)
+      return (String(localized: "Changes requested"), .warn)
     }
     if listing.reviewVersions.contains(where: { $0.status == .held })
       || (listing.current == nil && listing.versions.contains(where: { $0.status == .held }))
     {
-      return (String(localized: "In review"), .warn)
+      return (String(localized: "In review"), .neutral)
     }
     if listing.isWithdrawn { return (String(localized: "Withdrawn"), .neutral) }
     switch listing.visibility {

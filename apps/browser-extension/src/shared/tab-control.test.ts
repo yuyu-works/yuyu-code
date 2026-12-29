@@ -141,7 +141,7 @@ describe('computeExtensionBadges', () => {
     expect(plan.tabBadges).toEqual([
       { tabId: 10, color: '#f2581b', text: '●' },
       { tabId: 20, color: '#0284c7', text: '●' },
-      { tabId: 30, color: '#d97706', text: '!' },
+      { tabId: 30, color: '#fa5615', text: '!' },
     ])
     expect(plan.clearTabIds).toEqual([40])
     expect([...plan.nextBadgedTabIds]).toEqual([10, 20, 30])

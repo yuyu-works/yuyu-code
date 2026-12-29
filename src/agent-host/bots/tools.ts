@@ -8,7 +8,7 @@ import { PERSONAL_AGENT_V1 } from '@shared/yuyu/features'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import { heldSinceCall, type GateAction, type GateDecision } from '../permission-gates'
 import { resolveBotGrantDisplayNames, sameBotGrantPermissions } from './grants'
-import type { AgentStatus, Project } from '@shared/agent-host'
+import type { AgentStatus } from '@shared/agent-host'
 import { isAgentId, START_MODE_CHARS, type AgentId } from '@shared/agents'
 import {
   BOT_AVATAR_PALETTES,
@@ -27,7 +27,6 @@ import {
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_ROUTING_REASON_CHARS,
-  BOT_SSH_GRANT_LEVELS,
   botProjectBasename,
   cleanBotRoutingReason,
   deriveLegacyTargetsFromAuthorizedHosts,
@@ -35,11 +34,11 @@ import {
   botAvatarPreset,
   botShowsWorkInProjects,
   isBotChangeFailReason,
-  isBotGrant,
   isBotGrantLevel,
   isBotHandle,
   isBotPlaceGrant,
   keepStoredAvatarLook,
+  isBotRequestWaitingLimit,
   normalizeBotLimits,
   normalizeBotProjectPath,
   resolveAuthorizedTarget,
@@ -57,6 +56,7 @@ import {
   type BotHostTarget,
   type BotLimits,
   type BotList,
+  type BotMcpToolGrant,
   type BotProposerInfo,
   type BotRequest,
   type BotRequestStatus,
@@ -64,6 +64,7 @@ import {
   type BotView,
   type BotWorkPermissionAnswer,
 } from '@shared/bots'
+import { BOT_GRANT_INPUT_SCHEMA, parseBotGrantInput } from '@shared/bot-grant-schema'
 import type { BotToolLibrary } from '@shared/bot-tools'
 import { isNonPrivilegeSelfUpdate } from './self-update'
 import {
@@ -323,42 +324,6 @@ const WAITS =
   'confirms. A decline or a 10-minute timeout cancels the change. If the call returns while ' +
   'the card is pending, repeat it with the same arguments to wait for the same card.'
 
-const GRANT_SCHEMA = {
-  type: 'object',
-  properties: {
-    kind: {
-      type: 'string',
-      enum: ['project', 'folder', 'computer', 'ssh'],
-      description:
-        'project (one project), folder (one non-project folder), computer (every project on a ' +
-        'computer, including ones added later) or ssh (one Kettu-managed SSH server).',
-    },
-    hostId: {
-      type: ['string', 'null'],
-      description: 'Computer host id from list_targets, or null for this computer (not for ssh).',
-    },
-    hostName: {
-      type: 'string',
-      description: 'May be omitted; the app fills in the computer display name from hostId.',
-    },
-    path: { type: 'string', description: 'Project or folder path (project and folder only).' },
-    name: {
-      type: 'string',
-      description: 'May be omitted; the app fills in the display name automatically.',
-    },
-    serverId: { type: 'string', description: 'SSH server id (ssh only).' },
-    level: {
-      type: 'string',
-      enum: [...BOT_GRANT_LEVELS, ...BOT_SSH_GRANT_LEVELS.filter((level) => level !== 'read')],
-      description:
-        'read, write (read-write files), commands (read-write + commands) or full (full access); ' +
-        'an ssh grant takes read or exec.',
-    },
-  },
-  required: ['kind', 'level'],
-  additionalProperties: false,
-}
-
 const BOT_FIELDS_SCHEMA: Record<string, object> = {
   name: {
     type: 'string',
@@ -410,12 +375,13 @@ const BOT_FIELDS_SCHEMA: Record<string, object> = {
   },
   grants: {
     type: 'array',
-    items: GRANT_SCHEMA,
+    items: BOT_GRANT_INPUT_SCHEMA,
     maxItems: BOT_MAX_GRANTS,
     description:
       'Everything the Bot may touch, each at a level: projects, folders and whole computers on ' +
-      'any paired computer, and Kettu-managed SSH servers. Replaces the whole list. Agents, MCP ' +
-      'servers, skills, network and the browser are not grants.',
+      'any paired computer, and SSH servers (read or exec). Replaces the whole list. ' +
+      'Agents, MCP servers, skills, network ' +
+      'and the browser are not grants.',
   },
   maxConcurrent: {
     type: ['integer', 'null'],
@@ -757,7 +723,9 @@ export const BOT_TOOLS: Tool[] = [
       'comments, email, webhooks) may be passed on too: when it may only read, the user first ' +
       'answers a card; if this call returns while the card waits, call it again with the same ' +
       'arguments to keep waiting. A Bot can turn off taking work from other Bots, and a private ' +
-      'Bot is not found. Requires Settings › Bots › allowAgentHandoff to be enabled.',
+      'Bot is not found. A Bot listed as an account at another service gets your text and ' +
+      'contextSummary as they are, once the user agreed to it on a card, and no `mode`. ' +
+      'Requires Settings › Bots › allowAgentHandoff to be enabled.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -950,7 +918,7 @@ export const BOT_TOOLS: Tool[] = [
     title: 'Update a Bot',
     description:
       "Updates or proposes updating an existing Bot's configuration or ROLE.md when the user asks. " +
-      'grants replaces the whole list; limits are flat top-level arguments: maxConcurrent, ' +
+      'Supports partial updates: omitted fields (including grants) stay unchanged; passing grants replaces the whole list. Limits are flat top-level arguments: maxConcurrent, ' +
       'maxDaily, timeLimitMinutes and inactivityLimitMinutes (not nested objects). Unknown keys, invalid field types, and ' +
       'no-op updates with no effective changes are refused. ' +
       `${WAITS}`,
@@ -1062,17 +1030,7 @@ export type BotTargetAccessAsk = BotTargetAccessCardDraft
 
 type AppliedTargetGrant = Awaited<ReturnType<BotTargets['applyTargetAccessGrant']>>
 
-export type BotTargetAccessAnswer =
-  | {
-      decision: 'allow_once' | 'allow_permanent'
-      projectMode: BotHostProjectMode
-      projectPaths: string[]
-      level?: BotGrantLevel
-      promotedProject?: true
-      applied?: AppliedTargetGrant
-      unregisteredProjects?: true
-    }
-  | { decision: 'decline' | 'expired' | 'ended' }
+export type BotTargetAccessAnswer = BotTargetAccessOutcome & { applied?: AppliedTargetGrant }
 
 export interface BotToolsDeps {
   /** Overrides the host's `PERSONAL_AGENT_V1` gate (defaults to `@shared/yuyu/features`). */
@@ -1111,17 +1069,7 @@ export interface BotToolsDeps {
       }
     | { kind: 'ask'; card: BotTargetAccessAsk }
   >
-  inspectRegisterProject?(params: {
-    botId: string
-    path: string
-    reason: string
-    level?: BotGrantLevel
-  }): Promise<
-    | { kind: 'denied'; reason: string }
-    | { kind: 'already_registered'; project: Project }
-    /** `grants`: the Bot would get access to the folder that it does not have. */
-    | { kind: 'ask'; card: BotTargetAccessAsk; grants: boolean }
-  >
+  inspectRegisterProject?: BotTargets['inspectRegisterProject']
   inspectUnregisterProjects?(params: {
     botId: string
     paths: readonly string[]
@@ -1136,7 +1084,7 @@ export interface BotToolsDeps {
   applyTargetAccessGrant?: BotTargets['applyTargetAccessGrant']
   /** How long a grant card waits: a day for work from outside, otherwise ten minutes. */
   accessWaitMs?(sessionId: string): number
-  workOf(botId: string, requestId?: unknown): Promise<BotRequest[]>
+  workOf(botId: string, requestId?: string, limit?: number): Promise<BotRequest[]>
   readWorkReply?(botId: string, requestId: string): Promise<string | null>
   /** `sentBy` is the session that answers and the turn it is in, when that is known. */
   answerWorkRequest?(params: {
@@ -1394,6 +1342,34 @@ function resultText(result: CallToolResult): string {
   return result.content.flatMap((item) => (item.type === 'text' ? [item.text] : [])).join('\n')
 }
 
+const RESTORE_PROJECT = 'Ask the user to restore it from Archived projects in Settings.'
+
+function incompleteRegistration(applied: AppliedTargetGrant, path: string): CallToolResult {
+  const { availableLevel, archived } = applied.registrationStatus ?? {}
+  const access = availableLevel
+    ? `The folder is available at level ${availableLevel}.`
+    : availableLevel === null
+      ? 'The folder is not currently available to this Bot.'
+      : 'Current folder access is unconfirmed.'
+  const next = archived
+    ? `The project is archived. ${RESTORE_PROJECT}`
+    : `Retry register_project for "${path}" without requesting more access.`
+  return errResult(
+    `Project registration was not confirmed. ${access} ${next}`,
+    'registration_incomplete',
+    {
+      outcome: 'registration_incomplete',
+      grantSaved: applied.grantSaved ?? true,
+      ...applied.registrationStatus,
+      ...(availableLevel !== undefined ? { accessRetained: availableLevel !== null } : {}),
+      projectPath: path,
+      promotedProject: false,
+      level: applied.level,
+      unlockedProjects: [],
+    },
+  )
+}
+
 /** A card's grants with the computer list and scope clients that predate grants still draw. */
 function legacyCardFields(
   grants: readonly BotGrant[],
@@ -1584,20 +1560,26 @@ function parseRoleMarkdownArg(value: unknown): string {
   return value
 }
 
-function parseGrantsArg(value: unknown): BotGrant[] {
+function parseGrantsArg(
+  value: unknown,
+  existingMcpGrants: readonly BotMcpToolGrant[] = [],
+): BotGrant[] {
   if (!Array.isArray(value) || value.length > BOT_MAX_GRANTS) {
     throw new Refusal(`grants must be an array of at most ${BOT_MAX_GRANTS} grant objects.`)
   }
+  const parsed: BotGrant[] = []
   for (const item of value) {
-    if (!isBotGrant(item) || item.kind === 'mcp_tool') {
+    const validated = parseBotGrantInput(item, existingMcpGrants)
+    if (!validated.ok) {
       throw new Refusal(
         'Each grant must be { kind: "project" | "folder", hostId, path, level }, ' +
           '{ kind: "computer", hostId, level } with level read, write, commands or full, or ' +
           '{ kind: "ssh", serverId, level } with level read or exec.',
       )
     }
+    parsed.push(validated.grant)
   }
-  return normalizeBotGrants(value)
+  return normalizeBotGrants(parsed)
 }
 
 function parseLevelArg(value: unknown): BotGrantLevel {
@@ -2376,6 +2358,9 @@ export class BotTools {
             ...(cardFolder ? { folder: cardFolder } : {}),
             ...(registerProject ? { registerProject: true } : {}),
           }))
+        if (applied.registrationIncomplete) {
+          return incompleteRegistration(applied, grant.projectPaths[0]!)
+        }
         const scopeDesc = applied.promotedProject
           ? `registered project ${applied.unlockedProjects[0]?.path ?? cardFolder?.path ?? ''}`
           : cardFolder
@@ -2431,7 +2416,7 @@ export class BotTools {
     if (typeof o.path !== 'string' || !o.path.trim()) {
       throw new Refusal('path must be a non-empty local directory path.')
     }
-    const targetPath = o.path.trim()
+    const path = o.path.trim()
     if (typeof o.reason !== 'string' || !o.reason.trim()) {
       throw new Refusal('reason is required when requesting to register a project.')
     }
@@ -2445,31 +2430,44 @@ export class BotTools {
       throw new Refusal('Interactive project registration is unavailable in this session.')
     }
 
-    const inspected = await this.deps.inspectRegisterProject({
-      botId,
-      path: targetPath,
-      reason,
-      ...(level ? { level } : {}),
-    })
-    if (inspected.kind === 'denied') {
-      throw new Refusal(inspected.reason)
-    }
+    const inspected = await this.deps.inspectRegisterProject({ botId, path, reason, level })
+    if (inspected.kind === 'denied') throw new Refusal(inspected.reason)
     if (inspected.kind === 'already_registered') {
-      return okResult(
-        `Folder "${inspected.project.name}" (${inspected.project.path}) is already registered as a sidebar project.`,
-        {
-          outcome: 'already_registered',
-          project: inspected.project,
-        },
-      )
+      const { project } = inspected
+      const state =
+        project.archivedAt != null
+          ? `archived. ${RESTORE_PROJECT}`
+          : 'already registered as a sidebar project.'
+      return okResult(`Folder "${project.name}" (${project.path}) is ${state}`, {
+        outcome: 'already_registered',
+        project,
+      })
     }
 
     const { card, grants } = inspected
     const cardFolder = {
-      path: card.requestedProjectPath ?? targetPath,
-      name: card.requestedProjectName ?? targetPath,
+      path: card.requestedProjectPath ?? path,
+      name: card.requestedProjectName ?? path,
     }
     const askedLevel = card.level ?? level ?? 'read'
+    const registeredResult = (grant: AppliedTargetGrant, appliedDirectly: boolean) => {
+      if (grant.registrationIncomplete) return incompleteRegistration(grant, cardFolder.path)
+      const registered = grant.unlockedProjects[0] ?? cardFolder
+      const action = appliedDirectly ? 'Registered' : 'User confirmed adding'
+      return okResult(
+        `${action} "${registered.name}" (${registered.path}) as a sidebar project and authorized this Bot at level ${grant.level}.`,
+        {
+          outcome: 'allow_permanent',
+          ...(appliedDirectly ? { appliedDirectly: true } : {}),
+          promotedProject: true,
+          hostId: null,
+          hostName: grant.host.name,
+          projectMode: grant.projectMode,
+          unlockedProjects: grant.unlockedProjects,
+          level: grant.level,
+        },
+      )
+    }
     const applied = await direct(grants, (check) => {
       let changesGrant = grants
       return this.deps.applyTargetAccessGrant!({
@@ -2499,24 +2497,16 @@ export class BotTools {
       this.deps.recordTargetAccessApplied?.(caller.sessionId, card, {
         decision: 'allow_permanent',
         projectMode: applied.projectMode,
-        projectPaths: applied.unlockedProjects.map((p) => p.path),
+        projectPaths: [cardFolder.path],
         level: applied.level,
-        promotedProject: true,
+        ...(applied.registrationIncomplete
+          ? {
+              registrationIncomplete: true as const,
+              registrationStatus: applied.registrationStatus,
+            }
+          : { promotedProject: true as const }),
       })
-      const registered = applied.unlockedProjects[0] ?? cardFolder
-      return okResult(
-        `Registered "${registered.name}" (${registered.path}) as a sidebar project and authorized this Bot at level ${applied.level}.`,
-        {
-          outcome: 'allow_permanent',
-          appliedDirectly: true,
-          promotedProject: true,
-          hostId: null,
-          hostName: applied.host.name,
-          projectMode: applied.projectMode,
-          unlockedProjects: applied.unlockedProjects,
-          level: applied.level,
-        },
-      )
+      return registeredResult(applied, true)
     }
     const key = `register_project:${botId}:${cardFolder.path}:${askedLevel}`
     const waitMs = this.deps.accessWaitMs?.(caller.sessionId) ?? BOT_CHANGE_WAIT_MS
@@ -2539,19 +2529,7 @@ export class BotTools {
             folder: cardFolder,
             registerProject: true,
           }))
-        const registered = applied.unlockedProjects[0] ?? cardFolder
-        return okResult(
-          `User confirmed adding "${registered.name}" (${registered.path}) as a sidebar project and authorized this Bot at level ${applied.level}.`,
-          {
-            outcome: 'allow_permanent',
-            promotedProject: true,
-            hostId: null,
-            hostName: applied.host.name,
-            projectMode: applied.projectMode,
-            unlockedProjects: applied.unlockedProjects,
-            level: applied.level,
-          },
-        )
+        return registeredResult(applied, false)
       },
       onRejected: (decision) => {
         const msg =
@@ -2773,7 +2751,6 @@ export class BotTools {
       throw new Refusal('requestId is required when using reply_offset or reply_limit.')
     }
 
-    const items = await this.deps.workOf(botId, o.requestId)
     if (hasRequestId) {
       if (typeof o.requestId !== 'string' || !o.requestId.trim()) {
         throw new Refusal('requestId must be a non-empty string.')
@@ -2788,6 +2765,7 @@ export class BotTools {
           ? undefined
           : this.parseWholeNumber(o, 'reply_limit', 1, MAX_REPLY_LIMIT)
       // Scope strictly to this Bot's own dispatch ledger so cross-bot requestIds are never exposed.
+      const items = await this.deps.workOf(botId, requestId)
       const req = items.find((r) => r.id === requestId)
       if (!req) {
         throw new Refusal(`Work request ${requestId} was not found for this Bot.`)
@@ -2802,6 +2780,9 @@ export class BotTools {
         `${req.targetHostName} / ${req.projectName}`,
         `agent=${req.agentId}`,
         `status=${req.status}`,
+        ...(isBotRequestWaitingLimit(req)
+          ? [`waiting_limit_reset=true`, `continuesAt=${new Date(req.continuesAt!).toISOString()}`]
+          : []),
         `level=${effectiveLevel}`,
         `scope=${req.scope.level}`,
         ...(req.requestedMode ? [`requestedMode=${req.requestedMode}`] : []),
@@ -2845,8 +2826,10 @@ export class BotTools {
       })
     }
 
+    const limit = 30
+    const items = (await this.deps.workOf(botId, undefined, limit)).slice(0, limit)
     if (items.length === 0) return okResult('This Bot has no work items yet.', { requests: [] })
-    const lines = items.slice(0, 30).map((r) => {
+    const lines = items.map((r) => {
       const tail = r.error
         ? ` — error: ${r.error}`
         : r.summary
@@ -2855,13 +2838,16 @@ export class BotTools {
       const effectiveLevel = effectiveBotRequestLevel(r)
       const meta = [
         `status=${r.status}`,
+        ...(isBotRequestWaitingLimit(r)
+          ? [`waiting_limit_reset=true`, `continuesAt=${new Date(r.continuesAt!).toISOString()}`]
+          : []),
         `level=${effectiveLevel}`,
         ...(r.requestedMode ? [`requestedMode=${r.requestedMode}`] : []),
         ...attemptMeta(r),
       ].join(', ')
       return `- [${r.id}] ${r.title} (${r.targetHostName} / ${r.projectName}, ${meta})${tail}`
     })
-    return okResult(lines.join('\n'), { requests: items.slice(0, 30) })
+    return okResult(lines.join('\n'), { requests: items })
   }
 
   private async answerWorkRequest(
@@ -3536,6 +3522,7 @@ export class BotTools {
       this.deps.turnOrigin?.(caller.sessionId) === 'outside' ||
       this.deps.turnCeiling?.(caller.sessionId) !== undefined
     const existing = await this.resolveBot(o.bot, caller)
+    const grantsAtRead = structuredClone(existing.grants)
     const before = toCardFields(existing)
     const changes: BotChanges = {}
     if (o.name !== undefined) {
@@ -3568,9 +3555,10 @@ export class BotTools {
       if (stableJson(avatar) !== stableJson(existing.avatar)) changes.avatar = avatar
     }
     if (o.grants !== undefined) {
-      const parsed = parseGrantsArg(o.grants)
-      // Preserve user-approved MCP tool grants when the Bot proposes place/SSH grant changes.
-      const existingMcp = existing.grants.filter((g) => g.kind === 'mcp_tool')
+      // Preserve user-approved MCP tool grants when the Bot proposes place/SSH grant changes,
+      // and allow unchanged existing MCP tool grants echoed back from get_bot.
+      const existingMcp = existing.grants.filter((g): g is BotMcpToolGrant => g.kind === 'mcp_tool')
+      const parsed = parseGrantsArg(o.grants, existingMcp).filter((g) => g.kind !== 'mcp_tool')
       const resolved = this.deps.resolveGrantNames
         ? normalizeBotGrants(await this.deps.resolveGrantNames(parsed, existing.grants))
         : this.resolveGrantNamesSync(parsed, existing.grants)
@@ -3690,6 +3678,13 @@ export class BotTools {
       ...(proposer ? { proposer } : {}),
     }
     const callerBotId = this.deps.botIdOfSession(caller.sessionId)
+    const checkGrants = async (): Promise<void> => {
+      const current = await this.deps.get(existing.id)
+      if (!sameBotGrantPermissions(grantsAtRead, current.grants)) {
+        throw new Refusal('The Bot grants changed. Read them again before proposing an update.')
+      }
+    }
+    if (changes.grants && (direct() || directOnSelf())) await checkGrants()
     if (direct() || (directOnSelf() && isNonPrivilegeSelfUpdate(callerBotId, existing, changes))) {
       const updated = await this.deps.update(existing.id, changes)
       this.deps.recordApplied?.(caller.sessionId, ask, {
@@ -3706,6 +3701,7 @@ export class BotTools {
     return this.runCard(caller, `${action}:${existing.id}:${JSON.stringify(nextFields)}`, {
       ask,
       apply: async () => {
+        if (changes.grants) await checkGrants()
         const updated = await this.deps.update(existing.id, changes)
         const resetNote = agentSwitchResetNote(existing, changes, updated)
         return {

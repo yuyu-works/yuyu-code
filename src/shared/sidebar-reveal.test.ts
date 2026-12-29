@@ -553,7 +553,7 @@ describe('computeSessionRevealPlan', () => {
     })
   })
 
-  it('expands workflow tasks for step sessions (including historical rounds) and adopted origin sessions', () => {
+  it('expands workflow tasks for step sessions (including historical rounds) but leaves source sessions independent', () => {
     const project = makeProject({ path: '/workspace/alpha' })
     const origin = makeSession({ id: 'origin-1', updatedAt: 100 })
     const originChild = makeSession({ id: 'origin-child', parentId: 'origin-1', updatedAt: 150 })
@@ -627,7 +627,7 @@ describe('computeSessionRevealPlan', () => {
       showAllRowsKey: '/workspace/alpha',
     })
 
-    // Sub-session under the task's "Started here" origin session expands both the task and origin
+    // The source session owns its children, even when it started a task.
     const originChildPlan = computeSessionRevealPlan({
       sessionId: 'origin-child',
       sessionsById,
@@ -640,7 +640,7 @@ describe('computeSessionRevealPlan', () => {
       resolvedViaParent: false,
       hostId: null,
       expandCollapsedKeys: ['/workspace/alpha'],
-      expandParentIds: ['task-1', 'origin-1'],
+      expandParentIds: ['origin-1'],
       showAllRowsKey: '/workspace/alpha',
     })
   })

@@ -1,4 +1,34 @@
 {
+  "detail": {
+    "terminalHost": "在「{{host}}」的终端里登录。",
+    "terminal": "也可以自己在终端里运行",
+    "stillFailed": "重新登录后还是不行",
+    "clearLocal": "只删这台电脑上 {{agent}} 失效的凭据文件，再登录一次。",
+    "clearRemote": "只删「{{host}}」上 {{agent}} 失效的凭据文件，再登录一次。",
+    "clear": "清除凭据并重登",
+    "private": "日期和邮箱只存在这台电脑上。",
+    "remote": "日期和邮箱只存在「{{host}}」上。",
+    "expired": "登录过期了",
+    "loginHint": "重新登录后才看得到套餐、到期日和额度。",
+    "stops": "到期会停下来的",
+    "stopped": "已经停下来的",
+    "bots_other": "{{count}} 个 Bot",
+    "routines_other": "{{count}} 个定时任务",
+    "separator": "，",
+    "move": "换个账号",
+    "apply": "确认换号",
+    "confirm": "把以下项目换到「{{name}}」？",
+    "bot": "Bot「{{name}}」",
+    "routine": "定时任务「{{name}}」",
+    "failed": "以下项目没能换到「{{name}}」",
+    "unavailable": "没能核对要换的定时任务和 Bot。",
+    "empty": "没有需要换号的定时任务或 Bot。",
+    "used": "{{window}}用了 {{amount}}",
+    "last": "{{reason}}最后一次是{{time}} 读的：{{usage}}。",
+    "stopUsage": "停了以后读不到。",
+    "loginUsage": "重新登录后才能读取套餐用量。",
+    "appearance": "外观"
+  },
   "readiness": {
     "couldNotStart": "无法启动。"
   },
@@ -8,6 +38,22 @@
     "installing": "正在安装…",
     "starting": "正在启动…",
     "failed": "失败"
+  },
+  "pickerSubscription": {
+    "title": "这个订阅停了",
+    "seenToday": "今天 {{time}}",
+    "seenYesterday": "昨天 {{time}}",
+    "reason": "没续费，或者扣款没成。{{when}} 开会话时发现的，现在开不了新会话。",
+    "renew": "去续费",
+    "recheck": "重新检查",
+    "checking": "正在检查…",
+    "failed": "没能检查订阅，请重试。",
+    "alternatives": "先用别的账号",
+    "none": "这个智能体没有其他可用账号。",
+    "used": "{{window}}已用 {{percent}}%",
+    "left": "{{window}}剩余 {{percent}}%",
+    "use": "用它",
+    "seenOn": "{{date}} {{time}}"
   },
   "problem": {
     "notInstalled": "未安装",
@@ -34,6 +80,14 @@
       "choose": "选择可执行文件…",
       "useFound": "改用 PATH 中的"
     }
+  },
+  "subscriptionState": {
+    "stopped": "已停",
+    "since": "{{date}}停的",
+    "ends_zero": "今天到期",
+    "ends_other": "{{count}} 天后到期",
+    "estimated_zero": "约在今天到期",
+    "estimated_other": "约 {{count}} 天后到期"
   },
   "copy": {
     "chosen": "你选的程序",

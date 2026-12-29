@@ -1,11 +1,12 @@
 import { EventEmitter } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { AccountApi, isDaemonRequestId } from '@shared/account-api'
 import { grantDaemon } from './account/daemon-grant'
 import { rememberRedemption, takeDaemonRetry, type DaemonRetry } from './daemon-retry'
 import { pairingLink } from '@shared/remote/pairing'
+import { mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { TEAM_TASK_CHANNELS } from '@shared/teams'
 import type { IpcMainEvent, WebContents } from 'electron'
 import { describe, expect, it, vi } from 'vitest'
@@ -90,6 +91,9 @@ const { exportThemePackage, installThemeFile } = await import('./theme-dialogs')
 const { isRevoked, watchSubframes } = await import('./subframes')
 const { createDevToolsWindow, markOverlay, markPanel, reloadMainWindow } = await import('./window')
 const { rendererLoadUrl } = await import('./renderer')
+const { SettingsStore } = await import('./settings')
+const { HostAdmin } = await import('./host-admin')
+const { answerSettingsCall } = await import('./settings-call')
 
 const ARTIFACT = 'kettu-artifact://0123456789abcdef0123456789/'
 const GENUI = 'kettu-genui://0123456789abcdef0123456789abcdef/'
@@ -156,6 +160,142 @@ function watch(contents: FakeContents, onRestored?: () => void): void {
     onRestored,
   })
 }
+
+it('validates report offers and forwards only the choice made for each submission', async () => {
+  const contents = new FakeContents()
+  watch(contents)
+  const event = eventFrom(contents)
+  const reportAssistantOffer = vi.fn(async () => 'offer-1')
+  const submit = vi.fn(async () => ({ ok: false, reason: 'failed', notSent: true }))
+  registerIpcHandlers({
+    account: { reportAssistantOffer },
+    reports: { submit },
+  } as unknown as Parameters<typeof registerIpcHandlers>[0])
+  const offer = ipcHandlers.get('report:assistant-offer')!
+  const send = ipcHandlers.get('report:submit')!
+
+  await expect(offer(event, 42)).resolves.toBeNull()
+  expect(reportAssistantOffer).not.toHaveBeenCalled()
+  await expect(offer(event, 'account-1')).resolves.toBe('offer-1')
+  expect(reportAssistantOffer).toHaveBeenCalledWith('account-1')
+
+  await expect(send({ ...event, senderFrame: null }, 'a', 'offer-1')).rejects.toThrow('untrusted')
+  await expect(send(event, 'a')).rejects.toThrow('argument')
+  await expect(send(event, 'a', true)).rejects.toThrow('Invalid report offer')
+  expect(submit).not.toHaveBeenCalled()
+  await expect(send(event, 'a', 'offer-1')).resolves.toMatchObject({ notSent: true })
+  await send(event, 'b', null)
+  expect(submit.mock.calls).toEqual([
+    ['a', 'offer-1'],
+    ['b', null],
+  ])
+})
+
+describe.each(['local', 'paired', 'session'])(
+  'MCP project scope edits through %s settings',
+  (route) => {
+    it.each(['save', 'restore'])(
+      'does not publish a failed %s or retry it later',
+      async (action) => {
+        const dir = await mkdtemp(join(tmpdir(), 'mcp-scope-'))
+        const path = join(dir, 'settings.json')
+        const only = { mode: 'only' as const, paths: [dir] }
+        const server = {
+          id: 'manual:11111111-3c1e-4d7a-9b52-0d7f6f0a4c11',
+          name: 'notes',
+          title: 'Notes',
+          source: 'manual',
+          version: null,
+          spec: { type: 'stdio', command: 'notes', args: [], env: [] },
+          agents: 'all',
+          on: true,
+          ...(action === 'restore' ? { projects: only } : {}),
+        }
+        try {
+          const store = await SettingsStore.load(dir)
+          store.update({ marketplace: { mcp: [server] } })
+          await store.flush()
+          const original = await readFile(path, 'utf8')
+          const update = async (settings: typeof store) => {
+            const shown = settings.get().marketplace.mcp[0]!
+            const mcpProjects = mcpProjectsEdit(shown, action === 'save' ? only : null)
+            const patch = {
+              marketplace: { mcpProjects: route === 'session' ? [mcpProjects] : mcpProjects },
+            }
+            if (route === 'local') {
+              const contents = new FakeContents()
+              watch(contents)
+              registerIpcHandlers({ settings } as Parameters<typeof registerIpcHandlers>[0])
+              return ipcHandlers.get('settings:update')!(eventFrom(contents), patch)
+            }
+            if (route === 'session') {
+              const answer = await answerSettingsCall(
+                { kind: 'change', patch },
+                { settings, desktop: true, facts: () => ({}) },
+              )
+              if ('error' in answer) throw new Error(answer.error)
+              return answer.result.file
+            }
+            const admin = new HostAdmin({
+              settings,
+              marketKeys: { editedBy: <T>(_from: string, edit: () => T) => edit() },
+            } as ConstructorParameters<typeof HostAdmin>[0])
+            const answer = await admin.answer('a'.repeat(32), 'settings.update', { patch })
+            if ('error' in answer) throw new Error(answer.error.message)
+            return answer.result
+          }
+
+          const changed = vi.fn()
+          store.onChange(changed)
+          const backup = join(dir, 'original.json')
+          await rename(path, backup)
+          await mkdir(path)
+          try {
+            await expect(update(store)).rejects.toThrow(/save/i)
+            expect(changed).not.toHaveBeenCalled()
+            expect(store.get().marketplace.mcp).toEqual([server])
+          } finally {
+            await rmdir(path)
+            await rename(backup, path)
+            await store.flush()
+          }
+          expect(JSON.parse(await readFile(path, 'utf8')).marketplace.mcp).toEqual([server])
+
+          const newer = JSON.stringify({ ...JSON.parse(original), version: 999 })
+          await writeFile(path, newer)
+          const readOnly = await SettingsStore.load(dir)
+          expect(readOnly.readOnly).toBe(true)
+          await expect(update(readOnly)).rejects.toThrow(/read.only/i)
+          expect(readOnly.get().marketplace.mcp).toEqual([server])
+          expect(await readFile(path, 'utf8')).toBe(newer)
+
+          await writeFile(path, original)
+          await update(store)
+          expect(changed).toHaveBeenCalledTimes(1)
+          expect(JSON.parse(await readFile(path, 'utf8')).marketplace.mcp[0].projects).toEqual(
+            action === 'save' ? only : undefined,
+          )
+        } finally {
+          await rm(dir, { recursive: true, force: true })
+        }
+      },
+    )
+  },
+)
+
+it('keeps download-only IPC separate from the zero-argument update command', async () => {
+  const contents = new FakeContents()
+  watch(contents)
+  const updater = { download: vi.fn(), downloadOnly: vi.fn() }
+  registerIpcHandlers({ updater } as unknown as Parameters<typeof registerIpcHandlers>[0])
+  const event = eventFrom(contents)
+  await ipcHandlers.get('update:download-only')!(event)
+  expect(updater.downloadOnly).toHaveBeenCalledExactlyOnceWith()
+  expect(updater.download).not.toHaveBeenCalled()
+  await expect(ipcHandlers.get('update:download')!(event, 'downloadOnly')).rejects.toThrow()
+  await ipcHandlers.get('update:download')!(event)
+  expect(updater.download).toHaveBeenCalledExactlyOnceWith()
+})
 
 it('checks local focus before and after waiting to save a protected profile', async () => {
   const contents = new FakeContents()
@@ -1230,6 +1370,7 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(contents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:set-unsaved-guards')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'app:set-git-menu')).toBe(false)
   })
 
   it('window:color-mode 与 app:quit-shortcut 仅允许主窗口发送，拒绝托盘面板与覆盖层页面', () => {
@@ -1237,6 +1378,7 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(mainContents), 'window:color-mode')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:quit-shortcut')).toBe(true)
     expect(mayUse(eventFrom(mainContents), 'app:set-unsaved-guards')).toBe(true)
+    expect(mayUse(eventFrom(mainContents), 'app:set-git-menu')).toBe(true)
 
     const panelContents = new FakeContents()
     const panelWindow = {}
@@ -1245,12 +1387,14 @@ describe('browser find and DevTools IPC validation', () => {
     expect(mayUse(eventFrom(panelContents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(panelContents), 'app:set-unsaved-guards')).toBe(false)
+    expect(mayUse(eventFrom(panelContents), 'app:set-git-menu')).toBe(false)
 
     const overlayContents = new FakeContents()
     markOverlay(overlayContents as unknown as WebContents)
     expect(mayUse(eventFrom(overlayContents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:quit-shortcut')).toBe(false)
     expect(mayUse(eventFrom(overlayContents), 'app:set-unsaved-guards')).toBe(false)
+    expect(mayUse(eventFrom(overlayContents), 'app:set-git-menu')).toBe(false)
   })
 
   it('validates unsavedGuardNames payloads and rejects malformed or oversized arrays', () => {
@@ -1740,5 +1884,45 @@ describe('chooseProgramDialogOptions (#7495)', () => {
       expect(opts.filters).toBeUndefined()
       expect(opts.properties).toEqual(['openFile', 'dontAddToRecent'])
     }
+  })
+})
+
+describe('restart IPC boundaries', () => {
+  it('allows tray:restart only from the tray panel and keeps app:restart restricted to main windows', () => {
+    const panelContents = new FakeContents()
+    panelContents.mainFrame.url = 'http://localhost:5173/tray.html'
+    const panelWindow = {}
+    windows.set(panelContents, panelWindow)
+    markPanel(panelWindow as unknown as Electron.BrowserWindow)
+
+    const otherContents = new FakeContents()
+    otherContents.id = 2
+
+    expect(mayUse(eventFrom(panelContents), 'tray:restart')).toBe(true)
+    expect(mayUse(eventFrom(panelContents), 'app:restart')).toBe(false)
+    expect(mayUse(eventFrom(otherContents), 'app:restart')).toBe(true)
+
+    const restart = vi.fn()
+    registerTrayIpc(
+      {
+        owns: (sender: unknown) => sender === panelContents,
+        open: vi.fn(),
+        restart,
+        quit: vi.fn(),
+        hide: vi.fn(),
+        resize: vi.fn(),
+        switchTile: vi.fn(),
+        saveWidgets: vi.fn(),
+        limitsDue: vi.fn(() => []),
+      } as unknown as Parameters<typeof registerTrayIpc>[0],
+      { snapshot: vi.fn(() => []) } as unknown as Parameters<typeof registerTrayIpc>[1],
+    )
+
+    const trayRestartListener = ipcListeners.get('tray:restart')
+    expect(trayRestartListener).toBeTypeOf('function')
+    trayRestartListener?.(eventFrom(otherContents))
+    expect(restart).not.toHaveBeenCalled()
+    trayRestartListener?.(eventFrom(panelContents))
+    expect(restart).toHaveBeenCalledTimes(1)
   })
 })

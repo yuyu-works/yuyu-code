@@ -50,6 +50,7 @@ import { useNow } from '@renderer/lib/use-now'
 import { openSignInPage, usePlanReadings, type StartedSignIn } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openHarnessSettings } from '@renderer/stores/view'
+import { DetailWindows, UsageLink, type AgentPlanView, LoginRecovery } from './agent-subscription'
 import { HarnessUpdateButton } from './harness-update'
 import { limitsReadable, percent, useAction } from './agent-helpers'
 import {
@@ -259,6 +260,7 @@ export function MovedAccountsNotice({ status }: { status: AgentStatus }) {
 }
 
 export function SignInNotice({
+  expiredDetail = false,
   status,
   methods,
   busy,
@@ -273,6 +275,7 @@ export function SignInNotice({
   onCancel,
 }: {
   status: AgentStatus
+  expiredDetail?: boolean
   /** The agent's sign-in methods, in the order to offer them. */
   methods: readonly AgentAuthMethod[]
   busy: boolean
@@ -291,14 +294,19 @@ export function SignInNotice({
   onClearCredentials?: () => void
   onCancel: () => void
 }) {
-  const { t } = useTranslation(['settings', 'session', 'common', 'yuyu'])
+  const { t } = useTranslation(['settings', 'session', 'common', 'yuyu', 'agents'])
   if (status.harnessId === 'antigravity' && onAgyLogin) {
     const isolated = status.isolation?.mode === 'file'
     const unsupported = !status.isDefault && status.isolation && !status.isolation.supported
     return (
       <Notice
         variant="warning"
-        title={t('agents.signInTitle', { name: status.name })}
+        className={expiredDetail ? 'k-detail-login' : undefined}
+        title={
+          expiredDetail
+            ? t('agents:detail.expired')
+            : t('agents.signInTitle', { name: status.name })
+        }
         action={
           <SetButton variant="primary" disabled={busy || !!unsupported} onClick={onAgyLogin}>
             {t('agents.antigravity.signInButton')}
@@ -387,32 +395,37 @@ export function SignInNotice({
   const showClear = recovery.canClearCredentials && Boolean(onClearCredentials)
   return (
     <Notice
+      className={expiredDetail ? 'k-detail-login' : undefined}
       variant={optional && !recovery.credentialExpired ? 'info' : 'warning'}
-      title={t(
-        recovery.credentialExpired
-          ? 'session:signIn.expiredTitle'
-          : optional
-            ? 'yuyu:providers.signInOptional'
-            : modelProviders
-              ? 'agents.addProviderTitle'
-              : 'agents.signInTitle',
-        {
-          name: status.name,
-          agent: status.name,
-        },
-      )}
+      title={
+        expiredDetail
+          ? t('agents:detail.expired')
+          : t(
+              recovery.credentialExpired
+                ? 'session:signIn.expiredTitle'
+                : optional
+                  ? 'yuyu:providers.signInOptional'
+                  : modelProviders
+                    ? 'agents.addProviderTitle'
+                    : 'agents.signInTitle',
+              {
+                name: status.name,
+                agent: status.name,
+              },
+            )
+      }
       action={
         first?.command &&
         onTerminal && (
           <SetButton
-            variant="primary"
+            variant={expiredDetail ? 'secondary' : 'primary'}
             icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
             onClick={() => onTerminal(first.command!)}
           >
             {t(
               modelProviders
                 ? 'session:signIn.configureInTerminal'
-                : recovery.credentialExpired
+                : recovery.credentialExpired || expiredDetail
                   ? 'session:signIn.reSignInInTerminal'
                   : 'session:signIn.inTerminal',
             )}
@@ -431,8 +444,17 @@ export function SignInNotice({
                 onCancel={onCancel}
               />
             )}
-            {first?.command && <CommandLine command={first.command} />}
-            {(others.length > 0 || showClear) && (
+            {expiredDetail ? (
+              <LoginRecovery
+                command={first?.command}
+                clear={showClear ? onClearCredentials : undefined}
+                busy={busy}
+                agent={status.name}
+              />
+            ) : (
+              first?.command && <CommandLine command={first.command} />
+            )}
+            {(others.length > 0 || (showClear && !expiredDetail)) && (
               <span className="k-end k-wrap">
                 {others.map((method) =>
                   method.type === 'terminal' && method.command ? (
@@ -451,7 +473,7 @@ export function SignInNotice({
                     </SetButton>
                   ),
                 )}
-                {showClear && onClearCredentials && (
+                {!expiredDetail && showClear && onClearCredentials && (
                   <SetButton
                     variant="destructive"
                     disabled={busy}
@@ -467,21 +489,26 @@ export function SignInNotice({
         )
       }
     >
-      {(recovery.credentialExpired ||
+      {(expiredDetail ||
+        recovery.credentialExpired ||
         credentialsCleared ||
         first?.description ||
         envFallback?.description ||
         elsewhere) && (
         <>
-          {recovery.credentialExpired && (
-            <div>
-              {t(
-                showClear
-                  ? 'session:signIn.expiredDescriptionWithClear'
-                  : 'session:signIn.expiredDescription',
-                { agent: status.name },
-              )}
-            </div>
+          {expiredDetail ? (
+            <div>{t('agents:detail.loginHint')}</div>
+          ) : (
+            recovery.credentialExpired && (
+              <div>
+                {t(
+                  showClear
+                    ? 'session:signIn.expiredDescriptionWithClear'
+                    : 'session:signIn.expiredDescription',
+                  { agent: status.name },
+                )}
+              </div>
+            )
           )}
           {credentialsCleared && (
             <div>{t('session:signIn.credentialsClearedHint', { agent: status.name })}</div>
@@ -640,10 +667,12 @@ function LimitsVerifyNotice({
 
 /** Plan usage, one row per window, read afresh while the page shows. */
 export function UsageGroup({
+  view: page,
   status,
   reading: asked,
   running,
 }: {
+  view?: AgentPlanView
   status: AgentStatus
   reading: boolean
   running: boolean
@@ -668,11 +697,12 @@ export function UsageGroup({
   } | null>(null)
   const readings = usePlanReadings()
   // The account's newest reading, which may be another host's.
-  const limits = newestLimits(readings, status)
+  const limits = page?.limits ?? newestLimits(readings, status)
+  const blocked = page?.detail?.attention === 'login' || page?.detail?.attention === 'stopped'
   const balances = status.balances ?? []
   const hasUsage = limits.length > 0 || balances.length > 0
   const observed = Math.max(0, ...limits.map((l) => l.observedAt)) || null
-  const readable = limitsReadable(status)
+  const readable = !page?.offline && limitsReadable(status)
   // 识别重置时刻已过但仍停留在旧快照的窗口，停留页面或刚进入页面时立刻自动补刷。
   const expiredKey = limits
     .filter((l) => l.resetsAt !== null && l.resetsAt <= now && l.observedAt < l.resetsAt)
@@ -732,7 +762,7 @@ export function UsageGroup({
   const actions =
     hasUsage && readable ? (
       <>
-        {observed && (
+        {!page && observed && (
           <span className="k-muted">
             {t('agents.usageUpdated', { ago: mediumAgo(observed, now) })}
           </span>
@@ -760,45 +790,55 @@ export function UsageGroup({
       </>
     ) : null
 
-  const limitRows = limits.map((limit) => {
-    // 窗口重置时间已过时直接按已归零态渲染，并隐藏已过去的重置时刻，避免误示过期红条与旧时间。
-    const stale = limit.resetsAt !== null && limit.resetsAt <= now
-    const shownLimit = stale ? { ...limit, usedPercent: 0, state: 'ok' as const } : limit
-    const level = stale ? 'ok' : limitLevel(limit)
-    const resetText =
-      !stale && limit.resetsAt !== null ? (planReset(limit.resetsAt, now) ?? undefined) : undefined
-    const unit =
-      limit.amount?.unit === 'credits'
-        ? t('usage:limits.units.credits')
-        : limit.amount?.unit === 'requests'
-          ? t('usage:limits.units.premiumRequests')
-          : limit.amount?.unit
-    const amountText = limit.amount
-      ? planAmount(
-          limit.amount.used,
-          limit.amount.total,
-          limit.amount.unit,
-          unit ?? limit.amount.unit,
+  const limitRows =
+    page?.card && limits.length ? (
+      <DetailWindows view={page} />
+    ) : (
+      limits.map((limit) => {
+        // 窗口重置时间已过时直接按已归零态渲染，并隐藏已过去的重置时刻，避免误示过期红条与旧时间。
+        const stale = limit.resetsAt !== null && limit.resetsAt <= now
+        const shownLimit = stale ? { ...limit, usedPercent: 0, state: 'ok' as const } : limit
+        const level = stale ? 'ok' : limitLevel(limit)
+        const resetText =
+          !stale && limit.resetsAt !== null
+            ? (planReset(limit.resetsAt, now) ?? undefined)
+            : undefined
+        const unit =
+          limit.amount?.unit === 'credits'
+            ? t('usage:limits.units.credits')
+            : limit.amount?.unit === 'requests'
+              ? t('usage:limits.units.premiumRequests')
+              : limit.amount?.unit
+        const amountText = limit.amount
+          ? planAmount(
+              limit.amount.used,
+              limit.amount.total,
+              limit.amount.unit,
+              unit ?? limit.amount.unit,
+            )
+          : undefined
+        const description = [amountText, resetText].filter(Boolean).join(' · ') || undefined
+        return (
+          <RowFrame
+            key={limit.window}
+            text={<RowText name={limitLabel(limit)} description={description} />}
+          >
+            <Meter
+              long
+              value={limitPercent(shownLimit, view) ?? 0}
+              level={level}
+              text={percent(shownLimit, view)}
+              label={t(
+                view === 'left' ? 'composer:usage.limits.left' : 'composer:usage.limits.used',
+                {
+                  limit: limitLabel(limit),
+                },
+              )}
+            />
+          </RowFrame>
         )
-      : undefined
-    const description = [amountText, resetText].filter(Boolean).join(' · ') || undefined
-    return (
-      <RowFrame
-        key={limit.window}
-        text={<RowText name={limitLabel(limit)} description={description} />}
-      >
-        <Meter
-          long
-          value={limitPercent(shownLimit, view) ?? 0}
-          level={level}
-          text={percent(shownLimit, view)}
-          label={t(view === 'left' ? 'composer:usage.limits.left' : 'composer:usage.limits.used', {
-            limit: limitLabel(limit),
-          })}
-        />
-      </RowFrame>
+      })
     )
-  })
 
   const balanceRows = balances.map((item) => {
     const expiresText =
@@ -864,8 +904,32 @@ export function UsageGroup({
 
   return (
     <section className="k-group" aria-label={t('agents.usage')}>
-      <GroupLabel group={{ id: 'usage', label: t('agents.usage'), actions }} />
-      {hasUsage ? (
+      <GroupLabel
+        group={{
+          id: 'usage',
+          label: t('agents.usage'),
+          badge:
+            page && observed && !blocked ? (
+              <small className="k-detail-age">
+                {t('agents.usageUpdated', { ago: mediumAgo(observed, now) })}
+              </small>
+            ) : undefined,
+          actions: page?.card ? (
+            <>
+              <UsageLink card={page.card} offline={page.offline} />
+              {actions}
+            </>
+          ) : (
+            actions
+          ),
+        }}
+      />
+      {blocked && page ? (
+        <RowGroup>
+          <DetailWindows view={page} />
+          {balanceRows}
+        </RowGroup>
+      ) : hasUsage ? (
         <RowGroup>
           {limitRows}
           {balanceRows}

@@ -37,6 +37,8 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import { terminalDevicesCopy } from '../theme/TerminalDevicesStrings';
+import { ChoiceMenu } from '../components/ChoiceMenu';
+import type { ChoiceMenuItem } from '../components/ChoiceMenu';
 import { YuyuIcon } from '../components/YuyuIcon';
 import {
   DeviceKeysSheetView,
@@ -138,7 +140,14 @@ export struct DeviceViewerPage {
   onStart?: (device: MobileDeviceInfo) => void;
   onDeviceChange?: (next: MobileDeviceInfo) => void;
 
+  private openedScope?: string;
+
+  private sameServer(): boolean {
+    return this.openedScope === this.store.hostViewScope;
+  }
+
   aboutToAppear(): void {
+    this.openedScope = this.store.hostViewScope;
     deviceViewerWatchSeq += 1;
     this.deviceListWatchToken = `device-viewer-${deviceViewerWatchSeq}`;
     this.isOnScreen = true;
@@ -221,7 +230,7 @@ export struct DeviceViewerPage {
   }
 
   private previewReady(): boolean {
-    return this.watching || this.fallbackReason.length > 0;
+    return this.sameServer() && (this.watching || this.fallbackReason.length > 0);
   }
 
   private handleStopTurn(): Promise<void> {
@@ -312,7 +321,7 @@ export struct DeviceViewerPage {
   }
 
   private active(): boolean {
-    return this.isOnScreen && this.foreground && !this.inactive && !this.security.locked &&
+    return this.isOnScreen && this.sameServer() && this.foreground && !this.inactive && !this.security.locked &&
       this.store.desktopReachable(this.hostId) && !this.showSetupChecklist &&
       this.device.state !== 'shutdown' && this.device.state !== 'unavailable' && !!this.controller.surfaceId;
   }
@@ -702,6 +711,7 @@ export struct DeviceViewerPage {
   }
 
   private async toggleAppearance(next: MobileDeviceAppearance): Promise<void> {
+    if (!this.sameServer()) return;
     try {
       await this.store.deviceSetAppearance(this.hostId, this.device.id, this.sessionId, next);
       this.appearance = next;
@@ -775,7 +785,7 @@ export struct DeviceViewerPage {
   }
 
   private async closeDevice(shutdown: boolean): Promise<void> {
-    if (this.busy) return;
+    if (!this.sameServer() || this.busy) return;
     this.busy = true;
     try {
       await this.store.deviceClose(this.hostId, this.device.id, this.sessionId, shutdown);
@@ -787,35 +797,42 @@ export struct DeviceViewerPage {
     }
   }
 
-  private moreMenu(): MenuElement[] {
-    const items: MenuElement[] = [
-      { value: this.copy().screenshot, action: (): void => { void this.captureScreenshot(); } },
-      { value: this.copy().hardwareKeys, action: (): void => { this.keysSheetOpen = true; } },
+  private moreMenuItems(): ChoiceMenuItem[] {
+    if (!this.sameServer()) return [];
+    const items: ChoiceMenuItem[] = [
+      { key: 'screenshot', label: this.copy().screenshot, action: (): void => { void this.captureScreenshot(); } },
+      { key: 'keys', label: this.copy().hardwareKeys, action: (): void => { this.keysSheetOpen = true; } },
     ];
     if (this.recording) {
-      items.push({ value: this.copy().stopRecording, action: (): void => this.stopRecording() });
+      items.push({ key: 'stop-record', label: this.copy().stopRecording, action: (): void => this.stopRecording() });
     } else if (this.liveVideo && !this.savingMovie) {
-      items.push({ value: this.copy().record, action: (): void => this.startRecording() });
+      items.push({ key: 'record', label: this.copy().record, action: (): void => this.startRecording() });
     }
     if (this.canType()) {
       items.push({
-        value: this.keyboardOpen ? this.copy().hideKeyboard : this.copy().typeOnDevice,
+        key: 'keyboard',
+        label: this.keyboardOpen ? this.copy().hideKeyboard : this.copy().typeOnDevice,
         action: (): void => { if (this.canType()) this.keyboardOpen = !this.keyboardOpen; },
       });
     }
     if (this.appearance !== null) {
       items.push({
-        value: (this.appearance === 'light' ? '✓ ' : '') + this.copy().appearanceLight,
+        key: 'appearance-light',
+        label: this.copy().appearanceLight,
+        selected: this.appearance === 'light',
         action: (): void => { void this.toggleAppearance('light'); },
       });
       items.push({
-        value: (this.appearance === 'dark' ? '✓ ' : '') + this.copy().appearanceDark,
+        key: 'appearance-dark',
+        label: this.copy().appearanceDark,
+        selected: this.appearance === 'dark',
         action: (): void => { void this.toggleAppearance('dark'); },
       });
     }
     if (this.device.kind === 'physical' && this.device.problems.length > 0) {
       items.push({
-        value: this.showSetupChecklist ? this.copy().waitingForScreen : this.copy().beforeUsingDevice,
+        key: 'setup',
+        label: this.showSetupChecklist ? this.copy().waitingForScreen : this.copy().beforeUsingDevice,
         action: (): void => {
           this.showSetupChecklist = !this.showSetupChecklist;
           this.syncVisibility();
@@ -823,11 +840,16 @@ export struct DeviceViewerPage {
       });
     }
     const disconnectLabel = deviceDisconnectLabel(this.device, this.copy());
-    items.push({ value: disconnectLabel, action: (): void => { void this.closeDevice(false); } });
+    items.push({ key: 'disconnect', label: disconnectLabel, action: (): void => { void this.closeDevice(false); } });
     if (this.device.kind !== 'physical' && this.device.state !== 'shutdown') {
-      items.push({ value: this.copy().shutDown, action: (): void => { void this.closeDevice(true); } });
+      items.push({ key: 'shutdown', label: this.copy().shutDown, action: (): void => { void this.closeDevice(true); } });
     }
     return items;
+  }
+
+  @Builder
+  private MoreMenu() {
+    ChoiceMenu({ items: this.moreMenuItems(), lang: this.language });
   }
 
   @Builder
@@ -856,7 +878,7 @@ export struct DeviceViewerPage {
           }.alignItems(HorizontalAlign.Start).layoutWeight(1);
           Row() { Text('•••').fontSize(14).fontWeight(600).fontColor(this.palette.ink); }
             .width(34).height(34).borderRadius(17).backgroundColor(this.palette.subtle)
-            .justifyContent(FlexAlign.Center).bindMenu(this.moreMenu());
+            .justifyContent(FlexAlign.Center).enabled(this.sameServer()).bindMenu(this.MoreMenu);
         }.width('100%').padding({ left: 14, right: 14, top: 12, bottom: 10 }).backgroundColor(this.palette.app);
       } else {
         Row({ space: 8 }) {
@@ -874,7 +896,7 @@ export struct DeviceViewerPage {
           Row() { Text('•••').fontSize(13).fontWeight(600).fontColor(this.palette.ink); }
             .width(28).height(28).borderRadius(14).backgroundColor(this.palette.subtle)
             .justifyContent(FlexAlign.Center)
-            .bindMenu(this.moreMenu());
+            .enabled(this.sameServer()).bindMenu(this.MoreMenu);
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 6, bottom: 6 })

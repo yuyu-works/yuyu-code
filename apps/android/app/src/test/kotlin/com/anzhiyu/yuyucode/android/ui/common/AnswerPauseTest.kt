@@ -20,7 +20,7 @@ import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 
-/** A tap meant for a request that was handled elsewhere never answers the one that took its place. */
+/** Answers that have only just come up wait before taking a tap or key press. */
 class AnswerPauseTest {
 
     private var time = 1_000L
@@ -54,10 +54,21 @@ class AnswerPauseTest {
         return ThreadRequest.Permission(ToolEntry(id = "tool-$id", title = "Run", permission = pending), pending)
     }
 
-    private fun show(request: ThreadRequest, vararg waiting: ThreadRequest) = pause.show(
-        AnswerableItem(request.answerKey) { answerer.answeredHere("s", request) },
+    private fun show(
+        request: ThreadRequest,
+        vararg waiting: ThreadRequest,
+        mayFollowAnswer: Boolean = true,
+    ) = pause.show(
+        AnswerableItem(request.answerKey, mayFollowAnswer = mayFollowAnswer) {
+            answerer.answeredHere("s", request)
+        },
         waiting.map { it.answerKey },
     )
+
+    private fun openSettled(request: ThreadRequest, vararg waiting: ThreadRequest) {
+        show(request, *waiting)
+        time += ANSWER_PAUSE_OPEN_MS
+    }
 
     private fun lift(press: AnswerPause.Press, request: ThreadRequest) {
         if (!press.dropped) answerer.answer("s", request, "allow_once", mapOf("optionId" to "allow"))
@@ -66,9 +77,37 @@ class AnswerPauseTest {
     private fun tap(request: ThreadRequest) = lift(pause.press(), request)
 
     @Test
-    fun `a tap after the page moved by itself is dropped, and not sent later`() {
+    fun `first request on opening a page or sheet waits and suppresses duplicate announcement`() {
+        show(a, a)
+        assertTrue(pause.active)
+        assertTrue(pause.isOpening)
+        assertEquals(ANSWER_PAUSE_OPEN_MS, pause.remainingMs)
+        tap(a)
+        time += ANSWER_PAUSE_OPEN_MS - 1
+        tap(a)
+        assertEquals(0, sent)
+        time += 1
+        assertFalse(pause.active)
+        tap(a)
+        assertEquals(1, sent)
+    }
+
+    @Test
+    fun `new items arriving behind the shown request do not re-pause it`() {
+        openSettled(a, a)
+        val countBefore = pause.count
         show(a, a, b)
+        assertFalse(pause.active)
+        assertEquals(countBefore, pause.count)
+    }
+
+    @Test
+    fun `a tap after the page moved by itself is dropped, and not sent later`() {
+        openSettled(a, a, b)
         show(b, b)
+        assertTrue(pause.active)
+        assertFalse(pause.isOpening)
+        assertEquals(ANSWER_PAUSE_MS, pause.remainingMs)
         tap(b)
         time += ANSWER_PAUSE_MS - 1
         tap(b)
@@ -82,7 +121,7 @@ class AnswerPauseTest {
 
     @Test
     fun `a finger already down when the page moves answers nothing, however long it stays`() {
-        show(a, a, b)
+        openSettled(a, a, b)
         val beforeTheMove = pause.press()
         show(b, b)
         val duringThePause = pause.press()
@@ -93,8 +132,9 @@ class AnswerPauseTest {
     }
 
     @Test
-    fun `answering one after another is never held up`() {
-        show(a, a, b, c)
+    fun `answering queued requests one after another is never held up`() {
+        openSettled(a, a, b, c)
+        val openCount = pause.count
         tap(a)
         show(b, b, c)
         assertFalse(pause.active)
@@ -103,12 +143,12 @@ class AnswerPauseTest {
         assertFalse(pause.active)
         tap(c)
         assertEquals(3, sent)
-        assertEquals(0, pause.count)
+        assertEquals(openCount, pause.count)
     }
 
     @Test
-    fun `picking another item is never held up, and ends a pause`() {
-        show(a, a, b, c)
+    fun `picking another item after settling is never held up, and ends a pause`() {
+        openSettled(a, a, b, c)
         show(b, a, b, c)
         assertFalse(pause.active)
         show(c, a, c)
@@ -120,70 +160,182 @@ class AnswerPauseTest {
     }
 
     @Test
-    fun `opening the page and new items behind the shown one hold nothing up`() {
-        show(a, a)
-        assertFalse(pause.active)
+    fun `turning to another item while the page is still opening does not cancel the open pause`() {
         show(a, a, b)
-        assertFalse(pause.active)
-        pause.show(null, listOf(a.answerKey, b.answerKey))
+        assertTrue(pause.active)
         show(b, a, b)
+        assertTrue(pause.active)
+        tap(b)
+        assertEquals(0, sent)
+        time += ANSWER_PAUSE_OPEN_MS
         assertFalse(pause.active)
+        tap(b)
+        assertEquals(1, sent)
     }
 
     @Test
-    fun `one that comes after the last was handled elsewhere came by itself, unless it was answered here`() {
-        show(a, a)
+    fun `a request that arrives after the page became empty always waits`() {
+        openSettled(a, a)
         pause.show(null, emptyList())
         assertFalse(pause.active)
         show(b, b)
         assertTrue(pause.active)
-        time += ANSWER_PAUSE_MS
+        assertEquals(ANSWER_PAUSE_OPEN_MS, pause.remainingMs)
+        time += ANSWER_PAUSE_OPEN_MS
 
         tap(b)
         pause.show(null, emptyList())
         show(c, c)
+        assertTrue(pause.active)
+        assertEquals(ANSWER_PAUSE_OPEN_MS, pause.remainingMs)
+    }
+
+    @Test
+    fun `a Bot approval, decision, or step after an answered request waits, and blocks the next one too`() {
+        openSettled(a, a, b)
+        tap(a)
+        assertEquals(1, sent)
+
+        // A Bot approval or step takes the dock's place: its answers wait.
+        val step = AnswerableItem("step", mayFollowAnswer = false)
+        pause.show(step, listOf("step", b.answerKey))
+        assertTrue(pause.active)
+        assertEquals(ANSWER_PAUSE_MS, pause.remainingMs)
+
+        // Within that pause another request comes up: answering A no longer lets it through.
+        show(b, b)
+        assertTrue(pause.active)
+        tap(b)
+        assertEquals(1, sent)
+
+        // If A comes back because its answer did not go through, the user already saw A.
+        show(a, a)
         assertFalse(pause.active)
+        tap(a)
+        assertEquals(2, sent)
+    }
+
+    @Test
+    fun `a brand new request not previously queued waits even right after an own answer`() {
+        openSettled(a, a)
+        tap(a)
+        assertEquals(1, sent)
+        show(b, b)
+        assertTrue(pause.active)
+        tap(b)
+        assertEquals(1, sent)
     }
 
     @Test
     fun `the page moving on while the shown item still waits is a move by itself`() {
-        show(b, a, b, c)
+        openSettled(b, a, b, c)
         show(c, b, c)
         assertTrue(pause.active)
     }
 
     @Test
-    fun `a request that loads after the page moved by itself gets the whole pause`() {
-        fun placeholder(id: String) = AnswerableItem(id, group = "session", loading = true)
-        show(a, a, b)
-        pause.show(placeholder("pending"), listOf("pending"))
+    fun `a request that finishes loading replaces Open session and always waits`() {
+        // Opening with a loading placeholder ("Open session" / "Review"), then loading the request.
+        pause.show(AnswerableItem("pending", group = "session", loading = true), listOf("pending"))
+        time += ANSWER_PAUSE_OPEN_MS * 2
+        assertFalse(pause.active)
+        pause.show(AnswerableItem("b", group = "session", loading = false), listOf("b"))
+        assertTrue(pause.active)
+        assertEquals(ANSWER_PAUSE_OPEN_MS, pause.remainingMs)
+
+        // Same id transitioning from loading = true to loading = false also waits.
+        time += ANSWER_PAUSE_OPEN_MS
+        pause.show(AnswerableItem("same", group = "other", loading = true), listOf("same"))
+        time += ANSWER_PAUSE_OPEN_MS * 2
+        pause.show(AnswerableItem("same", group = "other", loading = false), listOf("same"))
+        assertTrue(pause.active)
+        assertEquals(ANSWER_PAUSE_OPEN_MS, pause.remainingMs)
+    }
+
+    @Test
+    fun `next step of a task just answered on this device waits`() {
+        var answeredStep1 = false
+        pause.show(
+            AnswerableItem("h1/task/t1::task\treview:r1", group = "h1/task/t1") { answeredStep1 },
+            listOf("h1/task/t1::task\treview:r1"),
+        )
+        time += ANSWER_PAUSE_OPEN_MS
+        assertFalse(pause.active)
+
+        answeredStep1 = true
+        pause.show(
+            AnswerableItem("h1/task/t1::task\tperson:r2", group = "h1/task/t1") { false },
+            listOf("h1/task/t1::task\tperson:r2"),
+        )
+        assertTrue(pause.active)
+        assertEquals(ANSWER_PAUSE_MS, pause.remainingMs)
         time += ANSWER_PAUSE_MS
         assertFalse(pause.active)
-        pause.show(AnswerableItem("b", group = "session"), listOf("b"))
-        assertEquals(ANSWER_PAUSE_MS, pause.remainingMs)
     }
 
     @Test
-    fun `a request that loads on an item the user opened is not held up`() {
-        pause.show(AnswerableItem("pending", group = "session", loading = true), listOf("pending"))
-        pause.show(AnswerableItem("b", group = "session"), listOf("b"))
-        assertFalse(pause.active)
-    }
-
-    @Test
-    fun `cards that stand together pause when one goes elsewhere, not when it is answered here`() {
+    fun `stacked cards wait on open, on top or middle insert, on reorder, on remote removal, and on full swap`() {
         fun watch(vararg waiting: ThreadRequest) = pause.watch(answerableCards(waiting.toList(), answerer, "s"))
+        val d = permission("d")
+
+        // Opening waits.
         watch(a, b, c)
+        assertTrue(pause.active)
+        assertTrue(pause.isOpening)
+        assertEquals(ANSWER_PAUSE_OPEN_MS, pause.remainingMs)
+        time += ANSWER_PAUSE_OPEN_MS
+        assertFalse(pause.active)
+
+        // Answering the top card here lets the remaining cards stand without pausing, even with a new card below.
         tap(a)
         watch(b, c)
         assertFalse(pause.active)
-        watch(c)
+        watch(b, c, d)
+        assertFalse(pause.active)
+
+        // A new card arriving on top pushes existing cards down under the finger -> waits.
+        watch(a, b, c, d)
         assertTrue(pause.active)
-        tap(c)
-        assertEquals(1, sent)
+        assertFalse(pause.isOpening)
+        assertEquals(ANSWER_PAUSE_MS, pause.remainingMs)
         time += ANSWER_PAUSE_MS
-        tap(c)
-        assertEquals(2, sent)
+        assertFalse(pause.active)
+
+        // Inserting in the middle waits.
+        val e = permission("e")
+        watch(a, e, b, c, d)
+        assertTrue(pause.active)
+        time += ANSWER_PAUSE_MS
+
+        // Reordering waits.
+        watch(e, a, b, c, d)
+        assertTrue(pause.active)
+        time += ANSWER_PAUSE_MS
+
+        // A card handled elsewhere waits.
+        watch(e, a, b, d)
+        assertTrue(pause.active)
+        time += ANSWER_PAUSE_MS
+
+        // Replacing all cards waits even if the prior one was answered here.
+        watch(a)
+        time += ANSWER_PAUSE_MS
+        tap(a)
+        watch(b)
+        assertTrue(pause.active)
+        time += ANSWER_PAUSE_MS
+        assertFalse(pause.active)
+    }
+
+    @Test
+    fun `stacked cards pause when a loading card finishes loading`() {
+        pause.watch(listOf(AnswerableItem("card-1", loading = true)))
+        time += ANSWER_PAUSE_OPEN_MS * 2
+        assertFalse(pause.active)
+
+        pause.watch(listOf(AnswerableItem("card-1", loading = false)))
+        assertTrue(pause.active)
+        assertEquals(ANSWER_PAUSE_OPEN_MS, pause.remainingMs)
     }
 
     private fun comesUp(request: ThreadRequest, keyboardUp: Boolean = false) = pause.show(
@@ -193,12 +345,15 @@ class AnswerPauseTest {
     )
 
     @Test
-    fun `a request that comes up over the composer takes no tap for a moment`() {
-        pause.composer(emptyList(), draft = "")
+    fun `a request that comes up over the composer waits and announces itself`() {
+        pause.composer(draft = "")
         val meantForTheComposer = pause.press()
         comesUp(a)
+        assertTrue(pause.active)
+        assertFalse(pause.isOpening)
+        assertEquals(ANSWER_PAUSE_OPEN_MS, pause.remainingMs)
         lift(meantForTheComposer, a)
-        time += ANSWER_PAUSE_MS - 1
+        time += ANSWER_PAUSE_OPEN_MS - 1
         tap(a)
         assertEquals(0, sent)
         time += 1
@@ -207,15 +362,29 @@ class AnswerPauseTest {
     }
 
     @Test
+    fun `returning from Reply instead composer back to the same request waits`() {
+        openSettled(a, a)
+        pause.composer(draft = "Hello", opening = true)
+        comesUp(a, keyboardUp = true)
+        assertTrue(pause.active)
+        assertEquals(ANSWER_PAUSE_OPEN_WHILE_WRITING_MS, pause.remainingMs)
+        tap(a)
+        assertEquals(0, sent)
+        time += ANSWER_PAUSE_OPEN_WHILE_WRITING_MS
+        tap(a)
+        assertEquals(1, sent)
+    }
+
+    @Test
     fun `the pause of a request that comes up while writing counts from when the keyboard has gone`() {
-        pause.composer(emptyList(), draft = "Hel")
+        pause.composer(draft = "Hel")
         comesUp(a, keyboardUp = true)
         pause.settle(moving = true, place = 900)
-        time += ANSWER_PAUSE_WHILE_WRITING_MS + 200
+        time += ANSWER_PAUSE_OPEN_WHILE_WRITING_MS + 200
         pause.settle(moving = true, place = 400)
         tap(a)
         pause.settle(moving = false, place = 0)
-        time += ANSWER_PAUSE_WHILE_WRITING_MS - 1
+        time += ANSWER_PAUSE_OPEN_WHILE_WRITING_MS - 1
         tap(a)
         assertEquals(0, sent)
         time += 1
@@ -225,7 +394,7 @@ class AnswerPauseTest {
 
     @Test
     fun `a keyboard that stays does not hold answers back for ever`() {
-        pause.composer(emptyList(), draft = "")
+        pause.composer(draft = "")
         comesUp(a, keyboardUp = true)
         repeat(100) {
             pause.settle(moving = true, place = 900)
@@ -236,38 +405,61 @@ class AnswerPauseTest {
 
     @Test
     fun `typing on an outside keyboard counts as writing for a while`() {
-        pause.composer(emptyList(), draft = "")
-        pause.composer(emptyList(), draft = "H")
+        pause.composer(draft = "")
+        pause.composer(draft = "H")
         comesUp(a)
-        assertEquals(ANSWER_PAUSE_WHILE_WRITING_MS, pause.remainingMs)
-        pause.composer(emptyList(), draft = "H")
+        assertEquals(ANSWER_PAUSE_OPEN_WHILE_WRITING_MS, pause.remainingMs)
+        pause.composer(draft = "H")
         time += 10_000
         comesUp(b)
-        assertEquals(ANSWER_PAUSE_MS, pause.remainingMs)
+        assertEquals(ANSWER_PAUSE_OPEN_MS, pause.remainingMs)
     }
 
     @Test
-    fun `a session that already waits and the way back from replying hold nothing up`() {
-        pause.composer(emptyList(), draft = "", opening = true)
+    fun `a session that already waits still pauses on initial open and suppresses duplicate announcement`() {
+        pause.composer(draft = "", opening = true)
         comesUp(a)
+        assertTrue(pause.active)
+        assertTrue(pause.isOpening)
+        assertEquals(ANSWER_PAUSE_OPEN_MS, pause.remainingMs)
+        time += ANSWER_PAUSE_OPEN_MS
         assertFalse(pause.active)
-        pause.composer(listOf(a.answerKey), draft = "Hello", opening = true)
-        comesUp(a, keyboardUp = true)
+    }
+
+    @Test
+    fun `answers always recover after background, reconnect, or screen rotation`() {
+        // Opening pause finishes cleanly after background time passes.
+        show(a, a)
+        assertTrue(pause.active)
+        time += 60_000L
         assertFalse(pause.active)
         tap(a)
         assertEquals(1, sent)
-        pause.composer(emptyList(), draft = "", opening = true)
-        comesUp(b)
+
+        // Reconnect: same request re-shown after a brief offline loading or empty moment recovers.
+        pause.show(null, emptyList())
+        show(b, b)
         assertTrue(pause.active)
+        pause.settle(moving = false, place = 100) // Simulated layout/rotation height change during pause.
+        time += ANSWER_PAUSE_OPEN_MS
+        assertFalse(pause.active)
+        tap(b)
+        assertEquals(2, sent)
+
+        // Settled request redrawn after rotation/reconnect does not re-pause.
+        val settledCount = pause.count
+        show(b, b)
+        assertFalse(pause.active)
+        assertEquals(settledCount, pause.count)
     }
 
     @Test
     fun `a key that went down before the answers or during the pause presses nothing`() {
-        pause.composer(emptyList(), draft = "")
+        pause.composer(draft = "")
         comesUp(a)
         assertTrue(pause.dropsKey(down = false, repeated = false))
         assertTrue(pause.dropsKey(down = true, repeated = false))
-        time += ANSWER_PAUSE_MS
+        time += ANSWER_PAUSE_OPEN_MS
         assertTrue(pause.dropsKey(down = true, repeated = true))
         assertTrue(pause.dropsKey(down = false, repeated = false))
         assertTrue(pause.dropsKey(down = true, repeated = true))

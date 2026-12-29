@@ -18,6 +18,7 @@ import type {
   ProjectIconName,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { ThemePalette } from '../theme/Palette';
 import {
   localizedProjectIconColorName,
@@ -146,8 +147,7 @@ export struct ProjectIconPickerSheet {
       this.onSaved(nextIcon ?? undefined);
       this.onDismiss();
     } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      this.saveError = msg.length > 0 ? msg : ps.couldNotUpdateIcon;
+      this.saveError = friendlyErrorWords(error, this.lang, ps.couldNotUpdateIcon);
     } finally {
       this.saving = false;
     }
@@ -511,7 +511,7 @@ export struct ProjectIconPickerSheet {
               if (this.saving) {
                 TurnDots({
                   phase: 'chase',
-                  color: '#FFFFFF',
+                  color: this.palette.onFill,
                   dotGridSize: 12,
                   reduceMotion: this.store.reduceMotion,
                 });
@@ -519,7 +519,7 @@ export struct ProjectIconPickerSheet {
               Text(projectStrings(this.lang).save)
                 .fontSize(scaledFont(15, this.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
             .alignItems(VerticalAlign.Center);
           }

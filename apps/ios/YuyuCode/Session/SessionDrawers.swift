@@ -219,7 +219,12 @@ struct SessionDrawers: View {
         openChanges: { openWorkbench(.changes) },
         openPR: { drawer = .pullRequest(PullRequestTarget(url: $0.url)) }
       )
-    case .info: ContextSheet(session: model)
+    case .info:
+      if model.session?.origin == .subagent {
+        SubagentInfoSheet(session: model)
+      } else {
+        ContextSheet(session: model)
+      }
     case .sideChat: SideChatSheet(model: model)
     case .fork(let target): ForkChoiceSheet(model: model, target: target) { model.forked = $0 }
     case .removeWorktree(let summary):

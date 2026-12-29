@@ -1,3 +1,4 @@
+import { BOT_MOVE_VERIFIED_SINCE } from '@shared/bot-move'
 // A Bot's chats are the user's own words. Moving the Bot to another computer leaves the ones with a
 // message in the archive of the computer it left, to read and not to go on with, and clears only
 // those without one. Two whole hosts stand in for the two computers.
@@ -44,6 +45,7 @@ async function start(self: Computer, other: Computer): Promise<TestPort> {
         const target = {
           hostId: other.id,
           name: other.name,
+          version: BOT_MOVE_VERIFIED_SINCE,
           platform: process.platform,
           online: running.has(other.id),
           self: false,

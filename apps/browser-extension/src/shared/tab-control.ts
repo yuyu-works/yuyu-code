@@ -73,7 +73,7 @@ export interface TabBadgePlan {
 function controlBadgeAppearance(kind: Exclude<ControlKind, 'idle'>): BadgeAppearance {
   if (kind === 'agent') return { color: '#f2581b', text: '●' }
   if (kind === 'you') return { color: '#0284c7', text: '●' }
-  return { color: '#d97706', text: '!' }
+  return { color: '#fa5615', text: '!' }
 }
 
 /**

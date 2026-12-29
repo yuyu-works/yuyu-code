@@ -419,7 +419,10 @@ struct DiscoveryVectors: Decodable {
 /// handshake, the nonce for the commit, the code once the device reveals, then the hello; it adds
 /// the device once its owner says add and the device has confirmed the code.
 private final class DiscoveringHost: Sendable {
-  enum Owner: Equatable { case add, reject, otherAccount, closeAfterConfirm(String?), vanish }
+  enum Owner: Equatable {
+    case closeAfterConfirm(String?), add, reject, otherAccount, vanish, prematureWelcome, prematureMalformedWelcome,
+      prematureWelcomeAfterClosing
+  }
 
   let key = NoiseKeyPair()
   let received = Mutex<[JSONValue]>([])
@@ -428,7 +431,12 @@ private final class DiscoveringHost: Sendable {
   /// The account its welcome names.
   let account: String?
 
-  init(account: String? = nil) { self.account = account }
+  let version: String
+
+  init(account: String? = nil, version: String = "0.2.1") {
+    self.account = account
+    self.version = version
+  }
 
   func serve(_ transport: MemoryTransport, owner: Owner) async throws {
     var handshake = try NoiseHandshake(
@@ -464,25 +472,41 @@ private final class DiscoveringHost: Sendable {
       transport.close()
       return
     }
-    if owner == .reject || owner == .otherAccount {
-      try send(["type": "closing", "reason": owner == .reject ? "rejected" : "other_account"])
-      transport.close()
-      return
-    }
-    let confirm = try await next()
-    #expect(confirm == ["type": "pair-confirm"])
-    if case .closeAfterConfirm(let reason) = owner {
-      if let reason { try send(["type": "closing", "reason": .string(reason)]) }
-      transport.close()
-      return
-    }
     var welcome: JSONObject = [
-      "type": "welcome", "protocol": 3, "host": ["name": "Mac Studio", "platform": "darwin", "version": "0.2.1"],
+      "type": "welcome", "protocol": 3,
+      "host": ["name": "Mac Studio", "platform": "darwin", "version": .string(version)],
       "features": [], "terminal": false, "addresses": [["host": "192.168.1.20", "port": 47123]],
       "device": ["id": "0f6e1ad3b8e2c47d95a6b1f0c3d2e4a5", "name": "Amigoer's iPhone"],
     ]
     if let account { welcome["account"] = .string(account) }
-    try send(.object(welcome))
+    switch owner {
+    case .prematureWelcome:
+      // Sends a valid welcome immediately without waiting for pair-confirm.
+      try send(.object(welcome))
+      return
+    case .prematureMalformedWelcome:
+      try send(["type": "welcome"])
+      return
+    case .prematureWelcomeAfterClosing:
+      try send(["type": "closing", "reason": "rejected"])
+      try send(.object(welcome))
+      return
+    case .reject, .otherAccount:
+      try send(["type": "closing", "reason": owner == .reject ? "rejected" : "other_account"])
+      transport.close()
+      return
+    case .closeAfterConfirm(let reason):
+      let confirm = try await next()
+      #expect(confirm == ["type": "pair-confirm"])
+      if let reason { try send(["type": "closing", "reason": .string(reason)]) }
+      transport.close()
+    case .add:
+      let confirm = try await next()
+      #expect(confirm == ["type": "pair-confirm"])
+      try send(.object(welcome))
+    case .vanish:
+      return
+    }
   }
 }
 
@@ -541,6 +565,59 @@ private final class DiscoveringHost: Sendable {
     #expect(KnownHostStore(file: file).hosts.map(\.publicKey) == [host.key.publicKey])
     let hello = try #require(host.received.withLock { $0 }.first { $0["type"]?.stringValue == "hello" })
     #expect(hello["device"] == ["name": "Amigoer's iPhone", "model": "iPhone"])
+  }
+
+  @Test(arguments: ["0.2.14", "0.2.15", "0.2.16", "0.2.17"], [false, true])
+  func holdsEarlyWelcomeUntilCodeConfirmation(version: String, matches: Bool) async throws {
+    let host = DiscoveringHost(version: version)
+    let file = FileManager.default.temporaryDirectory.appending(path: "yuyu-premature-\(UUID()).json")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let ends = MemoryTransport.pair()
+    let (pairing, serving) = Self.pairing(
+      host, owner: .prematureWelcome, store: KnownHostStore(file: file), ends: ends)
+    var steps: [AccountPairing.Step] = []
+    for await step in pairing.steps() {
+      steps.append(step)
+      if case .compare(_, false) = step {
+        try await serving.value
+        try await waitFor { await pairing.hasPendingWelcome || ends.0.isClosed }
+        #expect(KnownHostStore(file: file).hosts.isEmpty)
+        #expect(!ends.0.isClosed)
+        await pairing.match(matches)
+      }
+    }
+    try await serving.value
+    let code = try #require(host.code.withLock { $0 })
+    if matches {
+      #expect(steps.contains(.compare(code: code, matched: true)))
+      guard case .added(let known)? = steps.last else { return #expect(Bool(false)) }
+      #expect(known.publicKey == host.key.publicKey)
+      #expect(known.version == version)
+      #expect(KnownHostStore(file: file).hosts.count == 1)
+      return
+    }
+    #expect(steps == [.connecting, .compare(code: code, matched: false), .failed(.void)])
+    #expect(KnownHostStore(file: file).hosts.isEmpty)
+    #expect(!host.received.withLock { $0 }.contains(["type": "pair-confirm"]))
+    #expect(ends.0.isClosed)
+    // Late confirmation after a mismatch stays a no-op and persists nothing.
+    await pairing.match(true)
+    #expect(KnownHostStore(file: file).hosts.isEmpty)
+  }
+
+  @Test func rejectsPrematureMalformedWelcomeAndClosingThenWelcomeBeforeCodeConfirmation() async throws {
+    for owner in [DiscoveringHost.Owner.prematureMalformedWelcome, .prematureWelcomeAfterClosing] {
+      let host = DiscoveringHost()
+      let file = FileManager.default.temporaryDirectory.appending(path: "yuyu-premature-\(UUID()).json")
+      defer { try? FileManager.default.removeItem(at: file) }
+      let (pairing, serving) = Self.pairing(host, owner: owner, store: KnownHostStore(file: file))
+      var steps: [AccountPairing.Step] = []
+      for await step in pairing.steps() { steps.append(step) }
+      try await serving.value
+      #expect(steps.last == .failed(.void))
+      #expect(!steps.contains { if case .added = $0 { true } else { false } })
+      #expect(KnownHostStore(file: file).hosts.isEmpty)
+    }
   }
 
   @MainActor

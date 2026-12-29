@@ -14,13 +14,14 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { isProjectRepository } from '@renderer/stores/project-repos'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
+import { currentStep } from './current-step'
 import { progressText, workflowTitle, stepTitle, stepWord } from './model'
 import { TaskRing } from './task-ring'
 
 const DOT: Record<StepState, string> = {
   done: 'bg-(--thread-done)',
   running: 'bg-(--thread-fox)',
-  needs_you: 'bg-warning',
+  needs_you: 'bg-(--attention-dot)',
   error: 'bg-danger',
   waiting: 'border-[1.5px] border-(--shell-line-strong)',
   not_reached: 'border-[1.5px] border-(--shell-line-strong)',
@@ -36,7 +37,7 @@ export function TaskCard({ task, view }: { task: TaskSummary; view: TaskView | u
   const hostId = hostOfPath(task.projectPath)
   const ownerProject = useProjectsStore((s) => findProjectForPath(s.projects, task.projectPath))
   const progress = progressText(task)
-  const front = task.at !== null ? task.steps[task.at - 1]?.id : undefined
+  const front = task.at !== null ? currentStep(task)?.id : undefined
   const agents = task.agents.map((agent) => agentName(agent, hostId)).join(t('list'))
   return (
     <ThemePart
@@ -142,7 +143,7 @@ export function StepWord({
     <span
       className={cn(
         'shrink-0',
-        step.state === 'needs_you' && 'text-warning',
+        step.state === 'needs_you' && 'text-attention',
         step.state === 'error' && 'text-danger',
         className,
       )}

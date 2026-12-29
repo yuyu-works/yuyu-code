@@ -41,7 +41,6 @@ extension SessionModel {
   func showBotWorkRetryError(_ error: any Error) {
     switch error {
     case BotWorkRetry.Failure.changed:
-      fail(String(localized: "This session changed. Check its latest status before trying again.", table: "Yuyu"))
       if host.state.isConnected { resync() }
     case BotWorkRetry.Failure.unavailable:
       fail(String(localized: "That account or agent is no longer available. Choose another one.", table: "Yuyu"))

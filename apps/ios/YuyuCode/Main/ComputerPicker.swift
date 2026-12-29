@@ -182,7 +182,7 @@ struct ComputerScope: View {
           host.displayName, art: HostIcon(host.info, size: 17, relativeTo: .callout),
           value: host.signal == .offline
             ? String(localized: "Offline") : needs > 0 ? String(localized: "\(needs) need you") : nil,
-          warm: host.signal != .offline && needs > 0, on: picked == host.id
+          tone: host.signal != .offline && needs > 0 ? Palette.att : Palette.ink3, on: picked == host.id
         ) { app.pickComputer(host.id) })
     }
     if app.teamInstancesEnabled {
@@ -252,6 +252,8 @@ struct ComputerDrawer: View {
   @Environment(AppModel.self) private var app
   @Environment(\.putAway) private var putAway
   @State private var pulledUp = false
+  @State private var draggingHost: String?
+  @State private var pressedHost: String?
 
   private var several: Bool { app.hosts.count > 1 }
 
@@ -292,11 +294,72 @@ struct ComputerDrawer: View {
                 if host.id != hosts.first?.id {
                   Palette.line.frame(height: 0.5).padding(.leading, 48)
                 }
-                choice(host.id, on: several && picked == host.id && !inTeam) {
+                if several {
                   ComputerDrawerRow(
-                    host: host, needs: waiting[host.id] ?? 0, on: several && picked == host.id && !inTeam, full: full)
+                    host: host, needs: waiting[host.id] ?? 0, on: picked == host.id && !inTeam, full: full
+                  )
+                  .background(pressedHost == host.id ? Palette.hover : .clear)
+                  .opacity(draggingHost == host.id ? 0.5 : 1)
+                  .contentShape(Rectangle())
+                  .overlay {
+                    DirectDragReorder(
+                      scope: "drawer.computer",
+                      id: host.id,
+                      enabled: true,
+                      cornerRadius: 16,
+                      onPressChange: { pressed in
+                        if pressed {
+                          pressedHost = host.id
+                        } else if pressedHost == host.id {
+                          pressedHost = nil
+                        }
+                      },
+                      onDragging: { active in
+                        withAnimation(.snappy(duration: 0.2)) {
+                          if active {
+                            draggingHost = host.id
+                          } else if draggingHost == host.id {
+                            draggingHost = nil
+                          }
+                        }
+                      },
+                      onTap: {
+                        putAway()
+                        app.pickComputer(host.id)
+                      },
+                      contextMenu: { drawerOrderMenu(host) }
+                    ) { source in
+                      withAnimation(.snappy(duration: 0.2)) {
+                        app.moveHost(source, to: host.id)
+                      }
+                    }
+                  }
+                  .accessibilityAddTraits(picked == host.id && !inTeam ? [.isButton, .isSelected] : .isButton)
+                  .accessibilityAction {
+                    putAway()
+                    app.pickComputer(host.id)
+                  }
+                  .accessibilityActions {
+                    if let index = app.hosts.firstIndex(where: { $0.id == host.id }) {
+                      if index > 0 {
+                        Button("Move up") {
+                          withAnimation(.snappy) { app.moveHosts(from: IndexSet(integer: index), to: index - 1) }
+                        }
+                      }
+                      if index < app.hosts.count - 1 {
+                        Button("Move down") {
+                          withAnimation(.snappy) { app.moveHosts(from: IndexSet(integer: index), to: index + 2) }
+                        }
+                      }
+                    }
+                  }
+                } else {
+                  choice(host.id, on: false) {
+                    ComputerDrawerRow(
+                      host: host, needs: waiting[host.id] ?? 0, on: false, full: full)
+                  }
+                  .contextMenu { order(host) }
                 }
-                .contextMenu { order(host) }
               }
             }
           }
@@ -304,7 +367,12 @@ struct ComputerDrawer: View {
             if app.activeInstance.isPrivate { ownComputersCard }
             teamsSection
           }
-          if !several {
+          if several {
+            Text("Hold and drag to set the order they appear in.")
+              .font(Typography.facts).foregroundStyle(Palette.ink3)
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.horizontal, 16)
+          } else {
             if !hosts.isEmpty {
               Text("Add another computer to see its sessions here too.")
                 .font(Typography.facts).foregroundStyle(Palette.ink3)
@@ -336,13 +404,13 @@ struct ComputerDrawer: View {
     }
     .onAppear { if app.teamInstancesEnabled { app.teams.restart() } }
     .animation(.snappy, value: full)
-    .drawerHeight(size(hosts), pulledUp: $pulledUp)
+    .drawerHeight(size(hosts), pulledUp: $pulledUp, dragLocked: draggingHost != nil)
   }
 
   /// Half shows every computer's meters, or as many as fit; pulled up it says more about each.
   private func size(_ hosts: [HostModel]) -> DrawerHeight {
     guard several else { return .fit }
-    let bottom: CGFloat = 46
+    let bottom: CGFloat = 70
     let measured = hosts.count { $0.state.isConnected && $0.load.offered }
     let plain = CGFloat(hosts.count - measured) * 59
     let teamsExtra: CGFloat = app.teamInstancesEnabled ? 220 : 0
@@ -461,8 +529,11 @@ struct ComputerDrawer: View {
           } label: {
             HStack(spacing: 12) {
               Image(icon: .plus).font(Typography.icon(18)).frame(width: 20)
-              Text(LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu").shown)
-                .font(Typography.scaled(16, .medium, relativeTo: .callout))
+              Text(
+                LocalizedStringResource("Add company server menu", defaultValue: "Add company server…", table: "Yuyu")
+                  .shown
+              )
+              .font(Typography.scaled(16, .medium, relativeTo: .callout))
               Spacer(minLength: 0)
             }
             .foregroundStyle(Palette.control)
@@ -557,6 +628,33 @@ struct ComputerDrawer: View {
     } label: {
       Label("Open \(host.displayName)", image: .laptop)
     }
+  }
+
+  private func drawerOrderMenu(_ host: HostModel) -> UIMenu {
+    var actions: [UIMenuElement] = []
+    if let index = app.hosts.firstIndex(where: { $0.id == host.id }) {
+      var orderActions: [UIAction] = []
+      if index > 0 {
+        orderActions.append(
+          UIAction(title: String(localized: "Move up"), image: UIImage(resource: .arrowUp)) { _ in
+            withAnimation(.snappy) { app.moveHosts(from: IndexSet(integer: index), to: index - 1) }
+          })
+      }
+      if index < app.hosts.count - 1 {
+        orderActions.append(
+          UIAction(title: String(localized: "Move down"), image: UIImage(resource: .arrowDown)) { _ in
+            withAnimation(.snappy) { app.moveHosts(from: IndexSet(integer: index), to: index + 2) }
+          })
+      }
+      if !orderActions.isEmpty {
+        actions.append(UIMenu(options: .displayInline, children: orderActions))
+      }
+    }
+    actions.append(
+      UIAction(title: String(localized: "Open \(host.displayName)"), image: UIImage(resource: .laptop)) { _ in
+        go(to: .host(host.id))
+      })
+    return UIMenu(children: actions)
   }
 
   private func go(to route: AppRoute) {
@@ -654,7 +752,6 @@ private struct ComputerDrawerRow: View {
   let full: Bool
 
   var body: some View {
-    let running = host.homeCounts.running
     let load = host.load.shownLive?.load
     HStack(alignment: .top, spacing: 12) {
       HostIcon(host.info, size: 20, relativeTo: .callout).foregroundStyle(Palette.ink).frame(width: 20).padding(.top, 1)
@@ -666,13 +763,7 @@ private struct ComputerDrawerRow: View {
           ComputerNeeds(count: needs, on: on)
         }
         HStack(spacing: 6) {
-          Group {
-            if host.signal == .reconnecting {
-              TimelineView(.periodic(from: .now, by: 30)) { context in way(running, at: context.date) }
-            } else {
-              way(running, at: .now)
-            }
-          }
+          ComputerDrawerStatus(host: host)
           Spacer(minLength: 8)
           if let battery = load?.battery {
             BatteryMark(battery: battery, text: charge(battery))
@@ -693,10 +784,6 @@ private struct ComputerDrawerRow: View {
     let left = full && battery.onBattery ? battery.minutesLeft : nil
     return [LoadText.charge(battery), left.map { String(localized: "\(LoadText.minutes($0)) left") }]
       .compactMap { $0 }.joined(separator: " · ")
-  }
-
-  private func way(_ running: Int, at now: Date) -> some View {
-    Pill(Text(verbatim: ComputerLines.host(host, running: running, at: now)), tone: host.statusTone, fixed: false)
   }
 
   @ViewBuilder private func meters(_ load: HostLoad?) -> some View {
@@ -737,6 +824,23 @@ private struct ComputerDrawerRow: View {
       .padding(.top, 9)
       .transition(.opacity)
     }
+  }
+}
+
+private struct ComputerDrawerStatus: View {
+  let host: HostModel
+
+  var body: some View {
+    let running = host.homeCounts.running
+    if host.signal == .reconnecting {
+      TimelineView(.periodic(from: .now, by: 30)) { context in way(running, at: context.date) }
+    } else {
+      way(running, at: .now)
+    }
+  }
+
+  private func way(_ running: Int, at now: Date) -> some View {
+    Pill(Text(verbatim: ComputerLines.host(host, running: running, at: now)), tone: host.statusTone, fixed: false)
   }
 }
 
@@ -838,7 +942,7 @@ enum HomeViewMenu {
       .row(
         String(localized: "Overview"), icon: .overview,
         value: waiting > 0 ? String(localized: "\(waiting) need you") : nil,
-        warm: waiting > 0
+        tone: waiting > 0 ? Palette.att : Palette.ink3
       ) {
         leave()
         app.open(.overview)
@@ -866,7 +970,7 @@ enum HomeViewMenu {
             }
           }))
     }
-    if !HostBot.idle(on: hosts).isEmpty {
+    if !HostBot.idle(on: hosts, routines: app.requests.routines).isEmpty {
       items.append(
         .row(String(localized: "Clean up unused Bots…"), icon: .bot) {
           leave()

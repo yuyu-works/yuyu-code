@@ -16,7 +16,8 @@ import { HostError } from '../errors'
 import { t } from '../i18n'
 import { isPublicHost } from '../plugin-runtime/network'
 import type { LogFn } from '../storage'
-import { LocalizedError, logText } from '../localized-error'
+import { logText } from '../localized-error'
+import { SignInError, SignInInputError, signInError, renewalMessage } from './sign-in-error'
 import { allowsLocalMcpFetch, defaultPublicFetch } from './mcp-fetch'
 import {
   browserLogin,
@@ -66,10 +67,18 @@ export interface ConnectionsDeps {
   focusWindow?: () => void
 }
 
-/** 进行中的登录会话记录，仅允许浏览器 OAuth 会话响应宿主机重开请求。 */
-type ActiveLogin =
-  | { serverId: string; kind: 'browser'; url: string; login: BrowserLogin }
-  | { serverId: string; kind: 'device'; login: DeviceLogin }
+interface ActiveLogin {
+  serverId: string
+  superseded?: true
+  /** Until connect returns an ID, cancellation belongs to the pending request. */
+  cancelStart?: () => void
+  login?: BrowserLogin | DeviceLogin
+}
+
+function cancelledStart(superseded = false): HostError {
+  const code = superseded ? 'conflict' : 'unavailable'
+  return new HostError(code, t('marketConnect.landing.headingCancelled'))
+}
 
 /** 仅允许通过系统默认浏览器打开 http/https 协议的授权链接。 */
 function isHttpUrl(url: string): boolean {
@@ -84,19 +93,12 @@ function oauthServer(server: MarketServer | undefined): OAuthServer | null {
   return server && server.spec.type === 'http' && server.spec.oauth ? (server as OAuthServer) : null
 }
 
-/** Why a renewal failed, in a line for the log. */
-function failure(error: unknown): string {
-  const { message, errorCode } = error as { message?: string; errorCode?: string }
-  return message || errorCode || 'unknown error'
-}
-
 export class MarketConnectionsService {
   private readonly signs = new Map<string, SignIn>()
   /** The last time main confirmed each server's sign-in, by its `savedAt`. */
   private readonly confirmed = new Map<string, number>()
   /** Sign-ins cleared here that main may not have dropped yet, by when. */
   private readonly cleared = new Map<string, number>()
-  private readonly errors = new Map<string, string>()
   private readonly logins = new Map<string, ActiveLogin>()
   private readonly renewing = new Map<string, Promise<void>>()
   /** When a renewal that failed on the way may be tried again, by server id. */
@@ -174,7 +176,7 @@ export class MarketConnectionsService {
         parsed !== null && (parsed.protocol === 'http:' || !isPublicHost(parsed.hostname))
       return await detectSignIn(url, headers, this.fetcherFor(allowLocalFetch), { allowLocalFetch })
     } catch (error) {
-      throw new HostError('unavailable', (error as Error).message)
+      throw new HostError('unavailable', signInError(error).message)
     }
   }
 
@@ -183,58 +185,96 @@ export class MarketConnectionsService {
     const server = oauthServer(this.deps.servers().find((item) => item.id === serverId))
     if (!server) throw new HostError('not_found', t('marketConnect.noServer'))
     for (const [loginId, held] of this.logins) {
-      if (held.serverId === serverId) this.cancel(loginId)
+      if (held.serverId !== serverId) continue
+      held.superseded = true
+      this.cancel(loginId)
     }
     const loginId = randomUUID()
+    const { url } = server.spec
+    const cancelled = Promise.withResolvers<never>()
+    const held: ActiveLogin = { serverId, cancelStart: () => cancelled.reject(cancelledStart()) }
+    this.logins.set(loginId, held)
+    try {
+      const start = await Promise.race([
+        this.startLogin(server, loginId, options?.openOnHost === true),
+        cancelled.promise,
+      ])
+      if (!this.logins.has(loginId)) throw cancelledStart()
+      delete held.cancelStart
+      // A browser callback can settle while the host is still opening the page.
+      // Publish even that result after the reply carrying its ID.
+      setImmediate(() => {
+        if (!this.logins.has(loginId)) return
+        if (held.login) {
+          this.follow(loginId, held, held.login)
+        } else {
+          this.logins.delete(loginId)
+          const sign: SignIn = { v: 1, url, savedAt: this.stamp(), kind: 'open', account: null }
+          this.save(serverId, sign, loginId)
+        }
+      })
+      return start
+    } catch (error) {
+      if (!this.logins.delete(loginId)) throw cancelledStart(held.superseded)
+      const message = signInError(error).message
+      this.deps.changed(serverId, this.connection(server))
+      throw new HostError('unavailable', message)
+    }
+  }
+
+  private async startLogin(
+    server: OAuthServer,
+    loginId: string,
+    openOnHost: boolean,
+  ): Promise<ConnectStart> {
     const allowLocalFetch = allowsLocalMcpFetch(server)
     const fetcher = this.fetcherFor(allowLocalFetch)
     const { url } = server.spec
-    try {
-      if (server.spec.oauth.flow === 'device') {
-        const login = await deviceLogin({
-          url,
-          fetch: fetcher,
-          now: this.now,
-          allowLocalFetch,
-          ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
-        })
-        this.follow(loginId, { serverId, kind: 'device', login })
-        const { userCode, verificationUri, expiresAt } = login
-        return { loginId, kind: 'device', userCode, verificationUri, expiresAt }
-      }
-      const asked = await probe(url, this.deps.headers(server), fetcher, { allowLocalFetch })
-      if (asked.kind === 'open') {
-        const sign: SignIn = { v: 1, url, savedAt: this.stamp(), kind: 'open', account: null }
-        // After the answer, so the window knows the login this closes.
-        setImmediate(() => this.save(serverId, sign, loginId))
-        return { loginId, kind: 'open' }
-      }
-      const login = await browserLogin({
-        url,
-        probe: asked,
-        fetch: fetcher,
-        now: this.now,
-        allowLocalFetch,
-        serverTitle: server.title,
-        onCallbackSettled: () => this.deps.focusWindow?.(),
+    const options = { url, fetch: fetcher, now: this.now, allowLocalFetch }
+    let login: BrowserLogin | DeviceLogin
+    if (server.spec.oauth.flow === 'device') {
+      login = await deviceLogin({
+        ...options,
+        ...(this.deps.sleep ? { sleep: this.deps.sleep } : {}),
       })
-      this.follow(loginId, { serverId, kind: 'browser', url: login.url, login })
-      if (options?.openOnHost === true) {
-        const openedOnHost = await this.tryOpenBrowser(login.url)
-        return {
-          loginId,
-          kind: 'browser',
-          url: login.url,
-          expiresAt: login.expiresAt,
-          openedOnHost,
-        }
+    } else {
+      let headers: Record<string, string>
+      try {
+        headers = this.deps.headers(server)
+      } catch (error) {
+        if (error instanceof SignInInputError) throw error
+        throw new SignInError('marketConnect.settings')
       }
-      return { loginId, kind: 'browser', url: login.url, expiresAt: login.expiresAt }
-    } catch (error) {
-      const message = (error as Error).message
-      this.errors.set(serverId, message)
-      this.deps.changed(serverId, this.connection(server))
-      throw new HostError('unavailable', message)
+      const asked = await probe(url, headers, fetcher, { allowLocalFetch })
+      if (!this.logins.has(loginId)) throw cancelledStart()
+      if (asked.kind === 'open') return { loginId, kind: 'open' }
+      login = await browserLogin({
+        ...options,
+        probe: asked,
+        serverTitle: server.title,
+        onCallbackSettled: () => {
+          if (this.logins.has(loginId)) this.deps.focusWindow?.()
+        },
+      })
+    }
+    // Observe early rejection even if cancellation means follow will never run.
+    void login.done.catch(() => {})
+    const held = this.logins.get(loginId)
+    if (!held) {
+      login.cancel()
+      throw cancelledStart()
+    }
+    held.login = login
+    if ('userCode' in login) {
+      const { userCode, verificationUri, expiresAt } = login
+      return { loginId, kind: 'device', userCode, verificationUri, expiresAt }
+    }
+    return {
+      loginId,
+      kind: 'browser',
+      url: login.url,
+      expiresAt: login.expiresAt,
+      ...(openOnHost ? { openedOnHost: await this.tryOpenBrowser(login.url) } : {}),
     }
   }
 
@@ -244,10 +284,10 @@ export class MarketConnectionsService {
    */
   async openConnect(loginId: string): Promise<{ opened: boolean }> {
     const held = this.logins.get(loginId)
-    if (!held || held.kind !== 'browser') {
+    if (!held?.login || held.cancelStart || !('url' in held.login)) {
       throw new HostError('not_found', t('marketConnect.noLogin'))
     }
-    const opened = await this.tryOpenBrowser(held.url)
+    const opened = await this.tryOpenBrowser(held.login.url)
     return { opened }
   }
 
@@ -257,7 +297,10 @@ export class MarketConnectionsService {
     try {
       return (await this.deps.openBrowser(url)) === true
     } catch (error) {
-      this.deps.log('warn', `Could not open sign-in URL in host browser: ${failure(error)}`)
+      this.deps.log(
+        'warn',
+        `Could not open sign-in URL in host browser: ${logText(signInError(error))}`,
+      )
       return false
     }
   }
@@ -266,7 +309,10 @@ export class MarketConnectionsService {
     const held = this.logins.get(loginId)
     if (!held) return
     this.logins.delete(loginId)
-    held.login.cancel()
+    held.login?.cancel()
+    if (held.cancelStart) return held.cancelStart()
+    // The device poll may still be asleep when the next login finishes.
+    this.reportLoginError(held, loginId)
   }
 
   /** Forgets a server's sign-in, here and with main; its agents lose it with their next attach. */
@@ -275,7 +321,6 @@ export class MarketConnectionsService {
       if (held.serverId === serverId) this.cancel(loginId)
     }
     this.signs.delete(serverId)
-    this.errors.delete(serverId)
     this.cleared.set(serverId, this.stamp())
     this.deps.keep(serverId, null)
     const server = this.deps.servers().find((item) => item.id === serverId)
@@ -347,11 +392,10 @@ export class MarketConnectionsService {
       if (this.signs.get(serverId) === sign) this.save(serverId, next)
     } catch (error) {
       if (this.signs.get(serverId) !== sign) return
-      const reason = failure(error)
-      const logged = error instanceof LocalizedError ? error.log : reason
+      const logged = logText(signInError(error))
       if (error instanceof RenewalRefused) {
         this.deps.log('warn', `The token for ${serverId} could not be renewed: ${logged}`)
-        this.save(serverId, { ...sign, savedAt: this.stamp(), reconnect: reason })
+        this.save(serverId, { ...sign, savedAt: this.stamp(), reconnect: logged })
       } else {
         this.retryAt.set(serverId, this.now() + RENEW_RETRY_MS)
         this.deps.log('warn', `Renewing the token for ${serverId} failed; trying again: ${logged}`)
@@ -359,37 +403,38 @@ export class MarketConnectionsService {
     }
   }
 
-  private follow(loginId: string, entry: ActiveLogin): void {
-    const { serverId, login } = entry
-    this.logins.set(loginId, entry)
+  private follow(loginId: string, held: ActiveLogin, login: BrowserLogin | DeviceLogin): void {
     login.done.then(
       (sign) => {
         if (!this.logins.delete(loginId)) return
-        this.save(serverId, { ...sign, savedAt: this.stamp() }, loginId)
+        this.save(held.serverId, { ...sign, savedAt: this.stamp() }, loginId)
       },
       (error: unknown) => {
-        this.logins.delete(loginId)
-        const server = this.deps.servers().find((item) => item.id === serverId)
-        const connection: MarketConnection = server
-          ? this.connection(server)
-          : { state: 'disconnected' }
-        if (isCancelled(error)) {
-          this.deps.changed(serverId, connection, loginId)
-          return
-        }
-        const message = (error as Error).message
-        this.deps.log('warn', `Signing in to ${serverId} failed: ${logText(error)}`)
-        this.errors.set(serverId, message)
-        this.deps.changed(serverId, server ? this.connection(server) : connection, loginId, message)
+        if (this.logins.delete(loginId)) this.reportLoginError(held, loginId, error)
       },
     )
+  }
+
+  private reportLoginError(held: ActiveLogin, loginId: string, error?: unknown): void {
+    const { serverId, superseded } = held
+    const cancelled = error === undefined || isCancelled(error)
+    const failure = cancelled ? null : signInError(error)
+    const message = failure?.message ?? t('marketConnect.landing.headingCancelled')
+    if (failure) this.deps.log('warn', `Signing in to ${serverId} failed: ${logText(failure)}`)
+    // Older clients treat "connected" as success even with an error. Report this attempt's
+    // result without borrowing or clearing a previously saved connection.
+    const connection: MarketConnection = { state: 'error', message }
+    if (superseded) connection.superseded = true
+    this.deps.changed(serverId, connection, loginId, message)
+    // The attempt ended. Publish the saved account separately, including to older clients.
+    const server = this.deps.servers().find((item) => item.id === serverId)
+    this.deps.changed(serverId, server ? this.connection(server) : { state: 'disconnected' })
   }
 
   /** Keeps a sign-in here and with main, and tells the clients. */
   private save(serverId: string, sign: SignIn, loginId?: string): void {
     this.signs.set(serverId, sign)
     this.retryAt.delete(serverId)
-    this.errors.delete(serverId)
     this.cleared.delete(serverId)
     this.deps.keep(serverId, JSON.stringify(sign))
     const server = this.deps.servers().find((item) => item.id === serverId)
@@ -405,10 +450,9 @@ export class MarketConnectionsService {
   private connection(server: MarketServer): MarketConnection {
     const found = oauthServer(server)
     const sign = found ? this.current(found) : null
-    if (sign?.reconnect) return { state: 'needs-reconnect', reason: sign.reconnect }
+    if (sign?.reconnect) return { state: 'needs-reconnect', reason: renewalMessage(sign.reconnect) }
     if (sign) return { state: 'connected', account: sign.account }
-    const error = this.errors.get(server.id)
-    return error ? { state: 'error', message: error } : { state: 'disconnected' }
+    return { state: 'disconnected' }
   }
 
   /** A time for a change, later than every change before it. */

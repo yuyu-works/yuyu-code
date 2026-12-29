@@ -38,16 +38,20 @@ struct AnswerPauseTests {
     #expect(pause.holds("b") { own.has($0, at: 101) })
   }
 
-  @Test func theFirstRequestDoesNotWait() {
+  @Test func theFirstRequestWaits() {
+    // The second tap on what opened the page or the drawer lands on it.
     var pause = AnswerPause()
+    #expect(pause.isOpening)
+    #expect(pause.holds("a"))
+    #expect(!pause.holds(nil))
+    pause.settle("a")
+    #expect(!pause.isOpening)
     #expect(!pause.holds("a"))
     #expect(!pause.holds(nil))
-    // One that comes right as the last one goes does, until the page has stood without any.
-    pause.settle("a")
-    #expect(!pause.holds(nil))
     #expect(pause.holds("b"))
+    // The page has stood without any for a while.
     pause.settle(nil)
-    #expect(!pause.holds("b"))
+    #expect(pause.holds("b"))
   }
 
   @Test func aRequestInTheComposersPlaceWaits() {
@@ -72,24 +76,50 @@ struct AnswerPauseTests {
     #expect(pause.holds("b") { $0 == "a" })
   }
 
-  @Test func whatWaitsAsThePageOpensDoesNotWait() {
-    var pause = AnswerPause()
-    #expect(!pause.holds("a"))
-    pause.standEmpty()
-    pause.leave()
-    #expect(!pause.holds("a"))
+  @Test func anAnswerGivenBeforeAnotherOneCameUpDoesNotLetTheNextOneThrough() {
+    var pause = looking(at: "a")
+    // Answered here. A step that waits comes up in its place, and its answers wait.
+    #expect(pause.holds("step"))
+    pause.pass()
+    #expect(pause.holds("b") { $0 == "a" })
+    // The answer did not go: this one the user has seen.
+    #expect(!pause.holds("a") { $0 == "a" })
+    // Once there was time to look, answering one after another does not wait again.
+    pause.settle("b")
+    #expect(!pause.holds("c") { $0 == "b" })
   }
 
-  @Test func comingBackFromTheComposerDoesNotWait() {
+  @Test func cardsThatMoveWait() {
+    let stands = { (now: [String]) in AnswerPause.stands(["a", "b", "c"], now) { $0 == "a" } }
+    #expect(stands(["b", "c"]))
+    #expect(stands(["b", "c", "new"]))
+    // One that comes on top moves the others down, under the finger.
+    #expect(!stands(["new", "a", "b", "c"]))
+    #expect(!stands(["b", "new", "c"]))
+    #expect(!stands(["b", "a", "c"]))
+    // Handled elsewhere, "c" goes by itself.
+    #expect(!stands(["b"]))
+    #expect(!AnswerPause.stands(["a"], ["new"]) { _ in true })
+  }
+
+  @Test func comingBackToAPageWaits() {
+    var pause = looking(at: "a")
+    pause.leave()
+    #expect(pause.holds("a"))
+    #expect(pause.holds("a", chosen: "a"))
+    #expect(pause.holds("b") { $0 == "a" })
+  }
+
+  @Test func openingTheAnswersFromTheComposerWaits() {
     var pause = AnswerPause()
     pause.standEmpty()
-    #expect(!pause.holds("a", chosen: "a"))
-    #expect(pause.holds("b", chosen: "a"))
+    #expect(pause.holds("a", chosen: "a"))
   }
 
   @Test func theWaitIsLongerAfterWriting() {
     var pause = looking(at: "a")
     #expect(pause.wait(writing: false) == .milliseconds(600))
+    #expect(AnswerPause().wait(writing: false) == .milliseconds(850))
     pause.standEmpty()
     // From when the answers stand still, and from when the keyboard is away.
     #expect(pause.wait(writing: false) == .milliseconds(850))

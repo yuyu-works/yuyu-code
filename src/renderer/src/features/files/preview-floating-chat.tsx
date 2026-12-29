@@ -28,13 +28,14 @@ import type { UserContent } from '@shared/thread'
 import { modelWaitKind } from '@shared/turn-phase'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { eventOriginTarget } from '@renderer/lib/affect-popover'
+import { isOutOfReach } from '@renderer/lib/covered'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { GitHostContext } from '@renderer/features/git/gh-reference-data'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { Markdown } from '@renderer/features/session/markdown'
-import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
+import { BackgroundDots, TurnDots, WaitDots } from '@renderer/features/session/turn-dots'
 import type { RunningPhase } from '@renderer/features/session/turn-dot-patterns'
 import { replicaTurnPhase } from '@renderer/features/session/turn-phase'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
@@ -113,7 +114,7 @@ function hasBlockingInnerOverlay(target: EventTarget | null): boolean {
     ...document.querySelectorAll<HTMLElement>(INNER_OVERLAY_SELECTOR),
     ...(queryProtectedOverlayLayers(INNER_OVERLAY_SELECTOR) as HTMLElement[]),
   ]
-  return candidates.some((el) => !el.closest('[inert]') && isElementVisible(el))
+  return candidates.some((el) => !isOutOfReach(el) && isElementVisible(el))
 }
 
 /** The reply's latest line, on its own so a streamed frame re-renders this text and not the chat. */
@@ -452,7 +453,7 @@ export function PreviewFloatingChat({ panel, sessionId, paneRef }: PreviewFloati
       data-preview-chat-send=""
       onClick={submit}
     >
-      {sending ? <TurnDots phase="working" /> : <PaneIcon icon={SentIcon} size={14} />}
+      {sending ? <WaitDots className="text-current" /> : <PaneIcon icon={SentIcon} size={14} />}
     </button>
   )
 

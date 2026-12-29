@@ -56,6 +56,7 @@ import type {
   ReportRange,
   ShareAccess,
   SharingAutoBlocked,
+  UnansweredArtifact,
   SharingStatus,
   SharingTarget,
   SubmittedReport,
@@ -239,7 +240,8 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
       locale: str(gen.locale),
       theme: str(gen.theme) || 'system',
       themeId: str(gen.themeId),
-      defaultAgent: str(gen.defaultAgent),
+      defaultAgent: gen.defaultAgent === null ? '' : optStr(gen.defaultAgent),
+      defaultAgentUnset: optStr(gen.defaultAgentUnset),
       sessionSort: str(gen.sessionSort),
       showAgentInList: bool(gen.showAgentInList, true),
       lightModel: lightModel(obj(gen.lightModel)),
@@ -263,10 +265,13 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
     },
     addedAgents,
     agentOrder: Array.isArray(o.agentOrder) ? strArray(o.agentOrder) : undefined,
+    startModes: strMap(o.startModes),
     disabledAgents: Array.isArray(o.disabledAgents) ? strArray(o.disabledAgents) : undefined,
     proxy: {
-      mode: str(proxy.mode) || 'system',
+      mode: str(proxy.mode) || 'environment',
       url: str(proxy.url),
+      noProxy: str(proxy.noProxy),
+      applyToBrowser: bool(proxy.applyToBrowser, false),
     },
     terminal: {
       shell: str(term.shell),
@@ -286,6 +291,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
     },
     updates: {
       autoDownload: bool(upd.autoDownload, true),
+      automatic: str(upd.automatic),
       channel: str(upd.channel) || 'stable',
     },
     usage: {
@@ -325,6 +331,7 @@ export function parseHostSettings(raw: unknown): HostSettings | undefined {
     idleSessions: idle !== undefined ? {
       enabled: bool(idle.enabled, true),
       minutes: Math.round(num(idle.minutes, 30)),
+      release: str(idle.release),
       maxLive: optNum(idle.maxLive),
     } : undefined,
     workflow: wf !== undefined ? {
@@ -349,7 +356,8 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (patch.general.locale !== undefined) g.locale = patch.general.locale;
     if (patch.general.theme !== undefined) g.theme = patch.general.theme;
     if (patch.general.themeId !== undefined) g.themeId = patch.general.themeId;
-    if (patch.general.defaultAgent !== undefined) g.defaultAgent = patch.general.defaultAgent;
+    if (patch.general.defaultAgent !== undefined) g.defaultAgent = patch.general.defaultAgent || null;
+    if (patch.general.defaultAgentUnset !== undefined) g.defaultAgentUnset = patch.general.defaultAgentUnset;
     if (patch.general.sessionSort !== undefined) g.sessionSort = patch.general.sessionSort;
     if (patch.general.showAgentInList !== undefined) g.showAgentInList = patch.general.showAgentInList;
     if (patch.general.lightModel !== undefined) g.lightModel = patch.general.lightModel;
@@ -374,15 +382,17 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
     if (Object.keys(agents).length > 0) out.agents = agents;
   }
   if (patch.disabledAgents !== undefined) out.disabledAgents = patch.disabledAgents;
+  if (patch.startModes !== undefined) out.startModes = patch.startModes;
+  if (patch.terminal !== undefined) out.terminal = { shellPath: patch.terminal.shellPath };
   if (patch.proxy !== undefined) {
     const p: WireObject = {};
     if (patch.proxy.mode !== undefined) p.mode = patch.proxy.mode;
-    if (patch.proxy.url !== undefined) p.url = patch.proxy.url;
+    if (patch.proxy.mode === 'custom') {
+      p.url = patch.proxy.url ?? '';
+      p.noProxy = patch.proxy.noProxy ?? '';
+      if (patch.proxy.applyToBrowser === true) p.applyToBrowser = true;
+    }
     out.proxy = p;
-  }
-  if (patch.terminal?.shellPath === null) {
-    const terminal: WireObject = { shellPath: null };
-    out.terminal = terminal;
   }
   if (patch.git !== undefined) {
     const g: WireObject = {};
@@ -402,6 +412,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
   if (patch.updates !== undefined) {
     const u: WireObject = {};
     if (patch.updates.autoDownload !== undefined) u.autoDownload = patch.updates.autoDownload;
+    if (patch.updates.automatic !== undefined) u.automatic = patch.updates.automatic;
     if (patch.updates.channel !== undefined) u.channel = patch.updates.channel;
     out.updates = u;
   }
@@ -437,6 +448,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
   if (patch.idleSessions !== undefined) {
     const idle: WireObject = {};
     if (patch.idleSessions.enabled !== undefined) idle.enabled = patch.idleSessions.enabled;
+    if (patch.idleSessions.release !== undefined) idle.release = patch.idleSessions.release;
     if (patch.idleSessions.minutes !== undefined) idle.minutes = patch.idleSessions.minutes;
     if (patch.idleSessions.maxLive !== undefined) idle.maxLive = patch.idleSessions.maxLive;
     out.idleSessions = idle;
@@ -455,6 +467,7 @@ export function encodeHostSettingsPatch(patch: HostSettingsPatch): WireObject {
   if (patch.diagnostics !== undefined) {
     const d: WireObject = {};
     if (patch.diagnostics.verbose !== undefined) d.verbose = patch.diagnostics.verbose;
+    if (patch.diagnostics.verboseUntil !== undefined) d.verboseUntil = patch.diagnostics.verboseUntil;
     out.diagnostics = d;
   }
   return out;
@@ -494,6 +507,7 @@ export function parseHostDiagnosticsStatus(raw: unknown): HostDiagnosticsStatus 
       ? { startedAt: num(rec.startedAt), sessionId: optStr(rec.sessionId) }
       : undefined,
     verboseUntil: optNum(o.verboseUntil),
+    canClearVerbose: o.canClearVerbose === true,
     logsPath: optStr(o.logsPath),
     debugMode,
   };
@@ -797,16 +811,20 @@ export function parseHostLoad(raw: unknown): HostLoad | undefined {
 // sharing.* & sharing.changed
 // ---------------------------------------------------------------------------
 
+function shareAccess(value: unknown): ShareAccess {
+  if (value === 'private' || value === 'code' || value === 'public') return value;
+  throw new Error('Invalid sharing access');
+}
+
 function parsePublishedArtifact(raw: unknown): PublishedArtifact | undefined {
   const o = obj(raw);
   if (o === undefined) return undefined;
   const id = optStr(o.id);
   const url = optStr(o.url);
-  if (id === undefined || url === undefined) return undefined;
+  if (!id?.trim() || !url?.trim()) return undefined;
   const rawTarget = str(o.target);
   const target: SharingTarget = rawTarget === 'cloudflare' ? 'cloudflare' : rawTarget === 'kettu' || rawTarget.length === 0 ? 'kettu' : 'other';
-  const rawAccess = str(o.access);
-  const access: ShareAccess = rawAccess === 'private' ? 'private' : rawAccess === 'code' ? 'code' : 'public';
+  const uncertain = optStr(o.unconfirmed);
   return {
     id,
     url,
@@ -815,25 +833,43 @@ function parsePublishedArtifact(raw: unknown): PublishedArtifact | undefined {
     target,
     otherAccount: bool(o.otherAccount, false),
     accountEmail: optStr(o.accountEmail),
-    access,
-    code: optStr(o.code),
+    access: shareAccess(o.access),
+    takenDown: optBool(o.takenDown),
+    unconfirmed: uncertain === 'private' || uncertain === 'code' || uncertain === 'public' ? uncertain : undefined,
+    code: uncertain === undefined && o.takenDown !== true ? optStr(o.code) : undefined,
     codeLocked: bool(o.codeLocked, false),
   };
 }
 
 export function parseSharingStatus(raw: unknown): SharingStatus {
-  const o = obj(raw) ?? {};
-  const kObj = obj(o.kettu) ?? {};
+  const o = obj(raw);
+  const kObj = obj(o?.kettu);
+  if (!o || !kObj || !Array.isArray(o.published)) throw new Error('Missing sharing status');
   const accObj = obj(kObj.account);
   const storObj = obj(kObj.storage);
   const cfObj = obj(o.cloudflare);
   const autoObj = obj(o.auto);
 
   const published: PublishedArtifact[] = [];
-  if (Array.isArray(o.published)) {
-    for (let i = 0; i < o.published.length; i++) {
-      const item = parsePublishedArtifact(o.published[i]);
-      if (item !== undefined) published.push(item);
+  for (let i = 0; i < o.published.length; i++) {
+    const item = parsePublishedArtifact(o.published[i]);
+    if (!item) throw new Error('Missing published page');
+    published.push(item);
+  }
+
+  const unanswered: UnansweredArtifact[] = [];
+  if (o.unanswered !== undefined) {
+    if (!Array.isArray(o.unanswered)) throw new Error('Invalid unanswered list');
+    for (let i = 0; i < o.unanswered.length; i++) {
+      const entry = obj(o.unanswered[i]);
+      const id = optStr(entry?.id);
+      if (!entry || !id?.trim()) throw new Error('Missing unanswered page');
+      unanswered.push({
+        id,
+        access: entry.access === undefined ? undefined : shareAccess(entry.access),
+        otherAccount: optBool(entry.otherAccount),
+        unmatched: optBool(entry.unmatched),
+      });
     }
   }
 
@@ -849,7 +885,10 @@ export function parseSharingStatus(raw: unknown): SharingStatus {
   }
 
   return {
+    unanswered: unanswered.length > 0 ? unanswered : undefined,
     kettu: {
+      offered: optBool(kObj.offered),
+      unreached: optBool(kObj.unreached),
       accountEmail: optStr(accObj?.email),
       storage: storObj !== undefined ? { used: num(storObj.used, 0), limit: num(storObj.limit, 0) } : undefined,
     },
@@ -1090,6 +1129,7 @@ export function parseDeviceActivityList(raw: unknown): DeviceActivityEntry[] | u
     out.push({
       at: num(item.at, 0),
       kind: str(item.kind),
+      from: optStr(item.from),
       to: optStr(item.to),
       title: optStr(item.title),
       projectPath: optStr(item.projectPath),
@@ -1244,6 +1284,7 @@ export function encodeNotificationsPatch(patch: HostNotificationsPatch): WireObj
 
 export function parseIdleReleaseState(raw: unknown): IdleReleaseState {
   const o = obj(raw) ?? {};
+  const rule = obj(o.rule);
   const rules: IdleReleaseRule[] = [];
   if (Array.isArray(o.rules)) {
     for (let i = 0; i < o.rules.length; i++) {
@@ -1263,5 +1304,8 @@ export function parseIdleReleaseState(raw: unknown): IdleReleaseState {
     liveCount: Math.max(0, Math.round(num(o.liveCount, 0))),
     releasedCount: Math.max(0, Math.round(num(o.releasedCount, 0))),
     rules,
+    rule: rule === undefined ? undefined : {
+      outOfView: num(rule.outOfView, 0), inView: num(rule.inView, 0), limit: optNum(rule.limit) ?? null,
+    },
   };
 }

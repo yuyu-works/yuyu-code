@@ -313,7 +313,7 @@ export struct MarketplaceSkillPage {
 
       if (this.loading && this.skill === null) {
         Column() {
-          TurnDots({ color: this.palette.control });
+          TurnDots({ color: this.palette.ink3 });
         }
         .width('100%')
         .padding({ top: 72 })
@@ -474,13 +474,13 @@ export struct MarketplaceSkillPage {
                 .layoutWeight(1);
               Stack({ alignContent: Alignment.Center }) {
                 if (this.isAgentSelected(ag.id)) {
-                  YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
+                  YuyuIcon({ icon: 'check', iconSize: 13, tint: this.palette.onFill });
                 }
               }
               .width(20)
               .height(20)
               .borderRadius(6)
-              .backgroundColor(this.isAgentSelected(ag.id) ? this.palette.switchOn : Color.Transparent)
+              .backgroundColor(this.isAgentSelected(ag.id) ? this.palette.control : Color.Transparent)
               .border({
                 width: this.isAgentSelected(ag.id) ? 0 : 1.5,
                 color: this.palette.lineStrong,
@@ -539,7 +539,7 @@ export struct MarketplaceSkillPage {
                 if (row.conflicts.length > 0) {
                   Text(this.ms().skillTerminalConflicts.replace('{names}', row.conflicts.join(', ')))
                     .fontSize(scaledFont(11.5, this.textSizeIndex))
-                    .fontColor(this.palette.att);
+                    .fontColor(this.palette.warning);
                 }
                 if (row.error !== null && row.error.length > 0) {
                   Text(row.error)

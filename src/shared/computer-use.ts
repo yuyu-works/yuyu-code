@@ -2,7 +2,9 @@
 // on, through the `computer_*` tools of the `kettu` MCP server.
 
 import type { ActiveControl, ControlAsk, SurfaceControl } from './control'
+import type { RemoteDesktopModifier } from './remote-desktop'
 import type { FileAccessStatus } from './file-access'
+import { SINCE_KETTU_0_1_109 } from './yuyu/kettu-version'
 
 /** Full-screen vision fallback tools backed by the Remote Desktop engine (`caller.kind = 'agent'`). */
 export const COMPUTER_SCREEN_TOOL_NAMES = [
@@ -53,23 +55,211 @@ export type ComputerToolErrorCode =
   | 'failed'
   | 'timeout'
 
+/** First host version that supports user-configured `computerUse.blockedApps`. */
+export const COMPUTER_BLOCKED_APPS_SINCE = SINCE_KETTU_0_1_109
+
 /** An app as approvals know it: an identity that outlives its process, and the name shown. */
 export interface ComputerApp {
   /** A bundle id on macOS; on Windows and Linux the executable's file name, lowercased. */
   id: string
   name: string
+  /**
+   * Normalized install root prefix on Windows/Linux (stripped of versioned subdirectories so
+   * updates keep matching while unrelated executables with the same basename cannot share a grant).
+   */
+  installRoot?: string
+  /** Verified publisher signature identity (e.g. Authenticode signer subject), when available. */
+  publisher?: string
+  /** Full executable path reported by the driver, shown in approval cards and settings. */
+  path?: string
+}
+
+const COMPUTER_APP_KEYS = new Set(['id', 'name', 'installRoot', 'publisher', 'path'])
+
+/** Normalizes a computer app identity (bundle id or executable filename) for case-insensitive matching. */
+export function normalizeComputerAppId(id: string): string {
+  return id.trim().toLowerCase()
+}
+
+/** Whether two computer app identities refer to the same app id (bundle id or executable basename). */
+export function sameComputerAppId(a: string, b: string): boolean {
+  return normalizeComputerAppId(a) === normalizeComputerAppId(b)
+}
+
+/** Normalizes an install root prefix for consistent cross-write comparison. */
+export function normalizeComputerAppRoot(root: string): string {
+  let text = root.trim()
+  if (!text) return ''
+  if (/^\\\\\?\\unc\\/i.test(text)) {
+    text = `//${text.slice(8)}`
+  } else if (/^\\\\\?\\[a-z]:[\\/]/i.test(text)) {
+    text = text.slice(4)
+  }
+  const unc = text.startsWith('\\\\') || text.startsWith('//')
+  const normalized = text.replace(/\\/g, '/')
+  const winDrive = /^[a-z]:(?:\/|$)/i.test(normalized)
+  const posixAbs = !unc && !winDrive && normalized.startsWith('/')
+  const body = unc ? normalized.replace(/^\/+/, '') : normalized
+  const rawParts = body.split('/').filter((part) => part.length > 0 && part !== '.')
+  const resolved: string[] = []
+  const minDepth = unc ? 2 : winDrive ? 1 : 0
+  for (const part of rawParts) {
+    if (part === '..') {
+      if (resolved.length > minDepth) resolved.pop()
+      continue
+    }
+    resolved.push(part)
+  }
+  let joined: string
+  if (unc) {
+    joined = resolved.length > 0 ? `//${resolved.join('/')}` : '//'
+  } else if (winDrive) {
+    const drive = (resolved[0] ?? normalized.slice(0, 2)).toLowerCase()
+    const rest = resolved.slice(1)
+    joined = rest.length > 0 ? `${drive}/${rest.join('/')}` : `${drive}/`
+  } else if (posixAbs) {
+    joined = resolved.length > 0 ? `/${resolved.join('/')}` : '/'
+  } else {
+    joined = resolved.join('/')
+  }
+  if (joined.length > 1 && !(winDrive && joined.length === 3)) {
+    joined = joined.replace(/\/+$/, '')
+  }
+  return unc || winDrive ? joined.toLowerCase() : joined
+}
+
+/** Normalizes a verified publisher signature string for case- and whitespace-insensitive matching. */
+export function normalizeComputerAppPublisher(publisher: string): string {
+  return publisher.trim().replace(/\s+/g, ' ').toLowerCase()
+}
+
+/** Normalizes a display executable path without altering platform casing. */
+export function normalizeComputerAppPath(path: string): string {
+  return path.trim()
+}
+
+/**
+ * Canonical grant key distinguishing same-named executables across different install roots or
+ * publishers while remaining identical to `normalizeComputerAppId` for unbound/macOS entries.
+ */
+export function computerAppGrantKey(
+  app: Pick<ComputerApp, 'id' | 'installRoot' | 'publisher'>,
+): string {
+  const id = normalizeComputerAppId(app.id)
+  const root = app.installRoot ? normalizeComputerAppRoot(app.installRoot) : ''
+  const publisher = app.publisher ? normalizeComputerAppPublisher(app.publisher) : ''
+  if (!root && !publisher) return id
+  return `${id}\0${root}\0${publisher}`
+}
+
+/** Extracts the normalized app id (basename or bundle id) from a `computerAppGrantKey`. */
+export function computerAppIdFromGrantKey(key: string): string {
+  const sep = key.indexOf('\0')
+  return normalizeComputerAppId(sep === -1 ? key : key.slice(0, sep))
+}
+
+/** Whether two computer app entries represent the exact same grant binding. */
+export function sameComputerAppGrant(
+  a: Pick<ComputerApp, 'id' | 'installRoot' | 'publisher'>,
+  b: Pick<ComputerApp, 'id' | 'installRoot' | 'publisher'>,
+): boolean {
+  return computerAppGrantKey(a) === computerAppGrantKey(b)
+}
+
+/**
+ * Whether a stored/session grant authorizes `candidate`:
+ * - Executable basename / bundle id must always match.
+ * - Legacy or macOS grants without `installRoot` or `publisher` match any candidate with that id.
+ * - Grants bound to `installRoot` and/or `publisher` require the candidate to match every bound
+ *   constraint so unrelated executables sharing a basename cannot reuse the grant.
+ */
+export function matchesComputerAppGrant(
+  grant: Pick<ComputerApp, 'id' | 'installRoot' | 'publisher'>,
+  candidate: Pick<ComputerApp, 'id' | 'installRoot' | 'publisher'>,
+): boolean {
+  if (!sameComputerAppId(grant.id, candidate.id)) return false
+  const grantRoot = grant.installRoot ? normalizeComputerAppRoot(grant.installRoot) : ''
+  const grantPublisher = grant.publisher ? normalizeComputerAppPublisher(grant.publisher) : ''
+  if (grantRoot) {
+    const candidateRoot = candidate.installRoot
+      ? normalizeComputerAppRoot(candidate.installRoot)
+      : ''
+    if (!candidateRoot || candidateRoot !== grantRoot) return false
+  }
+  if (grantPublisher) {
+    const candidatePublisher = candidate.publisher
+      ? normalizeComputerAppPublisher(candidate.publisher)
+      : ''
+    if (!candidatePublisher || candidatePublisher !== grantPublisher) return false
+  }
+  return true
+}
+
+/** Returns a sanitized, normalized copy of a valid `ComputerApp` for persistence. */
+export function normalizeComputerApp(app: ComputerApp): ComputerApp {
+  const id = normalizeComputerAppId(app.id)
+  const name = app.name.trim() || id
+  const installRoot = app.installRoot ? normalizeComputerAppRoot(app.installRoot) : ''
+  const publisher = app.publisher ? normalizeComputerAppPublisher(app.publisher) : ''
+  const path = app.path ? normalizeComputerAppPath(app.path) : ''
+  return {
+    id,
+    name,
+    ...(installRoot ? { installRoot } : {}),
+    ...(publisher ? { publisher } : {}),
+    ...(path ? { path } : {}),
+  }
+}
+
+/** Whether `value` has no unexpected keys outside the `ComputerApp` schema. */
+export function hasOnlyComputerAppKeys(value: object): boolean {
+  return Object.keys(value).every((key) => COMPUTER_APP_KEYS.has(key))
 }
 
 export function isComputerApp(value: unknown): value is ComputerApp {
-  if (typeof value !== 'object' || value === null) return false
-  const { id, name } = value as Record<string, unknown>
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const { id, name, installRoot, publisher, path } = value as Record<string, unknown>
   return (
     typeof id === 'string' &&
-    id.length > 0 &&
+    id.trim().length > 0 &&
     id.length <= 512 &&
     typeof name === 'string' &&
-    name.length <= 512
+    name.length <= 512 &&
+    (installRoot === undefined ||
+      (typeof installRoot === 'string' &&
+        installRoot.trim().length > 0 &&
+        installRoot.length <= 1024)) &&
+    (publisher === undefined ||
+      (typeof publisher === 'string' && publisher.trim().length > 0 && publisher.length <= 512)) &&
+    (path === undefined ||
+      (typeof path === 'string' && path.trim().length > 0 && path.length <= 4096))
   )
+}
+
+/**
+ * An older controller returns the whole list when removing one app, with just ids and names.
+ * Retain the bindings of the entries it kept. Removing an id still removes all its grants.
+ */
+export function retainAppBindings(current: ComputerApp[], edited: ComputerApp[]): ComputerApp[] {
+  const grants = new Map<string, ComputerApp[]>()
+  for (const app of current) {
+    const id = normalizeComputerAppId(app.id)
+    const entries = grants.get(id) ?? []
+    entries.push(app)
+    grants.set(id, entries)
+  }
+  const scoped = new Set(
+    edited
+      .filter((app) => app.installRoot || app.publisher)
+      .map((app) => normalizeComputerAppId(app.id)),
+  )
+  return edited.flatMap((app) => {
+    if (app.installRoot || app.publisher) return [app]
+    const id = normalizeComputerAppId(app.id)
+    const known = grants.get(id)
+    if (!known || known.some((grant) => !grant.installRoot && !grant.publisher)) return [app]
+    return scoped.has(id) ? [] : structuredClone(known)
+  })
 }
 
 /** What the user answered a session's first use of an app. */
@@ -81,6 +271,24 @@ export function isComputerAppDecision(value: unknown): value is ComputerAppDecis
 
 /** The answer to a first use of an app; `timeout` when the user did not answer. */
 export type ComputerAppAnswer = ComputerAppDecision | 'timeout'
+
+/** Runtime validator for the fields of a `computer_app` thread entry. */
+export function isComputerAppEntryFields(value: Record<string, unknown>): boolean {
+  return (
+    Number.isSafeInteger(value.requestId) &&
+    typeof value.appId === 'string' &&
+    typeof value.appName === 'string' &&
+    (value.appPath === undefined || typeof value.appPath === 'string') &&
+    (value.decision === null ||
+      value.decision === 'session' ||
+      value.decision === 'always' ||
+      value.decision === 'deny' ||
+      value.decision === 'timeout') &&
+    (value.workSessionId === undefined || typeof value.workSessionId === 'string') &&
+    (value.workSessionTitle === undefined || typeof value.workSessionTitle === 'string') &&
+    (value.after === null || typeof value.after === 'string')
+  )
+}
 
 /** How long a call waits for the user to answer a first use of an app. */
 export const COMPUTER_APP_WAIT_MS = 120_000
@@ -116,6 +324,8 @@ export interface ComputerUseSettings {
   allowRemoteAgentAutomation: boolean
   /** Apps the user allowed for every session. */
   allowedApps: ComputerApp[]
+  /** Apps the user blocked from computer use; checked after the built-in list and before allowedApps. */
+  blockedApps: ComputerApp[]
   /** A click or key of the user's in the app an agent uses takes it over, and the agent waits. */
   pauseOnUse: boolean
   /** The global shortcut that stops using the computer from anywhere, as an Electron accelerator. */
@@ -131,6 +341,7 @@ export const DEFAULT_COMPUTER_USE: ComputerUseSettings = {
   enabled: false,
   allowRemoteAgentAutomation: false,
   allowedApps: [],
+  blockedApps: [],
   pauseOnUse: true,
   stopShortcut: '',
 }
@@ -163,6 +374,50 @@ const OTHER_KEYS: Record<string, string> = { Control: 'Ctrl', Command: 'Super' }
 export function acceleratorKeys(accelerator: string, platform: string): string[] {
   const names = platform === 'darwin' ? MAC_KEYS : OTHER_KEYS
   return accelerator.split('+').map((part) => names[part] ?? part)
+}
+
+const KEY_CODES: Record<string, string> = {
+  '.': 'Period',
+  ',': 'Comma',
+  ';': 'Semicolon',
+  "'": 'Quote',
+  '/': 'Slash',
+  '\\': 'Backslash',
+  '[': 'BracketLeft',
+  ']': 'BracketRight',
+  '`': 'Backquote',
+  '=': 'Equal',
+  '-': 'Minus',
+  Up: 'ArrowUp',
+  Down: 'ArrowDown',
+  Left: 'ArrowLeft',
+  Right: 'ArrowRight',
+}
+const KEY_MODIFIERS: Record<string, RemoteDesktopModifier> = {
+  Control: 'ctrl',
+  Command: 'meta',
+  Super: 'meta',
+  Alt: 'alt',
+  Shift: 'shift',
+}
+
+/** Only pass through a complete, valid stop shortcut. */
+export function acceleratorKey(accelerator: string, platform: string) {
+  const normalized = accelerator.replace(
+    /^CommandOrControl\+/,
+    platform === 'darwin' ? 'Command+' : 'Control+',
+  )
+  if (!normalized || !isStopShortcut(normalized)) return null
+  const parts = normalized.split('+')
+  const key = parts.pop()!
+  const modifiers = parts.map((part) => KEY_MODIFIERS[part]!)
+  if (new Set(modifiers).size !== modifiers.length) return null
+  const code = /^[A-Z]$/.test(key)
+    ? 'Key' + key
+    : /^[0-9]$/.test(key)
+      ? 'Digit' + key
+      : (KEY_CODES[key] ?? key)
+  return { code, modifiers }
 }
 
 /** The stop shortcut as a label writes it, `⌃⌥⌘.` or `Ctrl+Alt+Shift+.`; empty is the default. */
@@ -292,6 +547,34 @@ export function isComputerPermissionKind(value: unknown): value is ComputerPermi
   return value === 'accessibility' || value === 'screen-recording'
 }
 
+/** IPC invoke channels for desktop Computer use. */
+export interface ComputerInvokes {
+  /** This computer as computer use sees it: the driver, and the permissions on macOS. */
+  'computer:status': { args: []; result: ComputerUseStatus }
+  /** Asks macOS for a permission computer use needs, or opens its pane in System Settings. */
+  'computer:request-permission': {
+    args: [kind: ComputerPermissionKind, both: boolean]
+    result: void
+  }
+  /** The icon of an app a session uses, as a data URL; null when the system has none. */
+  'computer:app-icon': { args: [path: string]; result: string | null }
+  /** Opens a native file dialog to pick an app on this computer and resolves its identity. */
+  'computer:pick-app': { args: []; result: ComputerApp | null }
+}
+
+/** Preload API surface for desktop Computer use (`window.kettu.computer`). */
+export interface ComputerPart {
+  /** Agents using the desktop apps of this computer. */
+  computer: {
+    status(): Promise<ComputerUseStatus>
+    requestPermission(kind: ComputerPermissionKind, both?: boolean): Promise<void>
+    /** The icon of the app at `path`, the bundle on macOS, as a data URL; null when none. */
+    appIcon(path: string): Promise<string | null>
+    /** Opens a native file picker for an app on this computer; null when cancelled. */
+    pickApp(): Promise<ComputerApp | null>
+  }
+}
+
 function isShare(value: unknown): value is number | null {
   return value === null || (typeof value === 'number' && value >= 0 && value <= 1)
 }
@@ -353,4 +636,20 @@ export function isComputerFrame(value: unknown): value is ComputerFrame {
     typeof visible === 'boolean' &&
     (title === null || isText(title))
   )
+}
+
+/** Reads stored Computer use app entries leniently: drops malformed rows and merges case-only duplicates. */
+export function readComputerApps(value: unknown, limit: number): ComputerApp[] {
+  if (!Array.isArray(value)) return []
+  const out: ComputerApp[] = []
+  const seen = new Set<string>()
+  for (const entry of value) {
+    if (!isComputerApp(entry)) continue
+    const id = normalizeComputerAppId(entry.id)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push({ id, name: entry.name.trim() || id })
+    if (out.length >= limit) break
+  }
+  return out
 }

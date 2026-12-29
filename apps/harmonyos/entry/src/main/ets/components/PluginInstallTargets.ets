@@ -62,7 +62,7 @@ export struct PluginInstallTargets {
       if (this.incompleteServers) {
         Text(marketControls(this.language).incompleteServers)
           .fontSize(scaledFont(13, this.textSizeIndex))
-          .fontColor(this.palette.att);
+          .fontColor(this.palette.warning);
       }
       Text(marketControls(this.language).installComputers)
         .fontSize(scaledFont(14, this.textSizeIndex))
@@ -78,7 +78,7 @@ export struct PluginInstallTargets {
               Text(target.installedVersion ? this.ms().installSheetPluginReplaces.replace('{version}', target.installedVersion)
                 : marketControls(this.language).replacePlugin)
                 .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontColor(this.palette.att);
+                .fontColor(this.palette.warning);
             }
             if (target.status.length > 0) {
               Text(this.statusText(target.status))

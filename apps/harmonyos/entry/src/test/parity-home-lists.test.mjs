@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { fixture, host, helper, project as codeProject } from './home-route-fixture.mjs';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textNodes, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { formatCount } from '../main/ets/state/CountWords.ts';
 import * as botModel from '../main/ets/yuyu/parity/YuyuBotChatsModel.ts';
-import { partsWords } from '../main/ets/yuyu/YuyuParityText.ts';
 import * as homeText from '../main/ets/yuyu/parity/YuyuHomeText.ts';
 import * as home from '../main/ets/yuyu/parity/YuyuHomeModel.ts';
 import * as project from '../main/ets/yuyu/parity/YuyuProjectListModel.ts';
 import * as words from '../main/ets/yuyu/parity/YuyuHomeListText.ts';
+import { workflowParts } from './workflow-parts.mjs';
 
 const scope = {
-  ...kit, ...words, scaledFont: (size, index) => index === 6 ? size * 1.32 : size,
-  agentMarkMedia: () => null, popMenuOptions: () => ({}),
-  ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
+  ...workflowParts({ scaledFont: (size, index) => index === 6 ? size * 1.32 : size }), ...words,
+  popMenuOptions: () => ({}), formatCount,
 };
 scope.PopEntry = load('components/PopMenu.ets', scope).PopEntry;
 const { LIGHT_PALETTE, DARK_PALETTE } = load('theme/Palette.ets', scope);
@@ -103,9 +104,8 @@ Object.assign(scope, project, home, homeText, {
     for (let i = 0; i < source.totalCount(); i++) draw(source.getData(i), i);
   },
 });
-for (const path of ['theme/ProjectStrings', 'theme/HomeNewSessionStrings', 'theme/BotV2Strings',
-  'theme/SessionStrings', 'theme/RequestStrings', 'components/RequestCopy',
-  'yuyu/parity/YuyuHomeCards', 'yuyu/parity/YuyuProjectListPage']) {
+for (const path of ['theme/RequestStrings', 'components/RequestCopy', 'components/WorkflowRecord',
+  'yuyu/parity/YuyuWaitCount', 'yuyu/parity/YuyuHomeCards', 'yuyu/parity/YuyuProjectListPage']) {
   Object.assign(scope, load(path + '.ets', scope));
 }
 const displays = [
@@ -119,6 +119,22 @@ const press = (page, label) => {
   assert.ok(action, label + ' was not found in ' + textOn(page));
   action.press();
 };
+
+test('the back button of a project counts the sessions that wait elsewhere in white on orange', () => {
+  const back = [];
+  const page = open(scope.YuyuProjectListPage, {
+    input: projectInput({ waitingElsewhere: 3 }), palette: LIGHT_PALETTE, nowMs: now, onBack: () => back.push('back'),
+  });
+  const { set } = textNodes(page).find(node => node.text === '3');
+  assert.deepEqual([set.fontColor[0], set.backgroundColor[0]], ['Color.White', LIGHT_PALETTE.attDot]);
+  const button = () => all(page, 'Stack').find(node => node.onClick);
+  assert.equal(button().accessibilityText[0], 'Back, 3 need you');
+  button().onClick[0]();
+  assert.deepEqual(back, ['back']);
+  page.input = projectInput();
+  assert.equal(button().accessibilityText[0], 'Back');
+  assert.ok(!textNodes(page).some(node => node.text === '0'));
+});
 
 test('project renders in both languages and large text, opens older groups in place and routes actions', () => {
   for (const display of displays) {
@@ -216,7 +232,7 @@ test('one batch contributes three running sessions or all its sessions to the da
   }
 });
 
-Object.assign(scope, botModel, { partsWords });
+Object.assign(scope, botModel);
 const { YuyuBotChatsPage } = load('yuyu/parity/YuyuBotChatsPage.ets', scope);
 const chat = (id, extra = {}) => ({
   id, kind: 'user', title: id, sessionId: id, createdAt: now, updatedAt: now, archived: false, ...extra,
@@ -360,6 +376,20 @@ test('menu actions use the current chat and cannot cross computers or tabs', () 
   assert.equal(seen.length, 5);
 });
 
+test('retry on a remote dispatch refreshes each failed computer and leaves a ready one alone', () => {
+  for (const failedListHosts of [['a'], ['b'], ['a', 'b']]) {
+    const route = fixture('BotChats', {
+      hosts: [host('a'), host('b')], bots: [helper('a')], hostProjectsByHost: { b: [codeProject] }, failedListHosts,
+    });
+    route.page.workHostId = 'b';
+    route.page.workPath = '/code';
+    const page = botPage({ ...route.render(), palette: LIGHT_PALETTE });
+    assert.equal(page.view.state, 'failed');
+    press(page, 'Retry');
+    assert.deepEqual(route.calls, failedListHosts.flatMap(id => [['retry', id], ['projects', id], ['bots', id]]));
+  }
+});
+
 test('a single batch drills into sessions without chat tabs', () => {
   const seen = [];
   const page = botPage({ input: chatInput({ workPath: '/work', workProject: 'Site' }),
@@ -369,6 +399,81 @@ test('a single batch drills into sessions without chat tabs', () => {
   press(page, 'Live');
   press(page, 'more');
   assert.deepEqual(seen, [['a', 'a/Live'], ['a', 'bot', '/work']]);
+});
+
+test('cross-computer dispatches can be selected alone or alongside local work and recheck the owner', async () => {
+  for (const mixed of [false, true]) {
+    const remote = { role: 'work', botId: 'bot', homeHostId: 'device-b' };
+    const route = fixture('BotChats', {
+      hosts: [host('a'), host('b')], bots: [helper('a'), helper('b')],
+      remoteAccessStatusByHost: { a: { devices: [{ id: 'device-b', twoWayHostId: 'b' }] } },
+      botSessions: [work('Remote', { bot: remote }), work('Running', {
+        phase: 'running', ...(mixed ? { id: 'b/Running', hostId: 'b' } : { bot: remote }),
+      })],
+    });
+    route.page.hostId = 'b';
+    route.store.markSessionUnread = (...args) => { route.calls.push(args); return true; };
+    const props = route.render();
+    const page = botPage({ ...props, palette: LIGHT_PALETTE, initialTab: 'sent' });
+    assert.equal(page.view.total, 2);
+    press(page, 'Select');
+    press(page, 'Remote');
+    assert.deepEqual(page.selected, ['a/Remote']);
+    press(page, 'Running');
+    const running = mixed ? 'b/Running' : 'a/Running';
+    assert.deepEqual(page.selected, ['a/Remote', running]);
+    const rows = page.chosen();
+    page.send(rows, 'unread');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(route.calls.splice(0).sort(), [['a/Remote', true], [running, true]]);
+    route.store.remoteAccessStatusByHost = {};
+    props.onSessionAction(rows, 'unread');
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(route.calls, []);
+  }
+});
+
+function dispatchPair(localVisibility, remoteVisibility) {
+  const input = chatInput({
+    missing: ['sessions.delete'],
+    home: snapshot([], [work('Local', { bot: { role: 'work', botId: 'bot', visibility: localVisibility } }),
+      work('Remote', { id: 'b/Remote', hostId: 'b',
+        bot: { role: 'work', botId: 'bot', homeHostId: 'a', visibility: remoteVisibility } })]),
+  });
+  input.home.readings[1].missing = ['sessions.archive'];
+  const [local, remote] = rowsOf(botView(input, 'sent'));
+  return { input, local, remote };
+}
+
+test('private or unspecified cross-computer work cannot be marked unread in a shared selection', () => {
+  for (const visibility of ['bot_private', undefined]) {
+    for (const other of [visibility, 'project']) {
+      const { input, local, remote } = dispatchPair(other, visibility);
+      assert.deepEqual(botModel.botSwipeActions(input, remote), []);
+      assert.ok(botModel.botSwipeActions(input, local).includes('archive'));
+      assert.equal(botModel.botSwipeActions(input, local).includes('unread'), other === 'project');
+      assert.deepEqual(botModel.commonActions(input, [local, remote]), []);
+    }
+  }
+});
+
+test('shared cross-computer swipes use the worker capabilities and exclude unreadable workers', () => {
+  const { input, local, remote } = dispatchPair('project', 'project');
+  const reading = input.home.readings[1];
+  const swipe = () => botModel.botSwipeActions(input, remote);
+  assert.ok(!swipe().includes('confirmDelete'));
+  assert.ok(!swipe().includes('archive'));
+  assert.ok(botModel.botSwipeActions(input, local).includes('archive'));
+  assert.deepEqual(botModel.commonActions(input, [local, remote]), ['unread']);
+  for (const change of [{ phase: 'reading' }, { phase: 'failed' }, { updateRequired: true }, { missing: ['sessions.list'] }]) {
+    input.home.readings[1] = { ...reading, ...change };
+    assert.deepEqual(swipe(), []);
+  }
+  input.home.readings[1] = reading;
+  input.home.hosts[1].connection = 'offline';
+  assert.deepEqual(swipe(), []);
+  input.home.hosts.pop();
+  assert.deepEqual(swipe(), []);
 });
 
 test('work on another computer keeps the Bot owner, work scope, permissions and archive separate', () => {
@@ -392,7 +497,10 @@ test('work on another computer keeps the Bot owner, work scope, permissions and 
   assert.deepEqual(rows.map(row => row.id), ['a/Remote', 'a/Another']);
   assert.deepEqual(botModel.botSwipeActions(input, rows[0]), []);
   input.workMissing = ['sessions.delete'];
-  const actions = botModel.botSwipeActions(input, rows[0]);
+  const running = botModel.botSwipeActions(input, rows[0]);
+  assert.ok(!running.includes('archive') && !running.includes('confirmDelete'));
+  const done = { ...rows[0], running: 0, session: { ...rows[0].session, phase: 'idle', status: 'ready' } };
+  const actions = botModel.botSwipeActions(input, done);
   assert.ok(actions.includes('archive') && !actions.includes('confirmDelete'));
   const page = botPage({ input, onOpenWorkArchive: (...args) => seen.push(args),
     onRetry: (...args) => seen.push(args), onOpenSession: (...args) => seen.push(args) });
@@ -421,18 +529,48 @@ test('workflow progress expands in the same card, and only steps with sessions c
       onOpenSession: (...args) => chosen.push(args), onOpenTask: (...args) => chosen.push(args),
     });
     const label = display.language === 'en' ? 'Step 2 of 3' : '第 2 步，共 3 步';
+    const unfold = () => controls(page).find(c => c.label.startsWith(' · 2/3 chevron-')).press();
     assert.equal(all(page, 'Canvas').length, 1);
+    assert.ok(all(page, 'Row').some(row => row.accessibilityText?.[0] === label));
     assert.doesNotMatch(textOn(page), /Review by hand/);
-    press(page, label);
+    unfold();
     assert.match(textOn(page), /Outline.*Publish.*(Round 2|第 2 轮).*Review by hand/);
     assert.equal(all(page, 'Circle').filter(c => c.width?.[0] === 14).length, 1);
     assert.equal(controls(page).some(c => c.label.includes('Review by hand')), false);
     press(page, 'Outline');
     press(page, display.language === 'en' ? 'Round 2' : '第 2 轮');
-    press(page, label);
+    unfold();
     assert.doesNotMatch(textOn(page), /Outline/);
     press(page, 'Export');
     assert.deepEqual(chosen, [['a', 'a/first'], ['a', 'a/second'], ['a', 'workflow']]);
+  }
+});
+
+test('a search in a project also finds workflows in its record', () => {
+  const task = (id, title, extra) => ({
+    id, hostId: 'a', projectName: 'Site', projectPath: '/work', title, status: 'cancelled', at: 1, agents: [],
+    steps: [{ id: 'one', name: 'Outline', rounds: 1, state: 'not_reached', startedAt: now - day, endedAt: now }],
+    from: { sessionId: 'Notes' }, createdAt: now - day, updatedAt: now, endedAt: now, ...extra,
+  });
+  const input = projectInput({ home: snapshot([session('Notes')], [],
+    { tasks: [task('export', 'Export', { branch: 'reports' }), task('rename', 'Rename')] }) });
+  for (const display of displays) {
+    const opened = [];
+    const page = open(scope.YuyuProjectListPage,
+      { ...display, nowMs: now, input, onOpenTask: (...args) => opened.push(args) });
+    const search = text => all(page, 'TextInput')[0].onChange[0](text);
+    // Without a search it is one row that opens the record.
+    assert.doesNotMatch(textOn(page), /Export|Rename/);
+    search('export');
+    assert.doesNotMatch(textOn(page), /Rename/);
+    press(page, 'Export');
+    search('REPORTS');
+    assert.match(textOn(page), /Export/);
+    search('notes');
+    assert.doesNotMatch(textOn(page), /Export|Rename/);
+    search('nothing like it');
+    assert.match(textOn(page), new RegExp(scope.sessionListWords(display.language).noResults));
+    assert.deepEqual(opened, [['a', 'export']]);
   }
 });
 
@@ -460,6 +598,26 @@ test('sub-sessions, subagents and swarm members keep their own targets after upd
   press(page, '1 subagent');
   press(page, 'Delegate');
   assert.deepEqual(chosen, [['a', 'a/Grandchild'], ['a/Leader', 'Analyst'], ['a', 'a/Delegate']]);
+});
+
+test('Home and the project count only roots while private work keeps its children on the Bot', () => {
+  for (const parentId of ['a/private', 'private']) {
+    const input = snapshot([session('other')], [work('private')], {
+      subSessions: [session('sub', { parentId }), session('nested', { parentId: 'sub' })],
+    });
+    const blocks = () => home.homeView(input).sections.flatMap(section => section.blocks)
+      .filter(block => block.kind === 'project');
+    const list = () => project.projectListView(projectInput({ home: input }), '', now);
+    assert.equal(blocks()[0].total, list().total);
+    assert.deepEqual(blocks()[0].lines.map(line => line.session.id), ['a/other']);
+    assert.deepEqual(rowsOf(list()).map(row => row.id), ['a/other']);
+    const sent = botView(chatInput({ home: input }), 'sent');
+    assert.deepEqual(home.homeNested(rowsOf(sent)[0]).map(child => child.sessionId), ['a/sub', 'a/nested']);
+
+    input.botSessions = [work('private', { hostId: 'b', id: 'b/private' })];
+    assert.equal(blocks()[0].total, 2);
+    assert.equal(list().total, 2);
+  }
 });
 
 test('Bot and dispatched session children open by full id without making private work into project roots', () => {
@@ -575,6 +733,40 @@ test('dispatched work uses the project name on the work computer for rows, headi
   assert.equal(textNodes(page).find(n => n.text === 'Website').set.fontWeight[0], 600);
 });
 
+test('the dispatch tail counts the same visible jobs as its destination, including work in a project', () => {
+  const input = chatInput({ home: snapshot([], [
+    work('listed'), work('private'), work('hidden'), work('old', { archivedAt: now }),
+    work('another', { hostId: 'b', id: 'b/another' }),
+  ], {
+    bots: [{ ...bot, chats: [chat('Primary', { kind: 'main' }), chat('Second')] }],
+    visibilityBySession: { 'a/listed': 'project', 'a/private': 'bot_private' }, dustHiddenSessionIds: ['a/hidden'],
+  }) });
+  const block = home.homeView(input.home).sections[0].blocks[0];
+  const choice = home.homeSelection(block, 'full', 5, 1);
+  assert.equal(choice.visible.length, 2);
+  const tail = home.homeStack(block, choice);
+  assert.equal(tail.kind, 'sent');
+  const sent = botView(input, tail.kind);
+  assert.deepEqual(rowsOf(sent).map(row => row.id).sort(), ['a/listed', 'a/private']);
+  assert.equal(tail.total, sent.total);
+});
+
+test('unresolved project work shows a missing owner without a local Bot badge', () => {
+  const input = snapshot([], [work('Job', { bot: { role: 'work', botId: 'bot', homeHostId: 'device-b' } })],
+    { visibilityBySession: { 'a/Job': 'project' } });
+  const { YuyuHomePage } = load('yuyu/parity/YuyuHomePage.ets', scope);
+  for (const display of displays) {
+    const page = open(YuyuHomePage, { ...display, input, nowMs: now });
+    const block = page.view.sections.flatMap(section => section.blocks).find(b => b.kind === 'project');
+    const view = project.projectListView(projectInput({ home: input }), '', now);
+    const list = open(scope.YuyuSessionList, { ...display, view, nowMs: now });
+    for (const data of [page.card(block, block.lines[0], 'job', []), list.data(rowsOf(view)[0])]) {
+      assert.equal(data.badge, undefined);
+      assert.match(data.accessibilityLabel, display.language === 'zh-CN' ? /归属还没读到/ : /Bot owner unavailable/);
+    }
+  }
+});
+
 test('two extra running jobs stay in the list while the heading, stack and project total remain at eight', () => {
   const input = full();
   input.home.sessions.push(session('Pinned', { pinnedAt: 1 }), session('Another pin', { pinnedAt: 2 }));
@@ -633,4 +825,30 @@ test('running cards show the current plan step and hide completed progress', () 
   assert.equal(list.data(row).detail, '6/6');
   plan.done = 6;
   assert.equal(list.data(row).detail, '');
+});
+
+test('project drill-down keeps both rows together and counts only the request', () => {
+  const task = {
+    id: 'export', hostId: 'a', title: 'Transfer', projectName: 'Site', projectPath: '/work', agents: [],
+    from: { sessionId: 'origin' }, steps: [], status: 'running', needsYou: true, updatedAt: now, createdAt: now,
+  };
+  const home = snapshot([session('origin'), session('other', { title: 'Transfer' })], [], { tasks: [task] });
+  const view = project.projectListView(projectInput({ home }), '', now);
+  const waiting = view.groups.find(group => group.kind === 'waiting');
+  assert.deepEqual(waiting.rows.map(row => row.key), ['a/origin', 'a/task/export']);
+  assert.equal(waiting.count, 1);
+  const filtered = project.projectListView(projectInput({ home }), 'Transfer', now);
+  assert.deepEqual(filtered.groups.flatMap(group => group.rows.map(row => row.key)), ['a/task/export', 'a/other']);
+});
+
+test('swipe colors keep pin and archive neutral while delete remains destructive', () => {
+  const view = project.projectListView(projectInput({ home: snapshot([session('Work')]) }), '', now);
+  for (const palette of [LIGHT_PALETTE, DARK_PALETTE]) {
+    for (const [action, color] of [['archive', palette.info], ['pin', palette.info], ['unpin', palette.info],
+      ['read', palette.control], ['confirmDelete', palette.danger]]) {
+      const list = open(scope.YuyuSessionList, { view, palette, nowMs: now, actions: () => [action] });
+      list.build = () => list.Swipe(rowsOf(view)[0], ['pin', 'unpin', 'read'].includes(action));
+      assert.equal(textNodes(list)[0].set.fontColor[0], color, action);
+    }
+  }
 });

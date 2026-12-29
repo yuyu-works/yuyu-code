@@ -84,15 +84,18 @@ internal fun CardBotChatsPage(
 ) {
     val language = LocalLanguageVersion.current
     val state by host.state.collectAsState()
-    val bot = state.bot(botId)
+    val paired = host.isPairedBotHomeHost && state.isPairedBotHomeHost
+    val bot = state.bot(botId)?.takeIf { paired }
     val online = state.effectiveLinkVisual() == HostLinkVisual.Online
     val scope = rememberCoroutineScope()
     val screenId = remember(host.id, botId) { UUID.randomUUID() }
-    DisposableEffect(host, botId) {
-        host.botAppear(screenId, botId, null)
-        onDispose { host.botDisappear(screenId) }
+    if (paired) {
+        DisposableEffect(host, botId) {
+            host.botAppear(screenId, botId, null)
+            onDispose { host.botDisappear(screenId) }
+        }
+        LaunchedEffect(host, botId, online) { if (online) host.refreshBot(botId) }
     }
-    LaunchedEffect(host, botId, online) { if (online) host.refreshBot(botId) }
     if (bot == null) {
         CardListPage {
             CardListHeader(YuyuStrings.t("Bot"), state.name, onBack) {}
@@ -147,6 +150,7 @@ private fun BotLists(
     onCreate: () -> Unit,
 ) {
     val host = owner.host
+    val showComputerPlace by app.state.collectSliceAsState { it.showsComputerPinPlace() }
     val state = owner.hostState
     val bot = owner.bot
     val online = state.effectiveLinkVisual() == HostLinkVisual.Online
@@ -161,7 +165,9 @@ private fun BotLists(
         if (batch == null) emptyList() else {
             val snapshots = buildBotHomeHostSnapshots(index.hostStates)
             batch.hostState.archivedSessions.filter { session ->
-                session.isBotWorkListedInProject(bot) && session.projectPath == batch.project?.path &&
+                val project = index.projects["${batch.host.id}/${session.projectPath}"]
+                    ?: session.projectOwner?.let { index.projects["${batch.host.id}/$it"] }
+                session.prepared == null && session.isBotWorkListedInProject(bot) && project?.id == batch.id &&
                     session.bot?.botId == bot.id && resolveBotHomeHost(batch.host.id, session.bot, snapshots) == host.id
             }
         }
@@ -326,7 +332,7 @@ private fun BotLists(
                     projectLabel = { row -> row.project?.displayName ?: YuyuStrings.t("No project") },
                 ) { row ->
                     CardSessionRow(
-                        app, row.node, questions.forNode(row.node), now, onNavigate, swipe, bot, showBotBadge = false,
+                        app, row.node, questions.forNode(row.node), now, onNavigate, swipe, showComputerPlace, bot, showBotBadge = false,
                         suffix = if (batch == null) row.project?.displayName ?: YuyuStrings.t("No project") else null,
                         chosen = if (selecting) row.key in selected else null,
                         onSelect = { toggle(row.key) },

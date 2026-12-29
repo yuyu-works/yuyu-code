@@ -4,10 +4,8 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import com.anzhiyu.yuyucode.android.system.CLIPBOARD_EXTRA_IS_SENSITIVE
 import com.anzhiyu.yuyucode.kit.model.RemoteDesktopPhoneClipboard
-
-/** The name `ClipDescription.EXTRA_IS_SENSITIVE` stands for, which password managers set on older versions too. */
-private const val EXTRA_IS_SENSITIVE = "android.content.extra.IS_SENSITIVE"
 
 internal class AndroidPhoneClipboard(context: Context) : RemoteDesktopPhoneClipboard {
     private val manager = context.getSystemService(ClipboardManager::class.java)
@@ -18,7 +16,7 @@ internal class AndroidPhoneClipboard(context: Context) : RemoteDesktopPhoneClipb
     override fun read(): RemoteDesktopPhoneClipboard.Held? {
         val clip = manager?.primaryClip ?: return null
         val text = (0 until clip.itemCount).firstNotNullOfOrNull { clip.getItemAt(it).text } ?: return null
-        val sensitive = clip.description.extras?.getBoolean(EXTRA_IS_SENSITIVE) == true
+        val sensitive = clip.description.extras?.getBoolean(CLIPBOARD_EXTRA_IS_SENSITIVE) == true
         return RemoteDesktopPhoneClipboard.Held(text.toString(), sensitive)
     }
 

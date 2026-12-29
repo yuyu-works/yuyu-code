@@ -1,5 +1,6 @@
 import YuyuKit
 import SwiftUI
+import UIKit
 
 // Every half sheet: a drawer that comes out of the screen's bottom edge, touching the left, right
 // and bottom edges and round only at the top. The system's own half sheet floats 8 points off the
@@ -25,6 +26,15 @@ extension EnvironmentValues {
   @Entry fileprivate var drawerStage = DrawerStageSize()
   /// The height a drawer can take at most, for a list in it that scrolls before the buttons leave.
   var drawerRoom: CGFloat { drawerStage.height }
+  @Entry var drawerHandleColor: Color?
+}
+
+private struct DrawerHandle: View {
+  @Environment(\.drawerHandleColor) private var color
+
+  var body: some View {
+    Capsule().fill(color ?? Palette.ink.opacity(0.22))
+  }
 }
 
 private struct DrawerStageSize: Equatable {
@@ -53,9 +63,12 @@ extension View {
   }
 
   /// How tall this drawer is and its ground, on the drawer's content. `pulledUp` follows and sets
-  /// whether it stands at its tall height.
-  func drawerHeight(_ height: DrawerHeight, pulledUp: Binding<Bool>? = nil, fill: Color = Palette.desk) -> some View {
-    modifier(DrawerBody(size: height, given: pulledUp, fill: fill))
+  /// whether it stands at its tall height; `dragLocked` pauses the sheet's pull gesture while a
+  /// row inside it is being dragged to reorder.
+  func drawerHeight(
+    _ height: DrawerHeight, pulledUp: Binding<Bool>? = nil, dragLocked: Bool = false, fill: Color = Palette.desk
+  ) -> some View {
+    modifier(DrawerBody(size: height, given: pulledUp, dragLocked: dragLocked, fill: fill))
   }
 }
 
@@ -197,6 +210,7 @@ private struct DrawerStage<C: View>: View {
 private struct DrawerBody: ViewModifier {
   let size: DrawerHeight
   let given: Binding<Bool>?
+  let dragLocked: Bool
   let fill: Color
   @Environment(\.putAway) private var putAway
   @Environment(\.drawerStage) private var stage
@@ -236,16 +250,28 @@ private struct DrawerBody: ViewModifier {
       .background(fill)
       .overlay(alignment: .top) {
         if !stage.card {
-          Capsule().fill(Palette.ink.opacity(0.22)).frame(width: 36, height: 5).padding(.top, 5)
+          DrawerHandle().frame(width: 36, height: 5).padding(.top, 5)
             .allowsHitTesting(false)
         }
       }
       .clipShape(shape)
       .overlay { shape.strokeBorder(Color.primary.opacity(scheme == .dark || stage.card ? 0.1 : 0), lineWidth: 0.5) }
       .shadow(color: .black.opacity(scheme == .dark ? 0 : stage.card ? 0.2 : 0.1), radius: 20, y: stage.card ? 8 : -4)
+      .background {
+        DrawerDragBridge(
+          disabled: stage.card || dragLocked,
+          hasMore: hasMore,
+          up: up,
+          onChanged: { pull = $0 },
+          onEnded: { throwTo in finishDrag(throwTo: throwTo) },
+          onCancelled: {
+            withAnimation(.spring(duration: 0.36, bounce: 0.1)) { pull = 0 }
+          }
+        )
+      }
       .offset(y: max(0, pull))
       .contentShape(shape)
-      .gesture(drag, including: stage.card ? .subviews : .all)
+      .onChange(of: dragLocked) { _, locked in if locked { pull = 0 } }
       .environment(\.drawerPulledUp, !hasMore || up)
   }
 
@@ -271,26 +297,301 @@ private struct DrawerBody: ViewModifier {
     }
   }
 
-  private var drag: some Gesture {
-    DragGesture(minimumDistance: 8, coordinateSpace: .global)
-      .onChanged { pull = $0.translation.height }
-      .onEnded { value in
-        let throwTo = value.predictedEndTranslation.height
-        if throwTo > 120, !(hasMore && up) {
-          putAway()
-          return
-        }
-        withAnimation(.spring(duration: 0.36, bounce: 0.1)) {
-          if hasMore {
-            if throwTo > 80 { setUp(false) } else if throwTo < -60 { setUp(true) }
-          }
-          pull = 0
-        }
+  private func finishDrag(throwTo: CGFloat) {
+    if throwTo > 120, !(hasMore && up) {
+      putAway()
+      return
+    }
+    withAnimation(.spring(duration: 0.36, bounce: 0.1)) {
+      if hasMore {
+        if throwTo > 80 { setUp(false) } else if throwTo < -60 { setUp(true) }
       }
+      pull = 0
+    }
   }
 
   private func setUp(_ next: Bool) {
     if let given { given.wrappedValue = next } else { own = next }
+  }
+}
+
+/// Coordinates a drawer's vertical pull-to-dismiss / expand gesture with nested `UIScrollView`s
+/// (`ScrollView` and `List`). When a vertical scroll view is at the top (or cannot scroll), pulling
+/// down moves the whole drawer instead of bouncing the inner content; dragging continuously down
+/// past the top of a scrolled list hands off cleanly into pulling the drawer.
+private struct DrawerDragBridge: UIViewRepresentable {
+  let disabled: Bool
+  let hasMore: Bool
+  let up: Bool
+  let onChanged: (CGFloat) -> Void
+  let onEnded: (CGFloat) -> Void
+  let onCancelled: () -> Void
+
+  func makeCoordinator() -> Coordinator { Coordinator() }
+
+  func makeUIView(context: Context) -> AnchorView {
+    let view = AnchorView()
+    view.backgroundColor = .clear
+    view.isUserInteractionEnabled = false
+    let coordinator = context.coordinator
+    view.onWindowChange = { [weak coordinator] anchor in
+      coordinator?.attach(anchor: anchor)
+    }
+    update(coordinator)
+    return view
+  }
+
+  func updateUIView(_ view: AnchorView, context: Context) {
+    update(context.coordinator)
+    context.coordinator.attach(anchor: view.window == nil ? nil : view)
+  }
+
+  static func dismantleUIView(_ view: AnchorView, coordinator: Coordinator) {
+    view.onWindowChange = nil
+    coordinator.detach()
+  }
+
+  private func update(_ coordinator: Coordinator) {
+    coordinator.disabled = disabled
+    coordinator.hasMore = hasMore
+    coordinator.up = up
+    coordinator.onChanged = onChanged
+    coordinator.onEnded = onEnded
+    coordinator.onCancelled = onCancelled
+    let shouldEnable = !disabled
+    if coordinator.pan.isEnabled != shouldEnable {
+      coordinator.pan.isEnabled = shouldEnable
+    }
+  }
+
+  final class AnchorView: UIView {
+    var onWindowChange: ((AnchorView?) -> Void)?
+
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      onWindowChange?(window == nil ? nil : self)
+    }
+  }
+
+  @MainActor
+  final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    var disabled = false
+    var hasMore = false
+    var up = false
+    var onChanged: (CGFloat) -> Void = { _ in }
+    var onEnded: (CGFloat) -> Void = { _ in }
+    var onCancelled: () -> Void = {}
+
+    lazy var pan: UIPanGestureRecognizer = {
+      let recognizer = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+      recognizer.delegate = self
+      recognizer.maximumNumberOfTouches = 1
+      return recognizer
+    }()
+
+    private weak var anchorView: UIView?
+    private weak var hostView: UIView?
+    private weak var trackedScrollView: UIScrollView?
+    private var ownsDrag = false
+    private var originY: CGFloat = 0
+
+    func attach(anchor: UIView?) {
+      anchorView = anchor
+      guard let anchor, anchor.window != nil, let target = Self.hostView(for: anchor) else {
+        detach()
+        return
+      }
+      if hostView !== target {
+        hostView?.removeGestureRecognizer(pan)
+        target.addGestureRecognizer(pan)
+        hostView = target
+      }
+      pan.isEnabled = !disabled
+    }
+
+    func detach() {
+      hostView?.removeGestureRecognizer(pan)
+      hostView = nil
+      anchorView = nil
+      trackedScrollView = nil
+      ownsDrag = false
+      originY = 0
+    }
+
+    // MARK: UIGestureRecognizerDelegate
+
+    func gestureRecognizer(_ recognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+      guard recognizer === pan, !disabled, let anchor = anchorView, let hostView, anchor.window != nil else {
+        return false
+      }
+      guard anchor.bounds.contains(touch.location(in: anchor)) else { return false }
+      guard !Self.hasInteractiveDragControl(from: touch.view, upTo: hostView) else { return false }
+      trackedScrollView = Self.enclosingVerticalScrollView(from: touch.view, upTo: hostView)
+      ownsDrag = false
+      originY = 0
+      return true
+    }
+
+    func gestureRecognizer(
+      _ recognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer
+    ) -> Bool {
+      guard recognizer === pan, !disabled, let anchor = anchorView, let hostView else { return false }
+      guard let scrollView = other.view as? UIScrollView, other === scrollView.panGestureRecognizer else {
+        return false
+      }
+      guard scrollView.isDescendant(of: hostView), !Self.isHorizontalOnly(scrollView) else { return false }
+      let drawerFrame = anchor.convert(anchor.bounds, to: hostView)
+      let scrollFrame = scrollView.convert(scrollView.bounds, to: hostView)
+      guard drawerFrame.intersects(scrollFrame) else { return false }
+      return !Self.canScrollVertically(scrollView) || Self.isAtTop(scrollView) || (hasMore && !up)
+    }
+
+    func gestureRecognizer(
+      _ recognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
+    ) -> Bool {
+      guard recognizer === pan, !disabled, let hostView else { return false }
+      guard let scrollView = other.view as? UIScrollView, other === scrollView.panGestureRecognizer else {
+        return false
+      }
+      guard scrollView.isDescendant(of: hostView), !Self.isHorizontalOnly(scrollView) else { return false }
+      return Self.canScrollVertically(scrollView) && !Self.isAtTop(scrollView) && !(hasMore && !up)
+    }
+
+    func gestureRecognizerShouldBegin(_ recognizer: UIGestureRecognizer) -> Bool {
+      guard recognizer === pan, !disabled, let hostView else { return false }
+      let velocity = pan.velocity(in: hostView)
+      guard abs(velocity.y) > abs(velocity.x) else { return false }
+
+      if trackedScrollView == nil, let hit = hostView.hitTest(pan.location(in: hostView), with: nil) {
+        trackedScrollView = Self.enclosingVerticalScrollView(from: hit, upTo: hostView)
+      }
+
+      guard let scrollView = trackedScrollView, Self.canScrollVertically(scrollView) else {
+        ownsDrag = true
+        originY = 0
+        return true
+      }
+
+      let atTop = Self.isAtTop(scrollView)
+      if hasMore && !up {
+        if velocity.y < 0 || atTop {
+          ownsDrag = true
+          originY = 0
+          return true
+        }
+        return false
+      }
+
+      if velocity.y < 0 {
+        return false
+      }
+
+      ownsDrag = atTop
+      originY = 0
+      return true
+    }
+
+    // MARK: Action
+
+    @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+      guard let hostView else { return }
+      let translationY = recognizer.translation(in: hostView).y
+      let velocityY = recognizer.velocity(in: hostView).y
+
+      switch recognizer.state {
+      case .began, .changed:
+        if !ownsDrag {
+          guard let scrollView = trackedScrollView, Self.isAtTop(scrollView), velocityY > 0 else { return }
+          ownsDrag = true
+          originY = translationY
+          Self.pinToTop(scrollView)
+          // Cancel the scroll view's pan once the drawer takes over so it neither bounces nor flashes its indicator.
+          scrollView.panGestureRecognizer.isEnabled = false
+          scrollView.panGestureRecognizer.isEnabled = true
+        }
+        if let scrollView = trackedScrollView {
+          Self.pinToTop(scrollView)
+        }
+        onChanged(translationY - originY)
+      case .ended:
+        if ownsDrag {
+          let dy = translationY - originY
+          onEnded(dy + velocityY * 0.22)
+        }
+        reset()
+      case .cancelled, .failed:
+        if ownsDrag { onCancelled() }
+        reset()
+      default:
+        break
+      }
+    }
+
+    private func reset() {
+      ownsDrag = false
+      trackedScrollView = nil
+      originY = 0
+    }
+
+    // MARK: Scroll view helpers
+
+    private static func hostView(for view: UIView) -> UIView? {
+      var responder: UIResponder? = view.next
+      while let current = responder {
+        if let controller = current as? UIViewController { return controller.view }
+        responder = current.next
+      }
+      return view.window
+    }
+
+    private static func hasInteractiveDragControl(from start: UIView?, upTo stop: UIView) -> Bool {
+      var current = start
+      while let view = current, view !== stop {
+        if view is UISlider || view is UIPickerView || view is UIDatePicker
+          || view is UISwitch || view is UISegmentedControl || view is UIPageControl
+        {
+          return true
+        }
+        current = view.superview
+      }
+      return false
+    }
+
+    private static func enclosingVerticalScrollView(from start: UIView?, upTo stop: UIView) -> UIScrollView? {
+      var current = start
+      while let view = current, view !== stop {
+        if let scrollView = view as? UIScrollView, !isHorizontalOnly(scrollView), canScrollVertically(scrollView) {
+          return scrollView
+        }
+        current = view.superview
+      }
+      return nil
+    }
+
+    private static func isHorizontalOnly(_ scrollView: UIScrollView) -> Bool {
+      let visibleWidth =
+        scrollView.bounds.width - scrollView.adjustedContentInset.left - scrollView.adjustedContentInset.right
+      let visibleHeight =
+        scrollView.bounds.height - scrollView.adjustedContentInset.top - scrollView.adjustedContentInset.bottom
+      return scrollView.contentSize.width > visibleWidth + 1 && scrollView.contentSize.height <= visibleHeight + 1
+    }
+
+    private static func canScrollVertically(_ scrollView: UIScrollView) -> Bool {
+      let visibleHeight =
+        scrollView.bounds.height - scrollView.adjustedContentInset.top - scrollView.adjustedContentInset.bottom
+      return scrollView.isScrollEnabled && scrollView.contentSize.height > visibleHeight + 1
+    }
+
+    private static func isAtTop(_ scrollView: UIScrollView) -> Bool {
+      scrollView.contentOffset.y <= -scrollView.adjustedContentInset.top + 1
+    }
+
+    private static func pinToTop(_ scrollView: UIScrollView) {
+      let topY = -scrollView.adjustedContentInset.top
+      if scrollView.contentOffset.y < topY {
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: topY), animated: false)
+      }
+    }
   }
 }
 

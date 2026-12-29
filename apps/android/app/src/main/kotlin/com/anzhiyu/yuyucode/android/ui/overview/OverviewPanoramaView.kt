@@ -7,9 +7,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -43,8 +45,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -60,6 +60,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.AppSection
 import com.anzhiyu.yuyucode.android.app.HostModel
@@ -77,12 +78,20 @@ import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.tabular
 import com.anzhiyu.yuyucode.android.ui.bots.BotAvatarView
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
+import com.anzhiyu.yuyucode.android.ui.common.ConcentricLimitRings
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.home.formatElapsedSince
 import com.anzhiyu.yuyucode.android.ui.home.formatShortAgo
+import com.anzhiyu.yuyucode.android.ui.usage.planPoolSubject
+import com.anzhiyu.yuyucode.android.ui.usage.planUsedUpText
+import com.anzhiyu.yuyucode.android.ui.workflow.WorkflowStopDialog
+import com.anzhiyu.yuyucode.android.ui.workflow.conversation
+import com.anzhiyu.yuyucode.android.ui.workflow.conversationRoute
+import com.anzhiyu.yuyucode.android.ui.workflow.rememberSource
+import com.anzhiyu.yuyucode.android.ui.workflow.session
 import com.anzhiyu.yuyucode.kit.client.artifacts
 import com.anzhiyu.yuyucode.kit.client.cancelRun
 import com.anzhiyu.yuyucode.kit.client.cancelTask
@@ -95,8 +104,8 @@ import com.anzhiyu.yuyucode.kit.model.BotTaskSections
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.HostPlanSnapshot
 import com.anzhiyu.yuyucode.kit.model.OverviewDecisionCounts
-import com.anzhiyu.yuyucode.kit.model.PlanLimitLevel
 import com.anzhiyu.yuyucode.kit.model.Routine
+import com.anzhiyu.yuyucode.kit.model.PlanPool
 import com.anzhiyu.yuyucode.kit.model.pickFullestPlanLimit
 import kotlin.math.roundToInt
 
@@ -109,6 +118,7 @@ import kotlin.math.roundToInt
  */
 @Composable
 internal fun OverviewPanoramaView(
+    app: AppModel,
     isWide: Boolean,
     scopedHosts: List<Pair<HostModel, HostUiState>>,
     effectiveHostFilter: String?,
@@ -136,6 +146,7 @@ internal fun OverviewPanoramaView(
     var recentArtifacts by remember { mutableStateOf<List<Pair<String, ArtifactSummary>>>(emptyList()) }
 
     val latestLiveJobs by rememberUpdatedState(liveJobs)
+    val latestNavigate by rememberUpdatedState(onNavigate)
     val latestScopedHosts by rememberUpdatedState(scopedHosts)
     val latestOnShowToast by rememberUpdatedState(onShowToast)
     val latestBusyJobId by rememberUpdatedState(busyJobId)
@@ -153,8 +164,10 @@ internal fun OverviewPanoramaView(
                         (it.taskId ?: it.targetId) == taskId
                 }?.host ?: latestScopedHosts.firstOrNull { it.first.id == hostId }?.first
                     ?: throw IllegalStateException(YuyuStrings.t("Failed to cancel"))
-                host.client.cancelTask(taskId)
+                val stopped = host.client.cancelTask(taskId)
                 host.scheduleRefresh()
+                stopped.from?.sessionId?.let { host.conversation(it) }
+                    ?.let { latestNavigate(app.conversationRoute(host, it)) }
             },
             onCancelled = { target ->
                 val label = target.title.ifBlank { YuyuStrings.t("Workflow") }
@@ -268,10 +281,10 @@ internal fun OverviewPanoramaView(
 
     // Upcoming routines (auto-hidden when none)
     val upcomingRoutines: List<Pair<HostModel, Routine>> = remember(scopedHosts, routinesByHost, nowMs) {
-        scopedHosts.flatMap { (host, _) ->
+        scopedHosts.flatMap { (host, st) ->
             routinesByHost[host.id].orEmpty()
                 .filter { rt ->
-                    val nextAt = rt.nextRunAt
+                    val nextAt = rt.nextRunAt?.let(st::phoneTime)
                     rt.enabled && rt.state is Routine.State.On &&
                         nextAt != null && nextAt > nowMs.toDouble()
                 }
@@ -332,31 +345,32 @@ internal fun OverviewPanoramaView(
                     )
                 }
 
+                // The plan card can have a line more than its neighbours; the cards of a row end together.
                 if (isWide) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        reviewTile(Modifier.weight(1f))
-                        liveTile(Modifier.weight(1f))
-                        loadTile(Modifier.weight(1f))
-                        quotaTile(Modifier.weight(1f))
+                        reviewTile(Modifier.weight(1f).fillMaxHeight())
+                        liveTile(Modifier.weight(1f).fillMaxHeight())
+                        loadTile(Modifier.weight(1f).fillMaxHeight())
+                        quotaTile(Modifier.weight(1f).fillMaxHeight())
                     }
                 } else {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            reviewTile(Modifier.weight(1f))
-                            liveTile(Modifier.weight(1f))
+                            reviewTile(Modifier.weight(1f).fillMaxHeight())
+                            liveTile(Modifier.weight(1f).fillMaxHeight())
                         }
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Max),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            loadTile(Modifier.weight(1f))
-                            quotaTile(Modifier.weight(1f))
+                            loadTile(Modifier.weight(1f).fillMaxHeight())
+                            quotaTile(Modifier.weight(1f).fillMaxHeight())
                         }
                     }
                 }
@@ -546,7 +560,26 @@ internal fun OverviewPanoramaView(
     }
 
     workflowCancelState.pending?.let { pending ->
-        PanoramaCancelWorkflowDialog(
+        val (host, lists) = scopedHosts.firstOrNull { it.first.id == pending.hostId } ?: (null to null)
+        val task = lists?.tasks?.firstOrNull { it.id == pending.taskId }
+        if (host != null && task != null) {
+            val origin = rememberSource(host, task, view = null, away = false).state.session
+            WorkflowStopDialog(
+                task, view = null,
+                onStop = {
+                    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                        workflowCancelCoordinator.confirm(latestCancelCandidates)
+                    }
+                },
+                onDismiss = { workflowCancelCoordinator.dismiss() },
+                back = origin?.let {
+                    {
+                        workflowCancelCoordinator.dismiss()
+                        onNavigate(app.conversationRoute(host, it))
+                    }
+                },
+            )
+        } else PanoramaCancelWorkflowDialog(
             pending = pending,
             onDismiss = { workflowCancelCoordinator.dismiss() },
             onConfirm = {
@@ -610,7 +643,7 @@ private fun PanoramaCancelWorkflowDialog(
         confirmButton = {
             TextButton(onClick = onConfirm) {
                 Text(
-                    text = YuyuStrings.t("Cancel task"),
+                    text = YuyuStrings.t("Stop workflow"),
                     color = colors.dangerStrong,
                 )
             }
@@ -919,15 +952,8 @@ private fun PulseQuotaCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val pct = fullest?.window?.percent?.coerceIn(0, 100)
-    val reached = fullest?.window?.reached == true
-    val ringColor = when {
-        fullest == null -> colors.ringTrack
-        reached || fullest.window.level == PlanLimitLevel.BAD || (pct ?: 0) >= 90 -> colors.limitBad
-        fullest.window.level == PlanLimitLevel.WARN || (pct ?: 0) >= 70 -> colors.limitWarn
-        else -> colors.limitOk
-    }
-    val trackColor = colors.ringTrack
+    val pools = fullest?.summary?.pools.orEmpty()
+    val lead = pools.firstOrNull()
 
     PulseCardSurface(onClick = onClick, modifier = modifier) {
         Row(
@@ -941,59 +967,67 @@ private fun PulseQuotaCard(
                 color = colors.ink3,
                 maxLines = 1,
             )
-            if (pct != null) {
-                Canvas(modifier = Modifier.size(16.dp)) {
-                    val stroke = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round)
-                    drawArc(
-                        color = trackColor,
-                        startAngle = 0f,
-                        sweepAngle = 360f,
-                        useCenter = false,
-                        style = stroke,
-                    )
-                    drawArc(
-                        color = ringColor,
-                        startAngle = -90f,
-                        sweepAngle = (pct / 100f) * 360f,
-                        useCenter = false,
-                        style = stroke,
-                    )
-                }
-            }
+            if (pools.size == 1) PlanPoolRing(pools.single())
         }
-        Row(
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            if (fullest != null && pct != null) {
+        when {
+            fullest == null || lead == null -> Text(
+                text = "—",
+                style = YuyuType.navTitle.copy(fontSize = 22.sp, fontWeight = FontWeight.SemiBold),
+                color = colors.ink3,
+            )
+            pools.size == 1 -> Row(
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
                 Text(
-                    text = "$pct%",
+                    text = "${lead.usedPercent}%",
                     style = YuyuType.navTitle.copy(fontSize = 22.sp, fontWeight = FontWeight.SemiBold).tabular,
-                    color = if (reached) colors.danger else colors.ink,
+                    color = if (lead.window.reached) colors.danger else colors.ink,
                 )
                 Text(
-                    text = fullest.label,
+                    text = planPoolSubject(fullest.label, lead),
                     style = YuyuType.tag,
                     color = colors.ink3,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(bottom = 2.dp),
                 )
-            } else {
-                Text(
-                    text = "—",
-                    style = YuyuType.navTitle.copy(fontSize = 22.sp, fontWeight = FontWeight.SemiBold),
-                    color = colors.ink3,
-                )
+            }
+            else -> Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                pools.forEach { pool ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        PlanPoolRing(pool)
+                        Text(
+                            text = pool.name.orEmpty(),
+                            style = YuyuType.tag,
+                            color = colors.ink2,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Text(
+                            text = "${pool.usedPercent}%",
+                            style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold).tabular,
+                            color = if (pool.window.reached) colors.danger else colors.ink,
+                            maxLines = 1,
+                        )
+                    }
+                }
             }
         }
+        val resetText = lead?.window?.limit?.resetsAt
+            ?.let { formatOverviewCountdown(it - nowMs.toDouble()) }
+            ?.takeIf { it.isNotEmpty() }
         val subText = when {
-            fullest == null -> YuyuStrings.t("No active plan windows")
-            reached -> YuyuStrings.t("Limit reached")
-            fullest.window.limit.resetsAt != null -> {
-                val cd = formatOverviewCountdown(fullest.window.limit.resetsAt!! - nowMs.toDouble())
-                if (cd.isNotEmpty()) YuyuStrings.tf("Resets in %@", cd) else YuyuStrings.t("View usage")
-            }
+            fullest == null || lead == null -> YuyuStrings.t("No active plan windows")
+            fullest.summary.usedUp -> YuyuStrings.t("Limit reached")
+            // The rows name the pools, so this line says whose they are.
+            pools.size > 1 -> fullest.label
+            lead.window.reached -> planUsedUpText(fullest)
+            resetText != null -> YuyuStrings.tf("Resets in %@", resetText)
             else -> YuyuStrings.t("View usage")
         }
         Text(
@@ -1004,6 +1038,14 @@ private fun PulseQuotaCard(
             overflow = TextOverflow.Ellipsis,
         )
     }
+}
+
+private val PlanPool.usedPercent: Int
+    get() = if (window.reached) 100 else window.percent.coerceIn(0, 100)
+
+@Composable
+private fun PlanPoolRing(pool: PlanPool) {
+    ConcentricLimitRings(ratios = listOf(pool.usedPercent / 100f), size = 16.dp, strokeWidth = 2.4.dp)
 }
 
 // ============================================================================
@@ -1176,7 +1218,7 @@ private fun PanoramaLiveJobRow(
     val colors = Palette.colors
     val dotColor = when (job.state) {
         OverviewLiveJobState.NeedsYou -> colors.attDot
-        OverviewLiveJobState.Running -> colors.ok
+        OverviewLiveJobState.Running -> colors.fox
         OverviewLiveJobState.Background, OverviewLiveJobState.Queued, OverviewLiveJobState.Paused -> colors.faint
     }
     val elapsed = if (job.startedAtMs > 0L) formatElapsedSince(job.startedAtMs.toDouble()) else ""
@@ -1274,14 +1316,14 @@ private fun PanoramaLiveJobRow(
             PanoramaLiveJobRowAction.CancelWorkflow -> {
                 val label = job.title.ifBlank { YuyuStrings.t("Workflow") }
                 YuyuButton(
-                    text = YuyuStrings.t("Cancel"),
+                    text = YuyuStrings.t("Stop workflow"),
                     style = YuyuButtonStyle.Danger,
                     compact = true,
                     enabled = !anyBusy || busy,
                     loading = busy,
                     onClick = onCancelWorkflow,
                     modifier = Modifier.semantics {
-                        contentDescription = YuyuStrings.tf("Cancel %@", label)
+                        contentDescription = YuyuStrings.t("Stop workflow") + " " + label
                     },
                 )
             }
@@ -1428,12 +1470,14 @@ private fun PanoramaDeliveriesSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 items(artifacts, key = { "${it.first}/${it.second.id}" }) { (hostId, art) ->
-                    val kindLabel = when (art.kind) {
-                        ArtifactKind.DOCUMENT -> YuyuStrings.t("Doc")
-                        ArtifactKind.SLIDES -> YuyuStrings.t("Slides")
-                        ArtifactKind.SHEET -> YuyuStrings.t("Sheet")
-                        ArtifactKind.CANVAS -> YuyuStrings.t("Canvas")
-                        ArtifactKind.WEB -> YuyuStrings.t("Web")
+                    val (kindIcon, kindLabel) = when (art.kind) {
+                        ArtifactKind.DOCUMENT -> YuyuIcon.Doc to YuyuStrings.t("Doc")
+                        ArtifactKind.SLIDES -> YuyuIcon.Slides to YuyuStrings.t("Slides")
+                        ArtifactKind.SHEET -> YuyuIcon.Table to YuyuStrings.t("Sheet")
+                        ArtifactKind.DIAGRAM -> YuyuIcon.Flowchart to YuyuStrings.t("Diagram")
+                        ArtifactKind.CANVAS -> YuyuIcon.Paint to YuyuStrings.t("Canvas")
+                        ArtifactKind.WEB -> YuyuIcon.Globe to YuyuStrings.t("Web")
+                        ArtifactKind.UNKNOWN -> YuyuIcon.Artifacts to YuyuStrings.t("Artifact")
                     }
                     Column(
                         modifier = Modifier
@@ -1449,7 +1493,7 @@ private fun PanoramaDeliveriesSection(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp),
                         ) {
-                            YuyuIconView(icon = YuyuIcon.File, size = 13.dp, tint = colors.ink2)
+                            YuyuIconView(icon = kindIcon, size = 13.dp, tint = colors.ink2)
                             Text(
                                 text = kindLabel,
                                 style = YuyuType.tag.copy(fontSize = 10.5.sp, fontWeight = FontWeight.Medium),
@@ -1614,7 +1658,7 @@ private fun PanoramaUpcomingRoutinesSection(
         ) {
             routines.forEachIndexed { idx, (host, routine) ->
                 if (idx > 0) HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
-                val nextAt = routine.nextRunAt
+                val nextAt = routine.nextRunAt?.let(host.state.value::phoneTime)
                 val cd = nextAt?.let { formatOverviewCountdown(it - nowMs.toDouble()) }?.takeIf { it.isNotEmpty() }
                 Row(
                     modifier = Modifier

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import * as kit from '@yuyu/kit';
-import { load, controls } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { all, load, controls, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as copy from '../main/ets/yuyu/YuyuSessionText.ts';
 import { personalAgentCopy } from '../main/ets/yuyu/YuyuPersonalAgentText.ts';
 import * as input from '../main/ets/state/ComposerInput.ts';
@@ -14,7 +14,7 @@ import * as drafts from '../main/ets/state/ComposerDrafts.ts';
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const strings = { language: 'en' };
-const parts = { ...kit, ...copy, ...input, scaledFont: n => n, ATTACHMENT_COUNT: 20,
+const parts = { ...kit, IOS_PARITY_UI: false, ...copy, ...input, scaledFont: n => n, ATTACHMENT_COUNT: 20,
   animateTo: (_, fn) => fn(), ...load('theme/SessionStrings.ets') };
 function pageWithMethods(path, names, deps = {}) {
   const source = readFileSync(new URL('../main/ets/pages/' + path + '.ets', import.meta.url), 'utf8');
@@ -69,7 +69,7 @@ test('hardware shortcuts open the attachment rows and use the same guarded file 
   store.pickFiles = async (...args) => { picks.push(args.slice(0, 3)); throw new Error('denied'); };
   const page = detail(store);
   const index = Object.assign(pageWithMethods('Index', ['triggerSessionAction', 'handleHardwareKeyEvent'], {
-    dispatchHardwareKeyShortcut: (action, handlers) => handlers[action](),
+    IOS_PARITY_UI: false, dispatchHardwareKeyShortcut: (action, handlers) => handlers[action](),
   }), { security: {}, store, sessionActionSeq: 0 });
   const press = action => {
     index.handleHardwareKeyEvent(action);
@@ -116,6 +116,29 @@ test('both slash popups fill the selected qualified invocation without sending',
     bar.commands = bar.commands.map(command => ({ ...command, inputHint: '<branch>' }));
     assert.ok(controls(bar).find(row => row.label.includes('/kit:run')).label.includes('<branch>'));
   }
+});
+
+test('the note on a draft gets a line of its own before the name of the project is gone', () => {
+  const { NewSessionComposer } = load('components/NewSessionComposer.ets', parts);
+  const ui = { px2vp: n => n, getMeasureUtils: () => ({ measureTextSize: ({ textContent }) => ({ width: textContent.length * 8 }) }) };
+  const bar = Object.assign(new NewSessionComposer.struct(), {
+    strings: { language: 'en' }, palette: {}, note: 'Not sent yet', host: { name: 'Laptop' }, project: { name: 'shop-backend' },
+    getUIContext: () => ui,
+  });
+  bar.build = bar.LocationPickerRow;
+  const words = width => {
+    all(bar, 'Row')[0].onSizeChange[0]({}, { width });
+    return textOn(bar);
+  };
+  assert.match(words(404), /shop-backend.*Not sent yet/);
+  assert.equal(bar.noteBelow(), false);
+  const narrow = words(284);
+  assert.match(narrow, /shop-backend/);
+  assert.doesNotMatch(narrow, /Not sent yet/);
+  assert.equal(bar.noteBelow(), true);
+  // A short name leaves room for both.
+  bar.project = { name: 'web' };
+  assert.match(words(320), /web.*Not sent yet/);
 });
 
 test('the commands card displays the argument hint separately from the invocation', () => {
@@ -396,7 +419,9 @@ test('ordinary new-session drafts restore per server and account, including pend
   const box = store.attachmentBox(first, 'h1');
   box.putBack([{ key: 'photo', record: attachment, name: attachment.name }]);
   assert.equal(store.newTiles[0].record, attachment);
-  const index = Object.assign(pageWithMethods('Index', ['syncHostAccount'], { accountSession }), {
+  const index = Object.assign(pageWithMethods('Index', ['syncHostAccount', 'syncShellOwner'], {
+    accountSession, IOS_PARITY_UI: false,
+  }), {
     store, navStack: [{ kind: 'create', initialPrompt: 'draft' }, { kind: 'settings' }],
     consumeSystemShare() {}, teamFlowAccountId: '',
   });
@@ -550,7 +575,7 @@ test('legacy drafts keep both texts on the same computer after the first upgrade
 });
 
 // Keep the actual navigation entry across destruction and recreation of the ArkUI page.
-function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder } = {}) {
+function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder, otherDraft } = {}) {
   const disk = new Map();
   const { store, calls, answers } = openApp(disk, {
     APPEARANCE_KEY_HOST_FILTER: 'hostFilter',
@@ -564,6 +589,11 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder 
   Object.assign(store, {
     workflowsLoadedByHost: { h1: true },
     workflows: ['x', 'y'].map(id => ({ hostId: 'h1', id, approval: 'approved', workflow: {}, problems: [], pins: {} })),
+    hostSettingsByHost: { h1: { general: {} }, h2: { general: {} } },
+    hostRichAgentsByHost: {
+      h1: [{ id: 'pi', account: { id: 'login' } }], h2: [{ id: 'pi', account: { id: 'other' } }],
+    },
+    hostAgentsByHost: { h1: [{ id: 'pi' }], h2: [{ id: 'pi' }] },
     availableAgents: async () => [{ id: 'pi' }], listProjects: async () => projects,
     refreshWorkflows() {}, refreshHostModelProviders() {}, refreshAgentOptions() {}, refreshPluginRefs() {},
     upsertTask() {}, upsertTaskView() {},
@@ -576,6 +606,10 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder 
     security: { locked: false },
     store, navStack: [], nextRouteId: () => 1, cancelWaitingCard() {}, trialRoutes: new Map(),
   });
+  if (otherDraft) {
+    store.hosts.push({ ...store.hosts[0], id: 'h2', name: 'Other' });
+    disk.set(store.newSessionDraftId, structuredClone(otherDraft));
+  }
   if (folder) index.navStack.push({ id: 0, kind: 'host_files', hostId: 'h1' });
   if (shortcut) index.routeExternalDeepLink({ kind: 'new_session', fromShortcut: true, hostId: 'h1' });
   else index.openNewSession('h1', project, workflow, prompt, shareId);
@@ -594,7 +628,7 @@ function newSessionRoute({ project, workflow, prompt, shareId, shortcut, folder 
       initialHostId: route.hostId ?? '', initialProjectPath: route.projectPath ?? '', initialNoProject: !!route.noProject,
       initialWorkflowId: route.workflowId ?? '',
       getUIContext: () => ({ getHostContext: () => ({}) }),
-      loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {}, defaultAgentIdFor: () => 'pi',
+      loadRoles() {}, prepare() {}, refreshGitSummary() {}, discardCurrentPrepared() {},
       hasNoModelSources: () => false, providerArgForStart: () => undefined,
       onCreated: leave, onCreatedTask: leave, onBack: leave,
     });
@@ -762,19 +796,420 @@ async function pendingUpload(page) {
   };
 }
 
-function offerPermissionModes(store) {
+async function listOptions(store, agentStartOptions) {
+  const client = store.clients.get('h1');
+  const call = client.call;
+  client.call = async request => {
+    assert.equal(request.method, 'agents.options');
+    return { agentStartOptions };
+  };
+  try {
+    assert.equal(await Object.getPrototypeOf(store).refreshAgentOptions.call(store, 'h1'), true);
+  } finally {
+    client.call = call;
+  }
+}
+
+async function offerPermissionModes(store) {
   const choices = ['read-only', 'agent-full-access'].map(value => ({ value, name: value }));
-  store.agentOptionsByHost.h1 = [{ agentId: 'codex', config: [
+  store.receiveUpdate('h1', { agents: [{ id: 'codex' }], richAgents: [{ id: 'codex', account: { id: 'login' } }] });
+  await listOptions(store, [{ agentId: 'codex', config: [
     { id: 'mode', category: 'mode', value: 'agent-full-access', choices },
-  ] }];
+  ] }]);
+}
+
+async function readOnlyDraft(accountId, attachments = []) {
+  const app = twoComputers();
+  const { store, disk, key, answers } = app;
+  await offerPermissionModes(store);
+  store.availableAgents = async () => store.hostAgentsByHost.h1;
+  disk.set(key, { text: 'Review', held: [], attachmentHost: 'h1', attachments,
+    options: { hostId: 'h1', agentId: 'codex', accountId, picks: { mode: 'read-only' } } });
+  answers['attachments.held'] = { heldAttachments: attachments.map(file => file.id) };
+  return app;
+}
+
+for (const [state, options] of [
+  ['pending', () => undefined],
+  ['empty', () => []],
+  ['missing choices', mode => [{ ...mode, choices: [] }]],
+  ['full access only', mode => [{ ...mode, choices: mode.choices.slice(1) }]],
+  ['different id', mode => [{ ...mode, id: 'other' }]],
+  ['different category', mode => [{ ...mode, category: 'other' }]],
+  ['ambiguous mode', mode => [mode, { ...mode, choices: mode.choices.slice(1) }]],
+]) {
+  test('restored read-only draft waits for matching permissions: ' + state, async () => {
+    const file = { id: 'note', name: 'note.txt', type: 'text/plain' };
+    const { store, show, disk, key, calls } = await readOnlyDraft('login', [file]);
+    const agent = store.agentOptionsByHost.h1[0];
+    const config = options(agent.config[0]);
+    if (config) store.receiveUpdate('h1', { agentOptionChanged: { ...agent, config } });
+    else store.agentOptionsByHost.h1 = [];
+    const page = await show();
+    delete page.prepare;
+    const writes = () => calls.filter(c => ['sessions.prepare', 'sessions.create', 'tasks.start'].includes(c.method));
+    await page.prepare();
+    await page.start();
+    assert.deepEqual(writes(), []);
+    assert.equal(page.canStartSession(), false);
+    store.flushDraft(key);
+    const saved = disk.get(key);
+    assert.equal(saved.text, 'Review');
+    assert.equal(saved.options.picks.mode, 'read-only');
+    assert.deepEqual(saved.attachments, [file]);
+
+    store.agentOptionsByHost.h1 = [agent];
+    assert.equal(page.canStartSession(), true);
+    await page.prepare();
+    await page.start();
+    assert.deepEqual(writes().map(c => [c.method, c.params.options?.mode]), [
+      ['sessions.prepare', 'read-only'], ['sessions.create', 'read-only'],
+    ]);
+    assert.deepEqual(writes()[1].params.prompt[1].ref.attachment, file);
+  });
+}
+
+for (const method of ['sessions.create', 'tasks.start']) {
+  test('a restored read-only draft rechecks prepared permissions before ' + method, async () => {
+    const { store, show, key, calls, answers } = await readOnlyDraft('login');
+    const page = await show();
+    if (method === 'tasks.start') assert.equal(page.chooseWorkflow('x'), true);
+    delete page.prepare;
+    answers['sessions.prepare'] = { preparedSessionId: 'held' };
+    await page.prepare();
+    assert.equal(page.preparedId, 'held');
+    const [mode] = store.agentOptionsByHost.h1[0].config;
+    store.preparedConfigsByKey['h1/held'] = [{ ...mode, choices: [] }];
+    await page.start();
+    assert.deepEqual(calls.map(c => c.method), ['sessions.prepare']);
+    assert.equal(store.draftText(key), 'Review');
+    store.preparedConfigsByKey['h1/held'] = [{ ...mode, value: 'read-only' }];
+    await page.start();
+    assert.deepEqual(calls.map(c => [c.method, c.params.options?.mode]), [
+      ['sessions.prepare', 'read-only'], [method, 'read-only'],
+    ]);
+  });
+}
+
+async function attachedReadOnlyDraft() {
+  const file = { id: 'note', name: 'note.txt', type: 'text/plain' };
+  const app = await readOnlyDraft('login', [file]);
+  const { store, disk, key, calls } = app;
+  const [offered] = store.agentOptionsByHost.h1[0].config;
+  const mode = { ...offered, value: 'read-only',
+    choices: [...offered.choices, { name: 'Write', value: 'workspace-write' }] };
+  const writes = () => calls.filter(c => ['sessions.prepare', 'sessions.create'].includes(c.method));
+  const retained = (page, accountId = 'login') => {
+    store.flushDraft(key);
+    const saved = disk.get(key);
+    assert.equal(saved.text, 'Review');
+    assert.deepEqual(saved.attachments, [file]);
+    assert.equal(saved.options.accountId, accountId);
+    assert.equal(saved.options.picks.mode, 'read-only');
+    assert.equal(page.prompt, 'Review');
+    assert.deepEqual(page.tiles().map(t => t.record), [file]);
+  };
+  return { ...app, file, mode, writes, retained };
+}
+
+for (const [state, config] of [
+  ['writable', mode => [{ ...mode, value: 'workspace-write' }]],
+  ['empty', () => []],
+  ['missing', () => undefined],
+  ['pending write access', mode => [{ ...mode, pending: { value: 'workspace-write', wait: 'restarting' } }]],
+]) {
+  test('a read-only draft waits for the actual prepared mode when ' + state, async () => {
+    const { store, show, answers, file, mode, writes, retained } = await attachedReadOnlyDraft();
+    const page = await show();
+    delete page.prepare;
+    answers['sessions.prepare'] = { preparedSessionId: 'held', preparedConfig: config(mode) };
+    await page.prepare();
+    store.receiveUpdate('h1', answers['sessions.prepare']);
+    assert.equal(page.effectiveConfig()[0].value, 'read-only');
+    await page.start();
+    assert.deepEqual(writes().map(c => c.method), ['sessions.prepare']);
+    assert.equal(page.canStartSession(), false);
+    retained(page);
+
+    store.receiveUpdate('h1', { preparedSessionId: 'held', preparedConfig: [mode] });
+    await page.start();
+    const sent = writes()[1].params;
+    assert.equal(sent.preparedId, 'held');
+    assert.equal(sent.options.mode, 'read-only');
+    assert.deepEqual(sent.prompt[1].ref.attachment, file);
+  });
+}
+
+test('a read-only draft keeps its restriction if the host refuses a mode update', async () => {
+  const { store, show, answers, calls, mode, writes, retained } = await attachedReadOnlyDraft();
+  const page = await show();
+  delete page.prepare;
+  answers['sessions.prepare'] = { preparedSessionId: 'held', preparedConfig: [mode] };
+  await page.prepare();
+  store.receiveUpdate('h1', { preparedSessionId: 'held', preparedConfig: [{ ...mode, value: 'workspace-write' }] });
+  const gate = Promise.withResolvers();
+  answers['sessions.setConfigOption'] = gate.promise;
+  await page.pick('mode', 'read-only');
+  assert.equal(calls.at(-1).method, 'sessions.setConfigOption');
+  gate.reject(new Error('denied'));
+  await tick();
+  assert.equal(page.picks.get('mode'), 'read-only');
+  await page.start();
+  assert.equal(page.canStartSession(), false);
+  assert.deepEqual(writes().map(c => c.method), ['sessions.prepare']);
+  retained(page);
+});
+
+for (const change of ['writable', 'empty', 'replaced']) {
+  test('a read-only draft rechecks the prepared session at dispatch: ' + change, async () => {
+    const { store, show, answers, mode, writes, retained } = await attachedReadOnlyDraft();
+    const page = await show();
+    delete page.prepare;
+    answers['sessions.prepare'] = { preparedSessionId: 'held', preparedConfig: [mode] };
+    await page.prepare();
+    store.receiveUpdate('h1', answers['sessions.prepare']);
+    const client = store.clients.get('h1');
+    const call = client.call.bind(client);
+    const checks = [];
+    client.call = async (request, timeout, current) => {
+      if (request.method === 'sessions.create') {
+        checks.push([request.params.preparedId, current()]);
+        if (change === 'replaced') {
+          store.receiveUpdate('h1', { preparedSessionId: 'other', preparedConfig: [mode] });
+          page.preparedId = 'other';
+        } else {
+          store.receiveUpdate('h1', { preparedSessionId: 'held',
+            preparedConfig: change === 'empty' ? [] : [{ ...mode, value: 'workspace-write' }] });
+        }
+        if (!current()) throw new Error('stale');
+      }
+      return call(request);
+    };
+    await page.start();
+    assert.deepEqual(checks, [['held', true]]);
+    assert.deepEqual(writes().map(c => c.method), ['sessions.prepare']);
+    retained(page);
+  });
+}
+
+for (const source of ['event', 'list', 'late list', 'event during refresh', 'empty config', 'write only']) {
+  test('reselecting the same agent isolates the previous login permissions: ' + source, async () => {
+    const { store, show, answers, calls, mode, writes, retained, file } = await attachedReadOnlyDraft();
+    const page = await show();
+    delete page.prepare;
+    delete page.discardCurrentPrepared;
+    delete store.refreshAgentOptions;
+    const options = { agentStartOptions: [{ agentId: 'codex', config: [mode] }] };
+    answers['agents.options'] = options;
+    if (source === 'event') {
+      store.receiveUpdate('h1', { agentOptionChanged: structuredClone(options.agentStartOptions[0]) });
+    }
+    if (source === 'list') await store.refreshAgentOptions('h1');
+    const first = source === 'late list' ? store.refreshAgentOptions('h1') : undefined;
+    store.receiveUpdate('h1', { richAgentChanged: { id: 'codex', account: { id: 'new' } } });
+    await first;
+    const next = Promise.withResolvers();
+    answers['agents.options'] = next.promise;
+    const previous = calls.length;
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.chooseAgent('codex'), true);
+    await tick();
+    if (['event during refresh', 'empty config', 'write only'].includes(source)) {
+      store.receiveUpdate('h1', { agentOptionChanged: { agentId: 'codex', config: [mode] } });
+    }
+    await page.start();
+    assert.deepEqual(writes(), []);
+    assert.deepEqual(calls.slice(previous).map(c => c.method), ['agents.options']);
+    retained(page, 'new');
+    assert.equal(page.canStartSession(), false);
+    const write = { ...mode, value: 'workspace-write', choices: mode.choices.slice(-1) };
+    const config = source === 'write only' ? [write] : [];
+    const listed = source === 'empty config' || source === 'write only' ? [{ agentId: 'codex', config }] : [];
+    next.resolve({ agentStartOptions: listed });
+    await tick();
+    await page.prepare();
+    await page.start();
+    assert.deepEqual(writes().map(c => c.method), []);
+    assert.equal(page.canStartSession(), false);
+    retained(page, 'new');
+    store.receiveUpdate('h1', { agentOptionChanged: structuredClone(options.agentStartOptions[0]) });
+    assert.equal(page.canStartSession(), false);
+
+    answers['agents.options'] = options;
+    await store.refreshAgentOptions('h1');
+    await page.prepare();
+    await page.start();
+    assert.deepEqual(writes().map(c => [c.method, c.params.options.mode]), [
+      ['sessions.prepare', 'read-only'], ['sessions.create', 'read-only'],
+    ]);
+    assert.deepEqual(writes()[1].params.prompt[1].ref.attachment, file);
+  });
+}
+
+for (const source of ['cached list', 'in-flight list', 'prepared session']) {
+  test('a read-only draft waits for a new list after signing back in: ' + source, async () => {
+    const { store, show, answers, mode, writes, retained, file } = await attachedReadOnlyDraft();
+    const page = await show();
+    delete page.prepare;
+    delete page.discardCurrentPrepared;
+    delete store.refreshAgentOptions;
+    const options = { agentStartOptions: [{ agentId: 'codex', config: [mode] }] };
+    answers['agents.options'] = options;
+    if (source === 'prepared session') {
+      answers['sessions.prepare'] = { preparedSessionId: 'held', preparedConfig: [mode] };
+      await page.prepare();
+      store.receiveUpdate('h1', answers['sessions.prepare']);
+      assert.equal(page.preparedId, 'held');
+      delete answers['sessions.prepare'];
+    }
+    const before = writes().length;
+    const status = { id: 'codex', account: { id: 'login' } };
+    const old = source === 'in-flight list' ? store.refreshAgentOptions('h1') : undefined;
+    if (old) store.receiveUpdate('h1', { richAgents: [] });
+    else store.receiveUpdate('h1', { richAgentChanged: { id: 'codex', signIn: 'required' } });
+    store.receiveUpdate('h1', { richAgents: [status] });
+    await old;
+
+    const pending = Promise.withResolvers();
+    answers['agents.options'] = pending.promise;
+    const refresh = store.refreshAgentOptions('h1');
+    if (source !== 'prepared session') await page.prepare();
+    await page.start();
+    assert.deepEqual(writes().slice(before).map(c => c.method), []);
+    assert.equal(page.canStartSession(), false);
+    retained(page);
+
+    pending.resolve(structuredClone(options));
+    await refresh;
+    store.receiveUpdate('h1', { richAgentChanged: { ...status, state: 'ready' } });
+    await page.prepare();
+    await page.start();
+    assert.deepEqual(writes().slice(before).map(c => [c.method, c.params.options.mode]), [
+      ['sessions.prepare', 'read-only'], ['sessions.create', 'read-only'],
+    ]);
+    assert.deepEqual(writes().at(-1).params.prompt[1].ref.attachment, file);
+  });
+}
+
+test('signing back in cannot adopt a queued read-only send even after a fresh list', async () => {
+  const { store, show, mode, writes, retained } = await attachedReadOnlyDraft();
+  const page = await show();
+  const client = store.clients.get('h1');
+  const call = client.call;
+  const checks = [];
+  client.call = async (request, timeout, current) => {
+    if (request.method === 'sessions.create') {
+      checks.push(current());
+      store.receiveUpdate('h1', { richAgentChanged: { id: 'codex', signIn: 'required' } });
+      store.receiveUpdate('h1', { richAgentChanged: { id: 'codex', account: { id: 'login' } } });
+      await listOptions(store, [{ agentId: 'codex', config: [mode] }]);
+      checks.push(current());
+      if (!current()) throw new Error('stale');
+    }
+    return call(request);
+  };
+  await page.start();
+  assert.deepEqual(checks, [true, false]);
+  assert.deepEqual(writes(), []);
+  retained(page);
+});
+
+test('a restored read-only draft rechecks permissions at write time after login replacement', async () => {
+  const { store, show, key, calls } = await readOnlyDraft('old');
+  const options = store.agentOptionsByHost.h1;
+  store.agentOptionsByHost.h1 = [];
+  const page = await show();
+  delete page.prepare;
+  assert.equal(page.chooseAgent('codex'), true);
+  await tick();
+  await page.start();
+  assert.deepEqual(calls, []);
+
+  const client = store.clients.get('h1');
+  const call = client.call.bind(client);
+  const checks = [];
+  client.call = async (request, timeout, current) => {
+    const before = current();
+    store.agentOptionsByHost.h1 = [];
+    checks.push([request.method, before, current()]);
+    throw new Error('stale');
+  };
+  store.agentOptionsByHost.h1 = options;
+  await page.prepare();
+  store.agentOptionsByHost.h1 = options;
+  await page.start();
+  assert.deepEqual(checks, [['sessions.prepare', true, false], ['sessions.create', true, false]]);
+  assert.equal(store.draftText(key), 'Review');
+  client.call = call;
+  store.agentOptionsByHost.h1 = options;
+  await page.start();
+  assert.deepEqual(calls.map(c => [c.method, c.params.options]), [['sessions.create', { mode: 'read-only' }]]);
+});
+
+test('a restored read-only draft keeps its restriction across account and model changes', async () => {
+  const { store, show, disk, key, calls } = await readOnlyDraft('old');
+  const other = 'codex~second';
+  store.hostAgentsByHost.h1.push({ id: other });
+  store.receiveUpdate('h1', { richAgentChanged: { id: other, account: { id: 'second' } } });
+  const [mode] = store.agentOptionsByHost.h1[0].config;
+  const model = { id: 'model', category: 'model', value: 'one', choices: [{ value: 'one' }, { value: 'two' }] };
+  await listOptions(store, [store.agentOptionsByHost.h1[0], { agentId: other, config: [model] }]);
+  disk.get(key).options.picks.model = 'old';
+  const page = await show();
+  delete page.prepare;
+  assert.equal(page.accountUnavailable(), true);
+  assert.equal(page.chooseAgent(other), true);
+  await tick();
+  await page.pick('model', 'two');
+  page.keepOptions();
+  await page.start();
+  assert.deepEqual(calls.filter(c => c.method.startsWith('sessions.')), []);
+  store.flushDraft(key);
+  assert.deepEqual(disk.get(key).options.picks, { mode: 'read-only', model: 'two' });
+  assert.equal(disk.get(key).options.accountId, 'second');
+  await listOptions(store, [store.agentOptionsByHost.h1[0], { agentId: other, config: [mode, model] }]);
+  await page.prepare();
+  await page.start();
+  assert.deepEqual(calls.filter(c => c.method.startsWith('sessions.')).map(c =>
+    [c.method, c.params.agentId, c.params.options]), [
+    ['sessions.prepare', other, { mode: 'read-only', model: 'two' }],
+    ['sessions.create', other, { mode: 'read-only', model: 'two' }],
+  ]);
+});
+
+for (const accountId of ['replaced', undefined]) {
+  test('reselecting a ' + (accountId ? 'replaced' : 'missing') + ' login keeps an attached draft read-only', async () => {
+    const file = { id: 'note', name: 'note.txt', type: 'text/plain' };
+    const { store, show, disk, key, calls } = await readOnlyDraft(accountId, [file]);
+    const page = await show();
+    delete page.prepare; // Exercise preparation as well as creation after the new choice.
+    assert.equal(attachmentsReady(page.tiles()), true);
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.effectiveConfig()[0].value, 'read-only');
+    await page.start();
+    assert.equal(calls.some(c => c.method === 'sessions.create'), false);
+
+    assert.equal(page.chooseAgent('codex'), true);
+    await tick();
+    store.flushDraft(key);
+    const saved = disk.get(key).options;
+    const shown = page.effectiveConfig()[0].value;
+    await page.start();
+    const prepared = calls.find(c => c.method === 'sessions.prepare').params;
+    const sent = calls.find(c => c.method === 'sessions.create').params;
+    assert.equal(saved.accountId, 'login');
+    assert.deepEqual(sent.prompt[1].ref.attachment, file);
+    assert.deepEqual([saved.picks.mode, shown, prepared.options?.mode, sent.options.mode],
+      ['read-only', 'read-only', 'read-only', 'read-only']);
+  });
 }
 
 test('switching back after upload shows and sends the latest project and permission', async () => {
   const { store, show, disk, key, calls } = twoComputers();
-  offerPermissionModes(store);
+  await offerPermissionModes(store);
   store.availableAgents = async () => [{ id: 'codex' }];
   disk.set(key, { text: 'Review this', held: [], attachmentHost: 'h1',
-    options: { hostId: 'h1', projectPath: '/a', agentId: 'codex', picks: { mode: 'agent-full-access' } } });
+    options: { hostId: 'h1', projectPath: '/a', agentId: 'codex', accountId: 'login', picks: { mode: 'agent-full-access' } } });
   const page = await show();
   const shown = () => [page.project()?.path, page.effectiveConfig()[0].value];
   assert.deepEqual(shown(), ['/a', 'agent-full-access']);
@@ -813,7 +1248,7 @@ for (const loading of [false, true]) {
     other.onBack();
     other.aboutToDisappear();
 
-    offerPermissionModes(store);
+    await offerPermissionModes(store);
     const agents = Promise.withResolvers();
     store.availableAgents = () => agents.promise;
     if (loading) projects.reverse();
@@ -859,10 +1294,10 @@ for (const existing of [false, true]) {
     (existing ? 'over the old project' : 'over the default project'), async () => {
     const { store, show, openFromHome, projects, calls, disk, key } = twoComputers();
     projects.reverse();
-    offerPermissionModes(store);
+    await offerPermissionModes(store);
     if (existing) {
       disk.set(key, { text: 'Review this', held: [], attachmentHost: 'h1',
-        options: { hostId: 'h1', projectPath: '/b', agentId: 'codex', picks: { mode: 'read-only' } } });
+        options: { hostId: 'h1', projectPath: '/b', agentId: 'codex', accountId: 'login', picks: { mode: 'read-only' } } });
     }
     const agents = Promise.withResolvers();
     store.availableAgents = () => agents.promise;
@@ -871,6 +1306,7 @@ for (const existing of [false, true]) {
     const finish = await pendingUpload(first);
     first.onBack();
     first.aboutToDisappear();
+    if (existing) assert.equal(disk.get(key).options.accountId, 'login');
     agents.resolve([{ id: 'codex' }]);
     const back = await openFromHome('h2');
     assert.equal(back.hostId, 'h1');
@@ -923,6 +1359,54 @@ test('new drafts rebind an empty box after removing its last file', async () => 
   page.aboutToDisappear();
 });
 
+for (const retry of ['autosave', 'send', 'reopen']) {
+  test('unread draft: same computer keeps the original login and permission on ' + retry, async () => {
+    const { store, show, disk, key, calls, answers } = twoComputers();
+    await offerPermissionModes(store);
+    store.availableAgents = async () => store.hostAgentsByHost.h1;
+    const file = { id: 'note', name: 'note.txt', type: 'text/plain' };
+    const saved = { text: 'original', held: [], attachmentHost: 'h1', attachments: retry === 'send' ? [file] : [],
+      options: { hostId: 'h1', projectPath: '/a', agentId: 'codex', accountId: 'old', picks: { mode: 'read-only' } } };
+    disk.set(key, saved);
+    answers['attachments.held'] = { heldAttachments: [file.id] };
+    const read = store.draftStorage.read.bind(store.draftStorage);
+    store.draftStorage.read = () => { throw new Error('unavailable'); };
+    let page = await show();
+    if (retry !== 'send') assert.equal(page.chooseAgent('codex'), true);
+    page.editPrompt('today');
+    assert.equal(page.effectiveConfig()[0].value, 'agent-full-access');
+    if (retry === 'reopen') page.aboutToDisappear();
+    store.flushDraft(key);
+    assert.deepEqual(disk.get(key), saved);
+    store.draftStorage.read = read;
+    if (retry === 'reopen') page = await show();
+    else if (retry === 'send') await page.start();
+    else store.flushDraft(key);
+    await tick();
+    assert.equal(page.prompt, 'today\n\noriginal');
+    assert.equal(attachmentsReady(page.tiles()), true);
+    assert.deepEqual(page.tiles().map(tile => tile.record), saved.attachments);
+    assert.equal(page.accountUnavailable(), true);
+    assert.equal(page.effectiveConfig()[0].value, 'read-only');
+    page.keepOptions();
+    store.flushDraft(key);
+    assert.equal(disk.get(key).options.accountId, 'old');
+    assert.equal(disk.get(key).options.picks.mode, 'read-only');
+    delete page.prepare;
+    await page.prepare();
+    await page.start();
+    assert.equal(calls.some(c => ['sessions.prepare', 'sessions.create', 'tasks.start'].includes(c.method)), false);
+    assert.equal(page.chooseAgent('codex'), true);
+    await tick();
+    store.flushDraft(key);
+    assert.equal(disk.get(key).options.accountId, 'login');
+    await page.start();
+    for (const method of ['sessions.prepare', 'sessions.create']) {
+      assert.deepEqual(calls.filter(c => c.method === method).map(c => c.params.options?.mode), ['read-only']);
+    }
+  });
+}
+
 for (const switchWhileUnread of [false, true]) {
   test('unread drafts keep edits on each computer' + (switchWhileUnread ? ' across switches' : ''), async () => {
     const { store, show, disk, key } = twoComputers();
@@ -963,6 +1447,8 @@ for (const method of ['sessions.create', 'tasks.start']) {
     const sending = first.start();
     assert.equal(calls.at(-1)?.method, method);
     const second = await openSecond(first);
+    assert.equal(second.hostId, 'h2');
+    assert.equal(second.prompt, '');
     second.editPrompt('hello');
     reply.resolve(result);
     await sending;
@@ -1064,6 +1550,75 @@ for (const attach of [true, false]) {
     back.aboutToDisappear();
   });
 }
+
+test('an ordinary route checks the saved workspace on disk before sending', async () => {
+  for (const login of ['login', 'replaced']) {
+    const otherDraft = { text: 'Keep this', held: [], options: { hostId: 'h1', agentId: 'pi', accountId: login } };
+    const { show, store, calls } = newSessionRoute({ project: '/a', otherDraft });
+    const page = await show();
+    assert.equal(page.prompt, otherDraft.text);
+    assert.equal(page.accountUnavailable(), login !== 'login');
+    await page.start();
+    assert.equal(calls.filter(c => c.method === 'sessions.create').length, login === 'login' ? 1 : 0);
+    if (login !== 'login') {
+      assert.equal(store.newSessionText(), otherDraft.text);
+      assert.equal(store.draftOptions(store.newSessionDraftId).accountId, login);
+    }
+  }
+});
+
+test('a restored file waits for account reselection on its own computer', async () => {
+  const file = { id: 'note', name: 'note.txt', type: 'text/plain' };
+  const otherDraft = {
+    text: 'Other text', held: [], attachmentHost: 'h2',
+    options: { hostId: 'h2', agentId: 'pi', accountId: 'other' },
+    otherDrafts: [{ text: 'Review', held: [], attachmentHost: 'h1', attachments: [file],
+      options: { hostId: 'h1', agentId: 'pi', accountId: 'replaced' } }],
+  };
+  const { show, store, calls, answers } = newSessionRoute({ project: '/a', otherDraft });
+  answers['attachments.held'] = { heldAttachments: [file.id] };
+  const page = await show();
+  assert.equal(page.hostId, 'h1');
+  assert.equal(page.prompt, 'Review');
+  assert.deepEqual(page.tiles().map(tile => tile.record), [file]);
+  assert.equal(attachmentsReady(page.tiles()), true);
+  await page.start();
+  assert.equal(page.accountUnavailable(), true);
+  assert.equal(store.draftOptions(store.newSessionDraftId).accountId, 'replaced');
+  assert.equal(calls.some(c => c.method === 'sessions.create'), false);
+  page.chooseAgent('pi');
+  assert.equal(store.draftOptions(store.newSessionDraftId).accountId, 'login');
+  await page.start();
+  const sent = calls.filter(c => c.method === 'sessions.create');
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].params.prompt[1].ref.attachment, file);
+  assert.doesNotMatch(JSON.stringify(sent), /Other text/);
+});
+
+test('opening a project on another computer isolates the previous account-bound text draft', async () => {
+  const otherDraft = { text: 'Private draft', held: [], options: { hostId: 'h2', agentId: 'removed', accountId: 'old' } };
+  const { show, store, calls, disk, openFromHome } = newSessionRoute({ project: '/a', otherDraft });
+  const page = await show();
+  assert.equal(page.hostId, 'h1');
+  assert.equal(page.project()?.path, '/a');
+  assert.equal(page.prompt, '');
+  await page.start();
+  assert.equal(calls.length, 0);
+  page.editPrompt('New text');
+  const next = await show(page);
+  assert.equal(next.prompt, 'New text');
+  await next.start();
+  assert.equal(calls.filter(c => c.method === 'sessions.create').length, 1);
+  assert.doesNotMatch(JSON.stringify(calls), /Private draft/);
+  assert.deepEqual(disk.get(store.newSessionDraftId).otherDrafts, [{ ...otherDraft, attachmentHost: 'h2', refs: [] }]);
+  const original = await openFromHome('h2');
+  assert.equal(original.hostId, 'h2');
+  assert.equal(store.newSessionText(), otherDraft.text);
+  assert.equal(original.accountUnavailable(), true);
+  await original.start();
+  assert.equal(calls.filter(c => c.method === 'sessions.create').length, 1);
+  original.aboutToDisappear();
+});
 
 test('new session route sends to the chosen project after a pane rebuild', async () => {
   const { show, calls } = newSessionRoute({ project: '/a' });
@@ -1528,7 +2083,7 @@ test('a folder session keeps its project and the computer browser on a split scr
   assert.equal(page.prompt, '');
   const folder = { id: 0, kind: 'host_files', hostId: 'h1' };
   const index = Object.assign(pageWithMethods('Index', [
-    'sessionCreated', 'openSessionInStack', 'pushRoute', 'topRoute', 'popRoute',
+    'sessionCreated', 'openSessionInStack', 'useShellTabs', 'pushRoute', 'topRoute', 'popRoute', 'replaceRoutes',
   ]), {
     navStack: [folder, route], store: { openSession() {}, closeSession() {} },
     isSplitLayout: () => true, nextRouteId: () => 2, showBesideList() { this.navStack = []; },

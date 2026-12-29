@@ -68,6 +68,7 @@ import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.LinkConfirmationDialog
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
@@ -77,7 +78,6 @@ import com.anzhiyu.yuyucode.kit.client.communityInstalled
 import com.anzhiyu.yuyucode.kit.client.disconnectServer
 import com.anzhiyu.yuyucode.kit.client.editMarketServers
 import com.anzhiyu.yuyucode.kit.client.marketCatalog
-import com.anzhiyu.yuyucode.kit.client.marketConnect
 import com.anzhiyu.yuyucode.kit.client.marketConnections
 import com.anzhiyu.yuyucode.kit.client.marketHeldKeys
 import com.anzhiyu.yuyucode.kit.client.marketKeys
@@ -88,14 +88,10 @@ import com.anzhiyu.yuyucode.kit.client.mcpInsight
 import com.anzhiyu.yuyucode.kit.client.mcpInstances
 import com.anzhiyu.yuyucode.kit.client.mcpLogs
 import com.anzhiyu.yuyucode.kit.client.mcpTerminal
-import com.anzhiyu.yuyucode.kit.client.mcpTerminalOff
-import com.anzhiyu.yuyucode.kit.client.mcpTerminalOn
-import com.anzhiyu.yuyucode.kit.client.mcpTerminalPlan
 import com.anzhiyu.yuyucode.kit.client.mcpToolChanges
 import com.anzhiyu.yuyucode.kit.client.mcpToolDiff
 import com.anzhiyu.yuyucode.kit.client.stopMcp
 import com.anzhiyu.yuyucode.kit.model.CommunityIds
-import com.anzhiyu.yuyucode.kit.model.ConnectStart
 import com.anzhiyu.yuyucode.kit.model.MarketAgents
 import com.anzhiyu.yuyucode.kit.model.MarketConnection
 import com.anzhiyu.yuyucode.kit.model.MarketConnectionChange
@@ -172,7 +168,7 @@ fun McpServerDetailScreen(
     var terminalAction by remember { mutableStateOf<TerminalSheetAction?>(null) }
     var confirmRemove by remember { mutableStateOf(false) }
     var confirmUrl by remember { mutableStateOf<String?>(null) }
-    var reconnectStage by remember { mutableStateOf<McpInstallFlowStage?>(null) }
+    var reconnectStage by remember(host, hostUi.marketRoutes, serverId) { mutableStateOf<McpInstallFlowStage?>(null) }
     var availableUpdateVersion by remember(host.id, serverId) { mutableStateOf<String?>(null) }
 
     val server = remember(settings.mcp, serverId) { settings.mcp.firstOrNull { it.id == serverId } }
@@ -252,62 +248,7 @@ fun McpServerDetailScreen(
     }
 
     fun startSignIn(srv: MarketServer) {
-        val title = srv.title.ifBlank { srv.name }
-        val agentsText = formatAgentScopeSummary(srv.agents, agentNames)
-        val domain = extractOAuthDisplayDomain(serverUrl = srv.spec.url, fallback = title)
-        // 浏览器 OAuth 需在主机端拉起浏览器，先弹出确认页（主按钮为“在 <电脑> 上继续”）再触发 market.connect
-        if (srv.spec.oauthFlow == "browser") {
-            reconnectStage = McpInstallFlowStage.ConfirmSignIn(
-                serverId = srv.id,
-                title = title,
-                domain = domain,
-                agentSummary = agentsText,
-                isExpired = connection is MarketConnection.NeedsReconnect,
-            )
-            return
-        }
-        scope.launch {
-            busy = true
-            error = null
-            runCatching {
-                val res = host.client.marketConnect(srv.id, openOnHost = true)
-                when (res) {
-                    is ConnectStart.Browser -> {
-                        reconnectStage = McpInstallFlowStage.WaitingBrowser(
-                            serverId = srv.id,
-                            title = title,
-                            loginId = res.loginId,
-                            authUrl = res.url,
-                            domain = extractOAuthDisplayDomain(
-                                authUrl = res.url,
-                                serverUrl = srv.spec.url,
-                                fallback = title,
-                            ),
-                            agentSummary = agentsText,
-                            openedOnHost = res.openedOnHost,
-                            isInstallFlow = false,
-                        )
-                    }
-                    is ConnectStart.Device -> {
-                        reconnectStage = McpInstallFlowStage.WaitingDevice(
-                            serverId = srv.id,
-                            title = title,
-                            device = res,
-                            domain = extractOAuthDisplayDomain(
-                                authUrl = res.verificationUri,
-                                serverUrl = srv.spec.url,
-                                fallback = title,
-                            ),
-                        )
-                    }
-                    is ConnectStart.Open -> {
-                        reloadDetail()
-                        app.showToast(YuyuStrings.tf("%@ connected", title))
-                    }
-                }
-            }.onFailure { error = it.message ?: YuyuStrings.t("Could not sign in") }
-            busy = false
-        }
+        reconnectStage = mcpReconnectStage(srv, agentNames, connection)
     }
 
     Column(
@@ -705,9 +646,18 @@ fun McpServerDetailScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     MarketSectionHeader(title = YuyuStrings.t("Who can use it"))
                     MarketGroupedCard {
+                        val onToggleAllAgents: (Boolean) -> Unit = { all ->
+                            val next = if (all) MarketAgents.All else MarketAgents.Some(allAgentIds)
+                            updateServer(server.copy(agents = next))
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .kettuSwitchRow(
+                                    checked = isAllAgents,
+                                    enabled = !busy,
+                                    onCheckedChange = onToggleAllAgents,
+                                )
                                 .padding(horizontal = 14.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -727,10 +677,8 @@ fun McpServerDetailScreen(
                             YuyuSwitch(
                                 checked = isAllAgents,
                                 enabled = !busy,
-                                onCheckedChange = { all ->
-                                    val next = if (all) MarketAgents.All else MarketAgents.Some(allAgentIds)
-                                    updateServer(server.copy(agents = next))
-                                },
+                                onCheckedChange = onToggleAllAgents,
+                                decorative = true,
                             )
                         }
 
@@ -802,6 +750,7 @@ fun McpServerDetailScreen(
                                     YuyuSwitch(
                                         checked = terminalState.checked,
                                         enabled = !busy,
+                                        label = YuyuStrings.t("Also in the terminal"),
                                         onCheckedChange = { desired ->
                                             when (
                                                 val action = decideMcpServerTerminalToggle(
@@ -936,6 +885,7 @@ fun McpServerDetailScreen(
                                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     MarketWarningInline(
                                         text = YuyuStrings.tf("%lld tools changed", changeCount),
+                                        waits = true,
                                     )
                                     Text(
                                         text = YuyuStrings.t("Agents won't see them until you review"),
@@ -996,9 +946,19 @@ fun McpServerDetailScreen(
                                 shown.forEachIndexed { idx, tool ->
                                     if (idx > 0) MarketCardDivider()
                                     val isOn = !tool.off && tool.name !in offSet
+                                    val onToggleTool: (Boolean) -> Unit = { enabled ->
+                                        val nextOff = offSet.toMutableSet()
+                                        if (enabled) nextOff.remove(tool.name) else nextOff.add(tool.name)
+                                        updateServer(server.withToolsOff(nextOff.sorted()))
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .kettuSwitchRow(
+                                                checked = isOn,
+                                                enabled = !busy,
+                                                onCheckedChange = onToggleTool,
+                                            )
                                             .padding(horizontal = 14.dp, vertical = 12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -1042,11 +1002,8 @@ fun McpServerDetailScreen(
                                         YuyuSwitch(
                                             checked = isOn,
                                             enabled = !busy,
-                                            onCheckedChange = { enabled ->
-                                                val nextOff = offSet.toMutableSet()
-                                                if (enabled) nextOff.remove(tool.name) else nextOff.add(tool.name)
-                                                updateServer(server.withToolsOff(nextOff.sorted()))
-                                            },
+                                            onCheckedChange = onToggleTool,
+                                            decorative = true,
                                         )
                                     }
                                 }
@@ -1172,9 +1129,15 @@ fun McpServerDetailScreen(
                 }
 
                 MarketGroupedCard {
+                    val onToggleServerOn: (Boolean) -> Unit = { on -> updateServer(server.copy(on = on)) }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .kettuSwitchRow(
+                                checked = server.on,
+                                enabled = !busy,
+                                onCheckedChange = onToggleServerOn,
+                            )
                             .padding(horizontal = 14.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1194,7 +1157,8 @@ fun McpServerDetailScreen(
                         YuyuSwitch(
                             checked = server.on,
                             enabled = !busy,
-                            onCheckedChange = { on -> updateServer(server.copy(on = on)) },
+                            onCheckedChange = onToggleServerOn,
+                            decorative = true,
                         )
                     }
                     MarketCardDivider()
@@ -1382,10 +1346,12 @@ fun McpServerDetailScreen(
     // Per-target terminal apps & backups sheet
     if (showTerminalAppsSheet) {
         McpTerminalAppsSheet(
-            host = host,
             rows = terminalRows,
             agentNames = agentNames,
-            onChanged = { next -> terminalRows = next },
+            onSwitch = { row, on ->
+                showTerminalAppsSheet = false
+                terminalAction = terminalSwitchAction(row, on)
+            },
             onResolveDrift = { row ->
                 showTerminalAppsSheet = false
                 terminalAction = TerminalSheetAction.ResolveDrift(row)
@@ -1539,7 +1505,18 @@ private fun McpToolDiffSheet(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(
+                                        if (canAccept) {
+                                            Modifier.kettuSwitchRow(
+                                                checked = checked,
+                                                onCheckedChange = { selected[diff.name] = it },
+                                            )
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -1606,6 +1583,7 @@ private fun McpToolDiffSheet(
                                     YuyuSwitch(
                                         checked = checked,
                                         onCheckedChange = { selected[diff.name] = it },
+                                        decorative = true,
                                     )
                                 }
                             }
@@ -1907,6 +1885,7 @@ private fun McpLogsSheet(
                                             Text(
                                                 text = if (log.running) YuyuStrings.t("Running") else YuyuStrings.t("Stopped"),
                                                 style = YuyuType.tag,
+                                                // color-role: a server that is up, not an agent at work
                                                 color = if (log.running) colors.success else colors.ink3,
                                             )
                                         }
@@ -2082,9 +2061,17 @@ private fun McpAdvancedSettingsSheet(
                                 projects.forEachIndexed { idx, p ->
                                     if (idx > 0) MarketCardDivider(startIndent = 0.dp)
                                     val checked = p.path in scopePaths
+                                    val onToggleScopePath: (Boolean) -> Unit = { on ->
+                                        val nextPaths = if (on) scopePaths + p.path else scopePaths - p.path
+                                        onSaveServer(
+                                            server.withProjects(McpProjects(mode = scopeMode, paths = nextPaths.toList())),
+                                            false,
+                                        )
+                                    }
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .kettuSwitchRow(checked = checked, onCheckedChange = onToggleScopePath)
                                             .padding(vertical = 6.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2097,13 +2084,8 @@ private fun McpAdvancedSettingsSheet(
                                         )
                                         YuyuSwitch(
                                             checked = checked,
-                                            onCheckedChange = { on ->
-                                                val nextPaths = if (on) scopePaths + p.path else scopePaths - p.path
-                                                onSaveServer(
-                                                    server.withProjects(McpProjects(mode = scopeMode, paths = nextPaths.toList())),
-                                                    false,
-                                                )
-                                            },
+                                            onCheckedChange = onToggleScopePath,
+                                            decorative = true,
                                         )
                                     }
                                 }
@@ -2173,6 +2155,7 @@ private fun McpAdvancedSettingsSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
+                                // color-role: a server that is up, not an agent at work
                                 MarketStatusDot(tone = if (inst.running) "ok" else "idle")
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -2219,19 +2202,15 @@ private fun McpAdvancedSettingsSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun McpTerminalAppsSheet(
-    host: HostModel,
     rows: List<McpTerminalRow>,
     agentNames: Map<String, String>,
-    onChanged: (List<McpTerminalRow>) -> Unit,
+    onSwitch: (McpTerminalRow, Boolean) -> Unit,
     onResolveDrift: (McpTerminalRow) -> Unit,
     onOpenBackups: (McpTerminalRow) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
-    val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
@@ -2243,7 +2222,6 @@ private fun McpTerminalAppsSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             MarketSheetHeader(title = YuyuStrings.t("Terminal apps & backups"), onClose = onDismiss)
-            if (!error.isNullOrBlank()) MarketBanner(text = error!!, tone = "danger")
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2270,7 +2248,13 @@ private fun McpTerminalAppsSheet(
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .kettuSwitchRow(
+                                        checked = row.on,
+                                        enabled = !row.switchDisabled,
+                                        onCheckedChange = { on -> onSwitch(row, on) },
+                                    ),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
@@ -2284,23 +2268,10 @@ private fun McpTerminalAppsSheet(
                                 }
                                 YuyuSwitch(
                                     checked = row.on,
-                                    enabled = !busy && !row.switchDisabled,
-                                    onCheckedChange = { enable ->
-                                        scope.launch {
-                                            busy = true
-                                            error = null
-                                            runCatching {
-                                                if (enable) {
-                                                    val plan = host.client.mcpTerminalPlan(row.target)
-                                                    host.client.mcpTerminalOn(row.target, plan.id)
-                                                } else {
-                                                    host.client.mcpTerminalOff(row.target)
-                                                }
-                                                onChanged(host.client.mcpTerminal())
-                                            }.onFailure { error = it.message }
-                                            busy = false
-                                        }
-                                    },
+                                    enabled = !row.switchDisabled,
+                                    // It moves once the change was confirmed and done, not here.
+                                    onCheckedChange = { on -> onSwitch(row, on) },
+                                    decorative = true,
                                 )
                             }
                             if (row.changed > 0 || row.backedUpAt != null) {

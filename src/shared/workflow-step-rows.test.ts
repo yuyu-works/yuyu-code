@@ -5,6 +5,9 @@ import {
   buildWorkflowStepRows,
   collectStepRoundSessions,
   taskFrom,
+  workflowInHistory,
+  placeWorkflows,
+  quickStop,
 } from './workflow-step-rows'
 
 function makeStep(overrides: Partial<TaskStepSummary> = {}): TaskStepSummary {
@@ -124,4 +127,63 @@ it('skips archived tasks when linking a conversation to its latest task', () => 
   const last = { ...first, id: 'latest', createdAt: 1000, archivedAt: 1100 }
   expect(taskFrom({ first, last }, 'chat')).toBe(first)
   expect(taskFrom({ last }, 'chat')).toBeUndefined()
+})
+
+describe('workflow returns', () => {
+  const source = { id: 'source', archivedAt: null }
+  const run = { ...makeTask([makeStep()]), from: { sessionId: source.id } }
+  const done = { ...run, status: 'done' as const, endedAt: 1500 }
+  it('keeps the source and each concurrent run distinct', () => {
+    const other = { ...run, id: 'second', createdAt: 1100 }
+    const rows = [{ id: other.id }, { id: 'same-title' }, source, { id: run.id }]
+    expect(placeWorkflows(rows, [other, run]).map((row) => row.id)).toEqual([
+      'same-title',
+      'source',
+      'second',
+      run.id,
+    ])
+    expect(taskFrom({ run, other, done: { ...done, createdAt: 1400 } }, source.id)).toBe(other)
+    expect(taskFrom({ run }, 'same-title')).toBeUndefined()
+  })
+  it('keeps project pins in place unless both the task and its source are project pins', () => {
+    const pinned = { ...run, pinnedAt: 15, pinScope: 'project' as const }
+    const rows = [{ id: run.id }, { id: 'other' }, source]
+    expect(placeWorkflows(rows, [pinned])).toEqual(rows)
+    const together = [rows[1]!.id, source.id, run.id]
+    const reveal = [...rows.slice(0, 2), { ...source, projectPinned: true }]
+    expect(placeWorkflows(reveal, [pinned]).map((row) => row.id)).toEqual(together)
+    const sidebar = [...rows.slice(0, 2), { ...source, node: { summary: pinned } }]
+    expect(placeWorkflows(sidebar, [pinned]).map((row) => row.id)).toEqual(together)
+  })
+  it('only offers immediate stop before any output on the first step', () => {
+    expect(quickStop(run, [])).toBe(true)
+    expect(quickStop({ ...run, at: 2 }, [])).toBe(false)
+    expect(
+      quickStop(run, [{ kind: 'link', url: 'https://example.org', title: 'Notes', detail: null }]),
+    ).toBe(false)
+    expect(quickStop(run, undefined)).toBe(false)
+  })
+  it('keeps two cancelled records even without output, without changing either', () => {
+    const records = ['one', 'two'].map((id) =>
+      Object.freeze({ ...run, id, status: 'cancelled' as const }),
+    )
+    expect(records.filter((task) => workflowInHistory(task, source))).toEqual(records)
+    expect(workflowInHistory({ ...run, status: 'dropped' }, undefined)).toBe(true)
+  })
+  it('leaves undeliverable and older completions visible', () => {
+    expect(workflowInHistory(done, source)).toBe(true)
+    expect(workflowInHistory(done, { ...source, archivedAt: 1 })).toBe(false)
+    expect(workflowInHistory(done, undefined)).toBe(false)
+    expect(workflowInHistory(done, { id: 'same-title', archivedAt: null })).toBe(false)
+    expect(workflowInHistory({ ...done, from: null }, source)).toBe(false)
+    expect(workflowInHistory({ ...done, from: undefined, endedAt: undefined }, source)).toBe(false)
+  })
+  it('keeps a result that went back in the record when the conversation is archived later', () => {
+    expect(workflowInHistory(done, { ...source, archivedAt: 1600 })).toBe(true)
+    expect(taskFrom({ done }, source.id, 1600)).toBeUndefined()
+    // It ended with the conversation in the archive, so the two still belong together.
+    expect(taskFrom({ done }, source.id, 1)).toBe(done)
+    expect(taskFrom({ done, run }, source.id, 1)).toBe(run)
+    expect(taskFrom({ done }, source.id)).toBeUndefined()
+  })
 })

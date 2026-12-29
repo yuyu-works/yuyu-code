@@ -13,6 +13,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 
 export function permissionOptionLabel(opt: PermissionOption, lang: AppLanguage): string {
+  if (opt.kind === 'reject_always') return requestStrings(lang).alwaysDeny;
   return permissionRuleText(opt.ruleMeta, lang) ?? hostMessageText(opt.labelMessage, lang) ??
     resolvePermissionOptionLabel(opt.optionId, opt.kind, opt.label, lang);
 }
@@ -135,6 +136,8 @@ export struct RequestReasonBar {
 @Component
 export struct RequestCountdown {
   @Prop expiresAt: number = 0;
+  /** What to add to the computer's times to get this phone's. */
+  @Prop clockOffset: number = 0;
   @Prop closes: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -157,7 +160,7 @@ export struct RequestCountdown {
 
   private labelText(): string {
     const s = requestStrings(this.lang);
-    const time = formatCountdown(this.expiresAt, this.now);
+    const time = formatCountdown(this.expiresAt + this.clockOffset, this.now);
     return (this.closes ? s.closesIn : s.autoDenyIn).replace('{time}', time);
   }
 
@@ -184,7 +187,7 @@ export struct RequestChoiceMark {
     if (this.multi) {
       Stack({ alignContent: Alignment.Center }) {
         if (this.checked) {
-          YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+          YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.onFill });
         }
       }
       .width(18)
@@ -297,6 +300,7 @@ export struct RequestDoneLine {
 export struct RequestWaitingFooter {
   @Prop text: string = '';
   @Prop expiresAt: number = 0;
+  @Prop clockOffset: number = 0;
   @Prop closes: boolean = false;
   @Prop palette: ThemePalette;
   @Prop lang: AppLanguage = 'en';
@@ -313,6 +317,7 @@ export struct RequestWaitingFooter {
       if (this.expiresAt > 0) {
         RequestCountdown({
           expiresAt: this.expiresAt,
+          clockOffset: this.clockOffset,
           closes: this.closes,
           palette: this.palette,
           lang: this.lang,

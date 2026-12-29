@@ -331,7 +331,7 @@ export struct OwnRelayDiscoveryCard {
     Column({ space: 0 }) {
       if (this.compact && !this.summary.configured && !this.expanded) {
         Row({ space: 10 }) {
-          YuyuIcon({ icon: 'relay', iconSize: 18, tint: this.palette.control });
+          YuyuIcon({ icon: 'relay', iconSize: 18, tint: this.palette.iconInk });
           Column({ space: 2 }) {
             Text(this.strings.ownDiscConfigureEntry)
               .fontSize(scaledFont(14.5, this.store.textSizeIndex))
@@ -411,9 +411,10 @@ export struct OwnRelayDiscoveryCard {
                           .replace('%d', String(this.entryStatusOf(entry.id)!.count)))
                           .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                           .fontWeight(FontWeight.Medium)
-                          .fontColor(this.palette.control)
+                          .fontColor(this.entryStatusOf(entry.id)!.count > 0 ? this.palette.success : this.palette.ink2)
                           .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                          .backgroundColor(this.palette.controlTint)
+                          .backgroundColor(this.entryStatusOf(entry.id)!.count > 0
+                            ? this.palette.successTint : this.palette.subtle)
                           .borderRadius(999);
                       }
                     }

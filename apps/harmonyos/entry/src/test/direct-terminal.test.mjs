@@ -1159,3 +1159,19 @@ test('project terminals identify their directory only while unlocked', async () 
   assert.ok(!textOn(page).includes(file));
   page.aboutToDisappear();
 });
+
+test('terminal input and menu actions do not follow a switch to another server', async () => {
+  const sent = [];
+  const { TerminalPage } = load('pages/TerminalPage.ets', { ...kit, ...protocol });
+  const page = Object.assign(new TerminalPage.struct(), {
+    hostId: 'h', terminalId: 't', locked: false,
+    openedScope: 'original server',
+    store: { hostViewScope: 'original server', terminalInput: () => sent.push('input'), terminalKill: async () => sent.push('kill') },
+  });
+  page.sendInput('queued');
+  page.store.hostViewScope = 'another server';
+  await page.handleKill();
+  await page.inputChain;
+  assert.deepEqual(sent, []);
+  assert.deepEqual(page.terminalMenu(), []);
+});

@@ -54,6 +54,7 @@ import type { SessionEntryMap } from './entry-map'
 import type { SessionManagerDeps } from './deps'
 import { ANSWERS_KEPT, ROUTINE_ATTENTION } from './constants'
 import { originKey } from './session-values'
+import { addWorkflowReturn } from './workflow-returns'
 
 /** What it needs of the session manager. */
 export interface RequestCardsHost {
@@ -543,6 +544,7 @@ export class RequestCards {
       decision: 'confirm' | 'later'
       visibility?: PublishVisibility
       notes?: string
+      fixes?: string[]
       handle?: string
       listing?: PublishListingText
     },
@@ -584,6 +586,7 @@ export class RequestCards {
             decision: 'confirm',
             visibility: given.visibility ?? null,
             notes,
+            ...(given.fixes ? { fixes: given.fixes } : {}),
             ...(given.listing ? { listing: given.listing } : {}),
           },
       device,
@@ -710,6 +713,7 @@ export class RequestCards {
   async taskDelivered(
     sessionId: string,
     delivery: Omit<TaskDeliveryEntry, 'kind' | 'id' | 'after'>,
+    report?: string,
   ): Promise<void> {
     if (!this.host.records.has(sessionId)) return
     const live = await this.host.revive(sessionId)
@@ -719,8 +723,39 @@ export class RequestCards {
       ...delivery,
       after: agentEntryBefore(live.thread),
     }
+    if (report) {
+      const waiting = live.record.archivedAt !== undefined
+      // A step done again ends the task again: its newer report replaces the older one.
+      addWorkflowReturn(live.record, {
+        taskId: delivery.taskId,
+        text: report,
+        ...(waiting ? { waiting: entry } : {}),
+      })
+      if (waiting) {
+        this.host.persist(live)
+        return
+      }
+    }
+    this.showDelivery(live, entry)
+  }
+
+  async restoreDeliveries(record: SessionRecord): Promise<void> {
+    if (!record.workflowReturns?.some((item) => item.waiting)) return
+    const live = await this.host.revive(record.id)
+    if (live.record.archivedAt !== undefined) return
+    for (const item of live.record.workflowReturns ?? []) {
+      if (!item.waiting) continue
+      // The thread may have been read back since, and counts on from the entries it holds.
+      this.showDelivery(live, { ...item.waiting, id: this.host.nextId(live) })
+      delete item.waiting
+    }
+    this.host.persist(live)
+  }
+
+  private showDelivery(live: Live, entry: TaskDeliveryEntry): void {
     this.host.emit(live, [{ op: 'entry.add', entry }])
     if (!this.host.inFrontForUnread(live.id, live.sender)) live.unread = true
+    this.host.persist(live)
     this.host.touch(live.id)
     this.host.updateBadge()
   }
@@ -1203,7 +1238,7 @@ export class RequestCards {
       this.host.touch(live.id)
       this.host.updateBadge()
     }
-    resolve?.(answer)
+    resolve?.(device && answer.decision === 'change' ? { ...answer, remote: true } : answer)
   }
 
   /**
@@ -1350,6 +1385,7 @@ export class RequestCards {
       requestId,
       appId: app.id,
       appName: app.name,
+      ...(app.path ? { appPath: app.path } : {}),
       decision: null,
       after: agentEntryBefore(live.thread),
     }
@@ -1405,6 +1441,7 @@ export class RequestCards {
       requestId,
       appId: app.id,
       appName: app.name,
+      ...(app.path ? { appPath: app.path } : {}),
       decision: null,
       workSessionId,
       workSessionTitle,

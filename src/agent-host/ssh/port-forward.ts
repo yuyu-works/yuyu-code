@@ -362,7 +362,7 @@ export class SshPortForwardManager {
           localSocket.once('close', closeStream)
           stream.on('error', tearBoth)
           stream.once('close', () => {
-            if (!localSocket.destroyed) localSocket.destroy()
+            if (!localSocket.destroyed) localSocket.destroySoon()
           })
         })
       })

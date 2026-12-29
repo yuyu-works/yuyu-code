@@ -246,17 +246,19 @@ private struct AgentsSheet: View {
 
   private func set(_ agentId: String, _ on: Bool, skills: Bool) {
     let all = model.agents.filter { !skills || MarketplaceModel.takesSkills($0.id) }.map(\.id)
-    var ids: [String] =
-      switch current {
-      case .all: all
-      case .some(let list): list
-      }
-    if on { ids.append(agentId) } else { ids.removeAll { $0 == agentId } }
-    let next: MarketAgents = Set(all).isSubset(of: Set(ids)) ? .all : .some(all.filter(ids.contains))
+    let next = { @MainActor (current: MarketAgents) -> MarketAgents in
+      var ids: [String] =
+        switch current {
+        case .all: all
+        case .some(let list): list
+        }
+      if on { ids.append(agentId) } else { ids.removeAll { $0 == agentId } }
+      return Set(all).isSubset(of: Set(ids)) ? .all : .some(all.filter(ids.contains))
+    }
     Task {
       switch kind {
-      case .server(let s): await model.changeServer(s.id) { $0.agents = next }
-      case .skill(let s): await model.changeSkill(s.id) { $0.agents = next }
+      case .server(let s): await model.changeServer(s.id) { $0.agents = next($0.agents) }
+      case .skill(let s): await model.changeSkill(s.id) { $0.agents = next($0.agents) }
       }
     }
   }

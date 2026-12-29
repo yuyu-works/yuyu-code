@@ -2,6 +2,7 @@
 
 import type { GitHubRepoSlug } from './GitFilesModels';
 import type { SessionComputerUseState } from './ComputerUseState';
+import type { StillRunning } from './SessionWork';
 import type { EmptyReply } from './EmptyReply';
 import type { HostSignal } from '../protocol/HostLink';
 import type { HostRelayRoutePreference } from '../protocol/ProtocolTypes';
@@ -49,6 +50,7 @@ import type { FromHandoff } from './PersonalAgentModels';
 import type { PullRequestRef, SessionTaskRef, TaskDeliveryEntry } from './WorkflowModels';
 import type { RoutineChangeEntry, RoutineRef } from './RoutineModels';
 import type { SshAccessEntry, SshAlertEntry, SshExecEntry } from './SshSessionModels';
+import type { PinScope } from './PinModels';
 import type { ProjectIcon } from './ProjectIcon';
 import type { PendingSessionProvider, SessionProviderView } from './HostAdminModels';
 import type { WorktreeKeptRepository, WorktreeSavedCommits } from './WorktreeRemoval';
@@ -171,6 +173,7 @@ export interface Project {
   missing: boolean;
   lastOpenedAt: number;
   pinnedAt?: number;
+  pinScope?: 'sidebar';
   archivedAt?: number;
   order?: number;
   movable: boolean;
@@ -184,11 +187,15 @@ export interface Project {
 
 export interface NoProject {
   pinnedAt?: number;
+  pinScope?: 'sidebar';
+  sidebarPins?: boolean;
   sessionSort?: SessionSort;
   sessionOrder?: string[];
   pinnedSessionSort?: SessionSort;
   pinnedSessionOrder?: string[];
   pinnedProjectOrder?: string[];
+  pinnedBotOrder?: string[];
+  pinnedProjectSort?: 'custom' | 'activity' | 'name';
 }
 
 export const DEFAULT_WORKTREE_BRANCH_TEMPLATE: string = `${YUYU_BRANCH_PREFIX}/{slug}`;
@@ -288,12 +295,18 @@ export interface SessionViewer {
 
 export type BackgroundTaskStatus = 'running' | 'completed' | 'failed' | 'stopped' | 'other';
 
+export interface BackgroundTaskSchedule {
+  mode: string;
+}
+
 export interface BackgroundTask {
   id: string;
   kind: string;
   title: string;
   command?: string;
   status: BackgroundTaskStatus;
+  daemon?: boolean;
+  schedule?: BackgroundTaskSchedule;
   startedAt: number;
   endedAt?: number;
   summary?: string;
@@ -405,6 +418,7 @@ export interface SessionSummary {
   unread: boolean;
   pinned?: boolean;
   pinnedAt?: number;
+  pinScope?: PinScope;
   parentId?: string;
   acpSessionId?: string;
   prs?: SessionPullRequest[];
@@ -423,11 +437,16 @@ export interface SessionSummary {
   backgroundWork?: boolean;
   /** How many background tasks it waits on, scheduled wake-ups left out; absent when it waits on none or nobody can count them. */
   backgroundTasks?: number;
+  /** How many sub-agents the host reports are still running under this session. */
+  stillRunningSubagents?: number;
+  /** Raw counts also cover scheduled and unnamed work after a reply. */
+  stillRunning?: StillRunning | null;
   /** A restart, an update or a crash cut its running turn off. */
   interrupted?: boolean;
   plan?: PlanProgress;
   bot?: BotSessionRef;
   canRetryBotWorkWithAgent?: boolean;
+  supportsTargetedRetry?: boolean;
   botWorkBackup?: BotWorkBackup;
   archivedAt?: number;
   prepared?: boolean;
@@ -500,6 +519,7 @@ export interface PermissionRequest {
   command?: string;
   /** Additional execution input, such as a directory or environment, beyond the displayed command. */
   commandInput?: string;
+  commandPreview?: string;
   filePath?: string;
   /** Every path of the call. */
   locationPaths?: string[];
@@ -527,6 +547,8 @@ export interface PermissionRequest {
   elicitation?: PendingElicitation;
   askedElicitation?: AskedElicitation;
   options: PermissionOption[];
+  /** The options are answers of their own, such as a question's choices or a plan's, not the four of a permission. */
+  ownAnswers?: boolean;
   resolvedOptionId?: string;
   resultKind?: string;
   resultLabel?: string;
@@ -793,6 +815,7 @@ export interface ThreadEntry {
   noticeDescription?: string;
   noticeMessages?: NoticeMessages;
   noticeCause?: string;
+  retryTurnId?: string;
   noticeAfter?: string;
   dismissed?: boolean;
   images?: string[];
@@ -876,6 +899,7 @@ export interface ConfigChoice {
   descriptionMessage?: HostMessage;
   group?: string;
   modelId?: string;
+  shownAs?: string;
 }
 
 export type PendingConfigWait = 'turn' | 'background' | 'restarting';
@@ -1115,7 +1139,12 @@ export interface SessionThread {
   parentId?: string;
   subagentCanCancel?: boolean;
   subagentDescription?: string;
+  subagentModel?: string;
+  subagentEffort?: string;
+  subagentSwarmModel?: string;
   startedAt?: number;
+  /** Whether `plan` was made in the latest turn: an unfinished plan of an earlier one is not its progress. */
+  planOwnTurn?: boolean;
   tokensUsed?: number;
   contextPercent?: number;
   usage?: SessionUsage;
@@ -1125,6 +1154,9 @@ export interface SessionThread {
   mcpChanged?: string[];
   sideChat?: SideChatView;
   background?: BackgroundTask[];
+  hasSwarm?: boolean;
+  /** One entry per working non-coordinator, empty for members without a session. */
+  workingSwarmSessions?: string[];
   queuePaused?: boolean;
   config?: SessionConfig[];
   commands?: SessionCommand[];

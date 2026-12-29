@@ -7,6 +7,10 @@ import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { ALREADY_ANSWERED, type SessionSummary } from '@shared/agent-host'
 import type { AgentId, ThreadEntry, ToolEntry } from '@shared/thread'
+import { mapPermissionToolCall } from '../acp/mapper'
+import { ClaudeMapper } from '../claude/mapper'
+import { commandApproval } from '../codex/approvals'
+import { ThreadMapper } from '../codex/mapper'
 import type { AgentManager } from '../agents'
 import type { PermissionAnswer, PermissionRequest, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
@@ -38,6 +42,7 @@ async function launch(plugins?: SessionManagerDeps['plugins'], agentId: AgentId 
   let endTurn: ((failure?: Error) => void) | null = null
   let exit: (agentId: AgentId) => void = () => {}
   const badges: number[] = []
+  const notices: unknown[][] = []
   const connection = {
     isClosed: false,
     closed: new Promise<void>(() => {}),
@@ -112,7 +117,11 @@ async function launch(plugins?: SessionManagerDeps['plugins'], agentId: AgentId 
     git: () => null,
     events: new Proxy({} as SessionEvents, {
       get: (_target, name) =>
-        name === 'badge' ? (count: number) => void badges.push(count) : () => {},
+        name === 'badge'
+          ? (count: number) => void badges.push(count)
+          : name === 'attention'
+            ? (...args: unknown[]) => void notices.push(args)
+            : () => {},
     }),
     settings: () =>
       ({
@@ -184,6 +193,7 @@ async function launch(plugins?: SessionManagerDeps['plugins'], agentId: AgentId 
     sessions,
     targets,
     badges,
+    notices,
     stop,
     running,
     ask,
@@ -199,6 +209,256 @@ const shown = (summary: SessionSummary) => [
   summary.attention === 'permission',
   summary.permissionCount,
 ]
+
+describe('pending command approvals', () => {
+  const yes = { optionId: 'yes' }
+  const phone = { id: 'phone', name: 'Phone' }
+
+  async function start(provider: 'ACP' | 'Claude' | 'Codex' = 'ACP', read = false) {
+    const app = await launch(undefined, provider === 'Claude' ? 'claude-code' : 'codex')
+    const { id, target } = await app.running()
+    const claude = new ClaudeMapper(id, dir)
+    const codex = new ThreadMapper()
+    const map = (cwd: string, extra = {}) => {
+      const ctx = target.context()
+      const input = { command: 'pwd', cwd, ...extra }
+      if (provider === 'Claude') {
+        return claude.permissionTool(ctx, { type: 'tool_use', id: 'call', name: 'Bash', input }, id)
+      }
+      if (provider === 'Codex') {
+        return commandApproval(
+          {
+            threadId: 't',
+            turnId: 'turn',
+            itemId: 'call',
+            ...input,
+            availableDecisions: ['accept', 'decline'],
+          },
+          codex,
+          ctx,
+        ).request.output
+      }
+      return mapPermissionToolCall(
+        { toolCallId: 'call', title: 'Run', kind: 'execute', rawInput: input },
+        ctx,
+      ).output
+    }
+    const output = read
+      ? map(dir, {
+          command: 'cat a',
+          commandActions: [{ type: 'read', command: 'cat a', name: 'a', path: 'a' }],
+        })
+      : map('/old')
+    const first = output.patches.find((p) => p.op === 'entry.add')
+    if (!first || first.op !== 'entry.add') throw new Error('Missing command')
+    const toolEntryId = first.entry.id
+    const { answer, abort } = app.ask(target, 'pwd', { toolEntryId, toolCallId: 'call', output })
+    const current = () => app.requestOf(id, toolEntryId)
+    const initial = await current()
+    return { ...app, id, target, map, answer, abort, current, initial, toolEntryId }
+  }
+
+  it.each(['ACP', 'Codex', 'Claude'] as const)(
+    'rejects a disconnected phone response after %s changes cwd',
+    async (provider) => {
+      const { id, sessions, initial, target, map, current, answer, notices } = await start(provider)
+      target.apply(map('/new'))
+      expect(() => sessions.respond(id, initial, yes, phone)).toThrow()
+      const next = await current()
+      expect(next).not.toBe(initial)
+      expect((await sessions.requests(id)).entries).toMatchObject([
+        { commandInput: expect.stringContaining('/new'), permission: { requestId: next } },
+      ])
+      expect(notices.at(-1)?.[4]).toMatchObject({ id: next })
+      expect(sessions.summary(id).permissionCount).toBe(1)
+      await sessions.respond(id, next, yes)
+      expect(await answer).toEqual(yes)
+    },
+  )
+
+  it('keeps a Codex remote target on progress and clears a superseded directory', async () => {
+    const { target, map, id, sessions, current, abort } = await start('Codex')
+    target.apply(map('/old', { environmentId: 'remote-1' }))
+    const remote = await current()
+    const progress = (cwd: string) =>
+      new ThreadMapper().notification(
+        'item/started',
+        {
+          threadId: 't',
+          turnId: 'turn',
+          item: {
+            id: 'call',
+            type: 'commandExecution',
+            command: 'pwd',
+            cwd,
+            commandActions: [],
+            status: 'inProgress',
+            aggregatedOutput: null,
+            exitCode: null,
+          },
+        },
+        target.context(),
+      )!
+    target.apply(progress('/old'))
+    expect(await current()).toBe(remote)
+    target.apply(map('/old', { environmentId: 'local' }))
+    const local = await current()
+    expect(local).not.toBe(remote)
+    target.apply(progress(dir))
+    expect(await current()).not.toBe(local)
+    expect((await sessions.requests(id)).entries[0]).toMatchObject({ commandInput: null })
+    abort.abort()
+  })
+
+  it('replaces the displayed command when Codex revises an active item', async () => {
+    const { target, map, id, sessions, current, initial, abort } = await start('Codex')
+    target.apply(map('/old', { command: 'whoami' }))
+    expect(await current()).not.toBe(initial)
+    expect((await sessions.requests(id)).entries[0]).toMatchObject({ rawInput: 'whoami' })
+    abort.abort()
+  })
+
+  it('rechecks Codex read arguments even in the default directory', async () => {
+    const { initial, target, map, current, abort } = await start('Codex', true)
+    target.apply(
+      map(dir, {
+        command: 'cat b',
+        commandActions: [{ type: 'read', command: 'cat b', name: 'b', path: 'b' }],
+      }),
+    )
+    expect(await current()).not.toBe(initial)
+    abort.abort()
+  })
+
+  it('compares hidden values beyond the clipped preview, excluding explanations', async () => {
+    const { target, map, current, abort } = await start()
+    const value = 'a'.repeat(70000)
+    target.apply(map('/old', { env: { PKG_AUTH: value } }))
+    const first = await current()
+    target.apply(map('/old', { description: 'More words', env: { PKG_AUTH: value } }))
+    expect(await current()).toBe(first)
+    target.apply(map('/old', { description: 'More words', env: { PKG_AUTH: value + 'x' } }))
+    expect(await current()).not.toBe(first)
+    abort.abort()
+  })
+
+  it('does not revive an id when both changes arrive in one batch', async () => {
+    const { target, map, current, initial, abort } = await start()
+    target.apply({ patches: [...map('/new').patches, ...map('/old').patches], effects: [] })
+    expect(await current()).not.toBe(initial)
+    abort.abort()
+  })
+
+  it('keeps the same request for progress, locations, reordered fields and explanations', async () => {
+    const { target, toolEntryId, current, initial, notices, abort } = await start()
+    target.apply({
+      patches: [
+        {
+          op: 'entry.update',
+          id: toolEntryId,
+          changes: {
+            title: 'Running',
+            status: 'in_progress',
+            locations: [{ path: '/elsewhere' }],
+            content: [{ type: 'markdown', markdown: 'output' }],
+            description: 'More information',
+            commandInput: JSON.stringify({
+              description: 'Additional words',
+              cwd: '/old',
+              command: 'pwd',
+            }),
+          },
+        },
+      ],
+      effects: [],
+    })
+    expect(await current()).toBe(initial)
+    expect(notices).toHaveLength(1)
+    abort.abort()
+  })
+
+  it('updates the external preview for a new title without re-asking', async () => {
+    const { target, id, sessions, toolEntryId, initial, notices, abort } = await start()
+    target.apply({
+      patches: [
+        { op: 'entry.update', id: toolEntryId, changes: { title: 'env PKG_AUTH=hidden pwd' } },
+      ],
+      effects: [],
+    })
+    expect((await sessions.requests(id)).entries[0]).toMatchObject({
+      permission: { requestId: initial, commandPreview: 'pwd' },
+    })
+    expect(notices).toHaveLength(1)
+    abort.abort()
+  })
+
+  it('invalidates both late answers when a command changes back during unlock', async () => {
+    const { sessions, id, target, map, current, initial, answer } = await start()
+    target.apply(map('/new'))
+    const second = await current()
+    target.apply(map('/old'))
+    const last = await current()
+    expect(new Set([initial, second, last]).size).toBe(3)
+    for (const stale of [initial, second]) {
+      expect(() => sessions.respond(id, stale, yes, phone)).toThrow()
+      await expect(sessions.respondFromBot(id, stale, yes)).rejects.toThrow()
+    }
+    await sessions.respondFromBot(id, last, yes)
+    expect(await answer).toEqual(yes)
+  })
+
+  it('invalidates a desktop and batch selection without settling another request', async () => {
+    const { sessions, id, target, map, current, initial, ask, requestOf, answer } = await start()
+    const peer = ask(target, 'other')
+    const other = await requestOf(id, 'tool-other')
+    target.apply(map('/new'))
+    expect(() => sessions.respond(id, initial, yes)).toThrow()
+    const results = await Promise.allSettled(
+      [initial, other].map(async (key) => sessions.respond(id, key, yes, phone)),
+    )
+    expect(results.map((r) => r.status)).toEqual(['rejected', 'fulfilled'])
+    expect(await peer.answer).toEqual(yes)
+    await sessions.respond(id, await current(), { optionId: 'no' })
+    expect(await answer).toEqual({ optionId: 'no' })
+  })
+
+  it('rotates for argv boundaries, hidden environment and remote targets and still withdraws on abort', async () => {
+    const { target, id, map, abort, answer, waiting, current, initial } = await start()
+    const seen = new Set([initial])
+    for (const extra of [
+      { command: 'ls a b' },
+      { command: ['ls', 'a b'] },
+      { command: ['ls', 'a', 'b'] },
+      { env: { PKG_AUTH: 'first' } },
+      { env: { PKG_AUTH: 'second' } },
+      { remote: { host: 'one' } },
+      { remote: { host: 'two' } },
+    ]) {
+      target.apply(map('/old', extra))
+      const key = await current()
+      expect(seen.has(key)).toBe(false)
+      seen.add(key)
+    }
+    abort.abort(new Error('withdrawn'))
+    await expect(answer).rejects.toThrow('withdrawn')
+    expect(await waiting(id)).toEqual([0, []])
+  })
+
+  it('refreshes the phone preview and every notice without changing the in-app command', async () => {
+    const { target, id, map, abort, sessions, notices } = await start()
+    const command = "PKG_AUTH='hidden中文' pwd"
+    target.apply(map('/new', { command }))
+    expect((await sessions.requests(id)).entries).toMatchObject([
+      {
+        rawInput: command,
+        permission: { commandPreview: 'PKG_AUTH=<redacted> pwd' },
+      },
+    ])
+    expect(notices).toHaveLength(2)
+    expect(JSON.stringify(notices)).not.toContain('hidden')
+    abort.abort()
+  })
+})
 
 describe('what waits for the user', () => {
   it('counts each request that is there, and drops only the one the agent takes back', async () => {

@@ -49,7 +49,13 @@ export interface NoticePresentation {
   icon: NoticeIconKind;
 }
 
+export interface RetryTarget {
+  noticeId: string;
+  turnId: string;
+}
+
 export interface NoticeCardActions {
+  failure?: RetryTarget;
   primaryAction: NoticePrimaryAction;
   showUsageAction: boolean;
   showCopyDetails: boolean;
@@ -391,7 +397,9 @@ function findTrailingRetryableNotice(
   hasOlder: boolean,
   failedStop: boolean,
   allowUnpromptedBotWork: boolean,
+  allowLatePlan: boolean,
 ): ThreadEntry | null {
+  let latePlan = false;
   let candidate: ThreadEntry | null = null;
   for (let i = entries.length - 1; i >= 0; i--) {
     const item = entries[i];
@@ -406,6 +414,7 @@ function findTrailingRetryableNotice(
       if (candidate === null) {
         if (isRetryableNoticeCause(item.noticeCause) ||
           (item.noticeCause === NOTICE_CAUSES.AGENT_STOPPED && failedStop)) {
+          if (latePlan && item.noticeCause !== NOTICE_CAUSES.TURN_FAILED) return null;
           candidate = item;
         } else if (isResumableNoticeCause(item.noticeCause)) {
           return null;
@@ -413,7 +422,9 @@ function findTrailingRetryableNotice(
       }
       continue;
     }
-    if (item.kind === 'git') {
+    if (item.kind === 'git' || item.kind === 'task_delivery') continue;
+    if (item.kind === 'plan' && allowLatePlan) {
+      latePlan = true;
       continue;
     }
     if (candidate === null) return null;
@@ -427,7 +438,7 @@ function findTrailingStartupNotice(
 ): ThreadEntry | null {
   for (let i = entries.length - 1; i >= 0; i--) {
     const item = entries[i];
-    if (item.kind === 'git') continue;
+    if (item.kind === 'git' || item.kind === 'task_delivery') continue;
     if (item.kind === 'notice') {
       if (item.dismissed === true) continue;
       if (item.severity === 'error' &&
@@ -490,11 +501,17 @@ export function resolveBotWorkFailure(
   if (summary.lastTurn?.reason === 'cancelled') return null;
 
   const startup = status === 'failed' || status === 'auth_required';
+  let latePlan = false;
   for (let i = entries.length - 1; i >= 0; i--) {
     const item = entries[i];
-    if (item.kind === 'git') continue;
+    if (item.kind === 'git' || item.kind === 'task_delivery') continue;
+    if (item.kind === 'plan' && !startup && summary.supportsTargetedRetry === true) {
+      latePlan = true;
+      continue;
+    }
     if (item.kind === 'notice') {
       if (item.dismissed === true) continue;
+      if (latePlan && item.noticeCause !== NOTICE_CAUSES.TURN_FAILED) return null;
       if (isRetryableNoticeCause(item.noticeCause)) {
         return { kind: 'notice', entryId: item.id };
       }
@@ -547,7 +564,8 @@ export function resolveNoticeCardActionsMap(input: NoticeCardActionsInput): Reco
   if (canSwitchBotWork && (input.status === 'auth_required' || input.status === 'failed')) {
     retryable = findTrailingStartupNotice(input.entries, failedStop);
   } else if (input.status === 'ready' || input.status === 'closed') {
-    retryable = findTrailingRetryableNotice(input.entries, input.hasOlder, failedStop, canSwitchBotWork);
+    retryable = findTrailingRetryableNotice(input.entries, input.hasOlder, failedStop, canSwitchBotWork,
+      input.summary?.supportsTargetedRetry === true);
   } else {
     return {};
   }
@@ -570,6 +588,13 @@ export function resolveNoticeCardActionsMap(input: NoticeCardActionsInput): Reco
       showUsageAction: retryable.noticeCause === NOTICE_CAUSES.OUT_OF_CREDIT,
       showCopyDetails: true,
     };
+    if (input.summary?.supportsTargetedRetry === true && (input.status === 'ready' || input.status === 'closed')) {
+      if (!lastTurn || (lastTurn.reason !== 'failed' && lastTurn.reason !== 'limit')) return {};
+      const turnId = retryable.retryTurnId ||
+        (Number.isSafeInteger(lastTurn.endedAt) ? 'legacy-' + lastTurn.endedAt : '');
+      if (!turnId) return {};
+      out[retryable.id].failure = { noticeId: retryable.id, turnId };
+    }
     return out;
   }
 

@@ -328,15 +328,17 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
             --k-ink-hover: #3c3c3c;
             --k-on-ink: #ffffff;
             --k-fox: #f2581b;
-            --k-fox-ink: #b33f0e;
             --k-fox-halo: rgb(242 88 27 / 14%);
-            --k-fox-ring: rgb(242 88 27 / 24%);
             --k-you: #0ea5e9;
             --k-you-halo: rgb(14 165 233 / 14%);
-            --k-amber: #b45309;
-            --k-amber-halo: rgb(245 158 11 / 18%);
-            --k-amber-hover: rgb(245 158 11 / 26%);
-            --k-amber-edge: rgb(245 158 11 / 35%);
+            --k-asks: #fa5615;
+            --k-asks-halo: rgb(250 86 21 / 14%);
+            --k-asks-edge: rgb(250 86 21 / 35%);
+            --k-action: #0060e2;
+            --k-action-ink: #0a59cc;
+            --k-action-bg: rgb(0 96 226 / 9%);
+            --k-action-hover: rgb(0 96 226 / 14%);
+            --k-action-ring: rgb(0 96 226 / 22%);
             --k-focus: rgb(0 96 226 / 50%);
             --k-light-1: #ff5a1f;
             --k-light-2: #ffad33;
@@ -349,7 +351,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
               0 6px 16px -6px rgb(0 0 0 / 16%),
               0 2px 4px -1px rgb(0 0 0 / 6%);
             --k-pill-shadow-asks:
-              0 0 0 var(--k-hairline) var(--k-amber-edge),
+              0 0 0 var(--k-hairline) var(--k-asks-edge),
               0 6px 16px -6px rgb(0 0 0 / 16%),
               0 2px 4px -1px rgb(0 0 0 / 6%);
             --k-bubble-shadow:
@@ -375,15 +377,17 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
             --k-ink-hover: #cbcbcd;
             --k-on-ink: #212124;
             --k-fox: #ff6a2b;
-            --k-fox-ink: #ffa47a;
             --k-fox-halo: rgb(255 106 43 / 16%);
-            --k-fox-ring: rgb(255 106 43 / 28%);
             --k-you: #38bdf8;
             --k-you-halo: rgb(56 189 248 / 16%);
-            --k-amber: #fbbf24;
-            --k-amber-halo: rgb(245 158 11 / 18%);
-            --k-amber-hover: rgb(245 158 11 / 26%);
-            --k-amber-edge: rgb(245 158 11 / 35%);
+            --k-asks: #fa6e28;
+            --k-asks-halo: rgb(250 110 40 / 16%);
+            --k-asks-edge: rgb(250 110 40 / 35%);
+            --k-action: #5b9aff;
+            --k-action-ink: #a3c6ff;
+            --k-action-bg: rgb(91 154 255 / 16%);
+            --k-action-hover: rgb(91 154 255 / 23%);
+            --k-action-ring: rgb(91 154 255 / 22%);
             --k-focus: rgb(91 154 255 / 55%);
             --k-light-1: #ff6a2b;
             --k-light-2: #ffc24d;
@@ -398,7 +402,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
               0 2px 4px rgb(0 0 0 / 32%);
             --k-pill-shadow-asks:
               inset 0 var(--k-hairline) 0 rgb(255 255 255 / 7%),
-              0 0 0 var(--k-hairline) var(--k-amber-edge),
+              0 0 0 var(--k-hairline) var(--k-asks-edge),
               0 8px 18px -6px rgb(0 0 0 / 56%),
               0 2px 4px rgb(0 0 0 / 32%);
             --k-bubble-shadow:
@@ -421,15 +425,17 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
               --k-ink-hover: #cbcbcd;
               --k-on-ink: #212124;
               --k-fox: #ff6a2b;
-              --k-fox-ink: #ffa47a;
               --k-fox-halo: rgb(255 106 43 / 16%);
-              --k-fox-ring: rgb(255 106 43 / 28%);
               --k-you: #38bdf8;
               --k-you-halo: rgb(56 189 248 / 16%);
-              --k-amber: #fbbf24;
-              --k-amber-halo: rgb(245 158 11 / 18%);
-              --k-amber-hover: rgb(245 158 11 / 26%);
-              --k-amber-edge: rgb(245 158 11 / 35%);
+              --k-asks: #fa6e28;
+              --k-asks-halo: rgb(250 110 40 / 16%);
+              --k-asks-edge: rgb(250 110 40 / 35%);
+              --k-action: #5b9aff;
+              --k-action-ink: #a3c6ff;
+              --k-action-bg: rgb(91 154 255 / 16%);
+              --k-action-hover: rgb(91 154 255 / 23%);
+              --k-action-ring: rgb(91 154 255 / 22%);
               --k-focus: rgb(91 154 255 / 55%);
               --k-light-1: #ff6a2b;
               --k-light-2: #ffc24d;
@@ -444,7 +450,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
                 0 2px 4px rgb(0 0 0 / 32%);
               --k-pill-shadow-asks:
                 inset 0 var(--k-hairline) 0 rgb(255 255 255 / 7%),
-                0 0 0 var(--k-hairline) var(--k-amber-edge),
+                0 0 0 var(--k-hairline) var(--k-asks-edge),
                 0 8px 18px -6px rgb(0 0 0 / 56%),
                 0 2px 4px rgb(0 0 0 / 32%);
               --k-bubble-shadow:
@@ -576,9 +582,9 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
           }
           @keyframes k-flash {
             0%, 35% {
-              background: var(--k-fox-halo);
-              box-shadow: inset 0 0 0 var(--k-hairline) var(--k-fox), 0 0 0 2px var(--k-fox-ring);
-              color: var(--k-fox-ink);
+              background: var(--k-action-hover);
+              box-shadow: inset 0 0 0 var(--k-hairline) var(--k-action), 0 0 0 2px var(--k-action-ring);
+              color: var(--k-action-ink);
             }
           }
           .k-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -590,15 +596,15 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
           }
           .k-pill[data-kind="you"] .k-badge { background: var(--k-you-halo); }
           .k-pill[data-kind="asks"] .k-badge {
-            background: var(--k-amber-halo);
-            box-shadow: inset 0 0 0 var(--k-hairline) var(--k-amber-edge);
+            background: var(--k-asks-halo);
+            box-shadow: inset 0 0 0 var(--k-hairline) var(--k-asks-edge);
           }
           .k-dot {
             width: 7px; height: 7px; border-radius: 50%; flex: none;
             background: var(--k-fox);
           }
           .k-pill[data-kind="you"] .k-dot { background: var(--k-you); }
-          .k-pill[data-kind="asks"] .k-dot { background: var(--k-amber); }
+          .k-pill[data-kind="asks"] .k-dot { background: var(--k-asks); }
           .k-btn {
             display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 5px;
             border: 0; border-radius: 7px; height: 26px; padding: 0 10px;
@@ -621,14 +627,10 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
           .k-btn:disabled { opacity: 0.4; pointer-events: none; }
           .k-btn--ink { background: var(--k-ink); color: var(--k-on-ink); box-shadow: none; }
           .k-btn--ink:hover:not(:disabled) { background: var(--k-ink-hover); box-shadow: none; }
-          .k-btn--amber {
-            background: var(--k-amber-halo); color: var(--k-amber);
-            box-shadow: inset 0 0 0 var(--k-hairline) var(--k-amber-edge);
+          .k-btn--primary {
+            background: var(--k-action-bg); color: var(--k-action-ink); box-shadow: none;
           }
-          .k-btn--amber:hover:not(:disabled) {
-            background: var(--k-amber-hover);
-            box-shadow: inset 0 0 0 var(--k-hairline) var(--k-amber-edge);
-          }
+          .k-btn--primary:hover:not(:disabled) { background: var(--k-action-hover); box-shadow: none; }
           @media (prefers-reduced-motion: reduce) {
             .k-spin, .k-pill, .k-pill .k-btn, .k-bubble { animation: none !important; }
             .k-light, .k-btn { transition: none !important; }
@@ -775,7 +777,7 @@ export function buildExternalOverlayScript(state: ExternalOverlayState): string 
           };
         } else if (current.kind === 'asks') {
           refs.text.textContent = current.reason || c.asksFallback;
-          refs.btn.className = 'k-btn k-btn--amber';
+          refs.btn.className = 'k-btn k-btn--primary';
           refs.btn.textContent = c.done;
           refs.btn.onclick = (ev) => {
             ev.preventDefault();

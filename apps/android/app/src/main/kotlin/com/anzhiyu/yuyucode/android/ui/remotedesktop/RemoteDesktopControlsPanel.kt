@@ -123,6 +123,7 @@ internal class RemoteDesktopPanelActions(
     /** Null where the device turns freely and needs no button for it. */
     val onRotate: (() -> Unit)?,
     val onToggleViewOnly: () -> Unit,
+    val onTogglePrivacy: () -> Unit,
     val onTakeOver: () -> Unit,
     val onVoice: () -> Unit,
     val onFitScreen: () -> Unit,
@@ -310,6 +311,9 @@ private fun PanelContent(
         }
     }
 
+    val privacyRestriction = if (session.privacy.removalRestricted) {
+        YuyuStrings.t("Only the device in control can uncover the screen")
+    } else null
     val tiles = buildList {
         add(PanelTile(YuyuIcon.Logout, YuyuStrings.t("Disconnect"), warning = true, onClick = actions.onDisconnect))
         actions.onRotate?.let {
@@ -324,6 +328,18 @@ private fun PanelContent(
                 onClick = actions.onToggleViewOnly,
             ),
         )
+        if (session.privacy.visible) {
+            add(
+                PanelTile(
+                    icon = YuyuIcon.PrivacyScreen,
+                    label = YuyuStrings.t("Privacy screen"),
+                    on = session.privacy.selected,
+                    enabled = session.privacy.enabled,
+                    hint = privacyRestriction,
+                    onClick = actions.onTogglePrivacy,
+                ),
+            )
+        }
         add(
             PanelTile(
                 icon = YuyuIcon.Mic,
@@ -362,16 +378,21 @@ private fun PanelContent(
             add(PanelTile(YuyuIcon.Fit, YuyuStrings.t("Fit screen"), onClick = actions.onFitScreen))
         }
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = RemoteDesktopMetrics.PANEL_PADDING.dp)
-            .height(IntrinsicSize.Min),
-        horizontalArrangement = Arrangement.spacedBy(RemoteDesktopMetrics.PANEL_TILE_GAP.dp),
-    ) {
-        val tileWidth = panelTileWidth(width, tiles.size, LocalDensity.current.fontScale)
-        for (tile in tiles) Tile(tile, tileWidth)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = RemoteDesktopMetrics.PANEL_PADDING.dp)
+                .height(IntrinsicSize.Min),
+            horizontalArrangement = Arrangement.spacedBy(RemoteDesktopMetrics.PANEL_TILE_GAP.dp),
+        ) {
+            val tileWidth = panelTileWidth(width, tiles.size, LocalDensity.current.fontScale)
+            for (tile in tiles) Tile(tile, tileWidth)
+        }
+        if (privacyRestriction != null) {
+            Text(text = privacyRestriction, style = YuyuType.facts, color = HudInkMuted, modifier = inset)
+        }
     }
     AnimatedVisibility(
         visible = showDisplays && session.displays.size > 2,
@@ -502,10 +523,10 @@ private fun <T> Segments(
                     // The whole half reacts; the highlight leaves a margin around itself.
                     .padding(4.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(if (on) DarkYuyuColors.switchOn else Color.Transparent),
+                    .background(if (on) DarkYuyuColors.control else Color.Transparent),
                 contentAlignment = Alignment.Center,
             ) {
-                CellLabel(label, width / options.size, if (on) Color.White else HudInkMuted)
+                CellLabel(label, width / options.size, if (on) DarkYuyuColors.onFill else HudInkMuted)
             }
         }
     }
@@ -581,18 +602,19 @@ private class PanelTile(
     val warning: Boolean = false,
     val enabled: Boolean = true,
     val onClick: () -> Unit,
+    val hint: String? = null,
 )
 
 @Composable
 private fun Tile(tile: PanelTile, width: Float) {
     val on = tile.on == true
     val ink = when {
-        on -> Color.White
+        on -> DarkYuyuColors.onFill
         tile.warning -> DarkYuyuColors.danger
         else -> HudInk
     }
     val fill = when {
-        on -> DarkYuyuColors.switchOn
+        on -> DarkYuyuColors.control
         tile.warning -> DarkYuyuColors.dangerStrong.copy(alpha = 0.2f)
         else -> PanelFill
     }
@@ -609,6 +631,10 @@ private fun Tile(tile: PanelTile, width: Float) {
                 } else {
                     Modifier.clickable(enabled = tile.enabled, role = Role.Button, onClick = tile.onClick)
                 },
+            )
+            .then(
+                if (tile.hint != null) Modifier.semantics { contentDescription = "${tile.label}. ${tile.hint}" }
+                else Modifier,
             )
             .alpha(if (tile.enabled) 1f else 0.4f)
             .padding(horizontal = 3.dp, vertical = 8.dp),
@@ -715,7 +741,7 @@ private fun StatusRow(
                     .widthIn(min = 72.dp)
                     .heightIn(min = RemoteDesktopMetrics.PANEL_BUTTON.dp)
                     .clip(PanelShape)
-                    .background(DarkYuyuColors.switchOn)
+                    .background(DarkYuyuColors.control)
                     .clickable(enabled = !session.takingOver, role = Role.Button, onClick = onTakeOver)
                     .alpha(if (session.takingOver) 0.5f else 1f)
                     .padding(horizontal = 14.dp),
@@ -724,7 +750,7 @@ private fun StatusRow(
                 Text(
                     text = YuyuStrings.t(if (controller != null) "Take Over" else "Control (remote desktop)"),
                     style = YuyuType.buttonSmall,
-                    color = Color.White,
+                    color = DarkYuyuColors.onFill,
                     softWrap = false,
                     maxLines = 1,
                 )

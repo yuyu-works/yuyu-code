@@ -4,8 +4,8 @@ import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
-test('the new layout is off in the public kit', () => {
-  assert.equal(kit.IOS_PARITY_UI, false);
+test('the public kit defaults to the four-tab layout', () => {
+  assert.equal(kit.IOS_PARITY_UI, true);
 });
 
 test('home icons fill gaps after all four existing icon tables', () => {

@@ -82,8 +82,7 @@
   text-overflow: ellipsis;
 }
 .kettu-account__plan[data-paid] {
-  background: var(--shell-accent-soft);
-  color: var(--control-on);
+  color: var(--text-primary);
 }
 /* What the account uses: quieter than the labels, darker than the shortcuts. */
 .kettu-account__value {
@@ -156,7 +155,7 @@
   background: var(--success);
 }
 .kettu-host-mark__dot[data-state='connecting'] {
-  background: var(--limit-warn);
+  background: var(--text-tertiary);
   contain: strict;
   will-change: opacity;
   /* 限制主机重连状态点以 15fps 步进闪烁，降低高刷屏合成频率。 */

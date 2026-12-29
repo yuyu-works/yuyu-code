@@ -61,6 +61,7 @@ import com.anzhiyu.yuyucode.android.ui.common.YuyuButton
 import com.anzhiyu.yuyucode.android.ui.common.YuyuButtonStyle
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSegmentedControl
 import com.anzhiyu.yuyucode.android.ui.common.YuyuSwitch
+import com.anzhiyu.yuyucode.android.ui.common.kettuSwitchRow
 import com.anzhiyu.yuyucode.android.ui.common.YuyuTag
 import com.anzhiyu.yuyucode.android.ui.common.ModalBottomSheet
 import com.anzhiyu.yuyucode.android.ui.settings.ThemeMiniPhonePreview
@@ -607,9 +608,12 @@ internal fun ThemeOptionsSection(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable {
-                                    onSetOption(option.id, YuyuThemeOptionValue.Bool(!checked))
-                                }
+                                .kettuSwitchRow(
+                                    checked = checked,
+                                    onCheckedChange = { on ->
+                                        onSetOption(option.id, YuyuThemeOptionValue.Bool(on))
+                                    },
+                                )
                                 .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -636,6 +640,7 @@ internal fun ThemeOptionsSection(
                                 onCheckedChange = { on ->
                                     onSetOption(option.id, YuyuThemeOptionValue.Bool(on))
                                 },
+                                decorative = true,
                             )
                         }
                     }

@@ -10,6 +10,12 @@ import {
   type BotDeliveryStuck,
 } from '@shared/bot-delivery'
 import {
+  isBotRequestCompletedToday,
+  isBotRequestNotDone,
+  localStartOfDay,
+  type BotNotDoneItem,
+} from '@shared/bot-today-tasks'
+import {
   matchesBotWorkRecordQuery,
   resolveBotRequestSource as resolveSharedBotRequestSource,
   type BotRequestSourceLookup,
@@ -25,10 +31,18 @@ import {
   holdsBotSlot,
   isBotRequestAwaitingApproval,
   isHeldInLine,
+  isBotRequestWaitingLimit,
   type BotChat,
   type BotRequest,
 } from '@shared/bots'
+import {
+  hasQuotaExhaustion,
+  isLocalTurnError,
+  isQuotaRefusal,
+  rateLimitHint,
+} from '@shared/plan-limits'
 import { hostWords } from '@renderer/lib/host-words'
+import { i18n } from '@renderer/lib/i18n'
 
 /** How far back the done list reaches. */
 export const BOT_DONE_DAYS = 7
@@ -146,12 +160,12 @@ function ended(request: BotRequest): boolean {
 }
 
 /**
- * Whether a request can be dismissed from the live Tasks panel without affecting running work or
- * delivered changes waiting on the user's decision.
+ * Whether a request can be dismissed from the live Tasks panel without affecting running work,
+ * delivered tasks listed under Today, or delivered changes waiting on the user's decision.
  */
 export function canArchiveBotRequest(request: BotRequest): boolean {
   if (request.archivedAt !== null) return false
-  if (request.status === 'delivered' && botDeliveryWaits(request.delivery)) return false
+  if (request.status === 'delivered') return false
   return ended(request)
 }
 
@@ -201,21 +215,102 @@ export function botNotDoneBuckets(
     .slice(0, maxBuckets)
 }
 
+/** Counts mixed not-done items (requests and failed handoffs) per category, top buckets first. */
+export function botNotDoneItemBuckets(
+  items: readonly BotNotDoneItem[],
+  maxBuckets = 3,
+): { category: BotNotDoneCategory; count: number }[] {
+  const counts = new Map<BotNotDoneCategory, number>()
+  for (const item of items) {
+    const category: BotNotDoneCategory =
+      item.kind === 'request' ? botNotDoneCategory(item.request) : 'failed'
+    counts.set(category, (counts.get(category) ?? 0) + 1)
+  }
+  return [...counts.entries()]
+    .map(([category, count]) => ({ category, count }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, maxBuckets)
+}
+
+// The dock's usageLimit bucket includes temporary throttling. Only explicit provider
+// refusals from out-of-credit and plan-limits warrant a more specific reason here.
+const BALANCE_REFUSAL =
+  /^(?:insufficient[ _]balance|(?:your )?(?:ai )?credits? balance is too low|credit_balance_too_low)\b/i
+const QUOTA_CODE = /^(?:insufficient_(?:user_)?quota|key_quota_exhausted|usage_limit)$/i
+// Preserve the original detail when a provider also reports a different refusal.
+const OTHER_REFUSAL =
+  /concurren(?:t|cy)|in[-_ ]flight|content[ _-](?:policy|filter|restrict)|safety|copyright|moderation|(?:invalid|unknown|missing) model|context[_ ]length|inline media|并发|内容(?:命中|受限|违规)|安全策略|版权限制/i
+const ACCOUNT_OR_SERVICE_ERROR =
+  /(?:account|user|api[ _]key)(?:[ _](?:is|has been))?[ _](?:disabled|suspended|deactivated|revoked)|token[ _](?:expired|invalid|revoked)|overload|temporar(?:y|ily) (?:busy|unavailable)|账号已?(?:停用|禁用)|请求频率/i
+
+function providerRefusal(reply: string): { reason: string; codes: string[] } | null {
+  if (!reply.startsWith('{')) return { reason: reply, codes: [] }
+  try {
+    const body = JSON.parse(reply) as Record<string, unknown>
+    const error = body.error ?? body
+    if (typeof error !== 'object' || !error) return null
+    const { code, type, message } = error as Record<string, unknown>
+    const kind = code ?? type
+    const reason = !kind || kind === 'invalid_request_error' ? message : kind
+    if (typeof reason !== 'string') return null
+    return {
+      reason,
+      codes: [code, type].filter((item): item is string => typeof item === 'string'),
+    }
+  } catch {
+    return null
+  }
+}
+
+export function botQuotaReason(error: string | null): string | null {
+  const text = error?.trim()
+  if (!text) return null
+  const reply = text.replace(/^(?:API Error:\s*)?(?:HTTP\s+)?(?:400|402|403|429)[:\s]+/i, '')
+  const refusal = providerRefusal(reply)
+  if (!refusal || AUTH_RE.test(reply) || OTHER_REFUSAL.test(reply) || isLocalTurnError(reply)) {
+    return null
+  }
+  // A 429 can wrap insufficient_quota. Otherwise keep the status and any short retry hint.
+  const { reason, codes } = refusal
+  const quotaCode = QUOTA_CODE.test(reason)
+  if (rateLimitHint(quotaCode ? reply : text) === 'throttle') return null
+  if (ACCOUNT_OR_SERVICE_ERROR.test(reply)) {
+    // A status wrapper must not turn an ambiguous message into an explicit refusal.
+    const detail = ACCOUNT_OR_SERVICE_ERROR.test(reason) ? reason : text
+    if (!hasQuotaExhaustion(detail, codes)) return null
+  }
+  if (BALANCE_REFUSAL.test(reason)) {
+    return i18n.t('settings:providers.errors.insufficientBalanceTitle')
+  }
+  if (reason === 'out_of_credit') {
+    return i18n.t('session:sessionReport.failureReason.out_of_credit')
+  }
+  if (quotaCode || isQuotaRefusal(reason)) {
+    return i18n.t('session:sessionReport.failureReason.usage_limit')
+  }
+  return null
+}
+
 /** Collapses a request's error into a single compact line suitable for list rows. */
 export function botErrorOneLine(
-  request: Pick<BotRequest, 'error' | 'errorCode' | 'errorParams'>,
+  request: Pick<BotRequest, 'status' | 'error' | 'errorCode' | 'errorParams'>,
 ): string | null {
+  if (request.status === 'failed' && !request.errorCode) {
+    const reason = botQuotaReason(request.error)
+    if (reason) return reason
+  }
   const error = hostWords(request.error, request.errorCode, request.errorParams)
   return error?.replace(/\s+/g, ' ').trim() || null
 }
 
 /**
  * Sorts a Bot's requests into the Tasks view's groups. Only each task's latest attempt counts;
- * archived requests stay out of the live groups.
+ * archived requests stay out of active and not-done groups while completed tasks of today stay in
+ * `today`.
  */
 export function botTaskLists(requests: readonly BotRequest[], now: number): BotTaskLists {
   const { rows } = groupBotAttempts(requests)
-  const today = startOfDay(now)
+  const today = localStartOfDay(now)
   const weekStart = now - BOT_DONE_DAYS * DAY_MS
   const lists: BotTaskLists = {
     you: [],
@@ -228,7 +323,12 @@ export function botTaskLists(requests: readonly BotRequest[], now: number): BotT
   }
   for (const request of rows) {
     if (ended(request) && endedAt(request) >= weekStart) lists.weekCount++
-    if (request.archivedAt !== null || request.supersededBy) continue
+    if (request.supersededBy) continue
+    if (isBotRequestCompletedToday(request, today)) {
+      lists.today.push(request)
+      continue
+    }
+    if (request.archivedAt !== null) continue
     if (
       isBotRequestAwaitingApproval(request) ||
       (request.status === 'delivered' && botDeliveryWaits(request.delivery))
@@ -248,15 +348,11 @@ export function botTaskLists(requests: readonly BotRequest[], now: number): BotT
         lists.host.push(request)
         break
       case 'approval_timeout':
-        lists.notDone.push(request)
-        break
       case 'failed':
       case 'expired':
-        if (endedAt(request) >= today) lists.notDone.push(request)
+        if (isBotRequestNotDone(request, today)) lists.notDone.push(request)
         break
       case 'delivered':
-        if (endedAt(request) >= today) lists.today.push(request)
-        break
       case 'cancelled':
         break
     }
@@ -561,4 +657,26 @@ export function botWorkRecord(
       requests: list.sort((a, b) => b.createdAt - a.createdAt),
       minutes: Math.round(list.reduce((sum, request) => sum + botWorkedMs(request), 0) / 60_000),
     }))
+}
+
+/** Part state shown for a non-attention Bot task row. */
+export function botTaskRowPartState(
+  request: Pick<BotRequest, 'status' | 'continuesAt'>,
+  done: boolean,
+): 'running' | 'queued' | 'done' | 'ended' {
+  if (isBotRequestWaitingLimit(request) || request.status === 'queued') return 'queued'
+  if (request.status === 'running' || request.status === 'received') return 'running'
+  return done ? 'done' : 'ended'
+}
+
+/** Primary timestamp shown beside a Bot task's detail state pill. */
+export function botTaskDetailTimestamp(request: BotRequest): number {
+  const { status } = request
+  if (status === 'delivered' || BOT_TERMINAL_STATUSES.has(status)) {
+    return request.endedAt ?? request.updatedAt
+  }
+  if (isBotRequestWaitingLimit(request)) return request.continuesAt!
+  if (status === 'approval_timeout') return request.releasedAt ?? request.updatedAt
+  if (status === 'running' || status === 'received') return request.startedAt ?? request.createdAt
+  return request.updatedAt
 }

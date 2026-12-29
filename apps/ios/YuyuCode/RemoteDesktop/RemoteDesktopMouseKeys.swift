@@ -146,7 +146,10 @@ private final class MouseKeyView: UIView {
   }
 
   private func show() {
-    disc.fillColor = (isDown ? UIColor(Palette.switchOn) : KeyLook.ground).cgColor
+    disc.fillColor = (isDown ? UIColor(Palette.control) : KeyLook.ground).cgColor
+    let ink = (isDown ? UIColor(Palette.onFill) : KeyLook.ink).cgColor
+    filled.fillColor = ink
+    outline.strokeColor = ink
     let still = UIAccessibility.isReduceMotionEnabled
     // A view takes no touches while it animates unless told to, which would lose a double click's second press.
     UIView.animate(withDuration: isDown || still ? 0 : 0.2, delay: 0, options: .allowUserInteraction) {

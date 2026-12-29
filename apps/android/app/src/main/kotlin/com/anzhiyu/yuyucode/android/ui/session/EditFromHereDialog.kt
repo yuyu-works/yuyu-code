@@ -218,7 +218,7 @@ internal fun EditFromHereDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         presentation.rows.forEach { row ->
-                            val rowColor = if (row.warn) colors.att else colors.ink2
+                            val rowColor = if (row.warn) colors.warning else colors.ink2
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.Top,

@@ -456,3 +456,21 @@ test('a late refusal preserves both current picks until import', async () => {
   await host.answer(1);
   page.aboutToDisappear();
 });
+
+test('storage keeps the archive entry out of the original layout and forwards an explicit empty path', () => {
+  const calls = [];
+  for (const enabled of [false, true]) {
+    const scope = { ...parts(), ...load('theme/ProjectStrings.ets'), IOS_PARITY_UI: enabled };
+    Object.assign(scope, load('yuyu/parity/YuyuArchiveBar.ets', scope));
+    const { HostStoragePage } = load('pages/HostStoragePage.ets', scope);
+    const page = open(HostStoragePage, { ...computer(async () => null), onOpenArchived: (...args) => calls.push(args) });
+    if (enabled) {
+      for (const path of [null, '/app', '']) {
+        page.projectPath = path;
+        button(page, 'Archived sessions').press();
+      }
+    } else assert.doesNotMatch(textOn(page), /Archived sessions/);
+    page.aboutToDisappear();
+  }
+  assert.deepEqual(calls, [['a', null], ['a', '/app'], ['a', '']]);
+});

@@ -418,13 +418,13 @@ export struct MarketplaceImportAllSheet {
                     Row({ space: 12 }) {
                       Stack({ alignContent: Alignment.Center }) {
                         if (item.selected) {
-                          YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
+                          YuyuIcon({ icon: 'check', iconSize: 13, tint: this.palette.onFill });
                         }
                       }
                       .width(20)
                       .height(20)
                       .borderRadius(6)
-                      .backgroundColor(item.selected ? this.palette.switchOn : Color.Transparent)
+                      .backgroundColor(item.selected ? this.palette.control : Color.Transparent)
                       .border({
                         width: item.selected ? 0 : 1.5,
                         color: this.palette.lineStrong,
@@ -492,13 +492,13 @@ export struct MarketplaceImportAllSheet {
                     Row({ space: 12 }) {
                       Stack({ alignContent: Alignment.Center }) {
                         if (sk.selected) {
-                          YuyuIcon({ icon: 'check', iconSize: 13, tint: '#FFFFFF' });
+                          YuyuIcon({ icon: 'check', iconSize: 13, tint: this.palette.onFill });
                         }
                       }
                       .width(20)
                       .height(20)
                       .borderRadius(6)
-                      .backgroundColor(sk.selected ? this.palette.switchOn : Color.Transparent)
+                      .backgroundColor(sk.selected ? this.palette.control : Color.Transparent)
                       .border({
                         width: sk.selected ? 0 : 1.5,
                         color: this.palette.lineStrong,
@@ -551,7 +551,7 @@ export struct MarketplaceImportAllSheet {
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(this.conflictName.length > 0 || this.canSubmit() ? this.palette.onFill : '#FFFFFF')
             .backgroundColor(this.conflictName.length > 0 || this.canSubmit() ? this.palette.control : this.palette.disabled)
             .enabled(this.conflictName.length > 0 || this.canSubmit())
             .onClick((): void => {
@@ -786,7 +786,7 @@ export struct MarketplaceAddGitHubSheet {
                       Text(perm.raw)
                         .fontSize(scaledFont(12.5, this.textSizeIndex))
                         .fontFamily(MONO_FONT_FAMILY)
-                        .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.att : this.palette.ink2))
+                        .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.warning : this.palette.ink2))
                         .layoutWeight(1);
                       PluginRiskLabel({
                         risk: perm.risk, language: this.strings.language,
@@ -941,7 +941,7 @@ export struct MarketplaceAddGitHubSheet {
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(!this.busy && this.pluginPlan.blocked === null && (needsInstallCheck(this.pluginTargets) || pendingTargets(this.pluginTargets)) ? this.palette.onFill : '#FFFFFF')
             .backgroundColor(!this.busy && this.pluginPlan.blocked === null && (needsInstallCheck(this.pluginTargets) || pendingTargets(this.pluginTargets)) ? this.palette.control : this.palette.disabled)
             .enabled(!this.busy && this.pluginPlan.blocked === null && (needsInstallCheck(this.pluginTargets) || pendingTargets(this.pluginTargets)))
             .onClick((): void => {
@@ -954,7 +954,7 @@ export struct MarketplaceAddGitHubSheet {
             .height(40)
             .fontSize(scaledFont(15, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
-            .fontColor('#FFFFFF')
+            .fontColor(!this.busy && this.url.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
             .backgroundColor(!this.busy && this.url.trim().length > 0 ? this.palette.control : this.palette.disabled)
             .enabled(!this.busy && this.url.trim().length > 0)
             .onClick((): void => {
@@ -1257,7 +1257,7 @@ export struct MarketplaceAddFolderSheet {
                   Row({ space: 10 }) {
                     Text(this.installedVersion ? this.ms().installSheetPluginReplaces.replace('{version}', this.installedVersion)
                       : marketControls(this.strings.language).replacePlugin)
-                      .fontColor(this.palette.att).layoutWeight(1);
+                      .fontColor(this.palette.warning).layoutWeight(1);
                     Checkbox().select(this.replaceAccepted)
                       .onChange((checked: boolean): void => { this.replaceAccepted = checked; });
                   }.width('100%');
@@ -1278,7 +1278,7 @@ export struct MarketplaceAddFolderSheet {
                         Text(perm.raw)
                           .fontSize(scaledFont(12.5, this.textSizeIndex))
                           .fontFamily(MONO_FONT_FAMILY)
-                          .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.att : this.palette.ink2))
+                          .fontColor(perm.risk === 'high' ? this.palette.dangerStrong : (perm.risk === 'caution' ? this.palette.warning : this.palette.ink2))
                           .layoutWeight(1);
                         PluginRiskLabel({
                           risk: perm.risk, language: this.strings.language,
@@ -1479,7 +1479,7 @@ export struct MarketplaceAddFolderSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(!this.busy && !this.folderPlanBlocked() ? this.palette.onFill : '#FFFFFF')
               .backgroundColor(!this.busy && !this.folderPlanBlocked() ? this.palette.control : this.palette.disabled)
               .enabled(!this.busy && !this.folderPlanBlocked())
               .onClick((): void => {
@@ -1492,7 +1492,7 @@ export struct MarketplaceAddFolderSheet {
               .height(40)
               .fontSize(scaledFont(15, this.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor('#FFFFFF')
+              .fontColor(!this.busy && this.folderPath.trim().length > 0 ? this.palette.onFill : '#FFFFFF')
               .backgroundColor(!this.busy && this.folderPath.trim().length > 0 ? this.palette.control : this.palette.disabled)
               .enabled(!this.busy && this.folderPath.trim().length > 0)
               .onClick((): void => {
@@ -1665,7 +1665,7 @@ export struct MarketplaceBuiltInSheet {
 
             if (this.loading) {
               Row() {
-                TurnDots({ color: this.palette.control });
+                TurnDots({ color: this.palette.ink3 });
               }
               .width('100%')
               .justifyContent(FlexAlign.Center)

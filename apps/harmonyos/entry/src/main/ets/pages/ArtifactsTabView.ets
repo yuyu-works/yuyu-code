@@ -4,10 +4,20 @@
 // - Multi-select mode with group selection, Liquid Glass bottom bar, published-link-aware batch delete confirmation & Undo toast
 // - Bottom Recently deleted row launching RecentlyDeletedArtifactsPage.
 
+import BuildProfile from 'BuildProfile';
+import { ShareGallery } from '../yuyu/share/ShareGallery';
 import { common } from '@kit.AbilityKit';
 import { ARTIFACT_TITLE_MAX_CHARS } from '@yuyu/kit';
 import type { ArtifactExportFormat, ArtifactSummary, HostSummary } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
+import {
+  artifactDeleteBatchLeads,
+  artifactRestoreBatchLeads,
+  formatAppActionFailure,
+  runArtifactBatch,
+} from '../state/ActionFeedback';
+import type { BotActionError } from '../state/BotActionFeedback';
+import { sessionStrings } from '../theme/SessionStrings';
 import type { PublishedArtifactMark } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
@@ -30,6 +40,8 @@ import {
 import { ArtifactPreview } from '../components/ArtifactPreview';
 import { EmbeddedArtifactViewer } from '../components/ArtifactLinkHosts';
 import { RecentlyDeletedArtifactsPage } from './RecentlyDeletedArtifactsPage';
+import { ChoiceMenu } from '../components/ChoiceMenu';
+import type { ChoiceMenuItem } from '../components/ChoiceMenu';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { ProjectIconMark } from '../components/ProjectIconMark';
 import { TurnDots } from '../components/TurnDots';
@@ -63,7 +75,11 @@ export struct ArtifactsTabView {
   @State private agents: string[] = [];
   @State private projects: string[] = [];
   @StorageLink('artifacts.sort') sortOrder: string = 'recent';
-  @StorageLink('artifacts.grouped') grouped: boolean = false;
+  @StorageLink('artifacts.grouped') savedGrouped: boolean = false;
+  @Prop grouped: boolean | undefined = undefined;
+  // An omitted scope follows Home. Library passes null when the user chose all computers.
+  @Prop scopeHostId: string | null = '';
+  @Prop scopeProject: string | undefined = undefined;
   @StorageLink('artifacts.opened') openTimes: string = '{}';
   @State private opened: Record<string, number> = {};
   @State private recentlyDeletedOpen: boolean = false;
@@ -88,6 +104,7 @@ export struct ArtifactsTabView {
   private ensureSharingStatus(): void {
     for (let i = 0; i < this.store.hosts.length; i++) {
       const h = this.store.hosts[i];
+      if (this.scopeHostId && h.id !== this.scopeHostId) continue;
       if (h.connection !== 'offline' && this.store.isHostCloudEnabled(h.id) && this.store.hostSharingByHost[h.id] === undefined) {
         void this.store.fetchSharingStatus(h.id).catch((): void => {});
       }
@@ -110,9 +127,24 @@ export struct ArtifactsTabView {
   private online(a: ArtifactSummary): boolean {
     return this.store.hosts.some((h: HostSummary): boolean => h.id === a.hostId && h.connection !== 'offline');
   }
-  private inScope(hostId: string): boolean { return this.store.selectedHostId === null || this.store.selectedHostId === hostId; }
+  private isGrouped(): boolean { return this.grouped ?? this.savedGrouped; }
+
+  private setGrouped(value: boolean): void {
+    if (this.grouped !== undefined || this.scopeHostId !== '') this.grouped = value;
+    else this.savedGrouped = value;
+  }
+
+  private inScope(hostId: string): boolean {
+    const scope = this.scopeHostId === '' ? this.store.selectedHostId : this.scopeHostId;
+    return scope === null || scope === hostId;
+  }
+
+  private includesArtifact(a: ArtifactSummary): boolean {
+    return this.inScope(a.hostId) && (this.scopeProject === undefined || (!a.scratch && a.project === this.scopeProject));
+  }
+
   private scope(): ArtifactSummary[] {
-    return this.store.artifacts.filter((a: ArtifactSummary): boolean => this.inScope(a.hostId));
+    return this.store.artifacts.filter((a: ArtifactSummary): boolean => this.includesArtifact(a));
   }
   private recent(a: ArtifactSummary): number { return Math.max(a.updatedAt, this.opened[this.artifactKey(a)] ?? 0); }
 
@@ -133,7 +165,7 @@ export struct ArtifactsTabView {
     const groups: Group[] = [];
     for (let i = 0; i < items.length; i++) {
       const a = items[i];
-      const key = this.grouped ? this.project(a) : '';
+      const key = this.isGrouped() ? this.project(a) : '';
       const last = groups.find((g: Group): boolean => g.key === key);
       if (last !== undefined) last.items.push(a);
       else groups.push({ key, items: [a] });
@@ -215,23 +247,36 @@ export struct ArtifactsTabView {
     if (targets.length === 0 || this.deletingBatch) return;
     this.deletingBatch = true;
     this.confirmingBatchDelete = false;
-    const deleted: ArtifactSummary[] = [];
+    const lang = this.strings.language;
+    const undoLabel = this.copy().undo;
+    const store = this.store;
     try {
-      for (let i = 0; i < targets.length; i++) {
-        try {
-          await this.store.changeArtifact(targets[i], 'delete');
-          deleted.push(targets[i]);
-        } catch {
-          // Continue deleting remaining selected artifacts.
-        }
+      const outcome = await runArtifactBatch<ArtifactSummary>(
+        targets,
+        async (item: ArtifactSummary): Promise<void> => {
+          await store.changeArtifact(item, 'delete');
+        },
+        artifactDeleteBatchLeads(lang),
+        lang,
+      );
+      if (outcome.succeeded.length > 0) {
+        this.exitSelection();
       }
-      this.exitSelection();
-      if (deleted.length > 0) {
-        const msg = deleted.length === 1
-          ? artifactMovedToTrashMessage(deleted[0].title, this.strings.language)
-          : artifactMovedManyToTrashMessage(deleted.length, this.strings.language);
-        const toRestore = deleted.slice();
-        this.store.showToast(msg, this.copy().undo, (): void => {
+      if (outcome.failed.length > 0) {
+        const toRestore = outcome.succeeded.slice();
+        store.showToast(
+          outcome.failureMessage,
+          toRestore.length > 0 ? undoLabel : '',
+          toRestore.length > 0 ? (): void => { void this.restoreBatch(toRestore); } : undefined,
+          'alert',
+          4.5,
+        );
+      } else if (outcome.succeeded.length > 0) {
+        const msg = outcome.succeeded.length === 1
+          ? artifactMovedToTrashMessage(outcome.succeeded[0].title, lang)
+          : artifactMovedManyToTrashMessage(outcome.succeeded.length, lang);
+        const toRestore = outcome.succeeded.slice();
+        store.showToast(msg, undoLabel, (): void => {
           void this.restoreBatch(toRestore);
         });
       }
@@ -241,21 +286,43 @@ export struct ArtifactsTabView {
   }
 
   private async restoreBatch(items: ArtifactSummary[]): Promise<void> {
-    for (let i = 0; i < items.length; i++) {
-      try { await this.store.changeArtifact(items[i], 'undelete'); } catch { /* ignore */ }
-    }
+    const lang = this.strings.language;
+    const retryLabel = sessionStrings(lang).retryAction;
+    const store = this.store;
+    const runRestore = async (pending: ArtifactSummary[]): Promise<void> => {
+      const outcome = await runArtifactBatch<ArtifactSummary>(
+        pending,
+        async (item: ArtifactSummary): Promise<void> => {
+          await store.changeArtifact(item, 'undelete');
+        },
+        artifactRestoreBatchLeads(lang),
+        lang,
+      );
+      if (outcome.failed.length > 0) {
+        const remaining = outcome.failed.slice();
+        store.showToast(
+          outcome.failureMessage,
+          retryLabel,
+          (): void => { void runRestore(remaining); },
+          'alert',
+          5,
+        );
+      }
+    };
+    await runRestore(items);
   }
 
   private sharedIcon(a: ArtifactSummary): string {
     if (!this.store.isHostCloudEnabled(a.hostId) || !this.online(a)) return '';
     const pub = cachedPublishedArtifact(this.store, a.hostId, a.id);
     if (pub !== undefined) {
-      if (pub.access === 'code') return 'lock';
+      if (pub.access === 'code') return 'key';
+      if (pub.access === 'private') return 'lock';
       if (pub.access === 'public') return 'globe';
       return '';
     }
     const mark = this.store.publishedArtifacts.get(a.hostId)?.find((m: PublishedArtifactMark): boolean => m.id === a.id);
-    return mark !== undefined ? (mark.access === 'code' ? 'lock' : 'globe') : '';
+    return mark !== undefined ? (mark.access === 'code' ? 'key' : 'globe') : '';
   }
 
   private time(a: ArtifactSummary): string {
@@ -269,10 +336,11 @@ export struct ArtifactsTabView {
       date.toLocaleDateString(this.strings.language, { month: 'short', day: 'numeric' });
   }
 
-  private filterMenu(): MenuElement[] {
+  private filterMenuItems(): ChoiceMenuItem[] {
     const c = this.copy();
-    const items: MenuElement[] = [{
-      value: c.clearFilters,
+    const items: ChoiceMenuItem[] = [{
+      key: 'clear',
+      label: c.clearFilters,
       action: (): void => {
         this.agents = [];
         this.projects = [];
@@ -284,7 +352,9 @@ export struct ArtifactsTabView {
     for (let i = 0; i < agentIds.length; i++) {
       const id = agentIds[i];
       items.push({
-        value: (this.agents.includes(id) ? '✓ ' : '') + id,
+        key: `ag-${id}`,
+        label: id,
+        selected: this.agents.includes(id),
         action: (): void => {
           this.agents = this.agents.includes(id)
             ? this.agents.filter((v: string): boolean => v !== id)
@@ -302,7 +372,9 @@ export struct ArtifactsTabView {
         ? `${this.projectName(a)} · ${a.hostName}`
         : this.projectName(a);
       items.push({
-        value: (this.projects.includes(key) ? '✓ ' : '') + label,
+        key: `pr-${key}`,
+        label,
+        selected: this.projects.includes(key),
         action: (): void => {
           this.projects = this.projects.includes(key)
             ? this.projects.filter((v: string): boolean => v !== key)
@@ -313,27 +385,43 @@ export struct ArtifactsTabView {
     return items;
   }
 
-  private sortMenu(): MenuElement[] {
+  @Builder
+  private FilterMenu() {
+    ChoiceMenu({ items: this.filterMenuItems(), lang: this.strings.language });
+  }
+
+  private sortMenuItems(): ChoiceMenuItem[] {
     const c = this.copy();
     const orders: string[] = ['recent', 'updated', 'name'];
     const labels: string[] = [c.sortRecentlyOpened, c.sortRecentlyUpdated, c.sortName];
-    const items: MenuElement[] = [];
+    const items: ChoiceMenuItem[] = [];
     for (let i = 0; i < orders.length; i++) {
       const order = orders[i];
       items.push({
-        value: (order === this.sortOrder ? '✓ ' : '') + labels[i],
+        key: `ord-${order}`,
+        label: labels[i],
+        selected: order === this.sortOrder,
         action: (): void => { this.sortOrder = order; },
       });
     }
     items.push({
-      value: (!this.grouped ? '✓ ' : '') + c.layoutFlat,
-      action: (): void => { this.grouped = false; },
+      key: 'layout-flat',
+      label: c.layoutFlat,
+      selected: !this.isGrouped(),
+      action: (): void => { this.setGrouped(false); },
     });
     items.push({
-      value: (this.grouped ? '✓ ' : '') + c.layoutByProject,
-      action: (): void => { this.grouped = true; },
+      key: 'layout-project',
+      label: c.layoutByProject,
+      selected: this.isGrouped(),
+      action: (): void => { this.setGrouped(true); },
     });
     return items;
+  }
+
+  @Builder
+  private SortMenu() {
+    ChoiceMenu({ items: this.sortMenuItems(), lang: this.strings.language });
   }
 
   private open(a: ArtifactSummary, sheet: string = ''): void {
@@ -355,17 +443,33 @@ export struct ArtifactsTabView {
   }
 
   private async change(a: ArtifactSummary, method: 'rename' | 'delete' | 'undelete', title?: string): Promise<void> {
+    const lang = this.strings.language;
+    const store = this.store;
     try {
-      await this.store.changeArtifact(a, method, title);
+      await store.changeArtifact(a, method, title);
       if (method === 'delete') {
-        this.store.showToast(
-          artifactMovedToTrashMessage(a.title, this.strings.language),
+        store.showToast(
+          artifactMovedToTrashMessage(a.title, lang),
           this.copy().undo,
           (): void => { void this.change(a, 'undelete'); },
         );
       }
-    } catch {
-      this.store.showToast(this.copy().couldNotCompleteChange);
+    } catch (error) {
+      const kind = method === 'delete'
+        ? 'artifact_delete'
+        : (method === 'rename' ? 'artifact_rename' : 'artifact_restore');
+      const msg = formatAppActionFailure(kind, error as BotActionError, lang);
+      if (method === 'undelete') {
+        store.showToast(
+          msg,
+          sessionStrings(lang).retryAction,
+          (): void => { void this.change(a, 'undelete'); },
+          'alert',
+          5,
+        );
+      } else {
+        store.showToast(msg, '', undefined, 'alert', 4.5);
+      }
     }
   }
 
@@ -407,7 +511,7 @@ export struct ArtifactsTabView {
           void copyPublishedArtifactLink(this.store, a, this.strings.language);
         });
       }
-      if (this.store.isHostCloudEnabled(a.hostId)) {
+      if (this.store.isHostCloudEnabled(a.hostId) || this.online(a)) {
         MenuItem({ content: this.copy().shareEllipsis }).onClick((): void => {
           this.open(a, 'share');
         });
@@ -488,7 +592,8 @@ export struct ArtifactsTabView {
             Image(agentMarkMedia(this.agent(a), this.dark) as Resource).width(13).height(13).objectFit(ImageFit.Contain);
           }
           Text(this.label(a.kind) + ' · v' + a.version + ' · ' + this.time(a) +
-            (this.store.selectedHostId === null && this.store.hosts.length > 1 ? ' · ' + a.hostName : ''))
+            ((this.scopeHostId === null || (this.scopeHostId === '' && this.store.selectedHostId === null)) &&
+              this.store.hosts.length > 1 ? ' · ' + a.hostName : ''))
             .fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1);
           if (this.sharedIcon(a).length > 0) {
@@ -526,7 +631,7 @@ export struct ArtifactsTabView {
       if (this.selecting && this.online(a)) {
         Stack({ alignContent: Alignment.Center }) {
           if (this.isCardSelected(a)) {
-            YuyuIcon({ icon: 'check', iconSize: 12, tint: '#FFFFFF' });
+            YuyuIcon({ icon: 'check', iconSize: 12, tint: this.palette.onFill });
           }
         }
         .width(22).height(22).borderRadius(11)
@@ -574,19 +679,19 @@ export struct ArtifactsTabView {
       .width(32).height(32).borderRadius(16)
       .backgroundColor((this.agents.length > 0 || this.projects.length > 0) ? this.palette.inkFill : this.palette.subtle)
       .accessibilityText(this.word('筛选', 'Filter'))
-      .bindMenu(this.filterMenu());
+      .bindMenu(this.FilterMenu);
 
       Stack({ alignContent: Alignment.Center }) {
         YuyuIcon({
           icon: 'up-down',
           iconSize: 16,
-          tint: (this.grouped || this.sortOrder !== 'recent') ? this.palette.onFill : this.palette.ink2,
+          tint: (this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.onFill : this.palette.ink2,
         });
       }
       .width(32).height(32).borderRadius(16)
-      .backgroundColor((this.grouped || this.sortOrder !== 'recent') ? this.palette.inkFill : this.palette.subtle)
+      .backgroundColor((this.isGrouped() || this.sortOrder !== 'recent') ? this.palette.inkFill : this.palette.subtle)
       .accessibilityText(this.word('排序和布局', 'Sort and layout'))
-      .bindMenu(this.sortMenu());
+      .bindMenu(this.SortMenu);
     }.width('100%').padding({ left: 4 }).margin({ bottom: 14 });
   }
 
@@ -617,6 +722,8 @@ export struct ArtifactsTabView {
   @Builder
   private RecentlyDeletedSheet() {
     RecentlyDeletedArtifactsPage({
+      scopeHostId: this.scopeHostId,
+      scopeProject: this.scopeProject,
       store: this.store,
       palette: this.palette,
       language: this.strings.language,
@@ -646,7 +753,7 @@ export struct ArtifactsTabView {
           .onClick((): void => { this.renaming = false; });
 
           Button({ type: ButtonType.Normal }) {
-            Text(this.copy().save).fontSize(14).fontWeight(600).fontColor('#FFFFFF');
+            Text(this.copy().save).fontSize(14).fontWeight(600).fontColor(this.newTitle.trim().length > 0 ? this.palette.onFill : '#FFFFFF');
           }
           .height(38).layoutWeight(1).borderRadius(10)
           .backgroundColor(this.newTitle.trim().length > 0 ? this.palette.control : this.palette.disabled)
@@ -739,7 +846,7 @@ export struct ArtifactsTabView {
   }
 
   private deletedCount(): number {
-    return this.store.deletedArtifacts.filter((a: ArtifactSummary): boolean => this.inScope(a.hostId)).length;
+    return this.store.deletedArtifacts.filter((a: ArtifactSummary): boolean => this.includesArtifact(a)).length;
   }
 
   build() {
@@ -772,7 +879,7 @@ export struct ArtifactsTabView {
             .onChange((val: string): void => { this.titleQuery = val; });
 
           ForEach(this.groupedItems(), (group: Group) => {
-            if (this.grouped) {
+            if (this.isGrouped()) {
               Row({ space: 6 }) {
                 ProjectIconMark({
                   icon: this.store.projectIconFor(group.items[0].hostId, group.items[0].project),
@@ -868,6 +975,10 @@ export struct ArtifactsTabView {
 
       if (this.confirmingBatchDelete) {
         this.BatchDeleteConfirmModal();
+      }
+      if (BuildProfile.DEBUG) {
+        ShareGallery({ palette: this.palette, dark: this.dark, zh: this.strings.language === 'zh-CN',
+          step: this.store.textSizeIndex, still: this.store.reduceMotion });
       }
       Column().width(0).height(0).bindSheet($$this.viewing, this.Detail, { height: SheetSize.LARGE, showClose: false });
       Column().width(0).height(0).bindSheet($$this.recentlyDeletedOpen, this.RecentlyDeletedSheet, { height: SheetSize.LARGE, showClose: false });

@@ -9,6 +9,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentStatus
 import com.anzhiyu.yuyucode.kit.model.GitEntry
 import com.anzhiyu.yuyucode.kit.model.LastTurn
 import com.anzhiyu.yuyucode.kit.model.NoticeEntry
+import com.anzhiyu.yuyucode.kit.model.PlanEntry
 import com.anzhiyu.yuyucode.kit.model.PlanLimit
 import com.anzhiyu.yuyucode.android.ui.composer.resolveComposerTightestLimitWindow
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
@@ -16,6 +17,7 @@ import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWorktree
 import com.anzhiyu.yuyucode.kit.model.StopReason
+import com.anzhiyu.yuyucode.kit.model.TaskDeliveryEntry
 import com.anzhiyu.yuyucode.kit.model.ThreadEntry
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.model.TurnEndEntry
@@ -364,12 +366,26 @@ class NoticeCardLogicTest {
     }
 
     @Test
-    fun `trailing turn_failed still offers Retry when followed only by git or info notices`() {
+    fun `a late plan keeps the retry card only on a host that accepts its target`() {
+        val entries = listOf(
+            user("q"), notice("n", cause = NoticeCauses.TURN_FAILED), ThreadEntry.Plan(PlanEntry("plan")),
+        )
+        fun actions(supported: Boolean) = resolveNoticeCardActionsMap(
+            entries, hasOlder = false, status = SessionStatus.READY, origin = SessionOrigin.USER,
+            isOnline = true, allowLatePlan = supported,
+        )
+        assertTrue(actions(false).isEmpty())
+        assertEquals(NoticePrimaryAction.RETRY, actions(true)["n"]?.primaryAction)
+    }
+
+    @Test
+    fun `trailing turn_failed still offers Retry when followed only by git, info notices or a workflow's result`() {
         val entries = listOf(
             user("u-1"),
             notice("n-fail", cause = NoticeCauses.TURN_FAILED),
             notice("n-info", severity = NoticeEntry.Severity.INFO, title = "Note", cause = null),
             git("g-1"),
+            ThreadEntry.TaskDelivery(TaskDeliveryEntry("d-1", "t-1", "Export audit", TaskDeliveryEntry.Status.DONE)),
         )
 
         val actions = resolveNoticeCardActionsMap(

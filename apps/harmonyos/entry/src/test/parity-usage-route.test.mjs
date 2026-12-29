@@ -297,6 +297,79 @@ function plan(email = 'user@example.invalid', credit = 'credit') {
   }];
 }
 
+test('quota actions follow the place with expired credentials, including live status changes', async t => {
+  const other = { ...plan()[0], id: 'codex~work', limits: [], limitsError: '401 private details' };
+  const f = route(t, '', new Map([['a', plan()], ['b', [other]]]));
+  const opened = [];
+  f.page.onOpenAgent = (...args) => opened.push(args);
+  await settle();
+  f.failed.clear();
+  f.props().onRefresh('');
+  await settle();
+  const [card] = f.board().accounts;
+  assert.deepEqual(card.places.map(p => p.hostId), ['a', 'b']);
+  const actions = () => model.usageAgentLinks(f.props().input, '', card.key);
+  const [login] = actions();
+  assert.equal(login?.kind, 'signIn');
+  assert.doesNotMatch(JSON.stringify(f.props().input), /private details/);
+  f.props().onOpenAgent(login);
+  assert.deepEqual(opened, [['b', 'codex~work']]);
+  const change = limitsError => {
+    for (const handler of f.events) handler('b', { raw: { type: 'agent.status', status: { ...other, limitsError } } });
+  };
+  change('certificate expired');
+  assert.deepEqual(actions(), []);
+  f.props().onOpenAgent(login);
+  assert.equal(opened.length, 1);
+  change('verification required (403)');
+  const [verify] = actions();
+  assert.equal(verify?.kind, 'verify');
+  f.props().onSelectHost('a');
+  f.props().onOpenAgent(verify);
+  assert.equal(opened.length, 1);
+});
+
+test('only a confirmed empty list opens agents, and a signed-in account without a reading is not empty', async t => {
+  const plans = new Map();
+  const f = route(t, 'a', plans);
+  const opened = [];
+  f.page.onOpenAgent = (...args) => opened.push(args);
+  const empty = () => model.usageAgentLinks(f.props().input, 'a', '');
+  await settle();
+  const [link] = empty();
+  assert.equal(link?.kind, 'agents');
+  f.props().onOpenAgent(link);
+  assert.deepEqual(opened, [['a', undefined]]);
+  const signedIn = { ...plan()[0], id: 'unused', capabilities: { reports: true }, limits: [] };
+  plans.set('a', [signedIn]);
+  f.props().onRefresh('a');
+  await settle();
+  assert.deepEqual(empty(), []);
+  f.props().onOpenAgent(link);
+  assert.equal(opened.length, 1);
+  assert.equal(f.board().accounts[0].state, 'notYet');
+  assert.equal(limits.reportedPlans('a', [signedIn, { ...signedIn, credentialExpired: true }]).cards.length, 0);
+});
+
+test('an unused expired account and a provider requiring verification open their own agents', async t => {
+  const f = route(t, 'a', new Map([['a', [
+    { id: 'claude', state: 'ready', name: 'Claude', credentialExpired: true },
+    { id: 'opencode~one', state: 'ready', name: 'OC', providers: [
+      { id: 'model', name: 'Model', usage: { state: 'error', limits: [], balances: [], observedAt: 1, error: 'verify account' } },
+    ] },
+  ]]]));
+  const opened = [];
+  f.page.onOpenAgent = (...args) => opened.push(args);
+  await settle();
+  const links = f.board().accounts.flatMap(card => model.usageAgentLinks(f.props().input, 'a', card.key));
+  assert.deepEqual(links.map(l => l.kind), ['signIn', 'verify']);
+  for (const link of links) f.props().onOpenAgent(link);
+  assert.deepEqual(opened, [['a', 'claude'], ['a', 'opencode~one']]);
+  f.accountSession.sessionGeneration++;
+  f.props().onOpenAgent(links[0]);
+  assert.equal(opened.length, 2);
+});
+
 function intercept(f, method, run) {
   const request = f.store.requestHost.bind(f.store);
   f.store.requestHost = async (host, name, params, start, valid) => {
@@ -649,6 +722,188 @@ test('a reset rechecks the plan account id even when its email and credit look t
 function logReading(f, host, status, fromComputer) {
   for (const event of f.events) event(host, { raw: { type: 'usage.status', status: { ...status, fromComputer } } });
 }
+
+async function refreshSummary(f, fail = false) {
+  const summary = Promise.withResolvers();
+  f.gates.set('a', summary);
+  for (const event of f.events) event('a', { raw: { type: 'usage.changed' } });
+  await settle();
+  if (fail) summary.reject(new Error('summary failed'));
+  else summary.resolve(32);
+  await settle();
+  f.gates.delete('a');
+  assert.equal(f.page.input.usage.hosts[0].error, fail ? 'summary failed' : null);
+}
+
+test('re-import requires a fresh tap after summary recovery despite a late status reply', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const status = await f.store.requestHost('a', 'usage.status');
+  const gate = Promise.withResolvers();
+  let reads = 0;
+  intercept(f, 'usage.status', () => ++reads === 1 ? gate.promise : status);
+  const old = confirmRecords(f, 'logs');
+  assert.equal(reads, 1);
+  await refreshSummary(f, true);
+  const available = controls(f.page).map(item => item.label);
+  await refreshSummary(f);
+  gate.resolve(status);
+  await settle();
+  assert.deepEqual(writes(f), []);
+  assert.ok(available.includes('Cancel') && !available.includes('Re-import'));
+  assert.match(textOn(f.page), /Re-import codex/);
+  old.press();
+  await settle();
+  assert.equal(reads, 1);
+  assert.deepEqual(writes(f), []);
+  press(f.page, 'Re-import');
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'usage.reimport', { agentId: 'codex' }]]);
+});
+
+test('re-import accepts a late status reply once when the summary refresh succeeds', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const status = await f.store.requestHost('a', 'usage.status');
+  const gate = Promise.withResolvers();
+  intercept(f, 'usage.status', () => gate.promise);
+  confirmRecords(f, 'logs');
+  await refreshSummary(f);
+  assert.deepEqual(writes(f), []);
+  gate.resolve(status);
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'usage.reimport', { agentId: 'codex' }]]);
+  assert.match(f.toast.at(-1), /Re-importing/);
+});
+
+test('re-import queued before a failed summary stays invalid after recovery', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const gate = Promise.withResolvers();
+  let canSend;
+  intercept(f, 'usage.reimport', valid => {
+    canSend = valid;
+    return gate.promise;
+  });
+  confirmRecords(f, 'logs');
+  await settle();
+  assert.equal(canSend(false, false), true);
+  await refreshSummary(f, true);
+  await refreshSummary(f);
+  assert.equal(canSend(false, true), false);
+  gate.reject(new HostRequestNotStarted('offline'));
+  await settle();
+  assert.match(textOn(f.page), /Re-import codex/);
+  press(f.page, 'Cancel');
+  assert.doesNotMatch(textOn(f.page), /Re-import codex/);
+});
+
+test('a failed summary cancels the final status read but preserves an in-flight re-import receipt', async t => {
+  for (const method of ['usage.status', 'usage.reimport']) {
+    const f = route(t, 'a');
+    await settle();
+    const { sent, canceled, reply } = delayReceipt(t, f, method);
+    confirmRecords(f, 'logs');
+    await settle();
+    assert.equal(sent.length, 1);
+    await refreshSummary(f, true);
+    if (method === 'usage.status') {
+      assert.deepEqual(canceled, [sent[0].request.id]);
+      assert.equal(f.timers.size, 0);
+      press(f.page, 'Cancel');
+      reply();
+      await settle();
+      assert.deepEqual(writes(f), []);
+      assert.deepEqual(f.toast, []);
+    } else {
+      assert.deepEqual(canceled, []);
+      assert.equal(f.page.busy, true);
+      reply();
+      await settle();
+      assert.match(f.toast.at(-1), /Re-importing/);
+      assert.equal(sent.length, 1);
+    }
+  }
+});
+
+test('re-import keeps the selected log through a failed summary refresh and reordered rows', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const status = await f.store.requestHost('a', 'usage.status');
+  const other = { ...status.logs[0], agentId: 'other' };
+  logReading(f, 'a', { ...status, logs: [...status.logs, other] }, true);
+  f.props().onOpenRecords('a', 'logs');
+  press(f.page, 'Re-import…');
+  assert.match(textOn(f.page), /Re-import codex/);
+  logReading(f, 'a', { ...status, logs: [{ ...other, rows: 7 }, { ...status.logs[0], syncedAt: 50 }] }, true);
+  assert.match(textOn(f.page), /Re-import codex/);
+  f.failed.add('a');
+  for (const event of f.events) event('a', { raw: { type: 'usage.changed' } });
+  await settle();
+  assert.match(textOn(f.page), /Re-import codex/);
+  f.failed.clear();
+  f.props().onRefresh('a');
+  await settle();
+  assert.deepEqual(writes(f), []);
+  press(f.page, 'Re-import');
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'usage.reimport', { agentId: 'codex' }]]);
+});
+
+test('re-import keeps Cancel when the log list empties or the selected history changes', async t => {
+  for (const change of ['empty', 'rows', 'location']) {
+    const f = route(t, 'a');
+    await settle();
+    const status = await f.store.requestHost('a', 'usage.status');
+    f.props().onOpenRecords('a', 'logs');
+    press(f.page, 'Re-import…');
+    const confirm = controls(f.page).find(item => item.label === 'Re-import');
+    assert.ok(confirm);
+    if (change === 'empty') status.logs = [];
+    if (change === 'rows') status.logs[0].rows++;
+    if (change === 'location') status.logs[0].locations = ['/other'];
+    logReading(f, 'a', status, true);
+    assert.match(textOn(f.page), /Re-import codex/, change);
+    assert.ok(!controls(f.page).some(item => item.label === 'Re-import'), change);
+    confirm.press();
+    await settle();
+    press(f.page, 'Cancel');
+    assert.doesNotMatch(textOn(f.page), /Re-import codex/);
+    assert.deepEqual(writes(f), [], change);
+    if (change === 'empty') continue;
+    intercept(f, 'usage.status', () => status);
+    press(f.page, 'Re-import…');
+    confirm.press();
+    await settle();
+    assert.deepEqual(writes(f), [], change);
+    press(f.page, 'Re-import');
+    await settle();
+    assert.deepEqual(writes(f), [['a', 'usage.reimport', { agentId: 'codex' }]], change);
+  }
+});
+
+test('re-import cannot reuse a canceled confirmation for another log', async t => {
+  const f = route(t, 'a');
+  await settle();
+  const status = await f.store.requestHost('a', 'usage.status');
+  status.logs.push({ ...status.logs[0], agentId: 'other' });
+  intercept(f, 'usage.status', () => status);
+  logReading(f, 'a', status, true);
+  f.props().onOpenRecords('a', 'logs');
+  press(f.page, 'Re-import…');
+  const old = controls(f.page).find(item => item.label === 'Re-import');
+  press(f.page, 'Cancel');
+  status.logs.reverse();
+  logReading(f, 'a', status, true);
+  press(f.page, 'Re-import…');
+  assert.match(textOn(f.page), /Re-import other/);
+  old.press();
+  await settle();
+  assert.deepEqual(writes(f), []);
+  press(f.page, 'Re-import');
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'usage.reimport', { agentId: 'other' }]]);
+});
 
 test('log reading belongs to one computer and turning it off retires only its import confirmation', async t => {
   const f = route(t);

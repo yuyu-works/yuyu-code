@@ -7,6 +7,7 @@
 //   channel entries, routines, Private mode & handoff collaboration rules/exceptions, notifications,
 //   guardrails & limits, Move home computer, Export .zip, Reset default chat, and BotDeleteSheet.
 
+import { accountSession } from '../state/AccountState';
 import { showAppAlert } from '../state/AppAlert';
 import { securityLock } from '../state/SecurityLockStore';
 import {
@@ -18,6 +19,7 @@ import {
   sshServerChangedText,
 } from '../yuyu/YuyuNewBotText';
 import { common } from '@kit.AbilityKit';
+import { LengthMetrics } from '@kit.ArkUI';
 import {
   allBotChats,
   BOT_DEFAULT_CHAT_LEVEL,
@@ -40,6 +42,7 @@ import {
   buildRoutingProfileForAutoRouteToggle,
   buildRoutingProfileForSpecialtiesSave,
   effectiveAcceptAutoRoute,
+  defaultBotAvatar,
   effectiveBotGrants,
   isBotDefaultChat,
   isBotMcpToolGrant,
@@ -49,6 +52,7 @@ import {
   MEMORY_DRAFT_DESCRIPTION_CHARS,
   MEMORY_DRAFT_TITLE_CHARS,
   mergeBotGrants,
+  modelNameOnly,
   normalizeBotSettingsTab,
   parseMarkdown,
   preservingMcpToolGrants,
@@ -81,10 +85,15 @@ import type {
   ConfigChoice,
   HostSummary,
   MemoryDraft,
+  ModelWords,
+  NamedModelChoice,
   Routine,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { botHandoffState } from '../state/BotHelpers';
+import { botActionFailedLead, botPauseActionKey } from '../state/BotActionFeedback';
+import { formatBotCount } from '../state/BotCountText';
+import { friendlyErrorWords } from '../state/ErrorWords';
 import type { AgentStartOptions, LiveAgent } from '../state/LiveSessions';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage, YuyuStrings } from '../theme/Strings';
@@ -107,11 +116,14 @@ import { BotAvatarPickerSheet } from '../components/BotAvatarPickerSheet';
 import { BotAvatarView } from '../components/BotAvatarView';
 import { BotPluginIconTile, botHasDeliveryRules } from '../components/BotBadges';
 import { BotDeleteSheet } from '../components/BotDeleteSheet';
+import { BotGrantLevelPicker } from '../components/BotGrantLevelPicker';
 import {
   BotGrantLevelPill,
   BotSshLevelPill,
   saveBotExportZip,
 } from '../components/BotV2Parts';
+import { ChoiceMenu, ChoiceMenuRows } from '../components/ChoiceMenu';
+import type { ChoiceMenuItem } from '../components/ChoiceMenu';
 import { botRemovalSummary, botRemovalTitle } from '../yuyu/YuyuBotRemovalText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { HostSwitch } from '../components/HostSwitch';
@@ -124,6 +136,7 @@ import { BotNewWebhookSheet, BotWebhookSecretSheet } from './BotWebhookDetailPag
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackArrow, BackStep } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
+import { ModelMenuItem, ModelNameLine } from '../components/ComposerParts';
 
 type BotLimitField = 'concurrent' | 'daily' | 'time' | 'rounds';
 type BotSettingsSectionKey =
@@ -153,13 +166,24 @@ const TIME_LIMIT_CHOICES: number[] = [15, 30, 60, 120, 240];
 const UNATTENDED_ROUND_CHOICES: number[] = [5, 10, 20, 50];
 const ROUTING_MODES: BotRoutingMode[] = ['auto', 'confirm'];
 
+function agentOptionsOnHost(store: AppStore, hostId: string, agentId: string): AgentStartOptions | undefined {
+  return (store.agentOptionsByHost[hostId] ?? [])
+    .find((o: AgentStartOptions): boolean => o.agentId === agentId);
+}
+
+function placeAndSshGrantsOf(bot: BotView): BotGrant[] {
+  return effectiveBotGrants(bot).filter((g: BotGrant): boolean => !isBotMcpToolGrant(g));
+}
+
 @Component
 export struct BotSettingsPage {
   private closed: boolean = false;
   @ObjectLink store: AppStore;
-  @Prop hostId: string;
-  @Prop botId: string;
+  @Prop @Watch('cancelPendingConfirmation') hostId: string;
+  @Prop @Watch('cancelPendingConfirmation') botId: string;
   @Prop initialTab: BotSettingsTab = 'brain';
+  initialRow: string = '';
+  private openedAtRow: boolean = false;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -187,6 +211,7 @@ export struct BotSettingsPage {
   @State roleEditorOpen: boolean = false;
   @State roleEditMode: boolean = false;
   @State roleDraft: string = '';
+  @State roleDirty: boolean = false;
   @State savingRole: boolean = false;
   @State specialtiesDraft: string = '';
   @State savingPersonal: boolean = false;
@@ -223,14 +248,20 @@ export struct BotSettingsPage {
 
   aboutToAppear(): void {
     const normalized = normalizeBotSettingsTab(this.initialTab);
-    this.activeSection = this.sectionForInitialTab(normalized);
+    if (!this.openedAtRow) this.activeSection = this.sectionForInitialTab(normalized);
     this.syncDraftsFromBot();
     void this.store.refreshAgentOptions(this.hostId);
     void this.store.refreshBotTargets(this.hostId);
     void this.store.refreshSshServers(this.hostId);
     void this.store.refreshRoutines(this.hostId);
     void this.loadAuxiliaryStats();
-    if (this.activeSection !== 'role') {
+    if (this.openedAtRow) return;
+    const row = this.initialRow;
+    this.initialRow = '';
+    if (row) {
+      this.openedAtRow = true;
+      this.locateRow(row);
+    } else if (this.activeSection !== 'role') {
       const target = this.activeSection;
       this.initScrollTimer = setTimeout((): void => {
         this.jumpToSection(target, false);
@@ -238,12 +269,93 @@ export struct BotSettingsPage {
     }
   }
 
+  // A native alert can disappear with its page without delivering a button event.
+  private cancelSshConfirmation?: () => void;
+
+  private cancelPendingConfirmation(): void {
+    this.cancelSshConfirmation?.();
+    this.cancelSshConfirmation = undefined;
+  }
+
   aboutToDisappear(): void {
     this.closed = true;
+    this.cancelPendingConfirmation();
     if (this.initScrollTimer >= 0) {
       clearTimeout(this.initScrollTimer);
       this.initScrollTimer = -1;
     }
+  }
+
+  private rowAnchor(row: string): string {
+    return `bot-settings:${encodeURIComponent(this.hostId)}:${encodeURIComponent(this.botId)}:${row}`;
+  }
+
+  private rowSection(row: string): BotSettingsSectionKey | undefined {
+    switch (row) {
+      case 'identity': return 'role';
+      case 'agent': return 'model';
+      case 'projects':
+      case 'servers':
+      case 'workspace': return 'access';
+      case 'channels':
+      case 'webhooks':
+      case 'routines':
+      case 'others':
+      case 'guardrails': return 'whoCanCall';
+      case 'notifications': return 'notifications';
+      case 'limits': return 'limits';
+      case 'home': return 'computer';
+      case 'lifecycle': return 'pauseOrDelete';
+      default: return undefined;
+    }
+  }
+
+  private locateRow(row: string): void {
+    const section = this.rowSection(row);
+    if (!section || securityLock.snapshot().locked) return;
+    const host = this.hostId;
+    const bot = this.botId;
+    const owner = this.store.workflowOwner();
+    const account = accountSession.sessionGeneration;
+    const connection = this.store.hostConnectionGeneration(host);
+    const locks = securityLock.lockCount;
+    const current = (): boolean => !this.closed && this.hostId === host && this.botId === bot &&
+      this.store.workflowOwner() === owner && account === accountSession.sessionGeneration &&
+      this.store.hostConnectionGeneration(host) === connection && locks === securityLock.lockCount &&
+      !securityLock.snapshot().locked;
+    this.initScrollTimer = setTimeout((): void => {
+      if (!current() || !this.bot()) return;
+      if (row === 'routines' && !this.currentBotRoutines().length) {
+        this.store.showToast(botV2Strings(this.lang()).taskNotFound);
+        return;
+      }
+      if (row === 'identity') this.listScroller.scrollToIndex(0, false, ScrollAlign.START);
+      else this.jumpToSection(section, false);
+      if (section !== 'access' && section !== 'whoCanCall') return;
+      // The List lays out a whole section at a time. Measure the actual row after that layout.
+      this.initScrollTimer = setTimeout((): void => {
+        if (!current() || !this.bot()) return;
+        const context = this.getUIContext();
+        const components = context.getComponentUtils();
+        const view = components.getRectangleById(this.rowAnchor('list'));
+        let key = row;
+        if (row === 'servers' || row === 'projects') {
+          const grants = this.currentPlaceAndSshGrants();
+          const index = grants.findIndex((grant: BotGrant): boolean => (grant.kind === 'ssh') === (row === 'servers'));
+          if (index < 0 && grants.length > 0) {
+            const words = botV2Strings(this.lang());
+            this.store.showToast(row === 'servers' ? words.noSshGrantsYet :
+              words.noHostGrantsYet.replace('{name}', this.currentBotName()));
+            return;
+          }
+          key = index < 0 ? 'resources' : `grant:${index}:${row}`;
+        }
+        const item = components.getRectangleById(this.rowAnchor(key));
+        if (view.size.height > 0 && item.size.height > 0) {
+          this.listScroller.scrollBy(0, context.px2vp(item.windowOffset.y - view.windowOffset.y));
+        }
+      }, 60);
+    }, 120);
   }
 
   private sectionForInitialTab(tab: BotSettingsTab): BotSettingsSectionKey {
@@ -431,88 +543,112 @@ export struct BotSettingsPage {
     return saved !== draft;
   }
 
-  private async patchBot(changes: BotChanges): Promise<void> {
-    const editsGrants = changes.grants !== undefined;
-    if (!this.online() || (editsGrants && this.savingGrants)) return;
-    let writingGrants = false;
-    try {
-      const bot = this.bot();
-      if (bot === undefined) return;
-      const grants = changes.grants !== undefined ? this.grants(bot) : [];
-      let canSend: (() => boolean) | undefined;
-      const elevated = (changes.grants ?? []).filter((next: BotGrant): boolean =>
-        botGrantIsFullAccess(next) && !grants.some((old: BotGrant): boolean =>
-          botGrantId(old) === botGrantId(next) && botGrantIsFullAccess(old)));
-      if (changes.grants !== undefined || changes.chatLevel !== undefined) {
-        const hostId = this.hostId;
-        const generation = this.store.hostConnectionGeneration(hostId);
-        const locks = securityLock.lockCount;
-        const before = JSON.stringify(grants);
-        const name = bot.name;
-        const home = this.hostName();
-        const level = bot.chatLevel;
-        const current = (): boolean => {
-          const live = this.bot();
-          return !this.closed && this.online() && !securityLock.isLocked && locks === securityLock.lockCount &&
-            hostId === this.hostId && generation === this.store.hostConnectionGeneration(hostId) &&
-            home === this.hostName() && live !== undefined && live.id === bot.id && live.name === name &&
-            live.chatLevel === level && (changes.grants === undefined || JSON.stringify(this.grants(live)) === before);
-        };
-        const ssh = elevated.filter((g: BotGrant): boolean => g.kind === 'ssh');
-        const keys: string[] = [];
-        const labels: string[] = [];
-        for (const grant of ssh) {
-          const target = sshExecutionTarget(grant, this.store.sshServersForHost(hostId));
-          if (target === undefined) {
-            this.store.showToast(sshServerChangedText(this.lang()), '', undefined, 'alert');
-            return;
+  private settingActionKey(suffix: string): string {
+    return `bot:settings:${this.hostId}/${this.botId}:${suffix}`;
+  }
+
+  private queueBotPatch(
+    keySuffix: string,
+    buildChanges: (bot: BotView) => BotChanges | undefined,
+  ): Promise<boolean> {
+    const store = this.store;
+    const hostId = this.hostId;
+    const botId = this.botId;
+    const lang = this.lang();
+    if (this.closed || (this.savingGrants && keySuffix.startsWith('grant:')) || !store.isHostConnected(hostId)) return Promise.resolve(false);
+    const generation = store.hostConnectionGeneration(hostId);
+    const owned = store.botWriteGuard(hostId);
+    return store.runQueuedBotAction(
+      `bot:settingsQueue:${hostId}/${botId}`,
+      `bot:settings:${hostId}/${botId}:${keySuffix}`,
+      botActionFailedLead('bot_setting', lang),
+      lang,
+      async (): Promise<void> => {
+        if (!store.isHostConnected(hostId) || generation !== store.hostConnectionGeneration(hostId)) return;
+        const latest = store.botById(hostId, botId);
+        if (latest === undefined) return;
+        const changes = buildChanges(latest);
+        if (changes === undefined) return;
+        let canSend: (() => boolean) | undefined;
+        if (changes.grants !== undefined || changes.chatLevel !== undefined) {
+          // Earlier actions may have replaced the grants while this edit waited its turn.
+          const grants = effectiveBotGrants(latest);
+          const before = JSON.stringify(grants);
+          const name = latest.name;
+          const home = this.hostName();
+          const level = latest.chatLevel;
+          const locks = securityLock.lockCount;
+          const current = (): boolean => {
+            const live = store.botById(hostId, botId);
+            return !this.closed && this.hostId === hostId && this.botId === botId && owned() &&
+              !securityLock.isLocked && securityLock.lockCount === locks && store.isHostConnected(hostId) &&
+              generation === store.hostConnectionGeneration(hostId) && this.hostName() === home &&
+              live !== undefined && live.id === botId && live.name === name && live.chatLevel === level &&
+              JSON.stringify(effectiveBotGrants(live)) === before;
+          };
+          if (!current()) return;
+          const elevated = (changes.grants ?? []).filter((next: BotGrant): boolean =>
+            botGrantIsFullAccess(next) && !grants.some((old: BotGrant): boolean =>
+              botGrantId(old) === botGrantId(next) && botGrantIsFullAccess(old)));
+          const ssh = elevated.filter((g: BotGrant): boolean => g.kind === 'ssh');
+          const keys: string[] = [];
+          const labels: string[] = [];
+          for (const grant of ssh) {
+            const target = sshExecutionTarget(grant, store.sshServersForHost(hostId));
+            if (target === undefined) {
+              store.showToast(sshServerChangedText(lang), '', undefined, 'alert');
+              return;
+            }
+            keys.push(target.key);
+            labels.push(target.label);
           }
-          keys.push(target.key);
-          labels.push(target.label);
-        }
-        const sameTargets = (): boolean => ssh.every((g: BotGrant, index: number): boolean =>
-          sshExecutionTarget(g, this.store.sshServersForHost(hostId))?.key === keys[index]);
-        if (ssh.length > 0) {
-          const accepted = await new Promise<boolean>((resolve) => {
-            const s = botV2Strings(this.lang());
-            showAppAlert(this.getUIContext(), {
-              title: s.sshLevelLabel,
-              message: sshExecutionMessage(this.lang(), name, home, labels),
-              primaryButton: { value: s.cancel, action: (): void => resolve(false) },
-              secondaryButton: {
-                value: sshExecutionAction(this.lang()),
-                fontColor: this.palette.dangerStrong,
-                action: (): void => resolve(true),
-              },
-            }, (): boolean => current() && sameTargets(), (): void => resolve(false));
-          });
-          if (!accepted || !current() || !sameTargets()) return;
-        }
-        const needsAuth = elevated.length > 0 || (changes.chatLevel === 'full' && bot.chatLevel !== 'full');
-        if (needsAuth && !await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.lang()))) return;
-        if (!current() || !sameTargets()) return;
-        if (ssh.length > 0) {
-          const vault = await this.store.getSshVault(hostId);
-          if (!current() || !sameTargets() || ssh.some((g: BotGrant, index: number): boolean =>
-            sshExecutionTarget(g, vault.servers)?.key !== keys[index])) {
-            this.store.showToast(sshServerChangedText(this.lang()), '', undefined, 'alert');
-            return;
+          const sameTargets = (): boolean => ssh.every((g: BotGrant, index: number): boolean =>
+            sshExecutionTarget(g, store.sshServersForHost(hostId))?.key === keys[index]);
+          if (ssh.length > 0) {
+            const accepted = await new Promise<boolean>((resolve) => {
+              const finish = (allowed: boolean): void => {
+                if (this.cancelSshConfirmation === cancel) this.cancelSshConfirmation = undefined;
+                resolve(allowed);
+              };
+              const cancel = (): void => finish(false);
+              this.cancelSshConfirmation = cancel;
+              const s = botV2Strings(lang);
+              showAppAlert(this.getUIContext(), {
+                title: s.sshLevelLabel,
+                message: sshExecutionMessage(lang, name, home, labels),
+                primaryButton: { value: s.cancel, action: cancel },
+                secondaryButton: {
+                  value: sshExecutionAction(lang),
+                  fontColor: this.palette.dangerStrong,
+                  action: (): void => finish(true),
+                },
+              }, (): boolean => current() && sameTargets(), cancel);
+            });
+            if (!accepted || !current() || !sameTargets()) return;
           }
+          const needsAuth = elevated.length > 0 || (changes.chatLevel === 'full' && level !== 'full');
+          if (needsAuth && !await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(lang))) return;
+          if (!current() || !sameTargets()) return;
+          if (ssh.length > 0) {
+            const vault = await store.getSshVault(hostId);
+            if (!current() || !sameTargets() || ssh.some((g: BotGrant, index: number): boolean =>
+              sshExecutionTarget(g, vault.servers)?.key !== keys[index])) {
+              store.showToast(sshServerChangedText(lang), '', undefined, 'alert');
+              return;
+            }
+          }
+          canSend = (): boolean => current() && sameTargets();
         }
-        canSend = (): boolean => current() && sameTargets();
-      }
-      // Grants replace the whole list. Recheck after any confirmation and wait for the saved list.
-      if (editsGrants) {
-        if (this.savingGrants) return;
-        this.savingGrants = true;
-        writingGrants = true;
-      }
-      await this.store.updateBot(this.hostId, this.botId, changes, canSend);
-    } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
-    } finally {
-      if (writingGrants) this.savingGrants = false;
-    }
+        const editsGrants = changes.grants !== undefined;
+        if (editsGrants && this.savingGrants) return;
+        if (editsGrants) this.savingGrants = true;
+        try {
+          await store.updateBot(hostId, botId, changes, canSend);
+        } finally {
+          if (editsGrants) this.savingGrants = false;
+        }
+      },
+    );
   }
 
   private async saveIdentity(): Promise<void> {
@@ -530,7 +666,7 @@ export struct BotSettingsPage {
       this.identitySheetOpen = false;
       this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
     } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      this.store.showToast(friendlyErrorWords(error, this.lang()), '', undefined, 'alert');
     } finally {
       this.savingIdentity = false;
     }
@@ -544,10 +680,11 @@ export struct BotSettingsPage {
       await this.store.updateBot(this.hostId, this.botId, {
         roleMarkdown: this.roleDraft,
       });
+      this.roleDirty = false;
       this.roleEditMode = false;
       this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
     } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      this.store.showToast(friendlyErrorWords(error, this.lang()), '', undefined, 'alert');
     } finally {
       this.savingRole = false;
     }
@@ -572,7 +709,7 @@ export struct BotSettingsPage {
       this.memDraftBody = '';
       this.store.showToast(botV2Strings(this.lang()).savedToast, '', undefined, 'check-circle');
     } catch (error) {
-      this.memError = (error as Error).message;
+      this.memError = friendlyErrorWords(error, this.lang());
     } finally {
       this.savingMemory = false;
     }
@@ -599,38 +736,160 @@ export struct BotSettingsPage {
     return false;
   }
 
-  private roleLineCount(bot: BotView): number {
-    const trimmed = bot.roleMarkdown.trim();
+  private agentOptionsFor(agentId: string): AgentStartOptions | undefined {
+    return agentOptionsOnHost(this.store, this.hostId, agentId);
+  }
+
+  private currentAgentId(): string {
+    return this.bot()?.agentId ?? '';
+  }
+
+  private currentModelId(): string {
+    return this.bot()?.model ?? '';
+  }
+
+  private currentEffortId(): string {
+    return this.bot()?.effort ?? '';
+  }
+
+  private currentChatLevel(): BotGrantLevel {
+    return this.bot()?.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL;
+  }
+
+  private currentBotName(): string {
+    return this.bot()?.name ?? '';
+  }
+
+  private currentBotHandle(): string {
+    return this.bot()?.handle ?? '';
+  }
+
+  private currentBotDescription(): string {
+    return this.bot()?.description ?? '';
+  }
+
+  private currentBotAvatar(): BotAvatar {
+    return this.bot()?.avatar ?? defaultBotAvatar();
+  }
+
+  private currentRoleMarkdown(): string {
+    return this.bot()?.roleMarkdown ?? '';
+  }
+
+  private currentRoleChangedAt(): number {
+    return this.bot()?.roleChangedAt ?? 0;
+  }
+
+  private currentRoleLineCount(): number {
+    const trimmed = this.currentRoleMarkdown().trim();
     if (trimmed.length === 0) return 0;
     return trimmed.split(/\r?\n/).length;
   }
 
-  private agentOptionsFor(agentId: string): AgentStartOptions | undefined {
-    return (this.store.agentOptionsByHost[this.hostId] ?? [])
-      .find((o: AgentStartOptions): boolean => o.agentId === agentId);
+  private currentRolePreviewMarkdown(): string {
+    return this.roleDirty ? this.roleDraft : this.currentRoleMarkdown();
   }
 
-  private modelChoices(bot: BotView): ConfigChoice[] {
-    return this.store.selectableModelChoices(this.hostId, bot.agentId, bot.model);
+  private currentMemoryCount(): number {
+    return this.bot()?.memoryCount ?? 0;
   }
 
-  private effortChoices(bot: BotView): ConfigChoice[] {
-    const opt = this.agentOptionsFor(bot.agentId);
+  private currentBotPaused(): boolean {
+    return this.bot()?.paused === true;
+  }
+
+  private currentAllGrants(): BotGrant[] {
+    const bot = this.bot();
+    return bot !== undefined ? this.grants(bot) : [];
+  }
+
+  private currentCollab(): BotCollab {
+    const bot = this.bot();
+    return bot !== undefined ? this.collab(bot) : standardBotCollab();
+  }
+
+  private currentNotify(): BotNotify {
+    const bot = this.bot();
+    return bot !== undefined ? this.notify(bot) : standardBotNotify();
+  }
+
+  private currentDirectChats(): BotChat[] {
+    const bot = this.bot();
+    return bot !== undefined ? this.directChats(bot) : [];
+  }
+
+  private isDefaultChat(chat: BotChat): boolean {
+    const bot = this.bot();
+    return bot !== undefined && isBotDefaultChat(bot, chat);
+  }
+
+  private currentWebhooks(): BotWebhook[] {
+    return this.bot()?.webhooks ?? [];
+  }
+
+  private currentBotRoutines(): Routine[] {
+    return this.store.routines.filter((r: Routine): boolean => r.hostId === this.hostId && r.botId === this.botId);
+  }
+
+  private currentHandoffs(): BotHandoffView[] {
+    return this.bot()?.handoffs ?? [];
+  }
+
+  private currentChannelStatus(ch: BotChannelView): string {
+    if (botChannelEffectiveMode(ch) === 'connections') {
+      const conn = botChannelConnectionFor(ch, this.botId);
+      return conn?.identity?.label ??
+        (conn !== undefined
+          ? botV2Strings(this.lang()).channelConnectedStatus
+          : botV2Strings(this.lang()).channelNotConnectedStatus);
+    }
+    return ch.state === 'connected'
+      ? botV2Strings(this.lang()).channelConnectedStatus
+      : botV2Strings(this.lang()).channelNotConnectedStatus;
+  }
+
+  private currentGrantAsks(): BotGrantAsk[] {
+    return this.bot()?.grantAsks ?? [];
+  }
+
+  private modelChoices(): ConfigChoice[] {
+    const agentId = this.currentAgentId();
+    if (agentId.length === 0) return [];
+    return this.store.selectableModelChoices(this.hostId, agentId, this.currentModelId());
+  }
+
+  private modelMenuChoices(): NamedModelChoice[] {
+    const agentId = this.currentAgentId();
+    if (agentId.length === 0) return [];
+    return this.modelChoices().map((choice: ConfigChoice): NamedModelChoice => ({
+      value: choice.value,
+      words: this.store.modelWordsFor(this.hostId, agentId, choice.value),
+    }));
+  }
+
+  private effortChoices(): ConfigChoice[] {
+    const agentId = this.currentAgentId();
+    if (agentId.length === 0) return [];
+    const opt = this.agentOptionsFor(agentId);
     const modelOpt = opt?.config.find((c): boolean => c.category === 'model');
     const defaultModel = typeof modelOpt?.value === 'string' ? modelOpt.value : undefined;
-    const activeModel = bot.model !== undefined && bot.model.length > 0 ? bot.model : defaultModel;
-    const choices = this.store.selectableEffortOption(this.hostId, bot.agentId, activeModel)?.choices ?? [];
+    const activeModel = this.currentModelId() || defaultModel;
+    const choices = this.store.selectableEffortOption(this.hostId, agentId, activeModel)?.choices ?? [];
     return choices.filter((c: ConfigChoice): boolean => !isDefaultChoice(c));
   }
 
-  private currentModelLabel(bot: BotView): string {
-    if (bot.model === undefined || bot.model.length === 0) return botV2Strings(this.lang()).agentDefault;
-    return this.store.formatModelChoiceLabel(this.hostId, bot.agentId, bot.model) ?? bot.model;
+  private currentModelWords(): ModelWords {
+    const model = this.currentModelId();
+    if (model.length === 0) {
+      return modelNameOnly(botV2Strings(this.lang()).agentDefault);
+    }
+    return this.store.modelWordsFor(this.hostId, this.currentAgentId(), model);
   }
 
-  private currentEffortLabel(bot: BotView): string {
-    if (bot.effort === undefined || bot.effort.length === 0) return botV2Strings(this.lang()).agentDefault;
-    return this.store.formatEffortChoiceLabel(this.hostId, bot.agentId, bot.model, bot.effort) ?? bot.effort;
+  private currentEffortLabel(): string {
+    const effort = this.currentEffortId();
+    if (effort.length === 0) return botV2Strings(this.lang()).agentDefault;
+    return this.store.formatEffortChoiceLabel(this.hostId, this.currentAgentId(), this.currentModelId(), effort) ?? effort;
   }
 
   private grants(bot: BotView): BotGrant[] {
@@ -642,16 +901,19 @@ export struct BotSettingsPage {
   }
 
   private placeAndSshGrants(bot: BotView): BotGrant[] {
-    return this.grants(bot).filter((g: BotGrant): boolean => !isBotMcpToolGrant(g));
+    return placeAndSshGrantsOf(bot);
   }
 
-  private mcpToolGrants(bot: BotView): BotGrantMcpTool[] {
-    return mcpToolGrantsOf(this.grants(bot));
+  private currentPlaceAndSshGrants(): BotGrant[] {
+    const bot = this.bot();
+    return bot !== undefined ? this.placeAndSshGrants(bot) : [];
   }
 
   private confirmFullChatLevel(): void {
     const bot = this.bot();
-    if (bot === undefined || bot.chatLevel === 'full') return;
+    if (bot === undefined || bot.chatLevel === 'full' || !this.online()) return;
+    const generation = this.store.hostConnectionGeneration(this.hostId);
+    const owned = this.store.botWriteGuard(this.hostId);
     const s = botV2Strings(this.lang());
     const hostId = this.hostId;
     const botId = this.botId;
@@ -665,28 +927,63 @@ export struct BotSettingsPage {
       secondaryButton: {
         value: s.grantFullAccessAction,
         fontColor: this.palette.dangerStrong,
-        action: (): void => { void this.patchBot({ chatLevel: 'full' }); },
+        action: (): void => {
+          void this.queueBotPatch('chatLevel:full', (current: BotView): BotChanges | undefined => {
+            if (!owned() || current.name !== name || this.hostName() !== home || current.chatLevel !== level) return undefined;
+            return { chatLevel: 'full' };
+          });
+        },
       },
-    }, (): boolean => !this.closed && this.online() && this.hostId === hostId && this.bot()?.id === botId &&
+    }, (): boolean => !this.closed && this.online() && this.hostId === hostId && this.botId === botId &&
+      this.bot()?.id === botId && owned() && this.store.hostConnectionGeneration(hostId) === generation &&
       this.bot()?.name === name && this.hostName() === home && this.bot()?.chatLevel === level,
       (): void => this.confirmFullChatLevel());
   }
 
-  private updateGrantLevel(bot: BotView, grant: BotGrant, nextLevel: BotGrantLevel): void {
-    if (!this.menuGrantsCurrent(bot) || (botGrantIsFullAccess(grant) && nextLevel === 'full')) return;
+  private currentMcpToolGrants(): BotGrantMcpTool[] {
+    const bot = this.bot();
+    return bot !== undefined ? mcpToolGrantsOf(this.grants(bot)) : [];
+  }
+
+  private grantById(grantId: string): BotGrant | undefined {
+    return this.currentPlaceAndSshGrants().find((g: BotGrant): boolean => botGrantId(g) === grantId);
+  }
+
+  private isSshGrant(grantId: string): boolean {
+    return this.grantById(grantId)?.kind === 'ssh';
+  }
+
+  private isPlaceGrant(grantId: string): boolean {
+    const g = this.grantById(grantId);
+    return g !== undefined && g.kind !== 'ssh' && g.kind !== 'mcp_tool';
+  }
+
+  private grantLevelOf(grantId: string): string {
+    const g = this.grantById(grantId);
+    if (g === undefined || g.kind === 'mcp_tool') return '';
+    return g.level;
+  }
+
+  private updateGrantLevelById(grantId: string, nextLevel: BotGrantLevel): void {
+    const original = this.bot();
+    if (original === undefined || !this.online() || !this.isPlaceGrant(grantId)) return;
+    if (nextLevel === 'full' && this.grantLevelOf(grantId) === 'full') return;
+    const before = JSON.stringify(this.grants(original));
     const apply = (): void => {
-      if (!this.menuGrantsCurrent(bot)) return;
-      const all = this.grants(bot);
-      const targetId = botGrantId(grant);
-      const edited = this.placeAndSshGrants(bot).map((g: BotGrant): BotGrant =>
-        botGrantId(g) === targetId ? botGrantWithLevel(g, nextLevel) : g);
-      void this.patchBot({ grants: preservingMcpToolGrants(edited, all) });
+      void this.queueBotPatch(`grant:level:${grantId}:${nextLevel}`, (bot: BotView): BotChanges | undefined => {
+        const all = effectiveBotGrants(bot);
+        if (nextLevel === 'full' && JSON.stringify(all) !== before) return undefined;
+        if (!all.some((g: BotGrant): boolean => botGrantId(g) === grantId)) return undefined;
+        const edited = placeAndSshGrantsOf(bot).map((g: BotGrant): BotGrant =>
+          botGrantId(g) === grantId ? botGrantWithLevel(g, nextLevel) : g);
+        return { grants: preservingMcpToolGrants(edited, all) };
+      });
     };
     if (nextLevel === 'full') {
       const s = botV2Strings(this.lang());
       const hostId = this.hostId;
       const botId = this.botId;
-      const before = JSON.stringify(this.grants(bot));
+      const generation = this.store.hostConnectionGeneration(hostId);
       showAppAlert(this.getUIContext(), {
         title: s.fullAccessConfirmTitle,
         message: s.fullAccessConfirmBody,
@@ -697,40 +994,46 @@ export struct BotSettingsPage {
           action: (): void => apply(),
         },
       }, (): boolean => !this.closed && this.hostId === hostId && this.bot()?.id === botId &&
-        JSON.stringify(this.grants(this.bot()!)) === before,
-        (): void => this.updateGrantLevel(bot, grant, nextLevel));
+        this.online() && generation === this.store.hostConnectionGeneration(hostId) &&
+        JSON.stringify(this.currentAllGrants()) === before,
+        (): void => this.updateGrantLevelById(grantId, nextLevel));
       return;
     }
     apply();
   }
 
-  private updateGrantSshLevel(bot: BotView, grant: BotGrant, nextLevel: BotSshGrantLevel): void {
-    if (grant.kind !== 'ssh' || grant.level === nextLevel || !this.menuGrantsCurrent(bot)) return;
-    const all = this.grants(bot);
-    const targetId = botGrantId(grant);
-    const edited = this.placeAndSshGrants(bot).map((g: BotGrant): BotGrant =>
-      botGrantId(g) === targetId ? botGrantWithSshLevel(g, nextLevel) : g);
-    void this.patchBot({ grants: preservingMcpToolGrants(edited, all) });
+  private updateGrantSshLevelById(grantId: string, nextLevel: BotSshGrantLevel): void {
+    void this.queueBotPatch(`grant:sshLevel:${grantId}:${nextLevel}`, (bot: BotView): BotChanges => {
+      const all = effectiveBotGrants(bot);
+      const edited = placeAndSshGrantsOf(bot).map((g: BotGrant): BotGrant =>
+        botGrantId(g) === grantId ? botGrantWithSshLevel(g, nextLevel) : g);
+      return { grants: preservingMcpToolGrants(edited, all) };
+    });
   }
 
-  private removeGrant(bot: BotView, grant: BotGrant): void {
-    if (!this.menuGrantsCurrent(bot)) return;
-    const all = this.grants(bot);
-    const targetId = botGrantId(grant);
-    const edited = this.placeAndSshGrants(bot).filter((g: BotGrant): boolean => botGrantId(g) !== targetId);
-    void this.patchBot({ grants: preservingMcpToolGrants(edited, all) });
+  private removeGrantById(grantId: string): void {
+    void this.queueBotPatch(`grant:remove:${grantId}`, (bot: BotView): BotChanges => {
+      const all = effectiveBotGrants(bot);
+      const edited = placeAndSshGrantsOf(bot).filter((g: BotGrant): boolean => botGrantId(g) !== grantId);
+      return { grants: preservingMcpToolGrants(edited, all) };
+    });
   }
 
-  private addGrants(bot: BotView, added: BotGrant[]): void {
-    const all = this.grants(bot);
-    const merged = mergeBotGrants(this.placeAndSshGrants(bot), added);
-    void this.patchBot({ grants: preservingMcpToolGrants(merged, all) });
+  private addGrants(added: BotGrant[]): void {
+    const addedCopy = added.slice();
+    const key = addedCopy.map((g: BotGrant): string => botGrantId(g)).sort().join(',');
+    void this.queueBotPatch(`grant:add:${key}`, (bot: BotView): BotChanges => {
+      const all = effectiveBotGrants(bot);
+      const merged = mergeBotGrants(placeAndSshGrantsOf(bot), addedCopy);
+      return { grants: preservingMcpToolGrants(merged, all) };
+    });
   }
 
-  private revokeMcpToolGrant(bot: BotView, server: string, tool: string): void {
+  private revokeMcpToolGrant(server: string, tool: string): void {
     if (!this.online()) return;
-    const next = removeBotMcpToolGrant(this.grants(bot), server, tool);
-    void this.patchBot({ grants: next });
+    void this.queueBotPatch(`grant:revokeMcp:${server}:${tool}`, (bot: BotView): BotChanges => ({
+      grants: removeBotMcpToolGrant(effectiveBotGrants(bot), server, tool),
+    }));
   }
 
   private collab(bot: BotView): BotCollab {
@@ -794,40 +1097,53 @@ export struct BotSettingsPage {
     }
   }
 
-  private updateCollab(bot: BotView, patchAccept?: boolean, patchPrivate?: boolean, patchExceptions?: string[]): Promise<void> {
-    const cur = this.collab(bot);
-    const next: BotCollab = {
-      acceptHandoffs: patchAccept !== undefined ? patchAccept : cur.acceptHandoffs,
-      isPrivate: patchPrivate !== undefined ? patchPrivate : cur.isPrivate,
-      exceptions: patchExceptions !== undefined ? patchExceptions : cur.exceptions.slice(),
-    };
-    return this.patchBot({ collab: next });
+  private updateCollab(patchAccept?: boolean, patchPrivate?: boolean, patchExceptions?: string[], keySuffix: string = 'collab'): Promise<boolean> {
+    return this.queueBotPatch(keySuffix, (bot: BotView): BotChanges => {
+      const cur = bot.collab ?? standardBotCollab();
+      const next: BotCollab = {
+        acceptHandoffs: patchAccept !== undefined ? patchAccept : cur.acceptHandoffs,
+        isPrivate: patchPrivate !== undefined ? patchPrivate : cur.isPrivate,
+        exceptions: patchExceptions !== undefined ? patchExceptions : cur.exceptions.slice(),
+      };
+      return { collab: next };
+    });
   }
 
-  private toggleCollabException(bot: BotView, otherBotId: string): void {
-    const cur = this.collab(bot).exceptions;
-    const next = cur.includes(otherBotId)
-      ? cur.filter((id: string): boolean => id !== otherBotId)
-      : cur.concat([otherBotId]);
-    void this.updateCollab(bot, undefined, undefined, next);
+  private toggleCollabException(otherBotId: string): void {
+    void this.queueBotPatch(`collab-ex:${otherBotId}`, (bot: BotView): BotChanges => {
+      const cur = bot.collab ?? standardBotCollab();
+      const nextExceptions = cur.exceptions.includes(otherBotId)
+        ? cur.exceptions.filter((id: string): boolean => id !== otherBotId)
+        : cur.exceptions.concat([otherBotId]);
+      const next: BotCollab = {
+        acceptHandoffs: cur.acceptHandoffs,
+        isPrivate: cur.isPrivate,
+        exceptions: nextExceptions,
+      };
+      return { collab: next };
+    });
   }
 
-  private updateNotify(bot: BotView, waiting?: boolean, done?: boolean, failed?: boolean): Promise<void> {
-    const cur = this.notify(bot);
-    const next: BotNotify = {
-      waiting: waiting !== undefined ? waiting : cur.waiting,
-      done: done !== undefined ? done : cur.done,
-      failed: failed !== undefined ? failed : cur.failed,
-    };
-    return this.patchBot({ notify: next });
+  private updateNotify(waiting?: boolean, done?: boolean, failed?: boolean, keySuffix: string = 'notify'): Promise<boolean> {
+    return this.queueBotPatch(keySuffix, (bot: BotView): BotChanges => {
+      const cur = bot.notify ?? standardBotNotify();
+      const next: BotNotify = {
+        waiting: waiting !== undefined ? waiting : cur.waiting,
+        done: done !== undefined ? done : cur.done,
+        failed: failed !== undefined ? failed : cur.failed,
+      };
+      return { notify: next };
+    });
+  }
+
+  private toggleBotPaused(): void {
+    const bot = this.bot();
+    if (bot === undefined || !this.online()) return;
+    void this.store.toggleBotPausedAction(this.hostId, this.botId, !bot.paused, this.lang());
   }
 
   private directChats(bot: BotView): BotChat[] {
     return allBotChats(bot).filter((c: BotChat): boolean => !c.archived && c.kind !== 'channel');
-  }
-
-  private botRoutines(bot: BotView): Routine[] {
-    return this.store.routines.filter((r: Routine): boolean => r.hostId === this.hostId && r.botId === bot.id);
   }
 
   private chatTitle(chat: BotChat): string {
@@ -837,7 +1153,9 @@ export struct BotSettingsPage {
     return botChatDisplayTitle(chat, sessTitle, this.lang());
   }
 
-  private limitValueOf(bot: BotView, field: BotLimitField): number | null {
+  private currentLimitValue(field: BotLimitField): number | null {
+    const bot = this.bot();
+    if (bot === undefined) return null;
     switch (field) {
       case 'concurrent': return bot.limits.maxConcurrent;
       case 'daily': return bot.limits.maxDaily;
@@ -882,14 +1200,16 @@ export struct BotSettingsPage {
     }
   }
 
-  private setLimit(bot: BotView, field: BotLimitField, value: number | null): void {
-    if (this.menuBot(bot) === undefined) return;
-    const next: Partial<BotLimits> = {};
-    if (field === 'concurrent') next.maxConcurrent = value;
-    else if (field === 'daily') next.maxDaily = value;
-    else if (field === 'time') next.timeLimitMinutes = value;
-    else next.maxUnattendedRounds = value;
-    void this.patchBot({ limits: next });
+  private setLimit(field: BotLimitField, value: number | null): void {
+    const keyVal = value === null ? 'unlimited' : String(value);
+    void this.queueBotPatch(`limit:${field}:${keyVal}`, (bot: BotView): BotChanges => {
+      const next: Partial<BotLimits> = {};
+      if (field === 'concurrent') next.maxConcurrent = value;
+      else if (field === 'daily') next.maxDaily = value;
+      else if (field === 'time') next.timeLimitMinutes = value;
+      else next.maxUnattendedRounds = value;
+      return { limits: next };
+    });
   }
 
   private otherOnlineHosts(): HostSummary[] {
@@ -908,14 +1228,19 @@ export struct BotSettingsPage {
     if (!this.online() || this.exporting) return;
     this.exporting = true;
     try {
-      const res = await this.store.exportBot(this.hostId, this.botId);
+      const hostId = this.hostId;
+      const botId = this.botId;
+      const generation = this.store.hostConnectionGeneration(hostId);
+      const res = await this.store.exportBot(hostId, botId);
+      if (this.closed || this.hostId !== hostId || this.botId !== botId ||
+        this.store.hostConnectionGeneration(hostId) !== generation) return;
       const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
       const saved = await saveBotExportZip(ctx, res);
       if (saved.length > 0) {
-        this.store.showToast(botV2Strings(this.lang()).exportedZipToast.replace('{file}', res.fileName), '', undefined, 'download');
+        this.store.showToast(botV2Strings(this.lang()).exportedZipToast.replace('{file}', saved), '', undefined, 'download');
       }
     } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      this.store.showToast(friendlyErrorWords(error, this.lang()), '', undefined, 'alert');
     } finally {
       this.exporting = false;
     }
@@ -959,7 +1284,7 @@ export struct BotSettingsPage {
       this.store.showToast(botV2Strings(this.lang()).movedHomeToast, '', undefined, 'check-circle');
       this.onDeleted();
     } catch (error) {
-      this.store.showToast((error as Error).message, '', undefined, 'alert');
+      this.store.showToast(friendlyErrorWords(error, this.lang()), '', undefined, 'alert');
     } finally {
       this.movingHome = false;
     }
@@ -967,7 +1292,7 @@ export struct BotSettingsPage {
 
   private confirmResetDefaultChat(): void {
     const b = this.bot();
-    if (b === undefined) return;
+    if (b === undefined || !this.online() || this.store.isBotActionBusy(this.settingActionKey('resetMain'))) return;
     const s = botV2Strings(this.lang());
     const hostId = this.hostId;
     const botId = this.botId;
@@ -979,9 +1304,17 @@ export struct BotSettingsPage {
         value: s.resetAction,
         fontColor: this.palette.dangerStrong,
         action: (): void => {
-          void this.store.resetBotMain(hostId, botId).then((): void => {
-            this.store.showToast(s.resetDefaultChatToast, '', undefined, 'refresh');
-          }).catch((error: Error): void => this.showPersonalError(error, b));
+          void this.store.runBotAction(
+            this.settingActionKey('resetMain'),
+            botActionFailedLead('bot_reset_chat', this.lang()),
+            this.lang(),
+            async (): Promise<void> => {
+              await this.store.resetBotMain(hostId, botId);
+            },
+            (): void => {
+              this.store.showToast(s.resetDefaultChatToast, '', undefined, 'refresh');
+            },
+          );
         },
       },
     }, (): boolean => !this.closed && this.hostId === hostId && this.bot()?.id === botId,
@@ -1012,17 +1345,23 @@ export struct BotSettingsPage {
 
   // MARK: Menus
 
-  @Builder
-  private AgentMenu(bot: BotView) {
-    Menu() {
-      ForEach(this.store.hostAgentsByHost[this.hostId] ?? [], (agent: LiveAgent) => {
-        MenuItem({ content: (bot.agentId === agent.id ? '✓ ' : '') + agent.name })
-          .onClick((): void => {
-            if (this.menuBot(bot) === undefined) return;
-            void this.patchBot({ agentId: agent.id, clearModel: true, clearEffort: true });
-          });
-      }, (a: LiveAgent): string => a.id);
-    }
+  private agentMenuItems(): ChoiceMenuItem[] {
+    const shown = this.bot();
+    if (shown === undefined) return [];
+    const activeId = shown.agentId;
+    return (this.store.hostAgentsByHost[this.hostId] ?? []).map((agent: LiveAgent): ChoiceMenuItem => ({
+      key: `ag-${agent.id}`,
+      label: agent.name,
+      selected: activeId === agent.id,
+      action: (): void => {
+        if (this.menuBot(shown) === undefined) return;
+        void this.queueBotPatch(`agent:${agent.id}`, (): BotChanges => ({
+          agentId: agent.id,
+          clearModel: true,
+          clearEffort: true,
+        }));
+      },
+    }));
   }
 
   @Builder
@@ -1036,72 +1375,115 @@ export struct BotSettingsPage {
   }
 
   @Builder
-  private ModelMenu(bot: BotView) {
+  private AgentMenu() {
+    ChoiceMenu({ items: this.agentMenuItems(), lang: this.lang() });
+  }
+
+  @Builder
+  private ModelMenu(shown: BotView) {
     Menu() {
-      MenuItem({ content: ((bot.model?.length ?? 0) === 0 ? '✓ ' : '') + botV2Strings(this.lang()).agentDefault })
+      MenuItem(ModelMenuItem('', modelNameOnly(botV2Strings(this.lang()).agentDefault),
+        this.currentModelId().length === 0, this.palette))
         .onClick((): void => {
-          if (this.menuBot(bot)?.agentId !== bot.agentId) return;
-          void this.patchBot({ clearModel: true, clearEffort: true });
+          if (this.menuBot(shown)?.agentId !== shown.agentId) return;
+          void this.queueBotPatch('model:__default__', (bot: BotView): BotChanges | undefined =>
+            bot.agentId === shown.agentId ? { clearModel: true, clearEffort: true } : undefined);
         });
-      ForEach(this.modelChoices(bot), (choice: ConfigChoice) => {
-        MenuItem({ content: (bot.model === choice.value ? '✓ ' : '') + choice.name })
+      ForEach(this.modelMenuChoices(), (choice: NamedModelChoice) => {
+        MenuItem(ModelMenuItem('', choice.words, this.currentModelId() === choice.value, this.palette))
           .onClick((): void => {
-            const live = this.menuBot(bot);
-            if (live === undefined || live.agentId !== bot.agentId) return;
-            const nextEffort = this.store.selectableEffortOption(this.hostId, live.agentId, choice.value);
-            const currentEffort = live.effort ?? '';
-            const keepEffort =
-              currentEffort.length > 0 &&
-              nextEffort !== undefined &&
-              nextEffort.choices.some((c: ConfigChoice): boolean => c.value === currentEffort);
-            void this.patchBot({
-              model: choice.value,
-              clearEffort: currentEffort.length > 0 && !keepEffort ? true : undefined,
+            if (this.menuBot(shown)?.agentId !== shown.agentId) return;
+            const store = this.store;
+            const hostId = this.hostId;
+            const modelValue = choice.value;
+            void this.queueBotPatch(`model:${modelValue}`, (bot: BotView): BotChanges | undefined => {
+              if (bot.agentId !== shown.agentId) return undefined;
+              const nextEffort = store.selectableEffortOption(hostId, bot.agentId, modelValue);
+              const effort = bot.effort ?? '';
+              const keep = nextEffort?.choices.some((c: ConfigChoice): boolean => c.value === effort) === true;
+              return {
+                model: modelValue,
+                clearEffort: effort.length > 0 && !keep ? true : undefined,
+              };
             });
           });
-      }, (c: ConfigChoice): string => `sm-${c.value}`);
+      }, (c: NamedModelChoice): string =>
+        `sm-${this.currentAgentId()}-${c.value}-${this.currentModelId() === c.value ? '1' : '0'}`);
     }
   }
 
-  private setMenuEffort(bot: BotView, effort?: string): void {
-    const live = this.menuBot(bot);
-    if (live === undefined || live.agentId !== bot.agentId || live.model !== bot.model) return;
-    if (effort === undefined) {
-      void this.patchBot({ clearEffort: true });
-    } else {
-      void this.patchBot({ effort });
+  private effortMenuItems(): ChoiceMenuItem[] {
+    const shown = this.bot();
+    if (shown === undefined) return [];
+    const active = shown.effort ?? '';
+    const matches = (bot: BotView | undefined): boolean =>
+      bot !== undefined && bot.agentId === shown.agentId && bot.model === shown.model;
+    const items: ChoiceMenuItem[] = [{
+      key: 'se-default',
+      label: botV2Strings(this.lang()).agentDefault,
+      selected: active.length === 0,
+      action: (): void => {
+        if (!matches(this.menuBot(shown))) return;
+        void this.queueBotPatch('effort:__default__', (bot: BotView): BotChanges | undefined =>
+          matches(bot) ? { clearEffort: true } : undefined);
+      },
+    }];
+    const choices = this.effortChoices();
+    for (let i = 0; i < choices.length; i++) {
+      const choice = choices[i];
+      items.push({
+        key: `se-${choice.value}`,
+        label: this.store.formatEffortChoiceLabel(this.hostId, this.currentAgentId(), this.currentModelId(), choice.value) ?? choice.name,
+        selected: active === choice.value,
+        action: (): void => {
+          if (!matches(this.menuBot(shown))) return;
+          void this.queueBotPatch(`effort:${choice.value}`, (bot: BotView): BotChanges | undefined =>
+            matches(bot) ? { effort: choice.value } : undefined);
+        },
+      });
     }
+    return items;
   }
 
   @Builder
-  private EffortMenu(bot: BotView) {
-    Menu() {
-      MenuItem({ content: ((bot.effort ?? '').length === 0 || bot.effort === 'default' ? '✓ ' : '') + botV2Strings(this.lang()).agentDefault })
-        .onClick((): void => this.setMenuEffort(bot));
-      ForEach(this.effortChoices(bot), (choice: ConfigChoice) => {
-        MenuItem({ content: (bot.effort === choice.value ? '✓ ' : '') + choice.name })
-          .onClick((): void => this.setMenuEffort(bot, choice.value));
-      }, (c: ConfigChoice): string => `se-${c.value}`);
+  private EffortMenu() {
+    ChoiceMenu({ items: this.effortMenuItems(), lang: this.lang() });
+  }
+
+  private grantLevelMenuItems(shown: BotView, grantId: string): ChoiceMenuItem[] {
+    const active = this.grantLevelOf(grantId);
+    if (this.isSshGrant(grantId)) {
+      return BOT_SSH_GRANT_LEVELS.map((lvl: BotSshGrantLevel): ChoiceMenuItem => ({
+        key: `gl-s-${grantId}-${lvl}`,
+        label: sshLevelTitle(lvl, this.lang()),
+        selected: active === lvl,
+        action: (): void => {
+          if (active !== lvl && this.menuGrantsCurrent(shown)) this.updateGrantSshLevelById(grantId, lvl);
+        },
+      }));
     }
+    if (this.isPlaceGrant(grantId)) {
+      return BOT_GRANT_LEVELS.map((lvl: BotGrantLevel): ChoiceMenuItem => ({
+        key: `gl-l-${grantId}-${lvl}`,
+        label: grantLevelTitle(lvl, this.lang()),
+        selected: active === lvl,
+        action: (): void => {
+          if (this.menuGrantsCurrent(shown)) this.updateGrantLevelById(grantId, lvl);
+        },
+      }));
+    }
+    return [];
   }
 
   @Builder
-  private GrantLevelMenu(bot: BotView, grant: BotGrant) {
+  private GrantLevelMenu(shown: BotView, grantId: string) {
     Menu() {
-      if (grant.kind === 'ssh') {
-        ForEach(BOT_SSH_GRANT_LEVELS, (lvl: BotSshGrantLevel) => {
-          MenuItem({ content: (grant.level === lvl ? '✓ ' : '') + sshLevelTitle(lvl, this.lang()) })
-            .onClick((): void => this.updateGrantSshLevel(bot, grant, lvl));
-        }, (lvl: BotSshGrantLevel): string => `gl-s-${lvl}`);
-      } else if (grant.kind !== 'mcp_tool') {
-        ForEach(BOT_GRANT_LEVELS, (lvl: BotGrantLevel) => {
-          MenuItem({ content: (grant.level === lvl ? '✓ ' : '') + grantLevelTitle(lvl, this.lang()) })
-            .onClick((): void => this.updateGrantLevel(bot, grant, lvl));
-        }, (lvl: BotGrantLevel): string => `gl-l-${lvl}`);
-      }
+      ChoiceMenuRows({ items: this.grantLevelMenuItems(shown, grantId), lang: this.lang() });
       MenuItemGroup() {
         MenuItem({ content: botV2Strings(this.lang()).removeAction })
-          .onClick((): void => this.removeGrant(bot, grant));
+          .onClick((): void => {
+            if (this.menuGrantsCurrent(shown)) this.removeGrantById(grantId);
+          });
       }
     }
   }
@@ -1116,20 +1498,36 @@ export struct BotSettingsPage {
     }
   }
 
-  @Builder
-  private LimitMenu(bot: BotView, field: BotLimitField) {
-    Menu() {
-      MenuItem({
-        content: (this.limitValueOf(bot, field) === null ? '✓ ' : '') + botV2Strings(this.lang()).unlimitedLabel,
-      })
-        .onClick((): void => this.setLimit(bot, field, null));
-      ForEach(this.limitChoices(field, this.limitValueOf(bot, field)), (n: number) => {
-        MenuItem({
-          content: (this.limitValueOf(bot, field) === n ? '✓ ' : '') + this.formatLimitChoice(field, n),
-        })
-          .onClick((): void => this.setLimit(bot, field, n));
-      }, (n: number): string => `lim-${field}-${n}`);
+  private limitMenuItems(field: BotLimitField): ChoiceMenuItem[] {
+    const shown = this.bot();
+    if (shown === undefined) return [];
+    const current = this.currentLimitValue(field);
+    const items: ChoiceMenuItem[] = [{
+      key: `lim-${field}-null`,
+      label: botV2Strings(this.lang()).unlimitedLabel,
+      selected: current === null,
+      action: (): void => {
+        if (this.menuBot(shown) !== undefined) this.setLimit(field, null);
+      },
+    }];
+    const choices = this.limitChoices(field, current);
+    for (let i = 0; i < choices.length; i++) {
+      const n = choices[i];
+      items.push({
+        key: `lim-${field}-${n}`,
+        label: this.formatLimitChoice(field, n),
+        selected: current === n,
+        action: (): void => {
+          if (this.menuBot(shown) !== undefined) this.setLimit(field, n);
+        },
+      });
     }
+    return items;
+  }
+
+  @Builder
+  private LimitMenu(field: BotLimitField) {
+    ChoiceMenu({ items: this.limitMenuItems(field), lang: this.lang() });
   }
 
   @Builder
@@ -1147,10 +1545,10 @@ export struct BotSettingsPage {
       .alignItems(HorizontalAlign.Start);
 
       Row({ space: 4 }) {
-        Text(this.formatLimitChoice(field, this.limitValueOf(this.bot()!, field)))
+        Text(this.formatLimitChoice(field, this.currentLimitValue(field)))
           .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-          .fontWeight(this.limitValueOf(this.bot()!, field) !== null ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(this.limitValueOf(this.bot()!, field) !== null ? this.palette.ink : this.palette.ink3);
+          .fontWeight(this.currentLimitValue(field) !== null ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor(this.currentLimitValue(field) !== null ? this.palette.ink : this.palette.ink3);
         YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
       }
     }
@@ -1158,7 +1556,8 @@ export struct BotSettingsPage {
     .padding({ left: 14, right: 14, top: 12, bottom: 12 })
     .alignItems(VerticalAlign.Center)
     .enabled(this.online())
-    .bindMenu(this.LimitMenu(this.bot()!, field));
+    .opacity(this.online() ? 1 : 0.45)
+    .bindMenu(this.LimitMenu(field));
   }
 
   @Builder
@@ -1338,7 +1737,15 @@ export struct BotSettingsPage {
               .padding({ left: 10, right: 10, top: 5, bottom: 5 })
               .backgroundColor(this.roleEditMode ? this.palette.card : Color.Transparent)
               .borderRadius(8)
-              .onClick((): void => { this.roleEditMode = true; });
+              .enabled(this.online())
+              .opacity(this.online() ? 1 : 0.45)
+              .onClick((): void => {
+                if (!this.online()) return;
+                if (!this.roleDirty) {
+                  this.roleDraft = this.currentRoleMarkdown();
+                }
+                this.roleEditMode = true;
+              });
           }
           .padding(2.5)
           .backgroundColor(this.palette.subtle)
@@ -1384,7 +1791,12 @@ export struct BotSettingsPage {
               .width('100%')
               .height('100%')
               .padding(14)
-              .onChange((v: string): void => { this.roleDraft = v; });
+              .onChange((v: string): void => {
+                if (v !== this.roleDraft) {
+                  this.roleDraft = v;
+                  this.roleDirty = true;
+                }
+              });
           }
           .layoutWeight(1)
           .width('100%')
@@ -1392,7 +1804,7 @@ export struct BotSettingsPage {
         } else {
           Scroll() {
             Column() {
-              if (this.roleDraft.trim().length === 0) {
+              if (this.currentRolePreviewMarkdown().trim().length === 0) {
                 Text(botV2Strings(this.lang()).roleMarkdownPlaceholder)
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontColor(this.palette.ink3)
@@ -1401,7 +1813,7 @@ export struct BotSettingsPage {
                 HostMarkdownText({
                   store: this.store,
                   hostId: this.hostId,
-                  blocks: parseMarkdown(this.roleDraft),
+                  blocks: parseMarkdown(this.currentRolePreviewMarkdown()),
                   palette: this.palette,
                   language: this.lang(),
                   textSizeIndex: this.store.textSizeIndex,
@@ -1548,44 +1960,45 @@ export struct BotSettingsPage {
     Row({ space: 13 }) {
       Stack({ alignContent: Alignment.BottomEnd }) {
         BotAvatarView({
-          avatar: this.bot()!.avatar,
+          avatar: this.currentBotAvatar(),
           avatarSize: 52,
-          fallbackName: this.bot()!.name,
+          fallbackName: this.currentBotName(),
           botHostId: this.hostId,
-          botId: this.bot()!.id,
-          botUpdatedAt: this.bot()!.updatedAt,
-          customImageUrl: this.store.botAvatarUrl(this.hostId, this.bot()!.id),
+          botId: this.botId,
+          botUpdatedAt: this.bot()?.updatedAt ?? 0,
+          customImageUrl: this.store.botAvatarUrl(this.hostId, this.botId),
           palette: this.palette,
           isDark: this.isDark,
           quiet: true,
           reduceMotion: this.store.reduceMotion,
         });
         Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'edit', iconSize: 10, tint: '#FFFFFF' });
+          YuyuIcon({ icon: 'edit', iconSize: 10, tint: this.palette.onFill });
         }
         .width(20)
         .height(20)
         .borderRadius(10)
-        .backgroundColor(this.palette.control);
+        .backgroundColor(this.palette.control)
+        .opacity(this.online() ? 1 : 0.45);
       }
       .enabled(this.online())
-      .onClick((): void => { this.avatarPickerOpen = true; });
+      .onClick((): void => { if (this.online()) this.avatarPickerOpen = true; });
 
       Column({ space: 2 }) {
-        Text(this.bot()!.name)
+        Text(this.currentBotName())
           .fontSize(scaledFont(16.5, this.store.textSizeIndex))
           .fontWeight(FontWeight.Bold)
           .fontColor(this.palette.ink)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
-        Text(this.bot()!.handle.length > 0 ? `@${this.bot()!.handle} · ${this.hostName()}` : this.hostName())
+        Text(this.currentBotHandle().length > 0 ? `@${this.currentBotHandle()} · ${this.hostName()}` : this.hostName())
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .fontFamily(MONO_FONT_FAMILY)
           .fontColor(this.palette.ink3)
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis });
-        if (this.bot()!.description.length > 0) {
-          Text(this.bot()!.description)
+        if (this.currentBotDescription().length > 0) {
+          Text(this.currentBotDescription())
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink2)
             .maxLines(1)
@@ -1600,7 +2013,8 @@ export struct BotSettingsPage {
         this.identitySheetOpen = true;
       });
 
-      YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
+      YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint })
+        .opacity(this.online() ? 1 : 0.45);
     }
     .width('100%')
     .padding(14)
@@ -1633,21 +2047,25 @@ export struct BotSettingsPage {
                 .fontFamily(MONO_FONT_FAMILY)
                 .fontWeight(FontWeight.Medium)
                 .fontColor(this.palette.ink);
-              if (botHasDeliveryRules(this.bot()!.roleMarkdown)) {
+              if (botHasDeliveryRules(this.currentRoleMarkdown())) {
                 Text(botV2Strings(this.lang()).deliveryRulesBadge)
                   .fontSize(scaledFont(10.5, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
-                  .fontColor(this.palette.control)
+                  .fontColor(this.palette.ink2)
                   .padding({ left: 6, right: 6, top: 2, bottom: 2 })
-                  .backgroundColor(this.palette.controlTint)
+                  .backgroundColor(this.palette.subtle)
                   .borderRadius(999);
               }
             }
             .alignItems(VerticalAlign.Center);
 
-            Text(botV2Strings(this.lang()).roleLinesCount.replace('{n}', String(this.roleLineCount(this.bot()!))) +
-              ((this.bot()!.roleChangedAt ?? 0) > 0
-                ? ` · ${relativeTimeText(this.bot()!.roleChangedAt ?? 0, this.lang())}`
+            Text(formatBotCount(
+              this.currentRoleLineCount(),
+              botV2Strings(this.lang()).roleLineCount,
+              botV2Strings(this.lang()).roleLinesCount,
+            ) +
+              (this.currentRoleChangedAt() > 0
+                ? ` · ${relativeTimeText(this.currentRoleChangedAt(), this.lang())}`
                 : ''))
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontColor(this.palette.ink3);
@@ -1661,7 +2079,8 @@ export struct BotSettingsPage {
         .padding(13)
         .alignItems(VerticalAlign.Center)
         .onClick((): void => {
-          this.roleDraft = this.bot()!.roleMarkdown;
+          this.roleDraft = this.currentRoleMarkdown();
+          this.roleDirty = false;
           this.roleEditMode = false;
           this.roleEditorOpen = true;
         });
@@ -1687,14 +2106,17 @@ export struct BotSettingsPage {
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
               .fontColor(this.palette.ink);
-            Text(botV2Strings(this.lang()).memoriesCount
-              .replace('{n}', String(Math.max(this.memoryCount, this.bot()!.memoryCount))))
+            Text(formatBotCount(
+              Math.max(this.memoryCount, this.currentMemoryCount()),
+              botV2Strings(this.lang()).memoryCount,
+              botV2Strings(this.lang()).memoriesCount,
+            ))
               .fontSize(scaledFont(12, this.store.textSizeIndex))
               .fontColor(this.palette.ink3);
           }
           .layoutWeight(1)
           .alignItems(HorizontalAlign.Start)
-          .onClick((): void => this.onOpenPanel(this.hostId, this.bot()!.id, 'memory'));
+          .onClick((): void => this.onOpenPanel(this.hostId, this.botId, 'memory'));
 
           if (this.proposals().length > 0) {
             Text(botV2Strings(this.lang()).pendingProposalsBadge.replace('{n}', String(this.proposals().length)))
@@ -1725,7 +2147,7 @@ export struct BotSettingsPage {
         .width('100%')
         .padding(13)
         .alignItems(VerticalAlign.Center)
-        .onClick((): void => this.onOpenPanel(this.hostId, this.bot()!.id, 'memory'));
+        .onClick((): void => this.onOpenPanel(this.hostId, this.botId, 'memory'));
       }
       .width('100%')
       .backgroundColor(this.palette.card)
@@ -1733,7 +2155,7 @@ export struct BotSettingsPage {
       .border({ width: 0.5, color: this.palette.line });
 
       // Hidden while the computer does not offer a personal assistant.
-      if (this.store.hostSupportsPersonalAgent(this.hostId)) {
+      if (this.bot() !== undefined && this.store.hostSupportsPersonalAgent(this.hostId)) {
         Column({ space: 0 }) {
           Row({ space: 12 }) {
             Column({ space: 2 }) {
@@ -1889,52 +2311,65 @@ export struct BotSettingsPage {
         Row({ space: 8 }) {
           Text(botV2Strings(this.lang()).agentLabel)
             .fontSize(scaledFont(14, this.store.textSizeIndex))
-            .fontColor(this.palette.ink)
-            .layoutWeight(1);
-          Text(this.store.agentNameForHost(this.hostId, this.bot()!.agentId))
+            .fontColor(this.palette.ink);
+          Text(this.store.agentNameForHost(this.hostId, this.currentAgentId()))
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-            .fontColor(this.palette.ink3);
+            .fontColor(this.palette.ink3)
+            .textAlign(TextAlign.End)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
           YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 13, bottom: 13 })
         .enabled(this.online())
-        .bindMenu(this.AgentMenu(this.bot()!));
+        .opacity(this.online() ? 1 : 0.45)
+        .bindMenu(this.AgentMenu);
 
-        if (this.modelChoices(this.bot()!).length > 0) {
+        if (this.modelChoices().length > 0) {
           Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
-          Row({ space: 8 }) {
+          Flex({ alignItems: ItemAlign.Center, space: { main: LengthMetrics.vp(8) } }) {
             Text(botV2Strings(this.lang()).modelLabel)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink)
-              .layoutWeight(1);
-            Text(this.currentModelLabel(this.bot()!))
-              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3);
-            YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
+              .flexGrow(1)
+              .flexShrink(0);
+            ModelNameLine({
+              words: this.currentModelWords(),
+              textSize: scaledFont(13.5, this.store.textSizeIndex),
+              nameColor: this.palette.ink2,
+              originColor: this.palette.ink3,
+            }).flexShrink(1);
+            YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint }).flexShrink(0);
           }
           .width('100%')
           .padding({ left: 14, right: 14, top: 13, bottom: 13 })
           .enabled(this.online())
+          .opacity(this.online() ? 1 : 0.45)
           .bindMenu(this.ModelMenu(this.bot()!));
         }
 
-        if (this.effortChoices(this.bot()!).length > 0) {
+        if (this.effortChoices().length > 0) {
           Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
           Row({ space: 8 }) {
             Text(botV2Strings(this.lang()).effortLabel)
               .fontSize(scaledFont(14, this.store.textSizeIndex))
-              .fontColor(this.palette.ink)
-              .layoutWeight(1);
-            Text(this.currentEffortLabel(this.bot()!))
+              .fontColor(this.palette.ink);
+            Text(this.currentEffortLabel())
               .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3);
+              .fontColor(this.palette.ink3)
+              .textAlign(TextAlign.End)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1);
             YuyuIcon({ icon: 'chevron-down', iconSize: 12, tint: this.palette.faint });
           }
           .width('100%')
           .padding({ left: 14, right: 14, top: 13, bottom: 13 })
           .enabled(this.online())
-          .bindMenu(this.EffortMenu(this.bot()!));
+          .opacity(this.online() ? 1 : 0.45)
+          .bindMenu(this.EffortMenu);
         }
 
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
@@ -1945,32 +2380,27 @@ export struct BotSettingsPage {
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink)
             .width('100%');
-          Row({ space: 6 }) {
-            ForEach(BOT_GRANT_LEVELS, (lvl: BotGrantLevel) => {
-              Text(grantLevelShort(lvl, this.lang()))
-                .layoutWeight(1)
-                .textAlign(TextAlign.Center)
-                .fontSize(scaledFont(12, this.store.textSizeIndex))
-                .fontWeight((this.bot()!.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL) === lvl ? FontWeight.Medium : FontWeight.Normal)
-                .fontColor((this.bot()!.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL) === lvl
-                  ? (lvl === 'full' ? this.palette.dangerStrong : this.palette.primaryInk)
-                  : this.palette.ink2)
-                .padding({ top: 7, bottom: 7 })
-                .backgroundColor((this.bot()!.chatLevel ?? BOT_DEFAULT_CHAT_LEVEL) === lvl
-                  ? (lvl === 'full' ? this.palette.dangerTint : this.palette.primaryBg)
-                  : this.palette.subtle)
-                .borderRadius(9)
-                .enabled(this.online())
-                .onClick((): void => {
-                  if (lvl === 'full') this.confirmFullChatLevel();
-                  else void this.patchBot({ chatLevel: lvl });
-                });
-            }, (lvl: BotGrantLevel): string => `dcl-${lvl}`);
-          }
-          .width('100%');
+          BotGrantLevelPicker({
+            selected: this.currentChatLevel(),
+            palette: this.palette,
+            lang: this.lang(),
+            textSizeIndex: this.store.textSizeIndex,
+            dangerFull: true,
+            radius: 9,
+            disabled: !this.online(),
+            onSelect: (lvl: BotGrantLevel): void => {
+              if (!this.online()) return;
+              if (lvl === 'full') {
+                this.confirmFullChatLevel();
+              } else {
+                void this.queueBotPatch(`chatLevel:${lvl}`, (): BotChanges => ({ chatLevel: lvl }));
+              }
+            },
+          });
         }
         .width('100%')
-        .padding(14);
+        .padding(14)
+        .opacity(this.online() ? 1 : 0.45);
       }
       .width('100%')
       .backgroundColor(this.palette.card)
@@ -1991,8 +2421,8 @@ export struct BotSettingsPage {
       );
 
       // Pending grantAsks banners
-      if ((this.bot()!.grantAsks ?? []).length > 0) {
-        ForEach(this.bot()!.grantAsks ?? [], (ask: BotGrantAsk) => {
+      if (this.currentGrantAsks().length > 0) {
+        ForEach(this.currentGrantAsks(), (ask: BotGrantAsk) => {
           Row({ space: 10 }) {
             Column().width(8).height(8).borderRadius(4).backgroundColor(this.palette.attDot);
             Column({ space: 2 }) {
@@ -2025,17 +2455,18 @@ export struct BotSettingsPage {
           .borderRadius(14)
           .border({ width: 0.5, color: this.palette.attRing })
           .onClick((): void => this.onOpenSession(`${this.hostId}/${ask.sessionId}`));
-        }, (ask: BotGrantAsk): string => `ga-${ask.id}:${ask.unregisterProjectOnly === true}:${ask.hostName}:${ask.projectName ?? ''}`);
+        }, (ask: BotGrantAsk): string => `ga-${ask.id}:${ask.level}:${ask.unregisterProjectOnly === true}:${ask.hostName}:${ask.projectName ?? ''}`);
       }
 
       // Place & SSH grants card
-      if (this.placeAndSshGrants(this.bot()!).length === 0) {
+      if (this.currentPlaceAndSshGrants().length === 0) {
         Column({ space: 8 }) {
           Text(botV2Strings(this.lang()).noResourcesGranted)
+            .id(this.rowAnchor('resources'))
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink);
-          Text(botV2Strings(this.lang()).noResourcesGrantedBody.replace('{name}', this.bot()!.name))
+          Text(botV2Strings(this.lang()).noResourcesGrantedBody.replace('{name}', this.currentBotName()))
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .textAlign(TextAlign.Center);
@@ -2059,7 +2490,7 @@ export struct BotSettingsPage {
         .border({ width: 0.5, color: this.palette.line });
       } else {
         Column({ space: 0 }) {
-          ForEach(this.placeAndSshGrants(this.bot()!), (grant: BotGrant, idx: number) => {
+          ForEach(this.currentPlaceAndSshGrants(), (grant: BotGrant, idx: number) => {
             if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 40 });
             Row({ space: 10 }) {
               YuyuIcon({
@@ -2096,11 +2527,13 @@ export struct BotSettingsPage {
                 YuyuIcon({ icon: 'chevron-down', iconSize: 11, tint: this.palette.faint });
               }
               .enabled(this.online() && !this.savingGrants)
-              .bindMenu(this.GrantLevelMenu(this.bot()!, grant));
+              .opacity(this.online() ? 1 : 0.45)
+              .bindMenu(this.GrantLevelMenu(this.bot()!, botGrantId(grant)));
             }
             .width('100%')
+            .id(this.rowAnchor(`grant:${idx}:${grant.kind === 'ssh' ? 'servers' : 'projects'}`))
             .padding({ left: 13, right: 13, top: 11, bottom: 11 });
-          }, (g: BotGrant): string => botGrantKey(g));
+          }, (g: BotGrant, idx: number): string => `${this.hostId}/${this.botId}:${idx}:${botGrantKey(g)}`);
         }
         .width('100%')
         .backgroundColor(this.palette.card)
@@ -2116,7 +2549,7 @@ export struct BotSettingsPage {
           .fontColor(this.palette.ink3)
           .padding({ left: 4 });
 
-        if (this.mcpToolGrants(this.bot()!).length === 0) {
+        if (this.currentMcpToolGrants().length === 0) {
           Text(botV2Strings(this.lang()).noMcpToolGrants)
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
@@ -2127,16 +2560,16 @@ export struct BotSettingsPage {
             .border({ width: 0.5, color: this.palette.line });
         } else {
           Column({ space: 0 }) {
-            ForEach(this.mcpToolGrants(this.bot()!), (grant: BotGrantMcpTool, idx: number) => {
+            ForEach(this.currentMcpToolGrants(), (grant: BotGrantMcpTool, idx: number) => {
               if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 53 });
               Row({ space: 10 }) {
                 Stack({ alignContent: Alignment.Center }) {
-                  YuyuIcon({ icon: 'mcp', iconSize: 15, tint: this.palette.control });
+                  YuyuIcon({ icon: 'mcp', iconSize: 15, tint: this.palette.iconInk });
                 }
                 .width(30)
                 .height(30)
                 .borderRadius(9)
-                .backgroundColor(this.palette.controlTint);
+                .backgroundColor(this.palette.subtle);
 
                 Column({ space: 1 }) {
                   Text(grant.tool)
@@ -2163,11 +2596,11 @@ export struct BotSettingsPage {
                   .backgroundColor(this.palette.dangerTint)
                   .borderRadius(8)
                   .enabled(this.online() && !this.savingGrants)
-                  .onClick((): void => this.revokeMcpToolGrant(this.bot()!, grant.server, grant.tool));
+                  .onClick((): void => this.revokeMcpToolGrant(grant.server, grant.tool));
               }
               .width('100%')
               .padding({ left: 13, right: 13, top: 10, bottom: 10 });
-            }, (g: BotGrantMcpTool): string => `mcp-${g.server}\0${g.tool}`);
+            }, (g: BotGrantMcpTool, idx: number): string => `${idx}:mcp-${g.server}\0${g.tool}`);
           }
           .width('100%')
           .backgroundColor(this.palette.card)
@@ -2190,11 +2623,16 @@ export struct BotSettingsPage {
 
         Column({ space: 1 }) {
           Text(botV2Strings(this.lang()).filesTab)
+            .id(this.rowAnchor('workspace'))
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink);
           Text(this.spaceTotalBytes > 0
-            ? `${this.spaceFileCount} · ${byteSizeText(this.spaceTotalBytes)}`
+            ? `${formatBotCount(
+              this.spaceFileCount,
+              botV2Strings(this.lang()).fileCount,
+              botV2Strings(this.lang()).filesCount,
+            )} · ${byteSizeText(this.spaceTotalBytes)}`
             : botV2Strings(this.lang()).workspaceQuickSubtitle)
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .fontColor(this.palette.ink3);
@@ -2210,7 +2648,7 @@ export struct BotSettingsPage {
       .borderRadius(14)
       .border({ width: 0.5, color: this.palette.line })
       .alignItems(VerticalAlign.Center)
-      .onClick((): void => this.onOpenPanel(this.hostId, this.bot()!.id, 'space'));
+      .onClick((): void => this.onOpenPanel(this.hostId, this.botId, 'space'));
     }
     .width('100%');
   }
@@ -2230,20 +2668,20 @@ export struct BotSettingsPage {
           .padding({ left: 14, right: 14, top: 11, bottom: 6 })
           .width('100%');
 
-        if (this.directChats(this.bot()!).length === 0) {
+        if (this.currentDirectChats().length === 0) {
           Text(botV2Strings(this.lang()).noDirectChats)
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .padding({ left: 14, right: 14, bottom: 12 })
             .width('100%');
         } else {
-          ForEach(this.directChats(this.bot()!).slice(0, 6), (chat: BotChat, idx: number) => {
+          ForEach(this.currentDirectChats().slice(0, 6), (chat: BotChat, idx: number) => {
             if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 46 });
             Row({ space: 10 }) {
               YuyuIcon({
-                icon: isBotDefaultChat(this.bot()!, chat) ? 'star-filled' : 'chat',
+                icon: this.isDefaultChat(chat) ? 'star-filled' : 'chat',
                 iconSize: 14,
-                tint: isBotDefaultChat(this.bot()!, chat) ? this.palette.fox : this.palette.ink3,
+                tint: this.isDefaultChat(chat) ? this.palette.control : this.palette.ink3,
               });
               Text(this.chatTitle(chat))
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -2256,8 +2694,9 @@ export struct BotSettingsPage {
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-            .onClick((): void => this.onOpenChat(this.hostId, this.bot()!.id, chat.id));
-          }, (chat: BotChat): string => `dc-${chat.id}-${chat.title}`);
+            .onClick((): void => this.onOpenChat(this.hostId, this.botId, chat.id));
+          }, (chat: BotChat, idx: number): string =>
+            `${idx}:dc-${chat.id}-${this.isDefaultChat(chat) ? '1' : '0'}-${this.chatTitle(chat)}`);
         }
       }
       .width('100%')
@@ -2268,6 +2707,7 @@ export struct BotSettingsPage {
       // Installed chat channels
       Column({ space: 0 }) {
         Text(botV2Strings(this.lang()).channelsSection)
+          .id(this.rowAnchor('channels'))
           .fontSize(scaledFont(11.5, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
           .fontColor(this.palette.ink3)
@@ -2321,14 +2761,7 @@ export struct BotSettingsPage {
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.ink);
-                Text(botChannelEffectiveMode(ch) === 'connections'
-                  ? (botChannelConnectionFor(ch, this.bot()!.id)?.identity?.label ??
-                    (botChannelConnectionFor(ch, this.bot()!.id) !== undefined
-                      ? botV2Strings(this.lang()).channelConnectedStatus
-                      : botV2Strings(this.lang()).channelNotConnectedStatus))
-                  : (ch.state === 'connected'
-                    ? botV2Strings(this.lang()).channelConnectedStatus
-                    : botV2Strings(this.lang()).channelNotConnectedStatus))
+                Text(this.currentChannelStatus(ch))
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontColor(this.palette.ink3);
               }
@@ -2338,8 +2771,9 @@ export struct BotSettingsPage {
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-            .onClick((): void => this.onOpenChannel(this.hostId, this.bot()!.id, ch.channelKey));
-          }, (ch: BotChannelView): string => `ch-${ch.channelKey}-${ch.state}`);
+            .onClick((): void => this.onOpenChannel(this.hostId, this.botId, ch.channelKey));
+          }, (ch: BotChannelView, idx: number): string =>
+            `${idx}:ch-${ch.channelKey}-${ch.state}-${this.currentChannelStatus(ch)}`);
         }
       }
       .width('100%')
@@ -2351,11 +2785,12 @@ export struct BotSettingsPage {
       Column({ space: 0 }) {
         Row() {
           Text(botV2Strings(this.lang()).webhooksHeader)
+            .id(this.rowAnchor('webhooks'))
             .fontSize(scaledFont(11.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink3)
             .layoutWeight(1);
-          if (this.online() && !this.collab(this.bot()!).isPrivate) {
+          if (this.online() && !this.currentCollab().isPrivate) {
             Row({ space: 3 }) {
               YuyuIcon({ icon: 'plus', iconSize: 12, tint: this.palette.control });
               Text(botV2Strings(this.lang()).newWebhookAction)
@@ -2369,22 +2804,22 @@ export struct BotSettingsPage {
         .width('100%')
         .padding({ left: 14, right: 14, top: 11, bottom: 6 });
 
-        if (this.collab(this.bot()!).isPrivate) {
+        if (this.currentCollab().isPrivate) {
           Text(botV2Strings(this.lang()).privateNoWebhooksFooter)
             .fontSize(scaledFont(12.5, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .padding({ left: 14, right: 14, bottom: 12 })
             .width('100%');
-        } else if ((this.bot()!.webhooks ?? []).length === 0) {
+        } else if (this.currentWebhooks().length === 0) {
           Text(botV2Strings(this.lang()).noWebhooksYet)
             .fontSize(scaledFont(13, this.store.textSizeIndex))
             .fontColor(this.palette.ink3)
             .padding({ left: 14, right: 14, bottom: 12 })
             .width('100%');
         } else {
-          ForEach(this.bot()!.webhooks ?? [], (wh: BotWebhook, idx: number) => {
+          ForEach(this.currentWebhooks(), (wh: BotWebhook, idx: number) => {
             if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
-            Row({ space: 8 }) {
+            Row({ space: 10 }) {
               Column({ space: 2 }) {
                 Text(wh.name)
                   .fontSize(scaledFont(14, this.store.textSizeIndex))
@@ -2395,7 +2830,8 @@ export struct BotSettingsPage {
                 Text(`${grantLevelShort(wh.maxLevel, this.lang())}${wh.project !== undefined ? ` · ${wh.project.name}` : ''}`)
                   .fontSize(scaledFont(12, this.store.textSizeIndex))
                   .fontColor(this.palette.ink3)
-                  .maxLines(1);
+                  .maxLines(1)
+                  .textOverflow({ overflow: TextOverflow.Ellipsis });
               }
               .layoutWeight(1)
               .alignItems(HorizontalAlign.Start);
@@ -2414,19 +2850,20 @@ export struct BotSettingsPage {
                 .fontWeight(FontWeight.Medium)
                 .fontColor(wh.authMode === 'none'
                   ? this.palette.warning
-                  : (wh.authMode === 'token' ? this.palette.control : this.palette.ink3))
+                  : (wh.authMode === 'token' ? this.palette.ink3 : this.palette.ink3))
                 .padding({ left: 7, right: 7, top: 2.5, bottom: 2.5 })
                 .backgroundColor(wh.authMode === 'none'
                   ? this.palette.warningTint
-                  : (wh.authMode === 'token' ? this.palette.controlTint : this.palette.subtle))
+                  : (wh.authMode === 'token' ? this.palette.subtle : this.palette.subtle))
                 .borderRadius(999);
 
               YuyuIcon({ icon: 'chevron-right', iconSize: 12, tint: this.palette.faint });
             }
             .width('100%')
             .padding({ left: 14, right: 14, top: 10, bottom: 10 })
-            .onClick((): void => this.onOpenWebhook(this.hostId, this.bot()!.id, wh.id));
-          }, (wh: BotWebhook): string => `wh-${wh.id}-${wh.enabled}-${wh.name}-${wh.authMode}`);
+            .onClick((): void => this.onOpenWebhook(this.hostId, this.botId, wh.id));
+          }, (wh: BotWebhook, idx: number): string =>
+            `${idx}:wh-${wh.id}-${wh.enabled ? '1' : '0'}-${wh.name}-${wh.authMode}-${wh.maxLevel}-${wh.project?.name ?? ''}`);
         }
       }
       .width('100%')
@@ -2435,19 +2872,20 @@ export struct BotSettingsPage {
       .border({ width: 0.5, color: this.palette.line });
 
       // Bot Routines
-      if (this.botRoutines(this.bot()!).length > 0) {
+      if (this.currentBotRoutines().length > 0) {
         Column({ space: 0 }) {
           Text(botV2Strings(this.lang()).botRoutinesHeader)
+            .id(this.rowAnchor('routines'))
             .fontSize(scaledFont(11.5, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink3)
             .padding({ left: 14, right: 14, top: 11, bottom: 6 })
             .width('100%');
 
-          ForEach(this.botRoutines(this.bot()!), (routine: Routine, idx: number) => {
+          ForEach(this.currentBotRoutines(), (routine: Routine, idx: number) => {
             if (idx > 0) Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 40 });
             Row({ space: 10 }) {
-              YuyuIcon({ icon: 'routines', iconSize: 15, tint: routine.enabled ? this.palette.control : this.palette.ink3 });
+              YuyuIcon({ icon: 'routines', iconSize: 15, tint: routine.enabled ? this.palette.ink2 : this.palette.ink3 });
               Text(routine.name)
                 .fontSize(scaledFont(14, this.store.textSizeIndex))
                 .fontWeight(FontWeight.Medium)
@@ -2468,7 +2906,7 @@ export struct BotSettingsPage {
             .width('100%')
             .padding({ left: 14, right: 14, top: 10, bottom: 10 })
             .onClick((): void => this.onOpenRoutine(this.hostId, routine.id));
-          }, (r: Routine): string => `br-${r.id}-${r.enabled}-${r.name}`);
+          }, (r: Routine, idx: number): string => `${idx}:br-${r.id}-${r.enabled ? '1' : '0'}-${r.name}`);
         }
         .width('100%')
         .backgroundColor(this.palette.card)
@@ -2481,6 +2919,7 @@ export struct BotSettingsPage {
         Row({ space: 10 }) {
           Column({ space: 2 }) {
             Text(botV2Strings(this.lang()).acceptHandoffsLabel)
+              .id(this.rowAnchor('others'))
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink);
             Text(botV2Strings(this.lang()).acceptHandoffsBody)
@@ -2488,14 +2927,17 @@ export struct BotSettingsPage {
               .fontColor(this.palette.ink3);
           }
           .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start);
+          .alignItems(HorizontalAlign.Start)
+          .opacity(this.online() ? 1 : 0.45);
           HostSwitch({
-            on: this.collab(this.bot()!).acceptHandoffs,
-            usable: this.online(),
+            on: this.currentCollab().acceptHandoffs,
+            usable: this.online() && !this.store.isBotActionBusy(this.settingActionKey('collab-accept')),
             palette: this.palette,
             language: this.lang(),
-            current: (): boolean => this.collab(this.bot()!).acceptHandoffs,
-            change: (on: boolean): Promise<void> => this.updateCollab(this.bot()!, on, undefined, undefined),
+            current: (): boolean => this.currentCollab().acceptHandoffs,
+            change: async (v: boolean): Promise<void> => {
+              await this.updateCollab(v, undefined, undefined, 'collab-accept');
+            },
           });
         }
         .width('100%')
@@ -2506,6 +2948,7 @@ export struct BotSettingsPage {
         Row({ space: 10 }) {
           Column({ space: 2 }) {
             Text(botV2Strings(this.lang()).privateBotLabel)
+              .id(this.rowAnchor('guardrails'))
               .fontSize(scaledFont(14, this.store.textSizeIndex))
               .fontColor(this.palette.ink);
             Text(botV2Strings(this.lang()).privateBotBody)
@@ -2513,20 +2956,23 @@ export struct BotSettingsPage {
               .fontColor(this.palette.ink3);
           }
           .layoutWeight(1)
-          .alignItems(HorizontalAlign.Start);
+          .alignItems(HorizontalAlign.Start)
+          .opacity(this.online() ? 1 : 0.45);
           HostSwitch({
-            on: this.collab(this.bot()!).isPrivate,
-            usable: this.online(),
+            on: this.currentCollab().isPrivate,
+            usable: this.online() && !this.store.isBotActionBusy(this.settingActionKey('collab-private')),
             palette: this.palette,
             language: this.lang(),
-            current: (): boolean => this.collab(this.bot()!).isPrivate,
-            change: (on: boolean): Promise<void> => this.updateCollab(this.bot()!, undefined, on, undefined),
+            current: (): boolean => this.currentCollab().isPrivate,
+            change: async (v: boolean): Promise<void> => {
+              await this.updateCollab(undefined, v, undefined, 'collab-private');
+            },
           });
         }
         .width('100%')
         .padding(14);
 
-        if (this.collab(this.bot()!).isPrivate) {
+        if (this.currentCollab().isPrivate) {
           Row({ space: 7 }) {
             YuyuIcon({ icon: 'alert', iconSize: 13, tint: this.palette.warning });
             Text(botV2Strings(this.lang()).privateModeActiveNote)
@@ -2542,7 +2988,7 @@ export struct BotSettingsPage {
         if (this.peerBots().length > 0) {
           Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
           Column({ space: 8 }) {
-            Text(this.collab(this.bot()!).isPrivate
+            Text(this.currentCollab().isPrivate
               ? botV2Strings(this.lang()).collabAllowExceptions
               : botV2Strings(this.lang()).collabBlockExceptions)
               .fontSize(scaledFont(12, this.store.textSizeIndex))
@@ -2552,20 +2998,23 @@ export struct BotSettingsPage {
               ForEach(this.peerBots(), (peer: BotView) => {
                 Text(peer.name)
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
-                  .fontWeight(this.collab(this.bot()!).exceptions.includes(peer.id) ? FontWeight.Medium : FontWeight.Normal)
-                  .fontColor(this.collab(this.bot()!).exceptions.includes(peer.id) ? this.palette.primaryInk : this.palette.ink2)
+                  .fontWeight(this.currentCollab().exceptions.includes(peer.id) ? FontWeight.Medium : FontWeight.Normal)
+                  .fontColor(this.currentCollab().exceptions.includes(peer.id) ? this.palette.primaryInk : this.palette.ink2)
                   .padding({ left: 10, right: 10, top: 5, bottom: 5 })
                   .margin({ right: 6, bottom: 6 })
-                  .backgroundColor(this.collab(this.bot()!).exceptions.includes(peer.id) ? this.palette.primaryBg : this.palette.subtle)
+                  .backgroundColor(this.currentCollab().exceptions.includes(peer.id) ? this.palette.primaryBg : this.palette.subtle)
                   .borderRadius(999)
                   .enabled(this.online())
-                  .onClick((): void => this.toggleCollabException(this.bot()!, peer.id));
-              }, (p: BotView): string => `peer-${p.id}`);
+                  .onClick((): void => { if (this.online()) this.toggleCollabException(peer.id); });
+              }, (p: BotView): string =>
+                `peer-${p.id}-${p.name}-${this.currentCollab().exceptions.includes(p.id) ? '1' : '0'}`);
             }
-            .width('100%');
+            .width('100%')
+            .enabled(this.online());
           }
           .width('100%')
-          .padding(14);
+          .padding(14)
+          .opacity(this.online() ? 1 : 0.45);
         }
       }
       .width('100%')
@@ -2574,14 +3023,14 @@ export struct BotSettingsPage {
       .border({ width: 0.5, color: this.palette.line });
 
       // Recent handoffs
-      if ((this.bot()!.handoffs ?? []).length > 0) {
+      if (this.currentHandoffs().length > 0) {
         Column({ space: 8 }) {
           Text(botV2Strings(this.lang()).recentHandoffsHeader)
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.ink3)
             .width('100%');
-          ForEach((this.bot()!.handoffs ?? []).slice(0, 10), (ho: BotHandoffView) => {
+          ForEach(this.currentHandoffs().slice(0, 10), (ho: BotHandoffView) => {
             Row({ space: 8 }) {
               Column({ space: 1 }) {
                 Text(ho.title)
@@ -2629,14 +3078,17 @@ export struct BotSettingsPage {
           Text(botV2Strings(this.lang()).notifyWhenWaiting)
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
-            .layoutWeight(1);
+            .layoutWeight(1)
+            .opacity(this.online() ? 1 : 0.45);
           HostSwitch({
-            on: this.notify(this.bot()!).waiting,
-            usable: this.online(),
+            on: this.currentNotify().waiting,
+            usable: this.online() && !this.store.isBotActionBusy(this.settingActionKey('notify-waiting')),
             palette: this.palette,
             language: this.lang(),
-            current: (): boolean => this.notify(this.bot()!).waiting,
-            change: (on: boolean): Promise<void> => this.updateNotify(this.bot()!, on, undefined, undefined),
+            current: (): boolean => this.currentNotify().waiting,
+            change: async (v: boolean): Promise<void> => {
+              await this.updateNotify(v, undefined, undefined, 'notify-waiting');
+            },
           });
         }
         .width('100%')
@@ -2648,14 +3100,17 @@ export struct BotSettingsPage {
           Text(botV2Strings(this.lang()).notifyWhenDone)
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
-            .layoutWeight(1);
+            .layoutWeight(1)
+            .opacity(this.online() ? 1 : 0.45);
           HostSwitch({
-            on: this.notify(this.bot()!).done,
-            usable: this.online(),
+            on: this.currentNotify().done,
+            usable: this.online() && !this.store.isBotActionBusy(this.settingActionKey('notify-done')),
             palette: this.palette,
             language: this.lang(),
-            current: (): boolean => this.notify(this.bot()!).done,
-            change: (on: boolean): Promise<void> => this.updateNotify(this.bot()!, undefined, on, undefined),
+            current: (): boolean => this.currentNotify().done,
+            change: async (v: boolean): Promise<void> => {
+              await this.updateNotify(undefined, v, undefined, 'notify-done');
+            },
           });
         }
         .width('100%')
@@ -2667,14 +3122,17 @@ export struct BotSettingsPage {
           Text(botV2Strings(this.lang()).notifyWhenFailed)
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
-            .layoutWeight(1);
+            .layoutWeight(1)
+            .opacity(this.online() ? 1 : 0.45);
           HostSwitch({
-            on: this.notify(this.bot()!).failed,
-            usable: this.online(),
+            on: this.currentNotify().failed,
+            usable: this.online() && !this.store.isBotActionBusy(this.settingActionKey('notify-failed')),
             palette: this.palette,
             language: this.lang(),
-            current: (): boolean => this.notify(this.bot()!).failed,
-            change: (on: boolean): Promise<void> => this.updateNotify(this.bot()!, undefined, undefined, on),
+            current: (): boolean => this.currentNotify().failed,
+            change: async (v: boolean): Promise<void> => {
+              await this.updateNotify(undefined, undefined, v, 'notify-failed');
+            },
           });
         }
         .width('100%')
@@ -2738,11 +3196,14 @@ export struct BotSettingsPage {
           YuyuIcon({ icon: 'computer', iconSize: 16, tint: this.palette.ink2 });
           Text(botV2Strings(this.lang()).livesOn)
             .fontSize(scaledFont(14, this.store.textSizeIndex))
-            .fontColor(this.palette.ink)
-            .layoutWeight(1);
+            .fontColor(this.palette.ink);
           Text(this.hostName())
             .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-            .fontColor(this.palette.ink3);
+            .fontColor(this.palette.ink3)
+            .textAlign(TextAlign.End)
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .layoutWeight(1);
         }
         .width('100%')
         .padding({ left: 14, right: 14, top: 12, bottom: 12 });
@@ -2759,7 +3220,8 @@ export struct BotSettingsPage {
           }
           .width('100%')
           .padding(14)
-          .enabled(this.online())
+          .enabled(this.online() && !this.movingHome)
+          .opacity(this.online() && !this.movingHome ? 1 : 0.45)
           .bindMenu(this.MoveHomeMenu);
         }
       }
@@ -2779,35 +3241,34 @@ export struct BotSettingsPage {
 
       Column({ space: 0 }) {
         Row({ space: 10 }) {
-          YuyuIcon({ icon: this.bot()!.paused ? 'play' : 'pause', iconSize: 16, tint: this.palette.ink2 });
-          Text(this.bot()!.paused
-            ? botV2Strings(this.lang()).resumeNamedBot.replace('{name}', this.bot()!.name)
-            : botV2Strings(this.lang()).pauseNamedBot.replace('{name}', this.bot()!.name))
+          YuyuIcon({ icon: this.currentBotPaused() ? 'play' : 'pause', iconSize: 16, tint: this.palette.ink2 });
+          Text(this.currentBotPaused()
+            ? botV2Strings(this.lang()).resumeNamedBot.replace('{name}', this.currentBotName())
+            : botV2Strings(this.lang()).pauseNamedBot.replace('{name}', this.currentBotName()))
             .fontSize(scaledFont(14, this.store.textSizeIndex))
             .fontColor(this.palette.ink)
             .layoutWeight(1);
         }
         .width('100%')
         .padding(14)
-        .enabled(this.online())
-        .onClick((): void => {
-          this.store.setBotPaused(this.hostId, this.botId, !this.bot()!.paused)
-            .catch((error: Error): void => this.showPersonalError(error, this.bot()!));
-        });
+        .enabled(this.online() && !this.store.isBotActionBusy(botPauseActionKey(this.hostId, this.botId)))
+        .opacity(this.online() && !this.store.isBotActionBusy(botPauseActionKey(this.hostId, this.botId)) ? 1 : 0.45)
+        .onClick((): void => this.toggleBotPaused());
 
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
 
         Row({ space: 10 }) {
-          YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.warning });
+          YuyuIcon({ icon: 'refresh', iconSize: 16, tint: this.palette.ink2 });
           Text(botV2Strings(this.lang()).resetDefaultChatAction)
             .fontSize(scaledFont(14, this.store.textSizeIndex))
-            .fontColor(this.palette.warning)
+            .fontColor(this.palette.ink)
             .layoutWeight(1);
         }
         .width('100%')
         .padding(14)
-        .enabled(this.online())
-        .onClick((): void => this.confirmResetDefaultChat());
+        .enabled(this.online() && !this.store.isBotActionBusy(this.settingActionKey('resetMain')))
+        .opacity(this.online() && !this.store.isBotActionBusy(this.settingActionKey('resetMain')) ? 1 : 0.45)
+        .onClick((): void => { if (this.online()) this.confirmResetDefaultChat(); });
 
         Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 14 });
 
@@ -2820,7 +3281,8 @@ export struct BotSettingsPage {
         }
         .width('100%')
         .padding(14)
-        .enabled(this.online())
+        .enabled(this.online() && !this.exporting)
+        .opacity(this.online() && !this.exporting ? 1 : 0.45)
         .onClick((): void => { void this.exportZip(); });
       }
       .width('100%')
@@ -2828,7 +3290,7 @@ export struct BotSettingsPage {
       .borderRadius(15)
       .border({ width: 0.5, color: this.palette.line });
 
-      Button(botV2Strings(this.lang()).deleteNamedBotAction.replace('{name}', this.bot()!.name), { type: ButtonType.Normal })
+      Button(botV2Strings(this.lang()).deleteNamedBotAction.replace('{name}', this.currentBotName()), { type: ButtonType.Normal })
         .width('100%')
         .height(44)
         .fontSize(scaledFont(14.5, this.store.textSizeIndex))
@@ -2907,7 +3369,8 @@ export struct BotSettingsPage {
                 .borderRadius(999)
                 .border({ width: 0.5, color: this.activeSection === key ? this.palette.primaryBg : this.palette.line })
                 .onClick((): void => this.jumpToSection(key, true));
-              }, (k: BotSettingsSectionKey): string => `jmp-${k}-${this.activeSection === k ? 'on' : 'off'}`);
+              }, (k: BotSettingsSectionKey): string =>
+                `jmp-${k}-${this.activeSection === k ? 'on' : 'off'}-${this.sectionHasAttention(k, this.bot()) ? 'att' : 'ok'}`);
             }
             .padding({ left: 14, right: 14 });
           }
@@ -2975,6 +3438,7 @@ export struct BotSettingsPage {
           .padding({ left: 14, right: 14, top: 4 })
           .scrollBar(BarState.Off)
           .edgeEffect(EdgeEffect.Spring)
+          .id(this.rowAnchor('list'))
           .onScrollIndex((firstIndex: number): void => {
             if (firstIndex >= 1 && firstIndex <= SETTINGS_SECTION_KEYS.length) {
               const key = SETTINGS_SECTION_KEYS[firstIndex - 1];
@@ -3000,7 +3464,10 @@ export struct BotSettingsPage {
           lang: this.lang(),
           isDark: this.isDark,
           onDismiss: (): void => { this.avatarPickerOpen = false; },
-          onPickAvatar: (avatar: BotAvatar): void => { void this.patchBot({ avatar }); },
+          onPickAvatar: (avatar: BotAvatar): void => {
+            const avatarKey = `${avatar.kind}:${avatar.preset ?? ''}:${avatar.text ?? ''}:${avatar.palette ?? ''}:${avatar.file ?? ''}:${avatar.pack?.packId ?? ''}:${avatar.pack?.avatarId ?? ''}`;
+            void this.queueBotPatch(`avatar:${avatarKey}`, (): BotChanges => ({ avatar }));
+          },
           onPhotoUploaded: (): void => {},
         });
       }
@@ -3009,11 +3476,11 @@ export struct BotSettingsPage {
         BotAddResourceSheet({
           store: this.store,
           hostId: this.hostId,
-          existingGrants: this.grants(this.bot()!),
+          existingGrants: this.currentAllGrants(),
           palette: this.palette,
           lang: this.lang(),
           onDismiss: (): void => { this.addResourceOpen = false; },
-          onAddGrants: (added: BotGrant[]): void => this.addGrants(this.bot()!, added),
+          onAddGrants: (added: BotGrant[]): void => this.addGrants(added),
         });
       }
 

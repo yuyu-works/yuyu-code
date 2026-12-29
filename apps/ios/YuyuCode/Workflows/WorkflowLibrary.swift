@@ -13,6 +13,7 @@ final class WorkflowLibrary {
   var entries: [WorkflowEntry] { rows.compactMap(\.entry) }
   private(set) var loaded = false
   private(set) var error: String?
+  @ObservationIgnored private var revision = 0
   @ObservationIgnored private var followers = 0
   @ObservationIgnored private var following: Task<Void, Never>?
 
@@ -61,18 +62,30 @@ final class WorkflowLibrary {
   }
 
   func load() async {
-    guard host.state.isConnected else { return }
+    guard host.state.isConnected, !host.wasRemoved else { return }
+    revision &+= 1
+    let requested = revision
+    let connection = host.welcomeGeneration
+    @MainActor func current() -> Bool {
+      !Task.isCancelled && !host.wasRemoved && host.state.isConnected
+        && requested == revision && connection == host.welcomeGeneration
+    }
     do {
-      rows = try await host.client.workflowRows()
+      let result = try await host.client.workflowRows()
+      guard current() else { return }
+      rows = result
       error = nil
     } catch {
-      self.error = error.localizedDescription
+      guard current() else { return }
+      self.error = host.words(for: error) ?? error.localizedDescription
     }
     loaded = true
   }
 
   /// Takes the host's answer to a change at once, before its event comes.
   func keep(_ entry: WorkflowEntry) {
+    guard !entry.id.isEmpty else { return }
+    revision &+= 1
     if let index = rows.firstIndex(where: { $0.entry?.id == entry.id }) {
       rows[index] = WorkflowListRow(entry)
     } else {
@@ -80,7 +93,10 @@ final class WorkflowLibrary {
     }
   }
 
-  func drop(_ id: String) { rows.removeAll { $0.entry?.id == id } }
+  func drop(_ id: String) {
+    revision &+= 1
+    rows.removeAll { $0.entry?.id == id }
+  }
 
   /// Turns a workflow on or off in the workflow menu on this host.
   @discardableResult

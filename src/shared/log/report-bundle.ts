@@ -20,7 +20,7 @@ import {
 } from '../report'
 import type { SettingsFile } from '../settings'
 import { withMaskedMcpServers } from '../yuyu/mcp-server-mask'
-import { makeFolder } from './make-folder'
+import { ensurePrivateFolder, PRIVATE_FILE_MODE, tightenFile } from './make-folder'
 import { LOCAL_ONLY, redactLogText, VERBOSE_PREFIX } from './process-log'
 
 export type ReportContent = string | Uint8Array
@@ -107,7 +107,8 @@ export function settingsPatchForLog(patch: unknown): unknown {
  */
 export function settingsForReport(settings: SettingsFile | Record<string, unknown>): unknown {
   const copy = structuredClone(withoutAgentPictures(settings)) as Record<string, unknown>
-  const { thread, browser, agents, addedAgents, proxy, agentProxies, remote } = copy
+  const { thread, browser, agents, addedAgents, proxy, agentProxies, remote, notifications } = copy
+  if (isObject(notifications)) delete notifications['subscriptionExpiry']
   if ('marketplace' in copy) copy['marketplace'] = withMaskedMcpServers(copy['marketplace'])
   if (isObject(thread) && 'alwaysOpenIn' in thread) {
     copy['thread'] = { ...thread, alwaysOpenIn: count(thread['alwaysOpenIn']) }
@@ -540,9 +541,10 @@ export async function writeReport(parts: ReportParts, dir: string): Promise<Repo
         message: `The report is ${zip.byteLength} bytes, over ${REPORT_MAX_BYTES}`,
       }
     }
-    await makeFolder(dir)
+    await ensurePrivateFolder(dir)
     const file = path.join(dir, `${randomUUID()}.zip`)
-    await fs.writeFile(file, zip, { mode: 0o600 })
+    await fs.writeFile(file, zip, { mode: PRIVATE_FILE_MODE })
+    await tightenFile(file)
     return { ok: true, file, files: reportListing(files), size: zip.byteLength }
   } catch (error) {
     return { ok: false, reason: 'failed', message: (error as Error).message }

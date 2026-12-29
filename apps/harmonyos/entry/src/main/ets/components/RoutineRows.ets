@@ -148,17 +148,17 @@ export struct RoutineRow {
         Row({ space: 8 }) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
-              YuyuIcon({ icon: 'arrow-right', iconSize: 13, tint: '#FFFFFF' });
+              YuyuIcon({ icon: 'arrow-right', iconSize: 13, tint: this.palette.onFill });
               Text(routineCopy(this.lang).openRun)
                 .fontSize(12.5)
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .height(32)
           .padding({ left: 12, right: 12 })
           .borderRadius(10)
-          .backgroundColor(this.palette.fox)
+          .backgroundColor(this.palette.control)
           .onClick((): void => {
             if (this.onOpenActiveRun !== undefined) this.onOpenActiveRun(this.routine);
           });
@@ -256,11 +256,11 @@ export struct RoutinesEmptyState {
         if (this.hasOnlineHost && this.onCreateBlank !== undefined) {
           Button({ type: ButtonType.Normal }) {
             Row({ space: 6 }) {
-              YuyuIcon({ icon: 'plus', iconSize: 15, tint: '#FFFFFF' });
+              YuyuIcon({ icon: 'plus', iconSize: 15, tint: this.palette.onFill });
               Text(routineCopy(this.lang).emptyAction)
                 .fontSize(14)
                 .fontWeight(600)
-                .fontColor('#FFFFFF');
+                .fontColor(this.palette.onFill);
             }
           }
           .height(40)

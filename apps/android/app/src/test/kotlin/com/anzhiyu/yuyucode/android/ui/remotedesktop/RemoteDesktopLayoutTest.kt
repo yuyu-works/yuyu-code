@@ -58,6 +58,29 @@ class RemoteDesktopLayoutTest {
     }
 
     @Test
+    fun `banners center between the cutout and an open side panel`() {
+        fun check(input: RemoteDesktopLayoutInput, open: Boolean, left: Float, width: Float) {
+            val layout = remoteDesktopLayout(input)
+            val bounds = bannerBounds(input, layout, open)
+            assertEquals(left, bounds.left)
+            assertEquals(width, bounds.width)
+            assertTrue(bounds.left >= layout.clear.left + 12f)
+            assertTrue(bounds.right <= layout.clear.right - 12f)
+            if (open && (layout.sideways || input.tablet)) {
+                assertTrue(bounds.right <= layout.panel.left - 12f)
+                assertEquals((layout.clear.left + layout.panel.left) / 2, bounds.center.x)
+            }
+        }
+
+        check(input(640f, 360f, side = 20f), true, 32f, 182f)
+        check(input(800f, 1280f), true, 12f, 416f)
+        check(input(1280f, 800f), true, 220f, 480f)
+        check(input(640f, 360f, side = 20f), false, 96f, 448f)
+        check(input(1280f, 800f), false, 412f, 456f)
+        for (open in listOf(true, false)) check(input(360f, 640f), open, 12f, 336f)
+    }
+
+    @Test
     fun `every button takes a finger of 48 dp and none overlaps another`() {
         val smallest = RemoteDesktopMetrics.MIN_TARGET - 0.01f
         for (input in everyInput()) {

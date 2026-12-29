@@ -293,8 +293,8 @@
   border-radius: 50%;
   box-shadow: 0 0 0 1.5px var(--ui-mdpc-card);
 }
-.kettu-agent-picker__alert[data-tone='attention'] {
-  background-color: var(--attention-dot);
+.kettu-agent-picker__alert[data-tone='warning'] {
+  background-color: var(--limit-warn);
 }
 .kettu-agent-picker__alert[data-tone='danger'] {
   background-color: var(--danger);
@@ -399,8 +399,8 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-.kettu-agent-picker__tag[data-tone='attention'] {
-  color: var(--attention);
+.kettu-agent-picker__tag[data-tone='warning'] {
+  color: var(--warning);
 }
 .kettu-agent-picker__tag[data-tone='danger'] {
   color: var(--danger);
@@ -532,6 +532,9 @@
   transition:
     opacity var(--duration-base) ease,
     translate var(--duration-card-in) var(--kettu-picker-glide);
+}
+.kettu-agent-picker__head-who .kettu-agent-picker__head-detail {
+  margin-left: calc(8px * var(--spacing-scale));
 }
 .kettu-agent-picker .kettu-agent-picker__cols.ui-mdpc__cols {
   position: absolute;
@@ -1279,6 +1282,7 @@
   color: var(--ui-mdpc-strong);
   font-weight: 600;
 }
+/* color-role: the highest effort keeps the violet of its mark */
 .k-ef-spec[data-rank='3'] .k-ef-spec__btn[aria-checked='true'] {
   color: color-mix(in srgb, var(--ui-mdpc-strong) 72%, var(--effort-violet));
 }

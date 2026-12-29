@@ -35,7 +35,7 @@ import { usePane } from '@renderer/features/split/pane-context'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isWeb, platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { openBotBrowser } from '@renderer/stores/bot-panel'
+import { openBotBrowser, openBotColumn } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { controlDevice, useDevicesStore } from '@renderer/stores/devices'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -159,6 +159,7 @@ interface DockHandlers {
   onTerminalHandBack: (id: string) => void
   onTerminalPassword: (id: string) => void
   onOpenBoard?: (item?: BackgroundItem) => void
+  openBoardLabel?: string
 }
 
 function GroupSubList({ entry, handlers }: { entry: DockGroupEntry; handlers: DockHandlers }) {
@@ -236,6 +237,7 @@ function DockEntryRow({
         entry={entry}
         scheduleHint={handlers.scheduleHint}
         onOpenBoard={handlers.onOpenBoard}
+        openBoardLabel={handlers.openBoardLabel}
         more={more}
         item={item}
         expanded={groupExpanded}
@@ -340,7 +342,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--asks"
+          className="ks-tray-btn ks-tray-btn--primary"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalPassword(entry.id)}
         >
@@ -374,7 +376,7 @@ function DockEntryRow({
           )}
           <button
             type="button"
-            className="ks-tray-btn ks-tray-btn--asks"
+            className="ks-tray-btn ks-tray-btn--primary"
             aria-describedby={textId}
             onClick={handlers.onBrowserDone}
           >
@@ -391,7 +393,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--asks"
+          className="ks-tray-btn ks-tray-btn--primary"
           aria-describedby={textId}
           onClick={() => handlers.onDeviceHandBack(entry.id)}
         >
@@ -407,7 +409,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--asks"
+          className="ks-tray-btn ks-tray-btn--primary"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalHandBack(entry.id)}
         >
@@ -442,7 +444,7 @@ function DockEntryRow({
           )}
           <button
             type="button"
-            className="ks-tray-btn ks-tray-btn--asks"
+            className="ks-tray-btn ks-tray-btn--primary"
             aria-describedby={textId}
             onClick={handlers.onComputerHandBack}
           >
@@ -829,6 +831,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   const computerIcon = useAppIcon(computerView?.appPath ?? null)
   const waitingApp = useWaitingApp(sessionId, !!computerView)
   const stopShortcut = useSettingsStore((s) => s.settings.computerUse.stopShortcut)
+  const botPageId = useViewStore((s) => (s.main.kind === 'bot' ? s.main.botId : null))
   const sidePanelAvailable = useViewStore(
     (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
@@ -867,6 +870,9 @@ export const SessionLiveDock = memo(function SessionLiveDock({
             monitors: still.monitors ?? 0,
             workflows: still.workflows ?? 0,
             scheduled: still.scheduled ?? 0,
+            ...(still.nextScheduledAt !== undefined
+              ? { nextScheduledAt: still.nextScheduledAt }
+              : {}),
             reportsBack: still.reportsBack,
             unnamed: still.unnamed === true,
           }
@@ -953,6 +959,10 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   const openBoard = useCallback(
     (item?: BackgroundItem) => {
       close()
+      if (botPageId) {
+        openBotColumn(botPageId, 'tasks')
+        return
+      }
       if (pane && !pane.focused) focusPane(pane.paneId)
       const isBotMain = useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main'
       // Bot 主对话禁用悬浮看板，点击后台运行提示时直接在右侧边面板打开可关闭的看板标签。
@@ -964,7 +974,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         })
       }
     },
-    [close, pane, sessionId],
+    [botPageId, close, pane, sessionId],
   )
 
   const stopTitle =
@@ -1060,10 +1070,16 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         close()
         revealTerminal(id)
       },
-      ...(sidePanelAvailable ? { onOpenBoard: openBoard } : {}),
+      ...(sidePanelAvailable || botPageId
+        ? {
+            onOpenBoard: openBoard,
+            ...(botPageId ? { openBoardLabel: tSession('stillRunning.openTasks') } : {}),
+          }
+        : {}),
     }),
     [
       agent,
+      botPageId,
       browserFailed,
       browserOpen,
       close,
@@ -1077,6 +1093,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
       sessionId,
       sidePanelAvailable,
       stopTitle,
+      tSession,
     ],
   )
 

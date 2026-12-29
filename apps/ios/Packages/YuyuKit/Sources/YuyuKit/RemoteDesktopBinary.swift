@@ -422,6 +422,7 @@ public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
   case sessionSetMode(RemoteDesktopMode)
   case sessionSetLocalCursor(localCursor: Bool)
   case sessionTakeOver
+  case sessionSetPrivacy(on: Bool)
   case sessionPing(id: Int, sentAtMs: Int64)
   case clipboard(RemoteDesktopClipboardPart)
 
@@ -447,6 +448,8 @@ public enum RemoteDesktopViewerToHostControl: Hashable, Sendable {
       return ["type": "session.setMode", "mode": .string(mode.rawValue)]
     case .sessionSetLocalCursor(let localCursor):
       return ["type": "session.setLocalCursor", "localCursor": .bool(localCursor)]
+    case .sessionSetPrivacy(let on):
+      return ["type": "session.setPrivacy", "on": .bool(on)]
     case .sessionTakeOver:
       return ["type": "session.takeOver"]
     case .sessionPing(let id, let sentAtMs):
@@ -477,6 +480,7 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
   case displaysChanged(displays: [RemoteDesktopDisplay], activeDisplayIndex: Int)
   case cursorState(RemoteDesktopCursorState)
   case modeChanged(viewerId: String, mode: RemoteDesktopMode, activeController: RemoteDesktopControllerInfo?)
+  case privacyChanged(RemoteDesktopPrivacy.State, removable: Bool)
   case notice(code: RemoteDesktopNoticeCode, rawCode: String, message: String)
   case sessionStats(RemoteDesktopSessionStats)
   case sessionClosed(viewerId: String, reason: RemoteDesktopCloseReason, rawReason: String)
@@ -553,6 +557,10 @@ public enum RemoteDesktopHostToViewerControl: Hashable, Sendable {
           nil
         }
       self = .modeChanged(viewerId: viewerId, mode: mode, activeController: controller)
+
+    case "privacy.changed":
+      let state = obj["state"]?.stringValue.flatMap(RemoteDesktopPrivacy.State.init(rawValue:)) ?? .off
+      self = .privacyChanged(state, removable: obj["removable"]?.boolValue ?? false)
 
     case "notice":
       guard let rawCode = obj["code"]?.stringValue else { return nil }
@@ -1415,10 +1423,10 @@ extension RemoteDesktopBinaryInbound {
 
 extension RemoteDesktopViewerToHostControl {
   /// Whether it holds for whichever viewer shows the desktop, and not just for the picture of one.
-  fileprivate var isSetting: Bool {
+  var isSetting: Bool {
     switch self {
     case .videoPause, .sessionSetQuality, .sessionSelectDisplay, .sessionSetMode, .sessionSetLocalCursor: true
-    case .input, .videoAck, .videoRequestKeyframe, .sessionTakeOver, .sessionPing, .clipboard: false
+    case .input, .videoAck, .videoRequestKeyframe, .sessionTakeOver, .sessionSetPrivacy, .sessionPing, .clipboard: false
     }
   }
 }

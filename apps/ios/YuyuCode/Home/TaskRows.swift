@@ -80,6 +80,7 @@ struct HomeTaskRow<Label: View>: View {
         } label: {
           SwiftUI.Label("Archive", image: .archive)
         }
+        .disabled(!host.state.isConnected)
         Button(role: .destructive) {
           deleting = true
         } label: {
@@ -91,15 +92,7 @@ struct HomeTaskRow<Label: View>: View {
   }
 
   private var pinButton: some View {
-    Button {
-      update { _ = try await host.client.updateTask(task.id, pinned: task.pinnedAt == nil) }
-    } label: {
-      SwiftUI.Label {
-        task.pinnedAt == nil ? Text("Pin") : Text("Unpin")
-      } icon: {
-        Image(icon: task.pinnedAt == nil ? .pin : .unpin)
-      }
-    }
+    PinSystemMenuItem(target: PinPickerTarget(subject: .task(host, task)), disabled: !host.state.isConnected)
   }
 
   private var unreadButton: some View {

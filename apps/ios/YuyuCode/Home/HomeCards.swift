@@ -7,7 +7,7 @@ import YuyuKit
 /// instead when the same card also holds child buttons. The list owns the 12-point outside margins.
 enum HomeCardMark: View {
   case agent(String?, channel: String? = nil, bot: BotAvatar? = nil)
-  case workflow([StepState])
+  case workflow([StepState], ended: Bool = false)
   case grid([String?])
   case avatar(BotAvatar)
 
@@ -36,8 +36,8 @@ enum HomeCardMark: View {
                 .offset(x: 6, y: 6)
             }
           }
-      case .workflow(let states):
-        TaskRing(states: states, size: 24, line: 3)
+      case .workflow(let states, let ended):
+        TaskRing(states: states, ended: ended, size: 20, line: 2.6)
       case .avatar(let avatar):
         BotAvatarView(avatar: avatar, size: 40, showStatusDot: false, quiet: true)
       case .grid(let ids):
@@ -54,14 +54,23 @@ enum HomeCardMark: View {
   }
 }
 
+extension HomeCardMark {
+  @MainActor static func workflow(_ task: TaskSummary, on host: HostModel) -> HomeCardMark {
+    .workflow(task.ringStates(away: host.isCutOff), ended: task.endedEarly)
+  }
+}
+
 enum HomeCardEnd: View {
   case none, unread, running(live: Bool = true), waiting(Int)
+  /// The row only leads to another page.
+  case opens
 
   var body: some View {
     ZStack {
       switch self {
       case .none: Color.clear.frame(width: 0, height: 0)
       case .unread: Circle().fill(Palette.control).frame(width: 9, height: 9).accessibilityLabel("Unread")
+      case .opens: HomeDisclosure(open: false).frame(width: 20, alignment: .trailing)
       case .running(let live): DotMatrix(size: 13, tint: Palette.attDot, live: live).accessibilityLabel("Running")
       case .waiting(let count):
         Text(verbatim: OverviewBadgeState.formattedCount(count))
@@ -116,20 +125,36 @@ private struct HomeCountLine: View {
 
 struct HomeCardTag: View {
   let title: Text
+  var spoken: Text?
+  /// It ends the detail in the detail's own type, instead of standing beside it as a capsule.
+  var inline = false
   let expanded: Bool
   let action: () -> Void
 
   var body: some View {
     Button(action: action) {
-      HStack(spacing: 2) {
-        title.font(Typography.scaled(12, relativeTo: .caption, largest: HomeTypeLimit.tag)).lineLimit(1)
-        HomeDisclosure(open: expanded)
+      Group {
+        if inline {
+          HStack(spacing: 0) {
+            Text(verbatim: " · ")
+            title.monospacedDigit().padding(.trailing, 3)
+            HomeDisclosure(open: expanded)
+          }
+          .font(Typography.scaled(13.5, relativeTo: .footnote))
+          .foregroundStyle(Palette.ink3).padding(.trailing, 12)
+        } else {
+          HStack(spacing: 2) {
+            title.font(Typography.scaled(12, relativeTo: .caption, largest: HomeTypeLimit.tag)).lineLimit(1)
+            HomeDisclosure(open: expanded)
+          }
+          .foregroundStyle(Palette.ink2).padding(.horizontal, 7).frame(minHeight: 20)
+          .background(Palette.selected, in: Capsule())
+        }
       }
-      .foregroundStyle(Palette.ink2).padding(.horizontal, 7).frame(minHeight: 20)
-      .background(Palette.selected, in: Capsule())
       .padding(.vertical, 12).contentShape(Rectangle())
     }
     .buttonStyle(.plain).padding(.vertical, -12)
+    .accessibilityLabel(spoken ?? title)
     .accessibilityHint(expanded ? Text("Double-tap to collapse") : Text("Double-tap to expand"))
   }
 }
@@ -154,7 +179,12 @@ struct HomeCardLabel: View {
           .foregroundStyle(Palette.ink).multilineTextAlignment(.leading)
           .lineLimit(size.isAccessibilitySize ? 2 : 1).fixedSize(horizontal: false, vertical: true)
           .allowsHitTesting(false).accessibilityHidden(open != nil)
-        if let tag {
+        if let tag, tag.inline, !size.isAccessibilitySize {
+          HStack(spacing: 0) {
+            HomeCardDetail(text: detail).lineLimit(1).allowsHitTesting(false).accessibilityHidden(open != nil)
+            tag.fixedSize()
+          }
+        } else if let tag {
           ViewThatFits(in: .horizontal) {
             HStack(spacing: 5) {
               HomeCardDetail(text: detail).allowsHitTesting(false).accessibilityHidden(open != nil); tag

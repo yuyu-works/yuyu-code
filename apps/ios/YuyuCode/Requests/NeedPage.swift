@@ -75,15 +75,9 @@ struct NeedPage: View {
         TeamInboxGroup(isDone: true)
       }
       .frame(maxWidth: 640)
-      // Once a card goes, the next one stands where its answers were.
+      // Once a card goes, the next one stands where its answers were; one that comes stands on top.
       .holdsAnswers(
-        inSplitLayout && !items.isEmpty ? items.map(\.id).joined(separator: "\n") : nil,
-        answeredHere: { old in
-          let now = items.map(\.id)
-          return old.split(separator: "\n").map(String.init).allSatisfy {
-            now.contains($0) || app.requests.asks.answeredHere(itemId: $0, now: now)
-          }
-        }, says: { nil }
+        ofCards: inSplitLayout ? items.map { $0.answersId(app.requests.view($0)) } : [], asks: app.requests.asks
       )
       .padding(.horizontal, 16)
       .padding(.top, inSplitLayout ? 20 : 4)
@@ -92,6 +86,7 @@ struct NeedPage: View {
     }
     .background(Palette.desk.ignoresSafeArea())
     .yuyuProtectedSurface()
+    .yuyuScrollEdgeSoftTop()
     .overlay {
       if nothing {
         ContentUnavailableView {
@@ -268,7 +263,7 @@ private struct NeedCard: View {
 }
 
 /// A row of the page: a mark, a name over one line of facts, and what goes at its end.
-private struct OverviewRowBody<Mark: View, End: View>: View {
+struct OverviewRowBody<Mark: View, End: View>: View {
   let title: String
   let facts: Text
   var strong = false
@@ -319,7 +314,7 @@ private struct OverviewMessageRow: View {
       } end: {
         HStack(spacing: 7) {
           TimelineView(.periodic(from: .now, by: 30)) { context in
-            Text(verbatim: RelativeTime.short(item.createdAt, now: context.date))
+            Text(verbatim: RelativeTime.short(host?.clock.local(item.createdAt) ?? item.createdAt, now: context.date))
           }
           if item.unread {
             Circle().fill(Palette.control).frame(width: 8, height: 8).accessibilityLabel("Unread")

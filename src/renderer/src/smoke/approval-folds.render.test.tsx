@@ -1,5 +1,13 @@
 import { readFileSync } from 'node:fs'
-import { act, cleanup, createEvent, fireEvent, render } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  createEvent,
+  fireEvent,
+  isInaccessible,
+  render,
+  within,
+} from '@testing-library/react'
 import { createRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
@@ -27,14 +35,15 @@ import { ProjectMcpEntry } from '@renderer/features/session/entries/project-mcp-
 import { RoutineChangeEntry } from '@renderer/features/session/entries/routine-change-entry'
 import { SshAccessEntry } from '@renderer/features/session/entries/ssh-access-entry'
 import { SshExecEntry } from '@renderer/features/session/entries/ssh-exec-entry'
+import { ToolCard } from '@renderer/features/session/entries/tool-card'
 import { SessionView } from '@renderer/features/session/session-view'
 import { pressWaitingCard } from '@renderer/features/session/waiting-card'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
-import { applyLanguage } from '@renderer/lib/i18n'
-import { isMac } from '@renderer/lib/platform'
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
+import * as platform from '@renderer/lib/platform'
 import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
@@ -94,6 +103,7 @@ function seedEntry(entry: ThreadEntry): void {
 }
 
 const { kettu } = window
+const { isMac } = platform
 let calls: { method: string; params: unknown }[]
 let skipped = 0
 const later = (ms: number) => {
@@ -136,6 +146,45 @@ afterEach(() => {
   vi.restoreAllMocks()
   useThreadsStore.setState({ replicas: {} })
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
+})
+
+describe.each(['desktop', 'web'])('Withdrawn permission on %s', (client) => {
+  it('announces the outcome once alongside the action and requester', async () => {
+    vi.spyOn(platform, 'isWeb', 'get').mockReturnValue(client === 'web')
+    const entry: ToolEntry = {
+      kind: 'tool',
+      id: 'withdrawn',
+      title: 'Run command',
+      toolKind: 'execute',
+      status: 'cancelled',
+      locations: [],
+      content: [],
+      permission: null,
+      permissionResult: 'withdrawn',
+    }
+    seedEntry(entry)
+    render(
+      <TooltipProvider>
+        <ToolCard sessionId={SESSION} entryId={entry.id} projectPath="/tmp/app" agentName="Atlas" />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    for (const locale of ['en', 'zh-CN'] as const) {
+      await act(() => applyLanguage(locale))
+      expect(i18n.language).toBe(locale)
+      const card = queryProtectedEntryControl(entry.id, '.ks-permission')!
+      const status = within(card).getByRole('status')
+      const outcome = i18n.t('session:permission.answer.withdrawn')
+      const action = i18n.t('session:permission.card.action.execute')
+      const note = within(status).getByText(/Atlas/)
+      expect(isInaccessible(within(status).getByText(outcome))).toBe(false)
+      expect(isInaccessible(within(status).getByText(action))).toBe(false)
+      expect(isInaccessible(note)).toBe(false)
+      expect(note.title).toBe(note.textContent)
+      expect(note.textContent).not.toContain(outcome)
+    }
+  })
 })
 
 describe('Approval fold gate (see everything before allowing)', () => {

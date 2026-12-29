@@ -2,7 +2,7 @@
 
 import type { BotChangeFailReason } from '@shared/bots'
 import { HostError } from '../errors'
-import type { BotRoleStat } from './storage'
+import type { BotRoleSnapshot, BotRoleStat, BotStorage } from './storage'
 
 /** 磁盘 ROLE.md 刚写入后的粗粒度时钟保护窗口（ms），规避 Linux 等系统同时间片同长度原地修改漏检。 */
 export const ROLE_STAT_GUARD_MS = 50
@@ -24,4 +24,18 @@ export function roleConflictError(message?: string): HostError {
       'ROLE.md was modified externally since it was last loaded. Reload the latest ROLE.md before saving.',
     { reason: 'role_conflict' satisfies BotChangeFailReason },
   )
+}
+
+export async function freshRole(
+  storage: BotStorage,
+  botId: string,
+  cached?: BotRoleSnapshot,
+): Promise<BotRoleSnapshot> {
+  if (
+    cached &&
+    (cached.mtimeMs === null || Math.abs(Date.now() - cached.mtimeMs) >= ROLE_STAT_GUARD_MS) &&
+    sameRoleStat(cached, await storage.statRole(botId))
+  )
+    return cached
+  return storage.readRole(botId)
 }

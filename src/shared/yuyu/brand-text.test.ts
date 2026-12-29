@@ -452,8 +452,10 @@ describe('YUYU_STRINGS', () => {
           remoteDesktop: upstream(locale === 'en' ? 'en' : 'zh-CN', 'remoteDesktop'),
         },
       } as Parameters<typeof brandResources>[0])[locale === 'en' ? 'en' : 'zh-CN'].remoteDesktop
+      for (const name of MAC_CONTROL_NAMES[locale]) {
+        expect(at(missing, 'viewer.errors.permissions_missing')).toContain(name)
+      }
       const texts = [
-        at(missing, 'viewer.errors.permissions_missing'),
         ...shared.map((key) => ios.strings[key]?.localizations[catalog]?.stringUnit.value),
         ...[...shared, 'Mac control permission', 'Accessibility permission'].map((key) =>
           line(android, `${map}["${key}"]`),

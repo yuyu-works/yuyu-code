@@ -356,7 +356,7 @@ export struct MemoryEntryPage {
             Button(this.saving ? hostAdminStrings(this.strings.language).loading : hostAdminStrings(this.strings.language).save)
               .width('100%').height(46).borderRadius(14)
               .fontSize(scaledFont(15, this.store.textSizeIndex)).fontWeight(600)
-              .fontColor('#FFFFFF')
+              .fontColor(this.canSave() ? this.palette.onFill : '#FFFFFF')
               .backgroundColor(this.canSave() ? this.palette.control : this.palette.disabled)
               .enabled(this.canSave())
               .onClick((): void => { void this.saveEntry(); });
@@ -374,7 +374,7 @@ export struct MemoryEntryPage {
                     .onClick((): void => { this.confirmMoveGlobal = false; });
                   Button(hostAdminStrings(this.strings.language).memoryMoveToGlobal)
                     .height(36).borderRadius(10).layoutWeight(1)
-                    .fontColor('#FFFFFF').backgroundColor(this.palette.control)
+                    .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                     .onClick((): void => { void this.moveToGlobal(); });
                 }
               }

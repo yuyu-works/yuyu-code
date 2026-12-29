@@ -75,7 +75,7 @@ interface Inside {
     hook(pluginId: string, event: string, payload: unknown): Promise<unknown[]>
   }
   routineTools: {
-    deps: { gate?: () => 'allow' }
+    deps: { gate?: () => 'allow'; sessionRank?: () => 4 }
     call(
       caller: { sessionId: string; project: string },
       name: string,
@@ -381,6 +381,7 @@ it.each(STARTS)('keeps to where a Routine was made: %s', async (_name, start, ex
   const h = await startHost()
   const from = await start(h)
   h.inside.routineTools.deps.gate = () => 'allow'
+  h.inside.routineTools.deps.sessionRank = () => 4
   const made = await h.inside.routineTools.call(
     { sessionId: from, project: h.host.project },
     'create_routine',

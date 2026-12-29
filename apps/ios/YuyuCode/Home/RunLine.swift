@@ -20,7 +20,10 @@ final class RunLines {
   /// starts over at once.
   func key(_ rows: [HomeSession]) -> String {
     pagesRead(rows)
-      .map { "\($0.host.id)/\($0.summary.id)/\(Int($0.summary.updatedAt / 15000))/\($0.host.state.isConnected)" }
+      .map {
+        let bucket = GeometrySafety.quantizedBucket($0.summary.updatedAt, step: 15000).map(String.init) ?? "invalid"
+        return "\($0.host.id)/\($0.summary.id)/\(bucket)/\($0.host.state.isConnected)"
+      }
       .joined(separator: ",")
   }
 

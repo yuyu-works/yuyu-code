@@ -159,9 +159,10 @@ nonisolated final class PaletteThemeOverrides: @unchecked Sendable {
 
 /// Kettu's colors, light and dark: the desktop renderer's tokens, as the 2026-11 hi-fi kit
 /// (`kit.css`) lists them. Each name says which token it is; nothing else in the app defines a
-/// color the kit has a token for. Colors carry meaning: fox orange is an agent working or waiting,
-/// blue the controls and the primary action, green done, amber the user's own step and limits at
-/// 70%, red failures and destruction, violet Auto; everything else is ink and gray.
+/// color the kit has a token for. Colors carry meaning (docs/colors.md): blue is for the controls,
+/// the primary action and what is new, fox orange an agent at work or waiting for the user, green
+/// done, yellow a warning and limits at 70%, red failures and destruction, violet Auto; everything
+/// else is ink and gray.
 /// When a non-default theme is active on this iPhone, each token dynamically resolves its theme
 /// override first and falls back to the exact built-in Kettu light/dark value.
 enum Palette {
@@ -252,7 +253,7 @@ enum Palette {
   /// `--thread-faint`: times and the quietest marks in the thread.
   static let threadFaint = Color(token: "text-placeholder", light: 0x000000, 0.42, dark: 0xFFFFFF, 0.42)
   /// `--thread-rail`: the opened timeline's track and dots.
-  static let threadRail = Color(light: 0x7FAFEF, dark: 0x3F6FB8)
+  static let threadRail = Color(light: 0xC2C2C2, dark: 0x4B4B4D)
   /// `--border-default`: hairlines, separators and a card's edge.
   static let line = Color(token: "border-default", light: 0x000000, 0.10, dark: 0xFFFFFF, 0.12)
   /// `--border-subtle`.
@@ -287,7 +288,7 @@ enum Palette {
 
   // MARK: Controls, blue
 
-  /// `--control-on`: a chosen radio or checkbox, the unread dot, the plan step at work.
+  /// `--control-on`: a chosen radio or checkbox, the unread dot, the match a find shows.
   static let control = Color(tokens: ["control-on", "attention"], light: 0x0060E2, dark: 0x5B9AFF)
   /// `--control-on-tint`: the ground of a chosen option.
   static let controlTint = Color(
@@ -304,9 +305,9 @@ enum Palette {
 
   // MARK: Attention, fox orange
 
-  /// `--fox`: graphics only, such as the running dots.
+  /// `--fox`: graphics only, such as the running dots and the step at work.
   static let fox = Color(hex: 0xF2581B)
-  /// `--attention`: waiting text and tags.
+  /// `--attention`: text and tags of what runs or waits for the user.
   static let att = Color(token: "attention", light: 0xC2410C, dark: 0xFB8A55)
   /// `--attention-dot`: the waiting dot and the count badge.
   static let attDot = Color(tokens: ["attention-dot", "attention"], light: 0xFA5615, dark: 0xFA6E28)
@@ -330,7 +331,7 @@ enum Palette {
     light: 0x2E7550, 0.22, dark: 0x6FBF8F, 0.26)
   /// `.dot.ok`: a computer that is online.
   static let online = Color(token: "success", light: 0x2FB26A, dark: 0x2FB26A)
-  /// `--warning`, `--warning-tint`: the user's own step and warnings.
+  /// `--warning`, `--warning-tint`: warnings, such as an interruption or a plan running out.
   static let warning = Color(token: "warning", light: 0x936600, dark: 0xD9B463)
   static let warningTint = Color(token: "warning-tint", light: 0xF9F4E6, dark: 0x2D281C)
   /// `--danger`, `--danger-strong`, `--danger-tint`, `--danger-border`: failures and destruction;
@@ -377,8 +378,8 @@ enum Palette {
   /// `--pane-agent`, `--pane-asks`, `--pane-you` and their inks.
   static let paneAgent = Color(light: 0xF2581B, dark: 0xFF6A2B)
   static let paneAgentInk = Color(light: 0xB33F0E, dark: 0xFFA47A)
-  static let paneAsks = Color(light: 0xA855F7, dark: 0xC084FC)
-  static let paneAsksInk = Color(light: 0x7E22CE, dark: 0xE4C8FF)
+  static let paneAsks = Color(light: 0xFA5615, dark: 0xFA6E28)
+  static let paneAsksInk = Color(light: 0xC2410C, dark: 0xFB8A55)
   static let paneYou = Color(light: 0x0EA5E9, dark: 0x38BDF8)
   static let paneYouInk = Color(light: 0x0369A1, dark: 0xA5E0FB)
 

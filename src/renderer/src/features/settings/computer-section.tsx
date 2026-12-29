@@ -1,10 +1,21 @@
+import { productName } from '@shared/yuyu/brand'
 import { useCallback, useEffect, useState } from 'react'
 import { Cursor01Icon } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
-import type { ComputerApp, ComputerUseStatus } from '@shared/computer-use'
+import {
+  COMPUTER_BLOCKED_APPS_SINCE,
+  computerAppGrantKey,
+  normalizeComputerAppId,
+  sameComputerAppGrant,
+  sameComputerAppId,
+  type ComputerApp,
+  type ComputerUseStatus,
+} from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
-import { macControlPermission } from '@shared/yuyu/mac-permissions'
+import { hostKnownSince } from '@shared/yuyu/kettu-version'
+import { permissionDescription } from '@renderer/lib/mac-permissions'
+import { macControlPermission, macPermissionItem } from '@shared/yuyu/mac-permissions'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
@@ -13,9 +24,10 @@ import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useViewStore } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
-import { Pill } from './controls'
+import { Pill, SetButton } from './controls'
 import {
   AllowedAppRow,
+  BlockedAppAdder,
   ComputerPending,
   ComputerSwitch,
   ComputerUnavailable,
@@ -104,11 +116,18 @@ export interface ComputerSectionInput {
   hostParams: { context?: 'web'; host?: string }
   targetPlatform: Platform
   allowedApps: readonly ComputerApp[]
+  blockedApps: readonly ComputerApp[]
+  blockedAppsSupported?: boolean
   status: ComputerUseStatus | null
   statusFailed: boolean
   removeError: string | null
+  blockedError: string | null
+  pickingBlockedApp?: boolean
   onReload: () => void
-  onRemoveApp: (id: string) => void
+  onRemoveApp: (app: ComputerApp) => void
+  onAddBlockedApp: (app: ComputerApp) => Promise<void>
+  onPickBlockedApp?: () => void
+  onRemoveBlockedApp: (id: string) => void
 }
 
 /** 构建「设置 › Computer use」分区：本机与支持桌面控制的远程主机均支持编辑设置，仅系统权限弹窗限定在本机执行 */
@@ -121,11 +140,18 @@ export function buildComputerUseSection({
   hostParams,
   targetPlatform,
   allowedApps,
+  blockedApps,
+  blockedAppsSupported = true,
   status,
   statusFailed,
   removeError,
+  blockedError,
+  pickingBlockedApp = false,
   onReload,
   onRemoveApp,
+  onAddBlockedApp,
+  onPickBlockedApp,
+  onRemoveBlockedApp,
 }: ComputerSectionInput): SectionDef {
   const base = {
     id: 'computer-use' as const,
@@ -190,12 +216,38 @@ export function buildComputerUseSection({
         ? t('computer.groups.permissionsRemote')
         : t('computer.groups.permissions'),
     {
-      note: showMacPermissions ? <GroupNote>{t('computer.permission.note')}</GroupNote> : undefined,
+      note: showMacPermissions ? (
+        <GroupNote>
+          {i18n.t('mac-permissions:macGuide.note', { name: productName(currentLocale()) })}
+        </GroupNote>
+      ) : undefined,
     },
   )
   const allowed = group('allowed-apps', t('computer.groups.allowedApps'), {
     count: allowedApps.length,
     note: removeError ? <GroupNote>{removeError}</GroupNote> : undefined,
+  })
+  const blocked = group('blocked-apps', t('computer.groups.blockedApps'), {
+    count: blockedApps.length,
+    actions:
+      !remote && blockedAppsSupported && onPickBlockedApp ? (
+        <SetButton loading={pickingBlockedApp} onClick={onPickBlockedApp}>
+          {t('computer.blockedApps.choose')}
+        </SetButton>
+      ) : undefined,
+    note: (
+      <>
+        {!blockedAppsSupported && (
+          <GroupNote>
+            {t(hostName ? 'computer.blockedApps.older' : 'computer.blockedApps.olderGeneric', {
+              host: hostName,
+            })}
+          </GroupNote>
+        )}
+        {blockedError && <GroupNote>{blockedError}</GroupNote>}
+        <GroupNote>{t('computer.blockedApps.builtinNote')}</GroupNote>
+      </>
+    ),
   })
   const rows: RowDef[] = [
     {
@@ -246,12 +298,22 @@ export function buildComputerUseSection({
       ? ([
           {
             id: 'accessibility',
+            item: macPermissionItem(
+              'accessibility',
+              currentLocale(),
+              remote ? undefined : window.kettu.macVersion,
+            ),
             setting: 'computer-use.accessibility',
-            ...(remote && {
-              description: i18n.t('yuyu:macControl', {
-                names: macControlPermission(currentLocale()),
-              }),
-            }),
+            description: permissionDescription(
+              remote
+                ? i18n.t('yuyu:macControl', { names: macControlPermission(currentLocale()) })
+                : i18n.t('mac-permissions:macGuide.computerControl', {
+                    name: productName(currentLocale()),
+                  }),
+              'accessibility',
+              status?.accessibility === 'granted',
+              remote,
+            ),
             group: permissions,
             render: () =>
               remote ? (
@@ -266,6 +328,17 @@ export function buildComputerUseSection({
           },
           {
             id: 'screen-recording',
+            item: macPermissionItem(
+              'screen-recording',
+              currentLocale(),
+              remote ? undefined : window.kettu.macVersion,
+            ),
+            description: permissionDescription(
+              t('computer.screenRecording.description'),
+              'screen-recording',
+              status?.screenRecording === 'granted',
+              remote,
+            ),
             setting: 'computer-use.screen-recording',
             group: permissions,
             render: () =>
@@ -316,12 +389,52 @@ export function buildComputerUseSection({
           } satisfies RowDef,
         ]
       : allowedApps.map((app): RowDef => ({
-          id: `app-${app.id}`,
+          id: `app-${computerAppGrantKey(app)}`,
           setting: 'computer-use.allowed-apps',
           item: { name: app.name },
           group: allowed,
           layout: 'custom',
-          render: () => <AllowedAppRow app={app} onRemove={() => onRemoveApp(app.id)} />,
+          render: () => <AllowedAppRow app={app} onRemove={() => onRemoveApp(app)} />,
+        }))),
+    ...(blockedAppsSupported
+      ? [
+          {
+            id: 'add-blocked-app',
+            setting: 'computer-use.blocked-apps',
+            unsearched: true,
+            group: blocked,
+            layout: 'custom' as const,
+            render: () => (
+              <BlockedAppAdder targetPlatform={targetPlatform} onAdd={onAddBlockedApp} />
+            ),
+          } satisfies RowDef,
+        ]
+      : []),
+    ...(blockedApps.length === 0
+      ? [
+          {
+            id: 'no-blocked-apps',
+            setting: 'computer-use.blocked-apps',
+            item: {
+              name: t('computer.blockedApps.none'),
+              description: t('computer.blockedApps.emptyHint'),
+            },
+            group: blocked,
+            render: () => null,
+          } satisfies RowDef,
+        ]
+      : blockedApps.map((app): RowDef => ({
+          id: `blocked-app-${app.id}`,
+          setting: 'computer-use.blocked-apps',
+          item: { name: app.name },
+          group: blocked,
+          layout: 'custom',
+          render: () => (
+            <AllowedAppRow
+              app={app}
+              onRemove={blockedAppsSupported ? () => onRemoveBlockedApp(app.id) : undefined}
+            />
+          ),
         }))),
   ]
   return {
@@ -348,17 +461,63 @@ export function useComputerUseSection(): SectionDef {
         : info.computerUse === false
           ? 'unsupported'
           : 'older'
+  const blockedAppsSupported = !remote || hostKnownSince(info?.version, COMPUTER_BLOCKED_APPS_SINCE)
   const { status, failed, reload } = useComputerStatus(support === 'supported')
   const enabled = scope.useSettingsStore((s) => s.settings.computerUse.enabled)
   const allowedApps = scope.useSettingsStore((s) => s.settings.computerUse.allowedApps)
+  const blockedApps = scope.useSettingsStore((s) => s.settings.computerUse.blockedApps) ?? []
   const targetPlatform = useHostPlatform()
   const [removeError, setRemoveError] = useState<string | null>(null)
-  const remove = (id: string) => {
+  const [blockedError, setBlockedError] = useState<string | null>(null)
+  const [pickingBlockedApp, setPickingBlockedApp] = useState(false)
+  const remove = (target: ComputerApp) => {
     setRemoveError(null)
+    const current = scope.useSettingsStore.getState().settings.computerUse.allowedApps
     scope.useSettingsStore
       .getState()
-      .update({ computerUse: { allowedApps: allowedApps.filter((app) => app.id !== id) } })
+      .update({
+        computerUse: { allowedApps: current.filter((app) => !sameComputerAppGrant(app, target)) },
+      })
       .catch((e: unknown) => setRemoveError(errorMessage(e)))
+  }
+  const addBlocked = async (app: ComputerApp) => {
+    setBlockedError(null)
+    const id = normalizeComputerAppId(app.id)
+    if (!id) return
+    const current = scope.useSettingsStore.getState().settings.computerUse.blockedApps ?? []
+    if (current.some((known) => sameComputerAppId(known.id, id))) {
+      throw new Error(t('computer.blockedApps.alreadyBlocked'))
+    }
+    const nextApp: ComputerApp = { id, name: app.name.trim() || id }
+    await scope.useSettingsStore
+      .getState()
+      .update({ computerUse: { blockedApps: [...current, nextApp] } })
+  }
+  const pickBlocked = () => {
+    if (remote || pickingBlockedApp) return
+    setBlockedError(null)
+    setPickingBlockedApp(true)
+    void window.kettu.computer
+      .pickApp()
+      .then((picked) => {
+        if (!picked) return
+        return addBlocked(picked)
+      })
+      .catch((e: unknown) => setBlockedError(errorMessage(e)))
+      .finally(() => setPickingBlockedApp(false))
+  }
+  const removeBlocked = (id: string) => {
+    if (!blockedAppsSupported) return
+    setBlockedError(null)
+    const current = scope.useSettingsStore.getState().settings.computerUse.blockedApps ?? []
+    scope.useSettingsStore
+      .getState()
+      .update({
+        computerUse: {
+          blockedApps: current.filter((app) => !sameComputerAppId(app.id, id)),
+        },
+      })
+      .catch((e: unknown) => setBlockedError(errorMessage(e)))
   }
 
   return buildComputerUseSection({
@@ -370,10 +529,17 @@ export function useComputerUseSection(): SectionDef {
     hostParams,
     targetPlatform,
     allowedApps,
+    blockedApps,
+    blockedAppsSupported,
     status,
     statusFailed: failed,
     removeError,
+    blockedError,
+    pickingBlockedApp,
     onReload: reload,
     onRemoveApp: remove,
+    onAddBlockedApp: addBlocked,
+    onPickBlockedApp: pickBlocked,
+    onRemoveBlockedApp: removeBlocked,
   })
 }

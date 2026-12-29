@@ -339,10 +339,10 @@ internal fun TeamBanner(
                 modifier = Modifier
                     .size(38.dp)
                     .clip(RoundedCornerShape(11.dp))
-                    .background(if (isAlarming) colors.danger.copy(alpha = 0.12f) else colors.primaryBg),
+                    .background(if (isAlarming) colors.danger.copy(alpha = 0.12f) else colors.subtle),
                 contentAlignment = Alignment.Center,
             ) {
-                YuyuIconView(icon = icon, size = 20.dp, tint = if (isAlarming) colors.danger else colors.primaryInk)
+                YuyuIconView(icon = icon, size = 20.dp, tint = if (isAlarming) colors.danger else colors.ink2)
             }
             Column(
                 modifier = Modifier

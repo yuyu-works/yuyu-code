@@ -24,6 +24,7 @@ import * as dimcode from './dimcode'
 import * as dirac from './dirac'
 import * as doubao from './doubao'
 import * as droid from './droid'
+import * as external from './external'
 import * as fakeAgent from './fake-agent'
 import * as fastAgent from './fast-agent'
 import * as gemini from './gemini'
@@ -43,10 +44,12 @@ import * as kiro from './kiro'
 import * as mistralVibe from './mistral-vibe'
 import * as nova from './nova'
 import * as omp from './omp'
+import * as openclaw from './openclaw'
 import * as opencode from './opencode'
 import * as pi from './pi'
 import * as plugin from './plugin'
 import * as poolside from './poolside'
+import * as profer from './profer'
 import * as qoder from './qoder'
 import * as qwen from './qwen'
 import * as sigit from './sigit'
@@ -112,6 +115,7 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   junie,
   'mistral-vibe': mistralVibe,
   poolside,
+  profer,
   stakpak,
   vtcode,
   'fast-agent': fastAgent,
@@ -120,7 +124,8 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   kiro,
   trae,
   doubao,
-  openclaw: fakeAgent,
+  openclaw,
   plugin,
+  external,
   'fake-agent': fakeAgent,
 }

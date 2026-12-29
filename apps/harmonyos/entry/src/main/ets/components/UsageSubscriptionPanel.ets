@@ -117,7 +117,7 @@ export struct UsageSubscriptionPanel {
         .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink);
       if (subscriptionDays(this.pendingDay, this.now) < 0) {
         Text(this.t('This date has passed. You can still save it.', '这个日期已经过了，仍可保存。'))
-          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.att);
+          .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.warning);
       }
       Flex({ wrap: FlexWrap.Wrap }) {
         Button(this.t('Save', '保存')).fontSize(scaledFont(14, this.textSizeIndex))

@@ -150,7 +150,6 @@ import type {
   PermissionScope,
   PermissionScopeLevel,
   PluginSetting,
-  PluginSettingOption,
   FromHandoff,
   SessionConfig,
   SshVaultSnapshot,
@@ -1554,6 +1553,7 @@ export function parseBotView(value: unknown, hostId: string): BotView | undefine
     model: optStr(raw.model),
     effort: optStr(raw.effort),
     grants: parseBotGrants(raw.grants),
+    showWorkInProjects: optBool(raw.showWorkInProjects),
     authorizedHosts: parseBotAuthorizedHosts(raw.authorizedHosts),
     unassignedTargetPolicy: optStr(raw.unassignedTargetPolicy),
     targetMode: optStr(raw.targetMode),
@@ -1662,6 +1662,7 @@ export function parseBotRequest(value: unknown, hostId: string): BotRequest | un
     summary: optStr(raw.summary),
     error: optStr(raw.error),
     errorMessage: hostMessage(raw.errorCode, raw.errorParams),
+    failureSeen: optBool(raw.failureSeen),
     dedupKey: optStr(raw.dedupKey),
     createdAt: num(raw.createdAt, 0),
     updatedAt: num(raw.updatedAt, 0),
@@ -1883,6 +1884,8 @@ export function parseBotSessionRef(value: unknown): BotSessionRef | undefined {
   return {
     botId,
     role: str(raw.role) === 'main' ? 'main' : 'work',
+    visibility: raw.visibility === 'project' ? 'project' :
+      raw.visibility === undefined ? undefined : 'bot_private',
     requestId: optStr(raw.requestId),
     homeHostId: optStr(raw.homeHostId),
     botName: optStr(raw.botName),
@@ -2607,6 +2610,8 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       mcpTool,
       displayMcpTool,
       rawInput: optStr(raw.rawInput),
+      commandPreview: optStr(rawPerm.commandPreview),
+      commandInput: raw.commandInput == null ? undefined : typeof raw.commandInput === 'string' ? raw.commandInput : '',
       summary: str(raw.reason) || toolTitle,
       risk: parsePermissionRisk(rawPerm.risk),
       risky: typeof rawPerm.risky === 'boolean' ? rawPerm.risky : undefined,
@@ -2614,6 +2619,7 @@ export function parseBotWorkRequestEntry(raw: WireObj): BotWorkRequestEntry | un
       texts: permissionResult === undefined ? parseRequestTexts(raw.content) : undefined,
       hasOtherContent: hasOtherRequestContent(raw.content) || undefined,
       options,
+      ownAnswers: rawPerm.questions != null || rawPerm.plan != null || rawPerm.elicitation != null ? true : undefined,
       resolvedOptionId: permissionResult !== undefined
         ? (permissionResult.optionId ?? permissionResult.kind)
         : undefined,
