@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { LinkRequests } from './link-requests'
 import { MAIN_ONLY_REMOTE_METHODS, type FromHosts } from '@shared/host-sessions'
 import type { PortChannel } from '@shared/port-channel'
 import {
@@ -297,6 +298,65 @@ describe('DirectWindowEvents direct remote RPC routing', () => {
     win.emitFromWindow({ hostId: HOST_A, message: cancel })
     win.emitFromWindow({ hostId: HOST_A, message: cancel })
     expect(cancelRequest.mock.calls).toEqual([[HOST_A, DIRECT_REQUEST_ID_BASE]])
+    win.emitFromWindow({ hostId: HOST_A, message: { ...request, method: 'attachments.add' } })
+    win.emitClose()
+    expect(cancelRequest).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['close', 'reload'])('finishes a partial upload after window %s', async (action) => {
+    const links = new LinkRequests({ log: () => {}, nextStream: () => 1, toMain: () => {} })
+    const sent: unknown[] = []
+    let resume!: () => void
+    let bytes = 0
+    links.attach(
+      {
+        bytes: true,
+        send: (message) => sent.push(message),
+        sendBytes: async (_stream, data) => {
+          bytes += data.length
+        },
+        buffered: () => (bytes < 100000 ? 300000 : 0),
+        drained: () =>
+          new Promise((resolve) => {
+            resume = resolve
+          }),
+      },
+      0,
+    )
+    const events = new DirectWindowEvents({
+      forwardRequest: (_host, request) => {
+        links.request(request)
+        return true
+      },
+      cancelRequest: (_host, id) => links.cancel(id),
+    })
+    events.setEnabled(true)
+    const win = makeWindowPort()
+    events.connectWindow(1, win.channel)
+    win.emitFromWindow({
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 1,
+        method: 'attachments.add',
+        params: new Uint8Array(100000),
+      },
+    })
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(bytes).toBeGreaterThan(0)
+    expect(bytes).toBeLessThan(100000)
+    if (action === 'close') win.emitClose()
+    else events.connectWindow(1, makeWindowPort().channel)
+    resume()
+    await new Promise((resolve) => setImmediate(resolve))
+    expect(bytes).toBe(100000)
+    expect(sent).toMatchObject([
+      { type: 'stream.open' },
+      { type: 'stream.end' },
+      { type: 'request', method: 'attachments.add' },
+    ])
+    links.lose()
+    events.closeAll()
   })
 
   it('rejects MAIN_ONLY_REMOTE_METHODS, unknown methods, and invalid hostIds without forwarding', () => {
