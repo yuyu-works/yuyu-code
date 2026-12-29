@@ -591,6 +591,7 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
 
   function buildTools(options?: {
     initial?: RoutineView[]
+    rank?: ModeRank
     sessionBot?: (sessionId: string) => string | null
     sessionProject?: (sessionId: string) => string | null
     canSeeBot?: (sessionId: string, botId: string) => boolean
@@ -653,7 +654,7 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
       listBots: () => [opsBot, secretBot],
       canSeeBot: options?.canSeeBot,
       project: async (p) => p,
-      sessionRank: () => 4,
+      sessionRank: () => options?.rank ?? 4,
       directApply: () => options?.directApply ?? true,
       recordApplied: (_sid, ask) => {
         asks.push(ask)
@@ -671,6 +672,41 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
     })
     return { tools, store, asks }
   }
+
+  it.each([
+    ['rename', { name: 'Nightly' }, true],
+    ['disable', { enabled: false }, true],
+    ['enable', { enabled: true }, false],
+    ['change the prompt too', { name: 'Nightly', prompt: 'Run tests' }, false],
+    ['reschedule too', { enabled: false, schedule: { kind: 'every', minutes: 30 } }, false],
+  ] as const)('owner-only routine edits: %s', async (_, edit, direct) => {
+    const routine = makeRoutine({
+      enabled: !('enabled' in edit && edit.enabled),
+      permissionMode: 'full-access',
+      allowSubsessions: true,
+    })
+    const external = { starterId: 'other', label: 'Other', transport: 'bridge' as const }
+    for (const [project, bot, source, relaxed, allowed] of [
+      ['/repo/app', null, {}, true, direct],
+      ['/repo/other', null, {}, true, false],
+      ['/repo/app', opsBot.id, {}, true, false],
+      ['/repo/app', null, { external }, true, false],
+      ['/repo/app', null, { subagent: true }, true, false],
+      ['/repo/app', null, {}, false, false],
+    ] as const) {
+      const { tools } = buildTools({
+        rank: 3,
+        initial: [routine],
+        sessionProject: () => project,
+        sessionBot: () => bot,
+        directApply: relaxed,
+      })
+      const caller = { sessionId: 'chat', project, ...source }
+      const result = await tools.call(caller, UPDATE_ROUTINE, { routine: routine.id, ...edit })
+      expect(result.structuredContent).toMatchObject({ done: true })
+      expect(result.structuredContent?.appliedDirectly === true).toBe(allowed)
+    }
+  })
 
   it.each([
     ['Bot opt-in', opsBot.id, true, undefined, 'full-access'],

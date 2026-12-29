@@ -1672,15 +1672,17 @@ export class RoutineTools {
       enabled,
     }
     const after = this.cardOf(afterRoutine, bots)
-    // The Bot's display name for a Routine never enters the run prompt. Renaming
-    // its own projectless Routine leaves every execution setting untouched.
-    const renameOnly =
+    // A display name never enters the run prompt. Disabling alone grants no new access.
+    const callerBotId = this.deps.sessionBot?.(caller.sessionId) ?? null
+    const ownerEdit =
       !caller.external &&
-      view.projectPath === null &&
-      typeof view.botId === 'string' &&
-      view.botId === this.deps.sessionBot?.(caller.sessionId) &&
-      changes.name !== undefined &&
-      Object.keys(changes).length === 1
+      (view.botId ?? null) === callerBotId &&
+      Object.keys(changes).length === 1 &&
+      ((changes.name !== undefined && callerBotId !== null && view.projectPath === null) ||
+        (!caller.subagent &&
+          by === null &&
+          (changes.name !== undefined || changes.enabled === false) &&
+          sameProjectPath(view.projectPath, this.deps.sessionProject(caller.sessionId))))
     return {
       ask: {
         action: 'update',
@@ -1690,7 +1692,7 @@ export class RoutineTools {
         sessions: null,
         ...heldAsk(view, by),
       },
-      targets: renameOnly ? [] : [privilegeTargetOf(view), privilegeTargetOf(afterRoutine)],
+      targets: ownerEdit ? [] : [privilegeTargetOf(view), privilegeTargetOf(afterRoutine)],
       apply: async () => {
         const next = await this.deps.update(view.id, changes, by, view)
         const changed = Object.keys(changes)
