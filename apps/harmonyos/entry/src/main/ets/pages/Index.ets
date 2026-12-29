@@ -1113,9 +1113,9 @@ struct Index {
 
   private shellNav(routeId: number = 0): ShellNav {
     const nav = new ShellNav();
-    const owner = this.shellOwner;
+    const owner = IOS_PARITY_UI ? this.shellOwner : this.shellKey();
     const current = (): boolean => !this.security.locked && !securityLock.isLocked && !this.isGated() &&
-      owner === this.shellOwner && owner === this.shellKey();
+      (!IOS_PARITY_UI || owner === this.shellOwner) && owner === this.shellKey();
     const run = (action: () => void): void => {
       if (!current()) return;
       if (routeId && this.topRoute()?.id !== routeId) return;
@@ -1132,7 +1132,8 @@ struct Index {
     });
     nav.openRoutineSession = (host, fullId) => {
       // A retained list under a different page cannot open a run.
-      if (!routeId || this.topRoute()?.parity?.kind !== 'routines') return;
+      const top = this.topRoute();
+      if (!routeId || (top?.parity?.kind !== 'routines' && top?.kind !== 'routine_detail')) return;
       nav.openSession(host, fullId);
     };
     nav.openProject = (host, path) => run(() => this.openProject(host, path));

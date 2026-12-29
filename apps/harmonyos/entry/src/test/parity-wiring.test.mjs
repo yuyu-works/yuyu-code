@@ -313,6 +313,9 @@ test('the status bar follows the visible page in both palettes and widths', () =
       page.popRoute();
       assert.equal(page.statusBarBackground(), palette.app);
       page.navStack = [];
+      assert.equal(page.currentTab, 1);
+      assert.equal(page.statusBarBackground(), palette.desk);
+      page.currentTab = 0;
       if (width === 1366) assert.equal(page.statusBarBackground(), palette.app);
       store.activeSessionId = null;
       page.security.locked = true;
@@ -525,7 +528,7 @@ test('Index renders the same workbench from phone to tablet, then shows help and
   }
   assert.equal(page.handleHardwareKeyEvent(key('SLASH')), true);
   const help = mountedComponent(page, parts.KeyboardShortcutsSheet);
-  assert.deepEqual(help.tabLabels, ['Home', 'Library', 'Routines', 'Computers']);
+  assert.deepEqual(help.tabLabels, ['Home', 'Overview', 'Library', 'Computers']);
   assert.ok(textOn(page).includes(parts.systemTabletStrings('en').shortcutNewTerminal));
   assert.equal(page.handleHardwareKeyEvent(key(4)), false);
   help.onDismiss();

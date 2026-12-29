@@ -41,7 +41,7 @@ async function overview({ enabled = true, isAsking = true } = {}) {
     isHostConnected: () => true, inboxThreads: () => [], pendingBotDeliveries: () => [],
   });
   for (const path of [
-    'theme/OverviewStrings.ets', 'theme/RequestStrings.ets', 'theme/WorkflowStrings.ets', 'components/RequestCopy.ets',
+    'theme/RoutineStrings.ets', 'theme/OverviewStrings.ets', 'theme/RequestStrings.ets', 'theme/WorkflowStrings.ets', 'components/RequestCopy.ets',
     'components/RequestCardParts.ets', 'components/OverviewReviewTypes.ets', 'components/TeamOverviewParts.ets',
     'yuyu/parity/YuyuNeedPage.ets',
   ]) pages.load(path);

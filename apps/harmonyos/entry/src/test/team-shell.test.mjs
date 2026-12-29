@@ -42,7 +42,7 @@ async function mainPage({ server = OFFICIAL, name = 'chen', screen = PHONE, befo
   pages.store = new Proxy(store, { get: (known, name) => name in known ? known[name] : () => {} });
   const choose = (id, teamId) => { void app.desk.choose(id, teamId); return 'opened'; };
   Object.assign(pages.parts, {
-    ShellNav, IOS_PARITY_UI: false, routineCardsEnabled, openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
+    ShellNav, IOS_PARITY_UI: false, accountScopeKey: () => name, routineCardsEnabled, openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
     backToMyComputers: () => { choose(OFFICIAL.id, ''); return true; },
     AppStorage: { get() {}, setOrCreate() {} }, HdsTabsController: class { changeIndex() {} applyMiniBarStyle() {} },
     notificationController: {}, updateSessionCard() {}, systemColorMode: new SystemColorMode(),
