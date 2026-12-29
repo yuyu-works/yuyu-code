@@ -384,7 +384,7 @@ test('a company sign-in applies its verified relay list before the browser or a 
   withPhone(async ({ server, phone }) => {
     server.says = { policy: { version: 1, allowedRelayOrigins: ['https://new.corp.example'] } };
     const lists = [];
-    phone.session.service.instanceConfig().onDiscovery = doc => {
+    phone.session.service.instanceConfig().beginDiscovery = () => doc => {
       assert.notEqual(phone.state.status, 'signedIn');
       lists.push(doc.policy.allowedRelayOrigins);
     };

@@ -1461,6 +1461,54 @@ test('a relay update during device revocation preserves the pending removal acro
   assert.deepEqual(cleared, [company.id]);
 });
 
+test('account discovery and manual rechecks order relay lists by request, even when the list is empty', async t => {
+  const { wired, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-ordered-relays-');
+  const server = renewingServer(wired);
+  const a = 'https://a.corp.example';
+  const b = 'https://b.corp.example';
+  const list = (...origins) => ({ policy: { version: 1, allowedRelayOrigins: origins } });
+  const answer = (...origins) => discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, list(...origins));
+  const checkResult = (...origins) => ({
+    ...probe, discovery: kit.parseInstanceDiscovery(answer(...origins), COMPANY_A_ORIGIN).document,
+  });
+  server.says = list(a, b);
+  assert.equal(store.switchInstance(company.id).ok, true);
+  let opened = '';
+  await session.signIn(clientInfo, async url => { opened = url; });
+  assert.equal(await session.completeSignIn(server.browse(opened)), true);
+  const companyRequest = wired.company;
+  for (const allowed of [[a], [], []]) {
+    const early = heldReply();
+    wired.company = () => early.reply;
+    const signing = session.service.signer();
+    await settle();
+    wired.company = companyRequest;
+    wired.probeQueue.push(() => checkResult(...allowed));
+    await store.recheckActiveCompanyServer();
+    assert.equal(wired.gates.ownRelay(b), false);
+    early.send({ status: 200, body: answer(a, b) });
+    await signing;
+    assert.equal(wired.gates.ownRelay(b), false);
+    assert.equal(wired.gates.ownRelay(a), allowed.includes(a));
+  }
+  // An earlier answer landing first must not invalidate the newer check in flight.
+  const first = heldReply();
+  wired.company = () => first.reply;
+  const signing = session.service.signer();
+  await settle();
+  wired.company = companyRequest;
+  const second = heldReply();
+  wired.probeQueue.push(() => second.reply);
+  const checking = store.recheckActiveCompanyServer();
+  first.send({ status: 200, body: answer(b) });
+  await signing;
+  assert.equal(wired.gates.ownRelay(b), true);
+  second.send(checkResult(a));
+  await checking;
+  assert.equal(wired.gates.ownRelay(b), false);
+  assert.equal(wired.gates.ownRelay(a), true);
+});
+
 test('company relay policy precedes the first signed-in reconnect and takes back only withdrawn sockets', async (t) => {
   const { wired, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-relay-rules-');
   const server = renewingServer(wired);

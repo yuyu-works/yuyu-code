@@ -309,6 +309,9 @@ export class InstanceStore {
   private leavingId: string = '';
   private readonly clearing = new Map<string, Promise<void>>();
   private removalWrites: Promise<void> = Promise.resolve();
+  // The account service and manual rechecks share the order in which they started.
+  private relayRequest: number = 0;
+  private acceptedRelayRequest: number = 0;
   private readonly observedPolicyVersions: Map<string, number> = new Map();
   private rev: number = 0;
 
@@ -573,10 +576,11 @@ export class InstanceStore {
     }
     const access = relayRegions.companyRelays;
     const generation = accountSession.sessionGeneration;
+    const order = ++this.relayRequest;
     const outcome = await this.probeCompanyServer(active.origin, nowMs);
     const current = this.registry.activeInstance();
     if (this.isLeaving(active.id) || current.id !== active.id || access !== relayRegions.companyRelays ||
-      generation !== accountSession.sessionGeneration || JSON.stringify(current.policy) !== JSON.stringify(active.policy)) {
+      generation !== accountSession.sessionGeneration || order <= this.acceptedRelayRequest) {
       return outcome;
     }
     if (outcome.ok) {
@@ -586,7 +590,7 @@ export class InstanceStore {
         if (accountSession.state.status === 'signedIn' && outcome.trust?.changeStatus === 'unchanged' &&
           !outcome.trust.hardBlocked && outcome.discovery !== null && outcome.discovery.instanceId === active.instanceId &&
           outcome.discovery.mode === 'self-hosted' && outcome.discovery.endpoints.account === active.origin) {
-          this.updateRelayOrigins(current, outcome.discovery);
+          this.updateRelayOrigins(current, outcome.discovery, order);
         }
         this.serverReachability = 'reachable';
         this.publish();
@@ -1143,14 +1147,20 @@ export class InstanceStore {
   }
 
   /** Discovery may omit the rest of the stored policy, including its expiry. Only take the relay list. */
-  private updateRelayOrigins(active: SavedInstanceRecord, document: InstanceDiscoveryDocument): 'changed' | 'same' | 'blocked' {
+  private updateRelayOrigins(active: SavedInstanceRecord, document: InstanceDiscoveryDocument, order: number): 'changed' | 'same' | 'blocked' {
+    if (order <= this.acceptedRelayRequest) return 'same';
     const policy = document.policy;
     if (policy.policyVersion < active.policy.policyVersion) return 'blocked';
     if (active.policy.policyVersion === policy.policyVersion &&
-      JSON.stringify(active.policy.allowedRelayOrigins) === JSON.stringify(policy.allowedRelayOrigins)) return 'same';
+      JSON.stringify(active.policy.allowedRelayOrigins) === JSON.stringify(policy.allowedRelayOrigins)) {
+      // An unchanged answer still supersedes every earlier request.
+      this.acceptedRelayRequest = order;
+      return 'same';
+    }
     active.policy.allowedRelayOrigins = policy.allowedRelayOrigins.slice();
     active.policy.policyVersion = policy.policyVersion;
     if (!this.registry.upsertCompanyInstance(active).ok) return 'blocked';
+    this.acceptedRelayRequest = order;
     this.observedPolicyVersions.set(active.id, policy.policyVersion);
     this.persistRegistry();
     return 'changed';
@@ -1173,20 +1183,29 @@ export class InstanceStore {
     };
     if (boundRecord.mode === 'self-hosted') {
       const access = relayRegions.companyRelays;
-      config.onAccountChanged = (): void => access?.refresh();
-      config.onDiscovery = (document: InstanceDiscoveryDocument): void => {
-        // Only a pinned request from this binding may update it. A late answer after a switch
-        // must not repopulate an old registry entry or change who may use an already-open socket.
-        if (!access || access !== relayRegions.companyRelays || this.openScopeKey !== scopeKey) return;
-        if (this.isLeaving(boundRecord.id)) throw new AccountError('policy_blocked');
-        const active = this.registry.activeInstance();
-        if (active.id !== boundRecord.id || active.origin !== document.endpoints.account ||
-          active.instanceId !== document.instanceId || document.mode !== 'self-hosted' || !active.certificate) {
-          throw new AccountError('instance_mismatch');
-        }
-        const result = this.updateRelayOrigins(active, document);
-        if (result === 'blocked') throw new AccountError('policy_blocked');
-        if (result === 'changed') this.publish();
+      config.onAccountChanged = (): void => {
+        if (access !== relayRegions.companyRelays) return;
+        this.acceptedRelayRequest = this.relayRequest;
+        access?.refresh();
+      };
+      config.beginDiscovery = (): (document: InstanceDiscoveryDocument) => void => {
+        const generation = accountSession.sessionGeneration;
+        const order = ++this.relayRequest;
+        return (document: InstanceDiscoveryDocument): void => {
+          // Only a pinned request from this binding may update it. A late answer after a switch
+          // must not repopulate an old registry entry or change who may use an already-open socket.
+          if (!access || access !== relayRegions.companyRelays || this.openScopeKey !== scopeKey) return;
+          if (generation !== accountSession.sessionGeneration) return;
+          if (this.isLeaving(boundRecord.id)) throw new AccountError('policy_blocked');
+          const active = this.registry.activeInstance();
+          if (active.id !== boundRecord.id || active.origin !== document.endpoints.account ||
+            active.instanceId !== document.instanceId || document.mode !== 'self-hosted' || !active.certificate) {
+            throw new AccountError('instance_mismatch');
+          }
+          const result = this.updateRelayOrigins(active, document, order);
+          if (result === 'blocked') throw new AccountError('policy_blocked');
+          if (result === 'changed') this.publish();
+        };
       };
       binding.pinnedRequest = async (
         path: string,
