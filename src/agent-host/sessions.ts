@@ -696,7 +696,6 @@ import type {
   ToolSwitchAgentParams,
 } from './session-tools/types'
 import { resumeFailure, sessionGone, type ResumeFailure } from './resume-failure'
-import { responseTimeout } from './response-timeout'
 import { loadSessionQuietly, resumeOrAgyLoad } from './sessions/quiet-load'
 import { classifySessionFailure } from './session-failure'
 import {
@@ -968,6 +967,7 @@ import {
   type SilentStallState,
   type ProactiveCompactRun,
   elapsedCancelMs,
+  waitForPiStop,
   resetWaitSegment,
   type TurnCancelTrace,
   type PendingRequest,
@@ -38517,28 +38517,13 @@ export class SessionManager {
         },
       ])
       const runtime = this.deps.agents.runtime(live.record.agentId)
-      const connection = live.connection
-      if (!connection || !runtime?.init.capabilities.closeSession || !this.canReopen(live)) {
+      if (!live.connection || !runtime?.init.capabilities.closeSession || !this.canReopen(live)) {
         // The agent may still report the stopped prompt's usage long after the turn is over.
         live.unansweredCancel = turn
       } else if (harnessOf(live.record.agentId) === 'pi') {
-        // End the visible turn now. A queued Pi result can still save this process.
-        live.unansweredCancel = turn
-        if (turn.byAgent) live.agentTurn = false
-        const stopped = Promise.withResolvers<void>()
-        turn.piStop = stopped
-        const cancel = responseTimeout(
-          ms,
-          () => {
-            if (live.unansweredCancel === turn && live.connection === connection) {
-              live.unansweredCancel = null
-              void this.detachStale(live)
-            }
-            stopped.resolve()
-          },
-          { firstDue: cancelTrace.requestedAt + ms, deadline: Infinity, unref: true },
-        )
-        void stopped.promise.then(cancel)
+        waitForPiStop(live, turn, ms, cancelTrace.requestedAt + ms, () => {
+          void this.detachStale(live)
+        })
       } else {
         void this.detachStale(live)
       }
@@ -38560,6 +38545,7 @@ export class SessionManager {
         })
       }
     })
+    // Suppress unhandled rejection if fallback closes the query and aborts an in-flight interrupt.
     void cancelling.catch(() => {})
     // Unblock pending approval/question/elicitation requests immediately after dispatching cancel
     // so request-response adapters (e.g. Claude Code SDK's `query.interrupt()` while blocked on
