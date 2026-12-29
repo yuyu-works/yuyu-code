@@ -250,7 +250,6 @@ export const ISOLATED_UNIT_TESTS = [
   'src/renderer/src/features/git/use-git-data.test.ts',
   'src/renderer/src/features/marketplace/plugin-permission-dialog.test.ts',
   'src/renderer/src/features/marketplace/theme-tweak-preview.test.ts',
-  'src/renderer/src/features/overview/auto-failure-localization.test.ts',
   'src/renderer/src/features/plugin-pages/plugin-pages-ui.test.ts',
   'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/features/requests/use-model-requests.test.ts',

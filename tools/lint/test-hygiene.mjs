@@ -111,8 +111,6 @@ const FEATURE_REGRESSIONS = new Set([
   'src/renderer/src/features/bots/yuyu/press.test.ts',
   'src/renderer/src/features/files/preview-chat-model.test.ts',
   'src/renderer/src/features/git/gh-reference-data.test.ts',
-  'src/renderer/src/features/overview/auto-failure-localization.test.ts',
-  'src/renderer/src/features/overview/model.test.ts',
   'src/renderer/src/features/plugin-pages/media-viewer-model.test.ts',
   'src/renderer/src/features/session/entries/notice-entry.test.ts',
   'src/renderer/src/features/session/new-session/start-options.test.ts',
