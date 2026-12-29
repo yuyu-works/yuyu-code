@@ -117,7 +117,7 @@ Any page the user has open can send requests to their own computer. Three checks
 2. `Host` is `127.0.0.1` or `localhost` with the listener's port, one of the computer's own names on the local network while the user allows that, or a name of `hosts`. So a site cannot have its own name lead here.
 3. The request comes from no web page, from a page of the listener itself, or from a site in `origins`. A link the user follows from another site to the listener is let through, which is how a sign-in comes back.
 
-For a site in `origins` Kettu answers the browser's preflight requests and sets the headers that let the page read the answer. Headers starting with `access-control-` that the script sets are left out.
+For a site in `origins` Kettu answers the browser's preflight requests and sets the headers that let the page read the answer. Setting a header that starts with `access-control-` (or a connection header such as `content-length` or `transfer-encoding`) rejects the answer with a 500.
 
 What the second and third check refuse is in the plugin's log, with the host or the site.
 
