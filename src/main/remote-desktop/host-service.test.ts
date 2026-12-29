@@ -2562,6 +2562,124 @@ describe('Remote Desktop security gate, mutex, backpressure & Stream Bus integra
     await service.dispose()
     await realBridge.dispose()
   })
+
+  it('still accepts a remote viewer connection while remoteDesktop.probePermissions is in flight', async () => {
+    const bridge = new MockPluginBridge()
+    bridge.runState = { state: 'running' }
+    const probeDeferred = Promise.withResolvers<RemoteDesktopPluginState>()
+    let probeCalls = 0
+    bridge.probe = () =>
+      ++probeCalls === 1 ? probeDeferred.promise : Promise.resolve(structuredClone(bridge.state))
+
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      program: '/fake/rd-bin',
+      bridge,
+    })
+
+    const localPort = createMemoryPortPair()
+    service.connectLocalPort(localPort.host)
+    const remotePort = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: 'dddddddddddddddddddddddddddddddd', deviceName: 'iPad', via: 'direct' },
+      remotePort.host,
+    )
+
+    const probing = localPort.rpc('remoteDesktop.probePermissions', {})
+    await Promise.resolve()
+
+    expect(service.getStatus().permissionsReady).toBe(true)
+    const opened = (await remotePort.rpc('remoteDesktop.open', { mode: 'control' })) as {
+      viewerId: string
+      displays: RemoteDesktopDisplay[]
+    }
+    expect(opened.viewerId).toBeTruthy()
+    expect(opened.displays).toEqual(TEST_DISPLAYS)
+
+    probeDeferred.resolve(structuredClone(bridge.state))
+    await expect(probing).resolves.toMatchObject({ permissionsReady: true })
+
+    await service.dispose()
+  })
+
+  it('leaves runState failed and permissionsReady false when helper exits right after rd.ready', async () => {
+    const socketDir = await makeTempDir()
+    let spawnCount = 0
+    const spawnProcess = vi.fn((): ManagedNativeProcess => {
+      spawnCount++
+      let stdout: (chunk: Uint8Array) => void = () => {}
+      let exit: (code: number | null, signal: string | null) => void = () => {}
+      return {
+        write: (line) => {
+          const msg = JSON.parse(line) as { type: string }
+          if (msg.type === 'kettu.handshake') {
+            stdout(
+              Buffer.from(
+                `${JSON.stringify({
+                  type: 'rd.ready',
+                  version: '1.1.6',
+                  hardwareEncoder: true,
+                  permissions: { screenRecording: true, accessibility: true },
+                  displays: TEST_DISPLAYS,
+                })}\n`,
+              ),
+            )
+            exit(1, null)
+          }
+        },
+        onStdout: (listener) => {
+          stdout = listener
+        },
+        onStderr: () => {},
+        onExit: (listener) => {
+          exit = listener
+        },
+        kill: () => exit(null, 'SIGKILL'),
+      }
+    })
+
+    const realBridge = new LocalRemoteDesktopPluginBridge({
+      platform: 'darwin',
+      socketDir,
+      spawnProcess,
+    })
+    const settings: RemoteDesktopSettings = { ...DEFAULT_REMOTE_DESKTOP_SETTINGS, enabled: true }
+    const service = new RemoteDesktopHostService({
+      supported: true,
+      platform: 'darwin',
+      getSettings: () => settings,
+      program: '/mock/rd-bin',
+      bridge: realBridge,
+    })
+
+    const remotePort = createMemoryPortPair()
+    service.connectRemotePort(
+      { deviceId: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee', deviceName: 'iPhone', via: 'direct' },
+      remotePort.host,
+    )
+
+    const status = (await remotePort.rpc('remoteDesktop.status', {})) as {
+      installed: boolean
+      enabled: boolean
+      permissionsReady: boolean
+      permissions: { screenRecording: boolean; accessibility: boolean }
+    }
+
+    expect(spawnCount).toBe(1)
+    expect(realBridge.runState).toMatchObject({ state: 'failed', reason: 'crashed' })
+    expect(status).toMatchObject({
+      installed: true,
+      enabled: true,
+      permissionsReady: false,
+      permissions: { screenRecording: false, accessibility: false },
+    })
+
+    await service.dispose()
+    await realBridge.dispose()
+  })
 })
 
 const REAL_RD_BIN = process.env.KETTU_RD_BIN?.trim() || ''

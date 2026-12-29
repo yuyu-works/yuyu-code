@@ -820,6 +820,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       await Promise.resolve(binding.dispose()).catch(() => {})
     }
     this.stopping = false
+    this.resetState()
     this.setRunState({ state: 'off' })
   }
 
@@ -838,6 +839,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       await this.stop()
     }
 
+    this.resetState()
     this.setRunState({ state: 'starting' })
     const socketPath = allocateNativePluginDataSocketPath({
       platform: this.platform,
@@ -871,6 +873,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       await Promise.resolve(binding.dispose()).catch(() => {})
       this.binding = null
       const detail = error instanceof Error ? error.message : String(error)
+      this.resetState()
       this.setRunState({ state: 'failed', reason: 'missing', detail })
       throw new PortRequestError({ code: 'unavailable', message: detail })
     }
@@ -923,6 +926,7 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
     child.onStderr((text) => {
       if (this.proc === child) stderr.push(Buffer.from(text))
     })
+    let childExitError: PortRequestError | null = null
     child.onExit((code, signal) => {
       this.exitedProcs.add(child)
       if (this.stoppingProc === child) {
@@ -941,11 +945,13 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
         message: `Remote Desktop helper exited (code=${String(code)}, signal=${String(signal)})`,
         data: desktopReason('rd_helper_not_running', 'helper_not_running'),
       })
+      childExitError = exitError
       if (this.readyReject) {
         this.readyReject(exitError)
       }
       this.clearCover('exit')
       this.rejectAllPending(exitError)
+      this.resetState()
       if (!this.stopping) {
         this.setRunState({
           state: 'failed',
@@ -969,10 +975,22 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
 
     try {
       const state = await readyPromise
+      if (this.proc !== child) {
+        throw (
+          childExitError ??
+          new PortRequestError({
+            code: 'unavailable',
+            message: 'Remote Desktop helper exited during startup',
+            data: desktopReason('rd_helper_not_running', 'helper_not_running'),
+          })
+        )
+      }
       this.setRunState({ state: 'running' })
       return state
     } catch (error) {
-      await this.stop().catch(() => {})
+      if (this.proc === child) {
+        await this.stop().catch(() => {})
+      }
       throw error
     }
   }
@@ -1222,6 +1240,22 @@ export class LocalRemoteDesktopPluginBridge implements RemoteDesktopPluginBridge
       this.pendingStdio.delete(id)
       pending.reject(error)
     }
+  }
+
+  private resetState(): void {
+    const empty = emptyPluginState()
+    if (
+      this._state.version === null &&
+      !this._state.hardwareEncoder &&
+      !this._state.permissions.screenRecording &&
+      !this._state.permissions.accessibility &&
+      this._state.displays.length === 0 &&
+      this._state.capabilities.length === 0
+    ) {
+      return
+    }
+    this._state = empty
+    this.events.emit('state', this.state)
   }
 
   private setRunState(next: NativePluginRunState): void {
