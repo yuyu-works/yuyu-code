@@ -273,6 +273,7 @@ function readThemes({ installed, failed, failedPlugins }: HostThemes): HostTheme
 
 interface OtherScope {
   scope: HostScope
+  connection: number
   part: UseBoundStore<StoreApi<{ part: HostSettingsPart | null }>>
   remote: UseBoundStore<StoreApi<RemoteStore>>
   remoteSync: { rev: number }
@@ -653,6 +654,14 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
   }
 }
 
+/** The artifact list can arrive before host.info. Retire the old permission immediately. */
+export function invalidateHostSharing(hostId: string): void {
+  const other = scopes.get(hostId)
+  if (!other) return
+  other.connection++
+  other.scope.sharing.invalidateStatus()
+}
+
 /** A new session with the host opened: what changed while away is read again. */
 export function hostScopeOpened(hostId: string): void {
   const other = scopes.get(hostId)
@@ -692,8 +701,10 @@ function adminEvent(other: OtherScope, event: HostAdminEvent): void {
 }
 
 async function load(other: OtherScope): Promise<void> {
-  const { scope } = other
+  const { scope, connection } = other
   const admin = adminCall(scope.hostId!)
+  // A known sharing host can be checked even if its new host.info is slow or unavailable.
+  const checkSharing = other.info.getState().info?.sharing === true
   const reads: Promise<unknown>[] = [
     admin('settings.get').then(
       (part) => other.part.setState({ part }),
@@ -706,9 +717,10 @@ async function load(other: OtherScope): Promise<void> {
       },
     ),
     admin('host.info').then(async (info) => {
+      if (connection !== other.connection) return
       other.info.setState({ info })
       const extra: Promise<unknown>[] = []
-      if (info.sharing) extra.push(scope.sharing.loadStatus())
+      if (info.sharing && !checkSharing) extra.push(scope.sharing.loadStatus())
       if (info.diagnostics) {
         extra.push(
           admin('diagnostics.status').then((status) => {
@@ -734,6 +746,7 @@ async function load(other: OtherScope): Promise<void> {
     scope.request('usage.status', undefined).then((status) => other.usage.setState({ status })),
     scope.loadGitTools(),
   ]
+  if (checkSharing) reads.push(scope.sharing.loadStatus())
   marketPluginsChanged(scope.useMarketplaceStore)
   for (const result of await Promise.allSettled(reads)) {
     if (result.status === 'rejected') console.warn('Could not read a host', result.reason)
@@ -1164,7 +1177,7 @@ function createScope(hostId: string): OtherScope {
     useSettingsStore: settings,
     useAgentsStore: agents,
     useRemoteStore: remote,
-    sharing: createSharing(() => sharingApi),
+    sharing: createSharing(() => sharingApi, true),
     useUsageStore: usage,
     useGitStore: gitToolsStore(hostId),
     loadGitTools: () => loadGitTools(hostId),
@@ -1177,6 +1190,7 @@ function createScope(hostId: string): OtherScope {
   }
   return {
     scope,
+    connection: 0,
     part,
     remote,
     remoteSync,

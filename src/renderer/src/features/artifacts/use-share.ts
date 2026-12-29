@@ -21,7 +21,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { signIn, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { canChange } from '@renderer/stores/sharing'
+import { canChange, useHostPublishing } from '@renderer/stores/sharing'
 import { openSettings } from '@renderer/stores/view'
 import { NotSavedError, savedVersion } from './saved-version'
 
@@ -74,6 +74,9 @@ export function useShare(
 ) {
   const { sharing, hostId } = useHostScope()
   const status = sharing.useSharingStore((s) => s.status)
+  const statusRead = sharing.useSharingStore((s) => s.statusRead)
+  const mayPublish = useHostPublishing(sharing)
+  const limited = hostId !== null && !mayPublish
   const cloudOff = useCloudOffHere() || !CLOUD_SHARING
   const signingIn = useAccountStore((s) => s.status?.state === 'signing-in')
   const cloudflare = status?.cloudflare ?? null
@@ -176,8 +179,13 @@ export function useShare(
   // A self-hosted page also needs its embedded diagrams checked, but only for its owner.
   const ownsPage = canManage && page?.target === 'cloudflare'
   useEffect(() => {
-    if (open && (ownsPage || (signedIn && !cloudOff))) void sharing.refresh().then(settle)
-  }, [open, ownsPage, signedIn, cloudOff, sharing])
+    // Retry on opening, not on each failure while the panel stays open.
+    if (open && hostId !== null) sharing.retryStatus()
+  }, [open, hostId, sharing])
+  useEffect(() => {
+    if (open && !limited && (ownsPage || (signedIn && !cloudOff)))
+      void sharing.refresh().then(settle)
+  }, [open, limited, ownsPage, signedIn, cloudOff, sharing])
 
   const fail = (next: ShareFailure): void => {
     setFailure(next)
@@ -283,7 +291,7 @@ export function useShare(
   }
 
   // Changes to a published artifact become a version as the panel opens, so Update offers them.
-  const saves = open && latest && canManage
+  const saves = open && !limited && latest && canManage
   const saveFirst = (): void => {
     again.current = saveFirst
     setFailure((now) => (now?.failed === 'unsaved' ? null : now))
@@ -304,6 +312,9 @@ export function useShare(
 
   return {
     loaded: status !== null,
+    limited,
+    statusRead,
+    retryStatus: sharing.retryStatus,
     page,
     pending,
     /** The account's pages were read, and which one the publish without an answer made is open. */
