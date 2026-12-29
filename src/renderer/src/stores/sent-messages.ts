@@ -7,7 +7,7 @@ import { emitAppEvent } from '@renderer/app/events'
 import { isAnswerLost } from '@renderer/lib/host'
 import {
   hasSent,
-  loadGap,
+  findSendInGap,
   sendPoint,
   showSending,
   suppressSuggestion,
@@ -82,11 +82,11 @@ export function followMessage(
     const last = before[sessionId]?.state
     if (now?.order === last?.order && now?.session.queue === last?.session.queue) return
     if (hasSent(sessionId, point, content)) return arrive()
-    // The thread went on for more than a page since: the message is where the gap starts.
+    // A lost reply can leave a message in the gap even after it went back to the draft.
     if (lookedInGap || !replicas[sessionId]?.gap) return
     lookedInGap = true
     queueMicrotask(() => {
-      void Promise.resolve(loadGap(sessionId, 'after', true)).then((ok) => (lookedInGap = !!ok))
+      void findSendInGap(sessionId, () => state !== 'done').then((ok) => (lookedInGap = ok))
     })
   })
   return {

@@ -8852,6 +8852,38 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(view.held()).toEqual(host.entries('S'))
     })
 
+    it.each([2, 20])(
+      'looks for a send from %i pages behind without reading the whole gap',
+      async (pages) => {
+        const host = farHost()
+        sessionHosts.set('S', 'mac')
+        host.add('S', texts('e', 0, 100))
+        const view = await shown('S', 1)
+        host.add('S', texts('missed', 0, pages * PAGE + 5))
+        const content = [{ type: 'text' as const, text: 'go on' }]
+        view.threads.showSending('S', content)
+        const device = { id: 'desktop', name: 'Laptop' }
+        host.add('S', [
+          { kind: 'user', id: 'sent', device, content, at: Date.now() },
+          ...texts('new', 0, PAGE * 4),
+        ])
+
+        await view.reconnect()
+        const from = host.asked.filter((q) => q.method === 'sessions.pageWindow').map((q) => q.from)
+        expect(view.replica().gap).not.toBeNull()
+        if (pages === 2) {
+          expect(from).toEqual([100, 160, 220])
+          expect(view.order()).toContain('sent')
+          expect(view.order().at(-1)).not.toMatch(/^sending-/)
+        } else {
+          expect(from).toEqual([100, 160, 220, 280])
+          expect(view.order().at(-1)).toMatch(/^sending-/)
+          await view.readAll('after')
+          expect(view.held()).toEqual(host.entries('S'))
+        }
+      },
+    )
+
     it('keeps the earlier part a reader jumped to', async () => {
       const host = farHost()
       host.add('S', texts('e', 0, 600))

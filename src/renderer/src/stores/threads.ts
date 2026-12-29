@@ -184,6 +184,7 @@ const JUMP_STEP_LIMIT = 500
 const LEGACY_WINDOW_LOOKAHEAD = 120
 // Maximum sparse empty steps during legacy-host gap advancement before stopping.
 const LEGACY_GAP_EMPTY_STEPS = 8
+const SEND_SEARCH_PAGES = 4
 
 interface ThreadsStore {
   replicas: Record<string, Replica>
@@ -646,8 +647,7 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
     })
   } else if (page) {
     void rereadKept(sessionId, gen, unsure, page)
-    // The host's entry for a message still shown as sending is where the gap starts.
-    if (gap && sending.has(sessionId)) void loadGap(sessionId, 'after', true)
+    if (gap && sending.has(sessionId)) void findSendInGap(sessionId, () => sending.has(sessionId))
   }
 }
 
@@ -1370,6 +1370,21 @@ export async function loadForJump(
   return { ok: false }
 }
 
+/** The window may already have fallen behind before a send. Leave a long gap to the reader. */
+export async function findSendInGap(sessionId: string, waiting: () => boolean): Promise<boolean> {
+  const epoch = windowEpochs.get(sessionId)
+  for (let i = 0; i < SEND_SEARCH_PAGES && waiting(); i++) {
+    const gap = useThreadsStore.getState().replicas[sessionId]?.gap
+    if (!gap) break
+    // Count even empty windows from older hosts against the same budget.
+    if (!(await loadGap(sessionId, 'after', true, 1))) return false
+    if (windowEpochs.get(sessionId) !== epoch) return false
+    const next = useThreadsStore.getState().replicas[sessionId]?.gap
+    if (!next || next.from <= gap.from) break
+  }
+  return true
+}
+
 /**
  * Loads the next bounded chunk inside `replica.gap` on demand: `'after'` advances forward from
  * `gap.from` (as the reader scrolls down from a jumped window), and `'before'` loads backward
@@ -1379,6 +1394,7 @@ export function loadGap(
   sessionId: string,
   direction?: HistoryGapDirection,
   now = false,
+  emptySteps = LEGACY_GAP_EMPTY_STEPS,
 ): Promise<boolean> | undefined {
   const existing = gapInFlight.get(sessionId)
   if (existing) return existing
@@ -1399,7 +1415,7 @@ export function loadGap(
     if (resolvedDirection === 'after') {
       let cursor = gap.from
       let window: PageWindow | null = null
-      for (let step = 0; step < LEGACY_GAP_EMPTY_STEPS; step++) {
+      for (let step = 0; step < emptySteps; step++) {
         window = await fetchPageWindow(sessionId, {
           before: gap.before,
           from: cursor,
