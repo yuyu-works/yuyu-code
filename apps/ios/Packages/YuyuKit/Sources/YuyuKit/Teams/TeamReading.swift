@@ -259,10 +259,10 @@ extension TeamSync {
   // MARK: - What the team's keys open
 
   private func readContent(_ held: Held, _ record: TeamRecord, _ look: Look, projects listed: [String]?) async {
-    await readKeys(held, record, look, project: nil)
+    let teamKeys = await readKeys(held, record, look, project: nil)
     let team = Area(
       held: held, look: look, project: nil, record: record,
-      reader: TeamReader(record: record, team: nil, keys: held.keys[nil]), effective: nil)
+      reader: TeamReader(record: record, team: nil, keys: teamKeys), effective: nil)
     await keep(\.withdrawn, .withdrawals, id: record.state.scope.team, team) { try TeamText.withdrawn(in: $0) }
 
     let known = held.saved.scopes.filter { !$0.key.isEmpty && !$0.value.isLeft }.map(\.key)
@@ -291,22 +291,39 @@ extension TeamSync {
     guard !isOver, !team.isStopped else { return }
     save(held)
     tidy(held)
+    guard saveDelivery(held, look) else { return }
     await handOver(held, look, [team] + areas)
     for area in areas where !area.isStopped && area.effective?.pauseWrites == false {
       guard !isOver, !Task.isCancelled else { return }
       if let id = area.project, listed?.contains(id) == true {
-        await backfill(held, look, team: record, project: area.record, id: id)
+        await backfill(held, look, team: record, project: area.record, id: id, keys: area.reader.keys)
       }
     }
     for area in [team] + areas { await reseal(area) }
   }
 
   /// Fetches the keys this account may have and this phone has not, and keeps them before anything is opened.
-  private func readKeys(_ held: Held, _ record: TeamRecord, _ look: Look, project: String?) async {
+  private func readKeys(_ held: Held, _ record: TeamRecord, _ look: Look, project: String?) async
+    -> [UInt64: TeamSecret]
+  {
     let state = record.state
-    guard let device = held.device, let me = state.members[account.bytes], me.epoch <= state.epoch,
-      let first = (me.epoch...state.epoch).first(where: { held.keys[project][$0] == nil })
-    else { return }
+    var usable = held.keys[project]
+    guard let device = held.device, let me = state.members[account.bytes], me.epoch <= state.epoch else {
+      return usable
+    }
+    // A cached project key must still match its verified rotation. Keep the original
+    // in the vault until we have opened a replacement, but never pass it on.
+    if project != nil {
+      for (epoch, key) in usable where epoch >= me.epoch && epoch <= state.epoch {
+        guard let check = record.keyChecks[epoch],
+          (try? TeamSuite.keyCheck(scope: state.scope, epoch: epoch, key: key.bytes)) == check
+        else {
+          usable[epoch] = nil
+          continue
+        }
+      }
+    }
+    guard let first = (me.epoch...state.epoch).first(where: { usable[$0] == nil }) else { return usable }
     var envelopes: [TeamWire.Envelope] = []
     var next: Int? = Int(first)
     do {
@@ -317,20 +334,23 @@ extension TeamSync {
         next = page.nextEpoch.flatMap { $0 > epoch ? $0 : nil }
       }
     } catch { look.missed(project, error) }
-    guard !isOver else { return }
+    guard !isOver else { return usable }
     let opened = record.openKeys(envelopes, for: device)
     var keys = held.keys
-    keys[project].merge(opened.keys) { kept, _ in kept }
+    keys[project].merge(opened.keys) { _, verified in verified }
     if keys != held.keys {
       do { try vault.write(keys, as: .keys, of: held.place) } catch {
         Logger.teams.error("Could not keep a team's keys: \(error.localizedDescription)")
-        return look.missed(project)
+        look.missed(project)
+        return usable
       }
       held.keys = keys
     }
-    if held.keys[project][state.epoch] == nil, opened.damaged.contains(state.epoch) {
+    usable.merge(opened.keys) { _, verified in verified }
+    if usable[state.epoch] == nil, opened.damaged.contains(state.epoch) {
       pause(held, project, .failed(.invalidEnvelope), look)
     }
+    return usable
   }
 
   /// Brings the record of a project up to date. Nil when that is not possible now.
@@ -392,10 +412,10 @@ extension TeamSync {
     }
     held.saved[id].isLeft = false
 
-    await readKeys(held, record, look, project: id)
+    let projectKeys = await readKeys(held, record, look, project: id)
     let area = Area(
       held: held, look: look, project: id, record: record,
-      reader: TeamReader(record: record, team: team, keys: held.keys[id]), effective: effective)
+      reader: TeamReader(record: record, team: team, keys: projectKeys), effective: effective)
     describe(area, team)
     await keep(\.about, .project, id: bytes, area) { try $0.last.map { try TeamText.Project($0.payload) } }
     let repository = record.state.publications.keys.first { $0.type == TeamObjectKind.repository.rawValue }?.id
@@ -576,14 +596,24 @@ extension TeamSync {
         let state = area.record.state
         // Whoever is not in a project gets a key of their own once they are.
         if let first = state.firstKey(for: device, team: team.state) {
-          // It can start with the newest key only, so that one goes first.
-          guard area.reader.keys[state.epoch] != nil,
-            let keys = try? area.record.seal(area.reader.keys, to: device.keys, from: first)
-          else { continue }
+          guard first <= state.epoch else { continue }
+          let scope = area.project ?? ""
+          var delivered = held.saved.owed[id]?.delivered ?? [:]
+          let needed = IndexSet(integersIn: Int(first)...Int(state.epoch))
+          let remaining = needed.subtracting(delivered[scope] ?? [])
+          let epochs = remaining.reversed().map { UInt64($0) }
+          guard let keys = try? area.record.seal(area.reader.keys, to: device.keys, epochs: epochs) else { continue }
           do throws(TeamServerError) {
             for batch in keys.batches(of: TeamServer.mostKeys) {
               try await look.api.handOver(batch, from: own.id, in: area.team, project: area.project)
+              guard !isOver else { return }
+              for key in batch { delivered[scope, default: []].insert(Int(key.epoch)) }
+              held.saved.owed[id]?.delivered = delivered
+              guard saveDelivery(held, look) else { return }
             }
+            guard remaining.count == keys.count else { continue }
+            delivered[scope] = nil
+            held.saved.owed[id]?.delivered = delivered.isEmpty ? nil : delivered
           } catch {
             look.retryBackfill = true
             Logger.teams.error("Could not hand keys over: \(String(describing: error), privacy: .public)")

@@ -89,9 +89,26 @@ extension TeamSync.Look {
 }
 
 extension TeamSync {
+  /// A receipt is a checkpoint. Stop sending on a write failure and let the next save
+  /// retry the in-memory progress before another batch goes out.
+  func saveDelivery(_ held: Held, _ look: Look) -> Bool {
+    guard !isOver, !look.receiptWriteFailed else { return false }
+    do {
+      try persist(held)
+      return true
+    } catch {
+      look.retryBackfill = true
+      look.receiptWriteFailed = true
+      return false
+    }
+  }
+
   /// One bounded batch per project per pass. Failed writes are retried by a fresh read, never by
   /// resending a sealed request after a wait.
-  func backfill(_ held: Held, _ look: Look, team: TeamRecord, project: TeamRecord, id: String) async {
+  func backfill(
+    _ held: Held, _ look: Look, team: TeamRecord, project: TeamRecord, id: String, keys: [UInt64: TeamSecret]
+  ) async {
+    guard !look.receiptWriteFailed else { return }
     guard look.listed != nil, !look.isRestoring, !look.isBehind, !look.gaps.contains(nil),
       !look.gaps.contains(id), !held.isPaused(id),
       let own = held.device, let sender = team.state.devices[own.id], !sender.revoked, sender.kind <= 2,
@@ -111,7 +128,7 @@ extension TeamSync {
     }
     do {
       let batch = try progress.batch(
-        team: team, project: project, sender: sender, keys: held.keys[id], look: look)
+        team: team, project: project, sender: sender, keys: keys, look: look)
       guard !batch.isEmpty else { return }
       let name = held.saved.detail.id
       // Reading all content can take a while. Check the exact verified heads and pending removals
@@ -125,7 +142,10 @@ extension TeamSync {
         return
       }
       try await look.api.handOver(batch, from: own.id, in: name, project: id)
+      guard !isOver else { return }
       progress.delivered(batch)
+      held.saved[id].backfill = progress
+      guard saveDelivery(held, look) else { return }
       if !progress.isEmpty && batch.count == TeamServer.mostKeys { look.retryBackfill = true }
     } catch {
       // A network failure or a rekey is not evidence against either record.

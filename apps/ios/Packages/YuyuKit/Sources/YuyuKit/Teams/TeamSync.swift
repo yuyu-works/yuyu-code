@@ -147,6 +147,7 @@ public actor TeamSync {
     var isBehind = false
     /// A delivery can need another full pass even when all the reads succeeded.
     var retryBackfill = false
+    var receiptWriteFailed = false
     /// The display may fill gaps using the cache. Only a current list can confirm an active account.
     var members: [TeamWire.Member]?
     var devices: [TeamWire.Device]?
@@ -1082,6 +1083,8 @@ struct SavedTeam: Codable, Equatable, Sendable {
     var until: Date
     /// Where it has all of them: the projects, and the team under an empty name.
     var done: Set<String> = []
+    /// A partially supplied scope may have more epochs than fit in one upload.
+    var delivered: [String: IndexSet]?
   }
 
   var detail: TeamDetail
