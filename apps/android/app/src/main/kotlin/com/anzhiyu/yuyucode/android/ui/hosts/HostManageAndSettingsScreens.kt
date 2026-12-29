@@ -9287,6 +9287,7 @@ private fun HostSettingsHostContent(
             when (val ev = HostAdminEvent.fromJson(obj)) {
                 is HostAdminEvent.SettingsChanged -> {
                     settingsState = settingsState.onServerSnapshot(ev.settings)
+                    pinnedLightModel = pinnedLightModel.onSettingsChanged(ev.settings.general.lightModel, savingPinnedModel)
                 }
                 is HostAdminEvent.DiagnosticsChanged -> {
                     diagnostics = ev.status
@@ -9620,7 +9621,7 @@ private fun HostSettingsHostContent(
                                     YuyuButton(
                                         text = YuyuStrings.t("Save"),
                                         compact = true,
-                                        enabled = isOnline && !savingPinnedModel && pinnedLightModel.agentId.isNotBlank() && effectiveModelToSave.isNotEmpty(),
+                                        enabled = isOnline && !savingPinnedModel && pinnedLightModel.canSave,
                                         onClick = {
                                             val pinned = HostSettings.LightModel.Pinned(pinnedLightModel.agentId, effectiveModelToSave)
                                             savePatch(

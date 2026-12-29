@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.hosts
 
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.model.AgentProviderRouting
+import com.anzhiyu.yuyucode.kit.model.HostSettings
 import com.anzhiyu.yuyucode.kit.model.UsageLogStatus
 import com.anzhiyu.yuyucode.kit.model.UsageStatus
 
@@ -184,6 +185,21 @@ internal data class PinnedLightModelDraft(
     /** Effective model ID to save: typed draft wins, falling back to saved model only for the same agent. */
     val effectiveModelToSave: String
         get() = modelDraft.trim().ifEmpty { savedModelForSelectedAgent }
+
+    val canSave: Boolean
+        get() = agentId.isNotBlank() && effectiveModelToSave.isNotEmpty() &&
+            effectiveModelToSave != savedModelForSelectedAgent
+
+    fun onSettingsChanged(lightModel: HostSettings.LightModel?, saving: Boolean = false): PinnedLightModelDraft {
+        if (lightModel !is HostSettings.LightModel.Pinned) return this
+        // A save can be broadcast before its reply, after the user has resumed editing.
+        val untouched = agentId == savedAgentId && modelDraft == draftForSavedModel(savedModel)
+        return if (untouched && !saving) {
+            withSaved(lightModel.agentId, lightModel.model)
+        } else {
+            committed(lightModel.agentId, lightModel.model)
+        }
+    }
 
     fun withSaved(agentId: String, model: String): PinnedLightModelDraft = PinnedLightModelDraft(
         agentId = agentId,
