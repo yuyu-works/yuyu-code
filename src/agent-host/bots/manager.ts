@@ -14082,9 +14082,9 @@ export class BotManager {
     this.scheduleDrainForBots(this.bots.keys())
   }
 
-  hasRoutineSlot(botId: string): boolean {
+  hasRoutineSlot(botId: string, starting?: ReadonlySet<string>): boolean {
     const bot = this.bots.get(botId)
-    return !!bot && this.slots.available(bot)
+    return !!bot && this.slots.available(bot, undefined, starting)
   }
 
   private limited(bot: Bot): boolean {

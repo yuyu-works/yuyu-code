@@ -41,13 +41,13 @@ export class WorkSlots {
     return bot.limits.maxConcurrent !== null || this.host.globalLimit() !== null
   }
 
-  available(bot: Bot, excludeIds?: ReadonlySet<string>): boolean {
+  available(bot: Bot, excludeIds?: ReadonlySet<string>, starting?: ReadonlySet<string>): boolean {
     if (this.host.runsHeld()) return false
     const botLimit = bot.limits.maxConcurrent
     const globalLimit = this.host.globalLimit()
     if (botLimit === null && globalLimit === null) return true
-    let botRunning = 0
-    let globalRunning = 0
+    let botRunning = starting?.has(bot.id) ? 1 : 0
+    let globalRunning = starting?.size ?? 0
     for (const r of this.host.requests.values()) {
       if (excludeIds?.has(r.id) || r.archivedAt !== null || r.supersededBy) continue
       if (this.holds(r)) {
