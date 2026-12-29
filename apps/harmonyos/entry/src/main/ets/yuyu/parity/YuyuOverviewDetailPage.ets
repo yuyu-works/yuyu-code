@@ -11,11 +11,12 @@ import { securityLock } from '../../state/SecurityLockStore';
 import { BarSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import { formatRoutineSchedule } from '../../theme/RoutineStrings';
+import { stringsFor } from '../../theme/Strings';
 import type { AppLanguage } from '../../theme/Strings';
 import { scaledFont } from '../../theme/Typography';
 import { formatRelativeTimestamp } from '../../theme/WorkflowStrings';
 import {
-  claimOverviewAction, overviewNote, overviewPinTarget, OverviewSelection, releaseOverviewAction,
+  claimOverviewAction, overviewNote, overviewPinTarget, overviewRetryId, OverviewSelection, releaseOverviewAction,
 } from './YuyuOverviewActions';
 import type { OverviewAction } from './YuyuOverviewActions';
 import { YuyuOverviewFlowViews } from './YuyuOverviewFlowViews';
@@ -197,15 +198,20 @@ export struct YuyuOverviewDetailPage {
     return note.isSending() || !!note.unanswered();
   }
 
-  private async send(): Promise<void> {
-    if (!this.available() || !this.canWrite() || this.pending() || !this.draft().trim()) return;
+  private retryId(): string {
+    return overviewRetryId(overviewNote(this.store, this.item), this.item);
+  }
+
+  private async send(retryId: string = ''): Promise<void> {
+    if (!this.available() || !this.canWrite() || !this.draft().trim()) return;
+    if (retryId ? this.retryId() !== retryId : this.pending()) return;
     const item = this.item;
     if (!claimOverviewAction(item.id)) return;
     const target = new OverviewSelection(this.store, item);
     const key = this.lastDetail;
     let sent = false;
     try {
-      sent = await target.sendNote();
+      sent = await target.sendNote(retryId);
     } catch {
       sent = false;
     } finally {
@@ -424,6 +430,11 @@ export struct YuyuOverviewDetailPage {
         .maxLines(5).enabled(!this.pending()).onChange((text: string) => this.edit(text));
       if (this.pending()) {
         this.Label(() => this.w().pendingReply);
+        if (this.retryId()) {
+          ForEach([this.retryId()], (id: string) => {
+            this.ButtonLabel(() => stringsFor(this.language).retry, () => { void this.send(id); });
+          }, (id: string): string => id);
+        }
       } else if (this.draft().trim()) {
         this.ButtonLabel(() => this.w().send, () => { void this.send(); });
       }

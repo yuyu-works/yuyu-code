@@ -3,6 +3,7 @@ import type { OverviewBatchFailure, OverviewBatchSummary, PinScope, ResumeSessio
 import type { PinTarget } from '../../components/PinPlaceSheet';
 import type { AppStore } from '../../state/AppStore';
 import { HostCallError } from '../../state/HostSessions';
+import { sentMessage } from '../../state/PendingSend';
 import { workflowNoteId } from '../../state/WorkflowNote';
 import type { WorkflowNote } from '../../state/WorkflowNote';
 import type { AppLanguage } from '../../theme/Strings';
@@ -34,6 +35,13 @@ function noteKey(item: OverviewWorkItem): string {
 
 export function overviewNote(store: AppStore, item: OverviewWorkItem): WorkflowNote {
   return store.workflowNote(item.hostId, noteKey(item));
+}
+
+export function overviewRetryId(note: WorkflowNote, item: OverviewWorkItem): string {
+  const send = note.unanswered();
+  if (!send || note.isSending() || send.message !== sentMessage(note.text())) return '';
+  const scope = item.task ? workflowNoteSession(item.task) ?? item.task.id : rawSessionIdOf(item.session?.id ?? '');
+  return scope && send.scope === scope && send.options === '' ? send.requestId : '';
 }
 
 export function overviewPinTarget(item: OverviewWorkItem): PinTarget {
@@ -174,11 +182,12 @@ export class OverviewSelection {
     return false;
   }
 
-  async sendNote(): Promise<boolean> {
+  async sendNote(retryId: string = ''): Promise<boolean> {
     const item = this.item;
     const store = this.store;
     const note = overviewNote(store, item);
-    if (!this.current() || note.isSending() || note.unanswered()) return false;
+    if (!this.current() || note.isSending()) return false;
+    if (retryId ? overviewRetryId(note, item) !== retryId : !!note.unanswered()) return false;
     if (item.task) {
       return !!await store.sendWorkflowNote(item.hostId, item.task.id, workflowNoteSession(item.task) ?? '');
     }

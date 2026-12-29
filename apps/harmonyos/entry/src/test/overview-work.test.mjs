@@ -4,13 +4,15 @@ import assert from 'node:assert/strict';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as words from '../main/ets/yuyu/parity/YuyuOverviewText.ts';
+import { WorkflowNote, workflowNoteId } from '../main/ets/state/WorkflowNote.ts';
+import { sentMessage } from '../main/ets/state/PendingSend.ts';
 
 function fixture() {
   const actions = [];
   const toasts = [];
   const opened = [];
   const scope = {
-    ...kit, ...words,
+    ...kit, ...words, workflowNoteId, sentMessage,
     buildUnifiedReviewItems: store => store.needs.map(needItem => ({ needItem })),
     teamOverviewRows: () => [],
     securityLock: { isLocked: false, lockCount: 0, snapshot: () => ({ locked: false }) },
@@ -21,7 +23,7 @@ function fixture() {
     Scroller: class { scrollTo() {} },
     LengthMetrics: { vp: n => n },
     scaledFont: n => n,
-    stringsFor: () => ({ homeDoubleTapExpand: 'Expand', homeDoubleTapCollapse: 'Collapse' }),
+    stringsFor: () => ({ homeDoubleTapExpand: 'Expand', homeDoubleTapCollapse: 'Collapse', retry: 'Retry' }),
     formatRelativeTimestamp: () => 'now',
     showAppAlert: (ctx, buttons) => { actions.push(buttons.secondaryButton.action); },
   };
@@ -357,6 +359,33 @@ test('a pending reply is confirmed by its existing receipt without editing or re
   page.sync();
   assert.equal(checks, 1);
   assert.deepEqual(writes, []);
+});
+
+test('a timed-out overview reply can retry the original text and receipt on its own session only', async () => {
+  const { store, view, inspect } = fixture();
+  const pending = { scope: 'interrupted', message: sentMessage('Keep going'), options: '', requestId: 'original', unsure: true };
+  const draft = { text: 'Keep going', pending };
+  const note = new WorkflowNote('draft', {
+    load: () => draft, change: (_, patch) => Object.assign(draft, patch), save: async () => {},
+  }, async () => { throw Object.assign(new Error('unsupported'), { code: 'unknown_method' }); },
+  () => assert.fail('the retry must reuse the receipt'), () => { store.workflowNoteRevision++; });
+  store.workflowNote = () => note;
+  store.prepareDraftSend = () => true;
+  const writes = [];
+  store.requestHost = async (host, method, params) => { writes.push([host, method, params]); };
+  store.sessions = [session('a', 'interrupted'), session('b', 'other')];
+  const [original, other] = ['a', 'b'].map(host => inspect(view().active.find(row => row.hostId === host)));
+  assert.equal(button(other, 'Retry'), undefined);
+  const retry = button(original, 'Retry');
+  assert.ok(retry);
+  retry.press();
+  retry.press();
+  await tick();
+  assert.deepEqual(writes, [['a', 'sessions.queue', {
+    sessionId: 'interrupted', requestId: 'original', content: [{ type: 'text', text: 'Keep going' }],
+  }]]);
+  assert.equal(draft.text, '');
+  assert.equal(note.unanswered(), undefined);
 });
 
 test('a replacement Bot on the same home computer cannot inherit an archive receipt or a stale deep link', async () => {
