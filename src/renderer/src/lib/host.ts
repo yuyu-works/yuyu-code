@@ -1937,7 +1937,7 @@ function qualify(
   if (
     typeof record.id === 'string' &&
     typeof record.agentId === 'string' &&
-    typeof record.sessionId !== 'string'
+    !('sessionId' in record)
   ) {
     qualifySession(hostId, record)
   } else {

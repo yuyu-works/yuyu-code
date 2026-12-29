@@ -17,7 +17,11 @@ export function firstLine(text: string | null | undefined): string | null {
 /** How a step stands to someone reading, which an ended or unseen workflow changes. */
 export type StepLook = 'done' | 'now' | 'wait' | 'stuck' | 'unseen' | 'cut' | 'ahead'
 
-export function stepLook(task: TaskSummary, step: TaskStepSummary, away: boolean): StepLook {
+export function stepLook(
+  task: TaskSummary,
+  step: Pick<TaskStepSummary, 'state' | 'startedAt'>,
+  away: boolean,
+): StepLook {
   if (step.state === 'done') return 'done'
   if (task.status !== 'running') return task.status !== 'done' && wasCut(step) ? 'cut' : 'ahead'
   if (step.state === 'waiting' || step.state === 'not_reached') return 'ahead'
