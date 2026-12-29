@@ -435,4 +435,14 @@ import Testing
     #expect(page.contains("VoiceInputController(requiresDraft: true)"))
     #expect(page.contains("prefilled: keeping == .notYet"))
   }
+
+  @Test func anErrorCallbackConsumesPausedSpeechBeforeCancellingRecognition() throws {
+    let failure = try controller(from: "private func fail(_ issue:", to: "private func autoFinish(")
+    let rescue = try #require(failure.range(of: "pausedTranscript.take()"))
+    let cancellation = try #require(failure.range(of: "cancel()"))
+    #expect(rescue.lowerBound < cancellation.lowerBound)
+    #expect(failure[rescue.upperBound..<cancellation.lowerBound].contains("interrupt()"))
+    let cancel = try controller(from: "func cancel()", to: "private func stopCapture(")
+    #expect(cancel.contains("pausedTranscript.cancel()"))
+  }
 }

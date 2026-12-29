@@ -70,7 +70,10 @@ enum VoiceActiveBackend: Equatable {
 final class VoiceInputController {
   private(set) var phase: VoiceInputPhase = .idle
   private(set) var backend: VoiceActiveBackend = .onDeviceSystem
-  private(set) var transcript = ""
+  @ObservationIgnored private var pausedTranscript = PausedVoiceTranscript()
+  private(set) var transcript = "" {
+    didSet { pausedTranscript.observe(transcript) }
+  }
   private(set) var elapsedSeconds = 0
   private(set) var levels: [CGFloat] = Array(repeating: 0.12, count: VoiceInputController.barCount)
   private(set) var statusNote: LocalizedStringResource?
@@ -199,12 +202,12 @@ final class VoiceInputController {
       return ""
     }
     let id = generation
+    if keepingPartial { pausedTranscript.begin(transcript) }
     phase = .finalizing
     stopCapture()
     timer = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(12)) } catch { return }
       guard let self, self.generation == id, self.phase == .finalizing else { return }
-      if keepingPartial, !self.transcript.isEmpty { return self.interrupt() }
       self.failRecognition(URLError(.timedOut))
     }
     do {
@@ -225,13 +228,12 @@ final class VoiceInputController {
       self.finishRecognition = nil
       cancelRecognition = nil
       let final = result.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !keepingPartial || !final.isEmpty { transcript = final }
+      let preview = pausedTranscript.take()
+      transcript = final.isEmpty ? (preview ?? "") : final
       phase = .idle
       return transcript
     } catch {
-      if generation == id {
-        if keepingPartial, !transcript.isEmpty { interrupt() } else { failRecognition(error) }
-      }
+      if generation == id { failRecognition(error) }
       return ""
     }
   }
@@ -251,7 +253,7 @@ final class VoiceInputController {
   }
 
   func interrupt(switching: Bool = false, discarding: Bool = false) {
-    let words = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    let words = pausedTranscript.take() ?? transcript.trimmingCharacters(in: .whitespacesAndNewlines)
     let destination = draft
     let interrupted = phase.isActive && !words.isEmpty
     cancel()
@@ -288,6 +290,7 @@ final class VoiceInputController {
 
   func cancel() {
     generation += 1
+    pausedTranscript.cancel()
     stopObservingAccount()
     stopCapture()
     cancelRecognition?()
@@ -326,6 +329,11 @@ final class VoiceInputController {
   }
 
   private func fail(_ issue: VoiceInputIssue) {
+    // System, analyzer and streaming failures may all beat the pending finish callback.
+    if let partial = pausedTranscript.take() {
+      transcript = partial
+      return interrupt()
+    }
     cancel()
     phase = .error(issue)
   }

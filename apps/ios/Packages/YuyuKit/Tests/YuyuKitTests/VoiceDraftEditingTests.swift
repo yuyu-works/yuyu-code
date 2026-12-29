@@ -86,4 +86,34 @@ import Testing
     #expect(store.voiceDraft(.newSession, owner: owner, text: "Try", caret: 3, prefilled: true) == nil)
     #expect(store.newSessionDraft()?.draft == saved)
   }
+
+  @Test func recognitionFailureBeforeTheFinalReplyKeepsTheLastPreviewOnce() async throws {
+    let account = await AccountSetup().signedIn()
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
+    let draft = try #require(store.voiceDraft(.newSession, owner: account.pairingAccount, text: "", caret: 0))
+    var pause = PausedVoiceTranscript()
+    pause.begin("first")
+    pause.observe("first words")
+    pause.observe("")
+    // The error callback runs before the recognizer releases its suspended finish call.
+    let failed = pause.take()
+    let words = try #require(failed)
+    let receipt = try #require(draft.keep(words))
+    let late = pause.take()
+    #expect(late == nil)
+    #expect(await receipt.value)
+    let cold = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
+    #expect(cold.newSessionDraft()?.draft.text == "first words")
+  }
+
+  @Test func explicitCancellationDiscardsThePreviewBeforeALateError() {
+    var pause = PausedVoiceTranscript()
+    pause.begin("private")
+    pause.cancel()
+    pause.observe("late")
+    let failed = pause.take()
+    #expect(failed == nil)
+  }
 }

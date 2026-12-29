@@ -377,3 +377,30 @@ public enum VoiceTranscriptInsertion {
     ch.isASCII && (ch.isLetter || ch.isNumber || ch == "(" || ch == "[" || ch == "\"")
   }
 }
+
+/// A recognizer may report a failure before its final result resumes. During an involuntary
+/// pause the first completion owns the last nonempty preview. Explicit cancellation discards it.
+public struct PausedVoiceTranscript: Sendable {
+  private var preview: String?
+
+  public init() {}
+
+  public mutating func begin(_ transcript: String) {
+    preview = transcript
+  }
+
+  public mutating func observe(_ text: String) {
+    guard preview != nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+    preview = text
+  }
+
+  public mutating func take() -> String? {
+    defer { preview = nil }
+    guard let text = preview?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+    return text
+  }
+
+  public mutating func cancel() {
+    preview = nil
+  }
+}
