@@ -1022,6 +1022,7 @@ function startConnection(
   commitSnapshot(
     entry,
     {
+      hostName: entry.hostName,
       lastFrameDataUrl,
       ...previous,
       phase: options?.automatic ? 'reconnecting' : 'connecting',
@@ -1501,7 +1502,10 @@ export function connectRemoteDesktopSession(
   hostName: string,
   options?: { intent?: 'page' | 'window'; bypassP2pBackoff?: boolean },
 ): void {
-  const entry = getOrCreateEntry(hostId, hostName)
+  const existing = managed.get(remoteDesktopSessionKey(hostId))
+  const retry = existing && !isRemoteDesktopSessionAlive(existing.snapshot.phase)
+  const entry = retry ? existing : getOrCreateEntry(hostId, hostName)
+  if (retry && hostName) entry.hostName = hostName
   entry.pendingIntent = !entry.snapshot.attached
   if (isRemoteDesktopSessionAlive(entry.snapshot.phase)) return
   startConnection(entry, { bypassP2pBackoff: options?.bypassP2pBackoff })

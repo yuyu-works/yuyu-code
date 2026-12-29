@@ -5831,4 +5831,48 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     expect(remoteDesktopRouteCopyKey('ssh', false)).toBe('viewer.route.ssh')
     expect(remoteDesktopRouteCopyKey('local', false)).toBe('viewer.route.local')
   })
+
+  it.each(['closed', 'error'] as const)(
+    'opens the page and window once each after renaming a host in the %s state',
+    async (phase) => {
+      const w = await windowHandover()
+      try {
+        for (const intent of ['page', 'window'] as const) {
+          const id = `host-renamed-${intent}`
+          connectRemoteDesktopSession(id, 'Old name', { intent })
+          if (phase === 'closed') disconnectRemoteDesktopSession(id, 'user')
+          else {
+            w.lanes.at(-1)!.emit({
+              type: 'error',
+              error: { code: 'restricted', message: 'P2P failed', officialRelayRestricted: true },
+            })
+          }
+          expect(useRemoteDesktopSessionsStore.getState().byKey[id]?.phase).toBe(phase)
+          if (intent === 'window') {
+            w.screens.openScreenInOwnWindow(id, 'New name')
+            w.live()
+            expect(w.open).toHaveBeenCalledTimes(1)
+            expect(w.open.mock.calls[0]![0]).toMatchObject({ hostId: id, hostName: 'New name' })
+          } else {
+            // The page stops watching on the first live, closed or error snapshot.
+            const pages: string[] = []
+            const stop = useRemoteDesktopSessionsStore.subscribe(({ byKey }) => {
+              const session = byKey[id]!
+              if (session.phase === 'live') pages.push(session.hostName)
+              if (['live', 'closed', 'error'].includes(session.phase)) stop()
+            })
+            try {
+              connectRemoteDesktopSession(id, 'New name', { intent })
+              w.live()
+              expect(pages).toEqual(['New name'])
+            } finally {
+              stop()
+            }
+          }
+        }
+      } finally {
+        w.restore()
+      }
+    },
+  )
 })
