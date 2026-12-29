@@ -224,7 +224,8 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     if (tags?.length === 0 && packedAt <= moves[0].at) known.push('--tags')
     if (ownGitDirs.some((dir) => isInside(gitDir, dir, platform))) {
       const { to } = moves.at(-1)!
-      const url = (await askGitDir(gitDir, 'ls-remote', '--get-url', 'origin')).trim()
+      const url = (await askGitDir(gitDir, 'remote', 'get-url', 'origin').catch(() => '')).trim()
+      if (!url) return known
       // As git writes it down: without a user, a password, and slashes or `.git` at the end.
       const from = url.replace(/^([^:/]+:\/\/)?[^@/]*@/, '$1').replace(/(?:\.git)?\/*$/, '')
       const fetched = await readFile(p.join(gitDir, 'FETCH_HEAD'), 'utf8').catch(() => '')

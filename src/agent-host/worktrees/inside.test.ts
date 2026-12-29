@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Platform } from '@shared/platform'
-import { createExec } from '../git/exec'
+import { classifyExecPool, createExec } from '../git/exec'
 import type { Exec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
 import { worktreeUnsettled, type WorktreeGit, type WorktreeUnsettled } from './api'
@@ -580,6 +580,31 @@ const ELSEWHERE_TOO: [string, Put][] = [
     },
   ],
 ]
+
+it('checks a pinned submodule URL in the local Git pool', async () => {
+  const base = createExec(() => ENV).exec
+  const pools: string[] = []
+  const exec: Exec = (file, args, options) => {
+    if (args.includes('ls-remote') || args.includes('get-url')) {
+      pools.push(classifyExecPool(file, args))
+    }
+    return base(file, args, options)
+  }
+  const manager = createWorktreeGit({ exec, platform: PLATFORM, homeDir: dir })
+  const work = await makeWork(['app'], manager)
+  git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+  goOffBranch(path.join(work.at, 'part'), work.origin)
+  await cleanUpHidden(work)
+  expect(new Set(pools)).toEqual(new Set(['local']))
+})
+
+it('checks a submodule without origin against its remote branches', async () => {
+  const work = await makeWork(['app'])
+  git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+  git(path.join(work.at, 'part'), 'remote', 'rename', 'origin', 'upstream')
+  await cleanUpHidden(work)
+  expect(await isThere(work.at)).toBe(false)
+})
 
 describe('a missing worktree with a submodule', () => {
   async function missing(names: readonly string[] = ['app'], pushed = false) {
