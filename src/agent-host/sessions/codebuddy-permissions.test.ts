@@ -27,7 +27,7 @@ import { SessionManager } from '../sessions'
 import { parseWorkflow } from '../workflow/format'
 import { buildRemoteCreateParams } from '../workflow/remote'
 import type { SessionEvents } from './deps'
-import { lowerStepMode } from './lower-step-mode'
+import { lowerRemoteStepMode, lowerStepMode } from './lower-step-mode'
 import { projectHooksFile, projectMcpFile, returnedFile, sessionsFile } from '../storage'
 
 const FULL_CODEBUDDY_MODES = [
@@ -299,6 +299,32 @@ describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
       expect(await currentMode(sessions, step.id)).toBe(expected)
     },
   )
+
+  it('only lowers the originating remote step and confirms its saved mode', async () => {
+    const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
+    const { id } = await sessions.create({
+      projectPath: repo,
+      agentId: 'codebuddy',
+      options: { mode: 'bypassPermissions' },
+      permissionMode: 'full-access',
+      remoteStartedBy: { hostId: 'there', hostName: 'There', sessionId: 'origin' },
+      prompt: [{ type: 'text', text: 'Check' }],
+    })
+    const change = {
+      sessionId: id,
+      starterId: 'origin',
+      agentId: 'codebuddy',
+      level: 'ask',
+    } as const
+    expect(await currentMode(sessions, id)).toBe('bypassPermissions')
+    await lowerRemoteStepMode(sessions, { ...change, starterId: 'other' })
+    expect(await currentMode(sessions, id)).toBe('bypassPermissions')
+    expect(await lowerRemoteStepMode(sessions, change)).toEqual({ mode: 'default' })
+    expect(await currentMode(sessions, id)).toBe('default')
+    expect(sessions.toolRecord(id)?.permissionPolicy?.level).toBe('ask')
+    await lowerRemoteStepMode(sessions, { ...change, level: 'accept-edits' })
+    expect(await currentMode(sessions, id)).toBe('default')
+  })
 
   it('starts a remote step with the saved asking mode on a legacy CodeBuddy', async () => {
     const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
