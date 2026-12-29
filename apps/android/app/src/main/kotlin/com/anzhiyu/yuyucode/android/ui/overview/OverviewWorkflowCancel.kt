@@ -2,39 +2,32 @@ package com.anzhiyu.yuyucode.android.ui.overview
 
 import kotlinx.coroutines.CancellationException
 
-/** Action rendered at the trailing edge of a Panorama Live Work row. */
-internal enum class PanoramaLiveJobRowAction {
+/** Action rendered at the trailing edge of an Overview Live Work row. */
+internal enum class OverviewLiveJobRowAction {
     Resume,
     CancelWorkflow,
     Stop,
     None,
 }
 
-/** Resolves the trailing action for a Panorama Live Work row. */
-internal fun resolvePanoramaLiveJobRowAction(
+/** Resolves the trailing action for an Overview Live Work row. */
+internal fun resolveOverviewLiveJobRowAction(
     kind: OverviewLiveJobKind,
     canResume: Boolean,
     canStop: Boolean,
-): PanoramaLiveJobRowAction = when {
-    canResume -> PanoramaLiveJobRowAction.Resume
-    canStop && kind == OverviewLiveJobKind.Workflow -> PanoramaLiveJobRowAction.CancelWorkflow
-    canStop -> PanoramaLiveJobRowAction.Stop
-    else -> PanoramaLiveJobRowAction.None
+): OverviewLiveJobRowAction = when {
+    canResume -> OverviewLiveJobRowAction.Resume
+    canStop && kind == OverviewLiveJobKind.Workflow -> OverviewLiveJobRowAction.CancelWorkflow
+    canStop -> OverviewLiveJobRowAction.Stop
+    else -> OverviewLiveJobRowAction.None
 }
 
-internal fun resolvePanoramaLiveJobRowAction(job: OverviewLiveJob): PanoramaLiveJobRowAction =
-    resolvePanoramaLiveJobRowAction(
-        kind = job.kind,
-        canResume = job.canResume,
-        canStop = job.canStop,
-    )
-
 /**
- * Pure snapshot of a Panorama live job row used by [PanoramaWorkflowCancelState] and
- * [PanoramaWorkflowCancelCoordinator] so confirmation and reconciliation logic is unit-testable
+ * Pure snapshot of an Overview live job row used by [OverviewWorkflowCancelState] and
+ * [OverviewWorkflowCancelCoordinator] so confirmation and reconciliation logic is unit-testable
  * without Android UI dependencies.
  */
-internal data class PanoramaWorkflowCancelCandidate(
+internal data class OverviewWorkflowCancelCandidate(
     val jobId: String,
     val hostId: String,
     val taskId: String,
@@ -44,16 +37,15 @@ internal data class PanoramaWorkflowCancelCandidate(
     val canStop: Boolean,
     val hasBranch: Boolean = false,
 ) {
-    /** True only for a running workflow task that can currently be cancelled from Panorama. */
+    /** True only for a running workflow task that can currently be cancelled from Overview. */
     val isCancellableWorkflow: Boolean
-        get() = kind == OverviewLiveJobKind.Workflow &&
-            state == OverviewLiveJobState.Running &&
-            canStop &&
-            taskId.isNotBlank()
+        get() = state == OverviewLiveJobState.Running && taskId.isNotBlank() &&
+            resolveOverviewLiveJobRowAction(kind, canResume = false, canStop = canStop) ==
+            OverviewLiveJobRowAction.CancelWorkflow
 }
 
-internal fun OverviewLiveJob.toWorkflowCancelCandidate(): PanoramaWorkflowCancelCandidate =
-    PanoramaWorkflowCancelCandidate(
+internal fun OverviewLiveJob.toWorkflowCancelCandidate(): OverviewWorkflowCancelCandidate =
+    OverviewWorkflowCancelCandidate(
         jobId = id,
         hostId = host.id,
         taskId = taskId ?: targetId,
@@ -72,27 +64,27 @@ internal data class PendingWorkflowCancel(
     val title: String,
     val hasBranch: Boolean = false,
 ) {
-    fun matches(candidate: PanoramaWorkflowCancelCandidate): Boolean =
+    fun matches(candidate: OverviewWorkflowCancelCandidate): Boolean =
         candidate.jobId == jobId &&
             candidate.hostId == hostId &&
             candidate.taskId == taskId
 }
 
-internal sealed interface PanoramaWorkflowCancelConfirmResult {
+internal sealed interface OverviewWorkflowCancelConfirmResult {
     /** Confirmation is valid; caller must invoke `tasks.cancel` once for [target]. */
     data class Proceed(
         val target: PendingWorkflowCancel,
-        val nextState: PanoramaWorkflowCancelState,
-    ) : PanoramaWorkflowCancelConfirmResult
+        val nextState: OverviewWorkflowCancelState,
+    ) : OverviewWorkflowCancelConfirmResult
 
     /** Confirmation was ignored (no dialog open, another cancel in flight, or task already ended). */
     data class Ignored(
-        val nextState: PanoramaWorkflowCancelState,
-    ) : PanoramaWorkflowCancelConfirmResult
+        val nextState: OverviewWorkflowCancelState,
+    ) : OverviewWorkflowCancelConfirmResult
 }
 
 /**
- * Immutable state machine governing Panorama's destructive workflow cancellation confirmation flow.
+ * Immutable state machine governing Overview's destructive workflow cancellation confirmation flow.
  *
  * Guarantees:
  * - Tapping Cancel opens confirmation without invoking `tasks.cancel`.
@@ -102,12 +94,12 @@ internal sealed interface PanoramaWorkflowCancelConfirmResult {
  * - Confirming atomically validates against the latest live jobs and locks [inFlightJobId] so
  *   `tasks.cancel` is invoked at most once for the exact matching `(hostId, taskId)`.
  */
-internal data class PanoramaWorkflowCancelState(
+internal data class OverviewWorkflowCancelState(
     val pending: PendingWorkflowCancel? = null,
     val inFlightJobId: String? = null,
 ) {
     /** Opens confirmation for a running workflow task without invoking `tasks.cancel`. */
-    fun requestCancel(candidate: PanoramaWorkflowCancelCandidate): PanoramaWorkflowCancelState {
+    fun requestCancel(candidate: OverviewWorkflowCancelCandidate): OverviewWorkflowCancelState {
         if (inFlightJobId != null || !candidate.isCancellableWorkflow) return this
         return copy(
             pending = PendingWorkflowCancel(
@@ -121,7 +113,7 @@ internal data class PanoramaWorkflowCancelState(
     }
 
     /** Dismisses any pending confirmation dialog while leaving the workflow running. */
-    fun dismiss(): PanoramaWorkflowCancelState =
+    fun dismiss(): OverviewWorkflowCancelState =
         if (pending == null) this else copy(pending = null)
 
     /**
@@ -130,7 +122,7 @@ internal data class PanoramaWorkflowCancelState(
      * workflow; refreshes [PendingWorkflowCancel.title] and [PendingWorkflowCancel.hasBranch]
      * if it is still running.
      */
-    fun reconcile(liveJobs: List<PanoramaWorkflowCancelCandidate>): PanoramaWorkflowCancelState {
+    fun reconcile(liveJobs: List<OverviewWorkflowCancelCandidate>): OverviewWorkflowCancelState {
         val current = pending ?: return this
         val matched = liveJobs.firstOrNull { current.matches(it) && it.isCancellableWorkflow }
             ?: return copy(pending = null)
@@ -145,14 +137,14 @@ internal data class PanoramaWorkflowCancelState(
      * Validates [pending] against the latest [liveJobs] snapshot, dismisses the confirmation dialog,
      * and marks [inFlightJobId] so the matching workflow task can be cancelled at most once.
      */
-    fun confirm(liveJobs: List<PanoramaWorkflowCancelCandidate>): PanoramaWorkflowCancelConfirmResult {
+    fun confirm(liveJobs: List<OverviewWorkflowCancelCandidate>): OverviewWorkflowCancelConfirmResult {
         if (inFlightJobId != null) {
-            return PanoramaWorkflowCancelConfirmResult.Ignored(copy(pending = null))
+            return OverviewWorkflowCancelConfirmResult.Ignored(copy(pending = null))
         }
         val reconciled = reconcile(liveJobs)
         val target = reconciled.pending
-            ?: return PanoramaWorkflowCancelConfirmResult.Ignored(reconciled)
-        return PanoramaWorkflowCancelConfirmResult.Proceed(
+            ?: return OverviewWorkflowCancelConfirmResult.Ignored(reconciled)
+        return OverviewWorkflowCancelConfirmResult.Proceed(
             target = target,
             nextState = reconciled.copy(
                 pending = null,
@@ -162,25 +154,25 @@ internal data class PanoramaWorkflowCancelState(
     }
 
     /** Releases [inFlightJobId] when the cancel RPC settles. */
-    fun finishInFlight(jobId: String): PanoramaWorkflowCancelState =
+    fun finishInFlight(jobId: String): OverviewWorkflowCancelState =
         if (inFlightJobId == jobId) copy(inFlightJobId = null) else this
 }
 
 /**
- * Coordinates Panorama workflow cancel confirmation state transitions with the asynchronous
+ * Coordinates Overview workflow cancel confirmation state transitions with the asynchronous
  * `tasks.cancel` RPC, preserving [CancellationException] and guaranteeing in-flight cleanup.
  */
-internal class PanoramaWorkflowCancelCoordinator(
+internal class OverviewWorkflowCancelCoordinator(
     private val cancelTask: suspend (hostId: String, taskId: String) -> Unit,
     private val onCancelled: (PendingWorkflowCancel) -> Unit = {},
     private val onError: (Throwable) -> Unit = {},
     private val isBusyExternally: () -> Boolean = { false },
-    private val onStateChanged: (PanoramaWorkflowCancelState) -> Unit = {},
+    private val onStateChanged: (OverviewWorkflowCancelState) -> Unit = {},
 ) {
-    var state: PanoramaWorkflowCancelState = PanoramaWorkflowCancelState()
+    var state: OverviewWorkflowCancelState = OverviewWorkflowCancelState()
         private set
 
-    private fun update(next: PanoramaWorkflowCancelState) {
+    private fun update(next: OverviewWorkflowCancelState) {
         if (next != state) {
             state = next
             onStateChanged(next)
@@ -188,7 +180,7 @@ internal class PanoramaWorkflowCancelCoordinator(
     }
 
     /** Opens confirmation for [candidate] without invoking [cancelTask]. */
-    fun requestCancel(candidate: PanoramaWorkflowCancelCandidate): Boolean {
+    fun requestCancel(candidate: OverviewWorkflowCancelCandidate): Boolean {
         if (isBusyExternally()) return false
         val next = state.requestCancel(candidate)
         update(next)
@@ -201,7 +193,7 @@ internal class PanoramaWorkflowCancelCoordinator(
     }
 
     /** Auto-clears or refreshes pending confirmation when [liveJobs] changes. */
-    fun reconcile(liveJobs: List<PanoramaWorkflowCancelCandidate>) {
+    fun reconcile(liveJobs: List<OverviewWorkflowCancelCandidate>) {
         update(state.reconcile(liveJobs))
     }
 
@@ -209,17 +201,17 @@ internal class PanoramaWorkflowCancelCoordinator(
      * Confirms cancellation against the latest [liveJobs] snapshot and invokes [cancelTask] at most
      * once for the matching `(hostId, taskId)`.
      */
-    suspend fun confirm(liveJobs: List<PanoramaWorkflowCancelCandidate>): Boolean {
+    suspend fun confirm(liveJobs: List<OverviewWorkflowCancelCandidate>): Boolean {
         if (isBusyExternally()) {
             update(state.reconcile(liveJobs))
             return false
         }
         return when (val result = state.confirm(liveJobs)) {
-            is PanoramaWorkflowCancelConfirmResult.Ignored -> {
+            is OverviewWorkflowCancelConfirmResult.Ignored -> {
                 update(result.nextState)
                 false
             }
-            is PanoramaWorkflowCancelConfirmResult.Proceed -> {
+            is OverviewWorkflowCancelConfirmResult.Proceed -> {
                 update(result.nextState)
                 val target = result.target
                 try {

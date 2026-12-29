@@ -225,14 +225,18 @@ suspend fun HostClient.retryEmptyReply(sessionId: String, entryId: String, reque
 }
 
 /** Resumes a session interrupted by a host restart, update, or crash (`sessions.resumeInterrupted`). */
-suspend fun HostClient.resumeInterrupted(sessionId: String): Boolean = try {
+suspend fun HostClient.resumeInterrupted(sessionId: String): Boolean =
+    resumeInterruptedIfSupported(sessionId) ?: false
+
+/** Only a missing method permits a legacy continuation. A negative reply must never trigger a second send. */
+suspend fun HostClient.resumeInterruptedIfSupported(sessionId: String): Boolean? = try {
     val result = channel.request(
         "sessions.resumeInterrupted",
         buildJsonObject { put("sessionId", sessionId) },
     ) as? JsonObject
     result?.bool("resumed") ?: true
 } catch (e: HostRpcException) {
-    if (e.isMethodUnavailable) false else throw e
+    if (e.isMethodUnavailable) null else throw e
 }
 
 /** Dismisses the interrupted-by-restart banner on a session (`sessions.dismissInterrupted`). */

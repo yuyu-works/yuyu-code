@@ -40,6 +40,7 @@ struct PlanCard: Identifiable {
   /// The plan without the brand the agent's mark shows, such as Max or Plus; nil when unknown.
   var tier: String? = nil
   var email: String?
+  var signInLabel: String?
   var namesHidden = false
   /// The account it stands for, to tell workspaces of one email apart.
   var identity: AccountIdentity? = nil
@@ -145,7 +146,8 @@ struct PlanCard: Identifiable {
           PlanCard(
             id: id, hostId: host.id, agentId: agent.id, name: label,
             plan: agent.account?.planName, tier: agent.account?.planTier,
-            email: aliases == nil ? agent.account?.email : nil, namesHidden: aliases != nil,
+            email: aliases == nil ? agent.account?.email : nil,
+            signInLabel: agent.quotaSignInLabel(namesHidden: aliases != nil), namesHidden: aliases != nil,
             identity: agent.accountIdentity, limits: limits, balances: balances,
             resets: AccountResets(agent, hostId: host.id), state: state,
             readAt: limits.map(\.observedAt).max(),
@@ -348,6 +350,10 @@ struct QuotaCard: Identifiable {
   var blocked: Bool { risk == .stopped || risk == .login }
 
   var id: String { card.key }
+  var heading: String {
+    guard let label = card.signInLabel, label != name else { return name }
+    return "\(name) · \(label)"
+  }
   var windows: [QuotaWindow] { groups.flatMap(\.windows) }
   var credits: ProviderBalance? { card.balances.first { $0.amount > 0 } }
   /// All positive balances held by this account, kept separate per currency.

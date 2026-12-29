@@ -11,6 +11,7 @@ struct AgentPage: View {
   @Environment(\.dismiss) private var dismiss
   /// The account whose settings show; nil until another than the page's own is picked.
   @State private var picked: String?
+  @State private var readingAccounts = true
   @State private var choosingAccount = false
   @State private var confirm: Confirmation?
   @State private var failure: String?
@@ -43,13 +44,15 @@ struct AgentPage: View {
     return own.isEmpty ? host.agents.filter { $0.id == agentId } : own
   }
   private var agent: AgentStatus? {
-    accounts.first { $0.id == picked } ?? accounts.first { $0.id == agentId } ?? accounts.first
+    AgentAccountSelection.viewed(in: accounts, requested: agentId, picked: picked)
   }
 
   var body: some View {
     Group {
       if let agent {
         page(agent)
+      } else if readingAccounts || !host.state.isConnected {
+        LoadingRow(host: host)
       } else {
         ContentUnavailableView("This agent is gone", image: .help)
       }
@@ -101,6 +104,15 @@ struct AgentPage: View {
     .overlay(alignment: .bottom) { toastView }
     .animation(.snappy, value: toast)
     .ignoresSafeArea(.keyboard, edges: .bottom)
+    .task(id: host.state.isConnected) {
+      guard host.state.isConnected else {
+        readingAccounts = true
+        return
+      }
+      guard readingAccounts else { return }
+      if agent == nil { await host.refreshAgents() }
+      if !Task.isCancelled { readingAccounts = false }
+    }
     .task(id: agent?.id) {
       guard let id = agent?.id else { return }
       try? await host.client.refreshAccount(id)
@@ -838,8 +850,13 @@ struct AgentPage: View {
     ) {
       run {
         try await host.changeAccount(.remove(account.id), confirmed: [account])
-        if picked == account.id { picked = nil }
-        if !accounts.contains(where: { $0.registered != false }) { dismiss() }
+        if let next = AgentAccountSelection.viewed(
+          in: accounts, requested: agentId, picked: picked, afterRemoving: account.id)
+        {
+          picked = next.id == agentId ? nil : next.id
+        } else {
+          dismiss()
+        }
       }
     }
   }

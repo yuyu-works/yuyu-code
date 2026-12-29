@@ -1162,6 +1162,9 @@ export interface AgyIsolationInfo {
   }
 }
 
+/** What the host verified for this terminal command, independent of any cached account. */
+export type AgentSignInCheck = 'signed-in' | 'signed-out' | 'unverified'
+
 export interface AgentStatus {
   id: AgentId
   name: string // the agent's: the harness's own for its default agent
@@ -2645,7 +2648,8 @@ export interface HostContract
   }
   'agents.refreshAccount': {
     params: { agentId: AgentId; force?: boolean; afterSignIn?: boolean }
-    result: void
+    // Older hosts and agents without a terminal sign-in check return nothing.
+    result: { signInCheck: AgentSignInCheck } | void
   }
   // Sets the day (`YYYY-MM-DD`) the account's subscription ends and whether it renews by itself,
   // each as the user says; null goes back to what is known without them.
@@ -5558,7 +5562,7 @@ export interface HostContract
   'teamIsolation.openWorktree': { params: { runId: string }; result: void }
   'teamIsolation.cleanupWorktree': {
     params: { runId: string; confirmed: boolean; expectedDigest?: string }
-    result: { removed: boolean }
+    result: { removed: boolean; reason?: 'trash_failed' }
   }
   /** Makes a worktree read-only, once its member may no longer work on the task. */
   'teamIsolation.lockWorktree': { params: { runId: string }; result: void }

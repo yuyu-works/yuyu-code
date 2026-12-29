@@ -49,6 +49,7 @@ export struct YuyuUsagePage {
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
   @Prop @Watch('hostChanged') initialHostId: string = '';
+  @Prop statsAgentId: string = '';
   @Prop @Watch('update') input: UsageInput | null = null;
   @Prop @Watch('update') recordActions: UsageRecordActions[] = [];
   // The owner publishes the focus with its matching statistics, never ahead of them.
@@ -88,6 +89,8 @@ export struct YuyuUsagePage {
 
   aboutToAppear(): void {
     this.hostId = this.initialHostId;
+    this.agent = this.statsAgentId;
+    this.stats = this.agent.length > 0;
     this.update();
     this.clock = setInterval((): void => { this.update(); }, 30000);
   }

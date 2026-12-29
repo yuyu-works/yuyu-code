@@ -9,6 +9,7 @@ import path from 'node:path'
 import { DatabaseSync, type SQLOutputValue, type StatementSync } from 'node:sqlite'
 import type { Platform } from '@shared/platform'
 import type { AgentId } from '@shared/thread'
+import { getEnv } from '../../find-command'
 import { FailedReads } from '../failed-reads'
 import { unchanged } from '../lines'
 import {
@@ -76,7 +77,7 @@ function pathModule(platform: Platform): path.PlatformPath {
 }
 
 /** The database as OpenCode resolves it: `OPENCODE_DB` is taken from its data folder. */
-function databasePath(
+export function databasePath(
   store: OpenCodeStore,
   env: ScanContext['env'],
   home: string,
@@ -84,7 +85,7 @@ function databasePath(
 ): string | null {
   const p = pathModule(platform)
   const variable = (name: string): string | null => {
-    const value = env[name]
+    const value = getEnv(env, name, platform)
     return value && value.trim() !== '' ? value : null
   }
   // A relative XDG_DATA_HOME is taken from the home directory, where agents are spawned.
@@ -164,14 +165,14 @@ async function changeOf(file: string): Promise<Change | null> {
   }
 }
 
-function isBusy(error: unknown): boolean {
+export function isBusy(error: unknown): boolean {
   const errcode = (error as { errcode?: unknown } | null)?.errcode
   if (typeof errcode !== 'number') return false
   const code = errcode & 0xff
   return code === SQLITE_BUSY || code === SQLITE_LOCKED
 }
 
-function layoutOf(db: DatabaseSync): Layout | null {
+export function layoutOf(db: DatabaseSync): Layout | null {
   const tables = new Set(
     db
       .prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`)

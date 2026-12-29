@@ -23,6 +23,7 @@ import {
   type TrayWidgetItem,
 } from '@shared/tray'
 import type { UsageScope, UsageStatus, UsageSummary } from '@shared/usage'
+import { UsageRefresh } from '@renderer/lib/usage-refresh'
 import { dueReads, trayUsageBounds, withRun } from './model'
 
 /** One range's last read, tagged with the source and local day it was requested for. */
@@ -182,6 +183,12 @@ export function trayController(
   let weekReadSeq = 0
   let statusReadSeq = 0
   let requestedKey: string | null = null
+  const usageReads = new UsageRefresh(() => {
+    const { shown, settings } = store.getState()
+    if (!shown || !hasUsageWidget(settings)) return
+    const current = opening
+    void readUsage(() => current === opening, 'auto')
+  }, now)
 
   const tiles = new PlacedEntries({
     slot: 'tray.widget',
@@ -245,10 +252,8 @@ export function trayController(
         const prevScanning = Boolean(state.usageStatus?.scanning)
         const nextScanning = Boolean(event.status.scanning)
         store.setState({ usageStatus: event.status })
-        // Refresh usage figures right after a background log scan finishes.
-        if (prevScanning && !nextScanning && hasUsageWidget(store.getState().settings)) {
-          const current = opening
-          void readUsage(() => current === opening)
+        if (prevScanning && !nextScanning && hasUsageWidget(state.settings)) {
+          usageReads.changed(null)
         }
       }
     }
@@ -280,7 +285,10 @@ export function trayController(
   }
 
   /** Reads today's hourly and 7-day usage summaries + scan status when the Usage widget is shown. */
-  async function readUsage(live: () => boolean, force = false): Promise<void> {
+  async function readUsage(
+    live: () => boolean,
+    kind: 'manual' | 'auto' | 'force' = 'manual',
+  ): Promise<void> {
     const settings = store.getState().settings
     const scope = usageScopeOf(settings)
     const bounds = trayUsageBounds(now())
@@ -288,7 +296,7 @@ export function trayController(
     const key = trayUsageKey(scope, todayStart)
     const current = store.getState()
     if (
-      !force &&
+      kind !== 'force' &&
       requestedKey === key &&
       current.usageToday.loadingKey === key &&
       current.usageWeek.loadingKey === key
@@ -296,6 +304,7 @@ export function trayController(
       return
     }
     requestedKey = key
+    const done = usageReads.start(null, kind === 'auto' ? 'auto' : 'manual')
     const todaySeq = ++todayReadSeq
     const weekSeq = ++weekReadSeq
     const statusSeq = ++statusReadSeq
@@ -313,8 +322,8 @@ export function trayController(
       which: 'usageToday' | 'usageWeek',
       seq: number,
       params: { dayStarts: number[]; from: number; to: number; scope: UsageScope },
-    ): void => {
-      void api.agents.request('usage.summary', params).then(
+    ): Promise<void> => {
+      return api.agents.request('usage.summary', params).then(
         (summary) => {
           if (!live() || seq !== (which === 'usageToday' ? todayReadSeq : weekReadSeq)) return
           const slice: TrayUsageSlice = {
@@ -355,18 +364,19 @@ export function trayController(
         },
       )
     }
-    readSlice('usageToday', todaySeq, {
+    const today = readSlice('usageToday', todaySeq, {
       dayStarts: bounds.todayHours,
       from: bounds.todayStart,
       to: bounds.todayEnd,
       scope,
     })
-    readSlice('usageWeek', weekSeq, {
+    const week = readSlice('usageWeek', weekSeq, {
       dayStarts: bounds.weekDays,
       from: bounds.weekStart,
       to: bounds.todayEnd,
       scope,
     })
+    await Promise.all([today, week]).finally(done)
   }
 
   /** Reads again the accounts whose limits are old, as far as main lets this opening. */
@@ -464,6 +474,7 @@ export function trayController(
 
   function close(): void {
     opening++
+    usageReads.clear()
     held = null
     for (const stop of stops) stop()
     stops = []
@@ -522,7 +533,7 @@ export function trayController(
 
   function refreshUsage(): void {
     const openId = opening
-    void readUsage(() => openId === opening, true)
+    void readUsage(() => openId === opening, 'force')
   }
 
   function syncClock(at: number): void {

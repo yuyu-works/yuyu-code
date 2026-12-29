@@ -190,24 +190,24 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/InboxView.kt": {
+      "reads": {
+        "entry.request": 3
+      },
+      "reason": "Read request IDs and types for matching notification targets and tracking selection changes. No names are displayed."
+    },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewDecisionStage.kt": {
       "reads": {
-        "entry.request": 5
+        "entry.request": 6
       },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Compare the pending request before dispatch, select the request card and locate the focused entry. Permission titles use the shared presentation."
     },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewInboxModel.kt": {
       "reads": {
-        "entry.request": 20,
+        "entry.request": 6,
         "entry.title": 1
       },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
-    "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/overview/OverviewScreen.kt": {
-      "reads": {
-        "entry.request": 1
-      },
-      "reason": "Reviewed across all four platforms in #2227."
+      "reason": "Dispatch by request type and look up failures. Only a decision card supplies the user-facing decision title. Permission titles use the shared presentation."
     },
     "apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/requests/BotChangePresentation.kt": {
       "reads": {
@@ -399,12 +399,6 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
-    "apps/harmonyos/entry/src/main/ets/components/OverviewResolvedView.ets": {
-      "reads": {
-        "entry.title": 1
-      },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
     "apps/harmonyos/entry/src/main/ets/components/PersonalAgentCards.ets": {
       "reads": {
         ".waitingTitle": 2
@@ -552,6 +546,25 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "apps/harmonyos/entry/src/main/ets/yuyu/parity/YuyuInboxDetailPage.ets": {
+      "reads": {
+        "entry.title": 1
+      },
+      "reason": "The title labels a resolved message attachment."
+    },
+    "apps/harmonyos/entry/src/main/ets/yuyu/parity/YuyuOverviewDetailPage.ets": {
+      "reads": {
+        "step.title": 1
+      },
+      "reason": "Plan step text written for the session."
+    },
+    "apps/harmonyos/entry/src/main/ets/yuyu/parity/YuyuOverviewStore.ets": {
+      "reads": {
+        ".waitingTitle": 1,
+        "request.title": 1
+      },
+      "reason": "Bot waiting text uses yuyuPermissionBody and wordedText. The other title is the session or task name from NeedItem."
+    },
     "apps/harmonyos/entry/src/main/ets/yuyu/parity/YuyuRoutineCardsModel.ts": {
       "reads": {
         "permission.title": 1
@@ -589,6 +602,13 @@
         "permission.title": 3
       },
       "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/harmonyos/yuyu_kit/src/main/ets/model/OverviewLogic.ts": {
+      "reads": {
+        "entry.request": 3,
+        "request.title": 1
+      },
+      "reason": "Deferred workflow answers hold the task title and callbacks for undo and failure feedback."
     },
     "apps/harmonyos/yuyu_kit/src/main/ets/model/PermissionTarget.ts": {
       "reads": {

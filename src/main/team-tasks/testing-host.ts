@@ -41,12 +41,15 @@ export class FakeHost {
   /** What was asked, in order. */
   readonly asked: Array<{ method: string; params: unknown }> = []
   readonly runs = new Map<string, TeamIsolatedRunSnapshot>()
+  readonly missingWorktrees = new Set<string>()
   readonly holds: TeamRunHold[] = []
   providers = [testProvider()]
   platform: Platform = 'linux'
   dirtyFiles: string[] = []
   /** Whether all of a run is seen to be gone once it is ended. */
   dies = true
+  trashFailed = false
+  counts = { ignoredFiles: 0, otherCommits: 0, stashCount: 0 }
   /** Runs before a request is served. */
   before: (method: string) => Promise<void> = async () => {}
   private readonly revoked = new Set<string>()
@@ -136,14 +139,30 @@ export class FakeHost {
         return { revokedRunIds: run ? [target.runId] : [], verifiedDead: processesGone }
       }
       case 'inspectWorktree': {
+        if (this.missingWorktrees.has(runId)) {
+          return {
+            ...{ runId, branch: '', baseCommit: '', exists: false },
+            ...{ headCommit: null, dirtyFiles: [], aheadCommits: 0 },
+          }
+        }
         const { branch, baseCommit } = known().manifest.repository
         const { dirtyFiles } = this
         const headCommit = baseCommit
-        return { runId, branch, baseCommit, exists: true, dirtyFiles, aheadCommits: 0, headCommit }
+        return {
+          runId,
+          branch,
+          baseCommit,
+          exists: true,
+          dirtyFiles,
+          aheadCommits: 0,
+          headCommit,
+          ...this.counts,
+        }
       }
       case 'openWorktree':
         return void known()
       case 'cleanupWorktree': {
+        if (this.trashFailed) return { removed: false, reason: 'trash_failed' }
         // One that it does not know can only have been left by a host before it.
         const run = this.runs.get(runId)
         if (run && !run.processesGone) refuse('conflict', 'Stop the run first')

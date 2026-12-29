@@ -469,8 +469,11 @@ export class ScratchFolders {
       if (key.startsWith(defKey + sep)) return true
     }
 
-    for (const known of this.knownIsolatedFolders) {
-      if (key === known || key.startsWith(known + sep)) return true
+    if (this.knownIsolatedFolders.size > 0) {
+      // A remembered key can end only at the end of the path or just before a separator.
+      for (let end = key.length; end > 0; end = key.lastIndexOf(sep, end - 1)) {
+        if (this.knownIsolatedFolders.has(key.slice(0, end))) return true
+      }
     }
 
     if (this.customCanonicalRoot !== null) {

@@ -79,6 +79,7 @@ internal class AnswerableItem(
  */
 internal class AnswerPause(private val now: () -> Long = SystemClock::uptimeMillis) {
     private var shown: AnswerableItem? = null
+    private var shownSubject: Any? = null
     private var settledId: String? = null
     private var waitingIds: Set<String> = emptySet()
     private var watched: List<AnswerableItem> = emptyList()
@@ -125,9 +126,16 @@ internal class AnswerPause(private val now: () -> Long = SystemClock::uptimeMill
         fromComposer = true
     }
 
-    /** The page shows [item], one of [waiting]; null while it shows none. */
-    fun show(item: AnswerableItem?, waiting: Collection<String>, keyboardUp: Boolean = false) {
+    /** [subject] tracks changes to the action or choices when the item keeps its id. */
+    fun show(
+        item: AnswerableItem?,
+        waiting: Collection<String>,
+        keyboardUp: Boolean = false,
+        subject: Any? = null,
+    ) {
         val before = shown
+        val priorSubject = shownSubject
+        shownSubject = subject
         if (before != null && !before.loading && !active) {
             settledId = before.id
         }
@@ -159,6 +167,10 @@ internal class AnswerPause(private val now: () -> Long = SystemClock::uptimeMill
                 }
                 !before.loading && item.loading -> {
                     settledId = null
+                }
+                !item.loading && priorSubject != subject -> {
+                    settledId = null
+                    start(writing = writing(keyboardUp))
                 }
             }
             return

@@ -176,6 +176,9 @@ export interface WorkflowSettings {
 }
 
 export interface TaskStepSummary {
+  displayName?: string;
+  mode?: string;
+  roundStartedAt?: number;
   id: string;
   name: string;
   state: StepState;
@@ -192,7 +195,45 @@ export interface TaskStepSummary {
   roundSessions?: string[];
 }
 
+export interface TaskSummaryEdge {
+  from: string;
+  outcome: string;
+  label?: string;
+  to: string[];
+  end?: TaskEnd;
+  back?: boolean;
+  taken?: number;
+  limit?: number;
+}
+
+/** An absent graph signals an older computer. Never infer dependencies from step order. */
+export function parseTaskSummaryEdges(raw: Object | null | undefined): TaskSummaryEdge[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const result: TaskSummaryEdge[] = [];
+  for (const value of raw) {
+    if (value === null || typeof value !== 'object') continue;
+    const row = value as Record<string, Object>;
+    if (typeof row.from !== 'string' || typeof row.outcome !== 'string' || !Array.isArray(row.to)) continue;
+    const to: string[] = [];
+    for (const id of row.to) {
+      if (typeof id === 'string' && id.length > 0) to.push(id);
+    }
+    const edge: TaskSummaryEdge = { from: row.from, outcome: row.outcome, to };
+    if (typeof row.label === 'string') edge.label = row.label;
+    if (row.end === 'done') edge.end = 'done';
+    if (row.end === 'dropped') edge.end = 'dropped';
+    if (typeof row.back === 'boolean') edge.back = row.back;
+    if (typeof row.taken === 'number' && Number.isFinite(row.taken)) edge.taken = row.taken;
+    if (typeof row.limit === 'number' && Number.isFinite(row.limit)) edge.limit = row.limit;
+    result.push(edge);
+  }
+  return result;
+}
+
 export interface TaskSummary {
+  workflowShortName?: string;
+  sendBackLimit?: number;
+  edges?: TaskSummaryEdge[];
   id: string;
   hostId: string;
   hostName: string;

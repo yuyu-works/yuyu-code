@@ -69,7 +69,7 @@ function fit(value: number, fallback: number, min: number, max: number): number 
   return Math.min(max, Math.max(min, width));
 }
 
-function measure(view: WideWindow, hasDetail: boolean, list: number, tools: number): WideFrame {
+function measure(view: WideWindow, hasDetail: boolean, list: number, tools: number, overview: boolean = false): WideFrame {
   const m = resolveAdaptiveLayout(view.width, view.height);
   const f = new WideFrame();
   const width = view.width;
@@ -80,7 +80,7 @@ function measure(view: WideWindow, hasDetail: boolean, list: number, tools: numb
   f.width = width;
   f.compact = !m.isSplit;
   f.sheet = f.compact && available && view.workbenchOpen && !view.fullScreen;
-  f.listOnly = !active && !m.canDockSidebar;
+  f.listOnly = !active && (overview || !m.canDockSidebar);
   f.drawer = columns.drawerSidebar;
   f.floating = columns.floatingWorkbench && !f.drawer;
   f.toggleList = m.isSplit && !view.fullScreen && !f.listOnly;
@@ -112,7 +112,7 @@ export struct YuyuWideLayout {
   @Prop reduceMotion: boolean = false;
   @Prop topInset: number = 0;
   @Prop bottomInset: number = 0;
-  @Prop currentTab: number = 0;
+  @Prop @Watch('reflow') currentTab: number = 0;
   @BuilderParam rootContent: () => void;
   @BuilderParam detailContent: () => void;
   @BuilderParam workbenchContent: () => void;
@@ -135,7 +135,7 @@ export struct YuyuWideLayout {
 
   private reflow(): void {
     if (this.dragging !== '' && this.frame.width === this.view.width) {
-      const next = measure(this.view, this.hasDetail, this.frame.list, this.frame.tools);
+      const next = measure(this.view, this.hasDetail, this.frame.list, this.frame.tools, this.currentTab === 1);
       if (this.frame.list === next.list && this.frame.tools === next.tools &&
         this.frame.drawer === next.drawer && this.frame.floating === next.floating) return;
     }
@@ -144,7 +144,7 @@ export struct YuyuWideLayout {
 
   private cancelDrag(): void {
     this.dragging = '';
-    this.frame = measure(this.view, this.hasDetail, this.savedList, this.savedTools);
+    this.frame = measure(this.view, this.hasDetail, this.savedList, this.savedTools, this.currentTab === 1);
   }
 
   private beginDrag(side: string): void {
@@ -156,7 +156,7 @@ export struct YuyuWideLayout {
     if (this.dragging !== side || !Number.isFinite(offset)) return;
     const list = side === 'root' ? fit(this.dragStart + offset, LIST_MIN, LIST_MIN, this.frame.listLimit) : this.savedList;
     const tools = side === 'tools' ? fit(this.dragStart - offset, TOOLS_MIN, TOOLS_MIN, this.frame.toolsLimit) : this.savedTools;
-    this.frame = measure(this.view, this.hasDetail, list, tools);
+    this.frame = measure(this.view, this.hasDetail, list, tools, this.currentTab === 1);
   }
 
   private finishDrag(side: string): void {

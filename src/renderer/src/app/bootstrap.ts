@@ -1,4 +1,4 @@
-import { CLOUD_SYNC, TEAM_INSTANCES } from '@shared/yuyu/features'
+import { CLOUD_SYNC, TEAM_INSTANCES, TEAM_TASKS } from '@shared/yuyu/features'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import { hasValidAgentId, type AgentId } from '@shared/agents'
 import {
@@ -75,6 +75,7 @@ import { receiveMigrationProgress } from '@renderer/stores/migration'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { loadBrandAssets } from '@renderer/components/providers/brand-icons'
 import { toast } from '@renderer/components/ui/toast'
+import { showRemovalResults } from '@renderer/features/team/tasks/removal-results'
 import { identityOf } from '@renderer/features/account/model'
 import { i18n, loadEnglishWhenIdle } from '@renderer/lib/i18n'
 import { initInstances } from '@renderer/stores/instances'
@@ -1569,6 +1570,7 @@ export function bootstrap(): Promise<unknown> {
     initDevices()
     if (TEAM_INSTANCES && window.kettu?.instances) void initInstances()
     if (TEAM_INSTANCES && window.kettu?.teams) void initTeams()
+    if (TEAM_TASKS && window.kettu?.teamTasks) void showRemovalResults()
     void initAccount()
     void initRemoteDataServices()
     if (CLOUD_SYNC) void initConfigSync()
@@ -1589,14 +1591,16 @@ export function bootstrap(): Promise<unknown> {
       force: true,
       afterSignIn: true,
     })
-      .catch((error: unknown) =>
-        console.warn(`Could not read the account after sign-in: ${errorMessage(error)}`),
-      )
-      .finally(() =>
+      .catch((error: unknown) => {
+        console.warn(`Could not read the account after sign-in: ${errorMessage(error)}`)
+        if (event.agentId === 'deveco') return { signInCheck: 'unverified' as const }
+      })
+      .then((result) =>
         emitAppEvent({
           kind: 'sign-in-checked',
           agentId: event.agentId,
           hostId: event.hostId,
+          signInCheck: result?.signInCheck,
         }),
       )
   })

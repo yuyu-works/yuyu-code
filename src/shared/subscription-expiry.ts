@@ -1,5 +1,4 @@
-// The preference can be saved before reminders ship. No scheduler, presentation or receipts
-// until the feature is on.
+// The saved preference controls delivery. This switch gates scheduling, presentation and receipts.
 import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js'
 import { PRODUCT_NAME } from './yuyu/brand-text'
@@ -9,7 +8,7 @@ import { isAgentId, type AgentId } from './agents'
 import type { SubscriptionDate } from './agent-subscription'
 import type { NotificationTemplates } from './message-templates'
 
-export const SUBSCRIPTION_NOTICES = false
+export const SUBSCRIPTION_NOTICES: boolean = true
 
 /** Only these fields go into the sealed push event. */
 export interface ExpiryEvent {

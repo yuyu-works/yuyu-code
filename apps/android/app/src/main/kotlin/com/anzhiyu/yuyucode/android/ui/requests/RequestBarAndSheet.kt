@@ -305,7 +305,11 @@ internal fun FloatingRequestBar(
                 hostStates = hostStates,
                 activeHostFilter = appState.hostFilter,
                 snapshot = requestSnapshot,
-                onClick = { app.requests.openSheet() },
+                onClick = {
+                    val only = entries.singleOrNull()
+                    if (only == null) app.openInbox()
+                    else app.openInbox(only.host.id, "blocking:${only.id}", only.sessionId)
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 12.dp)
