@@ -172,6 +172,19 @@ private func waitingIdleStatus(_ version: String = "0.2.0") -> HostUpdateStatus 
   #expect(!batch.contains("b", generation: gen))
 }
 
+@Test func pendingBatchDownloadsCanBeCancelledBeforeTheFirstProgressEvent() {
+  var batch = FleetUpdateBatchState()
+  batch.join(hostId: "b")
+  var member = hostInput(id: "b", status: availableStatus(), inBatch: true)
+  member.tracker.beginAction(.downloading)
+  let external = hostInput(id: "c", status: downloadingStatus(), inBatch: false)
+  let summary = FleetUpdateCoordinator.summarize([member, external], checkingAll: false)
+  #expect(summary.triggerableCount == 0)
+  #expect(FleetUpdateCoordinator.cancellableBatchHostIds(in: summary) == ["b"])
+  let cancelled = batch.cancel(in: summary)
+  #expect(cancelled == ["b"])
+}
+
 @Test func cancellableBatchHostIdsIsEmptyWhenOnlyIndependentHostIsDownloading() throws {
   var batch = FleetUpdateBatchState()
   _ = batch.join(hostId: "b")
