@@ -40,6 +40,7 @@ import {
 } from '@renderer/features/overview/overview-store'
 import * as teamTasks from '@renderer/features/team/tasks/tasks-nav'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
+import * as rpc from '@renderer/lib/host'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -717,12 +718,9 @@ describe('OverviewPage render smoke', () => {
     ).toContain('1 / 3')
   })
 
-  it('renders workflow original prompt, bottom step composer, inline document review excerpt, and completed session prompt before summary', async () => {
-    applyLanguage('zh-CN')
-    const now = Date.now()
-    const base = Object.values(useSessionsStore.getState().byId)[0]!
-    const flow = makeThreeWayTask()
-    const fullView: TaskView = {
+  // yuyu: share the same workflow between the detail and Inbox readers.
+  function reviewView(flow = makeThreeWayTask(), now = Date.now()): TaskView {
+    return {
       ...flow,
       from: flow.from ?? null,
       text: '让一单能用两张优惠券，退款时也算得对。这里是补充说明，长文本默认折叠。',
@@ -820,7 +818,127 @@ describe('OverviewPage render smoke', () => {
         },
       ],
     }
+  }
 
+  function parallelReviews() {
+    const view = reviewView()
+    view.steps[1] = { ...view.steps[1]!, state: 'needs_you', mode: 'review' }
+    view.workflow.steps[1] = { ...view.workflow.steps[1]!, mode: 'review', youReview: true }
+    const web = view.rounds[0]!
+    web.document = null
+    web.note = 'All checks passed.'
+    view.rounds.unshift({
+      ...web,
+      id: 'r-api-2',
+      stepId: 'api',
+      n: 2,
+      sessionId: 's-api',
+      by: { agentId: 'codex', model: null, effort: null },
+    })
+    view.needs.unshift({ kind: 'review', stepId: 'api', roundId: 'r-api-2' })
+    return view
+  }
+
+  async function showWorkflow(view: TaskView, inbox = false) {
+    await applyLanguage('en')
+    useSessionsStore.setState({ byId: {} })
+    useRoutinesStore.setState({ byId: {}, order: [] })
+    useAgentInboxStore.setState({ byId: {}, hosts: {}, loaded: true })
+    useTasksStore.setState({
+      summaries: { [view.id]: view },
+      views: { [view.id]: view },
+      hosts: { [view.id]: null },
+    })
+    const key = `task:${view.id}`
+    if (inbox) {
+      useOverviewUiStore.getState().setTab('inbox')
+      useInboxUiStore.getState().selectInboxItem(key, { senderKey: null, narrowOpen: true })
+    }
+    render(
+      <TooltipProvider delay={0}>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    if (!inbox) {
+      fireEvent.click(document.querySelector(`[data-overview-row="${key}"] .k-ov-l1`)!)
+      await settle()
+    }
+  }
+
+  const reviews = () =>
+    [document.body, ...getProtectedOverlayRoots()].flatMap((root) => [
+      ...root.querySelectorAll('.ks-need-review'),
+    ])
+
+  it.each(['automatic', 'manual'])('guards only an automatic review change (%s)', async (how) => {
+    const view = parallelReviews()
+    await showWorkflow(view)
+    expect(reviews()[0]?.textContent).toContain('Backend · Round 2')
+    let now = performance.now() + ANSWER_PAUSE_MS
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const next = structuredClone(view)
+    if (how === 'manual') {
+      fireEvent.click(document.querySelector('.k-ov-flow-detail button[title="Web"]')!)
+    } else {
+      next.steps[1]!.state = 'done'
+      next.rounds[0]!.state = 'done'
+      next.needs.shift()
+      next.updatedAt++
+      act(() => useTasksStore.getState().receive(next, null))
+    }
+    await settle()
+    expect(reviews()[0]?.textContent).toContain('Web · Round 1')
+    const approve = reviews()[0]!.querySelector('.ui-apc__approve')!
+    const request = vi.spyOn(rpc, 'host').mockResolvedValueOnce(next)
+    if (how === 'automatic') {
+      now += ANSWER_PAUSE_MS - 1
+      fireEvent.click(approve)
+      expect(request).not.toHaveBeenCalled()
+      now++
+    }
+    fireEvent.click(approve)
+    await settle()
+    expect(request).toHaveBeenCalledExactlyOnceWith('tasks.review', {
+      taskId: view.id,
+      roundId: 'r-web-1',
+      approve: true,
+    })
+  })
+
+  it.each(['review', 'error'])('names the round in Inbox beside another %s', async (kind) => {
+    const view = parallelReviews()
+    if (kind === 'error') {
+      const stuck = { reason: 'no_report', detail: null } as const
+      view.error = true
+      view.steps[1]!.state = 'error'
+      view.rounds[0] = { ...view.rounds[0]!, state: 'stuck', stuck }
+      view.needs[0] = { kind: 'stuck', stepId: 'api', roundId: 'r-api-2', ...stuck }
+    }
+    await showWorkflow(view, true)
+    const cards = reviews()
+    if (kind === 'review') {
+      expect(cards.some((card) => card.textContent?.includes('Backend · Round 2'))).toBe(true)
+    }
+    const web = cards.find((card) => card.textContent?.includes('Web · Round 1'))
+    expect(web).toBeDefined()
+    const request = vi.spyOn(rpc, 'host').mockResolvedValueOnce(view)
+    mockAnswerClock()()
+    fireEvent.click(web!.querySelector('.ui-apc__approve')!)
+    await settle()
+    expect(request).toHaveBeenCalledExactlyOnceWith('tasks.review', {
+      taskId: view.id,
+      roundId: 'r-web-1',
+      approve: true,
+    })
+  })
+
+  it('renders workflow original prompt, bottom step composer, inline document review excerpt, and completed session prompt before summary', async () => {
+    applyLanguage('zh-CN')
+    const now = Date.now()
+    const base = Object.values(useSessionsStore.getState().byId)[0]!
+    const flow = makeThreeWayTask()
+    const fullView = reviewView(flow, now)
     const origKettu = window.kettu
     const docBytes = new TextEncoder().encode(
       '# 网页界面稿\n\n入口放在结算页金额上方，最多选两张券，不能一起用的自动变灰。',

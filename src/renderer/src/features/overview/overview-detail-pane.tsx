@@ -467,6 +467,7 @@ export function OverviewDetailPane({
             taskView={taskView}
             loading={taskLoading}
             activeStepId={activeStepId}
+            manualStep={selectedStepId === activeStepId}
             hostId={item.hostId}
             ended={item.ended}
             onSelectStep={onSelectStep}
@@ -984,6 +985,7 @@ function WorkflowDetailSection({
   taskView,
   loading,
   activeStepId,
+  manualStep,
   hostId,
   ended,
   onSelectStep,
@@ -992,6 +994,7 @@ function WorkflowDetailSection({
   taskView: TaskView | undefined
   loading: boolean
   activeStepId: string | null
+  manualStep: boolean
   hostId: string | null
   ended: boolean
   onSelectStep: (stepId: string) => void
@@ -1064,12 +1067,12 @@ function WorkflowDetailSection({
         </div>
       )}
 
-      {taskView && inspectedStep && stepHasNeed && (
-        <div className="k-ov-flow-needs">
+      {taskView && inspectedStep && (
+        <div className="k-ov-flow-needs" hidden={!stepHasNeed}>
           <StepNeedCards
             view={taskView}
             stepId={inspectedStep.id}
-            pauseOnShow
+            pauseOnShow={manualStep && inspectedStep.id === activeStepId ? 'changes' : true}
             inlineDocumentPreview
             onOpenArtifact={(artifactId) => openArtifact(artifactId)}
           />

@@ -1332,15 +1332,16 @@ function WaitingTaskReader({
 
   const timeLabel = formatInboxDetailTime(item.timestamp, i18n.language, now)
   const reviewRoundMeta = useMemo(() => {
-    if (!taskView) return null
+    if (taskView?.needs.length !== 1 || task.steps.some((s) => s.state === 'error')) return null
     const reviewNeed = taskView.needs.find((n) => n.kind === 'review')
     if (!reviewNeed || reviewNeed.kind !== 'review') return null
+    if (task.steps.find((s) => s.state === 'needs_you')?.id !== reviewNeed.stepId) return null
     const round = taskView.rounds.find((r) => r.id === reviewNeed.roundId)
     if (!round) return null
     const roundLabel = t('overview.flow.round', { n: round.n })
     const who = round.by ? agentName(round.by.agentId, hostOfPath(taskView.projectPath)) : null
     return [roundLabel, who].filter(Boolean).join(t('inbox.meta.sep'))
-  }, [taskView, t])
+  }, [taskView, task.steps, t])
 
   return (
     <div className="k-ib-sheet" data-kettu-region="inbox-waiting-task">
@@ -1377,7 +1378,7 @@ function WaitingTaskReader({
                 view={taskView}
                 pauseOnShow
                 inlineDocumentPreview
-                compactReviewHeader
+                compactReviewHeader={reviewRoundMeta !== null}
                 onOpenArtifact={openArtifact}
               />
             ) : !settled ? (

@@ -165,7 +165,7 @@ function Needs({
 }: {
   view: TaskView
   needs: TaskNeed[]
-  pauseOnShow: boolean
+  pauseOnShow: boolean | 'changes'
   className: string
   inlineDocumentPreview?: boolean
   compactReviewHeader?: boolean
@@ -178,10 +178,15 @@ function Needs({
   const keys = shown.map((need) => `need:${view.id}:${needKey(need)}`)
   const before = useRef(keys)
   const identity = pauseOnShow ? JSON.stringify([view.id, shown]) : null
+  const previousIdentity = useRef(identity)
   useLayoutEffect(() => {
-    if (identity !== null) pause.start(root.current)
+    // Selecting a step by hand is deliberate. A replacement round still needs the guard.
+    if (identity !== null && (pauseOnShow === true || identity !== previousIdentity.current)) {
+      pause.start(root.current)
+    }
+    previousIdentity.current = identity
     return () => pause.end()
-  }, [identity, pause])
+  }, [identity, pause, pauseOnShow])
   useLayoutEffect(() => {
     const moved = movedElsewhere(before.current, keys, isOwnAnswer)
     before.current = keys
@@ -217,7 +222,7 @@ export function StepNeedCards({
 }: {
   view: TaskView
   stepId: string
-  pauseOnShow?: boolean
+  pauseOnShow?: boolean | 'changes'
   inlineDocumentPreview?: boolean
   onOpenArtifact?: (artifactId: string) => void
 }) {
