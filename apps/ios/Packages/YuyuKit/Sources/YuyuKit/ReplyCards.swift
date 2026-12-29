@@ -263,7 +263,7 @@ public struct ReplyCard: Equatable, Sendable {
 
   /// Brings the usual ways to say one thing to one.
   private mutating func settle() {
-    if rows.count > 1,
+    if type != "gallery", type != "files", rows.count > 1,
       rows.enumerated().allSatisfy({ index, row in
         Rule.number.first(row[0])?[1] == String(index + 1)
       })
@@ -516,8 +516,8 @@ public struct ReplyCard: Equatable, Sendable {
     static let fenceTail = Pattern(#"\n\s*```\s*\z"#)
     static let ticks = Pattern("`+")
     static let blankEnds = Pattern(#"^\n+|\s+\z"#)
-    static let number = Pattern(#"^([0-9]+)[.、)]\s*\S"#)
-    static let numberMark = Pattern(#"^[0-9]+[.、)]\s*"#)
+    static let number = Pattern(#"^([0-9]+)(?:\.\s+|[、)]\s*)\S"#)
+    static let numberMark = Pattern(#"^[0-9]+(?:\.\s+|[、)]\s*)"#)
     static let said = Pattern(#"^(.{1,24}?)[：:]\s*(.+)\z"#)
     static let recommended = Pattern(#"(?i)\s*[（(]\s*(?:推荐|建议|首选|おすすめ|추천|recommended)\s*[)）]\s*\z"#)
     static let saysRecommended = Pattern(#"^(?:我(?:的)?|最)?(?:推荐|建议)[：:，,]\s*"#)

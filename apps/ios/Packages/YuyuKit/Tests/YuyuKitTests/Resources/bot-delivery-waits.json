@@ -61,6 +61,37 @@
     }
   },
   {
+    "name": "chat handled the report of a failed push",
+    "waits": false,
+    "pendingDecision": false,
+    "canActAfterChat": true,
+    "delivery": {
+      "summary": "Push failed", "checks": [], "rule": "Push the branch",
+      "steps": [{"kind": "push", "state": "failed"}],
+      "base": "dev", "files": 2, "passedAt": 1000, "passedInChat": true, "reportedAt": 900
+    }
+  },
+  {
+    "name": "chat moved on before a choice",
+    "waits": false,
+    "pendingDecision": false,
+    "canActAfterChat": true,
+    "delivery": {
+      "summary": "Ready", "checks": [], "rule": null, "steps": [],
+      "base": "dev", "files": 2, "passedAt": 1000, "passedInChat": true, "reportedAt": 900
+    }
+  },
+  {
+    "name": "chat moved on but a step is running",
+    "waits": false,
+    "pendingDecision": false,
+    "delivery": {
+      "summary": "Pushing", "checks": [], "rule": "Push the branch",
+      "steps": [{"kind": "push", "state": "running"}],
+      "base": "dev", "files": 2, "passedAt": 1000, "passedInChat": true, "reportedAt": 900
+    }
+  },
+  {
     "name": "merged with its worktree kept",
     "waits": false,
     "pendingDecision": false,

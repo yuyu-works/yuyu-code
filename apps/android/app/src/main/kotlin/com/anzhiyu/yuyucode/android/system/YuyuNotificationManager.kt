@@ -31,6 +31,7 @@ import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWork
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.work
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.push.PushPresentation
@@ -124,6 +125,7 @@ internal fun resolveApprovalNotificationContent(
     kept: LivePendingApproval = LivePendingApproval(allowOnce, summary),
     requestLoaded: Boolean = false,
     appLockEnabled: Boolean = false,
+    openWhilePending: Boolean = false,
 ): ApprovalNotificationContent {
     val alreadyFormatted = requestLoaded || kept.fromLoadedRequest
     val rawSummary = kept.summaryTemplate?.text ?: kept.summary?.takeIf { it.isNotBlank() } ?: summary
@@ -139,7 +141,7 @@ internal fun resolveApprovalNotificationContent(
         showsDetails = showsDetails,
         isDestructive = isDestructive,
         requireBiometricForAllow = requireBiometricForAllow,
-        opensWithoutAllow = (allowOnce != null || kept.allowOnce != null) && gatedAllowOnce == null,
+        opensWithoutAllow = (openWhilePending || allowOnce != null || kept.allowOnce != null) && gatedAllowOnce == null,
         appLockEnabled = appLockEnabled,
     )
     return ApprovalNotificationContent(
@@ -356,7 +358,13 @@ class YuyuNotificationManager(
         val details: Boolean,
         val agentName: String?,
         val soundScenario: YuyuNotificationSoundScenario,
-    )
+    ) {
+        // A later read with one duplicate left cannot tell which one triggered this notice.
+        private var ambiguous = false
+
+        internal fun match(waiting: List<ThreadRequest>): ThreadRequest.Questions? =
+            if (ambiguous) null else NotificationReplySupport.matchAttentionQuestion(attention, waiting) { ambiguous = true }
+    }
 
     private class Shown(
         val kind: HostAttention.Kind,
@@ -701,6 +709,7 @@ class YuyuNotificationManager(
             kept = kept,
             requestLoaded = requestLoaded,
             appLockEnabled = appLockEnabled,
+            openWhilePending = pendingQuestion != null && !requestLoaded,
         )
         val resolvedDenyId = questionSpec?.requestId ?: content.actions.denyRequestId
         if (resolvedDenyId != null) {
@@ -749,7 +758,7 @@ class YuyuNotificationManager(
             .setOnlyAlertOnce(alertConfig.onlyAlertOnce)
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
 
-        val effectiveQuestion = questionSpec ?: if (!isDestructive && allowOnce == null) {
+        val effectiveQuestion = questionSpec ?: if (!requestLoaded && !isDestructive && allowOnce == null) {
             NotificationReplySupport.inferQuestionFromAttentionBody(resolvedDenyId, sentText)
         } else {
             null
@@ -804,7 +813,7 @@ class YuyuNotificationManager(
             kind = HostAttention.Kind.PERMISSION,
             notification = builder.build(),
             requestId = resolvedDenyId,
-            pendingQuestion = if (effectiveQuestion == null) pendingQuestion else null,
+            pendingQuestion = if (questionSpec == null) pendingQuestion else null,
             preserveApplied = alertConfig.preserveApplied,
         )
     }
@@ -931,6 +940,7 @@ class YuyuNotificationManager(
             .setVisibility(display.visibility)
             .setPublicVersion(lockScreenVersion(CHANNEL_ATTENTION, display.publicTitle, display.publicBody, contentPi))
             .build()
+        if (requestId != null) notification.extras.putString(EXTRA_REQUEST_ID, requestId)
         runCatching { NotificationManagerCompat.from(context).notify("answer:$hostId:$sessionId", notifId, notification) }
     }
 
@@ -1317,12 +1327,17 @@ class YuyuNotificationManager(
         val current = shown[entryKey]
         val id = notificationId(hostId, sessionId)
         val manager = NotificationManagerCompat.from(context)
+        // A second tap may have posted a failure while the first answer was still in flight.
+        val answerTag = "answer:$hostId:$sessionId"
+        val postedNotices = runCatching { manager.activeNotifications }.getOrNull().orEmpty()
+        val failure = postedNotices.firstOrNull { it.id == id && it.tag == answerTag }
+        if (failure?.notification?.extras?.getString(EXTRA_REQUEST_ID) == requestId) manager.cancel(answerTag, id)
         if (current != null) {
             if (current.requestId != requestId || !shown.remove(entryKey, current)) return
         } else {
             // On cold start, use the identity saved on the posted notification.
             val matches = runCatching {
-                manager.activeNotifications.any { posted ->
+                postedNotices.any { posted ->
                     posted.id == id && posted.tag == null && posted.notification.extras.run {
                         getString(EXTRA_HOST_ID) == hostId && getString(EXTRA_SESSION_ID) == sessionId &&
                             getString(EXTRA_REQUEST_ID) == requestId

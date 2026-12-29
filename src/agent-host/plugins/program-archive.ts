@@ -45,7 +45,7 @@ function inside(name: string): string | null {
   if (plain.length > MAX_NAME || /[\\:]/.test(plain) || /\p{Cc}/u.test(plain)) throw bad(name)
   for (const part of plain.split('/')) {
     if (part === '' || part === '.' || part === '..') throw bad(name)
-    if (archiveSegmentIssue(part, process.platform) !== null) {
+    if (archiveSegmentIssue(part, process.platform, 'local') !== null) {
       throw bad(name)
     }
   }
@@ -161,7 +161,7 @@ class Folder {
           part === '' ||
           part === '.' ||
           part === '..' ||
-          archiveSegmentIssue(part, process.platform) !== null,
+          archiveSegmentIssue(part, process.platform, 'local') !== null,
       ) ||
       (up === -1 ? parts.length : up) > at.split('/').length - 1
     ) {

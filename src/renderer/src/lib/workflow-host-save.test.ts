@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
-import { hostVersionOf, prepareWorkflowForHostSave } from './workflow-host-save'
+import { hostVersionOf, prepareWorkflowForHostSave, saveWorkflowCopy } from './workflow-host-save'
 
 const state = vi.hoisted(() => ({
   web: false,
@@ -57,6 +57,29 @@ describe('workflow save target', () => {
     expect(prepareWorkflowForHostSave(yaml, 'paired').strippedParallel).toBe(
       SINCE_KETTU_0_1_109 === null,
     )
+  })
+
+  it('keeps a copy unapproved if the host catches a missing step ID after preview', async () => {
+    const text = 'format: 2\nname: Copy\nsteps:\n  - name: Run\n    prompt: Go\n    next: done\n'
+    const result = { entry: { id: 'draft', approval: 'pending' } }
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce({ code: 'invalid_params' })
+      .mockResolvedValueOnce(result)
+    expect(await saveWorkflowCopy(save, text, true)).toBe(result)
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save).toHaveBeenNthCalledWith(1, { text, approve: true })
+    expect(save).toHaveBeenNthCalledWith(2, { text, approve: false })
+  })
+
+  it.each([
+    ['offline', true],
+    ['conflict', true],
+    ['invalid_params', false],
+  ] as const)('does not replay a copy on %s (approve %s)', async (code, approve) => {
+    const save = vi.fn().mockRejectedValue({ code })
+    await expect(saveWorkflowCopy(save, yaml, approve)).rejects.toEqual({ code })
+    expect(save).toHaveBeenCalledOnce()
   })
 
   it('preserves invalid input so that validation still rejects it', () => {

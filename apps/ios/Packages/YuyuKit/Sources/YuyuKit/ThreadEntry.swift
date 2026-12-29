@@ -181,6 +181,7 @@ public enum FromYuyuEvent: Hashable, Sendable {
   case fileAccessReopened
   case fileAccessAllowed(label: String)
   case workAsks(ask: String, label: String)
+  case workStall(minutes: Int)
   case decisionAnswer(
     decisionId: String, answer: DecisionAnswerKind, optionId: String?, optionLabel: String?, note: String?)
   case decisionUndo(decisionId: String, title: String?)
@@ -198,6 +199,14 @@ public enum FromYuyuEvent: Hashable, Sendable {
     default:
       return false
     }
+  }
+
+  /// A stall has a duration to show; an unrecognized notice must not reveal the prompt or its wire name.
+  public var noticeText: String {
+    if case .workStall(let minutes) = self {
+      return ty("is still running, with no activity for \(minutes) minutes")
+    }
+    return ty("Yuyu Code sent this session a message")
   }
 
   public init?(json: JSONValue) {
@@ -219,6 +228,12 @@ public enum FromYuyuEvent: Hashable, Sendable {
       self = .workAsks(
         ask: json["ask"]?.stringValue ?? "",
         label: json["label"]?.stringValue ?? "")
+    case "work_stall":
+      guard let minutes = json["minutes"]?.intValue, (1...9_007_199_254_740_991).contains(minutes) else {
+        self = .other(kind: kind)
+        return
+      }
+      self = .workStall(minutes: minutes)
     case "decision_answer":
       let rawKind = json["answer"]?.stringValue ?? "pick"
       let answer = DecisionAnswerKind(rawValue: rawKind) ?? .pick
@@ -243,6 +258,21 @@ public enum FromYuyuEvent: Hashable, Sendable {
     default:
       self = .other(kind: kind)
     }
+  }
+}
+
+extension FromSession {
+  /// An empty ID means this notice was sent to the work itself.
+  public var workSessionId: String? { sessionId.isEmpty ? nil : sessionId }
+
+  public func workTitle(current: String?) -> String {
+    func nonblank(_ value: String?) -> String? {
+      guard let value, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+      return value
+    }
+    let name = nonblank(current) ?? nonblank(title) ?? ty("Work session")
+    guard let host = nonblank(hostName) else { return name }
+    return "\(host) · \(name)"
   }
 }
 
@@ -479,17 +509,25 @@ extension ToolEntry {
     return .safe
   }
 
+  /// Common gate for shortcuts. Each surface must also check that it shows the whole request.
+  public var allowsQuickApproval: Bool {
+    guard let permission, permissionResult == nil, permission.mustAsk != true,
+      permission.clippedDetails?.isEmpty != false, effectivePermissionRisk != .destructive
+    else { return false }
+    return !AskedSubject(self).isCut
+  }
+
   /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny.
   public var isBatchSafePermission: Bool { isBatchSafePermission(folder: nil) }
 
   /// Whether this tool entry is a plain unflagged permission eligible for batch Allow once / Deny:
   /// one whose line in the batch's list says all it allows.
   public func isBatchSafePermission(folder: String? = nil) -> Bool {
-    guard let permission, permissionResult == nil, !asksForAccess else { return false }
+    guard let permission, effectivePermissionRisk == .safe, allowsQuickApproval, !asksForAccess else { return false }
     if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
       return false
     }
-    guard effectivePermissionRisk == .safe, AskedSubject(self, folder: folder).originalFitsLine else { return false }
+    guard AskedSubject(self, folder: folder).originalFitsLine else { return false }
     return permission.options.contains { $0.kind == .allowOnce }
   }
 
@@ -799,6 +837,8 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public var options: [Option]
   /// Absent on older hosts. An empty list confirms that all details arrived in full.
   public var clippedDetails: [String]?
+  /// User rules require reviewing each request. Older computers omit this flag.
+  public var mustAsk: Bool?
   /// An ask's questions, answered together; `options` then holds the first question's choices for
   /// a client that does not know them.
   public var questions: [PendingQuestion]?
@@ -815,11 +855,12 @@ public struct PendingPermission: Codable, Hashable, Sendable {
   public init(
     requestId: String, options: [Option], questions: [PendingQuestion]? = nil, plan: Plan? = nil,
     elicitation: PendingElicitation? = nil, risky: Bool? = nil, risk: PermissionRisk? = nil,
-    reason: String? = nil, clippedDetails: [String]? = nil
+    reason: String? = nil, clippedDetails: [String]? = nil, mustAsk: Bool? = nil
   ) {
     self.requestId = requestId
     self.options = options
     self.clippedDetails = clippedDetails
+    self.mustAsk = mustAsk
     self.questions = questions
     self.plan = plan
     self.elicitation = elicitation

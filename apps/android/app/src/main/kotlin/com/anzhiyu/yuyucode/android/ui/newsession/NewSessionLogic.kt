@@ -190,8 +190,14 @@ internal class SessionSubmission(private val agent: AgentStatus, private val cho
 }
 
 internal fun sessionStartAgent(state: HostUiState, explicit: String?, choice: SessionAccountChoice? = null): String? {
-    if (state.changingAccount || !state.settingsReadFinished || (explicit == null && state.settingsReadFailed)) return null
+    if (state.changingAccount || !state.settingsReadFinished) return null
     val agents = state.agents.menuAgents()
+    if (explicit == null && state.settingsReadFailed) {
+        if (choice != null || state.agentsEpoch == null || state.agentsEpoch != state.onlineEpoch) return null
+        return agents.singleOrNull()?.takeIf {
+            it.registered == true && it.disabled == false && it.eligibleForDefault(state.disabledAgentIds)
+        }?.id
+    }
     if (explicit != null && agents.none { it.id == explicit && choice?.matches(it) == true }) return null
     return resolveNewSessionAgentId(agents, state.defaultAgentId, explicit, state.disabledAgentIds)
 }

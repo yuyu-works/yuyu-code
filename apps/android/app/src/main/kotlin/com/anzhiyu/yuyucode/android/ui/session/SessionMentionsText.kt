@@ -165,7 +165,7 @@ internal fun SessionMentionsText(
     )
 }
 
-private fun AnnotatedString.Builder.appendTextWithHostChips(
+internal fun AnnotatedString.Builder.appendTextWithHostChips(
     text: String,
     hostsById: Map<String, HostMentionRef>,
     inkColor: Color,
@@ -192,7 +192,7 @@ private fun AnnotatedString.Builder.appendTextWithHostChips(
         }
         val start = length
         append("\u202F")
-        appendInlineContent(id = hostIconInlineId(token.host.platform), alternateText = "")
+        appendInlineContent(id = hostIconInlineId(token.host.platform))
         append("\u00A0")
         withStyle(SpanStyle(color = inkColor, fontWeight = FontWeight.Medium)) {
             append(inlineRefTitle(token.host.name))

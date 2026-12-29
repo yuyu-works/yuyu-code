@@ -84,6 +84,8 @@ export interface BotWorkApprovalRoute {
   /** Also distinguishes jobs that use the same escalation chat. */
   workKey?: string;
   escalatedEntryId?: string;
+  /** An answer started before bots.list may only go to the original work session. */
+  localOnly?: boolean;
 }
 
 // The Bot adds its reason to the chat's display text and assigns a new request id. Compare

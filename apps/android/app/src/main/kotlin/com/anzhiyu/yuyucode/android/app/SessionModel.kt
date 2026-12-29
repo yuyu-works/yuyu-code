@@ -671,10 +671,7 @@ data class SessionUiState(
      */
     fun pendingRequestsWith(botRequests: List<com.anzhiyu.yuyucode.kit.model.BotRequest>): List<ThreadRequest> {
         if (botRequests.isEmpty()) return pendingRequests
-        val liveById = botRequests.associateBy { it.id }
-        val fromEntries = entries.mapNotNull { entry ->
-            entry.toPendingRequest { requestId -> liveById[requestId]?.delivery }
-        }
+        val fromEntries = waitingRequests(entries, botRequests)
         val fromSuggestions = WorkflowSessionSync.activeWaitingSuggestions(
             suggestions = suggestions,
             entries = entries,

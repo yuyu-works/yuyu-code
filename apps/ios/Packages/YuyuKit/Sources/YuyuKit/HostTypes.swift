@@ -33,6 +33,17 @@ public struct SessionPullRequest: Codable, Hashable, Sendable, Identifiable {
   public var id: String { url }
 }
 
+/// Metadata recorded when the host auto-archived a finished session after posting its Inbox summary.
+public struct SessionAutoArchived: Codable, Hashable, Sendable {
+  public var at: Double
+  public var inboxItemId: String?
+
+  public init(at: Double, inboxItemId: String? = nil) {
+    self.at = at
+    self.inboxItemId = inboxItemId
+  }
+}
+
 public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var id: String
   public var agentId: String
@@ -99,6 +110,8 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
   public var stillRunning: StillRunning? = nil
   /// Set when a restart, an update or a crash cut its running turn off; nil once cleared.
   public var interrupted: SessionInterruption? = nil
+  /// Set when the host auto-archived the session after sending its summary to Inbox; nil otherwise.
+  public var autoArchived: SessionAutoArchived? = nil
 
   /// The folder it works in: its worktree's when it has one, else its project's, which it stays
   /// grouped and named by.
@@ -156,7 +169,7 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
     case canRetryBotWorkWithAgent, supportsTargetedRetry, workPending, botDeliveryAt, botResumedAt, botWorkBackup
     case parentId, origin, task, bot, description, missing, branch, pr, prs, acpSessionId, model, provider
     case pinnedAt, pinScope, archivedAt, prepared, plan, turnStartedAt, activity, phase, worktree, lastTurn
-    case cache, swarm, stillRunning, interrupted
+    case cache, swarm, stillRunning, interrupted, autoArchived
   }
 
   public init(from decoder: any Decoder) throws {
@@ -205,6 +218,7 @@ public struct SessionSummary: Codable, Hashable, Sendable, Identifiable {
     swarm = try container.decodeIfPresent(SwarmBadgeSummary.self, forKey: .swarm)
     stillRunning = try container.decodeIfPresent(StillRunning.self, forKey: .stillRunning)
     interrupted = try container.decodeIfPresent(SessionInterruption.self, forKey: .interrupted)
+    autoArchived = try? container.decodeIfPresent(SessionAutoArchived.self, forKey: .autoArchived)
   }
 }
 
@@ -322,7 +336,7 @@ public struct LastTurn: Codable, Hashable, Sendable {
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     reason = try c.decode(Reason.self, forKey: .reason)
-    failureReason = try c.decodeIfPresent(String.self, forKey: .failureReason)
+    failureReason = try? c.decodeIfPresent(String.self, forKey: .failureReason)
     endedAt = try c.decode(Double.self, forKey: .endedAt)
     workedMs = try c.decodeIfPresent(Double.self, forKey: .workedMs)
     changedFiles = try c.decodeIfPresent(Int.self, forKey: .changedFiles)
@@ -332,19 +346,19 @@ public struct LastTurn: Codable, Hashable, Sendable {
     errorTemplate = try c.decodeIfPresent(HostMessage.self, forKey: .errorTemplate)
     switchAgentNoticeId = try c.decodeIfPresent(String.self, forKey: .switchAgentNoticeId)
     limit = try c.decodeIfPresent(Limit.self, forKey: .limit)
-    retryAt = try c.decodeIfPresent(Double.self, forKey: .retryAt)
+    retryAt = try? c.decodeIfPresent(Double.self, forKey: .retryAt)
     if c.contains(.continuesAt) {
       if try c.decodeNil(forKey: .continuesAt) {
         continueSchedule = .stopped
-      } else if let ms = try c.decodeIfPresent(Double.self, forKey: .continuesAt), ms.isFinite {
+      } else if let ms = try? c.decode(Double.self, forKey: .continuesAt), ms.isFinite {
         continueSchedule = .at(ms)
       } else {
-        continueSchedule = .stopped
+        continueSchedule = nil
       }
     } else {
       continueSchedule = nil
     }
-    continuesBy = try c.decodeIfPresent(String.self, forKey: .continuesBy)
+    continuesBy = try? c.decodeIfPresent(String.self, forKey: .continuesBy)
   }
 
   public func encode(to encoder: any Encoder) throws {
@@ -456,6 +470,7 @@ public struct SessionActivity: Codable, Hashable, Sendable {
     }
     let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
+    if title != trimmed, YuyuBrand.unlistedJoinedTool(in: title) != nil { return title }
     let allowsAmbiguous = YuyuBrand.allowsAmbiguousToolTitle(kind: toolKind, rawInput: nil)
     return Self.formatTitle(trimmed, allowsAmbiguous: allowsAmbiguous, builtinName: builtinName)
   }
@@ -468,18 +483,10 @@ public struct SessionActivity: Codable, Hashable, Sendable {
     _ title: String, allowsAmbiguous: Bool, builtinName: (String) -> String?
   ) -> String {
     let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-    if allowsAmbiguous,
-      parts.contains(where: { $0.hasPrefix("kettu.") }),
-      parts.allSatisfy({ $0.wholeMatch(of: #/[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*/#) != nil })
-    {
-      return parts.map { part in
-        guard part.hasPrefix("kettu.") else { return part.replacingOccurrences(of: ".", with: ": ") }
-        let tool = String(part.dropFirst("kettu.".count))
-        return builtinName(tool) ?? YuyuBrand.builtinToolTitle(tool)
-      }.joined(separator: ", ")
-    }
+    if allowsAmbiguous, let dotted = YuyuBrand.dottedToolTitle(parts, builtinName: builtinName) { return dotted }
     var names: [String] = []
     for part in parts {
+      if let tool = YuyuBrand.joinedToolName(part), !yuyuOwnTools.contains(tool) { return title }
       guard let call = SafeTextParsers.parseMcpToolTitle(part) else {
         return allowsAmbiguous ? YuyuBrand.toolTitle(title) : title
       }

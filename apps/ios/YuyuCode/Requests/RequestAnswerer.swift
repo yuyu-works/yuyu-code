@@ -66,9 +66,18 @@ struct RequestAnswerer {
     case request(String)
     case entry(String)
     case permission(ToolEntry)
+
+    var target: InFlightAnswers.Target {
+      switch self {
+      case .request(let id): .request(id)
+      case .entry(let id): .entry(id)
+      case .permission(let tool):
+        if let id = tool.permission?.requestId { .request(id) } else { .entry(tool.id) }
+      }
+    }
   }
 
-  private func isStillOpen(_ check: OpenCheck?) -> Bool {
+  private func isStillOpen(_ check: OpenCheck) -> Bool {
     switch check {
     case .request(let requestId): return isOpenRequest?(requestId) ?? true
     case .entry(let openId):
@@ -92,15 +101,14 @@ struct RequestAnswerer {
         return current.permissionReviewKey == tool.permissionReviewKey
       }
       return currentKey(for: .permission(tool)) == tool.permissionReviewKey
-    case nil: return true
     }
   }
 
   private func send(
-    allows: Bool, choosesFullAccess: Bool = false, check: OpenCheck? = nil,
+    allows: Bool, choosesFullAccess: Bool = false, check: OpenCheck,
     _ call: @escaping (HostClient, String) async throws -> Void
   ) {
-    Task { @MainActor in
+    @MainActor func perform() async {
       @MainActor func requestChanged() {
         failed(String(localized: "This request changed. Review it and confirm again.", table: "Yuyu"))
       }
@@ -150,6 +158,10 @@ struct RequestAnswerer {
         failed(host.words(for: error))
       }
     }
+    Task { @MainActor in
+      guard let inFlight = host.app?.requests.inFlight else { return await perform() }
+      await inFlight.submit(host: host.id, session: sessionId, target: check.target, perform)
+    }
   }
 
   func permission(
@@ -162,7 +174,9 @@ struct RequestAnswerer {
   }
 
   func questions(_ requestId: String, _ answers: [QuestionAnswer]) {
-    send(allows: false) { try await $0.respondToQuestions($1, requestId: requestId, answers: answers) }
+    send(allows: false, check: .request(requestId)) {
+      try await $0.respondToQuestions($1, requestId: requestId, answers: answers)
+    }
   }
 
   func form(_ requestId: String, values: [String: FormValue]) {
@@ -274,7 +288,7 @@ struct RequestAnswerer {
   }
 
   func deferPublish(_ entryId: String) {
-    send(allows: false) {
+    send(allows: false, check: .entry(entryId)) {
       try await $0.answerPublish($1, entryId: entryId, decision: .later, visibility: nil, notes: nil, handle: nil)
     }
   }
@@ -301,7 +315,7 @@ struct RequestAnswerer {
   }
 
   func control(_ entryId: String, _ outcome: ControlAskEntry.Answer) {
-    send(allows: false) { try await $0.answerControlAsk($1, entryId: entryId, outcome: outcome) }
+    send(allows: false, check: .entry(entryId)) { try await $0.answerControlAsk($1, entryId: entryId, outcome: outcome) }
   }
 
   func app(_ entryId: String, _ choice: HostRequestEntry.AppChoice) {
@@ -317,15 +331,15 @@ struct RequestAnswerer {
   }
 
   func declineSetup(_ entryId: String) {
-    send(allows: false) { try await $0.declineComputerSetup($1, entryId: entryId) }
+    send(allows: false, check: .entry(entryId)) { try await $0.declineComputerSetup($1, entryId: entryId) }
   }
 
   func declineFileAccess(_ entryId: String) {
-    send(allows: false) { try await $0.declineFileAccess($1, entryId: entryId) }
+    send(allows: false, check: .entry(entryId)) { try await $0.declineFileAccess($1, entryId: entryId) }
   }
 
   func dismissFileAccessFallback(_ entryId: String) {
-    send(allows: false) { try await $0.dismissFileAccessFallback($1, entryId: entryId) }
+    send(allows: false, check: .entry(entryId)) { try await $0.dismissFileAccessFallback($1, entryId: entryId) }
   }
 
   /// Submits a visual decision choice (`decisions.answer`); enforces Face ID when picking an option.
@@ -337,7 +351,7 @@ struct RequestAnswerer {
 
   /// Undoes the latest decision answer (`decisions.undo`).
   func undoDecision(_ entryId: String) {
-    send(allows: false) {
+    send(allows: false, check: .entry(entryId)) {
       _ = try await $0.undoDecision($1, entryId: entryId)
     }
   }
@@ -533,6 +547,8 @@ final class ElicitationLinkApproval {
   fileprivate var askedToOpen = false
   let wait = LinkAnswerWait()
   var opened = false
+  fileprivate var accountId: String?
+  fileprivate weak var workHost: HostModel?
   // Recheck the recipient that actually received the answer, including a restricted fallback.
   fileprivate weak var recipient: HostModel?
   fileprivate var sessionId: String?
@@ -541,6 +557,16 @@ final class ElicitationLinkApproval {
   init(tool: ToolEntry, page: URL?) {
     self.tool = tool
     self.page = page
+  }
+
+  func canReopen(_ answered: ToolEntry, in model: SessionModel) -> Bool {
+    guard let app = model.host.app, !app.lock.locked, app.account.signedInId.value == accountId,
+      model.host === workHost, app.pairedBotHomeHost(model.host.id) === model.host,
+      let recipient, app.pairedBotHomeHost(recipient.id) === recipient,
+      case .tool(let current) = model.thread?.byId[tool.id],
+      page == answered.elicitation?.url.flatMap(ElicitationSite.web)
+    else { return false }
+    return wait.canReopen(tool, answer: answered) && wait.canReopen(tool, answer: current)
   }
 }
 
@@ -598,6 +624,8 @@ extension RequestAnswerer {
       let option = tool.permission?.options.first(where: { $0.kind.allows == open })
     else { return }
     let wait = link.wait
+    let accountId = workHost.app?.account.signedInId.value
+    guard !link.askedToOpen || link.accountId == accountId else { return }
     let route = link.route ?? botWorkLink
     var target = link.recipient ?? host
     var session = link.sessionId ?? sessionId
@@ -607,7 +635,8 @@ extension RequestAnswerer {
     guard
       let attempt = wait.begin(
         connected: {
-          workHost.state.isConnected && !workHost.wasRemoved && workHost.welcomeGeneration == workGeneration
+          workHost.app?.account.signedInId.value == accountId
+            && workHost.state.isConnected && !workHost.wasRemoved && workHost.welcomeGeneration == workGeneration
             && target.state.isConnected && !target.wasRemoved && target.welcomeGeneration == generation
         }, expired: { failed(noReply) })
     else { return }
@@ -663,6 +692,8 @@ extension RequestAnswerer {
             }
             guard isStillOpen(.permission(tool)) else { return changed() }
             if open { link.askedToOpen = true }
+            link.accountId = accountId
+            link.workHost = workHost
             link.recipient = target
             link.sessionId = session
             link.route = route

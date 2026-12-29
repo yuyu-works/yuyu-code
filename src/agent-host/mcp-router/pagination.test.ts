@@ -66,7 +66,44 @@ describe('collectPaginatedItems', () => {
     expect(logs).toEqual([])
   })
 
-  it('stops on an empty page with nextCursor and logs only the server name (not the cursor)', async () => {
+  it('collects one tool per page through page 101 and the full 2,000-tool catalog', async () => {
+    const logs: string[] = []
+    const tools = await collectPaginatedItems<string>({
+      serverName: 'one-per-page',
+      keyOf: (name) => name,
+      log: (_level, message) => logs.push(message),
+      fetchPage: async (cursor) => {
+        const page = Number(cursor ?? 1)
+        return {
+          items: [`t${page}`],
+          nextCursor: page < 2_000 ? String(page + 1) : null,
+        }
+      },
+    })
+    expect(tools[100]).toBe('t101')
+    expect(tools[1_999]).toBe('t2000')
+    expect(logs).toEqual([])
+  })
+
+  it('follows fresh cursors across gaps and resets the stall count on progress', async () => {
+    const pages = [['first'], [], [], ['middle'], [], [], ['last']]
+    const logs: string[] = []
+    const tools = await collectPaginatedItems<string>({
+      serverName: 'sparse',
+      keyOf: (name) => name,
+      log: (_level, message) => logs.push(message),
+      fetchPage: async (cursor) => {
+        const index = Number(cursor ?? 0)
+        const items = pages[index]
+        const nextCursor = index + 1 < pages.length ? String(index + 1) : null
+        return { items, progressKeys: items, nextCursor }
+      },
+    })
+    expect(tools).toEqual(['first', 'middle', 'last'])
+    expect(logs).toEqual([])
+  })
+
+  it('stops after consecutive empty pages and logs only the server name (not the cursor)', async () => {
     const logs: string[] = []
     let calls = 0
     const items = await collectPaginatedItems<FakeTool>({
@@ -79,7 +116,7 @@ describe('collectPaginatedItems', () => {
       },
     })
     expect(items).toEqual([])
-    expect(calls).toBe(1)
+    expect(calls).toBe(3)
     expect(logs).toHaveLength(1)
     expect(logs[0]).toContain('empty-loop')
     expect(logs[0]).not.toContain('secret-cursor')
@@ -106,7 +143,7 @@ describe('collectPaginatedItems', () => {
     expect(logs[0]).not.toContain('c1')
   })
 
-  it('stops when a page only repeats previously seen items even with a new cursor', async () => {
+  it('stops after consecutive pages of previously seen items even with new cursors', async () => {
     const logs: string[] = []
     let calls = 0
     const items = await collectPaginatedItems<FakeTool>({
@@ -119,7 +156,7 @@ describe('collectPaginatedItems', () => {
       },
     })
     expect(items).toEqual([{ name: 'only' }])
-    expect(calls).toBe(2)
+    expect(calls).toBe(4)
     expect(logs).toHaveLength(1)
     expect(logs[0]).toContain('repeat-tools')
   })
@@ -129,6 +166,7 @@ describe('collectPaginatedItems', () => {
     let calls = 0
     const items = await collectPaginatedItems<FakeTool>({
       serverName: 'endless-pages',
+      maxPages: 5,
       log: (_level, msg) => logs.push(msg),
       keyOf: (tool) => tool.name,
       fetchPage: async () => {
@@ -136,11 +174,12 @@ describe('collectPaginatedItems', () => {
         return { items: [{ name: `t${calls}` }], nextCursor: `c${calls}` }
       },
     })
-    expect(calls).toBe(MAX_MCP_LIST_PAGES)
-    expect(items).toHaveLength(MAX_MCP_LIST_PAGES)
+    expect(calls).toBe(5)
+    expect(items).toHaveLength(5)
     expect(logs).toHaveLength(1)
     expect(logs[0]).toContain('endless-pages')
-    expect(logs[0]).toContain(String(MAX_MCP_LIST_PAGES))
+    expect(logs[0]).toContain('reached page limit (5)')
+    expect(MAX_MCP_LIST_PAGES).toBeGreaterThanOrEqual(MAX_MCP_LIST_ITEMS)
   })
 
   it('enforces the item cap without falsely truncating on trailing duplicates', async () => {

@@ -47,6 +47,32 @@ describe('Sends', () => {
     expect(send).toHaveBeenCalledTimes(5)
   })
 
+  it('retains only unfinished comment writebacks with their original receipt across restarts', async () => {
+    const dir = await folder()
+    const open = async () => {
+      const sends = new Sends(sendsFile(dir, () => {}))
+      await sends.load()
+      return sends
+    }
+    const before = await open()
+    const pending = {
+      id: 'page',
+      accountId: null,
+      batchId: 'batch',
+      threadIds: ['thread'],
+      sentComments: [{ threadId: 'thread', comments: [{ n: 1, body: 'original' }] }],
+    }
+    await before.once('s1', 'r1', async () => 'item', pending)
+    await before.flush()
+    const after = await open()
+    expect(after.receipt('s1', 'r1')?.pendingBatch).toEqual(pending)
+    after.batchRecorded('s1', 'r1')
+    await after.flush()
+    const recorded = await open()
+    expect(recorded.receipt('s1', 'r1')?.pendingBatch).toBeUndefined()
+    expect(await recorded.once('s1', 'r1', async () => 'other')).toBe('item')
+  })
+
   it('knows a send after the host restarted', async () => {
     const dir = await folder()
     const before = new Sends(sendsFile(dir, () => {}))

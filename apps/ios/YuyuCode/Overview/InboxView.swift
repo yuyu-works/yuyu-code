@@ -85,7 +85,7 @@ struct InboxSenderInfo {
     let bot =
       thread.sender.kind == .bot
       ? host?.bot(thread.sender.id)
-      : latest.botId.flatMap { host?.bot($0) }
+      : (latest.botId ?? summary?.bot?.botId).flatMap { host?.bot($0) }
 
     let name: String = {
       switch thread.sender.kind {
@@ -98,9 +98,19 @@ struct InboxSenderInfo {
         if let t = task, !t.title.isEmpty { return t.title }
         return latest.taskTitle.isEmpty ? latest.title : latest.taskTitle
       case .session:
-        if !latest.taskTitle.isEmpty { return latest.taskTitle }
-        if let s = summary, !s.shownTitle.isEmpty { return s.shownTitle }
-        return latest.title
+        let workTitle: String = {
+          if !latest.taskTitle.isEmpty { return latest.taskTitle }
+          if let s = summary, !s.shownTitle.isEmpty { return s.shownTitle }
+          return latest.title
+        }()
+        if let bot {
+          if workTitle.isEmpty || workTitle == bot.name { return bot.name }
+          if workTitle.hasPrefix("\(bot.name) · ") || workTitle.hasPrefix("\(bot.name)·") {
+            return workTitle
+          }
+          return "\(bot.name) · \(workTitle)"
+        }
+        return workTitle
       }
     }()
 
@@ -145,9 +155,23 @@ struct InboxView: View {
 
   var body: some View {
     let threads = app.agentInbox.senderThreads()
+    let teamWaiting = app.teamInstancesEnabled && !app.teams.waiting.isEmpty
+    let teamHandled = app.teamInstancesEnabled && !app.teams.handled.isEmpty
     List {
       TabTitle(Text("Inbox"))
         .plainRow()
+      if teamWaiting {
+        VStack(alignment: .leading, spacing: 0) {
+          Text("Needs you")
+            .font(Typography.scaled(17, .semibold, relativeTo: .headline))
+            .foregroundStyle(Palette.ink)
+            .accessibilityAddTraits(.isHeader)
+          TeamInboxGroup()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .plainRow()
+      }
       ForEach(threads) { thread in
         InboxSenderRow(
           thread: thread,
@@ -159,14 +183,21 @@ struct InboxView: View {
         )
         .plainRow()
       }
+      if teamHandled {
+        TeamInboxGroup(isDone: true)
+          .padding(.horizontal, 16)
+          .plainRow()
+      }
     }
     .environment(\.defaultMinListHeaderHeight, 0)
     .plainList()
     .listSectionSpacing(0)
     .contentMargins(.top, 0, for: .scrollContent)
     .contentMargins(.bottom, 24, for: .scrollContent)
+    .yuyuProtectedSurface()
+    .yuyuScrollEdgeSoftBottom()
     .overlay {
-      if threads.isEmpty {
+      if threads.isEmpty && !teamWaiting && !teamHandled {
         InboxEmptyState()
           .allowsHitTesting(false)
       }
@@ -192,7 +223,7 @@ struct InboxView: View {
     switch first {
     case .inboxDetail(.sender(let hostId, let sender)):
       return hostId == thread.hostId && sender == thread.sender
-    case .inboxDetail(.message(let hostId, let itemId)):
+    case .inboxDetail(.message(let hostId, let itemId, _)):
       return hostId == thread.hostId && thread.allItems.contains { $0.id == itemId }
     case .bot(let ref):
       return thread.sender.kind == .bot && ref.hostId == thread.hostId && ref.botId == thread.sender.id
@@ -205,7 +236,10 @@ struct InboxView: View {
 
   private func open(_ thread: InboxSenderThread) {
     let route: AppRoute
-    if thread.sender.kind == .bot {
+    if thread.latest.autoArchiveSummary == true {
+      route = .inboxDetail(
+        .message(hostId: thread.hostId, itemId: thread.latest.id, sessionId: thread.latest.sessionId))
+    } else if thread.sender.kind == .bot {
       if let host = app.host(thread.hostId) {
         app.agentInbox.markSenderRead(host: host, sender: thread.sender, unread: false)
       }
@@ -246,7 +280,7 @@ struct InboxView: View {
     guard let host = app.host(thread.hostId) else { return }
     let sender = thread.sender
     Task {
-      guard let snapshot = await app.agentInbox.removeSender(host: host, sender: sender) else {
+      guard let removal = await app.agentInbox.removeSender(host: host, thread: thread) else {
         if let err = app.agentInbox.error(for: thread.id) {
           app.toast = Toast(message: err, action: String(localized: "OK")) {}
         }
@@ -257,7 +291,7 @@ struct InboxView: View {
         action: String(localized: "Undo")
       ) {
         Task {
-          await app.agentInbox.restoreSender(host: host, sender: sender, fallbackItems: snapshot)
+          await app.agentInbox.restoreSender(host: host, sender: sender, removal: removal)
         }
       }
     }
@@ -280,6 +314,8 @@ private struct InboxSenderRow: View {
     let info = InboxSenderInfo.resolve(thread: thread, in: app)
     let reply = app.agentInbox.replies(for: thread).last
     let isFreshOrWaiting = thread.hasUnread || thread.hasWaitingHandOff
+    let isSessionArchived =
+      reply == nil && InboxArchiveState.isSessionArchived(summary: info.summary, item: thread.latest)
     let timestamp = info.host?.clock.local(thread.sortTimestamp) ?? thread.sortTimestamp
 
     Button(action: onOpen) {
@@ -312,6 +348,13 @@ private struct InboxSenderRow: View {
               .lineLimit(type.isAccessibilitySize ? 2 : 1)
               .frame(maxWidth: .infinity, alignment: .leading)
 
+            if isSessionArchived {
+              Text("Archived")
+                .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+                .foregroundStyle(Palette.ink3)
+                .fixedSize()
+            }
+
             trailingMark
           }
         }
@@ -322,7 +365,6 @@ private struct InboxSenderRow: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(RowPressStyle())
-    .opacity(info.host?.isOffline == true ? 0.55 : 1)
     .accessibilityElement(children: .combine)
     .accessibilityValue(accessibilityStatus)
     .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -363,13 +405,13 @@ private struct InboxSenderRow: View {
 
   @ViewBuilder
   private func senderMark(info: InboxSenderInfo) -> some View {
-    if thread.sender.kind == .bot, let host = info.host, let bot = info.bot {
+    if let host = info.host, let bot = info.bot {
       BotAvatarView(
         avatar: bot.avatar,
         size: 44,
         host: host,
-        botId: thread.sender.id,
-        fallbackName: info.name,
+        botId: bot.id,
+        fallbackName: bot.name,
         ground: Palette.app,
         showStatusDot: false,
         quiet: false
@@ -394,18 +436,19 @@ private struct InboxSenderRow: View {
 
   @ViewBuilder
   private var trailingMark: some View {
-    if thread.hasWaitingHandOff {
-      WaitDot(size: 9, still: false)
-        .padding(.trailing, -2)
-    } else if thread.hasUnread {
-      Circle()
-        .fill(Palette.control)
-        .frame(width: 8, height: 8)
-        .padding(.trailing, 3)
+    if thread.hasWaitingHandOff || thread.hasUnread {
+      (thread.hasWaitingHandOff ? Text("Needs you") : Text("Unread"))
+        .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
+        .foregroundStyle(thread.hasWaitingHandOff ? Palette.att : Palette.primaryInk)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .background(thread.hasWaitingHandOff ? Palette.attTint : Palette.primaryBg, in: Capsule())
+        .fixedSize()
+        .accessibilityHidden(true)
     } else if thread.isMuted {
       Image(icon: .bellOff)
         .font(Typography.icon(15))
-        .foregroundStyle(Palette.faint)
+        .foregroundStyle(Palette.ink3)
     }
   }
 

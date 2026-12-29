@@ -903,21 +903,8 @@ fun YuyuMarkdown(
                                 )
                             }
                             if (block.items.isNotEmpty()) {
-                                val hasDetail = block.items.any { it.detail.isNotEmpty() }
-                                val headers = if (hasDetail) {
-                                    listOf("File", "Caption", "Detail")
-                                } else {
-                                    listOf("File", "Caption")
-                                }
-                                val rows = block.items.map { item ->
-                                    if (hasDetail) {
-                                        listOf(item.path, item.caption, item.detail)
-                                    } else {
-                                        listOf(item.path, item.caption)
-                                    }
-                                }
                                 MarkdownTableView(
-                                    table = MdBlock.Table(headers = headers, rows = rows),
+                                    table = block.asTable(),
                                     highlightQuery = highlightQuery,
                                     onLinkClick = onLinkClick,
                                 )
@@ -2086,9 +2073,6 @@ private fun MarkdownTableView(
 ) {
     val colors = Palette.colors
     val density = LocalDensity.current
-    val clipboard = LocalClipboardManager.current
-    var copied by remember(table) { mutableStateOf(false) }
-
     val columnWidthsDp = remember(table, density.fontScale) {
         computeTableColumnWidthsDp(table, fontScale = density.fontScale)
     }
@@ -2191,23 +2175,32 @@ private fun MarkdownTableView(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.End,
         ) {
-            BareIconAction(
-                icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
-                contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy table"),
-                tint = if (copied) colors.ok else colors.threadFaint,
-                onClick = {
-                    val escapedHeaders = table.headers.joinToString(" | ") { it.replace("|", "\\|").replace("\n", " ") }
-                    val sep = table.headers.joinToString(" | ") { "---" }
-                    val body = table.rows.joinToString("\n") { row ->
-                        "| " + row.joinToString(" | ") { it.replace("|", "\\|").replace("\n", " ") } + " |"
-                    }
-                    clipboard.setText(AnnotatedString("| $escapedHeaders |\n| $sep |\n$body"))
-                    copied = true
-                },
-                iconAlignment = Alignment.TopEnd,
-            )
+            MarkdownTableCopyAction(table)
         }
     }
+}
+
+@Composable
+internal fun MarkdownTableCopyAction(table: MdBlock.Table) {
+    val colors = Palette.colors
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(table) { mutableStateOf(false) }
+
+    BareIconAction(
+        icon = if (copied) YuyuIcon.Check else YuyuIcon.Copy,
+        contentDescription = if (copied) YuyuStrings.t("Copied") else YuyuStrings.t("Copy table"),
+        tint = if (copied) colors.ok else colors.threadFaint,
+        onClick = {
+            val escapedHeaders = table.headers.joinToString(" | ") { it.replace("|", "\\|").replace("\n", " ") }
+            val sep = table.headers.joinToString(" | ") { "---" }
+            val body = table.rows.joinToString("\n") { row ->
+                "| " + row.joinToString(" | ") { it.replace("|", "\\|").replace("\n", " ") } + " |"
+            }
+            clipboard.setText(AnnotatedString("| $escapedHeaders |\n| $sep |\n$body"))
+            copied = true
+        },
+        iconAlignment = Alignment.TopEnd,
+    )
 }
 
 private fun resolveTableColumnAlign(explicit: TableAlign?, isNumeric: Boolean): TextAlign = when (explicit) {

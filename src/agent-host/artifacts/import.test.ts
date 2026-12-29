@@ -2,8 +2,10 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { newArtifactPathProblem } from '@shared/artifact-files'
 import { parseWorkbook, type Workbook } from '@shared/artifact-sheet'
 import { sheetCsv } from '@shared/sheet-csv'
+import { writeExportFolder } from '../../main/artifacts/overview'
 import { readImport, readSheetFile } from './import'
 
 const read = (name: string, csv: string) => readSheetFile(name, new TextEncoder().encode(csv))
@@ -88,11 +90,42 @@ describe('readImport folder path validation', () => {
       'aux .txt',
       'COM\u00b9.txt',
       'CONIN$.txt',
-    ])('rejects folder containing Windows reserved path %s', async (badPath) => {
+    ])('retains the local path %s even when it is reserved on Windows', async (name) => {
     const dir = await makeFolder({
       'index.html': '<h1>Hi</h1>',
-      [badPath]: 'x',
+      [name]: 'x',
     })
+    const result = await readImport(dir)
+    if ('failed' in result) throw new Error(result.failed)
+    expect(result.files.map((file) => file.path)).toContain(name)
+    expect(newArtifactPathProblem(name)).toContain('Windows reserved')
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'round-trips a local page and its relative resources without changing Windows exports',
+    async () => {
+      const dir = await makeFolder({})
+      const html = '<script src="assets/aux.js"></script>'
+      const script = 'document.title = "Updated"'
+      await writeExportFolder(dir, [
+        { path: 'index.html', data: Buffer.from(html) },
+        { path: 'assets/aux.js', data: Buffer.from('') },
+      ])
+      await writeFile(path.join(dir, 'assets', 'aux.js'), script)
+      const result = await readImport(dir)
+      if ('failed' in result) throw new Error(result.failed)
+      expect(result.files.map((file) => [file.path, new TextDecoder().decode(file.data)])).toEqual([
+        ['assets/aux.js', script],
+        ['index.html', html],
+      ])
+      await expect(
+        writeExportFolder(path.join(dir, 'windows'), result.files, { platform: 'win32' }),
+      ).rejects.toThrow(/Windows reserved/)
+    },
+  )
+
+  it('still rejects paths reserved by the artifact viewer', async () => {
+    const dir = await makeFolder({ 'index.html': 'ok', '_kettu/app.js': 'x' })
     expect(await readImport(dir)).toEqual({ failed: 'bad_name' })
   })
 

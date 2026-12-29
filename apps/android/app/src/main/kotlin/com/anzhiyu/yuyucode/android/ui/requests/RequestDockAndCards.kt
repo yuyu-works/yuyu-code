@@ -467,7 +467,16 @@ internal fun RequestDock(
                         }
                     }
 
-                    failure(current)?.let { HostBanner(text = it) }
+                    failure(current)?.let { message ->
+                        // The unweighted banner is measured before the request and its retry buttons.
+                        BoxWithConstraints {
+                            val errors = remember(current.answerKey, message) { ScrollState(0) }
+                            HostBanner(
+                                text = message,
+                                modifier = Modifier.heightIn(max = maxHeight * 0.3f).verticalScroll(errors),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -676,7 +685,11 @@ private fun PermissionRequestBody(
 ) {
     val colors = Palette.colors
     val tool = request.tool
-    val options = request.permission.options
+    val presentation = remember(request) { buildPermissionRequestPresentation(request) }
+    val clippedEdit = request.isClippedEdit(presentation)
+    val options = remember(request.permission.options, clippedEdit) {
+        request.permission.options.filterNot { clippedEdit && it.kind == PermissionKind.ALLOW_ALWAYS }
+    }
 
     val diffs = remember(tool) {
         tool.content.filterIsInstance<ToolContent.Diff>()
@@ -695,7 +708,6 @@ private fun PermissionRequestBody(
     val risk = remember(request.permission, tool.toolKind) {
         resolvePermissionRisk(request.permission, tool.toolKind)
     }
-    val presentation = remember(request) { buildPermissionRequestPresentation(request) }
     val folds = LocalRequestFolds.current
     val folded = folds?.sectionsFolded == true
     val allowStep = allowStep(presentation, inOwnSession, folded = folded)
@@ -704,7 +716,9 @@ private fun PermissionRequestBody(
         distinctPermissionOptionsByLabel(orderPermissionOptions(options, risk))
             .filter { (allowStep != AllowStep.OPEN && !mustShowAll) || !it.option.kind.allows }
     }
-    var unseenAllow by remember(request.id, tool.commandInput, tool.rawInput) { mutableStateOf<Pair<String, Map<String, Any?>>?>(null) }
+    var unseenAllow by remember(request.answerKey, tool.commandInput, tool.rawInput, clippedEdit) {
+        mutableStateOf<Pair<String, Map<String, Any?>>?>(null)
+    }
     val onAllow: (String, Map<String, Any?>) -> Unit = { decision, payload ->
         when {
             folds?.interceptAllow(true) == true -> Unit
@@ -813,7 +827,7 @@ private fun PermissionRequestBody(
                 )
             }
             if (orderedOptions.isEmpty()) {
-                if (allowStep == AllowStep.OPEN || mustShowAll) {
+                if (allowStep == AllowStep.OPEN || mustShowAll || clippedEdit) {
                     PermissionActionCardButton(
                         label = YuyuStrings.t("Deny"),
                         description = null,
@@ -4588,7 +4602,8 @@ internal fun BotDeliveryRequestBody(
     val colors = Palette.colors
     val entry = request.entry
     val delivery = entry.delivery
-    var confirmDiscard by remember(entry.id) { mutableStateOf(false) }
+    if (!delivery.waits) return
+    var confirmDiscard by remember(entry.id, delivery) { mutableStateOf(false) }
     if (confirmDiscard) {
         BotDiscardDialog(
             onDismiss = { confirmDiscard = false },
@@ -4658,29 +4673,30 @@ internal fun BotDeliveryRequestBody(
                 modifier = Modifier.weight(1f),
                 compact = compact,
             )
-            if (delivery.isUnfinished) {
+            val resume = delivery.isUnfinished
+            if (delivery.canPushPr) {
+                YuyuButton(
+                    text = YuyuStrings.t("Push PR"),
+                    onClick = { onAnswer("push_pr", emptyMap()) },
+                    style = if (resume) YuyuButtonStyle.Subtle else YuyuButtonStyle.Primary,
+                    modifier = if (resume) Modifier.weight(1f) else Modifier.mainAnswer().weight(1f),
+                    compact = compact,
+                )
+            }
+            if (resume) {
                 YuyuButton(
                     text = YuyuStrings.t("Continue"),
                     onClick = { onAnswer("continue", emptyMap()) },
                     style = YuyuButtonStyle.Primary,
-                    modifier = Modifier.weight(1.2f),
+                    modifier = Modifier.mainAnswer().weight(1.2f),
                     compact = compact,
                 )
             } else {
-                if (!delivery.hasPr) {
-                    YuyuButton(
-                        text = YuyuStrings.t("Push PR"),
-                        onClick = { onAnswer("push_pr", emptyMap()) },
-                        style = YuyuButtonStyle.Primary,
-                        modifier = Modifier.mainAnswer().weight(1f),
-                        compact = compact,
-                    )
-                }
                 YuyuButton(
                     text = YuyuStrings.t("Merge"),
                     onClick = { onAnswer("merge", emptyMap()) },
-                    style = if (delivery.hasPr) YuyuButtonStyle.Primary else YuyuButtonStyle.Subtle,
-                    modifier = if (delivery.hasPr) Modifier.mainAnswer().weight(1f) else Modifier.weight(1f),
+                    style = YuyuButtonStyle.Subtle,
+                    modifier = Modifier.weight(1f),
                     compact = compact,
                 )
             }

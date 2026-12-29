@@ -83,98 +83,79 @@ function createHarness(
   return { host, sockets, sent, sentBytes, open }
 }
 
-describe('HostForwards half-close timeout', () => {
+describe('HostForwards half-close handling', () => {
   beforeEach(() => vi.useFakeTimers())
   afterEach(() => vi.useRealTimers())
 
-  it('reclaims half-closed forwards after device end and frees slots for new forwards', () => {
+  it('delivers a reply after 75 seconds of silence following the device end', () => {
+    const { host, sockets, sent, sentBytes, open } = createHarness({ max: 2 })
+    open(1)
+    expect(host.end(1)).toBe(true)
+    expect(sockets[0]!.ended).toBe(true)
+    vi.advanceTimersByTime(75_000)
+    open(3)
+    expect(host.has(3)).toBe(true)
+    expect(sockets[0]!.destroyed).toBe(false)
+    sockets[0]!.emit('data', Buffer.from('reply'))
+    sockets[0]!.emit('end')
+    sockets[0]!.emit('close')
+    expect(sentBytes).toEqual([{ stream: 1, data: new Uint8Array(Buffer.from('reply')) }])
+    expect(sent).toEqual([{ type: 'stream.end', stream: 1 }])
+    host.close()
+  })
+
+  it('reclaims only the longest silent half-close when an authorized open needs a slot', () => {
     const { host, sockets, sent, open } = createHarness({ max: 2 })
     open(1)
-    open(2)
-    expect(host.has(1)).toBe(true)
-    expect(host.has(2)).toBe(true)
-
-    // Device sends stream.end on both forwards, while the dev server stays silent.
-    expect(host.end(1)).toBe(true)
-    expect(host.end(2)).toBe(true)
-    expect(sockets[0]!.ended).toBe(true)
-    expect(sockets[1]!.ended).toBe(true)
-
-    // 3rd forward is busy before grace expires.
     open(3)
-    expect(host.has(3)).toBe(false)
-    expect(sent).toContainEqual(
-      expect.objectContaining({
-        type: 'stream.cancel',
-        stream: 3,
-        error: expect.objectContaining({ code: 'busy' }),
-      }),
-    )
+    host.end(3)
+    vi.advanceTimersByTime(1_000)
+    host.end(1)
+    vi.advanceTimersByTime(58_999)
+    open(5)
+    expect(host.has(5)).toBe(false)
+    expect(sent.at(-1)).toMatchObject({ stream: 5, error: { code: 'busy' } })
 
-    // Still open just before 60s.
-    vi.advanceTimersByTime(59_999)
+    vi.advanceTimersByTime(1_001)
+    host.open(7, { sessionId: 'other', host: '127.0.0.1', port: 5173 })
+    expect(sent.at(-1)).toMatchObject({ stream: 7, error: { code: 'forbidden' } })
+    expect(host.has(3)).toBe(true)
+    open(9)
+    expect(host.has(9)).toBe(true)
     expect(host.has(1)).toBe(true)
-    expect(host.has(2)).toBe(true)
-
-    // At 60s both silent half-closed forwards are torn down and reported to the device.
-    vi.advanceTimersByTime(1)
-    expect(host.has(1)).toBe(false)
-    expect(host.has(2)).toBe(false)
-    expect(sockets[0]!.destroyed).toBe(true)
+    expect(host.has(3)).toBe(false)
     expect(sockets[1]!.destroyed).toBe(true)
-    expect(sent).toContainEqual(expect.objectContaining({ type: 'stream.cancel', stream: 1 }))
-    expect(sent).toContainEqual(expect.objectContaining({ type: 'stream.cancel', stream: 2 }))
-
-    // Slots are free again.
-    open(4)
-    expect(host.has(4)).toBe(true)
+    expect(sent.at(-1)).toMatchObject({
+      type: 'stream.cancel',
+      stream: 3,
+      error: { code: 'timeout' },
+    })
     host.close()
   })
 
-  it('reclaims half-closed forwards after dev server end when device stays silent', () => {
-    const { host, sockets, sent, open } = createHarness({ max: 1 })
-    open(1)
-    sockets[0]!.emit('end')
-    expect(sent).toEqual([{ type: 'stream.end', stream: 1 }])
-
-    vi.advanceTimersByTime(60_000)
-    expect(host.has(1)).toBe(false)
-    expect(sockets[0]!.destroyed).toBe(true)
-    expect(sent).toContainEqual(expect.objectContaining({ type: 'stream.cancel', stream: 1 }))
-
-    open(2)
-    expect(host.has(2)).toBe(true)
-    host.close()
-  })
-
-  it('resets the half-close timer whenever data flows on the remaining open direction', () => {
-    const { host, sockets, sent, open } = createHarness()
-
-    // Direction A: gotEnd -> dev server keeps streaming chunks every 40s.
+  it('counts silence from the last bytes in either open direction', () => {
+    const { host, sockets, sent, open } = createHarness({ max: 2 })
     open(1)
     host.end(1)
-    vi.advanceTimersByTime(40_000)
-    sockets[0]!.emit('data', Buffer.from('chunk-1'))
-    vi.advanceTimersByTime(40_000)
-    expect(host.has(1)).toBe(true)
-    sockets[0]!.emit('data', Buffer.from('chunk-2'))
-    vi.advanceTimersByTime(40_000)
-    expect(host.has(1)).toBe(true)
-    // Goes silent for a full 60s -> reclaimed.
-    vi.advanceTimersByTime(20_000)
-    expect(host.has(1)).toBe(false)
-    expect(sent).toContainEqual(expect.objectContaining({ type: 'stream.cancel', stream: 1 }))
-
-    // Direction B: sentEnd -> device keeps sending bytes every 40s.
-    open(2)
+    open(3)
     sockets[1]!.emit('end')
-    vi.advanceTimersByTime(40_000)
-    host.bytes(2, new Uint8Array([1, 2, 3]))
-    vi.advanceTimersByTime(40_000)
-    expect(host.has(2)).toBe(true)
-    vi.advanceTimersByTime(20_000)
-    expect(host.has(2)).toBe(false)
-    expect(sent).toContainEqual(expect.objectContaining({ type: 'stream.cancel', stream: 2 }))
+    vi.advanceTimersByTime(75_000)
+    sockets[0]!.emit('data', Buffer.from('chunk'))
+    expect(host.bytes(3, new Uint8Array([1, 2, 3]))).toBe(true)
+    expect(sockets[1]!.written).toEqual([Buffer.from([1, 2, 3])])
+
+    vi.advanceTimersByTime(59_999)
+    open(5)
+    expect(sent.at(-1)).toMatchObject({ stream: 5, error: { code: 'busy' } })
+    expect(host.has(1)).toBe(true)
+    expect(host.has(3)).toBe(true)
+    vi.advanceTimersByTime(1)
+    open(7)
+    open(9)
+    expect(host.has(7)).toBe(true)
+    expect(host.has(9)).toBe(true)
+    expect(host.has(1)).toBe(false)
+    expect(host.has(3)).toBe(false)
     host.close()
   })
 
@@ -182,6 +163,7 @@ describe('HostForwards half-close timeout', () => {
     let buffered = 0
     let resolveDrain: (() => void) | null = null
     const { host, sockets, open } = createHarness({
+      max: 1,
       highWater: 10,
       buffered: () => buffered,
       drained: () =>
@@ -197,47 +179,54 @@ describe('HostForwards half-close timeout', () => {
     sockets[0]!.emit('data', Buffer.from('payload'))
     expect(sockets[0]!.paused).toBe(true)
     vi.advanceTimersByTime(300_000)
+    open(3)
     expect(host.has(1)).toBe(true)
 
-    // Transport drains: timer starts fresh from resume, so 59.9s later it is still alive.
+    // Transport drains: count silence from resume.
     buffered = 0
     resolveDrain!()
     await Promise.resolve()
     expect(sockets[0]!.paused).toBe(false)
     vi.advanceTimersByTime(59_999)
+    open(5)
     expect(host.has(1)).toBe(true)
     vi.advanceTimersByTime(1)
+    open(7)
     expect(host.has(1)).toBe(false)
 
     // Direction B: sentEnd, then socket.write returns false (dev server reading slowly) for 5 minutes.
-    open(2)
     sockets[1]!.emit('end')
     sockets[1]!.writeReturns = false
-    host.bytes(2, new Uint8Array([9, 8, 7]))
+    host.bytes(7, new Uint8Array([9, 8, 7]))
     vi.advanceTimersByTime(300_000)
-    expect(host.has(2)).toBe(true)
+    open(9)
+    expect(host.has(7)).toBe(true)
 
     // Once socket drains, the grace window begins.
     sockets[1]!.writeReturns = true
     sockets[1]!.emit('drain')
     vi.advanceTimersByTime(59_999)
-    expect(host.has(2)).toBe(true)
+    open(11)
+    expect(host.has(7)).toBe(true)
     vi.advanceTimersByTime(1)
-    expect(host.has(2)).toBe(false)
+    open(13)
+    expect(host.has(7)).toBe(false)
+    expect(host.has(13)).toBe(true)
 
     host.close()
   })
 
   it('never times out an open connection where neither side has ended', () => {
-    const { host, sent, open } = createHarness()
+    const { host, sent, open } = createHarness({ max: 1 })
     open(1)
     vi.advanceTimersByTime(3_600_000)
+    open(3)
     expect(host.has(1)).toBe(true)
-    expect(sent).toEqual([])
+    expect(sent.at(-1)).toMatchObject({ stream: 3, error: { code: 'busy' } })
     host.close()
   })
 
-  it('sends no cancel when both sides end cleanly and clears timers on drop/close', () => {
+  it('sends no cancel when both sides end cleanly or the device drops a forward', () => {
     const { host, sockets, sent, open } = createHarness()
     open(1)
     host.end(1)
@@ -251,23 +240,21 @@ describe('HostForwards half-close timeout', () => {
     vi.advanceTimersByTime(60_000)
     expect(sent).toEqual([{ type: 'stream.end', stream: 1 }])
 
-    // Pending half-close timer is cleared on cancel / dropConnections / close.
     open(2)
     host.end(2)
-    expect(vi.getTimerCount()).toBe(1)
     host.cancel(2)
-    expect(vi.getTimerCount()).toBe(0)
+    expect(host.has(2)).toBe(false)
 
     open(3)
     host.end(3)
-    expect(vi.getTimerCount()).toBe(1)
     host.dropConnections()
-    expect(vi.getTimerCount()).toBe(0)
+    expect(host.has(3)).toBe(false)
 
     open(4)
     host.end(4)
-    expect(vi.getTimerCount()).toBe(1)
     host.close()
-    expect(vi.getTimerCount()).toBe(0)
+    expect(host.has(4)).toBe(false)
+    vi.advanceTimersByTime(60_000)
+    expect(sent).toEqual([{ type: 'stream.end', stream: 1 }])
   })
 })

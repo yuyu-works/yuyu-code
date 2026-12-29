@@ -246,10 +246,21 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   }
 
   /// The parent's own sub-agent that asks, whose request shows on the parent's row.
-  public var askingSubagent: SessionSummary? { subagents.first(where: \.waits) }
+  public var askingSubagent: SessionSummary? { allSubagents.first(where: \.waits) }
 
   /// What waits for the user here or below: what puts the row in Needs you.
   public var needsYou: Bool { ownWaits || askingSubagent != nil || children.contains(where: \.waits) }
+
+  /// Failed descendants belong in Needs you but do not add a permission or a question.
+  public var hasFailedDescendant: Bool {
+    guard !isTask else { return false }
+    return allSubagents.contains { $0.attention == .error }
+      || children.contains { child in
+        child.session?.attention == .error || child.allSubagents.contains { $0.attention == .error }
+      }
+  }
+
+  public var needsAttention: Bool { needsYou || hasFailedDescendant }
 
   /// It runs, or something under it does: a sub-agent can run on after its session's turn ended.
   public var running: Bool {
@@ -264,7 +275,7 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
       if case .step = child.kind { return child.session?.waits == false && child.waits }
       return child.waits
     }
-    count += subagents.count(where: \.waits)
+    count += allSubagents.count(where: \.waits)
     switch kind {
     case .session(let summary):
       if summary.origin != .botWork && summary.waits { count += 1 }
@@ -293,7 +304,7 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
         agents += task.steps.filter { $0.state == .needsYou }.compactMap(\.agentId)
       }
     }
-    agents += subagents.filter(\.waits).map(\.agentId)
+    agents += allSubagents.filter(\.waits).map(\.agentId)
     agents += children.compactMap { $0.asking?.agentId }
     return agents
   }
@@ -308,7 +319,7 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
         agents += task.steps.filter { $0.state == .running || $0.state == .needsYou }.compactMap(\.agentId)
       }
     }
-    agents += subagents.filter(\.working).map(\.agentId)
+    agents += allSubagents.filter(\.working).map(\.agentId)
     agents += children.filter(\.running).compactMap(\.agentId)
     return agents
   }
@@ -324,12 +335,66 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   /// Folded by default, a session opens on its own while something under it runs or waits.
   public var opensByItself: Bool {
     if isTask { return false }
-    return children.contains { $0.running || $0.waits }
+    return children.contains { $0.running || $0.waits } || hasFailedDescendant
   }
 
   /// The session that asks on the parent's row while it is folded: its own, else the first child's.
   public var askingChild: HomeChild? {
     children.first(where: \.waits)
+  }
+
+  /// Builds the followed Live Activity state for a workflow task node, preferring any matching
+  /// waiting snapshot row and falling back to the node's own waiting, running, or resting state.
+  public func followTaskState(
+    hostId: String,
+    waiting: [SessionsSnapshot.Row],
+    localTime: (Double) -> Double = { $0 },
+    waitingLine: (String) -> String = { "\($0) is waiting for you" }
+  ) -> FollowState? {
+    guard case .task(let task) = kind else { return nil }
+    let steps = task.steps.map(\.state)
+    if needsYou {
+      if let row = waiting.first(where: { $0.isTask && $0.hostId == hostId && $0.itemId == task.id && $0.waits }) {
+        return FollowState(
+          phase: .needsYou,
+          line: row.ask ?? row.line,
+          count: max(1, requests),
+          since: nil,
+          steps: row.steps ?? steps)
+      }
+      let childLine: String? =
+        if !ownWaits, let askingId = askingChild?.asking?.id,
+          let childRow = waiting.first(where: {
+            !$0.isTask && $0.hostId == hostId && $0.itemId == askingId && $0.waits
+          })
+        {
+          childRow.ask ?? childRow.line
+        } else {
+          nil
+        }
+      let waitingStep = task.steps.first { $0.state == .needsYou }
+      return FollowState(
+        phase: .needsYou,
+        line: childLine ?? waitingStep.map { waitingLine($0.name) },
+        count: max(1, requests),
+        since: nil,
+        steps: steps)
+    }
+    if running {
+      let step = task.steps.first { $0.state == .running }
+      return FollowState(
+        phase: .working,
+        line: step?.name,
+        count: 1,
+        since: Date(timeIntervalSince1970: localTime(step?.startedAt ?? task.updatedAt) / 1000),
+        steps: steps)
+    }
+    return FollowState(
+      phase: .resting,
+      line: nil,
+      count: 0,
+      since: nil,
+      steps: steps)
   }
 
   /// The sessions its row and the rows under it show, which a change to builds it again.
@@ -357,6 +422,25 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
     case .session(let summary): summary.title ?? untitledSessionTitle
     case .task(let task): task.title
     }
+  }
+
+  /// Only matching child rows override the saved fold, for the current query alone.
+  public func searchExpansion(
+    _ query: String, collapsed: Set<String>, untitledSessionTitle: String = "New session"
+  ) -> Bool? {
+    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    let matches = children.contains { child in
+      let title: String =
+        switch child.kind {
+        case .session(let summary): summary.title ?? untitledSessionTitle
+        case .step(let step, let session):
+          session?.task?.resolvedStepTitle(stepName: step.name, sessionTitle: session?.title) ?? step.name
+        }
+      return title.localizedStandardContains(trimmed)
+        || child.session?.branch?.localizedStandardContains(trimmed) == true
+    }
+    return matches ? !collapsed.contains(id) : nil
   }
 
   /// Its title or branch, or one of the rows under it, holds `query`.

@@ -68,13 +68,16 @@ export function sessionWorktreeQuestion(store: AppStore, sessionId: string, summ
     (): Promise<WorktreeInspection> => store.inspectWorktree(sessionId),
     async (shown: WorktreeInspection): Promise<WorktreeRemoved> => {
       const deleteBranch = worktreeRemoveChoice(shown) === 'branch';
-      const working = shown.others.map((id: string): string => `${hostId}/${id}`).concat(sessionId);
-      await store.endWorktreeTerminals(hostId, path, working);
       const next = await store.removeWorktree(sessionId, deleteBranch, shown);
       const kept = next?.worktree?.kept ?? [];
+      const state = next?.worktree?.state;
+      if (kept.length === 0 && (state === 'removed' || state === 'gone')) {
+        const working = shown.others.map((id: string): string => `${hostId}/${id}`).concat(sessionId);
+        await store.endWorktreeTerminals(hostId, path, working);
+      }
       let text = fillWords(copy.removedOnly, 'title', title);
       if (kept.length > 0) text = fillWords(copy.partKept, 'branch', branch);
-      else if (next?.worktree?.state === 'gone') text = fillWords(copy.removedBoth, 'branch', branch);
+      else if (state === 'gone') text = fillWords(copy.removedBoth, 'branch', branch);
       else if (deleteBranch) text = fillWords(copy.removedKeptBranch, 'branch', branch);
       const removed: WorktreeRemoved = {
         text, kept: kept.map((entry: WorktreeKeptRepository): string => entry.reason),

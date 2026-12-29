@@ -594,11 +594,17 @@ public protocol PeerSystem: Sendable {
 /// Wraps an open ordered binary `PeerDataChannel` as a Kettu `Transport` with ordered delivery
 /// and SCTP `bufferedAmount` backpressure visibility.
 public final class DataChannelTransport: Transport {
+  private struct DrainWaiter {
+    let token: UUID
+    let limit: Int
+    let continuation: CheckedContinuation<Void, Never>
+  }
+
   private struct State {
     var closed = false
     var queue: [Data] = []
     var reader: CheckedContinuation<Data, any Error>?
-    var drainWaiters: [(limit: Int, continuation: CheckedContinuation<Void, Never>)] = []
+    var drainWaiters: [DrainWaiter] = []
     var pollTask: Task<Void, Never>?
   }
 
@@ -668,23 +674,39 @@ public final class DataChannelTransport: Transport {
 
   public func drained(below limit: Int) async {
     let effectiveLimit = max(1, limit)
-    if bufferedBytes < effectiveLimit { return }
-    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-      let (immediate, shouldStartPoll) = state.withLock { state -> (Bool, Bool) in
-        if state.closed || channel.bufferedAmount < effectiveLimit {
-          return (true, false)
+    if Task.isCancelled || bufferedBytes < effectiveLimit { return }
+    let token = UUID()
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+        let (immediate, shouldStartPoll) = state.withLock { state -> (Bool, Bool) in
+          if Task.isCancelled || state.closed || channel.bufferedAmount < effectiveLimit {
+            return (true, false)
+          }
+          state.drainWaiters.append(DrainWaiter(token: token, limit: effectiveLimit, continuation: continuation))
+          let startPoll = state.pollTask == nil
+          return (false, startPoll)
         }
-        state.drainWaiters.append((effectiveLimit, continuation))
-        let startPoll = state.pollTask == nil
-        return (false, startPoll)
+        if immediate {
+          continuation.resume()
+          return
+        }
+        if shouldStartPoll {
+          startDrainPoller()
+        }
       }
-      if immediate {
-        continuation.resume()
-        return
+    } onCancel: {
+      let (waiter, stopPoll) = state.withLock {
+        state -> (CheckedContinuation<Void, Never>?, Task<Void, Never>?) in
+        guard let index = state.drainWaiters.firstIndex(where: { $0.token == token }) else {
+          return (nil, nil)
+        }
+        let removed = state.drainWaiters.remove(at: index).continuation
+        let poll = state.drainWaiters.isEmpty ? state.pollTask : nil
+        if state.drainWaiters.isEmpty { state.pollTask = nil }
+        return (removed, poll)
       }
-      if shouldStartPoll {
-        startDrainPoller()
-      }
+      stopPoll?.cancel()
+      waiter?.resume()
     }
   }
 
@@ -874,6 +896,7 @@ public final class PeerOffer: Sendable {
     var remoteCandidateCount = 0
     var localCandidateCount = 0
     var settled = false
+    var closePending = false
     var result: Result<DataChannelTransport, any Error>?
     var waiters: [CheckedContinuation<DataChannelTransport, any Error>] = []
     var timerTask: Task<Void, Never>?
@@ -1051,12 +1074,30 @@ public final class PeerOffer: Sendable {
 
   /// Cancels an in-flight offer, or closes the established peer connection and all its channels.
   public func close() {
-    let shared = state.withLock { state -> SharedPeerConnection? in
-      state.settled ? state.shared : nil
+    enum Action {
+      case closeShared(SharedPeerConnection)
+      case deferClose
+      case fail
     }
-    if let shared {
+    let action = state.withLock { state -> Action in
+      if let shared = state.shared {
+        return .closeShared(shared)
+      }
+      if state.settled {
+        if state.result == nil {
+          state.closePending = true
+        }
+        return .deferClose
+      }
+      state.closePending = true
+      return .fail
+    }
+    switch action {
+    case .closeShared(let shared):
       shared.closeAll()
-    } else {
+    case .deferClose:
+      break
+    case .fail:
       fail(.closed, by: .canceled, notifyPeer: true)
     }
   }
@@ -1213,26 +1254,41 @@ public final class PeerOffer: Sendable {
   }
 
   private func handleChannelOpen() {
-    let resolved = state.withLock {
-      state -> (SharedPeerConnection, any PeerDataChannel, Task<Void, Never>?, P2pTrace)? in
+    let claimed = state.withLock {
+      state -> (any PeerConnection, any PeerDataChannel, Task<Void, Never>?, P2pTrace)? in
       guard !state.settled, let pc = state.pc, let channel = state.initialChannel else { return nil }
       state.settled = true
       let timer = state.timerTask
       state.timerTask = nil
-      let shared = SharedPeerConnection(pc: pc)
-      state.shared = shared
-      return (shared, channel, timer, state.trace)
+      return (pc, channel, timer, state.trace)
     }
-    guard let (shared, channel, timer, trace) = resolved else { return }
+    guard let (pc, channel, timer, trace) = claimed else { return }
     timer?.cancel()
+    let shared = SharedPeerConnection(pc: pc)
     log(trace.opened(on: shared.pc.selectedPair, after: passed, in: .current))
     let transport = shared.attach(channel)
-    let waiters = state.withLock { state in
-      state.result = .success(transport)
-      defer { state.waiters.removeAll() }
-      return state.waiters
+    let published = state.withLock {
+      state -> (
+        result: Result<DataChannelTransport, any Error>,
+        waiters: [CheckedContinuation<DataChannelTransport, any Error>],
+        closeAfter: Bool
+      ) in
+      state.shared = shared
+      let result: Result<DataChannelTransport, any Error> =
+        state.closePending
+        ? .failure(P2pPunchError(reason: .closed))
+        : .success(transport)
+      state.result = result
+      let waiters = state.waiters
+      state.waiters.removeAll()
+      return (result, waiters, state.closePending)
     }
-    for waiter in waiters { waiter.resume(returning: transport) }
+    if published.closeAfter {
+      shared.closeAll()
+    }
+    for waiter in published.waiters {
+      waiter.resume(with: published.result)
+    }
   }
 
   private func handleTransportFailure() {

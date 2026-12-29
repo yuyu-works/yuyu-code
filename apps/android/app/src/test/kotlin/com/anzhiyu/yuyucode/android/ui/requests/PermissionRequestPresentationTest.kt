@@ -18,6 +18,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
+import com.anzhiyu.yuyucode.android.app.answerCall
 import com.anzhiyu.yuyucode.android.app.batchPermissionAnswerSpec
 import com.anzhiyu.yuyucode.android.system.CachedPendingApproval
 import com.anzhiyu.yuyucode.android.system.LivePendingApproval
@@ -617,6 +618,34 @@ class PermissionRequestPresentationTest {
         val missingShown = buildPermissionRequestPresentation(request(input = null))
         assertEquals(AllowStep.CONFIRM, allowStep(missingShown, inOwnSession = true, folded = true))
         assertEquals(AllowStep.OPEN, allowStep(missingShown, inOwnSession = false, folded = true))
+    }
+
+    @Test
+    fun clippedEditsCanOnlyBeAllowedOnceIncludingWhenForwardedByABot() {
+        val edit = request(kind = ToolEntry.Kind.EDIT, paths = listOf("notes.md"), input = null)
+        val always = PendingPermission.Option("session", "Allow all edits", PermissionKind.ALLOW_ALWAYS)
+        val full = edit.copy(permission = edit.permission.copy(
+            options = edit.permission.options + always,
+            clippedDetails = emptyList(),
+        ))
+        val marked = full.copy(permission = full.permission.copy(clippedDetails = listOf("content")))
+        val cut = full.copy(tool = full.tool.copy(rawInput = "x".repeat(64 * 1024) + "\n…"))
+        val work = ThreadRequest.BotWorkRequest(
+            BotWorkRequestEntry(
+                id = "work", workSessionTitle = "Editing", toolTitle = "Edit",
+                toolKind = ToolEntry.Kind.EDIT, permission = marked.permission,
+            ),
+        )
+        val chosen = mapOf("optionId" to always.id)
+        assertTrue(answerCall("s", full, "allow_always", chosen) != null)
+        for (request in listOf(marked, cut, work)) {
+            assertNull(answerCall("s", request, "allow_always", chosen))
+            assertNull(answerCall("s", request, "allow_once", chosen))
+            assertTrue(answerCall("s", request, "allow_once", emptyMap()) != null)
+            assertTrue(answerCall("s", request, "reject_once", emptyMap()) != null)
+        }
+        val noOnce = marked.copy(permission = marked.permission.copy(options = listOf(always)))
+        assertNull(answerCall("s", noOnce, "allow_once", emptyMap()))
     }
 
     @Test

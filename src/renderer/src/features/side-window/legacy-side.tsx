@@ -2,9 +2,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { SIDE_QUOTE_CHARS } from '@shared/attachments'
+import { matchesShortcutEvent } from '@shared/shortcuts'
 import type { SideChatEntry, SideChatQueuedItem } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
+import { QueueButton } from '@renderer/features/session/composer/send-button'
+import { isQueueSendNowShortcut } from '@renderer/features/session/queue-send'
 import {
   attachReturnAnchor,
   attachScaleHold,
@@ -13,9 +16,11 @@ import {
   readingPosition,
 } from '@renderer/features/session/reading-position'
 import { errorMessage, host } from '@renderer/lib/host'
+import { isMac, platform } from '@renderer/lib/platform'
 import { resolveAttachmentError, resolveAttachmentName } from '@renderer/stores/attachments'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { setSideWindow, useBotSideQuestions, useSideWindow } from '@renderer/stores/sides'
 import {
   askSide,
@@ -23,6 +28,7 @@ import {
   captureSideDraft,
   clearSubmittedSideDraft,
   editQueuedSide,
+  FOLLOW_SESSION_OVERRIDE,
   queuedSideBlock,
   removeSideImage,
   restoreQueuedSide,
@@ -34,22 +40,47 @@ import {
   useSideChatStore,
 } from '@renderer/stores/side-chat'
 import { sideChatPlace, useThreadsStore } from '@renderer/stores/threads'
+import { useAnswerAgent } from './legacy-agents'
+import { LegacySideControls } from './legacy-side-controls'
+import { legacySideSend } from './legacy-side-send'
 
 const FOLLOW_PX = 80
 
 export default function LegacySideChat({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation(['session', 'common', 'composer'])
   const side = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.sideChat)
+  const agentId = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.agentId)
   const kept = useKeptPage(sessionId)
   const draft = useSideChatStore((s) => s.drafts[sessionId])
+  const override = useSideChatStore((s) => s.overrides[sessionId] ?? FOLLOW_SESSION_OVERRIDE)
+  const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
+  const runningSend = useSettingsStore((s) => s.settings.general.runningSend)
   const [sending, setSending] = useState(false)
+  const [steering, setSteering] = useState(false)
   const error = useSideWindow(sessionId, (window) => window.error)
   const setError = (error: string | null) => setSideWindow(sessionId, { error })
   const tell = (reason: unknown) => setError(errorMessage(reason))
   const running = side?.entries.some((entry) => entry.status === 'answering')
   const botQuestions = useBotSideQuestions(sessionId)
-  const unavailable = !side || (!botQuestions && side.route === 'none' && !side.answerAgent)
+  const needsAgent = !botQuestions && side?.route === 'none'
+  const { answerAgent, chooser } = useAnswerAgent(
+    sessionId,
+    needsAgent && !kept,
+    side?.answerAgent ?? null,
+    sending,
+  )
+  const unavailable = !side || (needsAgent && !answerAgent)
   const blocked = kept || sending || unavailable
+  const modelAgent = needsAgent ? answerAgent : agentId
+  const hasContent = Boolean(draft?.text.trim() || draft?.images.length)
+  const canSubmit =
+    !blocked && hasContent && !draft?.images.some((image) => image.status !== 'ready')
+  const canSteer = !botQuestions && !!running && side?.canSteer === true
+  const steerDefault = canSteer && runningSend === 'steer'
+  const primaryKey = sendKey === 'enter' ? 'Enter' : 'Mod+Enter'
+  const secondaryKey = sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter'
+  const queueKey = steerDefault ? secondaryKey : primaryKey
+  const steerKey = steerDefault ? primaryKey : secondaryKey
 
   const input = useRef<HTMLTextAreaElement>(null)
   const scroller = useRef<HTMLDivElement>(null)
@@ -122,7 +153,7 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
     if (added || near) box.scrollTop = box.scrollHeight
   }, [count, lastLength, last?.status, lastSteers])
 
-  async function send(retry?: SideChatEntry): Promise<void> {
+  async function send(retry?: SideChatEntry, mode?: 'queue' | 'steer'): Promise<void> {
     if (blocked || pageIsKept(sessionId)) return
     setSending(true)
     setError(null)
@@ -149,14 +180,15 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
         }
         if (draft.images.length !== images.length || (!draft.text.trim() && !images.length)) return
         const arrived = () => clearSubmittedSideDraft(sessionId, submitted)
+        const picks = botQuestions ? null : legacySideSend(sessionId, side, answerAgent, mode)
         await askSide(
           sessionId,
           draft.text,
           draft.quote,
-          botQuestions ? undefined : (side?.answerAgent ?? undefined),
-          'queue',
+          picks?.agentId,
+          picks?.mode ?? 'queue',
           images,
-          undefined,
+          picks?.overrides,
           arrived,
         )
         arrived()
@@ -166,6 +198,14 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
     } finally {
       setSending(false)
     }
+  }
+
+  function steerQueued(item: SideChatQueuedItem) {
+    if (steering || pageIsKept(sessionId)) return
+    setSteering(true)
+    void steerSide(sessionId, item.id)
+      .catch(tell)
+      .finally(() => setSteering(false))
   }
 
   // A new quote may have filled the draft while the host was removing the question.
@@ -249,11 +289,7 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
               {t('queue.edit')}
             </Button>
             {side.canSteer && (
-              <Button
-                size="sm"
-                disabled={kept}
-                onClick={() => void steerSide(sessionId, item.id).catch(tell)}
-              >
+              <Button size="sm" disabled={kept || steering} onClick={() => steerQueued(item)}>
                 {t('queue.steer')}
               </Button>
             )}
@@ -294,6 +330,7 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
           </button>
         </div>
       ))}
+      {chooser}
       <textarea
         ref={input}
         data-side-chat-input={sessionId}
@@ -301,6 +338,25 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
         aria-label={t('side.title')}
         value={draft?.text ?? ''}
         onChange={(event) => setSideDraft(sessionId, { text: event.target.value })}
+        onKeyDown={(event) => {
+          if (botQuestions || blocked || event.key !== 'Enter' || event.altKey) return
+          if (event.nativeEvent.isComposing || event.keyCode === 229 || event.repeat) return
+          const first = side?.queue?.[0]
+          if (
+            !hasContent &&
+            canSteer &&
+            first &&
+            isQueueSendNowShortcut(event.nativeEvent, { sendKey, runningSend, mac: isMac })
+          ) {
+            event.preventDefault()
+            steerQueued(first)
+            return
+          }
+          const steer = matchesShortcutEvent(event.nativeEvent, steerKey, platform)
+          if (!steer && !matchesShortcutEvent(event.nativeEvent, queueKey, platform)) return
+          event.preventDefault()
+          if (canSubmit) void send(undefined, steer ? 'steer' : 'queue')
+        }}
         onPaste={(event) => {
           const files = Array.from(event.clipboardData.files)
           if (files.length && attachSideImages(sessionId, files, { pasted: true }).added > 0) {
@@ -331,6 +387,16 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
         >
           {t('common:actions.clear')}
         </Button>
+        {!botQuestions && !kept && side && modelAgent && (
+          <LegacySideControls
+            key={sessionId}
+            sessionId={sessionId}
+            agentId={modelAgent}
+            own={!needsAgent}
+            override={override}
+            disabled={sending}
+          />
+        )}
         {running && (
           <Button
             size="sm"
@@ -343,17 +409,20 @@ export default function LegacySideChat({ sessionId }: { sessionId: string }) {
             {t('command.stop')}
           </Button>
         )}
-        <Button
-          size="sm"
-          disabled={
-            blocked ||
-            (!draft?.text.trim() && !draft?.images.length) ||
-            draft?.images.some((image) => image.status !== 'ready')
-          }
-          onClick={() => void send()}
-        >
-          {t('newSession.send')}
-        </Button>
+        {!botQuestions && running && canSubmit ? (
+          <QueueButton
+            steering={canSteer}
+            steerDefault={steerDefault}
+            queueKey={queueKey}
+            steerKey={steerKey}
+            onQueue={() => void send(undefined, 'queue')}
+            onSteer={() => void send(undefined, 'steer')}
+          />
+        ) : (
+          <Button size="sm" disabled={!canSubmit} onClick={() => void send()}>
+            {t('newSession.send')}
+          </Button>
+        )}
       </div>
     </div>
   )

@@ -308,16 +308,91 @@ struct BotTypesV2Tests {
     #expect(!triagingPr.canHold)
   }
 
+  @Test func aRecordedPullRequestDoesNotBlockAnExplicitRetry() async throws {
+    var delivery = BotDelivery(
+      summary: "Merge failed",
+      steps: [BotDeliveryStep(kind: .pr, state: .done, pr: 42), BotDeliveryStep(kind: .merge, state: .failed)],
+      choice: .merge)
+    #expect(delivery.hasPr)
+    #expect(delivery.canAct(workActive: false))
+    #expect(!delivery.canAct(workActive: true))
+    delivery.choice = nil
+    delivery.steps[1] = BotDeliveryStep(kind: .ci, state: .failed)
+    #expect(delivery.canAct(workActive: false))
+    delivery.triaging = true
+    #expect(!delivery.canAct(workActive: false))
+    delivery.triaging = nil
+    delivery.steps.append(BotDeliveryStep(kind: .merge, state: .done))
+    #expect(!delivery.canAct(workActive: false))
+
+    let client = HostClient(channel: V2RecordingChannel { method, params in
+      #expect(method == "bots.deliveryAction")
+      #expect(params == ["requestId": "req-1", "action": "push_pr"])
+      return try JSONValue(encoding: BotRequest(id: "req-1", botId: "b1", title: "Retry", status: .delivered))
+    })
+    _ = try await client.botDeliveryAction(requestId: "req-1", action: .pushPr)
+  }
+
+  @Test func chatSummariesLeaveAStoppedDeliveryActionableWithoutANewReminder() throws {
+    let raw: JSONValue = [
+      "summary": "Push failed", "passedInChat": true, "reportedAt": 900,
+      "steps": [["kind": "pr", "state": "done", "pr": 42], ["kind": "ci", "state": "failed"]],
+    ]
+    var delivery = try raw.decode(as: BotDelivery.self)
+    #expect(delivery.hasPr)
+    #expect(delivery.isPassed)
+    #expect(!delivery.waits)
+    #expect(delivery.canActAfterChat)
+    delivery.steps[1] = BotDeliveryStep(kind: .ci, state: .running)
+    #expect(!delivery.canActAfterChat)
+    delivery.stoppedAt = 1000
+    #expect(delivery.canActAfterChat)
+    #expect(delivery.canAct(workActive: false))
+    #expect(!delivery.canAct(workActive: true))
+    #expect(!delivery.waits)
+    delivery.passedInChat = nil
+    delivery.passedAt = 1100
+    #expect(!delivery.canActAfterChat)
+    #expect(!delivery.waits)
+  }
+
   /// The cases every phone shares. The HarmonyOS kit's tests check them against the computer's rule.
   @Test func waitsForTheUserOnTheDeliveriesTheComputerCounts() throws {
     struct Sample: Decodable {
       let name: String
       let waits: Bool
+      let canActAfterChat: Bool?
       let delivery: BotDelivery
     }
     let samples = try JSONDecoder().decode([Sample].self, from: resource("bot-delivery-waits"))
     #expect(!samples.isEmpty)
     for sample in samples {
+      #expect(sample.delivery.canActAfterChat == (sample.canActAfterChat == true), "\(sample.name)")
+      if sample.delivery.canActAfterChat {
+        var delivery = sample.delivery
+        // yuyu: a chat summary can now arrive without a work-session timestamp.
+        delivery.passedAt = nil
+        #expect(delivery.canActAfterChat)
+        #expect(!delivery.waits)
+        delivery = sample.delivery
+        delivery.passedInChat = false
+        #expect(!delivery.canActAfterChat)
+        delivery = sample.delivery
+        delivery.empty = true
+        #expect(!delivery.canActAfterChat)
+        delivery = sample.delivery
+        delivery.triaging = true
+        #expect(!delivery.canActAfterChat)
+        delivery = sample.delivery
+        delivery.choice = .discard
+        #expect(!delivery.canActAfterChat)
+        delivery = sample.delivery
+        delivery.cleanedAt = 1100
+        #expect(!delivery.canActAfterChat)
+        delivery = sample.delivery
+        delivery.steps.append(BotDeliveryStep(kind: .merge, state: .done))
+        #expect(!delivery.canActAfterChat)
+      }
       let request = BotRequest(
         id: "req-1", botId: "b1", title: "Fix the export", status: .delivered, updatedAt: 1000,
         delivery: sample.delivery)

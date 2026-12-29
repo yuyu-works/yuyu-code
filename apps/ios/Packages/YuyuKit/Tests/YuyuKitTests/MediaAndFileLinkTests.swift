@@ -665,6 +665,24 @@ struct MediaAndFileLinkTests {
 
   // MARK: - ui gallery media extraction
 
+  @Test func galleryLeavesRepeatedAudioToTheInlinePlayer() {
+    let prose = "Play `audio/take.m4a`, then see `cover.png` and `clip.mov`."
+    let gallery = """
+      ```ui gallery
+      | File | Caption |
+      |---|---|
+      | audio/take.m4a | Recording |
+      | cover.png | Cover |
+      | clip.mov | Clip |
+      ```
+      """
+    for message in [prose + "\n\n" + gallery, gallery + "\n\n" + prose] {
+      let refs = MediaReferences.references(inMarkdown: message)
+      #expect(refs.filter { $0.origin == .text } == [MediaReference(path: "audio/take.m4a", origin: .text)])
+      #expect(refs.filter { $0.origin == .image }.map(\.path) == ["cover.png", "clip.mov"])
+    }
+  }
+
   @Test func extractsLocalMediaFromUiGalleryCardsInDocumentOrder() {
     let markdown = """
       Before prose `shots/before.png` and `shots/shared.png`.

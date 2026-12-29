@@ -293,7 +293,10 @@ export class ConversationRows {
             prior.botPromptText === botPromptText;
           markdown = sameOpening
             ? prior.markdown
-            : parseMarkdown(opening !== null ? opening.text : stripBotContextPreamble(entry.text ?? ''));
+            : parseMarkdown(opening !== null ? opening.text : stripBotContextPreamble(entry.text ?? ''), {
+              // The user may be asking about the UI example itself. Keep gallery navigation.
+              allowReplyCards: entry.kind === 'user' ? 'gallery' : true,
+            });
         }
         rows.push({ id, work: false, entries: [entry], markdown, botPromptTitle, botPromptText });
       }

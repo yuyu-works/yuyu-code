@@ -65,6 +65,19 @@ private let baseSettingsObject: [String: JSONValue] = [
     #expect(!full.continuesAfterReset("opencode"))
   }
 
+  @Test func malformedAgentRulesDoNotDiscardHostSettings() throws {
+    var object = baseSettingsObject
+    object["atLimit"] = [
+      "codex": ["mode": "wait"], "bad": nil, "empty": [:], "wrong": ["mode": 3],
+      "future": ["mode": "later", "delay": 1],
+    ]
+    let settings = try JSONValue.object(object).decode(as: HostSettings.self)
+    #expect(settings.supportsAtLimit)
+    #expect(settings.atLimit?.count == 2)
+    #expect(settings.atLimit?["codex"]?.mode == .wait)
+    #expect(settings.atLimit?["future"] == AtLimitRule(mode: .other("later"), extras: ["delay": 1]))
+  }
+
   @Test func preservesUnknownModeAndUnknownFieldsOnRoundTrip() throws {
     let futureRuleJSON: JSONValue = [
       "mode": "queue_for_later",
@@ -86,6 +99,32 @@ private let baseSettingsObject: [String: JSONValue] = [
 
     let encoded = try JSONValue(encoding: decoded)
     #expect(encoded == futureRuleJSON)
+  }
+
+  @Test func globalDefaultRemainsEditableAlongsideAgentOverrides() async throws {
+    let variants: [JSONValue?] = [nil, [:], ["codex": ["mode": "stop"]]]
+    for rules in variants {
+      var object = baseSettingsObject
+      object["general"] = ["sessionTitles": true, "continueAfterLimit": false]
+      object["atLimit"] = rules
+      let before = try JSONValue.object(object).decode(as: HostSettings.self)
+      #expect(before.general.continueAfterLimit == false)
+      #expect(!before.continuesAfterReset("future-agent"))
+
+      object["general"] = ["sessionTitles": true, "continueAfterLimit": true]
+      let channel = RecordingAtLimitChannel(["settings.update": .object(object)])
+      let after = try await HostClient(channel: channel).updateHostSettings(HostSettingsPatch().continueAfterLimit(true))
+      #expect(channel.requests.first?.params == ["patch": ["general": ["continueAfterLimit": true]]])
+      #expect(after.continuesAfterReset("future-agent"))
+      #expect(after.continuesAfterReset("codex") == (rules?["codex"] == nil))
+    }
+
+    // The app target must offer the global patch even when the host also advertises atLimit.
+    var root = URL(fileURLWithPath: #filePath).resolvingSymlinksInPath()
+    for _ in 0..<5 { root.deleteLastPathComponent() }
+    let page = try String(contentsOf: root.appendingPathComponent("YuyuCode/Hosts/AgentsPages.swift"), encoding: .utf8)
+    #expect(page.contains("planRunsOut(settings.general)"))
+    #expect(!page.contains("if !settings.supportsAtLimit"))
   }
 
   @Test func patchesSingleAgentOrClearsWithNull() async throws {
@@ -139,6 +178,17 @@ private let baseSettingsObject: [String: JSONValue] = [
       "origin": "user",
       "missing": false,
     ]
+
+    var damaged = baseSummary
+    damaged["autoArchived"] = [:]
+    damaged["lastTurn"] = [
+      "reason": "limit", "endedAt": 1_700_000_100_000,
+      "continuesAt": "later", "continuesBy": false, "retryAt": "unknown", "failureReason": 7,
+    ]
+    let restored = try JSONValue.object(damaged).decode(as: SessionSummary.self)
+    #expect(restored.id == "s1" && restored.autoArchived == nil)
+    #expect(restored.lastTurn?.isQuotaLimit == true)
+    #expect(restored.lastTurn?.continueSchedule == nil && restored.lastTurn?.continuesBy == nil)
 
     // Waiting with continuesBy and session home.
     var waitingObj = baseSummary

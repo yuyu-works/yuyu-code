@@ -284,10 +284,7 @@ struct BotWebhookDetailPage: View {
                   }
                 }
               ),
-              projects: grantedProjects,
-              fallbackProjectName: selectedProjectId.map {
-                BotPlaces.projectName(hostId: $0.hostId, path: $0.path, on: host, app: app)
-              }
+              projects: grantedProjects, context: BotPlaces.context(for: host, app: app)
             )
             TextField("Callback URL (optional)", text: $callbackUrl)
               .textInputAutocapitalization(.never)
@@ -531,10 +528,7 @@ struct BotNewWebhookDrawer: View {
         Section("Scope & safety") {
           webhookLevelRow($maxLevel)
           webhookPlaceRow(
-            $selectedProjectId, projects: grantedProjects,
-            fallbackProjectName: selectedProjectId.map {
-              BotPlaces.projectName(hostId: $0.hostId, path: $0.path, on: host, app: app)
-            })
+            $selectedProjectId, projects: grantedProjects, context: BotPlaces.context(for: host, app: app))
           TextField("Callback URL (optional)", text: $callbackUrl)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -728,20 +722,20 @@ struct BotWebhookSecretDrawer: View {
 }
 
 @MainActor private func webhookPlaceRow(
-  _ selection: Binding<BotChannelProject.ID?>, projects: [BotChannelProject], fallbackProjectName: String? = nil
+  _ selection: Binding<BotChannelProject.ID?>, projects: [BotChannelProject], context: BotGrantDisplay.Context
 ) -> BotChoiceRow {
   let own = String(localized: "Bot workspace (default)")
-  let currentValue =
-    projects.first { $0.id == selection.wrappedValue }?.name
-    ?? (selection.wrappedValue == nil ? own : fallbackProjectName)
-    ?? own
-  return BotChoiceRow(
-    title: Text("Run in"), value: currentValue
-  ) {
+  let choices = BotGrantedProjectChoice.choices(from: projects, in: context)
+  let duplicates = BotGrantedProjectChoice.duplicateNames(in: choices)
+  let value = BotGrantedProjectChoice.displayValue(
+    for: selection.wrappedValue, in: choices, context: context, defaultLabel: own)
+  return BotChoiceRow(title: Text("Run in"), value: value) {
     [.row(own, icon: .home, on: selection.wrappedValue == nil) { selection.wrappedValue = nil }]
-      + projects.map { project in
-        .row(project.name, icon: .folder, on: selection.wrappedValue == project.id) {
-          selection.wrappedValue = project.id
+      + choices.map { choice in
+        let selected = BotGrantedProjectChoice.matches(selection.wrappedValue, choice.id, homeHostId: context.homeHostId)
+        let hostNote = duplicates.contains(choice.project.name) ? choice.hostName : nil
+        return .row(choice.project.name, icon: .folder, value: hostNote, on: selected) {
+          selection.wrappedValue = choice.id
         }
       }
   }

@@ -1837,6 +1837,9 @@ data class BotRequest(
 ) {
     val shownError: String? get() = HostMessage.worded(error, errorCode, errorParams)
 
+    /** A live report may ask for a choice before the work session finishes its turn. */
+    val blocksDeliveryActions: Boolean get() = !status.isTerminal && delivery?.waits != true
+
     /** Queue ordering key (smaller appears earlier; `moveToFront` assigns a smaller `queueAt`). */
     val queueOrderKey: Double get() = queueAt ?: createdAt
 

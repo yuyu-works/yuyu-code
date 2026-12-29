@@ -414,7 +414,11 @@ internal fun resolveWidgetRequest(
                     live?.allowOnce?.optionId
                 }
                 )
-                ?.takeIf { !destructive && loaded.permission.commandPreview == null && presentation.offersAllowOnce && saysRequestWhole(presentation.headline) },
+                ?.takeIf { !destructive && loaded.permission.commandPreview == null && presentation.offersAllowOnce && saysRequestWhole(presentation.headline) }
+                ?.takeIf {
+                    val measured = presentation.toolLineForLayout
+                    measured == null || visualTextUnits(measured) <= WIDGET_SUMMARY_MAX_UNITS
+                },
             summary = loaded.permission.commandPreview ?: presentation.headline,
             isDestructive = destructive,
         )

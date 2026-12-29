@@ -43,7 +43,7 @@ struct LibraryView: View {
         } else {
           LibraryArtifacts(model: artifacts, hosts: hosts, project: scope.project)
           LibraryTasks(hosts: hosts, project: scope.project)
-          if YuyuBrand.INBOX_TAB { LibraryRoutines(hosts: hosts, project: scope.project) }
+          LibraryRoutines(hosts: hosts, project: scope.project)
           if scope.project == nil && app.instancePolicy.allowsPublicMarketplace {
             LibraryMarket(hosts: hosts, open: $open)
           }

@@ -47,10 +47,17 @@ describe('artifact path validation', () => {
     expect(artifactExportPathProblem('COM1/data.json', 'win32')).toContain('Windows reserved')
     expect(artifactExportPathProblem('CON.html', 'linux')).toBeNull()
     expect(artifactExportPathProblem('CON.html', 'darwin')).toBeNull()
+  })
 
-    const over = `${'漢'.repeat(100)}.txt`
-    expect(artifactExportPathProblem(over, 'win32')).toContain('255 UTF-8 bytes')
-    expect(artifactExportPathProblem(over, 'linux')).toContain('255 UTF-8 bytes')
-    expect(artifactExportPathProblem(over, 'darwin')).toContain('255 UTF-8 bytes')
+  it('uses the destination segment limit for a local export and the byte limit for portable paths', () => {
+    const resource = `assets/${'图'.repeat(84)}.png`
+    expect(artifactExportPathProblem(resource, 'linux')).toContain('255 UTF-8 bytes')
+    expect(artifactExportPathProblem(resource)).toContain('255 UTF-8 bytes')
+    expect(newArtifactPathProblem(resource)).toContain('255 UTF-8 bytes')
+    for (const platform of ['darwin', 'win32'] as const) {
+      expect(artifactExportPathProblem(resource, platform)).toBeNull()
+      expect(artifactExportPathProblem(`${'图'.repeat(255)}/a`, platform)).toBeNull()
+      expect(artifactExportPathProblem(`${'😀'.repeat(128)}/a`, platform)).not.toBeNull()
+    }
   })
 })

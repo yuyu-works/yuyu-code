@@ -3,7 +3,7 @@ import { buildArtifactCommentsPrompt, commentSnippet, currentCryptoPrimitives, e
 import type { ArtifactCommentAnchor, ArtifactCommentMessage, ArtifactCommentThreadFull, MarkdownBlock } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { buildArtifactCommentParams, buildArtifactReadParams, buildArtifactReplyParams, buildArtifactResolveParams } from '../state/ArtifactsProtocol';
-import { confirmSend, mayHaveArrived } from '../state/PendingSend';
+import { cannotCheck, confirmSend, mayHaveArrived } from '../state/PendingSend';
 import { rpcFailureWords } from './YuyuServerCopy';
 import { documentWords } from './YuyuDocumentText';
 import type { DocumentWords } from './YuyuDocumentText';
@@ -48,6 +48,11 @@ export async function readDocumentHead(store: AppStore, hostId: string, id: stri
   if (!Array.isArray(rows)) return null;
   const row = rows.find((item: DocumentSummary): boolean => item.id === id && item.deletedAt == null);
   if (!row) return null;
+  return documentHead(owner, hostId, row);
+}
+
+export async function documentHead(owner: string, hostId: string, row: DocumentSummary): Promise<DocumentHead> {
+  const id = row.id;
   // A new version can move a thread to a new anchor without changing its messages.
   const key = await fingerprint(JSON.stringify([owner, hostId, row.project, id, row.sessionId]));
   return { id, project: row.project, sessionId: row.sessionId, title: row.title, version: row.version,
@@ -330,19 +335,27 @@ interface QueueComment {
 }
 
 type DocumentCall = (method: string, params: Object) => Promise<void>;
+type Receipt = 'received' | 'missing' | 'unsupported' | 'unknown';
 
 async function checkReceipt(store: AppStore, write: DocumentWrite, previous: Delivery,
-  replacing: boolean): Promise<boolean | undefined> {
+  replacing: boolean): Promise<Receipt> {
   const check = (): Promise<boolean> =>
     store.checkSend(write.hostId, previous.targetSessionId ?? write.head.sessionId, previous.requestId, write.current, true);
+  let received: boolean;
   try {
-    const received = await check();
-    // Replacing the payload needs a new request id. Check again in case the original was still arriving.
-    if (received === false && replacing && write.current()) return await check();
-    return received;
-  } catch {
-    return undefined;
+    received = await check();
+  } catch (error) {
+    return cannotCheck(error as Error) ? 'unsupported' : 'unknown';
   }
+  // Replacing the payload needs a new request id. A host that answered once must confirm again.
+  if (received === false && replacing && write.current()) {
+    try {
+      received = await check();
+    } catch {
+      return 'unknown';
+    }
+  }
+  return received === true ? 'received' : received === false ? 'missing' : 'unknown';
 }
 
 function outgoingThread(row: ArtifactCommentThreadFull): ArtifactCommentThreadFull {
@@ -385,13 +398,18 @@ async function queueComments(store: AppStore, write: DocumentWrite, book: Docume
         (write.targetSessionId !== undefined && selected.size > original.length) ||
         previous.signature !== await fingerprint(JSON.stringify([head.version, head.title, original]));
       if (!write.current()) throw new Error(words.owner);
-      const received = await checkReceipt(store, write, previous, changed);
+      const receipt = await checkReceipt(store, write, previous, changed);
       if (!write.current()) throw new Error(words.owner);
-      if (received === true) {
+      // A background check can confirm the original while this manual retry is waiting.
+      if (previous.received) continue;
+      if (receipt === 'received') {
         previous.received = true;
         await book.save(words);
-      } else if (received === false) {
-        if (changed) replace.add(previous);
+      } else if (receipt === 'missing' || receipt === 'unsupported') {
+        // On older hosts a manual send of just part of the batch is also a new message.
+        const reselected = receipt === 'unsupported' && (threads.length !== previous.threads.length ||
+          threads.some((thread, index) => thread.id !== previous.threads[index].threadId));
+        if (changed || reselected) replace.add(previous);
         else checked.add(previous);
       }
     } finally {

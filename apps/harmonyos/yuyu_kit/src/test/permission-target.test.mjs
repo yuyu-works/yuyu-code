@@ -428,7 +428,7 @@ test('ambiguous, conflicting and external tools never borrow a built-in approval
     'mcp__kettu__terminal_run.txt',
   ]) {
     const perm = permissionOf({ title, toolKind: 'other' });
-    assert.equal(permissionTitle(perm, 'en'), title);
+    assert.equal(permissionTitle(perm, 'en'), title === 'kettu.terminal_run' ? 'Yuyu Code: terminal_run' : title);
     assert.doesNotMatch(permissionNotice(perm, FOLDER, false).expanded, /Run in terminal/, title);
     if (!title.startsWith('mcp__') && !title.includes('\n')) assert.equal(permissionSubject(perm, '', 'en'), title);
   }
@@ -872,6 +872,31 @@ test('the characters that join are marked anywhere else', () => {
   assert.equal(visibleText('❤\ufe0f\ufe0f\ufe0f'), '❤\ufe0f[U+FE0F ×2]');
   assert.equal(visibleText('👩\u200d x'), '👩[U+200D] x');
   assert.equal(visibleText('שלום\u202e x'), 'שלום[U+202E] x');
+});
+
+test('wrapping batch rows allow complete single commands through 120 columns without widening other actions', () => {
+  const batch = over => openRequestFromEntry(entryOf(over, { risk: 'safe' }));
+  for (const columns of [60, 61, 120, 121]) {
+    const rawInput = 'echo ' + 'a'.repeat(columns - 5);
+    const request = batch({ rawInput });
+    const permission = request.entry.permission;
+    assert.equal(permissionFitsLine(permission), columns <= 60);
+    assert.equal(permissionNotice(permission, '', false).allowOnce, false);
+    assert.equal(canBatchSelectRequest(request, true), columns <= 120);
+    assert.equal(canBatchSelectRequest(request, false), false);
+    for (const mode of ['allow_once', 'deny']) {
+      assert.equal(resolveBatchPermissionTarget('row', 's', request, true, mode)?.requestId,
+        columns <= 120 ? 'r1' : undefined);
+    }
+  }
+  const command = 'echo ' + 'a'.repeat(56);
+  assert.ok(isBatchSafePermission(batch({ rawInput: 'echo ' + '字'.repeat(57) })));
+  for (const rawInput of ['echo ' + '字'.repeat(58), command + ' && pwd', command + '\nls', command + '\u200b']) {
+    assert.equal(isBatchSafePermission(batch({ rawInput })), false);
+  }
+  assert.equal(isBatchSafePermission(batch({ rawInput: command, commandInput: JSON.stringify({ command }) })), false);
+  assert.equal(isBatchSafePermission(batch({ rawInput: JSON.stringify({ command, cwd: '/other' }) })), false);
+  assert.equal(isBatchSafePermission(batch({ toolKind: 'edit', title: 'Edit', locations: [{ path: 'a'.repeat(61) }] })), false);
 });
 
 test('a list allows only a request its row shows whole, and a notification only what the computer would', () => {

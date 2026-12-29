@@ -19,6 +19,7 @@ struct ProjectPage: View {
   @State private var runs = RunLines()
   @State private var asks = PendingAsks()
   @State private var query = ""
+  @State private var collapsedMatches: Set<String> = []
   /// The reads stop while another page covers this one, so they do not hold up the session
   /// opened from it.
   @State private var onScreen = false
@@ -85,6 +86,7 @@ struct ProjectPage: View {
       }
     }
     .onChange(of: activePath) { expandedDates = [] }
+    .onChange(of: query) { collapsedMatches.removeAll() }
     .onChange(of: host.id) { _, _ in switchProject(to: path) }
     .onChange(of: path) { _, next in
       switchProject(to: next)
@@ -294,26 +296,23 @@ struct ProjectPage: View {
     if host.state.isConnected, let summary = node.session, !node.children.isEmpty {
       let ref = SessionRef(hostId: host.id, sessionId: summary.id)
       HomeNodeRow(
-        node: node, run: run, runs: runs, expandSearchMatch: childrenMatchQuery(node),
+        node: node, run: run, runs: runs, searchExpansion: searchExpansion(node),
         selected: splitCanDockColumns && (app.selection == ref || app.paths[.home]?.first == .session(ref)))
     } else {
       SessionListNode(node: node, run: run)
     }
   }
 
-  private func childrenMatchQuery(_ node: HomeNode) -> Bool {
-    let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return false }
-    return node.children.contains { child in
-      let title: String =
-        switch child.kind {
-        case .session(let summary): summary.shownTitle
-        case .step(let step, let session):
-          session?.task?.resolvedStepTitle(stepName: step.name, sessionTitle: session?.title) ?? step.name
-        }
-      if title.localizedStandardContains(trimmed) { return true }
-      if let branch = child.session?.branch, branch.localizedStandardContains(trimmed) { return true }
-      return false
+  private func searchExpansion(_ node: HomeNode) -> Binding<Bool>? {
+    guard let expanded = node.core.searchExpansion(
+      query, collapsed: collapsedMatches, untitledSessionTitle: String(localized: "New session"))
+    else { return nil }
+    return Binding(get: { expanded }) { open in
+      if open {
+        collapsedMatches.remove(node.core.id)
+      } else {
+        collapsedMatches.insert(node.core.id)
+      }
     }
   }
 
@@ -530,7 +529,7 @@ struct ProjectPage: View {
       if let summary = node.session, summary.status.isRunning {
         out.append((host, summary))
       }
-      if !node.children.isEmpty && (childrenMatchQuery(node) || app.folds.isOpen(node)) {
+      if !node.children.isEmpty && (searchExpansion(node)?.wrappedValue ?? app.folds.isOpen(node)) {
         for child in node.children {
           if let summary = child.session, summary.status.isRunning {
             out.append((host, summary))

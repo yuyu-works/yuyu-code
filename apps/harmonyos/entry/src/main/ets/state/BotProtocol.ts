@@ -1081,6 +1081,7 @@ export function parseBotDelivery(value: unknown): BotDelivery | undefined {
     stoppedAt: optNum(raw.stoppedAt),
     triaging: optBool(raw.triaging),
     passedAt: optNum(raw.passedAt),
+    passedInChat: optBool(raw.passedInChat),
     reportedAt: num(raw.reportedAt, 0),
   };
 }

@@ -139,10 +139,13 @@ struct MarkdownText: View {
     .modifier(TextSelection(enabled: selectsText))
     .environment(\.openURL, linkAction)
     .onGeometryChange(for: CGFloat.self) { proxy in
+      guard !selectable, !inlineKeys.isEmpty else { return 0 }
       let width = proxy.size.width
       return width.isFinite && width > 0 ? width : 0
     } action: { newWidth in
-      if !selectable, GeometrySafety.valueChangedMeaningfully(from: nonSelectableWidth, to: newWidth) {
+      if !selectable, !inlineKeys.isEmpty,
+        GeometrySafety.valueChangedMeaningfully(from: nonSelectableWidth, to: newWidth)
+      {
         nonSelectableWidth = newWidth
       }
     }
@@ -1102,10 +1105,23 @@ struct CodeBlockView: View {
 
   /// The colored code; while the code is still being written, its colored part and what came since.
   private var shown: AttributedString {
-    guard let colored, colored.language == fence.language else { return AttributedString(code) }
-    if colored.code == code { return colored.text }
-    guard code.hasPrefix(colored.code) else { return AttributedString(code) }
-    return colored.text + AttributedString(String(code.dropFirst(colored.code.count)))
+    if let colored, colored.language == fence.language, colored.code == code {
+      return colored.text
+    }
+    if let cached = parses.cached, cached.language == fence.language, cached.code == code {
+      return cached.text
+    }
+    if let language = CodeLanguage(fenceLanguage: fence.language),
+      let cached = Self.highlighted.object(forKey: Self.cacheKey(code, language)),
+      cached.source == code
+    {
+      parses.cached = Colored(code: code, language: fence.language, text: cached.text)
+      return cached.text
+    }
+    if let colored, colored.language == fence.language, code.hasPrefix(colored.code) {
+      return colored.text + AttributedString(String(code.dropFirst(colored.code.count)))
+    }
+    return AttributedString(code)
   }
 
   private var copyButton: some View {
@@ -1210,11 +1226,14 @@ struct CodeBlockView: View {
       parses.shown = code
       let fenceLanguage = fence.language
       guard let language = CodeLanguage(fenceLanguage: fenceLanguage) else {
-        colored = nil
+        parses.cached = nil
+        if colored != nil { colored = nil }
         return
       }
       if let cached = Self.highlighted.object(forKey: Self.cacheKey(code, language)), cached.source == code {
-        colored = Colored(code: code, language: fenceLanguage, text: cached.text)
+        // Keep cached highlights off `@State` so already-highlighted blocks render colored on
+        // the first frame without triggering an extra SwiftUI layout pass on session open.
+        parses.cached = Colored(code: code, language: fenceLanguage, text: cached.text)
         return
       }
       // Code still streaming in waits a moment, so Tree-sitter is not started for every batch.
@@ -1240,6 +1259,8 @@ struct CodeBlockView: View {
   @MainActor private final class Parses {
     /// The code the block shows now.
     var shown: String?
+    /// Last cache-hit highlight kept without mutating `@State`.
+    var cached: Colored?
     private var running = false
     private var wanted: (code: String, language: CodeLanguage, done: (AttributedString) -> Void)?
 

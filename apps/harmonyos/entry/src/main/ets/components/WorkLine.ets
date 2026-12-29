@@ -144,7 +144,7 @@ export struct WorkLine {
   private shortDisplay(entry: ThreadEntry): ToolShortDisplay | null {
     if (entry.tool === undefined || entry.tool.name.length === 0) return null;
     const formatted = formatToolShortName(entry.tool.name, this.language, entry.tool.category, entry.tool.rawInput);
-    if (formatted.name !== entry.tool.name || formatted.server !== undefined) {
+    if (formatted.keepName || formatted.name !== entry.tool.name || formatted.server !== undefined) {
       return formatted;
     }
     return null;

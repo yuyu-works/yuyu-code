@@ -18,7 +18,7 @@ import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts'
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { CLEAN, PUSH, QUESTION, run, SHIP, answerPageClock, waiting } from './asking-store.mjs';
-import { all, controls, load, open as mount, textOn } from './ets-page.mjs';
+import { all, controls, load, open as mount, textNodes, textOn } from './ets-page.mjs';
 
 // The card that takes an answer inside a page, as it was last drawn.
 let card;
@@ -162,6 +162,44 @@ test('Overview shows the delivery its buttons answer when a Bot reports it again
   assert.equal(answers(), 'smoke tests,Continue');
 });
 
+test('a failed CI after an old PR offers push without merge alongside Continue on both surfaces', async () => {
+  const { BotDeliveryDetailBlock } = load('components/BotV2Parts.ets', parts);
+  const store = waiting();
+  const sent = [];
+  store.botDeliveryAction = async (_, id, action) => { sent.push(action); };
+  const delivery = {
+    summary: 'CI failed', base: 'dev', checks: [], reportedAt: 1, stoppedAt: 2,
+    steps: [{ kind: 'pr', state: 'done', pr: 42 }, { kind: 'ci', state: 'failed' }],
+  };
+  store.deliveries = [{ id: 'd1', hostId: 'mac', botId: 'b1', title: 'Site', projectName: 'repo', delivery }];
+  const detail = (report, workActive = false) => open(BotDeliveryDetailBlock, {
+    delivery: report, workActive, palette: {}, lang: 'en', onAction: action => sent.push(action),
+  });
+  const card = detail(delivery);
+  assert.equal(shows(card, ['Continue delivery', 'Push & PR', 'Discard']), 'Continue delivery,Push & PR,Discard');
+  await press(card, 'Push & PR');
+  await press(open(OverviewDetailPage, { store, rowId: 'bot-delivery:mac/d1', palette: {}, lang: 'en' }), 'Push & open PR');
+  const quiet = { ...delivery, passedInChat: true };
+  await press(detail(quiet), 'Push & PR');
+  assert.deepEqual(sent, ['push_pr', 'push_pr', 'push_pr']);
+  for (const report of [delivery, quiet]) {
+    assert.equal(shows(detail(report, true), ['Continue delivery', 'Push & PR', 'Discard']), '');
+  }
+});
+
+test('a fresh delivery can be queued while the reporting turn is still running', async () => {
+  const { BotDeliveryDetailBlock } = load('components/BotV2Parts.ets', parts);
+  const sent = [];
+  const delivery = { summary: 'Ready', base: 'dev', checks: [], steps: [], reportedAt: 1 };
+  const card = open(BotDeliveryDetailBlock, {
+    delivery, workActive: true, palette: {}, lang: 'en', onAction: action => sent.push(action),
+  });
+  assert.equal(shows(card, ['Push & PR', 'Merge', 'Discard']), 'Push & PR,Merge');
+  await press(card, 'Push & PR');
+  await press(card, 'Merge');
+  assert.deepEqual(sent, ['push_pr', 'merge']);
+});
+
 test('a change is thrown away only once the user confirms it', async () => {
   const { BotDeliveryDetailBlock } = load('components/BotV2Parts.ets', parts);
   const store = waiting();
@@ -293,6 +331,19 @@ test('a wide Overview keeps the item that was picked open beside its list', () =
   // Among all of them it is still there.
   choose(page, 'All computers');
   assert.equal(opened(), 'mac/Choose::entry-r1');
+});
+
+test('wrapping batch rows in Overview leave room for the entire command at large text sizes', () => {
+  const store = waiting();
+  store.textSizeIndex = 5;
+  const command = 'echo ' + 'a'.repeat(115);
+  store.ask('Read', 'r5', 5, run(command));
+  store.ask('Look', 'r6', 6, run('ls'));
+  const page = overview(store);
+  choose(page, 'Batch select safe permissions');
+  const title = textNodes(page).find(node => node.text === command);
+  assert.ok(title);
+  assert.ok((title.set.maxLines?.[0] ?? Infinity) >= command.length);
 });
 
 test('a batch in Overview allows only what still waits', async () => {

@@ -634,6 +634,22 @@ final class NotificationsModel {
     return host
   }
 
+  /// Resolves the app host ID for a notification's signing host ID, falling back to App Group
+  /// `push-hosts.json` and persisted `KnownHostStore` on cold background wake when `app == nil`.
+  private func appHostId(signedAs signingHostId: String) -> String? {
+    if app != nil { return host(signedAs: signingHostId)?.id }
+    let context = BackgroundResponder.StandaloneContext()
+    guard let known = context.store.notificationHosts else { return nil }
+    let pushHosts = AppGroup.container.flatMap { AppGroupFile.pushHosts(in: $0).read() }
+    do {
+      let signedIn = try AccountStore(scope: context.server.storageScope).signedInId()
+      return LiveActivityReconciler.resolveAppHostId(
+        signingHostId: signingHostId, pushHosts: pushHosts, knownHosts: known, signedIn: signedIn)
+    } catch {
+      return nil
+    }
+  }
+
   // MARK: What is on screen
 
   /// Clears the notifications that no longer apply and ends Live Activities with nothing waiting,
@@ -708,10 +724,16 @@ final class NotificationsModel {
         }
         guard !notice.keepsAnswerFeedback, host.isLive, let sessionId = notice.sessionId else { continue }
         let summary = host.summaries[sessionId]
-        let applies =
+        let applies: Bool =
           switch notice.kind {
           case .permission: (summary?.permissionCount ?? 0) > 0
-          case .turnEnded: summary?.attention == .unread
+          case .turnEnded:
+            if let inboxItemId = notice.inboxItemId {
+              notice.inboxSummary(app?.agentInbox.item(hostId: host.id, itemId: inboxItemId), on: host.id)?.unread
+                ?? true
+            } else {
+              summary?.attention == .unread
+            }
           case .error: summary?.attention == .error
           case .routineEnded, .routinePaused, .planLimit, .subscriptionExpiry, .deviceRequest, .deviceJoined: true
           }
@@ -781,14 +803,13 @@ final class NotificationsModel {
     guard case .withdraw(let sessionId) = push.kind else { return false }
     let removedNotice = await removeDelivered(tag: push.tag)
     var clearedActivity = false
-    if let host = host(signedAs: push.host) {
-      if app?.foreground == true, host.isLive {
-        syncLiveActivitiesNow(force: true)
-      } else {
-        // In the background the app's own lists may still have the request, though the host counts as
-        // live. End any active waiting Live Activity matching this withdrawal.
-        clearedActivity = await activities.endWaitingActivityIfWithdrawn(hostId: host.id, sessionId: sessionId)
-      }
+    if let host = host(signedAs: push.host), app?.foreground == true, host.isLive {
+      syncLiveActivitiesNow(force: true)
+    } else if let hostId = appHostId(signedAs: push.host) {
+      // On cold background wake `app` is nil, and while backgrounded the app's own lists may still
+      // have the request even if the host counts as live. End any matching waiting Live Activity
+      // directly from ActivityKit and App Group metadata.
+      clearedActivity = await activities.endWaitingActivityIfWithdrawn(hostId: hostId, sessionId: sessionId)
     }
     activities.cleanupInvalidNow()
     return removedNotice || clearedActivity
@@ -813,7 +834,6 @@ final class NotificationsModel {
   /// Removes delivered non-request message notifications for a computer (and optionally a specific
   /// session) once read on any device. Permission/request notifications stay untouched.
   func clearMessageNotifications(hostId: String, sessionId: String?) async {
-    guard YuyuBrand.INBOX_TAB else { return }
     guard let signingId = app?.knownHosts.hosts.first(where: { $0.id == hostId })?.signingId else { return }
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
@@ -972,6 +992,7 @@ struct TimedOut: Error {}
 func withTimeout<T: Sendable>(
   _ limit: Duration, answer: NotificationAnswerScope? = nil, _ work: @escaping @Sendable () async throws -> T
 ) async throws -> T {
+  try Task.checkCancellation()
   let deadline = ContinuousClock.now + limit
   let (results, first) = AsyncThrowingStream<T, any Error>.makeStream()
   let working = Task {

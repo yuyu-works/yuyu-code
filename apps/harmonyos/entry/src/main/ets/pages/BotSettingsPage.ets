@@ -1815,7 +1815,7 @@ export struct BotSettingsPage {
                 HostMarkdownText({
                   store: this.store,
                   hostId: this.hostId,
-                  blocks: parseMarkdown(this.currentRolePreviewMarkdown()),
+                  blocks: parseMarkdown(this.currentRolePreviewMarkdown(), { allowReplyCards: false }),
                   palette: this.palette,
                   language: this.lang(),
                   textSizeIndex: this.store.textSizeIndex,

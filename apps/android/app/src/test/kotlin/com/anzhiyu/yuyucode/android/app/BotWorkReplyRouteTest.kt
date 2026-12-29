@@ -7,6 +7,7 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BotRequest
+import com.anzhiyu.yuyucode.kit.model.BotRequestSourceKind
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.PendingElicitation
@@ -210,6 +211,20 @@ class BotWorkReplyRouteTest {
     }
 
     @Test
+    fun `a webhook link stays in the work session even when its Bot is online`() {
+        val webhook = job.copy(
+            source = job.source.copy(kind = BotRequestSourceKind.Webhook),
+            escalatedEntryId = permission.requestId,
+            escalatedSessionId = null,
+        )
+        val target = resolveBotWorkApprovalRoute(
+            isBotWorkSession = true, request = request, workHostId = "work", workSessionId = "work-session",
+            workRequest = webhook, botHomeHostId = "home", botHomeHostOnline = true, botMainSessionId = "chat",
+        )
+        assertEquals(BotWorkApprovalRoute.Direct("work", "work-session", "home", "chat"), target)
+    }
+
+    @Test
     fun `a forwarded link without a named receiving session uses the main chat`() {
         val target = resolveBotWorkApprovalRoute(
             isBotWorkSession = true, request = request, workHostId = "work", workSessionId = "work-session",
@@ -281,6 +296,40 @@ class BotWorkReplyRouteTest {
             val sent = channel.recorded.count { it.method == "permissions.respond" }
             assertEquals(if (mode == "race" || mode == "late") 1 else 0, sent)
             assertEquals(if (mode in listOf("absent", "changed", "race")) 1 else 0, jumps)
+        }
+    }
+
+    @Test
+    fun `reconnect refreshes the route but keeps the original receiving card`() {
+        for (replaced in listOf(false, true)) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            val work = HostClient(FixtureChannel())
+            val channel = FixtureChannel().respondJson("sessions.requests", snapshot)
+                .fail("permissions.respond", "timeout")
+            val home = HostClient(channel)
+            val opened = mutableListOf<String>()
+            val answers = RequestAnswerer(
+                client = work, scope = scope, mayAuthorize = { _, _ -> true }, computerName = { "Studio" },
+                currentRequest = { _, _ -> request }, openLink = { opened += it },
+            )
+            fun submit(path: BotWorkReplyRoute) = answers.answerWithFallback(
+                trackingSessionId = "work-session", targetSessionId = "chat", targetClient = home,
+                request = request, botWork = path, decision = "allow_once",
+                payload = mapOf("optionId" to "yes", "openUrl" to link.url),
+            )
+            try {
+                var connected = true
+                assertTrue(submit(route(work, home, paired = { connected })))
+                assertTrue(opened.isEmpty())
+                connected = false
+                if (replaced) channel.respondJson("sessions.requests", snapshot.replace("chat-ask", "another"))
+                channel.respondOk("permissions.respond")
+                assertTrue(submit(route(work, home)))
+                assertEquals(if (replaced) 1 else 2, channel.recorded.count { it.method == "permissions.respond" })
+                assertEquals(if (replaced) emptyList<String>() else listOf(link.url), opened)
+            } finally {
+                scope.cancel()
+            }
         }
     }
 

@@ -166,6 +166,24 @@ describe.each(kinds)('unpacking a program from a %s', (kind) => {
 })
 
 describe('what only one kind can hold', () => {
+  it('checks zip entries and link targets against the local segment limit', async () => {
+    const name = `${'图'.repeat(84)}.png`
+    const item = { name, data: 'image' }
+    const link = { name: 'latest.png', link: name }
+    const tooLong = '图'.repeat(256)
+    await refused('zip', [{ ...item, name: tooLong }], /outside the plugin/)
+    await refused('zip', [{ ...link, link: tooLong }], /outside the plugin/)
+    if (!windows && process.platform !== 'darwin') {
+      await refused('zip', [item], /outside the plugin/)
+      await refused('zip', [link], /outside the plugin/)
+      return
+    }
+    const { root, files } = await unpack('zip', windows ? [item] : [item, link])
+    expect(await readFile(path.join(root, name), 'utf8')).toBe('image')
+    if (!windows) expect(await readlink(path.join(root, link.name))).toBe(name)
+    expect(programHash(await listProgram(root, windows))).toBe(programHash(files))
+  })
+
   it.skipIf(windows)('keeps the run bit and no other of the modes', async () => {
     const { root } = await unpack('zip', [
       { name: 'run', data: 'x', mode: 0o4777 },

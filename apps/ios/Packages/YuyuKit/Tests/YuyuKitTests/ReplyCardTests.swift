@@ -132,4 +132,127 @@ struct ReplyCardTests {
         "shots/tilde.webp",
       ])
   }
+
+  @Test("Preserves numeric filenames in gallery, files, and tables while still stripping ordered-list prefixes")
+  func preservesNumericFilenamesWithoutBreakingListPrefixes() {
+    let gallerySource = """
+      | File | Caption |
+      |---|---|
+      | 1.png | First image |
+      | 2.png | Second image |
+      """
+    let gallery = ReplyCard(name: "gallery", source: gallerySource, done: true)
+    #expect(gallery.rows == [["1.png", "First image"], ["2.png", "Second image"]])
+    #expect(
+      gallery.galleryItems == [
+        ReplyCard.GalleryItem(path: "1.png", caption: "First image"),
+        ReplyCard.GalleryItem(path: "2.png", caption: "Second image"),
+      ])
+    #expect(
+      ReplyCard.galleryPaths(in: "```ui gallery\n\(gallerySource)\n```") == ["1.png", "2.png"])
+    #expect(
+      MediaReferences.references(inGalleryCard: gallery) == [
+        MediaReference(path: "1.png", origin: .image),
+        MediaReference(path: "2.png", origin: .image),
+      ])
+
+    let spacedGallery = ReplyCard(
+      name: "gallery",
+      source: """
+        | File | Caption |
+        |---|---|
+        | 1. home.png | Home |
+        | 2. detail.png | Detail |
+        """,
+      done: true)
+    #expect(spacedGallery.galleryItems.map(\.path) == ["1. home.png", "2. detail.png"])
+
+    let punctuatedGallery = ReplyCard(
+      name: "gallery",
+      source: """
+        | File | Caption |
+        |---|---|
+        | 1) before.jpg | Before |
+        | 2) after.jpg | After |
+        """,
+      done: true)
+    #expect(punctuatedGallery.galleryItems.map(\.path) == ["1) before.jpg", "2) after.jpg"])
+
+    let cjkGallery = ReplyCard(
+      name: "gallery",
+      source: """
+        | File | Caption |
+        |---|---|
+        | 1、首页.webp | First |
+        | 2、详情.webp | Second |
+        """,
+      done: true)
+    #expect(cjkGallery.galleryItems.map(\.path) == ["1、首页.webp", "2、详情.webp"])
+
+    let filesCard = ReplyCard(
+      name: "files",
+      source: """
+        | Path | Note |
+        |---|---|
+        | 1.swift | Added |
+        | 2.swift | Updated |
+        """,
+      done: true)
+    #expect(filesCard.rows == [["1.swift", "Added"], ["2.swift", "Updated"]])
+
+    let numericTable = ReplyCard(
+      name: "table",
+      source: """
+        | Version | Image |
+        |---|---|
+        | 1.0 | 1.png |
+        | 2.0 | 2.png |
+        """,
+      done: true)
+    #expect(numericTable.rows == [["1.0", "1.png"], ["2.0", "2.png"]])
+
+    let filenameTable = ReplyCard(
+      name: "table",
+      source: """
+        | File | Note |
+        |---|---|
+        | 1.png | First |
+        | 2.jpg | Second |
+        """,
+      done: true)
+    #expect(filenameTable.rows == [["1.png", "First"], ["2.jpg", "Second"]])
+
+    let orderedChoice = ReplyCard(
+      name: "choice",
+      source: """
+        | Option | Why |
+        |---|---|
+        | 1. Keep | Fast |
+        | 2. Rewrite | Clean |
+        """,
+      done: true)
+    #expect(orderedChoice.rows == [["Keep", "Fast"], ["Rewrite", "Clean"]])
+
+    let cjkOrdered = ReplyCard(
+      name: "points",
+      source: """
+        | Point | Why |
+        |---|---|
+        | 1、保留 | 简单 |
+        | 2、重写 | 清晰 |
+        """,
+      done: true)
+    #expect(cjkOrdered.rows == [["保留", "简单"], ["重写", "清晰"]])
+
+    let parenOrdered = ReplyCard(
+      name: "steps",
+      source: """
+        | Step | State |
+        |---|---|
+        | 1) Build | done |
+        | 2) Ship | waiting |
+        """,
+      done: true)
+    #expect(parenOrdered.rows == [["Build", "done"], ["Ship", "waiting"]])
+  }
 }

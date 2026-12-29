@@ -177,12 +177,14 @@ public enum MediaReferences {
     return target
   }
 
-  /// Local media references named by a `ui gallery` card, each with `.image` origin, in row order.
+  /// Only pictures and clips render in a gallery. Audio stays with the inline player in the prose.
   public static func references(inGalleryCard card: ReplyCard) -> [MediaReference] {
     var found: [MediaReference] = []
     var seen: Set<String> = []
     for item in card.galleryItems {
-      guard let target = localMediaPath(item.path) else { continue }
+      guard let target = localMediaPath(item.path), let kind = FilePath.mediaKind(target),
+        kind == .image || kind == .video
+      else { continue }
       if seen.insert(sameFile(target)).inserted {
         found.append(MediaReference(path: target, origin: .image))
       }
