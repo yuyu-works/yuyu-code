@@ -729,64 +729,130 @@ test('Home project editor keeps the original owner, connection and project throu
 });
 
 
-test('#2334: Home closes stale project editor on reconnect and rejects stale save with notice', async () => {
-  const setup = homeTab({ sessions: [summary('a', 'notes')] });
-  const { tab, store, view } = setup;
-  store.clients.set('a', store.clients.get('h1'));
-  const homeToasts = [];
-  store.showToast = (message) => homeToasts.push(message);
-  tab.cardAction({ hostId: 'a', path: project.path }, 'editProject');
-  textOn(tab);
-  assert.notEqual(tab.editTarget, null);
-  store.hostConnectionGeneration = () => 2;
-  textOn(tab);
-  assert.equal(tab.editTarget, null);
-  assert.deepEqual(homeToasts, [projectModel.projectChangedText(false)]);
 
-  // Closing via Cancel before a reconnect must not show the project-changed toast.
-  homeToasts.length = 0;
-  tab.cardAction({ hostId: 'a', path: project.path }, 'editProject');
-  textOn(tab);
-  assert.notEqual(tab.editTarget, null);
-  view.editor.onDismiss();
-  assert.equal(tab.editTarget, null);
-  store.hostConnectionGeneration = () => 3;
-  textOn(tab);
-  assert.deepEqual(homeToasts, []);
+test('#2334: Home project editor preserves user edits across disconnect, background and late reconnect list, and disables save in place when project disappears', async () => {
+  function openHomeEditor() {
+    const setup = homeProjectEditor();
+    const toasts = [];
+    let dismissed = false;
+    setup.store.showToast = (message) => toasts.push(message);
+    const { EditProjectSheet } = load('components/EditProjectSheet.ets', {
+      ...setup.parts,
+      ...projectModel,
+      ...load('theme/HomeNewSessionStrings.ets', setup.parts),
+    });
+    const form = open(EditProjectSheet, {
+      ...setup.view.editor,
+      onDismiss: () => {
+        dismissed = true;
+        setup.view.editor.onDismiss();
+      },
+    });
+    form.nameDraft = 'Unsaved draft';
+    return { ...setup, form, toasts, get dismissed() { return dismissed; } };
+  }
 
-  // Saving successfully must not show the project-changed toast either.
-  const saveSetup = homeProjectEditor();
-  const saveToasts = [];
-  saveSetup.store.showToast = (message) => saveToasts.push(message);
-  const saving = saveSetup.form.save();
-  assert.equal(saveSetup.requests.length, 1);
-  assert.equal(saveSetup.requests[0].method, 'projects.update');
-  saveSetup.requests[0].resolve({});
-  await saving;
-  assert.equal(saveSetup.tab.editTarget, null);
-  saveSetup.store.hostConnectionGeneration = () => 9;
-  textOn(saveSetup.tab);
-  assert.deepEqual(saveToasts, []);
+  // 1. Disconnect / sleep: sheet stays open, user text preserved, offline banner shown, no project-changed error or toast.
+  {
+    const f = openHomeEditor();
+    f.store.hosts = [{ ...host('a'), signal: 'offline' }];
+    textOn(f.tab);
+    const shown = textOn(f.form);
+    assert.notEqual(f.tab.editTarget, null);
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    assert.ok(shown.includes(f.parts.projectStrings('en').computerOffline));
+    assert.ok(!shown.includes(projectModel.projectChangedText(false)));
+    assert.deepEqual(f.toasts, []);
+  }
 
-  // Even if EditProjectSheet is still open when its guard expires while online, save reports & dismisses.
-  const editorSetup = homeProjectEditor();
-  const toasts = [];
-  let dismissed = false;
-  editorSetup.store.showToast = (message) => toasts.push(message);
-  const { EditProjectSheet } = load('components/EditProjectSheet.ets', {
-    ...editorSetup.parts,
-    ...projectModel,
-    ...load('theme/HomeNewSessionStrings.ets', editorSetup.parts),
-  });
-  const form = open(EditProjectSheet, {
-    ...editorSetup.view.editor,
-    onDismiss: () => { dismissed = true; },
-  });
-  form.nameDraft = 'Renamed';
-  editorSetup.scope.generation++;
-  await form.save();
-  assert.equal(editorSetup.requests.length, 0);
-  assert.equal(form.errorMessage, projectModel.projectChangedText(false));
-  assert.deepEqual(toasts, [projectModel.projectChangedText(false)]);
-  assert.equal(dismissed, true);
+  // 2. Background -> foreground (and lock): sheet stays open, user text preserved, no project-changed error.
+  {
+    const f = openHomeEditor();
+    f.store.foreground = false;
+    textOn(f.tab);
+    assert.notEqual(f.tab.editTarget, null);
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    assert.ok(!textOn(f.form).includes(projectModel.projectChangedText(false)));
+    f.store.foreground = true;
+    textOn(f.tab);
+    assert.notEqual(f.tab.editTarget, null);
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    assert.ok(!textOn(f.form).includes(projectModel.projectChangedText(false)));
+    // Screen lock while open also never closes or discards edits.
+    f.scope.locked = true;
+    f.parts.securityLock.lockCount++;
+    textOn(f.tab);
+    assert.notEqual(f.tab.editTarget, null);
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    assert.ok(!textOn(f.form).includes(projectModel.projectChangedText(false)));
+  }
+
+  // 3. Reconnect with late project list, then project list arrives without the project.
+  {
+    const f = openHomeEditor();
+    // Disconnect then reconnect with new generation, but project list for new connection has not arrived yet.
+    f.store.hosts = [{ ...host('a'), signal: 'offline' }];
+    textOn(f.tab);
+    textOn(f.form);
+    f.scope.generation++;
+    // Even if homeListReads still says 'ready' from the previous connection, the new list has not landed yet.
+    f.store.homeListReads = { 'a/projects': 'ready' };
+    f.store.hosts = [host('a')];
+    textOn(f.tab);
+    const waiting = textOn(f.form);
+    assert.notEqual(f.tab.editTarget, null);
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    assert.ok(!waiting.includes(projectModel.projectChangedText(false)));
+
+    // Project list arrives for the new connection, and the project is gone: sheet stays open, text kept, Save disabled.
+    f.store.hostProjectsByHost = { a: [] };
+    f.store.projectsLoadedHosts = { a: true };
+    f.store.homeListReads = { 'a/projects': 'ready' };
+    textOn(f.tab);
+    const gone = textOn(f.form);
+    assert.notEqual(f.tab.editTarget, null);
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    assert.ok(gone.includes(projectModel.projectChangedText(false)));
+    assert.deepEqual(f.toasts, []);
+    const saveBtn = controls(f.form).find((c) => c.label === 'Save');
+    if (saveBtn) saveBtn.press();
+    await f.form.save();
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+  }
+
+  // 4. rejectStale shows in-sheet error without dismissing; mid-save disconnect keeps offline notice without dismissing.
+  {
+    const f = openHomeEditor();
+    f.scope.generation++;
+    await f.form.save();
+    assert.equal(f.requests.length, 0);
+    assert.equal(f.form.errorMessage, projectModel.projectChangedText(false));
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    assert.deepEqual(f.toasts, []);
+  }
+  {
+    const f = openHomeEditor();
+    f.form.foldersDraft.push('/new');
+    const saving = f.form.save();
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.requests[0].method, 'projects.list');
+    f.store.hosts = [{ ...host('a'), signal: 'offline' }];
+    f.requests[0].resolve({ projects: [project] });
+    await saving;
+    assert.equal(f.requests.length, 1);
+    assert.equal(f.dismissed, false);
+    assert.equal(f.form.nameDraft, 'Unsaved draft');
+    const shown = textOn(f.form);
+    assert.ok(shown.includes(f.parts.projectStrings('en').computerOffline));
+    assert.ok(!shown.includes(projectModel.projectChangedText(false)));
+  }
 });

@@ -17,7 +17,6 @@ import { workNode } from '../yuyu/parity/YuyuListActions';
 import { YuyuHomeRoute } from '../yuyu/parity/YuyuHomeRoute';
 import type { OpenBotChats } from '../yuyu/parity/YuyuHomeRoute';
 import type { HomeAction, HomeTarget } from '../yuyu/parity/YuyuHomeModel';
-import { projectChangedText } from '../yuyu/parity/YuyuProjectModel';
 import { common } from '@kit.AbilityKit';
 import {
   HOME_BOTS_COLLAPSED_KEY,
@@ -337,7 +336,7 @@ class HomeSnapshotCache {
 
 @Component
 export struct HomeSessionsTab {
-  @ObjectLink @Watch('checkEditTarget') store: AppStore;
+  @ObjectLink store: AppStore;
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
@@ -379,14 +378,6 @@ export struct HomeSessionsTab {
   @StorageLink(HOME_PINNED_COLLAPSED_KEY) pinnedCollapsed: boolean = false;
   @State pinTarget: PinTarget | null = null;
   @State editTarget: EditProjectTarget | null = null;
-
-  private checkEditTarget(): void {
-    const allowed = this.editTarget?.canSubmit;
-    if (allowed !== undefined && !allowed()) {
-      this.editTarget = null;
-      this.store.showToast(projectChangedText(this.lang() === 'zh-CN'));
-    }
-  }
   @State importTarget: ImportProjectTarget | null = null;
   @State worktreeTarget: WorktreeSettingsTarget | null = null;
   @State subSessionParentId: string = '';
@@ -1636,7 +1627,7 @@ export struct HomeSessionsTab {
         if (item.project !== undefined) {
           MenuItem({ content: homeNewSessionStrings(this.lang()).editProjectEllipsis })
             .onClick((): void => {
-              this.editTarget = { hostId: item.hostId, project: item.project! };
+              this.editTarget = { hostId: item.hostId, project: item.project!, canSubmit: this.store.projectEditGuard(item.hostId, item.project!.path) };
             });
 
           MenuItem({ content: projectStrings(this.lang()).worktreeSettingsEllipsis })

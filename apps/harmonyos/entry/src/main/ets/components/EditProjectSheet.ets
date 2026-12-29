@@ -96,7 +96,7 @@ function extraFolders(project: Project): string[] {
 @Component
 export struct EditProjectSheet {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('syncProjectListState') store: AppStore;
   @Prop hostId: string = '';
   @Prop project: Project;
   @Prop palette: ThemePalette;
@@ -123,8 +123,23 @@ export struct EditProjectSheet {
   @State private errorMessage: string = '';
   @State private iconPickerOpen: boolean = false;
   @State private folderBrowserOpen: boolean = false;
+  private openedGeneration: number = 0;
+  private openedArchivedAt: number | undefined = undefined;
+  private openedPairingKey: string = '';
+  private openedOwner: string = '';
+  private seenGeneration: number = 0;
+  private seenProjectsRef: Project[] | undefined = undefined;
+  private projectListReady: boolean = false;
 
   aboutToAppear(): void {
+    this.openedGeneration = this.store.hostConnectionGeneration(this.hostId);
+    this.openedArchivedAt = this.project.archivedAt;
+    this.openedPairingKey = this.store.hostPairingKey(this.hostId);
+    this.openedOwner = this.store.workflowOwner();
+    this.seenGeneration = this.openedGeneration;
+    this.seenProjectsRef = this.store.hostProjectsByHost[this.hostId];
+    this.projectListReady = this.store.projectsLoadedHosts[this.hostId] === true ||
+      this.store.projectFor(this.hostId, this.project.path) !== undefined;
     this.openedName = this.project.customName === true ? this.project.name : '';
     this.nameDraft = this.openedName;
     this.iconDraft = this.project.icon;
@@ -191,19 +206,65 @@ export struct EditProjectSheet {
     return discoveredRepositories(this.project, this.discoveredRepos, this.foldersDraft, this.ignoredDraft);
   }
 
+  private syncProjectListState(): void {
+    const gen = this.store.hostConnectionGeneration(this.hostId);
+    const listRef = this.store.hostProjectsByHost[this.hostId];
+    if (gen !== this.seenGeneration) {
+      this.seenGeneration = gen;
+      if (listRef !== this.seenProjectsRef) {
+        this.seenProjectsRef = listRef;
+        this.projectListReady = listRef !== undefined;
+      } else {
+        this.projectListReady = false;
+      }
+      return;
+    }
+    if (!this.projectListReady && listRef !== this.seenProjectsRef) {
+      this.seenProjectsRef = listRef;
+      this.projectListReady = listRef !== undefined;
+    }
+  }
+
+  private projectUnavailable(): boolean {
+    this.syncProjectListState();
+    if (!this.hostOnline() || !this.store.cardForeground() || securityLock.snapshot().locked) {
+      return false;
+    }
+    if (this.store.hostPairingKey(this.hostId) !== this.openedPairingKey ||
+      this.store.workflowOwner() !== this.openedOwner) {
+      return true;
+    }
+    if (!this.projectListReady || this.store.homeListReads[this.hostId + '/projects'] === 'reading') {
+      return false;
+    }
+    const live = this.store.projectFor(this.hostId, this.project.path);
+    return live === undefined || live.archivedAt !== this.openedArchivedAt;
+  }
+
+  private canSave(): boolean {
+    return this.isDirty() && this.hostOnline() && !this.saving && !this.projectUnavailable();
+  }
+
+  private shownErrorMessage(): string {
+    if (!this.hostOnline()) return '';
+    if (this.projectUnavailable()) return projectChangedText(this.lang() === 'zh-CN');
+    return this.errorMessage;
+  }
+
   private rejectStale(): boolean {
     const allowed = this.canSubmit;
     if (!allowed || allowed()) return false;
-    const message = projectChangedText(this.lang() === 'zh-CN');
-    this.errorMessage = message;
-    this.store.showToast(message);
-    this.onDismiss();
+    this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
     return true;
   }
 
   private async rescan(): Promise<void> {
     const current = this.canSubmit;
     if (this.rescanning || !this.hostOnline()) return;
+    if (this.projectUnavailable()) {
+      this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
+      return;
+    }
     if (this.rejectStale()) return;
     this.rescanning = true;
     this.errorMessage = '';
@@ -276,6 +337,10 @@ export struct EditProjectSheet {
   private async save(): Promise<void> {
     const allowed = this.canSubmit;
     if (this.saving || !this.hostOnline()) return;
+    if (this.projectUnavailable()) {
+      this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
+      return;
+    }
     if (this.rejectStale()) return;
     this.saving = true;
     this.errorMessage = '';
@@ -306,6 +371,14 @@ export struct EditProjectSheet {
           params.ignoreRepositories =
             withEdits(this.openedIgnored, this.ignoredDraft, base.ignoreRepositories ?? []);
         }
+      }
+      if (!this.hostOnline()) {
+        this.errorMessage = '';
+        return;
+      }
+      if (this.projectUnavailable()) {
+        this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
+        return;
       }
       if (this.rejectStale()) return;
       if (!current()) throw new Error('');
@@ -365,11 +438,11 @@ export struct EditProjectSheet {
             Text(projectStrings(this.lang()).save)
               .fontSize(scaledFont(15, this.store.textSizeIndex))
               .fontWeight(FontWeight.Medium)
-              .fontColor(this.isDirty() && this.hostOnline() && !this.saving ? this.palette.control : this.palette.disabled);
+              .fontColor(this.canSave() ? this.palette.control : this.palette.disabled);
           }
           .padding({ top: 4, bottom: 4, left: 8 })
           .onClick((): void => {
-            if (this.isDirty() && this.hostOnline() && !this.saving) {
+            if (this.canSave()) {
               void this.save();
             }
           });
@@ -394,10 +467,10 @@ export struct EditProjectSheet {
               .backgroundColor(this.palette.subtle);
             }
 
-            if (this.errorMessage.length > 0) {
+            if (this.shownErrorMessage().length > 0) {
               Row({ space: 8 }) {
                 YuyuIcon({ icon: 'alert', iconSize: 14, tint: this.palette.dangerStrong });
-                Text(this.errorMessage)
+                Text(this.shownErrorMessage())
                   .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                   .fontColor(this.palette.dangerStrong)
                   .layoutWeight(1);
@@ -713,10 +786,12 @@ export struct EditProjectSheet {
               .fontColor(this.palette.dangerStrong)
               .backgroundColor(this.palette.dangerTint)
               .onClick((): void => {
-                if (this.canSubmit && !this.canSubmit()) {
-                  if (this.hostOnline()) this.rejectStale();
+                if (!this.hostOnline()) return;
+                if (this.projectUnavailable()) {
+                  this.errorMessage = projectChangedText(this.lang() === 'zh-CN');
                   return;
                 }
+                if (this.rejectStale()) return;
                 this.onDismiss();
                 this.onRequestRemove();
               });
