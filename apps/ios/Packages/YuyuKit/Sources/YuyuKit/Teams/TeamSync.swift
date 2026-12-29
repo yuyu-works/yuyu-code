@@ -10,6 +10,7 @@ public struct TeamAccount: Sendable {
   let bytes: Data
   var api: TeamServer
   var window = TeamRequestWindow()
+  var restoreClock = TeamRestoreClock()
   var owner: PairingAccount?
   /// Reads who the server says it is. Nil when it does not answer, or answers as another one.
   let identify: @Sendable () async -> InstanceDiscovery?
@@ -179,10 +180,6 @@ public actor TeamSync {
   /// How long a team that is not open is not read in full again unless its record moved, and how long something
   /// that cannot be opened here is not asked for again.
   static let slowPace: Duration = .seconds(600)
-
-  /// How long the server's word is not taken for a removal after it was being restored without this account in the
-  /// team. Its teams come back one by one, and some wait days for a computer.
-  private static let restoreTime: TimeInterval = 7 * 86_400
 
   /// All teams, each time something about one of them changed.
   public nonisolated let changes: AsyncStream<[TeamDetail]>
@@ -457,9 +454,11 @@ public actor TeamSync {
       }
     }
     if let ending = held.saved.detail.ending {
-      // Only this phone was taken out, so the team is still in the list. It says so until somebody has read it.
-      if ending.why == .revoked, look.listed == nil { held.saved.detail.ending?.why = .removed }
-      guard ending.why != .revoked, let listed = look.listed else { return save(held) }
+      if ending.why == .revoked {
+        if look.listed == nil { await checkRevokedPhone(held, look) }
+        return
+      }
+      guard let listed = look.listed else { return save(held) }
       held.saved = held.saved.startingOver(name: Self.name(listed.name))
     }
     guard let identity = await identity() else { return show(held, .unreached, look) }
@@ -470,7 +469,7 @@ public actor TeamSync {
         // The record can already be unavailable while the account's list still includes the team.
         look.missed(nil)
         held.restoreRetryAt = time.now() + Self.slowPace
-        held.saved.missedAt = time.date()
+        held.saved.missedAt = account.restoreClock.start(held.place, time: time)
         held.saved.detail.name = held.saved.detail.name ?? Self.name(look.listed?.name)
         held.saved.detail.isRestoring = true
         held.saved.detail.reach = .current
@@ -479,7 +478,6 @@ public actor TeamSync {
       if error.deniesAccess, look.listed == nil { return await wentMissing(held, identity, look) }
       return show(held, error, look)
     }
-    held.restoreRetryAt = nil
     if var invite = held.invite, !invite.isTaken {
       // Nobody else gets to read it, so the server took the invite although its answer never came.
       invite.isTaken = true
@@ -511,15 +509,6 @@ public actor TeamSync {
       return show(held, .unreached, look)
     }
     guard !isOver, let record = held.record else { return }
-    if let listed = look.listed {
-      held.saved.detail.name = Self.name(listed.name) ?? held.saved.detail.name
-      held.saved.detail.isRestoring = look.isRestoring
-      held.saved.missedAt = nil
-    } else if held.device == nil {
-      // The server knows of the open invite again.
-      held.saved.detail.isRestoring = false
-    }
-
     if let device = held.device {
       guard let own = record.state.devices[device.id] else {
         // The keys here prove that the record was longer once. One cut short is no proof of a removal, and these
@@ -531,10 +520,24 @@ public actor TeamSync {
     }
     // A server with less of the record than this phone went back to a time before the rest. What it says of the team
     // is from then as well, such as who is in which project, so nothing goes by that until it has caught up.
-    let isServerBehind = pulled.end.map { $0.seq < record.commits.count - 1 } ?? false
-    if isServerBehind { look.missed(nil) }
+    let isServerBehind = (pulled.end?.seq ?? -1) < record.commits.count - 1
+    if isServerBehind {
+      look.missed(nil)
+      held.saved.detail.reach = .current
+      return save(held)
+    }
+    held.restoreRetryAt = nil
+    if let listed = look.listed {
+      held.saved.detail.name = Self.name(listed.name) ?? held.saved.detail.name
+      held.saved.detail.isRestoring = look.isRestoring
+      held.saved.missedAt = nil
+      account.restoreClock.clear(held.place)
+    } else if held.device == nil {
+      // The server knows of the open invite again.
+      held.saved.detail.isRestoring = false
+    }
     // While it is paused, only its record is read on, to learn whether this phone is still in it.
-    if isServerBehind || (held.isPaused() && !look.isRecheck) {
+    if held.isPaused() && !look.isRecheck {
       held.saved.detail.reach = .current
       return save(held)
     }
@@ -563,6 +566,27 @@ public actor TeamSync {
 
   /// Older servers may only report a restore when asked to create a team. An inconclusive answer protects the cache.
   func isRestoring(_ look: Look) async -> Bool? { look.isRestoring ? true : await look.api.isRestoring() }
+
+  /// The account can still approve another phone. Change the reason only when both checks agree.
+  private func checkRevokedPhone(_ held: Held, _ look: Look) async {
+    do {
+      _ = try await look.api.chain(held.place.team, from: 0)
+      held.restoreRetryAt = nil
+    } catch {
+      if case .refused(let refusal) = error, refusal.status == 409, refusal.code == "restore_replay_mode" {
+        held.restoreRetryAt = time.now() + Self.slowPace
+        return
+      }
+      guard error.deniesAccess, let restoring = await isRestoring(look), !isOver,
+        held.saved.detail.ending?.why == .revoked
+      else { return }
+      held.restoreRetryAt = restoring ? time.now() + Self.slowPace : nil
+      if !restoring {
+        held.saved.detail.ending?.why = .removed
+        save(held)
+      }
+    }
+  }
 
   /// The server refuses the record of a team, and the account's list does not have it either. That is a removal,
   /// except for the owner, whom nobody can remove, and while the server is being restored from a backup: then it knows
@@ -594,13 +618,13 @@ public actor TeamSync {
     guard let isRestoring = await isRestoring(look) else { return show(held, .unreached, look) }
     guard !isOver else { return }
     if isRestoring {
-      held.saved.missedAt = time.date()
+      held.saved.missedAt = account.restoreClock.start(held.place, time: time)
     } else {
       held.restoreRetryAt = nil
     }
-    let isRecent = held.saved.missedAt.map { time.date().timeIntervalSince($0) < Self.restoreTime } ?? false
     // Nothing brings back an invite that was taken after the backup.
-    held.saved.detail.isRestoring = isRestoring || mayBeOut && wasIn && isRecent
+    held.saved.detail.isRestoring =
+      isRestoring || mayBeOut && wasIn && account.restoreClock.protectsMissingMember(held.place, at: time.now())
     held.saved.detail.reach = .current
     guard !held.saved.detail.isRestoring else { return save(held) }
     if isGuest {
@@ -625,6 +649,7 @@ public actor TeamSync {
       try vault.forget(held.place)
       try files.forget(held.place)
       marks.remove(held.place)
+      account.restoreClock.clear(held.place)
       teams[detail.id] = nil
       let held = try hold(detail.id)
       (held.saved.needsDigits, held.saved.past) = (true, past)
@@ -812,6 +837,15 @@ public actor TeamSync {
     if needsDigits { held.saved.needsDigits = true }
     if isDamaged { held.saved[nil].pause = TeamPause(.damaged, since: time.date()) }
     fillIn(held)
+    if let since = held.saved.missedAt {
+      let start = account.restoreClock.resume(place, since: since, time: time)
+      if start != since {
+        held.saved.missedAt = start
+        do { try persist(held) } catch {
+          Logger.teams.error("Could not save the restore date: \(error.localizedDescription)")
+        }
+      }
+    }
     teams[id] = held
     return held
   }
@@ -862,6 +896,7 @@ public actor TeamSync {
     try vault.forget(held.place)
     try files.forget(held.place)
     marks.remove(held.place)
+    account.restoreClock.clear(held.place)
     teams[id] = nil
     try keep(order: (order ?? []).filter { $0 != id })
   }

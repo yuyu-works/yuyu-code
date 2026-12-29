@@ -15,6 +15,7 @@ public final class TeamFollowing {
 
   private var source: (owner: PairingAccount, scope: Scope?, sync: TeamSync?)?
   private var windows: [Scope: TeamRequestWindow] = [:]
+  private let restoreClock = TeamRestoreClock()
   private let makeSync: (TeamAccount) -> TeamSync
 
   public init() { makeSync = { TeamSync($0) } }
@@ -45,6 +46,7 @@ public final class TeamFollowing {
     var next: TeamSync?
     if let scope, var team = account(scope.id), team.server == server, team.id == scope.id {
       team.owner = owner
+      team.restoreClock = restoreClock
       team.window = windows[scope] ?? team.window
       windows[scope] = team.window
       next = makeSync(team)

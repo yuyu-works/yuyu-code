@@ -50,14 +50,94 @@ struct TeamRestoreTests {
     await other.end()
 
     // Only the last restore response starts the week. An ordinary refusal cannot extend it.
-    world.pass(7 * 86_400 - 1)
+    world.pass(7 * 86_400 - 600)
     let restarted = phone.start()
     #expect(await restarted.team == waiting)
+    #expect(try await phone.look(restarted) == waiting)
+    world.pass(599)
     #expect(try await phone.look(restarted) == waiting)
     #expect(await restarted.text(of: text, in: world.id) == "Project notes")
     world.pass(1)
     #expect(try await phone.look(restarted).ending?.why == .removed)
     #expect(try phone.keys == nil)
+  }
+
+  @Test func aShorterRecordKeepsTheRestoreDateUntilTheTeamCatchesUp() async throws {
+    let s = try TeamLeavingTests.Setting()
+    let (world, phone) = (s.world, s.phone)
+    let shorter = world.now.chains
+    _ = world.join("Lake")
+    let complete = world.now.chains
+    let sync = phone.start()
+    let team = try await phone.look(sync)
+    let text = try #require(team.resources.first { $0.id.project == s.project }?.id)
+    let kept = phone.box.items
+    let key = try phone.vault.cacheKey(of: phone.place)
+    func saved() throws -> SavedTeam {
+      try #require(try phone.files.read("state", of: phone.place, key: key, as: SavedTeam.self))
+    }
+
+    let path = "\(world.id)/chain/from/\(world.chain().commits.count)"
+    world.change {
+      $0.standing[s.me.id] = nil
+      $0.once[path] = .refusal(409, "restore_replay_mode")
+    }
+    #expect(try await phone.look(sync).isRestoring)
+    let restoredAt = try #require(try saved().missedAt)
+    world.pass(60)
+    world.change {
+      $0.standing[s.me.id] = "active"
+      $0.chains = shorter
+    }
+    #expect(try await phone.look(sync).pause == nil)
+    #expect(try saved().missedAt == restoredAt)
+    world.change { $0.standing[s.me.id] = nil }
+    let waiting = try await phone.look(sync)
+    #expect(waiting.isRestoring && waiting.ending == nil)
+    #expect(phone.box.items == kept)
+    #expect(await sync.text(of: text, in: world.id) == "Project notes")
+
+    world.change {
+      $0.standing[s.me.id] = "active"
+      $0.chains = complete
+    }
+    let caughtUp = try await phone.look(sync)
+    #expect(!caughtUp.isRestoring && caughtUp.ending == nil)
+    #expect(try saved().missedAt == nil)
+    world.change { $0.standing[s.me.id] = nil }
+    #expect(try await phone.look(sync).ending?.why == .removed)
+    #expect(try phone.keys == nil)
+  }
+
+  @Test func aRevokedPhoneWaitsForConfirmationOfAccountRemoval() async throws {
+    let world = TeamWorld()
+    let member = world.join("River")
+    let phone = try TestPhone(world, member)
+    let sync = phone.start()
+    world.revoke(phone.device, by: member.device)
+    #expect(try await phone.look(sync).ending?.why == .revoked)
+
+    let path = "/\(world.id)/chain/from/0"
+    world.change {
+      $0.asked = []
+      $0.standing[member.id] = nil
+      $0.once[path] = .refusal(409, "restore_replay_mode")
+    }
+    #expect(try await phone.look(sync).ending?.why == .revoked)
+    #expect(world.now.asked.contains("GET \(path)"))
+    #expect(!world.now.asked.contains("POST "))
+
+    world.change { $0.once["new team"] = .page(503) }
+    #expect(try await phone.look(sync).ending?.why == .revoked)
+    #expect(world.now.asked.contains("POST "))
+    world.change { $0.standing[member.id] = "active" }
+    #expect(try await phone.look(sync).ending?.why == .revoked)
+    #expect(try phone.keys == nil)
+
+    world.remove(member)
+    world.change { $0.asked = [] }
+    #expect(try await phone.look(sync).ending?.why == .removed)
+    #expect(world.now.asked.contains("GET \(path)") && world.now.asked.contains("POST "))
   }
 
   @Test func aSignedRemovalStillCountsDuringTheRestoreGracePeriod() async throws {
