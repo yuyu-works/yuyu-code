@@ -496,3 +496,29 @@ test('askedAccess surfaces attached notes on non-command requests without repeat
   // Settled non-command request returns empty.
   assert.deepEqual(askedAccess({ ...editPerm, resolvedOptionId: 'once' }, EN), []);
 });
+
+test('empty host error replies preserve empty hostText and localize Error.message', async () => {
+  setShownLanguage(ZH);
+  const empty = await refusal('');
+  assert.ok(empty instanceof HostCallError);
+  assert.equal(empty.hostText, '');
+  assert.equal(empty.textIn(ZH), '');
+  assert.match(empty.message, /[\u4e00-\u9fff]/);
+  assert.ok(!empty.message.includes('Host request failed'), empty.message);
+
+  const blank = await refusal('   ');
+  assert.equal(blank.hostText, '');
+  assert.equal(blank.textIn(ZH), '');
+  assert.match(blank.message, /[\u4e00-\u9fff]/);
+
+  const host = new HostSessions('h1', 'Studio', async raw => {
+    const { id } = JSON.parse(raw);
+    queueMicrotask(() => host.receive({ type: 'response', id, result: { failed: 'custom_unknown', message: '' } }));
+  }, () => {});
+  const shareErr = await host.call(host.wire.request('sharing.publish', {}))
+    .then(() => assert.fail('Expected sharing refusal'), error => error);
+  assert.ok(shareErr instanceof HostCallError);
+  assert.equal(shareErr.hostText, '');
+  assert.match(shareErr.message, /[\u4e00-\u9fff]/);
+  assert.ok(!shareErr.message.includes('Host request failed'), shareErr.message);
+});

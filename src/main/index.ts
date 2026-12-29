@@ -2349,6 +2349,7 @@ async function start(): Promise<void> {
       features: PERSONAL_AGENT_V1 ? [PERSONAL_AGENT_V1_FEATURE] : [],
     },
     hosts: remoteHost.hosts,
+    ...(remoteHost.hostsReadFailed ? { hostsReadFailed: true } : {}),
     plainTextKey: remoteHost.plainTextDeviceKey,
     keyFailed: remoteHost.deviceKeyFailed,
     keyResettable: remoteHost.deviceKeyResettable,
@@ -2381,9 +2382,8 @@ async function start(): Promise<void> {
     if (hasRelayRegionChoice(regions)) facts['remote.relay-regions'] = regions.length
     const nodes = remoteHost.relayNodes?.official ?? []
     if (hasRelayRegionChoice(nodes)) facts['hosts.relay-nodes'] = nodes.length
-    if (showSponsorNodes(nodes, settings.get().remote.officialNodesOnly)) {
-      facts['hosts.official-nodes-only'] = settings.get().remote.officialNodesOnly
-    }
+    const onlyOfficial = settings.get().remote.officialNodesOnly
+    if (showSponsorNodes(nodes, onlyOfficial)) facts['hosts.official-nodes-only'] = onlyOfficial
     const shared = sharing.status()
     if (canShare(shared.kettu)) {
       facts['sharing.kettu'] = shared.kettu.account?.email ?? null
@@ -2776,6 +2776,7 @@ async function start(): Promise<void> {
     },
     relayTokenReady: () => relayToken.ready(),
     relayUnauthorized: (token) => relayToken.unauthorized(token),
+    relayReconnect: () => relayToken.reconnect(),
     nodeTokensMissing: () => relayToken.nodeTokensMissing(),
     ...deviceKeyStore(userDataPath, identityCipher),
     devicePlatform: devicePlatformForRun,
@@ -3704,7 +3705,7 @@ async function start(): Promise<void> {
     void dialog.showMessageBox({ type: 'warning', message: t('settings.newerFile') })
   }
   warnAboutSettings()
-  settings.onChange((next, changed) => {
+  settings.onChange((next, changed, uninstalled) => {
     warnAboutSettings()
     const transition = networkGate.observeChange(next)
 
@@ -3763,7 +3764,7 @@ async function start(): Promise<void> {
     ) {
       agentHost.pushSettings(buildHostSettings(next))
     }
-    if (changed.has('marketplace')) marketKeys.prune()
+    if (changed.has('marketplace')) marketKeys.prune(uninstalled)
     if (changed.has('remote')) {
       if (!next.remote.enabled) remoteDesktop.revokeComputerLive('remote_disabled')
       if (orderedEnabledOwnRelays(next.remote).length > 0) {
@@ -3860,7 +3861,7 @@ async function start(): Promise<void> {
       accountAvatars.resetRetryState()
       void accountProxy.then(() => {
         account.onProxyChanged()
-        relayToken.resume()
+        relayToken.reconnect()
       })
       void browserProxy.sync(next.proxy, next.browser.proxy)
       const effectiveBrowser = resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy)
@@ -3976,7 +3977,6 @@ async function start(): Promise<void> {
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
       account.onProxyChanged()
-      relayToken.resume()
     },
     onPageVisibility: (windowId, hidden) => {
       pageHiddenByWindow.set(windowId, hidden)

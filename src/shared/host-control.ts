@@ -1923,6 +1923,7 @@ export type RemoteHostToMain =
   // An official relay refused the active credential (4401); parent refreshes if still current.
   // Never logged.
   | { type: 'remote-host:relay-unauthorized'; token: string }
+  | { type: 'remote-host:network-changed' }
   // A listed relay node has no token here, or did not take the one it got; new ones are to be had.
   | { type: 'remote-host:node-tokens-missing' }
   // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。

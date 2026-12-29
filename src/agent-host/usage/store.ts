@@ -244,12 +244,15 @@ export class UsageStore {
     return this.request({ op: 'scan', ...request })
   }
 
-  /** Stops the scan in progress, which then resolves as cancelled. */
-  cancel(): Promise<void> {
-    return this.request({ op: 'cancel' })
+  /** Stops the scan in progress, or skips queued log removals for specific agents. */
+  cancel(agents?: readonly AgentId[]): Promise<void> {
+    return this.request({
+      op: 'cancel',
+      ...(agents && agents.length > 0 ? { agents: [...agents] } : {}),
+    })
   }
 
-  removeLogs(agentId: AgentId, includeAdded?: boolean): Promise<void> {
+  removeLogs(agentId: AgentId, includeAdded?: boolean): Promise<boolean> {
     return this.request({
       op: 'removeLogs',
       agentId,

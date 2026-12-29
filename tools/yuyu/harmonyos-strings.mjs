@@ -447,6 +447,18 @@ for (const [table, lang, key, value] of [
     'routeOverrideFollowDesc',
     'Follows the computer’s relay priority order and failover rules.',
   ],
+  [
+    'BotV2Strings',
+    'en',
+    'botChatModeFooter',
+    'Applies to this chat. Work you send from here to a project you granted runs at the higher of this level and the project’s grant.',
+  ],
+  [
+    'BotV2Strings',
+    'zh',
+    'botChatModeFooter',
+    '只管当前对话。你从这里派到已授权项目的活，按这个权限和项目授权中较高的一个执行。',
+  ],
 ]) {
   OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:${lang}:${key}`, value)
 }

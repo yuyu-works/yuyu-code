@@ -863,6 +863,7 @@ export interface AgentProviderAccount {
   label: string;
   email?: string;
   active: boolean;
+  needsAuth?: boolean;
 }
 
 export interface AgentProviderInfo {
@@ -925,6 +926,13 @@ export function manualSetupHint(agent: RichAgentStatus, language: string): strin
   return setup === undefined ? '' : wordedText(setup.message, setup.detail, language);
 }
 
+export function agentProblemDetail(agent: RichAgentStatus, language: string): string {
+  const raw = agent.detail ?? '';
+  return agent.detailMessage !== undefined || raw.length > 0
+    ? wordedText(agent.detailMessage, raw, language)
+    : '';
+}
+
 export interface RichAgentStatus {
   added: boolean;
   program?: string;
@@ -982,6 +990,11 @@ export interface RichAgentStatus {
   authMethods?: AgentAuthMethod[];
   providers: AgentProviderInfo[];
   installMethods: AgentInstallMethod[];
+  /** A program on PATH failed detection (for example wrong program or broken binary). */
+  broken?: boolean;
+  wrongProgram?: boolean;
+  detail?: string;
+  detailMessage?: HostMessage;
   /** A program the user supplies, with no automatic install on the computer. */
   manualSetup?: ManualAgentSetup;
   task?: AgentTaskInfo;

@@ -7,11 +7,18 @@ import {
   workflowStepDisplayName,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import type {
+  HostMessage,
+  HostMessageParam,
+  UnreadableWorkflow,
   WorkflowDefinition,
   WorkflowEntry,
+  WorkflowFile,
   WorkflowOutcome,
+  WorkflowProblem,
   WorkflowStep,
 } from '../../../../../yuyu_kit/src/main/ets/index';
+import { HostCallError } from '../state/HostSessions';
+import type { HostSessions } from '../state/HostSessions';
 
 export function workflowLimitsText(workflow: WorkflowDefinition, lang: string): string {
   const zh = lang.toLowerCase().startsWith('zh');
@@ -114,4 +121,200 @@ export function noMatchingWorkflows(language: string): string {
 
 export function workflowFromMarketplace(language: string): string {
   return language.startsWith('zh') ? '从市场找' : 'From the Marketplace';
+}
+
+export interface BrokenWorkflowTarget {
+  id: string;
+  fileName: string;
+  filePath?: string;
+  hash?: string;
+  problems: WorkflowProblem[];
+}
+
+export type BrokenWorkflowRemovalOutcome = 'removed' | 'changed' | 'unsupported' | 'failed' | 'cancelled';
+
+export interface BrokenWorkflowRemovalResult {
+  outcome: BrokenWorkflowRemovalOutcome;
+  latestFile?: WorkflowFile;
+}
+
+/** Computers below 0.2.18 delete every matching workflow file on workflows.remove. */
+export function hostRemovesBrokenWorkflowFileSafely(version?: string): boolean {
+  const trimmed = (version ?? '').trim();
+  const match = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/i.exec(trimmed);
+  if (match === null) return false;
+  const major = Number(match[1]);
+  const minor = Number(match[2]);
+  const patch = Number(match[3]);
+  if (major > 0) return true;
+  if (minor > 2) return true;
+  if (minor < 2 || patch < 18) return false;
+  return match[4] === undefined || patch > 18;
+}
+
+export function workflowFileBaseName(filePath?: string): string {
+  const trimmed = (filePath ?? '').trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return '';
+  const parts = trimmed.split(/[\\/]/);
+  return parts[parts.length - 1] ?? '';
+}
+
+export function isBrokenWorkflowEntry(entry?: WorkflowEntry): boolean {
+  return entry !== undefined && entry.workflow === undefined;
+}
+
+export function canRemoveBrokenWorkflowEntry(entry?: WorkflowEntry, hostVersion?: string): boolean {
+  if (entry === undefined || !isBrokenWorkflowEntry(entry)) return false;
+  if (!hostRemovesBrokenWorkflowFileSafely(hostVersion)) return false;
+  if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(entry.id)) return false;
+  if (workflowFileBaseName(entry.file).length === 0) return false;
+  if (entry.problems.length === 0) return false;
+  if (entry.problems.some((problem: WorkflowProblem): boolean => problem.hostMessage?.key === 'workflowFile.fileGone')) {
+    return false;
+  }
+  return entry.source !== 'official' &&
+    entry.source !== 'unknown' &&
+    entry.approval !== 'official' &&
+    entry.approval !== 'unknown' &&
+    entry.origin?.kind !== 'unknown';
+}
+
+export function brokenWorkflowChangedText(lang: string): string {
+  return lang.toLowerCase().startsWith('zh')
+    ? '这个流程文件已变化，请重新查看。'
+    : 'This workflow file has changed. Check it again.';
+}
+
+export function brokenWorkflowRemoveUnconfirmedText(lang: string): string {
+  return lang.toLowerCase().startsWith('zh')
+    ? '未能确认移除结果，请刷新流程库。'
+    : 'Removal not confirmed. Refresh the workflow library.';
+}
+
+export function brokenWorkflowTargetFromRow(row?: UnreadableWorkflow): BrokenWorkflowTarget | undefined {
+  if (row === undefined || !row.removable || !row.id || !row.name || !row.fileProblems || row.fileProblems.length === 0) {
+    return undefined;
+  }
+  return {
+    id: row.id,
+    fileName: row.name,
+    problems: row.fileProblems,
+  };
+}
+
+export function brokenWorkflowTargetFromEntry(entry?: WorkflowEntry): BrokenWorkflowTarget | undefined {
+  if (entry === undefined || !isBrokenWorkflowEntry(entry)) return undefined;
+  const fileName = workflowFileBaseName(entry.file);
+  if (!fileName || entry.problems.length === 0) return undefined;
+  return {
+    id: entry.id,
+    fileName,
+    filePath: entry.file,
+    hash: entry.hash,
+    problems: entry.problems,
+  };
+}
+
+function sameHostMessageParam(a: HostMessageParam, b: HostMessageParam): boolean {
+  if (typeof a === 'string' || typeof a === 'number') return a === b;
+  if (typeof b === 'string' || typeof b === 'number') return false;
+  return sameHostMessage(a, b);
+}
+
+function sameHostMessage(a?: HostMessage, b?: HostMessage): boolean {
+  if (a === undefined && b === undefined) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a.key !== b.key) return false;
+  const keysA = Object.keys(a.params);
+  const keysB = Object.keys(b.params);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i++) {
+    const key = keysA[i];
+    if (!keysB.includes(key)) return false;
+    if (!sameHostMessageParam(a.params[key], b.params[key])) return false;
+  }
+  return true;
+}
+
+function sameWorkflowProblems(a: WorkflowProblem[], b: WorkflowProblem[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i].at !== b[i].at || a[i].message !== b[i].message || !sameHostMessage(a[i].hostMessage, b[i].hostMessage)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function matchesBrokenWorkflowTarget(
+  latest: WorkflowEntry | undefined,
+  target: BrokenWorkflowTarget,
+  hostVersion?: string,
+): boolean {
+  if (latest === undefined || latest.id !== target.id) return false;
+  if (!canRemoveBrokenWorkflowEntry(latest, hostVersion)) return false;
+  if (workflowFileBaseName(latest.file) !== target.fileName) return false;
+  if (target.filePath !== undefined && target.filePath.length > 0 && latest.file !== target.filePath) return false;
+  if (target.hash !== undefined && latest.hash !== target.hash) return false;
+  return sameWorkflowProblems(latest.problems, target.problems);
+}
+
+export async function removeBrokenWorkflowFile(
+  getClient: () => HostSessions,
+  target: BrokenWorkflowTarget,
+  current: () => boolean,
+  hostVersion: () => string | undefined,
+  refreshWorkflows: () => void,
+): Promise<BrokenWorkflowRemovalResult> {
+  if (!current()) return { outcome: 'cancelled' };
+  let client: HostSessions;
+  try {
+    client = getClient();
+  } catch {
+    return { outcome: current() ? 'failed' : 'cancelled' };
+  }
+
+  const readRequest = client.wire.readWorkflow(target.id);
+  const readTimer = setTimeout((): void => client.cancelRequest(readRequest.id, 'Request timed out'), 15000);
+  let latestFile: WorkflowFile | undefined;
+  try {
+    const readReply = await client.call(readRequest, undefined, current);
+    latestFile = readReply.workflowFile;
+  } catch (error) {
+    if (!current()) return { outcome: 'cancelled' };
+    if (error instanceof HostCallError && error.code === 'not_found') {
+      refreshWorkflows();
+      return { outcome: 'changed' };
+    }
+    if (error instanceof HostCallError && (error.code === 'unknown_method' || error.code === 'method_not_found')) {
+      return { outcome: 'unsupported' };
+    }
+    return { outcome: 'failed' };
+  } finally {
+    clearTimeout(readTimer);
+  }
+
+  if (!current()) return { outcome: 'cancelled' };
+  if (latestFile === undefined) return { outcome: 'failed' };
+  if (!matchesBrokenWorkflowTarget(latestFile.entry, target, hostVersion())) {
+    refreshWorkflows();
+    return { outcome: 'changed', latestFile };
+  }
+
+  const removeRequest = client.wire.removeWorkflow(target.id);
+  const removeTimer = setTimeout((): void => client.cancelRequest(removeRequest.id, 'Request timed out'), 15000);
+  try {
+    // workflowsChanged refreshes the library. Never erase a replacement with the same id locally.
+    const reply = await client.call(removeRequest, undefined, current, 'noReplay');
+    if (!reply.workflowsChanged) throw new Error('Unconfirmed removal');
+    return { outcome: 'removed' };
+  } catch (error) {
+    if (!current()) return { outcome: 'cancelled' };
+    if (error instanceof HostCallError && (error.code === 'unknown_method' || error.code === 'method_not_found')) {
+      return { outcome: 'unsupported' };
+    }
+    return { outcome: 'failed' };
+  } finally {
+    clearTimeout(removeTimer);
+  }
 }

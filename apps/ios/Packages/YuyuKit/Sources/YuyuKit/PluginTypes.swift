@@ -946,6 +946,108 @@ public struct InstalledYuyuPlugin: Hashable, Sendable, Codable, Identifiable {
   }
 }
 
+/// Result of checking or applying a single Marketplace update.
+public enum MarketUpdateOutcome: Hashable, Sendable {
+  /// A newer version was installed.
+  case updated
+  /// An update is waiting for confirmation (such as new permissions or desktop review).
+  case needsConfirmation
+  /// Checking or installing the update failed.
+  case failed
+  /// No newer version was installed.
+  case noUpdate
+
+  /// Classifies a plugin update check by comparing the plugin before and after the check.
+  public static func forPluginUpdate(
+    before: InstalledYuyuPlugin,
+    after: InstalledYuyuPlugin?
+  ) -> MarketUpdateOutcome {
+    if after?.updateError != nil {
+      return .failed
+    }
+    if after?.held != nil {
+      return .needsConfirmation
+    }
+    if let after, after.revision != before.revision || after.contents.version != before.contents.version {
+      return .updated
+    }
+    return .noUpdate
+  }
+
+  /// Classifies a community skill update by comparing the installed version before and after saving.
+  public static func forSkillUpdate(
+    beforeVersion: String?,
+    afterVersion: String?
+  ) -> MarketUpdateOutcome {
+    afterVersion != beforeVersion ? .updated : .noUpdate
+  }
+
+  /// Classifies a community workflow update by inspecting the returned entry.
+  public static func forWorkflowUpdate(
+    beforeVersion: String,
+    after: WorkflowEntry
+  ) -> MarketUpdateOutcome {
+    let afterVersion: String? =
+      if case .community(_, let version, _, _)? = after.origin { version } else { nil }
+    if let afterVersion, afterVersion != beforeVersion, after.usable {
+      return .updated
+    }
+    if after.approval == .pending || after.approval == .changed || after.pending != nil {
+      return .needsConfirmation
+    }
+    return .noUpdate
+  }
+
+  /// Classifies a Marketplace theme update response status.
+  public static func forThemeUpdate(status: String) -> MarketUpdateOutcome {
+    switch status {
+    case "installed": .updated
+    case "conflict": .needsConfirmation
+    default: .failed
+    }
+  }
+
+  /// Counts how many update outcomes actually installed a newer version.
+  public static func updatedCount(_ outcomes: [MarketUpdateOutcome]) -> Int {
+    outcomes.count { $0 == .updated }
+  }
+
+  /// Summarizes a batch of outcomes into non-zero counts for the final toast,
+  /// or `nil` when every item was already up to date.
+  public static func batchSummary(_ outcomes: [MarketUpdateOutcome]) -> MarketUpdateBatchSummary? {
+    var updated = 0
+    var needsConfirmation = 0
+    var failed = 0
+    for outcome in outcomes {
+      switch outcome {
+      case .updated: updated += 1
+      case .needsConfirmation: needsConfirmation += 1
+      case .failed: failed += 1
+      case .noUpdate: break
+      }
+    }
+    guard updated > 0 || needsConfirmation > 0 || failed > 0 else { return nil }
+    return MarketUpdateBatchSummary(
+      updated: updated, needsConfirmation: needsConfirmation, failed: failed)
+  }
+}
+
+/// Summary counts for a batch Marketplace update run.
+public struct MarketUpdateBatchSummary: Hashable, Sendable {
+  public var updated: Int
+  public var needsConfirmation: Int
+  public var failed: Int
+
+  public init(updated: Int, needsConfirmation: Int, failed: Int) {
+    self.updated = updated
+    self.needsConfirmation = needsConfirmation
+    self.failed = failed
+  }
+
+  /// Whether the toast uses the normal (non-error) style.
+  public var ok: Bool { failed == 0 }
+}
+
 /// An inspected package waiting for the user's answer; nothing of it is installed or has run.
 public struct PluginPlan: Hashable, Sendable, Codable {
   /// Names the held package for install or discard.

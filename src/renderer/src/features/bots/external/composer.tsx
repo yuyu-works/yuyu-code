@@ -281,7 +281,7 @@ export function ExternalComposer({
     if (content.length === 0) return
     const made = draftSend(sessionId, sessionId, taken, [i18n.language])
     // One sent again may be in the thread already.
-    const unshow = !running && !made.again ? showSending(sessionId, content) : null
+    const placeholder = !running && !made.again ? showSending(sessionId, content) : null
     host('sessions.queue', {
       sessionId,
       content,
@@ -289,10 +289,10 @@ export function ExternalComposer({
       requestId: made.pending.requestId,
     })
       .then(({ itemId }) => {
-        if (itemId) unshow?.()
+        placeholder?.answered(itemId)
       })
       .catch((reason: unknown) => {
-        unshow?.()
+        placeholder?.cancel()
         box.restore(taken)(reason)
         if (timedOut(reason)) box.setError(tc('prompt.sendUnsure'))
         keepDraftSend(sessionId, hostId, made, reason)

@@ -358,8 +358,9 @@ export struct ModelProvidersPage {
       // In the queue, so that a list read before a save never replaces what the save answered.
       await providerSaveQueue(this.hostId).run(async (): Promise<void> => {
         const list = await listModelProviders(r);
-        if (seq !== this.loadSeq) return;
+        if (this.closed || seq !== this.loadSeq) return;
         this.confirmed = list;
+        this.loadError = '';
         this.loaded = true;
         this.showProviders();
         const cur = this.selectedProvider();
@@ -370,6 +371,8 @@ export struct ModelProvidersPage {
           } else if (hydrateMode === 'ifClean') {
             this.refreshAddresses(cur);
           }
+        } else if (this.selectedId.length > 0) {
+          this.dropProvider(this.selectedId);
         }
       });
       if (seq !== this.loadSeq) return;

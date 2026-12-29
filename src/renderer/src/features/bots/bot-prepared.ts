@@ -8,6 +8,7 @@ import type { BotChatStart, BotGrantLevel } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { errorCode, errorMessage, hostAt } from '@renderer/lib/host'
 import {
+  clearBotPreparedCommandsRef,
   loadBotCommands,
   loadBotPreparedCommands,
   receiveBotPreparedCommands,
@@ -131,6 +132,7 @@ export async function prepareBotChat(t: BotPrepareTarget, replace = false): Prom
   const current = useBotPreparedStore.getState().prepared
   if (!replace && current?.key === key && (current.opening || current.preparedId !== null)) return
   if (unsupportedHosts.has(hostKeyOf(t.hostId))) {
+    clearBotPreparedCommandsRef(t.hostId, t.botId, t.agentId)
     void loadBotCommands(t.hostId, t.botId, t.agentId, t.model)
     return
   }
@@ -169,6 +171,7 @@ export async function prepareBotChat(t: BotPrepareTarget, replace = false): Prom
     if (preparedId === null) {
       const now = useBotPreparedStore.getState().prepared
       if (token === prepareToken && now?.key === key) {
+        clearBotPreparedCommandsRef(t.hostId, t.botId, t.agentId)
         setPrepared(null)
       }
       return
@@ -193,6 +196,7 @@ export async function prepareBotChat(t: BotPrepareTarget, replace = false): Prom
     } else if (commandsHash && preparedId !== null) {
       void loadBotPreparedCommands(t.hostId, t.botId, t.agentId, preparedId, commandsHash)
     } else {
+      clearBotPreparedCommandsRef(t.hostId, t.botId, t.agentId)
       void loadBotCommands(t.hostId, t.botId, t.agentId, t.model)
     }
   } catch (error) {
@@ -205,6 +209,7 @@ export async function prepareBotChat(t: BotPrepareTarget, replace = false): Prom
     }
     const now = useBotPreparedStore.getState().prepared
     if (token !== prepareToken || now?.key !== key) return
+    clearBotPreparedCommandsRef(t.hostId, t.botId, t.agentId)
     setPrepared({ ...now, opening: false, error: errorMessage(error) })
     if (code !== 'host_offline' && code !== 'host_restarted') {
       void loadBotCommands(t.hostId, t.botId, t.agentId, t.model)

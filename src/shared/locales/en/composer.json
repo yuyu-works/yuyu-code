@@ -661,6 +661,8 @@
     "swarmBoardOpened": "Opened Swarm panel",
     "swarmBoardEmpty": "No Swarm is active in this session yet",
     "loading": "Listing commands…",
+    "loadFailed": "Could not list commands",
+    "retry": "Retry",
     "chooseProject": "Choose a project to list its commands",
     "yours": "Yours",
     "kettu": "Kettu",

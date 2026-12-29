@@ -1,5 +1,10 @@
 // Queued prompts and what they hold.
 
+import {
+  formatAgentInboxAnswerNote,
+  withAgentInboxAnswerNote,
+  type AgentInboxCardRef,
+} from '@shared/agent-inbox'
 import { retryTurnId, type RetryTarget } from '@shared/continue-turn'
 import { NOT_QUEUED } from '@shared/agent-host'
 import { findSkillTokens, leadingCommands } from '@shared/slash'
@@ -447,4 +452,33 @@ export function promptStart(thread: ThreadState, entryId: string): number {
   const at = thread.order.indexOf(entryId)
   const entry = thread.byId[entryId]
   return entry?.kind === 'user' && entry.reportBatch ? at - entry.reportBatch.index : at
+}
+
+export function applyAnswerNote<
+  T extends { content: UserContent[]; from?: QueuedPrompt['from']; at?: number },
+>(item: T, deliveredAt: number, newer: (since: number) => readonly AgentInboxCardRef[]): T {
+  const event = item.from?.event
+  if (!item.from || event?.kind !== 'inbox_answer') return item
+  const answeredAt = event.answeredAt ?? item.at
+  if (answeredAt === undefined) return item
+  const note = formatAgentInboxAnswerNote({
+    answeredAt,
+    deliveredAt,
+    newer: newer(answeredAt),
+  })
+  // In the answer's own text part: agents join the text parts of a message when they replay it, and
+  // its origin is found again only by the same text.
+  const last = item.content.at(-1)
+  const content: UserContent[] =
+    last?.type === 'text'
+      ? [
+          ...item.content.slice(0, -1),
+          { type: 'text', text: withAgentInboxAnswerNote(last.text, note) },
+        ]
+      : [...item.content, { type: 'text', text: note }]
+  return {
+    ...item,
+    content,
+    from: { ...item.from, event: { ...event, answeredAt } },
+  }
 }

@@ -20,6 +20,7 @@ import {
   entryToInboxItem,
   hasOwnTaskNeed,
   isEntryWaiting,
+  pickFresherRequestEntry,
   sortInboxItems,
   suggestionToInboxItem,
   type InboxEntryItem,
@@ -302,9 +303,11 @@ export function openRequestSession(item: InboxRequestItem): void {
 /** Recheck the same sources as useInboxRequests in case a click precedes the next render. */
 export function isCurrentBatchRequest(item: InboxEntryItem): boolean {
   const { sessionId, entryId, batchOptions } = item
-  const entry =
-    useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId] ??
-    useInboxRequestsStore.getState().bySession[sessionId]?.entries.find((e) => e.id === entryId)
+  const replicaEntry = useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId]
+  const bucketEntry = useInboxRequestsStore
+    .getState()
+    .bySession[sessionId]?.entries.find((e) => e.id === entryId)
+  const entry = bucketEntry ? pickFresherRequestEntry(bucketEntry, replicaEntry) : replicaEntry
   return (
     batchOptions !== null &&
     (entry?.kind === 'tool' || entry?.kind === 'bot_work_request') &&
@@ -386,7 +389,7 @@ export function useInboxRequests(
       const replicaState = waitingReplicaStates[i]
       if (bucket) {
         for (const rawEntry of bucket.entries) {
-          const liveEntry = replicaState?.byId[rawEntry.id] ?? rawEntry
+          const liveEntry = pickFresherRequestEntry(rawEntry, replicaState?.byId[rawEntry.id])
           if (liveEntry.kind === 'bot_work_request') {
             const workId = sessionKeyForHost(
               liveEntry.workSessionId,
@@ -466,8 +469,9 @@ export function useInboxRequests(
 
       if (bucket) {
         for (const rawEntry of bucket.entries) {
-          // Prefer the live replica entry when available so external/local answers settle instantly.
-          const liveEntry = replicaState?.byId[rawEntry.id] ?? rawEntry
+          // Prefer whichever copy progressed further so local answers settle immediately while a
+          // fresh host waiting entry still wins over a stale replica after reconnect.
+          const liveEntry = pickFresherRequestEntry(rawEntry, replicaState?.byId[rawEntry.id])
           // bot_work 的工具权限由 Bot 接管或上报到 bot_main 呈现，此处仅保留非工具直审项（站点/应用/设备/控制等）。
           if (summary.origin === 'bot_work' && liveEntry.kind === 'tool') continue
           if (!isEntryWaiting(liveEntry)) continue

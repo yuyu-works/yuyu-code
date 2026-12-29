@@ -11,8 +11,8 @@ export function canShare(sharing: YuyuSharing | null | undefined): boolean {
   return sharing?.account != null && sharing.offered === true
 }
 
-// Enable after the bundled program and automatic cover lifecycle are ready.
-export const PRIVACY_SCREEN: boolean = false
+/** Privacy screen settings, the Remote Desktop button and paired edits to both privacy fields. */
+export const PRIVACY_SCREEN: boolean = true
 
 /** Show browser pairing and the hosted web client in desktop onboarding once it is live. */
 export const HOSTED_WEB_APP: boolean = false
