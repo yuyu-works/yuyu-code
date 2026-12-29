@@ -2566,6 +2566,7 @@ export class ConfigSyncManager {
         batch.upserts.length > 0 || batch.deletes.length > 0 || batch.providerKeyHolds?.length
           ? await this.applyLocally({
               ...batch,
+              ...staging.pendingInputs(this.state, batch),
               upserts: batch.upserts.map((item) =>
                 this.withSource(
                   this.withBeside(item, settled.get(itemKey(item.domain, item.itemId))),
@@ -4427,10 +4428,9 @@ export class ConfigSyncManager {
         }),
     ]
 
-    const pendingMcpInputs = staging.pendingInputs(state, batch)
     const result = await this.applyLocally({
       ...batch,
-      ...(pendingMcpInputs.size ? { pendingMcpInputs } : {}),
+      ...staging.pendingInputs(state, batch),
       settings: this.withClearedModes(before, incoming),
       upserts: batch.upserts.map((item) => {
         const entry = state.items[itemKey(item.domain, item.itemId)]

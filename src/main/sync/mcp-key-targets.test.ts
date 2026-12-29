@@ -970,6 +970,46 @@ describe('the values of a server that is not here yet', () => {
     },
   )
 
+  it.each(['unresolved command', 'remote command', 'remote key'])(
+    'preserves a new input through a conflict and an unrelated save (%s)',
+    async (choice) => {
+      const { gateway, a, b, settle } = await computers()
+      const { sync, approve } = approving(b, gateway, 'dev-b')
+      const install = (on: TestHost, spec: McpSpec) =>
+        on.device.settings.update({ marketplace: { mcp: [other, server(spec)] } })
+      const keyConflict = choice === 'remote key'
+      const env = keyConflict ? [input('OLD_KEY', true)] : []
+      const old: McpSpec = { type: 'stdio', command: 'notes', args: ['old'], env }
+      install(a, old)
+      if (keyConflict) await type(a, OTHER_KEY, 'OLD_KEY')
+      await settle(a.sync, sync)
+      await approve()
+      install(a, command(['new'], env))
+      await type(a, KEY, 'NOTES_KEY')
+      if (keyConflict) await type(b, 'local-value', 'OLD_KEY')
+      else install(b, { ...old, args: ['local'] })
+      await settle(a.sync)
+      const { conflicts } = await sync.sync()
+      const clash = conflicts.find((c) => c.domain === (keyConflict ? 'secrets' : 'mcp'))
+      expect(clash).toBeDefined()
+      if (choice !== 'unresolved command') {
+        await sync.resolveConflict(clash!.id, 'remote')
+        expect(await sync.listPendingApprovals()).toHaveLength(1)
+      }
+      expect(b.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+      const targets = b.keys.contentsForHost().keyTargets?.[ID]?.NOTES_KEY
+      await save(b, OTHER_KEY)
+      expect(b.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+      const again = await restart(b, gateway)
+      await again.sync.sync()
+      await a.sync.sync()
+      expect(argsOf(again)).toEqual([keyConflict ? 'old' : 'local'])
+      expect(again.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+      expect(again.keys.contentsForHost().keyTargets?.[ID]?.NOTES_KEY).toEqual(targets)
+      expect(a.keys.contentsForHost().values[ID]?.NOTES_KEY).toBe(KEY)
+    },
+  )
+
   it('stay in the cloud and arrive with it once it is approved', async () => {
     const { gateway, a, b } = await computers()
     put(b, command(['serve']))

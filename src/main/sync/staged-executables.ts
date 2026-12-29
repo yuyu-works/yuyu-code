@@ -75,14 +75,18 @@ export function pendingInputs(state: PersistedSyncState, batch: SyncApplyBatch) 
     if (item?.kind !== 'mcp_values') continue
     const id = `server:${item.serverId}`
     const staged = state.stagedExecutables[`mcp:${id}`]?.value as PortableMcpItem | undefined
-    if (staged?.kind === 'server' && staged.id === item.serverId) {
+    const server = state.items[itemKey('mcp', id)]
+    if (server?.conflictHold) {
+      // The choice can outlive or supersede a staged command. Hold its inputs without using it.
+      inputs.set(item.serverId, new Set(Object.keys(item.values)))
+    } else if (staged?.kind === 'server' && staged.id === item.serverId) {
       inputs.set(item.serverId, new Set(specInputs(staged.spec).map(({ name }) => name)))
-    } else if (state.items[itemKey('mcp', id)]?.gated) {
+    } else if (server?.gated) {
       // Rejection drops the command. Later values for it still belong to the other computers.
       inputs.set(item.serverId, new Set(Object.keys(item.values)))
     }
   }
-  return inputs
+  return inputs.size ? { pendingMcpInputs: inputs } : {}
 }
 
 /** A secret may arrive on a computer that never installs its server. Remember which
