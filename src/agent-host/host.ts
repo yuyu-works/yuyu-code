@@ -1978,6 +1978,7 @@ export class AgentHost {
     this.cardFiles.push(inboxFile)
     this.agentInbox = new AgentInboxStore({
       file: inboxFile,
+      isBotWork: (id) => this.sessions.isBotWork(id),
       onChanged: (event, meta) => this.inboxController.onStoreChanged(event, meta),
     })
     this.inboxController = new HostInboxController({

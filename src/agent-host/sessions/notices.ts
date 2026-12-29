@@ -29,19 +29,21 @@ import {
   CONTINUE_STAGGER_MS,
 } from './constants'
 import type { SessionManagerDeps } from './deps'
-import type { Live } from './live'
+import type { Failure, Live, Turn } from './live'
 import {
   canUpgradeTurnLimit,
   lastTurnLimit,
   limitActivityOwner,
   limitWindowOf,
   markPause,
+  retryTargets,
   sameLimitWindow,
 } from './limit-windows'
 import type { SessionImportItemErrorCode } from '@shared/session-import'
 import type { ThreadNoticeCopy } from '@shared/yuyu/thread-notices'
 import {
   harnessOf,
+  lastVisibleEntry,
   type AgentId,
   type ConfigOption,
   type SessionStatus,
@@ -426,6 +428,58 @@ export class AtLimitController {
     this.retryTold.delete(sessionId)
   }
 
+  /** An explicit Retry may use a newly selected account, agent or model. */
+  manualRetry(record: SessionRecord): void {
+    delete record.cancelledLimit
+    delete record.limitRetryTarget
+    if (isQuotaLimitLastTurn(record.lastTurn)) {
+      this.clearSession(record.id)
+      this.dropContinue(record.id)
+    }
+  }
+
+  startTurn(live: Live, turn: Turn): void {
+    const record = live.record
+    const previous = record.lastTurn
+    if (turn.source === 'resume' && isProvisionalLimitWait(previous)) {
+      turn.provisionalRetry = true
+      const last = lastVisibleEntry(live.thread)
+      if (last?.kind === 'notice' && last.cause === 'turn_failed') turn.retryNoticeId = last.id
+    }
+    if (turn.source === 'resume' && record.limitRetryTarget) {
+      turn.limitRetryTarget = record.limitRetryTarget
+    }
+    delete record.lastTurn
+    delete record.limitRetryTarget
+    delete record.limitUnsentEntryId
+    if (live.userTurn && !turn.byAgent && !turn.provisionalRetry) {
+      delete record.cancelledLimit
+      delete record.manualContinue
+      this.clearSession(live.id)
+    } else if (
+      turn.byAgent &&
+      !record.cancelledLimit &&
+      previous?.reason === 'limit' &&
+      previous.continuesAt === null
+    ) {
+      // Older sessions only kept a null schedule after the user cancelled a continuation.
+      const legacy = limitWindowOf(previous)
+      if (legacy) record.cancelledLimit = legacy
+    }
+  }
+
+  /** Closing the session drops live.failure. Never guess from the last visible user message. */
+  unsentPrompt(live: Live): Extract<Failure, { action: 'prompt' }> | null {
+    if (live.thread.session.status === 'failed' && live.failure?.action === 'prompt') {
+      return live.failure
+    }
+    const entryId = live.record.limitUnsentEntryId
+    if (!entryId) return null
+    const entry = live.thread.byId[entryId]
+    if (entry?.kind !== 'user' || entry.from || entry.kettu || entry.approval) return null
+    return { action: 'prompt', entryId, content: entry.content }
+  }
+
   private ruleFor(record: SessionRecord, settings = this.host.deps.settings()) {
     return resolveAtLimitRule({
       agentId: record.agentId,
@@ -436,6 +490,28 @@ export class AtLimitController {
 
   shouldWait(record: SessionRecord): boolean {
     return record.manualContinue || this.ruleFor(record).mode === 'wait'
+  }
+
+  checkRetryTarget(record: SessionRecord, status: AgentStatus): boolean {
+    if (
+      !record.limitRetryTarget ||
+      retryTargets(record, status).includes(record.limitRetryTarget)
+    ) {
+      return true
+    }
+    this.dropContinue(record.id)
+    return false
+  }
+
+  /** Connecting may apply a different sign-in or replace a model that no longer exists. */
+  canDispatch(record: SessionRecord, turn: Turn): boolean {
+    const target = turn.limitRetryTarget
+    if (!target) return true
+    const agents = this.host.deps.agents
+    return (
+      agents.has(record.agentId) &&
+      retryTargets(record, agents.status(record.agentId)).includes(target)
+    )
   }
 
   /** A suggestion for the manual retry button on a Bot work session. */
@@ -654,11 +730,15 @@ export class AtLimitController {
     }
     const at = wait.resetsAt
     const known = wait.source === 'limit' || wait.source === 'retry_at'
+    if (!known && !record.limitRetryTarget && this.host.deps.agents.has(record.agentId)) {
+      const status = this.host.deps.agents.status(record.agentId)
+      record.limitRetryTarget = retryTargets(record, status)[0]
+    }
     turn.continuesAt = at
     this.scheduleContinue(record.id, known ? at + CONTINUE_AFTER_RESET_MS : at)
-    if (known) this.retryTold.delete(record.id)
     if (options?.notify && !this.retryTold.has(record.id)) this.notifyWaiting(record, at)
-    if (!known) this.retryTold.add(record.id)
+    if (known) this.retryTold.delete(record.id)
+    else this.retryTold.add(record.id)
     return 'waiting'
   }
 
@@ -675,13 +755,11 @@ export class AtLimitController {
         this.dropContinue(record.id)
         continue
       }
-      this.scheduleContinue(
-        record.id,
-        Math.max(
-          turn.continuesAt + CONTINUE_AFTER_RESET_MS,
-          this.host.now() + CONTINUE_AFTER_START_MS,
-        ),
-      )
+      // A provisional retry is already due at the saved time. It has no reset grace period.
+      const provisional = isProvisionalLimitWait(turn)
+      if (provisional) this.retryTold.add(record.id)
+      const at = turn.continuesAt + (provisional ? 0 : CONTINUE_AFTER_RESET_MS)
+      this.scheduleContinue(record.id, Math.max(at, this.host.now() + CONTINUE_AFTER_START_MS))
     }
   }
 
@@ -741,7 +819,7 @@ export class AtLimitController {
       return
     }
     const tried = (this.continueRetries.get(sessionId) ?? 0) + 1
-    if (tried <= CONTINUE_RETRIES) {
+    if (!isProvisionalLimitWait(record.lastTurn) && tried <= CONTINUE_RETRIES) {
       this.continueRetries.set(sessionId, tried)
       this.scheduleContinue(sessionId, this.host.now() + CONTINUE_RETRY_MS)
       return
@@ -789,6 +867,7 @@ export class AtLimitController {
     else this.host.saveIndex(sessionId)
     this.host.touch(sessionId)
     this.continueRetries.delete(sessionId)
+    this.retryTold.delete(sessionId)
     this.scheduleContinue(sessionId, resetsAt + CONTINUE_AFTER_RESET_MS)
     this.host.tellStepLimit(record)
   }

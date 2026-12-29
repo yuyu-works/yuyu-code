@@ -286,6 +286,10 @@ export interface Turn {
   recoverGoneWorktree?: boolean
   /** Trailing `turn_failed` notice id from a manual retry so an output-free re-failure updates in place. */
   retryNoticeId: string | null
+  /** Automatic quota probe while no reset time is known. */
+  provisionalRetry?: boolean
+  /** Set only until the agent has reconnected for this scheduled retry. */
+  limitRetryTarget?: string
   /** Whether the turn added visible output, work, or steered input to the thread. */
   hadOutput: boolean
   /** True once the human user directly steered a message in Kettu during this turn. */
