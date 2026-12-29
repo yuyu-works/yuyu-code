@@ -205,7 +205,7 @@ import {
   modelOptionForValue,
 } from '@shared/plan-limits'
 import { isScheduledTask } from '@shared/scheduled-tasks'
-import { reachedLimit } from '@shared/session-groups'
+import { reachedLimit, taskCancellationLimit } from '@shared/session-groups'
 import { canShowAtTopLevel } from '@shared/session-top-level'
 import { allowedPinScope } from '@shared/session-pin'
 import { mentionedSkills } from '@shared/slash'
@@ -1256,7 +1256,6 @@ import {
   reportsTasks,
   callsRunningOn,
   defaultCancelTaskPrompt,
-  isQuotaLimitedTurn,
 } from './sessions/agent-tasks'
 import { removedWhileStarting, routineStartCancelled } from './sessions/start-cancelled'
 import {
@@ -38639,7 +38638,15 @@ export class SessionManager {
       throw new HostError('restricted', t('session.backgroundTaskNotStoppable', { agent }))
     }
     if (capability === 'ask_agent') {
-      if (isQuotaLimitedTurn(live.record.lastTurn, this.now(), isScheduledTask(task))) {
+      const { agentId, lastTurn, model, provider } = live.record
+      const scheduled = isScheduledTask(task)
+        ? {
+            agent: this.deps.agents.has(agentId) ? this.deps.agents.status(agentId) : undefined,
+            model: this.modelOptionOf(live.thread.session.config, model),
+            provider: Boolean(provider),
+          }
+        : undefined
+      if (taskCancellationLimit(lastTurn, this.now(), scheduled)) {
         throw new HostError(
           'restricted',
           t(
