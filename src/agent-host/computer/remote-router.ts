@@ -116,6 +116,7 @@ export class ComputerToolsRouter {
   /** In-flight remote calls so control actions still reach a host before the first call settles. */
   private readonly pendingRemote = new Map<string, Map<string, PendingRemoteCall>>()
   /** Local sessions holding this computer via full-screen Remote Desktop vision. */
+  private readonly pendingLocalScreen = new Map<string, number>()
   private readonly activeLocalScreen = new Set<string>()
   /** Remote hosts stopped by the user during a local session's current turn (hostId -> hostName). */
   private readonly stoppedRemote = new Map<string, Map<string, string>>()
@@ -309,7 +310,10 @@ export class ComputerToolsRouter {
     const turnSeq = this.turnSeq.get(sessionId) ?? 0
     const tasks: Promise<void>[] = []
 
-    if (this.activeLocalScreen.has(sessionId)) {
+    if (
+      this.activeLocalScreen.has(sessionId) ||
+      (action === 'stop' && this.pendingLocalScreen.has(sessionId))
+    ) {
       if (action === 'stop') {
         this.stoppedLocalScreen.add(sessionId)
         this.activeLocalScreen.delete(sessionId)
@@ -430,7 +434,7 @@ export class ComputerToolsRouter {
     if (wasActiveLocal) {
       this.deps.using(sessionId, null)
     }
-    if (wasActiveLocal || wasStoppedLocal) {
+    if (this.pendingLocalScreen.delete(sessionId) || wasActiveLocal || wasStoppedLocal) {
       void this.dispatchLocalScreenRelease(sessionId)
     }
     const active = this.activeRemote.get(sessionId)
@@ -478,12 +482,14 @@ export class ComputerToolsRouter {
     }
     const localEntries = new Set<string>([
       ...this.activeLocalScreen,
+      ...this.pendingLocalScreen.keys(),
       ...this.stoppedLocalScreen,
       ...this.pendingReleaseLocalScreen.keys(),
     ])
     this.activeRemote.clear()
     this.pendingRemote.clear()
     this.activeLocalScreen.clear()
+    this.pendingLocalScreen.clear()
     this.stoppedRemote.clear()
     this.stoppedLocalScreen.clear()
     this.pendingReleaseRemote.clear()
@@ -536,6 +542,7 @@ export class ComputerToolsRouter {
     if (paused) return paused
 
     let answer: HostBridgeAnswer
+    this.pendingLocalScreen.set(sessionId, (this.pendingLocalScreen.get(sessionId) ?? 0) + 1)
     try {
       answer = await this.deps.bridge({
         kind: 'remote_desktop_agent_call',
@@ -549,6 +556,12 @@ export class ComputerToolsRouter {
         'failed',
         `Screen vision action failed: ${error instanceof Error ? error.message : String(error)}`,
       )
+    } finally {
+      if (this.turnSeq.get(sessionId) === callTurnSeq) {
+        const count = this.pendingLocalScreen.get(sessionId) ?? 0
+        if (count <= 1) this.pendingLocalScreen.delete(sessionId)
+        else this.pendingLocalScreen.set(sessionId, count - 1)
+      }
     }
 
     if (!answer.ok) {

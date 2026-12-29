@@ -1740,6 +1740,55 @@ describe('cross-host computer use (#5903)', () => {
     })
   })
 
+  it.each([false, true])('releases the first local screen read with stop=%s', async (stop) => {
+    const started = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<void>()
+    const controls: string[] = []
+    const views: Array<ComputerUseView | null> = []
+    const router = new ComputerToolsRouter({
+      local: null,
+      resolveHost: async () => {
+        throw new Error('Expected a local call')
+      },
+      bridge: async (call) => {
+        if (call.kind === 'remote_desktop_agent_call') {
+          started.resolve()
+          await reply.promise
+          const hold = {
+            app: 'Display',
+            appPath: null,
+            action: 'read',
+            control: 'agent',
+            surface: 'screen',
+            window: null,
+            act: null,
+          }
+          return { ok: true, data: { content: [], hold } }
+        }
+        if (call.kind === 'remote_desktop_agent_control') {
+          controls.push(call.action)
+          return { ok: true, data: { hold: null } }
+        }
+        throw new Error('Unexpected bridge call')
+      },
+      localHostName: () => 'Office Mac',
+      turnRefusal: () => null,
+      sessionTitle: () => 'Local screen',
+      agent: () => ({ id: 'codex', name: 'Codex' }),
+      using: (_, view) => views.push(view),
+      stopped: () => {},
+      log: () => {},
+    })
+    const read = router.call('s', 'computer_screen_snapshot', {})
+    await started.promise
+    if (stop) await router.control('s', 'stop')
+    router.turnEnded('s')
+    expect(controls).toEqual(stop ? ['stop', 'release'] : ['release'])
+    reply.resolve()
+    expect(code(await read)).toBe('stopped')
+    expect(views.filter(Boolean)).toEqual([])
+  })
+
   it('routes local & remote computer_screen_* tools, syncs ask/surface, and publishes calling-host targetHostName hold (#5904)', async () => {
     const localH = remoteHarness({ allowRemote: false })
     const bridgeCalls: HostBridgeCall[] = []
