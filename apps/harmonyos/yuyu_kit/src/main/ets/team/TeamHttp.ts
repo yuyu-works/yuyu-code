@@ -486,8 +486,12 @@ function readRequestRow(row: TeamJson): TeamRequestRow {
 function readRequestState(answer: TeamJson): TeamRequestState {
   const revealed = answer['revealedNonce'];
   const declinedBy = answer['declinedBy'];
+  const status = text(answer, 'status');
+  if (!['pending', 'approved', 'declined', 'withdrawn', 'expired'].includes(status)) {
+    throw notTheServer();
+  }
   return {
-    row: readRequestRow(answer), status: text(answer, 'status'),
+    row: readRequestRow(answer), status,
     revealed: typeof revealed === 'string' ? decodeBase64(revealed) : null,
     challenges: readList(answer, 'challenges', (row: TeamJson): TeamChallengeRow => ({
       accountId: id(row, 'approverAccountId'), personName: cleanTeamName(optionalText(row, 'approverDisplayName')),

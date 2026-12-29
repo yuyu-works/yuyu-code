@@ -603,15 +603,16 @@ export class TeamAsker {
   private async close(
     { declinedBy, declinedByName, status }: TeamRequestState, request: TeamOwnRequest, isLast: boolean
   ): Promise<boolean> {
-    if (status === 'approved' && !isLast) {
-      return true;
+    if (status === 'approved') {
+      // The verified record may lag for the whole pass. Keep the device for the next one.
+      return !isLast;
     }
     if (status === 'declined') {
       this.meet(declinedBy, declinedByName);
       recordDecline(this.work, request, declinedBy);
     } else if (status === 'withdrawn') {
       this.finish(null, false);
-    } else {
+    } else if (status === 'expired') {
       await this.expire(request);
     }
     return false;

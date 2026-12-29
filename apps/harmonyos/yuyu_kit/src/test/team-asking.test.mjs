@@ -285,6 +285,51 @@ test('an approval between two questions is not missed', async () => {
     ['approved', world.request(requestId).deviceId, null, 'online']);
 });
 
+test('an approval ahead of every record in this pass survives a restart', async () => {
+  const { world, phone, computer } = await newPhone();
+  await phone.ask(MODEL);
+  const { requestId } = phone.asking;
+  let oldRecord;
+  let looks = 0;
+  world.answer = async (request, who) => {
+    if (request.path.includes('/chain/from/')) {
+      oldRecord ??= await world.route(request, who);
+      return oldRecord;
+    }
+    if (isLooking(request) && looks++ === 0) {
+      await world.readCode(phone.code, computer);
+      await world.approve(requestId, computer, 1);
+    }
+    return null;
+  };
+  await phone.sync.refresh();
+  assert.equal(looks, 3);
+  assert.equal(phone.asking?.requestId, requestId);
+  assert.notEqual(phone.team.approval, 'approved');
+  world.answer = null;
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.approval, phone.team.deviceId], ['approved', world.request(requestId).deviceId]);
+});
+
+test('an unknown request status cannot expire the device', async () => {
+  const { world, phone } = await newPhone();
+  await phone.ask(MODEL);
+  const { requestId } = phone.asking;
+  world.answer = async (request, who) => {
+    if (!isLooking(request)) return null;
+    const current = await world.route(request, who);
+    return reply(200, { ...JSON.parse(current.body), status: 'processing' });
+  };
+  await phone.sync.refresh();
+  assert.equal(phone.asking?.requestId, requestId);
+  assert.equal(phone.team.connection, 'offline');
+  world.answer = null;
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.equal(phone.asking.requestId, requestId);
+});
+
 test('a request can be taken back, and the next one has other keys', async () => {
   const { world, phone, computer, tang } = await newPhone();
   await phone.ask(MODEL);
