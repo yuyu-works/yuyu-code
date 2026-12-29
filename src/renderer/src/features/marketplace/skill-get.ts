@@ -46,18 +46,21 @@ export function catalogSkillGet(skill: CatalogSkill): SkillGet {
 }
 
 /** A skill listed on the Kettu Marketplace, as getSkill takes it. */
-export function listingSkillGet(item: {
-  id: string
-  name: string
-  handle: string
-  slug: string
-  official: boolean
-  visibility?: string | null
-}): SkillGet {
+export function listingSkillGet(
+  item: {
+    id: string
+    name: string
+    handle: string
+    slug: string
+    official: boolean
+    visibility?: string | null
+  },
+  displayName?: string,
+): SkillGet {
   return {
     source: { kind: 'kettu', id: item.id },
     busyId: kettuId(item.id),
-    name: item.name,
+    name: displayName?.trim() || item.name,
     trust: skillTrust(item),
     tools: [],
     sourceLabel: `@${item.handle}/${item.slug}`,

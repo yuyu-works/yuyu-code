@@ -1,10 +1,13 @@
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { MarketListing, PublishKind } from '@shared/market-publish'
 import type { CatalogServer, CatalogSkill } from '@shared/marketplace'
 import { Root } from '@renderer/app/root'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { emptyGetQueue } from '@shared/marketplace-get'
+import { ListedSkillPage } from '@renderer/features/marketplace/listed-skill'
 import { McpProjectsChoice } from '@renderer/features/marketplace/mcp-server-tabs'
+import { useSkillAsks } from '@renderer/features/marketplace/skill-get'
 import { itemKey } from '@renderer/features/marketplace/model'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
@@ -159,4 +162,29 @@ describe.each(['en', 'zh-CN'] as const)('Marketplace item pages mount (%s)', (lo
       guard.restore()
     }
   })
+})
+
+it('uses the localized community skill title when queueing SkillSheet confirmation', async () => {
+  applyLanguage('zh-CN')
+  seedStores()
+  useSkillAsks.setState({ queue: emptyGetQueue() })
+  const communitySkill: MarketListing = {
+    ...listing('skill', 'comm-skill-1'),
+    official: false,
+  }
+  const view = render(
+    <TooltipProvider>
+      <ListedSkillPage
+        listing={communitySkill}
+        tab="skills"
+        back={{ label: 'Back', onBack: () => {} }}
+      />
+    </TooltipProvider>,
+  )
+  await settle()
+  fireEvent.click(screen.getByRole('button', { name: '安装' }))
+  await settle()
+  expect(useSkillAsks.getState().queue.entries[0]?.name).toBe('示例')
+  useSkillAsks.setState({ queue: emptyGetQueue() })
+  view.unmount()
 })
