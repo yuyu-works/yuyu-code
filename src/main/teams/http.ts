@@ -263,6 +263,10 @@ export class TeamHttpClient {
     private readonly fetcher: InstanceFetch,
     /** Stops asking after two requests without an answer. A sync makes dozens of 15 s each. */
     private readonly giveUp = false,
+    /** Sync may wait for its quota and repeat the same read or wrap batch. */
+    private readonly withQuota: <T>(
+      send: () => Promise<TeamHttpResult<T>>,
+    ) => Promise<TeamHttpResult<T>> = (send) => send(),
   ) {}
 
   /** A `body` that is text goes as it is: a signature or a repeated request covers its bytes. */
@@ -331,7 +335,7 @@ export class TeamHttpClient {
   }
 
   private read<T>(path: string, shape: AnswerShape): Promise<TeamHttpResult<T>> {
-    return this.request('GET', path, undefined, shape)
+    return this.withQuota(() => this.request<T>('GET', path, undefined, shape))
   }
 
   listTeams(): Promise<TeamHttpResult<{ teams: WireTeamSummary[] }>> {
@@ -994,7 +998,9 @@ export class TeamHttpClient {
     teamId: string,
     body: { wraps: Array<{ record: string; signature: string }> },
   ): Promise<TeamHttpResult<{ stored: number }>> {
-    return this.request('POST', `/api/v1/teams/${teamId}/objects/wraps`, body)
+    return this.withQuota(() =>
+      this.request<{ stored: number }>('POST', `/api/v1/teams/${teamId}/objects/wraps`, body),
+    )
   }
 
   postProjectObjectWraps(
@@ -1002,6 +1008,12 @@ export class TeamHttpClient {
     projectId: string,
     body: { wraps: Array<{ record: string; signature: string }> },
   ): Promise<TeamHttpResult<{ stored: number }>> {
-    return this.request('POST', `/api/v1/teams/${teamId}/projects/${projectId}/objects/wraps`, body)
+    return this.withQuota(() =>
+      this.request<{ stored: number }>(
+        'POST',
+        `/api/v1/teams/${teamId}/projects/${projectId}/objects/wraps`,
+        body,
+      ),
+    )
   }
 }
