@@ -28,7 +28,8 @@ import {
   validateApprovedTeamSkills,
   verifySourceRepository,
 } from './clean-worktree'
-import { LocalRunResult, TeamIsolationExecutor } from './executor'
+import { TeamIsolationExecutor } from './executor'
+import { LocalRunResult } from './local-result'
 import {
   validateTeamAnswerConfirmation,
   validateTeamCleanupWorktree,
@@ -608,6 +609,85 @@ describe('clean-worktree resource validation', () => {
     await result.save({ runId, runDir, gitConfigSha256: 'invalid', scope })
     const saved = await readFile(path.join(runDir, 'result.json'), 'utf8')
     expect(JSON.parse(saved)).toMatchObject({ reply: 'Done', changedFiles: null })
+  })
+
+  it('keeps confirmation descriptions and only observed test outcomes in the local result', async () => {
+    const { runId, workspace, gitConfigSha256 } = await preservedWorktree()
+    const runDir = path.dirname(workspace)
+    const scope = { teamId: 'team-1', taskId: 'task-1' }
+    const result = new LocalRunResult(['synthetic-secret'])
+    function confirm(id: string, command: string, decision: 'allowed' | 'rejected' | 'timeout') {
+      result.asked({
+        requestId: id,
+        toolCallId: 'call-' + id,
+        toolName: 'bash',
+        cwd: '/workspace',
+        targetPaths: [],
+        command,
+      })
+      result.settled({ requestId: id, at: 100, action: `tool_confirmation_${decision}` })
+    }
+    function end(id: string, isError?: boolean, exitCode?: number) {
+      result.observe({
+        type: 'tool_execution_end',
+        toolCallId: 'call-' + id,
+        toolName: 'bash',
+        isError,
+        result: {
+          content: [{ type: 'text', text: 'private output' }],
+          structuredContent: { exit_code: exitCode },
+        },
+      })
+    }
+    result.asked({
+      requestId: 'file',
+      toolCallId: 'edit',
+      toolName: 'write',
+      cwd: '/workspace',
+      targetPaths: ['/workspace/lib/app.sh'],
+    })
+    result.settled({ requestId: 'file', action: 'tool_confirmation_allowed', at: 99 })
+    confirm('ok', 'pnpm exec vitest run', 'allowed')
+    confirm('fail', 'npm test', 'allowed')
+    confirm('refused', 'go test ./...', 'rejected')
+    confirm('timeout', 'pytest', 'timeout')
+    confirm('unknown', 'cargo test', 'allowed')
+    confirm('other', 'echo npm test', 'allowed')
+    confirm('hidden', 'echo synthetic-secret', 'allowed')
+    confirm('chain', 'npm test || true', 'allowed')
+    end('fail', true, 1)
+    end('ok', false)
+    end('ok', true)
+    end('refused', true)
+    end('timeout', true)
+    end('unknown')
+    end('other', false)
+    end('chain', false)
+
+    await result.save({ runId, runDir, gitConfigSha256, scope })
+    const saved = await readFile(path.join(runDir, 'result.json'), 'utf8')
+    expect(saved).not.toContain('private output')
+    expect(saved).not.toContain('synthetic-secret')
+    const record = JSON.parse(saved)
+    expect(record.steps).toHaveLength(9)
+    expect(record.steps[0]).toEqual({
+      requestId: 'file',
+      description: 'write lib/app.sh',
+      action: 'tool_confirmation_allowed',
+      at: 99,
+    })
+    expect(record.steps[3]).toMatchObject({
+      description: 'go test ./...',
+      action: 'tool_confirmation_rejected',
+    })
+    expect(record.steps[4]).toMatchObject({
+      description: 'pytest',
+      action: 'tool_confirmation_timeout',
+    })
+    expect(record.tests).toEqual([
+      { command: 'npm test', passed: false },
+      { command: 'pnpm exec vitest run', passed: true },
+    ])
   })
 
   it('keeps late writes through open handles recoverable after the final departure scan', async () => {

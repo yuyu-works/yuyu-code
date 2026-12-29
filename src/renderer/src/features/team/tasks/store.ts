@@ -12,13 +12,16 @@ import {
   type LocalRepoBindingRecord,
   type TeamProjectSummary,
   type TeamSummary,
+  type TeamTaskAttempt,
   type TeamTaskCommandInput,
+  type TeamTaskDeliveryDraft,
   type TeamTaskDetail,
   type TeamTaskErrorCode,
   type TeamTaskFailure,
   type TeamTaskInboxItem,
   type TeamTaskList,
   type TeamTaskListInput,
+  type TeamTaskLocalResult,
   type TeamTaskPermission,
   type TeamTaskPresence,
   type TeamTaskPriority,
@@ -36,11 +39,13 @@ import {
   isClosed,
   isMine,
   lastDecline,
+  mayGoOn,
   turnOf,
   type ReadWith,
   type ResultCode,
   type TaskFilter,
 } from './model'
+import type { TaskTranslate } from './text'
 
 /** Neither data nor an error: not read yet. Data with an error: the last known, as reading failed. */
 export interface Reading<T> {
@@ -65,11 +70,45 @@ export interface TaskDraft {
 /** A result as it is being checked. What is switched off keeps its text and is not sent. */
 export interface ResultDraft extends ResultCode {
   summary: string
+  files?: string
   tests: string
   unfinished: string
   pullRequest: string
   /** What the member switched on or off themselves. */
-  on: Partial<Record<'tests' | 'unfinished' | 'branch' | 'pullRequest', boolean>>
+  on: Partial<Record<'files' | 'tests' | 'unfinished' | 'branch' | 'pullRequest', boolean>>
+}
+
+/** A late read may suggest text only where the member has not already made a choice. */
+export function offerRunDetails(
+  draft: ResultDraft,
+  local: TeamTaskLocalResult | null,
+  t: TaskTranslate,
+): ResultDraft {
+  if (!local) return draft
+  const next = { ...draft }
+  if (local.changedFiles?.length && draft.files === undefined) {
+    next.files = local.changedFiles.join('\n')
+  }
+  if (local.tests?.length && draft.on.tests === undefined && !draft.tests) {
+    next.tests = local.tests
+      .map(({ command, passed }) =>
+        t(passed ? 'deliver.testPassed' : 'deliver.testFailed', { command }),
+      )
+      .join('\n')
+    next.on = { ...draft.on, tests: false }
+  }
+  return next
+}
+
+/** The file list shares the summary field and its size and privacy checks. */
+export function selectedReport(draft: ResultDraft): TeamTaskDeliveryDraft {
+  const files = draft.on.files && draft.files?.trimEnd()
+  const summary = draft.summary.trimEnd()
+  return {
+    summary: files ? `${summary}\n\n${files}` : summary,
+    tests: (draft.on.tests !== false && draft.tests.trimEnd()) || null,
+    unfinished: (draft.on.unfinished !== false && draft.unfinished.trimEnd()) || null,
+  }
 }
 
 interface TaskStore {
@@ -272,8 +311,7 @@ export async function readRuns(): Promise<void> {
 }
 
 /**
- * What each run asked about, by the question's ID. A run only keeps the questions that wait, and
- * its record names no command, so the words are kept here for as long as the window is open.
+ * A question this window saw in full. A reopened window can read the description from the run.
  */
 const questions = new Map<string, TeamToolConfirmationRequest>()
 
@@ -281,8 +319,86 @@ function noteQuestions({ run }: TeamTaskRun): void {
   for (const one of run?.pendingConfirmations ?? []) questions.set(one.requestId, one)
 }
 
-export function questionOf(requestId: string | undefined): TeamToolConfirmationRequest | null {
-  return (requestId && questions.get(requestId)) || null
+export function questionOf(
+  requestId: string | undefined,
+  runId?: string,
+): TeamToolConfirmationRequest | null {
+  const question = requestId && questions.get(requestId)
+  return question && (!runId || question.runId === runId) ? question : null
+}
+
+export const ANSWERED = {
+  tool_confirmation_allowed: { kind: 'ok', text: 'run.askedAllowed' },
+  tool_confirmation_rejected: { kind: 'bad', text: 'run.askedRefused' },
+  tool_confirmation_timeout: { kind: 'warn', text: 'run.askedTimeout' },
+} as const
+
+export function useLocalResult(
+  { myAccountId, connection }: TeamSummary,
+  { teamId, projectId, taskId }: TeamTaskSummary,
+  attempt: TeamTaskAttempt | null,
+) {
+  // A run event can belong to an earlier sign-in. Check the task and member independently.
+  const here =
+    connection !== 'signed-out' &&
+    attempt?.mode === 'agent' &&
+    attempt.place === 'this_computer' &&
+    attempt.by.isMe &&
+    attempt.by.accountId === myAccountId
+  const run = useTaskStore((state) =>
+    here
+      ? state.runs?.find(
+          (one) =>
+            one.teamId === teamId &&
+            one.projectId === projectId &&
+            one.taskId === taskId &&
+            one.attemptId === attempt.attemptId,
+        )
+      : null,
+  )
+  // When the window missed a question, read its saved description once, then read the final
+  // result separately. An ordinary progress update needs neither read.
+  const after =
+    run?.endedAt ??
+    run?.run?.audit.findLast(
+      ({ action, requestId }) =>
+        Object.hasOwn(ANSWERED, action) && !questionOf(requestId, run.attemptId),
+    )?.requestId
+  const attemptId =
+    run?.runId &&
+    after !== undefined &&
+    !mayGoOn(run) &&
+    run.run?.worktreePreserved !== false &&
+    typeof taskClient()?.localResult === 'function'
+      ? run.attemptId
+      : null
+  const [answer, setAnswer] = useState<{
+    key: string
+    result: TeamTaskResult<TeamTaskLocalResult | null>
+  } | null>(null)
+  const [retry, setRetry] = useState(0)
+  const key = JSON.stringify([myAccountId, teamId, projectId, taskId, attemptId, after, retry])
+  useEffect(() => {
+    if (!attemptId) return
+    let over = false
+    void ask((client) =>
+      client.localResult({ teamId, projectId, taskId, attemptId, myAccountId }),
+    ).then((result) => {
+      if (!over) setAnswer({ key, result })
+    })
+    return () => {
+      over = true
+    }
+  }, [teamId, projectId, taskId, attemptId, myAccountId, key])
+
+  const result = answer?.key === key ? answer.result : null
+  return {
+    run,
+    steps: result?.ok ? result.data?.steps : undefined,
+    attemptNo: attemptId ? run?.attemptNo : undefined,
+    result,
+    again: () => setRetry((n) => n + 1),
+  }
 }
 
 /** Shows a run as it now stands. */
@@ -651,7 +767,9 @@ export async function command<C extends Command>(
       })
     }),
   )
-  if (accountOf(teamId) !== account) return result
+  // A late receipt belongs to the previous member. In particular, finishing a manual attempt
+  // must not start the next step of a delivery with the new member's account.
+  if (accountOf(teamId) !== account) return result.ok ? { ok: false, code: 'unconfirmed' } : result
   if (result.ok && 'task' in (result.data as object)) putTask(result.data as TeamTaskDetail)
   else void readTask(task)
   return result
@@ -664,7 +782,10 @@ export async function createTask(
   const result = await once(JSON.stringify([account, input]), (requestId) =>
     ask((client) => client.create({ ...input, requestId, myAccountId: account })),
   )
-  if (result.ok && accountOf(input.teamId) === account) putTask(result.data)
+  if (result.ok) {
+    if (accountOf(input.teamId) !== account) return { ok: false, code: 'unconfirmed' }
+    putTask(result.data)
+  }
   return result
 }
 

@@ -1,6 +1,12 @@
 import { lstat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { LocalTaskAttempt, TeamTaskLocalResult, TeamTaskResult } from '@shared/teams'
+import type {
+  LocalTaskAttempt,
+  TeamTaskLocalResult,
+  TeamTaskLocalStep,
+  TeamTaskResult,
+  TeamTaskTestResult,
+} from '@shared/teams'
 import { readJsonFile } from '../json-file'
 import { fail } from './failures'
 
@@ -34,5 +40,48 @@ export async function readLocalResult(
   ) {
     return fail('service')
   }
-  return { ok: true, data: { reply, changedFiles } }
+  const data: TeamTaskLocalResult = { reply, changedFiles }
+  // Older results have neither list. Only return the named fields, never tool output.
+  if (rest.steps !== undefined) {
+    if (!Array.isArray(rest.steps)) return fail('service')
+    data.steps = []
+    for (const raw of rest.steps) {
+      const step = localStep(raw)
+      if (!step) return fail('service')
+      data.steps.push(step)
+    }
+  }
+  if (rest.tests !== undefined) {
+    if (!Array.isArray(rest.tests)) return fail('service')
+    data.tests = []
+    for (const raw of rest.tests) {
+      const test = testResult(raw)
+      if (!test) return fail('service')
+      data.tests.push(test)
+    }
+  }
+  return { ok: true, data }
+}
+
+function localStep(raw: unknown): TeamTaskLocalStep | null {
+  if (!raw || typeof raw !== 'object') return null
+  const { requestId, description, action, at } = raw as Record<string, unknown>
+  if (
+    typeof requestId !== 'string' ||
+    typeof description !== 'string' ||
+    typeof at !== 'number' ||
+    !Number.isSafeInteger(at) ||
+    (action !== 'tool_confirmation_allowed' &&
+      action !== 'tool_confirmation_rejected' &&
+      action !== 'tool_confirmation_timeout')
+  )
+    return null
+  return { requestId, description, action, at }
+}
+
+function testResult(raw: unknown): TeamTaskTestResult | null {
+  if (!raw || typeof raw !== 'object') return null
+  const { command, passed } = raw as Record<string, unknown>
+  if (typeof command !== 'string' || typeof passed !== 'boolean') return null
+  return { command, passed }
 }

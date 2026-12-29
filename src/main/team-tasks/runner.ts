@@ -215,6 +215,12 @@ export class TeamTaskRunner {
       if (!currentMember(this.options, owner.data) || !teams.teamDirs(scope).includes(dir)) {
         return fail('account_changed')
       }
+      // The final result is not written until the host has stopped the entire run.
+      if (result.ok && !result.data) {
+        const known = this.known.get(input.attemptId)
+        const steps = known?.store.teamDir === dir && known.live?.localSteps()
+        if (steps && steps.length) return ok({ reply: null, changedFiles: null, steps })
+      }
       return result
     })
   }

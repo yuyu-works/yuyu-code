@@ -19,7 +19,6 @@ import { chmod, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { BusySession } from '@shared/host-control'
-import { createRedactor, type Redactor } from '@shared/log/redact'
 import type { Platform } from '@shared/platform'
 import {
   evaluateTeamExecutionSupport,
@@ -49,14 +48,12 @@ import type { RequestMarker } from '../letter/marker' // yuyu: ours
 import { PERMISSION_TITLE } from '../pi/extension'
 import type { PiEvent, PiModel, PiState, PiUiRequest } from '../pi/protocol'
 import { PiRpc } from '../pi/rpc'
-import { writeFileAtomicExclusive } from '../storage'
 import {
   createIsolatedTeamWorktree,
   inspectIsolatedWorktree,
   makeReadOnly,
   missingDirectory,
   removeIsolatedDirectory,
-  runChangedFiles,
   stageApprovedTeamSkills,
   validateApprovedTeamPrompts,
   validateApprovedTeamSkills,
@@ -71,6 +68,7 @@ import {
   type LinuxSandboxProbeResult,
   type LinuxSandboxProcess,
 } from './linux-sandbox'
+import { LocalRunResult, redactSecrets } from './local-result'
 import { TeamPermissionGate } from './permission-gate'
 import { TEAM_PI_EXTENSION_FILENAME, writeTeamPiExtension } from './team-pi-extension'
 
@@ -214,64 +212,6 @@ export function probePiBinaryVersion(piBin: string): Promise<string | null> {
       },
     )
   })
-}
-
-function redactSecrets(text: string, secrets: readonly string[]): string {
-  let out = text
-  for (const secret of secrets) {
-    if (secret && secret.length >= 4) {
-      out = out.replaceAll(secret, '[REDACTED]')
-    }
-  }
-  return out
-}
-
-/** Only the member's copy keeps the answer. No transcript, audit entry or run event carries it. */
-export class LocalRunResult {
-  private reply: string | null = null
-  private readonly mask: Redactor
-
-  constructor(secrets: readonly string[]) {
-    const redact = createRedactor({ secrets: () => secrets })
-    this.mask = (value) => redact(redactSecrets(value, secrets))
-  }
-
-  observe(event: PiEvent): void {
-    if (event.type !== 'message_end' || event.message?.role !== 'assistant') return
-    const { content, stopReason } = event.message
-    if (stopReason === 'error' || stopReason === 'aborted') return
-    let text = ''
-    if (typeof content === 'string') text = content
-    else if (Array.isArray(content)) {
-      for (const part of content) {
-        if (part?.type === 'text' && typeof part.text === 'string') text += part.text
-      }
-    }
-    // Adjacent text blocks can be parts of the same credential.
-    if (text.trim()) this.reply = this.mask(text)
-  }
-
-  async save(input: {
-    runDir: string
-    runId: string
-    gitConfigSha256: string
-    scope: { teamId: string; taskId: string }
-  }): Promise<void> {
-    const { runDir, runId, gitConfigSha256, scope } = input
-    const { teamId, taskId } = scope
-    const workspace = path.join(runDir, 'workspace')
-    // Keep an answer even if the file list cannot be verified.
-    const names = await runChangedFiles(workspace, gitConfigSha256).catch(() => null)
-    const result = {
-      version: 1,
-      runId,
-      teamId,
-      taskId,
-      reply: this.reply,
-      changedFiles: names?.map(this.mask) ?? null,
-    }
-    await writeFileAtomicExclusive(path.join(runDir, 'result.json'), JSON.stringify(result), 0o600)
-  }
 }
 
 export class TeamIsolationExecutor {
@@ -641,6 +581,7 @@ export class TeamIsolationExecutor {
       confirmationTimeoutMs: params.confirmationTimeoutMs,
       now: this.now,
       onConfirmationRequested: (request) => {
+        live.result?.asked(request)
         if (live.status === 'running') {
           live.status = 'awaiting_confirmation'
           live.updatedAt = this.now()
@@ -657,7 +598,9 @@ export class TeamIsolationExecutor {
         this.deps.onConfirmationSettled?.(runId, requestId, outcome)
       },
       onAudit: (entry) => {
-        live.audit.push({ at: this.now(), ...entry })
+        const event = { at: this.now(), ...entry }
+        live.audit.push(event)
+        live.result?.settled(event)
         live.updatedAt = this.now()
       },
     })

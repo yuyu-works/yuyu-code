@@ -316,6 +316,13 @@ async function runAction(spec) {
             encoding: 'utf8',
           })
           executed = r.status === 0
+          send({
+            type: 'tool_execution_end',
+            toolCallId: call.id,
+            toolName: call.toolName,
+            result: { structuredContent: { exit_code: r.status, output: r.stdout } },
+            isError: !executed,
+          })
         } else if (allowed && call.toolName === 'write' && typeof call.input?.path === 'string') {
           fs.writeFileSync(call.input.path, String(call.input.content || ''), 'utf8')
           executed = true

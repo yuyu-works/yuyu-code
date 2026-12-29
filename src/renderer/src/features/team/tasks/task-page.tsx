@@ -39,7 +39,7 @@ import { KeptCopies } from './copies'
 import { DeliveryCard, EarlierDeliveries, ReviewWord } from './delivery'
 import { DeclineDialog } from './dialogs'
 import { TaskHistory } from './history'
-import { LocalResult, useLocalResult } from './local-result'
+import { LocalResult } from './local-result'
 import { isMine, isUnderWay, isViewOnly, lastAttempt, peopleOf, turnOf } from './model'
 import {
   Banner,
@@ -66,7 +66,16 @@ import {
   taskTitle,
   whenText,
 } from './say'
-import { command, readTask, usePresence, useRuns, useSending, useTask, useTaskStore } from './store'
+import {
+  command,
+  readTask,
+  useLocalResult,
+  usePresence,
+  useRuns,
+  useSending,
+  useTask,
+  useTaskStore,
+} from './store'
 import { TaskForm } from './task-form'
 import { failureText, useTaskText } from './text'
 

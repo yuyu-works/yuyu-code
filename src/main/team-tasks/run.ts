@@ -4,6 +4,9 @@
 // when it is not. The server hears that it stopped only once all of it is gone.
 
 import type { HostMethod, HostParams, HostResult } from '@shared/agent-host'
+import { maskCommand } from '@shared/command-preview'
+import { redactLogText } from '@shared/log/process-log'
+import { commandText } from '@shared/team-tool-description'
 import type {
   TeamIsolatedRunSnapshot,
   TeamRunHold,
@@ -12,6 +15,7 @@ import type {
 } from '@shared/team-isolation'
 import {
   TEAM_TASK_STOP_REASONS,
+  type TeamTaskLocalStep,
   type TeamTaskResult,
   type TeamTaskRun,
   type TeamTaskRunPhase,
@@ -88,6 +92,7 @@ const MAX_BACKOFF_MS = 10_000
 export class TaskRun {
   private keeper!: LeaseKeeper
   private snapshot: TeamIsolatedRunSnapshot | null = null
+  private readonly descriptions = new Map<string, string>()
   private started = false
   private hostGone = false
   private emptiedLocally = false
@@ -174,6 +179,15 @@ export class TaskRun {
 
   /** The run as the host has it now. */
   update(run: TeamIsolatedRunSnapshot): void {
+    // The next snapshot drops answered requests. A new window still needs their descriptions,
+    // but they do not belong in the audit or in the updates sent to every window.
+    for (const question of run.pendingConfirmations) {
+      const description = redactLogText(commandText(question))
+      this.descriptions.set(
+        question.requestId,
+        question.command ? maskCommand(description) : description,
+      )
+    }
     this.snapshot = run
     const { status } = run
     if (this.ending) return this.show()
@@ -185,6 +199,22 @@ export class TaskRun {
       this.show()
       void this.report()
     }
+  }
+
+  localSteps(): TeamTaskLocalStep[] {
+    const steps: TeamTaskLocalStep[] = []
+    for (const { requestId, action, at } of this.snapshot?.audit ?? []) {
+      if (!requestId) continue
+      const description = this.descriptions.get(requestId)
+      if (
+        description &&
+        (action === 'tool_confirmation_allowed' ||
+          action === 'tool_confirmation_rejected' ||
+          action === 'tool_confirmation_timeout')
+      )
+        steps.push({ requestId, description, action, at })
+    }
+    return steps
   }
 
   /** Reads the run again after a tool asked for something, or was answered. */

@@ -215,6 +215,34 @@ const journal = ({ dir }: Desk) => {
 const asks = (part: string) => world.requests.filter((r) => r.endsWith(`/${part}`)).length
 
 describe('a preview', () => {
+  it('records the resource table in force when a task is created', async () => {
+    const lead = desk('lead')
+    const { teamId, projectId } = world
+    const content: TeamTaskContent = {
+      title: 'Review the copy',
+      description: '',
+      acceptance: '',
+      repositories: [],
+      permission: 'commands',
+      resourcesVersion: null,
+      relatedTaskId: null,
+    }
+    const create = () =>
+      lead.tasks.create({ teamId, projectId, requestId: generateUuidV4(), content })
+    const current = contentOf([])
+    lead.state.content = () => ({
+      ...current,
+      table: 2,
+      latest: { ...current.latest, activations: 4 },
+    })
+    expect(done(await create()).content?.resourcesVersion).toBe(2)
+    expect(content.resourcesVersion).toBeNull()
+    lead.state.content = () => ({ ...current, table: 0 })
+    expect(done(await create()).content?.resourcesVersion).toBeNull()
+    lead.state.content = () => null
+    expect(done(await create()).content?.resourcesVersion).toBeNull()
+  })
+
   it('shows what a run would be, and neither starts it nor tells the server', async () => {
     const task = await given()
     const ann = desk()
@@ -798,6 +826,34 @@ describe('a run that goes on', () => {
 })
 
 describe('what a run asks of its member', () => {
+  it('remembers the description of a settled step for a reopened window', async () => {
+    const task = await given()
+    const ann = desk()
+    const { attemptId } = await begun(ann, task)
+    ann.host.want('tool-1')
+    await world.clock.until(() => task.status === 'awaiting_approval')
+    done(
+      await ann.runner.answerConfirmation({
+        runId: attemptId,
+        confirmationId: 'tool-1',
+        decision: 'allow_once',
+      }),
+    )
+    await world.clock.until(() => task.status === 'running')
+    const input = { ...refTo(task), attemptId, myAccountId: world.account('ann').accountId }
+    expect(done(await ann.runner.localResult(input))).toMatchObject({
+      steps: [
+        {
+          requestId: 'tool-1',
+          description: 'pnpm test',
+          at: 12,
+          action: 'tool_confirmation_allowed',
+        },
+      ],
+    })
+    expect(JSON.stringify(last(ann))).not.toContain('pnpm test')
+  })
+
   it('is shown to the others as waiting, and answered here', async () => {
     const task = await given()
     const ann = desk()
@@ -912,6 +968,20 @@ describe('after a run', () => {
     expect(done(await again.runner.localResult(input))).toBeNull()
     writeFileSync(file, JSON.stringify(saved))
     expect(done(await again.runner.localResult(input))).toEqual(result)
+    const steps = [
+      { requestId: 't', description: 'check', at: 12, action: 'tool_confirmation_allowed' },
+    ]
+    const tests = [{ command: 'pnpm test', passed: false }]
+    writeFileSync(
+      file,
+      JSON.stringify({ ...saved, steps, tests: [{ ...tests[0], output: 'private' }] }),
+    )
+    expect(done(await again.runner.localResult(input))).toEqual({ ...result, steps, tests })
+    writeFileSync(
+      file,
+      JSON.stringify({ ...saved, steps, tests: [{ command: 'x', passed: 'false' }] }),
+    )
+    expect(await again.runner.localResult(input)).toEqual({ ok: false, code: 'service' })
     expect(await again.runner.localResult({ ...input, taskId: generateUuidV4() })).toMatchObject({
       code: 'not_found',
     })

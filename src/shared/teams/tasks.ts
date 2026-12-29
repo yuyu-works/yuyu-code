@@ -244,6 +244,21 @@ export interface TeamTaskLocalResult {
   reply: string | null
   /** Paths relative to the isolated copy at the end of the run. Null if unreadable. */
   changedFiles: string[] | null
+  /** Earlier copies have no record of these. Neither list is part of a task event. */
+  steps?: TeamTaskLocalStep[]
+  tests?: TeamTaskTestResult[]
+}
+
+export interface TeamTaskLocalStep {
+  requestId: string
+  description: string
+  action: 'tool_confirmation_allowed' | 'tool_confirmation_rejected' | 'tool_confirmation_timeout'
+  at: number
+}
+
+export interface TeamTaskTestResult {
+  command: string
+  passed: boolean
 }
 
 export interface TeamTaskPerson {

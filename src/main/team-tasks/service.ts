@@ -101,7 +101,7 @@ import {
 
 export interface TeamTasksOptions {
   enabled: boolean
-  teams: Pick<TeamManager, 'openProject' | 'act' | 'syncTeam' | 'snapshot'>
+  teams: Pick<TeamManager, 'openProject' | 'act' | 'syncTeam' | 'snapshot' | 'runContent'>
   listAccounts(): readonly TeamAccount[]
   resolveTransport(instanceId: string): Promise<TeamTransportContext | null>
   changed(change: TeamTasksChange): void
@@ -591,6 +591,21 @@ export class TeamTasks {
       if (!sent) {
         const plan = this.planned(opened, saved, asked)
         if (!('body' in plan)) return plan
+        const { text } = plan
+        if (
+          asked.command === 'create' &&
+          text?.type === 16 &&
+          text.value.resourcesVersion === null
+        ) {
+          // A rollback can leave an earlier table in force. Record only what could be read,
+          // without changing the request or any bytes already waiting for a receipt.
+          const lists = await this.options.teams
+            .runContent(ref.teamId, ref.projectId)
+            .catch(() => null)
+          if (!this.current(asked.member)) return fail('account_changed')
+          if (lists && lists.table > 0)
+            text.value = { ...text.value, resourcesVersion: lists.table }
+        }
         const signed = this.signed(opened.scope, ref, saved, plan)
         if (!signed.ok) return signed
         const { requestId, command, wish } = asked

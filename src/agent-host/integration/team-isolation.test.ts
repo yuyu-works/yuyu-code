@@ -991,6 +991,32 @@ describe('real Linux kernel namespace isolation (intranet build host verificatio
     await expect(stat(file)).rejects.toMatchObject({ code: 'ENOENT' })
   }, 30_000)
 
+  it('keeps an approved test command and its outcome outside the audit', async () => {
+    const h = await setupHarness({ userChoice: 'commands', confirmWrites: false })
+    const runId = randomUUID()
+    const command = 'node --test sample.test.js'
+    const input = { path: '/workspace/sample.test.js', content: "console.log('private output')" }
+    const calls = [
+      { id: 'write', toolName: 'write', input },
+      { id: 'test', toolName: 'bash', input: { command } },
+    ]
+    const initialPrompt = JSON.stringify({ op: 'tool_sequence', calls })
+    await h.executor.startRun({ ...h.startParams, runId, initialPrompt, endWhenDone: true })
+    const run = () => h.executor.getRun(runId)!
+    await expect.poll(() => run().pendingConfirmations[0], { timeout: 10_000 }).toBeDefined()
+    const { requestId } = run().pendingConfirmations[0]!
+    h.executor.answerToolConfirmation(runId, requestId, 'allow_once')
+    await expect.poll(() => run().status, { timeout: 10_000 }).toBe('completed')
+    expect(JSON.stringify(run().audit)).not.toContain(command)
+    const folder = path.dirname(h.executor.workspacePathOf(runId)!)
+    const saved = await readFile(path.join(folder, 'result.json'), 'utf8')
+    expect(saved).not.toContain('private output')
+    expect(JSON.parse(saved)).toMatchObject({
+      steps: [{ requestId, description: command, action: 'tool_confirmation_allowed' }],
+      tests: [{ command, passed: true }],
+    })
+  }, 30_000)
+
   it('ends a run by itself once the agent is done, and keeps what it wrote', async () => {
     const h = await setupHarness({ userChoice: 'commands', confirmWrites: false })
     const runId = randomUUID()

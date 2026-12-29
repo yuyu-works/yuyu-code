@@ -37,12 +37,12 @@ import { Button as PageButton, Head, SettingsStyles, TeamCard } from '../team-pa
 import { ask } from './client'
 import { ConfirmCard } from './confirm-card'
 import { MomentMark } from './history'
-import { LocalResult, useLocalResult } from './local-result'
+import { LocalResult } from './local-result'
 import { mayGoOn, taskRing, turnOf } from './model'
 import { Banner, ScopeNotices, TaskNotices, TaskSheet, TaskWords, type TaskScope } from './parts'
 import { RunPane } from './run-pane'
 import { taskTitle, whenText } from './say'
-import { useSending } from './store'
+import { useLocalResult, useSending } from './store'
 import { failureText, useTaskText, type TaskTextKey, type TaskTranslate } from './text'
 
 /** Under this width the pane covers the run instead of standing beside it. */
@@ -165,6 +165,7 @@ export function RunPage({
         <div className="yy-task-run__side">
           <RunPane
             run={run}
+            steps={local.steps}
             covers={isNarrow}
             onClose={closePane}
             onKeyDown={(event: KeyboardEvent) => {
