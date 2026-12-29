@@ -445,7 +445,7 @@ class LargeTextAndNarrowLayoutTest {
     }
 
     @Test
-    fun unseenDecisionOptionsRequireReviewBeforePicking() {
+    fun pinnedDecisionActionsDoNotDoubleAsScrollButtons() {
         val sample = sampleDecisionRequest().entry
         val request = ThreadRequest.Decision(
             sample.copy(options = (1..8).map { n ->
@@ -459,14 +459,15 @@ class LargeTextAndNarrowLayoutTest {
             assertButtonOnScreen(hint)
             assertTrue(assertButtonOnScreen(pick).config[SemanticsActions.OnClick].action!!.invoke())
             settle()
-            assertTrue("Picking must not skip the remaining options", answers.isEmpty())
+            // yuyu: Only a collapsed preview requires opening before answering.
+            assertEquals(listOf("pick"), answers)
             val range = requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange]
             val before = range.value()
             assertTrue(assertButtonOnScreen(hint).config[SemanticsActions.OnClick].action!!.invoke())
             settle { range.value() > before }
             scrollToEnd()
             assertFalse(hasText(hint))
-            assertTrue(answers.isEmpty())
+            assertEquals(listOf("pick"), answers)
         }
     }
 
@@ -497,13 +498,13 @@ class LargeTextAndNarrowLayoutTest {
                     onSelectIndex = {},
                     replyInstead = false,
                     onToggleReplyInstead = {},
-                    onAnswer = { _, _, _ -> error("Unread files must not be approved") },
+                    onAnswer = { _, _, _ -> error("Scrolling must not answer") },
                 )
             },
         ) {
             assertButtonOnScreen(hint)
-            val allow = assertButtonOnScreen(YuyuStrings.t("Allow once"))
-            assertTrue(allow.config[SemanticsActions.OnClick].action!!.invoke())
+            assertButtonOnScreen(YuyuStrings.t("Allow once"))
+            assertTrue(assertButtonOnScreen(hint).config[SemanticsActions.OnClick].action!!.invoke())
             settle()
             scrollToEnd()
             assertFalse(hasText(hint))
