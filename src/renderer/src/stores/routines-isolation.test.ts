@@ -170,6 +170,24 @@ describe('a synced routine with one id on two computers', () => {
     expect(changesOf(id === REMOTE ? here : there)).toEqual([])
   })
 
+  it.each([ID, REMOTE])('keeps a child wait received before the start reply for %s', async (id) => {
+    const host = id === REMOTE ? HOST_A : null
+    const nextId = host ? 'there-now' : 'here-now'
+    const latest = { ...run(nextId, 'running'), routineId: id, waitingForChildren: true }
+    const start = store().runNow(id)
+    store().receive({ ...store().byId[id]!, activeRun: latest }, host)
+    await start
+    expect(store().byId[id]?.activeRun).toEqual(latest)
+  })
+
+  it('does not bring a finished run back when its start reply arrives', async () => {
+    const start = store().runNow(REMOTE)
+    store().receiveRun({ ...run('there-now', 'succeeded'), routineId: REMOTE }, HOST_A)
+    await start
+    expect(store().byId[REMOTE]?.activeRun).toBeNull()
+    expect(store().byId[REMOTE]?.lastRun?.id).toBe('there-now')
+  })
+
   it('sends each action to the computer of its row, under the id that computer knows', async () => {
     await store().update(REMOTE, { enabled: false })
     await store().runNow(REMOTE)

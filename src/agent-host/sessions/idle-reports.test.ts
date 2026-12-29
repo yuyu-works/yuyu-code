@@ -1112,6 +1112,44 @@ describe('sub-session completion reports while stuck in waitingBackground (#1183
     expect(fx.fake.prompts).toHaveLength(2)
   })
 
+  it('settles a routine when a direct message is accepted after its turn ends', async () => {
+    const { fx, routine, settledChecks, turnEnded } = await reportingRoutine({ steering: true })
+    fx.fake.capabilities.stepSteering = true
+    const peer = await fx.sessions.create({
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      title: 'Coordinator',
+    })
+    const receipt = deferred<'injected'>()
+    const steer = vi.spyOn(fx.fake.connection, 'steer').mockReturnValueOnce(receipt.promise)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(1))
+    const sent = fx.sessions.sendFromTool(
+      routine.id,
+      'Include the results',
+      { sessionId: peer.id, title: 'Coordinator', report: false, turnOrigin: 'owner' },
+      false,
+    )
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce())
+    expect(blocksText(steer.mock.calls[0]![1])).toContain('Include the results')
+    fx.fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() =>
+      expect(turnEnded).toHaveBeenCalledWith(
+        routine.id,
+        expect.objectContaining({ openChildWork: true }),
+      ),
+    )
+    expect(settledChecks).toEqual([])
+    receipt.resolve('injected')
+    await expect(sent).resolves.toEqual({ delivered: 'steered' })
+    await vi.waitFor(() =>
+      expect(settledChecks).toEqual([{ sessionId: routine.id, openChildren: false }]),
+    )
+    expect(fx.sessions.summary(routine.id).status).toBe('ready')
+    expect(steer).toHaveBeenCalledOnce()
+    expect(turnEnded).toHaveBeenCalledOnce()
+    expect(fx.fake.prompts).toHaveLength(1)
+  })
+
   it('rechecks the idle routine once after each reporting child is stopped', async () => {
     const { fx, routine, settledChecks } = await reportingRoutine()
     await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(1))
