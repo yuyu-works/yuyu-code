@@ -1,4 +1,5 @@
 import { PRO_RELAY } from '@shared/yuyu/features'
+import { RELAY_NOT_ALLOWED } from '@shared/yuyu/strings'
 import { blockInspectorSignal } from '@shared/log/debug-inspector'
 import { tightenDir, tightenFile } from '@shared/log/make-folder'
 import { logProcessFailures, openProcessLog, writeLog } from '@shared/log/process-log'
@@ -475,8 +476,8 @@ async function terminal(
   }
 }
 
-/** What a check of the owner's relay that did not pass says, by its problem. */
 const RELAY_PROBLEMS: Record<OwnRelayProblem, string> = {
+  relay_not_allowed: `${RELAY_NOT_ALLOWED.en}.`,
   address: 'That is not a relay address. Paste the link the relay printed.',
   kettu: 'That is the Kettu relay. Run kettu relay kettu to use it.',
   http: 'Use https. Only a relay on this computer itself may use http.',
