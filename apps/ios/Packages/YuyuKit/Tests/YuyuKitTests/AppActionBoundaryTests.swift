@@ -133,4 +133,9 @@ struct AppActionBoundaryTests {
     let skip = try source("Hosts/FleetUpdateModel", from: "func skip(host:", to: "await host.admin.confirmUpdate(")
     #expect(skip.contains("batch.skip(hostId: host.id)"))
   }
+
+  @Test func reorderingTheSameComputersPreservesUsageFilters() throws {
+    let scope = try source("Usage/UsageModel", from: "let hostScopeChanged =", to: "if hostIdsChanged")
+    #expect(scope.contains(#"Set(self.hosts.map(\.id)) != Set(hosts.map(\.id))"#))
+  }
 }
