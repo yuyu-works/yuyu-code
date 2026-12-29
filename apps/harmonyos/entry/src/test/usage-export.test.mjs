@@ -118,6 +118,23 @@ test('daily CSV and JSON keep all rows, currency buckets, shares and literal spr
   assert.doesNotMatch(run('json').text + run('csv').text, /hidden|a@example|a{64}|sk-abcdef|secret/);
 });
 
+test('Today waits for the hourly reading instead of using the last month in the chart or export', async () => {
+  const p = page();
+  p.range.to = calendar.add(1, from);
+  p.clock = calendar.clockRange(p.range);
+  p.summary = summary(0, 3);
+  const dashboard = await dashboardFor(p, agentId);
+  const run = await exported(p);
+  assert.deepEqual(dashboard.clockValues, []);
+  assert.deepEqual(JSON.parse(run('json').text).timeOfDay, []);
+  p.hours = { starts: calendar.hourStarts(p.range), summary: summary(0, 3) };
+  p.hours.summary.days = p.hours.summary.days.slice(0, 3).map((row, i) => ({ ...row, day: i }));
+  dashboard.refresh();
+  assert.deepEqual(dashboard.clockValues.slice(0, 5), [1, 2, 3, 0, 0]);
+  assert.doesNotMatch(dashboard.clockNote(), /30 days/);
+  assert.deepEqual(JSON.parse(run('json').text).timeOfDay.slice(0, 5).map(row => row.tokens), [1, 2, 3, 0, 0]);
+});
+
 test('hourly points use the selected day and turns, and an empty selection produces no file', async () => {
   const p = page();
   p.range.to = calendar.add(1, from);
@@ -237,6 +254,7 @@ async function acrossMidnight(t, range = { kind: 'days', days: 7 }, history = {}
   if (afterMidnight === 'read') assert.notEqual(state.page.starts.indexOf(from), oldIndex);
   const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
   const { UsageTabView } = load('pages/UsageTabView.ets', {
+    ...await import('../main/ets/yuyu/parity/YuyuUsageText.ts'), ...load('theme/UsageFilterStrings.ets'),
     ...await import('../main/ets/components/UsageStats.ts'), ...await import('../main/ets/components/UsageFormat.ts'),
     loadUsageFilterSelection: () => ({ metric: 'tokens' }),
   });
@@ -462,6 +480,7 @@ test('the range selector and title reflect the seven-day offline fallback and cl
   const { load } = await import('../../../yuyu_kit/src/test/ets-page.mjs');
   const feed = await import('../main/ets/state/UsageFeed.ts');
   const { UsageTabView } = load('pages/UsageTabView.ets', {
+    ...await import('../main/ets/yuyu/parity/YuyuUsageText.ts'), ...load('theme/UsageFilterStrings.ets'),
     ...feed, usageText: (_lang, en) => en, loadUsageFilterSelection: () => ({}),
     UsageFormat: { range: range => String(range.from) + '/' + range.to },
   });
@@ -502,7 +521,8 @@ async function offlineUsage(t) {
 
   let filters;
   const { UsageTabView } = load('pages/UsageTabView.ets', {
-    ...usage, ...await import('../main/ets/components/UsageFormat.ts'), ...load('theme/UsageFilterStrings.ets'),
+    ...await import('../main/ets/yuyu/parity/YuyuUsageText.ts'), ...load('theme/UsageFilterStrings.ets'),
+    ...usage, ...await import('../main/ets/components/UsageFormat.ts'),
     ...await import('../main/ets/components/UsageStats.ts'), loadUsageFilterSelection: () => ({}),
     usageLimitsFullest: () => null, scaledFont: n => n,
     UsageFilters: props => { filters = props; return { margin() {} }; },

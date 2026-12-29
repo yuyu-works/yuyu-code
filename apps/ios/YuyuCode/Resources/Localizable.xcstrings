@@ -114345,7 +114345,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "上次读取：%@"
+            "value": "上次读取 %@"
           }
         }
       }

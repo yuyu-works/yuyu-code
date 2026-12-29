@@ -674,7 +674,10 @@ final class AppModel {
     // The same server at another address keeps its id, but not its sign-in.
     let isLeaving = previousInstance.isPrivate && previousInstance.storageScope != next.storageScope
     // Rules of device management that make no sense say nothing about that.
-    if isLeaving && instanceStore.knowsActiveInstance { previousAccount.leaveServer() }
+    if isLeaving && instanceStore.knowsActiveInstance {
+      previousCache.removeUsage()
+      previousAccount.leaveServer()
+    }
     Self.forgetSignIns(butTo: next, in: instanceStore)
     NotificationsModel.shared.resetForInstanceSwitch()
     ArtifactThumbnails.shared.trimMemory()
@@ -786,6 +789,8 @@ final class AppModel {
         let id = status.account?.profile.id
         if status != .signingIn, accountId != nil, id != accountId {
           NotificationsModel.shared.clearSubscriptionAlerts()
+          deviceCache.removeUsage()
+          for host in allHosts { host.savedUsage = nil }
         }
         pairingLinks.accountChanged()
         teams.follow(status)

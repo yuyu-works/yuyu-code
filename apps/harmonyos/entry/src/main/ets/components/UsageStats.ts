@@ -235,6 +235,21 @@ function addBreakdown(sums: Map<string, UsageBreakdownRow>, key: string, name: s
   sums.set(key, sum);
 }
 
+// For a single day the summary clock covers a month. Only the hourly reply
+// describes the selected date, both on screen and in exported figures.
+export function usagePageClock(page: UsagePage): HourUsage[] | undefined {
+  if (page.dailyOnly) return undefined;
+  if (!page.calendar.isOneDay(page.range)) return page.summary.clock;
+  const hours = page.hours;
+  if (!hours) return undefined;
+  const result: HourUsage[] = [];
+  for (const row of hours.summary.days) {
+    if (row.day < 0 || row.day >= hours.starts.length - 1) continue;
+    result.push({ hour: new Date(hours.starts[row.day]).getHours(), agentId: row.agentId, parts: row.parts });
+  }
+  return result;
+}
+
 export function usageHourValues(rows: HourUsage[], metric: UsageMetric, scope: UsageScope,
   agentId: string | null = null): number[] {
   const values: number[] = new Array<number>(24).fill(0);

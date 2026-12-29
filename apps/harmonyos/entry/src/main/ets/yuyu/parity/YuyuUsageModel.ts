@@ -167,7 +167,7 @@ export function usageBoard(input: UsageInput, hostId: string, agent: string, now
   for (const host of state.hosts) {
     const failed = host.error !== null || host.status?.unavailable === true;
     const unsupported = input.unsupported?.includes(host.id);
-    if (!host.online || unsupported || failed || state.late.includes(host.id) || host.readAt === null) {
+    if (!host.online || unsupported || failed || host.cached || state.late.includes(host.id) || host.readAt === null) {
       board.issues.push({ name: host.name, phase: !host.online ? 'offline' : unsupported ? 'unsupported' : failed ? 'failed' : 'reading',
         readAt: host.readAt });
     }
@@ -180,7 +180,7 @@ export function usageBoard(input: UsageInput, hostId: string, agent: string, now
   if (state.error !== null || board.issues.some(item => item.phase === 'failed')) board.stats = 'failed';
   if (board.online && hosts.every(host => !host.online || input.unsupported?.includes(host.id))) board.stats = 'unsupported';
   if (board.quota === 'empty' && input.missingLimits?.length) board.quota = 'unsupported';
-  if (!page || page.hostIds?.some(id => !ids.includes(id))) return board;
+  if (!page || (agent && page.provisional) || page.hostIds?.some(id => !ids.includes(id))) return board;
   board.page = page;
   for (const host of input.limitHosts) {
     if (!(page.hostIds ?? ids).includes(host.id)) continue;
