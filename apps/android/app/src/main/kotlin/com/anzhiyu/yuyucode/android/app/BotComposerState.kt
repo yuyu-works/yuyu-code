@@ -366,7 +366,8 @@ class BotComposerController(
     private val _state = MutableStateFlow(BotPreSessionState.of(draftKey?.let(host::readDraft), host.unsureWords))
     val state: StateFlow<BotPreSessionState> = _state.asStateFlow()
     private val uploadHandoffLock = Any()
-    @Volatile private var disposed = false
+    @Volatile internal var disposed = false
+        private set
     private var inFlight: Pair<UnsentMessage, BotUnsentStart>? = null
     private var uploadHandoffSessionId: String? = null
     private val completedUploads = LinkedHashMap<String, Attachment>()

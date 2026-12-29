@@ -904,6 +904,7 @@ fun ComposerTray(
         rememberVoiceInput(
             host.app, isSample = host.channel is FixtureChannel, draftHostOnline = isOnline, draftHost = host,
         ) { text, send ->
+            if (!sessionModel.isScopeActive) return@rememberVoiceInput
             val next = insertVoiceTranscript(effectiveTextFieldValue, text, sessionModel.state.value.draft)
                 ?: return@rememberVoiceInput
             applyProgrammaticDraftValue(next)

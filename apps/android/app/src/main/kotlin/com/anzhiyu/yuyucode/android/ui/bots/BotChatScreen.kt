@@ -3044,6 +3044,7 @@ fun BotChatScreen(
                     BotComposerBar(
                         host = host,
                         composerKey = botComposer to sessionModel,
+                        acceptsVoice = { sessionModel?.isScopeActive ?: !botComposer.disposed },
                         botName = bot.name,
                         isPersonalAgent = isPersonalAgent,
                         hostName = hostState.name,
@@ -4495,6 +4496,7 @@ internal fun botProjectsChipText(bot: BotView): String {
 private fun BotComposerBar(
     host: HostModel,
     composerKey: Any,
+    acceptsVoice: () -> Boolean,
     botName: String,
     isPersonalAgent: Boolean = false,
     hostName: String,
@@ -4644,6 +4646,7 @@ private fun BotComposerBar(
         rememberVoiceInput(
             host.app, isSample = host.channel is FixtureChannel, draftHostOnline = isOnline, draftHost = host,
         ) { text, send ->
+            if (!acceptsVoice()) return@rememberVoiceInput
             val next = insertVoiceTranscript(effectiveTextFieldValue, text, latestModelDraft())
                 ?: return@rememberVoiceInput
             textFieldValue = next
