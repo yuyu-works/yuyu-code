@@ -21,7 +21,12 @@ class TeamProjectRotationTest {
     private val lead by lazy { WorldPhone(world, Person("Lead"), File(folder, "lead")) }
     private val replacement by lazy { WorldPhone(world, old.person, File(folder, "replacement")) }
 
-    private fun projects(count: Int, approvedHere: Boolean = false, team: WorldTeam = this.team): List<WorldProject> {
+    private fun projects(
+        count: Int,
+        approvedHere: Boolean = false,
+        team: WorldTeam = this.team,
+        beforeRevocation: (List<WorldProject>) -> Unit = {},
+    ): List<WorldProject> {
         lead.identify(team)
         replacement.identify(team)
         team.admit(lead.gear)
@@ -29,6 +34,8 @@ class TeamProjectRotationTest {
         team.admit(old)
         val projects = List(count) { team.project("Project $it", lead.gear) }
         for (project in setOf(projects.first(), projects.last())) project.place(old.person)
+        // A project cannot publish with a revoked recipient until its key has rotated.
+        beforeRevocation(projects)
         team.revoke(old)
         team.admit(replacement.gear, by = if (approvedHere) lead.gear else team.owner)
         return projects
@@ -201,8 +208,9 @@ class TeamProjectRotationTest {
         team.admit(lead.gear)
         repeat(56) { team.records.resource(team.owner, UUID.randomUUID().toString(), "Guide $it", "Notes.") }
         val other = world.team("Support", team.owner)
-        val (first, last) = projects(2, team = other)
-        repeat(40) { last.rename("Revision $it") }
+        val (first, last) = projects(2, team = other) { projects ->
+            repeat(40) { projects.last().rename("Revision $it") }
+        }
         lead.app.refresh()
         val history = "/projects/${last.id}/chain/from/"
         assertTrue(world.asked.any { it.endsWith(history + "0") })
@@ -226,9 +234,11 @@ class TeamProjectRotationTest {
     fun anApproverAlsoDeliversBeforeReadingActivatedTexts() = runTest { activatedText(approvedHere = true) }
 
     private suspend fun activatedText(approvedHere: Boolean) {
-        val project = projects(1, approvedHere).single()
         val id = UUID.randomUUID().toString()
-        project.activate(Triple(id, false, project.records.resource(lead.gear, id, "Guide", "A copy.")))
+        val project = projects(1, approvedHere) { projects ->
+            val shared = projects.single()
+            shared.activate(Triple(id, false, shared.records.resource(lead.gear, id, "Guide", "A copy.")))
+        }.single()
         lead.app.refresh()
         val delivered = world.asked.indexOfFirst { it.endsWith("/projects/${project.id}/envelopes") }
         val opened = world.asked.indexOfFirst { "/resources/$id/versions/" in it }
