@@ -270,6 +270,15 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var remoteDesktopFeeds: [UUID: AsyncStream<ChannelMessage>.Continuation] = [:]
   /// Where the lists and threads are saved; nil once the host is removed, so nothing is saved again.
   @ObservationIgnored private(set) var deviceCache: DeviceCache?
+  @ObservationIgnored var savedUsage: UsagePageModel.Saved?
+
+  private(set) var usageRevision = 0
+
+  func forgetUsage() {
+    savedUsage = nil
+    usageRevision += 1
+  }
+
   /// Keep the pre-upgrade registrations apart from cache writes triggered by reconnecting.
   @ObservationIgnored private(set) var previousShareAgents: (savedAt: Date, agents: [AgentStatus])?
   /// Saves the threads of the sessions likely to be opened next, while the user waits for nothing.
@@ -714,6 +723,7 @@ final class HostModel: Identifiable {
   /// Stops every pending or future cache write for this host when its server is removed.
   /// Pass `deleteSharedDiskCaches: false` when another remaining server still knows this host.
   func discardCaches(deleteSharedDiskCaches: Bool = true) {
+    savedUsage = nil
     readAhead?.stop()
     readAhead = nil
     previousShareAgents = nil
@@ -726,6 +736,7 @@ final class HostModel: Identifiable {
   /// Deletes what this device saved of the host, its sessions' drafts included, and saves nothing
   /// of it from now on.
   func deleteCache() {
+    savedUsage = nil
     cache.resetSessionsRevision()
     hasLiveSessionSync = false
     readAhead?.stop()
