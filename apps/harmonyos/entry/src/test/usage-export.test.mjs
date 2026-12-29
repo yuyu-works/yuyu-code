@@ -256,11 +256,26 @@ async function acrossMidnight(t, range = { kind: 'days', days: 7 }, history = {}
   const { UsageTabView } = load('pages/UsageTabView.ets', {
     ...await import('../main/ets/yuyu/parity/YuyuUsageText.ts'), ...load('theme/UsageFilterStrings.ets'),
     ...await import('../main/ets/components/UsageStats.ts'), ...await import('../main/ets/components/UsageFormat.ts'),
+    i18n: { System: { is24HourClock: () => true } },
     loadUsageFilterSelection: () => ({ metric: 'tokens' }),
   });
   const tab = Object.assign(new UsageTabView.struct(), { strings: { language: 'en' } });
   return { feed, a, offline, monday, tab, state: () => state };
 }
+
+test('cached usage in the computer notice follows the system clock without changing log sync time', async t => {
+  const { tab } = await acrossMidnight(t);
+  const at = new Date(2026, 11, 29, 14, 30).getTime();
+  t.mock.timers.enable({ apis: ['Date'], now: at + 60000 });
+  const host = { name: 'Two', online: true, cached: true, readAt: at };
+  assert.equal(tab.hostNotice(host), 'Two · Last read 14:30');
+  host.online = false;
+  t.mock.timers.setTime(new Date(2026, 11, 30, 0, 1).getTime());
+  assert.equal(tab.hostNotice(host), 'Two · Offline · Last read Dec 29, 14:30');
+  tab.strings.language = 'zh-CN';
+  assert.equal(tab.hostNotice(host), 'Two · 已离线 · 上次读取 12-29 14:30');
+  assert.equal(tab.syncLabel({ status: { logs: [{ syncedAt: at }] } }), '⟳ 同步于 12月29日 14:30');
+});
 
 test('across midnight the dashboard, CSV and JSON add the same historical day on both computers', async t => {
   const { feed, a, offline, tab, state } = await acrossMidnight(t);
@@ -524,6 +539,7 @@ async function offlineUsage(t) {
     ...await import('../main/ets/yuyu/parity/YuyuUsageText.ts'), ...load('theme/UsageFilterStrings.ets'),
     ...usage, ...await import('../main/ets/components/UsageFormat.ts'),
     ...await import('../main/ets/components/UsageStats.ts'), loadUsageFilterSelection: () => ({}),
+    i18n: { System: { is24HourClock: () => true } },
     usageLimitsFullest: () => null, scaledFont: n => n,
     UsageFilters: props => { filters = props; return { margin() {} }; },
   });
