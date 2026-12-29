@@ -20204,12 +20204,12 @@
         }
       }
     },
-    "Check Advanced › Proxy on %@ if the network is the problem.": {
+    "Check Advanced › Network proxy on %@ if the network is the problem.": {
       "localizations": {
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "如果是网络问题，可以先看看 %@ 上的 高级 › 代理。"
+            "value": "如果是网络问题，可以先看看 %@ 上的 高级 › 网络代理。"
           }
         }
       }

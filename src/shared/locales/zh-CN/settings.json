@@ -1172,8 +1172,8 @@
     "notSignedIn": "未能登录",
     "refreshFailed": "凭证刷新失败",
     "refreshProblems": {
-      "socks-proxy-auth": "账号登录态刷新失败：Electron 不支持带用户名密码的 SOCKS 代理。请前往 设置 › 高级 › 代理 改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
-      "proxy": "通过当前代理刷新账号登录态失败，请检查 设置 › 高级 › 代理 或切回「跟随环境与系统」。",
+      "socks-proxy-auth": "账号登录态刷新失败：Electron 不支持带用户名密码的 SOCKS 代理。请前往 设置 › 高级 › 网络代理 改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
+      "proxy": "通过当前代理刷新账号登录态失败，请检查 设置 › 高级 › 网络代理 或切回「跟随环境与系统」。",
       "keychain": "系统安全存储暂时无法解密已保存的登录凭据。请解锁系统钥匙串后重试，或重新登录。"
     },
     "reasons": {
@@ -1384,7 +1384,7 @@
       "customActiveNote": "仅作用于内置浏览器会话分区，保存后即时生效；本地开发服务器与回环地址仍保持直连。",
       "directNote": "内置浏览器将始终直连网络，忽略全局代理与系统代理。",
       "followGlobalCustomNote": "当前跟随全局自定义代理（{{url}}），本地开发服务器保持直连。<a>查看全局代理</a>",
-      "followSystemNote": "当前跟随系统代理。若在<a>高级 › 代理</a>中将全局自定义代理应用到内置浏览器，此处也会同步生效。"
+      "followSystemNote": "当前跟随系统代理。若在<a>高级 › 网络代理</a>中将全局自定义代理应用到内置浏览器，此处也会同步生效。"
     },
     "openLinksIn": {
       "name": "链接打开方式",
@@ -1614,7 +1614,7 @@
   },
   "advanced": {
     "proxy": {
-      "name": "代理",
+      "name": "网络代理",
       "description": "用于智能体、npx 和更新。",
       "keywords": "代理 网络 浏览器 内置浏览器 环境变量 系统代理 proxy http https network browser system environment",
       "useEnvironment": "跟随环境与系统",
@@ -1945,7 +1945,7 @@
       "readFailed": "读取这个智能体的模式失败。"
     },
     "proxy": {
-      "name": "代理",
+      "name": "此智能体的网络代理",
       "description": "仅作用于这个智能体，包括它的安装和更新，不影响鱼鱼 Code、其他智能体和 npx。",
       "catalogDescription": "单独设置这个智能体的代理，包括它的安装和更新，不影响鱼鱼 Code、其他智能体与 npx。可设为 \"follow\"（跟随全局）、\"direct\"（不使用代理）或自定义代理 URL（如 http://proxy.example.com:8080）。",
       "keywords": "代理 网络 智能体 直连 绕过 proxy http https socks5 network direct bypass",
@@ -1963,8 +1963,8 @@
       "directNote": "这个智能体将始终直连网络，忽略全局代理与环境变量代理，在下次启动时生效。",
       "followGlobalCustomNote": "当前跟随全局自定义代理（{{url}}）。<a>查看全局代理</a>",
       "followEnvironmentNote": "当前跟随全局代理（环境变量与系统代理）。<a>查看全局代理</a>",
-      "addFollowCustomHint": "跟随「高级 › 代理」（{{url}}）。",
-      "addFollowEnvironmentHint": "跟随「高级 › 代理」（环境变量与系统代理）。",
+      "addFollowCustomHint": "跟随「高级 › 网络代理」（{{url}}）。",
+      "addFollowEnvironmentHint": "跟随「高级 › 网络代理」（环境变量与系统代理）。",
       "addDirectHint": "直连网络，忽略全局代理与环境变量代理。",
       "addCustomHint": "仅作用于这个智能体，本机回环地址始终保持直连。"
     },
@@ -2080,7 +2080,7 @@
       "progressTitleTo": "正在将 {{name}} 更新到 {{version}}…",
       "progressBody": "正在运行的会话不受影响。",
       "failedTitle": "更新失败",
-      "failedBody": "现在的版本照常可用。如果是网络问题，可以先看看 高级 › 代理，再重试。",
+      "failedBody": "现在的版本照常可用。如果是网络问题，可以先看看 高级 › 网络代理，再重试。",
       "failedBroken": "更新没有完成，{{name}} 现在无法运行。可以按页面上的办法重新安装，或重试更新。",
       "doneTitle": "{{name}} 已更新",
       "doneBody": "{{name}} 下次启动时使用新版本。"
@@ -3673,7 +3673,7 @@
       },
       "settings": {
         "name": "{{name}} 的设置",
-        "description": "智能体、Harness、用量、终端、远程访问这些属于 {{name}}，在设置左边的“电脑的设置”里选它；只有主人能改。",
+        "description": "智能体、Harness、用量、终端、远程访问这些属于 {{name}}，在设置左边的“设置对象”里选它；只有主人能改。",
         "open": "打开 {{name}} 的设置"
       },
       "editTitle": "{{name}} 的地址",
@@ -4506,8 +4506,8 @@
         "keychain": "连不上 Kettu 中继（安全存储未解锁）"
       },
       "authFailedHint": {
-        "socks-proxy-auth": "Electron 不支持带用户名密码的 SOCKS 代理，导致账号凭证无法刷新、Kettu 中继断连。请前往 设置 › 高级 › 代理 改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
-        "proxy": "无法通过当前代理刷新账号凭证，Kettu 中继已断连。请检查 设置 › 高级 › 代理；同一网络里的设备仍可直连。",
+        "socks-proxy-auth": "Electron 不支持带用户名密码的 SOCKS 代理，导致账号凭证无法刷新、Kettu 中继断连。请前往 设置 › 高级 › 网络代理 改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
+        "proxy": "无法通过当前代理刷新账号凭证，Kettu 中继已断连。请检查 设置 › 高级 › 网络代理；同一网络里的设备仍可直连。",
         "keychain": "系统安全存储暂时无法解密已保存的登录凭据，导致账号凭证无法刷新、Kettu 中继断连。请解锁系统钥匙串后重试，或在 设置 › 账号 中重新登录。"
       },
       "conflict": "另一份 Kettu 在用这个身份",

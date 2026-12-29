@@ -1595,7 +1595,7 @@
       "readInProject": "Read {{path}} in the project folder",
       "writeInProject": "Write {{path}} in the project folder",
       "denyInProject": "No access to {{path}} in the project folder",
-      "unlisted": "Part of this request can’t be listed. Ask the agent what it needs before you allow it.",
+      "unlisted": "Some permissions aren’t listed. Ask the agent what it needs before allowing this request.",
       "permissionsTitle": "More permissions",
       "elicitationTitle": "{{server}} asks to continue",
       "mcpToolTitle": "{{server}}: {{tool}}",

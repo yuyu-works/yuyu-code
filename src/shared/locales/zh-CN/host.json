@@ -1577,7 +1577,7 @@
       "readInProject": "读取项目文件夹里的 {{path}}",
       "writeInProject": "写入项目文件夹里的 {{path}}",
       "denyInProject": "不能访问项目文件夹里的 {{path}}",
-      "unlisted": "还有一部分没能列出来，先问清它要什么再允许。",
+      "unlisted": "有些权限没能列出来。先问清智能体要哪些权限，再决定是否允许。",
       "permissionsTitle": "更多权限",
       "elicitationTitle": "{{server}} 请求继续",
       "mcpToolTitle": "{{server}}：{{tool}}",

@@ -4450,7 +4450,7 @@ object YuyuStrings {
         m["Chats, memory, role and workspace as a .zip"] = "对话、记忆、角色和工作区，打包成 .zip"
         m["Check"] = "检查"
         m["Check & publish"] = "检查并发布"
-        m["Check Advanced › Proxy on %@ if the network is the problem."] = "如果是网络问题，可以先看看 %@ 上的 高级 › 代理。"
+        m["Check Advanced › Network proxy on %@ if the network is the problem."] = "如果是网络问题，可以先看看 %@ 上的 高级 › 网络代理。"
         m["Check again"] = "重新检查"
         m["Check all updates"] = "检查全部更新"
         m["Check API key for %@"] = "请检查 %@ 的 API Key"

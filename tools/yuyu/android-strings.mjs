@@ -40,6 +40,7 @@ import {
   MOBILE_ACCOUNT_TEXT,
   OLD_DEVICE_LIMIT_KEYS,
   OLD_ROUTINE_LIMIT_KEYS,
+  updateProxyHint,
 } from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
@@ -166,7 +167,7 @@ const ANDROID_MAC_PERMISSION_TEXT = [
 
 /** YuyuStrings.kt with Yuyu Code in its tables, and how many strings that changed. */
 function brandTable(source) {
-  const text = closeHanGaps(source)
+  const text = closeHanGaps(updateProxyHint(source))
   const table = readTable(text)
   let changed = text === source ? 0 : 1
   const ours = (value, branded) => {
