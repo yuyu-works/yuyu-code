@@ -5,6 +5,10 @@ import android.app.Application
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.Intent
+import android.os.Bundle
+import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.YuyuNotificationSoundScenario
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import org.junit.After
@@ -37,9 +41,7 @@ class NotificationActionIdentityTest {
         PendingWidgetApprovalCache.clear()
     }
 
-    private fun requestNotification() = manager.activeNotifications.single { it.tag == null }.notification
-
-    private fun actions() = requestNotification().actions.map { requireNotNull(it.actionIntent) }
+    private fun actions() = manager.activeNotifications.single().notification.actions.map { requireNotNull(it.actionIntent) }
 
     @Test
     fun anApprovalWaitingForUnlockStillNamesTheOriginalRequestAndOption() {
@@ -78,23 +80,58 @@ class NotificationActionIdentityTest {
         assertEquals("first", shadowOf(reply).savedIntent.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID))
     }
 
-    @Test
-    fun unresolvedQuestionsStayInTheirOwnSessionUntilTheRequestArrives() {
-        val attention = HostAttention(HostAttention.Kind.PERMISSION, "chat", "Chat", "Asks: Which color?", denyRequestId = "q")
+    private fun postPending(body: String, id: String? = null): YuyuNotificationManager.PendingQuestionNotice {
+        val attention = HostAttention(HostAttention.Kind.PERMISSION, "chat", "Chat", body, denyRequestId = id)
         val pending = YuyuNotificationManager.PendingQuestionNotice(
             attention, "Studio", "Chat", attention.body, true, null, YuyuNotificationSoundScenario.APPROVAL,
         )
         notices.showApprovalNotification(
             "host", "Studio", "chat", "Chat", attention.body, null,
-            denyRequestId = "q", pendingQuestion = pending,
+            denyRequestId = id, pendingQuestion = pending,
         )
+        return pending
+    }
+
+    @Test
+    fun numberedQuestionWithAnIdOffersChoicesAndReplyBeforeLoadingTheRequest() {
+        val pending = postPending("Asks: Which color?\n1. Red  2. Blue", "q")
+        val buttons = manager.activeNotifications.single().notification.actions
+        assertEquals(listOf("Red", "Blue"), buttons.take(2).map { it.title.toString() })
+        val intents = actions().map { shadowOf(it).savedIntent }
+        assertEquals(
+            listOf(
+                YuyuNotificationManager.ACTION_QUESTION_CHOICE,
+                YuyuNotificationManager.ACTION_QUESTION_CHOICE,
+                YuyuNotificationManager.ACTION_QUESTION_REPLY,
+            ),
+            intents.map { it.action },
+        )
+        assertTrue(intents.all { it.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID) == "q" })
+        assertTrue(requireNotNull(buttons.last().remoteInputs).single().allowFreeFormInput)
+        assertEquals(pending, notices.pendingQuestionNotice("host", "chat"))
+    }
+
+    @Test
+    fun pendingPermissionWithAnIdKeepsDenyAndOpen() {
+        postPending("Permission requested", "perm")
+        val intents = actions().map { shadowOf(it).savedIntent }
+        assertEquals(2, intents.size)
+        val (deny, open) = intents
+        assertEquals(YuyuNotificationManager.ACTION_DENY, deny.action)
+        assertEquals("perm", deny.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID))
+        assertEquals(YuyuNotificationManager.sessionIntent(app, "host", "chat").component, open.component)
+    }
+
+    @Test
+    fun unresolvedQuestionsStayInTheirOwnSessionUntilTheRequestArrives() {
+        val pending = postPending("Which color?")
         assertEquals(pending, notices.pendingQuestionNotice("host", "chat"))
         assertEquals(null, notices.pendingQuestionNotice("host", "other"))
         assertEquals(null, notices.pendingQuestionNotice("other", "chat"))
         assertEquals(YuyuNotificationManager.sessionIntent(app, "host", "chat").component, shadowOf(actions().single()).savedIntent.component)
         val spec = QuestionNotificationSpec("q", listOf(QuestionNotificationOption(0, "Red")))
         notices.showApprovalNotification(
-            "host", "Studio", "chat", "Chat", attention.body, null,
+            "host", "Studio", "chat", "Chat", pending.summary, null,
             denyRequestId = "q", questionSpec = spec, silent = true,
         )
         assertEquals(null, notices.pendingQuestionNotice("host", "chat"))
@@ -102,33 +139,47 @@ class NotificationActionIdentityTest {
     }
 
     @Test
-    fun aQuestionReceivedWhileLockedCanBeAnsweredOnlyAfterUnlock() {
+    fun aLockedPhoneCanSendBothAChoiceAndTypedReplyWhenDetailsAreEnabled() {
         val spec = QuestionNotificationSpec("q", listOf(QuestionNotificationOption(0, "Red")))
-        fun post() = notices.showQuestionNotification("host", "Studio", "chat", "Chat", "Which color?", spec)
-        post()
-        val tap = shadowOf(actions().first()).savedIntent
+        fun post(appLock: Boolean = false) = notices.showQuestionNotification(
+            "host", "Studio", "chat", "Chat", "Which color?", spec, appLockEnabled = appLock,
+        )
         val lock = shadowOf(app.getSystemService(KeyguardManager::class.java))
         val saved = NotificationActionReceiver.onQuestionAnswer
-        var sent = 0
+        val sent = mutableListOf<QuestionAnswer>()
         try {
-            NotificationActionReceiver.onQuestionAnswer = { _, _, _, _, _ -> sent++ }
+            NotificationActionReceiver.onQuestionAnswer = { _, _, _, answer, _ -> sent.add(answer) }
             lock.setIsDeviceLocked(true)
-            NotificationActionReceiver().onReceive(app, tap)
-            assertEquals(0, sent)
-            assertEquals(2, manager.activeNotifications.size)
             post()
-            val lockScreen = requireNotNull(requestNotification().publicVersion)
+            val notification = manager.activeNotifications.single().notification
+            val lockScreen = requireNotNull(notification.publicVersion)
             assertTrue(lockScreen.actions.isNullOrEmpty())
             assertEquals(
                 YuyuNotificationManager.sessionIntent(app, "host", "chat").component,
                 shadowOf(requireNotNull(lockScreen.contentIntent)).savedIntent.component,
             )
-            lock.setIsDeviceLocked(false)
+            assertTrue(notification.actions.none { it.isAuthenticationRequired })
             val (choice, reply) = actions()
-            assertEquals(YuyuNotificationManager.ACTION_QUESTION_REPLY, shadowOf(reply).savedIntent.action)
-            NotificationActionReceiver().onReceive(app, shadowOf(choice).savedIntent)
-            assertEquals(1, sent)
+            val receiver = NotificationActionReceiver()
+            receiver.onReceive(app, shadowOf(choice).savedIntent)
+            val typed = Intent(shadowOf(reply).savedIntent)
+            val inputs = requireNotNull(notification.actions.last().remoteInputs)
+            RemoteInput.addResultsToIntent(inputs, typed, Bundle().apply {
+                putCharSequence(YuyuNotificationManager.KEY_QUESTION_REPLY_TEXT, "Green")
+            })
+            receiver.onReceive(app, typed)
+            assertEquals(listOf(QuestionAnswer(0, listOf(0)), QuestionAnswer(0, emptyList(), "Green")), sent)
+
+            post(appLock = true)
+            assertEquals(
+                YuyuNotificationManager.sessionIntent(app, "host", "chat").component,
+                shadowOf(actions().single()).savedIntent.component,
+            )
+            notices.showLockScreenDetails = false
+            post()
+            assertTrue(manager.activeNotifications.single().notification.actions.isNullOrEmpty())
         } finally {
+            notices.showLockScreenDetails = true
             lock.setIsDeviceLocked(false)
             NotificationActionReceiver.onQuestionAnswer = saved
         }

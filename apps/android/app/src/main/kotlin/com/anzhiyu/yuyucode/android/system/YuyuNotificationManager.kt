@@ -68,9 +68,6 @@ internal enum class NotificationActionDisposition {
     NOTIFY_OPEN_IN_APP,
 }
 
-private fun Context.questionReplyLocked(): Boolean =
-    getSystemService(KeyguardManager::class.java)?.let { it.isDeviceLocked || it.isKeyguardLocked } == true
-
 /**
  * Receiver-side gate re-checked when the user taps an action on an already-posted notification
  * or widget: turning on App Lock (or approval verification for Allow once) blocks stale external
@@ -117,6 +114,7 @@ internal fun resolveApprovalNotificationContent(
     kept: LivePendingApproval = LivePendingApproval(allowOnce, summary),
     requestLoaded: Boolean = false,
     appLockEnabled: Boolean = false,
+    openWhilePending: Boolean = false,
 ): ApprovalNotificationContent {
     val alreadyFormatted = requestLoaded || kept.fromLoadedRequest
     val rawSummary = kept.summaryTemplate?.text ?: kept.summary?.takeIf { it.isNotBlank() } ?: summary
@@ -132,7 +130,7 @@ internal fun resolveApprovalNotificationContent(
         showsDetails = showsDetails,
         isDestructive = isDestructive,
         requireBiometricForAllow = requireBiometricForAllow,
-        opensWithoutAllow = (allowOnce != null || kept.allowOnce != null) && gatedAllowOnce == null,
+        opensWithoutAllow = (openWhilePending || allowOnce != null || kept.allowOnce != null) && gatedAllowOnce == null,
         appLockEnabled = appLockEnabled,
     )
     return ApprovalNotificationContent(
@@ -657,7 +655,9 @@ class YuyuNotificationManager(
      * - For permission approvals, buttons follow Android system order: **Deny** first, then
      *   **Allow once** (requiring unlock). Destructive or biometric-gated approvals withhold Allow
      *   once and offer **Deny** + **Open**.
-     * - For a confirmed single choice question, shows concise options and inline reply when unlocked.
+     * - For single non-multi-select questions (either via [questionSpec] or inferred from an
+     *   `Asks:` summary when no permission allow-once is present), exposes concise option names as
+     *   action buttons plus an inline `RemoteInput` text reply that works without unlocking.
      */
     fun showApprovalNotification(
         hostId: String,
@@ -691,6 +691,7 @@ class YuyuNotificationManager(
             kept = kept,
             requestLoaded = requestLoaded,
             appLockEnabled = appLockEnabled,
+            openWhilePending = pendingQuestion != null && !requestLoaded,
         )
         val resolvedDenyId = questionSpec?.requestId ?: content.actions.denyRequestId
         if (resolvedDenyId != null) {
@@ -739,7 +740,7 @@ class YuyuNotificationManager(
             .setOnlyAlertOnce(alertConfig.onlyAlertOnce)
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
 
-        val effectiveQuestion = questionSpec ?: if (pendingQuestion == null && !requestLoaded && !isDestructive && allowOnce == null) {
+        val effectiveQuestion = questionSpec ?: if (!requestLoaded && !isDestructive && allowOnce == null) {
             NotificationReplySupport.inferQuestionFromAttentionBody(resolvedDenyId, sentText)
         } else {
             null
@@ -757,9 +758,6 @@ class YuyuNotificationManager(
                 notifId = notifId,
                 contentPi = contentPi,
             )
-        } else if (pendingQuestion != null && !requestLoaded && !isDestructive) {
-            // The prompt alone cannot tell us if this is a secret or multi-select question.
-            builder.addAction(0, YuyuStrings.t("Open"), contentPi)
         } else {
             val permSpec = content.actions
             for (actionKind in permSpec.orderedActions) {
@@ -797,7 +795,7 @@ class YuyuNotificationManager(
             kind = HostAttention.Kind.PERMISSION,
             notification = builder.build(),
             requestId = resolvedDenyId,
-            pendingQuestion = if (effectiveQuestion == null) pendingQuestion else null,
+            pendingQuestion = if (questionSpec == null) pendingQuestion else null,
             preserveApplied = alertConfig.preserveApplied,
         )
     }
@@ -812,7 +810,7 @@ class YuyuNotificationManager(
 
     /**
      * Posts a question notification with concise option-name buttons and an inline `RemoteInput`
-     * text reply action so the user can answer directly from the unlocked notification shade.
+     * text reply action so the user can answer directly from the lock screen or shade without unlocking.
      */
     fun showQuestionNotification(
         hostId: String,
@@ -1768,10 +1766,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val app = (appContext as? YuyuApplication)?.appModel
         val appLockOn = app?.lock?.lockApp?.value ?: AppLockController.isAppLockEnabled(appContext)
         val confirmApprovalsOn = app?.lock?.confirmApprovals?.value ?: AppLockController.isConfirmApprovalsEnabled(appContext)
-        val question = intent.action == YuyuNotificationManager.ACTION_QUESTION_REPLY ||
-            intent.action == YuyuNotificationManager.ACTION_QUESTION_CHOICE
-        val blockedByLock = appLockOn || (question && context.questionReplyLocked())
-        when (resolveNotificationActionDisposition(intent.action, blockedByLock, confirmApprovalsOn)) {
+        when (resolveNotificationActionDisposition(intent.action, appLockOn, confirmApprovalsOn)) {
             NotificationActionDisposition.OPEN_APP -> {
                 context.startActivity(
                     InternalIntentAuth.sign(
