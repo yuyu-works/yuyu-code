@@ -87,7 +87,7 @@ import type {
   SessionImportPreview,
 } from '@shared/session-import'
 import type { ImportedLookupMatch } from './session-import/discovery-service'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { mkdir } from 'node:fs/promises'
 import { homedir } from 'node:os'
@@ -1241,6 +1241,7 @@ import {
   interSessionWireContent,
   opensWithSlash,
   steerRequeueContent,
+  returnedPrompts,
   notQueued,
   HELD_UNQUEUED_TTL_MS,
   queueAnchor,
@@ -30519,7 +30520,7 @@ export class SessionManager {
       }
       steerWire = this.withChannelBlocks(steerWire, item.channel)
       const returns = steerWithReturns(live, steerWire, item, opensWithSlash(resolved.wire))
-      const requeueContent = steerRequeueContent(resolved.shown)
+      const requeueContent = steerRequeueContent(resolved.shown, returns.wire)
       const steeredTurn = live.turn
       const outcome = await returns.during(
         live.connection.steer(
@@ -31162,7 +31163,7 @@ export class SessionManager {
         if (added) steerWire = [...steerWire, ...added.blocks]
         steerWire = this.withChannelBlocks(steerWire, item.channel)
         const returns = steerWithReturns(live, steerWire, item, opensWithSlash(resolved.wire))
-        const requeueContent = steerRequeueContent(resolved.shown)
+        const requeueContent = steerRequeueContent(resolved.shown, returns.wire)
         const wantQuickReply =
           options?.quickReply === true &&
           byUser &&
@@ -41135,29 +41136,7 @@ export class SessionManager {
     if (this.live.get(live.id) !== live || items.length === 0) return
     const unsent = commentBatches.forRequeue(items, this.deps.commentBatches)
     if (unsent.length === 0) return
-    const at = this.now()
-    let addedBlob = false
-    const queued: QueuedPrompt[] = unsent.map((entry) => {
-      if (typeof entry === 'string') {
-        return { id: randomUUID(), content: [{ type: 'text', text: entry }], at }
-      }
-      if (entry.content && entry.content.length > 0) {
-        return { id: randomUUID(), content: [...entry.content], at }
-      }
-      const content: UserContent[] = []
-      if (entry.text !== '') content.push({ type: 'text', text: entry.text })
-      for (const image of entry.images ?? []) {
-        const bytes = Buffer.from(image.data, 'base64')
-        const hash = createHash('sha256').update(bytes).digest('hex')
-        if (!live.blobs.has(hash)) {
-          live.blobs.set(hash, { hash, mime: image.mimeType, data: new Uint8Array(bytes) })
-          addedBlob = true
-        }
-        content.push({ type: 'ref', ref: { kind: 'image', mimeType: image.mimeType, blob: hash } })
-      }
-      if (content.length === 0) content.push({ type: 'text', text: '' })
-      return { id: randomUUID(), content, at }
-    })
+    const { queued, addedBlob } = returnedPrompts(unsent, live.blobs, this.now())
     if (addedBlob) this.scheduleCheckpoint(live)
     this.update(live, { queue: [...queued, ...live.thread.session.queue], queuePaused: true })
     this.persist(live)
@@ -45520,6 +45499,10 @@ export class SessionManager {
     const turn = live.turn
     let read: Promise<boolean> | null = null
     const urgent = Boolean(now || batch[0]!.now)
+    const withdrawn =
+      urgent && harnessOf(live.record.agentId) === 'claude-code'
+        ? Promise.withResolvers<void>()
+        : null
     const usesBehindCalls =
       !urgent &&
       !fromWaiting &&
@@ -45549,6 +45532,7 @@ export class SessionManager {
         live.connection.steer(live.record.acpSessionId, steerWire, {
           interSession: true,
           interSessionKind,
+          ...(withdrawn ? { onSteerWithdrawn: withdrawn.resolve } : {}),
           ...(requeueContent ? { requeueContent } : {}),
           // An agent that only waits on background work runs no call to wait for.
           ...(usesBehindCalls
@@ -45567,7 +45551,24 @@ export class SessionManager {
     }
     if (botContext) this.dirtyBotContextSessions.delete(live.id)
     if (outcome === 'injected') {
-      this.interSessionInjected(live, batch, resolved, fromWaiting, turn, urgent, read)
+      const taken = this.interSessionInjected(
+        live,
+        batch,
+        resolved,
+        fromWaiting,
+        turn,
+        urgent,
+        read,
+      )
+      if (withdrawn) {
+        // A confirmed late withdrawal belongs to the sending session, never the user's queue.
+        void withdrawn.promise.then(() => {
+          if (!this.isLiveCurrent(live.id, live) || turn.suppressReport) return
+          if (botContext) this.dirtyBotContextSessions.add(live.id)
+          this.stepMessages.putBack(live, turn, taken)
+          this.syncRunningSnapshot()
+        })
+      }
     }
     return outcome
   }
@@ -45581,7 +45582,7 @@ export class SessionManager {
     turn: Turn,
     urgent: boolean,
     read: Promise<boolean> | null,
-  ): void {
+  ): HeldItem[] {
     const batchIds = new Set(batch.map((item) => item.id))
     live.pendingInterSession = live.pendingInterSession.filter((item) => !batchIds.has(item.id))
     this.syncPendingInterSessionView(live)
@@ -45657,6 +45658,7 @@ export class SessionManager {
     }
     this.persist(live)
     this.touch(live.id)
+    return taken
   }
 
   /**

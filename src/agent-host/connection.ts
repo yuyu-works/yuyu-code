@@ -786,6 +786,8 @@ export interface PromptOptions {
    * without collapsing attachments to plain text.
    */
   requeueContent?: readonly UserContent[]
+  /** The original sender takes back a confirmed unread steer that cannot be retried in its turn. */
+  onSteerWithdrawn?(): void
   /** Identifies a returned steer whose comments may already be back in drafts. */
   commentBatchId?: string
   /**

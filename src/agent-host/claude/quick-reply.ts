@@ -163,7 +163,8 @@ export function dispatchSteer(
       session,
       uuid,
       () => send('now'),
-      () => requeue?.(toRequeuedMessage({ prompt, requeueContent: options?.requeueContent })),
+      options?.onSteerWithdrawn ??
+        (() => requeue?.(toRequeuedMessage({ prompt, requeueContent: options?.requeueContent }))),
     )
   }
   session.turn!.pendingSteers.add(

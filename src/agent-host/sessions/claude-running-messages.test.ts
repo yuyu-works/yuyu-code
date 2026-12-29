@@ -39,7 +39,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-async function setup(graceMs = 5_000) {
+async function setup(graceMs = 5_000, skill?: string) {
   const command = path.join(dir, 'claude-sdk.mjs')
   const sdk = new FakeClaudeSdk()
   // This CLI fixture models interruption, without task_started or backgroundTasks support.
@@ -105,6 +105,7 @@ async function setup(graceMs = 5_000) {
       threads: null,
       reportsDir: path.join(dir, 'reports'),
       diagnostics: new Diagnostics(),
+      toolSkills: () => (skill ? [{ name: skill, description: 'Review a build', dir }] : null),
       git: () => null,
       events: new Proxy({}, { get: () => () => {} }) as SessionEvents,
       settings: () =>
@@ -445,6 +446,81 @@ describe('messages that reach a running Claude Code turn', () => {
         'agent: Read it',
         'end: end_turn',
       ])
+    },
+  )
+
+  it.each(['composer', 'other session'])(
+    'keeps a withdrawn steer on its original channel after a normal finish (%s)',
+    async (sender) => {
+      const { sessions, claude, sdk, id, ask, send, status, thread, pending } = await setup(
+        5_000,
+        'review-build',
+      )
+      sdk.onBackgroundTasks = () => false
+      const receipt = Promise.withResolvers<boolean>()
+      const cancel = sdk.onCancelMessage
+      let withdrawn = false
+      sdk.onCancelMessage = async (query, uuid) => {
+        // Remove it from the SDK's queue now, but hold the reply until after the turn.
+        withdrawn = await cancel(query, uuid)
+        return receipt.promise
+      }
+      claude.anonymous = true
+      await ask('Build it')
+      claude.call('build')
+      const query = claude.query
+      query.emit({
+        type: 'system',
+        subtype: 'task_started',
+        task_id: 'build-task',
+        task_type: 'local_bash',
+        tool_use_id: 'build',
+        is_backgrounded: false,
+        session_id: query.sessionId,
+      })
+      await vi.waitFor(async () => expect(await thread()).toContain('call: pending'))
+      const text = 'Please /review-build'
+      if (sender === 'composer') {
+        const queued = await sessions.queue(id, [{ type: 'text', text }])
+        await sessions.sendNow(id, queued.itemId!)
+      } else {
+        expect(await send('From B', true)).toEqual({ delivered: 'steered' })
+      }
+      await vi.waitFor(() => expect(query.inputs).toHaveLength(2))
+      const steer = query.inputs[1]!
+      expect(steer.priority).toBe('next')
+      if (sender === 'composer') {
+        expect(JSON.stringify(steer.message.content)).toContain('read_skill')
+      }
+      query.emit({ type: 'command_lifecycle', command_uuid: steer.uuid, state: 'queued' })
+      await vi.waitFor(() => expect(withdrawn).toBe(true))
+      claude.finish('build', 'built')
+      claude.say('Original reply')
+      await vi.waitFor(async () => expect(await status()).toBe('ready'))
+      receipt.resolve(true)
+
+      if (sender === 'composer') {
+        await vi.waitFor(async () => {
+          expect((await sessions.open(id)).session.queuePaused).toBe(true)
+        })
+        const { queue } = (await sessions.open(id)).session
+        expect(queue.map((item) => item.content)).toEqual([[{ type: 'text', text }]])
+        expect(claude.read).toEqual(['Build it', 'build: built'])
+      } else {
+        await vi.waitFor(() => expect(claude.read).toContain('From B'))
+        claude.say('Read it')
+        await vi.waitFor(async () => expect(await status()).toBe('ready'))
+        const { entries, session } = await sessions.open(id)
+        expect(session.queue).toEqual([])
+        expect(entries.filter((entry) => entry.kind === 'user').at(-1)).toMatchObject({
+          content: [{ type: 'text', text: 'From B' }],
+          from: FROM_B,
+        })
+        expect(claude.read).toEqual(['Build it', 'build: built', 'From B'])
+      }
+      expect(pending()).toEqual([])
+      expect(await thread()).toContain('agent: Original reply')
+      expect(query.calls.some((call) => call.method === 'interrupt')).toBe(false)
     },
   )
 
