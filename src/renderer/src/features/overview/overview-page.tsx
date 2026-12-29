@@ -180,6 +180,7 @@ import {
   matchesOverviewHostFilter,
   useOverviewTaskRows,
   useOverviewUiStore,
+  useReviewWidth,
   usePanoramaLiveJobs,
   useTaskViews,
   type ContextDrawerTab,
@@ -202,7 +203,6 @@ const glideQueue = pageGlide('.k-ov-q-row', '[data-selected], [data-checked]')
 const ANSWERED_HOLD_MS = 1200
 const MESSAGE_SENT_MS = 1100
 const ACTION_WINDOW_MS = OVERVIEW_ACTION_WINDOW_MS
-const NARROW_WIDTH_PX = 760
 const ALL_HOSTS_MENU = '\nall'
 
 type ReviewCategory = Exclude<ReviewFilterKind, 'all'>
@@ -358,12 +358,12 @@ export default function OverviewPage() {
   const [answeredHold, setAnsweredHold] = useState<AnsweredHold | null>(null)
   const [messageSentHold, setMessageSentHold] = useState<MessageSentHold | null>(null)
   const [undoing, setUndoing] = useState(false)
-  const [narrow, setNarrow] = useState(false)
   const [narrowView, setNarrowView] = useState<'list' | 'detail'>('list')
+  const { rootRef, narrow } = useReviewWidth(setNarrowView)
+  const pendingMessage = useOverviewUiStore((s) => s.pendingMessage)
   const [enlargedDecisionIme] = useState(createImeCompositionGuard)
 
   const batchReviewPauseUntilRef = useRef(0)
-  const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   // A ref rather than an effect: the list mounts only once the items load and the tab shows.
   const attachList = useCallback((list: HTMLDivElement) => {
@@ -407,23 +407,6 @@ export default function OverviewPage() {
     useOverviewUiStore.getState().resetSessionView()
     setNarrowView('list')
   }, [resetSeq])
-
-  // Track narrow workbench width for compact phone/split layout.
-  useLayoutEffect(() => {
-    const el = rootRef.current
-    if (!el) return
-    const measure = () => {
-      const isNarrow = el.offsetWidth < NARROW_WIDTH_PX
-      setNarrow((prev) => {
-        if (prev !== isNarrow) setNarrowView('list')
-        return isNarrow
-      })
-    }
-    measure()
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
 
   const clearBlockingHold = useCallback(() => {
     holdEpochRef.current += 1
@@ -1128,6 +1111,16 @@ export default function OverviewPage() {
     },
     [clearBlockingHold, clearMessageSentHold, setPicked, narrow, narrowView],
   )
+
+  useLayoutEffect(() => {
+    if (pendingMessage === null || narrow === null || loading) return
+    if (useOverviewUiStore.getState().pendingMessage !== pendingMessage) return
+    useOverviewUiStore.setState({ pendingMessage: null })
+    const target = flatVisibleQueue.find((row) => row.key === pendingMessage.key)
+    if (tab === 'review' && target?.kind === 'message' && target.hostId === pendingMessage.hostId) {
+      selectRow(target.key)
+    }
+  }, [pendingMessage, narrow, loading, flatVisibleQueue, tab, selectRow])
 
   const scrollRowIntoView = useCallback((key: string) => {
     const container = listRef.current
@@ -2282,7 +2275,7 @@ export default function OverviewPage() {
   )
 
   const showList = !narrow || narrowView === 'list'
-  const showDetail = !narrow || narrowView === 'detail'
+  const showDetail = narrow === false || narrowView === 'detail'
   const canToggleContext =
     tab === 'review' && !picking && Boolean(selectedReview) && !answeredHold && !messageSentHold
   const canArchiveReports = tab === 'review' && archivableReportsCount > 0

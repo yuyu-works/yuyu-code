@@ -1,7 +1,7 @@
 // Overview workbench hooks and UI store: active rows, blocking-only sidebar badge counts,
 // workflow task view prefetching, and ephemeral Overview v2 workbench UI state.
 
-import { useEffect, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { create } from 'zustand'
 import type { SessionSummary } from '@shared/agent-host'
@@ -415,6 +415,7 @@ interface OverviewUiStore {
   /** `null` = all computers, `THIS_COMPUTER` = local computer, or remote host id. */
   hostFilter: string | null
   pickedOpen: string | null
+  pendingMessage: { key: string; hostId: string | null } | null
   pickedDone: string | null
   enlargedKey: string | null
   queueFilter: ReviewFilterKind
@@ -448,6 +449,7 @@ export const useOverviewUiStore = create<OverviewUiStore>()((set) => ({
   tabLocked: false,
   hostFilter: null,
   pickedOpen: null,
+  pendingMessage: null,
   pickedDone: null,
   enlargedKey: null,
   queueFilter: 'all',
@@ -497,11 +499,35 @@ export const useOverviewUiStore = create<OverviewUiStore>()((set) => ({
   resetSessionView: () =>
     set({
       tabLocked: false,
+      pendingMessage: null,
       enlargedKey: null,
       drawerOpen: false,
       queueFilter: 'all',
     }),
 }))
+
+/** A notification can arrive before the workbench has measured its split pane. */
+export function useReviewWidth(setNarrowView: (view: 'list' | 'detail') => void) {
+  const rootRef = useRef<HTMLDivElement>(null)
+  const [narrow, setNarrow] = useState<boolean | null>(null)
+  useLayoutEffect(() => {
+    const el = rootRef.current
+    if (el === null) return
+    let previous: boolean | null = null
+    const measure = () => {
+      const next = el.offsetWidth < 760
+      if (previous === next) return
+      previous = next
+      setNarrow(next)
+      setNarrowView('list')
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [setNarrowView])
+  return { rootRef, narrow }
+}
 
 /** Opens Overview with a specific blocking request selected (and optionally enlarged for comparison). */
 export function openOverviewDecision(sessionId: string, entryId: string, enlarge = false): void {
@@ -511,6 +537,7 @@ export function openOverviewDecision(sessionId: string, entryId: string, enlarge
     tabLocked: true,
     queueFilter: 'all',
     pickedOpen: key,
+    pendingMessage: null,
     enlargedKey: enlarge ? key : null,
   })
   openOverview()
