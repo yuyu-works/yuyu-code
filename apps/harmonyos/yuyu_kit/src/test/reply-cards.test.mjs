@@ -71,6 +71,17 @@ test('parseMarkdown treats a ui block inside an outer code fence as code', () =>
   assert.ok(blocks[0].code?.includes('```ui chart'));
 });
 
+test('code cards keep union types before a trailing annotation table', () => {
+  const source = "type Result =\n| 'ok'\n| 'fail'\nconst value: Result = 'ok'";
+  for (const notes of ['', '\n| Mark | Note |\n|---|---|\n| 1 | Example |']) {
+    const text = ['```ui code', 'lang: ts', '', source + notes, '```'].join('\n');
+    const blocks = parseMarkdown(text);
+    assert.equal(blocks[0].code, source);
+    assert.ok(ReplyCard.plain(text).includes(source));
+    if (notes) assert.equal(blocks[1].kind, 'list');
+  }
+});
+
 test('parseMarkdown renders chart, code, draft, app, task-list, single-col, and unknown cards without ui source', () => {
   // Chart with settings and note
   const chartBlocks = parseMarkdown([

@@ -482,7 +482,8 @@ export class ReplyCard {
       let notesStart = -1;
       if (type === 'code') {
         for (let i = at; i < lines.length; i++) {
-          if (lines[i].startsWith('|')) {
+          // A leading pipe can also be source code, for example a TypeScript union.
+          if (lines[i].startsWith('|') && i + 1 < lines.length && RULE_ROW_RE.test(lines[i + 1])) {
             notesStart = i;
             break;
           }
