@@ -4,6 +4,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   buildSshRevokeLeaseParams,
+  MAX_SSH_BATCH_CONCURRENCY,
   type ManagedSshServer,
   type SshAccessLease,
   type SshAuditRecord,
@@ -1800,6 +1801,47 @@ describe('SshTools server names', () => {
     expect((await run()).isError).toBeUndefined()
     expect(h.execSpy.mock.calls.map(([call]) => call.server.id)).toEqual([NAMED.id])
     h.tools.disconnectAll()
+  })
+
+  it('bounds list trust checks and keeps late, failed and stalled aliases unverified', async () => {
+    vi.useFakeTimers()
+    const aliases = ['ok', 'stalled', 'late', 'error', 'a', 'b', 'c', 'd', 'e']
+    const servers = aliases.map((alias) => ({
+      ...STANDARD_SERVER,
+      id: alias,
+      alias,
+      signIn: 'ssh_config' as const,
+    }))
+    const { tools } = createHarness({ deps: { vault: () => ({ ...VAULT, servers }) } })
+    let active = 0
+    let peak = 0
+    vi.spyOn(tools.pool, 'isServerHostTrusted').mockImplementation(async ({ alias }) => {
+      peak = Math.max(peak, ++active)
+      try {
+        if (alias === 'error') throw new Error('offline mount')
+        if (alias === 'stalled') await new Promise(() => {})
+        await new Promise((resolve) => setTimeout(resolve, alias === 'late' ? 5000 : 10))
+        return true
+      } finally {
+        active--
+      }
+    })
+    try {
+      const listing = tools.call(SSH_LIST_SERVERS, {}, caller).catch(() => null)
+      await vi.advanceTimersByTimeAsync(2000)
+      const result = await Promise.race([listing, Promise.resolve(null)])
+      const expected = aliases.map((alias) => ({
+        alias,
+        fingerprintVerified: !['stalled', 'late', 'error'].includes(alias),
+      }))
+      expect(result?.structuredContent).toMatchObject({ servers: expected })
+      expect(peak).toBeLessThanOrEqual(MAX_SSH_BATCH_CONCURRENCY)
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(result?.structuredContent).toMatchObject({ servers: expected })
+    } finally {
+      tools.disconnectAll()
+      vi.useRealTimers()
+    }
   })
 
   it('unifies ssh_list_servers fingerprintVerified with ssh_exec trust for non-22 ssh_config servers (#12919)', async () => {
