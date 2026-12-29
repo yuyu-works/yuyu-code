@@ -601,9 +601,66 @@ describe('clean-worktree resource validation', () => {
       const host = new TeamIsolationExecutor({ isolationRoot: root, platform: 'linux', trash })
       expect(await host.cleanupWorktree(runId, true, preview.contentDigest)).toEqual({
         removed: false,
+        reason: 'trash_failed',
       })
       expect(await host.worktreeFolder(runId)).toBe(workspace)
     }
+  })
+
+  it('counts an ignored directory once alongside individually ignored files', async () => {
+    const { workspace, inspect } = await preservedWorktree()
+    await writeFile(path.join(workspace, '.gitignore'), '.env\nnode_modules/\n*.local\n')
+    await gitRun(['add', '.gitignore'], workspace)
+    await gitRun(['commit', '-m', 'ignore local files'], workspace)
+    await mkdir(path.join(workspace, 'node_modules', 'app'), { recursive: true })
+    await writeFile(path.join(workspace, 'node_modules', 'app', 'a.js'), 'a')
+    await writeFile(path.join(workspace, 'node_modules', 'b.js'), 'b')
+    await writeFile(path.join(workspace, '.env'), 'local')
+    await writeFile(path.join(workspace, 'lib', 'first.local'), 'one')
+    await writeFile(path.join(workspace, 'lib', 'second.local'), 'two')
+    expect(await inspect()).toMatchObject({ dirtyFiles: [], ignoredFiles: 4 })
+  })
+
+  it('counts only additional unpushed commits on other local branches and binds their tips', async () => {
+    const { host, runId, workspace, inspect } = await preservedWorktree()
+    const { branch } = await inspect()
+    const commit = async (message: string) => {
+      await gitRun(['commit', '--allow-empty', '-m', message], workspace)
+      return gitRun(['rev-parse', 'HEAD'], workspace)
+    }
+    await gitRun(['checkout', '-b', 'side'], workspace)
+    const one = await commit('one')
+    await gitRun(['branch', 'also-side'], workspace)
+    await gitRun(['checkout', branch], workspace)
+    const before = await inspect()
+    expect(before).toMatchObject({ dirtyFiles: [], aheadCommits: 0, otherCommits: 1 })
+    await gitRun(['checkout', 'side'], workspace)
+    await gitRun(['reset', '--soft', 'HEAD^'], workspace)
+    const two = await commit('replacement')
+    await gitRun(['branch', '-f', 'also-side', two], workspace)
+    await gitRun(['checkout', branch], workspace)
+    expect(two).not.toBe(one)
+    expect(await inspect()).toMatchObject({ aheadCommits: 0, otherCommits: 1 })
+    expect(await host.cleanupWorktree(runId, true, before.contentDigest)).toEqual({
+      removed: false,
+    })
+    await gitRun(['update-ref', 'refs/remotes/origin/side', two], workspace)
+    expect(await inspect()).toMatchObject({ otherCommits: 0 })
+  })
+
+  it('binds the whole stash list, including older entries beneath the same tip', async () => {
+    const { host, runId, workspace, inspect } = await preservedWorktree()
+    for (const name of ['one', 'two', 'three']) {
+      await appendFile(path.join(workspace, 'lib', 'app.sh'), name)
+      await gitRun(['stash', 'push', '-m', name], workspace)
+    }
+    const before = await inspect()
+    expect(before).toMatchObject({ dirtyFiles: [], aheadCommits: 0, stashCount: 3 })
+    await gitRun(['stash', 'drop', 'stash@{1}'], workspace)
+    expect(await inspect()).toMatchObject({ stashCount: 2 })
+    expect(await host.cleanupWorktree(runId, true, before.contentDigest)).toEqual({
+      removed: false,
+    })
   })
 
   it('keeps ignored files added or rewritten after the departure preview', async () => {
@@ -690,6 +747,42 @@ describe('clean-worktree resource validation', () => {
     await removeIsolatedDirectory(workspacePath)
     const after = await inspectIsolatedWorktree(params)
     expect(after).toMatchObject({ exists: false, headCommit: null })
+  })
+
+  it('distinguishes missing runs and interrupted preparation from missing storage', async () => {
+    const isolationRoot = await tempFolder('team-wt-missing-')
+    const host = new TeamIsolationExecutor({ isolationRoot, platform: 'linux' })
+    const runId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
+    const runs = path.join(isolationRoot, 'runs')
+    const run = path.join(runs, runId)
+    await expect(host.inspectWorktree(runId)).rejects.toThrow()
+    await mkdir(runs)
+    expect(await host.inspectWorktree(runId)).toMatchObject({ runId, exists: false })
+    await mkdir(run)
+    expect(await host.inspectWorktree(runId)).toMatchObject({ runId, exists: false })
+    // Losing only the metadata says nothing about the user's files.
+    await mkdir(path.join(run, 'workspace'))
+    await expect(host.inspectWorktree(runId)).rejects.toThrow()
+    await rename(runs, runs + '.away')
+    await expect(host.inspectWorktree(runId)).rejects.toThrow()
+  })
+
+  it('does not treat an inaccessible parent or a replaced workspace as missing', async () => {
+    const root = await tempFolder('team-wt-unreadable-')
+    const parent = path.join(root, 'run')
+    const workspacePath = path.join(parent, 'workspace')
+    const input = { workspacePath, runId: 'run', branch: 'topic', baseCommit: 'base' }
+    await expect(inspectIsolatedWorktree(input)).rejects.toThrow()
+    await writeFile(parent, 'not a directory')
+    await expect(inspectIsolatedWorktree(input)).rejects.toThrow()
+    await rm(parent)
+    await mkdir(parent)
+    expect(await inspectIsolatedWorktree(input)).toMatchObject({ exists: false })
+    await writeFile(workspacePath, 'not a directory')
+    await expect(inspectIsolatedWorktree(input)).rejects.toThrow()
+    await rm(workspacePath)
+    await symlink('missing', workspacePath)
+    await expect(inspectIsolatedWorktree(input)).rejects.toThrow()
   })
 
   it('makes all of a worktree read-only, which can still be inspected and deleted', async () => {

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type {
   LeaveMembershipResult,
   MembershipScope,
@@ -14,8 +14,9 @@ import {
 } from '@renderer/components/ui/alert-dialog'
 import { toast } from '@renderer/components/ui/toast'
 import { openNewSession, openTeamMembers } from '@renderer/stores/view'
+import { manageCopies } from './tasks/left'
 import { RemoveQuestion } from './tasks/remove-question'
-import { formatTeamError, useTeamWorkspaceText } from './team-i18n'
+import { formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
 import { Button } from './team-parts'
 
 type Answer = LeaveMembershipResult
@@ -44,10 +45,16 @@ export function LeaveMembership({
   disabled: boolean
 }) {
   const { t } = useTeamWorkspaceText()
+  const { t: tt } = useTeamText()
   const [checking, setChecking] = useState(false)
   const [asked, setAsked] = useState<{ scope: MembershipScope; answer: Answer } | null>(null)
   const { teamId, instanceId, myAccountId, restoreReplayMode } = detail.summary
   const projectId = project?.projectId ?? null
+  const sameScope =
+    asked?.scope.instanceId === instanceId &&
+    asked.scope.teamId === teamId &&
+    asked.scope.myAccountId === myAccountId &&
+    asked.scope.projectId === projectId
   const name = project ? (project.name ?? project.code) : detail.summary.name
   const action = t(project ? 'teamWorkspace.leave.project' : 'teamWorkspace.leave.team')
   const close = () => setAsked(null)
@@ -62,15 +69,20 @@ export function LeaveMembership({
     setChecking(false)
   }
 
-  const confirm = async (): Promise<boolean> => {
-    if (!asked?.answer.ok) return false
-    const answer = await askToLeave(
-      asked.scope,
-      asked.answer.data.map(({ id }) => id),
-    )
+  const target = useMemo(() => {
+    if (!asked?.answer.ok) return null
+    return {
+      of: 'membership' as const,
+      ...asked.scope,
+      confirmedEmptyProjects: asked.answer.data.map(({ id }) => id),
+    }
+  }, [asked])
+
+  const onAnswer = (answer: Answer) => {
+    if (!asked) return
     if (!answer.ok) {
       setAsked({ scope: asked.scope, answer })
-      return false
+      return
     }
     close()
     if (answer.cleanupPending) {
@@ -78,7 +90,13 @@ export function LeaveMembership({
     }
     if (project) openTeamMembers(teamId)
     else openNewSession(null, null)
-    return true
+  }
+
+  const confirm = async () => {
+    if (!asked || !target || checking) return
+    setChecking(true)
+    onAnswer(await askToLeave(asked.scope, target.confirmedEmptyProjects))
+    setChecking(false)
   }
 
   const reason = (failure: Extract<Answer, { ok: false }>) => {
@@ -111,7 +129,7 @@ export function LeaveMembership({
       >
         {action}
       </Button>
-      {asked && (
+      {asked && sameScope && (
         <AlertDialog open onOpenChange={(open) => !open && close()}>
           <AlertDialogContent size="form" className="yy-team-remove-box wrap-anywhere">
             <AlertDialogHeader>
@@ -138,14 +156,35 @@ export function LeaveMembership({
                     </ul>
                   </div>
                 )}
-                <RemoveQuestion
-                  of="membership"
-                  scope={asked.scope}
-                  teams={[teamId]}
-                  action={action}
-                  onCancel={close}
-                  onRemove={confirm}
-                />
+                {manageCopies && target ? (
+                  <RemoveQuestion
+                    target={target}
+                    action={action}
+                    onCancel={close}
+                    onAnswer={onAnswer}
+                  />
+                ) : (
+                  <div className="yy-team-buttons">
+                    <Button
+                      autoFocus
+                      size="md"
+                      variant="secondary"
+                      disabled={checking}
+                      onClick={close}
+                    >
+                      {tt('teamInstances.common.cancel')}
+                    </Button>
+                    <Button
+                      size="md"
+                      variant="destructive"
+                      disabled={checking}
+                      loading={checking}
+                      onClick={() => void confirm()}
+                    >
+                      {action}
+                    </Button>
+                  </div>
+                )}
               </>
             ) : (
               <>

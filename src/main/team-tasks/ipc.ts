@@ -6,6 +6,7 @@ import {
   TEAM_TASK_PRIORITIES,
   TEAM_TASK_REASON_CODES,
   TEAM_TASK_STATUSES,
+  type TeamRemovalTarget,
   type TeamTaskCommandInput,
   type TeamTaskContent,
   type TeamTaskDeliveredCommit,
@@ -20,6 +21,7 @@ import {
 import { TASK_PERMISSIONS } from '@shared/teams/task-payloads'
 import type { TeamToolConfirmationDecision } from '@shared/team-isolation'
 import { fail } from './failures'
+import type { TeamRemovals } from './removals'
 import type { TeamTaskRunner } from './runner'
 import type { TeamTasks } from './service'
 
@@ -121,6 +123,24 @@ const draft = record<TeamTaskDeliveryDraft>({
 })
 const run = { runId: newId }
 
+const account = { instanceId: text(128, 1), myAccountId: id }
+const membership = { ...account, teamId: id, projectId: nullable(id) }
+const removal: Read<TeamRemovalTarget> = (value, at) => {
+  const { of } = record({ of: oneOf(['membership', 'team', 'server'] as const) })(value, at)
+  if (of === 'server') {
+    const server = record({ ...account, myAccountId: nullable(id) })(value, at)
+    return { of, ...server }
+  }
+  if (of === 'team') return { of, ...record({ ...account, teamId: id })(value, at) }
+  const leave = record({
+    ...membership,
+    confirmedEmptyProjects: listOf(id, Number.MAX_SAFE_INTEGER),
+  })(value, at)
+  const ids = leave.confirmedEmptyProjects
+  if (ids.length !== new Set(ids).size) throw new InvalidInput(`${at}.confirmedEmptyProjects`)
+  return { of, ...leave }
+}
+
 type Input<M extends TeamTaskMethod> = Parameters<TeamTasksApi[M]>[0]
 /** Null for a method without an input. */
 export const TEAM_TASK_INPUTS: {
@@ -171,12 +191,11 @@ export const TEAM_TASK_INPUTS: {
   }),
   startRun: record({ ...command, previewId: newId }),
   runs: null,
-  runsForLeave: record({
-    teamId: id,
-    projectId: nullable(id),
-    myAccountId: id,
-    instanceId: text(128, 1),
-  }),
+  runsForLeave: record(membership),
+  previewRemoval: removal,
+  finishRemoval: record({ previewId: newId, deletes: flag, acceptsLoss: flag }),
+  removalResults: null,
+  ackRemoval: record({ previewId: newId }),
   answerConfirmation: record({
     ...{ ...run, confirmationId: text(128, 1) },
     decision: oneOf<TeamToolConfirmationDecision>(['allow_once', 'reject_once']),
@@ -189,7 +208,11 @@ export const TEAM_TASK_INPUTS: {
 
 /** The two halves of team tasks as the one API that a window has. */
 export type TeamTaskCalls = Pick<TeamTasksApi, TeamTaskMethod>
-export function teamTaskCalls(tasks: TeamTasks, runner: TeamTaskRunner): TeamTaskCalls {
+export function teamTaskCalls(
+  tasks: TeamTasks,
+  runner: TeamTaskRunner,
+  removals: TeamRemovals,
+): TeamTaskCalls {
   return {
     list: (input) => tasks.list(input),
     get: (input) => tasks.get(input),
@@ -209,9 +232,13 @@ export function teamTaskCalls(tasks: TeamTasks, runner: TeamTaskRunner): TeamTas
     review: (input) => tasks.review(input),
     recheck: (input) => tasks.recheck(input),
     previewRun: (input) => runner.preview(input),
-    startRun: (input) => runner.start(input),
+    startRun: (input) => removals.start(input.teamId, () => runner.start(input)),
     runs: () => runner.runs(),
     runsForLeave: (input) => runner.runs(input),
+    previewRemoval: (input) => removals.previewRemoval(input),
+    finishRemoval: (input) => removals.finishRemoval(input),
+    removalResults: () => removals.removalResults(),
+    ackRemoval: (input) => removals.ackRemoval(input),
     answerConfirmation: (input) => runner.answerConfirmation(input),
     stop: (input) => runner.stop(input),
     inspectWorktree: (input) => runner.inspectWorktree(input),
