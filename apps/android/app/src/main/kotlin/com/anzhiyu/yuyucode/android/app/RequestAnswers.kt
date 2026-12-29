@@ -366,13 +366,20 @@ class RequestAnswerer(
         grantsFullAccess = grantsSessionAccess(optionId),
         call = { host ->
             if ((allows || grantsSessionAccess(optionId)) && request == null) {
-                val entries = try {
-                    host.requests(sessionId).entries
+                val open = try {
+                    host.requests(sessionId)
                 } catch (e: HostRpcException) {
                     if (e.code != "unknown_method" && e.code != "method_not_found") throw e
-                    host.snapshot(sessionId).entries
+                    null
                 }
+                val entries = open?.entries ?: host.snapshot(sessionId).entries
                 val waiting = waitingRequests(entries.map { ThreadEntry.fromJson(it) })
+                // A snapshot can be paged, and an unreadable entry can still be this request.
+                if (open != null && waiting.size == entries.size &&
+                    waiting.none { it.answerKey.isBlank() || it.answerKey == requestId }
+                ) {
+                    throw HostRpcException("not_found", "Request is no longer waiting.")
+                }
                 val live = loadedPermissions(waiting).firstOrNull { it.permission.requestId == requestId }
                 check(
                     live != null && live.tool.commandInput == null && live.permission.commandPreview == null &&
