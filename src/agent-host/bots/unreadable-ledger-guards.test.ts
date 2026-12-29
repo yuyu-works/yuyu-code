@@ -705,8 +705,6 @@ describe('unreadable Bot ledger guards', () => {
     'checks the older host with %s existing records before moving %i more',
     async (existing, incoming, allowed) => {
       const seed = new BotStorage(dir, log)
-      // Startup creates these folders asynchronously. Keep the workspace stable during the move.
-      await seed.ensureWorkspace(bot.id)
       const jobs = Array.from({ length: incoming }, (_, i) => job('work-' + i))
       await seed.saveRequests(jobs)
       await seed.close()
@@ -768,8 +766,6 @@ describe('unreadable Bot ledger guards', () => {
     beforeEach(async () => {
       const at = clock - 2 * 24 * 60 * 60_000
       const seed = new BotStorage(dir, log)
-      // A move can start before the first temporary folder sweep has created the standard folders.
-      await seed.ensureWorkspace(bot.id)
       await seed.saveRequests([
         job('done-job', { sessionId: 's-done' }),
         job('left-worktree', {

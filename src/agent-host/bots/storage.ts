@@ -2181,7 +2181,14 @@ export class BotStorage {
     options?: TempSweepOptions,
   ): Promise<TempSweep> {
     const nothing: TempSweep = { removed: [], kept: [] }
-    const rootReal = await realpath(await this.ensureWorkspace(botId))
+    // A move may have packed or set aside this workspace. Sweeping must not recreate it.
+    let rootReal: string
+    try {
+      rootReal = await realpath(this.workspaceDir(botId))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return nothing
+      throw error
+    }
     const tempPath = path.join(rootReal, BOT_SPACE_FOLDERS.temp)
     const tempInfo = await lstat(tempPath).catch(() => null)
     // A temporary folder that is itself a link is left alone.
