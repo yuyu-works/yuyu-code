@@ -1,6 +1,7 @@
 // What Kettu adds MCP servers from: the agents' own files, or a URL, command or configuration the
 // user pastes. Each server shows what it runs before it is added.
 
+import { isAppMcpName } from '@shared/yuyu/mcp-names' // yuyu: app names
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Alert02Icon, File01Icon, Key01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -60,7 +61,7 @@ export function McpFileErrors({ errors }: { errors: McpDiscovery['errors'] }) {
   )
 }
 
-type NameProblem = 'format' | 'taken'
+type NameProblem = 'format' | 'taken' | 'reserved'
 
 interface ChoiceRow extends McpImportChoice {
   checked: boolean
@@ -159,12 +160,14 @@ function ReviewRow({
           value={choice.name}
           onChange={(event) => change({ name: event.target.value })}
           error={
-            nameProblem === 'format'
-              ? t('mcp.nameRule')
-              : nameProblem === 'taken' ||
-                  (row.nameConflict && !add && !choice.copy && !choice.name)
-                ? t('mcp.renameConflict')
-                : undefined
+            nameProblem === 'reserved' || (!choice.name && isAppMcpName(row.name))
+              ? t('dialogs.add.nameReserved')
+              : nameProblem === 'format'
+                ? t('mcp.nameRule')
+                : nameProblem === 'taken' ||
+                    (row.nameConflict && !add && !choice.copy && !choice.name)
+                  ? t('mcp.renameConflict')
+                  : undefined
           }
         />
       )}
@@ -207,7 +210,9 @@ function ReviewChoices({
   const nameProblems = new Map<ChoiceRow, NameProblem>()
   for (const pick of selected) {
     if (!MARKET_NAME.test(pick.name)) nameProblems.set(pick, 'format')
-    else if (pick.name === 'kettu' || names.has(pick.name)) nameProblems.set(pick, 'taken')
+    else if (isAppMcpName(pick.name))
+      nameProblems.set(pick, 'reserved') // yuyu: app names
+    else if (names.has(pick.name)) nameProblems.set(pick, 'taken')
     names.add(pick.name)
   }
   const valid = selected.length > 0 && nameProblems.size === 0

@@ -5,16 +5,22 @@
 // so sub-agent models never flash raw model IDs.
 
 import type {
+  PermissionRequest,
   SessionConfig,
   SessionProviderView,
   SessionSummary,
   SubagentRawModel,
+  ToolKind,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import {
   commandOfInput,
   isBooleanOption,
   isSubagentRunningNow,
+  parseHostMessage,
+  parseMcpToolRef,
   parseSubagentModel,
+  permissionTitle,
+  shownLanguage,
 } from '../../../../../yuyu_kit/src/main/ets/index';
 import { configOptions } from './LiveSessions';
 import { parseSessionProviderView } from './ProvidersProtocol';
@@ -31,6 +37,7 @@ export interface SubSessionPendingAsk {
   kind: 'execute' | 'tool' | 'question' | 'plan' | 'other';
   title: string;
   preview: string;
+  permission?: PermissionRequest;
 }
 
 export interface SubSessionDetail {
@@ -168,21 +175,38 @@ function parseSnapshotDetail(
       if (tools !== undefined) tools += 1;
       const perm = asObj(entry.permission);
       if (perm !== undefined && pendingAsk === undefined) {
-        const toolTitle = asStr(entry.title).trim();
-        const toolKind = asStr(entry.toolKind);
+        const rawTitle = asStr(entry.title).trim();
+        const rawKind = asStr(entry.toolKind);
+        const toolKind: ToolKind = rawKind === 'read' || rawKind === 'edit' || rawKind === 'delete' ||
+          rawKind === 'move' || rawKind === 'search' || rawKind === 'execute' || rawKind === 'think' ||
+          rawKind === 'fetch' ? rawKind : 'other';
+        const permRequest: PermissionRequest = {
+          requestId: asStr(perm.requestId),
+          sessionId: asStr(session.id),
+          actionKind: toolKind === 'execute' ? 'execute' : (toolKind === 'edit' ? 'edit' : 'review'),
+          title: rawTitle,
+          titleMessage: parseHostMessage(entry.titleTemplate),
+          toolKind,
+          mcpTool: parseMcpToolRef(perm.mcpTool),
+          displayMcpTool: parseMcpToolRef(perm.displayMcpTool),
+          summary: asStr(entry.summary),
+          rawInput: asStr(entry.rawInput) || undefined,
+          options: [],
+        };
+        const toolTitle = permissionTitle(permRequest, shownLanguage());
         const questions = Array.isArray(perm.questions) ? perm.questions : null;
         if (questions !== null && questions.length > 0) {
           const firstQ = asObj(questions[0]);
-          pendingAsk = { kind: 'question', title: toolTitle, preview: asStr(firstQ?.question).trim() || toolTitle };
+          pendingAsk = { kind: 'question', title: toolTitle, preview: asStr(firstQ?.question).trim() || toolTitle, permission: permRequest };
         } else if (perm.plan !== undefined && perm.plan !== null) {
-          pendingAsk = { kind: 'plan', title: toolTitle, preview: '' };
+          pendingAsk = { kind: 'plan', title: toolTitle, preview: '', permission: permRequest };
         } else {
           const rawInput = asStr(entry.rawInput);
           const cmd = commandOfInput(rawInput).trim();
           if (toolKind === 'execute' && cmd.length > 0) {
-            pendingAsk = { kind: 'execute', title: toolTitle, preview: cmd };
+            pendingAsk = { kind: 'execute', title: toolTitle, preview: cmd, permission: permRequest };
           } else {
-            pendingAsk = { kind: 'tool', title: toolTitle, preview: cmd || asStr(perm.reason).trim() || toolTitle };
+            pendingAsk = { kind: 'tool', title: toolTitle, preview: cmd || asStr(perm.reason).trim() || toolTitle, permission: permRequest };
           }
         }
       }

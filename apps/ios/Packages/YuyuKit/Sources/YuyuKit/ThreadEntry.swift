@@ -432,7 +432,11 @@ public struct ToolEntry: Codable, Hashable, Sendable {
 }
 
 extension ToolEntry {
-  public var displayTitle: String { titleTemplate?.text ?? YuyuBrand.toolTitle(title) }
+  public var displayTitle: String {
+    titleTemplate?.text
+      ?? (YuyuBrand.allowsAmbiguousToolTitle(kind: toolKind, rawInput: rawInput)
+        ? YuyuBrand.toolTitle(title) : YuyuBrand.explicitToolTitle(title))
+  }
 
   public struct InputDigest: Codable, Hashable, Sendable {
     public var size: Int
@@ -485,7 +489,7 @@ extension ToolEntry {
     if permission.elicitation != nil || permission.plan != nil || permission.questions?.isEmpty == false {
       return false
     }
-    guard effectivePermissionRisk == .safe, AskedSubject(self, folder: folder).isWholeInLine else { return false }
+    guard effectivePermissionRisk == .safe, AskedSubject(self, folder: folder).originalFitsLine else { return false }
     return permission.options.contains { $0.kind == .allowOnce }
   }
 

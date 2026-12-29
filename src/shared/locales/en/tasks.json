@@ -291,7 +291,7 @@
     "runLocal": "Run locally instead",
     "ignoreLimit": "Ignore limit and continue",
     "ignoreLimitHint": "Skip local plan-limit checks for this task (useful when your account has extra credits or balance).",
-    "poolEmpty": "This task’s Auto candidate pool is empty. Add at least one Agent + Model or clear the pool restriction to continue.",
+    "poolEmpty": "This task’s Auto candidate pool is empty. Add at least one agent + model or clear the pool restriction to continue.",
     "poolUnavailable": "No candidate in this task’s Auto pool is currently usable: {{summary}}.",
     "poolPinConflict": "This step is pinned to {{agent}} ({{model}}), which is outside this task’s locked Auto candidate pool. Adjust the pool, pin an in-pool model, or switch this step back to Auto.",
     "poolReviewConflict": "This review step cannot reuse {{agent}} ({{model}}) from the reviewed step, and no other usable candidate exists in this task’s Auto candidate pool.",

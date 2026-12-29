@@ -1,3 +1,4 @@
+import { pendingBotAskDisplayHeadline } from '../../../entry/src/main/ets/state/BotHelpers.ts';
 import { formatCount } from '../../../entry/src/main/ets/state/CountWords.ts';
 import * as botFeedback from '../../../entry/src/main/ets/state/BotActionFeedback.ts';
 import { usageLimitsClosest } from '../../../entry/src/main/ets/state/UsageLimitsModel.ts';
@@ -1069,6 +1070,7 @@ test('BotWorkApprovalDock hides always-allow-for-Bot on destructive permissions 
   const { BotWorkApprovalDock } = load('components/BotApprovalViews.ets', {
     ...parts,
     interruptedWaitingWork: () => undefined,
+    pendingBotAskDisplayHeadline,
     personalAgentCopy: () => ({ statusInterrupted: 'Interrupted', interruptedNote: '' }),
     showAppToast: () => {},
     PendingActionTracker: class {
