@@ -6,6 +6,7 @@
 // `useNow` thrashing.
 
 import { useEffect, useState, useSyncExternalStore } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   agentInboxSenderKey,
   isArchivedInboxItem,
@@ -38,6 +39,7 @@ import {
   sessionKeyForHost,
 } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
+import { localizeAutoFailedInboxTitle } from '@renderer/lib/turn-failure'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
@@ -553,7 +555,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
 
     const headline =
       (reminderLeadsHeadline ? dueReminder.note : undefined) ??
-      latest?.title ??
+      (latest && localizeAutoFailedInboxTitle(latest)) ??
       dueReminder?.note ??
       snoozedRem?.reminder.note ??
       pendingDeliveries[0]?.delivery?.summary ??
@@ -612,6 +614,7 @@ export function buildInboxSenders(input: BuildInboxSendersInput): {
 // ---------- Shared memoized projection across all subscribers ----------
 
 interface SharedInputs {
+  language: string
   pendingMessage: InboxMessageTarget | null
   byId: Readonly<Record<string, AgentInboxItem>>
   hosts: Readonly<Record<string, string | null>>
@@ -655,6 +658,7 @@ function scheduleDeferWake(nextDeferAt: number | null): void {
 
 function sameSharedInputs(a: SharedInputs, b: SharedInputs): boolean {
   return (
+    a.language === b.language &&
     a.pendingMessage === b.pendingMessage &&
     a.byId === b.byId &&
     a.hosts === b.hosts &&
@@ -749,7 +753,9 @@ export function useInboxSenders(): {
   const deferTick = useDeferTick()
 
   const pendingMessage = useInboxUiStore((s) => s.pendingMessage)
+  const { i18n } = useTranslation('overview')
   const projected = computeSharedProjection({
+    language: i18n.language,
     pendingMessage,
     byId,
     hosts,

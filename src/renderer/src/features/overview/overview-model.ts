@@ -37,6 +37,7 @@ import {
 import { routineHost, routineKey } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
+import { localizeAutoFailedInboxTitle } from '@renderer/lib/turn-failure'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, shownHosts, useOtherHosts } from '@renderer/stores/hosts'
@@ -1260,7 +1261,7 @@ export function useOverviewAwayCard(
             : null
       summaries.push({
         id: `sum:${latest.id}`,
-        title: latest.title || sender.headline,
+        title: localizeAutoFailedInboxTitle(latest) || sender.headline,
         detail: latest.context?.trim() || sender.name,
         unread: sender.isUnread,
         senderKey: sender.key,

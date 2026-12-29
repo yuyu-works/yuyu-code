@@ -86,6 +86,7 @@ import { InboxOptionsList } from './inbox-options-list'
 import { useInboxUiStore, type InboxSubItemPick } from './inbox-store'
 import { inboxLaterPresets, type InboxLaterPresetId } from './later-presets'
 import { buildRoutineFailureRunSpecs } from './routine-runs-model'
+import { localizeAutoFailedInboxItem, localizeAutoFailedInboxTitle } from '@renderer/lib/turn-failure'
 import { useMessageActions } from './message-actions'
 import { sendInboxNote } from './send-note'
 import {
@@ -551,7 +552,10 @@ export function InboxMessageView({
   const snoozeRef = useRef<HTMLButtonElement>(null)
   const talkRef = useRef<HTMLDivElement>(null)
 
-  const latest = sender.latest
+  const latest = useMemo(
+    () => sender.latest && localizeAutoFailedInboxItem(sender.latest, i18n.language),
+    [sender.latest, i18n.language],
+  )
   const itemId = latest?.id
   const sessionId = latest?.sessionId
   useEffect(() => {
@@ -1950,7 +1954,7 @@ export function InboxMessageView({
                       </time>
                       <span className="min-w-0 flex-1">
                         <span className="k-ib-old__headline" dir="auto">
-                          {old.title}
+                          {localizeAutoFailedInboxTitle(old)}
                         </span>
                         {reply && (
                           <span className="k-ib-old__me" dir="auto">

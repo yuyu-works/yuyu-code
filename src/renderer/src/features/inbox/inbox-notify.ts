@@ -13,6 +13,7 @@ import { sameAgentInboxSender, type AgentInboxItem } from '@shared/agent-inbox'
 import { agentInboxHostKey } from '@shared/home-inbox'
 import { rawSessionId } from '@shared/session-keys'
 import { botKey, routineKey } from '@renderer/lib/host'
+import { localizeAutoFailedInboxTitle } from '@renderer/lib/turn-failure'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { shownBotChatSession, useBotsStore } from '@renderer/stores/bots'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -156,7 +157,7 @@ function showInboxToastForItem(item: AgentInboxItem, hostId: string | null): voi
     senderKey,
     hostId,
     senderName,
-    title: item.title,
+    title: localizeAutoFailedInboxTitle(item),
     kind: item.kind,
     hasItems: Boolean(item.items && item.items.length > 0),
     agentId: item.agentId ?? session?.agentId ?? bot?.agentId,
