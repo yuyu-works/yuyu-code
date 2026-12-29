@@ -441,10 +441,11 @@ export function notifyProtectedSurfaceReveal(): void {
  * Returns the scroll anchor for `entryId` when its elevated protected surface is currently hidden
  * (e.g. `hideTopLayer` after scrolling out of view), or null when visible or not tracked.
  */
-export function findHiddenProtectedEntry(entryId: string): HTMLElement | null {
+export function findHiddenProtectedEntry(entryId: string, target?: HTMLElement): HTMLElement | null {
   const escaped = CSS.escape(entryId)
   const entrySelector = `[data-entry-id="${escaped}"]`
   for (const surface of registeredSurfaces) {
+    if (target && target.getRootNode() !== surface.shadowRoot) continue
     if (!surface.isHidden?.()) continue
     const anchor = surface.placeholder
     if (anchor) {
@@ -467,11 +468,13 @@ export function findHiddenProtectedEntry(entryId: string): HTMLElement | null {
 export function queryProtectedEntryControl(
   entryId: string,
   controlSelector: string,
+  owns?: (anchor: Element) => boolean,
 ): HTMLElement | null {
   const escaped = CSS.escape(entryId)
   const entrySelector = `[data-entry-id="${escaped}"]`
   for (const surface of registeredSurfaces) {
     const anchor = surface.placeholder
+    if (owns && (!anchor || !owns(anchor))) continue
     if (anchor) {
       if (anchor.closest(`[inert], [data-base-ui-inert], [${PROTECTED_SUPPRESSED_ATTR}]`)) continue
       const matchesEntry =
@@ -482,8 +485,9 @@ export function queryProtectedEntryControl(
     } else if (surface.shadowRoot.querySelector(entrySelector) === null) {
       continue
     }
-    const found = surface.shadowRoot.querySelector<HTMLElement>(controlSelector)
-    if (found && !found.closest('[inert]')) return found
+    for (const found of surface.shadowRoot.querySelectorAll<HTMLElement>(controlSelector)) {
+      if (!found.closest('[inert]') && entryIdAt(found) === entryId) return found
+    }
   }
   return null
 }

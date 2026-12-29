@@ -12,12 +12,15 @@ import { RequestCard } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { SessionView } from '@renderer/features/session/session-view'
+import { pressWaitingCard } from '@renderer/features/session/waiting-card'
+import { PaneContext } from '@renderer/features/split/pane-context'
 import { applyLanguage } from '@renderer/lib/i18n'
 import {
   getProtectedOverlayRoots,
   queryProtectedEntryControl,
 } from '@renderer/lib/protected-surface'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
@@ -32,17 +35,17 @@ const OPTIONS: PermissionOption[] = [
   { id: 'no', name: 'Deny', kind: 'reject_once' },
 ]
 
-const asking = (id: string): ThreadEntry =>
+const asking = (id: string, target = id): ThreadEntry =>
   ({
     kind: 'tool',
     id,
-    title: `run ${id}`,
+    title: `run ${target}`,
     toolKind: 'execute',
     status: 'pending',
     locations: [],
     content: [],
-    rawInput: `run ${id}`,
-    permission: { requestId: `${round}:ask-${id}`, options: OPTIONS, risk: 'safe' },
+    rawInput: `run ${target}`,
+    permission: { requestId: `${round}:ask-${target}`, options: OPTIONS, risk: 'safe' },
     permissionResult: null,
   }) as ThreadEntry
 
@@ -221,6 +224,83 @@ describe('The session', () => {
     await settle()
     expect(allow('a')).toBeTruthy()
   }
+
+  it.each([true, false])(
+    'keeps identical entry ids in their own panes (protected=%s)',
+    async (protectedLook) => {
+      const { settings } = useSettingsStore.getState()
+      useSettingsStore.setState({
+        settings: {
+          ...settings,
+          appearance: { ...settings.appearance, trustInKettuLook: protectedLook },
+        },
+      })
+      try {
+        const sessions = useSessionsStore.getState()
+        sessions.upsertMany([{ ...sessions.byId[SESSION]!, id: 'second', permissionCount: 1 }])
+        const { replicas } = useThreadsStore.getState()
+        const replica = replicas[SESSION]!
+        const state = replica.state!
+        useThreadsStore.setState({
+          replicas: {
+            ...replicas,
+            second: {
+              ...replica,
+              state: {
+                ...state,
+                session: { ...state.session, id: 'second' },
+                order: ['a'],
+                byId: { a: asking('a', 'second') },
+              },
+            },
+          },
+        })
+        useViewStore.setState((s) => ({ main: { ...s.main, kind: 'session' } as never }))
+        const panes = (focus: string) => (
+          <TooltipProvider>
+            {[SESSION, 'second'].map((sessionId) => (
+              <PaneContext
+                key={sessionId}
+                value={{
+                  paneId: sessionId,
+                  view: { kind: 'session', sessionId, projectPath: '/Users/me/code/app' },
+                  focused: focus === sessionId,
+                  cornered: sessionId === SESSION,
+                  split: true,
+                }}
+              >
+                <SessionView sessionId={sessionId} />
+              </PaneContext>
+            ))}
+          </TooltipProvider>
+        )
+        const { rerender } = render(panes('second'))
+        await settle()
+        if (!protectedLook) {
+          const second = document.querySelectorAll<HTMLElement>('[data-entry-id="a"]')[1]!
+          const scroll = vi.spyOn(second, 'scrollIntoView').mockImplementation(() => {})
+          const rect = vi.spyOn(second, 'getBoundingClientRect')
+          rect.mockReturnValue(new DOMRect(0, 2000, 600, 200))
+          press('Enter')
+          expect(scroll).toHaveBeenCalled()
+          expect(asked()).toEqual([])
+          rect.mockRestore()
+          later(650)
+        }
+        press('Enter')
+        await settle()
+        expect(asked()).toEqual(['ask-second'])
+        rerender(panes(SESSION))
+        act(() => void pressWaitingCard(SESSION, 'escape', false))
+        await settle()
+        expect(asked()).toEqual(['ask-second', 'ask-a'])
+        expect(answers.map((answer) => answer.optionId)).toEqual(['yes', 'no'])
+      } finally {
+        cleanup()
+        useSettingsStore.setState({ settings })
+      }
+    },
+  )
 
   it('drops keys and clicks right after the first card was handled elsewhere', async () => {
     await open()
