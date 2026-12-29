@@ -49,6 +49,7 @@ export class ScreenWindows {
   list(): ScreenWindowState[] {
     return [...this.byHost.values()].map(({ target, taken }) => ({
       hostId: target.hostId,
+      requestId: target.requestId,
       hostName: target.hostName,
       taken,
     }))
@@ -90,9 +91,15 @@ export class ScreenWindows {
     window.focus()
   }
 
-  close(hostId: string): void {
-    const window = this.byHost.get(hostId)?.window
-    if (window && !window.isDestroyed()) window.close()
+  close(hostId: string, requestId?: string): void {
+    const entry = this.byHost.get(hostId)
+    if (!entry || (requestId && entry.target.requestId !== requestId)) return
+    if (requestId) {
+      // Retire the sender before its asynchronous close, allowing an immediate retry.
+      this.byHost.delete(hostId)
+      this.changed()
+    }
+    if (!entry.window.isDestroyed()) entry.window.close()
   }
 
   closeAll(): void {
@@ -129,15 +136,16 @@ export class ScreenWindows {
     const entry = this.entryOf(contents)
     if (!entry || entry.taken) return
     const hostId = entry.target.hostId
+    broadcast('screen-window:open-failed', { hostId, requestId: entry.target.requestId, error })
     this.close(hostId)
-    broadcast('screen-window:open-failed', { hostId, error })
   }
 
   /** Relays the last decoded frame thumbnail in memory to the main window so the hub card shows it. */
   saveLastFrame(contents: WebContents, dataUrl: string): void {
     const entry = this.entryOf(contents)
     if (!entry) return
-    broadcast('screen-window:last-frame', { hostId: entry.target.hostId, dataUrl })
+    const { hostId, requestId } = entry.target
+    broadcast('screen-window:last-frame', { hostId, requestId, dataUrl })
   }
 
   /** Has the window's page hand its screen back, since only it knows its mode and quality now. */
@@ -151,7 +159,7 @@ export class ScreenWindows {
   giveBack(contents: WebContents, handover: ScreenHandover): void {
     const entry = this.entryOf(contents)
     if (!entry || handover.hostId !== entry.target.hostId) return
-    sendCommand({ kind: 'show-screen', handover })
+    sendCommand({ kind: 'show-screen', handover: { ...handover, requestId: entry.target.requestId } })
   }
 
   closeOf(contents: WebContents): void {
@@ -206,7 +214,7 @@ export class ScreenWindows {
     contents.on('render-process-gone', () => window.destroy())
     window.once('ready-to-show', () => {
       entry.readyToShow = true
-      if (!entry.deferred) window.show()
+      if (this.byHost.get(target.hostId) === entry && !entry.deferred) window.show()
     })
     return window
   }
@@ -246,9 +254,10 @@ export function registerScreenWindowIpc(
     const hostId = screenHostId(value)
     if (hostId) screenWindows.askBack(hostId)
   })
-  on('screen-window:close', (_, value) => {
+  on('screen-window:close', (_, value, requestId) => {
     const hostId = screenHostId(value)
-    if (hostId) screenWindows.close(hostId)
+    if (requestId !== undefined && !screenHostId(requestId)) return
+    if (hostId) screenWindows.close(hostId, requestId as string | undefined)
   })
   on('screen-window:needs-consent', (event) => screenWindows.reveal(event.sender))
   on('screen-window:taken', (event) => screenWindows.setTaken(event.sender))

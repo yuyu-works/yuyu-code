@@ -5,6 +5,7 @@
 // down the connection. Explicit disconnect (or idle expiry / window unload) closes cleanly.
 
 import { create } from 'zustand'
+import { useScreenWindowsStore } from './screen-window-list'
 import type { HostConnection } from '@shared/remote/hosts'
 import {
   isLostRemoteDesktopHost,
@@ -1567,6 +1568,7 @@ export function disconnectRemoteDesktopSession(
 ): void {
   const entry = managed.get(remoteDesktopSessionKey(hostId))
   if (!entry) return
+  if (hostId && origin === 'user') useScreenWindowsStore.getState().cancelMove?.(hostId)
   releaseEntryInputs(entry)
   entry.connectEpoch += 1
   teardownTransport(entry, true)
@@ -1705,6 +1707,7 @@ export async function setRemoteDesktopMode(
 
 async function changeMode(entry: ManagedSession, mode: RemoteDesktopMode): Promise<void> {
   const { activeController, viewerId } = entry.snapshot
+  if (entry.hostId) useScreenWindowsStore.getState().cancelMove?.(entry.hostId)
   if (mode === 'view') releaseEntryInputs(entry)
   else if (activeController && activeController.viewerId !== viewerId) {
     return takeOverRemoteDesktopSession(entry.hostId)

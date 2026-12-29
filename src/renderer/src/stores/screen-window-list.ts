@@ -5,6 +5,7 @@ import type { ScreenWindowState } from '@shared/screen-window'
 import type { RemoteDesktopAttachOptions } from './remote-desktop-sessions'
 
 interface ScreenWindowsStore {
+  cancelMove?: (hostId: string) => void
   windows: readonly ScreenWindowState[]
   /** The screens coming back to the main window, by computer, and how it connects to them. */
   returning: Readonly<Record<string, RemoteDesktopAttachOptions>>
