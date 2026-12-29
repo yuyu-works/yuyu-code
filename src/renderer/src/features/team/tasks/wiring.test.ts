@@ -584,7 +584,7 @@ describe.each(['new', 'edit'] as const)('a late receipt for the %s task form', (
     'another account',
     'signed out and back',
     'changed account before clicking',
-  ])('only clears the submitted draft on the original page: %s', async (change) => {
+  ])('clears only the sent draft and follows only the original page: %s', async (change) => {
     const editing = form === 'edit'
     const page = {
       kind: 'team-tasks',
@@ -666,7 +666,18 @@ describe.each(['new', 'edit'] as const)('a late receipt for the %s task form', (
         expect(notice).not.toHaveBeenCalled()
         return
       }
-      const wanted = switched || change === 'edited' || change === 'another draft' ? later : draft
+      if (change === 'reopened' && !editing) {
+        // A click after the success notice has gone must not create a second task.
+        button.mockClear()
+        formPage()
+        const next = button.mock.calls.find(([p]) => p.children === label)![0]
+        if (!next.disabled) (next.onClick as () => void)()
+        await new Promise<void>((done) => setImmediate(done))
+        expect(save).toHaveBeenCalledTimes(1)
+        expect(next.disabled).toBe(true)
+      }
+      const wanted =
+        switched || change === 'edited' || change === 'another draft' ? later : undefined
       expect(saved()).toBe(wanted)
       expect(open).not.toHaveBeenCalled()
       if (switched) {
