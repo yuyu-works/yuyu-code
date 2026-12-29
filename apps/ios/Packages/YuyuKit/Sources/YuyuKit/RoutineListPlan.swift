@@ -118,6 +118,13 @@ public struct RoutineListPlan: Sendable {
   public let next: Date?
   public let sections: [Section]
 
+  /// Routine card pages are enabled by default in both Debug and Release builds.
+  /// Debug builds accept `-routineCards NO` to return to the legacy views.
+  public static func cardsEnabled(isDebug: Bool, arguments: [String] = []) -> Bool {
+    guard isDebug, let index = arguments.lastIndex(of: "-routineCards") else { return true }
+    return arguments.dropFirst(index + 1).first != "NO"
+  }
+
   /// Newest first. A skipped occurrence never ran, including at a page boundary.
   public static func failureStreak(_ statuses: some Sequence<RunStatus>) -> (count: Int, needsEarlier: Bool) {
     var count = 0
@@ -197,6 +204,22 @@ public struct RoutineListPlan: Sendable {
         return Row(id: id, content: .regular(line, side, fresh: fresh))
       }
       return Section(id: key, rows: rows)
+    }
+  }
+}
+
+public extension RoutineListPlan.State {
+  /// Maps a host routine to its list-plan state, placing owed one-time runs ahead of paused/on.
+  init(routine: Routine) {
+    if routine.enabled, let waiting = routine.waiting, waiting != .other {
+      self = .owed
+      return
+    }
+    switch routine.state {
+    case .off: self = .off
+    case .done: self = .done
+    case .paused: self = .paused
+    default: self = routine.enabled ? .on : .off
     }
   }
 }
