@@ -1868,9 +1868,10 @@ export class FilesService {
         throw exportConflict(relative)
       }
       // Cloud drives may change the modification time without changing the contents.
-      const expected = expectedStamp?.hash !== undefined
-        ? { size: expectedStamp.size, hash: expectedStamp.hash }
-        : undefined
+      const expected =
+        expectedStamp?.hash !== undefined
+          ? { size: expectedStamp.size, hash: expectedStamp.hash }
+          : undefined
       const check = async () => {
         if (expected) return this.matchesExport(root, relative, target, expected)
         const current = await this.fileStamp(root, relative)
