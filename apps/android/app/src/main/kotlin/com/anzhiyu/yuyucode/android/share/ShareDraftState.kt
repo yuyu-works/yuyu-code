@@ -7,8 +7,10 @@ import com.anzhiyu.yuyucode.android.app.NewSessionTarget
 import com.anzhiyu.yuyucode.android.app.SessionRef
 import com.anzhiyu.yuyucode.android.app.SharedFile
 import com.anzhiyu.yuyucode.android.app.ShareLogin
+import com.anzhiyu.yuyucode.android.ui.newsession.newSessionProjects
 import com.anzhiyu.yuyucode.android.ui.newsession.resolveNewSessionAgentId
 import com.anzhiyu.yuyucode.kit.model.AgentStatus
+import com.anzhiyu.yuyucode.kit.model.Project
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
@@ -83,6 +85,9 @@ internal data class ShareDestinationSnapshot(
     val agentsReady: Set<String> = loadedHostIds,
 )
 
+internal fun shareActiveProjects(host: HostUiState): List<Project> =
+    newSessionProjects(host.projects, host.noProject?.pinnedProjectOrder.orEmpty())
+
 internal fun shareDestinations(
     online: List<HostUiState>,
     connectingHostIds: Set<String>,
@@ -95,9 +100,7 @@ internal fun shareDestinations(
     loadedHostIds = online.filter { it.loaded }.mapTo(HashSet()) { it.id },
     recentSessions = recentSessions,
     projectsByHost = online.associate { host ->
-        host.id to host.projects.filter { it.archivedAt == null && !it.missing }
-            .sortedByDescending { it.lastOpenedAt }
-            .map { it.path }
+        host.id to shareActiveProjects(host).map { it.path }
     },
     agentsByHost = online.associate { host ->
         host.id to selectableShareAgents(host.agents).filterNot { it.id in host.disabledAgentIds }

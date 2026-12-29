@@ -3409,7 +3409,7 @@ class RemoteChannel private constructor(
 
     /** Something in use may have ended: a comparison put off begins, unless more is in use. */
     private fun useEndedLocked() {
-        if (!putOff || session == null || isInUseLocked()) return
+        if (!putOff || session == null || isInUseLocked() || comparison != null || holdsRequestsLocked() || movedTarget != null) return
         clearPutOffLocked()
         compareSoonLocked(0L)
     }
@@ -3712,6 +3712,7 @@ class RemoteChannel private constructor(
                     resumeMissedTrialLocked()
                     if (asked || (wanted.isNotEmpty() && compareTimerJob == null)) compareSoonLocked(0L)
                     if (times.awayFrom(prep.currentReach.pathKey)) compareSoonLocked(PathTimes.AWAY_COMPARE_MS)
+                    useEndedLocked()
                 }
             }
             prep.trial.finished.complete(Unit)
@@ -4153,6 +4154,7 @@ class RemoteChannel private constructor(
             tellRdEndedLocked()
             flushQueuedLocked()
             if (asked) compareSoonLocked(0L)
+            useEndedLocked()
         }
     }
 
