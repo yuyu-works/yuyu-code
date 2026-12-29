@@ -320,6 +320,26 @@ class ArtifactsAndMcpLogicTest {
     }
 
     @Test
+    fun mcpImportKeepsEditedNamesVisibleAcrossSources() {
+        val row = McpDiscoveryRow(
+            id = "builder", name = "builder", spec = McpSpec(JsonObject(emptyMap())),
+            differentKeys = listOf("config"),
+            sources = listOf(
+                McpDiscoverySource("a", "builder", "/a"),
+                McpDiscoverySource("b", "Build Tool", "/b"),
+            ),
+        )
+        val first = McpImportPlan.choose("b", row, McpImportPick.from(row, checked = true))
+        assertTrue(McpImportPlan.needsNameField(row, first))
+        val back = McpImportPlan.choose("a", row, first.copy(name = ""))
+        assertTrue(McpImportPlan.needsNameField(row, back))
+        assertNull(McpImportPlan.choices(listOf(back), add = true, keptNames = emptyList()))
+        val edited = back.copy(name = "build")
+        assertTrue(McpImportPlan.needsNameField(row, edited))
+        assertEquals("build", McpImportPlan.choices(listOf(edited), add = true, keptNames = emptyList())?.single()?.name)
+    }
+
+    @Test
     fun mcpImportPlanAndMarketServerReserveAllAppNames() {
         val reservedNames = listOf("kettu", "yuyu", "yuyu-code", "yuyu_code")
         for (reserved in reservedNames) {

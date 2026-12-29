@@ -316,10 +316,12 @@ object McpImportPlan {
     /** Validates an MCP server short name and rejects reserved app names. */
     fun validName(name: String): Boolean = VALID_NAME_REGEX.matches(name) && !isReservedName(name)
 
-    /** Keep the editor for the original name even after the first valid keystroke. */
-    fun needsNameField(row: McpDiscoveryRow, pick: McpImportPick): Boolean =
-        row.nameConflict || pick.copy || !validName(row.name) ||
-            row.sources.any { it.id == pick.sourceId && !validName(it.name) }
+    /** A source switch can keep an edit, including the empty name between keystrokes. */
+    fun needsNameField(row: McpDiscoveryRow, pick: McpImportPick): Boolean {
+        val sourceName = row.sources.firstOrNull { it.id == pick.sourceId }?.name ?: row.name
+        return row.nameConflict || pick.copy || !validName(row.name) ||
+            !validName(sourceName) || pick.name != sourceName
+    }
 
     /** Builds initial pick rows for the import or add sheet. */
     fun picks(rows: List<McpDiscoveryRow>, add: Boolean, given: String? = null): List<McpImportPick> =
