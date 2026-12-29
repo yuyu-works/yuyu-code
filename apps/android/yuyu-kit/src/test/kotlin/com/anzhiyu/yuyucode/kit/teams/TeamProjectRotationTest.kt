@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.teams
 
+import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -8,6 +9,8 @@ import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.File
 import java.util.UUID
 
@@ -125,8 +128,9 @@ class TeamProjectRotationTest {
         return project
     }
 
-    @Test
-    fun aProjectKeyReadLimitDoesNotHoldUpAnotherVerifiedProject() = runTest {
+    @ParameterizedTest
+    @ValueSource(booleans = [false, true])
+    fun aProjectKeyReadLimitDoesNotHoldUpAnotherVerifiedProject(atGateway: Boolean) = runTest {
         val (ready, waiting) = projects(2)
         waiting.records.resource(lead.gear, UUID.randomUUID().toString(), "Guide", "Keep this text.")
         team.demand("restore")
@@ -140,7 +144,10 @@ class TeamProjectRotationTest {
         team.tasks.clear()
         world.asked.clear()
         fun keyRead(path: String) = "/projects/${waiting.id}/devices/" in path && "/envelopes/from/" in path
-        world.instead = { if (keyRead(it)) TeamWorld.tooMany(90) else null }
+        val limited = if (atGateway) {
+            AccountHttpResponse(429, "<html>Busy</html>".toByteArray(), mapOf("Retry-After" to "90"))
+        } else TeamWorld.tooMany(90)
+        world.instead = { if (keyRead(it)) limited else null }
         val sent = Triple(ready.id, 2L, replacement.gear.hex)
         repeat(2) {
             lead.app.refresh()

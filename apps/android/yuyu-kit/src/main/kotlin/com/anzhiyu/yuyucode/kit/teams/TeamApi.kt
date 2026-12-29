@@ -286,7 +286,7 @@ internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMill
         recent.addLast(nowMs())
     }
 
-    fun retryAfter(operation: String, header: String?, fallbackMs: Long?) = synchronized(recent) {
+    fun retryAfter(operation: String, header: String?, fallbackMs: Long?): Long? = synchronized(recent) {
         val now = nowMs()
         val seconds = header?.toLongOrNull()
         val until = when {
@@ -296,9 +296,10 @@ internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMill
             }.getOrNull()
             else -> null
         }
-        val deadline = until ?: fallbackMs?.let { now + it } ?: return@synchronized
+        val deadline = until ?: fallbackMs?.let { now + it } ?: return@synchronized null
         retryAt.entries.removeAll { it.value <= now }
         if (deadline > now) retryAt[operation] = maxOf(retryAt[operation] ?: 0L, deadline)
+        (deadline - now).coerceAtLeast(0L)
     }
 
     fun checkLimit(operation: String) = synchronized(recent) {
@@ -903,8 +904,14 @@ internal class TeamApi(
             if (login != null) beforeDelivery(login)
             response = send(path, method, body, headers, renewed)
         }
+        // A gateway can throttle a request without returning a service error or even a body.
+        if (response.statusCode == 429) {
+            val header = response.retryAfterHeader
+            // Older services may supply the delay only in the response body.
+            val fallback = if (header == null) retryAfterMs(response, response.answer()) else null
+            throw TeamCallException.Refused(429, "rate_limited", window.retryAfter(operation, header, fallback))
+        }
         val answer = response.answer()
-        if (response.statusCode == 429) window.retryAfter(operation, response.retryAfterHeader, retryAfterMs(response, answer))
         if (response.statusCode in 200..299) return readAnswer(response, answer, read)
         val code = answer?.textOrNull("error")?.takeIf { ERROR_CODE.matches(it) }
         throw when {

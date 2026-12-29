@@ -20,6 +20,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 import java.io.IOException
 import java.time.Instant
 
@@ -200,6 +202,33 @@ class TeamApiTest {
         api.append(place, written, TeamApi.ChainAction.ROTATE)
         assertEquals(121, asked.size)
         assertEquals("Bearer second", asked.last().headers["Authorization"])
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = ["", "<html>Too many requests</html>"])
+    fun `a 429 without a service error limits only the project fetching its keys`(body: String) = runTest {
+        val first = TeamPlace(TEAM, TEAM.dropLast(1) + "3")
+        val other = TeamPlace(TEAM, TEAM.dropLast(1) + "4")
+        val device = TEAM.dropLast(1) + "5"
+        var now = 100_000L
+        val api = TeamApi(TeamWorld.ORIGIN, AccountHttpFetcher { request ->
+            asked.add(request)
+            if (asked.size == 1) answer(429, body, mapOf("Retry-After" to "90"))
+            else answer(200, """{"envelopes":[]}""")
+        }, SignIn(listOf("first")), window = TeamRequestWindow { now })
+
+        val limited = refusal { api.envelopes(first, device, 1) }
+        assertEquals(429, limited.status)
+        assertEquals(90_000L, limited.retryAfterMs)
+        assertTrue(asked.single().url.endsWith("${first.path}/devices/$device/envelopes/from/1"))
+        val manual = api.forOneReading()
+        assertTrue(manual.envelopes(other, device, 1).envelopes.isEmpty())
+        now += 89_000
+        assertEquals(1_000L, refusal { manual.envelopes(first, device, 2) }.retryAfterMs)
+        assertEquals(2, asked.size)
+        now += 1_000
+        assertTrue(manual.envelopes(first, device, 2).envelopes.isEmpty())
+        assertEquals(3, asked.size)
     }
 
     @Test
