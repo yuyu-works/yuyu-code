@@ -1645,6 +1645,94 @@ describe('AgentManager Antigravity busy-period ACP refresh and busy-to-idle flus
     }
   })
 
+  it('stops CLI polling after first region refusal with cached limits', async () => {
+    let clock = 1_765_200_000_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => clock)
+    try {
+      const folder = await tempFolder('kettu-agy-region-')
+      await signInWork(folder, 'work@example.com')
+      const liveRef = { count: 0 }
+      let refused = false
+      const usageJson = JSON.stringify({
+        status: 'SUCCESS',
+        command: {
+          name: 'usage',
+          data: {
+            groups: [
+              {
+                name: 'Gemini Models',
+                buckets: [
+                  {
+                    id: 'gemini-5h',
+                    window: '5h',
+                    remaining_fraction: 0.72,
+                    reset_time: '2099-01-01T05:00:00Z',
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      })
+      const runProgram = vi.fn(async (): Promise<ProgramRun> => {
+        const output = new TextRing(4096)
+        if (!refused) {
+          output.push(usageJson)
+          return {
+            code: 0,
+            signal: null,
+            timedOut: false,
+            aborted: false,
+            output,
+            stdout: usageJson,
+          }
+        }
+        output.push(
+          'Eligibility check failed: Your current account is not eligible for Antigravity, because it is not currently available in your location.\n',
+        )
+        return { code: 1, signal: null, timedOut: false, aborted: false, output, stdout: '' }
+      })
+      const saved: AgentsFile[] = []
+      const agents = await createAgyManager({
+        version: '1.6.4',
+        busyRef: { count: 0 },
+        liveRef,
+        addedAgents: [{ id: WORK, name: 'Work', configDir: folder, created: true }],
+        signInShown: null,
+        readLiveLimits: async () => ({ limits: [fiveHour(42)], balances: [] }),
+        runProgram,
+        remember: (file) => saved.push(file),
+      })
+      await agents.ensureReady(WORK)
+
+      await agents.refreshLimits(WORK, { force: true, probePlan: false })
+      expect(shown(agents)).toEqual({ used: [28], reason: undefined, error: undefined })
+      expect(runProgram).toHaveBeenCalledTimes(1)
+
+      refused = true
+      clock += 20 * 60_000
+      await expect(agents.refreshLimits(WORK)).rejects.toThrow('not available in your region')
+      expect(runProgram).toHaveBeenCalledTimes(2)
+      expect(saved.at(-1)?.agents[WORK]?.usageRefusedAt).toBe(clock)
+
+      // Next background poll inside the 6-hour window must not spawn the CLI again.
+      clock += 20 * 60_000
+      await agents.refreshLimits(WORK)
+      expect(runProgram).toHaveBeenCalledTimes(2)
+
+      // After 6 hours, another refusal updates the deadline silently and clears the stale error.
+      clock += 6 * 3_600_000
+      await agents.refreshLimits(WORK)
+      expect(runProgram).toHaveBeenCalledTimes(3)
+      expect(saved.at(-1)?.agents[WORK]?.usageRefusedAt).toBe(clock)
+      expect(shown(agents)).toEqual({ used: [28], reason: undefined, error: undefined })
+
+      await agents.stopAll()
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
+
   it.each(['before', 'during'])(
     'discards session usage if the account changes %s the read (#1415)',
     async (when) => {
