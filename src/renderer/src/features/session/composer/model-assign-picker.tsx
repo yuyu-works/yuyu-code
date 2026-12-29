@@ -650,7 +650,6 @@ export function ModelAssignPopover({
       openModePanel,
       modeIsFull,
       modeLookKind,
-      activeAgentForMode,
       t,
       effectiveMode,
     ],

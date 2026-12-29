@@ -30,7 +30,12 @@ import {
 } from '../claude/config'
 import { MODE_ID as CODEX_MODE_ID } from '../codex/config'
 import { CONFIG as DSH_CONFIG } from '../dsh/options'
-import { isInactiveWhenMissing, lostValues, lostValuesMessage } from '../config-notice'
+import {
+  isInactiveWhenMissing,
+  lostValues,
+  lostValuesMessage,
+  lostValuesNotice,
+} from '../config-notice'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
@@ -443,6 +448,50 @@ export function restoredOptions(
     }
   }
   return wanted
+}
+
+export function nativeModeOption(config: readonly ConfigOption[]): ConfigOption | undefined {
+  const options = config.filter((option) => option.category === 'mode' && option.type === 'select')
+  return options.length === 1 ? options[0] : undefined
+}
+
+// yuyu: A mode change can succeed without applying the requested value. Check the
+// live report before releasing the first prompt, including the disconnected path.
+export function verifyNativeStartMode(
+  live: Live,
+  initial: readonly ConfigOption[],
+  workMode: string | null,
+  disconnected = false,
+): ReturnType<typeof lostValuesNotice> {
+  const { agentId, origin, startedBy } = live.record
+  const kimi = harnessOf(agentId) === 'kimi'
+  const wanted = workMode ?? (kimi && startedBy ? live.startedMode?.wanted : null)
+  const cap =
+    kimi && (origin === 'bot_work' || (origin === 'task' && live.taskPermission))
+      ? live.startedMode?.ceiling
+      : null
+  const capped = cap != null && cap < FULL_ACCESS_RANK
+  if (!wanted && !capped) return null
+  const current = live.thread.session.config
+  const option = nativeModeOption(current)
+  if (
+    disconnected ||
+    !option ||
+    option.pending ||
+    typeof option.value !== 'string' ||
+    (wanted && option.value !== wanted) ||
+    (capped && !unrankedModeAllowed(option.value, cap, agentId))
+  ) {
+    throw new HostError('restricted', t('session.startedModeFailed', { agent: agentId }))
+  }
+  const before = nativeModeOption(initial)
+  if (
+    !capped ||
+    typeof before?.value !== 'string' ||
+    unrankedModeAllowed(before.value, cap, agentId)
+  )
+    return null
+  return lostValuesNotice(lostValues([before], current), { subject: 'start' })
 }
 
 /** Only release the saved start after the agent confirms its permission controls. */

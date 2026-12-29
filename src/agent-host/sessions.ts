@@ -479,7 +479,7 @@ import type { ExtensionAnswer, ExtensionAsk } from './marketplace/extension-tool
 import { chatTurnOf, channelDataBlocks, senderBlock, type ChatTurn } from './bots/channel-chats'
 import { isInBotWorkspace, isInBotsRoot, resolveBotWorkspaceRoots } from './bots/own-workspace'
 import { workRequestContent, workRequestInput } from './bots/work-permissions'
-import { assertWorkMode, bindWorkMode } from './bots/work-mode'
+import { bindWorkMode } from './bots/work-mode'
 import {
   checksPassed,
   CHECKS_FAILED_TEXT,
@@ -725,7 +725,7 @@ import {
   type RankedHarness,
   type StartedScope,
 } from './started-mode'
-import { setStepStartMode, verifyStepStartMode } from './sessions/step-permission'
+import { setStepStartMode } from './sessions/step-permission'
 import { HomeGrant } from './sessions/home-grant'
 import {
   botWorkHoldsFullAccess,
@@ -1125,6 +1125,7 @@ import {
   modeOptionId,
   resetFirstStart,
   finishFirstStart,
+  verifyNativeStartMode,
   pendingStartPermission,
   savedConfigMode,
   restoredOptions,
@@ -19090,6 +19091,7 @@ export class SessionManager {
       throw routineStartCancelled()
     }
     if (runtime.connection.isClosed) {
+      verifyNativeStartMode(live, own, botMode, true)
       // The agent went while the values were set, which leaves the session stored and closed. Its
       // values were not refused, only not set, so there is nothing to say.
       this.update(live, {
@@ -19137,7 +19139,6 @@ export class SessionManager {
       }
     }
     if (live.startedMode) await this.applyStartedMode(live, runtime.connection)
-    assertWorkMode(live, botMode)
     assertHeldToRead(live, this.deps.agents)
     if (gone()) {
       if (live.removing || !this.has(live.id)) throw removedWhileStarting()
@@ -19148,8 +19149,8 @@ export class SessionManager {
       throw routineStartCancelled()
     }
     const finalConfig = live.thread.session.config
-    const stepNotice = verifyStepStartMode(live, own)
-    if (stepNotice) this.emitNotice(live, { kind: 'notice', ...stepNotice })
+    const modeNotice = verifyNativeStartMode(live, own, botMode)
+    if (modeNotice) this.emitNotice(live, { kind: 'notice', ...modeNotice })
     finishFirstStart(live, finalConfig, live.startValues)
     // Clear the startup-only mode hold once a user session's, Bot main/work session's, or
     // policy-resolved task step's initial mode is settled so later resumes preserve the effective mode directly.

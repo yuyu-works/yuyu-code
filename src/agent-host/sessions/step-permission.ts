@@ -1,7 +1,6 @@
 import type { HarnessId } from '@shared/agents'
 import {
   applyStepDefaultPermissionFallback,
-  effectiveModeOf,
   FULL_ACCESS_RANK,
   needsStepDefaultPermissionFallback,
   resolveWorkflowStepPermission,
@@ -9,11 +8,8 @@ import {
   type ModeRank,
   type TaskPermissionPolicy,
 } from '@shared/permission-modes'
-import { harnessOf, type ConfigOption } from '@shared/thread'
-import { lostValues, lostValuesNotice } from '../config-notice'
-import { HostError } from '../errors'
-import { t } from '../i18n'
-import { isRanked, modeRank, unrankedModeAllowed } from '../started-mode'
+import { harnessOf } from '@shared/thread'
+import { isRanked, modeRank } from '../started-mode'
 import type { Live } from './live'
 
 function unrankedStepCap(harness: HarnessId, policy: TaskPermissionPolicy): ModeRank | null {
@@ -89,28 +85,4 @@ export function setStepStartMode(
   } else {
     live.startedMode = { starter: null, wanted: null, scope: 'cross-scope', ceiling: null }
   }
-}
-
-/** Check the agent's reply before the first prompt, including a missing or pending mode. */
-export function verifyStepStartMode(
-  live: Live,
-  initial: readonly ConfigOption[],
-): ReturnType<typeof lostValuesNotice> {
-  const { agentId, origin } = live.record
-  const cap = live.startedMode?.ceiling ?? null
-  if (origin !== 'task' || !live.taskPermission || cap === null || harnessOf(agentId) !== 'kimi') {
-    return null
-  }
-  const current = live.thread.session.config
-  const actual = effectiveModeOf(agentId, current)
-  if (!actual || !unrankedModeAllowed(actual.value, cap, agentId)) {
-    throw new HostError('restricted', t('session.startedModeFailed', { agent: agentId }))
-  }
-  const lowered = initial.filter(
-    (option) =>
-      option.category === 'mode' &&
-      typeof option.value === 'string' &&
-      !unrankedModeAllowed(option.value, cap, agentId),
-  )
-  return lostValuesNotice(lostValues(lowered, current), { subject: 'start' })
 }
