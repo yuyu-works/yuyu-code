@@ -384,6 +384,40 @@ import Testing
     #expect(boardSettled.first?.kind == .ask)
   }
 
+  @Test func opensEveryPendingApprovalByMemberSessionAndEntry() throws {
+    let snapshot = makeSnapshot(
+      members: [
+        makeMember(name: "parser", state: .working, sessionId: "sess-a"),
+        makeMember(name: "api", state: .working, sessionId: "sess-b"),
+      ], posts: [])
+    func approval(_ name: String, _ session: String, _ entry: String) -> SwarmPendingApproval {
+      SwarmPendingApproval(
+        memberName: name, sessionId: session, entryId: entry,
+        requestId: entry == "pending" ? nil : "req-\(name)-\(entry)",
+        title: "\(name) \(entry)", requestedAt: at(12, 0))
+    }
+
+    let placeholders = [approval("parser", "sess-a", "pending"), approval("api", "sess-b", "pending")]
+    let requests = [
+      approval("parser", "sess-a", "one"), approval("parser", "sess-a", "two"),
+      approval("api", "sess-b", "one"),
+    ]
+    for approvals in [placeholders, requests] {
+      let lanes = deriveSwarmLanes(snapshot: snapshot, pendingApprovals: approvals, now: at(12, 4))
+      let waiting = lanes.tasks.filter { $0.status == .waiting }
+      #expect(Set(waiting.map(\.id)).count == approvals.count)
+      #expect(lanes.needsYouCount == 2)
+      #expect(lanes.workingCount == 0)
+      for approval in approvals {
+        let target = resolveSwarmApprovalOpenTarget(
+          tasks: lanes.tasks, requestedSessionId: approval.sessionId,
+          requestedEntryId: approval.entryId, loaded: true)
+        let task = try #require(waiting.first { target == .open(taskId: $0.id) })
+        #expect(task.approval == approval)
+      }
+    }
+  }
+
   @Test func computesTimelineSpanForPanelAndMaximizedWindows() {
     #expect(
       computeSwarmTimelineSpan(startedAt: at(11, 41), now: at(12, 4), maximized: false) == SwarmTimeline.panelSpanMs)

@@ -10,16 +10,19 @@ import Testing
 /// Answers each request with the result given for its method, and keeps what was asked.
 private final class RecordingChannel: HostChannel {
   private let results: [String: JSONValue]
+  private let failure: String?
   private let asked = Mutex<[(String, JSONValue)]>([])
 
-  init(_ results: [String: JSONValue] = [:]) {
+  init(_ results: [String: JSONValue] = [:], failure: String? = nil) {
     self.results = results
+    self.failure = failure
   }
 
   var requests: [(method: String, params: JSONValue)] { asked.withLock { $0.map { ($0.0, $0.1) } } }
 
   func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
     asked.withLock { $0.append((method, params)) }
+    if let failure { throw HostRequestError(code: failure, message: failure) }
     return results[method] ?? .null
   }
 
@@ -1305,19 +1308,65 @@ private final class FakeAdminChannel: HostChannel, @unchecked Sendable {
     #expect(failed.requests.map(\.method) == ["settings.get"])
   }
 
-  @Test func timedOutSettingsNeedAnExplicitChoice() throws {
+  @Test func timedOutSettingsAllowOnlyOneVerifiedAgent() async throws {
     var state = SessionAccountSettings()
-    state.accept(nil)
+    let timeout = await HostClient(channel: RecordingChannel(failure: "timeout")).sessionSettingsRead()
+    state.accept(timeout.snapshot?.settings, unsupported: timeout.unsupported)
     let a = try account("a")
+    let b = try account("b")
+    func resolve(_ agents: [AgentStatus], explicit: NewSessionChoice? = nil, waiting: Bool = false) -> String? {
+      NewSessionAccount(
+        agents: agents, settings: state.value, last: a.id, explicit: explicit, waiting: waiting,
+        requiresChoice: state.requiresChoice)?.id
+    }
     #expect(state.requiresChoice)
-    #expect(NewSessionAccount(agents: [a], settings: nil, last: nil, requiresChoice: state.requiresChoice) == nil)
+    #expect(resolve([a]) == a.id)
+    #expect(resolve([a], waiting: true) == nil)
+    #expect(resolve([a, b]) == nil)
+    #expect(resolve([a, b], explicit: NewSessionChoice(b)) == b.id)
+    #expect(resolve([a], explicit: NewSessionChoice(b)) == nil)
+    var changed = a
+    changed.account?.id = "replacement"
+    #expect(resolve([changed], explicit: NewSessionChoice(a)) == nil)
     #expect(
       NewSessionAccount(
-        agents: [a], settings: nil, last: nil, explicit: NewSessionChoice(a),
-        requiresChoice: state.requiresChoice)?.id == a.id)
-    state.accept(nil, unsupported: true)
+        agents: [changed], settings: nil, last: a.id, requiresChoice: state.requiresChoice,
+        previousAutomatic: NewSessionChoice(a)) == nil)
+    var disabled = a
+    disabled.disabled = true
+    #expect(resolve([disabled]) == nil)
+    var missing = a
+    missing.registered = nil
+    #expect(resolve([missing]) == nil)
+    var expired = a
+    expired.signIn = "expired"
+    #expect(resolve([expired]) == nil)
+    let legacy = await HostClient(channel: RecordingChannel(failure: "unknown_method")).sessionSettingsRead()
+    state.accept(legacy.snapshot?.settings, unsupported: legacy.unsupported)
     #expect(!state.requiresChoice)
-    #expect(NewSessionAccount(agents: [a], settings: nil, last: nil, requiresChoice: state.requiresChoice)?.id == a.id)
+    #expect(resolve([b, a]) == a.id)
+    let skipped = await state.readAfterResume(on: HostClient(channel: RecordingChannel()), connection: 1)
+    #expect(skipped == nil)
+  }
+
+  @Test func timedOutSettingsRetryAfterResumeWithoutBlockingTheFirstSend() async throws {
+    var state = SessionAccountSettings()
+    state.disconnected()
+    let failed = HostClient(channel: RecordingChannel(failure: "timeout"))
+    let missing = await state.readAfterResume(on: failed, connection: 1)
+    let failure = try #require(missing)
+    #expect(state.finish(failure, connection: 1) == true)
+    #expect(!state.waiting && state.requiresChoice)
+    let channel = RecordingChannel(["settings.get": settings])
+    let retry = await state.readAfterResume(on: HostClient(channel: channel), connection: 1)
+    let reply = try #require(retry)
+    #expect(!state.waiting)
+    #expect(state.finish(reply, connection: 2) == false)
+    #expect(state.finish(reply, connection: 1) == true)
+    #expect(!state.requiresChoice)
+    #expect(state.value?.disabledAgents == ["codex"])
+    #expect(state.finish(failure, connection: 1) == false)
+    #expect(channel.requests.map(\.method) == ["settings.get"])
   }
 
   @Test func sameNameMenusIdentifyTheRegistration() throws {
