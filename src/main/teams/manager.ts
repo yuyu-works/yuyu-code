@@ -665,6 +665,8 @@ interface SyncPass {
   teamScope: ContentScope | null
   lists: Pick<StoredOfflineTeamCache, 'withdrawals' | 'activations'>
   currentTables: number
+  resourceHeads: Record<string, number>
+  withdrawalHeads: Map<string, number>
   withdrawn: Map<string, TeamResourceWithdrawalInfo>
   /** By project, the resource versions its activation table turns on. */
   activeIn: Map<string, Set<string>>
@@ -2563,6 +2565,8 @@ export class TeamManager {
         activations: { ...secrets?.offlineCache?.activations },
       },
       currentTables: 0,
+      resourceHeads: {},
+      withdrawalHeads: new Map(),
       withdrawn: new Map(),
       activeIn: new Map(),
       resources: [],
@@ -2750,9 +2754,10 @@ export class TeamManager {
 
     if (secrets) {
       if (!localState.method4Confirmation && !isLocked(localState)) {
-        const cache = { detail: withoutCodes(detail), ...pass.lists }
+        const { resourceHeads } = pass
+        const cache = { detail: withoutCodes(detail), resourceHeads, ...pass.lists }
         const complete = !!projectRows && pass.currentTables === projects.length
-        noteDigests(cache, secrets.offlineCache, complete)
+        noteDigests(cache, secrets.offlineCache, complete, pass.withdrawalHeads)
         secrets.offlineCache = cache
       }
       await this.saveSecrets(ctx, teamId, secrets)
@@ -3650,6 +3655,13 @@ export class TeamManager {
     const { http, teamId, localState } = pass
     const { projectId } = scope
     if (isLocked(localState, projectId, pass.checking)) return kept
+    // A list can carry earlier stops. Use the first publication since our last verified list.
+    const from = projectId ?? 'team'
+    const saved = pass.secrets?.offlineCache?.withdrawals[from]
+    const first = Number(saved?.source.split(':')[0] ?? 0) + 1
+    const key = objectKey(5, uuidToBytes(projectId ?? teamId))
+    const stop = scope.accepted.has(key) ? undefined : scope.publications.get(key)?.get(first)
+    if (stop) pass.withdrawalHeads.set(from, stop.previous[0])
     const res = projectId
       ? await http.listProjectResources(teamId, projectId)
       : await http.listTeamResources(teamId)
@@ -3691,12 +3703,11 @@ export class TeamManager {
         return null
       }
       return this.tryDecryptResourceVersion(
-        pass.team.statesBySeq,
+        pass,
         scope.projectStates,
         resourceId,
         res.data,
         scope.keys,
-        localState,
         projectId ? 'project' : 'team',
         projectId ?? null,
         version === undefined,
@@ -4332,16 +4343,17 @@ export class TeamManager {
   }
 
   private tryDecryptResourceVersion(
-    teamStatesBySeq: Map<number, State>,
+    pass: SyncPass,
     projStatesBySeq: Map<number, State> | undefined,
     resourceId: string,
     item: WireObjectRecord,
     keysByEpoch: Record<string, string>,
-    localState: StoredTeamState,
     scope: 'team' | 'project',
     projectId: string | null,
     enforceWatermark: boolean,
   ): DecryptedResourceVersion | { seen: number; found: number } | null {
+    const { localState, team } = pass
+    const teamStatesBySeq = team.statesBySeq
     try {
       const header = fromBase64(item.header)
       const ciphertext = fromBase64(item.ciphertext)
@@ -4379,6 +4391,8 @@ export class TeamManager {
         dek.fill(0)
       }
       const decoded = decodeResourceVersion(plain)
+      const digestHex = bytesToHex(objectDigest(header, ciphertext))
+      pass.resourceHeads[digestHex] = (resolved.projectHead ?? resolved.teamHead)[0]
       return {
         resourceId,
         scope,
@@ -4388,7 +4402,7 @@ export class TeamManager {
         body: decoded.body,
         summary: decoded.summary ?? null,
         version: verified.ctx.version,
-        digestHex: bytesToHex(objectDigest(header, ciphertext)),
+        digestHex,
         authorDeviceId: bytesToUuid(verified.signer),
         createdAt: item.createdAt ?? new Date().toISOString(),
         active: false,

@@ -55,6 +55,7 @@ import {
   writeTeamSecrets,
   type StoredTeamDeviceKey,
 } from './storage'
+import { noteDigests } from './withdrawals'
 
 // Every step here signs, checks and encrypts for real, which a busy machine takes its time for.
 vi.setConfig({ testTimeout: 30_000 })
@@ -6224,6 +6225,195 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         })
       },
     )
+
+    it('distinguishes a replacement of an inactive withdrawn version', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, resourceId } = content
+      const backup = server.backUp()
+      await useNewVersion(owner, content, 'original')
+      await stopVersion(owner, content, 2)
+      const current = () =>
+        owner
+          .snapshot()
+          .byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId && r.version === 2)
+      expect(current()).toMatchObject({ body: 'original', withdrawn: { mode: 'security-stop' } })
+      server.restore(backup)
+      expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual([])
+      server.restoring = false
+      await syncAndAccept(owner, teamId)
+      await useNewVersion(owner, content, 'replacement')
+      expect(current()).toMatchObject({ body: 'replacement', withdrawn: null })
+    })
+
+    it.each(['reused number', 'conflicting digests'])(
+      'keeps a number-only stop when a later table looks conclusive (%s)',
+      async (cause) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const content = await teamWithContent(owner)
+        const { teamId, projectId, resourceId } = content
+        await useNewVersion(owner, content, 'original', projectId)
+        await stopVersion(owner, content, 2)
+        const cache = (await secretsOf(ownerDir, ownerId, teamId))!.offlineCache!
+        const stop = (copy: typeof cache) =>
+          copy.withdrawals.team!.entries.find((e) => e.resourceId === resourceId)!
+        const table = cache.activations[projectId]!
+        const entry = table.entries[0]!
+        const other = { ...entry, digestHex: 'f'.repeat(64) }
+        const ambiguous = structuredClone(cache)
+        if (cause === 'reused number') {
+          ambiguous.activations[projectId]!.entries = [other]
+        } else {
+          ambiguous.activations[generateUuidV4()] = { ...table, entries: [other] }
+        }
+        delete stop(ambiguous).digestHex
+        noteDigests(ambiguous)
+        expect(stop(ambiguous).digestHex).toBeNull()
+        delete stop(cache).digestHex
+        noteDigests(cache, ambiguous)
+        expect(stop(cache).digestHex).toBeNull()
+      },
+    )
+
+    it('keeps inactive withdrawal digests in the 0.2.17 cache format', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, resourceId } = content
+      await useNewVersion(owner, content, 'original')
+      const before = (await secretsOf(ownerDir, ownerId, teamId))!.offlineCache!
+      const original = before.detail.resources.find((r) => r.resourceId === resourceId)!
+      await stopVersion(owner, content, 2)
+      // The 0.2.17 reader opens the same envelope and merges the JSON into empty secrets.
+      const saved = (await secretsOf(ownerDir, ownerId, teamId))!
+      const cache = saved.offlineCache!
+      expect(saved.version).toBe(1)
+      expect(cache.resourceHeads?.[original.digestHex]).toBeDefined()
+      expect(cache.activations).toEqual(before.activations)
+      expect(cache.withdrawals.team!.entries).toEqual([
+        ...before.withdrawals.team!.entries,
+        expect.objectContaining({ resourceId, version: 2, digestHex: original.digestHex }),
+      ])
+      delete cache.resourceHeads
+      delete cache.withdrawals.team!.entries.at(-1)!.digestHex
+      await writeTeamSecrets(ownerDir, STORAGE_KEY, ownerId, teamId, fakeCipher(), saved)
+      owner.stop()
+      const restarted = makeManager(ownerDir, ownerId)
+      await restarted.syncAllTeams()
+      const legacy = (await secretsOf(ownerDir, ownerId, teamId))!.offlineCache!
+      expect(legacy.withdrawals.team!.entries.at(-1)!.digestHex).toBeNull()
+      expect(legacy.withdrawals.team!.entries[0]).toEqual(before.withdrawals.team!.entries[0])
+    })
+
+    it('distinguishes inactive replacements on both the publisher and a member computer', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'lead' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      await member.syncAllTeams()
+      const backup = server.backUp()
+      await useNewVersion(owner, content, 'original')
+      await member.syncAllTeams()
+      await stopVersion(owner, content, 2)
+      await member.syncAllTeams()
+      const current = (m: TeamManager) =>
+        m.snapshot().byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)
+      for (const m of [owner, member]) {
+        expect(current(m)).toMatchObject({
+          body: 'original',
+          active: false,
+          withdrawn: { mode: 'security-stop' },
+        })
+      }
+      server.restore(backup)
+      expect((await owner.replayRestoreHistory(teamId)).ok).toBe(true)
+      expect(server.exitRestore(teamId)).toEqual([])
+      server.restoring = false
+      for (const m of [owner, member]) await syncAndAccept(m, teamId)
+      await useNewVersion(owner, content, 'replacement', projectId)
+      await member.syncAllTeams()
+      for (const m of [owner, member]) {
+        expect(current(m)).toMatchObject({ body: 'replacement', version: 2, withdrawn: null })
+        expect(await m.runContent(teamId, projectId)).toMatchObject({
+          resources: [{ resource: { body: 'replacement', version: 2 }, withdrawn: null }],
+        })
+      }
+    })
+
+    it('remembers the inactive version when rereading its body fails during withdrawal', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, resourceId } = content
+      await useNewVersion(owner, content, 'original')
+      const original = owner
+        .snapshot()
+        .byTeamId[teamId]!.resources.find((r) => r.resourceId === resourceId)!
+      drop = { path: new RegExp(`/resources/${resourceId}$`), how: 503 }
+      await stopVersion(owner, content, 2)
+      drop = null
+      const cache = (await secretsOf(ownerDir, ownerId, teamId))!.offlineCache!
+      expect(cache.withdrawals.team!.entries.at(-1)).toMatchObject({
+        resourceId,
+        version: 2,
+        digestHex: original.digestHex,
+      })
+    })
+
+    it('keeps a late inactive stop by number if only the replacement was read', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, resourceId } = content
+      const computer = earlierCopy()
+      await useNewVersion(owner, content, 'original')
+      await stopVersion(owner, content, 2)
+      const skill = `team:3:${resourceId}`
+      const stops = `team:5:${teamId}`
+      const [original, stop] = lose(teamId, skill, stops)
+      await syncAndAccept(owner, teamId)
+      await useNewVersion(owner, content, 'replacement')
+      stop!()
+      await computer.syncAllTeams()
+      const cache = (await secretsOf(secondDevDir, ownerId, teamId))!.offlineCache!
+      expect(cache.withdrawals.team!.entries.at(-1)!.digestHex).toBeNull()
+      lose(teamId, skill, stops)
+      await syncAndAccept(computer, teamId)
+      original!()
+      await computer.syncAllTeams()
+      expect(computer.snapshot().byTeamId[teamId]!.resources).toContainEqual(
+        expect.objectContaining({
+          body: 'original',
+          withdrawn: expect.objectContaining({ mode: 'security-stop' }),
+        }),
+      )
+    })
+
+    it('uses the project chain for an inactive project prompt', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const prompt = { teamId, projectId, scope: 'project', kind: 'prompt', name: 'P' } as const
+      const first = await owner.publishResourceVersion({ ...prompt, body: 'first' })
+      if (!first.ok) throw new Error('publish failed')
+      const { resourceId } = first.data
+      const publish = (body: string) =>
+        owner.publishResourceVersion({ ...prompt, resourceId, body })
+      expect((await publish('original')).ok).toBe(true)
+      const stopped = await owner.withdrawResourceVersion({
+        ...{ teamId, projectId, resourceId, scope: 'project', resourceScope: 'project' },
+        ...{ version: 2, reason: 'security', mode: 'security-stop' },
+      })
+      expect(stopped.ok).toBe(true)
+      lose(teamId, `proj:${projectId}:3:${resourceId}`, `proj:${projectId}:5:${projectId}`)
+      await syncAndAccept(owner, teamId)
+      const replacement = await publish('replacement')
+      if (!replacement.ok) throw new Error('publish failed')
+      const entries = [{ ...replacement.data, scope: 'project' as const }]
+      expect((await owner.activateProjectResources({ teamId, projectId, entries })).ok).toBe(true)
+      expect(await owner.runContent(teamId, projectId)).toMatchObject({
+        resources: [{ resource: { body: 'replacement', version: 2 }, withdrawn: null }],
+      })
+    })
 
     it('1 distinguishes a replacement when only the lists went back', async () => {
       const owner = makeManager(ownerDir, ownerId)

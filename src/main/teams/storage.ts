@@ -138,6 +138,8 @@ export type StoredWithdrawal = WithdrawalEntry & { digestHex?: string | null }
 export interface StoredOfflineTeamCache {
   /** What was last read, without invite links or safety codes. */
   detail: TeamDetailSnapshot
+  /** Signed chain sequence by resource digest, including versions no project has activated. */
+  resourceHeads?: Record<string, number>
   /** Keyed by `team` or a project id. */
   withdrawals: Record<string, StoredList<StoredWithdrawal>>
   /** Keyed by project id. */
