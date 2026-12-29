@@ -502,6 +502,10 @@ extension Relay {
 /// the region is being emptied.
 public final class RelayTransport: Transport {
   private let socket: any RelaySocket
+  var bufferedBytes: Int {
+    if let socket = socket as? URLSessionRelaySocket { return socket.bufferedBytes }
+    return (socket as? NWRelaySocket)?.bufferedBytes ?? 0
+  }
   private let drained: @Sendable (RelayTransport) -> Void
   private let draining = Mutex(false)
   var isDraining: Bool { draining.withLock { $0 } }

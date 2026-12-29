@@ -24,7 +24,11 @@ final class HandoffTransport: Transport {
   var relay: RelayTransport? { inner as? RelayTransport }
   private let state = Mutex(State())
 
-  init(_ inner: any Transport) {
+  let route: DataLaneRouteKind
+  let probes = ConnectionPings()
+
+  init(_ inner: any Transport, route: DataLaneRouteKind = .direct) {
+    self.route = route
     self.inner = inner
   }
 
@@ -324,6 +328,7 @@ final class AsideConnection: Sendable {
           padded.answered()
           continue
         }
+        guard transport.probes.take(value) == .standby else { continue }
         let pinged = state.withLock { state in
           defer { state.pingedAt = nil }
           return state.pingedAt
@@ -402,6 +407,7 @@ final class AsideConnection: Sendable {
     let failed = state.withLock { state -> Bool in
       guard !state.done else { return false }
       do {
+        if value["type"] == "ping" && value["pad"] == nil { transport.probes.sent(.standby) }
         for frame in try state.channel.seal(.json(value)) { try transport.send(frame) }
         return false
       } catch {
