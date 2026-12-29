@@ -57,6 +57,17 @@ const STALE_ROUTINE_KEYS = [
   ...OLD_ROUTINE_LIMIT_KEYS,
   'Anything else needs your approval. Runs stop at the time limit, excluding time waiting for you.',
 ]
+const STALE_OVERVIEW_COUNTS = [
+  '%lld active jobs',
+  '%lld agents need you to sign in again',
+  '%lld decisions recorded',
+  '%lld jobs keep running in the background',
+  '%lld jobs running',
+  '%lld paired computers are offline with work waiting',
+  'Allowed %lld permissions',
+  'Archived %lld notices',
+  'Denied %lld permissions',
+]
 const COUNT_FORMS = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt'
 const RESOURCES = [
   ['app/src/main/res/values/strings.xml', false],
@@ -1737,6 +1748,7 @@ function brandTable(source) {
   }
   // Discard labels specific to the former three-tab workbench on every upstream import.
   for (const key of [
+    ...STALE_OVERVIEW_COUNTS,
     '%@ is offline with work waiting',
     '%@ needs you to sign in again',
     '%@ plan limit at %lld%%',
@@ -1798,7 +1810,10 @@ function brandTable(source) {
     'Upcoming routines',
     'View panorama & recent deliveries',
     'in %@ (overview)',
+    'job (overview)',
+    'jobs (overview)',
     'online (overview)',
+    'to decide',
   ]) {
     if (chinese.delete(key)) changed++
     if (english.delete(key)) changed++
@@ -1874,6 +1889,11 @@ const COUNT_FORM_ENTRY = /^(\s*"(?:[^"\\]|\\.)*"\s+to\s+)"((?:[^"\\]|\\.)*)"(,\s
 /** Brands the right-hand English templates of CountForms.kt while keeping lookup keys intact. */
 function brandCountForms(text) {
   let changed = 0
+  text = text.replace(/^    "([^"]+)" to "[^\n]+\n/gm, (line, key) => {
+    if (!STALE_OVERVIEW_COUNTS.includes(key)) return line
+    changed++
+    return ''
+  })
   let branded = text.replace(COUNT_FORM_ENTRY, (whole, prefix, value, suffix) => {
     const ours =
       value === 'Skipped %lld {time|times} · Paused near plan limit'
