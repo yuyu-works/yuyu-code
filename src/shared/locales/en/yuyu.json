@@ -19,6 +19,8 @@
   "botMoveKeepThere": "Keep on {{host}}",
   "botMoveRetry": "Try again",
   "botMoveKeep": "Keep here",
+  "botMoveDamaged": "The move record is damaged. The other computer may already have received this Bot. Keeping it here won’t pause the other copy.",
+  "botMoveKeepLocal": "Keep here",
   "botMoveKeepTitle": "Keep this Bot here?",
   "approvalStillClipped": "The computer still has only part of this request. Review it on that computer.",
   "botMoveKept": "“{{name}}” moved to {{host}}. We kept a copy at {{path}} because some local changes may still be here.",

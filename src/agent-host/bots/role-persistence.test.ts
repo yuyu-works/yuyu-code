@@ -103,7 +103,7 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
   const notices: string[] = []
   let warnings: string[]
   let dirtySessions: string[]
-  let origin: 'outside' | 'owner' | undefined
+  let origin: 'outside' | 'owner' | 'report' | undefined
 
   function roleFileOf(botId: string): string {
     return path.join(dir, 'bots', botId, 'ROLE.md')
@@ -134,7 +134,8 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
       deleteSession: vi.fn(async () => {}),
       countBotWorkSessions: () => 0,
       isSessionRunning: () => false,
-      turnOrigin: () => origin,
+      // A completion message comes from the work session, even for the owner's work.
+      turnOrigin: () => (origin === 'report' ? 'unattended' : origin),
       workOrigin: () => origin,
       upsertReceiptJob: vi.fn(),
       addHandoffEntry: vi.fn(() => `handoff-${seq++}`),
@@ -305,6 +306,32 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
     await turn('ready')
     expect((await manager.get(id)).roleMarkdown).toBe('approved')
     expect((await manager.get(id)).roleProposal?.markdown).toBe('overlap')
+  })
+
+  it.each([false, true])(
+    'keeps editor changes after own reports (outside: %s)',
+    async (outside) => {
+      origin = 'owner'
+      const { id, file, turn } = await roleTurn()
+      await turn('ready')
+      origin = 'report'
+      await turn('running')
+      if (outside) await manager.roleTurns.begin('other', 'outside')
+      await turn('ready')
+      if (outside) await manager.roleTurns.finish('other')
+      await writeFile(file, 'editor')
+      const view = await manager.get(id)
+      expect(view.roleMarkdown).toBe(outside ? 'approved' : 'editor')
+      expect(view.roleProposal?.markdown).toBe(outside ? 'editor' : undefined)
+    },
+  )
+
+  it('reviews edits made during an own report', async () => {
+    origin = 'report'
+    const { id, file, turn } = await roleTurn()
+    await writeFile(file, 'in report')
+    await turn('ready')
+    expect((await manager.get(id)).roleProposal?.markdown).toBe('in report')
   })
 
   it('accepts editor changes on a Bot with only owner turns', async () => {

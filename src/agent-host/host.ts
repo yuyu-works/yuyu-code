@@ -4938,6 +4938,7 @@ export class AgentHost {
     })
     this.routines = new RoutinesManager({
       runsHeld: () => this.runsHeld(),
+      blockedSnapshot: (key) => this.bots.roleTurns.blockedSnapshot(key),
       userDataPath: options.userDataPath,
       file: this.damaged.openList('routines', (dir, log, damaged) =>
         routinesFile(dir, log, damaged, (_file, contents) =>

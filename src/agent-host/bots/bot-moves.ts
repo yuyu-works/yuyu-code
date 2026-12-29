@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { copyFile, link, lstat, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import {
   BOT_EXPORT_MAX_BYTES,
@@ -158,17 +159,30 @@ async function readMoveFile(file: string): Promise<string | null> {
   })
 }
 
+class DamagedMove extends HostError {
+  constructor(readonly ticket: string) {
+    super('conflict', tYuyu('botMoveDamaged'))
+  }
+}
+
 async function pendingMove(file: string): Promise<PendingMove | null> {
   const text = await readMoveFile(file)
   if (text === null) return null
-  const value: unknown = JSON.parse(text)
+  let value: unknown
+  try {
+    value = JSON.parse(text)
+  } catch {
+    value = null
+  }
   if (
     !isRecord(value) ||
     !validMoveId(value.moveId) ||
     typeof value.hostId !== 'string' ||
     typeof value.paused !== 'boolean'
   ) {
-    throw new HostError('conflict', 'Could not read the pending Bot move.')
+    const stat = await lstat(file)
+    if (!stat.isFile()) throw new HostError('conflict', tYuyu('botMoveBusy'))
+    throw new DamagedMove(digest(JSON.stringify([stat.ino, stat.mtimeMs, text])))
   }
   return {
     moveId: value.moveId,
@@ -399,13 +413,14 @@ export class BotMoves {
 
   // A sync can beat the receipt. Retain the move id for a later takeover, even when
   // the normal relocation banner already identifies the new home.
-  async pendingView(bot: Bot): Promise<Pick<BotView, 'pendingMove'>> {
+  async pendingView(bot: Bot): Promise<Pick<BotView, 'pendingMove' | 'damagedMove'>> {
     const choice = this.withdrawals.choice(bot.id)
     if (!bot.paused && !choice) return {}
     const move = await pendingMove(this.pendingFile(bot.id)).catch((error: unknown) => {
       this.host.deps.log('warn', `Could not read pending move for Bot ${bot.id}: ${String(error)}`)
-      return null
+      return error instanceof DamagedMove && !choice && !bot.relocatedTo ? error : null
     })
+    if (move instanceof DamagedMove) return { damagedMove: move.ticket }
     if (choice && (!move || move.moveId === choice.moveId)) {
       const { moveId, hostId, hostName, at, movedTo } = choice
       return { pendingMove: { moveId, hostId, hostName, at, movedTo } }
@@ -614,6 +629,40 @@ export class BotMoves {
     if (move) await this.keepHere(botId, move.moveId, true)
   }
 
+  private async keepDamagedHere(botId: string, file: string, ticket: string): Promise<void> {
+    await this.host.writeBot(botId, async () => {
+      const current = this.host.bots.get(botId)
+      if (!current?.paused || current.relocatedTo || this.withdrawals.choice(botId)) {
+        throw new HostError('conflict', tYuyu('botMoveBusy'))
+      }
+      const backup = file + '.damaged-' + randomUUID()
+      await rename(file, backup)
+      try {
+        // The record can change between displaying the warning and moving the file aside.
+        const moved = await pendingMove(backup).catch((error: unknown) => error)
+        if (!(moved instanceof DamagedMove) || moved.ticket !== ticket) {
+          throw new HostError('conflict', tYuyu('botMoveBusy'))
+        }
+        const now = this.host.now()
+        await saveBotPatch(this.host.bots, this.host.storage, current, {
+          ...current,
+          paused: false,
+          updatedAt: now,
+          homeClaimedAt: Math.max(now, (current.homeClaimedAt ?? 0) + 1),
+        })
+      } catch (error) {
+        // Restore the same file for another attempt without overwriting a newer record.
+        await link(backup, file).catch(async (cause: NodeJS.ErrnoException) => {
+          if (cause.code === 'EEXIST' || !(await lstat(backup)).isFile()) throw cause
+          await copyFile(backup, file, constants.COPYFILE_EXCL)
+        })
+        await rm(backup)
+        throw error
+      }
+    })
+    await this.host.channels.syncAll()
+  }
+
   async keepHere(
     botId: string,
     moveId: string,
@@ -626,13 +675,19 @@ export class BotMoves {
     this.moving.set(botId, false)
     try {
       const file = this.pendingFile(botId)
-      const move = await pendingMove(file)
+      const move = await pendingMove(file).catch((error: unknown) => {
+        if (error instanceof DamagedMove && error.ticket === moveId && confirmed && !keepThere)
+          return error
+        throw error
+      })
       const choice = this.withdrawals.choice(botId, moveId)
       const bot = this.host.bots.get(botId)
-      if (!bot || (move?.moveId ?? choice?.moveId) !== moveId || bot.relocatedTo?.leaving) {
+      if (!bot || bot.relocatedTo?.leaving) throw busy()
+      if (move instanceof DamagedMove) {
+        await this.keepDamagedHere(botId, file, move.ticket)
+      } else if ((move?.moveId ?? choice?.moveId) !== moveId) {
         throw busy()
-      }
-      if (keepThere) {
+      } else if (keepThere) {
         if (!choice?.movedTo || choice.moveId !== moveId) throw busy()
         await this.retire(botId, null, choice.movedTo)
         await this.withdrawals.forget(moveId)

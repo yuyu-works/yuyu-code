@@ -81,11 +81,12 @@ export class RequestWorkers {
   constructor(private readonly host: RequestWorkersHost) {}
 
   /** A session's update: every request it ran shows what runs it now. */
-  seen(hostId: string | null, sessionId: string, worker: SeenWorker): void {
+  seen(hostId: string | null, sessionId: string, worker: SeenWorker, read = false): void {
     if (worker.agentId === undefined) return
     const changed: BotRequest[] = []
     for (const request of this.host.requests.values()) {
       if (request.sessionId !== sessionId || request.targetHostId !== hostId) continue
+      if (read && !request.remoteRetry) this.checked.add(request.id)
       if (request.remoteRetry) this.returning.delete(request.remoteRetry)
       if (noteWorker(request, worker)) changed.push(request)
     }

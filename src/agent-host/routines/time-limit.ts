@@ -1,6 +1,6 @@
 // Time-limit helpers, per-Bot start serialization, and late-session cleanup for routine runs.
 
-import type { RoutineRun, RunStatus } from '@shared/routines'
+import type { RoutineRun, RunStatus, Schedule } from '@shared/routines'
 import type { LogFn } from '../storage'
 import type { RoutineSessions } from './hooks'
 
@@ -71,7 +71,15 @@ export async function runWithBotStartLock<T>(
   botId: string,
   setRelease: (release: (() => void) | undefined) => void,
   fn: () => Promise<T>,
+  clock?: { live: TimedRun; now(): number; arm(): void },
 ): Promise<T | undefined> {
+  // A timeout here would consume a one-off before the Bot can report a busy slot.
+  const queued =
+    locks.has(botId) && clock?.live.schedule?.kind === 'once' && clock.live.run.trigger !== 'manual'
+  if (queued) {
+    stopRunClock(clock.live, clock.now())
+    clock.live.waitingForBotLock = true
+  }
   const prev = locks.get(botId) ?? Promise.resolve()
   let released = false
   let resolveNext!: () => void
@@ -94,6 +102,11 @@ export async function runWithBotStartLock<T>(
   try {
     await prev
     if (released) return undefined
+    if (queued) {
+      delete clock.live.waitingForBotLock
+      clock.live.run.startedAt = clock.now()
+      clock.arm()
+    }
     return await fn()
   } finally {
     release()
@@ -147,6 +160,8 @@ export async function cancelTimedOutSession(
 
 export interface TimedRun {
   run: RoutineRun
+  schedule?: Schedule
+  waitingForBotLock?: boolean
   workingSince: number | null
   timer: ReturnType<typeof setTimeout> | null
   intent: 'timed_out' | 'cancelled' | null
@@ -178,6 +193,7 @@ export function armRunLimit<L extends TimedRun>(
 ): void {
   if (live.timer) clearTimeout(live.timer)
   live.timer = null
+  if (live.waitingForBotLock) return
   if (routineLimitMinutes === false || !isTimedStatus(live.run.status) || live.intent !== null) {
     return
   }

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { lstat, readFile, readdir, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { isBotId } from '@shared/bots'
-import { writeFileAtomic, type CommitWrite } from '../storage'
+import { writeFileAtomic, type CommitWrite, type LogFn } from '../storage'
 
 interface Saved {
   text: string | null
@@ -24,10 +24,14 @@ export class BotSettingsFiles {
   readonly folder: string
   private readonly held = new Map<string, { saved: Saved; users: Set<string> }>()
   private readonly drafted = new Set<string>()
+  private readonly blocked = new Set<string>()
   private tail = Promise.resolve()
   private recovered?: Promise<void>
 
-  constructor(private readonly root: string) {
+  constructor(
+    private readonly root: string,
+    private readonly log: LogFn,
+  ) {
     this.folder = path.join(root, 'state', 'bot-settings-review')
   }
 
@@ -49,6 +53,10 @@ export class BotSettingsFiles {
 
   private backup(key: string) {
     return path.join(this.folder, key + '.saved')
+  }
+
+  blockedSnapshot(key: string): string | null {
+    return this.blocked.has(key) ? this.backup(key) : null
   }
 
   private async keepDraft(key: string, saved: Saved) {
@@ -83,10 +91,16 @@ export class BotSettingsFiles {
       for (const name of names) {
         if (!name.endsWith('.saved')) continue
         const key = name.slice(0, -6)
-        const saved: Saved = JSON.parse(await readFile(this.backup(key), 'utf8'))
-        if (saved.text !== null && typeof saved.text !== 'string')
-          throw new Error('Invalid settings snapshot')
-        await this.restore(key, saved)
+        try {
+          const saved: Saved = JSON.parse(await readFile(this.backup(key), 'utf8'))
+          if (saved.text !== null && typeof saved.text !== 'string')
+            throw new Error('Invalid settings snapshot')
+          await this.restore(key, saved)
+        } catch {
+          // Neither the unreviewed file nor its last approved snapshot may be replaced.
+          this.blocked.add(key)
+          this.log('warn', `Could not restore ${name}. Keeping these settings on hold.`)
+        }
       }
     }))
   }
@@ -94,6 +108,7 @@ export class BotSettingsFiles {
   begin(session: string, ids: string[]) {
     return this.queue(async () => {
       for (const key of [...ids, 'routines', 'bots-runtime']) {
+        if (this.blocked.has(key)) continue
         const held = this.held.get(key)
         if (held) {
           held.users.add(session)
@@ -128,6 +143,7 @@ export class BotSettingsFiles {
 
   write(key: string, contents: string, commit?: CommitWrite) {
     return this.queue(async () => {
+      if (this.blocked.has(key)) throw new Error(`Cannot overwrite unresolved settings for ${key}`)
       const held = this.held.get(key)
       const file = this.file(key)
       if (!held) return writeFileAtomic(file, contents, undefined, commit)

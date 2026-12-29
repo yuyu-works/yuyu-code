@@ -7864,6 +7864,67 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
     },
   )
 
+  it.each(['event', 'probe'])('settles legacy remote waits once from a fresh %s', async (via) => {
+    online = true
+    const first = makeManager()
+    await first.load()
+    const bot = await makeBot(first)
+    const req = await dispatchRemote(first, bot.id)
+    await first.dispose()
+    const storage = new BotStorage(tmpDir, () => {})
+    try {
+      await storage.saveRequests([
+        { ...req, status: 'waiting_user', interruptions: 4, remoteResumedAt: 100 },
+      ])
+    } finally {
+      await storage.close()
+    }
+
+    const state = (resumedAt: number, lastTurnEndedAt: number): BotWorkSessionState => ({
+      status: 'ready',
+      permissionCount: 0,
+      error: null,
+      workPending: false,
+      resumedAt,
+      lastTurnEndedAt,
+    })
+    clock += 60_000
+    remoteState = state(100, 150)
+    let manager = makeManager()
+    await loadAndRecover(manager)
+    const replay = async (resume: number, end: number) => {
+      remoteState = state(resume, end)
+      if (via === 'probe') await manager.workOf(bot.id, req.id)
+      else
+        await manager.onRemoteEvent({
+          kind: 'session_update',
+          hostId: 'devbox',
+          sessionId: req.sessionId!,
+          ...remoteState,
+        })
+    }
+    await replay(100, 150)
+    await replay(400, 150)
+    expect(await storedRequests(tmpDir)).toMatchObject([
+      { status: 'waiting_user', remoteResumedAt: 400 },
+    ])
+    await manager.dispose()
+    manager = makeManager()
+    await loadAndRecover(manager)
+    await replay(300, 350)
+    expect(await storedRequests(tmpDir)).toMatchObject([{ status: 'waiting_user' }])
+    await replay(400, 500)
+    await replay(400, 500)
+    expect(await storedRequests(tmpDir)).toMatchObject([
+      { status: 'delivered', remoteResumedAt: 400 },
+    ])
+    await vi.waitFor(() =>
+      expect(sessions.sent.filter((s) => s.kettu && s.text.includes(req.id))).toHaveLength(1),
+    )
+    expect(remoteCalls.filter((c) => c.kind === 'dispatch_session')).toHaveLength(1)
+    expect(remoteCalls.some((c) => c.kind === 'send_session')).toBe(false)
+  })
+
   it('resumes work its computer cut off three times, then waits for the user', async () => {
     online = true
     const manager = makeManager()

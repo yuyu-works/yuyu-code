@@ -17,7 +17,10 @@ interface Host {
 }
 
 export class RoleTurns {
-  private readonly active = new Map<string, { ids: string[]; ready: Promise<void>; own: boolean }>()
+  private readonly active = new Map<
+    string,
+    { ids: string[]; ready: Promise<void>; own: boolean; report: boolean }
+  >()
   private readonly waiting = new Set<string>()
   private readonly pending = new Set<Promise<unknown>>()
   private stopped = false
@@ -56,6 +59,10 @@ export class RoleTurns {
     return this.host.settings.recover()
   }
 
+  blockedSnapshot(key: string) {
+    return this.host.settings.blockedSnapshot(key)
+  }
+
   saveRoutines(contents: string) {
     return this.host.settings.write('routines', contents)
   }
@@ -63,7 +70,7 @@ export class RoleTurns {
   begin(sessionId: string, origin?: TurnOrigin): Promise<void> | undefined {
     if (this.stopped) return
     const previous = this.active.get(sessionId)
-    if (previous && !previous.own) return previous.ready
+    if (previous && !previous.own && !previous.report) return previous.ready
     const {
       deps: { sessions },
       reviews,
@@ -72,19 +79,24 @@ export class RoleTurns {
     const id = sessions.botRefOf?.(sessionId)?.botId ?? this.host.chat(sessionId)
     const turn = sessions.turnOrigin?.(sessionId)
     if (!id && origin !== 'outside' && turn !== 'outside') return
-    const source = leastTrusted(turn, this.host.origin(sessionId))
+    const work = this.host.origin(sessionId)
+    const source = leastTrusted(turn, work)
     const own = isOwnOrigin(source) && (origin === undefined || isOwnOrigin(origin))
-    if (own && previous) return previous.ready
+    // A verified report from a different session has an unattended turn.
+    const report =
+      (source === 'report' || (turn === 'unattended' && work === 'report')) &&
+      (origin === undefined || origin === 'report')
+    if (previous && (own || (report && previous.report))) return previous.ready
     const ids = id && bots.has(id) ? [id] : [...bots.keys()]
     if (!ids.length) return
     const starts = own
       ? ids.map((botId) => reviews.beginOwner(botId, sessionId))
       : [
           this.host.settings.begin(sessionId, ids),
-          ...ids.map((botId) => reviews.begin(botId, sessionId)),
+          ...ids.map((botId) => reviews.begin(botId, sessionId, !report)),
         ]
     const ready = Promise.all(starts.map((start) => this.track(start))).then(() => {})
-    this.active.set(sessionId, { ids, ready, own })
+    this.active.set(sessionId, { ids, ready, own, report })
     return ready
   }
 
