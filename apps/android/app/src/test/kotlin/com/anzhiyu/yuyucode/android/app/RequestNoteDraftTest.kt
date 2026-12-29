@@ -10,10 +10,25 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class RequestNoteDraftTest {
+    @Test
+    fun reopeningTheEditorRestoresAnExplicitChoiceEvenForAnEmptyNote() = runTest {
+        val inbox = AgentInboxStore(this)
+        fun editor() = RequestNote(inbox, "host", "session", "request")
+        val first = editor()
+        first.noteMode = true
+        assertTrue(editor().noteMode)
+        first.text = "keep this"
+        first.noteMode = false
+        assertFalse(editor().noteMode)
+        assertEquals("keep this", editor().text)
+        assertFalse(RequestNote(inbox, "host", "session", "other").noteMode)
+    }
+
     @Test
     fun requestAndInboxEditOneNoteUntilTheComputerAcceptsIt() = runTest {
         val inbox = AgentInboxStore(this)

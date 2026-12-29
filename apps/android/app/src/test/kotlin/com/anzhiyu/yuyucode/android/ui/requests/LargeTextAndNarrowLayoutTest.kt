@@ -20,6 +20,7 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Recomposer
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.snapshots.Snapshot
@@ -38,6 +39,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.view.descendants
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.answerKey
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_OPEN_MS
@@ -49,6 +51,8 @@ import com.anzhiyu.yuyucode.android.ui.marketplace.MarketTopBar
 import com.anzhiyu.yuyucode.android.ui.session.SessionTitleSubtitle
 import com.anzhiyu.yuyucode.android.ui.session.SessionTopBar
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
+import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionOption
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
@@ -57,6 +61,7 @@ import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolContent
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -64,6 +69,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -554,6 +561,108 @@ class LargeTextAndNarrowLayoutTest {
             assertButtonOnScreen(YuyuStrings.t("Back"))
             verifyEditorAcrossKeyboard(keyboard)
             assertButtonOnScreen(YuyuStrings.t("Send feedback"))
+        }
+    }
+
+    @Test
+    fun lastPlanFeedbackReturnsAfterRefusalAndCanBeSentFromTheDrawer() {
+        val permission = samplePermissionRequests().first()
+        val plan = PendingPermission.Plan(markdown = "Review the tests")
+        verifyNoteRetry(
+            ThreadRequest.PlanApproval(permission.tool, permission.permission.copy(plan = plan), plan),
+            fromSession = true,
+            failure = HostRpcException("invalid_params", "Try again"),
+        )
+    }
+
+    @Test
+    fun lastDrawerRejectionSurvivesADisconnectAndClearsOnlyAfterRetry() {
+        verifyNoteRetry(
+            samplePermissionRequests().first(),
+            fromSession = false,
+            failure = java.io.IOException("offline"),
+        )
+    }
+
+    private fun verifyNoteRetry(request: ThreadRequest, fromSession: Boolean, failure: Throwable) {
+        val handler = Thread.getDefaultUncaughtExceptionHandler()
+        val app = AppModel(RuntimeEnvironment.getApplication())
+        val reply = CompletableDeferred<Unit>()
+        val channel = FixtureChannel().handle("permissions.respond") {
+            reply.await()
+            JsonNull
+        }
+        val host = HostModel(
+            KnownHost(name = "Studio", publicKey = ByteArray(32) { 3 }),
+            channel, deviceCache = null, app = app, dispatcher = Dispatchers.Unconfined,
+        )
+        val sessionId = "chat"
+        val note = RequestNote(app.agentInbox, host.id, sessionId, request.answerKey)
+        val session = mutableStateOf(fromSession)
+        val pause = settledPause(listOf(request))
+        try {
+            withScene(411, 891, 1f, content = {
+                val answers = host.answers.state.collectAsState().value[sessionId]
+                // Sending the last answer removes the entire card, including its editor.
+                if (answers?.hides(request) != true) {
+                    if (session.value) {
+                        RequestDock(
+                            requests = listOf(request), pause = pause, activeIndex = 0,
+                            onSelectIndex = {}, replyInstead = false, onToggleReplyInstead = {},
+                            host = host, sessionId = sessionId,
+                            onAnswer = { req, decision, payload ->
+                                host.sessionModel(sessionId).answerRequest(req, decision, payload)
+                            },
+                        )
+                    } else {
+                        RequestInteractiveContent(
+                            request = request, compact = false, host = host, sessionId = sessionId,
+                            onOpenSession = null,
+                            onAnswer = { decision, payload ->
+                                host.answers.answerWithFallback(
+                                    trackingSessionId = sessionId, targetSessionId = sessionId,
+                                    request = request, decision = decision, payload = payload,
+                                )
+                            },
+                        )
+                    }
+                }
+            }) {
+                fun click(label: String) {
+                    assertTrue(assertButtonOnScreen(label).config[SemanticsActions.OnClick].action!!.invoke())
+                }
+                click(if (request is ThreadRequest.PlanApproval) "Keep planning…" else "Reject with note…")
+                settle { hasText("Send feedback") }
+                val text = "  Check again  "
+                assertTrue(editor().config[SemanticsActions.SetText].action!!.invoke(AnnotatedString(text)))
+                settle { editor().config[SemanticsProperties.EditableText].text == text }
+                click("Send feedback")
+                settle { host.answers.of(sessionId).hides(request) && !hasText("Send feedback") }
+                val sent = channel.recorded.single { it.method == "permissions.respond" }
+                assertEquals(text.trim(), sent.params["note"]!!.jsonPrimitive.content)
+
+                reply.completeExceptionally(failure)
+                settle { host.answers.of(sessionId).failure(request) != null }
+                assertEquals(text, editor().config[SemanticsProperties.EditableText].text)
+                session.value = false
+                settle()
+                assertEquals(text, editor().config[SemanticsProperties.EditableText].text)
+                val retry = CompletableDeferred<Unit>()
+                channel.handle("permissions.respond") {
+                    retry.await()
+                    JsonNull
+                }
+                click("Send feedback")
+                settle { host.answers.of(sessionId).hides(request) && !hasText("Send feedback") }
+                assertEquals(text, note.text)
+                retry.complete(Unit)
+                settle()
+                assertEquals("", note.text)
+                assertFalse(note.noteMode)
+            }
+        } finally {
+            host.stop()
+            Thread.setDefaultUncaughtExceptionHandler(handler)
         }
     }
 
