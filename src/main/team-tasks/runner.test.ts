@@ -1171,7 +1171,7 @@ describe('local copies after a server rollback', () => {
     const { runner } = after
     const other = { ...input, myAccountId: world.account('bo').accountId }
     expect(failed(await runner.recoveryCopies(other)).code).toBe('account_changed')
-    expect(done(await desk('bo').runner.recoveryCopies(other))).toEqual([])
+    expect(done(await desk('bo').runner.recoveryCopies(other))).toEqual({ rows: [], unreadable: 0 })
     const reading = runner.recoveryCopies(input)
     member = 'bo'
     expect(failed(await reading).code).toBe('account_changed')
@@ -1186,9 +1186,15 @@ describe('local copies after a server rollback', () => {
       detectedAt: lock.detectedAt,
     }
     world.clock.sleep(SECOND)
-    expect(done(await runner.recoveryCopies(input))).toEqual([{ ...row, copies: [copy] }])
+    expect(done(await runner.recoveryCopies(input))).toEqual({
+      rows: [{ ...row, copies: [copy] }],
+      unreadable: 0,
+    })
     rmSync(copy.path, { recursive: true })
-    expect(done(await runner.recoveryCopies(input))).toEqual([{ ...row, copies: [] }])
+    expect(done(await runner.recoveryCopies(input))).toEqual({
+      rows: [{ ...row, copies: [] }],
+      unreadable: 0,
+    })
     expect(readFileSync(recordPath, 'utf8')).toBe(record)
     expect(journal(after)).toEqual([copy.attemptId + '.json'])
     expect(failed(await runner.preview(ref))).toMatchObject({ code: 'task_locked', lock })
@@ -1219,17 +1225,41 @@ describe('local copies after a server rollback', () => {
       stopConfirmed: false,
     })
     writeFileSync(pendingFile, pending)
-    expect(done(await read())).toMatchObject([{ copies: [copy] }])
+    expect(done(await read())).toMatchObject({ rows: [{ copies: [copy] }], unreadable: 0 })
     expect(readFileSync(file, 'utf8')).toBe(unfinished)
     expect(readFileSync(pendingFile, 'utf8')).toBe(pending)
+    // Damage to one record must not hide the other verifiable tasks or rewrite their locks.
+    const badTask = join(dir, 'tasks', input.projectId, generateUuidV4() + '.json')
+    const badRun = join(dir, 'task-runs', generateUuidV4() + '.json')
+    const intact = readFileSync(recordPath, 'utf8')
+    for (const damaged of [badTask, badRun]) writeFileSync(damaged, '{"version":')
+    expect(done(await read())).toMatchObject({ rows: [{ copies: [copy] }], unreadable: 2 })
+    expect(readFileSync(recordPath, 'utf8')).toBe(intact)
+    for (const damaged of [badTask, badRun]) {
+      expect(readFileSync(damaged, 'utf8')).toBe('{"version":')
+      rmSync(damaged)
+    }
     for (const damaged of [file, recordPath]) {
       const saved = readFileSync(damaged, 'utf8')
       writeFileSync(damaged, '{"version":')
-      expect(failed(await read()).code).toBe('service')
+      expect(done(await read())).toMatchObject({
+        rows: damaged === file ? [{ copies: [] }] : [],
+        unreadable: 1,
+      })
       expect(readFileSync(damaged, 'utf8')).toBe('{"version":')
       writeFileSync(damaged, saved)
     }
     expect([world.requests, after.host.asked, after.shown]).toEqual([[], [], []])
+  })
+
+  it('reports a directory that cannot be listed instead of returning an empty recovery', async () => {
+    const { dir, input } = await rolledBack()
+    const after = desk('ann', dir)
+    const runs = join(dir, 'task-runs')
+    rmSync(runs, { recursive: true })
+    writeFileSync(runs, 'unreadable directory')
+    expect(failed(await after.runner.recoveryCopies(input)).code).toBe('service')
+    expect(readFileSync(runs, 'utf8')).toBe('unreadable directory')
   })
 })
 

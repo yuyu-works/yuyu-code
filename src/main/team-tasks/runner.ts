@@ -17,7 +17,7 @@ import {
   type StopTeamTaskInput,
   type TeamTaskFailure,
   type TeamTaskLocalResult,
-  type TeamTaskRecovery,
+  type TeamTaskRecoveryList,
   type TeamTaskRef,
   type TeamTaskResult,
   type TeamTaskRun,
@@ -217,7 +217,7 @@ export class TeamTaskRunner {
     })
   }
 
-  recoveryCopies(input: LocalTaskProject): Promise<TeamTaskResult<TeamTaskRecovery[]>> {
+  recoveryCopies(input: LocalTaskProject): Promise<TeamTaskResult<TeamTaskRecoveryList>> {
     return this.local(input, async (store, userDataPath) =>
       ok(await store.recoveryCopies(input, userDataPath)),
     )

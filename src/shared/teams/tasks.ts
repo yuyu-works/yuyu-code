@@ -257,6 +257,12 @@ export interface TeamTaskRecovery {
   copies: Array<{ attemptId: string; attemptNo: number; path: string }>
 }
 
+export interface TeamTaskRecoveryList {
+  rows: TeamTaskRecovery[]
+  /** Files or copies we could not verify. An unreadable folder fails the whole inquiry. */
+  unreadable: number
+}
+
 /** Only the running member can request this. It is never a task event or a delivery. */
 export interface TeamTaskLocalResult {
   reply: string | null
@@ -910,7 +916,7 @@ export interface TeamTasksApi {
   /** Older executors leave no result. */
   localResult(input: LocalTaskAttempt): Promise<TeamTaskResult<TeamTaskLocalResult | null>>
   /** Read only. Neither rechecks a lock nor resumes a run. */
-  recoveryCopies(input: LocalTaskProject): Promise<TeamTaskResult<TeamTaskRecovery[]>>
+  recoveryCopies(input: LocalTaskProject): Promise<TeamTaskResult<TeamTaskRecoveryList>>
   inspectWorktree(input: { runId: string }): Promise<TeamTaskResult<TeamWorktreeInspection>>
   /** Shows a run's worktree in the file manager. */
   openWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>

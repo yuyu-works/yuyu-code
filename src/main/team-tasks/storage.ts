@@ -13,6 +13,7 @@ import {
   type TeamTaskCommand,
   type TeamTaskLock,
   type TeamTaskRecovery,
+  type TeamTaskRecoveryList,
   type TeamTaskRef,
   type TeamTaskRun,
 } from '@shared/teams'
@@ -290,63 +291,75 @@ export class TaskStore {
   async recoveryCopies(
     { teamId, projectId }: LocalTaskProject,
     userDataPath: string,
-  ): Promise<TeamTaskRecovery[]> {
+  ): Promise<TeamTaskRecoveryList> {
+    // List each directory outside the per-record guards. A failed listing has no known count.
+    let unreadable = 0
     const rows = new Map<string, TeamTaskRecovery>()
     for (const taskId of await this.ids(join(this.dir, uuidSegment(projectId)))) {
-      const recordPath = this.taskFile({ projectId, taskId })
-      const read = await readJsonFile(recordPath)
-      if (read.kind === 'missing') continue
-      const task = read.kind === 'ok' ? (read.value as Partial<StoredTask> | null) : null
-      if (task?.version !== 1 || !Array.isArray(task.steps) || task.lock === undefined) {
-        throw new Error('Could not read the local task')
+      try {
+        const recordPath = this.taskFile({ projectId, taskId })
+        const read = await readJsonFile(recordPath)
+        if (read.kind === 'missing') continue
+        const task = read.kind === 'ok' ? (read.value as Partial<StoredTask> | null) : null
+        if (task?.version !== 1 || !Array.isArray(task.steps) || task.lock === undefined) {
+          throw new Error('Could not read the local task')
+        }
+        // A fork or an invalid step does not say that the server has fewer steps.
+        if (task.lock?.reason !== 'rollback') continue
+        const { seq, detectedAt } = task.lock
+        const history = historyOf(taskId, task.steps)
+        const localSteps = task.steps.length
+        if (
+          !history ||
+          history.steps.some(
+            ({ event }) =>
+              bytesToUuid(event.team) !== teamId || bytesToUuid(event.project) !== projectId,
+          ) ||
+          seq === null ||
+          !Number.isSafeInteger(seq) ||
+          seq < 1 ||
+          seq > localSteps ||
+          !Number.isSafeInteger(detectedAt)
+        ) {
+          throw new Error('Could not verify the local task history')
+        }
+        // The rollback lock names the first missing signed step. A run can advance the revision
+        // without adding a signed step, so revisions cannot measure this gap.
+        const serverSteps = seq - 1
+        rows.set(taskId, {
+          taskId,
+          recordPath,
+          detectedAt,
+          localSteps,
+          serverSteps,
+          missingSteps: localSteps - serverSteps,
+          copies: [],
+        })
+      } catch {
+        unreadable++
       }
-      // A fork or an invalid step does not say that the server has fewer steps.
-      if (task.lock?.reason !== 'rollback') continue
-      const { seq, detectedAt } = task.lock
-      const history = historyOf(taskId, task.steps)
-      const localSteps = task.steps.length
-      if (
-        !history ||
-        history.steps.some(
-          ({ event }) =>
-            bytesToUuid(event.team) !== teamId || bytesToUuid(event.project) !== projectId,
-        ) ||
-        seq === null ||
-        !Number.isSafeInteger(seq) ||
-        seq < 1 ||
-        seq > localSteps ||
-        !Number.isSafeInteger(detectedAt)
-      ) {
-        throw new Error('Could not verify the local task history')
-      }
-      // The rollback lock names the first missing signed step. A run can advance the revision
-      // without adding a signed step, so revisions cannot measure this gap.
-      const serverSteps = seq - 1
-      rows.set(taskId, {
-        taskId,
-        recordPath,
-        detectedAt,
-        localSteps,
-        serverSteps,
-        missingSteps: localSteps - serverSteps,
-        copies: [],
-      })
     }
-    if (!rows.size) return []
     for (const attemptId of await this.ids(this.runs)) {
-      const run = await this.readRun(attemptId)
-      if (!run?.launched || run.teamId !== teamId || run.projectId !== projectId) continue
-      const row = rows.get(run.taskId)
-      if (!row) continue
-      const { attemptNo } = run
-      if (!Number.isSafeInteger(attemptNo) || attemptNo < 1) {
-        throw new Error('Invalid local attempt')
+      try {
+        const run = await this.readRun(attemptId)
+        if (!run?.launched || run.teamId !== teamId || run.projectId !== projectId) continue
+        const row = rows.get(run.taskId)
+        if (!row) continue
+        const { attemptNo } = run
+        if (!Number.isSafeInteger(attemptNo) || attemptNo < 1) {
+          throw new Error('Invalid local attempt')
+        }
+        const path = await workspaceOf(userDataPath, attemptId)
+        if (path) row.copies.push({ attemptId, attemptNo, path })
+      } catch {
+        unreadable++
       }
-      const path = await workspaceOf(userDataPath, attemptId)
-      if (path) row.copies.push({ attemptId, attemptNo, path })
     }
     for (const { copies } of rows.values()) copies.sort((a, b) => b.attemptNo - a.attemptNo)
-    return [...rows.values()].sort((a, b) => b.detectedAt - a.detectedAt)
+    return {
+      rows: [...rows.values()].sort((a, b) => b.detectedAt - a.detectedAt),
+      unreadable,
+    }
   }
 
   async writeRun(run: StoredRun): Promise<void> {
