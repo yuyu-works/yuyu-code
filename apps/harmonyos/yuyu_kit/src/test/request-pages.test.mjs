@@ -187,6 +187,19 @@ test('a failed CI after an old PR offers push without merge alongside Continue o
   }
 });
 
+test('a fresh delivery can be queued while the reporting turn is still running', async () => {
+  const { BotDeliveryDetailBlock } = load('components/BotV2Parts.ets', parts);
+  const sent = [];
+  const delivery = { summary: 'Ready', base: 'dev', checks: [], steps: [], reportedAt: 1 };
+  const card = open(BotDeliveryDetailBlock, {
+    delivery, workActive: true, palette: {}, lang: 'en', onAction: action => sent.push(action),
+  });
+  assert.equal(shows(card, ['Push & PR', 'Merge', 'Discard']), 'Push & PR,Merge');
+  await press(card, 'Push & PR');
+  await press(card, 'Merge');
+  assert.deepEqual(sent, ['push_pr', 'merge']);
+});
+
 test('a change is thrown away only once the user confirms it', async () => {
   const { BotDeliveryDetailBlock } = load('components/BotV2Parts.ets', parts);
   const store = waiting();
