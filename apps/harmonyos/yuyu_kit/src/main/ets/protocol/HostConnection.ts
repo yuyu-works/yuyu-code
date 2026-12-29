@@ -2,7 +2,9 @@ import { decodeBase64Url, encodeBase64Url } from '../crypto/BaseEncoding';
 import { NoiseHandshake } from '../crypto/Noise';
 import type { RdRelayAccess } from '../remote-desktop/RdRelay';
 import type { X25519KeyPair } from '../crypto/Primitives';
-import { EncryptedChannel, MAX_CHANNEL_BYTES } from './Channel';
+import { EncryptedChannel } from './Channel';
+import { ConnectionPings, HostUploadError, HostUploads } from './HostUploads';
+import type { UploadGate, UploadRequest } from './HostUploads';
 import { findStreamPlaceholders, HostDownloads } from './HostDownloads';
 import type { ArchiveWriter, ResponseFailure } from './HostDownloads';
 import type { DaemonClientInfo, RdCredential } from './AccountClient';
@@ -222,6 +224,8 @@ export interface LiveHostOptions {
   failbackCooldownMs?: number;
   /** Optional clock override (primarily for deterministic failback timing tests). */
   now?: () => number;
+  /** Monotonic milliseconds for upload pacing, independent of the wall clock. */
+  uploadNow?: () => number;
   /** Optional keepalive timing overrides; omitted fields default to DEFAULT_HOST_KEEPALIVE_TIMINGS. */
   keepaliveTimings?: HostKeepaliveOverrides;
   /** A relay region reports it drains: the session should move off it. `official` is false for own relays. */
@@ -240,6 +244,7 @@ export interface LiveHostCallbacks {
   onVerificationCode: (code: string) => void;
   /** Reports a round trip measured while no PathPings times the path, as on a standby. */
   onRoundTrip?: (ms: number) => void;
+  onUploadReady?: () => void;
   onPong?: () => void;
   trialAllowed?: () => boolean;
   /** Called once per waiting-request relay ping after relayWaitingEarlyCompareMs without dropping the socket. */
@@ -263,20 +268,8 @@ interface ConnectionOptions {
 }
 
 /** A paused transfer keeps its stream and position until access returns or the source goes away. */
-export interface UploadGate {
-  current: () => boolean;
-  paused: () => boolean;
-  watch: (wake: () => void) => () => void;
-}
-
-interface HostUpload {
-  request: number;
-  cancelled: boolean;
-  stage?: 'open' | 'submitted';
-  wake?: () => void;
-}
-
-export class HostUploadError extends Error {}
+export type { UploadGate } from './HostUploads';
+export { HostUploadError } from './HostUploads';
 
 /** The request reached the host, but the reply was lost or unreadable here. */
 export class HostResponseError extends Error {
@@ -563,8 +556,13 @@ export class HostConnection {
   private offeredRelay = false;
   get advertisesRelay(): boolean { return this.offeredRelay; }
   private nextStream: number = 1;
-  private uploads: Map<number, HostUpload> = new Map();
-  private uploading: number = 0;
+  private readonly uploads = new HostUploads(
+    (): void => this.callbacks.onUploadReady?.(),
+    (stream: number): Promise<void> => this.control({ type: 'stream.cancel', stream }),
+    (): Error | null => this.ended,
+  );
+  private readonly probes = new ConnectionPings();
+  private sharedRelay = false;
   private downloads: HostDownloads;
   private prepared: AuthenticatedRoute | null = null;
   private probeOrigin: string | undefined;
@@ -687,6 +685,9 @@ export class HostConnection {
     return this.online ? this.hostFeatures.slice() : [];
   }
 
+  get pacedUploads(): boolean { return this.uploads.paced; }
+  canStartUpload(): boolean { return this.uploads.canStart(); }
+
   get nextUploadStream(): number {
     // Resuming keeps the host's last opened stream ID.
     return this.nextStream;
@@ -730,12 +731,18 @@ export class HostConnection {
 
   /** Sends a ping that only times the path: the heartbeat alone ends a silent connection. */
   sendPing(): void {
-    void this.control({ type: 'ping' });
+    void this.sendProbe(this.pings);
+  }
+
+  private sendProbe(path?: PathPings | null): Promise<void> {
+    this.probes.sent(path, this.uploads);
+    return this.control({ type: 'ping' });
   }
 
   /** Freeze the delivery cursor before a resume hello can move the host's outbox. */
   hold(): void {
     this.held = true;
+    this.uploads.hold();
     this.pings?.stop();
     clearTimeout(this.heartbeat);
     this.heartbeat = undefined;
@@ -747,6 +754,7 @@ export class HostConnection {
 
   release(): void {
     this.held = false;
+    this.uploads.resume();
     const message = this.heldMessage;
     this.heldMessage = null;
     if (message !== null && this.endpoint !== null && this.ended === null) {
@@ -770,14 +778,7 @@ export class HostConnection {
   cancelDownload(request: number): void { this.downloads.cancelRequest(request); }
 
   cancelUpload(request: number): void {
-    for (const [stream, pending] of this.uploads) {
-      if (pending.request !== request || pending.stage === 'submitted') continue;
-      this.uploads.delete(stream);
-      pending.cancelled = true;
-      pending.wake?.();
-      if (pending.stage === 'open') void this.control({ type: 'stream.cancel', stream });
-      return;
-    }
+    this.uploads.cancel(request);
   }
 
   expectArchive(request: number, write: ArchiveWriter): void {
@@ -796,13 +797,14 @@ export class HostConnection {
     this.pings = null;
     this.aside = true;
     this.standing = false;
-    this.clearUploads();
+    this.uploads.close();
     this.release();
   }
 
   async promote(resume: ResumeRequest, nextUploadStream: number): Promise<PairedHost> {
     if (this.ended !== null) throw this.ended;
     this.resume = resume;
+    this.uploads.close();
     this.nextStream = nextUploadStream;
     this.resumedRequest = undefined;
     this.welcome = null;
@@ -822,7 +824,7 @@ export class HostConnection {
     this.waiting = waiting;
     if (!waiting) {
       this.waitingSince = 0;
-    } else if (this.uploading === 0 && this.waitingSince === 0) {
+    } else if (this.uploads.sending === 0 && this.waitingSince === 0) {
       this.waitingSince = Date.now();
     }
     this.scheduleHeartbeat();
@@ -911,14 +913,23 @@ export class HostConnection {
     this.finishWelcome();
   }
 
-  async send(rawJson: string, upload?: Uint8Array, canSend?: ChannelSendCheck, gate?: UploadGate): Promise<void> {
+  async send(rawJson: string, upload?: Uint8Array, canSend?: ChannelSendCheck, gate?: UploadGate,
+    submitId?: () => number): Promise<void> {
     if (!this.online || this.channel === null || this.ended !== null) {
       throw this.ended ?? new Error('Host is not connected');
     }
     const value = objectValue(JSON.parse(rawJson));
     if (value === null) throw new Error('A host message must be a JSON object');
     if (upload === undefined) {
-      await this.channel.send({ kind: 'json', value }, canSend ? { canSend } : undefined);
+      if (value.type === 'ping' && value.pad === undefined) {
+        await this.channel.send({ kind: 'json', value }, { canSend: (writing: boolean): boolean => {
+          if (canSend && !canSend(writing)) return false;
+          if (!writing) this.probes.sent(undefined, this.uploads);
+          return true;
+        } });
+      } else {
+        await this.channel.send({ kind: 'json', value }, canSend ? { canSend } : undefined);
+      }
       return;
     }
     const params = objectValue(value.params);
@@ -943,92 +954,25 @@ export class HostConnection {
     } else if (isBotSpaceUpload && params !== null) {
       params.bytes = { $stream: stream };
     }
-    const pending: HostUpload = { request: value.id, cancelled: false };
-    this.uploads.set(stream, pending);
-    this.uploading++;
     this.waitingSince = 0;
-    this.scheduleHeartbeat();
-    const channel = this.channel;
-    const sendPart = (part: ChannelMessage, submit: boolean = false): Promise<void> => {
-      if (!this.uploadActive(pending)) return Promise.resolve();
-      if (gate) {
-        if (!gate.current()) throw new HostUploadError('Upload cancelled');
-        if (gate.paused()) {
-          return new Promise<void>((resolve): void => {
-            const off = gate.watch((): void => pending.wake?.());
-            pending.wake = (): void => {
-              pending.wake = undefined;
-              off();
-              resolve();
-            };
-          }).then((): Promise<void> => sendPart(part, submit));
-        }
-        // A heartbeat may hold this part in the channel. Only retry before its first write.
-        let deferred = false;
-        const canWrite = (writing: boolean): boolean => {
-          if (pending.cancelled || !gate.current()) return false;
-          if (gate.paused()) {
-            deferred = !writing;
-            return false;
-          }
-          if (writing) pending.stage = submit ? 'submitted' : 'open';
-          return true;
-        };
-        return channel.send(part, { canSend: canWrite }).catch((error: Error): Promise<void> => {
-          if (!this.uploadActive(pending)) return Promise.resolve();
-          if (!gate.current()) throw new HostUploadError('Upload cancelled');
-          if (deferred) return sendPart(part, submit);
-          throw error;
-        });
-      }
-      // An ordinary draft is one transfer from stream.open on this channel. File and Bot
-      // workspace changes stay staged until their final JSON request. Shares use the gate above.
-      if (canSend) {
-        const startsWrite = submit || value.method === 'attachments.add';
-        return channel.send(part, { canSend: (writing: boolean): boolean => {
-          if (!canSend(writing && startsWrite)) return false;
-          if (writing) pending.stage = submit ? 'submitted' : 'open';
-          return true;
-        } });
-      }
-      pending.stage = submit ? 'submitted' : 'open';
-      return channel.send(part);
+    const request: UploadRequest = {
+      id: value.id, draft: value.method === 'attachments.add', message: value,
+      submitId: submitId ? (): number => {
+        const id = submitId();
+        value.id = id;
+        return id;
+      } : undefined,
     };
+    const sending = this.uploads.send(this.channel, stream, request, upload, canSend, gate);
+    this.scheduleHeartbeat();
     try {
-      await sendPart({ kind: 'json', value: { type: 'stream.open', stream, size: upload.length } });
-      for (let offset = 0; offset < upload.length; offset += MAX_CHANNEL_BYTES) {
-        if (!this.uploadActive(pending)) return;
-        await sendPart({ kind: 'bytes', stream, data: upload.subarray(offset, offset + MAX_CHANNEL_BYTES) });
-      }
-      if (!this.uploadActive(pending)) return;
-      await sendPart({ kind: 'json', value: { type: 'stream.end', stream } });
-      if (!this.uploadActive(pending)) return;
-      await sendPart({ kind: 'json', value }, true);
-    } catch (error) {
-      if (this.uploads.delete(stream) && pending.stage !== undefined && this.ended === null) {
-        await this.control({ type: 'stream.cancel', stream });
-      }
-      throw error;
+      await sending;
     } finally {
-      this.uploading--;
-      if (this.uploading === 0 && this.waiting && this.waitingSince === 0) {
+      if (this.uploads.sending === 0 && this.waiting && this.waitingSince === 0) {
         this.waitingSince = Date.now();
       }
       this.scheduleHeartbeat();
     }
-  }
-
-  private clearUploads(): void {
-    for (const pending of this.uploads.values()) {
-      pending.cancelled = true;
-      pending.wake?.();
-    }
-    this.uploads.clear();
-  }
-
-  private uploadActive(upload: HostUpload): boolean {
-    if (this.ended !== null) throw this.ended;
-    return !upload.cancelled;
   }
 
   timeoutAttempt(error: Error): void {
@@ -1045,7 +989,7 @@ export class HostConnection {
     this.pings?.stop();
     this.online = false;
     this.downloads.close();
-    this.clearUploads();
+    this.uploads.close();
     clearTimeout(this.heartbeat);
     this.heartbeat = undefined;
     clearTimeout(this.earlyCompareTimer);
@@ -1851,6 +1795,11 @@ export class HostConnection {
     this.routeKind = selected.kind;
     this.routeSendsToken = selected.sendsToken;
     this.roundTrip = selected.rtt;
+    if (selected.kind === 'relay') {
+      const group = selected.origin === RELAY_URL ? 'main' :
+        selected.origin ? this.options.getRelayGroup?.(selected.origin) : undefined;
+      this.sharedRelay = this.isOwnRelay || (group !== 'main' && group !== 'official');
+    }
     const reader = selected.reader;
     const handshake = selected.handshake;
     const reached: PairedHost = {
@@ -2163,6 +2112,7 @@ export class HostConnection {
     if (value.type === 'pong') {
       this.answeredAt = this.lastRead;
       this.callbacks.onPong?.();
+      if (!this.probes.answered(this.pings)) return;
       const behind = typeof value.behind === 'number' && Number.isFinite(value.behind) && value.behind >= 0
         ? value.behind : undefined;
       if (this.pings !== null) this.pings.pong(this.lastRead, behind);
@@ -2189,6 +2139,7 @@ export class HostConnection {
       this.welcome = parseHostWelcome(value, endpoint);
       this.offeredRelay = parseHostRelay(value.relay) !== null;
       this.protocol = value.protocol as number;
+      if (this.sharedRelay && this.protocol >= 3) this.uploads.enable((): void => { void this.sendProbe(); }, this.options.uploadNow);
       const featureList: string[] = [];
       if (Array.isArray(value.features)) {
         for (let i = 0; i < value.features.length; i++) {
@@ -2273,19 +2224,16 @@ export class HostConnection {
       });
     } else if (value.type === 'stream.cancel') {
       const stream = value.stream;
-      const pending = typeof stream === 'number' ? this.uploads.get(stream) : undefined;
-      if (pending !== undefined) {
-        pending.cancelled = true;
-        pending.wake?.();
-        this.uploads.delete(stream as number);
+      const request = typeof stream === 'number' ? this.uploads.refused(stream) : undefined;
+      if (request !== undefined) {
         const error = objectValue(value.error) ?? { code: 'cancelled', message: 'Host cancelled upload' };
-        this.callbacks.onReceive(JSON.stringify({ type: 'error', id: pending.request, error }));
+        this.callbacks.onReceive(JSON.stringify({ type: 'error', id: request, error }));
       }
     } else {
       if (value.type === 'response' || value.type === 'error') {
-        if (typeof value.id === 'number') this.downloads.clearRawResponse(value.id);
-        for (const [stream, pending] of this.uploads.entries()) {
-          if (pending.request === value.id) this.uploads.delete(stream);
+        if (typeof value.id === 'number') {
+          this.downloads.clearRawResponse(value.id);
+          this.uploads.answered(value.id);
         }
       }
       this.callbacks.onReceive(JSON.stringify(value));
@@ -2343,10 +2291,10 @@ export class HostConnection {
     clearTimeout(this.earlyCompareTimer);
     this.earlyCompareTimer = undefined;
     if (!this.online || !this.foreground || this.held || this.protocol < 3) return;
-    const awaitsAnswer = this.waiting && this.uploading === 0;
+    const awaitsAnswer = this.waiting && this.uploads.sending === 0;
     const dueAt = Math.min(this.nextPingAt(awaitsAnswer), this.nextSteadyAt());
     this.heartbeat = setTimeout((): void => {
-      const stillWaiting = this.waiting && this.uploading === 0;
+      const stillWaiting = this.waiting && this.uploads.sending === 0;
       const quietAt = this.nextPingAt(stillWaiting);
       if (this.nextSteadyAt() < quietAt && Date.now() < quietAt) {
         // This one only times the path: the connection is given up for one after a quiet spell alone.
@@ -2382,7 +2330,7 @@ export class HostConnection {
     try {
       if (!isAsked) {
         this.pings?.sent();
-        await this.control({ type: 'ping' });
+        await this.sendProbe(this.pings);
       }
     } finally {
       this.pingSending = false;
