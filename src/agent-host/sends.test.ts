@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -49,6 +49,40 @@ describe('Sends', () => {
     await sends.once('s1', undefined, send)
     await sends.once('s1', undefined, send)
     expect(send).toHaveBeenCalledTimes(5)
+  })
+
+  it('drops damaged pending batches on load without losing the send receipts', async () => {
+    const dir = await folder()
+    const batch = {
+      id: 'page',
+      accountId: null,
+      batchId: 'batch',
+      threadIds: ['thread'],
+      sentComments: [{ threadId: 'thread', comments: [{ n: 0, createdAt: 1 }] }],
+    }
+    const damaged = [
+      { ...batch, threadIds: null },
+      { ...batch, sentComments: [] },
+      { ...batch, sentComments: [{ threadId: 'thread', comments: [null] }] },
+      { ...batch, sentComments: [{ threadId: 'thread', comments: [{ n: -1 }] }] },
+      { ...batch, accountId: 1 },
+      { ...batch, note: false },
+    ]
+    const row = { scope: 's', at: Date.now(), answer: 'item' }
+    const records = damaged.map((pendingBatch, i) => ({ ...row, id: String(i), pendingBatch }))
+    const good = { ...row, id: 'good', pendingBatch: batch }
+    await mkdir(path.join(dir, 'state'))
+    await writeFile(
+      path.join(dir, 'state', 'sends.json'),
+      JSON.stringify({ version: 1, sends: [...records, good] }),
+    )
+
+    const sends = new Sends(sendsFile(dir, () => {}))
+    await sends.load()
+    expect(sends.pendingCommentRequests('s', 'page', 'thread', new Set(['batch']))).toEqual(['good'])
+    const send = vi.fn(async () => 'other')
+    for (const { id } of records) expect(await sends.once('s', id, send)).toBe('item')
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('retains only unfinished comment writebacks with their original receipt across restarts', async () => {
