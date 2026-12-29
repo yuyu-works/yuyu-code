@@ -6263,6 +6263,87 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(sent).toEqual([])
     })
 
+    it.each(['limited', 'removed', 'network'])(
+      'rechecks a team task without projects (%s)',
+      async (reason) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const tasks = server.teams.get(teamId)!.rekeyTasks
+        tasks.push({
+          id: generateUuidV4(),
+          reason: 'wrap_limit',
+          createdAt: new Date().toISOString(),
+        })
+        let posts = 0
+        const removed = reason === 'removed'
+        const delay = reason === 'network' ? 60_000 : 90_000
+        between = async (path, forward) => {
+          if (!path.endsWith('/chain') || ++posts > 1) return forward()
+          if (reason === 'network') throw new TypeError('fetch failed')
+          return Response.json({ error: 'rate_limited', retryAfter: 90 }, { status: 429 })
+        }
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+        const drain = () => owner.act(teamId, async () => ({ ok: true, data: undefined }))
+        try {
+          await owner.syncTeam(server.instanceId, teamId)
+          expect(posts).toBe(1)
+          if (removed) tasks.splice(0)
+          vi.advanceTimersByTime(delay - 1)
+          await drain()
+          expect(posts).toBe(1)
+          vi.advanceTimersByTime(1)
+          await drain()
+          expect(posts).toBe(removed ? 1 : 2)
+          expect(summaryOf(owner, teamId)?.rekeyPending).toBe(false)
+        } finally {
+          owner.stop()
+          vi.useRealTimers()
+        }
+      },
+    )
+
+    it.each(['unauthorized', 'device_not_allowed'])(
+      'reports a refused last handoff: %s',
+      async (code) => {
+        const {
+          owner,
+          member,
+          input: { teamId, projectId },
+        } = await setup()
+        owner.stop()
+        const next = makeManager(secondDevDir, memberId)
+        expect((await next.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+        await member.syncTeam(server.instanceId, teamId)
+        const requestId = member.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!.requestId
+        const path = new RegExp('/projects/' + projectId + '/envelopes$')
+        drop = { path, how: 'network' }
+        expect(
+          (
+            await member.approveDeviceRequest({
+              teamId,
+              requestId,
+              method: 'own-qr',
+              scannedQrPayload: codeOf(next, teamId)!,
+            })
+          ).ok,
+        ).toBe(true)
+        member.stop()
+        next.stop()
+        const peer = makeManager(ownerDir, ownerId)
+        drop = {
+          path,
+          how: {
+            status: code === 'unauthorized' ? 401 : 403,
+            body: JSON.stringify({ error: code }),
+          },
+        }
+        await peer.syncAllTeams()
+        const summary = summaryOf(peer, teamId)
+        if (code === 'unauthorized') expect(summary?.connection).toBe('signed-out')
+        else expect(summary?.deviceNotAllowed).toBe(true)
+      },
+    )
+
     it('creates no background work for an account without teams', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
       const reader = makeManager(ownerDir, ownerId)

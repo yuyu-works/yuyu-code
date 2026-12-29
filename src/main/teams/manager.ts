@@ -167,7 +167,7 @@ import {
   type TeamFailure,
 } from './failures'
 import { BackfillWatch } from './backfill-watch'
-import { finishHandoffs } from './finish-handoffs'
+import { finishHandoffs, noteKeyFailure, type KeyWork } from './finish-handoffs'
 import { KeyChanges } from './key-changes'
 import { retryParked } from './departure-backfill'
 import { encodeEnvelopeJson, envelopeMapToWire, toSigningDevice } from './team-signing'
@@ -621,6 +621,7 @@ export interface SyncPass {
   secrets: StoredTeamSecrets | null
   tasks: WireRekeyTask[] | null
   recoveryPending?: boolean
+  keyWork: KeyWork
   restoring: boolean
   recheck: Recheck | undefined
   /** The alarms being checked again. They stand, and nothing is signed, until that is done. */
@@ -2400,13 +2401,17 @@ export class TeamManager {
     }
     // Drain the initial queue in order. Stop on any failed read or repeated task, and leave
     // concurrent additions for the normal retry instead of spinning in one sync.
+    const keyWork: KeyWork = {}
     let budget = recovery ? (tasks?.length ?? 0) : 1
     while (secrets && maySign() && !restoring && tasks && budget-- > 0) {
       const first = tasks.find((t) => !t.projectId)
       if (!first || (recovery && (!whole || cutShort))) break
       const { state } = replay
       const done = await this.changes.team(ctx, http, teamId, state, secrets, localState, tasks)
-      if (done !== 'done') break
+      if (done !== 'done') {
+        if (typeof done === 'object') noteKeyFailure(keyWork, done, secrets, this.now())
+        break
+      }
       const more = await this.pullChain(localState.teamChain, (seq) =>
         http.getTeamChain(teamId, seq),
       )
@@ -2466,6 +2471,7 @@ export class TeamManager {
       names,
       secrets: mayUse() ? secrets : null,
       tasks,
+      keyWork,
       restoring,
       recheck,
       checking,
@@ -2723,7 +2729,13 @@ export class TeamManager {
     // This is evidence from the current response. Never put it in the offline cache.
     const visible = applyLocks(detail, localState)
     visible.summary.membersCurrent = membersRes.ok
-    return { detail: visible, behind: pass.behind }
+    const failure = keyWork.failure
+    if (failure?.code === 'reauth_required') visible.summary.connection = 'signed-out'
+    if (failure?.code === 'device_not_allowed') {
+      visible.summary.deviceNotAllowed = true
+      visible.summary.connection = 'partial'
+    }
+    return { detail: visible, behind: pass.behind, failure }
   }
 
   private async readLocal(
@@ -2785,7 +2797,7 @@ export class TeamManager {
       summary.myDeviceStatus !== 'approved' ||
       summary.connection === 'signed-out' ||
       summary.deviceNotAllowed ||
-      !detail.projects.length
+      (!detail.projects.length && !summary.rekeyPending)
     )
       this.handoffs.forget(summary.teamId)
     this.details.set(detail.summary.teamId, detail)
@@ -3817,6 +3829,8 @@ export class TeamManager {
         secrets,
         tasks,
       )
+      if (typeof rotated === 'object')
+        noteKeyFailure(pass.keyWork, rotated, secrets, this.now(), projectId)
       if (typeof rotated === 'object' && rotated.code === 'restore_replay_mode')
         restorePending = true
       if (rotated === 'done') {

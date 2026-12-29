@@ -444,6 +444,7 @@ async function deliverRound(
   budget: { left: number },
 ): Promise<BackfillResult> {
   const { secrets } = input
+  let issue: TeamFailure | undefined
   // Reserve four uncached checks and one post. One batch per project per turn.
   while (projects.length && budget.left >= 5) {
     const work = projects.shift()!
@@ -461,6 +462,7 @@ async function deliverRound(
       continue
     const failure = await sendBatch(input, job, budget)
     if (failure) {
+      issue ??= failure.reason
       defer(progress, input, job, failure)
       // A refusal of a shared read applies to the rest of the team as well.
       if (failure.team && failure.until) {
@@ -480,7 +482,7 @@ async function deliverRound(
     if (failure && (failure.team || input.departing))
       return remainingBackfills(secrets, failure.reason)
   }
-  const result = remainingBackfills(secrets)
+  const result = remainingBackfills(secrets, issue)
   if (input.departing && projects.length)
     result.nextRound = () => deliverRound(input, projects, backfillBudget())
   return result
