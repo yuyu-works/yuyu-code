@@ -758,4 +758,72 @@ describe('Agent subscription details', () => {
     expect(withDetail).toContain('500')
     expect(withDetail).toContain('Upstream rejected *')
   })
+
+  it('keeps full diagnostic fields from 500 JSON error bodies in generic provider alerts', async () => {
+    const raw = '{"message":"HTTP 500","detail":"Route disabled","request_id":"R42"}'
+    const view = render(
+      <ProviderErrorAlert
+        errorKind="error"
+        httpStatus={500}
+        rawMessage={raw}
+        providerName="Relay"
+      />,
+    )
+    await settle()
+    const rawEl = view.container.querySelector('.kmp-alert__raw')
+    expect(rawEl).not.toBeNull()
+    expect(rawEl?.textContent).toContain('Route disabled')
+    expect(rawEl?.textContent).toContain('R42')
+    expect(rawEl?.getAttribute('title')).toBe(raw)
+  })
+
+  it('shows HTML error bodies and plain Forbidden bodies in generic provider alerts with full hover text', async () => {
+    const longHtml = `<!doctype html><html><body>502 Bad Gateway: ${'upstream-down '.repeat(20)}end-marker</body></html>`
+    const view = render(
+      <ProviderErrorAlert
+        errorKind="error"
+        httpStatus={502}
+        rawMessage={longHtml}
+        providerName="Relay"
+      />,
+    )
+    await settle()
+    const htmlEl = view.container.querySelector('.kmp-alert__raw')
+    expect(htmlEl).not.toBeNull()
+    expect(htmlEl?.textContent).toContain('502 Bad Gateway')
+    expect(htmlEl?.textContent?.endsWith('…')).toBe(true)
+    expect(htmlEl?.getAttribute('title')).toBe(longHtml)
+
+    view.rerender(
+      <ProviderErrorAlert
+        errorKind="error"
+        httpStatus={500}
+        rawMessage="Forbidden"
+        providerName="Relay"
+      />,
+    )
+    await settle()
+    const forbiddenEl = view.container.querySelector('.kmp-alert__raw')
+    expect(forbiddenEl?.textContent).toBe('Forbidden')
+    expect(forbiddenEl?.getAttribute('title')).toBe('Forbidden')
+  })
+
+  it('keeps escaped short credentials escaped instead of JSON-decoding them to plaintext', async () => {
+    const raw = '{"message":"Rejected A\\u0026B"}'
+    const view = render(
+      <ProviderErrorAlert
+        errorKind="error"
+        httpStatus={500}
+        rawMessage={raw}
+        providerName="Relay"
+      />,
+    )
+    await settle()
+    const rawEl = view.container.querySelector('.kmp-alert__raw')
+    expect(rawEl).not.toBeNull()
+    expect(rawEl?.textContent).toContain('A\\u0026B')
+    expect(rawEl?.textContent).not.toContain('A&B')
+    expect(rawEl?.getAttribute('title')).toContain('A\\u0026B')
+    expect(rawEl?.getAttribute('title')).not.toContain('A&B')
+  })
 })

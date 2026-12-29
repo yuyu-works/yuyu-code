@@ -1370,6 +1370,25 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
     expect(displayed.detail).toBe('The server returned HTTP 500.')
     expect(displayed.serverDetail).toContain('Upstream rejected')
     expect(displayed.serverDetail).not.toContain('tiny')
+
+    // Escaped short header values in JSON bodies stay escaped instead of decoding to plaintext.
+    const escapedProvider = await library.create({
+      name: 'EscapedRelay',
+      endpoints: { chat: 'https://escaped.example' },
+      headers: { 'X-Api-Key': 'A&B' },
+    })
+    body = '{"message":"Rejected A\\u0026B"}'
+    await library.test({ providerId: escapedProvider.id })
+    const reloadedEscaped = new ProviderLibrary({ userDataPath, saveSecretKey: async () => {} })
+    await reloadedEscaped.load()
+    const escapedStatus = reloadedEscaped.get(escapedProvider.id)?.status
+    const escapedDisplay = resolveGenericProviderError(
+      escapedStatus?.httpStatus,
+      escapedStatus?.error,
+      (code) => `The server returned HTTP ${code}.`,
+    )
+    expect(escapedDisplay.serverDetail).toContain('A\\u0026B')
+    expect(escapedDisplay.serverDetail).not.toContain('A&B')
   })
 
   it('masks keys embedded in an otherwise public header', async () => {

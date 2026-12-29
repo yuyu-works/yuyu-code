@@ -162,11 +162,8 @@ export function ProviderErrorAlert({
 }: ProviderErrorAlertProps) {
   const { t } = useTranslation('settings')
   const consoleLabel = consoleName || providerName
-  const genericError = resolveGenericProviderError(
-    httpStatus,
-    rawMessage,
-    (status) => t('providers.errors.genericDetail', { status }),
-    extractReadableServerError,
+  const genericError = resolveGenericProviderError(httpStatus, rawMessage, (status) =>
+    t('providers.errors.genericDetail', { status }),
   )
 
   const { title, detail } = (() => {
@@ -249,7 +246,7 @@ export function ProviderErrorAlert({
         <b>{title}</b>
         <small>{detail}</small>
         {serverDetail && (
-          <small className="kmp-alert__raw k-mono" title={rawMessage ?? undefined}>
+          <small className="kmp-alert__raw k-mono" title={rawMessage?.trim() || undefined}>
             {serverDetail}
           </small>
         )}
@@ -358,10 +355,9 @@ export function ConvertedProtocolStatus({
 
   const tooltip = (() => {
     if (nativeResult?.status === 'error' && endpoint) {
-      const rawReadable = extractReadableServerError(nativeResult.error)
-      const readable = isStatusOnlyProviderError(rawReadable, nativeResult.httpStatus)
+      const readable = isStatusOnlyProviderError(nativeResult.error, nativeResult.httpStatus)
         ? null
-        : rawReadable
+        : extractReadableServerError(nativeResult.error)
       const reason =
         nativeResult.httpStatus && readable
           ? `HTTP ${nativeResult.httpStatus} · ${readable}`

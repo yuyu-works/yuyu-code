@@ -1,6 +1,7 @@
 // Display helpers for generic provider HTTP errors without duplicating masked status stubs.
 
 const REDACTED_MARKER = '[REDACTED]'
+const MAX_PLAIN_SERVER_DETAIL_CHARS = 180
 
 function matchesMaskedStatus(pattern: string, target: string): boolean {
   if (pattern.length === 0 || pattern.length > target.length) return false
@@ -36,7 +37,8 @@ export function isStatusOnlyProviderError(
   if (typeof httpStatus !== 'number' || !Number.isFinite(httpStatus) || httpStatus <= 0) {
     return false
   }
-  const normalized = rawMessage?.trim().replaceAll(REDACTED_MARKER, '*') ?? ''
+  const normalized =
+    rawMessage?.trim().replace(/\s+/g, ' ').replaceAll(REDACTED_MARKER, '*') ?? ''
   if (!normalized) return true
   const lower = normalized.toLowerCase()
   const code = String(Math.trunc(httpStatus))
@@ -44,29 +46,30 @@ export function isStatusOnlyProviderError(
 }
 
 /**
- * Resolves the primary detail line and optional secondary server message for generic provider
- * errors. Prefers the structured `httpStatus` and omits `rawMessage` when it only repeats or
- * redacts that status code.
+ * Resolves the primary detail line and optional secondary plain-text server message for generic
+ * provider errors. Never parses or decodes host-redacted error bodies; omits the second line only
+ * when the raw message is empty or solely repeats/masks the same HTTP status code.
  */
 export function resolveGenericProviderError(
   httpStatus: number | null | undefined,
   rawMessage: string | null | undefined,
   formatStatusDetail: (status: number | '') => string,
-  extractServerDetail: (raw?: string | null) => string | null = (raw) => raw?.trim() || null,
 ): { detail: string; serverDetail: string | null } {
+  const trimmed = rawMessage?.trim() ?? ''
   if (typeof httpStatus === 'number' && Number.isFinite(httpStatus) && httpStatus > 0) {
     const detail = formatStatusDetail(httpStatus)
-    if (isStatusOnlyProviderError(rawMessage, httpStatus)) {
+    if (!trimmed || isStatusOnlyProviderError(trimmed, httpStatus)) {
       return { detail, serverDetail: null }
     }
-    const extracted = extractServerDetail(rawMessage)
-    if (!extracted || isStatusOnlyProviderError(extracted, httpStatus)) {
-      return { detail, serverDetail: null }
-    }
-    return { detail, serverDetail: extracted }
+    const plain = trimmed.replace(/\s+/g, ' ')
+    const serverDetail =
+      plain.length > MAX_PLAIN_SERVER_DETAIL_CHARS
+        ? `${plain.slice(0, MAX_PLAIN_SERVER_DETAIL_CHARS - 1)}…`
+        : plain
+    return { detail, serverDetail }
   }
   return {
-    detail: rawMessage?.trim() || formatStatusDetail(''),
+    detail: trimmed || formatStatusDetail(''),
     serverDetail: null,
   }
 }
