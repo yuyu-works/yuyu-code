@@ -101,4 +101,14 @@ struct AppActionBoundaryTests {
     #expect(start.contains("preparedSession?.id == preparedAtStart"))
     #expect(start.contains("startValues(picks: effective)"))
   }
+
+  @Test func aWelcomeDoesNotInvalidateAnUnchangedSubmission() throws {
+    for method in ["private func start() {", "private func startTask("] {
+      let scope = try source("NewSession/NewSessionView", from: method, to: "let revision = store.newSessionRevision")
+      #expect(scope.contains("currentComposer && self.host === host"))
+      #expect(scope.contains("key == startKey"))
+      #expect(scope.contains("NewSessionDraftSnapshot.matches"))
+      #expect(!scope.contains("host.welcomeGeneration == connection"))
+    }
+  }
 }

@@ -1769,7 +1769,7 @@ struct NewSessionView: View {
     @MainActor func unchanged() -> Bool {
       let current = attachments?.saved
       return currentComposer && self.host === host && !host.wasRemoved && app.host(host.id) === host
-        && host.welcomeGeneration == connection && key == startKey
+        && key == startKey
         && choice == selected && draftProvider == submittedProvider
         && attachments === self.attachments && attachments?.isReady != false && workflow == nil
         && NewSessionDraftSnapshot.matches(
@@ -1793,7 +1793,8 @@ struct NewSessionView: View {
         let providerArg = effectiveProviderArg(for: agent, on: host)
         // Explicit adoption uses only the prepared session's options. Omit its id when
         // preparation or a failed option sync would otherwise drop a manual choice.
-        let preparedId = preparedSession?.id == preparedAtStart && unsyncedOptions.isEmpty ? preparedAtStart : nil
+        let reuse = host.welcomeGeneration == connection && preparedSession?.id == preparedAtStart
+        let preparedId = reuse && unsyncedOptions.isEmpty ? preparedAtStart : nil
         let (config, effective, cachedEffort) = startOptions
         let options = config.filter { $0.id != cachedEffort }.startValues(picks: effective)
         let picked = SessionStart.Picks(
@@ -1907,10 +1908,9 @@ struct NewSessionView: View {
     let selected = choice
     let store = app.draftStore
     let key = startKey
-    let connection = host.welcomeGeneration
     @MainActor func unchanged() -> Bool {
       currentComposer && self.host === host && !host.wasRemoved && app.host(host.id) === host
-        && host.welcomeGeneration == connection && key == startKey && choice == selected && workflow?.entry == entry
+        && key == startKey && choice == selected && workflow?.entry == entry
         && NewSessionDraftSnapshot.matches(
           submittedPrompt: submittedPrompt, currentPrompt: prompt, attachmentsChanged: drafts?.isEmpty == false)
     }
