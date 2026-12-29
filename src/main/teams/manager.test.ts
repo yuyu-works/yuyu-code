@@ -2422,6 +2422,123 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     if (replayed.ok) expect(replayed.data.applied).toBe(originalLen - 1)
   })
 
+  it.each(['team', 'project'])(
+    'never rotates %s keys without a readable task list',
+    async (which) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      drop = { path: /\/rekey$/, how: 'network' }
+      sent.length = 0
+      const result = await owner.rotateScopeKeys(teamId, which === 'team' ? null : projectId)
+      expect(sent.filter((s) => s.endsWith('/chain'))).toEqual([])
+      expect(result).toMatchObject({ ok: false, code: 'network' })
+    },
+  )
+
+  it.each([
+    [403, 'commit_forbidden', 'unauthorized'],
+    [409, 'restore_replay_mode', 'restore_replay_mode'],
+    [429, 'rate_limited', 'rate_limited'],
+  ] as const)(
+    'preserves a rejected project task (%s) without sending a second rotation',
+    async (status, error, code) => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const team = server.teams.get(teamId)!
+      team.rekeyTasks.push({
+        id: generateUuidV4(),
+        projectId,
+        reason: 'restore',
+        createdAt: new Date().toISOString(),
+      })
+      let posts = 0
+      between = async (path, forward) =>
+        path.endsWith('/chain') && ++posts === 1
+          ? Response.json({ error, retryAfter: 90 }, { status })
+          : forward()
+      const result = await owner.rotateScopeKeys(teamId, projectId)
+      expect(posts).toBe(1)
+      expect(result).toMatchObject({ ok: false, code })
+      if (status === 429) {
+        await owner.syncTeam(server.instanceId, teamId)
+        expect(posts).toBe(1)
+        clock += 90_000
+        expect((await owner.rotateScopeKeys(teamId, projectId)).ok).toBe(true)
+        expect(posts).toBe(2)
+      }
+    },
+  )
+
+  it('keeps rotation, task and revocation limits separate by operation and project', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId } = await teamWithContent(owner)
+    await addMember(owner, teamId, memberDir, memberId)
+    const old = (await secretsOf(memberDir, memberId, teamId))!.device!
+    const other = await owner.createProject({ teamId, name: 'Other', enableProjectRecovery: false })
+    if (!other.ok) throw new Error(other.code)
+    await owner.syncTeam(server.instanceId, teamId)
+    const team = server.teams.get(teamId)!
+    const target = '/projects/' + projectId + '/chain'
+    const teamPath = '/teams/' + teamId + '/chain'
+    const postCount = (suffix: string) => sent.filter((s) => s.endsWith(suffix)).length
+    const limited = () => Response.json({ error: 'rate_limited', retryAfter: 180 }, { status: 429 })
+    between = async (path, forward) =>
+      path.endsWith(target) || path.endsWith(teamPath) ? limited() : forward()
+    sent.length = 0
+    for (let i = 0; i < 2; i++) {
+      expect((await owner.rotateScopeKeys(teamId, projectId)).ok).toBe(false)
+      expect((await owner.rotateScopeKeys(teamId)).ok).toBe(false)
+      expect((await owner.revokeDevice(teamId, old.deviceId)).ok).toBe(false)
+    }
+    expect(postCount(target)).toBe(1)
+    expect(postCount(teamPath)).toBe(2)
+    expect((await owner.rotateScopeKeys(teamId, other.data.projectId)).ok).toBe(true)
+    team.rekeyTasks.push({
+      id: generateUuidV4(),
+      reason: 'wrap_limit',
+      projectId,
+      createdAt: new Date().toISOString(),
+    })
+    between = null
+    expect((await owner.rotateScopeKeys(teamId, projectId)).ok).toBe(true)
+    expect(postCount(target)).toBe(2)
+    expect(await owner.rotateScopeKeys(teamId, projectId)).toMatchObject({
+      ok: false,
+      code: 'rate_limited',
+    })
+    clock += 180_000
+    expect((await owner.rotateScopeKeys(teamId, projectId)).ok).toBe(true)
+    expect(postCount(target)).toBe(3)
+  })
+
+  it('identifies a project still paused after restore until its task clears', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, projectId } = await teamWithContent(owner)
+    const team = server.teams.get(teamId)!
+    team.rekeyTasks.push({
+      id: generateUuidV4(),
+      projectId,
+      reason: 'restore',
+      createdAt: new Date().toISOString(),
+    })
+    drop = {
+      path: new RegExp('/projects/' + projectId + '/chain$'),
+      how: { status: 409, body: '{"error":"restore_replay_mode"}' },
+    }
+    await owner.syncTeam(server.instanceId, teamId)
+    const shown = () =>
+      owner.snapshot().byTeamId[teamId]!.projects.find((p) => p.projectId === projectId)
+    expect(shown()).toMatchObject({ name: 'Checkout', writesPaused: true, restorePending: true })
+    drop = { path: /\/rekey$/, how: 'network' }
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(shown()?.restorePending).toBe(true)
+    clock += 600_000
+    drop = null
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(shown()?.restorePending).toBeFalsy()
+    expect(shown()?.writesPaused).toBe(false)
+  })
+
   it('resumes a rate-limited project envelope read only against the same verified heads', async () => {
     let owner = makeManager(ownerDir, ownerId)
     const { teamId } = await bootstrapTeam(owner)

@@ -159,6 +159,8 @@ export interface StoredTeamSecrets {
   teamKeys: Record<string, string>
   /** Map of projectId -> (epoch -> base64 32-byte PK_e). */
   projectKeys: Record<string, Record<string, string>>
+  /** Per operation and scope, on this account only. */
+  keyLimits?: Record<string, number>
   nextBackfillProject?: string
   /** Per project, the team sequence inspected and inclusive epoch ranges still owed by device. */
   projectBackfills?: Record<

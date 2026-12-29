@@ -59,7 +59,6 @@ import {
 import { decryptObject, objectDigest, sealObject, verifyObject } from '@shared/team-crypto/object'
 import { deviceID, digest, generateDevice, type Head, type Keys } from '@shared/team-crypto/suite'
 import {
-  buildProjectAutoRekeyCommit,
   buildProjectEmptyRecoveryBatchCommit,
   buildProjectGenesisCommits,
   buildProjectMemberGrantOrRoleCommit,
@@ -101,7 +100,6 @@ import {
   validatePlainTextResource,
   verifyRecoveryGroups,
   type ActivationTableEntry,
-  type BuiltRotatedCommitResult,
   type CreateInviteInput,
   type CreateProjectInput,
   type CreateTeamInput,
@@ -174,12 +172,14 @@ import {
   isServerRefusal,
   isShutOut,
   isSignInOver,
+  keyFailure,
   mapDeviceError,
   mapHttpError,
   mapQuotaError,
   whyLeft,
   type TeamFailure,
 } from './failures'
+import { KeyChanges } from './key-changes'
 import { retryParked } from './departure-backfill'
 import { encodeEnvelopeJson, envelopeMapToWire, toSigningDevice } from './team-signing'
 import { DepartureCleanup, isRestoring, matchesMembership, withoutProject } from './leave'
@@ -1065,12 +1065,18 @@ export class TeamManager {
   private restoreRetryAt = new Map<string, number>()
   private retry: ReturnType<typeof setTimeout> | null = null
   private readonly now: () => number
-  private readonly rekeyJitterMs: number
+  private readonly changes: KeyChanges
 
   constructor(private readonly options: TeamManagerOptions) {
     this.departures = new DepartureCleanup(options)
     this.now = options.now ?? Date.now
-    this.rekeyJitterMs = options.rekeyJitterMs ?? 3_000
+    this.changes = new KeyChanges({
+      now: this.now,
+      jitter: options.rekeyJitterMs ?? 3_000,
+      protocol: mapProtocolError,
+      save: (...args) => this.saveSecrets(...args),
+      alarm: (...args) => this.raiseScopeAlarm(...args),
+    })
   }
 
   private emit(): void {
@@ -2468,7 +2474,9 @@ export class TeamManager {
     }
 
     const rekeys = await http.getRekeyTasks(teamId)
-    let tasks = itemsOf(rekeys, (data) => data.tasks, missing)
+    // A missing or forbidden task list cannot clear an earlier write pause.
+    const listedTasks = itemsOf(rekeys, (data) => data.tasks, missing)
+    let tasks = rekeys.ok ? listedTasks : null
     const recovery = secrets?.recoveryRekeys
     if (secrets && tasks && rememberRemovals(recovery, tasks)) {
       await this.saveSecrets(ctx, teamId, secrets)
@@ -2480,16 +2488,8 @@ export class TeamManager {
       const first = tasks.find((t) => !t.projectId)
       if (!first || (recovery && (!whole || cutShort))) break
       const { state } = replay
-      const done = await this.processTeamRekeyTasks(
-        ctx,
-        http,
-        teamId,
-        state,
-        secrets,
-        localState,
-        tasks,
-      )
-      if (!done) break
+      const done = await this.changes.team(ctx, http, teamId, state, secrets, localState, tasks)
+      if (done !== 'done') break
       const more = await this.pullChain(localState.teamChain, (seq) =>
         http.getTeamChain(teamId, seq),
       )
@@ -3925,14 +3925,23 @@ export class TeamManager {
     }
 
     let tasks = pass.tasks?.filter((t) => t.projectId === projectId)
+    let restorePending = before?.restorePending
     const device = isLocked(localState, projectId, pass.checking) ? null : secrets?.device
     const teamRolledBack = pass.rolledBack.some((item) => !item.projectId && pausesFor(item))
     const maySign = !isLocked(localState, projectId) && !pass.restoring && !teamRolledBack
     const teamReady =
       !secrets?.recoveryRekeys ||
       (pass.whole && !pass.cutShort && !pass.tasks?.some((t) => !t.projectId))
-    if (secrets && device && tasks?.length && maySign && teamReady && !project.state.recovering) {
-      const rotated = await this.processProjectRekeyTasks(
+    if (
+      secrets &&
+      device &&
+      tasks?.length &&
+      maySign &&
+      teamReady &&
+      !project.state.recovering &&
+      ended
+    ) {
+      const rotated = await this.changes.project(
         ctx,
         http,
         teamId,
@@ -3942,7 +3951,9 @@ export class TeamManager {
         secrets,
         tasks,
       )
-      if (rotated) {
+      if (typeof rotated === 'object' && rotated.code === 'restore_replay_mode')
+        restorePending = true
+      if (rotated === 'done') {
         const more = await pull(pulled.chain)
         if (more.ok) {
           project = await this.acceptProjectChain(pass, projectId, more)
@@ -4085,6 +4096,9 @@ export class TeamManager {
     const kind4 = [...state.devices.values()].find((d) => d.kind === 4 && !d.revoked)
     const custodianId = kind4?.account ? bytesToUuid(hexToBytes(kind4.account)) : null
     const rekeyPending = tasks ? tasks.length > 0 : (before?.rekeyPending ?? false)
+    if (tasks && !tasks.length) restorePending = false
+    if (!pass.restoring && !ended && tasks?.some((task) => task.reason === 'restore'))
+      restorePending = true
     return {
       projectId,
       teamId,
@@ -4112,6 +4126,7 @@ export class TeamManager {
       chainSeq: state.head?.[0] ?? 0,
       keyEpoch: state.epoch,
       rekeyPending,
+      ...(restorePending ? { restorePending: true } : {}),
       recovering: state.recovering,
       writesPaused: Boolean(inForce?.pauseWrites) || rekeyPending || state.recovering,
       markedPublicationsCount: inForce?.marked.size ?? 0,
@@ -4121,232 +4136,6 @@ export class TeamManager {
         ? (pass.activeIn.get(projectId)?.size ?? 0)
         : (before?.activeResourcesCount ?? 0),
       lockState: { level: 'none' },
-    }
-  }
-
-  /**
-   * Executes pending shrink-only `team_rekey` tasks automatically after strict safety checks.
-   * Refuses and raises a security alarm if any task attempts to remove the owner, revoke an owner
-   * device, revoke a recovery identity, or perform an unauthorized action.
-   */
-  private async processTeamRekeyTasks(
-    ctx: TeamTransportContext,
-    http: TeamHttpClient,
-    teamId: string,
-    teamState: State,
-    secrets: StoredTeamSecrets,
-    localState: StoredTeamState,
-    tasks: readonly WireRekeyTask[],
-  ): Promise<boolean> {
-    if (!secrets.device) return false
-    const teamTasks = tasks.filter((t) => !t.projectId)
-    if (teamTasks.length === 0) return false
-
-    const ownerUuid = bytesToUuid(hexToBytes(teamState.owner))
-    for (const task of teamTasks) {
-      if (
-        (task.reason === 'member_removed' ||
-          task.reason === 'member_suspended' ||
-          task.reason === 'account_disabled' ||
-          task.reason === 'account_erased') &&
-        task.targetAccountId === ownerUuid
-      ) {
-        await this.raiseScopeAlarm(
-          ctx,
-          teamId,
-          localState,
-          'commit_forbidden',
-          'Refused unsafe key update targeting the team owner.',
-          undefined,
-          teamState.head,
-        )
-        return false
-      }
-      if (task.reason === 'device_revoked' && task.targetDeviceId) {
-        const dev = teamState.devices.get(bytesToHex(uuidToBytes(task.targetDeviceId)))
-        if (dev && (dev.kind >= 3 || dev.account === teamState.owner)) {
-          await this.raiseScopeAlarm(
-            ctx,
-            teamId,
-            localState,
-            'commit_forbidden',
-            'Refused unsafe key update targeting a protected device.',
-            undefined,
-            teamState.head,
-          )
-          return false
-        }
-      }
-    }
-
-    if (this.rekeyJitterMs > 0) {
-      const jitter = Math.floor(Math.random() * this.rekeyJitterMs)
-      await sleep(jitter)
-    }
-
-    const signing = toSigningDevice(secrets.device)
-    try {
-      const first = teamTasks[0]!
-      const anchors = (first.projectAnchors ?? []).map((a) => ({
-        projectId: a.projectId,
-        head: [a.seq, fromBase64(a.hash)] as Head,
-      }))
-
-      let built: BuiltRotatedCommitResult
-      if (
-        (first.reason === 'member_removed' ||
-          first.reason === 'member_suspended' ||
-          first.reason === 'account_disabled' ||
-          first.reason === 'account_erased') &&
-        first.targetAccountId
-      ) {
-        const reasonMap = {
-          member_removed: 'removed',
-          member_suspended: 'suspended',
-          account_disabled: 'disabled',
-          account_erased: 'erased',
-        } as const
-        built = await buildTeamRemoveMemberCommit({
-          state: teamState,
-          signer: signing,
-          accountId: first.targetAccountId,
-          reason: reasonMap[first.reason],
-          eventIds: [first.id],
-          anchors,
-        })
-      } else if (first.reason === 'device_revoked' && first.targetDeviceId) {
-        built = await buildTeamRevokeDeviceCommit({
-          state: teamState,
-          signer: signing,
-          deviceId: first.targetDeviceId,
-          reason: 1,
-          eventIds: [first.id],
-          anchors,
-        })
-      } else if (first.reason === 'wrap_limit' || first.reason === 'restore') {
-        built = await buildPureRotationCommit({
-          state: teamState,
-          signer: signing,
-          eventIds: [first.id],
-        })
-      } else return false
-
-      const res = await http.appendTeamChain(teamId, {
-        commit: encodeEnvelopeJson(built),
-        envelopes: envelopeMapToWire(built.envelopes),
-      })
-      if (!res.ok) return false
-      secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
-      await this.saveSecrets(ctx, teamId, secrets)
-      return true
-    } catch {
-      // Conflicts or transient errors will retry on next sync.
-      return false
-    } finally {
-      signing.seed.fill(0)
-      signing.secret.fill(0)
-    }
-  }
-
-  /**
-   * Executes pending project-scoped `team_rekey` tasks automatically:
-   * removes departed/revoked project members (`op 23`), revokes orphaned kind-4 custodian (`op 25`),
-   * and rotates PK (`op 27`) carrying field 10 (`eventIds`).
-   */
-  private async processProjectRekeyTasks(
-    ctx: TeamTransportContext,
-    http: TeamHttpClient,
-    teamId: string,
-    projectId: string,
-    teamState: State,
-    projState: State,
-    secrets: StoredTeamSecrets,
-    tasks: readonly WireRekeyTask[],
-  ): Promise<boolean> {
-    if (!secrets.device || projState.recovering) return false
-    const projTasks = tasks.filter((t) => t.projectId === projectId)
-    if (projTasks.length === 0) return false
-    const myAccountHex = bytesToHex(uuidToBytes(ctx.accountId))
-    if (!active(projState, teamState, myAccountHex)) return false
-
-    const removals: Array<{
-      accountId: string
-      reason: 'lead-revoked' | 'team-removed' | 'disabled' | 'erased'
-    }> = []
-    const eventIds: string[] = []
-    for (const task of projTasks) {
-      // A commit holds 64 steps, and revoking the recovery device and rotating take two of them.
-      if (eventIds.length >= 62) break
-      if (
-        task.reason === 'project_member_removed' ||
-        task.reason === 'member_removed' ||
-        task.reason === 'member_suspended' ||
-        task.reason === 'account_disabled' ||
-        task.reason === 'account_erased'
-      ) {
-        if (!task.targetAccountId) continue
-        const targetHex = bytesToHex(uuidToBytes(task.targetAccountId))
-        if (targetHex === myAccountHex) continue
-        const mapped =
-          task.reason === 'project_member_removed'
-            ? 'lead-revoked'
-            : task.reason === 'account_disabled'
-              ? 'disabled'
-              : task.reason === 'account_erased'
-                ? 'erased'
-                : 'team-removed'
-        if (projState.members.has(targetHex)) {
-          removals.push({ accountId: task.targetAccountId, reason: mapped })
-        }
-        eventIds.push(task.id)
-      } else if (
-        task.reason === 'device_revoked' ||
-        task.reason === 'company_key_rotated' ||
-        task.reason === 'wrap_limit' ||
-        task.reason === 'restore'
-      ) {
-        eventIds.push(task.id)
-      }
-    }
-    if (eventIds.length === 0) return false
-
-    if (this.rekeyJitterMs > 0) {
-      const jitter = Math.floor(Math.random() * this.rekeyJitterMs)
-      await sleep(jitter)
-    }
-
-    const signing = toSigningDevice(secrets.device)
-    try {
-      const built = await buildProjectAutoRekeyCommit({
-        projectState: projState,
-        teamState,
-        signer: signing,
-        removals,
-        eventIds,
-      })
-      const res = await http.appendProjectChain(teamId, projectId, {
-        commit: encodeEnvelopeJson(built),
-        envelopes: envelopeMapToWire(built.envelopes),
-      })
-      if (!res.ok) return false
-      secrets.projectKeys[projectId] = {
-        ...(secrets.projectKeys[projectId] ?? {}),
-        [String(built.nextState.epoch)]: toBase64(built.epochKey),
-      }
-      await writeTeamSecrets(
-        this.options.userDataPath,
-        ctx.storageKey,
-        ctx.accountId,
-        teamId,
-        this.options.cipher,
-        secrets,
-      )
-      return true
-    } catch {
-      return false
-    } finally {
-      signing.seed.fill(0)
-      signing.secret.fill(0)
     }
   }
 
@@ -5780,6 +5569,8 @@ export class TeamManager {
     const team = await this.openToSign(teamId)
     if (!team.ok) return team
     const { ctx, http, secrets, localState } = team
+    const wait = this.changes.waiting(secrets, 'revoke')
+    if (wait) return wait
     if (deviceId === secrets.device.deviceId) {
       const blocked = await this.beforeDeparture(
         ctx,
@@ -5792,7 +5583,7 @@ export class TeamManager {
     }
     const teamState = this.replayTeamChain(ctx, teamId, localState.teamChain).state
     const anchorsRes = await http.getTeamAnchors(teamId, { deviceIds: [deviceId] })
-    if (!anchorsRes.ok) return mapHttpError(anchorsRes)
+    if (!anchorsRes.ok) return this.changes.refused(ctx, teamId, secrets, 'revoke', anchorsRes)
     const anchors = anchorsRes.data.anchors.map((a) => ({
       projectId: a.projectId,
       head: [a.seq, fromBase64(a.hash)] as Head,
@@ -5810,7 +5601,7 @@ export class TeamManager {
         commit: encodeEnvelopeJson(built),
         envelopes: envelopeMapToWire(built.envelopes),
       })
-      if (!res.ok) return mapHttpError(res)
+      if (!res.ok) return this.changes.refused(ctx, teamId, secrets, 'revoke', res)
       secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
       await this.saveSecrets(ctx, teamId, secrets)
       await this.syncTeam(ctx.instanceId, teamId)
@@ -5823,7 +5614,7 @@ export class TeamManager {
     }
   }
 
-  /** Triggers a manual or garbage-envelope recovery pure rotation (`[op 8]` / `[op 27]`). */
+  /** Satisfy pending removals first. Only a confirmed empty scope allows a pure rotation. */
   async rotateScopeKeys(
     teamId: string,
     projectId?: string | null,
@@ -5832,9 +5623,60 @@ export class TeamManager {
     if (!team.ok) return team
     const { ctx, http, secrets, localState } = team
     const teamReplay = this.replayTeamChain(ctx, teamId, localState.teamChain)
+    const pending = await http.getRekeyTasks(teamId)
+    if (!pending.ok) return keyFailure(pending)
+    const project = projectId
+      ? this.replayProjectChain(
+          ctx,
+          teamId,
+          projectId,
+          localState.projectChains[projectId] ?? [],
+          teamReplay,
+        )
+      : null
+    const result =
+      projectId && project
+        ? await this.changes.project(
+            ctx,
+            http,
+            teamId,
+            projectId,
+            teamReplay.state,
+            project.state,
+            secrets,
+            pending.data.tasks,
+          )
+        : await this.changes.team(
+            ctx,
+            http,
+            teamId,
+            teamReplay.state,
+            secrets,
+            localState,
+            pending.data.tasks,
+          )
+    if (typeof result === 'object') {
+      if (projectId && result.code === 'restore_replay_mode') {
+        const shown = this.details.get(teamId)
+        if (shown && !shown.summary.restoreReplayMode)
+          this.show({
+            ...shown,
+            projects: shown.projects.map((p) =>
+              p.projectId === projectId ? { ...p, restorePending: true, writesPaused: true } : p,
+            ),
+          })
+      }
+      return result
+    }
+    if (result === 'done') {
+      await this.syncTeam(ctx.instanceId, teamId)
+      return { ok: true, data: undefined }
+    }
+    const wait = this.changes.waiting(secrets, 'rotate', projectId)
+    if (wait) return wait
     const signing = toSigningDevice(secrets.device)
     try {
-      if (!projectId) {
+      if (!projectId || !project) {
         const built = await buildPureRotationCommit({
           state: teamReplay.state,
           signer: signing,
@@ -5843,42 +5685,15 @@ export class TeamManager {
           commit: encodeEnvelopeJson(built),
           envelopes: envelopeMapToWire(built.envelopes),
         })
-        if (!res.ok) return mapHttpError(res)
+        if (!res.ok) return this.changes.refused(ctx, teamId, secrets, 'rotate', res, projectId)
         secrets.teamKeys[String(built.nextState.epoch)] = toBase64(built.epochKey)
         // Only clear an envelope-corruption lock; preserve fork/rollback/signature alarms.
         if (localState.lockState.reasonCode === 'invalid_envelope') {
           localState.lockState = { level: 'none' }
         }
       } else {
-        const projReplay = this.replayProjectChain(
-          ctx,
-          teamId,
-          projectId,
-          localState.projectChains[projectId] ?? [],
-          teamReplay,
-        )
-        const rekeyRes = await http.getRekeyTasks(teamId)
-        const openProjTasks = rekeyRes.ok
-          ? rekeyRes.data.tasks.filter((t) => t.projectId === projectId)
-          : []
-        if (openProjTasks.length > 0) {
-          const handled = await this.processProjectRekeyTasks(
-            ctx,
-            http,
-            teamId,
-            projectId,
-            teamReplay.state,
-            projReplay.state,
-            secrets,
-            openProjTasks,
-          )
-          if (handled) {
-            await this.syncTeam(ctx.instanceId, teamId)
-            return { ok: true, data: undefined }
-          }
-        }
         const built = await buildPureRotationCommit({
-          state: projReplay.state,
+          state: project.state,
           teamState: teamReplay.state,
           signer: signing,
         })
@@ -5886,7 +5701,7 @@ export class TeamManager {
           commit: encodeEnvelopeJson(built),
           envelopes: envelopeMapToWire(built.envelopes),
         })
-        if (!res.ok) return mapHttpError(res)
+        if (!res.ok) return this.changes.refused(ctx, teamId, secrets, 'rotate', res, projectId)
         secrets.projectKeys[projectId] = {
           ...(secrets.projectKeys[projectId] ?? {}),
           [String(built.nextState.epoch)]: toBase64(built.epochKey),
@@ -5895,21 +5710,8 @@ export class TeamManager {
           localState.projectLockStates[projectId] = { level: 'none' }
         }
       }
-      await writeTeamSecrets(
-        this.options.userDataPath,
-        ctx.storageKey,
-        ctx.accountId,
-        teamId,
-        this.options.cipher,
-        secrets,
-      )
-      await writeTeamState(
-        this.options.userDataPath,
-        ctx.storageKey,
-        ctx.accountId,
-        teamId,
-        localState,
-      )
+      await this.saveSecrets(ctx, teamId, secrets)
+      await this.saveState(ctx, teamId, localState)
       await this.syncTeam(ctx.instanceId, teamId)
       return { ok: true, data: undefined }
     } catch (err) {

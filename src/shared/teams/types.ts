@@ -345,6 +345,8 @@ export interface TeamProjectSummary {
   chainSeq: number
   keyEpoch: number
   rekeyPending: boolean
+  /** The team has resumed writes but this project still needs its records compared. */
+  restorePending?: boolean
   recovering: boolean
   writesPaused: boolean
   markedPublicationsCount: number
