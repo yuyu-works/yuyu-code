@@ -314,25 +314,29 @@ export async function writeInstanceRegistry(
   await writeFileAtomic(path, `${JSON.stringify(registry, null, 2)}\n`, FILE_MODE)
 }
 
-/** Reads an instance's isolated account metadata, verifying strict (origin, instanceId) match. */
+/** Null means absent or for another server. Undefined means we could not verify the account. */
 export async function readInstanceAccountMeta(
   userDataPath: string,
   instance: Pick<SavedInstanceRecord, 'id' | 'origin' | 'storageKey'>,
-): Promise<StoredInstanceAccountMeta | null> {
+): Promise<StoredInstanceAccountMeta | null | undefined> {
   const path = instanceAccountFilePath(userDataPath, instance.storageKey)
   const read = await readJsonFile(path)
-  if (read.kind !== 'ok' || !isRecord(read.value)) return null
+  if (read.kind === 'missing') return null
+  if (read.kind !== 'ok' || !isRecord(read.value)) return undefined
   const v = read.value
   if (
     v.version !== ACCOUNT_META_VERSION ||
-    v.instanceId !== instance.id ||
-    v.origin !== instance.origin ||
+    typeof v.instanceId !== 'string' ||
+    !v.instanceId ||
+    typeof v.origin !== 'string' ||
+    !v.origin ||
     typeof v.accountId !== 'string' ||
     v.accountId.length === 0 ||
     typeof v.instanceAdmin !== 'boolean'
   ) {
-    return null
+    return undefined
   }
+  if (v.instanceId !== instance.id || v.origin !== instance.origin) return null
   return {
     version: ACCOUNT_META_VERSION,
     instanceId: v.instanceId,

@@ -401,7 +401,7 @@ export class InstanceManager {
     // a sign-in outlives a restart only where the server renews it.
     for (const instance of this.instances) {
       const meta = await readInstanceAccountMeta(this.options.userDataPath, instance).catch(
-        () => null,
+        () => undefined,
       )
       const lockedSha =
         managedLockedInstances.has(instance.id) && this.managedPolicy?.lockedCertificateSha256
@@ -434,6 +434,8 @@ export class InstanceManager {
           ),
         )
       }
+      // Without a reliable account read we can neither renew nor discard this sign-in.
+      if (meta === undefined) continue
       const kept = await this.store.read(instance)
       if (kept && kept.accountId === meta?.accountId) {
         this.renewal.hold(instance, kept, null)

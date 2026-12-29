@@ -1,7 +1,7 @@
 // Signing in to a company server through the browser: what it is asked, what stays on the
 // computer, and that a sign-in the user cancelled never becomes one.
 
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { inspect } from 'node:util'
@@ -210,6 +210,49 @@ describe('signing in to a company server', () => {
     expect(server.to(TOKEN_PATH)[0]!.headers).not.toHaveProperty('yuyu-session-proof')
     expect(session()).toMatchObject({ state: 'signed-in', sessionEndsAt: null })
     await app.flush()
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it.each(['read error', 'invalid JSON', 'incomplete metadata'])(
+    'leaves the saved sign-in untouched after a startup %s and renews on the next start',
+    async (fault) => {
+      await leaveSignedIn(server, userDataPath, keychain.cipher)
+      const account = instanceAccountFilePath(userDataPath, server.saved.storageKey)
+      const original = readFileSync(account)
+      const saved = readFileSync(file)
+      if (fault === 'read error') {
+        rmSync(account)
+        mkdirSync(account)
+      } else {
+        writeFileSync(account, fault === 'invalid JSON' ? '{' : '{}')
+      }
+      await start()
+      expect(app.getAccessToken(id)).toBeNull()
+      expect(server.renewals()).toHaveLength(0)
+      app.stop()
+      await app.flush()
+      expect(existsSync(file)).toBe(true)
+      expect(readFileSync(file).equals(saved)).toBe(true)
+
+      if (fault === 'read error') rmSync(account, { recursive: true })
+      writeFileSync(account, original)
+      await start()
+      expect(session().state).toBe('signed-in')
+      expect(server.renewals()).toHaveLength(1)
+    },
+  )
+
+  it.each(['missing', 'different'])('drops a saved sign-in for a %s account', async (reason) => {
+    await leaveSignedIn(server, userDataPath, keychain.cipher)
+    const account = instanceAccountFilePath(userDataPath, server.saved.storageKey)
+    if (reason === 'missing') rmSync(account)
+    else {
+      const meta = JSON.parse(readFileSync(account, 'utf8'))
+      writeFileSync(account, JSON.stringify({ ...meta, accountId: 'account-2' }))
+    }
+    await start()
+    expect(app.getAccessToken(id)).toBeNull()
+    expect(server.renewals()).toHaveLength(0)
     expect(existsSync(file)).toBe(false)
   })
 
