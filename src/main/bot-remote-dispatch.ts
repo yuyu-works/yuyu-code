@@ -1623,8 +1623,10 @@ export async function handleBotRemoteCall(params: {
         call.kind !== 'read_remote_handoff' &&
         !(call.kind === 'stop_session' && call.guard === 'checked') &&
         !(call.kind === 'work_delivery' && call.op === 'recheck_gone')
-      const woke =
-        mayWake && host && canWaitForHostPort(host, retry) && (await ensureHostOnline?.(host.id))
+      let woke = false
+      if (mayWake && host && ensureHostOnline && canWaitForHostPort(host, retry)) {
+        woke = await ensureHostOnline(host.id)
+      }
       if (!woke) {
         return {
           ok: false,
