@@ -249,6 +249,11 @@ private struct ToolNameSamples: Decodable, Sendable {
         let plugin = try #require(PluginToolName(joined))
         #expect(plugin.plugin == "Tidy" && plugin.tool == "Sort")
       }
+      for title in ["mcp_kettu_ list_sessions", "mcp__kettu_\tlist_sessions", "mcp_kettu_ notes_add"] {
+        #expect(YuyuBrand.toolTitle(title) == title)
+        #expect(SessionActivity.displayTitle(title) == title)
+        #expect(YuyuBrand.permissionBody(lead + title) == lead + title)
+      }
       for prefix in ["kettu_", "mcp_kettu_", "mcp__kettu_"] {
         let title = prefix + "list_sessions"
         let expected = YuyuBrand.builtinToolTitle("list_sessions")
@@ -266,6 +271,36 @@ private struct ToolNameSamples: Decodable, Sendable {
       }
       let parsed = try #require(YuyuBrand.parseMcpCalls("kettu_notes_add")?.first)
       #expect(parsed.server == "kettu" && parsed.tool == "notes_add")
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func notificationsMeasureTheFullApprovalLine(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let chinese = language == "zh-Hans"
+      let lead = chinese ? "想使用 " : "Wants to use "
+      let columns = AskedSubject.lineLength - (chinese ? 7 : lead.count) - "kettu_".count
+      for (name, fits) in [("kettu_notes_add", true), ("kettu_" + String(repeating: "a", count: columns), false)] {
+        let raw = lead + name
+        #expect(AskedSubject.fitsLine(raw))
+        #expect(PushNotice.allowsRemoteQuickApproval(raw) == fits)
+        var fields: JSONObject = [
+          "kind": "permission", "sessionId": "s", "requestId": "r", "title": "Notes", "body": .string(raw),
+          "actions": ["allow": ["optionId": "once", "label": "Allow once"]],
+        ]
+        let plain = try push(fields)
+        #expect(plain.allowsQuickApproval(showing: plain.shownText.body) == fits)
+        fields["bodyTemplate"] = ["key": "attention.wantsToUse", "params": ["tool": .string(name)]]
+        fields["parts"] = ["kind": "use", "tool": .string(name)]
+        let content = try push(fields)
+        #expect(content.body == raw && content.shownText.body == raw)
+        let shown = try #require(PushPresentation(content))
+        #expect(shown.body == raw)
+        #expect(shown.notice.allow == (fits ? "once" : nil))
+        fields["parts"] = ["kind": "use", "tool": "kettu_list_sessions"]
+        let other = try push(fields)
+        #expect(!other.allowsQuickApproval(showing: other.shownText.body))
+      }
     }
   }
 

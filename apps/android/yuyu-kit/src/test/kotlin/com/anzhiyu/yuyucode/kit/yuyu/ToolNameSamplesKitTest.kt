@@ -81,6 +81,11 @@ class ToolNameSamplesKitTest {
             for (title in others + "kettu_list_sessions,  kettu_notes_add") {
                 assertEquals(title, YuyuBrand.displayToolTitle(title, chinese))
             }
+            for (title in listOf("mcp_kettu_ notes_add", "mcp__kettu_\tlist_sessions")) {
+                assertEquals(title, YuyuBrand.displayToolTitle(title, chinese))
+            }
+            val multiline = "kettu.list_sessions,\ngithub.search"
+            assertEquals(multiline, YuyuBrand.displayApprovalScript(multiline, chinese))
             for (prefix in listOf("kettu_", "mcp_kettu_", "mcp__kettu_")) {
                 for (tool in listOf("list_sessions", "find_tools", "read_kettu_guide")) {
                     assertEquals(YuyuBrand.builtinToolTitle(tool, chinese), YuyuBrand.displayToolTitle(prefix + tool, chinese))

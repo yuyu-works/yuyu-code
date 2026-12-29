@@ -946,6 +946,11 @@ extension ToolEntry {
     builtinApprovalTool.map(builtinApprovalTitle) ?? titleTemplate?.text ?? approvalTitleHint?.shown ?? title
   }
 
+  /// The title the request dock measures for one-step approval.
+  public var approvalTitleForLayout: String {
+    builtinApprovalTool.map(builtinApprovalTitle) ?? titleTemplate?.approvalLayoutText ?? title
+  }
+
   /// A plain request still shows its subject when the user has to open it to answer.
   public var showsApprovalSubject: Bool {
     guard let permission else { return false }

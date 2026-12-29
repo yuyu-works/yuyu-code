@@ -23,6 +23,7 @@ import com.anzhiyu.yuyucode.android.ui.requests.formatBotGrantDialogTarget
 import com.anzhiyu.yuyucode.android.ui.requests.localizedPermissionOptionLabel
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.resolveBotGrantDisplay
+import com.anzhiyu.yuyucode.android.ui.requests.visualTextUnits
 import com.anzhiyu.yuyucode.android.widget.resolveWidgetRequest
 import com.anzhiyu.yuyucode.kit.model.BotGrant
 import com.anzhiyu.yuyucode.kit.model.BotRequest
@@ -223,6 +224,41 @@ class ToolNameSamplesAppTest {
             assertNull(widget.allowOptionId)
             val short = request.copy(tool = request.tool.copy(title = "kettu_notes_add"))
             assertEquals("allow", resolveWidgetRequest(null, listOf(short), null, "fallback").allowOptionId)
+        }
+    }
+
+    @Test
+    fun `approval measurements include tool slots in nested titles`() {
+        inBothLanguages { chinese, _ ->
+            for (nested in listOf(false, true)) {
+                val prefix = (if (nested) "A · " else "") + (if (chinese) "想使用 " else "Wants to use ")
+                fun entry(size: Int): ToolEntry {
+                    val name = "kettu_" + "x".repeat(size)
+                    val use = """{"key":"attention.wantsToUse","params":{"tool":"$name"}}"""
+                    val message = if (nested) """{"key":"joined.dot","params":{"first":"A","rest":$use}}""" else use
+                    val template = requireNotNull(HostMessage.fromJson(Json.parseToJsonElement(message)))
+                    val kind = if (nested) ToolEntry.Kind.THINK else ToolEntry.Kind.OTHER
+                    return ToolEntry(id = "t", title = "Tool", titleTemplate = template, toolKind = kind)
+                }
+                val long = entry(99 - prefix.length - "kettu_".length)
+                val shown = buildPermissionRequestPresentation(long)
+                assertTrue(shown.headline.startsWith(prefix + "kettu_"))
+                assertEquals(99, shown.headline.length)
+                assertFalse(shown.fitsOneLine)
+                assertFalse(shown.offersAllowOnce)
+
+                val small = entry(38 - visualTextUnits(prefix) - "kettu_".length)
+                val request = ThreadRequest.Permission(
+                    tool = small,
+                    permission = PendingPermission(
+                        requestId = "r",
+                        options = listOf(PendingPermission.Option("allow", "Allow once", PermissionKind.ALLOW_ONCE)),
+                    ),
+                )
+                val widget = resolveWidgetRequest(null, listOf(request), null, "fallback")
+                assertEquals(38, visualTextUnits(widget.summary))
+                assertNull(widget.allowOptionId)
+            }
         }
     }
 

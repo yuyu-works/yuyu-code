@@ -260,20 +260,13 @@ object YuyuBrand {
      * and free text intact. Never use for tool dispatch, permission matching, or ids.
      */
     fun displayToolTitle(title: String, chinese: Boolean, strict: Boolean = false): String {
-        if (!title.contains(MCP_SERVER)) return title
-        if (strict) {
-            return displayExplicitToolTitle(title, chinese)
-        }
-        val rawParts = title.split(',')
-        for (part in rawParts) {
-            val joined = joinedToolName(part.trim()) ?: continue
-            if (joined !in YUYU_OWN_TOOLS) return title
-        }
-        return formatToolList(title, rawParts, chinese)
+        if (strict) return displayExplicitToolTitle(title, chinese)
+        return formatToolList(title, chinese, forLayout = false)
     }
 
     /** Dotted names on approval cards also occur as file names. Only label listed calls. */
     fun displayApprovalScript(title: String, chinese: Boolean): String {
+        if ('\n' in title || '\r' in title) return title
         val parts = title.split(',').map { it.trim() }
         if (!parts.all { MCP_DOTTED_CALL.matches(it) }) return title
         var changed = false
@@ -289,15 +282,23 @@ object YuyuBrand {
 
     /** Keep the original one-line measurements independent of the labels chosen for display. */
     fun toolTitleForLayout(title: String, chinese: Boolean): String =
-        formatToolList(title, title.split(','), chinese)
+        formatToolList(title, chinese, forLayout = true)
 
-    private fun formatToolList(title: String, rawParts: List<String>, chinese: Boolean): String {
+    private fun formatToolList(title: String, chinese: Boolean, forLayout: Boolean): String {
+        if (!title.contains(MCP_SERVER)) return title
+        val rawParts = title.split(',')
         val directNames = ArrayList<String>(rawParts.size)
         var allDirect = true
         for (part in rawParts) {
             val name = part.trim()
+            val joined = if (forLayout) null else joinedToolName(name)
+            if (joined != null) {
+                if (joined !in YUYU_OWN_TOOLS) return title
+                directNames.add(builtinToolTitle(joined, chinese))
+                continue
+            }
             val call = parseBuiltinOrClaudeCall(name)
-                ?: parseBuiltinOrClaudeCall(name.replaceFirst(MCP_WRAPPED_PREFIX, "kettu: "))
+                ?: if (forLayout) parseBuiltinOrClaudeCall(name.replaceFirst(MCP_WRAPPED_PREFIX, "kettu: ")) else null
             when {
                 call != null && call.first == MCP_SERVER -> directNames.add(builtinToolTitle(call.second, chinese))
                 call != null || builtinToolName(name) != name -> directNames.add(builtinToolName(name))

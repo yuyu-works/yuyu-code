@@ -140,8 +140,9 @@ internal fun ToolEntry.approvalTitle(label: String? = null): String {
 
 /** Only a changed title standing alone needs a separate width for approval actions. */
 internal fun ToolEntry.approvalTitleForLayout(shown: String): String? {
+    titleTemplate?.textForApprovalLayout?.let { text -> return text.trim().takeUnless { it == shown } }
     if (toolKind != ToolEntry.Kind.OTHER && toolKind != ToolEntry.Kind.SWITCH_MODE) return null
-    if (("kettu_" !in title && "kettu." !in title) || titleTemplate?.text != null) return null
+    if ("kettu_" !in title && "kettu." !in title) return null
     return YuyuBrand.toolTitleForLayout(title, YuyuStrings.isChinese()).trim().takeUnless { it == shown }
 }
 

@@ -75,10 +75,10 @@ struct RequestDock: View {
               Button {
                 shown = OpenedSubject(requestKey: request.scrollKey, subject: AskedSubject(tool, folder: folder))
               } label: {
-                headline.frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
+                headline().frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
                   .onGeometryChange(for: CGFloat.self, of: \.size.width) { lineRoom = $0 }
                   .background {
-                    headline.lineLimit(1).fixedSize()
+                    headline(forApprovalLayout: true).lineLimit(1).fixedSize()
                       .onGeometryChange(for: CGFloat.self, of: \.size.width) { lineWidth = $0 }
                       .hidden()
                       .accessibilityHidden(true)
@@ -87,7 +87,7 @@ struct RequestDock: View {
               .buttonStyle(.plain)
               .accessibilityHint(Text("Shows all of it"))
             } else {
-              headline
+              headline()
             }
           } trail: {
             trail
@@ -98,7 +98,7 @@ struct RequestDock: View {
               Button {
                 shown = OpenedSubject(requestKey: request.scrollKey, subject: AskedSubject(tool, folder: folder))
               } label: {
-                headline
+                headline()
                   .font(Typography.scaled(15, relativeTo: .subheadline))
                   .foregroundStyle(Palette.ink)
                   .lineLimit(3)
@@ -109,7 +109,7 @@ struct RequestDock: View {
               .buttonStyle(.plain)
               .accessibilityHint(Text("Shows all of it"))
             } else {
-              headline
+              headline()
                 .font(Typography.scaled(15, relativeTo: .subheadline))
                 .foregroundStyle(Palette.ink)
                 .lineLimit(3)
@@ -292,11 +292,12 @@ struct RequestDock: View {
   private var icon: ImageResource { request.icon }
 
   /// What is asked, short enough for one line.
-  private var headline: Text {
+  private func headline(forApprovalLayout: Bool = false) -> Text {
     if case .projectMcp(let e) = request, e.isFolderTrust {
       return Text("Let \(agentName) trust this folder?", tableName: "Yuyu")
     }
-    return request.short ?? request.headline(computer: computer, folder: folder, mono: 14.5)
+    return request.short
+      ?? request.headline(computer: computer, folder: folder, mono: 14.5, forApprovalLayout: forApprovalLayout)
   }
 
   /// Shows all of a request that is not allowed on the line itself.

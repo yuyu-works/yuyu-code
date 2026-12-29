@@ -605,6 +605,7 @@ struct AskedSubjectTests {
           let call = try tool(entry)
           let subject = AskedSubject(call)
           #expect(call.approvalTitle == expected && subject.shownAgentTitle == expected)
+          #expect(call.approvalTitleForLayout == title)
           #expect(subject.line == expected && approval(entry)?.title == expected)
           #expect(subject.agentTitle == title && call.title == title)
           #expect(subject == prior && Set([subject, prior]).count == 1)
@@ -630,6 +631,26 @@ struct AskedSubjectTests {
   }
 
   @Test(arguments: ["en", "zh-Hans"])
+  func approvalLayoutMeasuresToolParametersInNestedMessages(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let lead = language == "zh-Hans" ? "想使用 " : "Wants to use "
+      let name = "kettu_notes_add"
+      let label = YuyuBrand.builtinToolTitle("notes_add")
+      var call = try tool(json(title: name, kind: "other", raw: "note"))
+      let message = HostMessage("attention.wantsToUse", ["tool": .string(name)])
+      call.titleTemplate = message
+      #expect(call.approvalTitle == lead + name)
+      #expect(call.approvalTitleForLayout == lead + label)
+      call.titleTemplate = HostMessage("attention.wantsToUse", [
+        "tool": ["key": .string(message.key), "params": .object(message.params)]
+      ])
+      #expect(call.approvalTitle == lead + lead + name)
+      #expect(call.approvalTitleForLayout == lead + lead + label)
+      #expect(call.titleTemplate?.rawText == lead + lead + name)
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
   func scriptApprovalTitlesKeepTheOriginalLineLimits(language: String) async throws {
     try await ShownLanguageTestGate.withLanguage(language) {
       let expected = YuyuBrand.builtinToolTitle("list_sessions")
@@ -647,6 +668,7 @@ struct AskedSubjectTests {
         let call = try tool(entry)
         let subject = AskedSubject(call)
         #expect(call.approvalTitle == shown && subject.shownAgentTitle == shown)
+        #expect(call.approvalTitleForLayout == title)
         #expect(approval(entry)?.title == shown && subject.agentTitle == title)
         #expect(subject.isWholeInLine == AskedSubject.fitsLine(title))
         #expect(call.isBatchSafePermission == AskedSubject.fitsLine(title))

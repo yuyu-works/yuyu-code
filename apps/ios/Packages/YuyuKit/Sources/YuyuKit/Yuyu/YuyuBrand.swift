@@ -196,19 +196,33 @@ public enum YuyuBrand {
     return branded ? names.joined(separator: ", ") : nil
   }
 
+  /// Approval layout measures the full names independently of the labels on screen.
+  enum ToolTitleStyle {
+    case display, approvalLayout
+  }
+
   /// Format only tool titles, preserving the original for routing and permissions.
   public static func toolTitle(_ title: String) -> String {
+    toolTitle(title, style: .display)
+  }
+
+  static func toolTitle(_ title: String, style: ToolTitleStyle) -> String {
     guard title.contains("kettu") else { return title }
     let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
     if parts.count > 1, let dotted = dottedToolTitle(parts) { return dotted }
     var names: [String] = []
     for name in parts {
-      if let tool = joinedToolName(name) {
+      if style == .display, let tool = joinedToolName(name) {
         guard yuyuOwnTools.contains(tool) else { return title }
         names.append(builtinToolTitle(tool))
         continue
       }
-      let parsed = SafeTextParsers.parseMcpToolTitle(name)
+      var parsed = SafeTextParsers.parseMcpToolTitle(name)
+      if style == .approvalLayout, parsed == nil,
+        let prefix = ["mcp_kettu_", "mcp__kettu_"].first(where: { name.hasPrefix($0) })
+      {
+        parsed = SafeTextParsers.parseMcpToolTitle("kettu: " + name.dropFirst(prefix.count))
+      }
       if parsed?.server == "kettu", let tool = parsed?.tool {
         names.append(builtinToolTitle(tool))
       } else if parsed != nil || builtinToolName(name) != name {
@@ -242,12 +256,16 @@ public enum YuyuBrand {
   /// Formats only unambiguous built-in tool titles (`mcp__kettu__<tool>`, `kettu: <tool>`,
   /// `kettu：<tool>`), leaving ambiguous forms (`kettu_*`, `kettu.*`, `kettu/*`, bare names) intact.
   public static func explicitToolTitle(_ title: String) -> String {
+    explicitToolTitle(title, style: .display)
+  }
+
+  private static func explicitToolTitle(_ title: String, style: ToolTitleStyle) -> String {
     guard title.contains("kettu") else { return title }
     let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
     var names: [String] = []
     var branded = false
     for name in parts {
-      if joinedToolName(name) != nil { return title }
+      if style == .display, joinedToolName(name) != nil { return title }
       let parsed = SafeTextParsers.parseMcpToolTitle(name)
       if parsed?.server == "kettu", let tool = parsed?.tool, isExplicitBuiltinPrefix(name) {
         names.append(builtinToolTitle(tool))
@@ -289,11 +307,11 @@ public enum YuyuBrand {
   }
 
   /// A notification from an older host already has its localized lead-in.
-  static func permissionBody(_ text: String) -> String {
+  static func permissionBody(_ text: String, style: ToolTitleStyle = .display) -> String {
     for prefix in ["Wants to use ", "想使用 "] where text.hasPrefix(prefix) {
-      return prefix + toolTitle(String(text.dropFirst(prefix.count)))
+      return prefix + toolTitle(String(text.dropFirst(prefix.count)), style: style)
     }
-    return explicitToolTitle(text)
+    return explicitToolTitle(text, style: style)
   }
 
   /// The app's bundle id; the extensions' ids add `.widgets`, `.share` and `.notifications`.
