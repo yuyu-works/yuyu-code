@@ -35,6 +35,7 @@ export struct YuyuUsageRoute {
   @ObjectLink @Watch('syncHosts') store: AppStore;
   @StorageProp(ACCOUNT_STATE_KEY) @Watch('syncHosts') account: AccountViewState = initialAccountState();
   @Prop @Watch('targetChanged') hostId: string = '';
+  @Prop statsAgentId: string = '';
   @Prop palette: ThemePalette;
   @Prop language: AppLanguage = 'en';
   @Prop textSizeIndex: number = 2;
@@ -516,7 +517,8 @@ export struct YuyuUsageRoute {
       YuyuUsagePage({
         store: this.store, palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex,
         topInset: this.topInset, bottomInset: this.bottomInset, isDark: this.isDark, reduceMotion: this.reduceMotion,
-        input: this.input, initialHostId: this.selected, focus: this.focus, onLeave: this.onLeave,
+        input: this.input, initialHostId: this.selected, statsAgentId: this.statsAgentId,
+        focus: this.focus, onLeave: this.onLeave,
         onOpenFilters: (): void => this.feed?.readTodayForFilters(),
         onRefresh: (id: string): void => {
           if (id !== this.selected || !this.stopConnections) return;

@@ -125,13 +125,14 @@ export struct YuyuShellPage {
         originHost: this.route.hostId, originAgent: this.route.agentId,
         originProviderCardId: this.route.providerCardId ?? '', bottomSpace: this.bottomInset,
         onBack: this.nav.back, onOpenAgent: (host, agent) => this.nav.openComputer(host, 'agents', agent),
-        onShowUsage: hostId => this.nav.openPage({ kind: 'usage', hostId }),
+        onShowUsage: hostId => this.nav.openPage({ kind: 'usage', hostId, targetId: this.route.agentId }),
       });
     } else {
       YuyuUsageRoute({
         store: this.store, palette: this.palette, language: this.strings.language, isDark: this.isDark,
         textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
-        hostId: this.route.hostId ?? '', topInset: this.topInset, bottomInset: this.bottomInset,
+        hostId: this.route.hostId ?? '', statsAgentId: this.route.targetId ?? '',
+        topInset: this.topInset, bottomInset: this.bottomInset,
         onLeave: this.nav.back, onOpenCard: this.nav.openUsageCard,
         onOpenAgent: (host, agent) => this.nav.openComputer(host, 'agents', agent),
       });

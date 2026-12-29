@@ -2521,9 +2521,9 @@ struct Index {
     });
   }
 
-  private switchToUsageForHost(hostId: string): void {
+  private switchToUsageForHost(hostId: string, statsAgentId?: string): void {
     if (IOS_PARITY_UI) {
-      this.pushShell({ kind: 'usage', hostId });
+      this.pushShell(statsAgentId ? { kind: 'usage', hostId, targetId: statsAgentId } : { kind: 'usage', hostId });
       return;
     }
     this.clearRoutes();
@@ -4498,7 +4498,7 @@ struct Index {
           if (route.hostId === hostId && route.agentId === agentId) this.popRoute();
           else this.openHostAgentDetail(hostId, agentId);
         },
-        onShowUsage: (hostId: string): void => this.switchToUsageForHost(hostId),
+        onShowUsage: (hostId: string): void => this.switchToUsageForHost(hostId, route.agentId),
       });
     } else if (route.kind === 'host_harnesses') {
       HostHarnessesPage({

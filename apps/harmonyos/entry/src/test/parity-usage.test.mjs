@@ -157,6 +157,15 @@ function press(page, label) {
   result.press();
 }
 
+test('opening statistics for one agent starts on its dashboard without changing the global computer', async () => {
+  const usage = await reading([a]);
+  const store = storeFor([a, b], usage);
+  const page = open(usagePage(), { store, initialHostId: 'a', statsAgentId: 'codex', palette: {} });
+  assert.match(textOn(page), /Trend.*Breakdown/s);
+  assert.equal(page.agent, 'codex');
+  assert.equal(store.selectedHostId, 'unchanged');
+});
+
 test('only confirmed empty quota opens agents on the filtered online computer', async () => {
   const data = input([a, b], await reading([b]));
   data.limitHosts = [a, b].map(h => ({ ...h, connected: true, agents: [] }));
