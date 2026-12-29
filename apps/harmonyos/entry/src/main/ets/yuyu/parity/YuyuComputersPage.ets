@@ -992,10 +992,10 @@ export struct YuyuComputersPage {
           .accessibilityLevel('no-hide-descendants');
       }
       Text(title).fontSize(this.fontPoints(TypeSize.detail)).fontColor(this.palette.ink)
-        .fontWeight(FontWeight.Medium).maxLines(1);
+        .fontWeight(FontWeight.Medium).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       if (status) {
         Text(status).fontSize(this.fontPoints(TypeSize.small)).fontColor(this.palette.ink2)
-          .maxLines(1);
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
       }
     }
     .id('computer-chip-' + id).padding({ left: 12, right: 12, top: 6, bottom: 6 })

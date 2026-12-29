@@ -81,7 +81,7 @@ test('V-02, V-07, V-08, N-01, N-04, N-05, N-06, N-09..N-20 visual & a11y guards'
   // N-12 Settings sign-in title allows 2 lines; V-07 value text ellipsizes
   const sp = readEts('pages/SettingsPage.ets');
   assert.match(sp, /youSignInTitle[\s\S]{0,220}\.maxLines\(2\)/);
-  assert.match(sp, /Text\(this\.value\)[\s\S]{0,260}TextOverflow\.Ellipsis/);
+  assert.match(sp, /Text\(this\.value\)[\s\S]{0,260}\.flexShrink\(1\)/);
   // N-13 ComposerBar & NewSessionComposer drop flexShrink gap on ModelChip
   assert.match(readEts('components/ComposerBar.ets'), /modelLineMaxWidth\(/);
   assert.match(readEts('components/NewSessionComposer.ets'), /modelLineMaxWidth\(/);

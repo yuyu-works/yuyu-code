@@ -676,7 +676,7 @@ export struct ArtifactsTabView {
           .height(48)
           .linearGradient({
             angle: 90,
-            colors: [[this.palette.app ? '#00' + this.palette.app.slice(-6) : '#00FFFFFF', 0], [this.palette.app, 1]],
+            colors: [[this.palette.app ? '#00' + this.palette.app.slice(-6) : Color.Transparent, 0], [this.palette.app, 1]],
           })
           .hitTestBehavior(HitTestMode.None);
       }.layoutWeight(1);
