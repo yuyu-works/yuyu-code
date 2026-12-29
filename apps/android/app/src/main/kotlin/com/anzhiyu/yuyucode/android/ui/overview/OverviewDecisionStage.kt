@@ -1519,15 +1519,15 @@ private fun BlockingStageBody(
                                             onBusyChange(true)
                                             onError(null)
                                             scope.launch {
-                                                item.host.answers.verifiedGivenHere(entry.id, allows = true) {
+                                                item.host.answers.givenHere(entry.id) {
                                                     runCatching {
                                                         checkCurrentNeed()
                                                         item.host.client.retryStep(kind.task.id, need.stepId, note = null)
                                                     }
-                                                }?.onSuccess {
+                                                }.onSuccess {
                                                     item.host.scheduleRefresh()
                                                     onResolved(YuyuStrings.t("Retry step"), null)
-                                                }?.onFailure {
+                                                }.onFailure {
                                                     onError(it.message)
                                                 }
                                                 onBusyChange(false)
