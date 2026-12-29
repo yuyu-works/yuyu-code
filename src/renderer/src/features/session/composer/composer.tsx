@@ -2005,7 +2005,7 @@ function ComposerInner({
     startHandover(sessionId, to)
     emitAppEvent({ kind: 'message-sent', sessionId, content })
     // One sent again may be in the thread already.
-    const unshow = !again ? showSending(sessionId, content) : null
+    const placeholder = !again ? showSending(sessionId, content) : null
     const releaseSuggestion = again ? suppressSuggestion(sessionId) : null
     const language = i18n.language || undefined
     const finishSend = trackSendStart()
@@ -2019,6 +2019,7 @@ function ComposerInner({
       }),
     )
       .then(() => {
+        placeholder?.answered(null)
         releaseSuggestion?.(false)
         endHandover(sessionId)
         passed()
@@ -2027,7 +2028,7 @@ function ComposerInner({
       .catch((reason: unknown) => {
         endHandover(sessionId)
         untrackComposerSend(sessionId, trackedId)
-        unshow?.({ restoreSuggestion: true })
+        placeholder?.cancel(true)
         releaseSuggestion?.(true)
         putBack(giveBack, sent, reason)
       })
@@ -2604,7 +2605,7 @@ function ComposerInner({
     emitAppEvent({ kind: 'message-sent', sessionId, content })
     // One sent again may be in the thread already.
     const showNow = shown && !again
-    const unshow = showNow ? showSending(sessionId, content) : null
+    const placeholder = showNow ? showSending(sessionId, content) : null
     const releaseSuggestion = showNow ? null : suppressSuggestion(sessionId)
     const language = i18n.language || undefined
     const finishSend = trackSendStart()
@@ -2622,7 +2623,7 @@ function ComposerInner({
         question?.accepted()
         markComposerSendQueued(sessionId, trackedId, itemId ?? null)
         releaseSuggestion?.(false)
-        if (itemId) unshow?.()
+        placeholder?.answered(itemId)
         if (!question) removeComments(sessionId, commentIds)
         // Only clear an idle same-protocol notice when the message sent immediately, and never
         // overwrite a newer provider choice made while the send was in flight.
@@ -2654,7 +2655,7 @@ function ComposerInner({
       })
       .catch((reason: unknown) => {
         untrackComposerSend(sessionId, trackedId)
-        unshow?.({ restoreSuggestion: true })
+        placeholder?.cancel(true)
         releaseSuggestion?.(true)
         if (question) awaitingReceipt = mayHaveArrived(reason)
         putBack(giveBack, sent, reason)
