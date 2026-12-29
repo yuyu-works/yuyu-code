@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { setCryptoPrimitives } from '@yuyu/kit';
+import { DeviceCache } from '../main/ets/state/DeviceCache.ts';
+import { usageExport } from '../main/ets/components/UsageExport.ts';
 import { setImmediate as settle } from 'node:timers/promises';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
 import * as model from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
@@ -14,7 +18,7 @@ import { HostCallError, HostRequestNotStarted, HostSessions, isUnsentHostRequest
 import { isUnknownMethodError } from '../main/ets/yuyu/YuyuServerCopy.ts';
 import { openApp } from './app-store.mjs';
 
-function route(t, id = '', plans = new Map()) {
+function route(t, id = '', plans = new Map(), options = {}) {
   const calls = [], events = new Set(), connections = new Set();
   const accountSession = { sessionGeneration: 0, scope: 'official' };
   const generations = { a: 1, b: 1 };
@@ -48,6 +52,7 @@ function route(t, id = '', plans = new Map()) {
         models: [], projects: [], clock: [], agents: ['codex'], pricesAsOf: '', sources: {}, first: params.from };
     },
   };
+  Object.assign(store, options);
   const parts = {
     ...limitModel, ...limitFormat, ...words, isUnknownMethodError, HostCallError, HostRequestNotStarted, isUnsentHostRequest, parseUsageStatus,
     setTimeout(run, ms) { timers.set(run, ms); return run; }, clearTimeout(run) { timers.delete(run); },
@@ -175,10 +180,14 @@ test('a late usage response cannot replace another host, connection or signed-in
 });
 
 test('usage forwards relevant events and closes readers, listeners and clocks on departure', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
   const f = route(t, 'a');
   await settle();
   const before = f.calls.length;
   for (const fn of f.events) fn('a', { type: 'usage.changed', raw: { type: 'usage.changed' } });
+  await settle();
+  assert.equal(f.calls.length, before);
+  t.mock.timers.tick(15000);
   await settle();
   assert.ok(f.calls.length > before);
   const feed = f.page.feed;
@@ -729,10 +738,11 @@ function logReading(f, host, status, fromComputer) {
   for (const event of f.events) event(host, { raw: { type: 'usage.status', status: { ...status, fromComputer } } });
 }
 
-async function refreshSummary(f, fail = false) {
+async function refreshSummary(t, f, fail = false) {
   const summary = Promise.withResolvers();
   f.gates.set('a', summary);
   for (const event of f.events) event('a', { raw: { type: 'usage.changed' } });
+  t.mock.timers.tick(15000);
   await settle();
   if (fail) summary.reject(new Error('summary failed'));
   else summary.resolve(32);
@@ -742,6 +752,7 @@ async function refreshSummary(f, fail = false) {
 }
 
 test('re-import requires a fresh tap after summary recovery despite a late status reply', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
   const f = route(t, 'a');
   await settle();
   const status = await f.store.requestHost('a', 'usage.status');
@@ -750,9 +761,9 @@ test('re-import requires a fresh tap after summary recovery despite a late statu
   intercept(f, 'usage.status', () => ++reads === 1 ? gate.promise : status);
   const old = confirmRecords(f, 'logs');
   assert.equal(reads, 1);
-  await refreshSummary(f, true);
+  await refreshSummary(t, f, true);
   const available = controls(f.page).map(item => item.label);
-  await refreshSummary(f);
+  await refreshSummary(t, f);
   gate.resolve(status);
   await settle();
   assert.deepEqual(writes(f), []);
@@ -768,13 +779,14 @@ test('re-import requires a fresh tap after summary recovery despite a late statu
 });
 
 test('re-import accepts a late status reply once when the summary refresh succeeds', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
   const f = route(t, 'a');
   await settle();
   const status = await f.store.requestHost('a', 'usage.status');
   const gate = Promise.withResolvers();
   intercept(f, 'usage.status', () => gate.promise);
   confirmRecords(f, 'logs');
-  await refreshSummary(f);
+  await refreshSummary(t, f);
   assert.deepEqual(writes(f), []);
   gate.resolve(status);
   await settle();
@@ -783,6 +795,7 @@ test('re-import accepts a late status reply once when the summary refresh succee
 });
 
 test('re-import queued before a failed summary stays invalid after recovery', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
   const f = route(t, 'a');
   await settle();
   const gate = Promise.withResolvers();
@@ -794,8 +807,8 @@ test('re-import queued before a failed summary stays invalid after recovery', as
   confirmRecords(f, 'logs');
   await settle();
   assert.equal(canSend(false, false), true);
-  await refreshSummary(f, true);
-  await refreshSummary(f);
+  await refreshSummary(t, f, true);
+  await refreshSummary(t, f);
   assert.equal(canSend(false, true), false);
   gate.reject(new HostRequestNotStarted('offline'));
   await settle();
@@ -805,6 +818,7 @@ test('re-import queued before a failed summary stays invalid after recovery', as
 });
 
 test('a failed summary cancels the final status read but preserves an in-flight re-import receipt', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
   for (const method of ['usage.status', 'usage.reimport']) {
     const f = route(t, 'a');
     await settle();
@@ -812,7 +826,7 @@ test('a failed summary cancels the final status read but preserves an in-flight 
     confirmRecords(f, 'logs');
     await settle();
     assert.equal(sent.length, 1);
-    await refreshSummary(f, true);
+    await refreshSummary(t, f, true);
     if (method === 'usage.status') {
       assert.deepEqual(canceled, [sent[0].request.id]);
       assert.equal(f.timers.size, 0);
@@ -833,6 +847,7 @@ test('a failed summary cancels the final status read but preserves an in-flight 
 });
 
 test('re-import keeps the selected log through a failed summary refresh and reordered rows', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
   const f = route(t, 'a');
   await settle();
   const status = await f.store.requestHost('a', 'usage.status');
@@ -845,6 +860,7 @@ test('re-import keeps the selected log through a failed summary refresh and reor
   assert.match(textOn(f.page), /Re-import codex/);
   f.failed.add('a');
   for (const event of f.events) event('a', { raw: { type: 'usage.changed' } });
+  t.mock.timers.tick(15000);
   await settle();
   assert.match(textOn(f.page), /Re-import codex/);
   f.failed.clear();
@@ -1195,4 +1211,302 @@ test('re-import reports a scan error even when the computer accepted the request
   assert.equal(writes(f).length, 1);
   assert.match(f.toast.at(-1), /not all logs could be read.*records may have changed/i);
   assert.doesNotMatch(f.toast.at(-1), /unreadable log/);
+});
+
+test('usage reads each computer once on open, then combines changes per computer with a trailing read', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
+  const f = route(t);
+  f.failed.clear();
+  const reads = host => f.calls.filter(([id, method, params]) =>
+    id === host && method === 'usage.summary' && params.clock).length;
+  const change = host => {
+    for (const event of f.events) event(host, { raw: { type: 'usage.changed' } });
+  };
+  await settle();
+  assert.equal(f.calls.filter(([id, method]) => id === 'a' && method === 'usage.sync').length, 1);
+  assert.equal(f.calls.filter(([id, method, params]) => id === 'a' && method === 'usage.summary' && !params.clock).length, 1);
+  assert.deepEqual([reads('a'), reads('b')], [1, 1]);
+  const slow = Promise.withResolvers();
+  f.gates.set('a', slow);
+  change('a');
+  t.mock.timers.tick(14999);
+  change('a');
+  await settle();
+  assert.equal(reads('a'), 1);
+  t.mock.timers.tick(1);
+  await settle();
+  assert.equal(reads('a'), 2);
+  change('a');
+  change('a');
+  change('b');
+  await settle();
+  assert.equal(reads('b'), 2);
+  t.mock.timers.tick(15000);
+  await settle();
+  assert.equal(reads('a'), 2);
+  slow.resolve(36);
+  await settle();
+  assert.equal(reads('a'), 3);
+  change('a');
+  f.store.inForeground = false;
+  f.page.syncHosts();
+  change('b');
+  t.mock.timers.tick(30000);
+  await settle();
+  assert.deepEqual([reads('a'), reads('b')], [3, 2]);
+  f.store.inForeground = true;
+  f.page.syncHosts();
+  f.page.syncHosts();
+  await settle();
+  assert.deepEqual([reads('a'), reads('b')], [4, 3]);
+  change('a');
+  f.page.aboutToDisappear();
+  t.mock.timers.tick(15000);
+  await settle();
+  assert.equal(reads('a'), 4);
+});
+
+test('usage publishes the first daily figures before hours and other computers, then marks a failure', async t => {
+  const f = route(t);
+  f.failed.clear();
+  const hours = Promise.withResolvers(), slow = Promise.withResolvers();
+  f.gates.set('b', slow);
+  const request = f.store.requestHost;
+  f.store.requestHost = (id, method, params) => id === 'a' && method === 'usage.summary' && !params.clock
+    ? hours.promise : request(id, method, params);
+  await settle();
+  assert.equal(f.board().today, 32);
+  assert.deepEqual(f.board().issues.find(item => item.name === 'B'), { name: 'B', phase: 'reading', readAt: null });
+  slow.reject(new Error('unavailable'));
+  hours.reject(new Error('no hour support'));
+  await settle();
+  assert.equal(f.board().today, 32);
+  assert.equal(f.board().issues.find(item => item.name === 'B').phase, 'failed');
+});
+
+test('usage refresh and range changes bypass a pending notification and consume it', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
+  const f = route(t, 'a');
+  const reads = () => f.calls.filter(([, method, params]) => method === 'usage.summary' && params.clock).length;
+  await settle();
+  f.page.feed.receive('a', { type: 'event', event: { type: 'usage.changed' } });
+  f.props().onRefresh('a');
+  await settle();
+  assert.equal(reads(), 2);
+  f.page.feed.changed('a');
+  f.props().onRangeChange({ kind: 'days', days: 7 });
+  await settle();
+  assert.equal(reads(), 3);
+  f.props().onScopeChange('kettu');
+  await settle();
+  assert.equal(reads(), 4);
+  t.mock.timers.tick(15000);
+  await settle();
+  assert.equal(reads(), 4);
+});
+
+test('refresh keeps full in-memory readings while pending, after a failure and after disconnection', async t => {
+  const f = route(t);
+  f.failed.clear();
+  await settle();
+  f.props().onRefresh('');
+  await settle();
+  assert.equal(f.board().today, 40);
+  const a = Promise.withResolvers(), b = Promise.withResolvers();
+  f.gates.set('a', a);
+  f.gates.set('b', b);
+  f.props().onRefresh('');
+  await settle();
+  assert.equal(f.board().today, 40);
+  a.resolve(45);
+  await settle();
+  assert.equal(f.board().today, 53);
+  assert.deepEqual(f.board().page.hostIds, ['a', 'b']);
+  assert.equal(f.board().allHostsValue, '40');
+  assert.equal(f.board().issues.find(item => item.name === 'B').phase, 'reading');
+  b.reject(new Error('unavailable'));
+  await settle();
+  assert.equal(f.board().today, 53);
+  assert.equal(f.board().issues.find(item => item.name === 'B').phase, 'failed');
+  const online = f.store.hostOnline;
+  f.store.hostOnline = id => id !== 'b' && online(id);
+  f.reconnect('b');
+  assert.equal(f.board().today, 53);
+  assert.equal(f.board().issues.find(item => item.name === 'B').phase, 'offline');
+});
+
+test('selecting Today again while one hourly and one daily reading are pending keeps both computers', async t => {
+  const f = route(t);
+  f.failed.clear();
+  const hours = Promise.withResolvers(), slow = Promise.withResolvers();
+  f.gates.set('b', slow);
+  const request = f.store.requestHost;
+  f.store.requestHost = async (id, method, params) => {
+    if (id === 'a' && method === 'usage.summary' && !params.clock) await hours.promise;
+    return request(id, method, params);
+  };
+  await settle();
+  assert.equal(f.board().today, 32);
+  f.props().onRangeChange({ kind: 'days', days: 1 });
+  await settle();
+  slow.resolve(8);
+  hours.resolve();
+  await settle();
+  assert.equal(f.props().input.usage.loading, false);
+  assert.equal(f.board().today, 40);
+  assert.deepEqual(f.board().page.hostIds, ['a', 'b']);
+  assert.equal(f.board().issues.some(issue => issue.phase === 'reading'), false);
+  assert.equal(f.calls.filter(([id, method, params]) =>
+    ['a', 'b'].includes(id) && method === 'usage.summary' && params.clock).length, 2);
+});
+
+test('a change on one computer keeps the previous total until the replacement arrives', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: new Date(2026, 11, 29, 12).getTime() });
+  const f = route(t);
+  f.failed.clear();
+  await settle();
+  const values = [f.board().today];
+  const gate = Promise.withResolvers();
+  f.gates.set('a', gate);
+  for (const event of f.events) event('a', { raw: { type: 'usage.changed' } });
+  t.mock.timers.tick(15000);
+  await settle();
+  assert.equal(f.props().input.usage.loading, true);
+  values.push(f.board().today);
+  gate.resolve(33);
+  await settle();
+  values.push(f.board().today);
+  assert.deepEqual(values, [40, 40, 41]);
+});
+
+function usageStorage(t) {
+  const previous = setCryptoPrimitives({ sha256: async bytes => createHash('sha256').update(bytes).digest() });
+  t.after(() => setCryptoPrimitives(previous));
+  const disk = new Map();
+  const files = {
+    read: path => disk.get(path),
+    write: (path, text) => disk.set(path, text),
+    remove(path) {
+      for (const file of disk.keys()) if (file === path || file.startsWith(path + '/')) disk.delete(file);
+    },
+    list(path) {
+      const prefix = path + '/';
+      return [...new Set([...disk.keys()].filter(file => file.startsWith(prefix))
+        .map(file => prefix + file.slice(prefix.length).split('/')[0]))];
+    },
+    size: path => disk.get(path)?.length ?? 0,
+  };
+  const cache = () => {
+    const instance = new DeviceCache('/cache', files);
+    instance.selectUsageOwner('owner');
+    return instance;
+  };
+  const open = (deviceCache, online = () => true) => {
+    const hosts = [{ id: 'a', name: 'A' }, { id: 'b', name: 'B' }];
+    const f = route(t, '', new Map(), { deviceCache, hosts, hostOnline: online });
+    f.failed.clear();
+    return f;
+  };
+  return { files, cache, open };
+}
+
+test('clearing A in account statistics then returning offline shows only the other computer', async t => {
+  const storage = usageStorage(t);
+  const cache = storage.cache();
+  const f = storage.open(cache);
+  await settle();
+  assert.equal(f.board().today, 40);
+  assert.ok(await cache.usageFile('a').read());
+  assert.ok(await cache.usageFile('b').read());
+  f.props().onFocusChange({ account: 'sub', places: [{ hostId: 'a', agentId: 'codex' }] });
+  await settle();
+  assert.equal(f.board().today, 32);
+  f.gates.set('a', { promise: Promise.resolve(0) });
+  confirmRecords(f, 'clear');
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'usage.clearRecord', null]]);
+  assert.equal(f.board().today, 0);
+  f.store.hostOnline = () => false;
+  f.page.syncHosts();
+  f.props().onFocusChange(null);
+  await settle();
+  assert.equal(f.board().today, 8);
+  assert.deepEqual(f.board().page.hostIds, ['b']);
+});
+
+test('an offline disk total cannot hide fresh model, project, hour and export details', async t => {
+  const storage = usageStorage(t);
+  const first = storage.open(storage.cache());
+  await settle();
+  assert.equal(first.board().today, 40);
+  first.page.aboutToDisappear();
+  const f = storage.open(storage.cache(), id => id === 'a');
+  const request = f.store.requestHost;
+  f.store.requestHost = async (id, method, params) => {
+    const reply = await request(id, method, params);
+    if (method !== 'usage.summary') return reply;
+    const row = { agentId: 'codex', input: 32 };
+    if (!params.clock) return { ...reply, days: [{ ...row, day: 9 }] };
+    return { ...reply, models: [{ ...row, model: 'model' }], projects: [{ ...row, project: '/project' }],
+      clock: [{ ...row, hour: 4 }] };
+  };
+  await settle();
+  const board = f.board();
+  const data = JSON.parse(usageExport(board.page, 'tokens', null, new Map(), 'json').text);
+  assert.equal(board.today, 32);
+  assert.deepEqual(board.page.hostIds, ['a']);
+  assert.equal(board.page.dailyOnly, false);
+  assert.equal(board.page.summary.models[0].parts.input, 32);
+  assert.equal(board.page.summary.projects[0].parts.input, 32);
+  assert.equal(board.page.summary.clock[0].parts.input, 32);
+  assert.equal(data.totals.tokens, 32);
+  assert.deepEqual(data.breakdowns.models.map(row => row.tokens), [32]);
+  assert.deepEqual(data.breakdowns.projects.map(row => row.tokens), [32]);
+  assert.deepEqual(data.breakdowns.agents.map(row => row.tokens), [32]);
+  assert.equal(data.series.unit, 'hour');
+  assert.equal(data.timeOfDay[9].tokens, 32);
+  assert.equal(data.timeOfDay[4].tokens, 0);
+});
+
+test('clearing a usage record invalidates failed deletes and replies still pending on another page', async t => {
+  const storage = usageStorage(t);
+  const cache = storage.cache();
+  const prior = storage.open(cache);
+  await settle();
+  const gate = Promise.withResolvers();
+  prior.gates.set('a', gate);
+  prior.props().onRefresh('');
+  await settle();
+  const f = storage.open(cache);
+  await settle();
+  storage.files.remove = () => {}; // The production file adapter can return without unlinking the file.
+  const request = f.store.requestHost;
+  f.store.requestHost = async (id, method, params) => {
+    if (id === 'a' && method === 'usage.summary') throw Error('offline after clear');
+    return request(id, method, params);
+  };
+  confirmRecords(f, 'clear');
+  await settle();
+  assert.deepEqual(writes(f), [['a', 'usage.clearRecord', null]]);
+  gate.resolve(99);
+  await settle();
+  assert.equal(prior.board().today, 8);
+  assert.equal(prior.board().allHostsValue, '8');
+  const offline = storage.open(storage.cache(), () => false);
+  await settle();
+  assert.equal(offline.board().today, 8);
+});
+
+test('a disk total without agent details cannot represent a selected agent', async t => {
+  const storage = usageStorage(t);
+  const first = storage.open(storage.cache());
+  await settle();
+  first.page.aboutToDisappear();
+  const f = storage.open(storage.cache());
+  for (const id of ['a', 'b']) f.gates.set(id, Promise.withResolvers());
+  await settle();
+  assert.equal(f.board().today, 40);
+  const filtered = model.usageBoard(f.props().input, '', 'codex', Date.now());
+  assert.equal(filtered.page, null);
+  assert.equal(filtered.stats, 'reading');
 });

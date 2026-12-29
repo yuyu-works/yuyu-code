@@ -1,12 +1,13 @@
 import type { ThemePalette } from '../theme/Palette';
 import { scaledFont } from '../theme/Typography';
+import { projectStrings } from '../theme/ProjectStrings';
 import { emptyParts, partsTotal } from '../state/UsageTypes';
 import type { DayRange, UsageCurrency, UsageMetric, UsagePage, UsageScope } from '../state/UsageTypes';
 import { UsageBarChart, UsageDonut, UsageHeatmap, usageChartColors } from './UsageCharts';
 import { UsageFormat, usageText } from './UsageFormat';
 import { YuyuIcon } from './YuyuIcon';
 import { usageActivity, usageBreakdown, usageBusiestHours, usageDayTotals, usageFigures,
-  usageHourValues, usageKind, usageSeries, usageTrend } from './UsageStats';
+  usageHourValues, usageKind, usagePageClock, usageSeries, usageTrend } from './UsageStats';
 import type { UsageActivity, UsageBreakdownRow, UsageDayTotal, UsageFigures, UsageGrouping,
   UsageKind, UsageTrend, UsageTrendBar } from './UsageStats';
 
@@ -155,7 +156,8 @@ export struct UsageDashboard {
     this.otherAverages = usageFigures(totals, activeRange, other, page.scope);
     this.trend = usageTrend(totals, page.range, this.metric, page.scope, page.calendar, hours !== null);
     this.activity = usageActivity(this.days, page.today, this.metric, page.scope, page.calendar);
-    this.clockValues = page.dailyOnly ? [] : usageHourValues(page.summary.clock, this.metric, page.scope, this.agentId);
+    const clock = usagePageClock(page);
+    this.clockValues = clock ? usageHourValues(clock, this.metric, page.scope, this.agentId) : [];
     this.clockBars = this.clockValues.map((value: number, hour: number): UsageTrendBar => {
       const agents = new Map<string, number>();
       agents.set('clock', value);
@@ -173,7 +175,7 @@ export struct UsageDashboard {
       }
     }
     this.currencySymbols = UsageFormat.qualifiedSymbols(codes);
-    this.refreshBreakdown(filtersChanged);
+    if (!page.provisional) this.refreshBreakdown(filtersChanged);
     if (filtersChanged || !this.trend.bars.some((bar: UsageTrendBar): boolean => bar.from === this.selected && bar.total > 0)) {
       this.selected = -1;
     }
@@ -295,7 +297,7 @@ export struct UsageDashboard {
       `最繁忙的 9 小时为 ${span}，占总计 ${this.amount(total)} 的 ${UsageFormat.share(busy.share)}。`);
   }
   private clockNote(): string {
-    const span = this.page.hours ? this.text('Last 30 days', '最近 30 天') : UsageFormat.range(this.page.clock, this.language);
+    const span = UsageFormat.range(this.page.range, this.language);
     const most = Math.max(...this.clockValues);
     if (most <= 0) { return span; }
     const busiest = UsageFormat.hourSpan(this.clockValues.indexOf(most), this.language);
@@ -571,10 +573,16 @@ export struct UsageDashboard {
   build() {
     Column({ space: 12 }) {
       this.overview();
-      this.trendCard();
-      this.breakdown();
-      if (!this.page.dailyOnly) { this.timeOfDay(); }
-      this.activityCard();
+      if (!this.page.provisional) {
+        if (!this.page.dailyOnly && this.clockValues.length === 0) {
+          Text(projectStrings(this.language === 'zh-CN' ? 'zh-CN' : 'en').readingDots).fontColor(this.palette.ink3);
+        } else {
+          this.trendCard();
+        }
+        this.breakdown();
+        if (this.clockValues.length > 0) { this.timeOfDay(); }
+        this.activityCard();
+      }
     }.width('100%');
   }
 }

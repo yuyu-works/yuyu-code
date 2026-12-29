@@ -10405,6 +10405,7 @@ private fun HostSettingsHostContent(
                         scope.launch {
                             runCatchingActive {
                                 targetHost.client.clearUsageRecord()
+                                app.usageRecordCleared(targetHost)
                                 if (!requestGuard.isCurrentHost(ticket)) return@runCatchingActive
                                 app.showToast(YuyuStrings.t("Usage cleared"))
                                 val refreshed = runCatchingActive { targetHost.client.usageStatus() }.getOrNull()

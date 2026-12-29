@@ -1,5 +1,6 @@
 {
   "YuyuCode/Resources/Localizable.xcstrings": {
+    "Last read %@": "上次读取 %@",
     "The computer hasn’t replied. The link didn’t open.": "电脑还没回话，链接没打开",
     "Open link": "打开链接",
     "This iPhone couldn’t open the link. Try again.": "系统没能打开链接，请再试一次",
