@@ -4,8 +4,11 @@ import { all, controls, load, mountedComponent, open, textOn } from '../../../yu
 import { launch } from './external-arrival.mjs';
 import { ShellNav } from '../main/ets/yuyu/parity/YuyuShellNav.ts';
 import { shellRouteFor } from '../main/ets/yuyu/parity/YuyuShellModel.ts';
-import { reportedPlans } from '../main/ets/state/UsageLimitsFeed.ts';
+import { reportedPlans, UsageLimitsFeed } from '../main/ets/state/UsageLimitsFeed.ts';
 import { UsageFeed } from '../main/ets/state/UsageFeed.ts';
+import { UsageCalendar } from '../main/ets/state/UsageCalendar.ts';
+import * as usage from '../main/ets/yuyu/parity/YuyuUsageModel.ts';
+import * as usageWords from '../main/ets/yuyu/parity/YuyuUsageText.ts';
 import * as model from '../main/ets/state/UsageLimitsModel.ts';
 import * as format from '../main/ets/state/UsageLimitsFormat.ts';
 
@@ -22,12 +25,35 @@ function card(extra = {}) {
     state: 'notYet', readAt: null, places: [host], targets: [host], subscription: plan('2026-12-25'), ...extra };
 }
 function pages(extra = {}) {
-  const parts = { ...model, ...format, ...subscriptions, ...subscriptionText,
+  const parts = { ...model, ...format, ...subscriptions, ...subscriptionText, ...usageWords,
+    i18n: { System: { is24HourClock: () => true } },
     scaledFont: size => size, usageLimitsColor: () => '', ...extra };
   Object.assign(parts, load('components/UsageSubscriptionRow.ets', parts));
   Object.assign(parts, load('components/UsageSubscriptionPanel.ets', parts));
   return { ...parts, ...load('components/UsageLimitsSection.ets', parts), ...load('components/UsageLimitsAccountPage.ets', parts) };
 }
+
+test('the plan heading and account detail use the computer that last read the limits', () => {
+  const at = new Date(2026, 11, 24, 14, 30).getTime();
+  const second = { ...host, hostId: 'two', hostName: 'Studio Mac', connected: false };
+  const item = card({ readAt: at, readOn: second.hostId, places: [host, second], state: 'ready',
+    limits: [{ window: 'weekly', label: '7d', usedPercent: 34, state: 'ok', observedAt: at }] });
+  const older = card({ id: 'old', key: 'old', readAt: at - 60000, readOn: host.hostId });
+  let hour24 = true;
+  const parts = pages({ i18n: { System: { is24HourClock: () => hour24 } } });
+  const list = open(parts.UsageLimitsSection, { ...props, cards: [older, item] });
+  const detail = open(parts.UsageLimitsAccountPage, { ...props, card: item, hostsCount: 2 });
+  assert.match(textOn(list), /已离线 · 上次读取 12-24 14:30/);
+  assert.match(textOn(detail), /Studio Mac · 已离线 · 上次读取 12-24 14:30/);
+  second.connected = true;
+  hour24 = false;
+  for (const view of [list, detail]) {
+    view.language = 'en';
+    view.now = at + 60000;
+    assert.match(textOn(view), /Last read 2:30 PM/);
+    assert.doesNotMatch(textOn(view), /Offline · Last read/);
+  }
+});
 
 test('a first read and its retry never claim there are no accounts', () => {
   let retries = 0;
@@ -183,24 +209,33 @@ test('stopped usage is identified as the last reading, and a balance is not an u
   assert.doesNotMatch(textOn(detail), /尚未读取|会自动续费/);
 });
 
-function usageCardRoute() {
+function usageCardRoute(visits, saved) {
   const { UsageTabView } = load('pages/UsageTabView.ets', { ...pages(),
-    usageText: format.usageLimitsText, loadUsageFilterSelection: () => ({}) });
+    usageText: format.usageLimitsText, loadUsageFilterSelection: () => ({}),
+    keepUsageFilterSelection: selection => saved?.push(selection), sameUsageRange: () => true });
   const { YuyuShellPage } = load('yuyu/parity/YuyuShellPage.ets', { UsageTabView, ShellNav, shellRouteFor });
   const { page } = launch({ ShellNav, IOS_PARITY_UI: true, SUBSCRIPTION_DATES: subscriptions.SUBSCRIPTION_DATES,
     securityLock: { isLocked: false }, accountScopeKey: () => 'official', emptyInstanceSnapshot: () => ({ gate: '' }) });
   page.syncShellOwner();
   const nav = page.shellNav();
+  if (visits) {
+    nav.back = () => visits.push('back');
+    nav.openComputer = (...args) => visits.push(args);
+  }
   return async (selected, fresh) => {
     const listed = Promise.withResolvers();
     const store = { hosts: [host], planLimitDisplayMode: 'used', usageLimits: { cards: [selected] },
       openUsage() {}, closeUsage() {}, waitForUsageAgents: () => listed.promise };
+    if (saved) nav.openPage({ kind: 'usage', hostId: selected.hostId });
+    const list = page.topRoute();
     nav.openUsageCard(selected);
     const view = open(YuyuShellPage, { route: page.topRoute().parity, nav, store, palette: {}, strings: { language: 'en' } });
     assert.match(textOn(view), /Reading/);
     store.usageLimits = { cards: fresh };
     listed.resolve();
     await new Promise(setImmediate);
+    if (saved) return { view, nav, page, list, store };
+    if (visits) return view;
     return textOn(view);
   };
 }
@@ -247,6 +282,72 @@ test('an ordinary account card still opens its own limits through the shell', as
   const detail = await usageCardRoute()(account, [...providerCards('one'), account]);
   assert.match(detail, /example@example.invalid.*47%/);
   assert.doesNotMatch(detail, /23%|315 credits|No plan limits/);
+});
+
+test('choosing another account from a usage card opens the original agent instead of backing out to usage', async () => {
+  const visits = [];
+  const stopped = card({ subscription: { renews: false, stoppedAt: now, routines: 1 }, stoppedPlaces: [host] });
+  const view = await usageCardRoute(visits)(stopped, [stopped]);
+  controls(view).find(c => c.label.includes('Choose another account')).press();
+  assert.deepEqual(visits, [[host.hostId, 'agents', host.agentId]]);
+});
+
+test('Usage on this account opens statistics for the current matching profiles without routing account details', async t => {
+  const profile = (id, owner) => ({ id, name: id, state: 'ready', harnessId: 'claude-code',
+    account: { kind: 'account', label: 'Claude Max', id: owner, email: owner + '@example.invalid' },
+    limits: [{ window: 'five_hour', label: '5h', state: 'ok', usedPercent: 30, observedAt: now }] });
+  const selected = profile(host.agentId, 'private-owner');
+  const [item] = reportedPlans(host.hostId, [selected]).cards;
+  const saved = [];
+  const { view, page, nav, store, list } = await usageCardRoute(undefined, saved)(item, [item]);
+  const dispatched = [];
+  const push = nav.openPage;
+  nav.openPage = target => { dispatched.push(JSON.stringify(target)); push(target); };
+  controls(view).find(c => c.label.includes('Usage on this account')).press();
+  const route = page.topRoute().parity;
+  assert.equal(route.hostId, host.hostId);
+  assert.notEqual(page.topRoute().id, list.id);
+  assert.doesNotMatch(JSON.stringify([dispatched, page.navStack, saved]), /private-owner|@example\.invalid/);
+  assert.deepEqual(saved, []);
+
+  // The first profile belongs to another account. A second matching profile joined after the tap.
+  const profiles = [profile('claude-code~other', 'another'), selected, profile('claude-code~second', 'private-owner')];
+  const listing = Promise.withResolvers();
+  let child;
+  Object.assign(store, { hosts: [{ id: host.hostId, name: host.hostName }], workflowOwner: () => 'owner',
+    onHostEvent: () => () => {}, onHostConnectionChange: () => () => {},
+    hostOnline: () => true, hostConnectionGeneration: () => 1 });
+  const { YuyuUsageRoute } = load('yuyu/parity/YuyuUsageRoute.ets', {
+    ...usage, reportedPlans, UsageFeed, UsageLimitsFeed, UsageCalendar, initialAccountState: () => ({}),
+    accountSession: { sessionGeneration: 1 }, accountScopeKey: () => 'official',
+    i18n: { getCalendar: () => ({ getFirstDayOfWeek: () => 1 }), getTimeZone: () => ({ getID: () => 'UTC' }) },
+    YuyuUsagePage: props => { child = props; },
+    usageRequest: async (_, id, method, params) => {
+      if (method === 'agents.list') return listing.promise;
+      if (method === 'usage.externalQuotas') return { sources: [], cards: [], updatedAt: now };
+      if (method === 'usage.status') return { fromComputer: false, unavailable: false, logs: [], recordSince: now };
+      if (method === 'usage.total') return { total: 100, byAgent: {}, requests: 3, turns: 3, unpricedTokens: 0, cacheSaved: 0 };
+      if (method !== 'usage.summary') return null;
+      const days = profiles.map((p, i) => ({ day: params.dayStarts.indexOf(params.from), agentId: p.id, input: [90, 3, 7][i] }));
+      return { days, models: [], projects: [], clock: [], agents: profiles.map(p => p.id), pricesAsOf: '', sources: {}, first: params.from };
+    },
+  });
+  const { YuyuShellPage } = load('yuyu/parity/YuyuShellPage.ets', { YuyuUsageRoute, ShellNav, shellRouteFor });
+  const shell = open(YuyuShellPage, { route, nav, store, palette: {}, strings: { language: 'en' } });
+  const mounted = mountedComponent(shell, YuyuUsageRoute);
+  t.after(() => mounted.aboutToDisappear());
+  await new Promise(setImmediate);
+  textOn(shell);
+  assert.ok(!child?.input?.usage?.page?.summary.agents.includes('claude-code~other'));
+  listing.resolve(profiles);
+  await new Promise(setImmediate);
+  textOn(shell);
+  const { YuyuUsagePage } = load('yuyu/parity/YuyuUsagePage.ets', { ...usage,
+    PersistentStorage: { persistProp() {} }, setInterval: () => 0, clearInterval() {} });
+  const stats = open(YuyuUsagePage, child);
+  assert.equal(stats.stats, true);
+  assert.equal(stats.board.today, 10);
+  assert.deepEqual(stats.board.page.summary.agents, [host.agentId, 'claude-code~second']);
 });
 
 test('an agent link waits for its own place, stays on the same account, then returns to its agent', async () => {
