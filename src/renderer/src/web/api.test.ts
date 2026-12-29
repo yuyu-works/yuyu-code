@@ -106,7 +106,12 @@ describe('webApi avatars and resync recovery', () => {
   it('opens a cold-start side chat click once after the app mounts', async () => {
     stubBrowserGlobals()
     const { webApi } = await import('./api')
-    const command = { kind: 'open-session', sessionId: 'main', sideSessionId: 'side', hostId: 'studio' } as const
+    const command = {
+      kind: 'open-session',
+      sessionId: 'main',
+      sideSessionId: 'side',
+      hostId: 'studio',
+    } as const
     const push = {
       onOpen: (open: (click: typeof command) => void) => {
         open(command)

@@ -799,7 +799,9 @@ function buildRequest(
         const full = [
           ...(work ? [workLine(work)] : []),
           first.question,
-          ...details.filter((label, i) => first.options[i]?.description || choicePreview(label) !== label),
+          ...details.filter(
+            (label, i) => first.options[i]?.description || choicePreview(label) !== label,
+          ),
         ].flatMap((line) => line.split('\n'))
         if (wholeLineBudget(full) <= room && !fitsCard(full, false)) {
           card.request.lines = full
@@ -1104,7 +1106,8 @@ function buildRequest(
     }
     case 'app': {
       const identity = pending.appPath || pending.appId
-      const detail = identity && identity !== pending.app ? pending.app + '\n' + identity : pending.app
+      const detail =
+        identity && identity !== pending.app ? pending.app + '\n' + identity : pending.app
       const text = pending.app.trim() ? detail : null
       const lines = shortLines(detail)
       const fits = lines.length <= MAX_REQUEST_LINES && fitsCard(lines, false)

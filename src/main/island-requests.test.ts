@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { pendingRequest, type PendingRequest, type PendingTool } from '@shared/pending-requests'
-import { KETTU_ALLOW_BOT_MCP_OPTION_ID, KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import {
+  KETTU_ALLOW_BOT_MCP_OPTION_ID,
+  KETTU_ALLOW_SESSION_OPTION_ID,
+} from '@shared/permission-modes'
 import type { BotRequest } from '@shared/bots'
 import {
   threadFromSnapshot,
@@ -435,7 +438,9 @@ describe('a request on the island', () => {
     const sessionCard = build(sessionAsk)
     expect(sessionCard.card.lines).toEqual(['git status', 'Allow for this session'])
     const id = sessionCard.card.options.find((o) => o.style === 'allow_always')!.id
-    expect(sessionCard.sent.answers.get(id)?.params).toMatchObject({ optionId: 'allow_for_session' })
+    expect(sessionCard.sent.answers.get(id)?.params).toMatchObject({
+      optionId: 'allow_for_session',
+    })
     expect(mayStillAnswer(sessionCard.sent, id, sessionAsk)).toBe(true)
 
     const description = 'Always allow MCP tool shell · run for this Bot across sessions'
@@ -968,7 +973,11 @@ describe('a request on the island', () => {
       answers: [{ question: 0, choices: [1] }],
     })
     expect(mayStillAnswer(sent, card.options[1]!.id, ask('App', 'Test'))).toBe(false)
-    for (const request of [ask('App', 'Production'), ask('a'.repeat(301)), ask('项目'.repeat(60))]) {
+    for (const request of [
+      ask('App', 'Production'),
+      ask('a'.repeat(301)),
+      ask('项目'.repeat(60)),
+    ]) {
       expect(build(request).card.kind).toBe('kettu')
       expect(build(request).sent.answers.size).toBe(0)
     }
@@ -989,7 +998,10 @@ describe('a request on the island', () => {
             multiSelect: false,
             allowsText: false,
             secret: false,
-            options: [{ label: 'A', description }, { label: 'B', description: 'Production' }],
+            options: [
+              { label: 'A', description },
+              { label: 'B', description: 'Production' },
+            ],
           },
         ],
       },
@@ -2363,7 +2375,9 @@ describe('fresh re-verification before allowing on the island', () => {
       expect(island.responded).not.toHaveBeenCalled()
       island.setRequestsHandler(() => new Promise(() => {}))
       // yuyu: echo the session option as sent, including the app identity on older hosts.
-      const option = island.card().options.find(({ id }) => id === 'session' || id.startsWith('session:'))!
+      const option = island
+        .card()
+        .options.find(({ id }) => id === 'session' || id.startsWith('session:'))!
       expect(await island.answerRaw('allow', option.id)).toBeUndefined()
       expect(await island.answerRaw('deny', 'deny')).toMatchObject({ result: 'answered' })
       await vi.advanceTimersByTimeAsync(3_100)

@@ -34,10 +34,7 @@ export function workTarget(
   const agent = pending.workAgentId || work?.agentId
   return {
     host:
-      target?.host?.name ||
-      pending.workHostName ||
-      pending.workHostId ||
-      t('island.thisComputer'),
+      target?.host?.name || pending.workHostName || pending.workHostId || t('island.thisComputer'),
     project: work?.worktree
       ? (work.worktree.cwd ?? work.worktree.path)
       : work?.projectPath || pending.workProjectPath || '',
