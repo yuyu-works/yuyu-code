@@ -16,6 +16,7 @@ import type {
 import type { ConfigSyncState } from '@shared/config-sync'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotSettings from '@renderer/features/bots/bot-settings'
+import { BotMcpToolGrants } from '@renderer/features/settings/bot-mcp-tools'
 import * as hostApi from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { queryProtectedOverlayLayers } from '@renderer/lib/protected-surface'
@@ -152,6 +153,34 @@ afterEach(() => {
 })
 
 describe('Bot settings', () => {
+  it.each(['project', 'MCP tool'])('sends the original grants on %s removal', async (kind) => {
+    const ssh = { kind: 'ssh', serverId: 'alpha', level: 'exec' } as const
+    const project = { kind: 'project', hostId: null, path: '/work/docs', level: 'read' } as const
+    const tool = { kind: 'mcp_tool', server: 'github', tool: 'list_issues' } as const
+    const grants = [ssh, kind === 'project' ? project : tool]
+    seedChannel({}, {}, { grants })
+    const request = vi.spyOn(hostApi, 'hostAt')
+    try {
+      if (kind === 'project') {
+        await check('remove project grant', 'projects', () => press('Remove docs'))
+      } else {
+        render(
+          <TooltipProvider>
+            <BotMcpToolGrants />
+          </TooltipProvider>,
+        )
+        await press('Revoke')
+      }
+      expect(request).toHaveBeenCalledWith(null, 'bots.update', {
+        botId: BOT_ID,
+        changes: { grants: [ssh] },
+        baseGrants: grants,
+      })
+    } finally {
+      request.mockRestore()
+    }
+  })
+
   it('sends the grants shown on the SSH page when removing a server', async () => {
     const a = { kind: 'ssh', serverId: 'alpha', level: 'exec' } as const
     const b = { ...a, serverId: 'beta' }

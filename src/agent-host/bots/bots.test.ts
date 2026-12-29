@@ -1407,6 +1407,34 @@ describe('BotManager & BotTools', () => {
     expect((await manager.get(bot.id)).grants).toEqual([read])
   })
 
+  it.each(['phone', 'desktop'])('keeps SSH read-only when %s saves first', async (first) => {
+    const ssh = { kind: 'ssh', serverId: 'alpha', level: 'exec' } as const
+    const read = { ...ssh, level: 'read' } as const
+    const project = { kind: 'project', hostId: null, path: '/work/docs', level: 'read' } as const
+    const tool = { kind: 'mcp_tool', server: 'github', tool: 'list_issues' } as const
+    for (const other of [project, tool]) {
+      const bot = await manager.create({
+        name: 'Worker',
+        handle: other === project ? 'docs-worker' : 'tool-worker',
+        agentId: 'claude-code',
+        grants: [ssh, other],
+      })
+      const phone = () => manager.update(bot.id, { grants: [read, other] }, bot.grants)
+      const revoke = () => manager.update(bot.id, { grants: [ssh] }, bot.grants)
+      if (first === 'phone') {
+        await phone()
+        await expect(revoke()).rejects.toMatchObject({ code: 'conflict' })
+        const current = (await manager.get(bot.id)).grants
+        expect(current).toEqual([read, other])
+        await manager.update(bot.id, { grants: [read] }, current)
+      } else {
+        await revoke()
+        await phone()
+      }
+      expect((await manager.get(bot.id)).grants).toEqual([read])
+    }
+  })
+
   it('rejects a stale SSH upgrade but keeps legacy updates without a base', async () => {
     const a = { kind: 'ssh', serverId: 'a', level: 'exec' } as const
     const read = { ...a, level: 'read' } as const

@@ -1085,11 +1085,11 @@ function PendingGrantAsks({ bot, page }: { bot: BotView; page: 'projects' | 'ssh
 /** Projects & computers: what waits for you first, then each place at its granted level. */
 function ProjectsPage({ bot, home }: { bot: BotView; home: string | null }) {
   const { t } = useTranslation('bots')
-  const save = useSave(bot.id)
   const targetsQuery = useBotTargetsSnapshot(home)
   const { targets } = targetsQuery
   const servers = useSshServers(home)
   const grants = Array.isArray(bot.grants) ? bot.grants : []
+  const save = useSave(bot.id, grants)
   const setGrants = (nextGrants: BotGrant[]) => void save({ grants: nextGrants })
   const places = grants
     .map((grant, index) => ({ grant, index }))
