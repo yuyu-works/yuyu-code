@@ -413,6 +413,7 @@ export class LiveHost {
       const connection = this.createConnection(generation);
       this.reviewWarning = warn;
       const active = (): boolean => this.generation === generation && this.busy && current() &&
+        connection.relayCurrent &&
         (connection.origin === undefined || connection.isOwnRelay || this.options.isOfficialRelayAllowed?.() !== false);
       const host = await connection.pair(payload, key, async (): Promise<void> => {
         if (!active()) throw new Error('Pairing cancelled');
@@ -473,6 +474,7 @@ export class LiveHost {
         account: this.options.account,
         getAccount: this.options.getAccount,
         rdAccess: relayRegions,
+        ownRelayAccess: this.options.ownRelayAccess,
         getRelayToken: this.options.getRelayToken,
         getMainRelayToken: this.options.getMainRelayToken,
         getRelayPin: this.options.getRelayPin,

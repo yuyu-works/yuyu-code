@@ -349,7 +349,12 @@ function storeFixture(parity = kit.IOS_PARITY_UI) {
     themeStore: { refreshLanguage: () => {} },
     refreshAccount: async () => {},
     dialAccountHost: async (_target, _dialer, options) => { f.dialOptions = options; return null; },
-    dialOwnRelayHost: async (target, dialer) => { f.ownDialCalls = (f.ownDialCalls ?? []).concat([{ target, dialer }]); return null; },
+    dialOwnRelayHost: async (target, dialer, options) => {
+      f.ownDialCalls = (f.ownDialCalls ?? []).concat([{ target, dialer }]);
+      const origin = target.ownRelayOrigin;
+      const access = options?.ownRelayAccess;
+      return { origin, transport: { relayCurrent: access && (() => access.allows(origin)) } };
+    },
     ownRelayDiscoveryStore: {
       saveLink: async (raw) => { f.savedOwnLinks = (f.savedOwnLinks ?? []).concat([raw]); return { ok: true }; },
       clearLink: async () => { f.clearedOwnLinks = (f.clearedOwnLinks ?? 0) + 1; },
@@ -2887,6 +2892,36 @@ test('after a crash reviewing devices cannot promote an unfinished pairing or re
     await second.store.restoreHosts();
     assert.deepEqual(second.connected, [desk.name]);
   }
+});
+
+test('withdrawing the pairing relay during a pending save keeps the review and leaves the sheet usable', async () => {
+  const f = pairedFixture();
+  const started = gate();
+  const finish = gate();
+  f.added = async () => { started.resolve(); await finish.promise; };
+  let allowed = true;
+  const origin = 'https://own.corp.test';
+  f.regions.companyRelays = new kit.OwnRelayAccess(url => allowed && url === origin);
+  const target = { ...computer.state.host, own: true, ownRelayOrigin: origin, relays: [origin],
+    relayEndpoints: [{ url: origin, own: true }] };
+  await f.store.pairWithComputer({ ...computer, state: { kind: 'connect', host: target } });
+  const pairing = f.pairings[0];
+  await pairing.connect();
+  readyMember(pairing);
+  await f.store.confirmPairing();
+  const id = target.publicKey;
+  pairing.onStep({ kind: 'added', host: { ...desk, id, hostKey: id } });
+  await started.promise;
+  allowed = false;
+  finish.resolve();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.stored(id), '');
+  assert.deepEqual(f.connected, []);
+  assert.equal(f.store.pairingReviews.length, 1);
+  assert.equal(f.store.pairing.failure, 'unconfirmed');
+  allowed = true;
+  await f.store.retryPairingMember(f.store.pairing.retryAttempt);
+  assert.equal(f.store.pairing.step, 'connecting');
 });
 
 test('a stale pairing generation and a locked or changed account cannot publish a pending save', async () => {

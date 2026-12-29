@@ -1099,6 +1099,8 @@ export interface PairingMemberView {
 }
 
 interface PairingMember extends PairingMemberView {
+  /** Recheck the winning relay even after the pairing socket has closed for a successful welcome. */
+  relayCurrent?: () => boolean;
   target: AccountHost;
   pairing?: AccountPairing;
   transcript?: DiscoveryTranscript;
@@ -16644,6 +16646,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private isCurrentMember(round: AccountPairingRound, member: PairingMember): boolean {
     return this.accountRound === round && this.pairingCurrent(round.generation, round.session, round.account) &&
+      member.relayCurrent?.() !== false &&
       (relayRegions.relayOn || isOwnRelayDiscoveredHost(member.target)) &&
       round.members.includes(member) && member.id === member.target.relayId;
   }
@@ -16698,7 +16701,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       ), async (signal: CancelSignal) => {
         const dialer = new HarmonyTransportDialer();
         if (isOwn) {
-          return dialOwnRelayHost(target, dialer, { signal });
+          const ownRelayAccess = relayRegions.companyRelays;
+          const opened = await dialOwnRelayHost(target, dialer, { signal, ownRelayAccess });
+          member.relayCurrent = opened.transport.relayCurrent;
+          return opened;
         }
         dialer.pinOf = (origin: string): string | null => relayRegions.officialPinOf(origin);
         const pairingToken = async (refused: string, mainOnly: boolean): Promise<string | null> => {
@@ -16723,7 +16729,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
           this.closePairingSheet();
           if (!this.isAppLocked()) {
             this.pairing = { active: true, kind: 'account', step: 'error', verificationCode: '',
-              errorMessage: '', failure: 'signed_out' };
+              errorMessage: '', failure: member.relayCurrent?.() === false ? 'unreachable' : 'signed_out' };
           }
           return;
         }
@@ -16853,9 +16859,16 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (!review || !current()) return;
     keepDeviceLocalState(host, this.savedHosts.get(host.id));
     try {
-      await LiveHost.savePairedHost(host, privateKey, { review, current });
+      await LiveHost.savePairedHost(host, privateKey, {
+        review, current,
+        // After the atomic write the next connection chooses and checks its own route.
+        committed: (): void => { member.relayCurrent = undefined; },
+      });
     } catch {
-      if (current()) this.failMember(round, member, 'storage');
+      const withdrawn = member.relayCurrent?.() === false;
+      // A retry starts a fresh dial. Keep the review of the interrupted pairing.
+      if (withdrawn) member.relayCurrent = undefined;
+      if (current()) this.failMember(round, member, withdrawn ? 'unreachable' : 'storage');
       else this.rememberReview(review);
       return;
     }
@@ -17633,6 +17646,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         relayRegions.mainCredential(refused ?? ''),
       getRelayPin: (origin: string): string | null => relayRegions.officialPinOf(origin),
       getSponsorNode: (origin: string): SponsorNode | null => relayRegions.sponsorNode(origin),
+      ownRelayAccess: relayRegions.companyRelays,
       isRelayBarred: (origin: string): boolean => relayRegions.isRelayBarred(origin),
       isOfficialRelayAllowed: (): boolean =>
         relayRegions.relayOn && accountSession.state.status === 'signedIn' &&

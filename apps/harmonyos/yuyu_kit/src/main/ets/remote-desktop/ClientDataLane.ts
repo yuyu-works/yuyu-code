@@ -136,6 +136,7 @@ function authenticate(dial: Dial, options: DataLaneOptions, key: Uint8Array,
         return;
       }
       reader = new FrameReader(transport);
+      if (transport.relayCurrent?.() === false) throw new AuthenticationFailed();
       const hello = await NoiseHandshake.create({
         pattern: 'IK', role: 'initiator', staticKey: options.deviceKey, remoteStaticKey: key,
       });
@@ -145,6 +146,7 @@ function authenticate(dial: Dial, options: DataLaneOptions, key: Uint8Array,
       await hello.readMessage(await reader.receive());
       const ciphers = await hello.split();
       if (finished) return;
+      if (transport.relayCurrent?.() === false) throw new AuthenticationFailed();
       finish();
       resolve({ reader, ciphers });
     };
@@ -279,6 +281,7 @@ export class ClientDataLane {
         { meta: { v: 1, viewerId }, signal: options.signal },
       );
       checkCancelled(options.signal);
+      if (lane.reader.transport.relayCurrent?.() === false) throw new DataLaneCancelled();
       return { lane, stream };
     } catch (error) {
       lane.close(error instanceof Error ? error : new Error('Window stream failed'));
@@ -450,6 +453,10 @@ export class ClientDataLane {
       error => error instanceof DataLaneFailure && error.relay === 'node-failed' &&
         error.nodeEnd !== 'refused' && options.canRetryNode?.() === true, viewer?.attach);
     if (stage !== winner.route) show(winner.route, winner.nodeName);
+    if (winner.reader.transport.relayCurrent?.() === false) {
+      winner.close();
+      throw new DataLaneCancelled();
+    }
     return winner;
   }
 
@@ -501,6 +508,7 @@ export class ClientDataLane {
         void lane.read();
       });
       checkCancelled(options.signal);
+      if (selected.reader.transport.relayCurrent?.() === false) lane.close(new AuthenticationFailed());
       if (lane.closed) throw new AuthenticationFailed();
       return lane;
     } finally {

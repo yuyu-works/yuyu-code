@@ -1125,10 +1125,12 @@ function createWiredInstances(TEAM_INSTANCES = true) {
     relayRegions: {
       setOfficialRelayAllowed(fn) { wired.gates.officialRelay = fn; },
       setOwnRelayAllowed() {}, accountChanged() {}, onInstanceSwitched() {},
+      refreshCompanyRelays() { this.companyRelays?.refresh(); },
     },
     siteIcons: { setExternalFetchAllowed() {}, clear() {} },
     AppStorage: { setOrCreate: (key, value) => { wired.stored.set(key, value); } },
   };
+  wired.relays = instBindings.relayRegions;
   wired.InstanceStore = new Function(
     ...Object.keys(instBindings),
     stripTypeScriptTypes(instSrc) + '\nreturn { InstanceStore };',
@@ -1408,6 +1410,61 @@ test('a sign-in is settled by the server it began at, whichever is in use when t
   assert.equal(session.state.status, 'signedIn');
   assert.equal(exchanges().length, 2);
   assert.equal(wired.logged.length, 1);
+});
+
+test('company relay policy precedes the first signed-in reconnect and takes back only withdrawn sockets', async (t) => {
+  const { wired, store, company, session, probe } = await wiredWithCompany(t, 'yuyu-relay-rules-');
+  const server = renewingServer(wired);
+  const a = 'https://a.corp.example';
+  const b = 'https://b.corp.example';
+  assert.equal(wired.relays.companyRelays, undefined);
+  assert.equal(store.switchInstance(company.id).ok, true);
+  const readings = [];
+  wired.account.observeAccountState(state => {
+    if (state.status === 'signedIn') readings.push([wired.gates.ownRelay(a), wired.gates.ownRelay(b)]);
+  });
+  const list = (...origins) => ({ policy: { version: 1, allowedRelayOrigins: origins } });
+  server.says = list(a, b);
+  const closed = [];
+  const dialer = { dialRelay: async origin => ({
+    close() { closed.push(origin); }, onClose() {}, onFrame() {}, async send() {},
+  }) };
+  const access = wired.relays.companyRelays;
+  const previous = 'https://old.corp.example';
+  await access.dial(dialer, previous, 'old');
+  let opened = '';
+  await session.signIn(clientInfo, async url => { opened = url; });
+  assert.equal(await session.completeSignIn(server.browse(opened)), true);
+  assert.deepEqual(readings[0], [true, true]);
+  assert.deepEqual(closed.splice(0), [previous]);
+  await access.dial(dialer, a, 'a');
+  await access.dial(dialer, b, 'b');
+  const recheck = heldReply();
+  wired.probeQueue.push(() => recheck.reply);
+  const oldProbe = store.recheckActiveCompanyServer();
+  const late = heldReply();
+  const companyRequest = wired.company;
+  wired.company = () => late.reply;
+  const before = session.service.signer();
+  await settle();
+  wired.company = companyRequest;
+  server.says = list(a);
+  await session.service.signer();
+  assert.deepEqual(closed, [b]);
+  late.send({ status: 200, body: discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, list(a, b)) });
+  await before;
+  recheck.send({ ...probe, discovery: kit.parseInstanceDiscovery(
+    discoveryBody(COMPANY_A_ORIGIN, COMPANY_A_ID, list(a, b)), COMPANY_A_ORIGIN).document });
+  await oldProbe;
+  assert.equal(wired.gates.ownRelay(b), false);
+  server.says = {};
+  await session.service.signer();
+  assert.deepEqual(closed, [b, a]);
+  assert.equal(store.switchInstance(kit.OFFICIAL_INSTANCE_ID).ok, true);
+  assert.equal(wired.relays.companyRelays, undefined);
+  assert.equal(wired.gates.ownRelay(b), true);
+  assert.equal(store.switchInstance(company.id).ok, true);
+  await assert.rejects(access.dial(dialer, a, 'stale'));
 });
 
 test('a company sign-in that is renewed keeps to its server and leaves no secret behind', async (t) => {
@@ -1995,6 +2052,9 @@ test('with teams switched off nothing about them is asked, read, kept or shown',
   assert.equal(teams.backToMyComputers(), true);
   await store.retryRemovals();
   assert.deepEqual([...wired.prefs], [['registryJson', old]]);
+  assert.equal(wired.relays.companyRelays, undefined);
+  assert.equal(wired.gates.ownRelay('https://personal.example'), true);
+  assert.equal(wired.hostedRequests.some(request => request.path === '/api/v1/instance'), false);
   assert.deepEqual(wired.pinnedRequests, []);
   assert.equal(store.activeInstance().id, kit.OFFICIAL_INSTANCE_ID);
   assert.deepEqual([teams.desk, wired.hostedRequests.filter(aboutTeams), steps, [...teams.told]], [null, [], [], []]);

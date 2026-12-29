@@ -42,6 +42,10 @@ export const RELAY_TOKEN_RENEW_MS = 10 * 60 * 1000;
 export const SELF_HOSTED_MAX_TOKEN_LIFETIME_S = 15 * 60;
 
 export interface AccountInstanceConfig {
+  /** Received on the pinned connection, only after checking the installation identity. */
+  onDiscovery?: (document: InstanceDiscoveryDocument) => void;
+  /** Recheck existing routes before observers reconnect with the new account. */
+  onAccountChanged?: () => void;
   instanceId: string;
   origin: string;
   mode: InstanceMode;
@@ -599,6 +603,8 @@ function boundedClientInfo(client: ClientInfo): ClientInfo {
 }
 
 export class AccountService {
+  private discoveryRequest: number = 0;
+  private appliedDiscovery: number = 0;
   private transport: AccountTransport;
   private now: () => number;
   private instance: AccountInstanceConfig;
@@ -668,14 +674,20 @@ export class AccountService {
   }
 
   private async discover(): Promise<InstanceDiscoveryDocument> {
+    const request = ++this.discoveryRequest;
     const answer = await this.send(INSTANCE_DISCOVERY_PATH, 'GET', {}, '');
     const discovery = parseInstanceDiscovery(answer, this.instance.origin);
     if (!discovery.ok) {
       throw new AccountError('service');
     }
     // The official service is known by its address. The ID this app has for it is not its own.
-    if (this.instance.mode === 'self-hosted' && discovery.document.instanceId !== this.instance.instanceId) {
-      throw new AccountError('instance_mismatch');
+    if (this.instance.mode === 'self-hosted') {
+      if (discovery.document.instanceId !== this.instance.instanceId) throw new AccountError('instance_mismatch');
+      // Sign-in and team receipt verification share discovery. An older response can arrive last.
+      if (request > this.appliedDiscovery) {
+        this.instance.onDiscovery?.(discovery.document);
+        this.appliedDiscovery = request;
+      }
     }
     return discovery.document;
   }
@@ -2636,7 +2648,9 @@ export class AccountSession {
     if (status === 'signedIn') {
       next.relayGroups = cfg.mode === 'self-hosted' ? [] : this.relayGroups;
     }
+    const previousAccount = this.state.reading?.account.id;
     this.state = next;
+    if (cfg.mode === 'self-hosted' && previousAccount !== next.reading?.account.id) cfg.onAccountChanged?.();
     this.changed(this.state);
   }
 }

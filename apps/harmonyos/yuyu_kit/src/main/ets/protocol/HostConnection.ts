@@ -33,6 +33,8 @@ import type { EffectiveRelayPolicy } from './RelayRegions';
 import { isCloudRelayGroupAllowed, ownRelayEndpoint, relaySlotTierIndex, resolveEffectiveRelayPolicy } from './RelayRegions';
 import { CancelController } from '../transport/Transport';
 import type { CancelSignal, FrameTransport, SponsorTarget, TransportDialer } from '../transport/Transport';
+import { dialOwnRelay } from '../transport/OwnRelayAccess';
+import type { OwnRelayAccess } from '../transport/OwnRelayAccess';
 
 export type { ArchiveWriter } from './HostDownloads';
 
@@ -173,6 +175,7 @@ export function keepDeviceLocalState(host: PairedHost, previous: PairedHost | un
 
 export interface LiveHostOptions {
   rdAccess?: RdRelayAccess;
+  ownRelayAccess?: OwnRelayAccess;
   appVersion: string;
   osVersion: string;
   device: DeviceDescriptor;
@@ -707,6 +710,9 @@ export class HostConnection {
   get isStandby(): boolean { return this.standing && this.ended === null; }
   get isDirect(): boolean { return this.online && this.routeKind === 'direct'; }
   get isOwnRelay(): boolean { return this.routeKind === 'relay' && this.routeSendsToken === false; }
+  get relayCurrent(): boolean {
+    return this.reader?.transport.relayCurrent?.() !== false;
+  }
   /** When the ping went that ends the connection unless something comes, or 0 when none is out. */
   get desktopProbePending(): boolean { return this.pingSending || this.pingAt !== 0; }
   get pendingPingAt(): number { return this.pingSending ? 0 : this.pingAt; }
@@ -803,6 +809,7 @@ export class HostConnection {
 
   async promote(resume: ResumeRequest, nextUploadStream: number): Promise<PairedHost> {
     if (this.ended !== null) throw this.ended;
+    if (!this.relayCurrent) throw new RelayDialCancelledError();
     this.resume = resume;
     this.uploads.close();
     this.nextStream = nextUploadStream;
@@ -904,7 +911,7 @@ export class HostConnection {
     if (!this.pairing || !this.codeShown || this.ended !== null) {
       throw new Error('Pairing is not waiting for verification');
     }
-    if (!matches) {
+    if (!matches || !this.relayCurrent) {
       this.disconnect(new Error('Pairing verification rejected'));
       return;
     }
@@ -1104,6 +1111,7 @@ export class HostConnection {
           const matchedOwn = ownByUrl.get(url);
           const pin = matchedOwn !== undefined ? matchedOwn.pin : url === relay.urls[0] ? relay.pin : undefined;
           const takes = matchedOwn === undefined && pin === undefined && official(url);
+          if (!takes && this.options.ownRelayAccess?.allows(url) === false) continue;
           routes.push({
             key: `relay ${url}`,
             kind: 'relay', delay: index * RELAY_STAGGER_MS, origin: url, sendsToken: takes,
@@ -1116,6 +1124,10 @@ export class HostConnection {
               if (this.ended !== null) throw this.ended;
               if (signal?.aborted) throw new RelayDialCancelledError();
               const dialOpts = signal !== undefined || timeoutMs !== undefined ? { signal, timeoutMs } : undefined;
+              if (!takes && this.options.ownRelayAccess) {
+                return dialOwnRelay(this.options.ownRelayAccess, this.dialer, url, relay.id,
+                  (origin: string): void => this.relayDrained(origin, false), pin, dialOpts);
+              }
               try {
                 return await this.dialer.dialRelay(url, relay.id, token,
                   (origin: string): void => this.relayDrained(origin, takes), pin, dialOpts);
@@ -1287,6 +1299,7 @@ export class HostConnection {
             if (excluded(item.origin)) continue;
             const matchedOwn = ownByUrl.get(item.origin);
             if (matchedOwn !== undefined || item.own === true || !item.sendsToken) {
+              if (this.options.ownRelayAccess?.allows(item.origin) === false) continue;
               if (!out.some((e: RelayEndpoint): boolean => e.origin === item.origin)) {
                 out.push(annotateTier({
                   origin: item.origin,
@@ -1345,7 +1358,7 @@ export class HostConnection {
         const ownEps: RelayEndpoint[] = [];
         for (let i = 0; i < owns.length; i++) {
           const ep = owns[i];
-          if (!excluded(ep.url)) {
+          if (!excluded(ep.url) && this.options.ownRelayAccess?.allows(ep.url) !== false) {
             ownEps.push(annotateTier({ origin: ep.url, pin: ep.pin ?? null, sendsToken: false, own: true, penaltyMs: 0 }));
           }
         }
@@ -1474,6 +1487,11 @@ export class HostConnection {
               (!target.pin || this.options.getRelayPin?.(target.origin) === target.pin) &&
               !ownByUrl.has(target.origin) && check?.canSend(target.origin) !== false);
             if (!canSend()) throw new RelayDialCancelledError();
+            if (!sendsTok && this.options.ownRelayAccess) {
+              return dialOwnRelay(this.options.ownRelayAccess, this.dialer, target.origin, relay.id,
+                (origin: string): void => this.relayDrained(origin, false), target.pin ?? undefined,
+                { timeoutMs: timeout(), signal: attemptSignal });
+            }
             return this.dialer.dialRelay(
               target.origin,
               relay.id,
@@ -1819,6 +1837,7 @@ export class HostConnection {
     this.endpoint = reached;
     const ciphers = await handshake.split();
     if (this.ended !== null) throw this.ended;
+    if (reader.transport.relayCurrent?.() === false) throw new RelayDialCancelledError();
     const channel = new EncryptedChannel(ciphers, {
       write: (frame: Uint8Array): Promise<void> => {
         if (this.ended !== null) return Promise.reject(this.ended);
@@ -1856,11 +1875,13 @@ export class HostConnection {
         await this.beforePairingHello();
         if (this.ended !== null) throw this.ended;
       }
+      if (!this.relayCurrent) throw new RelayDialCancelledError();
       const ready = this.waitForWelcome();
       this.beforeHello = false;
       this.awaitingPairing = this.pairing && !fromTrial;
       if (!fromTrial) void this.serve(selected.reader, channel);
       void channel.send({ kind: 'json', value: hello }).then((): void => {
+        if (!this.relayCurrent) this.disconnect(new RelayDialCancelledError());
         if (code !== null && this.ended === null) {
           this.codeShown = true;
           this.callbacks.onVerificationCode(code);
@@ -1922,6 +1943,12 @@ export class HostConnection {
         if (settled || this.ended !== null || this.reader !== null) {
           result.reader.end(this.ended ?? new Error('Another route connected'));
           return;
+        }
+        // Reject only this contender. The direct route may still be authenticating.
+        if (result.reader.transport.relayCurrent?.() === false) {
+          const error = new RelayDialCancelledError();
+          result.reader.end(error);
+          throw error;
         }
         settled = true;
         clearTimeout(relayDelayTimer);
@@ -2011,7 +2038,7 @@ export class HostConnection {
   private async authenticateRoute(route: HostRoute, key: X25519KeyPair, publicKey: Uint8Array,
     secret?: Uint8Array, joined?: FrameTransport, signal?: CancelSignal): Promise<AuthenticatedRoute> {
     const transport = joined ?? await route.dial(signal, 6000);
-    if (this.ended !== null || this.reader !== null || signal?.aborted) {
+    if (this.ended !== null || this.reader !== null || signal?.aborted || transport.relayCurrent?.() === false) {
       transport.close();
       throw this.ended ?? new Error('Another route connected');
     }
@@ -2030,7 +2057,7 @@ export class HostConnection {
       if (this.ended !== null || signal?.aborted) throw new RelayDialCancelledError();
       await transport.send(first);
       await handshake.readMessage(await reader.receive(10000));
-      if (signal?.aborted) throw new RelayDialCancelledError();
+      if (signal?.aborted || transport.relayCurrent?.() === false) throw new RelayDialCancelledError();
       return { key: route.key, rtt: Date.now() - started, kind: route.kind, address: route.address,
         origin: route.origin, sendsToken: route.sendsToken, reader, handshake };
     } catch (error) {
@@ -2254,6 +2281,10 @@ export class HostConnection {
 
   private finishWelcome(): void {
     if (this.ended !== null || this.welcome === null || (this.pairing && !this.compared) || this.online) return;
+    if (!this.relayCurrent) {
+      this.disconnect(new RelayDialCancelledError());
+      return;
+    }
     this.online = true;
     if (this.lastRead === 0) {
       this.lastRead = Date.now();

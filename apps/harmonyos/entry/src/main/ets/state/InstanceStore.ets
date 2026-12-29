@@ -34,6 +34,7 @@ import {
   managedPolicyHold,
   OFFICIAL_INSTANCE_ID,
   OutboundRequestContext,
+  OwnRelayAccess,
   parseCompanyServerInput,
   ParsedCertificate,
   PinnedCertificateError,
@@ -549,11 +550,23 @@ export class InstanceStore {
     if (active.mode !== 'self-hosted') {
       return null;
     }
+    const access = relayRegions.companyRelays;
+    const generation = accountSession.sessionGeneration;
     const outcome = await this.probeCompanyServer(active.origin, nowMs);
+    const current = this.registry.activeInstance();
+    if (current.id !== active.id || access !== relayRegions.companyRelays ||
+      generation !== accountSession.sessionGeneration || JSON.stringify(current.policy) !== JSON.stringify(active.policy)) {
+      return outcome;
+    }
     if (outcome.ok) {
       if (outcome.trust !== null && outcome.trust.changeStatus === 'changed' && outcome.certificate !== null) {
         this.reportRuntimeCertificateChange(active, outcome.certificate, 'certificate_changed');
       } else {
+        if (accountSession.state.status === 'signedIn' && outcome.trust?.changeStatus === 'unchanged' &&
+          !outcome.trust.hardBlocked && outcome.discovery !== null && outcome.discovery.instanceId === active.instanceId &&
+          outcome.discovery.mode === 'self-hosted' && outcome.discovery.endpoints.account === active.origin) {
+          this.updateRelayOrigins(current, outcome.discovery);
+        }
         this.serverReachability = 'reachable';
         this.publish();
       }
@@ -896,10 +909,12 @@ export class InstanceStore {
       verifiedOutOfBand: existing.certificate.verifiedOutOfBand,
     };
     const updated = buildCompanyInstanceRecord(probe.discovery, refreshedCert, nowMs, existing.addedAtMs);
+    if (updated.policy.policyVersion < existing.policy.policyVersion) return false;
     const upsert = this.registry.upsertCompanyInstance(updated);
     if (!upsert.ok) {
       return false;
     }
+    this.observedPolicyVersions.set(updated.id, updated.policy.policyVersion);
     if (this.certAlert !== null && this.certAlert.recordId === existing.id) {
       this.certAlert = null;
     }
@@ -1099,6 +1114,20 @@ export class InstanceStore {
     };
   }
 
+  /** Discovery may omit the rest of the stored policy, including its expiry. Only take the relay list. */
+  private updateRelayOrigins(active: SavedInstanceRecord, document: InstanceDiscoveryDocument): 'changed' | 'same' | 'blocked' {
+    const policy = document.policy;
+    if (policy.policyVersion < active.policy.policyVersion) return 'blocked';
+    if (active.policy.policyVersion === policy.policyVersion &&
+      JSON.stringify(active.policy.allowedRelayOrigins) === JSON.stringify(policy.allowedRelayOrigins)) return 'same';
+    active.policy.allowedRelayOrigins = policy.allowedRelayOrigins.slice();
+    active.policy.policyVersion = policy.policyVersion;
+    if (!this.registry.upsertCompanyInstance(active).ok) return 'blocked';
+    this.observedPolicyVersions.set(active.id, policy.policyVersion);
+    this.persistRegistry();
+    return 'changed';
+  }
+
   private buildAccountBinding(instance: SavedInstanceRecord, scopeKey: string): AccountInstanceBinding {
     const config = this.buildAccountConfig(instance);
     const boundRecord = instance;
@@ -1115,6 +1144,21 @@ export class InstanceStore {
       },
     };
     if (boundRecord.mode === 'self-hosted') {
+      const access = relayRegions.companyRelays;
+      config.onAccountChanged = (): void => access?.refresh();
+      config.onDiscovery = (document: InstanceDiscoveryDocument): void => {
+        // Only a pinned request from this binding may update it. A late answer after a switch
+        // must not repopulate an old registry entry or change who may use an already-open socket.
+        if (!access || access !== relayRegions.companyRelays || this.openScopeKey !== scopeKey) return;
+        const active = this.registry.activeInstance();
+        if (active.id !== boundRecord.id || active.origin !== document.endpoints.account ||
+          active.instanceId !== document.instanceId || document.mode !== 'self-hosted' || !active.certificate) {
+          throw new AccountError('instance_mismatch');
+        }
+        const result = this.updateRelayOrigins(active, document);
+        if (result === 'blocked') throw new AccountError('policy_blocked');
+        if (result === 'changed') this.publish();
+      };
       binding.pinnedRequest = async (
         path: string,
         method: string,
@@ -1179,7 +1223,20 @@ export class InstanceStore {
   private applyActiveScope(isSwitch: boolean): void {
     const active = this.registry.activeInstance();
     const scopeKey = this.activeScopeKey();
+    const previousScope = this.openScopeKey;
     this.openScopeKey = scopeKey;
+    if (previousScope !== scopeKey) {
+      const previous = relayRegions.companyRelays;
+      if (TEAM_INSTANCES && active.mode === 'self-hosted' && scopeKey !== RECOVERY_INSTANCE_ID) {
+        const access: OwnRelayAccess = new OwnRelayAccess((origin: string): boolean =>
+          relayRegions.companyRelays === access && (accountSession.state.status !== 'signedIn' ||
+            this.isUrlAllowed(origin, 'own_relay')), (): string | undefined => accountSession.state.reading?.account.id);
+        relayRegions.companyRelays = access;
+      } else {
+        relayRegions.companyRelays = undefined;
+      }
+      previous?.refresh();
+    }
     setHostStorageScope(scopeKey);
     setDeviceCacheScope(scopeKey);
     if (isSwitch) {
@@ -1221,6 +1278,7 @@ export class InstanceStore {
 
   private publish(): void {
     this.rev++;
+    if (relayRegions.companyRelays) relayRegions.refreshCompanyRelays();
     const active = this.registry.activeInstance();
     const snapshot: InstanceViewSnapshot = {
       initialized: this.initialized,
