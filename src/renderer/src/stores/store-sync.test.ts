@@ -27736,6 +27736,11 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       }
       if (!isReactEl(node)) return out
       if (match(node)) out.push(node)
+      // The attachment chips now render in a child of StepActionComposer.
+      if (typeof node.type === 'function' && node.type.name === 'StepDraftAttachments') {
+        const render = node.type as (props: ReactEl['props']) => unknown
+        collectElements(render(node.props), match, out)
+      }
       if ('children' in node.props) collectElements(node.props.children, match, out)
       return out
     }
