@@ -156,26 +156,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* A device's state after its name: in its tab, at the end of its row, and the recording's time. */
-.kp-device-state > span[aria-hidden] {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: currentColor;
-}
-.kp-device-state > span[data-live] {
-  animation: kp-device-live calc(1.4s * var(--motion-scale)) ease-in-out infinite;
-}
-@keyframes kp-device-live {
-  50% {
-    opacity: 0.35;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .kp-device-state > span[data-live] {
-    animation: none;
-  }
-}
 .kp-tab__dot.kp-device-dot {
   background: currentColor;
 }

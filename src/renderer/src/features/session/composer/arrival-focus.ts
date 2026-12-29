@@ -18,7 +18,7 @@ export function useArrivalFocus(sessionId: string): () => boolean {
     if (!first || !(at instanceof HTMLElement)) return false
     const side =
       at.closest<HTMLElement>(SIDE_INPUT) ??
-      at.closest<HTMLElement>('.kc-rail')?.querySelector<HTMLElement>(SIDE_INPUT)
+      at.closest<HTMLElement>('[data-side-window]')?.querySelector<HTMLElement>(SIDE_INPUT)
     if (side) return side.dataset.sideChatInput !== sessionId
     return at.matches('button, [role="treeitem"]') && at.closest('.ui-as-side') !== null
   }, [sessionId])
