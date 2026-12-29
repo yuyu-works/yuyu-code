@@ -404,7 +404,7 @@ export function DelegateAgentMentionItem({
               ? {
                   label: nameWords(agent.inheritedMode),
                   tone:
-                    isFullAccessMode(agent.inheritedMode.id) ||
+                    isFullAccessMode(agent.inheritedMode.id, agent.id) ||
                     isUnrestrictedSandboxMode(agent.inheritedMode.id)
                       ? 'text-danger'
                       : 'text-tertiary',

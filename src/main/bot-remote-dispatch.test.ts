@@ -607,6 +607,29 @@ describe('dispatchRemoteBotSession', () => {
     expect(callHost).not.toHaveBeenCalled()
   })
 
+  it.each(['auto', 'yolo'])('forwards the exact Kimi %s choice at Full access', async (mode) => {
+    const callHost = vi.fn(async () => ({ id: 'remote-kimi', branch: null }))
+    const answer = await dispatchRemoteBotSession({
+      call: makeCall({
+        agentId: 'kimi',
+        permissionMode: 'full-access',
+        scope: { level: 'commands', web: true },
+        mode,
+      }),
+      host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
+      callHost,
+    })
+    expect(answer.ok).toBe(true)
+    expect(callHost).toHaveBeenCalledWith(
+      expect.any(String),
+      'sessions.create',
+      expect.objectContaining({
+        permissionMode: 'full-access',
+        options: { model: 'o3', mode },
+      }),
+    )
+  })
+
   it('narrows permissionMode, scope, and worktree for explicit non-read-only and plan/default modes (#7424)', async () => {
     const callHost = vi.fn<
       (

@@ -1325,6 +1325,10 @@ export class AgentManager {
     return this.redetect()
   }
 
+  systemProxyChanged(): Promise<void> {
+    return this.configWatch.reconcileSystemProxyChange()
+  }
+
   /** Detects every harness again in the environment as it is now. */
   async redetect(): Promise<AgentStatus[]> {
     this.npmConfigs.clear()
@@ -1522,6 +1526,8 @@ export class AgentManager {
       else if (slot.runtime?.connection.isClosed) await this.clearClosed(slot)
       else if (this.keepsRefusal(agentId) && this.hooks.leaveProcess?.(agentId)) {
         await this.stopProcess(slot)
+      } else if (slot.runtime && this.configWatch.shouldRecycleProxyBeforeReuse(slot)) {
+        await this.configWatch.reconcileProxyRuntime(slot)
       } else if (slot.runtime) return slot.runtime
       else if (slot.starting) return slot.starting
       else if (detected || slot.state === 'failed') {
@@ -1783,6 +1789,8 @@ export class AgentManager {
       }
     }
     await this.deps.env.ready()
+    // A proxy change after this snapshot, even during initialize, belongs to the next start.
+    slot.proxyRestartPending = false
     const baseEnv = this.startEnv(slot)
     const env =
       protocolFor(slot.def, this.deps, slot.protocol) === 'codex-app-server'
@@ -2012,7 +2020,6 @@ export class AgentManager {
           slot.runtime = runtime
           slot.startedAt = Date.now()
           slot.runtimeProgram = program
-          slot.proxyRestartPending = false
           slot.unhealthyRestartPending = false
           if (openCodeStartSnapshot) {
             slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint
@@ -5895,6 +5902,12 @@ export class AgentManager {
         const launched = slot.launched
         if (!launched || !slot.runtime) return false
         return this.terminateUnresponsive(slot, launched, reason) !== null
+      },
+      networkTrouble: () => {
+        if (this.stopped || slot.runGeneration !== generation) return
+        if (this.deps.env.followsSystemProxy(agentId)) {
+          void this.deps.env.refreshSystemProxy({ force: true }).catch(() => {})
+        }
       },
       log: (level, message, data) => diagnostics.log(level, `${slot.name}: ${message}`, data),
       threadHeld: (threadId, codexHome) => {

@@ -2074,13 +2074,10 @@ function botScopeLevelOfGrant(level: BotGrantLevel): PermissionScope['level'] {
 }
 
 /**
- * 解析未启动 Bot 对话输入框中应展示的原生权限模式值，使其与后端 `createBotMainSession` 的实际启动模式完全一致，
- * 避免首条消息发出后权限胶囊发生跳变：
- * 1. 用户在空输入框手动选择的 `explicitMode`（受外部群聊上限约束）优先级最高；
- * 2. 个人对话且未显式固定 `chat.level` / `bot.chatLevel` 时，继承「设置 › 智能体」中的 `agentStartMode`
- *    （若为分级 Harness 的满权限模式但当前宿主禁用了完全访问选项，则与后端一致安全收口为最高非满权限模式）；
- * 3. 其余场景按 `botChatLevel(bot, chat)` 与后端 `configureBotLevel` / `botChatLevelPlan` 对齐映射；
- * 4. 均未命中时回退至 `fallbackValue`。
+ * Match createBotMainSession before the first message. Prefer the user's choice within the
+ * channel ceiling, then the agent's start mode for personal chats with no fixed level.
+ * Respect the host's full access setting. Use the chat level or the agent's reported fallback
+ * when no explicit or inherited mode applies.
  */
 export function resolveBotEmptyPermissionMode(params: {
   agentId: AgentId
@@ -2110,7 +2107,7 @@ export function resolveBotEmptyPermissionMode(params: {
       choices: choices.map((choice) => ({ value: choice.value, name: choice.value })),
     },
   ]
-  const offersFullAccess = choices.some((choice) => isFullAccessMode(choice.value))
+  const offersFullAccess = choices.some((choice) => isFullAccessMode(choice.value, agentId))
 
   // 1. 用户在空输入框手动选择的原生权限模式（外部群聊仍受入口上限约束）。
   const trimmedExplicit = typeof explicitMode === 'string' ? explicitMode.trim() : ''
@@ -2134,7 +2131,7 @@ export function resolveBotEmptyPermissionMode(params: {
       if (hasChoice(normalizedStart)) {
         return normalizedStart
       }
-      if (ranked && isFullAccessMode(normalizedStart) && !offersFullAccess) {
+      if (ranked && isFullAccessMode(normalizedStart, agentId) && !offersFullAccess) {
         const clamped = resolveWorkflowStepPermission({
           policy: { source: 'explicit', level: 'full-access' },
           targetAgentId: agentId,
@@ -2146,10 +2143,13 @@ export function resolveBotEmptyPermissionMode(params: {
     }
   }
 
+  // yuyu: Kimi has no ranked start mode. Show what it reported until the user picks one.
+  if (harness === 'kimi') return fallbackValue
+
   // 3. 回退到 Bot 对话级别，与后端 configureBotLevel / botChatLevelPlan 完全对齐。
   const level = botChatLevel(bot, chat)
   if (level === 'full') {
-    const full = findChoice((value) => isFullAccessMode(value))
+    const full = findChoice((value) => isFullAccessMode(value, agentId))
     if (full) return full
     if (ranked) {
       const clamped = resolveWorkflowStepPermission({

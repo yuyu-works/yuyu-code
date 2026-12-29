@@ -131,6 +131,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
     botReadRoots?: ConstructorParameters<typeof SessionManager>[0]['botReadRoots']
     botWriteRoots?: ConstructorParameters<typeof SessionManager>[0]['botWriteRoots']
     initialConfig?: ConfigOption[]
+    refuseMode?: boolean
     agentId?: Bot['agentId']
     startModes?: Partial<Record<Bot['agentId'], string>>
     offersFullAccess?: (agentId: Bot['agentId']) => boolean
@@ -172,6 +173,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
       },
       setConfigOption: async (_acpSessionId: string, optionId: string, value: string | boolean) => {
         setConfigCalls.push({ optionId, value })
+        if (options?.refuseMode) return structuredClone(currentConfig)
         currentConfig = currentConfig.map((opt) =>
           opt.id === optionId ? ({ ...opt, value } as ConfigOption) : opt,
         )
@@ -179,6 +181,14 @@ describe("A Bot main chat's permissions in its workspace", () => {
       },
       setMode: async (_acpSessionId: string, mode: string) => {
         setConfigCalls.push({ optionId: 'mode', value: mode })
+        if (options?.refuseMode) {
+          target?.apply({
+            patches: [
+              { op: 'session.update', changes: { config: structuredClone(currentConfig) } },
+            ],
+            effects: [],
+          })
+        }
       },
       prompt: async (acpSessionId: string) => {
         await options?.onPrompt?.(acpSessionId)
@@ -2159,6 +2169,175 @@ describe("A Bot main chat's permissions in its workspace", () => {
     expect(hWork.setConfigCalls).not.toContainEqual({
       optionId: 'mode',
       value: 'bypassPermissions',
+    })
+  })
+
+  describe.each(['local', 'remote'])('Native modes for %s Bot work', (where) => {
+    function dispatch(
+      initial: string,
+      mode?: string,
+      level: BotGrantLevel = 'full',
+      options?: {
+        agentId?: 'kimi' | 'opencode' | 'cline'
+        refuse?: boolean
+        synthetic?: boolean
+        missing?: boolean
+      },
+    ) {
+      const onPrompt = vi.fn()
+      const agentId = options?.agentId ?? 'kimi'
+      const modes = {
+        kimi: ['default', 'plan', 'auto', 'yolo'],
+        opencode: ['plan', 'build'],
+        cline: ['plan', 'act'],
+      }
+      const h = createHarness({
+        agentId,
+        initialConfig: options?.missing
+          ? []
+          : [
+              {
+                id: 'mode',
+                name: 'Output format',
+                type: 'select',
+                category: 'other',
+                value: 'plain',
+                choices: ['plain', 'auto'].map((value) => ({ value, name: value })),
+              },
+              {
+                id: options?.synthetic ? '__mode' : 'native_permission',
+                name: 'Permission',
+                type: 'select',
+                category: 'mode',
+                value: initial,
+                choices: modes[agentId].map((value) => ({
+                  value,
+                  name: value,
+                })),
+              },
+            ],
+        botWorkHasFullAccess: () => level === 'full',
+        refuseMode: options?.refuse === true,
+        onPrompt,
+      })
+      const common = {
+        agentId,
+        projectPath: projectDir,
+        title: 'Inspect project',
+        bot: {
+          botId: 'bot-aabbcc112233',
+          role: 'work' as const,
+          sourceKind: 'main' as const,
+          requestId: 'req-inspect',
+          botName: 'Dev Lead',
+          botHandle: 'dev',
+          homeHostId: where === 'remote' ? 'other-host' : null,
+        },
+      }
+      const start = async () => {
+        await h.sessions.load()
+        if (where === 'local') {
+          const work = await h.sessions.createBotWorkSession({
+            ...common,
+            model: null,
+            level,
+            ...(mode ? { mode } : {}),
+            prompt: 'Inspect',
+          })
+          return work.sessionId
+        }
+        const work = await h.sessions.create({
+          ...common,
+          scope: { level: 'commands', web: true },
+          permissionMode: level === 'full' ? 'full-access' : 'auto',
+          ...(mode ? { options: { mode } } : {}),
+          prompt: [{ type: 'text', text: 'Inspect' }],
+        })
+        return work.id
+      }
+      return { ...h, start, onPrompt }
+    }
+
+    it.each([
+      ['auto', 'default'],
+      ['yolo', 'auto'],
+    ] as const)('applies approved %s over %s on the live option', async (mode, initial) => {
+      const h = dispatch(initial, mode)
+      const id = await h.start()
+      expect(h.setConfigCalls).toEqual([{ optionId: 'native_permission', value: mode }])
+      expect(await h.sessions.toolMode(id)).toMatchObject({ id: mode })
+      expect(h.sessions.surfaceAccessOf(id).fullAccess).toBe(true)
+      await vi.waitFor(() => expect(h.onPrompt).toHaveBeenCalledOnce())
+    })
+
+    // A full grant permits the agent's own default when a pick is unavailable or refused.
+    it.each([
+      // Agent, requested mode, actual mode, setter used (if offered).
+      ['opencode', 'bypassPermissions', 'build', null],
+      ['cline', 'bypassPermissions', 'act', null],
+      ['kimi', 'bypassPermissions', 'default', null],
+      ['kimi', 'auto', null, null],
+      ['opencode', 'build', 'plan', 'native_permission'],
+      ['cline', 'act', 'plan', 'native_permission'],
+      ['kimi', 'yolo', 'auto', 'native_permission'],
+      ['kimi', 'yolo', 'auto', 'mode'],
+    ] as const)(
+      'lets %s work without %s, reporting %s after a %s attempt',
+      async (agentId, wanted, actual, setter) => {
+        const h = dispatch(actual ?? '', wanted, 'full', {
+          agentId,
+          missing: actual === null,
+          refuse: setter !== null,
+          synthetic: setter === 'mode',
+        })
+        const id = await h.start()
+        expect(h.setConfigCalls).toEqual(setter ? [{ optionId: setter, value: wanted }] : [])
+        if (actual !== null) expect(await h.sessions.toolMode(id)).toMatchObject({ id: actual })
+        expect((await h.sessions.snapshot(id)).entries).toContainEqual(
+          expect.objectContaining({
+            kind: 'notice',
+            noticeCopy: expect.objectContaining({
+              kind: 'lost_values',
+              subject: 'start',
+              held: false,
+              items: [expect.objectContaining({ wanted, actual })],
+            }),
+          }),
+        )
+        await vi.waitFor(() => expect(h.onPrompt).toHaveBeenCalledOnce())
+      },
+    )
+
+    it('stops before the first prompt when Kimi refuses to leave Full access', async () => {
+      const h = dispatch('auto', undefined, 'commands', { refuse: true })
+      await expect(h.start()).rejects.toMatchObject({ code: 'restricted' })
+      expect(h.setConfigCalls).toContainEqual({ optionId: 'native_permission', value: 'default' })
+      expect(h.onPrompt).not.toHaveBeenCalled()
+    })
+
+    it('accepts a successful legacy mode change without a separate update', async () => {
+      const h = dispatch('default', 'auto', 'full', { synthetic: true })
+      expect(await h.sessions.toolMode(await h.start())).toMatchObject({ id: 'auto' })
+      expect(h.setConfigCalls).toEqual([{ optionId: 'mode', value: 'auto' }])
+    })
+
+    it('keeps the native default when no mode was requested and there is no cap', async () => {
+      const h = dispatch('yolo')
+      expect(await h.sessions.toolMode(await h.start())).toMatchObject({ id: 'yolo' })
+      expect(h.setConfigCalls).toEqual([])
+    })
+
+    it('holds a capped job when Kimi reports no native mode', async () => {
+      const h = dispatch('auto', undefined, 'commands', { missing: true })
+      await expect(h.start()).rejects.toMatchObject({ code: 'restricted' })
+      expect(h.onPrompt).not.toHaveBeenCalled()
+    })
+
+    it('holds the native default under a commands grant', async () => {
+      const h = dispatch('auto', 'yolo', 'commands')
+      const id = await h.start()
+      expect(await h.sessions.toolMode(id)).toMatchObject({ id: 'default' })
+      expect(h.sessions.surfaceAccessOf(id).fullAccess).toBe(false)
     })
   })
 

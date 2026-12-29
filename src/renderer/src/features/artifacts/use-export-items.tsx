@@ -19,6 +19,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { ArtifactOfficeFile } from '@shared/artifact-office-file'
+import type { ProjectFilePending } from '@shared/artifact-project-file'
 import {
   CONTENT_ENTRIES,
   EXPORT_FORMATS,
@@ -73,6 +74,7 @@ export interface ExportProps {
   project: string | null
   /** The file of the project the document is kept in sync with, relative to the project. */
   projectFile: string | null
+  projectFilePending?: ProjectFilePending
   /** The Office file of the project it was opened from, which it saves back to. */
   officeFile?: ArtifactOfficeFile | null
   /** The workbook's sheet shown, from 0, which CSV writes, or the diagram's page. */
@@ -94,6 +96,7 @@ export function useExportItems({
   canvas = false,
   project,
   projectFile,
+  projectFilePending,
   officeFile = null,
   sheet,
   onDownloadPng,
@@ -173,12 +176,15 @@ export function useExportItems({
               version,
               project,
               synced: projectFile,
+              pending: projectFilePending,
             }),
           failed,
         )
       if (projectFile === null) {
         items.push({
-          label: t('saveToProject.menu'),
+          label: projectFilePending
+            ? t('saveToProject.pending', { path: projectFilePending.path })
+            : t('saveToProject.menu'),
           icon: FolderExportIcon,
           shortcut: basename(project),
           divider: true,

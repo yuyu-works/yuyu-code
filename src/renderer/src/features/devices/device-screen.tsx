@@ -146,6 +146,13 @@ export function DeviceScreen({
   // Where the user's finger landed, each a ripple for a moment.
   const [taps, setTaps] = useState<{ id: number; x: number; y: number }[]>([])
   const tapId = useRef(0)
+  const [tapTimers] = useState(() => new Set<number>())
+  useEffect(() => {
+    return () => {
+      for (const timer of tapTimers) window.clearTimeout(timer)
+      tapTimers.clear()
+    }
+  }, [tapTimers])
   const [picture, setPicture] = useState<{ width: number; height: number }>(() =>
     device.platform === 'ios' ? { width: 1179, height: 2556 } : { width: 1080, height: 2400 },
   )
@@ -595,7 +602,11 @@ export function DeviceScreen({
     if (!at) return
     const id = ++tapId.current
     setTaps((all) => [...all, { id, ...at }])
-    setTimeout(() => setTaps((all) => all.filter((tap) => tap.id !== id)), 700)
+    const timer = window.setTimeout(() => {
+      tapTimers.delete(timer)
+      setTaps((all) => all.filter((tap) => tap.id !== id))
+    }, 700)
+    tapTimers.add(timer)
   }
 
   const agent: DeviceAgentActs | null = control

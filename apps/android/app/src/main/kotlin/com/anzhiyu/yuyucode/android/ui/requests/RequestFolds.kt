@@ -9,6 +9,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -24,18 +25,24 @@ internal class RequestFolds(
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val openPauseMs: Long = ANSWER_PAUSE_MS,
 ) {
-    private val entries = mutableStateMapOf<Any, Entry>()
+    private val entries = mutableStateMapOf<Any, () -> Unit>()
     private var openGeneration by mutableIntStateOf(0)
     private var openedAtMs: Long? = null
 
-    private class Entry(
-        val folded: Boolean,
-        val open: () -> Unit,
-    )
+    // Scrolling is a separate step: opening a folded preview can add more pages.
+    var onScrollDown by mutableStateOf<(() -> Unit)?>(null)
 
-    /** True while at least one registered section in this card still hides content. */
+    val sectionsFolded: Boolean
+        get() = entries.isNotEmpty()
+
     val any: Boolean
-        get() = entries.values.any { it.folded }
+        get() = sectionsFolded || onScrollDown != null
+
+    fun scrollDown() {
+        val advance = onScrollDown ?: return
+        openedAtMs = clockMs()
+        advance()
+    }
 
     /** Monotonic counter incremented on every [openAll] call. */
     val openedCount: Int
@@ -43,12 +50,7 @@ internal class RequestFolds(
 
     /** Records whether [key] still hides content and how to expand it in full. */
     fun update(key: Any, folded: Boolean, open: () -> Unit) {
-        val current = entries[key]
-        if (!folded) {
-            if (current != null) entries.remove(key)
-        } else {
-            entries[key] = Entry(folded = true, open = open)
-        }
+        if (folded) entries[key] = open else entries.remove(key)
     }
 
     /** Stops tracking [key] when its composable leaves composition. */
@@ -62,12 +64,12 @@ internal class RequestFolds(
         openedAtMs = clockMs()
         val snapshot = entries.values.toList()
         entries.clear()
-        snapshot.forEach { it.open() }
+        snapshot.forEach { it() }
     }
 
     /**
-     * Guards an answer: when [allows] is true and [any] section is still folded, expands every
-     * folded section and returns `true` so the caller does not send the answer yet. Also ignores
+     * Guards an answer: when [allows] is true, expands folded sections or advances one unread
+     * page and returns `true` so the caller does not send the answer yet. Also ignores
      * immediate follow-up allow taps within [openPauseMs] of [openAll] so a double-tap on
      * "Show all" cannot fire the allow button that replaces it. Rejections (`allows == false`)
      * always return `false`.
@@ -75,7 +77,7 @@ internal class RequestFolds(
     fun interceptAllow(allows: Boolean): Boolean {
         if (!allows) return false
         if (any) {
-            openAll()
+            if (sectionsFolded) openAll() else scrollDown()
             return true
         }
         val opened = openedAtMs

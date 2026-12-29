@@ -134,7 +134,6 @@ import com.anzhiyu.yuyucode.android.app.sendBotDraft
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.MarketTabKind
-import com.anzhiyu.yuyucode.android.app.RequestAnswerer
 import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.SessionPanelKind
 import com.anzhiyu.yuyucode.android.app.shouldApplyDeferredNavigation
@@ -2886,7 +2885,7 @@ fun BotChatScreen(
                                 val ask = workAsks[item.key]
                                 "${item.key}/${ask?.hostId}/${ask?.sessionId}/${ask?.request?.answerKey.orEmpty()}"
                             },
-                            answers = askedHost.answers,
+                            askedHost = askedHost,
                             activeIndex = safeIdx,
                             mode = dockMode,
                             hostState = allHostPairs.firstOrNull { it.first.id == askedHost.id }?.second ?: hostState,
@@ -3355,6 +3354,7 @@ fun BotChatScreen(
         val ceiling = bot.chatCeiling(currentChat)
         val isOutsideCapped = isOutsideGroup && ceiling != BotGrantLevel.FULL
         PermissionModeSheet(
+            agentId = composerAgentId,
             option = resolvedModeOption,
             running = if (switchTargetId != null || !hasMainSession) false else isMainRunning,
             isAllowed = if (isOutsideCapped) {
@@ -3404,6 +3404,7 @@ fun BotChatScreen(
                 }
                 scope.pickMode(
                     host.app?.lock,
+                    composerAgentId,
                     choice,
                     (resolvedModeOption.value as? ConfigValue.Text)?.value,
                     apply,
@@ -4157,7 +4158,7 @@ private fun BotWorkApprovalDock(
     opening: Boolean,
     /** Tells each of [items] apart by the request it waits on as well. */
     waitingIds: List<String>,
-    answers: RequestAnswerer,
+    askedHost: HostModel,
     activeIndex: Int,
     mode: BotWorkDockMode,
     hostState: HostUiState,
@@ -4178,7 +4179,7 @@ private fun BotWorkApprovalDock(
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     pause.show(
         item = AnswerableItem(id = waitingIds[activeIndex], group = item.key, loading = direct == null) {
-            direct != null && answers.answeredHere(direct.ask.sessionId, direct.ask.request)
+            direct != null && askedHost.answers.answeredHere(direct.ask.sessionId, direct.ask.request)
         },
         waiting = waitingIds,
         keyboardUp = imeBottomPx > 0,
@@ -4318,6 +4319,8 @@ private fun BotWorkApprovalDock(
                                 RequestInteractiveContent(
                                     request = mode.ask.request,
                                     compact = true,
+                                    host = askedHost,
+                                    sessionId = mode.ask.sessionId,
                                     onAnswer = { decision, payload -> onAnswer(mode.ask, decision, payload) },
                                     onOpenSession = onOpenWorkSession.takeIf {
                                         when (val request = mode.ask.request) {
@@ -4757,6 +4760,7 @@ private fun BotComposerBar(
         ) {
             if (pendingMode != null && modeOption != null) {
                 ModeSwitchBanner(
+                    agentId = agentId,
                     option = modeOption,
                     pending = pendingMode,
                     onCancel = if (pendingMode.wait != ConfigOption.PendingWait.RESTARTING && onCancelPendingMode != null) {
@@ -5011,6 +5015,7 @@ private fun BotComposerBar(
                     mode = { showLabel ->
                         if (modeOption != null) {
                             ComposerModeIconButton(
+                                agentId = agentId,
                                 option = modeOption,
                                 open = modePickerOpen,
                                 enabled = isOnline && !switchTaken,

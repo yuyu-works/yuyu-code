@@ -4088,7 +4088,7 @@ export struct SessionDetailPage {
           name: this.store.activeSummary.agentName,
           account: this.store.agentAccount(this.resolvedHostId(), this.store.activeSummary.agentId),
         }] : [],
-        agentId: this.store.activeSummary?.agentId ?? '',
+        agentId: this.resolvedAgentId(),
         config: this.store.activeThread.config ?? [],
         boundProviders: this.sessionBoundProviders(),
         hostProviders: this.store.providersForHost(this.resolvedHostId()),

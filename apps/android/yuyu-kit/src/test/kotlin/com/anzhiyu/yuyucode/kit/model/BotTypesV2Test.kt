@@ -442,6 +442,20 @@ class BotTypesV2Test {
     }
 
     @Test
+    fun `applies the full access ceiling to both Kimi auto and yolo`() {
+        for (agent in listOf("kimi", "kimi~work")) {
+            for (ceiling in BotGrantLevel.entries) {
+                assertEquals(ceiling == BotGrantLevel.FULL, BotPermissionMode.isAllowed(agent, "auto", ceiling))
+                assertEquals(ceiling == BotGrantLevel.FULL, BotPermissionMode.isAllowed(agent, "yolo", ceiling))
+            }
+            assertTrue(BotPermissionMode.isFullAccess("auto", agent, "Auto"))
+            assertTrue(BotPermissionMode.isFullAccess("yolo", agent, "YOLO"))
+        }
+        assertTrue(BotPermissionMode.isAllowed("claude-code", "auto", BotGrantLevel.COMMANDS))
+        assertFalse(BotPermissionMode.isAllowed("zcode", "yolo", BotGrantLevel.COMMANDS))
+    }
+
+    @Test
     fun `validates native permission modes against entry ceilings and picks default mode`() {
         assertTrue(BotPermissionMode.isAllowed("antigravity", "full-access", BotGrantLevel.FULL))
         assertFalse(BotPermissionMode.isAllowed("antigravity", "full-access", BotGrantLevel.COMMANDS))

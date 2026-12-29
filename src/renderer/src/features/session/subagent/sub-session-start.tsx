@@ -17,6 +17,7 @@ import { useSessionView } from '../use-thread'
 export function SubSessionStart({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation('session')
   const { t: tc } = useTranslation('composer')
+  const childAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId)
   const parent = useSessionsStore((s) => {
     const summary = s.byId[sessionId]
     return summary?.origin === 'user' && summary.parentId && !summary.side
@@ -28,7 +29,7 @@ export function SubSessionStart({ sessionId }: { sessionId: string }) {
   const mode = config?.find((option) => option.category === 'mode' && option.type === 'select')
   const modeValue = typeof mode?.value === 'string' ? mode.value : undefined
   const modeLabel = modeValue !== undefined ? (choiceWords(mode, modeValue) ?? modeValue) : null
-  const look = modeValue !== undefined ? modeLook(modeValue) : null
+  const look = modeValue !== undefined ? modeLook(modeValue, childAgentId) : null
   return (
     <div className="mb-4 flex items-center gap-2 rounded-tile bg-subtle px-2.5 py-2 text-hint text-secondary [--agent-dot-ring:var(--bg-subtle)]">
       <HugeiconsIcon

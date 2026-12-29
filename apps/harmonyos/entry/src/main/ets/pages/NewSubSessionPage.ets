@@ -120,9 +120,9 @@ export struct NewSubSessionPage {
 
   private async pick(key: string, value: string | boolean): Promise<void> {
     const option = this.config().find((item: SessionConfig): boolean => item.id === key);
-    if (picksFullAccess(option, value)) {
+    const agent = this.agentId();
+    if (picksFullAccess(option, value, option?.value, agent)) {
       const parent = this.parentId;
-      const agent = this.agentId();
       const picks = this.picks;
       if (!await securityLock.mayChooseFullAccess(fullAccessVerifyPrompt(this.strings.language)) ||
         !this.visible || this.starting || this.parentId !== parent || this.agentId() !== agent || this.picks !== picks) return;

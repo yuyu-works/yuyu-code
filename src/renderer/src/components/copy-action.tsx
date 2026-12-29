@@ -1,9 +1,9 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Button } from '@renderer/components/ui/button'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 
 /** An icon-only quiet button, named by its tooltip and its accessible name. */
 export function IconAction({
@@ -42,17 +42,9 @@ export function IconAction({
 
 /** Copies `text`; the icon turns into a check for a moment, which is the confirmation. */
 export function CopyAction({ text, label }: { text: string | (() => string); label: string }) {
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   return (
-    <IconAction
-      label={label}
-      onClick={() => {
-        void copyOrTell(typeof text === 'function' ? text() : text, () => {
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        })
-      }}
-    >
+    <IconAction label={label} onClick={() => copy(typeof text === 'function' ? text() : text)}>
       {copied ? (
         <HugeiconsIcon
           icon={Tick02Icon}
