@@ -1,0 +1,171 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { encodeRemoteDesktopVideoFrame } from '@shared/remote-desktop'
+import { PictureWrites } from '../../remote-host/rd-picture-writes'
+import { VideoDelivery } from './video-delivery'
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['performance', 'setTimeout', 'clearTimeout'] })
+})
+afterEach(() => {
+  vi.useRealTimers()
+})
+
+it.each([
+  [40, 10],
+  [230, 20],
+  [230, 150],
+  [320, 60],
+  [400, 20],
+  [600, 50],
+  [1000, 0],
+  [40, 0, 500],
+])('keeps every picture at %i ms RTT with %i ms jitter (later %s)', (rtt, jitter, later) => {
+  for (const capable of [true, false]) {
+    const key = vi.fn()
+    const rate = vi.fn()
+    const delivery = new VideoDelivery(key, capable ? rate : undefined)
+    let seed = 7
+    let due = 0
+    let sent = 0
+    for (let seq = 1; seq <= 1800; seq++) {
+      vi.advanceTimersByTime(1000 / 30)
+      if (!delivery.accept(seq, seq === 1 ? 120_000 : 8000, false)) continue
+      sent++
+      seed = (seed * 1103515245 + 12345) & 0x7fffffff
+      const delay = seq > 900 ? (later ?? rtt) : rtt
+      due = Math.max(due, performance.now() + delay + (jitter * seed) / 0x7fffffff)
+      setTimeout(() => delivery.ack(seq), due - performance.now())
+    }
+    vi.runAllTimers()
+    delivery.close()
+    expect({ sent, keys: key.mock.calls.length, rates: rate.mock.calls.length }).toEqual({
+      sent: 1800,
+      keys: 0,
+      rates: 0,
+    })
+  }
+})
+
+// A single serial writer: credit stays occupied until the previous write completes.
+// With a receiver, the acknowledgement clock includes both queuing and transit.
+async function simulate(
+  keyBytes: number,
+  deltaBytes: number,
+  speed: number,
+  fps: number,
+  rtt?: number,
+  outage = false,
+  adaptive = false,
+) {
+  let nextKey = true
+  let keys = 0
+  let slow = false
+  let changes = 0
+  let stalls = 0
+  let sent = 0
+  let offered = 0
+  let pending = 0
+  let peak = 0
+  let latest = 0
+  let firstAfter = Infinity
+  const restart = () => {
+    keys++
+    nextKey = true
+  }
+  const receiver =
+    rtt === undefined
+      ? undefined
+      : new VideoDelivery(restart, (rate) => {
+          slow = !!rate.bitrateBps
+          changes++
+        })
+  const writes = new PictureWrites(
+    () => 0,
+    (_, stalled) => {
+      if (stalled) stalls++
+      if (receiver) receiver.pressure(stalled)
+      else if (!stalled) restart()
+    },
+  )
+  let tail = Promise.resolve()
+  const duration = adaptive ? 60000 : 20000
+  for (let seq = 1; seq <= (duration * fps) / 1000; seq++) {
+    await vi.advanceTimersByTimeAsync(1000 / fps)
+    if (adaptive && slow && seq % (fps / 10)) continue
+    offered++
+    const at = performance.now()
+    const kind = nextKey ? 'key' : 'delta'
+    const size = adaptive && slow ? (nextKey ? 12000 : 3000) : nextKey ? keyBytes : deltaBytes
+    const packet = encodeRemoteDesktopVideoFrame({
+      kind,
+      seq,
+      displayIndex: 0,
+      cursorIncluded: false,
+      hardwareEncoded: true,
+      timestampUs: Math.round(at * 1000),
+      width: 2560,
+      height: 1440,
+      payload: new Uint8Array(size),
+    })
+    if (receiver && !receiver.accept(seq, packet.length, false, nextKey)) continue
+    nextKey = false
+    writes.push(packet, (part, start) => {
+      pending += part.length
+      peak = Math.max(peak, pending)
+      tail = tail.then(async () => {
+        if (start()) {
+          const pause = outage && at >= 5000 ? Math.max(0, 8000 - performance.now()) : 0
+          await new Promise<void>((resolve) => setTimeout(resolve, pause + part.length / speed))
+          sent++
+          latest = at
+          if (at >= 8000) firstAfter = Math.min(firstAfter, performance.now() - 8000)
+          if (receiver) setTimeout(() => receiver.ack(seq), rtt)
+        }
+        pending -= part.length
+      })
+      return tail
+    })
+  }
+  const age = performance.now() - latest
+  await vi.runAllTimersAsync()
+  await tail
+  writes.close()
+  const rateChanges = changes
+  receiver?.close()
+  return { sent, offered, keys, stalls, changes: rateChanges, peak, age, firstAfter }
+}
+
+it.each([
+  [120000, 8000, 625, 30],
+  [250000, 8000, 625, 30],
+  [250000, 12000, 1500, 60],
+  [400000, 16000, 1500, 60],
+  [400000, 16000, 3000, 60],
+  [400000, 16000, 300, 15, 1000],
+  [1500000, 16000, 1200, 60, 1000],
+  [1500000, 8000, 300, 30, 1000],
+])(
+  'drains a %i byte key followed by %i byte deltas at %i B/ms and %i fps (RTT %s)',
+  async (k, d, line, fps, rtt) => {
+    const result = await simulate(k, d, line, fps, rtt)
+    expect(result).toMatchObject({ sent: result.offered, keys: 0, stalls: 0, changes: 0 })
+    expect(result.age).toBeLessThan(2000)
+  },
+)
+
+it('recovers after a three second interruption without repeating the restart', async () => {
+  const result = await simulate(120000, 8000, 625, 30, 500, true)
+  expect(result.keys).toBe(1)
+  expect(result.changes).toBe(2)
+  expect(result.firstAfter).toBeLessThan(5000)
+  expect(result.age).toBeLessThan(2000)
+})
+
+it('backs off retries on a half-speed link', async () => {
+  const result = await simulate(120000, 8000, 120, 30, 230, false, true)
+  expect(result.keys).toBeGreaterThan(0)
+  expect(result.changes).toBeGreaterThan(0)
+  expect(result.changes).toBeLessThanOrEqual(3)
+  expect(result.peak).toBeLessThan(1572864)
+  expect(result.age).toBeLessThan(2000)
+})
