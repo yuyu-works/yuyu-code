@@ -311,6 +311,8 @@ export interface SentCommentRef {
   n: number
   /** Creation timestamp (`artifact_comments.created_at`) guarding against delete-and-reinsert at the same `n`. */
   createdAt?: number
+  /** Exact draft text at send time. Older clients omit it. */
+  body?: string
 }
 
 /** Per-thread scope of user comments included in a single send-to-session prompt. */
@@ -390,8 +392,8 @@ export function isCommentUnsent(
 }
 
 /**
- * Captures the exact unsent user comment indices included when sending `threads` to a session so
- * `artifacts.markSent` marks only those records and leaves concurrent newer replies unsent.
+ * Captures the unsent user comments included when sending `threads` to a session so
+ * `artifacts.markSent` leaves concurrent edits and newer replies unsent.
  * Returns `undefined` if any unsent comment lacks a valid per-message index (older hosts).
  */
 export function snapshotSentComments(
@@ -411,6 +413,7 @@ export function snapshotSentComments(
       }
       comments.push({
         n: comment.n,
+        body: comment.body,
         ...(typeof comment.createdAt === 'number' &&
         Number.isSafeInteger(comment.createdAt) &&
         comment.createdAt >= 0

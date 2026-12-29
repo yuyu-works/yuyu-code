@@ -3553,6 +3553,12 @@ describe('comment and direct edit requests', () => {
     }
     const check = posix['sessions.queue']
     expect(check(queue)).toEqual(queue)
+    const scoped = (body: unknown) => ({
+      ...queue,
+      commentScopes: [{ threadId, comments: [{ n: 4, createdAt: 100, body }] }],
+    })
+    expect(check(scoped(' first '))).toEqual(scoped(' first '))
+    for (const body of [null, 3, '  ', 'x'.repeat(4_001)]) rejects(() => check(scoped(body)))
     rejects(() => check({ ...queue, requestId: undefined }))
     rejects(() => check({ ...queue, commentBatch: undefined }))
     rejects(() => check({ ...queue, commentScopes: [] }))

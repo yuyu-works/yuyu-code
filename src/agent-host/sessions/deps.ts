@@ -83,6 +83,7 @@ import type { RoutineSessionHooksRef } from '../routines/hooks'
 import { MAX_RETRY_WAIT_MS } from '../providers/turn-retry'
 import type { SessionStart, TurnOrigin } from '../turn-origin'
 import type { SendsFile } from '../sends'
+import type { CommentBatchHooksLike } from './comment-batches'
 import type { DrawingsNet } from './drawings'
 import type { TurnSender as LiveTurnSender } from './live'
 import type { TurnSender } from './outside-turns'
@@ -568,12 +569,7 @@ export interface SessionManagerDeps {
     write: Extract<MapperEffect, { kind: 'artifactWrite' }>,
   ) => void
   /** Synchronizes artifact comment batches with the exact session turns and queue entries they bind to. */
-  commentBatches?: {
-    turnStarted(sessionId: string, batchId: string): void
-    turnEnded(sessionId: string, batchIds: readonly string[]): void
-    dropped(sessionId: string, batchId: string): void
-    queueChanged(sessionId: string): void
-  }
+  commentBatches?: CommentBatchHooksLike
   /** The user's answers about each folder's own MCP servers; without them none start. */
   projectMcp?: ProjectMcpAnswers
   /**

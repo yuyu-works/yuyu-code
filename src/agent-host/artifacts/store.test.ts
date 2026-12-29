@@ -2630,7 +2630,9 @@ describe('comment batches, active thread tracking, stop, queueing, and reload re
     expect(snapshotSentComments([threadAAfterDropB1!])).toEqual([
       {
         threadId: tA.id,
-        comments: [{ n: 0, createdAt: threadAAfterDropB1!.comments[0]!.createdAt }],
+        comments: [
+          { n: 0, createdAt: threadAAfterDropB1!.comments[0]!.createdAt, body: 'First request' },
+        ],
       },
     ])
     // Comment 0 (returned to draft) is editable; comment 1 (still queued in B2) is NOT editable.

@@ -677,7 +677,7 @@ import {
   type LogFn,
   type SessionRecord, // yuyu
 } from './storage'
-import { sendsFile } from './sends'
+import { sendsFile, type CommentDelivery } from './sends'
 import { sideHandlers } from './host/side-handlers'
 import { fromThere, startTaskOnce } from './host/sent-once'
 import { GitHubStar, gitHubStarFile } from './github-star'
@@ -2845,6 +2845,7 @@ export class AgentHost {
       queuedCommentBatchIds: (sessionId) => this.sessions.commentBatchState(sessionId).queued,
       isQueuePaused: (sessionId) => this.sessions.commentBatchState(sessionId).paused,
       wasRequestDelivered: (sessionId, requestId) => this.sessions.sends.ran(sessionId, requestId),
+      sends: () => this.sessions.sends,
       seen: (id, version) => this.hub.broadcast({ type: 'artifacts.seen', id, version }),
       writing: (id, writing) => this.hub.broadcast({ type: 'artifacts.writing', id, writing }),
       canvas: (portIds, event) => this.hub.send(portIds, { type: 'artifacts.canvas', ...event }),
@@ -4071,10 +4072,9 @@ export class AgentHost {
       artifactWrite: (sessionId, write) =>
         this.artifactWriters.streamed(sessionId, write.call, write.tool, write.json, write.phase),
       commentBatches: {
-        turnStarted: (sessionId, batchId) =>
-          this.artifacts.onCommentBatchTurnStarted(sessionId, batchId),
-        turnEnded: (sessionId, batchIds) =>
-          this.artifacts.onCommentBatchTurnEnded(sessionId, batchIds),
+        isStopped: (batchId) => this.artifacts.isCommentBatchStopped(batchId),
+        turnStarted: (sid, batchId) => this.artifacts.onCommentBatchTurnStarted(sid, batchId),
+        turnEnded: (sid, batchIds) => this.artifacts.onCommentBatchTurnEnded(sid, batchIds),
         dropped: (sessionId, batchId) => this.artifacts.onCommentBatchDropped(sessionId, batchId),
         queueChanged: (sessionId) => this.artifacts.onCommentBatchQueueChanged(sessionId),
       },
@@ -12775,7 +12775,8 @@ export class AgentHost {
         const run = () => this.userSends.run(sessionId, send)
         return sessions.sends.onceVoid(sessionId, requestId, run)
       },
-      'sessions.checkSend': ({ scope, requestId }) => sessions.sends.check(scope, requestId),
+      'sessions.checkSend': ({ scope, requestId }) =>
+        artifacts.commentBatchesTracker.checkDelivery(sessions.sends, scope, requestId),
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
       'sessions.runningWork': ({ sessionIds }) => ({ sessions: sessions.runningWork(sessionIds) }),
@@ -13109,8 +13110,9 @@ export class AgentHost {
           if (commentBatch && artifacts.isCommentBatchStopped(commentBatch.batchId)) {
             return Promise.resolve({ itemId: null })
           }
-          const enqueue = () =>
+          const enqueue = (commentDelivery?: CommentDelivery) =>
             sessions.queue(sessionId, content, portId, fromDevice(device), comments, {
+              commentDelivery,
               language,
               requestId,
               commentBatch,
@@ -13118,6 +13120,7 @@ export class AgentHost {
             })
           return commentBatch && commentScopes && requestId
             ? artifacts.commentBatchesTracker.deliver(
+                sessions.sends,
                 sessionId,
                 requestId,
                 commentBatch,

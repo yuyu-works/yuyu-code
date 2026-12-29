@@ -1270,7 +1270,7 @@ import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
 import { aboveCodexPlan, levelLeft, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
-import { Sends } from './sends'
+import { Sends, type CommentDelivery } from './sends'
 import { SESSION_CREATE_SCOPE } from '@shared/pending-send'
 import { withoutIdleActivity } from './sessions/activity-time'
 import { ImportTimes } from './sessions/import-times'
@@ -27893,7 +27893,7 @@ export class SessionManager {
       interSession ?? false,
       recoverGoneWorktree,
     )
-    commentBatches.bindTurnCommentBatch(live, commentBatch, this.deps.commentBatches)
+    commentBatches.bindToTurn(live, commentBatch, this.deps.commentBatches)
     // 用户在空闲态亲自发送文字消息回复时，同步结案此前遗留的非阻塞异步提问卡，避免持续阻塞工作流 report_step（#4270）。
     if (live.userTurn) this.skipQuestions(live, true)
   }
@@ -29964,6 +29964,7 @@ export class SessionManager {
       source?: TurnSource
       madeAt?: number
       commentBatch?: CommentBatchMessage
+      commentDelivery?: CommentDelivery
     },
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
@@ -29973,6 +29974,7 @@ export class SessionManager {
       options?.requestId,
       async () =>
         (await this.queueOnce(sessionId, input, portId, device, comments, options)).itemId,
+      options?.commentDelivery?.pending,
     )
     return { itemId }
   }
@@ -29992,6 +29994,7 @@ export class SessionManager {
       source?: TurnSource
       madeAt?: number
       commentBatch?: CommentBatchMessage
+      commentDelivery?: CommentDelivery
     },
   ): Promise<{ itemId: string | null }> {
     this.refuseIfCannotSend(sessionId, {
@@ -30067,6 +30070,10 @@ export class SessionManager {
         live = await this.revive(sessionId)
         heldLive = live
         heldLive.promptSubmitHolds += 1
+      }
+      if (options?.commentDelivery) {
+        await options.commentDelivery.beforeQueue()
+        if (!this.isLiveCurrent(sessionId, live)) throw busyError(live.thread.session.status)
       }
       const isAutoReport = kettu === true && from?.ended !== undefined
       const { status, queue, queuePaused } = live.thread.session
@@ -30295,11 +30302,12 @@ export class SessionManager {
       steerWire = this.withChannelBlocks(steerWire, item.channel)
       const returns = steerWithReturns(live, steerWire, item, opensWithSlash(resolved.wire))
       const requeueContent = steerRequeueContent(resolved.shown)
+      const steeredTurn = live.turn
       const outcome = await returns.during(
         live.connection.steer(
           live.record.acpSessionId,
           returns.wire,
-          steerOptions(requeueContent, isAutomatic(item)),
+          steerOptions(requeueContent, isAutomatic(item), item.commentBatch?.batchId),
         ),
       )
       if (outcome === 'promptRequired') return queueAtFront()
@@ -30307,7 +30315,8 @@ export class SessionManager {
       this.toolReminders.sent(live)
       if (botContext) this.dirtyBotContextSessions.delete(live.id)
       const now = this.now()
-      this.closeStreamingEntries(live, true, now)
+      const lateBatch = item.commentBatch && live.turn !== steeredTurn
+      if (!lateBatch) this.closeStreamingEntries(live, true, now)
       // A follow-up sent while idle waiting on background work begins a new turn rather than
       // steering mid-reply, so it is emitted as a normal user entry (not `steered: true`).
       const entry: ThreadEntry = {
@@ -30320,12 +30329,19 @@ export class SessionManager {
         ...(item.approval ? { approval: item.approval } : {}),
         ...(item.kettu ? { kettu: item.kettu } : {}),
         ...(item.channel ? { channel: item.channel } : {}),
+        ...(item.commentBatch ? { commentBatch: item.commentBatch } : {}),
       }
       this.emit(live, [{ op: 'entry.add', entry }])
       returns.joined(entry.id)
       this.keepOrigin(live, entry)
+      commentBatches.bindToTurn(live, item.commentBatch, this.deps.commentBatches, steeredTurn)
       this.commitAttachments(live, resolved)
       if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
+      if (lateBatch) {
+        this.persist(live)
+        this.touch(live.id)
+        return { itemId: null }
+      }
       live.interruptibleWaits.clear()
       if (live.turn && !live.turn.ended) {
         this.recordTurnReportEntry(live, live.turn, live.turn.entryId)
@@ -30879,12 +30895,17 @@ export class SessionManager {
         const requeueContent = steerRequeueContent(resolved.shown)
         let outcome
         this.flushPatches(live)
+        const steeredTurn = live.turn
         try {
           outcome = await returns.during(
             live.connection.steer(
               live.record.acpSessionId,
               returns.wire,
-              steerOptions(requeueContent, isAutomatic(item) && !byUser),
+              steerOptions(
+                requeueContent,
+                isAutomatic(item) && !byUser,
+                item.commentBatch?.batchId,
+              ),
             ),
           )
         } catch (error) {
@@ -30902,7 +30923,8 @@ export class SessionManager {
         this.toolReminders.sent(live)
         if (botContext) this.dirtyBotContextSessions.delete(live.id)
         const now = this.now()
-        this.closeStreamingEntries(live, true, now)
+        const lateBatch = item.commentBatch && live.turn !== steeredTurn
+        if (!lateBatch) this.closeStreamingEntries(live, true, now)
         const steered: ThreadEntry = {
           kind: 'user',
           id: this.nextId(live),
@@ -30921,13 +30943,20 @@ export class SessionManager {
         this.emit(live, [{ op: 'entry.add', entry: steered }])
         returns.joined(steered.id)
         this.keepOrigin(live, steered)
-        commentBatches.bindTurnCommentBatch(live, item.commentBatch, this.deps.commentBatches)
+        commentBatches.bindToTurn(live, item.commentBatch, this.deps.commentBatches, steeredTurn)
         this.commitAttachments(live, resolved)
         if (resolved.ids.length > 0) void this.deps.attachments?.release(resolved.ids)
         live.queuedBy.delete(itemId)
         live.queuedLanguages.delete(itemId)
         const deliveredMeta = live.kettuQueued.get(itemId)
         live.kettuQueued.delete(itemId)
+        if (lateBatch) {
+          this.unlist(live, item)
+          deliveredMeta?.onDelivered?.()
+          this.persist(live)
+          this.touch(live.id)
+          return 'steered'
+        }
         live.interruptibleWaits.clear()
         // 人工或排队消息插话进当前轮次时，取消本轮结束保持已读的预约；用户主动插话同时清除限额取消态。
         if (live.turn && !live.turn.ended) live.turn.markReadOnEnd = false
@@ -41229,9 +41258,11 @@ export class SessionManager {
    */
   private requeue(live: Live, items: readonly RequeuedMessage[]): void {
     if (this.live.get(live.id) !== live || items.length === 0) return
+    const unsent = commentBatches.forRequeue(items, this.deps.commentBatches)
+    if (unsent.length === 0) return
     const at = this.now()
     let addedBlob = false
-    const queued: QueuedPrompt[] = items.map((entry) => {
+    const queued: QueuedPrompt[] = unsent.map((entry) => {
       if (typeof entry === 'string') {
         return { id: randomUUID(), content: [{ type: 'text', text: entry }], at }
       }

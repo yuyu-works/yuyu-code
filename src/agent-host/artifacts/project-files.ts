@@ -689,7 +689,8 @@ export class ArtifactProjectFiles {
             )
             if (reason && (synced || paused?.path === requested)) {
               await this.pause(input.id, conflict, gen)
-              if (!input.replace && input.portId && conflict.currentHash) {
+              const legacyRetry = confirmed !== undefined && input.confirmedHash === undefined
+              if ((!input.replace || legacyRetry) && input.portId && conflict.currentHash) {
                 this.legacyConflicts.set(conflict, {
                   portId: input.portId,
                   version: input.version,
