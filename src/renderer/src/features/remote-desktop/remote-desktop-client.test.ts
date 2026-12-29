@@ -5195,6 +5195,28 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
     }
   }
 
+  it('leaves the moved screen page before pruning a removed computer', async () => {
+    const w = await windowHandover()
+    const id = 'host-pruned'
+    const { openRemoteDesktopHub } = await import('@renderer/stores/view')
+    vi.mocked(openRemoteDesktopHub).mockClear()
+    try {
+      setMockMainView({ kind: 'remote-desktop', hostId: id })
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink)
+      w.live()
+      w.screens.moveScreenOut(id)
+      const [target] = w.open.mock.calls[0]!
+      w.hooks.changed?.([{ ...target, taken: true }])
+      pruneRemoteDesktopSessions([])
+      expect(openRemoteDesktopHub).toHaveBeenCalledWith({ forceList: true })
+      w.hooks.changed?.([])
+      expect(openRemoteDesktopHub).toHaveBeenCalledOnce()
+    } finally {
+      setMockMainView({ kind: 'session', sessionId: 'session-1' })
+      w.restore()
+    }
+  })
+
   it.each(['disconnect', 'cancel', 'read-only'] as const)(
     'cancels a pending window on %s and ignores its late takeover',
     async (action) => {

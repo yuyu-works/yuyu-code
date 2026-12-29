@@ -89,6 +89,14 @@ function cancelMove(hostId: string): PendingWindowOpen | null {
 const returns = new Map<string, () => void>()
 let keptHosts: ReadonlySet<string> | undefined
 
+// Removing the window while its page is open would mount a new viewer.
+function leaveWindowPage(hostId: string): void {
+  const { main } = useViewStore.getState()
+  if (main.kind === 'remote-desktop' && main.hostId === hostId) {
+    openRemoteDesktopHub({ forceList: true })
+  }
+}
+
 function pruneWindows(kept: ReadonlySet<string>): void {
   keptHosts = kept
   const { windows } = useScreenWindowsStore.getState()
@@ -100,6 +108,7 @@ function pruneWindows(kept: ReadonlySet<string>): void {
   ])
   for (const id of ids) {
     if (kept.has(id)) continue
+    leaveWindowPage(id)
     const pending = clearPendingOpen(id)
     endReturn(id)
     takenMeta.delete(id)
@@ -177,15 +186,7 @@ function receive(list: readonly ScreenWindowState[]): void {
         disconnectRemoteDesktopSession(prev.hostId, 'user')
       }
     }
-    // Its page said where the screen is; the viewer in its place would connect again unasked.
-    const { main } = useViewStore.getState()
-    if (
-      taken(before, prev.hostId) &&
-      main.kind === 'remote-desktop' &&
-      main.hostId === prev.hostId
-    ) {
-      openRemoteDesktopHub({ forceList: true })
-    }
+    if (taken(before, prev.hostId)) leaveWindowPage(prev.hostId)
   }
 }
 
