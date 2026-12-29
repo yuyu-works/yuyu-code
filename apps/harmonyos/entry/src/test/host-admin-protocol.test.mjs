@@ -2017,7 +2017,7 @@ test('LiveSessions parses compaction entry status & trigger and SessionStrings f
   assert.equal(compactionLabel('in_progress', 'threshold', 'en'), 'Context reached threshold, compacting automatically…');
   assert.equal(compactionLabel('completed', 'threshold', 'zh-CN'), '上下文已达阈值，已自动压缩');
   assert.equal(compactionLabel('failed', 'threshold', 'en'), "Couldn't compact the context automatically at threshold");
-  assert.equal(compactionLabel('cancelled', 'threshold', 'zh-CN'), '已取消达阈值自动压缩');
+  assert.equal(compactionLabel('cancelled', 'threshold', 'zh-CN'), '已取消阈值触发的自动压缩');
   assert.equal(compactionLabel('completed', 'user', 'en'), 'Context compacted at your request');
   assert.equal(compactionLabel('completed', 'user', 'zh-CN'), '已按你的要求压缩上下文');
   assert.equal(compactionLabel('completed', undefined, 'en'), 'Context compacted');

@@ -779,7 +779,7 @@ const ZH: SessionStrings = {
   compactedThreshold: '上下文已达阈值，已自动压缩',
   compactingThreshold: '上下文已达阈值，正在自动压缩…',
   compactionFailedThreshold: '上下文已达阈值，自动压缩失败',
-  compactionCancelledThreshold: '已取消达阈值自动压缩',
+  compactionCancelledThreshold: '已取消阈值触发的自动压缩',
   compactedByUser: '已按你的要求压缩上下文',
   unsupported: '可在电脑版鱼鱼 Code 上查看', subagent: '子智能体',
   subagentOf: '{parent} 的子智能体', subSessionOf: '{parent} 的子会话', itsSession: '主对话',

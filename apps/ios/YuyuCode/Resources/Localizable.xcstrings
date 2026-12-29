@@ -11161,7 +11161,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "静音此发信人"
+            "value": "不再提醒"
           }
         }
       }
@@ -12057,7 +12057,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "取消静音此发信人"
+            "value": "恢复提醒"
           }
         }
       }
@@ -117033,7 +117033,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已完成 %1$lld/%2$lld 轮步骤。任务已优雅暂停，等你决定是否继续。"
+            "value": "已完成 %1$lld/%2$lld 轮步骤。任务已安全暂停，等你决定是否继续。"
           }
         }
       }
@@ -117351,7 +117351,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "关闭应用锁"
+            "value": "关闭应用锁定"
           }
         }
       }
@@ -117391,7 +117391,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "刷新后继续"
+            "value": "重置后继续"
           }
         }
       }
@@ -117401,7 +117401,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "等额度刷新，会话自己接着跑。"
+            "value": "等额度重置，会话自动继续。"
           }
         }
       }
@@ -117499,7 +117499,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "从上往下，换给第一个能用的。\n都用完时，谁先刷新谁接着跑。"
+            "value": "从上往下，换给第一个能用的。\n都用完时，谁先重置谁接着跑。"
           }
         }
       }
@@ -117529,7 +117529,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "推理强度不变"
+            "value": "思考强度不变"
           }
         }
       }
@@ -117591,7 +117591,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@ 刷新"
+            "value": "%@ 重置"
           }
         }
       }
@@ -117637,7 +117637,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "能换的都用完了，%@最先刷新，到时由它接着跑。"
+            "value": "能换的都用完了，%@ 最先重置，到时由它接着跑。"
           }
         }
       }
@@ -117647,7 +117647,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@的额度到时刷新。"
+            "value": "%@ 的额度到时重置。"
           }
         }
       }
@@ -117695,7 +117695,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%1$@的额度%2$@ 刷新，不会自动继续。"
+            "value": "%1$@ 的额度在 %2$@ 重置，不会自动继续。"
           }
         }
       }
@@ -117705,7 +117705,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@的额度已刷新，不会自动继续。"
+            "value": "%@ 的额度已重置，不会自动继续。"
           }
         }
       }
@@ -117715,7 +117715,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@的额度已用完，不会自动继续。"
+            "value": "%@ 的额度已用完，不会自动继续。"
           }
         }
       }
@@ -117767,7 +117767,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@接着跑"
+            "value": "%@ 接着跑"
           }
         }
       }
@@ -117783,7 +117783,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "从 %1$@ 换到 %2$@，%3$@接着跑"
+            "value": "从 %1$@ 换到 %2$@，%3$@ 接着跑"
           }
         }
       }
@@ -117793,7 +117793,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@额度用完"
+            "value": "%@ 额度用完"
           }
         }
       }
@@ -117803,7 +117803,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@已停用"
+            "value": "%@ 已停用"
           }
         }
       }
@@ -117813,7 +117813,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@登录已失效"
+            "value": "%@ 登录已失效"
           }
         }
       }
@@ -117833,7 +117833,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "强度改为%@"
+            "value": "思考强度改为 %@"
           }
         }
       }
@@ -117963,7 +117963,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "额度用完，%@ 刷新"
+            "value": "额度用完，%@ 重置"
           }
         }
       }
@@ -118133,7 +118133,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用完后换 %@继续"
+            "value": "用完后换 %@ 继续"
           }
         }
       }
@@ -118143,7 +118143,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用完后等刷新，再自动继续"
+            "value": "用完后等重置，再自动继续"
           }
         }
       }
@@ -118163,7 +118163,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "用完后等最先刷新的继续"
+            "value": "用完后等最先重置的继续"
           }
         }
       }
@@ -118189,7 +118189,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "%@继续"
+            "value": "%@ 继续"
           }
         }
       }
@@ -118231,7 +118231,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "空闲时自动压缩上下文"
+            "value": "会话空闲时压缩上下文"
           }
         }
       }
@@ -118279,7 +118279,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "缓存过期前提前压缩"
+            "value": "缓存过期前触发"
           }
         }
       }
@@ -118295,7 +118295,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "包含 5 分钟短缓存"
+            "value": "对 5 分钟短缓存也生效"
           }
         }
       }
@@ -118311,7 +118311,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "自动 (%lld%%)"
+            "value": "自动（%lld%%）"
           }
         }
       }
@@ -118337,13 +118337,13 @@
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "This computer needs Yuyu Code 0.1.109 or later to change this."
+            "value": "This computer needs Yuyu Code 0.2.18 or later to change this."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "此电脑需要鱼鱼 Code 0.1.109 或更高版本才能更改此项。"
+            "value": "此电脑需要鱼鱼 Code 0.2.18 或更高版本才能更改此项。"
           }
         }
       }
@@ -118487,7 +118487,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已取消达阈值自动压缩"
+            "value": "已取消阈值触发的自动压缩"
           }
         }
       }
@@ -119081,7 +119081,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "部分项目未能完成"
+            "value": "部分条目未能完成"
           }
         }
       }
@@ -119159,7 +119159,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "停止需求？"
+            "value": "停止工作流？"
           }
         }
       }
@@ -119169,7 +119169,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "停止需求…"
+            "value": "停止工作流…"
           }
         }
       }
@@ -119179,7 +119179,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "停止需求「%@」？"
+            "value": "停止工作流「%@」？"
           }
         }
       }
@@ -119237,7 +119237,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "会话停下后还能继续，需求停下就结束了；会话、工作树和分支都留着。"
+            "value": "会话停下后还能继续，工作流停下就结束了；会话、工作树和分支都留着。"
           }
         }
       }
