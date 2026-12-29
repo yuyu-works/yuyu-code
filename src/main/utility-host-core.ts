@@ -495,7 +495,8 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     })
     const translated = this.runtime.translated?.() === true
     if (translated) this.runtime.onTranslated?.()
-    const now = this.now()
+    // A wall clock correction during startup must not consume or extend the ready budget.
+    const now = performance.now()
     const readyMs = this.config.readyTimeoutMs ?? readyTimeoutMs(translated)
     const maxStartMs = Math.max(readyMs, this.config.maxStartMs ?? MAX_START_MS)
     this.startBeganAt = now
@@ -530,7 +531,8 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     this.readyTimer = setTimeout(() => {
       this.readyTimer = null
       if (child !== this.child || this.status !== 'starting') return
-      this.killStalledStart(child, ceiling ? this.now() - this.startBeganAt : timeoutMs, ceiling)
+      const elapsed = ceiling ? performance.now() - this.startBeganAt : timeoutMs
+      this.killStalledStart(child, elapsed, ceiling)
     }, timeoutMs)
   }
 
@@ -589,7 +591,7 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
     if (typed.type === this.config.slowStartType) {
       if (this.status === 'starting') {
         this.slowStart = true
-        this.startDeadlineAt = this.now() + SLOW_START_MS
+        this.startDeadlineAt = performance.now() + SLOW_START_MS
         this.awaitReady(child, SLOW_START_MS, true)
       }
       return
@@ -599,14 +601,15 @@ export class UtilityHostCore<ToChild, FromChild extends { type: string }> {
       const step = startStepOf(message)
       if (step) this.lastStartStep = step
       if (this.slowStart) return
-      const remaining = this.startDeadlineAt - this.now()
+      const now = performance.now()
+      const remaining = this.startDeadlineAt - now
       const readyMs =
         this.config.readyTimeoutMs ?? readyTimeoutMs(this.runtime.translated?.() === true)
       if (remaining <= 0) {
-        this.killStalledStart(child, this.now() - this.startBeganAt, true)
+        this.killStalledStart(child, now - this.startBeganAt, true)
         return
       }
-      this.awaitReady(child, Math.min(readyMs, remaining), remaining <= readyMs)
+      this.awaitReady(child, Math.min(readyMs, Math.ceil(remaining)), remaining <= readyMs)
       return
     }
     if (typed.type === this.config.renewingType) {
