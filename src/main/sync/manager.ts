@@ -4011,10 +4011,11 @@ export class ConfigSyncManager {
       existing?.gated === true ||
       existing?.pendingApply !== undefined ||
       checksumOf(localValue) !== merged.record.checksum
+    const previous = existing?.pendingApply || existing?.gated ? undefined : existing?.record.value
+    const change = { previous, local: localValue, incoming: value }
     if (contentChanged) {
-      const prior = existing?.pendingApply || existing?.gated ? undefined : existing?.record.value
       const decision = await this.evaluateRemote(domain, itemId, value, decrypted.deviceId, {
-        change: { previous: prior, local: localValue, incoming: value },
+        change,
       })
       if (decision && !decision.allowed) {
         // Not approved here yet: held back unwritten, and marked so it does not look deleted.
@@ -4034,6 +4035,15 @@ export class ConfigSyncManager {
         }
         return 'merged'
       }
+    } else if (
+      domain === 'mcp' &&
+      this.requireExecutableGate &&
+      decrypted.deviceId !== this.options.deviceId &&
+      previous
+    ) {
+      // A remote project reset can match this computer exactly without writing anything.
+      const candidate = inspectExecutableCandidate(domain, itemId, value, decrypted.deviceId)
+      if (candidate) await this.gate.carryApproval(candidate, change)
     }
 
     state.items[key] = {
