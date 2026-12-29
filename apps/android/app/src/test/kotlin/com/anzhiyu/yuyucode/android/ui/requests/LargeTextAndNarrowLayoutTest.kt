@@ -42,6 +42,8 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.answerKey
+import com.anzhiyu.yuyucode.android.ui.bots.BotDirectoryCard
+import com.anzhiyu.yuyucode.android.ui.bots.ScopedBotItem
 import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_OPEN_MS
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
@@ -53,6 +55,7 @@ import com.anzhiyu.yuyucode.android.ui.session.SessionTopBar
 import com.anzhiyu.yuyucode.android.ui.settings.SettingsTopBar
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
+import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.DecisionEntry
 import com.anzhiyu.yuyucode.kit.model.DecisionOption
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
@@ -91,7 +94,7 @@ import java.time.Duration
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class LargeTextAndNarrowLayoutTest {
 
-    private class Scene(
+    internal class Scene(
         private val window: ViewGroup,
         private val widthPx: Int,
         private val heightPx: Int,
@@ -226,7 +229,7 @@ class LargeTextAndNarrowLayoutTest {
         }
     }
 
-    private fun withScene(
+    internal fun withScene(
         widthDp: Int,
         heightDp: Int,
         fontScale: Float,
@@ -258,6 +261,32 @@ class LargeTextAndNarrowLayoutTest {
             job.cancel()
             RuntimeEnvironment.setFontScale(1f)
             YuyuStrings.currentLocale = prevLocale
+        }
+    }
+
+    @Test
+    fun personalBotNameFitsBesideItsControlsAtLargeText() {
+        val host = HostModel(
+            KnownHost(name = "Studio", publicKey = ByteArray(32) { 2 }),
+            FixtureChannel(), deviceCache = null, dispatcher = Dispatchers.Unconfined,
+        )
+        try {
+            val bot = BotView(id = "bot", name = "My assistant", handle = "helper")
+            val item = ScopedBotItem(
+                host, host.state.value.copy(supportsPersonalAgent = true), bot, emptyList(),
+                isPersonalAgent = true,
+            )
+            withScene(320, 700, 2f, content = {
+                Box(Modifier.size(288.dp, 600.dp)) {
+                    BotDirectoryCard(item, true, {}, {}, {}, {}, {})
+                }
+            }) {
+                val (_, layout) = assertTextUnclipped(bot.name)
+                assertFalse(layout.hasVisualOverflow)
+                assertTrue(hasText("@helper"))
+            }
+        } finally {
+            host.stop()
         }
     }
 

@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -540,7 +541,7 @@ fun BotsListScreen(
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-private fun BotDirectoryCard(
+internal fun BotDirectoryCard(
     item: ScopedBotItem,
     showHostName: Boolean,
     onOpenChat: () -> Unit,
@@ -585,12 +586,7 @@ private fun BotDirectoryCard(
         borderColor = if (bot.needsYouCount > 0) colors.attRing else colors.line,
         padding = PaddingValues(14.dp),
     ) {
-        // Header row: avatar, name + @handle, agent/host/time meta, pin button, active/pause switch
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        val identity: @Composable RowScope.(Boolean) -> Unit = { stacked ->
             BotAvatarView(
                 avatar = bot.avatar,
                 name = bot.name,
@@ -617,14 +613,14 @@ private fun BotDirectoryCard(
                             text = bot.name,
                             style = YuyuType.rowTitle.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.ink,
-                            maxLines = 1,
+                            maxLines = if (stacked) 2 else 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false),
                         )
                     }
                     // The handle gives way first beside a badge, so the name stays readable.
                     val handleGivesWay = item.hostState.supportsPersonalAgent
-                    if (handleGivesWay) {
+                    if (handleGivesWay && !stacked) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -637,7 +633,7 @@ private fun BotDirectoryCard(
                     } else {
                         name()
                     }
-                    if (bot.handle.isNotBlank()) {
+                    if (!stacked && bot.handle.isNotBlank()) {
                         Text(
                             text = "@${bot.handle}",
                             style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
@@ -669,6 +665,8 @@ private fun BotDirectoryCard(
                     )
                 }
             }
+        }
+        val controls: @Composable () -> Unit = {
             val pinLabel = if (item.isPinned) YuyuStrings.t("Unpin Bot") else YuyuStrings.t("Pin Bot")
             Box(
                 modifier = Modifier
@@ -694,6 +692,29 @@ private fun BotDirectoryCard(
                 onCheckedChange = { active -> onTogglePaused(!active) },
                 label = bot.name,
             )
+        }
+
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            // Leave room for the avatar, pin, switch and a readable name at this text size.
+            val stacked = maxWidth < 148.dp + 134.dp * LocalDensity.current.fontScale
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                    identity(stacked)
+                    if (!stacked) controls()
+                }
+                if (stacked) {
+                    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            if (item.isPersonalAgent) PersonalAgentBadgePill()
+                            if (bot.handle.isNotBlank()) {
+                                Text("@${bot.handle}", style = YuyuType.tag.copy(fontFamily = YuyuMonoFont),
+                                    color = colors.ink3, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                        controls()
+                    }
+                }
+            }
         }
 
         // Description
