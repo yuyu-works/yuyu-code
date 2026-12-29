@@ -706,6 +706,12 @@ object Discovery {
         return out
     }
 
+    /** Keep a newly issued legacy grant available only for this lookup's main relay request. */
+    suspend fun withAccountHostsToken(
+        regions: RelayRegionService,
+        query: suspend (String?) -> AccountHosts,
+    ): AccountHosts = withContext(MainRelayPermit()) { query(regions.token()) }
+
     /**
      * Queries `GET /v1/hosts` across all available relays concurrently (honoring per-endpoint SPKI
      * certificate pins for bare-IP official regions), filters out paired hosts, and merges relay
@@ -737,25 +743,28 @@ object Discovery {
                 batchScope.launch {
                     val answer = try {
                         val live = if (regions == null) endpoint else regions.authorizedForDial(endpoint) ?: return@launch
+                        // The network interceptor runs on OkHttp's thread, outside this coroutine.
+                        val mainDial = coroutineContext[MainRelayPermit]?.takeIf { live.origin == regions?.main }
                         val offered = live.token ?: token?.takeIf { endpoint.token == null }?.let {
-                            if (regions == null) it else regions.mainTokenForSend(it)
+                            if (regions == null) it else regions.mainTokenForSend(it, mainDial = mainDial, consumeLegacy = false)
                         } ?: return@launch
                         if (regions?.dialCurrent(generation, offered) == false || !current()) return@launch
                         val url = live.origin + HOSTS_PATH
-                        val (status, body, sent) = if (fetch != null) {
-                            val (status, body) = fetch(live, url, offered)
-                            Triple(status, body, offered)
-                        } else {
-                            fetchAccountHosts(live, url) {
-                                val credential = if (regions == null) offered else {
-                                    val route = regions.authorizedForDial(live) ?: return@fetchAccountHosts null
-                                    if (route.token?.let(Relay::nodeOfToken) != live.token?.let(Relay::nodeOfToken)) {
-                                        return@fetchAccountHosts null
-                                    }
-                                    route.token ?: regions.mainTokenForSend(offered)
-                                }
-                                credential?.takeIf { regions?.dialCurrent(generation, offered) != false && current() }
+                        suspend fun beforeWrite(): String? {
+                            val credential = if (regions == null) offered else {
+                                val route = regions.authorizedForDial(live) ?: return null
+                                if (route.token?.let(Relay::nodeOfToken) != live.token?.let(Relay::nodeOfToken)) return null
+                                if (!regions.dialCurrent(generation, offered) || !current()) return null
+                                route.token ?: regions.mainTokenForSend(offered, mainDial = mainDial)
                             }
+                            return credential?.takeIf { regions?.dialCurrent(generation, offered) != false && current() }
+                        }
+                        val (status, body, sent) = if (fetch != null) {
+                            val credential = beforeWrite() ?: return@launch
+                            val (status, body) = fetch(live, url, credential)
+                            Triple(status, body, credential)
+                        } else {
+                            fetchAccountHosts(live, url, ::beforeWrite)
                         }
                         if (regions != null && (status == 401 || status == 403)) withContext(NonCancellable) {
                             if (live.token != null) regions.refusedNodeToken(live.origin, sent, generation)

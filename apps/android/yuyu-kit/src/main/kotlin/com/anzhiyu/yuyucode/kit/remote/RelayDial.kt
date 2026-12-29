@@ -105,6 +105,22 @@ internal class RelayTokenWait(val nowMs: () -> Long = { System.nanoTime() / 1_00
     }
 }
 
+/** A fast clock can put a fresh legacy grant past expiry. Only this request's main relay may try it. */
+internal class MainRelayPermit : AbstractCoroutineContextElement(Key) {
+    companion object Key : CoroutineContext.Key<MainRelayPermit>
+
+    private class Issued(val token: String, val generation: Long)
+    private val issued = AtomicReference<Issued?>()
+
+    fun offer(token: String, generation: Long) = issued.set(Issued(token, generation))
+
+    fun allows(token: String, generation: Long, consume: Boolean): Boolean {
+        val pending = issued.get() ?: return false
+        if (pending.generation != generation || pending.token != token) return false
+        return !consume || issued.compareAndSet(pending, null)
+    }
+}
+
 /** The attempts in a race share even a missing answer and are cancelled together. */
 internal class DialToken(
     val clock: RelayTokenWait,
@@ -114,11 +130,7 @@ internal class DialToken(
 ) : AbstractCoroutineContextElement(Key) {
     companion object Key : CoroutineContext.Key<DialToken>
 
-    // A fast clock can put a legacy response past expiry on receipt. Only this lookup's
-    // main socket may try it, even if several endpoints share the answer.
-    private val issuedLegacy = AtomicReference<String?>()
-    fun offerLegacy(token: String) = issuedLegacy.set(token)
-    fun takeLegacy(token: String): Boolean = issuedLegacy.getAndSet(null) == token
+    val mainPermit = MainRelayPermit()
 
     private val started = AtomicBoolean()
     private val answer = CompletableDeferred<String?>()
@@ -141,7 +153,7 @@ internal class DialToken(
         waiting(true)
         try {
             // The service can still be working for another channel. A winner never waits for it.
-            val lookup = CoroutineScope(currentCoroutineContext().minusKey(Job) + this)
+            val lookup = CoroutineScope(currentCoroutineContext().minusKey(Job) + this + mainPermit)
             suspend fun request() = lookup.async(start = CoroutineStart.UNDISPATCHED) { fetch() }.await()
             try {
                 given = if (timeoutMs > 0) {
@@ -511,7 +523,7 @@ object RelayDial {
                             regions == null -> officialToken
                             else -> regions.mainTokenForSend(
                                 officialToken, legacyDial,
-                                mainDial = shared.takeIf { current.origin == regions.main },
+                                mainDial = shared.mainPermit.takeIf { current.origin == regions.main },
                             )
                         }
                         currentCoroutineContext().ensureActive()

@@ -1636,15 +1636,15 @@ class RelayRegionService(
         if (eligible) {
             startReadFeaturesAsync()
             val issued = renewRelayToken(expectedGeneration = generation, forDial = true)
-            val dial = currentCoroutineContext()[DialToken]
+            val permit = currentCoroutineContext()[MainRelayPermit]
             mutex.withLock {
                 if (generation != activeGeneration || !currentLoginLocked()) return null
                 mainGrantLocked()?.let { return it.token }
-                if (dial != null && issued != null && features?.contains(Relay.RELAY_TOKENS_FEATURE) != false &&
+                if (permit != null && issued != null && features?.contains(Relay.RELAY_TOKENS_FEATURE) != false &&
                     fingerprint(issued.token) !in refusedGrants
                 ) {
                     rememberMainLocked(issued.token)
-                    dial.offerLegacy(issued.token)
+                    permit.offer(issued.token, generation)
                     return issued.token
                 }
             }
@@ -3006,7 +3006,8 @@ class RelayRegionService(
     internal suspend fun mainTokenForSend(
         token: String,
         legacyDial: RelayToken? = null,
-        mainDial: DialToken? = null,
+        mainDial: MainRelayPermit? = null,
+        consumeLegacy: Boolean = true,
     ): String? = mutex.withLock {
         val key = fingerprint(token)
         when {
@@ -3014,7 +3015,7 @@ class RelayRegionService(
             key in recentRelayTokens -> mainGrantLocked()?.token ?: when {
                 !currentLoginLocked() || features?.contains(Relay.RELAY_TOKENS_FEATURE) == false -> null
                 legacyDial === relay && legacyDial?.token == token -> token
-                mainDial?.takeLegacy(token) == true -> token
+                mainDial?.allows(token, activeGeneration, consumeLegacy) == true -> token
                 else -> null
             }
             token.startsWith("kr1.") -> null

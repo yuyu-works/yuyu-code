@@ -165,9 +165,10 @@ internal suspend fun listAccountHosts(
     }
     val local = if (regions.hasIndependentNodeToken()) query(null) else null
     if (!current()) return AccountHosts.Unavailable
-    val result = if (local is AccountHosts.Listed) local else {
-        val token = if (local != null) regions.mainRelayFallback() else regions.token()
-        if (local != null && token == null) local else query(token, mainOnly = local != null)
+    val result = when (local) {
+        is AccountHosts.Listed -> local
+        null -> Discovery.withAccountHostsToken(regions) { query(it) }
+        else -> regions.mainRelayFallback()?.let { query(it, mainOnly = true) } ?: local
     }
     if (!current()) return AccountHosts.Unavailable
     if (result is AccountHosts.Listed) {

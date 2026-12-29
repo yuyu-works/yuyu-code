@@ -12,6 +12,8 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -31,6 +33,8 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.DynamicTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestFactory
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -528,6 +532,76 @@ class YuyuNodesTest {
             assertEquals(listOf(Relay.connectMessage("kr1.fresh"), Relay.connectMessage("access")), sent)
         } finally {
             service.close()
+        }
+    }
+
+    @Test
+    fun `a fast phone lists computers with the freshly issued legacy grant only for this request`() = runBlocking {
+        for (signOut in listOf(false, true)) {
+            ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+                server.soTimeout = 4_000
+                val peer = async(Dispatchers.IO) {
+                    server.accept().use { socket ->
+                        socket.soTimeout = 4_000
+                        val input = socket.getInputStream().bufferedReader()
+                        val headers = generateSequence { input.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                        if (headers.isNotEmpty()) {
+                            val key = ByteArray(32) { it.toByte() }
+                            val body = """{"hosts":[{"id":"${Relay.hostId(key)}","key":"${Base64Url.encode(key)}","name":"Desk","platform":"darwin"}]}"""
+                            socket.getOutputStream().write(
+                                ("HTTP/1.1 200 OK\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n" + body).toByteArray(),
+                            )
+                        }
+                        headers
+                    }
+                }
+                val origin = "http://127.0.0.1:${server.localPort}"
+                val session = AtomicLong(1L)
+                val expires = 1_797_500_100_000L + 3_600_000L
+                val service = RelayRegionService(
+                    main = origin, nowMs = { expires + 50L }, accountSession = session::get,
+                    accessToken = { "access" }, exchangeRelayToken = { RelayToken("kr1.fresh", expires) },
+                    fetcher = AccountHttpFetcher {
+                        AccountHttpResponse(200, """{"relay":"kettu","features":["relay-tokens"]}""".toByteArray())
+                    },
+                )
+                try {
+                    service.setActive(true)
+                    val endpoints = listOf(RelayEndpoint(origin))
+                    val result = Discovery.withAccountHostsToken(service) { token ->
+                        val first = Discovery.accountHosts(
+                            endpoints = endpoints, token = token,
+                            signedIn = true, pairedPublicKeys = emptySet(), regions = service,
+                            current = {
+                                // End the login after planning, while the HTTP connection is yet to open.
+                                if (signOut) session.incrementAndGet()
+                                true
+                            },
+                        )
+                        if (!signOut) {
+                            val repeated = Discovery.accountHosts(
+                                endpoints = endpoints, token = token,
+                                signedIn = true, pairedPublicKeys = emptySet(), regions = service,
+                            ) { _, _, _ -> 200 to """{"hosts":[]}""".toByteArray() }
+                            assertEquals(AccountHosts.Unavailable, repeated)
+                        }
+                        first
+                    }
+                    val headers = peer.await()
+                    if (signOut) {
+                        assertTrue(headers.isEmpty())
+                        assertEquals(AccountHosts.Unavailable, result)
+                    } else {
+                        assertEquals("GET /v1/hosts HTTP/1.1", headers.first())
+                        assertEquals(listOf("Authorization: Bearer kr1.fresh"), headers.filter { it.startsWith("Authorization:", true) })
+                        assertEquals("Desk", (result as AccountHosts.Listed).hosts.single().name)
+                        assertNull(service.mainTokenForSend("kr1.fresh"))
+                        assertEquals("access", service.mainRelayFallback())
+                    }
+                } finally {
+                    service.close()
+                }
+            }
         }
     }
 
