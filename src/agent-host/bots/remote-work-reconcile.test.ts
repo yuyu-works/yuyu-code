@@ -679,7 +679,6 @@ describe('remote missing work session reconciliation', () => {
       noteWorkerSeen: () => {},
       removeEndedRequestsForSession: async () => [],
       archiveSettledRequest: async () => {},
-      rememberIgnoredRemoteSession: () => {},
       remoteStopResolved: async () => {},
       stopFile: botStopsFile(dir, () => {}),
       syncRemoteEvents: () => {},

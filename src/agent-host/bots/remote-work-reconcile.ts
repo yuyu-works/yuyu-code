@@ -38,6 +38,36 @@ export const REMOTE_RECONCILE_WAIT_MS = 3_000
 const SESSION_NOT_FOUND_RE =
   /^(?:session not found|this session no longer exists|这个会话已经不存在了)[.。]?$/i
 
+/** Records a replaced remote session ID on the request so retries and restarts never re-adopt it. */
+export function rememberIgnoredRemoteSession(
+  request: BotRequest,
+  sessionId: string | null = request.sessionId,
+): void {
+  if (request.targetHostId === null || !sessionId) return
+  const next = appendIgnoredRemoteSessionId(request.ignoredRemoteSessionIds, sessionId)
+  if (next) request.ignoredRemoteSessionIds = next
+  else delete request.ignoredRemoteSessionIds
+}
+
+/** Whether `sessionId` was previously replaced on `request` and must never be re-adopted. */
+export function isIgnoredRemoteSession(request: BotRequest, sessionId: string): boolean {
+  const ids = normalizeIgnoredRemoteSessionIds(request.ignoredRemoteSessionIds)
+  return ids?.includes(sessionId.trim()) === true
+}
+
+export function shouldProbeRemoteAfterDispatchError(
+  answer: Extract<BotRemoteAnswer, { ok: false }>,
+): boolean {
+  // A rejected base or path can contain "timeout" without any uncertainty about creation.
+  return (
+    answer.code === 'offline' ||
+    answer.code === 'timeout' ||
+    (answer.code === 'failed' &&
+      answer.remoteCode === undefined &&
+      /timed?\s*out|timeout/i.test(answer.message))
+  )
+}
+
 export type WorkStateProbe =
   | { kind: 'found'; state: BotWorkSessionState }
   | { kind: 'missing' }
@@ -140,7 +170,6 @@ export interface RemoteWorkReconcilerHost {
   archiveSettledRequest(request: BotRequest): Promise<void>
   stopFile: ReturnType<typeof botStopsFile>
   syncRemoteEvents(): void
-  rememberIgnoredRemoteSession(request: BotRequest, sessionId?: string): void
   remoteStopResolved(request: BotRequest, stopped: boolean): Promise<void>
 }
 
@@ -706,7 +735,7 @@ export class RemoteWorkReconciler {
       request.sessionId = sessionId
       delete request.remoteDispatchPending
     } else if (request) {
-      this.host.rememberIgnoredRemoteSession(request, sessionId)
+      rememberIgnoredRemoteSession(request, sessionId)
     }
     await Promise.all([this.saveStops(), request && this.host.remoteStopResolved(request, false)])
   }
@@ -865,7 +894,7 @@ export class RemoteWorkReconciler {
       if (stop.ok && stop.data === 'changed') {
         const request = this.attached(record)
         if (request) {
-          this.host.rememberIgnoredRemoteSession(request)
+          rememberIgnoredRemoteSession(request)
           request.sessionId = null
         }
         return await settle(false)
@@ -877,7 +906,7 @@ export class RemoteWorkReconciler {
         if (classifyRemoteWorkProbe(answer, hostId).kind === 'missing' && current()) {
           const request = this.attached(record)
           if (retry === undefined && request) {
-            this.host.rememberIgnoredRemoteSession(request)
+            rememberIgnoredRemoteSession(request)
             request.sessionId = null
             delete request.pendingRemoteStop
             request.status = 'failed'

@@ -48,7 +48,6 @@ import {
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
-  appendIgnoredRemoteSessionId,
   canDeleteBotRequest,
   countsTowardBotDailyLimit,
   isBotRequestWaitingLimit,
@@ -108,7 +107,6 @@ import {
   normalizeBotRelocation,
   normalizeBotRoutingProfile,
   normalizeBotCollab,
-  normalizeIgnoredRemoteSessionIds,
   isDefaultBotCollab,
   isDefaultBotRoutingProfile,
   isBotPrivate,
@@ -570,8 +568,11 @@ import { BotAvatars } from './bot-avatars'
 import { BotGroups } from './bot-groups'
 import {
   REMOTE_RECONCILE_WAIT_MS,
+  isIgnoredRemoteSession,
+  rememberIgnoredRemoteSession,
   remoteMissingWorkError,
   RemoteWorkReconciler,
+  shouldProbeRemoteAfterDispatchError,
 } from './remote-work-reconcile'
 import { botStopsFile } from './remote-stop-store'
 import { BotMoves, type BotMovesHost } from './bot-moves'
@@ -1250,7 +1251,6 @@ export class BotManager {
       },
       stopFile: botStopsFile(deps.userDataPath, deps.log),
       syncRemoteEvents: () => this.syncRemoteEventsNeeded(),
-      rememberIgnoredRemoteSession: (req, id) => this.rememberIgnoredRemoteSession(req, id),
       remoteStopResolved: async (request, stopped) => {
         this.touchRequest(request)
         await this.persistRequests()
@@ -13922,27 +13922,10 @@ export class BotManager {
     return this.slots.available(bot, options?.excludeIds)
   }
 
-  /** Records a replaced remote session ID on the request so retries and restarts never re-adopt it. */
-  private rememberIgnoredRemoteSession(
-    request: BotRequest,
-    sessionId: string | null = request.sessionId,
-  ): void {
-    if (request.targetHostId === null || !sessionId) return
-    const next = appendIgnoredRemoteSessionId(request.ignoredRemoteSessionIds, sessionId)
-    if (next) request.ignoredRemoteSessionIds = next
-    else delete request.ignoredRemoteSessionIds
-  }
-
-  /** Whether `sessionId` was previously replaced on `request` and must never be re-adopted. */
-  private isIgnoredRemoteSession(request: BotRequest, sessionId: string): boolean {
-    const ids = normalizeIgnoredRemoteSessionIds(request.ignoredRemoteSessionIds)
-    return ids?.includes(sessionId.trim()) === true
-  }
-
   /** 重启或重新发起任务前，清空旧尝试残留的终态、归档与中断字段，避免脏状态污染新会话。 */
   private resetRequestForRestart(request: BotRequest): void {
     this.reworkRearmTokens.delete(request)
-    this.rememberIgnoredRemoteSession(request)
+    rememberIgnoredRemoteSession(request)
     this.lastWorkTurnEndedAt.delete(request.id)
     noteTurnEnd(request, null)
     delete request.remoteResumedAt
@@ -13984,19 +13967,6 @@ export class BotManager {
     delete request.workedMs
   }
 
-  private shouldProbeRemoteAfterDispatchError(
-    answer: Extract<BotRemoteAnswer, { ok: false }>,
-  ): boolean {
-    // A rejected base or path can contain "timeout" without any uncertainty about creation.
-    return (
-      answer.code === 'offline' ||
-      answer.code === 'timeout' ||
-      (answer.code === 'failed' &&
-        answer.remoteCode === undefined &&
-        /timed?\s*out|timeout/i.test(answer.message))
-    )
-  }
-
   /** Applies a reconciled remote session state, settling terminal status before applying `archivedAt`. */
   private async applyAdoptedSessionState(
     request: BotRequest,
@@ -14034,7 +14004,7 @@ export class BotManager {
     if (this.requests.get(request.id) !== request) return false
     if (request.status === 'cancelled' && request.endedAt !== null) {
       // A lookup started from a saved wait may be the first evidence of a prior dispatch.
-      if (!request.sessionId && !this.isIgnoredRemoteSession(request, match.sessionId)) {
+      if (!request.sessionId && !isIgnoredRemoteSession(request, match.sessionId)) {
         this.remoteReconciler.prepareStop(request, this.knownTurnEnd(request))
       }
       await this.remoteReconciler.stopCreated(request, match.sessionId)
@@ -14048,7 +14018,7 @@ export class BotManager {
       return false
     }
     if (request.sessionId !== null) return false
-    if (this.isIgnoredRemoteSession(request, match.sessionId)) return false
+    if (isIgnoredRemoteSession(request, match.sessionId)) return false
 
     const st = match.state ?? null
     const alreadyTerminal =
@@ -14377,7 +14347,7 @@ export class BotManager {
           await this.remoteReconciler.stopCreated(request, result?.sessionId ?? observed?.sessionId)
           return request
         }
-        if (remoteRes.ok || !this.shouldProbeRemoteAfterDispatchError(remoteRes)) {
+        if (remoteRes.ok || !shouldProbeRemoteAfterDispatchError(remoteRes)) {
           delete request.remoteDispatchPending
         }
         if (!remoteRes.ok) {
@@ -14394,7 +14364,7 @@ export class BotManager {
               }
             }
           }
-          if (!adopted && this.shouldProbeRemoteAfterDispatchError(remoteRes)) {
+          if (!adopted && shouldProbeRemoteAfterDispatchError(remoteRes)) {
             const probe = await this.remoteReconciler.findExistingRemoteSession(request)
             if (probe.kind === 'found') {
               adopted = await this.adoptRemoteSession(bot, request, probe.match, {
@@ -14554,7 +14524,7 @@ export class BotManager {
       const probe = await this.readWorkStateProbe(request)
       assertNotReplaced(request)
       if (probe.kind === 'missing') {
-        this.rememberIgnoredRemoteSession(request)
+        rememberIgnoredRemoteSession(request)
         request.sessionId = null
         return this.restartPending(bot, request, { keepWaiting: false })
       }
@@ -14666,7 +14636,7 @@ export class BotManager {
     const probe = await this.readWorkStateProbe(request)
     assertNotReplaced(request)
     if (probe.kind === 'missing' || !request.sessionId) {
-      this.rememberIgnoredRemoteSession(request)
+      rememberIgnoredRemoteSession(request)
       request.sessionId = null
       return this.restartPending(bot, request, { keepWaiting: false })
     }
@@ -18375,7 +18345,7 @@ export class BotManager {
         const { hostId, sessionId, grantCheck: id, botRequestId } = event
         if (this.requests.isAway(botRequestId)) await this.requests.recall([botRequestId])
         const req = this.requests.get(botRequestId)
-        if (req && !this.isIgnoredRemoteSession(req, sessionId)) {
+        if (req && !isIgnoredRemoteSession(req, sessionId)) {
           await this.workOrigins.answerGrantCheck(
             event,
             req,
@@ -18394,7 +18364,7 @@ export class BotManager {
           inFlight &&
           inFlight.targetHostId === event.hostId &&
           (!event.botId || inFlight.botId === event.botId) &&
-          !this.isIgnoredRemoteSession(inFlight, event.sessionId)
+          !isIgnoredRemoteSession(inFlight, event.sessionId)
         ) {
           this.observedRemoteDispatches.set(event.botRequestId, {
             sessionId: event.sessionId,
@@ -18429,7 +18399,7 @@ export class BotManager {
           candidate.archivedAt === null &&
           !candidate.supersededBy &&
           !this.activeRequestStarts.has(candidate.id) &&
-          !this.isIgnoredRemoteSession(candidate, event.sessionId)
+          !isIgnoredRemoteSession(candidate, event.sessionId)
         ) {
           const bot = this.bots.get(candidate.botId)
           if (bot) {
@@ -19058,7 +19028,7 @@ export class BotManager {
       setWorkErrorTemplate(request, error, 'bot_session_damaged')
     } else {
       delete request.cutAt
-      this.rememberIgnoredRemoteSession(request)
+      rememberIgnoredRemoteSession(request)
       request.sessionId = null
       setWorkErrorTemplate(request, remoteMissingWorkError(request), 'bot_session_gone')
     }
