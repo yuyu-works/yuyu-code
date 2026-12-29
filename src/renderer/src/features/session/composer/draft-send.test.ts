@@ -877,6 +877,20 @@ describe('interrupted remote draft migration', () => {
     expect(app.readDraft(scoped)).toBe(text)
   })
 
+  it('skips host session caches on restart once the draft copy list is empty', async () => {
+    cacheSession()
+    const app = await start()
+    expect((await app.finish()).finalized).toBe(true)
+    expect(stored.get('session-draft-copies:v1')).toBe('{}')
+
+    vi.resetModules()
+    const reopened = await import('@renderer/lib/session-storage-migration')
+    const read = vi.spyOn(localStorage, 'getItem')
+    expect(reopened.migrateSessionStorage(localStorage)).toBe(false)
+    expect(read).not.toHaveBeenCalledWith(expect.stringMatching(/^hosts\.sessions:/))
+    expect(reopened.hasUnresolvedDrafts(localStorage)).toBe(false)
+  })
+
   it.each(['edit', 'clear'])('respects a user %s of the copy before restart', async (action) => {
     cacheSession()
     const app = await start()

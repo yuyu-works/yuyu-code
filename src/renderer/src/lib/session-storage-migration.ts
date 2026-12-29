@@ -687,6 +687,10 @@ export function migrateSessionStorage(storage: Storage): boolean {
   let completed: boolean
   try {
     completed = storage.getItem(SESSION_STORAGE_MIGRATION_KEY) === '1'
+    if (completed && !priorPending && storage.getItem(DRAFT_COPIES_KEY) === '{}') {
+      draftCopies.set(storage, {})
+      return false
+    }
     viewRaw = storage.getItem(VIEW_KEY)
     hasHostCache =
       storage.getItem(HOSTS_INDEX_KEY) !== null || storage.getItem(LEGACY_HOSTS_KEY) !== null
