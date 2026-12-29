@@ -15,6 +15,8 @@ declare function structuredClone<T>(value: T): T
 declare function atob(data: string): string
 declare function btoa(data: string): string
 
+declare var performance: { now(): number }
+
 declare var console: {
   log(...data: unknown[]): void
   info(...data: unknown[]): void

@@ -662,6 +662,23 @@ describe('the pings that time the path a session is on', () => {
     return { times, pings, slow, heldUp, sent: () => sent, answeredIn }
   }
 
+  it('counts upload pings in order without timing them or moving to another path', () => {
+    const { times, pings, slow, sent, answeredIn } = pinging()
+    pings.untimed()
+    answeredIn(900)
+    pings.untimed()
+    vi.advanceTimersByTime(500)
+    pings.ping()
+    pings.untimed()
+    answeredIn(5)
+    answeredIn(35)
+    answeredIn(900)
+    expect(sent()).toBe(4)
+    expect(times.takeLast(here.key)).toBe(40)
+    expect(times.rtt(here.key)).toBe(40)
+    expect(slow).toEqual([])
+  })
+
   it('sends another at once after a slow one, and the faster of the two counts', () => {
     const { times, pings, slow, sent, answeredIn } = pinging()
     const score = times.score(here)

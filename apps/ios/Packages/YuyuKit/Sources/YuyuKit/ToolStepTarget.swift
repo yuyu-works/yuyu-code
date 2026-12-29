@@ -18,7 +18,7 @@ public enum ToolStepTarget {
   ///   - verb: The localized base verb for file operations (used to skip redundant titles like "Read File").
   /// - Returns: A trimmed single-line target, or an empty string when the verb alone suffices.
   public static func target(for tool: ToolEntry, verb: String = "") -> String {
-    let title = tool.titleTemplate?.text ?? tool.title
+    let title = tool.displayTitle
     switch tool.toolKind {
     case .read, .edit, .delete, .move:
       if let path = tool.locations.first?.path, !path.isEmpty {
@@ -47,7 +47,7 @@ public enum ToolStepTarget {
 
   /// Resolves a semantic single-line subject from `rawInput` or falls back to `title`.
   public static func semanticInputOrTitle(for tool: ToolEntry) -> String {
-    let title = tool.titleTemplate?.text ?? tool.title
+    let title = tool.displayTitle
     switch tool.toolKind {
     case .search:
       return resolveSemanticTarget(rawInput: tool.rawInput, title: title, keys: searchKeys)

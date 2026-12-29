@@ -5,7 +5,7 @@
 
 import { commandContext } from './CommandContext';
 import type { DiffFile, McpToolRef, PermissionRequest, ThreadEntry, ToolInputDigest, ToolKind } from './DomainModels';
-import { approvalDisplayTool, yuyuApprovalLabel } from '../yuyu/YuyuBrand';
+import { approvalDisplayTool, builtinYuyuToolTitle, hasRegisteredYuyuApprovalLabel, yuyuApprovalLabel } from '../yuyu/YuyuBrand';
 import type { ApprovalToolLabel } from './SessionMenuModel';
 
 export type PermissionTargetKind = 'command' | 'path' | 'url' | 'tool';
@@ -14,8 +14,10 @@ export interface PermissionTarget {
   kind: PermissionTargetKind;
   /** The whole command, the files a line each, the address, or the tool's name. Empty when `missing`. */
   text: string;
-  /** A translation or the original spelling of a legacy title. Only original text counts toward approval limits. */
+  /** Display label for a built-in tool or verbatim legacy title; used for drawing only. */
   toolLabel?: ApprovalToolLabel | string;
+  /** Original title kept solely for one-line width checks on legacy kettu titles; never drawn. */
+  legacyTitle?: string;
   /** The rest of what the computer sent with the call, such as a tool's input. */
   detail: string;
   /** An input identical to the original title is still needed beside a translated name. */
@@ -430,9 +432,19 @@ export function permissionTarget(permission: PermissionRequest, folder?: string)
   const mcp = ref ?? mcpToolOfTitle(permission.title);
   if (mcp !== undefined) {
     const target = targetOf(permission, 'tool', `${mcp.server}: ${mcp.tool}`, raw);
-    // The legacy parser also accepts paths and flat names. Keep that spelling visible.
-    if (ref === undefined && mcp.server === 'kettu' && target.toolLabel === undefined) {
-      target.toolLabel = permission.title;
+    if (ref === undefined && mcp.server === 'kettu' && !hasRegisteredYuyuApprovalLabel(permission)) {
+      target.legacyTitle = permission.title;
+    }
+    if (mcp.server === 'kettu' && target.toolLabel === undefined) {
+      if (ref !== undefined) {
+        target.toolLabel = {
+          en: builtinYuyuToolTitle(ref.tool, false),
+          zh: builtinYuyuToolTitle(ref.tool, true),
+        };
+      } else {
+        // The legacy parser also accepts paths and flat names. Keep that spelling visible.
+        target.toolLabel = permission.title;
+      }
     }
     target.inputMissing = raw.trim().length === 0 && permission.rawInputDigest !== undefined;
     return target;
@@ -724,6 +736,12 @@ function plainOnLine(text: string): boolean {
  * Whether a place with one line may allow the request: `permissionTargetLine` shows all of it, it is short,
  * and it is one step or one file. The computer has the same rule for the notifications it sends.
  */
+function legacyTargetLine(target: PermissionTarget, legacyTitle: string): string {
+  const line = previewLine(legacyTitle, false, false);
+  if (target.detail.trim().length === 0) return line;
+  return `${line} · ${detailLine(target.detail)}`;
+}
+
 export function permissionFitsLine(permission: PermissionRequest, folder: string = ''): boolean {
   if (permission.commandInput !== undefined || !permissionArrivedWhole(permission)) return false;
   const target = permissionTarget(permission, folder);
@@ -733,11 +751,15 @@ export function permissionFitsLine(permission: PermissionRequest, folder: string
   if (target.kind !== 'tool' && target.detail.length > 0) return false;
   if (!plainOnLine(text) || !plainOnLine(detailSource(target.detail))) return false;
   if (widthUnits(permissionTargetLine(target, true, 'raw')) > TARGET_LINE_UNITS) return false;
-  if (typeof target.toolLabel !== 'string') return true;
-  // Legacy titles can expand into escape marks. Check the whole spelling before the preview cuts it,
-  // then the actual line including its input and any line-count prefix (longer in English).
-  return widthUnits(visibleText(target.toolLabel)) <= TARGET_LINE_UNITS &&
-    widthUnits(permissionTargetLine(target, false)) <= TARGET_LINE_UNITS;
+  if (target.legacyTitle !== undefined) {
+    // Legacy titles can expand into escape marks. Check the whole spelling before the preview cuts it,
+    // then the actual line including its input and any line-count prefix (longer in English).
+    if (widthUnits(visibleText(target.legacyTitle)) > TARGET_LINE_UNITS) return false;
+    if (widthUnits(legacyTargetLine(target, target.legacyTitle)) > TARGET_LINE_UNITS) return false;
+  }
+  if (widthUnits(permissionTargetLine(target, true)) > TARGET_LINE_UNITS) return false;
+  if (widthUnits(permissionTargetLine(target, false)) > TARGET_LINE_UNITS) return false;
+  return true;
 }
 
 /** Where a request stands beside its buttons: on a line, in a box that may be cut, or in an opened box. */
@@ -847,10 +869,9 @@ export function permissionDiffHasHidden(
   return lineCount > maxPreviewLines || (first.added + first.removed) > maxPreviewLines;
 }
 
-// Snapshots rebuild permission objects. Only the request itself needs to match across progress updates.
-export function permissionToVerify(permission: PermissionRequest | undefined, optionId: string): string | undefined {
-  if (permission === undefined || permission.resolvedOptionId !== undefined ||
-    !permission.options.some((item): boolean => item.optionId === optionId)) return undefined;
+/** Canonical fingerprint of a permission request's raw content, independent of display language. */
+export function permissionFingerprint(permission: PermissionRequest | undefined): string {
+  if (permission === undefined) return '';
   return JSON.stringify([
     permission.sessionId, permission.requestId, permission.actionKind, permission.toolKind, permission.title,
     permission.titleMessage, permission.summary, permission.command, permission.filePath, permission.locationPaths,
@@ -860,6 +881,13 @@ export function permissionToVerify(permission: PermissionRequest | undefined, op
     permission.plan, permission.planVersion, permission.elicitation, permission.askedElicitation,
     permission.options.map((item): string[] => [item.optionId, item.kind ?? '']),
   ]);
+}
+
+// Snapshots rebuild permission objects. Only the request itself needs to match across progress updates.
+export function permissionToVerify(permission: PermissionRequest | undefined, optionId: string): string | undefined {
+  if (permission === undefined || permission.resolvedOptionId !== undefined ||
+    !permission.options.some((item): boolean => item.optionId === optionId)) return undefined;
+  return permissionFingerprint(permission);
 }
 
 /** Names what was opened, so that another request, or other content of the same one, starts closed again. */

@@ -6,6 +6,7 @@ import {
   analyzeBotChange,
   approvalCardCopy,
   BOT_TOOLS_FOLD_LIMIT,
+  botChangeGrantLineKey,
   botGrantDisplayLabel,
   botToolKindLabel,
   formatEffortChoiceLabel,
@@ -1054,7 +1055,7 @@ export struct BotChangeCard {
                 }
                 .width('100%')
                 .alignItems(VerticalAlign.Top);
-              }, (gl: BotChangeGrantLine): string => `${gl.key}:${gl.label}`);
+              }, (gl: BotChangeGrantLine): string => botChangeGrantLineKey(gl, this.lang));
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)

@@ -785,7 +785,7 @@ export class PathPings {
       this.held = this.sentAt < this.heldUntil
       this.look(this.sentAt)
     }
-    this.write()
+    this.untimed()
   }
 
   /**
@@ -795,10 +795,11 @@ export class PathPings {
   beat(): void {
     const { looked } = this
     if (this.sentAt === null && looked && Date.now() - looked.at >= RATE_MS) this.ping()
-    else this.write()
+    else this.untimed()
   }
 
-  private write(): void {
+  /** Write a probe for the upload pace without sampling its own queue as path delay. */
+  untimed(): void {
     this.unanswered++
     this.send()
   }
