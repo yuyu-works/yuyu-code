@@ -20,14 +20,6 @@
 .ui-buttonc.k-routine-stop[data-variant='secondary']:hover:not(:disabled) .ui-buttonc__icon {
   color: var(--danger);
 }
-.k-rs__dot {
-  flex: none;
-  width: calc(var(--status-dot-size) + 1px);
-  height: calc(var(--status-dot-size) + 1px);
-  border-radius: var(--status-dot-radius);
-  background: var(--attention-dot);
-  box-shadow: 0 0 0 var(--status-dot-halo) color-mix(in srgb, var(--attention-dot) 18%, transparent);
-}
 
 /* Loading: the shapes of what is read, quiet. */
 .k-bone {

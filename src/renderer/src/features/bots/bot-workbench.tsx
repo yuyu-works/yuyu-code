@@ -1317,9 +1317,7 @@ function BotTopBarBrowserButton({
           />
         }
       >
-        {state.needsUser ? (
-          <span className="kbp-fdot" aria-hidden />
-        ) : state.agentActive ? (
+        {state.agentActive && !state.needsUser ? (
           <TurnDots phase="working" className="text-(--thread-fox)" />
         ) : (
           <Glyph icon={Globe02Icon} size={14} />
@@ -1347,7 +1345,6 @@ function BotTopBarStatusButton({ bot }: { bot: BotView }) {
         data-tone="fox"
         onClick={() => openBotColumn(bot.id, 'tasks')}
       >
-        <span className="kbp-fdot" aria-hidden />
         <span>{t('profile.barWaiting', { count: counts.totalWaiting })}</span>
       </Button>
     )
