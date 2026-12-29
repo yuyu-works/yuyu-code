@@ -1889,6 +1889,7 @@ function brandCountForms(text) {
     ['%lld routines', '%lld {routine|routines}'],
     ['Ends in %lld days', 'Ends in %lld {day|days}'],
     ['Plan: %lld days left', '%lld {day|days} left'],
+    ['Stop %lld items?', 'Stop %lld {item|items}?'],
   ]) {
     if (branded.includes(`    "${key}" to "`)) continue
     const end = branded.lastIndexOf('\n)')
