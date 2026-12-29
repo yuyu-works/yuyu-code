@@ -416,6 +416,7 @@ class LargeTextAndNarrowLayoutTest {
     private fun withDock(
         requests: List<ThreadRequest>,
         fontScale: Float = 2f,
+        errorText: String? = null,
         onAnswer: (String, Map<String, Any?>) -> Unit = { _, _ -> error("Unexpected answer") },
         verify: Scene.(setKeyboardHeight: (Int) -> Unit) -> Unit,
     ) {
@@ -435,6 +436,7 @@ class LargeTextAndNarrowLayoutTest {
                         replyInstead = false,
                         onToggleReplyInstead = {},
                         onAnswer = { _, decision, payload -> onAnswer(decision, payload) },
+                        failure = { errorText },
                         keyboardInsets = WindowInsets(bottom = keyboard.intValue),
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
@@ -513,6 +515,22 @@ class LargeTextAndNarrowLayoutTest {
             settle { hasText(hint) }
             assertButtonOnScreen(hint)
             assertEquals(0f, requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
+        }
+    }
+
+    @Test
+    fun longHostFailuresLeaveRoomToRetry() {
+        val answers = mutableListOf<String>()
+        val message = "Computer offline. ".repeat(120)
+        withDock(
+            samplePermissionRequests().take(1), fontScale = 1.5f, errorText = message,
+            onAnswer = { action, _ -> answers += action },
+        ) {
+            assertTrue(hasText(message))
+            assertButtonOnScreen(YuyuStrings.t("Allow once"))
+            assertTrue(assertButtonOnScreen(YuyuStrings.t("Deny")).config[SemanticsActions.OnClick].action!!.invoke())
+            settle()
+            assertEquals(listOf("reject_once"), answers)
         }
     }
 
