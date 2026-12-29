@@ -310,8 +310,10 @@ public enum YuyuBrand {
   /// An access code of the user's own for a shared page. Off until the sharing service takes one:
   /// it only makes random codes now, so a chosen one would be dropped without a word.
   public static let CUSTOM_SHARE_CODES = false
-  /// Account dates in plan quota, agent settings and host notifications.
+  /// Account dates in plan quota and agent settings.
   public static let SUBSCRIPTION_DATES = true
+  /// Expiry alerts and their notification preference follow the host's rollout.
+  public static let SUBSCRIPTION_NOTICES = false
   public static let CLOUD_SYNC = false
   /// Company servers, certificate verification, and team entry points (default off).
   public static let TEAM_INSTANCES = false

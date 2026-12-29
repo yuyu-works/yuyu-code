@@ -26,6 +26,7 @@ import { openRelaySocket, readRelayInfo } from './relay-net'
 export interface RdCatalog {
   rdGrant(regionId?: string, rejected?: string): Promise<RdRelayGrant | null>
   rdCurrent(regionId: string): RdRelayGrant | null
+  rdAvailable?(): RdRelayGrant | null
 }
 
 export class RdRelayFailure extends Error {
@@ -40,6 +41,14 @@ export class RdRelayFailure extends Error {
   /** Whether a line broke, which another try may mend, rather than somebody refusing. */
   get lineBroke(): boolean {
     return this.reason === 'failed' && this.code !== TOO_MANY
+  }
+}
+
+// An absent session or grant can arrive while the other routes are still trying.
+// A refusal, including a declined consent prompt, never carries this hint.
+export class RdRelayPending extends RdRelayFailure {
+  constructor(readonly whenRenewed?: (ready: () => void, signal: AbortSignal) => void) {
+    super('unavailable')
   }
 }
 
@@ -143,6 +152,33 @@ export class RdRelay {
     for (const check of [...this.watchers]) check()
   }
 
+  get lastNode(): string | undefined {
+    return this.picked?.id
+  }
+
+  /** Listen only for usable credentials, without requesting a refresh on every catalog event. */
+  pending(previous: RdRelayGrant | null, last?: string): RdRelayPending {
+    const current = (): RdRelayGrant | null => {
+      if (previous) return this.catalog.rdCurrent(previous.id)
+      if (this.catalog.rdAvailable) return this.catalog.rdAvailable()
+      return last ? this.catalog.rdCurrent(last) : null
+    }
+    const token = previous?.token ?? current()?.token
+    return new RdRelayPending((ready, signal) => {
+      if (signal.aborted) return
+      const check = (): void => {
+        const next = current()
+        if (!next || next.token === token) return
+        if (previous ? !matches(previous, next) : !valid(next)) return
+        this.watchers.delete(check)
+        ready()
+      }
+      this.watchers.add(check)
+      signal.addEventListener('abort', () => this.watchers.delete(check), { once: true })
+      check()
+    })
+  }
+
   watch(grant: RdRelayGrant, cancel: () => void, signal: AbortSignal): void {
     const check = (): void => {
       if (!matches(grant, this.catalog.rdCurrent(grant.id))) cancel()
@@ -168,6 +204,29 @@ export class RdRelay {
     return grant
   }
 
+  /** The viewer can get its renewed grant just before the host does. Keep the same request
+   * briefly, without dialing or asking for another refresh while the grant is missing. */
+  private waitForGrant(binding: RdRelayBinding, signal: AbortSignal): Promise<RdRelayGrant | null> {
+    if (signal.aborted) return Promise.resolve(null)
+    return new Promise((resolve) => {
+      const done = (grant: RdRelayGrant | null): void => {
+        clearTimeout(timer)
+        this.watchers.delete(check)
+        signal.removeEventListener('abort', cancel)
+        resolve(grant)
+      }
+      const cancel = (): void => done(null)
+      const check = (): void => {
+        const grant = this.catalog.rdCurrent(binding.regionId)
+        if (grant && grant.generation === binding.generation && valid(grant)) done(grant)
+      }
+      const timer = setTimeout(cancel, 500)
+      signal.addEventListener('abort', cancel, { once: true })
+      this.watchers.add(check)
+      check()
+    })
+  }
+
   async prepare(
     host: HostRegistration,
     binding: RdRelayBinding,
@@ -179,12 +238,14 @@ export class RdRelay {
       // The list as last read is enough to set out with. Main is asked meanwhile.
       const held = this.catalog.rdCurrent(binding.regionId)
       const known = asked(held) && valid(held)
-      const grant = known ? held : await this.catalog.rdGrant(binding.regionId)
+      const listed = known ? null : await this.catalog.rdGrant(binding.regionId)
+      let grant = known ? held : listed
+      if (!held && !grant) grant = await this.waitForGrant(binding, signal)
       if (!asked(grant) || !matches(grant, this.catalog.rdCurrent(grant.id)) || signal.aborted)
         return 'unavailable'
       let registration = this.registrations.get(grant.id)
       if (registration && !matches(registration.grant, grant)) return 'unavailable'
-      const cleared = this.clear(grant, known)
+      const cleared = this.clear(grant, !listed)
       if (!registration) {
         const abort = new AbortController()
         const ready = this.open({

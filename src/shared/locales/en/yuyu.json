@@ -1540,7 +1540,7 @@
       "waitsLead": "Project {{project}}: {{lead}}",
       "waitsLeads": "Project {{project}}: {{leads}}, each of them",
       "waitsNobody": "Project {{project}}: it has no lead, so your company’s IT decides what happens to it",
-      "waitsSince": "If the owner or a lead changed after the backup, it has to be the new one.",
+      "waitsSince": "Only people visible to this computer are listed here, but the server decides who must compare records. If the owner or a lead changed after the backup, it has to be the new one.",
       "waitTitle": "The server went back to a backup and doesn’t know you yet",
       "waitBody": "Your keys and what’s saved are still on this computer, so there’s no need to join again. The team comes back on its own once a colleague who joined earlier has compared the records on their computer.",
       "nothingMissing": "Compared. The server has every record.",

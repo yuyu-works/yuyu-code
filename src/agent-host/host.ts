@@ -5290,6 +5290,7 @@ export class AgentHost {
         pendingTargetAsks: (botId) => this.sessions.pendingBotTargetAsks(botId),
         botWorkChange: (sessionId) => this.sessions.botWorkChange(sessionId),
         worktreeState: (sessionId) => this.sessions.worktreeState(sessionId),
+        worktreeRepositories: (sessionId) => this.sessions.worktreeRepositories(sessionId),
         botWorktreeOf: (botId, sessionId) => this.sessions.botWorktreeOf(botId, sessionId),
         workOrigin: (sessionId) => this.sessions.workOrigin(sessionId),
         turnWorkOrigin: (sessionId) => this.sessions.turnWorkOrigin(sessionId),
