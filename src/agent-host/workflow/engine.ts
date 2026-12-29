@@ -8117,7 +8117,7 @@ export class TaskEngine implements TaskSessionHooks {
       const task = this.task(taskId)
       if (task.status === 'running') throw new HostError('conflict', t('tasks.stillRunning'))
       if (task.pendingRemoteStops?.length && !(await this.remoteStops.detach(task))) {
-        throw new HostError('conflict', tYuyu('teamInstances.common.notSaved'))
+        throw new HostError('conflict', tYuyu('remoteStopSaveFailed'))
       }
       this.tasks.delete(taskId)
       const localSessions = new Set<string>()

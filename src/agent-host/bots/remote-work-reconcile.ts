@@ -561,7 +561,7 @@ export class RemoteWorkReconciler {
   /** Losing both copies on a failed local write would leave remote work running after restart. */
   async ensureSaved(): Promise<void> {
     if (this.hasStops && !(await this.saveStops())) {
-      throw new HostError('conflict', tYuyu('teamInstances.common.notSaved'))
+      throw new HostError('conflict', tYuyu('remoteStopSaveFailed'))
     }
   }
 
