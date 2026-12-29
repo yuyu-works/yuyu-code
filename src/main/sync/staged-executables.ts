@@ -1,8 +1,9 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { ConfigSyncDomain, PendingExecutableApproval } from '@shared/config-sync'
 import { specInputs } from '@shared/marketplace'
+import { SyncGaps } from './availability'
 import { approvalIdFor } from './gate'
-import type { LocalSyncAdapter, PersistedSyncState } from './manager'
+import type { LocalSyncAdapter, PersistedSyncState, SyncApplyBatch } from './manager'
 import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
 import type { ExportedSyncItems, LocalOriginals, PortableMcpItem } from './provider'
 import { itemKey } from './rollback-keys'
@@ -14,6 +15,12 @@ export interface StagedExecutableEntry {
   value: unknown
   record: CollectionItemRecord
   /** Null for a new server, absent on older versions. */
+  localMcp?: PortableMcpItem | null
+}
+
+export interface PendingChoice {
+  id: string
+  strategy: 'remote' | 'both'
   localMcp?: PortableMcpItem | null
 }
 
@@ -99,7 +106,7 @@ export function canDeleteInputs(
 /** Keep independent edits made since staging. The command and its environment
  * are one field: never assemble a command that neither side approved. */
 export function approvalValue(
-  { domain, localMcp, value }: StagedExecutableEntry,
+  { domain, localMcp, value }: Pick<StagedExecutableEntry, 'domain' | 'localMcp' | 'value'>,
   current: PortableMcpItem | undefined,
 ): unknown {
   if (domain !== 'mcp' || isDeepStrictEqual(localMcp, current ?? null)) return value
@@ -119,6 +126,34 @@ export function approvalValue(
     else delete merged[key]
   }
   return merged
+}
+
+/** A pull which now conflicts goes back to the user before the gate records a decision. */
+export function prepareApprovals(
+  state: PersistedSyncState,
+  ids: string[],
+  local: ExportedSyncItems,
+  conflict: (entry: PersistedSyncState['items'][string], current: unknown) => void,
+) {
+  const gaps = new SyncGaps(local)
+  const batch: SyncApplyBatch = { settings: {}, upserts: [], deletes: [] }
+  const applied: StagedExecutableEntry[] = []
+  for (const id of ids) {
+    const staged = state.stagedExecutables[id]
+    if (!staged) continue
+    const { domain, itemId, record } = staged
+    if (domain === 'mcp' && gaps.has(domain, itemId)) continue
+    const current = local.mcp[itemId]
+    const value = approvalValue(staged, current)
+    if (value === null) {
+      const prev = state.items[itemKey(domain, itemId)]!
+      conflict({ ...prev, gated: false, record }, current)
+      continue
+    }
+    applied.push({ ...staged, value })
+    batch.upserts.push({ domain, itemId, value: structuredClone(value), approved: true })
+  }
+  return { applied, batch }
 }
 
 /** Retry the merged value if the write fails, keeping the cloud version as the base. */

@@ -190,6 +190,34 @@ describe('approval of executable conflict choices', () => {
     expect((await syncA.syncNow()).conflicts).toEqual([])
   })
 
+  it('keeps a switch turned off after choosing the remote command', async () => {
+    const { a, b, syncA, syncB, conflict } = await clash('mcp')
+    const state = await syncA.resolveConflict({ id: conflict.id, strategy: 'remote' })
+    const current = a.settings.get().marketplace.mcp[0]!
+    a.settings.update({ marketplace: { mcpEdit: { put: [{ ...current, on: false }] } } })
+    await syncA.resolveGateItems({ approveIds: [state.pendingApprovals[0]!.id], rejectIds: [] })
+    const expected = [{ on: false, spec: { command: 'theirs' } }]
+    expect(a.settings.get().marketplace.mcp).toMatchObject(expected)
+    expect((await syncA.syncNow()).conflicts).toEqual([])
+    expect((await syncB.sync()).conflicts).toEqual([])
+    expect(b.settings.get().marketplace.mcp).toMatchObject(expected)
+  })
+
+  it('asks again if the command changed here after choosing the remote one', async () => {
+    const { a, syncA, conflict } = await clash('mcp')
+    const choice = { id: conflict.id, strategy: 'remote' as const }
+    const { pendingApprovals } = await syncA.resolveConflict(choice)
+    setCommand(a, 'newer')
+    const state = await syncA.resolveGateItems({
+      approveIds: [pendingApprovals[0]!.id],
+      rejectIds: [],
+    })
+    expect(a.settings.get().marketplace.mcp).toMatchObject([{ spec: { command: 'newer' } }])
+    expect(state.conflicts).toHaveLength(1)
+    expect(state.pendingApprovals).toEqual([])
+    expect((await syncA.resolveConflict(choice)).pendingApprovals).toHaveLength(1)
+  })
+
   it('refuses to keep a second stdio server and leaves the conflict open', async () => {
     const { a, syncA, conflict } = await clash('mcp')
     expect(conflict.canKeepBoth).toBe(false)
