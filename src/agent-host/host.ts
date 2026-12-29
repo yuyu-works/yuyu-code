@@ -3487,7 +3487,7 @@ export class AgentHost {
       },
       sessions: {
         info: (sessionId) => this.sessions.sessionInfo(sessionId),
-        looksOnly: (sessionId) => this.sessions.sides.ofId(sessionId)?.access === 'read',
+        looksOnly: (sessionId) => this.sessions.sides.looksOnly(sessionId),
         list: (projectPath) => this.sessions.toolSessions(projectPath),
         listAll: () => this.sessions.allToolSessions(),
         lastReply: (sessionId) => this.sessions.lastReply(sessionId),

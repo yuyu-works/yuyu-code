@@ -25,7 +25,7 @@ const MODE = {
   category: 'mode' as const,
   type: 'select' as const,
   value: 'bypassPermissions',
-  options: ['default', 'read-only', 'bypassPermissions'].map((value) => ({ value, name: value })),
+  choices: ['default', 'read-only', 'bypassPermissions'].map((value) => ({ value, name: value })),
 }
 
 describe('side chats', () => {
@@ -49,7 +49,7 @@ describe('side chats', () => {
     await rm(tmpDir, { recursive: true, force: true })
   })
 
-  function harness(agentId: AgentId = 'claude-code', forks = true) {
+  function harness(agentId: AgentId = 'claude-code', forks = true, mode = MODE) {
     const sent: Sent[] = []
     const targets = new Map<string, SessionTarget>()
     const summaries: SessionSummary[] = []
@@ -57,19 +57,19 @@ describe('side chats', () => {
     type Fork = (from: string, cwd: string, options?: SessionOptions, point?: unknown) => unknown
     const forkSession = vi.fn<Fork>(async () => ({
       sessionId: `fork-${++forked}`,
-      config: [structuredClone(MODE)],
+      config: [structuredClone(mode)],
     }))
     const connection = {
       isClosed: false,
       closed: new Promise<void>(() => {}),
       register: (id: string, target: SessionTarget) => targets.set(id, target),
       unregister: () => {},
-      newSession: async () => ({ sessionId: 'acp-main', config: [structuredClone(MODE)] }),
-      loadSession: async () => ({ config: [structuredClone(MODE)] }),
-      resumeSession: async () => ({ config: [structuredClone(MODE)] }),
-      setConfigOption: async (_id: string, _option: string, value: string) => ({
-        config: [{ ...structuredClone(MODE), value }],
-      }),
+      newSession: async () => ({ sessionId: 'acp-main', config: [structuredClone(mode)] }),
+      loadSession: async () => ({ config: [structuredClone(mode)] }),
+      resumeSession: async () => ({ config: [structuredClone(mode)] }),
+      setConfigOption: async (_id: string, _option: string, value: string) => [
+        { ...structuredClone(mode), value },
+      ],
       forkSession,
       sideQuestion: async () => ({ text: 'It parses the input.', synthetic: false }),
       prompt: (acpSessionId: string, blocks: PromptBlock[]) =>
@@ -328,6 +328,97 @@ describe('side chats', () => {
     const next = await h.ask(side.id, 'Change it')
     expect(next.text).toContain('The user changed what this side chat may do')
   })
+
+  async function followingChat(agent: AgentId, initial: string, choices: string[]) {
+    const mode = {
+      ...MODE,
+      value: initial,
+      choices: choices.map((value) => ({ value, name: value })),
+    }
+    const h = harness(agent, true, mode)
+    const main = await h.running()
+    const side = await h.sessions.sides.open(main.id)
+    await h.sessions.sides.setAccess(side.id, 'follow')
+    ;(await h.ask(side.id, 'First')).end()
+    await h.idle(side.id)
+    main.turn.end()
+    await h.idle(main.id)
+    const target = h.targets.get('fork-1')!
+    const current = () => target.context().thread.session.config.find((o) => o.id === 'mode')?.value
+    expect(current()).toBe(initial)
+    const setMain = (agentId: AgentId, value: string) => {
+      h.sessions.toolRecord(main.id)!.agentId = agentId
+      const config = [{ ...mode, value, choices: [{ value, name: value }] }]
+      h.targets.get('acp-main')!.apply({
+        patches: [{ op: 'session.update', changes: { agentId, config } }],
+        effects: [],
+      })
+    }
+    const follow = async (agentId: AgentId, value: string) => {
+      setMain(agentId, value)
+      ;(await h.ask(side.id, 'Continue')).end()
+      await h.idle(side.id)
+    }
+    return { h, side, target, current, setMain, follow }
+  }
+
+  it('holds a following Claude chat to read-only after a Codex handoff', async () => {
+    const { h, side, target, current, follow } = await followingChat('claude-code', 'acceptEdits', [
+      'default',
+      'acceptEdits',
+    ])
+    await follow('codex', 'read-only')
+    const { signal } = new AbortController()
+    expect(h.sessions.summary(side.id).side?.access).toBe('follow')
+    expect(current()).toBe('default')
+    expect(h.sessions.sides.looksOnly(side.id)).toBe(true)
+    expect(h.sent.at(-1)?.text).toContain('This side chat may only look')
+    expect(target.hasToolPlugins!()).toBe(true)
+    expect(await target.beforeTool!(request({ toolName: 'Write' }), signal)).toHaveProperty('stop')
+    expect(await target.beforeTool!(request({ toolName: 'Read' }), signal)).toBeNull()
+  })
+
+  it('follows the closest supported level and restores full access when selected', async () => {
+    const { target, current, follow } = await followingChat('claude-code', 'acceptEdits', [
+      'default',
+      'acceptEdits',
+      'bypassPermissions',
+    ])
+    await follow('claude-code', 'default')
+    expect(current()).toBe('default')
+    await follow('codex', 'agent')
+    expect(current()).toBe('acceptEdits')
+    await follow('codex', 'read-only')
+    expect(target.hasToolPlugins!()).toBe(true)
+    await follow('codex', 'agent-full-access')
+    expect(current()).toBe('bypassPermissions')
+    expect(target.hasToolPlugins!()).toBe(false)
+  })
+
+  it('keeps native OpenCode behavior when following Full access', async () => {
+    const { current, follow } = await followingChat('opencode', 'build', ['build', 'plan'])
+    await follow('codex', 'agent-full-access')
+    expect(current()).toBe('build')
+  })
+
+  it.each(['Continue', '/review'])(
+    'stops an OpenCode chat that cannot follow read-only before sending %s',
+    async (text) => {
+      const { h, side, setMain, target, current } = await followingChat('opencode', 'build', [
+        'build',
+        'plan',
+      ])
+      setMain('codex', 'read-only')
+      const before = h.sent.length
+      await h.sessions.prompt(side.id, [{ type: 'text', text }], 'p1')
+      await vi.waitFor(() => {
+        expect(h.sent.length > before || target.context().thread.session.error).toBeTruthy()
+      })
+      expect(h.sent).toHaveLength(before)
+      expect(current()).toBe('build')
+      expect(target.context().thread.session.error?.message).toBeTruthy()
+    },
+  )
 
   it('keeps Codex in its read-only mode and refuses what it asks for', async () => {
     const h = harness('codex')

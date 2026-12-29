@@ -5,7 +5,13 @@
 
 import { randomUUID } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
-import { harnessOf, isExternalAgent } from '@shared/agents'
+import { harnessOf, isExternalAgent, isFullAccessMode } from '@shared/agents'
+import {
+  effectiveModeOf,
+  isRankedHarness,
+  isReadOnlyModeValue,
+  resolveInheritedParentMode,
+} from '@shared/permission-modes'
 import {
   SIDE_PASSAGES,
   lookingMode,
@@ -42,6 +48,8 @@ import { t } from '../i18n'
 import { askSmallModelWithModel } from '../outline-titles'
 import type { SessionRecord } from '../storage'
 import type { MapperOutput } from '../session-updates'
+import { safeUnrankedModeFrom } from '../started-mode'
+import { savedConfigMode } from './config-values'
 import type { SessionManagerDeps } from './deps'
 import { forkSlice } from './fork'
 import type { Live } from './live'
@@ -340,7 +348,7 @@ export class SideSessions {
 
   /** The options with the permission mode a side chat's access gives. */
   private withMode(live: Live, config: ConfigOption[]): ConfigOption[] {
-    const mode = this.modeFor(live)
+    const mode = this.modeFor(live, config)
     if (mode === null) return config
     return config.map((option) =>
       option.category === 'mode' && isConfigValue(option, mode)
@@ -349,27 +357,87 @@ export class SideSessions {
     )
   }
 
-  /** The mode it runs in: the one that only looks where Kettu stops no tool, else its session's. */
-  private modeFor(live: Live): string | null {
+  /** Keep the user's follow choice when its session temporarily limits the chat to reading. */
+  private accessOf(side: SideRecord): SideAccess {
+    if (side.access === 'read') return 'read'
+    const main = this.host.live.get(side.of)
+    const record = main?.record ?? this.host.records.get(side.of)
+    if (!record) return 'read'
+    const mode = savedConfigMode(record, main?.thread.session.config ?? [], this.host.deps.options)
+    return record.permissionPolicy?.readOnly || isReadOnlyModeValue(mode) ? 'read' : 'follow'
+  }
+
+  private fullAccess(main: Live): boolean {
+    const mode = effectiveModeOf(main.record.agentId, main.thread.session.config)
+    return !!mode && !mode.planning && isFullAccessMode(mode.value)
+  }
+
+  /** A started side chat keeps its agent even if the main conversation changes agents. */
+  private modeFor(live: Live, config = live.thread.session.config): string | null {
     const { side, agentId } = live.record
     if (!side) return null
-    const looking = side.access === 'read' ? lookingMode(agentId) : null
-    if (looking !== null) return looking
+    if (this.accessOf(side) === 'read' && !stopsTools(agentId)) return lookingMode(agentId)
     const main = this.host.live.get(side.of)
-    const own = main?.thread.session.config.find((option) => option.category === 'mode')?.value
-    return typeof own === 'string' ? own : null
+    if (!main) return null
+    const inherited = resolveInheritedParentMode({
+      parentAgentId: main.record.agentId,
+      parentConfig: main.thread.session.config,
+      targetAgentId: agentId,
+      targetConfig: config,
+      allowFullAccess: this.host.deps.agents.offersFullAccess?.(agentId) ?? true,
+    })
+    if (inherited) return inherited.value
+    if (isRankedHarness(harnessOf(agentId)) || this.fullAccess(main)) return null
+    const option = config.find((item) => item.category === 'mode')
+    return safeUnrankedModeFrom(option?.choices?.map((choice) => choice.value) ?? [])
+  }
+
+  /** Check the mode the agent actually took, including after a wait or before steering. */
+  atLevel(live: Live): boolean {
+    const { side, agentId } = live.record
+    if (!side) return true
+    const read = this.accessOf(side) === 'read'
+    if (read) {
+      if (!this.canLookOnly(agentId)) return false
+      // Pi installs the tool hook through the same extension that provides its access modes.
+      if (harnessOf(agentId) === 'pi' && !live.connection?.offersFullAccess?.()) return false
+    }
+    const option = live.thread.session.config.find((item) => item.category === 'mode')
+    const mode = this.modeFor(live)
+    if (option && mode !== null) return option.value === mode && !option.pending
+    if (read) return stopsTools(agentId)
+    // Some native agents have no mode selector on either side.
+    const main = this.host.live.get(side.of)
+    if (!main) return false
+    if (this.fullAccess(main)) return true
+    return (
+      !option &&
+      harnessOf(main.record.agentId) === harnessOf(agentId) &&
+      !effectiveModeOf(main.record.agentId, main.thread.session.config)
+    )
+  }
+
+  assertLevel(live: Live): void {
+    if (!this.atLevel(live)) {
+      throw new HostError(
+        'restricted',
+        t('session.startedModeFailed', { agent: this.nameOf(live.record.agentId) }),
+      )
+    }
   }
 
   private async syncMode(live: Live, beforePrompt: boolean): Promise<void> {
     const mode = this.modeFor(live)
     const option = live.thread.session.config.find((item) => item.category === 'mode')
-    if (mode === null || !option || option.value === mode || !isConfigValue(option, mode)) return
-    // Nothing of it runs before the first question, which takes the mode with it.
-    if (live.record.acpSessionId === '') {
-      this.host.update(live, { config: this.withMode(live, live.thread.session.config) })
-    } else {
-      await this.host.setMode(live.id, option.id, mode, beforePrompt)
+    if (mode !== null && option && option.value !== mode && isConfigValue(option, mode)) {
+      // Nothing of it runs before the first question, which takes the mode with it.
+      if (live.record.acpSessionId === '') {
+        this.host.update(live, { config: this.withMode(live, live.thread.session.config) })
+      } else {
+        await this.host.setMode(live.id, option.id, mode, beforePrompt)
+      }
     }
+    if (beforePrompt || live.connection) this.assertLevel(live)
   }
 
   /** Before its agent starts or takes the next message: what its session changed since. */
@@ -417,7 +485,7 @@ export class SideSessions {
       ...(options.fullAccess ? { fullAccess: true } : {}),
       ...(options.signal ? { signal: options.signal } : {}),
     }))
-    const looking = side.access === 'read' ? lookingMode(record.agentId) : null
+    const looking = this.accessOf(side) === 'read' ? lookingMode(record.agentId) : null
     if (looking !== null) attach.initialMode = looking
     const letGo = (): void => {
       attach.providerLaunch?.bridgeLease?.release()
@@ -464,18 +532,18 @@ export class SideSessions {
    */
   async ahead(live: Live, entryId: string | null): Promise<string | null> {
     const { side } = live.record
-    if (!side || entryId === null) return null
+    if (!side) return null
     const now = this.host.now()
     const main = this.host.records.has(side.of) ? await this.host.revive(side.of) : null
-    if (main) await this.host.ensureWhole(main)
+    if (main && entryId !== null) await this.host.ensureWhole(main)
     // One that follows its session takes the mode that one runs in by now.
     await this.syncMode(live, true)
+    if (entryId === null) return null
+    const access = this.accessOf(side)
     const entries = main ? threadEntries(main.thread) : []
     const running = main !== null && main.turn !== null && !main.turn.ended
     const first = side.told === undefined
-    const parts = [
-      first ? sideInstructions(side.access) : sideReminder(side.access, side.told !== side.access),
-    ]
+    const parts = [first ? sideInstructions(access) : sideReminder(access, side.told !== access)]
     let turns: number | undefined
     if (main) {
       const agents = {
@@ -498,7 +566,7 @@ export class SideSessions {
       delete side.open
       Object.assign(side, readUpTo(entries, running))
     }
-    side.told = side.access
+    side.told = access
     if (first || turns !== undefined) {
       side.readAt = now
       this.host.emit(live, [
@@ -525,8 +593,9 @@ export class SideSessions {
   // What its agent may use.
 
   /** Whether a session may only look, being a side chat or a subagent of one. */
-  looksOnly(live: Live): boolean {
-    return this.of(live.record)?.access === 'read'
+  looksOnly(live: Live | string): boolean {
+    const side = typeof live === 'string' ? this.ofId(live) : this.of(live.record)
+    return !!side && this.accessOf(side) === 'read'
   }
 
   /** Stop writes without exempting reads from the session's normal approvals. */

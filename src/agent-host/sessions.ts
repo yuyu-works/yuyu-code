@@ -30285,8 +30285,8 @@ export class SessionManager {
       if (this.waitsForUser(live, item)) return queueAtFront()
       if (!(await this.outsideTurns.join(live, item))) return queueAtFront()
       if (!live.turn || live.turn.ended || !live.connection) return queueAtFront()
+      if (!this.sides.atLevel(live)) return queueAtFront()
       if (isAutomatic(item) && this.blocksSteer(live, item)) return queueAtFront()
-      // Ensure the prior reply segment is closed before starting the new user turn.
       if (live.turn && !live.turn.ended && !live.turn.settledByWait) {
         this.emitWaitingTurnEnd(live, live.turn, this.now())
       }
@@ -33170,7 +33170,7 @@ export class SessionManager {
         const plan = slash ? null : unfinishedPlan(live.thread, turn.entryId)
         const lacks =
           slash || live.record.origin === 'subagent' ? null : mcpNote(live, turn.turnId, this.deps)
-        const beside = slash ? null : await this.sides.ahead(live, turn.entryId)
+        const beside = await this.sides.ahead(live, slash ? null : turn.entryId)
         if (cancelledBeforePrompt()) return
         const notes = [beside, lacks, plan].filter((note) => note !== null)
         let wire = [
@@ -33318,6 +33318,7 @@ export class SessionManager {
           }
           return
         }
+        this.sides.assertLevel(live)
         turn.promptDispatched = true
         this.outsideTurns.dispatched(turn)
         if (live.stopUnexplained && !slash) {
@@ -33844,7 +33845,7 @@ export class SessionManager {
   private blocksSteer(live: Live, item: QueuedPrompt, byUser = false): boolean {
     if (isAutomatic(item) && this.blockingWaitingCount(live) > 0) return true
     if (isAutomatic(item) && !byUser && this.stepMessages.allowedCallRuns(live)) return true
-    return this.hasUnsteerableBlockingWait(live)
+    return this.hasUnsteerableBlockingWait(live) || !this.sides.atLevel(live)
   }
 
   /** Whether follow-up messages can be steered straight into an open prompt waiting on background work. */
@@ -45610,8 +45611,7 @@ export class SessionManager {
     if (confirmed && !(await confirmed)) return 'promptRequired'
     if (!live.turn || live.turn.ended || !live.connection) return 'promptRequired'
     if (batch.some((item) => this.waitsForUser(live, item))) return 'promptRequired'
-    // A question asked while this was prepared would take the report for its answer.
-    if (this.blockingWaitingCount(live) > 0) return 'promptRequired'
+    if (this.blockingWaitingCount(live) > 0 || !this.sides.atLevel(live)) return 'promptRequired'
     if (fromWaiting && !live.turn.settledByWait) {
       this.emitWaitingTurnEnd(live, live.turn, this.now())
     }
