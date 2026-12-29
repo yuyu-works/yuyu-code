@@ -60,6 +60,25 @@ struct UsageCacheTests {
     #expect(merged.page?.summary.clock.isEmpty == true)
   }
 
+  @Test func aFailedHourlyReadEndsTheWaitWithoutDroppingDailyTotals() throws {
+    var today = page()
+    today.range = today.calendar.range(.days(1), today: today.today, first: nil)
+    #expect(today.offlineSlice(for: .days(7), today: today.today, calendar: today.calendar) == nil)
+    let disk = try #require(SavedUsageFigures(today, at: date).page(for: .days(1), today: today.today))
+    #expect(disk.needsHourlySummary && !disk.readingHours && !disk.exportable)
+    var ready = today
+    ready.hours = .init(starts: today.calendar.hourStarts(today.range), summary: today.summary)
+    let hosts = ["a", "b"].map { UsageHostSlot(id: $0, isConnected: true) }
+    for pending in [true, false] {
+      today.readingHours = pending
+      let result = UsagePageMerge.merge(hosts: hosts, pages: ["a": ready, "b": today], statuses: [:], latest: "a")
+      let merged = try #require(result.page)
+      #expect(merged.days(agent: nil).last?.total == 68)
+      #expect(merged.needsHourlySummary && !merged.exportable)
+      #expect(merged.readingHours == pending)
+    }
+  }
+
   @Test func relaunchRestoresOnlyDailyFiguresForTheSameComputerAndAccount() async throws {
     let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }

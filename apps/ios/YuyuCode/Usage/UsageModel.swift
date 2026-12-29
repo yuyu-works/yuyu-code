@@ -728,7 +728,11 @@ final class UsagePageModel {
       }
       let fine = UsageBoard.fineStarts(ask, range, today: today, calendar)
       let dailyFirst = fine != nil && ask.plain && ask.span == nil && !summary.days.isEmpty
-      if dailyFirst { onDaily(page(summary)) }
+      if dailyFirst {
+        var daily = page(summary)
+        daily.readingHours = true
+        onDaily(daily)
+      }
       let modelBase = ask.model != nil && ask.project == nil && ask.scope == .computer
       let projectBase = ask.project != nil && ask.model == nil && ask.scope == .computer
       async let hours = more(fine, ask.model, ask.project, ask.scope)
@@ -793,7 +797,8 @@ final class UsagePageModel {
     guard reading.ask == ask else { return false }
     if let span = ask.span { return reading.page.range == span }
     let calendar = UsageCalendar()
-    return reading.page.range == calendar.range(range, today: calendar.day(of: Self.now), first: reading.page.range.from)
+    return reading.page.range
+      == calendar.range(range, today: calendar.day(of: Self.now), first: reading.page.range.from)
   }
 
   // MARK: Drawing
@@ -844,9 +849,10 @@ final class UsagePageModel {
     showingSaved = !current.isEmpty && fresh.isEmpty
     if showingSaved { readAt = current.keys.compactMap { savedDates[$0] }.max() }
     if current.isEmpty { readAt = nil }
-    let records = Dictionary(uniqueKeysWithValues: hosts.map {
-      ($0.id, Connection(host: ObjectIdentifier($0), revision: $0.usageRevision))
-    })
+    let records = Dictionary(
+      uniqueKeysWithValues: hosts.map {
+        ($0.id, Connection(host: ObjectIdentifier($0), revision: $0.usageRevision))
+      })
     let sameRecords = boardRecords == records && owner?.isCurrent != false
     if !current.isEmpty, used != all.used { used = all.used }
     if current.isEmpty, !sameRecords, !used.isEmpty { used = [:] }
@@ -857,7 +863,8 @@ final class UsagePageModel {
       if UsagePageMerge.keepPrevious(
         changed: behind || board.ask != ask, reading: queries.values.contains(Query(ask: ask, today: today)),
         hasCurrent: !current.isEmpty,
-        sameRecords: sameRecords, previousDay: board.today, today: today, preview: board.isPreview, focused: focus != nil)
+        sameRecords: sameRecords, previousDay: board.today, today: today, preview: board.isPreview,
+        focused: focus != nil)
       {
         // Keep the display in place without letting export use the old answers.
         behind = true

@@ -28,6 +28,8 @@ public struct UsagePage: Sendable {
   public internal(set) var isPreview = false
   /// An offline slice retains agent totals but lacks range-specific breakdowns.
   public internal(set) var isSlice = false
+  /// True only between the daily reply and completion of the hourly request.
+  public var readingHours = false
   public var needsHourlySummary: Bool { calendar.isOneDay(range) && hours == nil }
   public var exportable: Bool { !isPreview && !isSlice && !needsHourlySummary }
 
@@ -175,6 +177,7 @@ public enum UsagePageMerge {
       merged.isPreview = same.contains(where: \.isPreview)
       merged.summary = sum(same.map(\.summary))
       if same.contains(where: \.isSlice) { merged.keepDailyOnly() }
+      merged.readingHours = same.contains(where: \.readingHours)
       // A slower hourly request must neither hide a daily total nor show an incomplete hourly sum.
       if let hours = merged.hours, same.allSatisfy({ $0.hours?.starts == hours.starts }) {
         merged.hours = UsagePage.HourlySummary(
