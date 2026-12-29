@@ -34,7 +34,7 @@ function hugeiconsStub(): Plugin {
 }
 
 // Picks a file's shard from its path alone. Vitest's own split cuts the sorted list in the middle, so
-// adding one test file can move another to the other shard.
+// adding one test file can move others to different shards.
 class PathSequencer extends BaseSequencer {
   override async shard(files: TestSpecification[]): Promise<TestSpecification[]> {
     const { root, shard } = this.ctx.config
@@ -113,11 +113,11 @@ export default defineConfig({
           name: 'render',
           include: ['src/renderer/src/smoke/**/*.render.test.tsx'],
           environment: 'happy-dom',
-          setupFiles: ['src/renderer/src/smoke/setup.ts'],
+          setupFiles: ['src/renderer/src/smoke/setup.ts', 'src/renderer/src/smoke/preloads.ts'],
           pool: 'threads',
           isolate: true,
-          // Styles are left out, except the tokens the theme code reads as text.
-          css: { include: [/\/styles\/tokens\.css/] },
+          // Keep tokens and explicit CSS text imports for theme and layout tests.
+          css: { include: [/\/styles\/tokens\.css/, /\.css\?raw(?:&|$)/] },
           // A file's first mount transforms most of the renderer, which takes seconds on a runner
           // busy with the rest of the suite.
           testTimeout: 60_000,

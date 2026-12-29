@@ -1,9 +1,10 @@
+import { i18n } from '@kit.LocalizationKit';
 import { formattedPlanPercent, usageLimitsBalanceOnly, usageLimitsGroups, usageLimitsHeading, usageLimitsScope,
   usageLimitsSpendable, usageLimitsWide } from '../state/UsageLimitsModel';
 import type { UsageExternalCard, UsageLimitsWindow } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsAgent, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsGroup } from '../state/UsageLimitsModel';
 import { externalQuotaNote, externalWindowValue, usageLimitsWindowName } from '../state/UsageLimitsFormat';
-import { usageLimitsBalanceExpiry, usageLimitsBalanceLabel, usageLimitsBalanceSummary, usageLimitsBalanceTotals, usageLimitsClock,
+import { usageLimitsBalanceExpiry, usageLimitsBalanceLabel, usageLimitsBalanceSummary, usageLimitsBalanceTotals,
   usageLimitsDuration, usageLimitsHasBalanceExpiry, usageLimitsMoney, usageLimitsResetError,
   usageLimitsResetShort, usageLimitsShortName, usageLimitsText } from '../state/UsageLimitsFormat';
 import type { ThemePalette } from '../theme/Palette';
@@ -15,6 +16,7 @@ import { UsageLimitsRings } from './UsageLimitsRings';
 import { UsageSubscriptionRow } from './UsageSubscriptionRow';
 import type { UsageLimitsPhase } from '../state/UsageLimitsFeed';
 import { subscriptionRisk } from '../state/UsageSubscriptions';
+import { usagePlanRead } from '../yuyu/parity/YuyuUsageText';
 
 @Component
 export struct UsageLimitsSection {
@@ -117,8 +119,8 @@ export struct UsageLimitsSection {
   private readLine(): string {
     const latest = Math.max(...this.cards.map(card => card.readAt ?? -Infinity));
     if (!Number.isFinite(latest)) return '';
-    const date = usageLimitsClock(latest, this.language);
-    return usageLimitsText(this.language, `Read ${date}`, `读取于 ${date}`);
+    const card = this.cards.find(item => item.readAt === latest);
+    return card ? usagePlanRead(card, this.now, this.language, i18n.System.is24HourClock(), false) : '';
   }
 
   private unreportedLine(): string {

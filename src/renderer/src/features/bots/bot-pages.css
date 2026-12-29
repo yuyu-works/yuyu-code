@@ -4280,7 +4280,7 @@ button.kbs-crumb:hover {
   color: var(--fill-ink);
 }
 
-/* Status dots and collapsed top-bar status pill. */
+/* Browser tab attention mark and text status tags. */
 .kbp-fdot {
   display: inline-block;
   flex: none;
@@ -4288,25 +4288,6 @@ button.kbs-crumb:hover {
   height: var(--status-dot-size);
   border-radius: var(--status-dot-radius);
   background: var(--attention-dot);
-}
-.kbp-idle-dot {
-  display: inline-block;
-  flex: none;
-  width: var(--status-dot-size);
-  height: var(--status-dot-size);
-  border-radius: var(--status-dot-radius);
-  background: var(--success);
-  opacity: 0.85;
-}
-.kbp-status-dot {
-  display: inline-block;
-  flex: none;
-  width: var(--status-dot-size);
-  height: var(--status-dot-size);
-  border-radius: var(--status-dot-radius);
-}
-.kbp-status-dot--muted {
-  background: var(--text-tertiary);
 }
 .kbp-status-tag {
   display: inline-flex;

@@ -185,13 +185,17 @@ public struct NotificationsState: Hashable, Sendable {
   public var hostKey: Data
 
   /// The state a host sent, or nil when it is not one or its key does not hash to its id.
-  public init?(json: JSONValue) {
-    guard let choices = try? (json["choices"] ?? .null).decode(as: NotificationChoices.self),
+  public init?(json: JSONValue, hostVersion: String? = nil) {
+    guard var choices = try? (json["choices"] ?? .null).decode(as: NotificationChoices.self),
       case .bool(let apns)? = json["target"]?["apns"], case .bool(let start)? = json["target"]?["activityStart"],
       case .bool(let update)? = json["target"]?["activityUpdate"], case .bool(let signedIn)? = json["signedIn"],
       let id = json["host"]?["id"]?.stringValue, let text = json["host"]?["key"]?.stringValue,
       let key = Data(base64URL: text), key.count == Push.keyBytes, Relay.hostId(publicKey: key) == id
     else { return nil }
+    // 0.2.17 echoed this setting even though its subscription notifier was disabled.
+    if hostVersion?.wholeMatch(of: /v?0\.2\.1[4-7](?:[-+][0-9A-Za-z.+-]+)?/) != nil {
+      choices.subscriptionExpiry = nil
+    }
     self.choices = choices
     hasTarget = apns
     hasActivityStart = start
