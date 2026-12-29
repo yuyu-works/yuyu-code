@@ -1,10 +1,17 @@
 package com.anzhiyu.yuyucode.kit.remote
 
+import com.anzhiyu.yuyucode.kit.account.AccountClientInfo
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.AccountProfile
 import com.anzhiyu.yuyucode.kit.account.AccountService
 import com.anzhiyu.yuyucode.kit.account.AccountServiceException
+import com.anzhiyu.yuyucode.kit.account.AccountStatus
+import com.anzhiyu.yuyucode.kit.account.AccountStore
 import com.anzhiyu.yuyucode.kit.account.RelayToken
+import com.anzhiyu.yuyucode.kit.account.SignedInAccount
+import com.anzhiyu.yuyucode.kit.account.SignedOutReason
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
@@ -28,9 +35,11 @@ class RelayRenewalTest {
 
     private fun issue(token: String) = RelayToken(token, wall + hour, validUntilMs = wall + 12 * hour)
 
-    private suspend fun TestScope.regions(exchange: suspend () -> RelayToken) =
+    private suspend fun TestScope.regions(owner: YuyuAccount? = null, exchange: suspend () -> RelayToken) =
         RelayRegionService(
             accessToken = { null }, exchangeRelayToken = exchange,
+            relayAccount = owner, rdAccount = { owner?.status?.value?.accountOrNull?.profile?.id },
+            accountSession = { owner?.sessionGeneration ?: 0L },
             fetcher = AccountHttpFetcher { AccountHttpResponse(503, byteArrayOf()) },
             nowMs = { wall }, elapsedMs = { elapsed }, dispatcher = StandardTestDispatcher(testScheduler),
         ).also { it.setActive(true) }
@@ -180,6 +189,44 @@ class RelayRenewalTest {
             fresh.complete(issue("kr1.next"))
             assertEquals("kr1.next", first.await())
             assertEquals("kr1.next", other.await())
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
+    fun aFailedRenewalIsSilentUnlessTheLoginHasEnded() = runTest {
+        val store = AccountStore(MemorySecretStore())
+        val profile = SignedInAccount(AccountProfile("reader", "reader@example.com", "Test"), "active")
+        store.write(AccountStore.Stored(refreshToken = "initial", account = profile))
+        var calls = 0
+        val api = AccountService(nowMs = { wall }, fetcher = AccountHttpFetcher { request ->
+            if (request.url.endsWith("/api/oauth/token")) {
+                AccountHttpResponse(200, """{"access_token":"access","refresh_token":"rotated","expires_in":86400}""".toByteArray())
+            } else when (++calls) {
+                1 -> AccountHttpResponse(200, """{"token":"kr1.kept","expiresAt":${wall + hour},"validUntil":${wall + 12 * hour}}""".toByteArray())
+                2 -> AccountHttpResponse(503, """{"error":"server_error"}""".toByteArray())
+                else -> AccountHttpResponse(403, """{"error":"account_disabled"}""".toByteArray())
+            }
+        })
+        val owner = YuyuAccount(
+            api, store, AccountClientInfo("Phone", "Android", "arm64", "1"),
+            nowMs = { wall }, dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        val service = regions(owner) { owner.relayToken() }
+        try {
+            assertEquals("kr1.kept", service.token())
+            val before = owner.status.value
+            advance(hour)
+            assertEquals("kr1.kept", service.token())
+            runCurrent()
+            assertEquals(2, calls)
+            assertEquals(before, owner.status.value)
+            advance(60_000L)
+            assertEquals("kr1.kept", service.token())
+            runCurrent()
+            assertEquals(SignedOutReason.DISABLED, (owner.status.value as AccountStatus.SignedOut).reason)
+            assertNull(service.token())
         } finally {
             service.close()
         }
