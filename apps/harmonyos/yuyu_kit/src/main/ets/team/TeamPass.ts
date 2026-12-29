@@ -1057,13 +1057,16 @@ export class TeamPass {
       if (this.isPaused(scope)) throw new TeamObstacle('paused');
       let record = team;
       if (scope.length > 0) {
-        if (this.unlisted.has(scope) || !this.lists.projects.some((p: TeamProjectRow): boolean => p.id === scope)) {
-          continue;
-        }
+        // As in a regular pass, check the record even when the project list omitted it.
         const project = await this.prepareProject(scope, team, false);
         if (this.isPaused(scope) || project?.effective.pauseWrites) throw new TeamObstacle('paused');
+        if (this.left.has(scope)) continue;
         if (project === null) throw this.troubles[0] ?? new TeamObstacle('unreached');
         record = project.record;
+        if (!isActiveTeamMember(record.state, team.state, this.me)) continue;
+        if (this.unlisted.has(scope) || !this.lists.projects.some((p: TeamProjectRow): boolean => p.id === scope)) {
+          throw new TeamObstacle('changed');
+        }
       }
       this.writable.add(scope);
       await upkeep.retryConflicts(delivery, record, team, intent);

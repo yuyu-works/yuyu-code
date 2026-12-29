@@ -581,3 +581,51 @@ test('an invitation brings in nobody but whoever has used it', async () => {
   assert.deepEqual(phone.content.waiting.map(({ requestId, invite }) => [requestId, invite]).sort(),
     [[good.requestId, 'open'], [own.requestId, '']].sort());
 });
+
+for (const list of ['projects', 'members', 'devices', 'projects on leave']) {
+  test('a gap in the last ' + list + ' list cannot waive a shelved delivery', async () => {
+    const { phone, world, own, lin, chen, settlement, row, sent, conflict } = await shelvedApproval();
+    const leaving = list === 'projects on leave';
+    const name = leaving ? 'projects' : list;
+    const last = leaving ? 3 : 2;
+    let reads = 0;
+    world.answer = async (request, who) => {
+      if (request.path.endsWith(settlement.project + '/members')) {
+        return reply(200, { members: [lin, chen].map(({ id: accountId }) => ({ accountId, role: 'lead' })) });
+      }
+      if (request.path.endsWith(world.teamId + '/' + name) && ++reads === last) {
+        const data = JSON.parse(world.route(request, who).body);
+        const before = data[name].length;
+        data[name] = data[name].filter(item => item.id !== settlement.project &&
+          (name !== 'members' || item.accountId !== lin.id) && item.deviceId !== row.deviceId);
+        assert.equal(data[name].length, before - 1);
+        return reply(200, data);
+      }
+      if (isPost('envelopes')(request)) return reply(429, { error: 'rate_limited', retryAfter: 90 });
+      if (isPost('leave')(request)) return reply(200, { accountId: lin.id });
+      return null;
+    };
+    const leave = scope => phone.sync.membership(world.teamId, own.id, settlement.project, scope, () => true);
+    const result = await obstacleOf(leaving ? leave(await leave(null)) : phone.revoke(own));
+    assert.equal(reads, last);
+    assert.equal(result, 'changed');
+    assert.equal(sent().length, 0);
+    assert.equal(world.seen.filter(isPost(leaving ? 'leave' : 'chain')).length, 0);
+    assert.equal(phone.team.deviceId, own.id);
+    assert.equal((await conflict()).attempts, 3);
+  });
+}
+
+test('an explicit revocation of the recipient lets this phone retire without delivering', async () => {
+  const { phone, world, own, row, sent } = await shelvedApproval();
+  world.answer = async (request, who) => {
+    if (!request.path.endsWith('/devices')) return null;
+    const data = JSON.parse(world.route(request, who).body);
+    data.devices.find(device => device.deviceId === row.deviceId).revokedAt = new Date(world.time).toISOString();
+    return reply(200, data);
+  };
+  await phone.revoke(own);
+  assert.equal(sent().length, 0);
+  assert.equal(world.seen.filter(isPost('chain')).length, 1);
+  assert.equal(phone.team.farewell.reason, 'revoked');
+});

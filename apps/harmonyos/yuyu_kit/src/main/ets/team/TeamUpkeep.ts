@@ -10,7 +10,7 @@ import { evaluateTeamEffective, requiredTeamVersions } from '../crypto/TeamLocal
 import { teamObjectDigest } from '../crypto/TeamObject';
 import type { TeamSignedRecord } from '../crypto/TeamSuite';
 import type { TeamSealedKey } from '../crypto/TeamWriter';
-import { emptyTeamLists, teamHex } from './TeamContent';
+import { emptyTeamLists, teamHex, teamIdOf } from './TeamContent';
 import type {
   TeamDeliveryConflict, TeamLists, TeamMissingKeys, TeamOwedKeys, TeamProject, TeamProjectBackfill, TeamSavedContent,
 } from './TeamContent';
@@ -324,13 +324,19 @@ export class TeamUpkeep {
   }
 
   /** Unsigned lists can narrow eligibility before a signed removal reaches us. Never take keys from them. */
-  private allowed(device: TeamDevice): boolean {
+  private allowed(device: TeamDevice, beforeLeaving: boolean = false): boolean {
     const id = teamIdText(device.id);
     const lists = this.lists;
     const row = (this.devices ?? lists.devices).find((d: TeamDeviceRow): boolean => d.deviceId === id);
-    return row !== undefined && !row.isRevoked && row.kind === device.kind &&
-      teamHex(row.accountId) === device.account && (this.people ?? lists.people).some((p: TeamPersonRow): boolean =>
-        p.accountId === row.accountId && p.status === 'active' && p.isActive);
+    if (row?.isRevoked) return false;
+    const accountId = teamIdOf(device.account);
+    const person = (this.people ?? lists.people).find((p: TeamPersonRow): boolean => p.accountId === accountId);
+    if (person?.isDisabled || person?.status === 'suspended') return false;
+    const active = row !== undefined && row.kind === device.kind && person?.status === 'active' &&
+      person.isActive && row.accountId === person.accountId;
+    // An incomplete list can defer a background upload, but cannot settle it before departure.
+    if (beforeLeaving && !active) throw new TeamObstacle('changed');
+    return active;
   }
 
   private async matches(scope: string, record: TeamRecord): Promise<boolean> {
@@ -403,11 +409,12 @@ export class TeamUpkeep {
       const shelved = item.attempts >= MAX_CONFLICTS;
       if (intent === undefined ? shelved || item.retryAt > this.now || this.stopped : !shelved) continue;
       const device = team.state.devices.get(item.device);
-      if (device === undefined || device.revoked || device.kind > 2 || !this.allowed(device) ||
+      if (device === undefined || device.revoked || device.kind > 2 ||
         !isActiveTeamMember(record.state, team.state, device.account) ||
         item.epoch < (record.state.members.get(device.account)?.epoch ?? Infinity) ||
         item.epoch < (record.state.members.get(this.me)?.epoch ?? Infinity) ||
         item.epoch > epochBefore(record, device.added)) continue;
+      if (!this.allowed(device, intent !== undefined)) continue;
       // Continue this loop across windows. The final gate rereads the lists and heads after each wait.
       if (intent !== undefined) await intent.ready(scope);
       const batch = await sealTeamKeys(record, keys, device, item.epoch, item.epoch, 1, this.work);
