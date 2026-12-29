@@ -342,14 +342,14 @@
     "creditsOutWaiting": "积分也用完了，等窗口恢复",
     "failedLastReadKept": "上次读取 {{ago}}，上面是那时的数",
     "noPlanUsage": "已连接的服务商都没有套餐用量可读。",
-    "notYetLong": "还没有报告套餐用量。这个 Agent 下次发请求后就会读到。",
+    "notYetLong": "还没有报告套餐用量。这个智能体下次发请求后就会读到。",
     "remainingOnly": "剩余 {{amount}}",
     "cardsLabel": "各账号的套餐额度",
     "reorderHint": "拖动卡片调整顺序，也可以按住 Alt 键并按方向键。",
     "cardMoved": "已将 {{name}} 移到第 {{position}} 位。",
     "tile": {
       "none": "没有套餐账号",
-      "noneFoot": "用订阅登录的 Agent 会显示在这里",
+      "noneFoot": "用订阅登录的智能体会显示在这里",
       "reachedUnit_other": "个窗口已用完",
       "paceOutUnit_other": "个窗口会提前用完",
       "outShort_other": "<b>{{count}}</b> 个会提前用完",
@@ -393,13 +393,13 @@
       "detail": "读不到套餐用量：{{detail}}"
     },
     "empty": {
-      "title": "还没有用订阅登录的 Agent",
-      "description": "用 Claude、ChatGPT 或 Google 的订阅登录后，这里会显示每个账号 5 小时和 7 天的窗口还剩多少、什么时候重置。用 API key 的 Agent 按量计费，没有套餐额度，在用量统计里看。",
-      "openSettings": "打开设置 › Agents"
+      "title": "还没有用订阅登录的智能体",
+      "description": "用 Claude、ChatGPT 或 Google 的订阅登录后，这里会显示每个账号 5 小时和 7 天的窗口还剩多少、什么时候重置。用 API key 的智能体按量计费，没有套餐额度，在用量统计里看。",
+      "openSettings": "打开设置 › 智能体"
     },
     "footer": {
-      "withUnreported_other": "{{name}} 不报告套餐额度；用 API key 或自定义服务商的 Agent 没有套餐，只在用量统计里。",
-      "apiKeyOnly": "用 API key 或自定义服务商的 Agent 没有套餐额度，只在用量统计里。"
+      "withUnreported_other": "{{name}} 不报告套餐额度；用 API key 或自定义服务商的智能体没有套餐，只在用量统计里。",
+      "apiKeyOnly": "用 API key 或自定义服务商的智能体没有套餐额度，只在用量统计里。"
     },
     "sections": {
       "native": "订阅账号"

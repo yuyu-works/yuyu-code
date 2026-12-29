@@ -1554,15 +1554,19 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
   @Test(arguments: ["en", "zh-Hans"])
   func localTitleOnlyRequestsHaveNoSecondBrandedLine(language: String) async throws {
     try await ShownLanguageTestGate.withLanguage(language) {
-      for (kind, title) in [
-        (ToolEntry.Kind.other, "kettu/log"), (.other, "mcp_kettu_list_sessions"), (.think, "kettu: list_sessions"),
-      ] {
+      let cases: [(ToolEntry.Kind, String, String?)] = [
+        (.other, "kettu/log", "kettu/log"),
+        (.other, "mcp_kettu_list_sessions", "mcp_kettu_list_sessions"),
+        (.think, "kettu: list_sessions", nil),
+      ]
+      for (kind, title, expectedBody) in cases {
         let tool = BotWorkRequestEntry(
           id: "entry", workSessionId: "s-1", toolTitle: title, toolKind: kind
         ).syntheticToolEntry
         let body = LiveActivityShown.localRequestBody(for: tool, folder: nil)
         let shown = try waiting(actionKind: "review", ask: AskedSubject(tool).shownAgentTitle, body: body)
-        #expect(body == nil && shown.requestHeading() == title)
+        #expect(body == expectedBody)
+        #expect(shown.requestHeading() == title)
         #expect(shown.requestCommand(heading: shown.requestHeading()) == nil)
         #expect(shown.answer?.requestId == "req-1" && shown.answer?.sessionId == "s-1")
         #expect(shown.answer?.deny == "deny" && shown.answer?.allow == nil)

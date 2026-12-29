@@ -1,5 +1,6 @@
 import {
   canonicalMediaFileKey,
+  displayYuyuToolMediaName,
   formatToolShortName,
   mediaCarriedSourceKey,
   parseMarkdown,
@@ -142,7 +143,7 @@ export struct WorkLine {
 
   private shortDisplay(entry: ThreadEntry): ToolShortDisplay | null {
     if (entry.tool === undefined || entry.tool.name.length === 0) return null;
-    const formatted = formatToolShortName(entry.tool.name, this.language);
+    const formatted = formatToolShortName(entry.tool.name, this.language, entry.tool.category, entry.tool.rawInput);
     if (formatted.name !== entry.tool.name || formatted.server !== undefined) {
       return formatted;
     }
@@ -502,7 +503,7 @@ export struct WorkLine {
                 canonicalKey: canonicalMediaFileKey(key),
                 sourceKind: 'carried',
                 mediaKind: 'image',
-                name: `${entry.tool?.name ?? 'tool'}-${index + 1}.png`,
+                name: `${displayYuyuToolMediaName(entry.tool?.name ?? 'tool', this.language === 'zh-CN', entry.tool?.category, entry.tool?.rawInput)}-${index + 1}.png`,
                 sessionId: this.sessionId,
                 dataUrl: source,
                 carriedKey: key,

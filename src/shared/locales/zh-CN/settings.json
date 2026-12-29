@@ -128,7 +128,7 @@
     },
     "promptSuggestions": {
       "name": "建议下一条消息",
-      "description": "一轮结束后，空着的输入框显示你接下来可能要说的话，按 Tab 填入。由 Agent 自己看着对话来猜，大多借用它的提示词缓存；需要额外请求的智能体在上下文达到 80k tokens 或接近套餐限额时会跳过。",
+      "description": "一轮结束后，空着的输入框显示你接下来可能要说的话，按 Tab 填入。由智能体自己看着对话来猜，大多借用它的提示词缓存；需要额外请求的智能体在上下文达到 80k tokens 或接近套餐限额时会跳过。",
       "keywords": "建议 预测 下一条 消息 补全 输入框 suggestion predict next prompt tab autocomplete"
     },
     "strictPermissions": {
@@ -1174,7 +1174,7 @@
     "refreshProblems": {
       "socks-proxy-auth": "账号登录态刷新失败：Electron 不支持带用户名密码的 SOCKS 代理。请前往 设置 › 高级 › 网络代理 改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
       "proxy": "通过当前代理刷新账号登录态失败，请检查 设置 › 高级 › 网络代理 或切回「跟随环境与系统」。",
-      "keychain": "系统安全存储暂时无法解密已保存的登录凭据。请解锁系统钥匙串后重试，或重新登录。"
+      "keychain": "系统安全存储暂时无法解密已保存的登录凭据。请解锁系统安全存储后重试，或重新登录。"
     },
     "reasons": {
       "account-page": "这台电脑已在账号页面上被退出登录。",
@@ -1193,7 +1193,7 @@
       "device-limit": "这个账号的设备已满。请先在官网登出一台，再重新登录。",
       "local": "Kettu 没能在浏览器中打开登录页面。"
     },
-    "plainText": "此系统没有钥匙串，登录信息会以不加密的方式保存。",
+    "plainText": "这台电脑没有系统安全存储，登录信息会以不加密的方式保存。",
     "plan": {
       "name": "档位",
       "description": "档位决定能同时登录几台设备、账号有多少云端存储。",
@@ -1276,9 +1276,9 @@
       "pingFailed": "无响应",
       "extensionConnectedMeta": "扩展 v{{version}} 已连接 · Native Messaging · {{tabs}} 个活跃标签",
       "extensionConnectedIdleMeta": "扩展 v{{version}} 已连接 · Native Messaging",
-      "nativeHostReady": "Native Messaging 宿主已就绪",
-      "nativeHostMissing": "尚未注册 Native Messaging 宿主",
-      "registerHost": "注册宿主",
+      "nativeHostReady": "Native Messaging 连接服务已就绪",
+      "nativeHostMissing": "尚未注册 Native Messaging 连接服务",
+      "registerHost": "注册连接服务",
       "registeringHost": "正在注册…",
       "extensionNotConnected": "在 Chrome 或 Edge 中启用 Kettu 浏览器扩展即可自动连接。",
       "unpackedHint": "开发调试：可在 chrome://extensions 或 edge://extensions 开启开发者模式并加载 browser-extension/dist 目录。",
@@ -1530,8 +1530,8 @@
       "keywords": "computer use 电脑 桌面 应用 屏幕 鼠标 键盘 辅助功能 自动化"
     },
     "allowRemoteAgentAutomation": {
-      "name": "允许已配对电脑的 Agent 自动化操作这台电脑",
-      "description": "默认关闭，且仅可在这台电脑本机更改。开启后，其他已配对电脑上的本地 Agent 可经加密通道调用 Computer use 操作本机应用（完整继承应用黑名单、快捷键限制与屏幕顶栏提醒）。",
+      "name": "允许已配对电脑的智能体自动化操作这台电脑",
+      "description": "默认关闭，且仅可在这台电脑本机更改。开启后，其他已配对电脑上的本地智能体可经加密通道调用 Computer use 操作本机应用（完整继承应用黑名单、快捷键限制与屏幕顶栏提醒）。",
       "keywords": "远程 跨机 自动化 远端 Agent 配对电脑 remote automation computer use",
       "localOnlyNote": "仅可在 {{host}} 本机开启或关闭，无法从远程设备修改。",
       "localOnlyNoteGeneric": "仅可在该电脑本机开启或关闭，无法从远程设备修改。"
@@ -2134,12 +2134,12 @@
       "harnessMenuHint": "支持独立文件凭据多账号隔离",
       "isolationBadgeFile": "独立文件 · 0600",
       "isolationBadgeShort": "独立目录",
-      "isolationBadgeKeychain": "系统钥匙串",
+      "isolationBadgeKeychain": "系统安全存储",
       "isolationRow": "凭据隔离方式",
-      "isolationFileHint": "仅保存在该账号目录的本地令牌文件中，绝不触碰系统钥匙串或其他账号。",
-      "isolationKeychainHint": "使用本机系统钥匙串，与终端中的 agy 及 Antigravity 应用共享登录状态。",
+      "isolationFileHint": "仅保存在该账号目录的本地令牌文件中，绝不触碰系统安全存储或其他账号。",
+      "isolationKeychainHint": "使用本机系统安全存储，与终端中的 agy 及 Antigravity 应用共享登录状态。",
       "versionTooOldTitle": "当前 agy（{{version}}）不支持文件凭据隔离",
-      "versionTooOld": "文件隔离需要 agy ≥ {{minVersion}}。为防止覆盖本机系统钥匙串主账号，请先升级 agy。",
+      "versionTooOld": "文件隔离需要 agy ≥ {{minVersion}}。为防止覆盖本机系统安全存储中的主账号，请先升级 agy。",
       "updateHarnessButton": "前往 Harness 更新",
       "configModeLabel": "隔离策略",
       "configModeAux": "可随时在智能体详情页切换",
@@ -2167,10 +2167,10 @@
       "terminalRow": "隔离终端命令",
       "terminalRowHint": "在外部终端中使用当前独立账号与目录运行 agy。",
       "openTerminalButton": "打开终端",
-      "removeSafeHint": "移到废纸篓前会先解开共享的 <code>~/.gemini/config</code> 链接，不动这台电脑的配置和系统钥匙串。",
+      "removeSafeHint": "移到废纸篓前会先解开共享的 <code>~/.gemini/config</code> 链接，不动这台电脑的配置和系统安全存储。",
       "loginDialog": {
         "title": "连接 Google 账号 · {{name}}",
-        "descriptionIsolated": "凭据独立写入当前目录（0600），绝不触碰系统钥匙串或其他账号。",
+        "descriptionIsolated": "凭据独立写入当前目录（0600），绝不触碰系统安全存储或其他账号。",
         "descriptionDefault": "登录与本机系统共享的 Google 账号：Antigravity 应用和终端里的 agy 也用它，会一起切换。",
         "starting": "正在启动本地 agy 并生成授权链接…",
         "startingHint": "已注入独立 HOME 与本地文件凭据模式。",
@@ -2541,7 +2541,7 @@
         "readFailed": "无法读取工作流设置",
         "pool": {
           "name": "Auto 默认候选模型池",
-          "description": "限定 Auto 模式仅从指定的 Agent + Model 组合中挑选。新建 Auto 工作流任务将自动沿用该集合，支持任务级临时覆盖。",
+          "description": "限定 Auto 模式只从指定的智能体和模型组合中挑选。新建 Auto 工作流任务会自动沿用这套设置，也可在单个任务里临时改选。",
           "keywords": "auto 模型池 候选 默认 智能体 模型 限定 组合",
           "unrestricted": "已允许智能体的全部模型",
           "emptySummary": "已限定 · 尚未选择模型（Auto 步骤将暂停等待调整）",
@@ -3175,7 +3175,7 @@
       "removeTitle": "移除 Cloudflare 账号？",
       "removeBody": "Kettu 会删掉保存的 API token；已发布的页面仍在线，要取消发布得重新连上这个账号。",
       "removed": "已移除 Cloudflare 账号",
-      "plainText": "此系统没有钥匙串，token 会以不加密的方式保存。",
+      "plainText": "这台电脑没有系统安全存储，token 会以不加密的方式保存。",
       "dashboard": "在 Cloudflare 中选择子域名",
       "keptConnected": "令牌由系统加密保存，只在这台电脑上。",
       "keptConnected_web": "令牌由系统加密保存，只在 {{host}} 上。"
@@ -3411,7 +3411,7 @@
       }
     },
     "note": "要从手机或其他电脑连接这台电脑，请前往<a>远程访问</a>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
-    "plainTextKey": "这台电脑连别的电脑用的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
+    "plainTextKey": "这台电脑连别的电脑用的密钥存在只有当前用户能读的文件里，因为没有可用的系统安全存储。",
     "otherAccount": {
       "title_other": "另一个账号的 {{count}} 台电脑",
       "body_other": "它们属于另一个 Kettu 账号，不是这里登录的这个。用那个账号登录后就会回来。"
@@ -3740,7 +3740,7 @@
         },
         "idleTimeout": {
           "name": "空闲自动断开",
-          "description": "无运行中 Agent 回合、前台终端命令或端口转发且持续空闲超过该时长后，自动关闭 SSH 隧道并进入待机。",
+          "description": "无运行中的智能体回合、前台终端命令或端口转发且持续空闲超过该时长后，自动关闭 SSH 隧道并进入待机。",
           "off": "关闭",
           "minutes": "{{count}} 分钟"
         },
@@ -4128,10 +4128,10 @@
       },
       "changePort": "换个端口",
       "retry": "重试",
-      "plainTextKey": "这台电脑的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
-      "plainTextKey_web": "{{host}} 的密钥存在只有它的用户能读的文件里，因为系统没有钥匙串。",
-      "serviceKey": "这台电脑的密钥存在只有当前用户能读的文件里，因为开机就启动的服务不能指望钥匙串已经解锁。",
-      "serviceKey_web": "{{host}} 的密钥存在只有它的用户能读的文件里，因为开机就启动的服务不能指望钥匙串已经解锁。",
+      "plainTextKey": "这台电脑的密钥存在只有当前用户能读的文件里，因为没有可用的系统安全存储。",
+      "plainTextKey_web": "{{host}} 的密钥存在只有它的用户能读的文件里，因为没有可用的系统安全存储。",
+      "serviceKey": "这台电脑的密钥存在只有当前用户能读的文件里，因为开机就启动的服务不能指望系统安全存储已经解锁。",
+      "serviceKey_web": "{{host}} 的密钥存在只有它的用户能读的文件里，因为开机就启动的服务不能指望系统安全存储已经解锁。",
       "offLine": "已关闭",
       "firewall": "内网里的设备会直接连到这台电脑，所以系统可能会问一次是否允许 Kettu 接受传入连接。",
       "relay": "在哪都连得上",
@@ -4509,7 +4509,7 @@
       "authFailedHint": {
         "socks-proxy-auth": "Electron 不支持带用户名密码的 SOCKS 代理，导致账号凭证无法刷新、Kettu 中继断连。请前往 设置 › 高级 › 网络代理 改用「跟随环境与系统」、HTTP/HTTPS 代理，或本地无认证 SOCKS 桥接。",
         "proxy": "无法通过当前代理刷新账号凭证，Kettu 中继已断连。请检查 设置 › 高级 › 网络代理；同一网络里的设备仍可直连。",
-        "keychain": "系统安全存储暂时无法解密已保存的登录凭据，导致账号凭证无法刷新、Kettu 中继断连。请解锁系统钥匙串后重试，或在 设置 › 账号 中重新登录。"
+        "keychain": "系统安全存储暂时无法解密已保存的登录凭据，导致账号凭证无法刷新、Kettu 中继断连。请解锁系统安全存储后重试，或在 设置 › 账号 中重新登录。"
       },
       "conflict": "另一份 Kettu 在用这个身份",
       "conflictHint": "另一份 Kettu 正以这台电脑的身份登录中继，比如用复制来的数据文件夹启动的那份。退出它之后再重试。",
@@ -4733,7 +4733,7 @@
         "manage_other": "{{count}} 台电脑",
         "dialogTitle": "单独设置每台电脑的连接线路",
         "dialogDescription": "配对电脑开启了多个中继时，可以单独指定这台电脑连接它时走哪条线路。这项设置只影响这台电脑，不会修改对方电脑的设置。",
-        "keywords": "按电脑覆盖 覆盖 中继 路线 线路 连接线路 宿主机 跟随宿主机 自动择优 择优 偏好 override per-computer host follow auto prefer"
+        "keywords": "按电脑覆盖 覆盖 中继 路线 线路 连接线路 电脑 跟随电脑 自动择优 择优 偏好 override per-computer host follow auto prefer"
       }
     },
     "discoverable": {
@@ -5711,7 +5711,7 @@
       "methodConfig": "SSH 配置",
       "passwordPlaceholder": "{{user}} 的密码",
       "passwordPlaceholderAny": "密码",
-      "passwordHint": "存在这台电脑的钥匙串里，智能体看不到。",
+      "passwordHint": "存在这台电脑的系统安全存储里，智能体看不到。",
       "passwordHintRemote": "存在那台电脑上，智能体看不到。",
       "show": "显示",
       "hide": "隐藏",
@@ -5732,7 +5732,7 @@
       "noKeysHint": "选一个密钥文件，或粘贴私钥。",
       "keyHint": "密钥文件留在原处，连接时才读取。",
       "passphrase": "口令",
-      "passphraseHint": "这把密钥加了口令，口令存进钥匙串。",
+      "passphraseHint": "这把密钥加了口令，口令存进系统安全存储。",
       "agentSystem": "系统的 ssh-agent",
       "agentCustom": "自定义套接字…",
       "agentSocket": "Agent 套接字",
@@ -6044,7 +6044,7 @@
         "apiKey": "API key",
         "route": "线路",
         "routeCustom": "自定义地址",
-        "apiKeyDesc": "加密保存在本机钥匙串中，仅在会话选用该 API 时按需注入。",
+        "apiKeyDesc": "加密保存在本机系统安全存储中，仅在会话选用该 API 时按需注入。",
         "apiKeyDescLocal": "本机反代可选；如果你的本机反代（如 Magpie、CLIProxy）校验令牌，请在此填写。",
         "keySet": "已设置 · 末四位 {{last4}}",
         "keyUnset": "未设置",
@@ -6121,7 +6121,7 @@
       "paste": "粘贴",
       "keyPlaceholderNamed": "粘贴 {{name}} 的 API key",
       "createAtConsole": "去{{console}}创建",
-      "keychainNote": "粘贴后自动连接。key 加密保存在本机钥匙串",
+      "keychainNote": "粘贴后自动连接。key 加密保存在本机系统安全存储",
       "routeLabel": "线路",
       "addressLabel": "地址",
       "addressPlaceholder": "http://127.0.0.1:8317 或 https://api.example.com/v1",
@@ -6207,7 +6207,7 @@
       "customTitle": "自定义",
       "customDesc": "本机反代（Magpie / CLIProxy / Ollama）、自建服务或公司网关",
       "presetTitle": "添加 {{name}}",
-      "presetDesc": "API key 加密保存在本机钥匙串中，仅在选用该 API 时直连注入对应智能体。",
+      "presetDesc": "API key 加密保存在本机系统安全存储中，仅在选用该 API 时直连注入对应智能体。",
       "apiKeyLabel": "API key",
       "apiKeyPlaceholder": "粘贴 API key",
       "apiKeyHint": "在 {{host}} 的 API keys 页面创建。",
@@ -6448,7 +6448,7 @@
       },
       "secrets": {
         "name": "E2EE 凭据库",
-        "description": "使用独立 HKDF 子密钥端到端加密同步模型服务商 API Key、MCP 密钥与 OAuth、插件密钥、Agent 环境变量、Bot 密钥、SSH 凭据与自建中继密钥（绝不包含主机/设备身份私钥）。关掉后这台电脑不再上传和接收密钥，云端已有的还在；要清掉，请重置云端加密库。"
+        "description": "使用独立 HKDF 子密钥端到端加密同步模型服务商 API Key、MCP 密钥与 OAuth、插件密钥、智能体环境变量、Bot 密钥、SSH 凭据与自建中继密钥（绝不包含主机/设备身份私钥）。关掉后这台电脑不再上传和接收密钥，云端已有的还在；要清掉，请重置云端加密库。"
       },
       "hostsNetwork": {
         "name": "主机、SSH 与中继偏好",
@@ -6496,7 +6496,7 @@
     },
     "crypto": {
       "group": "端到端加密与信任策略",
-      "description": "256-bit 独立同步主密钥保存在本机系统钥匙串，按同步域经 HKDF 派生子密钥，服务端无法解密或找回。",
+      "description": "256-bit 独立同步主密钥保存在本机系统安全存储，按同步域经 HKDF 派生子密钥，服务端无法解密或找回。",
       "keyName": "同步主密钥",
       "fingerprintPrefix": "指纹",
       "fingerprintLabel": "指纹 {{fingerprint}}",
@@ -6617,7 +6617,7 @@
         "recoveryLabel": "同步恢复码（256-bit · 带校验位）",
         "copyCode": "复制恢复码",
         "copied": "已复制",
-        "loadingCode": "正在从本机系统钥匙串读取恢复码…",
+        "loadingCode": "正在从本机系统安全存储读取恢复码…",
         "zeroKnowledgeWarn": "请保存到你的密码管理器。Kettu 服务端只保存密文，绝无法为你找回此恢复码；若所有已开启同步的设备丢失且忘记恢复码，只能重置云端加密库。",
         "replaceWithRecoveryCode": "使用其他恢复码替换本机密钥",
         "replaceLabel": "使用其他恢复码替换本机主密钥",
@@ -6640,7 +6640,7 @@
         "handoffFromPeerDesc": "选择一台当前在线且已开启云同步的旧电脑，发起经 Noise 加密通道的一次性密钥转交。",
         "receiveWarn": "转交来的密钥会替换本机的同步密钥，之后用旧密钥加密的数据只能凭旧恢复码读取；不会删除本机现有配置。",
         "sasHintOutgoing": "请确认“{{device}}”屏幕上显示的 6 位安全码一致并点击批准：",
-        "handoffDone": "主密钥转交已完成，本机已安全写入系统钥匙串。",
+        "handoffDone": "主密钥转交已完成，本机已安全写入系统安全存储。",
         "handoffFailed": "密钥转交未完成，请重试或改用恢复码恢复。",
         "noOnlinePeers": "当前没有在线的已配对电脑。请确认旧电脑处于在线状态，或切换为手动输入恢复码。",
         "pairHint": "还没配对的话，到「设置 › 远程访问」，在「同账号下的其他电脑」里点「连接」，或点「添加电脑…」。",
@@ -6967,7 +6967,7 @@
       },
       "paseo": {
         "name": "Paseo",
-        "description": "项目、工作区与各 Agent 会话配置，可手动指定目录扫描"
+        "description": "项目、工作区与各智能体会话配置，可手动指定目录扫描"
       }
     },
     "offline": {
