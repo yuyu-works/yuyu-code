@@ -43,7 +43,6 @@ import {
   type RegisterImportConfigDirParams,
   type RegisterImportConfigDirResult,
 } from '@shared/agent-host'
-import { OWNER } from '@shared/artifact-comments'
 import { carriesTool } from '@shared/bot-tools'
 import { flushLog, logFolder, logSecrets, redactLogText, writeLog } from '@shared/log/process-log'
 import {
@@ -481,6 +480,7 @@ import { botSshDeps, givenTools } from './host/bot-ssh'
 import { pluginCatalog } from './host/plugin-catalog'
 import { avatarHandlers } from './host/avatar-handlers'
 import { botGroupHandlers } from './host/bot-group-handlers'
+import { commentHandlers } from './host/comment-handlers'
 import { cardHandlers } from './host/card-handlers'
 import { CardDrafts } from './reply-cards/drafts'
 import { ReplyCardStore } from './reply-cards/store'
@@ -674,7 +674,7 @@ import {
   type LogFn,
   type SessionRecord, // yuyu
 } from './storage'
-import { sendsFile, type CommentDelivery } from './sends'
+import { sendsFile } from './sends'
 import { sideHandlers } from './host/side-handlers'
 import { fromThere, startTaskOnce } from './host/sent-once'
 import { GitHubStar, gitHubStarFile } from './github-star'
@@ -12057,7 +12057,7 @@ export class AgentHost {
       shareSurfaces: (id, content) => this.shareSurfaces(id, content),
       runUserSend: (id, fn) => this.userSends.run(id, fn),
       fromDevice,
-      isCommentBatchStopped: (batchId) => artifacts.isCommentBatchStopped(batchId),
+      commentBatches: artifacts.commentBatchesTracker,
       noteAgentUsed: (agentId) => this.noteAgentUsed(agentId),
     }
     return {
@@ -12861,14 +12861,10 @@ export class AgentHost {
         sessions.show(sessionIds, portId, focused, opened)
         for (const id of opened ?? []) this.inboxController.onSessionSeen(id)
       },
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
       'sessions.prompt': (params, ctx) => runSessionPromptRpc(sendRpcDeps, params, ctx),
       'sessions.send': (params, ctx) => runSessionSendRpc(sendRpcDeps, params, ctx),
-      'sessions.checkSend': ({ scope, requestId }) => sessions.sends.check(scope, requestId),
-=======
       'sessions.checkSend': ({ scope, requestId }) =>
         artifacts.commentBatchesTracker.checkDelivery(sessions.sends, scope, requestId),
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
       'sessions.goalAction': ({ sessionId, action }, { portId }) => {
@@ -13201,41 +13197,7 @@ export class AgentHost {
         }),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
       'sessions.queue': (params, ctx) => runSessionQueueRpc(sendRpcDeps, params, ctx),
-=======
-      'sessions.queue': (
-        { sessionId, content, comments, commentBatch, commentScopes, language, requestId },
-        { portId, device },
-      ) => {
-        sessions.assertUserWritable(sessionId)
-        this.shareSurfaces(sessionId, content)
-        sessions.dropUnreadMark(sessionId)
-        return this.userSends.run(sessionId, () => {
-          if (commentBatch && artifacts.isCommentBatchStopped(commentBatch.batchId)) {
-            return Promise.resolve({ itemId: null })
-          }
-          const enqueue = (commentDelivery?: CommentDelivery) =>
-            sessions.queue(sessionId, content, portId, fromDevice(device), comments, {
-              commentDelivery,
-              language,
-              requestId,
-              commentBatch,
-              source: 'user',
-            })
-          return commentBatch && commentScopes && requestId
-            ? artifacts.commentBatchesTracker.deliver(
-                sessions.sends,
-                sessionId,
-                requestId,
-                commentBatch,
-                commentScopes,
-                enqueue,
-              )
-            : enqueue()
-        })
-      },
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       'sessions.runCommand': (params, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)
         return this.terminalRuns.command(params, portId, device)
@@ -14313,28 +14275,7 @@ export class AgentHost {
       'artifacts.createDiagram': ({ fromId, title, starter, locale }) =>
         createDiagramArtifact(artifacts, fromId, title, starter, locale),
       'artifacts.unwatch': ({ id }, { portId }) => artifacts.unwatch(id, portId),
-      'artifacts.comments': ({ id }) => artifacts.threads(id),
-      'artifacts.comment': ({ id, anchor, body }) =>
-        artifacts.addThread(id, { anchor, body, author: { person: OWNER, session: null } }),
-      'artifacts.reply': ({ id, threadId, body }) =>
-        artifacts.reply(id, threadId, { body, author: { person: OWNER, session: null } }),
-      'artifacts.resolve': ({ id, threadId, resolved }) =>
-        artifacts.resolve(id, threadId, resolved),
-      'artifacts.deleteComment': ({ id, threadId }) => artifacts.deleteThread(id, threadId),
-      'artifacts.deleteCommentMessage': ({ id, threadId, commentN }) =>
-        artifacts.deleteComment(id, threadId, commentN),
-      'artifacts.repin': ({ id, threadId, anchor }) => artifacts.repin(id, threadId, anchor),
-      'artifacts.markSent': ({ id, threadIds, sessionId, sentComments }) =>
-        artifacts.markSent(id, threadIds, sessionId, sentComments),
-      'artifacts.commentBatches': ({ id }) => artifacts.commentBatches(id),
-      'artifacts.startCommentBatch': (params) => artifacts.startCommentBatch(params),
-      'artifacts.stopCommentBatch': ({ id, batchId }) => artifacts.stopCommentBatch(id, batchId),
-      'artifacts.reconcileCommentBatch': ({ id, batchId, requestId }) =>
-        artifacts.reconcileCommentBatch(id, batchId, requestId),
-      'artifacts.dismissCommentBatch': ({ id, batchId }) =>
-        artifacts.dismissCommentBatch(id, batchId),
-      'artifacts.editCommentMessage': ({ id, threadId, commentN, body }) =>
-        artifacts.editComment(id, threadId, commentN, body),
+      ...commentHandlers(artifacts),
       'artifacts.editElement': ({ style, text, ...edit }) =>
         artifacts.editElement({ ...edit, change: { style, text } }),
       'artifacts.view': ({ id, page }, { portId }) => artifacts.view(id, portId, page),

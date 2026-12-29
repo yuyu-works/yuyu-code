@@ -1,6 +1,7 @@
 // Queued prompts and what they hold.
 
 import { retryTurnId, type RetryTarget } from '@shared/continue-turn'
+import type { CommentBatchMessage } from '@shared/artifact-comments'
 import { NOT_QUEUED } from '@shared/agent-host'
 import { findSkillTokens, leadingCommands } from '@shared/slash'
 import {
@@ -10,6 +11,8 @@ import {
   retryableTurn,
   trailingRetryableNotice,
   type EndedTurn,
+  type FromChannel,
+  type FromSession,
   type ThreadState,
   type ThreadEntry,
   type InterSessionKind,
@@ -22,9 +25,24 @@ import type { PromptBlock } from '../connection'
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { combineReportTexts } from '../session-tools/reports'
+import type { CommentDelivery } from '../sends'
+import type { TurnSource } from '../turn-origin'
 import type { SessionRecord } from '../storage'
 import { canSend } from './agent-tasks'
 import { mayShareTurn } from './outside-turns'
+
+export interface QueueOptions {
+  kettu?: true
+  from?: FromSession
+  language?: string
+  channel?: FromChannel
+  requestId?: string
+  source?: TurnSource
+  madeAt?: number
+  commentBatch?: CommentBatchMessage
+  unarchive?: boolean
+  commentDelivery?: CommentDelivery
+}
 
 /** The error for a queued message that was sent or taken out already. */
 export function notQueued(): HostError {

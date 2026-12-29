@@ -1249,6 +1249,7 @@ import {
   restoreQueueIndex,
   promptAttachmentIds,
   queuedAttachments,
+  type QueueOptions,
 } from './sessions/prompt-queue'
 import { planProgress } from './sessions/plan-progress'
 import { isOwnPrompt, mayUseCommands } from './sessions/prompt-sender'
@@ -1282,15 +1283,11 @@ import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
 import { endsCall, StepMessages, steerOptions, steerUntilTurnEnds } from './sessions/step-messages'
 import { aboveCodexPlan, levelLeft, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
 import {
   isDirectKettuUserPrompt,
   unattendedQuestionReason as evaluateUnattendedQuestionReason,
 } from './sessions/unattended-questions'
 import { Sends } from './sends'
-=======
-import { Sends, type CommentDelivery } from './sends'
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 import { SESSION_CREATE_SCOPE } from '@shared/pending-send'
 import { withoutIdleActivity } from './sessions/activity-time'
 import { ImportTimes } from './sessions/import-times'
@@ -30174,39 +30171,20 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
-    options?: {
-      kettu?: true
-      from?: FromSession
-      language?: string
-      channel?: FromChannel
-      requestId?: string
-      source?: TurnSource
-      madeAt?: number
-      commentBatch?: CommentBatchMessage
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-      unarchive?: boolean
-=======
-      commentDelivery?: CommentDelivery
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
-    },
+    options?: QueueOptions,
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
     // A retry must not undo an archive made after the original send.
-    const itemId = await this.sends.once(sessionId, options?.requestId, async () => {
-      const send = () => this.queueOnce(sessionId, input, portId, device, comments, options)
-      return (await this.sendWithOptionalUnarchive(sessionId, options?.unarchive, send)).itemId
-    })
-=======
     const itemId = await this.sends.once(
       sessionId,
       options?.requestId,
-      async () =>
-        (await this.queueOnce(sessionId, input, portId, device, comments, options)).itemId,
+      async () => {
+        const send = () => this.queueOnce(sessionId, input, portId, device, comments, options)
+        return (await this.sendWithOptionalUnarchive(sessionId, options?.unarchive, send)).itemId
+      },
       options?.commentDelivery?.pending,
     )
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
     return { itemId }
   }
 
@@ -30216,17 +30194,7 @@ export class SessionManager {
     portId?: string,
     device?: FromDevice,
     comments?: QueuedComments,
-    options?: {
-      kettu?: true
-      from?: FromSession
-      language?: string
-      channel?: FromChannel
-      requestId?: string
-      source?: TurnSource
-      madeAt?: number
-      commentBatch?: CommentBatchMessage
-      commentDelivery?: CommentDelivery
-    },
+    options?: QueueOptions,
   ): Promise<{ itemId: string | null }> {
     this.refuseIfCannotSend(sessionId, {
       allowRecoverGoneWorktree: isOwnPrompt(options),
@@ -31184,7 +31152,11 @@ export class SessionManager {
           ref: null,
           read: null,
         }
-        const baseSteerOptions = steerOptions(requeueContent, isAutomatic(item) && !byUser)
+        const baseSteerOptions = steerOptions(
+          requeueContent,
+          isAutomatic(item) && !byUser,
+          item.commentBatch?.batchId,
+        )
         const callSteerOptions: PromptOptions | undefined = wantQuickReply
           ? {
               ...baseSteerOptions,
@@ -31202,19 +31174,7 @@ export class SessionManager {
         const steeredTurn = live.turn
         try {
           outcome = await returns.during(
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
             live.connection.steer(live.record.acpSessionId, returns.wire, callSteerOptions),
-=======
-            live.connection.steer(
-              live.record.acpSessionId,
-              returns.wire,
-              steerOptions(
-                requeueContent,
-                isAutomatic(item) && !byUser,
-                item.commentBatch?.batchId,
-              ),
-            ),
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
           )
         } catch (error) {
           throw agentError(error)

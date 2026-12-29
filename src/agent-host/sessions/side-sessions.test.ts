@@ -341,7 +341,6 @@ describe('side chats', () => {
     expect(next.text).toContain('The user changed what this side chat may do')
   })
 
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   it('requires explicit access to lift read-only while a side chat answers', async () => {
     const h = harness()
     const main = await h.running()
@@ -365,7 +364,6 @@ describe('side chats', () => {
     question.end()
   })
 
-=======
   async function followingChat(agent: AgentId, initial: string, choices: string[]) {
     const mode = {
       ...MODE,
@@ -550,7 +548,6 @@ describe('side chats', () => {
     },
   )
 
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
   it('keeps Codex in its read-only mode and refuses what it asks for', async () => {
     const h = harness('codex')
     const main = await h.running()
