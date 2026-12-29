@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import path from 'node:path'
@@ -125,6 +126,29 @@ describe('DevEco Code quota server', () => {
       throw error
     }
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'finishes while a detached helper still holds stdout open',
+    async () => {
+      const dir = await tempFolder('deveco-')
+      const pidFile = path.join(dir, 'helper.pid')
+      try {
+        const result = await Promise.race([
+          read(dir, { FAKE_DEVECO_MODE: 'detached' }),
+          once(AbortSignal.timeout(6000), 'abort'),
+        ])
+        expect(result).toMatchObject({ limits: [{ usedPercent: 25 }] })
+        expectStopped((await starts(dir))[0])
+      } finally {
+        const pid = Number(await readFile(pidFile, 'utf8'))
+        expect(Number.isSafeInteger(pid) && pid > 1).toBe(true)
+        process.kill(pid, 'SIGKILL')
+        await vi.waitFor(() => {
+          expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' }))
+        })
+      }
+    },
+  )
 
   it('stops the server when shutdown interrupts a pending request', async () => {
     const dir = await tempFolder('deveco-')

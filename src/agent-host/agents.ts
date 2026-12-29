@@ -7746,7 +7746,7 @@ export class AgentManager {
           })
       }
       if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
-        if (!viaQuota) this.clearUnverifiableRequiredAfterSignIn(slot)
+        if (!viaQuota || slot.limitsReadAt === 0) this.clearUnverifiableRequiredAfterSignIn(slot)
       }
       if (afterSignIn || (slot.def.id === 'devin' && force)) {
         this.configWatch.forgetOptionsFailures(slot)

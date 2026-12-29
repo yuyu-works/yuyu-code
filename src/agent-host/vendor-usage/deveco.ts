@@ -6,6 +6,7 @@ import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { t } from '../i18n'
 import { loopbackFetch } from '../network'
+import { within } from '../path-completion'
 import { processControl } from '../process-tree'
 import { freePort, readBody, vendorSpawnSpec, type VendorUsage } from './common'
 import { parseDevEcoQuota } from './deveco-quota'
@@ -39,7 +40,7 @@ function waitForServer(server: ChildProcess, url: string, signal: AbortSignal): 
 
 async function stopServer(
   server: ChildProcess,
-  closed: Promise<void>,
+  closed: Promise<boolean>,
   quitting: boolean,
 ): Promise<void> {
   const { pid } = server
@@ -52,21 +53,21 @@ async function stopServer(
         .catch(() => {})
       if (server.exitCode === null && server.signalCode === null) server.kill()
     }
-    return closed
-  }
-
-  // The launcher can exit first. Its child still holds stdout and shares its private group.
-  const killGroup = (signal: NodeJS.Signals): void => {
-    try {
-      process.kill(-pid, signal)
-    } catch {
-      // The group has already exited.
+  } else {
+    // The launcher can exit first. Its child still holds stdout and shares its private group.
+    const killGroup = (signal: NodeJS.Signals): void => {
+      try {
+        process.kill(-pid, signal)
+      } catch {
+        // The group has already exited.
+      }
     }
+    killGroup('SIGTERM')
+    if (await within(closed, 750, false)) return
+    killGroup('SIGKILL')
   }
-  killGroup('SIGTERM')
-  const force = setTimeout(() => killGroup('SIGKILL'), 750)
-  await closed
-  clearTimeout(force)
+  // A detached helper can hold the pipe open even after the server's group is gone.
+  if (!(await within(closed, 1500, false))) server.stdout?.destroy()
 }
 
 export async function readDevEcoQuota(
@@ -121,7 +122,7 @@ export async function readDevEcoQuota(
     server.on('error', () => stop.abort())
     server.once('exit', () => stop.abort())
     server.stdout!.on('error', () => stop.abort())
-    const closed = new Promise<void>((resolve) => server.once('close', () => resolve()))
+    const closed = new Promise<boolean>((resolve) => server.once('close', () => resolve(true)))
     const signal = AbortSignal.any([
       stop.signal,
       timeout,
@@ -162,8 +163,6 @@ export async function readDevEcoQuota(
       await stopServer(server, closed, Boolean(options.signal?.aborted))
     }
   } finally {
-    await rm(cwd, { force: true, recursive: true, maxRetries: 3 }).catch(() => {
-      throw new Error(t('usageRead.deveco.unavailable'))
-    })
+    await rm(cwd, { force: true, recursive: true, maxRetries: 3 }).catch(() => {})
   }
 }

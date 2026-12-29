@@ -142,6 +142,22 @@ describe('DevEco Code sign-in from quota reads', () => {
     })
   }
 
+  it.each([
+    { reason: 'HTTP 500', status: 500, body: {} },
+    { reason: 'unavailable credits', status: 200, body: { credits: { status: 'unavailable' } } },
+    { reason: 'HTTP 404', status: 404, body: {} },
+  ])('leaves terminal sign-in unverified after $reason', async ({ body, status }) => {
+    const { agents, reply, starts } = await setup()
+    agents.authRequired('deveco')
+    expect(agents.status('deveco').signIn).toBe('required')
+    reply(body, status)
+
+    await agents.refreshAccount('deveco', afterSignIn)
+
+    expect(await starts()).toBe(1)
+    expect(agents.status('deveco').signIn).toBe('unknown')
+  })
+
   it('does not require a HUAWEI ID to use a configured model provider', async () => {
     const { agents, reply } = await setup({ provider: true })
     agents.signedIn('deveco')

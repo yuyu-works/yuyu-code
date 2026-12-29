@@ -47,6 +47,17 @@ function serve() {
   // Even a broken reader must not leave the fixture running indefinitely.
   setTimeout(() => process.exit(1), 20_000)
   if (mode === 'exit') process.exit(1)
+  if (mode === 'detached') {
+    // Keep the stdout pipe open beyond the lifetime of the entire server group.
+    const helper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 30_000)'], {
+      cwd: dir,
+      env: {},
+      detached: true,
+      stdio: ['ignore', 'inherit', 'ignore'],
+    })
+    helper.unref()
+    appendFileSync(join(dir, 'helper.pid'), String(helper.pid))
+  }
   if (mode === 'child') process.on('SIGTERM', () => {})
   if (mode !== 'silent') {
     const auth = 'Basic ' + Buffer.from(user + ':' + password).toString('base64')
