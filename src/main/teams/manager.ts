@@ -207,6 +207,7 @@ import {
   recordsOf,
   resourceRollback,
   restoredLists,
+  verifyAndDecryptObject,
   withKnown,
   type Published,
   type PublishedRecords,
@@ -1972,9 +1973,7 @@ export class TeamManager {
       return asSaved('offline', { ok: false, code: 'service' })
     }
 
-    const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher, true, (send) =>
-      this.unlessBusy(send, REPLAY_WAIT_MAX_S),
-    )
+    const http = this.historyReader(ctx)
     const [teams, pulled] = await Promise.all([
       listed === undefined
         ? http.listTeams().then((res) => (res.ok ? res.data.teams : null))
@@ -3647,7 +3646,7 @@ export class TeamManager {
         scope.publications.get(key)?.get(version) ??
         (version === newest.version ? newest : undefined)
       if (!publication) return alarm('invalid_object', 'A record in force was never published.')
-      const object = this.verifyAndDecryptObject(
+      const object = verifyAndDecryptObject(
         pass.team.statesBySeq,
         scope.projectStates,
         res.data,
@@ -4253,60 +4252,6 @@ export class TeamManager {
     }
   }
 
-  private verifyAndDecryptObject(
-    teamStatesBySeq: Map<number, State>,
-    projStatesBySeq: Map<number, State> | undefined,
-    record: WireObjectRecord,
-    keysByEpoch: Record<string, string>,
-    localState: StoredTeamState,
-    projectId: string | undefined,
-    pub?: Publication,
-    enforceWatermark = true,
-  ):
-    | {
-        ok: true
-        plain: Uint8Array
-        versionPoint: VersionPoint
-        verified: ReturnType<typeof verifyObject>
-      }
-    | { ok: false; reason: 'invalid' | 'no_key'; versionPoint?: VersionPoint } {
-    try {
-      const header = fromBase64(record.header)
-      const ciphertext = fromBase64(record.ciphertext)
-      const signature = fromBase64(record.signature)
-      const resolved = resolveStatesForObjectHeader(header, teamStatesBySeq, projStatesBySeq)
-      if (!resolved) return { ok: false, reason: 'invalid' }
-      const verified = verifyObject(
-        resolved.scopeState,
-        resolved.teamState,
-        { body: header, signature },
-        ciphertext,
-        pub,
-      )
-      const versionPoint: VersionPoint = {
-        version: verified.ctx.version,
-        team: resolved.teamHead,
-        ...(resolved.projectHead ? { project: resolved.projectHead } : {}),
-      }
-      if (enforceWatermark) {
-        const name = recordName(projectId, verified.ctx.type, bytesToUuid(verified.ctx.id))
-        if (checkSeen(localState, name, versionPoint) !== null) {
-          return { ok: false, reason: 'invalid' }
-        }
-      }
-      const dek = unwrapObjectDek(teamStatesBySeq, projStatesBySeq, verified, record, keysByEpoch)
-      if (!dek) return { ok: false, reason: 'no_key', versionPoint }
-      try {
-        const plain = decryptObject(dek, verified.nonce, header, ciphertext, verified.ctx.type)
-        return { ok: true, plain, versionPoint, verified }
-      } finally {
-        dek.fill(0)
-      }
-    } catch {
-      return { ok: false, reason: 'invalid' }
-    }
-  }
-
   private tryDecryptResourceVersion(
     pass: SyncPass,
     content: ContentScope,
@@ -4374,6 +4319,13 @@ export class TeamManager {
     } catch {
       return null
     }
+  }
+
+  /** History may span several request windows. Resume at the read that used up its quota. */
+  private historyReader(ctx: TeamTransportContext) {
+    return new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher, true, (send) =>
+      this.unlessBusy(send, REPLAY_WAIT_MAX_S),
+    )
   }
 
   /** Sends once more after the seconds that the server asks for when it was only busy. */
@@ -7205,17 +7157,19 @@ export class TeamManager {
             team,
           )
         : undefined
-      if (project?.effective?.pauseWrites) return { ok: false, code: 'scope_locked' }
+      // Pausing new content must still allow a lead to stop existing versions.
+      if (type === 4 && project?.effective?.pauseWrites) return { ok: false, code: 'scope_locked' }
       const records = project
         ? recordsOf(project, localState, { team, effective: project.effective })
         : recordsOf(team, localState)
       const id = projectId ?? teamId
       const signing = toSigningDevice(secrets.device)
       try {
+        const reader = this.historyReader(ctx)
         const prepared = await prepareList({
           teamId,
           projectId,
-          http,
+          http: reader,
           secrets,
           localState,
           records,
@@ -7228,21 +7182,7 @@ export class TeamManager {
           shown: this.details.get(teamId)?.resources ?? [],
           save: () => this.saveSecrets(ctx, teamId, secrets),
           read: (version) =>
-            this.readControlObject(http, teamId, projectId ?? undefined, type, id, version),
-          verify: (record, pub) => {
-            const keys = projectId ? (secrets.projectKeys[projectId] ?? {}) : secrets.teamKeys
-            const result = this.verifyAndDecryptObject(
-              team.statesBySeq,
-              project?.statesBySeq,
-              record,
-              keys,
-              localState,
-              projectId ?? undefined,
-              pub,
-              false,
-            )
-            return result.ok && result.verified.ctx.type === type ? result.plain : null
-          },
+            this.readControlObject(reader, teamId, projectId ?? undefined, type, id, version),
         })
         if (!prepared.ok) {
           if (prepared.code === 'rolled_back_changed' && !gap)

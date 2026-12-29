@@ -179,7 +179,7 @@ export async function completeWithdrawals(input: {
 }): Promise<TeamActionResult<WithdrawalEntry[]>> {
   const { from, entries, target, teamId, http, secrets, localState, team, project, save } = input
   const { offlineCache: cache, withdrawnContent: moved } = secrets
-  const resources = (cache?.detail.resources ?? []).filter(
+  const resources = (cache?.detail?.resources ?? []).filter(
     (r) => r.scope === 'team' || r.projectId === from,
   )
   const build = () =>

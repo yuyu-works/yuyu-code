@@ -1,6 +1,7 @@
 import { bytesToHex } from '@noble/hashes/utils.js'
-import { objectKey, type State } from '@shared/team-crypto/chain'
+import { objectKey, type Publication, type State } from '@shared/team-crypto/chain'
 import { checkVersion, effective, type Verified } from '@shared/team-crypto/local'
+import { decryptObject, verifyObject } from '@shared/team-crypto/object'
 import type { Head } from '@shared/team-crypto/suite'
 import {
   bytesToUuid,
@@ -15,6 +16,7 @@ import {
 import type { LocalTeam } from './manager'
 import type { TeamHttpError, WireObjectRecord } from './http'
 import type { StoredList, StoredTeamState, StoredWithdrawal } from './storage'
+import { resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
 import { noteDigests, resourceKey } from './withdrawals'
 
 /** What the records of each type hold, from type 1 on. */
@@ -149,6 +151,60 @@ export function checkSeen(
     ...(project ? { projectSeq: project[0], projectHashB64: toBase64(project[1]) } : {}),
   }
   return null
+}
+
+export function verifyAndDecryptObject(
+  teamStatesBySeq: Map<number, State>,
+  projStatesBySeq: Map<number, State> | undefined,
+  record: WireObjectRecord,
+  keysByEpoch: Record<string, string>,
+  localState: StoredTeamState,
+  projectId: string | undefined,
+  pub: Publication,
+  enforceWatermark = true,
+):
+  | {
+      ok: true
+      plain: Uint8Array
+      versionPoint: VersionPoint
+      verified: ReturnType<typeof verifyObject>
+    }
+  | { ok: false; reason: 'invalid' | 'no_key'; versionPoint?: VersionPoint } {
+  try {
+    const header = fromBase64(record.header)
+    const ciphertext = fromBase64(record.ciphertext)
+    const signature = fromBase64(record.signature)
+    const resolved = resolveStatesForObjectHeader(header, teamStatesBySeq, projStatesBySeq)
+    if (!resolved) return { ok: false, reason: 'invalid' }
+    const verified = verifyObject(
+      resolved.scopeState,
+      resolved.teamState,
+      { body: header, signature },
+      ciphertext,
+      pub,
+    )
+    const versionPoint: VersionPoint = {
+      version: verified.ctx.version,
+      team: resolved.teamHead,
+      ...(resolved.projectHead ? { project: resolved.projectHead } : {}),
+    }
+    if (enforceWatermark) {
+      const name = recordName(projectId, verified.ctx.type, bytesToUuid(verified.ctx.id))
+      if (checkSeen(localState, name, versionPoint) !== null) {
+        return { ok: false, reason: 'invalid' }
+      }
+    }
+    const dek = unwrapObjectDek(teamStatesBySeq, projStatesBySeq, verified, record, keysByEpoch)
+    if (!dek) return { ok: false, reason: 'no_key', versionPoint }
+    try {
+      const plain = decryptObject(dek, verified.nonce, header, ciphertext, verified.ctx.type)
+      return { ok: true, plain, versionPoint, verified }
+    } finally {
+      dek.fill(0)
+    }
+  } catch {
+    return { ok: false, reason: 'invalid' }
+  }
 }
 
 /** A published record, checked against the chain that names it. */

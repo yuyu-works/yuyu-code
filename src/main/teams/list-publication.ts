@@ -15,7 +15,12 @@ import {
 } from '@shared/teams'
 import { mapHttpError } from './failures'
 import type { TeamHttpClient, TeamHttpResult, WireListWrite, WireObjectRecord } from './http'
-import { entriesInForce, publishedAt, type PublishedRecords } from './restored-records'
+import {
+  entriesInForce,
+  publishedAt,
+  verifyAndDecryptObject,
+  type PublishedRecords,
+} from './restored-records'
 import type { StoredTeamSecrets, StoredTeamState } from './storage'
 import { completeWithdrawals, resourceKey } from './withdrawals'
 
@@ -45,7 +50,6 @@ interface ListWrite {
   action: ListAction
   gap: { publishedVersion: number; storedVersion: number } | null
   read: (version?: number) => Promise<TeamHttpResult<WireObjectRecord>>
-  verify: (record: WireObjectRecord, publication: Publication) => Uint8Array | null
   save: () => Promise<void>
 }
 
@@ -83,7 +87,23 @@ export async function prepareList(input: ListWrite): Promise<Prepared> {
       return { ok: false, code: 'unauthorized' }
     }
     const { newest, key } = accepted
-    if (original?.version === newest.version) exact = input.verify(original, newest)
+    const { statesBySeq: teamStates } = team
+    const projectStates = project?.statesBySeq
+    const keys = projectId ? (secrets.projectKeys[projectId] ?? {}) : secrets.teamKeys
+    const verify = (record: WireObjectRecord, pub: Publication) => {
+      const checked = verifyAndDecryptObject(
+        teamStates,
+        projectStates,
+        record,
+        keys,
+        input.localState,
+        projectId ?? undefined,
+        pub,
+        false,
+      )
+      return checked.ok && checked.verified.ctx.type === type ? checked.plain : null
+    }
+    if (original?.version === newest.version) exact = verify(original, newest)
     if (!exact) {
       // Another computer may already have put the original back. Refresh the local view
       // instead of publishing a new version on top of that repair.
@@ -110,7 +130,7 @@ export async function prepareList(input: ListWrite): Promise<Prepared> {
       } else {
         if (stored.data.version !== gap.storedVersion) return changed
         const publication = (project ?? team).publicationsByVersion.get(key)?.get(gap.storedVersion)
-        const plain = publication && input.verify(stored.data, publication)
+        const plain = publication && verify(stored.data, publication)
         if (!plain) return { ok: false, code: 'network' }
         if (type === 5) additional.push(...decodeWithdrawalList(plain).entries)
       }

@@ -7010,7 +7010,10 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
 
       const history = server.teams.get(teamId)!.objects.get(`team:3:${resourceId}`)!
       const original = history.shift()!
-      const restarted = makeManager(ownerDir, ownerId)
+      const waits: number[] = []
+      const restarted = makeManager(ownerDir, ownerId, {
+        wait: async (ms) => void waits.push(ms),
+      })
       await restarted.syncAllTeams()
       const publish = () =>
         restarted.withdrawResourceVersion({
@@ -7032,7 +7035,18 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       expect(await publish()).toMatchObject({ ok: false, code: 'list_withdrawals_incomplete' })
       expect(sent).not.toContain(`PUT /api/v1/teams/${teamId}/withdrawals`)
       history[0] = original
+      // A long history can span a request window. Restarting the scan on each manual
+      // attempt would never reach the matching resource near the end of the search.
+      let limited = -1
+      between = async (path, forward) => {
+        if (limited >= 0 || !path.endsWith(`/resources/${resourceId}/versions/1`)) return forward()
+        limited = sent.length - 1
+        return Response.json({ error: 'rate_limited', retryAfter: 23 }, { status: 429 })
+      }
       expect((await publish()).ok).toBe(true)
+      expect(waits).toEqual([23_000])
+      expect(sent[limited + 1]).toBe(sent[limited])
+      between = null
       const restored = (await secretsOf(ownerDir, ownerId, teamId))!.withdrawnContent!
       expect(restored[name]?.target).toEqual({ scope: 'team', resourceId, version: 1 })
       const member = await newProjectMember(restarted, teamId, projectId)
