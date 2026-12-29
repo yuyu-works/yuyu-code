@@ -234,8 +234,8 @@ export function isBatchSafePermission(request: OpenRequest, isBotWork: boolean =
   if (req.kind !== 'permission') return false;
   const perm = req.entry?.permission;
   if (perm === undefined || perm.plan !== undefined || perm.elicitation !== undefined) return false;
-  // A row of the list shows one line, so only a request that fits it whole is answered from there.
-  if (permissionRiskOf(perm) !== 'safe' || asksForAccess(perm) || !permissionFitsLine(perm)) return false;
+  // Only the batch list can wrap a longer command without cutting it.
+  if (permissionRiskOf(perm) !== 'safe' || asksForAccess(perm) || !permissionFitsLine(perm, '', 'batch')) return false;
   return batchAllowOnceOption(perm) !== undefined && batchDenyOption(perm) !== undefined;
 }
 

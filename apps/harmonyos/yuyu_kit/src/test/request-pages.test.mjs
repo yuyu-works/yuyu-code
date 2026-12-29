@@ -18,7 +18,7 @@ import * as teamText from '../../../entry/src/main/ets/yuyu/YuyuTeamViewText.ts'
 import { formatFileCount, yuyuUiCopy } from '../../../entry/src/main/ets/yuyu/YuyuUiCopy.ts';
 import { botAsksText } from '../../../entry/src/main/ets/yuyu/YuyuPersonalAgentText.ts';
 import { CLEAN, PUSH, QUESTION, run, SHIP, answerPageClock, waiting } from './asking-store.mjs';
-import { all, controls, load, open as mount, textOn } from './ets-page.mjs';
+import { all, controls, load, open as mount, textNodes, textOn } from './ets-page.mjs';
 
 // The card that takes an answer inside a page, as it was last drawn.
 let card;
@@ -293,6 +293,19 @@ test('a wide Overview keeps the item that was picked open beside its list', () =
   // Among all of them it is still there.
   choose(page, 'All computers');
   assert.equal(opened(), 'mac/Choose::entry-r1');
+});
+
+test('wrapping batch rows in Overview leave room for the entire command at large text sizes', () => {
+  const store = waiting();
+  store.textSizeIndex = 5;
+  const command = 'echo ' + 'a'.repeat(115);
+  store.ask('Read', 'r5', 5, run(command));
+  store.ask('Look', 'r6', 6, run('ls'));
+  const page = overview(store);
+  choose(page, 'Batch select safe permissions');
+  const title = textNodes(page).find(node => node.text === command);
+  assert.ok(title);
+  assert.ok((title.set.maxLines?.[0] ?? Infinity) >= command.length);
 });
 
 test('a batch in Overview allows only what still waits', async () => {
