@@ -369,10 +369,17 @@ struct BotChatView: View {
       .onChange(of: app.lock.canProcessShares) { _, ready in
         if ready { resumeFirstDraft() }
       }
-      .onChange(of: app.account.signedInId.value) { _, _ in
+      .onChange(of: app.account.account?.profile.id) { _, _ in
         chatsPage = nil
         chatActions = BotChatActions()
         if app.lock.canProcessShares { restoreFirstDraft(for: currentFirstMessageTarget) }
+      }
+      .onChange(of: app.interruptedVoiceRevision) {
+        guard let target = firstDraftTarget, target == currentFirstMessageTarget,
+          app.draftStore.reopenVoice(.session(target.draftKey, on: target.hostId), for: app.account.signedInId.value)
+            != nil
+        else { return }
+        restoreFirstDraft(for: target)
       }
       .onChange(of: host.botsLoadedLive) { _, ready in
         if ready { resumeFirstDraft() }
@@ -530,7 +537,7 @@ struct BotChatView: View {
 
   /// Puts what was written for an empty chat and not sent back in its box.
   private func restoreFirstDraft(for target: BotFirstMessageTarget) {
-    let saved = app.draftStore.draft(target.draftKey, on: target.hostId)
+    let saved = app.draftStore.draft(target.draftKey, on: target.hostId, opening: true)
     let attachments = DraftAttachments(host: host, kept: true)
     firstWriter?.active = false
     let writer = FirstDraftWriter(target: target, attachments: attachments, initial: saved, app: app, host: host)
@@ -1297,7 +1304,7 @@ struct BotChatView: View {
           VoiceErrorBanner(
             issue: issue,
             onFallbackToSystem: {
-              firstVoice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+              startFirstVoice(engine: .system)
             },
             onOpenVoiceSettings: {
               firstVoice.dismissError()
@@ -1422,7 +1429,7 @@ struct BotChatView: View {
 
             VoiceMicButton(enabled: connected && !sendingFirst, compactHitArea: true) {
               firstFocused = false
-              firstVoice.start(appLanguage: app.language, isSample: app.isSample)
+              startFirstVoice()
             }
             .layoutPriority(3)
 
@@ -1455,12 +1462,24 @@ struct BotChatView: View {
       }
       .onDisappear {
         firstVoice.onAutoFinish = nil
-        firstVoice.cancel()
+        firstVoice.leavePage()
       }
     } row: {
       EmptyView()
     }
     .typing(connected ? $firstFocused : nil)
+  }
+
+  private func startFirstVoice(engine: VoiceInputEngine? = nil) {
+    var draft: DraftStore.VoiceDraft?
+    if app.teamInstancesEnabled, let target = firstDraftTarget, target == currentFirstMessageTarget,
+      let writer = firstWriter, writer.isCurrent, writer.target == target, !writer.showingFirst, !sendingFirst
+    {
+      draft = app.draftStore.voiceDraft(
+        .session(target.draftKey, on: target.hostId), owner: app.account.pairingAccount,
+        text: firstDraft, caret: firstCaret)
+    }
+    firstVoice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, draft: draft)
   }
 
   private func firstModeItems(for bot: BotView, header: BotChatHeaderContext) -> [PopItem] {

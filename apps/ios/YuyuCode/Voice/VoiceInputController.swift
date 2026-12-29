@@ -74,15 +74,22 @@ final class VoiceInputController {
   private(set) var elapsedSeconds = 0
   private(set) var levels: [CGFloat] = Array(repeating: 0.12, count: VoiceInputController.barCount)
   private(set) var statusNote: LocalizedStringResource?
-  var pendingAppleServerConsent: Locale?
+  struct AppleConsent {
+    let locale: Locale
+    let owner: PairingAccount
+    let draft: DraftStore.VoiceDraft?
+  }
+  private(set) var pendingAppleServerConsent: AppleConsent?
 
   static let barCount = 22
   static let maxDurationSeconds = VoiceInputPreferences.maxRecordingDurationSeconds
 
   @ObservationIgnored var onAutoFinish: ((String) -> Void)?
   @ObservationIgnored var isCoveredByModal: (() -> Bool)?
-  @ObservationIgnored weak var account: AccountModel?
+  @ObservationIgnored private weak var app: AppModel?
+  @ObservationIgnored private weak var account: AccountModel?
   @ObservationIgnored private var owner: PairingAccount?
+  @ObservationIgnored private var draft: DraftStore.VoiceDraft?
   private let accountObserver = UUID()
   @ObservationIgnored private var generation = 0
   @ObservationIgnored private var pendingLanguage: AppLanguage = .system
@@ -99,18 +106,28 @@ final class VoiceInputController {
   @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
   isolated deinit {
-    cancel()
+    leavePage()
   }
 
   private var canContinue: Bool {
-    backend == .onDeviceSystem ? owner?.isCurrent == true : owner?.allowsCloudVoice == true
+    guard let owner, account === app?.account, owner === account?.pairingAccount else { return false }
+    return backend == .onDeviceSystem ? owner.isCurrent : owner.allowsCloudVoice
+  }
+
+  func bind(to app: AppModel) {
+    if phase.isActive && !canContinue { interrupt() }
+    if let pendingAppleServerConsent, pendingAppleServerConsent.owner !== app.account.pairingAccount {
+      dismissAppleServerConsent()
+    }
+    self.app = app
+    account = app.account
   }
 
   private func observe(_ owner: PairingAccount, cloudVoice: Bool, id: Int) -> Bool {
     owner.observeEnd(accountObserver, cloudVoice: cloudVoice) { [weak self] in
       Task { @MainActor [weak self] in
         guard let self, self.generation == id else { return }
-        self.cancel()
+        self.interrupt()
       }
     }
   }
@@ -118,7 +135,8 @@ final class VoiceInputController {
   func start(
     appLanguage: AppLanguage,
     engineOverride: VoiceInputEngine? = nil,
-    isSample: Bool = false
+    isSample: Bool = false,
+    draft: DraftStore.VoiceDraft? = nil
   ) {
     guard !phase.isActive else { return }
     let engine = engineOverride ?? VoiceInputPreferences.engine()
@@ -128,10 +146,14 @@ final class VoiceInputController {
     }
     generation += 1
     let id = generation
-    guard let owner = account?.pairingAccount, owner.isCurrent else { return cancel() }
+    guard let app, account === app.account, let owner = account?.pairingAccount, owner.isCurrent,
+      draft?.belongs(to: owner) != false
+    else { return cancel() }
     if engine == .volcengine && !owner.allowsCloudVoice { return fail(.cloudVoiceBlocked) }
     guard observe(owner, cloudVoice: engine == .volcengine, id: id) else { return cancel() }
     self.owner = owner
+    self.draft = draft
+    if app.teamInstancesEnabled { app.voiceInputs.add(self) }
     pendingLanguage = appLanguage
     pendingAppleServerConsent = nil
     statusNote = nil
@@ -147,10 +169,11 @@ final class VoiceInputController {
     }
   }
 
-  func confirmAppleServerConsentAndStart(for locale: Locale) {
-    guard account?.pairingAccount.allowsCloudVoice == true else { return fail(.cloudVoiceBlocked) }
-    VoiceInputPreferences.grantAppleServerConsent(for: locale.identifier)
-    start(appLanguage: pendingLanguage, engineOverride: .system)
+  func confirmAppleServerConsentAndStart(for request: AppleConsent) {
+    guard request.owner === app?.account.pairingAccount else { return dismissAppleServerConsent() }
+    guard request.owner.allowsCloudVoice else { return fail(.cloudVoiceBlocked) }
+    VoiceInputPreferences.grantAppleServerConsent(for: request.locale.identifier)
+    start(appLanguage: pendingLanguage, engineOverride: .system, draft: request.draft)
   }
 
   func dismissAppleServerConsent() {
@@ -164,6 +187,10 @@ final class VoiceInputController {
   /// Only the first caller can consume the final text. A cancelled attempt never returns a draft.
   func finish() async -> String {
     guard phase == .recording, let finishRecognition else { return "" }
+    guard canContinue else {
+      interrupt()
+      return ""
+    }
     let id = generation
     phase = .finalizing
     stopCapture()
@@ -175,7 +202,11 @@ final class VoiceInputController {
     do {
       let result = try await finishRecognition()
       guard generation == id else { return "" }
-      if !canContinue || isCoveredByModal?() == true {
+      guard canContinue else {
+        interrupt()
+        return ""
+      }
+      if isCoveredByModal?() == true {
         cancel()
         return ""
       }
@@ -197,7 +228,36 @@ final class VoiceInputController {
   // Keep watching through finalization, even after the microphone stops.
   private func stopObservingAccount() {
     owner?.removeObserver(accountObserver)
+    app?.voiceInputs.remove(self)
     owner = nil
+    draft = nil
+  }
+
+  /// Disappearance can beat the account observer to the main actor. A Cancel button, in
+  /// contrast, always discards the words even when that observer is already queued.
+  func leavePage() {
+    if phase.isActive && !canContinue { interrupt() } else { cancel() }
+  }
+
+  func interrupt(switching: Bool = false, discarding: Bool = false) {
+    let words = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    let destination = draft
+    let interrupted = phase.isActive && !words.isEmpty && (switching || account?.isPrivateInstance == true)
+    cancel()
+    guard interrupted, let app, app.teamInstancesEnabled else { return }
+    let receipt = discarding ? nil : destination?.keep(words)
+    if receipt != nil && !switching { app.interruptedVoiceRevision += 1 }
+    Task { [weak app] in
+      if let receipt, await receipt.value { return }
+      if let app { Self.reportInterruptedText(in: app) }
+    }
+  }
+
+  static func reportInterruptedText(in app: AppModel) {
+    app.toast = Toast(
+      message: String(localized: "Voice input was interrupted, and the recognized text wasn’t kept."),
+      action: String(localized: "Close")
+    ) {}
   }
 
   func cancel() {
@@ -230,7 +290,7 @@ final class VoiceInputController {
   }
 
   private func failRecognition(_ error: Error) {
-    guard canContinue else { return cancel() }
+    guard canContinue else { return interrupt() }
     if backend == .volcengine {
       let failure = error as? VolcengineAsrError ?? VolcengineAsrError(kind: .network, message: "Voice stream failed")
       fail(.volcengine(failure))
@@ -408,12 +468,16 @@ final class VoiceInputController {
       do {
         for try await result in transcriber.results {
           guard let self, self.generation == id else { break }
+          guard self.canContinue else {
+            self.interrupt()
+            break
+          }
           let segment = String(result.text.characters)
           self.transcript = committed + segment
           if result.isFinal { committed += segment }
         }
       } catch {
-        if let self, self.generation == id { self.fail(.systemUnavailable) }
+        if let self, self.generation == id { self.failRecognition(error) }
       }
       return committed
     }
@@ -444,8 +508,10 @@ final class VoiceInputController {
       guard observe(owner, cloudVoice: true, id: id) else { return fail(.cloudVoiceBlocked) }
     }
     if !local && !VoiceInputPreferences.hasAppleServerConsent(for: locale.identifier) {
+      guard let owner else { return cancel() }
+      let request = AppleConsent(locale: locale, owner: owner, draft: draft)
       cancel()
-      pendingAppleServerConsent = locale
+      pendingAppleServerConsent = request
       return
     }
 
@@ -527,7 +593,7 @@ final class VoiceInputController {
       do {
         for await pcm in audio {
           guard !Task.isCancelled, let self, self.generation == id else { return }
-          guard self.isCoveredByModal?() != true else { return self.cancel() }
+          guard self.isCoveredByModal?() != true else { return self.leavePage() }
           try await client.appendPcm(pcm)
         }
       } catch {
@@ -622,7 +688,7 @@ final class VoiceInputController {
         do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
         guard let self, self.generation == id, self.phase == .recording else { return }
         // Thread cards can present their own sheets without changing the screen's presentation state.
-        guard self.isCoveredByModal?() != true else { return self.cancel() }
+        guard self.isCoveredByModal?() != true else { return self.leavePage() }
         let elapsed = Int(startTime.duration(to: .now).components.seconds)
         if self.elapsedSeconds != elapsed { self.elapsedSeconds = elapsed }
         if elapsed >= Self.maxDurationSeconds {

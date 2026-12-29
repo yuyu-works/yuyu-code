@@ -116406,6 +116406,16 @@
           }
         }
       }
+    },
+    "Voice input was interrupted, and the recognized text wasn’t kept.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "语音输入已中断，识别到的文字没有保留。"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

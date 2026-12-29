@@ -687,6 +687,44 @@ private final class FakeVolcengineWebSocketServer: Sendable {
     #expect(!server.captured.frames.contains { $0.readBigEndianInt32(at: 4) < 0 })
   }
 
+  @Test func aProfileChangeStopsBothVoiceStreamsEvenWhenTheOriginalIdReturns() async throws {
+    let setup = AccountSetup()
+    let account = await setup.signedIn()
+    let owner = account.pairingAccount
+    let server = try await FakeVolcengineWebSocketServer.start(
+      mode: .streaming(partialText: "partial", finalText: "unexpected", logId: "dictation"))
+    defer { server.stop() }
+    let test = try await FakeVolcengineWebSocketServer.start(
+      mode: .streaming(partialText: "", finalText: "unexpected", logId: "credential-test"))
+    defer { test.stop() }
+    let credentials = VolcengineCredentials(authMode: .apiKey, apiKey: "fake-only")
+    let client = VolcengineAsrClient(credentials: credentials, endpointURL: server.url)
+    let heard = Mutex("")
+    try await client.start(account: owner) { event in
+      if case .transcript(let text, _) = event { heard.withLock { $0 = text } }
+    }
+    let pcm = VolcengineTestAudio.generateSamplePcm(durationMs: 240)
+    try await client.appendPcm(pcm)
+    let probe = Task {
+      try await VolcengineAsrClient.testCredentials(
+        credentials, account: owner, endpointURL: test.url,
+        pcmAudio: VolcengineTestAudio.generateSamplePcm(durationMs: 2400))
+    }
+    try await waitFor { heard.withLock { $0 } == "partial" && test.captured.frames.count >= 2 }
+    setup.service.state.withLock { $0.id = "account-b" }
+    try #require(await account.check().account?.profile.id == "account-b")
+    #expect(!owner.isCurrent)
+    setup.service.state.withLock { $0.id = "account-a" }
+    try #require(await account.check().account?.profile.id == "account-a")
+    #expect(owner !== account.pairingAccount)
+    #expect(!owner.allowsCloudVoice)
+    try await client.appendPcm(pcm)
+    await #expect(throws: CancellationError.self) { try await client.finish() }
+    await #expect(throws: CancellationError.self) { try await probe.value }
+    #expect(server.captured.frames.count == 2)
+    #expect(!test.captured.frames.contains { $0.readBigEndianInt32(at: 4) < 0 })
+  }
+
   @Test func coveringComposerCancelsVoiceStream() async throws {
     for cover in [
       VoiceInputCoverage(sessionInfo: true),

@@ -436,7 +436,7 @@ struct ComposerArea: View {
         VoiceErrorBanner(
           issue: issue,
           onFallbackToSystem: {
-            voice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+            startVoice(engine: .system)
           },
           onOpenVoiceSettings: {
             voice.dismissError()
@@ -567,6 +567,10 @@ struct ComposerArea: View {
       modelSheetOpen || attachDialogOpen || choosingPhotos || takingPhoto || choosingFiles
     )
     .animation(.easeOut(duration: 0.2), value: voice.phase)
+    .onChange(of: app.account.account?.profile.id, initial: true) { _, accountId in
+      model.restoreInterruptedVoice(for: accountId)
+    }
+    .onChange(of: app.interruptedVoiceRevision) { model.restoreInterruptedVoice(for: app.account.signedInId.value) }
     .onAppear {
       voice.onAutoFinish = { text in
         insertVoiceTranscript(text, focusEditor: false)
@@ -576,8 +580,17 @@ struct ComposerArea: View {
       model.composing = false
       model.historyOpen = false
       voice.onAutoFinish = nil
-      voice.cancel()
+      voice.leavePage()
     }
+  }
+
+  private func startVoice(engine: VoiceInputEngine? = nil) {
+    var draft: DraftStore.VoiceDraft?
+    if app.teamInstancesEnabled, app.host(model.host.id) === model.host, !model.host.wasRemoved {
+      draft = app.draftStore.voiceDraft(
+        .session(model.id, on: model.host.id), owner: app.account.pairingAccount, text: model.draft, caret: caret)
+    }
+    voice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, draft: draft)
   }
 
   private func insertVoiceTranscript(_ text: String, focusEditor: Bool) {
@@ -794,7 +807,7 @@ struct ComposerArea: View {
         compactHitArea: true
       ) {
         focused = false
-        voice.start(appLanguage: app.language, isSample: app.isSample)
+        startVoice()
       }
       if state.showsSeparateStop {
         Button(action: model.stop) {

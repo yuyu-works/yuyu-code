@@ -573,7 +573,7 @@ struct NewSessionView: View {
     ready = true
     openedStore = app.draftStore
     openedAccount = app.account.signedInId.value
-    let saved = app.draftStore.newSessionDraft()
+    let saved = app.draftStore.newSessionDraft(opening: true)
     let supplied = !target.draft.isEmpty && target.shareId == nil
     let sameHost = saved?.hostId == nil || saved?.hostId == target.hostId
     let canRestore =
@@ -780,6 +780,14 @@ struct NewSessionView: View {
     }
   }
 
+  private func startVoice(engine: VoiceInputEngine? = nil) {
+    var draft: DraftStore.VoiceDraft?
+    if app.teamInstancesEnabled, currentComposer, keeping == .on {
+      draft = openedStore?.voiceDraft(.newSession, owner: app.account.pairingAccount, text: prompt, caret: caret)
+    }
+    voice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, draft: draft)
+  }
+
   /// The same box as in a session. Its row stays while the keyboard is up, because it holds the
   /// project and working copy still to pick.
   private var composer: some View {
@@ -794,7 +802,7 @@ struct NewSessionView: View {
         VoiceErrorBanner(
           issue: issue,
           onFallbackToSystem: {
-            voice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+            startVoice(engine: .system)
           },
           onOpenVoiceSettings: {
             voice.dismissError()
@@ -856,6 +864,10 @@ struct NewSessionView: View {
       }
       .typing($focused)
       .voiceInput(voice, keyboard: keyboard)
+      .onChange(of: app.account.account?.profile.id) { _, accountId in
+        restoreInterruptedVoice(for: accountId)
+      }
+      .onChange(of: app.interruptedVoiceRevision) { restoreInterruptedVoice(for: app.account.signedInId.value) }
       .coversVoiceInput(
         failure != nil || picking != nil || openingFolder != nil || importingProject != nil || editingWorktree != nil
           || choosingProject || choosingWorktree || choosingAgent
@@ -871,7 +883,7 @@ struct NewSessionView: View {
       }
       .onDisappear {
         voice.onAutoFinish = nil
-        voice.cancel()
+        voice.leavePage()
       }
       .keyboardAway(while: choosingAgent || choosingProject || choosingWorktree, focused: $focused)
     }
@@ -967,7 +979,7 @@ struct NewSessionView: View {
       }
       VoiceMicButton(enabled: host != nil && !starting, compactHitArea: true) {
         focused = false
-        voice.start(appLanguage: app.language, isSample: app.isSample)
+        startVoice()
       }
       .layoutPriority(3)
       Button(action: start) {
@@ -1558,6 +1570,17 @@ struct NewSessionView: View {
       prompt = prompt.isEmpty ? entry.share.text : prompt + "\n\n" + entry.share.text
     }
     keepDraft()
+  }
+
+  private func restoreInterruptedVoice(for account: String?) {
+    guard keeping == .on, let saved = openedStore?.reopenVoice(.newSession, for: account) else { return }
+    if currentComposer {
+      restoreDraft(saved)
+    } else {
+      prompt = ""
+      drafts = nil
+      appliedShares = []
+    }
   }
 
   private func restoreDraft(_ saved: (draft: SessionDraft, hostId: String?)) {
