@@ -36,12 +36,12 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { usePane } from '@renderer/features/split/pane-context'
 import { formatShortcut, menuCollisionPadding, platform } from '@renderer/lib/platform'
+import { useCopied } from '@renderer/lib/use-copied'
 import {
   formatStashedPromptFullText,
   formatStashedPromptPreview,
   type StashedPrompt,
 } from '@renderer/stores/prompt-stash'
-import { useCopied } from '../entries/use-copied'
 import { browserAnnotationLabel } from './browser-annotations'
 import { setStashPreview } from './stash-preview'
 import { undoStashRemoval, useStashUndoStore, type StashUndo } from './stash-undo'
