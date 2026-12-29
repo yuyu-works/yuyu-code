@@ -4,6 +4,7 @@ import { PictureBudget } from '../../remote-host/rd-picture-writes'
 type Rate = Extract<RemoteDesktopHostToPluginControl, { type: 'video.rate' }>
 const REDUCED_BITRATE = 250_000
 const HEALTHY_MS = 2000
+const RETRY_MS = 8000
 
 // A write can finish well before the peer sees it. A reliable stream can absorb an
 // entire credit window without reporting any socket pressure. Keep only metadata.
@@ -104,11 +105,17 @@ export class VideoDelivery {
 
   private awaitDrain(): void {
     if (!this.flight.length) return this.resume()
-    // A decoder can discard a picture without acknowledging it.
+    // A decoder can discard a picture without acknowledging it. During
+    // startup even a successful write can leave a large key in transit.
+    // Allow one reduced-rate transmission before assuming a lost ACK.
+    const transit =
+      this.supportsMedia && this.rate && this.fastest === Infinity
+        ? Math.min(2 * RETRY_MS, (this.bytes * 8000) / REDUCED_BITRATE)
+        : 0
     this.timeout = setTimeout(() => {
       this.clear()
       this.resume()
-    }, 8000)
+    }, RETRY_MS + transit)
     this.timeout.unref?.()
   }
 
@@ -162,7 +169,7 @@ export class VideoDelivery {
       this.draining &&
       elapsed >= 1500
     )
-      this.negotiateUntil = now + 8000
+      this.negotiateUntil = now + RETRY_MS
     if (now - this.sampleStart >= 10000) {
       this.sampleStart = now
       this.fastest = Infinity
