@@ -1297,6 +1297,8 @@ function brandTable(source) {
     ['The date and email stay on %@ only.', '日期和邮箱只存在 %@ 上。'],
     ['Usage windows', '限额窗口'],
     ['Limits are unavailable after the plan ends', '停了以后读不到'],
+    ['Last read %@', '上次读取 %@'],
+    ['Offline · Last read %@', '已离线 · 上次读取 %@'],
     ['Last read %@: %@.', '最后一次是%1$@ 读的：%2$@。'],
     ['%@: %@ used', '%1$@用了 %2$@'],
     ['Plan: Try again', '再试'],

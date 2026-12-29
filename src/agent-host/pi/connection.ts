@@ -256,8 +256,8 @@ interface Proc {
   stop: AbortController
   ready: Promise<void>
   stopping: boolean
-  /** The user stopped this process's turn or command. */
-  cancelling: boolean
+  /** A stop belongs only to the turn or command that requested it. */
+  cancelling: symbol | false
   /** Whether Kettu's extension registered its internal tree navigation command in this process. */
   treeNavReady: boolean
   /** Per-process nonce authenticating Kettu's extension permission gate; null when gate is off. */
@@ -2532,32 +2532,29 @@ export class PiConnection implements AgentConnection {
   ): Promise<PromptResult> {
     proc.used = true
     proc.cancelling = false
-    const done = new Promise<PromptResult>((resolve, reject) => {
-      this.newTurn(session, proc, false, resolve, reject, sent)
-    })
-    // Avoid unhandled rejection if the connection closes before `prompt` returns.
-    done.catch(() => {})
-    const turn = session.turn!
-    try {
+    const done = Promise.withResolvers<PromptResult>()
+    const turn = this.newTurn(session, proc, false, done.resolve, done.reject, sent)
+    // A stop can settle the turn while the prompt acknowledgement or its events are pending.
+    const dispatch = async () => {
       const answer = await proc.rpc.request<{ disposition?: PiDisposition } | undefined>({
         type: 'prompt',
         message: text,
         ...(images.length > 0 ? { images } : {}),
       })
       await session.events
-      if (
-        session.turn === turn &&
-        !(await this.started(session, proc, turn, answer?.disposition))
-      ) {
+      if (session.turn !== turn) return
+      const started = await this.started(session, proc, turn, answer?.disposition)
+      if (!started && session.turn === turn) {
         // An extension's command took the prompt, so no run comes to settle it.
         session.turn = null
         turn.resolve(this.result(turn, 'end_turn'))
       }
-    } catch (error) {
-      if (session.turn === turn) session.turn = null
-      throw commandError(error)
     }
-    return done
+    void dispatch().catch((error: unknown) => {
+      if (session.turn === turn) session.turn = null
+      done.reject(commandError(error))
+    })
+    return done.promise
   }
 
   /** Whether pi started a run for a prompt it accepted; before 0.99 only its state says. */
@@ -2709,34 +2706,43 @@ export class PiConnection implements AgentConnection {
   async cancel(sessionId: string): Promise<void> {
     const session = this.sessions.get(sessionId)
     if (!session) return
-    if (session.pendingPrompt) {
-      session.pendingPrompt.cancel()
-      return
-    }
+    if (session.pendingPrompt) return session.pendingPrompt.cancel()
     const proc = session.proc
     if (!proc || (!session.turn && !session.busy)) return
-    proc.cancelling = true
-    // Settle pending extension UI permission dialogs and clear UI state before clear_queue/abort
-    // so Pi never tears down with dangling blocked extension UI handles (e.g. UV_HANDLE_CLOSING).
+    const cancel = Symbol('cancel')
+    proc.cancelling = cancel
+    // Close dialogs before clear_queue/abort to avoid dangling handles (UV_HANDLE_CLOSING).
     this.endDialogs(session, proc)
     this.clearExtensionUi(session)
+    const pending = () =>
+      session.proc === proc && proc.cancelling === cancel && (session.turn !== null || session.busy)
+    const stop = async (error: unknown) => {
+      if (error instanceof PiClosed || !pending()) return
+      this.hooks.log('warn', `Pi did not stop its run: ${(error as Error).message}`)
+      await this.stop(session, proc)
+    }
     try {
       // Pi runs what is left in its queue after a stop, so the queue is emptied first.
       if (session.turn?.proc === proc && this.since(STEERING_SINCE)) {
+        // The run can settle before clear_queue replies. Keep its payloads apart from the next run.
+        const turn = session.turn
+        const tracked = session.pendingSteers.splice(0)
         const left = await proc.rpc
           .request<{ steering?: string[]; followUp?: string[] }>({ type: 'clear_queue' })
           .catch(() => null)
-        if (session.proc === proc) {
-          session.queued = 0
-          this.requeue(session, this.takeClearedQueue(session, left))
-        }
+        if (session.proc !== proc) return
+        if (!session.turn || session.turn === turn) session.queued = 0
+        this.requeue(session, this.matchClearedQueue(tracked, left))
+        if (session.turn !== turn) return
       }
-      await proc.rpc.request({ type: 'abort' }, ABORT_TIMEOUT_MS)
+      if (!pending()) return
+      // Only process termination waits for a fresh response window after a host pause.
+      const due = Promise.withResolvers<void>()
+      const timer = setTimeout(due.resolve, ABORT_TIMEOUT_MS).unref()
+      const abort = proc.rpc.request({ type: 'abort' }, ABORT_TIMEOUT_MS).catch(stop)
+      await Promise.race([abort, due.promise]).finally(() => clearTimeout(timer))
     } catch (error) {
-      if (error instanceof PiClosed) return
-      // A run that does not stop ends with its process; the next prompt starts another.
-      this.hooks.log('warn', `Pi did not stop its run: ${(error as Error).message}`)
-      await this.stop(session, proc)
+      await stop(error)
     }
   }
 
@@ -3008,7 +3014,9 @@ export class PiConnection implements AgentConnection {
     if (registry && !registry.hasActiveSnapshot()) this.updateSubagentBackground(session, false)
     const turn = session.turn
     if (!turn || turn.proc !== proc) return
-    await this.readStats(session, proc)
+    // Confirm a stop before the usage lookup, but keep later events in order.
+    const stats = this.readStats(session, proc)
+    if (!proc.cancelling) await stats
     if (session.turn !== turn) return
     session.turn = null
     const cancelled = aborted || proc.cancelling || turn.stop === 'aborted'
@@ -3024,6 +3032,7 @@ export class PiConnection implements AgentConnection {
         this.drainPendingInspectRefreshes(session)
       }
     }
+    return stats
   }
 
   /**
@@ -3057,33 +3066,24 @@ export class PiConnection implements AgentConnection {
     session.pendingSteers = kept
   }
 
-  /**
-   * Matches strings returned by Pi's `clear_queue` back to tracked steered payloads in FIFO order
-   * (preferring newer entries on duplicate texts since Pi dequeues from the front).
-   */
-  private takeClearedQueue(
-    session: Session,
+  /** Match from the back because Pi consumes duplicate steers from the front. */
+  private matchClearedQueue(
+    tracked: PendingSteer[],
     left: { steering?: string[]; followUp?: string[] } | null,
   ): PendingSteer[] {
     const steering = Array.isArray(left?.steering) ? left.steering : []
     const followUp = Array.isArray(left?.followUp) ? left.followUp : []
-    const tracked = session.pendingSteers
-    session.pendingSteers = []
     if (steering.length === 0 && followUp.length === 0) return []
     const matched = new Array<PendingSteer | undefined>(steering.length)
     let cursor = tracked.length - 1
     for (let i = steering.length - 1; i >= 0; i--) {
       const text = steering[i]!
-      let found = -1
       for (let j = cursor; j >= 0; j--) {
         if (tracked[j]!.text === text) {
-          found = j
+          matched[i] = tracked[j]!
+          cursor = j - 1
           break
         }
-      }
-      if (found !== -1) {
-        matched[i] = tracked[found]!
-        cursor = found - 1
       }
     }
     const items: PendingSteer[] = steering.map(
@@ -3104,7 +3104,7 @@ export class PiConnection implements AgentConnection {
     const left = await proc.rpc
       .request<{ steering?: string[]; followUp?: string[] }>({ type: 'clear_queue' })
       .catch(() => null)
-    const items = this.takeClearedQueue(session, left)
+    const items = this.matchClearedQueue(session.pendingSteers.splice(0), left)
     if (
       items.length === 0 ||
       session.turn ||
@@ -3303,6 +3303,11 @@ export class PiConnection implements AgentConnection {
       case 'confirm':
       case 'input':
       case 'editor':
+        if (proc.cancelling) {
+          const gate = request.method === 'confirm' && request.title === PERMISSION_TITLE
+          proc.rpc.answer(request.id, gate ? { confirmed: false } : { cancelled: true })
+          return true
+        }
         if (request.method === 'confirm' && request.title === PLAN_CHECK_TITLE) {
           const valid =
             proc.permissionNonce !== null &&

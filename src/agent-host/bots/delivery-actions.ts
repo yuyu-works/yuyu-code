@@ -52,6 +52,14 @@ import {
 } from './delivery-cleanup'
 import { plannedLimitContinueAt } from './work-state'
 
+export interface RemoveWorkOptions {
+  explain?: boolean
+  fresh?: boolean
+  turnEndedAt?: number
+  onUnread?: () => void
+  expected?: WorktreeInspection
+}
+
 /** What it needs of the Bot manager. */
 export interface DeliveryActionsHost {
   readonly deps: BotManagerDeps
@@ -97,12 +105,7 @@ export interface DeliveryActionsHost {
   removeWorkWorktree(
     request: BotRequest,
     why: 'merged' | 'discarded',
-    options?: {
-      explain?: boolean
-      turnEndedAt?: number
-      onUnread?: () => void
-      expected?: WorktreeInspection
-    },
+    options?: RemoveWorkOptions,
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'>
   readWorkStateProbe?(
     request: BotRequest,
@@ -337,7 +340,9 @@ export class DeliveryActions {
             ? (await this.inspectWorkWorktreeMerged(request))
               ? 'merged_kept'
               : 'kept'
-            : await this.host.removeWorkWorktree(request, 'merged').catch(() => 'kept' as const)
+            : await this.host
+                .removeWorkWorktree(request, 'merged', { fresh: true })
+                .catch(() => 'kept' as const)
         if (precheck === 'removed' || precheck === 'merged_kept' || precheck === 'gone') {
           await this.convergeDeliveryMerged(request.id, precheck)
           if (request.projectPath) {
@@ -1106,13 +1111,25 @@ export class DeliveryActions {
       const since = now - DELIVERY_WATCH_MS
       const sweptAt = this.deliveriesSweptAt
       this.deliveriesSweptAt = now
+      // A shared fetch can miss a merge just before the deadline. Check once across it,
+      // even for archived work, without reviving old deliveries on the first sweep.
+      const inWindow = (request: BotRequest): boolean => {
+        const endedAt = request.endedAt ?? request.updatedAt
+        return (
+          endedAt >= since ||
+          (sweptAt > 0 &&
+            endedAt >= sweptAt - DELIVERY_WATCH_MS &&
+            request.delivery?.choice !== 'discard' &&
+            !botDeliveryMerged(request.delivery))
+        )
+      }
       // Merged work may wait for whoever has its session, however long, and is asked for daily.
       const isWatched = (request: BotRequest): boolean => {
+        if (inWindow(request)) return true
+        if (!botDeliveryMerged(request.delivery)) return false
         const endedAt = request.endedAt ?? request.updatedAt
         const days = (at: number): number => Math.floor((at - endedAt) / LEFT_WORK_RETRY_MS)
-        return (
-          endedAt >= since || (botDeliveryMerged(request.delivery) && days(now) > days(sweptAt))
-        )
+        return days(now) > days(sweptAt)
       }
       // Prune failure entries for requests that were removed, cleaned, or fell out of the watch window.
       for (const requestId of this.host.deliveryCleanupFailures.keys()) {
@@ -1121,7 +1138,7 @@ export class DeliveryActions {
           !req?.delivery ||
           !this.host.requestHasWorktree(req) ||
           req.delivery.cleanedAt !== undefined ||
-          (req.endedAt ?? req.updatedAt) < since
+          !inWindow(req)
         ) {
           this.host.deliveryCleanupFailures.delete(requestId)
         }

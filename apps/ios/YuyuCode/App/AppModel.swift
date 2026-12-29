@@ -674,7 +674,10 @@ final class AppModel {
     // The same server at another address keeps its id, but not its sign-in.
     let isLeaving = previousInstance.isPrivate && previousInstance.storageScope != next.storageScope
     // Rules of device management that make no sense say nothing about that.
-    if isLeaving && instanceStore.knowsActiveInstance { previousAccount.leaveServer() }
+    if isLeaving && instanceStore.knowsActiveInstance {
+      previousCache.removeUsage()
+      previousAccount.leaveServer()
+    }
     Self.forgetSignIns(butTo: next, in: instanceStore)
     NotificationsModel.shared.resetForInstanceSwitch()
     ArtifactThumbnails.shared.trimMemory()
@@ -786,6 +789,8 @@ final class AppModel {
         let id = status.account?.profile.id
         if status != .signingIn, accountId != nil, id != accountId {
           NotificationsModel.shared.clearSubscriptionAlerts()
+          deviceCache.removeUsage()
+          for host in allHosts { host.savedUsage = nil }
         }
         pairingLinks.accountChanged()
         teams.follow(status)
@@ -2181,15 +2186,16 @@ final class AppModel {
     applyExternalNavigation(action, backfillSession: nil)
   }
 
-  /// 外部入口打开用量页：压在首页之上，仅在当前筛选为其他电脑时限定到那一台。
-  func openExternalUsage(hostId: String?) {
+  /// Usage has its own computer selector. A subscription alert always opens its
+  /// verified sender, even when Home shows all computers or the same computer.
+  func openExternalUsage(hostId: String?, scopeToSender: Bool = false) {
     artifactLink?.cancel()
     pendingExternalBackfill = nil
     let scoped = ExternalNavigationPlanner.needsHostScopedPush(
       targetHostId: hostId, currentHostFilter: hostFilter)
     section = .home
     if selection != nil { selection = nil }
-    paths[.home] = [.usage(hostId: scoped ? hostId : nil)]
+    paths[.home] = [.usage(hostId: scopeToSender || scoped ? hostId : nil)]
   }
 
   /// 外部入口打开例行任务页：优先切到 Routines Tab 根页，仅在当前筛选为其他电脑时压入单主机页。

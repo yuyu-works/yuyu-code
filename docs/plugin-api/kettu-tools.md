@@ -119,7 +119,7 @@ async function screenshot() {
 }
 ```
 
-A piece is at most 600,000 bytes of an image or audio, or 150,000 characters of a text. For an image, `offset` and `length` are multiples of three, so the base64 of the pieces joins as above. A part waits for 10 minutes.
+A piece is at most 600,000 bytes of an image or audio, or 150,000 characters of a text. For an image or audio, `offset` and `length` are multiples of three, so the base64 of the pieces joins as above. A part waits for 10 minutes.
 
 ## Working for a session
 

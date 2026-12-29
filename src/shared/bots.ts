@@ -3491,7 +3491,7 @@ type BotWorkOwner = { botId: string; requestId: string }
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
   | ({ kind: 'work_retry'; hostId: string } & BotWorkRetryParams)
-  | { kind: 'list_targets' }
+  | { kind: 'list_targets'; detail?: 'hosts' | 'projects' }
   | { kind: 'account_context' }
   | {
       kind: 'dispatch_session'
@@ -3605,8 +3605,8 @@ export type BotWorkDeliveryOp =
       why: 'merged' | 'discarded'
       /** When the turn to clean up after ended, by the other computer's clock; older hosts ignore it. */
       turnEndedAt?: number
-      /** Says in the session why the worktree stays. */
-      explain?: true
+      fresh?: true // Read current remote refs before a manual merge.
+      explain?: true // Tell the session why the worktree stays.
       /** With `discarded`: what the user was shown; without it, work that would be lost stays. */
       expected?: WorktreeInspection
     }
@@ -3789,6 +3789,7 @@ export interface BotWorkSessionState extends BotWorker {
   error: string | null
   lastTurnEndedAt: number | null
   lastTurnId?: string
+  deliveryAt?: number
   resumedAt?: number
   lastTurnReason?: StopReason | 'failed' | 'limit' | null
   lastTurnContinuesAt?: number | null
@@ -3804,8 +3805,7 @@ export interface BotWorkSessionState extends BotWorker {
   outsideOnly?: true
   /** What comes from outside runs there at its own level, whatever the session's mode is. */
   outsideTurns?: true
-  /** Webhook calls the session took but never ran, by delivery id. */
-  droppedCalls?: string[]
+  droppedCalls?: string[] // Webhook calls the session took but never ran, by delivery id.
 }
 
 /** Remote Bot work session matched by `(botId, requestId)` during dispatch reconciliation. */

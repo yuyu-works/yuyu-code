@@ -40,7 +40,8 @@ const REQUESTS = `
       WHEN 'text' THEN json_extract(p.data, '$.time.end')
       WHEN 'reasoning' THEN json_extract(p.data, '$.time.end')
       WHEN 'tool' THEN json_extract(p.data, '$.state.time.start') END) AS last,
-    max(json_extract(p.data, '$.type') = 'reasoning') AS thought
+    max(json_extract(p.data, '$.type') = 'reasoning') AS thought,
+    max(json_extract(p.data, '$.type') = 'tool') AS tool
   FROM steps s LEFT JOIN part p
     -- Look up parts by message, not by the whole session for each step.
     ON p.message_id = s.id AND +p.session_id = $session AND json_valid(p.data)
@@ -61,6 +62,7 @@ function requestOf(row: Record<string, SQLOutputValue>): LoggedRequest | null {
   if (!sample) return null
   return {
     sample,
+    ...(row.tool ? { tool: true } : {}),
     request: {
       at,
       input: nonNegative(row.input),

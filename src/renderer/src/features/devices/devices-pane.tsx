@@ -343,7 +343,6 @@ function Elapsed({ since }: { since: number }) {
       aria-label={t('capture.recording', { time })}
       className="kp-device-state mx-0.5 tabular-nums"
     >
-      <span aria-hidden data-live="" />
       {time}
     </Badge>
   )

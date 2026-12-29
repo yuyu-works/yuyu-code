@@ -513,7 +513,16 @@ private struct QuotaHead<Mark: View>: View {
   }
 }
 
+private extension PlanCard {
+  @MainActor func lastRead(in app: AppModel, now: Double) -> String? {
+    guard let readAt else { return nil }
+    let offline = app.host(readOn ?? hostId)?.mayAnswer == false
+    return UsageFormat.lastRead(UsageFormat.date(readAt), now: UsageFormat.date(now), offline: offline)
+  }
+}
+
 struct QuotaCardView: View {
+  @Environment(AppModel.self) private var app
   @Environment(\.quotaCurrencySymbols) private var currencySymbols
   let card: QuotaCard
   let now: Double
@@ -540,8 +549,7 @@ struct QuotaCardView: View {
         .accessibilityHint(Text("Shows this account’s statistics"))
       }
       if detailed && card.blocked {
-        if let read = card.card.readAt {
-          let last = String(localized: "Last read \(UsageFormat.agoShort(read, now: UsageFormat.date(now)))")
+        if let last = card.card.lastRead(in: app, now: now) {
           let readings = card.windows.map { window in
             let percent = displayMode.shownPercent(usedPercent: window.percent)
             return "\(QuotaWindowRow.name(window.limit)) \(displayMode.spokenPercent(percent))"
@@ -668,7 +676,7 @@ struct QuotaFailureRow: View {
   var body: some View {
     QuotaLine(
       title: Text(failure.text).foregroundStyle(Palette.usageBad),
-      note: card.card.readAt.map { Text("Last read \(UsageFormat.agoShort($0, now: UsageFormat.date(now)))") }
+      note: card.card.lastRead(in: app, now: now).map { Text(verbatim: $0) }
     ) {
       switch failure {
       case .signIn(let hostId, let agentId):
@@ -1079,8 +1087,10 @@ private struct QuotaSourceView: View {
         QuotaLine(
           title: Text("Couldn’t read plan usage").foregroundStyle(Palette.usageBad),
           note: card.observedAt.map {
-            let at = app.host(source.hostId)?.clock.local($0) ?? $0
-            return Text("Last read \(UsageFormat.agoShort(at, now: UsageFormat.date(now)))")
+            let host = app.host(source.hostId)
+            let at = UsageFormat.date(host?.clock.local($0) ?? $0)
+            return Text(
+              verbatim: UsageFormat.lastRead(at, now: UsageFormat.date(now), offline: host?.mayAnswer == false))
           },
           bare: groups.isEmpty && card.balances.isEmpty
         ) {

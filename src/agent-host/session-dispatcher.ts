@@ -14,7 +14,7 @@ import {
   type RemoteDelegationRecordParams,
   type SessionSummary,
 } from '@shared/agent-host'
-import { harnessOf, isExternalAgent, type AgentId } from '@shared/agents'
+import { harnessOf, type AgentId } from '@shared/agents'
 import { countHostWorkingSessions, type BotGrantLevel, type BotWorkVisibility } from '@shared/bots'
 import {
   ACTIVE_DISPATCH_STATUSES,
@@ -70,6 +70,7 @@ import {
   RemoteIdleCoordinator,
   supersedeAwaitingIdleForOrigin,
 } from './sessions/remote-idle-reports'
+import { listRemoteSessionPages, type RemoteSessionFilter } from './sessions/remote-session-list'
 import { hostsUnanswered, requireReachable, wakeStandbyTarget } from './unreachable-host'
 
 const LEDGER_VERSION = 1
@@ -616,9 +617,20 @@ export class SessionDispatcher {
   }
 
   /** `resolveHost` with the computer's projects and agents, which it is asked for. */
-  async resolveTarget(hostRef: string | null | undefined): Promise<HostBridgeTarget> {
+  async resolveTarget(
+    hostRef: string | null | undefined,
+    detail?: 'projects',
+  ): Promise<HostBridgeTarget> {
     if (hostRef === undefined || hostRef === null) return this.localTarget()
-    const picked = this.pickHost(hostRef, await this.listTargets())
+    // A project lookup never fills the cache that list_targets uses for agents and load.
+    const listed = detail
+      ? [
+          await this.localTarget(),
+          ...((await this.askTargets({ kind: 'list_targets', detail })) ??
+            this.degradeCachedRemoteTargets()),
+        ]
+      : await this.listTargets()
+    const picked = this.pickHost(hostRef, listed)
     return wakeStandbyTarget(picked, this.deps.bridge, this.remoteTargetsCache)
   }
 
@@ -792,13 +804,12 @@ export class SessionDispatcher {
     })
   }
 
-  async listRemoteSessions(hostId: string, projectPath?: string): Promise<SessionSummary[]> {
-    const all = await this.callBridge<SessionSummary[]>({
-      kind: 'list_sessions',
-      hostId,
-      ...(projectPath ? { projectPath } : {}),
-    })
-    return all.filter(({ agentId }) => !isExternalAgent(agentId))
+  async listRemoteSessions(
+    hostId: string,
+    projectPath?: string,
+    filter?: RemoteSessionFilter,
+  ): Promise<SessionSummary[]> {
+    return listRemoteSessionPages(hostId, projectPath, filter, (call) => this.callBridge(call))
   }
 
   async inspectRemoteSession(hostId: string, sessionId: string): Promise<RemoteSessionInspect> {

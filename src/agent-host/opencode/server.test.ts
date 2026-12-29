@@ -3,6 +3,7 @@
 import { EventEmitter } from 'node:events'
 import http from 'node:http'
 import { PassThrough } from 'node:stream'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import type { ChildProcess } from 'node:child_process'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { OPENCODE } from '../agents/opencode'
@@ -433,6 +434,22 @@ describe('a server that does not start', () => {
     }
     return { context, child, stopped: () => stopped }
   }
+
+  it('reads an address queued at the OpenCode startup deadline', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(
+      async () => new Response('{"version":"2.5.0"}'),
+    )
+    const { context, child, stopped } = stuckServer()
+    const starting = startServer(context).catch((error: unknown) => error)
+    const input = nextTurn().then(() => child.stdout!.emit('data', URL_LINE))
+    vi.advanceTimersByTime(20_000)
+    await input
+    expect(await starting).toMatchObject({ version: '2.5.0' })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(stopped()).toBe(false)
+    expect(child.stdin!.writableEnded).toBe(false)
+  })
 
   it('stops the process and its output reader when the address never comes', async () => {
     vi.useFakeTimers()

@@ -1015,6 +1015,39 @@ describe('checkRemoteBotFolder (#3472)', () => {
 })
 
 describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
+  it('asks only for the Bot target details needed and keeps explicit agent probes live', async () => {
+    const host = makeHost([ARCHIVED_SESSIONS_LAZY_FEATURE])
+    const calls: string[] = []
+    const params = {
+      hosts: [host],
+      openHostIds: new Set([host.id]),
+      getAccountContext: async () => {
+        throw new Error('unexpected account read')
+      },
+      targetSnapshot: () => ({ agents: [], workingSessions: 7 }),
+      callHost: async (_id: string, method: string) => {
+        calls.push(method)
+        if (method === 'projects.list') return [{ path: '/repo', name: 'repo' }]
+        if (method === 'agents.list') return [{ id: 'codex', name: 'Current', state: 'ready' }]
+        return []
+      },
+    }
+    const list = (detail?: 'hosts' | 'projects') =>
+      handleBotRemoteCall({ ...params, call: { kind: 'list_targets', detail } })
+    expect(await list('hosts')).toMatchObject({
+      data: [{ hostId: host.id, online: true, projects: [], agents: [], load: null }],
+    })
+    expect(calls).toEqual([])
+    expect(await list('projects')).toMatchObject({
+      data: [{ projects: [{ path: '/repo' }], agents: [], load: null }],
+    })
+    expect(calls.splice(0)).toEqual(['projects.list'])
+    expect(await list()).toMatchObject({
+      data: [{ agents: [{ name: 'Current' }], load: { workingSessions: 7 } }],
+    })
+    expect(calls).toEqual(['projects.list', 'agents.list'])
+  })
+
   /**
    * The timers of this length that were set and not cleared since. The clock's own count takes in
    * those that tests of other files left running in this worker.
@@ -2246,6 +2279,29 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       interrupted: { reason: 'restart', at: 4500 },
       deliveryAt: 6000,
     })
+  })
+
+  it('keeps the delivery timestamp on a reconnect probe when the runner reports it', async () => {
+    for (const lazy of [true, false]) {
+      const read = (extra: Partial<SessionSummary>) => {
+        const work = { id: 'work-1', status: 'ready', permissionCount: 0, ...extra }
+        return readRemoteBotSessionState({
+          call: { kind: 'session_state', hostId: HOST_ID, sessionId: work.id },
+          host: makeHost(lazy ? [ARCHIVED_SESSIONS_LAZY_FEATURE] : []),
+          callHost: async (_, method) => {
+            expect(method).toBe(lazy ? 'sessions.summary' : 'sessions.list')
+            return lazy ? { summary: work } : [work]
+          },
+        })
+      }
+      const older = await read({})
+      expect(older.ok).toBe(true)
+      expect(older).not.toHaveProperty('data.deliveryAt')
+      expect(await read({ botDeliveryAt: 6000 })).toMatchObject({
+        ok: true,
+        data: { deliveryAt: 6000 },
+      })
+    }
   })
 
   it('keeps the runner turn and resume marker on a reconnect probe', async () => {
