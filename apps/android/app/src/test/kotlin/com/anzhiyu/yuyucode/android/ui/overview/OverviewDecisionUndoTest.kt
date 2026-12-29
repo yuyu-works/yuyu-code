@@ -31,8 +31,14 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import com.anzhiyu.yuyucode.android.app.AgentInboxStore
 import com.anzhiyu.yuyucode.android.app.HostModel
+import com.anzhiyu.yuyucode.android.app.RequestAnswerer
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
+import com.anzhiyu.yuyucode.kit.client.HostClient
+import com.anzhiyu.yuyucode.kit.model.PendingPermission
+import com.anzhiyu.yuyucode.kit.model.PermissionKind
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
+import com.anzhiyu.yuyucode.kit.model.ToolEntry
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.AgentInboxAnswer
 import com.anzhiyu.yuyucode.kit.model.AgentInboxChangedPayload
@@ -135,6 +141,36 @@ class OverviewDecisionUndoTest {
                 host.stop()
             }
         }
+    }
+
+    @Test
+    fun `a changed request cannot be answered on a second computer during a legacy retry`() = runTest {
+        val original = ThreadRequest.Permission(
+            ToolEntry(id = "tool", title = "Read file", toolKind = ToolEntry.Kind.READ),
+            PendingPermission(
+                requestId = "permit", options = listOf(PendingPermission.Option("once", "Allow", PermissionKind.ALLOW_ONCE)),
+            ),
+        )
+        var current = listOf(original)
+        val primary = FixtureChannel().handle("permissions.respond") {
+            current = emptyList()
+            throw HostRpcException("restricted", "Restricted")
+        }
+        val fallback = FixtureChannel().respondOk("permissions.respond")
+        val answerer = RequestAnswerer(
+            client = HostClient(primary), scope = this, mayAuthorize = { _, _ -> true },
+            computerName = { "Studio" }, currentRequest = { _, _ -> original },
+        )
+        assertTrue(answerer.answerWithFallback(
+            trackingSessionId = "work", targetSessionId = "work", request = original,
+            decision = "allow_once", payload = mapOf("optionId" to "once"),
+            fallbackClient = HostClient(fallback), fallbackSessionId = "main",
+            beforeSend = { matchesInboxRequest(original, current) },
+        ))
+        advanceUntilIdle()
+        assertEquals(1, primary.recorded.count { it.method == "permissions.respond" })
+        assertTrue(fallback.recorded.isEmpty())
+        assertFalse(answerer.of("work").hides(original))
     }
 
     @Test

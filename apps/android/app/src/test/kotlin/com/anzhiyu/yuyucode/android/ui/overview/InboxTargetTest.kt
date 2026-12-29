@@ -130,4 +130,21 @@ class InboxTargetTest {
             host.stop()
         }
     }
+
+    @Test
+    fun changedRemovedAndAmbiguousRequestsCannotUseAnEarlierApproval() {
+        val question = ThreadRequest.Decision(DecisionEntry(id = "decision", title = "Original"))
+        val replacement = ThreadRequest.Decision(question.entry.copy(title = "Replacement"))
+        assertTrue(matchesInboxRequest(question, listOf(question)))
+        assertFalse(matchesInboxRequest(question, listOf(replacement)))
+        assertFalse(matchesInboxRequest(question, listOf(question, replacement)))
+        assertFalse(matchesInboxRequest(question, emptyList()))
+
+        val read = ThreadRequest.Permission(
+            ToolEntry(id = "read", title = "Read changelog", toolKind = ToolEntry.Kind.READ),
+            PendingPermission(requestId = "permit", risk = PermissionRisk.SAFE),
+        )
+        assertFalse(matchesInboxRequest(read, listOf(read.copy(permission = read.permission.copy(mustAsk = true)))))
+        assertFalse(matchesInboxRequest(read, listOf(read.copy(tool = read.tool.copy(title = "Read another file")))))
+    }
 }

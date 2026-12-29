@@ -347,6 +347,7 @@ class RequestAnswerer(
         onFailed: (String) -> Unit = {},
         onSettled: () -> Unit = {},
         onAnswered: (Any?) -> Unit = {},
+        beforeSend: (() -> Boolean)? = null,
         onAnsweredSuspend: suspend (Any?) -> Unit = {},
     ): Boolean {
         val primaryCall = answerCall(targetSessionId, request, decision, payload) ?: return false
@@ -373,6 +374,7 @@ class RequestAnswerer(
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackCall,
             onRestrictedFailure = onRestrictedFailure,
+            beforeSend = beforeSend,
             onAccepted = onAccepted,
             onFailed = onFailed,
             onSettled = onSettled,

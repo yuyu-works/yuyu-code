@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.sp
 import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
+import com.anzhiyu.yuyucode.android.app.answerKey
+import com.anzhiyu.yuyucode.android.app.approvalSubject
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.botWorkReplyRoute
@@ -177,16 +179,27 @@ internal fun planPermissionAnswerPayload(
 
 internal typealias OverviewStageToast = (String, String?, (suspend () -> Unit)?) -> Unit
 
-/**
- * Single-layer Decision Desk detail stage covering all review item types:
- * - Safe, risky, and destructive (red hairline callout) permissions
- * - Plan approvals, visual decisions, questions, file access, workflow & task needs
- * - Bot worktree pending deliveries (direct Merge / Push & PR / Discard / Continue)
- * - Non-blocking `agentInbox` items (`hand_off`, `default_chosen`, `report`, `failed`)
- *
- * Used both as a full-screen phone page (with BackHandler + top progress bar) and as the
- * embedded right-hand stage in tablet / foldable dual-pane split view.
- */
+/** Check the original approval and its evidence independently of streaming progress. */
+internal fun matchesInboxRequest(reviewed: ThreadRequest, current: List<ThreadRequest>): Boolean {
+    val live = current.singleOrNull { it.answerKey == reviewed.answerKey } ?: return false
+    return (reviewed.approvalSubject() ?: reviewed) == (live.approvalSubject() ?: live)
+}
+
+private fun OverviewReviewItem.Blocking.stillWaiting(app: AppModel): Boolean {
+    val sid = entry.sessionId ?: return false
+    val request = entry.request ?: return false
+    val current = host.state.value
+    if (app.lock.locked.value || app.state.value.hosts.none { it === host } ||
+        !app.requests.isCurrent(host, sid, hostState.connectionEpoch)
+    ) return false
+    // A legacy fallback runs after the original optimistic hide. Consult the raw requests.
+    return matchesInboxRequest(
+        request,
+        app.requests.state.value.waitingRequestsFor(host.id, sid, botRequests = current.botRequests),
+    )
+}
+
+/** The inbox detail shares one set of answer and undo controls on phones and in split view. */
 @Composable
 internal fun OverviewDecisionStage(
     app: AppModel,
@@ -581,6 +594,7 @@ internal fun OverviewDecisionStage(
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
+                                beforeSend = { item.stillWaiting(app) },
                                 decision = decision,
                                 payload = fullPayload,
                                 onAnsweredSuspend = {
@@ -663,6 +677,7 @@ internal fun OverviewDecisionStage(
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
+                                beforeSend = { item.stillWaiting(app) },
                                 decision = decision,
                                 payload = payload,
                                 onAnsweredSuspend = {
@@ -720,6 +735,7 @@ internal fun OverviewDecisionStage(
                             targetHost.answers.answer(
                                 sessionId = sid,
                                 request = req,
+                                beforeSend = { item.stillWaiting(app) },
                                 decision = decision,
                                 payload = payload,
                                 onAnsweredSuspend = {
@@ -802,6 +818,10 @@ internal fun OverviewDecisionStage(
                 busy = busy,
                 onAction = { action, _ ->
                     if (busy || !connected) return@BotWorktreeDeliveryStickyDock
+                    if (item.host.state.value.botRequests.singleOrNull { it.id == item.request.id } != item.request) {
+                        inlineError = YuyuStrings.t("This request changed. Review it and confirm again.")
+                        return@BotWorktreeDeliveryStickyDock
+                    }
                     busy = true
                     inlineError = null
                     scope.launch {
@@ -1389,6 +1409,7 @@ private fun BlockingStageBody(
                                 item.host.answers.answerWithFallback(
                                     trackingSessionId = sid,
                                     targetSessionId = directRoute.targetSessionId,
+                                    beforeSend = { item.stillWaiting(app) },
                                     targetClient = targetHost.client,
                                     request = req,
                                     decision = decision,
