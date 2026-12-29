@@ -8,6 +8,7 @@ import { codebuddyReader } from './codebuddy'
 import { codexReader } from './codex'
 import { copilotReader } from './copilot'
 import { deepseekReader } from './deepseek'
+import { devecoReader } from './deveco'
 import { devinReader } from './devin'
 import { geminiReader } from './gemini'
 import { gooseReader } from './goose'
@@ -44,6 +45,7 @@ export const LOG_READERS: readonly LogReader[] = [
   clineReader,
   qwenReader,
   kiloReader,
+  devecoReader,
   gooseReader,
   hermesReader,
   mistralVibeReader,
