@@ -29,7 +29,7 @@ import {
   type BotWebhookBurst,
   type BotWebhookCause,
 } from './bot-webhook-answers'
-import type { BotMoveAvatarFile, BotMoveVerification } from './bot-move'
+import type { BotMoveAvatarFile, BotMoveVerification, BotPresenceCall } from './bot-move'
 import type { BotChatPage, BotPageCursor } from './bot-paging'
 import type { BotRelocationInfo } from './bot-relocation'
 import type { BotWorker } from './bot-worker'
@@ -2398,7 +2398,7 @@ export interface Bot extends BotToolFields {
 
 /** Full Bot view sent to clients, combining bot.json, ROLE.md and live aggregate counts. */
 export interface BotView extends Bot {
-  pendingMove?: { moveId: string; hostId: string; hostName: string; at: number }
+  pendingMove?: { moveId: string; hostId: string; hostName: string; at: number; movedTo?: string }
   /** For an external Bot, how its account does. */
   externalState?: ExternalBotState
   roleMarkdown: string
@@ -3586,7 +3586,7 @@ export type BotRemoteCall =
       requestId: string
       excludeSessionIds?: string[]
     }
-  | { kind: 'has_bot'; hostId: string; botId: string }
+  | BotPresenceCall
   | { kind: 'count_bot_requests'; hostId: string }
   | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
   | { kind: 'confirm_full_access'; hostId: string; sessionId: string; id: string; holds: boolean }
@@ -3836,6 +3836,7 @@ export {
   type BotMoveAvatarFile,
   type BotMoveEntryCheck,
   type BotMoveVerification,
+  type BotMoveWithdrawal,
 } from './bot-move'
 
 /** Result of `bots.moveIn`: the moved Bot's view plus disk verification of its transferred files. */

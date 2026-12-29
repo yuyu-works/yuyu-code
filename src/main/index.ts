@@ -2535,10 +2535,11 @@ async function start(): Promise<void> {
       warn: (message) => log.warn(message),
     })
   }
-  botRemoteHandler = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
-    return handleBotRemoteCall({
+  botRemoteHandler = (call) =>
+    handleBotRemoteCall({
       call,
       hosts: remoteHost.hosts ?? [],
+      knownHosts: () => remoteHost.hosts && remoteHost.knownHosts,
       openHostIds: new Set(hostSessions.openHosts()),
       getAccountContext: async () => {
         const current = accountInUse() ? await account.currentToken().catch(() => null) : null
@@ -2584,7 +2585,6 @@ async function start(): Promise<void> {
       hostOfDevice: (id) => hostOfDevice(remoteHost.devices, id),
       ensureHostOnline: (hostId) => onDemandWaker.ensureOnline(hostId),
     })
-  }
   hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
     return handleHostBridgeCall({
       call,

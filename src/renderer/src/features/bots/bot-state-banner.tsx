@@ -14,7 +14,7 @@ import { useTranslation } from 'react-i18next'
 import { harnessOf } from '@shared/agents'
 import { rawBotIdFromKey, scopedBotIdForHost } from '@shared/bot-sidebar-dedupe'
 import { botGrantHoldPage } from '@shared/bot-settings-sections'
-import type { BotView } from '@shared/bots'
+import { botSyncMode, type BotView } from '@shared/bots'
 import type { ConfigSyncBotTakeoverFallback } from '@shared/config-sync'
 import {
   AlertDialog,
@@ -88,10 +88,8 @@ export function BotStateBanner({
   )
   const here = useHostInfo(null)
   const relocatedHost = useOtherHost(bot.relocatedTo?.hostId ?? null)
-  const hasActiveLocalCopy = useBotsStore((s) => {
-    const local = s.byId[rawId]
-    return Boolean(local && (s.homes[rawId] ?? null) === null && !local.relocatedTo)
-  })
+  const local = useBotsStore((s) => (s.homes[rawId] ? undefined : s.byId[rawId]))
+  const hasActiveLocalCopy = local && !local.relocatedTo
   const relocatedPlatform =
     relocatedHost?.platform ?? (home !== null && hasActiveLocalCopy ? here.platform : '')
   const isHostOffline = offline ?? Boolean(home && isAway(home.connection))
@@ -111,6 +109,28 @@ export function BotStateBanner({
     } finally {
       setTakingOver(false)
     }
+  }
+
+  // The sidebar hides a relocated local copy while the new home is visible.
+  const localChoice =
+    homeId !== null &&
+    local?.relocatedTo &&
+    local.pendingMove &&
+    botSyncMode(local) === 'single_host' &&
+    botSyncMode(bot) === 'single_host'
+      ? local
+      : undefined
+  const choice = localChoice ?? bot
+  const move = choice.pendingMove
+  if (move && (localChoice || !isHostOffline)) {
+    return (
+      <PendingMoveBanner
+        key={`${move.moveId}:${move.movedTo ?? ''}`}
+        bot={choice}
+        move={move}
+        homeId={localChoice ? null : homeId}
+      />
+    )
   }
 
   if (isHostOffline) {
@@ -190,17 +210,6 @@ export function BotStateBanner({
           </Button>
         )}
       </div>
-    )
-  }
-
-  if (bot.pendingMove) {
-    return (
-      <PendingMoveBanner
-        key={bot.pendingMove.moveId}
-        bot={bot}
-        move={bot.pendingMove}
-        homeId={homeId}
-      />
     )
   }
 

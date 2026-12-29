@@ -136,6 +136,7 @@ type SessionProbe =
 export interface WebhookSessionsHost {
   now(): number
   disposed(): boolean
+  moving(botId: string): boolean
   log(level: 'info' | 'warn', message: string): void
   bot(botId: string): Bot | undefined
   request(requestId: string): BotRequest | undefined
@@ -467,13 +468,12 @@ export class WebhookSessions {
    * Takes a call for a key and tells what came of it. It is in line, and saved, before anything is
    * awaited that another call could overtake; a call still in line then has no outcome yet.
    */
-  async accept(
-    bot: Bot,
-    hook: BotWebhook,
-    call: WebhookWaitingCall & { key: string },
-  ): Promise<WebhookCallOutcome> {
+  async accept(bot: Bot, hook: BotWebhook, call: WebhookWaitingCall): Promise<WebhookCallOutcome> {
     const state = this.bots.get(bot.id) ?? { sessions: [], followUps: null }
-    const keyHash = webhookKeyHash(bot.id, hook.id, call.key)
+    // Calls without a key wait only during a move. Give each its own line, separate from
+    // user-supplied keys (which cannot contain a newline).
+    const key = call.key ?? `\n${call.repeatId ?? call.deliveryId}`
+    const keyHash = webhookKeyHash(bot.id, hook.id, key)
     let session = state.sessions.find(
       (item) => item.webhookId === hook.id && item.keyHash === keyHash,
     )
@@ -491,7 +491,7 @@ export class WebhookSessions {
     }
     this.bots.set(bot.id, state)
     if (!session) {
-      const earlier = this.host.requestOfKey(hook.id, call.key)
+      const earlier = call.key === null ? null : this.host.requestOfKey(hook.id, call.key)
       session = {
         webhookId: hook.id,
         keyHash,
@@ -630,6 +630,7 @@ export class WebhookSessions {
   }
 
   private repeatIdOf(session: WebhookKeySession, call: WebhookWaitingCall): string | null {
+    if (call.key === null && call.repeatId) return `webhook:${session.webhookId}:${call.repeatId}`
     return call.repeatId ? this.repeatKeyOf(session, call.repeatId) : null
   }
 
@@ -719,7 +720,7 @@ export class WebhookSessions {
         this.drop(bot, session, call, 'failed', cause, t('bot.webhook.notTaken'))
         continue
       }
-      if (bot.paused) return
+      if (bot.paused || this.host.moving(botId)) return
       const request = session.requestId ? this.host.request(session.requestId) : undefined
       const pending = call.send && !call.send.unsent ? call.send : undefined
       if (pending) {
@@ -1062,6 +1063,7 @@ export class WebhookSessions {
     const caller = this.callers.get(call)
     if (caller) caller.resolve(outcome)
     else this.host.led(bot, session.webhookId, call, outcome)
+    if (call.key === null && session.waiting.length === 0) this.forget(bot.id, session)
     this.host.changed()
   }
 

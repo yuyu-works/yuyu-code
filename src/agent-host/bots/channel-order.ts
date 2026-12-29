@@ -43,6 +43,11 @@ export interface ChannelTurn {
 export class ChannelOrder {
   private readonly last = new Map<string, Promise<void>>()
 
+  pending(botId: string): boolean {
+    const prefix = `[${JSON.stringify(botId)},`
+    return [...this.last.keys()].some((key) => key.startsWith(prefix))
+  }
+
   /** Runs `work` once what came before it in the conversation is over, failed or ran out of time. */
   async run<T>(conversation: string, work: (turn: ChannelTurn) => Promise<T>): Promise<T> {
     const before = this.last.get(conversation)

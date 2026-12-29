@@ -789,7 +789,7 @@ describe('webhook calls with a key', () => {
     expect(sent).toHaveLength(1)
   })
 
-  it('answers 429 during a move and allows the same call after a failed move', async () => {
+  it('queues a call during a move and handles it once after a failed move', async () => {
     let release!: () => void
     const gate = new Promise<void>((resolve) => (release = resolve))
     const receive = vi.fn(() => gate)
@@ -798,7 +798,8 @@ describe('webhook calls with a key', () => {
     const next = call(hookId, { sessionKey: 'a' })
     try {
       await vi.waitFor(() => expect(receive).toHaveBeenCalled())
-      expect(await manager.handleWebhookCall(next)).toEqual({ status: 'rate_limited' })
+      expect(await manager.handleWebhookCall(next)).toEqual(ACCEPTED)
+      expect(waitingKeys().pendingCount(botId)).toBe(1)
       expect(created).toHaveLength(0)
     } finally {
       release()
@@ -807,6 +808,10 @@ describe('webhook calls with a key', () => {
     const bot = await manager.get(botId)
     expect(bot.paused).toBe(false)
     expect(bot.pendingMove).toBeUndefined()
+    await vi.waitFor(() => {
+      expect(created).toHaveLength(1)
+      expect(waitingKeys().pendingCount(botId)).toBe(0)
+    })
     expect(await manager.handleWebhookCall(next)).toEqual(ACCEPTED)
     expect(created).toHaveLength(1)
   })
