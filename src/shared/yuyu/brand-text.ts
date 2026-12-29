@@ -238,8 +238,11 @@ function withOwnText(
   macVersion?: string,
 ): unknown {
   const strings = Object.entries(YUYU_STRINGS[locale]?.[namespace] ?? {})
-  if (namespace === 'hosts' && (locale === 'en' || locale === 'zh-CN')) {
-    strings.push(['remote.relayNotAllowed', RELAY_NOT_ALLOWED[locale]])
+  if (locale === 'en' || locale === 'zh-CN') {
+    if (namespace === 'hosts') strings.push(['remote.relayNotAllowed', RELAY_NOT_ALLOWED[locale]])
+    if (namespace === 'web') {
+      strings.push(['hosted.problem.relay_not_allowed', RELAY_NOT_ALLOWED[locale]])
+    }
   }
   return strings.reduce(
     (result, [path, text]) =>
