@@ -3818,7 +3818,10 @@ struct Index {
       this.tellIfGone(sessionId, press.requestId);
     }
     // A refresh retains the preceding round for display until the new requests arrive.
-    const ready = (): boolean => !this.store.pendingAsksBySession[sessionId]?.loading;
+    const ready = (): boolean => {
+      const pending = this.store.pendingAsksBySession[sessionId];
+      return !this.store.readingPendingAsks(sessionId) && !pending?.failure && pending?.readKey !== '';
+    };
     const matches = verified && ready() && target?.hostOnline === true && contentOf(target) === content;
     const check = (id: string): void => {
       const current = noticedRequest(this.store.globalNeedItems(), sessionId, id);
