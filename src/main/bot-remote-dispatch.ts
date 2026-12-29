@@ -372,7 +372,7 @@ export async function dispatchRemoteBotSession(params: {
     return {
       ok: false,
       code: 'failed',
-      message: `Remote computer "${hostLabel}" is running an older version of Yuyu Code that does not enforce Bot permission scopes. Upgrade Yuyu Code on "${hostLabel}" before dispatching work there.`,
+      message: `Remote computer "${hostLabel}" is running an older version of ${PRODUCT_NAME} that does not enforce Bot permission scopes. Upgrade ${PRODUCT_NAME} on "${hostLabel}" before dispatching work there.`,
     }
   }
   let authorizedRoots: string[] | undefined
@@ -489,7 +489,7 @@ export async function dispatchRemoteBotSession(params: {
       return {
         ok: false,
         code: 'failed',
-        message: `Remote computer "${hostLabel}" rejected Bot scope parameters (${error.message}). Upgrade Yuyu Code on "${hostLabel}" to enforce Bot permissions.`,
+        message: `Remote computer "${hostLabel}" rejected Bot scope parameters (${error.message}). Upgrade ${PRODUCT_NAME} on "${hostLabel}" to enforce Bot permissions.`,
       }
     }
     return botRemoteErrorAnswer(error)
