@@ -988,10 +988,12 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     expect(await result).toBe('added')
     const hostId = t.studioClient.list()[0]!.id
     await expect.poll(() => closed.mock.calls.length, POLL).toBe(1)
-    await expect.poll(() => open.mock.calls.at(-1)?.[0], POLL).toMatchObject({
-      id: t.device.id,
-      hostId,
-    })
+    await expect
+      .poll(() => open.mock.calls.at(-1)?.[0], POLL)
+      .toMatchObject({
+        id: t.device.id,
+        hostId,
+      })
     await expect.poll(() => t.client.statusOf(t.host.id)?.connection.state, POLL).toBe('online')
   })
 
