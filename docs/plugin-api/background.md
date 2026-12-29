@@ -26,11 +26,11 @@ The plugin's page shows that it starts with Kettu, when it last woke and what is
 }
 ```
 
-| Field       | Type                | Meaning                                                                                                                |
-| ----------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `start`     | `boolean`           | Loads the script with Kettu and keeps it loaded. It is loaded after Kettu's own start-up work, so it never slows it.   |
-| `every`     | `string`            | Wakes the script at this interval: minutes or hours, such as `"15m"` or `"2h"`, from `"1m"` on. Its name is `default`. |
-| `schedules` | `{ name, every }[]` | Several intervals, each with a name of 1 to 64 letters, digits, `-`, `_` or `.` that starts with a letter or digit.    |
+| Field       | Type                | Meaning                                                                                                                            |
+| ----------- | ------------------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `start`     | `boolean`           | Loads the script with Kettu and keeps it loaded. It is loaded after Kettu's own start-up work, so it never slows it.               |
+| `every`     | `string`            | Wakes the script at this interval: minutes or hours, such as `"15m"` or `"2h"`, from `"1m"` up to 366 days. Its name is `default`. |
+| `schedules` | `{ name, every }[]` | Several intervals, each with a name of 1 to 64 letters, digits, `-`, `_` or `.` that starts with a letter or digit.                |
 
 A list in place of the object is the same as `schedules`:
 
@@ -87,10 +87,10 @@ The next wake does not wait for your listener. When the work may take longer tha
 
 Needs `background`. Adds a schedule, or replaces the one of that name, one of the manifest's included. Give `when` one of the two:
 
-| Field   | Type               | Meaning                                                                                                                                                   |
-| ------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `every` | `string`           | An interval, as in the manifest. The first wake is one interval from now.                                                                                 |
-| `at`    | `number \| string` | Once, at a moment from a minute to a year away: milliseconds since the epoch, or a text with its zone, such as `2026-12-31T09:00:00Z` or `…T09:00+08:00`. |
+| Field   | Type               | Meaning                                                                                                                                                     |
+| ------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `every` | `string`           | An interval, as in the manifest. The first wake is one interval from now.                                                                                   |
+| `at`    | `number \| string` | Once, at a moment from a minute to 366 days away: milliseconds since the epoch, or a text with its zone, such as `2026-12-31T09:00:00Z` or `…T09:00+08:00`. |
 
 It gives the schedule:
 
@@ -133,7 +133,7 @@ async function showNext() {
 
 ## Limits
 
-- An interval is at least one minute, and a wake may be some seconds late. This is no clock for a stopwatch.
+- An interval is between one minute and 366 days, and a wake may be some seconds late. This is no clock for a stopwatch.
 - `every` counts from when it was set, not from the full hour. For a time of day, use `at` and set the next one when it was sent:
 
 ```js
