@@ -32,7 +32,6 @@ import {
   type State,
 } from '@shared/team-crypto/chain'
 import { parseCommit } from '@shared/team-crypto/commit'
-import { openEnvelope } from '@shared/team-crypto/envelope'
 import {
   confirmCode,
   decodeCode,
@@ -152,6 +151,7 @@ import {
   backfillProjectKeys,
   buildBackfillEnvelopesForDevice,
 } from './project-backfill'
+import { openEnvelopes, readProjectKeys } from './envelope-pages'
 import { approvalError, readEnrollment } from './enrollment'
 import {
   TeamHttpClient,
@@ -803,36 +803,6 @@ function lockedChallenge(pe: StoredPendingEnrollment): TeamSasChallengeView | nu
     nonceBase64: lockedApproverNonceB64,
     expiresAt: lockedCheck.expiresAt,
   }
-}
-
-/** Opens one recipient's key envelopes into `keys`. Returns the epochs that would not open. */
-async function openEnvelopes(
-  recipient: Uint8Array,
-  secret: Uint8Array,
-  chain: { state: State; keyCheckByEpoch: Map<number, Uint8Array> },
-  envelopes: readonly WireEnvelopeRecord[],
-  keys: Record<string, string>,
-  heldEpochs?: Set<number>,
-): Promise<number[]> {
-  const { instance, team, project } = chain.state
-  const damaged: number[] = []
-  for (const { epoch, envelope } of envelopes) {
-    heldEpochs?.add(epoch)
-    const check = chain.keyCheckByEpoch.get(epoch)
-    if (!check || keys[String(epoch)]) continue
-    try {
-      const key = await openEnvelope(
-        { instance, team, ...(project ? { project } : {}), epoch, recipient, check },
-        secret,
-        fromBase64(envelope),
-      )
-      keys[String(epoch)] = toBase64(key)
-      key.fill(0)
-    } catch {
-      damaged.push(epoch)
-    }
-  }
-  return damaged
 }
 
 /**
@@ -2816,7 +2786,7 @@ export class TeamManager {
     if (
       meta &&
       pass.whole &&
-      !pass.cutShort &&
+      !cutShort &&
       !restoring &&
       !teamRekeys.length &&
       !secrets?.recoveryRekeys &&
@@ -2827,9 +2797,16 @@ export class TeamManager {
     ) {
       const account = bytesToHex(uuidToBytes(ctx.accountId))
       // Ordinary members can help too, but a cached roster or an unread task list cannot authorize it.
-      if (projectsRes.ok && membersRes.ok && rekeys.ok && !pass.behind) {
+      if (
+        projectsRes.ok &&
+        membersRes.ok &&
+        rekeys.ok &&
+        !missing.some((e) => isSignInOver(e) || isShutOut(e))
+      ) {
         await backfillProjectKeys({
-          http,
+          // A limited final read must not sleep in front of the other projects.
+          http: new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher),
+          now: this.now,
           teamId,
           account,
           sender: pass.secrets.device.deviceId,
@@ -2847,6 +2824,7 @@ export class TeamManager {
           save: () => this.saveSecrets(ctx, teamId, pass.secrets!),
         })
       }
+      if (pass.cutShort) return { detail: applyLocks(detail, localState), behind: pass.behind }
       // A cached list can still be displayed when this pass could not verify it.
       const ready = new Set(
         pass.scopes
@@ -3222,21 +3200,13 @@ export class TeamManager {
     keys: Record<string, string>,
     missing: TeamHttpError[],
     readPage: EnvelopePageReader,
-    heldEpochs?: Set<number>,
   ): Promise<number[]> {
     const { envelopes, failed } = await this.fetchAllEnvelopes(readPage)
     if (failed && !isServerRefusal(failed)) missing.push(failed)
     const secret = fromBase64(device.secretB64)
     try {
       // A restored computer can still have keys whose envelopes belong to its previous device.
-      return await openEnvelopes(
-        uuidToBytes(device.deviceId),
-        secret,
-        chain,
-        envelopes,
-        keys,
-        failed ? undefined : heldEpochs,
-      )
+      return await openEnvelopes(uuidToBytes(device.deviceId), secret, chain, envelopes, keys)
     } finally {
       secret.fill(0)
     }
@@ -4006,15 +3976,17 @@ export class TeamManager {
     let repo = before?.repo ?? null
     if (secrets && device) {
       const keys = (secrets.projectKeys[projectId] ??= {})
-      const heldEpochs = new Set<number>()
-      await this.readKeys(
+      const heldEpochs = await readProjectKeys({
         device,
         project,
         keys,
-        pass.missing,
-        (fromEpoch) => http.getProjectEnvelopes(teamId, projectId, device.deviceId, fromEpoch),
-        heldEpochs,
-      )
+        secrets,
+        projectId,
+        team: team.state,
+        missing: pass.missing,
+        now: this.now,
+        read: (from) => http.getProjectEnvelopes(teamId, projectId, device.deviceId, from),
+      })
       await this.dropAccepted(pass, projectId)
       const { effective: counted } = project
       const scope: ContentScope = {
@@ -4028,7 +4000,7 @@ export class TeamManager {
         readChain: () =>
           http.getProjectChain(teamId, projectId, localState.projectChains[projectId]!.length),
       }
-      if (!counted?.pauseWrites && !tasks?.length) pass.scopes.push(scope)
+      if (ended && !counted?.pauseWrites && !tasks?.length) pass.scopes.push(scope)
       const about = await this.readPublished(
         pass,
         scope,

@@ -4,7 +4,9 @@ import { sealEnvelope } from '@shared/team-crypto/envelope'
 import type { Verified } from '@shared/team-crypto/local'
 import { deviceID, keyCheck } from '@shared/team-crypto/suite'
 import { bytesToUuid, fromBase64, toBase64, uuidToBytes } from '@shared/teams'
-import type { TeamHttpClient, WireMemberRecord } from './http'
+import { limitedUntil } from './envelope-pages'
+import { isSignInOver, isShutOut, mapHttpError, type TeamFailure } from './failures'
+import type { TeamHttpClient, TeamHttpError, WireMemberRecord } from './http'
 import type { StoredTeamSecrets } from './storage'
 
 export const BACKFILL_BATCH_MAX = 500
@@ -65,6 +67,7 @@ interface Backfill {
   http: TeamHttpClient
   secrets: StoredTeamSecrets
   scopes: Project[]
+  now(): number
   save(): Promise<void>
 }
 
@@ -91,6 +94,31 @@ function beforeEnrollment(states: Map<number, State>, added: number): number {
   return states.get(low - 1)?.epoch ?? 0
 }
 
+interface Failure {
+  team: boolean
+  reason: TeamFailure
+  until?: number
+}
+
+function failed(input: Backfill, error: TeamHttpError, team = false): Failure {
+  return {
+    team: team || isSignInOver(error) || isShutOut(error),
+    reason: mapHttpError(error),
+    until: limitedUntil(error, input.now),
+  }
+}
+
+async function projectFailure(input: Backfill, error: TeamHttpError): Promise<Failure> {
+  // The server uses the same response for a frozen project and a team-wide restore.
+  if (error.errorCode === 'restore_replay_mode') {
+    const list = await input.http.listTeams()
+    if (!list.ok) return failed(input, list, true)
+    const current = list.data.teams.find((t) => t.id === input.teamId)
+    if (!current || current.restoreReplayMode) return failed(input, error, true)
+  }
+  return failed(input, error)
+}
+
 /** A batch can take time to seal. A departure, a suspension or a queued revocation
  * in the meantime must stop the handoff before it leaves this computer. */
 async function stillCurrent(
@@ -98,7 +126,7 @@ async function stillCurrent(
   projectId: string,
   project: State,
   recipient: string,
-): Promise<boolean> {
+): Promise<Failure | null> {
   const { http, teamId, team, account } = input
   const [members, tasks, t, p] = await Promise.all([
     http.listMembers(teamId),
@@ -106,19 +134,25 @@ async function stillCurrent(
     http.getTeamChain(teamId, team.head![0] + 1),
     http.getProjectChain(teamId, projectId, project.head![0] + 1),
   ])
-  return (
-    members.ok &&
-    present(members.data.members, account) &&
-    present(members.data.members, recipient) &&
-    tasks.ok &&
-    !tasks.data.tasks.some((task) => !task.projectId || task.projectId === projectId) &&
-    t.ok &&
-    t.data.head?.seq === team.head![0] &&
-    t.data.head.hash === toBase64(team.head![1]) &&
-    p.ok &&
-    p.data.head?.seq === project.head![0] &&
-    p.data.head.hash === toBase64(project.head![1])
-  )
+  if (!members.ok) return failed(input, members, true)
+  if (!tasks.ok) return failed(input, tasks, true)
+  if (!t.ok) return failed(input, t, true)
+  if (!present(members.data.members, account))
+    return { team: true, reason: { ok: false, code: 'unauthorized' } }
+  if (t.data.head?.seq !== team.head![0] || t.data.head.hash !== toBase64(team.head![1])) {
+    return { team: true, reason: { ok: false, code: 'chain_conflict' } }
+  }
+  if (tasks.data.tasks.some((task) => !task.projectId))
+    return { team: true, reason: { ok: false, code: 'rekey_pending' } }
+  if (!p.ok) return projectFailure(input, p)
+  if (!present(members.data.members, recipient))
+    return { team: false, reason: { ok: false, code: 'project_changed' } }
+  if (tasks.data.tasks.some((task) => task.projectId === projectId))
+    return { team: false, reason: { ok: false, code: 'rekey_pending' } }
+  if (p.data.head?.seq !== project.head![0] || p.data.head.hash !== toBase64(project.head![1])) {
+    return { team: false, reason: { ok: false, code: 'chain_conflict' } }
+  }
+  return null
 }
 
 type Range = [number, number]
@@ -146,7 +180,7 @@ export async function backfillProjectKeys(input: Backfill): Promise<void> {
   if (!team.head || !present(members, account)) return
   const seq = team.head[0]
   let changed = false
-  for (const { projectId, state, projectStates, keys, heldEpochs } of scopes) {
+  projects: for (const { projectId, state, projectStates, keys, heldEpochs } of scopes) {
     if (!projectId || !projectStates || !state.head || !active(state, team, account)) continue
     const history = (secrets.projectBackfills ??= {})
     const progress = (history[projectId] ??= { through: -1, pending: {} })
@@ -167,6 +201,7 @@ export async function backfillProjectKeys(input: Backfill): Promise<void> {
       progress.through = i
       changed = true
     }
+    if ((progress.limitedUntil ?? 0) > input.now()) continue
     for (const [id, owed] of Object.entries(pending)) {
       const device = team.devices.get(id)
       const grant = device && state.members.get(device.account)
@@ -205,9 +240,12 @@ export async function backfillProjectKeys(input: Backfill): Promise<void> {
           Object.fromEntries(batch.map((e) => [e, keys[e]!])),
           grant.epoch,
         )
-        if (!(await stillCurrent(input, projectId, state, device.account))) {
-          if (changed) await input.save()
-          return
+        const blocked = await stillCurrent(input, projectId, state, device.account)
+        if (blocked) {
+          progress.limitedUntil = blocked.until
+          changed = true
+          if (blocked.team) break projects
+          continue projects
         }
         const sent = await http.postProjectEnvelopes(teamId, projectId, {
           senderDeviceId: sender,
@@ -226,8 +264,11 @@ export async function backfillProjectKeys(input: Backfill): Promise<void> {
           sent.data.stored < 0 ||
           sent.data.stored > batch.length
         ) {
-          if (changed) await input.save()
-          return
+          const failure = !sent.ok ? await projectFailure(input, sent) : null
+          progress.limitedUntil = failure?.until
+          changed = true
+          if (failure?.team) break projects
+          continue projects
         }
         available.splice(0, batch.length)
         pending[id] = remaining(pending[id]!, batch.reverse())

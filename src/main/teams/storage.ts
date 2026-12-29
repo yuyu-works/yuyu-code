@@ -162,7 +162,12 @@ export interface StoredTeamSecrets {
   /** Per project, the team sequence inspected and inclusive epoch ranges still owed by device. */
   projectBackfills?: Record<
     string,
-    { through: number; pending: Record<string, Array<[number, number]>> }
+    {
+      through: number
+      pending: Record<string, Array<[number, number]>>
+      limitedUntil?: number
+      page?: { context: string; cursor: number; held: number[]; retryAt: number }
+    }
   >
   /** OS-keyring-encrypted read-only cache for offline viewing; wiped atomically on revocation. */
   offlineCache?: StoredOfflineTeamCache

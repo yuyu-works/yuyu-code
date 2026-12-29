@@ -2422,6 +2422,46 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     if (replayed.ok) expect(replayed.data.applied).toBe(originalLen - 1)
   })
 
+  it('resumes a rate-limited project envelope read only against the same verified heads', async () => {
+    let owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const created = await owner.createProject({ teamId, name: 'Web', enableProjectRecovery: false })
+    if (!created.ok) throw new Error(created.code)
+    const { projectId } = created.data
+    expect((await owner.rotateScopeKeys(teamId, projectId)).ok).toBe(true)
+    server.envelopePageSize = 1
+    const pages: number[] = []
+    let limited = true
+    between = async (path, forward) => {
+      if (
+        path.includes('/projects/' + projectId + '/devices/') &&
+        path.includes('/envelopes/from/')
+      ) {
+        const epoch = Number(path.split('/').at(-1))
+        pages.push(epoch)
+        if (limited && epoch === 2)
+          return Response.json({ error: 'rate_limited', retryAfter: 90 }, { status: 429 })
+      }
+      return forward()
+    }
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(pages).toEqual([1, 2])
+    owner.stop()
+    owner = makeManager(ownerDir, ownerId)
+    await owner.syncAllTeams()
+    expect(pages).toEqual([1, 2])
+    clock += 90_000
+    limited = false
+    await owner.syncTeam(server.instanceId, teamId)
+    expect(pages).toEqual([1, 2, 2])
+    limited = true
+    await owner.syncTeam(server.instanceId, teamId)
+    clock += 90_000
+    limited = false
+    expect((await owner.rotateScopeKeys(teamId, projectId)).ok).toBe(true)
+    expect(pages.slice(-3)).toEqual([1, 2, 3])
+  })
+
   it('backfills project PKs to a second approved device and paginates envelopes & invite chain', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const ownerDev2 = makeManager(secondDevDir, ownerId)
