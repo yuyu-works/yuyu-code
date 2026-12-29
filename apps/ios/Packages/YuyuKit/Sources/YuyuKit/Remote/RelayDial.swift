@@ -83,12 +83,27 @@ actor DialToken {
   private var waits = RelayTokenWait()
   private var pending: Task<String?, Never>?
   private(set) var given: String?
+  private(set) var refused: String?
+  private var usedNodeAlone = false
   private var receivedAt: ContinuousClock.Instant?
   private var waitedTogether = false
 
   init(timeout: Duration?, waiting: (@Sendable (Bool) async -> Void)?) {
     self.timeout = timeout
     self.waiting = waiting
+  }
+
+  func rejected(_ credential: String) { refused = credential }
+
+  func attemptingNodeAlone() { usedNodeAlone = true }
+
+  var hadCredential: Bool { given != nil || usedNodeAlone }
+
+  var canTryMain: Bool {
+    guard usedNodeAlone, given == nil else { return false }
+    guard let timeout else { return true }
+    let now = ContinuousClock.now
+    return waits.deadline(from: start, limit: timeout, at: now) > now
   }
 
   func waitForTimeout(_ limit: Duration) async {
@@ -169,34 +184,49 @@ extension RemoteChannel.RelayAccess {
     attempted: @escaping @Sendable (String, RelayAttempt, Bool) -> Void = { _, _, _ in }
   ) async throws -> (result: RelayDialResult, endpoints: [RelayEndpoint], hadToken: Bool) {
     let shared = DialToken(timeout: timeout, waiting: waiting)
+    let owner = regions?.relayOwner
+    @Sendable func allowedNow() -> Bool { canUseOfficial && owner?.isCurrent != false }
     var refreshed = false
+    var fallback: RelayEndpoint?
     while true {
       try Task.checkCancellation()
-      let (endpoints, mode) = await plan()
+      let (endpoints, mode) =
+        if let fallback { (endpoints: [fallback], mode: RelayRoutingMode.auto) } else { await plan() }
       @Sendable func credential() async -> String? {
-        guard canUseOfficial else { return nil }
+        guard allowedNow() else { return nil }
         if let main = await token(nil) { return main }
         return await regions?.mainIfNeeded(for: endpoints)
       }
       let official = Set(endpoints.filter(\.sendsToken).map(\.origin))
       let result = try await Relay.dial(
         relays: endpoints, id: id, token: credential, shared: shared, stagger: stagger, mode: mode,
-        allowed: { canUseOfficial }, regions: regions, roundExpired: roundExpired, comparing: comparing, open: open,
+        allowed: allowedNow, regions: regions, roundExpired: roundExpired, comparing: comparing, open: open,
         attempted: { origin, attempt in attempted(origin, attempt, official.contains(origin)) })
-      if result.isOfficialAuthRefusal, !refreshed, canUseOfficial, let current = await shared.given,
+      if result.isOfficialAuthRefusal, !refreshed, allowedNow(), let current = await shared.refused,
         let fresh = await shared.value({ await token(current) }, refresh: true), fresh != current
       {
         refreshed = true
         continue
       }
       // The policy or drain state may have changed while joining.
-      if case .joined(let socket, let origin) = result, official.contains(origin),
-        let regions, await regions.excludes(origin, comparing: comparing)
+      if case .joined(let socket, let origin) = result {
+        if official.contains(origin), let regions, await regions.excludes(origin, comparing: comparing) {
+          socket.close()
+          continue
+        }
+      } else if !refreshed, let regions, await shared.canTryMain, allowedNow(), !roundExpired(),
+        let target = endpoints.first(where: {
+          $0.sendsToken && $0.origin == regions.main && $0.pin == nil && $0.token == nil
+        }),
+        await shared.value({ await regions.mainFallback(owner: owner) }, refresh: true) != nil
       {
-        socket.close()
+        // A node could dial without the main credential. Its failure must not strand this
+        // round, or add the main relay to a plan whose policy excluded it.
+        refreshed = true
+        fallback = target
         continue
       }
-      return (result, endpoints, await shared.given != nil)
+      return (result, endpoints, await shared.hadCredential)
     }
   }
 }
@@ -288,6 +318,7 @@ extension Relay {
             return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
           }
           credential = target.token ?? offered
+          if offered == nil, target.token != nil { await shared.attemptingNodeAlone() }
         } else {
           credential = offered == nil ? nil : endpoint.token ?? offered
         }
@@ -318,7 +349,14 @@ extension Relay {
         return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
       }
       if endpoint.sendsToken, let regions {
-        credential = await regions.credential(for: endpoint, offered: offered, owner: owner)
+        let refreshed = await regions.credential(for: endpoint, offered: offered, owner: owner)
+        if refreshed != credential, let before = credential.flatMap(Relay.nodeOfToken),
+          refreshed.flatMap(Relay.nodeOfToken) != before
+        {
+          socket.close()
+          return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
+        }
+        credential = refreshed
       }
       guard !Task.isCancelled, !endpoint.sendsToken || (allowed() && owner?.isCurrent != false && credential != nil)
       else {
@@ -343,10 +381,11 @@ extension Relay {
         var refusal = closed.code.flatMap(RelayRefusal.init(closeCode:)) ?? .offline
         // What a node says of its own token says nothing of the account or the host.
         let rejected = refusal == .unauthorized || refusal == .forbidden
-        if rejected, endpoint.sendsToken, let credential, owner?.isCurrent != false {
-          await regions?.refuse(credential)
-        }
         let nodeRefused = rejected && (endpoint.token != nil || credential?.hasPrefix("kr2.") == true)
+        if rejected, endpoint.sendsToken, let credential, owner?.isCurrent != false {
+          if !nodeRefused { await shared.rejected(credential) }
+          await regions?.refuse(credential, owner: owner)
+        }
         if nodeRefused { refusal = .offline }
         return .settled(
           SettledRefusal(refusal: refusal, sendsToken: endpoint.sendsToken),

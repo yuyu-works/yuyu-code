@@ -273,6 +273,13 @@ final class RelayCredentials: Sendable {
     }
   }
 
+  func wasRefused(_ token: String) -> Bool {
+    state.withLock { state in
+      let key = Self.fingerprint(token)
+      return state.pending?.contains(key) == true || (state.rejected[key] ?? 0) > state.uptime().seconds
+    }
+  }
+
   @discardableResult
   func refuse(_ token: String, main: String, now: Date) -> Bool {
     state.withLock { state in

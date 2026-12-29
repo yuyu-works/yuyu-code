@@ -831,7 +831,11 @@ public actor RelayRegionService {
     for endpoint in endpoints where endpoint.sendsToken && endpoint.origin != main {
       if authorizedForDial(endpoint)?.token != nil { return nil }
     }
-    guard endpoints.contains(where: { $0.sendsToken && $0.origin == main }) else { return nil }
+    guard endpoints.contains(where: { $0.sendsToken && $0.origin == main }) else {
+      // A single requested node may be missing from a batch with other usable routes.
+      if endpoints.contains(where: { $0.sendsToken }), let exchanging { _ = await exchanging.value }
+      return nil
+    }
     let owner = relayOwner
     let epoch = tokenEpoch
     if let fresh = await renewRelayToken() { return fresh.token }
@@ -840,6 +844,16 @@ public actor RelayRegionService {
       let access = await accessToken(nil), active, epoch == tokenEpoch, isOfThisSignIn(owner)
     else { return nil }
     return access
+  }
+
+  /// Only a caller whose policy admitted the fixed main relay may take this fallback.
+  func mainFallback(owner: PairingAccount?) async -> String? {
+    guard active, !isBarred(main), isOfThisSignIn(owner), !Task.isCancelled else { return nil }
+    if let held = mainGrant { return held.token }
+    let epoch = tokenEpoch
+    let access = await accessToken(nil)
+    guard active, epoch == tokenEpoch, !isBarred(main), isOfThisSignIn(owner), !Task.isCancelled else { return nil }
+    return mainGrant?.token ?? access
   }
 
   /// Whether `owner` is the sign-in of now, which no token outlives.
@@ -935,8 +949,11 @@ public actor RelayRegionService {
   private var hasRelayToken: Bool { relay != nil }
 
   /// Check the credential actually sent. A late refusal must not erase its replacement.
-  func refuse(_ sent: String) {
-    guard grants.refuse(sent, main: main, now: now()) else { return }
+  func refuse(_ sent: String) { refuse(sent, owner: relayOwner) }
+
+  func refuse(_ sent: String, owner: PairingAccount?) {
+    guard isOfThisSignIn(owner),
+      (owner?.grants ?? localGrants).refuse(sent, main: main, now: now()) else { return }
     let isNode = Relay.nodeOfToken(sent) != nil
     cancelExchange(keepNodeLimit: isNode)
     if isNode { askNodeTokens() }
@@ -996,11 +1013,11 @@ public actor RelayRegionService {
 
   /// Resolve again after opening the socket. A grant can expire or be replaced during TLS.
   func credential(for endpoint: RelayEndpoint, offered: String?, owner: PairingAccount?) -> String? {
-    guard isOfThisSignIn(owner), let current = authorizedForDial(endpoint) else { return nil }
+    guard active, isOfThisSignIn(owner), let current = authorizedForDial(endpoint) else { return nil }
     if let node = current.token { return node }
     let isMain = endpoint.origin == (Relay.origin(of: main) ?? main)
     if isMain, let grant = mainGrant { return grant.token }
-    guard let offered, !offered.hasPrefix(Relay.relayTokenPrefix), !offered.hasPrefix("kr2."),
+    guard let offered, !grants.wasRefused(offered), !offered.hasPrefix(Relay.relayTokenPrefix), !offered.hasPrefix("kr2."),
       isMain || features?.contains(Relay.relayTokensFeature) == false
     else { return nil }
     return offered
@@ -1119,7 +1136,7 @@ public actor RelayRegionService {
       let (data, response) = try await fetchEndpoint(endpoint, request)
       if let owner, !owner.isCurrent { return false }
       if let requestedToken, response.statusCode == 401 || response.statusCode == 403 {
-        refuse(requestedToken)
+        refuse(requestedToken, owner: owner)
       }
       if response.statusCode == 304 { return true }
       guard response.statusCode == 200 else { throw RegionsError("it answered \(response.statusCode)") }
@@ -1642,9 +1659,14 @@ public actor RelayRegionService {
   }
 
   /// A leftover node outside the discovery list cannot substitute for a main credential.
-  public func discoveryCredentials(refused: String? = nil) async -> (String?, [RelayEndpoint]) {
-    let owner = relayOwner
-    let token = await token(refused: refused)
+  public func discoveryCredentials(
+    refused: String? = nil, owner expectedOwner: PairingAccount? = nil
+  ) async -> (String?, [RelayEndpoint]) {
+    let owner = expectedOwner ?? relayOwner
+    guard active, isOfThisSignIn(owner) else { return (nil, []) }
+    // Discovery already retired the value it actually sent after TLS. The earlier offer may differ.
+    let retryAccess = refused?.hasPrefix(Relay.relayTokenPrefix) == true ? nil : refused
+    let token = await token(refused: retryAccess)
     guard active, isOfThisSignIn(owner) else { return (nil, []) }
     let endpoints = discoveryEndpoints()
     if token != nil || endpoints.contains(where: { $0.token != nil }) { return (token, endpoints) }
@@ -2742,7 +2764,9 @@ public actor RelayRegionService {
   }
 
   private func report() async {
+    let owner = relayOwner
     guard active, features?.contains(Relay.reportsFeature) == true, let token = await relayTokenNow(),
+      isOfThisSignIn(owner), mainGrant?.token == token,
       let body = saved.stats.due(at: now()), let day = body["day"]?.stringValue,
       let url = URL(string: main + Relay.reportsPath)
     else { return }
@@ -2755,7 +2779,7 @@ public actor RelayRegionService {
     do {
       let (_, response) = try await fetchEndpoint(RelayEndpoint(origin: main), request)
       let status = response.statusCode
-      if status == 401 || status == 403 { refuse(token) }
+      if status == 401 || status == 403 { refuse(token, owner: owner) }
       // A report the relay will never take is not sent again; it tries again tomorrow.
       if status < 500 && status != 401 && status != 429 {
         saved.stats.sent(day, at: now())

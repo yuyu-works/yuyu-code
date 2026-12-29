@@ -1,0 +1,203 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import YuyuKit
+
+@Suite struct RelayAttemptGrantTests {
+  private typealias Fixture = RelayCredentialTests.Fixture
+  private static let host = "aaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+  /// Run each state change at the exact boundary between opening, sending and joining.
+  private final class Socket: RelaySocket {
+    let opening: @Sendable () async throws -> Void
+    let answering: @Sendable () async throws -> Void
+    private let sent = Mutex<[String]>([])
+    var tokens: [String] { sent.withLock { $0 } }
+
+    init(
+      opening: @escaping @Sendable () async throws -> Void = {},
+      answering: @escaping @Sendable () async throws -> Void = {}
+    ) {
+      self.opening = opening
+      self.answering = answering
+    }
+
+    func open() async throws { try await opening() }
+    func send(_ message: RelaySocketMessage) {
+      guard case .text(let text) = message,
+        let body = try? JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)),
+        let token = body["token"]?.stringValue
+      else { Issue.record("Missing connect credential"); return }
+      sent.withLock { $0.append(token) }
+    }
+    func receive() async throws -> RelaySocketMessage {
+      try await answering()
+      return .text(#"{"type":"joined"}"#)
+    }
+    func close() {}
+    func drained(below limit: Int) async {}
+  }
+
+  @Test(arguments: [401, 403, 4401, 4403])
+  func upgradeFailureDoesNotRejectAnUnsentCredential(code: Int) async throws {
+    let f = Fixture()
+    let service = f.service()
+    let first = try #require(await service.token(refused: nil))
+    let socket = Socket(opening: { throw RelaySocketClosed(code: code) })
+    let access = RemoteChannel.RelayAccess(
+      main: f.main, token: { await service.token(refused: $0) }, regions: service, open: { _, _ in socket })
+    let outcome = try await access.dial(
+      id: Self.host, timeout: .seconds(2), stagger: .zero, plan: { ([RelayEndpoint(origin: f.main)], .auto) })
+    guard case .unreachable = outcome.result else { Issue.record("Expected a failed upgrade"); return }
+    #expect(socket.tokens.isEmpty)
+    #expect(await service.token(refused: nil) == first)
+    #expect(f.calls.withLock { $0 } == 1)
+  }
+
+  @Test(arguments: [4401, 4403])
+  func aRefusalRenewsOnlyTheValueActuallySent(code: Int) async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let service = f.service(account)
+    let cache = account.pairingAccount.grants
+    let first = try #require(await service.token(refused: nil))
+    let fresh = try await f.answer("kr1.changed")
+    let socket = Socket(
+      opening: { cache.accept(fresh, main: f.main, now: f.now, revision: cache.revision) },
+      answering: { throw RelaySocketClosed(code: code) })
+    let refused = Mutex<[String]>([])
+    let access = RemoteChannel.RelayAccess(
+      main: f.main,
+      token: { value in
+        guard let value else { return first }
+        refused.withLock { $0.append(value) }
+        return nil
+      }, regions: service, open: { _, _ in socket })
+    _ = try await access.dial(
+      id: Self.host, timeout: .seconds(2), stagger: .zero, plan: { ([RelayEndpoint(origin: f.main)], .auto) })
+    #expect(socket.tokens == [fresh.token])
+    #expect(refused.withLock { $0 } == [fresh.token])
+  }
+
+  @Test func aNodeUsesTheNewGrantUntilSendAndKeepsAnAcceptedConnection() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let service = f.service(account)
+    try await f.loadList(service)
+    let cache = account.pairingAccount.grants
+    let opened = try await f.answer("kr1.opened")
+    let joined = try await f.answer("kr1.joined")
+    let socket = Socket(
+      opening: { cache.accept(opened, main: f.main, now: f.now, revision: cache.revision) },
+      answering: { cache.accept(joined, main: f.main, now: f.now, revision: cache.revision) })
+    let outcome = try await Relay.dial(
+      relays: [f.node], id: Self.host, token: { await service.token(refused: nil) },
+      timeout: .seconds(2), regions: service, open: { _, _ in socket })
+    guard case .joined(let connected, _) = outcome else { Issue.record("Expected a valid join"); return }
+    connected.close()
+    #expect(socket.tokens == [nodeToken("hk-1", opened.token)])
+    #expect(await service.authorized([f.node]).first?.token == nodeToken("hk-1", joined.token))
+  }
+
+  @Test func disablingTheRelayDuringOpenSuppressesEvenAnAccessToken() async throws {
+    let f = Fixture()
+    let service = f.service()
+    let socket = Socket(opening: { await service.setActive(false) })
+    _ = try await Relay.dial(
+      relays: [RelayEndpoint(origin: f.main)], id: Self.host, token: { "access" },
+      timeout: .seconds(2), regions: service, open: { _, _ in socket })
+    #expect(socket.tokens.isEmpty)
+    let result = await Discovery.accountHosts(
+      endpoints: [RelayEndpoint(origin: f.main)], token: "access", signedIn: true, paired: [], regions: service,
+      fetch: { _, _, _ in Issue.record("Discovery sent while disabled"); return (200, Data(#"{"hosts":[]}"#.utf8)) })
+    #expect(result == .unavailable)
+  }
+
+  @Test func aGrantRefusedDuringOpenIsNeverWritten() async throws {
+    let f = Fixture()
+    let service = f.service()
+    let offered = try #require(await service.token(refused: nil))
+    let socket = Socket(opening: { await service.refuse(offered) })
+    _ = try await Relay.dial(
+      relays: [RelayEndpoint(origin: f.main)], id: Self.host, token: { offered },
+      timeout: .seconds(2), regions: service, open: { _, _ in socket })
+    #expect(socket.tokens.isEmpty)
+  }
+
+  @Test func discoveryCannotSendAnOldAccessTokenAfterASignInChange() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let service = f.service(account)
+    let owner = account.pairingAccount
+    await account.signOut()
+    f.login.state.withLock { $0.id = "account-b" }
+    _ = await account.signIn { f.login.approve($0) }
+    let result = await Discovery.accountHosts(
+      endpoints: [RelayEndpoint(origin: f.main)], token: "old-access", signedIn: true, paired: [],
+      regions: service, owner: owner,
+      fetch: { _, _, _ in Issue.record("An old request crossed a sign-in"); return (200, Data(#"{"hosts":[]}"#.utf8)) })
+    #expect(result == .unavailable)
+  }
+
+  private func nodeOnly(_ f: Fixture) async throws -> RelayRegionService {
+    let account = await f.signedIn()
+    let cache = account.pairingAccount.grants
+    cache.accept(try await f.answer("kr1.short", valid: .null), main: f.main, now: f.now, revision: cache.revision)
+    let service = f.service(account)
+    try await f.loadList(service)
+    f.canExchange.withLock { $0 = false }
+    f.advance(3700)
+    #expect(await service.authorized([f.node]).first?.token == nodeToken("hk-1", "kr1.short"))
+    return service
+  }
+
+  @Test(arguments: [false, true])
+  func afterNodeFailureTheMainGetsOneAttemptOnlyIfInThePlan(includeMain: Bool) async throws {
+    let f = Fixture()
+    let service = try await nodeOnly(f)
+    let socket = Socket()
+    let opened = Mutex<[String]>([])
+    let access = RemoteChannel.RelayAccess(
+      main: f.main, token: { await service.token(refused: $0) }, regions: service,
+      open: { url, _ in
+        let host = url.host() ?? ""
+        opened.withLock { $0.append(host) }
+        if host == URL(string: f.node.origin)?.host() { throw URLError(.cannotConnectToHost) }
+        return socket
+      })
+    let plan = [f.node] + (includeMain ? [RelayEndpoint(origin: f.main)] : [])
+    let response = try await access.dial(
+      id: Self.host, timeout: .seconds(2), stagger: .zero, plan: { (plan, .auto) })
+    #expect(opened.withLock { $0 } == plan.compactMap { URL(string: $0.origin)?.host() })
+    if includeMain {
+      guard case .joined(let connected, let origin) = response.result else {
+        Issue.record("Expected a main relay fallback"); return
+      }
+      connected.close()
+      #expect(origin == f.main)
+      #expect(socket.tokens == ["access"])
+    } else {
+      #expect(socket.tokens.isEmpty)
+    }
+  }
+
+  @Test(arguments: [false, true])
+  func discoveryTriesTheMainOnlyWhenNoNodeListsHosts(nodeResponds: Bool) async throws {
+    let f = Fixture()
+    let service = try await nodeOnly(f)
+    let (token, endpoints) = await service.discoveryCredentials()
+    #expect(token == nil)
+    let calls = Mutex<[String]>([])
+    let result = await Discovery.accountHosts(
+      endpoints: endpoints, token: token, signedIn: true, paired: [], regions: service,
+      fetch: { endpoint, _, value in
+        calls.withLock { $0.append(value) }
+        if endpoint.origin != f.main && !nodeResponds { throw URLError(.timedOut) }
+        return (200, Data(#"{"hosts":[]}"#.utf8))
+      })
+    #expect(result == .listed([]))
+    let node = nodeToken("hk-1", "kr1.short")
+    #expect(calls.withLock { $0 } == (nodeResponds ? [node] : [node, "access"]))
+  }
+}
