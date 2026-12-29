@@ -1,7 +1,7 @@
 // Pure helpers for resolving a Bot's local readable/writable filesystem roots and summarizing
 // standing local directory access for `handoff_to_bot` workspace sessions.
 
-import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs'
+import { lstatSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { realpath } from 'node:fs/promises'
 import path from 'node:path'
 import type { Project } from '@shared/agent-host'
@@ -10,7 +10,6 @@ import { isBotPlaceGrant, type Bot, type BotGrantLevel, type BotTemporaryGrant }
 import type { Platform } from '@shared/platform'
 import { canonicalizePath, pathKey, samePath } from '../paths'
 
-const MAX_GIT_ANCESTOR_DEPTH = 32
 const SKIPPED_SUBDIRS: ReadonlySet<string> = new Set(['.git', 'node_modules'])
 
 /** Expands local root paths with their resolved realpaths so symlinked grants match cleanly. */
@@ -30,57 +29,51 @@ export function expandLocalRootPaths(rawPaths: Iterable<string>): string[] {
   return [...out]
 }
 
-/**
- * Whether `dirPath` is a Git repository root, lives inside a Git repository, or is a multi-repo
- * workspace containing immediate child Git repositories. Returns `true` for any directory that
- * should stay isolated via Git worktrees rather than receiving direct workspace writes.
- */
-export function isGitDirectoryRoot(dirPath: string): boolean {
+/** A missing marker is distinct from a directory we could not inspect. */
+function hasGitMarker(dir: string): boolean {
+  try {
+    lstatSync(path.join(dir, '.git'))
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false
+    throw error
+  }
+}
+
+/** A failed read cannot establish that a project is safe for direct workspace writes. */
+function gitDirectoryState(dirPath: string): boolean | null {
   const trimmed = dirPath.trim()
-  if (!trimmed) return false
-  let resolved: string
+  if (!trimmed) return null
   try {
-    resolved = realpathSync(trimmed)
-    if (!statSync(resolved).isDirectory()) return false
-  } catch {
-    return false
-  }
+    const resolved = realpathSync(trimmed)
+    if (!statSync(resolved).isDirectory()) return null
+    let current = resolved
+    for (;;) {
+      if (hasGitMarker(current)) return true
+      const parent = path.dirname(current)
+      if (parent === current) break
+      current = parent
+    }
 
-  let current = resolved
-  for (let depth = 0; depth < MAX_GIT_ANCESTOR_DEPTH; depth++) {
-    if (existsSync(path.join(current, '.git'))) return true
-    const parent = path.dirname(current)
-    if (parent === current) break
-    current = parent
-  }
-
-  try {
     const entries = readdirSync(resolved, { withFileTypes: true })
     for (const entry of entries) {
       if (!entry.isDirectory() || SKIPPED_SUBDIRS.has(entry.name)) continue
-      if (existsSync(path.join(resolved, entry.name, '.git'))) return true
+      if (hasGitMarker(path.join(resolved, entry.name))) return true
     }
+    return false
   } catch {
-    // Unreadable directory: treat conservatively as non-multi-repo unless an ancestor matched.
+    return null
   }
-  return false
 }
 
-/**
- * Whether `dirPath` currently exists on disk as a directory outside any Git repository (neither
- * a Git repo itself, inside one, nor a multi-repo workspace holding child Git repos). Missing or
- * unmounted paths return `false` so write access fails closed.
- */
+/** Whether the directory is in a Git repository or has immediate child Git repositories. */
+export function isGitDirectoryRoot(dirPath: string): boolean {
+  return gitDirectoryState(dirPath) === true
+}
+
+/** Only existing directories known to be outside Git can be written without a worktree. */
 export function isWritableNonGitDirectory(dirPath: string): boolean {
-  const trimmed = dirPath.trim()
-  if (!trimmed) return false
-  try {
-    const resolved = realpathSync(trimmed)
-    if (!statSync(resolved).isDirectory()) return false
-  } catch {
-    return false
-  }
-  return !isGitDirectoryRoot(trimmed)
+  return gitDirectoryState(dirPath) === false
 }
 
 function activeProjectFolders(project: Project): string[] {
@@ -108,6 +101,7 @@ function collectProjectRoots(
  */
 export function computeBotReadRoots(params: {
   bot: Bot
+  worktrees?: readonly string[]
   projects: readonly Project[]
   temporaryGrants: readonly BotTemporaryGrant[]
   platform: Platform
@@ -136,6 +130,7 @@ export function computeBotReadRoots(params: {
     }
     if (once.folderPaths?.length) roots.push(...once.folderPaths)
   }
+  if (params.worktrees) roots.push(...params.worktrees)
   return expandLocalRootPaths(roots)
 }
 

@@ -155,6 +155,28 @@ function randomId(): string {
   return [...randomBytes(12)].map((byte) => alphabet[byte % 32]).join('')
 }
 
+// A report can itself contain a decision. An archive summary must never replace that decision.
+function isPlainReport(
+  item: Pick<AgentInboxItem, 'kind' | 'renderKind' | 'items' | 'options'>,
+): boolean {
+  return (
+    item.kind === 'report' &&
+    item.renderKind === 'report' &&
+    !item.items?.length &&
+    !item.options?.length
+  )
+}
+
+function canUpdateSummary(item: AgentInboxItem): boolean {
+  return (
+    isPlainReport(item) &&
+    item.status === 'open' &&
+    item.done === undefined &&
+    item.sessionArchived !== true &&
+    item.wasArchived !== true
+  )
+}
+
 function cloneItem(item: StoredItem): AgentInboxItem {
   const view = structuredClone(item)
   delete view.firstPostedAt
@@ -291,6 +313,7 @@ export function agentInboxFile(
 
 export class AgentInboxStore {
   private readonly items = new Map<string, StoredItem>()
+  private readonly summaryWrites = new Map<string, Promise<AgentInboxItem>>()
   private readonly restored = new Set<string>()
   private readonly muted = new Map<string, AgentInboxSender>()
   private readonly removedSenders = new Map<string, { items: StoredItem[]; undoUntil: number }>()
@@ -708,16 +731,18 @@ export class AgentInboxStore {
     const sender = resolveAgentInboxSender(input)
     const mergeScope = failureMergeScope({ ...input, sender })
     const sameTurnSummary =
-      input.turnId && (input.autoArchiveSummary === true || input.kind === 'report')
+      input.turnId && isPlainReport({ ...input, renderKind })
         ? [...this.items.values()].find(
             (existing) =>
               existing.sessionId === input.sessionId &&
               existing.turnId === input.turnId &&
-              (existing.autoArchiveSummary === true || existing.kind === 'report'),
+              (input.autoArchiveSummary === true || existing.autoArchiveSummary === true) &&
+              canUpdateSummary(existing),
           )
         : undefined
-    const repeated =
+    const match =
       sameTurnSummary ?? findRepeatedItem(this.items.values(), { ...input, renderKind, sender })
+    const repeated = match?.autoArchiveSummary && !sameTurnSummary ? null : match
     const id = repeated?.id ?? `ibx-${this.random()}`
     // One put off until later stays put off, and is not bumped back to the top ahead of time.
     const laterAt = (repeated?.laterAt ?? 0) > at ? repeated?.laterAt : undefined
@@ -732,19 +757,13 @@ export class AgentInboxStore {
           : (repeated.times ?? 1) + 1
         : undefined
     const muted = this.isMuted(sender)
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     const first = repeated && this.firstPostedAt(id)
-    const item: StoredItem = {
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    const item: AgentInboxItem = {
-=======
     const preservedAutoSummary =
       input.autoArchiveSummary === true || sameTurnSummary?.autoArchiveSummary === true
     const resolvedNotDone = input.notDone ?? sameTurnSummary?.notDone
     const resolvedSessionArchived =
       input.sessionArchived !== undefined ? input.sessionArchived : sameTurnSummary?.sessionArchived
-    const item: AgentInboxItem = {
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+    const item: StoredItem = {
       id,
       ...(repeated ? { firstPostedAt: first == null ? null : Math.min(first, at) } : {}),
       sessionId: input.sessionId,
@@ -812,11 +831,27 @@ export class AgentInboxStore {
   }
 
   /**
-   * Durably writes (or updates in-place for the same turn, an unarchived prior auto-archive
-   * summary, or an existing open Bot work item) an auto-archive summary to disk before the
-   * session archives. Rolls back in-memory state and throws if disk persistence fails.
+   * Writes an archive summary before the session archives. Only an open report from the same
+   * turn or a previous unarchived summary is reusable. Bot work may report outside a turn.
    */
   async upsertAutoArchiveSummary(
+    input: CreateAgentInboxItemInput,
+    options?: { reuseOpenSessionItem?: boolean },
+  ): Promise<AgentInboxItem> {
+    // A retry must not take a still-unwritten summary as its rollback snapshot.
+    const { sessionId } = input
+    const previous = this.summaryWrites.get(sessionId)
+    const write = () => this.writeAutoArchiveSummary(input, options)
+    const next = previous ? previous.then(write, write) : write()
+    this.summaryWrites.set(sessionId, next)
+    try {
+      return await next
+    } finally {
+      if (this.summaryWrites.get(sessionId) === next) this.summaryWrites.delete(sessionId)
+    }
+  }
+
+  private async writeAutoArchiveSummary(
     input: CreateAgentInboxItemInput,
     options?: { reuseOpenSessionItem?: boolean },
   ): Promise<AgentInboxItem> {
@@ -826,48 +861,28 @@ export class AgentInboxStore {
     const at = this.now()
     const renderKind = input.renderKind ?? defaultAgentInboxRenderKind(input.kind, input.options)
     const sender = resolveAgentInboxSender(input)
-    const sessionItems = [...this.items.values()]
-      .filter((existing) => existing.sessionId === input.sessionId)
-      .sort(compareOpen)
-    const sameTurn =
-      input.turnId !== undefined && input.turnId !== ''
-        ? sessionItems.find(
-            (existing) =>
-              existing.turnId === input.turnId &&
-              (existing.autoArchiveSummary === true || existing.kind === 'report'),
-          )
-        : undefined
-    const unarchivedPriorSummary = !sameTurn
-      ? sessionItems.find(
-          (existing) =>
-            existing.status === 'open' &&
-            existing.done === undefined &&
-            existing.autoArchiveSummary === true &&
-            existing.sessionArchived !== true &&
-            existing.wasArchived !== true,
-        )
+    const reports = [...this.items.values()]
+      .filter((item) => item.sessionId === input.sessionId && canUpdateSummary(item))
+      .sort(compareItems)
+    const sameTurn = input.turnId
+      ? reports.find((item) => item.turnId === input.turnId)
       : undefined
-    const openSessionItem =
-      !sameTurn && !unarchivedPriorSummary && options?.reuseOpenSessionItem === true
-        ? sessionItems.find(
-            (existing) =>
-              existing.status === 'open' &&
-              existing.done === undefined &&
-              existing.sessionArchived !== true &&
-              existing.wasArchived !== true,
-          )
-        : undefined
-    const reusable = sameTurn ?? unarchivedPriorSummary ?? openSessionItem
-    const isSameTurn = sameTurn !== undefined && reusable === sameTurn
-    const inheritOptional =
-      isSameTurn || (openSessionItem !== undefined && openSessionItem.autoArchiveSummary !== true)
+    const reusable =
+      sameTurn ??
+      reports.find((item) => item.autoArchiveSummary === true) ??
+      (options?.reuseOpenSessionItem && !input.turnId
+        ? reports.find((item) => !item.turnId)
+        : undefined)
+    const inheritOptional = sameTurn !== undefined || (reusable && !reusable.autoArchiveSummary)
     const id = reusable?.id ?? `ibx-${this.random()}`
-    const prevSnapshot = reusable ? cloneItem(reusable) : null
+    const first = reusable && this.firstPostedAt(id)
+    const laterAt = (reusable?.laterAt ?? 0) > at ? reusable?.laterAt : undefined
     const muted =
       this.isMuted(sender) ||
       (input.botId !== undefined && this.isMuted({ kind: 'bot', id: input.botId }))
-    const item: AgentInboxItem = {
+    const item: StoredItem = {
       id,
+      ...(reusable ? { firstPostedAt: first == null ? null : Math.min(first, at) } : {}),
       sessionId: input.sessionId,
       ...(input.taskId !== undefined ? { taskId: input.taskId } : {}),
       ...(input.projectPath !== undefined ? { projectPath: input.projectPath } : {}),
@@ -882,9 +897,10 @@ export class AgentInboxStore {
       title: input.title,
       ...(input.context !== undefined ? { context: input.context } : {}),
       taskTitle: input.taskTitle,
-      createdAt: isSameTurn && reusable ? reusable.createdAt : at,
+      createdAt: (sameTurn || laterAt !== undefined) && reusable ? reusable.createdAt : at,
       updatedAt: at,
-      unread: !muted && (input.unread ?? true),
+      unread: !muted && laterAt === undefined && (input.unread ?? true),
+      ...(laterAt !== undefined ? { laterAt } : {}),
       status: 'open',
       ...(input.facts && input.facts.length > 0
         ? { facts: structuredClone(input.facts) }
@@ -923,10 +939,8 @@ export class AgentInboxStore {
         : {}),
     }
 
-    const prevMap = new Map<string, AgentInboxItem>()
-    for (const [k, v] of this.items) prevMap.set(k, v)
+    // Only done items count towards retention. Writing an open report cannot evict another row.
     this.items.set(id, item)
-    const evicted = this.trim(new Set([id]))
     try {
       this.persist()
       const written = this.options.file.flushWritten
@@ -936,10 +950,12 @@ export class AgentInboxStore {
         throw new HostError('unavailable', 'Could not persist Inbox summary to disk.')
       }
     } catch (error) {
-      this.items.clear()
-      for (const [k, v] of prevMap) this.items.set(k, v)
-      if (prevSnapshot) this.items.set(prevSnapshot.id, prevSnapshot)
-      // Re-save previous state silently so any pending failed retry does not persist the rolled-back item.
+      // An answer mutates the item in place. A new post replaces it. Both can win during flush.
+      if (this.items.get(id) === item && item.status === 'open' && item.updatedAt === at) {
+        if (reusable) this.items.set(id, reusable)
+        else this.items.delete(id)
+      }
+      // Replace the failed write's queued retry with the current state, including other replies.
       try {
         this.persist()
       } catch {
@@ -947,14 +963,9 @@ export class AgentInboxStore {
       }
       throw error
     }
-    for (const entry of evicted) {
-      this.emit(
-        { type: 'agentInbox.changed', removedId: entry.id },
-        { hiddenFromLegacy: entry.hiddenFromLegacy },
-      )
+    if (this.items.get(id) === item && item.status === 'open') {
+      this.emit({ type: 'agentInbox.changed', item: cloneItem(item) }, { hiddenFromLegacy: false })
     }
-    const view = cloneItem(item)
-    this.emit({ type: 'agentInbox.changed', item: view }, { hiddenFromLegacy: false })
     return cloneItem(item)
   }
 
@@ -1500,8 +1511,17 @@ export class AgentInboxStore {
     const label = options.label?.trim() || 'Handled in session'
     const outcome = options.outcome?.trim() || label
     const resolved: AgentInboxItem[] = []
+    const summarySessions = new Set<string>()
+    if (options.preserveAutoArchiveSummaries) {
+      for (const item of this.items.values()) {
+        if (item.autoArchiveSummary && (item.status === 'open' || item.sessionArchived)) {
+          summarySessions.add(item.sessionId)
+        }
+      }
+    }
     for (const item of this.items.values()) {
       if (item.status !== 'open' || !match(item)) continue
+      if (summarySessions.has(item.sessionId) && !isPlainReport(item)) continue
       if (kinds && !kinds.has(item.kind)) continue
       if (options.autoGeneratedOnly && item.autoGenerated !== true) continue
       if (options.excludeAutoReports && item.autoGenerated === true && item.kind === 'report')

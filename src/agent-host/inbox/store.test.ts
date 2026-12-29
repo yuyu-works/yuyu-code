@@ -3,18 +3,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ALREADY_ANSWERED } from '@shared/agent-host'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import {
+  AGENT_INBOX_ARCHIVED_LABEL,
   AGENT_INBOX_DEFAULT_LATER_MS,
   AGENT_INBOX_LIMITS,
   type AgentInboxItem,
   type AgentInboxListStatus,
 } from '@shared/agent-inbox'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { AGENT_INBOX_DEFAULT_LATER_MS } from '@shared/agent-inbox'
-=======
-import { AGENT_INBOX_ARCHIVED_LABEL, AGENT_INBOX_DEFAULT_LATER_MS } from '@shared/agent-inbox'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { HostError } from '../errors'
 import {
   agentInboxFile,
@@ -2074,6 +2069,111 @@ describe('AgentInboxStore', () => {
     const legacyDone = store.markAnswered(legacyMulti.id, { text: 'Do both defaults' })
     expect(legacyDone.status).toBe('done')
     expect(legacyDone.done?.answer).toEqual({ text: 'Do both defaults' })
+  })
+
+  it('keeps same-turn decisions separate from a Bot archive summary', async () => {
+    const store = new AgentInboxStore({ file: memoryInboxFile() })
+    const input = {
+      sessionId: 'bot-work',
+      taskTitle: 'T',
+      turnId: 'turn-1',
+      kind: 'report' as const,
+      title: 'Summary',
+    }
+    const decision = store.add({
+      ...input,
+      title: 'Pick an option',
+      options: [{ id: 'a', title: 'A' }],
+    })
+    const tasks = store.add({
+      ...input,
+      title: 'Decide on each part',
+      items: [{ id: 'part', title: 'Part', choices: [{ id: 'a', title: 'A' }] }],
+    })
+    const question = store.add({ ...input, kind: 'hand_off', title: 'Please confirm' })
+    const summary = await store.upsertAutoArchiveSummary(input, { reuseOpenSessionItem: true })
+    expect(store.list()).toHaveLength(4)
+    expect(store.add({ ...input, title: 'Finished' }).id).toBe(summary.id)
+    store.resolveOpenForSessions(['bot-work'], {
+      label: AGENT_INBOX_ARCHIVED_LABEL,
+      preserveAutoArchiveSummaries: true,
+    })
+    for (const item of [decision, tasks, question]) expect(store.get(item.id)).toEqual(item)
+  })
+
+  it('never upgrades an answered report or an earlier turn into a Bot summary', async () => {
+    const store = new AgentInboxStore({ file: memoryInboxFile() })
+    const input = { sessionId: 's', taskTitle: 'T', kind: 'report' as const, title: 'Draft' }
+    const previous = store.add({ ...input, turnId: 'previous' })
+    const next = { ...input, title: 'Next', turnId: 'next' }
+    const report = store.add(next)
+    const answered = store.markAnswered(report.id, { text: 'Done' })
+    const summary = await store.upsertAutoArchiveSummary(next, { reuseOpenSessionItem: true })
+    expect(summary.id).not.toBe(previous.id)
+    expect(summary.id).not.toBe(report.id)
+    expect(store.get(previous.id)).toEqual(previous)
+    expect(store.get(report.id)).toEqual(answered)
+  })
+
+  it('rolls back a failed summary without undoing other Inbox changes', async () => {
+    const file = memoryInboxFile()
+    file.flushWritten = async () => false
+    const store = new AgentInboxStore({ file })
+    const input = { sessionId: 's', taskTitle: 'T', kind: 'report' as const, title: 'Draft' }
+    const initial = store.add(input)
+    const removed = store.add({ ...input, sessionId: 'removed' })
+    const pending = store.upsertAutoArchiveSummary(
+      { ...input, title: 'Failed summary' },
+      { reuseOpenSessionItem: true },
+    )
+    store.removeForSessions(['removed'])
+    const added = store.add({ ...input, kind: 'hand_off', title: 'Review' })
+    const answered = store.markAnswered(added.id, { text: 'Looks good' })
+    await expect(pending).rejects.toThrow(/persist/i)
+    expect(store.get(initial.id)).toEqual(initial)
+    expect(store.get(removed.id)).toBeNull()
+    expect(store.get(added.id)).toEqual(answered)
+    const reloaded = new AgentInboxStore({ file })
+    await reloaded.load()
+    expect(reloaded.list()).toEqual(store.list())
+  })
+
+  it('never restores a failed summary when an overlapping retry also fails', async () => {
+    const file = memoryInboxFile()
+    file.flushWritten = async () => false
+    const store = new AgentInboxStore({ file })
+    const input = {
+      sessionId: 's',
+      taskTitle: 'T',
+      kind: 'report' as const,
+      turnId: 'turn-1',
+      title: 'Draft',
+    }
+    const initial = store.add(input)
+    const attempts = await Promise.allSettled([
+      store.upsertAutoArchiveSummary({ ...input, title: 'First' }),
+      store.upsertAutoArchiveSummary({ ...input, title: 'Second' }),
+    ])
+    expect(attempts.map((attempt) => attempt.status)).toEqual(['rejected', 'rejected'])
+    expect(store.list()).toEqual([initial])
+  })
+
+  it('keeps a reply even when it targets the report being saved', async () => {
+    const file = memoryInboxFile()
+    file.flushWritten = async () => false
+    const store = new AgentInboxStore({ file, now: () => 100 })
+    const input = {
+      sessionId: 's',
+      taskTitle: 'T',
+      kind: 'report' as const,
+      turnId: 'turn-1',
+      title: 'Draft',
+    }
+    const initial = store.add(input)
+    const pending = store.upsertAutoArchiveSummary({ ...input, title: 'Summary' })
+    const answered = store.markAnswered(initial.id, { text: 'Please continue' })
+    await expect(pending).rejects.toThrow(/persist/i)
+    expect(store.get(initial.id)?.done).toEqual(answered.done)
   })
 
   it('persists auto-archive summaries durably, rolls back on write failure, deduplicates per turn, and survives session archive reconciliation', async () => {
