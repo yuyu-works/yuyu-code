@@ -183,7 +183,7 @@ export struct HostRolesPage {
       }
     } catch (error) {
       if (error instanceof HostCallError) {
-        edit.failure = error.message.trim() || (action === 'save' ? words.saveError : words.deleteError);
+        edit.failure = error.textIn(this.strings.language).trim() || (action === 'save' ? words.saveError : words.deleteError);
       } else {
         edit.failure = action === 'save' ? words.saveUnknown : words.deleteUnknown;
       }

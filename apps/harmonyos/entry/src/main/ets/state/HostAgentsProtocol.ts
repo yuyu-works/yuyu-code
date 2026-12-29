@@ -256,8 +256,12 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
   const uninstalled = o.uninstalled === true;
   const binaryOverride = optStr(o.binaryOverride);
   const problem = obj(program?.problem);
+  const problemKind = optStr(problem?.kind);
+  const wrongProgram = problemKind === 'failed' && problem?.wrongProgram === true;
+  const broken = !uninstalled && stateStr === 'not-installed' &&
+    problemKind !== undefined && problemKind !== 'too-old';
   const cliFound = bool(cliObj?.found, program !== undefined || optStr(cliObj?.installed) !== undefined) &&
-    !(problem?.kind === 'failed' && problem.wrongProgram === true);
+    !wrongProgram;
   const installedOnDisk = isHarnessInstalledFromWire(o, stateStr, missing, uninstalled, binaryOverride, pkgObj, pkg, cliFound);
 
   // The user's own program comes first: updating it brings the package along.
@@ -277,6 +281,9 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
   const custom = o.isDefault === false;
   const harnessId = optStr(o.harnessId) ?? id.split('~')[0];
   const detail = optStr(o.detail);
+  const problemDetail = detail ?? (broken ? optStr(problem?.reason) : undefined);
+  const detailMessage = parseHostMessage(o.detailTemplate) ??
+    (broken ? parseHostMessage(problem?.reasonTemplate) : undefined);
 
   return {
     id,
@@ -316,6 +323,10 @@ export function parseRichAgentStatus(raw: unknown): RichAgentStatus | undefined 
     authMethods,
     providers,
     installMethods,
+    broken,
+    wrongProgram,
+    detail: problemDetail,
+    detailMessage,
     manualSetup: !installed && harnessId === 'profer' && installMethods.length === 0 ? {
       detail: detail ?? '',
       message: parseHostMessage(o.detailTemplate) ?? (detail === undefined ? hostMessage('detect.hint.profer') : undefined),

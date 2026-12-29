@@ -1134,3 +1134,112 @@ test('turning off even an idle account requires a current confirmation', async (
   alert.secondaryButton.action();
   assert.deepEqual(changes, [['mac', 'codex', false]]);
 });
+
+test('HostHarnessesPage shows Can’t run and localized detail for wrongProgram and failed agents', () => {
+  const wrongRaw = {
+    id: 'pi',
+    name: 'Pi',
+    harnessId: 'pi',
+    harnessName: 'Pi',
+    state: 'not-installed',
+    uninstalled: false,
+    detail: '/opt/other/bin/pi is another program, not Pi. Choose another path, or install Pi.',
+    detailTemplate: { key: 'detect.cliWrongProgram', params: { agent: 'Pi', path: '/opt/other/bin/pi' } },
+    cli: {
+      command: 'pi',
+      installed: {
+        path: '/opt/other/bin/pi',
+        version: null,
+        problem: { kind: 'failed', reason: "Unknown option '--mode'", wrongProgram: true },
+      },
+      method: null,
+      update: null,
+    },
+    installMethods: [{ id: 'npm', label: 'npm', available: true, recommended: true }],
+  };
+  const missingRaw = {
+    id: 'pi',
+    name: 'Pi',
+    harnessId: 'pi',
+    harnessName: 'Pi',
+    state: 'not-installed',
+    uninstalled: false,
+    installMethods: [{ id: 'npm', label: 'npm', available: true, recommended: true }],
+  };
+  const failedRaw = {
+    id: 'codex',
+    name: 'Codex',
+    harnessId: 'codex',
+    harnessName: 'Codex',
+    state: 'failed',
+    detail: 'Binary crashed during probe',
+    installMethods: [],
+  };
+
+  const parsedWrong = parseRichAgentStatus(wrongRaw);
+  assert.equal(parsedWrong?.broken, true);
+  assert.equal(parsedWrong?.wrongProgram, true);
+  assert.equal(parsedWrong?.installed, false);
+  assert.equal(parsedWrong?.supportsUninstall, false);
+  assert.equal(
+    kit.agentProblemDetail(parsedWrong, 'en'),
+    '/opt/other/bin/pi is another program, not Pi. Choose another path, or install Pi.',
+  );
+  assert.equal(
+    kit.agentProblemDetail(parsedWrong, 'zh-CN'),
+    '/opt/other/bin/pi 不是 Pi，是别的程序。请换一个路径，或安装 Pi。',
+  );
+
+  const parsedFailed = parseRichAgentStatus(failedRaw);
+  assert.equal(parsedFailed?.detail, 'Binary crashed during probe');
+
+  const palette = {
+    ink: '#111', ink2: '#444', ink3: '#777', card: '#fff', line: '#ddd', subtle: '#eee',
+    control: '#06f', controlTint: '#def', onFill: '#fff', success: '#090',
+    dangerStrong: '#c00', dangerTint: '#fee',
+  };
+  const { HostHarnessesPage } = load('pages/HostHarnessesPage.ets', parts);
+  const store = {
+    textSizeIndex: 2,
+    hostAdminRevision: 0,
+    hostById: () => ({ id: 'h1', name: 'Mac', platform: 'macos' }),
+    hostRichAgentsByHost: { h1: [parseRichAgentStatus(missingRaw)] },
+    hostEnvironmentByHost: {},
+    refreshHostEnvironment: async () => {},
+    refreshHostAgents: async () => {},
+    reloadHostEnvironment: async () => {},
+    installHostAgentMethod: async () => {},
+    updateHostAgent: async () => {},
+    reinstallHostAgent: async () => {},
+  };
+  const page = open(HostHarnessesPage, { store, hostId: 'h1', palette, isDark: false, strings: { language: 'en' }, onBack: () => {} });
+  assert.ok(textOn(page).includes('Not installed'));
+  assert.ok(!textOn(page).includes('Can’t run'));
+
+  // Transition to wrongProgram on the same card: cardKey must rebuild and show red badge + detail, never Not installed.
+  store.hostRichAgentsByHost = { h1: [parsedWrong] }; store.hostAdminRevision++;
+  const enText = textOn(page);
+  assert.ok(!enText.includes('Not installed'), enText);
+  assert.ok(enText.includes('Can’t run'), enText);
+  assert.ok(enText.includes('/opt/other/bin/pi is another program, not Pi.'), enText);
+  assert.ok(controls(page).some(c => c.label === 'Install'));
+  const badge = textNodes(page).find(n => n.text === 'Can’t run');
+  assert.equal(badge?.set.fontColor?.[0], palette.dangerStrong);
+  assert.equal(badge?.set.backgroundColor?.[0], palette.dangerTint);
+  const detailNode = textNodes(page).find(n => n.text.includes('/opt/other/bin/pi'));
+  assert.equal(detailNode?.set.fontColor?.[0], palette.dangerStrong);
+
+  // Switching to Chinese updates both badge and localized template detail.
+  page.strings = { language: 'zh-CN' };
+  const zhText = textOn(page);
+  assert.ok(!zhText.includes('未安装'), zhText);
+  assert.ok(!zhText.includes('is another program'), zhText);
+  assert.ok(zhText.includes('无法运行'), zhText);
+  assert.ok(zhText.includes('/opt/other/bin/pi 不是 Pi，是别的程序。'), zhText);
+
+  // Plain failed state with raw detail also shows Can't run + raw detail.
+  store.hostRichAgentsByHost = { h1: [parsedFailed] }; store.hostAdminRevision++;
+  const failedZh = textOn(page);
+  assert.ok(failedZh.includes('无法运行'), failedZh);
+  assert.ok(failedZh.includes('Binary crashed during probe'), failedZh);
+});

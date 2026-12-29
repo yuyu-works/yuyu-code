@@ -540,7 +540,8 @@ test('session resync expires an unanswered snapshot and ignores the late reply',
 test('host call deadlines cancel only the listed methods at 60 or 120 seconds', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const minute = ['sessions.watch', 'sessions.snapshot', 'sessions.show', 'worktrees.setupLog',
-    'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.listEditable', 'roles.save', 'roles.delete'];
+    'worktrees.retrySetup', 'worktrees.skipSetup', 'roles.listEditable', 'roles.save', 'roles.delete',
+    'sshVault.discoverConfig', 'sshVault.get', 'sshVault.importServers'];
   const twoMinutes = ['sessions.open', 'sessions.importBatch', 'sessions.discoverImportable', 'storage.clean', 'storage.scan'];
   const methods = [...minute, ...twoMinutes, 'files.write', 'fs.write', 'sessions.list', 'rolesExtra.list'];
   const expired = [];
