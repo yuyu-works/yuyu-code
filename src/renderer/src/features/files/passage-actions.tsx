@@ -50,6 +50,7 @@ export function PassageActions({
   width,
   agent,
   canComment,
+  commentDisabledReason = null,
   queued,
   onComment,
   onAsk,
@@ -63,6 +64,8 @@ export function PassageActions({
   width: number
   agent: PassageAgent | null
   canComment: boolean
+  /** Shown inside an open comment box when commenting becomes unavailable. */
+  commentDisabledReason?: string | null
   queued: boolean
   onComment: PassageComment
   onAsk: (passage: FilePassage) => void
@@ -122,6 +125,8 @@ export function PassageActions({
           at={null}
           inline
           sends
+          canSave={canComment}
+          disabledReason={canComment ? null : commentDisabledReason}
           waiting={queued ? t('files:note.queuedHint') : null}
           onCancel={close}
           onSave={(body, receipt) => onComment(passage, body, receipt)}
