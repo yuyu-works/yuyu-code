@@ -764,12 +764,21 @@ public final class DraftStore: Sendable {
     }
   }
 
-  public func voiceDraft(_ target: VoiceTarget, owner: PairingAccount, text: String, caret: Int) -> VoiceDraft? {
+  public func voiceDraft(
+    _ target: VoiceTarget, owner: PairingAccount, text: String, caret: Int, prefilled: Bool = false
+  ) -> VoiceDraft? {
     guard let voiceAccount, owner.isCurrent, owner.id == voiceAccount() else { return nil }
     return writer.state.withLock { state in
       guard active(state) else { return nil }
       let file = url(for: target)
       let original = latestStored(file, state: state)
+      guard original != nil || Self.canReceive(file, state: state) else { return nil }
+      if prefilled {
+        // A supplied prompt isn't a saved draft yet. Only its still-empty slot may receive it.
+        guard case .newSession = target, original == nil else { return nil }
+      } else if (original.map(visible)?.text ?? "") != text {
+        return nil
+      }
       let host: String?
       switch target {
       case .session(_, let id): host = id
@@ -779,12 +788,9 @@ public final class DraftStore: Sendable {
         } else if let item = state.pending[file] ?? state.writing[file] {
           host = item.hostId
         } else {
-          host = readNewSession()?.hostId
+          host = original == nil ? nil : readNewSession()?.hostId
         }
       }
-      guard original != nil || Self.canReceive(file, state: state),
-        (original.map(visible)?.text ?? "") == text
-      else { return nil }
       return VoiceDraft(
         store: self, file: file, hostId: host, generation: host.map { state.generations[$0, default: 0] } ?? 0,
         revision: file == newSessionFile ? state.newSessionRevision : nil,

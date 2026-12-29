@@ -105,6 +105,13 @@ final class VoiceInputController {
   @ObservationIgnored private var cancelRecognition: (@MainActor () -> Void)?
   @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
+  // A supplied New session prompt may have no safe draft slot. A desktop preview doesn't use one.
+  private let requiresDraft: Bool
+
+  init(requiresDraft: Bool = false) {
+    self.requiresDraft = requiresDraft
+  }
+
   isolated deinit {
     leavePage()
   }
@@ -248,7 +255,8 @@ final class VoiceInputController {
     let destination = draft
     let interrupted = phase.isActive && !words.isEmpty
     cancel()
-    guard interrupted, let app, destination != nil || app.teamInstancesEnabled else { return }
+    guard interrupted, let app, destination != nil || app.teamInstancesEnabled || (requiresDraft && !app.isSample)
+    else { return }
     keepInterrupted(words, in: discarding ? nil : destination, switching: switching)
   }
 
@@ -331,9 +339,10 @@ final class VoiceInputController {
     guard phase == .recording else { return }
     // The app can go to the background before it learns that the speaker has changed.
     let destination = pausing ? draft : nil
-    let text = await finish(keepingPartial: destination != nil)
+    let keep = destination != nil || (pausing && requiresDraft && app?.isSample == false)
+    let text = await finish(keepingPartial: keep)
     guard !text.isEmpty else { return }
-    if let destination {
+    if keep {
       keepInterrupted(text, in: destination, switching: false)
     } else {
       onAutoFinish?(text)

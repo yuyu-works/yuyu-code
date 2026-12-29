@@ -89,7 +89,7 @@ struct NewSessionView: View {
   @State private var caret = 0
   @State private var moveCaret: Int?
   @State private var highlighted = 0
-  @State private var voice = VoiceInputController()
+  @State private var voice = VoiceInputController(requiresDraft: true)
   @State private var slashPopover = SlashPopoverState()
   @State private var completedSlash: CompletedSlash?
   @State private var files = MentionFiles()
@@ -782,8 +782,9 @@ struct NewSessionView: View {
 
   private func startVoice(engine: VoiceInputEngine? = nil) {
     var draft: DraftStore.VoiceDraft?
-    if currentComposer, keeping == .on {
-      draft = openedStore?.voiceDraft(.newSession, owner: app.account.pairingAccount, text: prompt, caret: caret)
+    if currentComposer, keeping == .on || keeping == .notYet {
+      draft = openedStore?.voiceDraft(
+        .newSession, owner: app.account.pairingAccount, text: prompt, caret: caret, prefilled: keeping == .notYet)
     }
     voice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, draft: draft)
   }
@@ -875,6 +876,8 @@ struct NewSessionView: View {
       )
       .onAppear {
         voice.onAutoFinish = { text in
+          guard currentComposer else { return }
+          if keeping == .notYet { keeping = .on }
           let inserted = VoiceTranscriptInsertion.insert(text, into: prompt, caretUTF16Offset: caret)
           prompt = inserted.text
           caret = inserted.caretUTF16Offset

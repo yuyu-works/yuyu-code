@@ -55,4 +55,35 @@ import Testing
     #expect(await !store.saveNewSessionAndFlush(SessionDraft(text: "other"), on: "host"))
     #expect(try Data(contentsOf: file) == bytes)
   }
+
+  @Test func anUntouchedPrefillKeepsPausedSpeechOnlyForItsSpeaker() async throws {
+    let account = await AccountSetup().signedIn()
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
+    let address = try #require(
+      store.voiceDraft(.newSession, owner: account.pairingAccount, text: "Try this", caret: 8, prefilled: true))
+    // Starting the microphone and cancelling it must leave the unused prompt off disk.
+    #expect(store.newSessionDraft() == nil)
+    let receipt = try #require(address.keep("example"))
+    #expect(await receipt.value)
+    let other = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-b" })
+    #expect(other.newSessionDraft(opening: true)?.draft.text == "")
+    let original = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
+    #expect(original.newSessionDraft(opening: true)?.draft.text == "Try this example")
+  }
+
+  @Test func aPrefillCannotReplaceASeparateDraftEvenWhenTheTextMatches() async throws {
+    let account = await AccountSetup().signedIn()
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
+    let owner = account.pairingAccount
+    let early = try #require(store.voiceDraft(.newSession, owner: owner, text: "Try", caret: 3, prefilled: true))
+    let saved = SessionDraft(text: "Try")
+    try #require(await store.saveNewSessionAndFlush(saved, on: "host"))
+    #expect(early.keep("private") == nil)
+    #expect(store.voiceDraft(.newSession, owner: owner, text: "Try", caret: 3, prefilled: true) == nil)
+    #expect(store.newSessionDraft()?.draft == saved)
+  }
 }

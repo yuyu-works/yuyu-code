@@ -344,7 +344,8 @@ import Testing
     defer { try? FileManager.default.removeItem(at: folder) }
     let blocked = Mutex(true)
     let store = DraftStore(
-      folder: folder, beforeWrite: { _ in
+      folder: folder,
+      beforeWrite: { _ in
         if blocked.withLock({ $0 }) { try? Data("busy".utf8).write(to: folder) }
       }, schedule: { _, _ in }, voiceAccount: { current.withLock { $0 } })
     store.save(SessionDraft(text: "before"), for: "thread", on: "host")
@@ -372,7 +373,8 @@ import Testing
     defer { try? FileManager.default.removeItem(at: folder) }
     let blocked = Mutex(true)
     let store = DraftStore(
-      folder: folder, beforeWrite: { _ in
+      folder: folder,
+      beforeWrite: { _ in
         if blocked.withLock({ $0 }) { try? Data("busy".utf8).write(to: folder) }
       }, schedule: { _, _ in }, voiceAccount: { current.withLock { $0 } })
     let target = DraftStore.VoiceTarget.session("thread", on: "host")
@@ -419,5 +421,18 @@ import Testing
     let draft = SessionDraft(text: "plain")
     let bytes = try JSONEncoder().encode(draft)
     #expect(!String(decoding: bytes, as: UTF8.self).contains("interruptedVoice"))
+  }
+
+  @Test func aSeparateNewSessionCannotSilentlyDropOrPublishInterruptedSpeech() throws {
+    let interrupted = try controller(from: "func interrupt(switching:", to: "private func keepInterrupted(")
+    #expect(interrupted.contains("requiresDraft"))
+    let paused = try controller(from: "private func autoFinish(", to: "#if DEBUG")
+    #expect(paused.contains("requiresDraft"))
+    let ios = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let page = try String(contentsOf: ios.appending(path: "YuyuCode/NewSession/NewSessionView.swift"), encoding: .utf8)
+    #expect(page.contains("VoiceInputController(requiresDraft: true)"))
+    #expect(page.contains("prefilled: keeping == .notYet"))
   }
 }
