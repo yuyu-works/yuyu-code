@@ -293,7 +293,7 @@ export struct VoiceRecordingBar {
     .width('100%')
     .padding({ left: 8, right: 8, bottom: 8 })
     .onVisibleAreaChange([0], (visible: boolean): void => {
-      if (!visible) this.cancel();
+      if (!visible) this.leave();
     });
   }
 }
