@@ -305,7 +305,7 @@ export struct YuyuUsagePage {
       .onClick((): void => { if (this.board.hosts.length > 1) this.showMenu('hosts'); });
       GlassButton({ icon: 'refresh', label: this.words().again, palette: this.palette, isDark: this.isDark,
         usable: this.board.online && !this.reading(), onTap: (): void => this.refresh() });
-    }.constraintSize({ minHeight: BarSize.top }).width('100%');
+    }.constraintSize({ minHeight: BarSize.top }).width('100%').padding({ left: BarSize.edge, right: BarSize.edge });
   }
 
   private statsLine(): string {
@@ -626,9 +626,10 @@ export struct YuyuUsagePage {
             ListItem() { this.Providers(); }
           }
         }
-      }.width('100%').layoutWeight(1).scrollBar(BarState.Auto);
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Off)
+      .padding({ left: BarSize.edge, right: BarSize.edge })
+      .contentEndOffset(this.bottomInset + 24);
     }.width('100%').height('100%').constraintSize({ maxWidth: 760 })
-    .padding({ left: BarSize.edge, right: BarSize.edge })
     .accessibilityLevel(this.menuOpen ? 'no-hide-descendants' : 'auto');
   }
 
@@ -643,6 +644,6 @@ export struct YuyuUsagePage {
       }.id('usage-page').width('100%').layoutWeight(1)
       .onSizeChange((): void => { this.menuOpen = false; });
     }.width('100%').height('100%').backgroundColor(this.palette.desk)
-    .padding({ top: this.topInset, bottom: this.bottomInset });
+    .padding({ top: this.topInset });
   }
 }

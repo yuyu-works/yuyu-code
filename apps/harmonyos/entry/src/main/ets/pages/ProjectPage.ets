@@ -1460,6 +1460,7 @@ export struct ProjectPage {
         if (this.waitingElsewhere() > 0) {
           Text(this.waitingElsewhere() > 99 ? '99+' : String(this.waitingElsewhere()))
             .fontSize(10)
+            .maxFontScale(1)
             .fontWeight(FontWeight.Bold)
             .fontColor('#FFFFFF')
             .padding({ left: 4, right: 4 })
@@ -1468,7 +1469,7 @@ export struct ProjectPage {
             .textAlign(TextAlign.Center)
             .borderRadius(999)
             .backgroundColor(this.palette.attDot)
-            .position({ x: 24, y: -3 });
+            .position({ x: 26, y: -5 });
         }
       }
       .width(38)

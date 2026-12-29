@@ -295,6 +295,7 @@ export struct SessionHeader {
             if (this.waitingElsewhere > 0) {
               Text(this.waitingBadgeText())
                 .fontSize(10.5)
+                .maxFontScale(1)
                 .fontWeight(FontWeight.Bold)
                 .fontColor('#FFFFFF')
                 .textAlign(TextAlign.Center)
@@ -304,7 +305,7 @@ export struct SessionHeader {
                 .borderRadius(9)
                 .backgroundColor(this.palette.attDot)
                 .border({ width: 2, color: this.palette.app })
-                .offset({ x: 5, y: -4 });
+                .offset({ x: 7, y: -5 });
             }
           }
           .width(this.buttonSide())
