@@ -138,7 +138,7 @@ struct AppActionBoundaryTests {
   }
 
   @Test func reorderingTheSameComputersPreservesUsageFilters() throws {
-    let scope = try source("Usage/UsageModel", from: "let hostScopeChanged =", to: "if hostIdsChanged")
+    let scope = try source("Usage/UsageModel", from: "let scopeChanged =", to: "if (switched || scopeChanged)")
     #expect(scope.contains(#"Set(self.hosts.map(\.id)) != Set(hosts.map(\.id))"#))
   }
 }
