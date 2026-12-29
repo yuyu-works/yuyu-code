@@ -597,7 +597,10 @@ function deliveryClauses(line: string): string {
       parts.push(part)
       continue
     }
-    const clause = part.trim().replace(/`/g, '').replace(/[,，;；。.]+$/, '')
+    const clause = part
+      .trim()
+      .replace(/`/g, '')
+      .replace(/[,，;；。.]+$/, '')
     if (!SEPARATE_COORDINATOR_CLAUSES.some((pattern) => pattern.test(clause))) return line
   }
   const kept = parts.join('').trim()

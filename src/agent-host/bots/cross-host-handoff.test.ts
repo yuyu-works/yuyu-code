@@ -332,10 +332,12 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     const local = makeBotView({ id: 'shared-id', handle: 'helper' })
     const other = makeBotView({ id: local.id, handle: 'other-helper' })
     const refresh = Promise.withResolvers<BotRemoteAnswer>()
-    const callRemote = vi.fn(() => refresh.promise).mockResolvedValueOnce({
-      ok: true,
-      data: [{ hostId: 'host-b', hostName: 'Elsewhere', online: true, bots: [other] }],
-    })
+    const callRemote = vi
+      .fn(() => refresh.promise)
+      .mockResolvedValueOnce({
+        ok: true,
+        data: [{ hostId: 'host-b', hostName: 'Elsewhere', online: true, bots: [other] }],
+      })
     let now = 1
     const remote = new RemoteBotHandoffs({
       deps: { userDataPath: '', remote: callRemote },
