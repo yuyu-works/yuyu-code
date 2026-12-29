@@ -433,7 +433,6 @@ import {
   type WorkStallMonitor,
   type BotChatTitleRollback,
   type BotRequestReworkSnapshot,
-  type HeldWorkAnswer,
   type WorkSessionUpdate,
   type WorkSendOptions,
   type WaitingTitle,
@@ -442,6 +441,7 @@ import {
 } from './manager-state'
 import {
   type TrackedWorkPermission,
+  HeldWorkAnswers,
   SETTLED_WORK_PERMISSIONS_KEPT,
   workPermissionKey,
   workRequestInput,
@@ -937,7 +937,7 @@ export class BotManager {
   private readonly deliveryRechecks = new Map<string, boolean>()
   private readonly lastWorkTurnEndedAt = new Map<string, number>()
   /** Work can give up one slot with several independent permission requests still open. */
-  private readonly heldAnswers = new Map<string, Map<string, HeldWorkAnswer>>()
+  private readonly heldAnswers = new HeldWorkAnswers()
   /** Bot memories outside sessions proposed, per Bot, until the user answers them. */
   private readonly memoryProposals = new BotMemoryProposals(
     () => this.saveRuntimeSoon(),
@@ -4807,36 +4807,25 @@ export class BotManager {
       this.emitRequest(request)
       await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
       if (!held) return
-      for (const [id, { tracked, answer, device }] of held) {
-        if (this.heldAnswers.get(request.id) !== held || this.disposed) return
-        if (
-          this.requests.get(request.id) !== request ||
-          request.archivedAt !== null ||
-          BOT_TERMINAL_STATUSES.has(request.status) ||
-          request.sessionId !== tracked.workSessionId ||
-          request.targetHostId !== tracked.targetHostId ||
-          this.workPermissions.get(workPermissionKey(tracked.workSessionId, id)) !== tracked ||
-          tracked.state !== 'escalated'
-        ) {
-          continue
-        }
-        const guardInserted = !this.answeringWorkPermissions.has(id)
-        if (guardInserted) this.answeringWorkPermissions.set(id, device ?? null)
-        try {
-          await this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device)
-        } catch (error) {
-          if (isWorkPermissionAlreadySettledError(error)) continue
-          this.deps.log(
-            'warn',
-            `Could not hand a held answer to Bot work ${request.id}: ${String(error)}`,
-          )
-          await this.failResumed(bot, request, error)
-          return
-        } finally {
-          if (guardInserted) await this.finishAnsweringWorkPermission(id)
-        }
+      try {
+        await this.heldAnswers.deliver(
+          request,
+          held,
+          this.workPermissions,
+          () => !this.disposed && this.requests.get(request.id) === request,
+          async (id, { tracked, answer, device }) => {
+            const guardInserted = !this.answeringWorkPermissions.has(id)
+            if (guardInserted) this.answeringWorkPermissions.set(id, device ?? null)
+            try {
+              await this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device)
+            } finally {
+              if (guardInserted) await this.finishAnsweringWorkPermission(id)
+            }
+          },
+        )
+      } catch (error) {
+        await this.failResumed(bot, request, error)
       }
-      if (this.heldAnswers.get(request.id) === held) this.heldAnswers.delete(request.id)
       return
     }
     this.heldAnswers.delete(request.id)
@@ -8132,15 +8121,6 @@ export class BotManager {
     }
   }
 
-  /** 按权限 requestId 查询是否已有因槽位暂满而暂存的用户审批答案。 */
-  private findHeldAnswerByRequestId(requestId: string): HeldWorkAnswer | null {
-    for (const answers of this.heldAnswers.values()) {
-      const held = answers.get(requestId)
-      if (held) return held
-    }
-    return null
-  }
-
   /** 构造携带抢先处理设备信息的重复审批幂等错误。 */
   private alreadyAnsweredError(device: FromDevice | null): HostError {
     return new HostError('not_found', t('session.waiting.permission.answered'), {
@@ -8195,19 +8175,14 @@ export class BotManager {
           ...(answer.note && settledOpt.note ? { note: answer.note } : {}),
           ...(device ? { device } : {}),
         }
-        if (this.workPermissions.get(workPermissionKey(tracked.workSessionId, requestId)) !== tracked) {
+        const key = workPermissionKey(tracked.workSessionId, requestId)
+        if (this.workPermissions.get(key) !== tracked) {
           throw notFound(t('session.waiting.permission.gone'))
         }
         if (!isReleased(req)) {
           return this.forwardAndSettleWorkPermissionAnswer(tracked, heldAnswer, device)
         }
-        const answers = this.heldAnswers.get(req.id) ?? new Map<string, HeldWorkAnswer>()
-        answers.set(requestId, {
-          tracked,
-          answer: heldAnswer,
-          ...(device ? { device } : {}),
-        })
-        this.heldAnswers.set(req.id, answers)
+        this.heldAnswers.hold(tracked, heldAnswer, device)
         if (tracked.state === 'escalated' && tracked.escalatedSessionId) {
           this.deps.sessions.settleBotWorkRequestEntry?.(
             tracked.escalatedSessionId,
@@ -8256,7 +8231,7 @@ export class BotManager {
       const tracked = this.escalatedByRequestId.get(requestId)
       const bot = tracked ? this.bots.get(tracked.botId) : undefined
       if (!tracked || !bot) {
-        const held = this.findHeldAnswerByRequestId(requestId)
+        const held = this.heldAnswers.find(requestId)
         if (held) throw this.alreadyAnsweredError(held.device ?? null)
         // Nobody waits for it any more, so its card must not stay with buttons that do nothing.
         this.deps.sessions.settleBotWorkRequestEntry?.(chatSessionId, requestId, 'withdrawn')
@@ -8289,7 +8264,7 @@ export class BotManager {
       await this.load()
       const tracked = this.workPermissions.get(workPermissionKey(workSessionId, requestId))
       if (!tracked) {
-        const held = this.findHeldAnswerByRequestId(requestId)
+        const held = this.heldAnswers.find(requestId)
         if (held) throw this.alreadyAnsweredError(held.device ?? null)
         return null
       }
@@ -8479,11 +8454,7 @@ export class BotManager {
   ): void {
     const { requestId } = tracked.snapshot
     this.workPermissions.delete(key)
-    const held = this.heldAnswers.get(tracked.botRequestId)
-    if (held?.get(requestId)?.tracked === tracked) {
-      held.delete(requestId)
-      if (!held.size) this.heldAnswers.delete(tracked.botRequestId)
-    }
+    this.heldAnswers.forget(tracked)
     if (this.escalatedByRequestId.get(requestId) === tracked) {
       this.escalatedByRequestId.delete(requestId)
     }

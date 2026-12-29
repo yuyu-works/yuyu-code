@@ -1,20 +1,14 @@
 // What the Bot manager keeps in memory, and maps and writes that save themselves.
 
 import type { AgentId } from '@shared/agents'
-import type { BotRequest, BotWorkPermissionAnswer } from '@shared/bots'
+import type { BotRequest } from '@shared/bots'
 import type { ErrorTemplate, MessageTemplate } from '@shared/message-templates'
-import type { FromDevice, FromSession, SessionInterrupted, StopReason } from '@shared/thread'
+import type { FromSession, SessionInterrupted, StopReason } from '@shared/thread'
 import type { TurnOrigin } from '../turn-origin'
 import { requestTimes } from './request-times'
 import type { BotMainTurnSlot } from './storage'
 import type { WebhookWaitingCall } from './webhook-sessions'
-import type { TrackedWorkPermission } from './work-permissions'
-
-export interface HeldWorkAnswer {
-  tracked: TrackedWorkPermission
-  answer: BotWorkPermissionAnswer
-  device?: FromDevice
-}
+import type { HeldWorkAnswer } from './work-permissions'
 
 /**
  * Coalesces concurrent/in-flight atomic ledger writes so N rapid mutations share at most one
