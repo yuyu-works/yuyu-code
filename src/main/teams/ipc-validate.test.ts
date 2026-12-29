@@ -223,6 +223,32 @@ describe('team IPC field-level validators', () => {
     }
   })
 
+  it('requires a valid scope, explicit action and published version to rebuild a list', () => {
+    const rebuild = { action: 'rebuild', kind: 'activations', publishedVersion: 3 }
+    expect(parseRestoredListArgs(VALID_UUID, VALID_UUID_2, rebuild)).toEqual([
+      VALID_UUID,
+      VALID_UUID_2,
+      'activations',
+      3,
+    ])
+    expect(parseRestoredListArgs(VALID_UUID, null, { ...rebuild, kind: 'withdrawals' })).toEqual([
+      VALID_UUID,
+      null,
+      'withdrawals',
+      3,
+    ])
+    expect(() => parseRestoredListArgs(VALID_UUID, null, rebuild)).toThrow(TypeError)
+    for (const publishedVersion of [0, -1, 0.5, 2 ** 53, '1', null, undefined]) {
+      const input = { ...rebuild, publishedVersion }
+      expect(() => parseRestoredListArgs(VALID_UUID, VALID_UUID_2, input)).toThrow(TypeError)
+    }
+    const invalid = [{ action: undefined }, { action: 'save' }, { kind: 'repo' }, { entries: [] }]
+    for (const extra of invalid) {
+      const input = { ...rebuild, ...extra }
+      expect(() => parseRestoredListArgs(VALID_UUID, VALID_UUID_2, input)).toThrow(TypeError)
+    }
+  })
+
   it('validates project, repo, resource publish, activate entries, and withdrawal payloads', () => {
     expect(
       parseCreateProjectInput({

@@ -141,6 +141,7 @@ import {
   parseCreateTeamInput,
   parseExecuteOwnerTransferInput,
   parseLeaveInput,
+  parseOptionalBooleanField,
   parseOptionalUuidField,
   parsePrepareTransferAcceptInput,
   parsePublishResourceInput,
@@ -1877,22 +1878,11 @@ export function registerIpcHandlers({
       obj.expectedSha256 === undefined
         ? undefined
         : parseBoundedStringArg(obj.expectedSha256, 'expectedSha256', 256)
-    const confirmedCertificateChange =
-      obj.confirmedCertificateChange === undefined
-        ? undefined
-        : typeof obj.confirmedCertificateChange === 'boolean'
-          ? obj.confirmedCertificateChange
-          : (() => {
-              throw new TypeError('confirmedCertificateChange must be a boolean')
-            })()
-    const activate =
-      obj.activate === undefined
-        ? undefined
-        : typeof obj.activate === 'boolean'
-          ? obj.activate
-          : (() => {
-              throw new TypeError('activate must be a boolean')
-            })()
+    const confirmedCertificateChange = parseOptionalBooleanField(
+      obj.confirmedCertificateChange,
+      'confirmedCertificateChange',
+    )
+    const activate = parseOptionalBooleanField(obj.activate, 'activate')
     return requireInstances().trustAndAddServer({
       origin,
       instanceId,
@@ -2133,9 +2123,11 @@ export function registerIpcHandlers({
     const input = parseWithdrawResourceInput(rawInput)
     return onTeam(input.teamId, (teams) => teams.withdrawResourceVersion(input))
   })
-  handle('teams:republish-restored-list', 3, (_, teamId, projectId, kind) => {
-    const args = parseRestoredListArgs(teamId, projectId, kind)
-    return onTeam(args[0], (teams) => teams.republishRestoredList(...args))
+  handle('teams:republish-restored-list', 3, (_, teamId, projectId, request) => {
+    const args = parseRestoredListArgs(teamId, projectId, request)
+    return onTeam(args[0], (teams) =>
+      args.length === 4 ? teams.rebuildRestoredList(...args) : teams.republishRestoredList(...args),
+    )
   })
   handle('teams:accept-rolled-back', 2, (_, rawTeamId, rawShown) => {
     const shown = parseRolledBackItems(rawShown)

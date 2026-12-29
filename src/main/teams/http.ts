@@ -73,6 +73,14 @@ export interface WireProjectMetadataRecord extends WireObjectRecord {
   role?: string
 }
 
+export type WireListWrite = Pick<WireObjectRecord, 'header' | 'ciphertext' | 'signature'> &
+  (
+    | { commit: WireSignedCommit; restoredGap?: { publishedVersion: number } }
+    | { commit?: never; restoredGap?: never }
+  )
+
+type ListReply = TeamHttpResult<{ id: string; version: number; seq?: number; receipt?: string }>
+
 export interface WireDeviceRecord {
   deviceId: string
   accountId: string | null
@@ -976,38 +984,20 @@ export class TeamHttpClient {
   putProjectActivations(
     teamId: string,
     projectId: string,
-    body: {
-      header: string
-      ciphertext: string
-      signature: string
-      commit: WireSignedCommit
-    },
-  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
+    body: WireListWrite,
+  ): Promise<ListReply> {
     return this.request('PUT', `/api/v1/teams/${teamId}/projects/${projectId}/activations`, body)
   }
 
-  putTeamWithdrawals(
-    teamId: string,
-    body: {
-      header: string
-      ciphertext: string
-      signature: string
-      commit: WireSignedCommit
-    },
-  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
+  putTeamWithdrawals(teamId: string, body: WireListWrite): Promise<ListReply> {
     return this.request('PUT', `/api/v1/teams/${teamId}/withdrawals`, body)
   }
 
   putProjectWithdrawals(
     teamId: string,
     projectId: string,
-    body: {
-      header: string
-      ciphertext: string
-      signature: string
-      commit: WireSignedCommit
-    },
-  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
+    body: WireListWrite,
+  ): Promise<ListReply> {
     return this.request('PUT', `/api/v1/teams/${teamId}/projects/${projectId}/withdrawals`, body)
   }
 

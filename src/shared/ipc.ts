@@ -14,6 +14,7 @@ import type {
   TrustServerResult,
 } from './instances'
 import type {
+  TeamRestoredList,
   TeamsApi,
   TeamsSnapshot,
   TeamTaskEventContract,
@@ -971,7 +972,13 @@ export interface IpcInvokeContract
     result: Awaited<ReturnType<TeamsApi['withdrawResourceVersion']>>
   }
   'teams:republish-restored-list': {
-    args: Parameters<NonNullable<TeamsApi['republishRestoredList']>>
+    args: [
+      teamId: string,
+      projectId: string | null,
+      request:
+        | TeamRestoredList['kind']
+        | { action: 'rebuild'; kind: TeamRestoredList['kind']; publishedVersion: number },
+    ]
     result: Awaited<ReturnType<NonNullable<TeamsApi['republishRestoredList']>>>
   }
   'teams:accept-rolled-back': {

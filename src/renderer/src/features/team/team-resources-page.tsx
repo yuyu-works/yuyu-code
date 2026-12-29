@@ -6,10 +6,13 @@ import { Alert02Icon, PencilEdit02Icon, StackStarIcon } from '@hugeicons/core-fr
 import {
   diffPlainTextLines,
   type DecryptedResourceVersion,
+  type TeamActionResult,
+  type TeamErrorCode,
   type TeamResourceKind,
   type TeamResourceWithdrawalMode,
   type TeamResourceWithdrawalReason,
   type TeamRestoredList,
+  type TeamsApi,
 } from '@shared/teams'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { mediumAgo, storageBytes } from '@renderer/lib/format'
@@ -213,21 +216,6 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         return
       }
       setComposing(false)
-    } finally {
-      setBusy(null)
-    }
-  }
-
-  const handleRepublish = async (list: TeamRestoredList) => {
-    if (!republishList || listBlocked || list.projectId !== selectedProjectId) return
-    setBusy(list.kind)
-    setError(null)
-    try {
-      // Only the main process has the full list, including entries no longer shown here.
-      const res = await republishList(teamId, list.projectId, list.kind)
-      if (!res.ok) setError(formatTeamError(t, res.code))
-    } catch {
-      setError(formatTeamError(t, 'service'))
     } finally {
       setBusy(null)
     }
@@ -630,16 +618,26 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
           detail.restoredLists
             ?.filter((list) => list.projectId === selectedProjectId)
             .map((list) => (
-              <TeamLine key={list.kind} title={t(`teamWorkspace.restore.${list.kind}`)}>
-                <Button
-                  size="sm"
-                  disabled={listBlocked}
-                  loading={busy === list.kind}
-                  onClick={() => void handleRepublish(list)}
-                >
-                  {t('teamWorkspace.resources.republishList')}
-                </Button>
-              </TeamLine>
+              // A new account, scope or version needs its own attempt and confirmation.
+              <RestoredListRow
+                key={JSON.stringify([
+                  detail.summary.instanceId,
+                  detail.summary.myAccountId,
+                  teamId,
+                  list.projectId,
+                  list.kind,
+                  list.publishedVersion,
+                ])}
+                teamId={teamId}
+                list={list}
+                republish={republishList}
+                blocked={listBlocked}
+                busy={busy === list.kind}
+                setBusy={(action) => {
+                  setBusy(action)
+                  if (action) setError(null)
+                }}
+              />
             ))}
         {scopedResources.length === 0 ? (
           <TeamQuiet text={emptyText(t, detail.summary, 'teamWorkspace.resources.listEmpty')} />
@@ -798,5 +796,108 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
         )
       )}
     </TeamPageLayout>
+  )
+}
+
+function RestoredListRow({
+  teamId,
+  list: { projectId, kind, publishedVersion },
+  republish,
+  blocked,
+  busy,
+  setBusy,
+}: {
+  teamId: string
+  list: TeamRestoredList
+  republish: NonNullable<TeamsApi['republishRestoredList']>
+  blocked: boolean
+  busy: boolean
+  setBusy: (key: string | null) => void
+}) {
+  const { t } = useTeamWorkspaceText()
+  const [failure, setFailure] = useState<TeamErrorCode | null>(null)
+  const [confirming, setConfirming] = useState(false)
+  const sending = useRef(false)
+  const rebuild = window.kettu?.teams?.rebuildRestoredList
+  const offer =
+    failure === 'list_original_needed' &&
+    rebuild &&
+    publishedVersion !== undefined &&
+    Number.isSafeInteger(publishedVersion) &&
+    publishedVersion > 0
+      ? {
+          version: publishedVersion,
+          send: () => rebuild(teamId, projectId, kind, publishedVersion),
+        }
+      : null
+
+  // Only the main process has the full list, including entries no longer shown here.
+  const submit = async (send: () => Promise<TeamActionResult>) => {
+    if (blocked || sending.current) return
+    sending.current = true
+    setBusy(kind)
+    setFailure(null)
+    setConfirming(false)
+    try {
+      const res = await send()
+      if (!res.ok) setFailure(res.code)
+    } catch {
+      setFailure('service')
+    } finally {
+      sending.current = false
+      setBusy(null)
+    }
+  }
+
+  return (
+    <>
+      <TeamLine title={t(`teamWorkspace.restore.${kind}`)}>
+        <Button
+          size="sm"
+          disabled={blocked || (confirming && !!offer)}
+          loading={busy}
+          onClick={() => void submit(() => republish(teamId, projectId, kind))}
+        >
+          {t('teamWorkspace.resources.republishList')}
+        </Button>
+      </TeamLine>
+      {failure && (
+        <div className="yy-team-banner" data-tone="warn" role="alert">
+          <div className="yy-team-banner__content">
+            {confirming && offer
+              ? t('teamWorkspace.resources.rebuildListWarning', { version: offer.version })
+              : formatTeamError(t, failure)}
+          </div>
+          {offer && (
+            <div className="yy-team-buttons">
+              {confirming ? (
+                <>
+                  <Button size="sm" variant="secondary" onClick={() => setConfirming(false)}>
+                    {t('teamWorkspace.common.cancel')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    disabled={blocked}
+                    onClick={() => void submit(offer.send)}
+                  >
+                    {t('teamWorkspace.resources.rebuildListConfirm')}
+                  </Button>
+                </>
+              ) : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={blocked}
+                  onClick={() => setConfirming(true)}
+                >
+                  {t('teamWorkspace.resources.rebuildList')}
+                </Button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </>
   )
 }

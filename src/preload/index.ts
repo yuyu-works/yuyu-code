@@ -529,6 +529,12 @@ const api: YuyuApi = {
           withdrawResourceVersion: (input) => invoke('teams:resource-withdraw', input),
           republishRestoredList: (teamId, projectId, kind) =>
             invoke('teams:republish-restored-list', teamId, projectId, kind),
+          rebuildRestoredList: (teamId, projectId, kind, publishedVersion) =>
+            invoke('teams:republish-restored-list', teamId, projectId, {
+              action: 'rebuild',
+              kind,
+              publishedVersion,
+            }),
           resyncScope: (teamId, projectId) => invoke('teams:resync-scope', teamId, projectId),
           acceptRolledBack: (teamId, shown) => invoke('teams:accept-rolled-back', teamId, shown),
           dismissRemovedTeam: (teamId) => invoke('teams:dismiss-removed', teamId),

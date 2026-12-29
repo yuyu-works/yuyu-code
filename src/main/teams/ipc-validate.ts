@@ -74,7 +74,7 @@ function parseBooleanField(value: unknown, label: string): boolean {
   return value
 }
 
-function parseOptionalBooleanField(value: unknown, label: string): boolean | undefined {
+export function parseOptionalBooleanField(value: unknown, label: string): boolean | undefined {
   if (value === undefined) return undefined
   return parseBooleanField(value, label)
 }
@@ -569,18 +569,42 @@ export function parseWithdrawResourceInput(raw: unknown): WithdrawResourceInput 
   }
 }
 
+type RestoredListArgs =
+  | Parameters<NonNullable<TeamsApi['republishRestoredList']>>
+  | Parameters<NonNullable<TeamsApi['rebuildRestoredList']>>
+
 export function parseRestoredListArgs(
   teamId: unknown,
   projectId: unknown,
-  kind: unknown,
-): Parameters<NonNullable<TeamsApi['republishRestoredList']>> {
+  request: unknown,
+): RestoredListArgs {
   // Only an explicit null selects the team's own list. Activations always belong to a project.
+  const team = parseUuidField(teamId, 'teamId')
   const project = projectId === null ? null : parseUuidField(projectId, 'projectId')
+  // Older callers pass a bare kind. A rebuild requires a separate, versioned choice.
+  let kind = request
+  let version: number | undefined
+  if (typeof request !== 'string') {
+    const input = asPlainObject(request, 'rebuildRestoredList')
+    const { publishedVersion } = input
+    if (
+      input.action !== 'rebuild' ||
+      Object.keys(input).length !== 3 ||
+      !['action', 'kind', 'publishedVersion'].every((key) => Object.hasOwn(input, key)) ||
+      typeof publishedVersion !== 'number' ||
+      !Number.isSafeInteger(publishedVersion) ||
+      publishedVersion < 1
+    ) {
+      throw new TypeError('Invalid request to rebuild a list')
+    }
+    kind = input.kind
+    version = publishedVersion
+  }
   if (kind !== 'withdrawals' && kind !== 'activations') throw new TypeError('Invalid list kind')
   if (kind === 'activations' && project === null) {
     throw new TypeError('A project is required for activations')
   }
-  return [parseUuidField(teamId, 'teamId'), project, kind]
+  return version === undefined ? [team, project, kind] : [team, project, kind, version]
 }
 
 const ROLLED_BACK_KINDS = [

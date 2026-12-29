@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ed25519 } from '@noble/curves/ed25519.js'
+import { sha256 } from '@noble/hashes/sha2.js'
 import { bytesToHex, randomBytes } from '@noble/hashes/utils.js'
 import { decode, encode, fields } from '@shared/team-crypto/cbor'
 import { apply, checkEnvelopes, initial, objectKey, type State } from '@shared/team-crypto/chain'
@@ -22,6 +23,7 @@ import {
   scanAnswer,
   verifyEnrollment,
 } from '@shared/team-crypto/identity'
+import { objectDigest } from '@shared/team-crypto/object'
 import { deviceID, digest, generateDevice, message, scopeValues } from '@shared/team-crypto/suite'
 import {
   buildProjectMemberGrantOrRoleCommit,
@@ -110,6 +112,8 @@ class FakeTeamServer {
   failWithdrawalFetch = false
   /** Older servers also required the new version to follow the last stored body. */
   legacyObjectVersions = false
+  /** Require a verified original or explicit review when a list has a missing publication. */
+  listGaps = false
   /** Its administrator is restoring it from a backup, so it takes records back and nothing else. */
   restoring = false
   /** How far computers have shown each record to go, and who has compared one to its end. */
@@ -438,13 +442,61 @@ class FakeTeamServer {
   ): Response {
     const allowed = ['header', 'ciphertext', 'signature', 'commit']
     if (create) allowed.push('id')
+    if (this.listGaps && (type === 4 || type === 5)) allowed.push('restoredGap')
     if (!rejectUnknownFields(body, allowed)) return this.json(400, { error: 'invalid_request' })
     const chain = projectId ? team.projects.get(projectId)! : team
     const key = `${projectId ? 'proj:' + projectId : 'team'}:${type}:${id}`
     const list = team.objects.get(key) ?? []
-    const header = decode(fromBase64(String(body.header))) as Map<number, unknown>
+    const rawHeader = fromBase64(String(body.header))
+    const header = decode(rawHeader) as Map<number, unknown>
     const version = Number(header.get(6))
     const previous = list.at(-1)?.version ?? 0
+    const publication = objectKey(type, uuidToBytes(id))
+    const store = () => {
+      list.push({
+        version,
+        header: String(body.header),
+        ciphertext: String(body.ciphertext),
+        signature: String(body.signature),
+        createdAt: new Date().toISOString(),
+      })
+      team.objects.set(key, list)
+    }
+    if (this.listGaps && (type === 4 || type === 5)) {
+      const published = chain.state.publications.get(publication)
+      if (published && previous < published.version) {
+        const publishedVersion = published.version
+        if (version === publishedVersion) {
+          const signer = team.state.devices.get(bytesToHex(published.signer))
+          const ciphertext = fromBase64(String(body.ciphertext))
+          const input = message('object-sig', rawHeader, sha256(ciphertext))
+          if (
+            'commit' in body ||
+            'restoredGap' in body ||
+            !signer ||
+            bytesToHex(objectDigest(rawHeader, ciphertext)) !== bytesToHex(published.digest) ||
+            !ed25519.verify(fromBase64(String(body.signature)), input, signer.sign)
+          ) {
+            return this.json(400, { error: 'invalid_object' })
+          }
+          store()
+          return this.json(200, { id, version })
+        }
+        const gap = body.restoredGap as { publishedVersion: number } | undefined
+        if (gap?.publishedVersion !== publishedVersion || version !== publishedVersion + 1) {
+          return this.json(409, {
+            error: 'version_conflict',
+            publishedVersion,
+            storedVersion: previous,
+          })
+        }
+        if (!body.commit || !rejectUnknownFields(gap, ['publishedVersion'])) {
+          return this.json(400, { error: 'invalid_request' })
+        }
+      } else if ('restoredGap' in body) {
+        return this.json(409, { error: 'version_conflict' })
+      }
+    }
     if (version <= previous || (this.legacyObjectVersions && version !== previous + 1)) {
       return this.json(409, { error: 'version_conflict' })
     }
@@ -455,7 +507,6 @@ class FakeTeamServer {
       { body: rawBody, signature: fromBase64(c.signature) },
       projectId ? team.state : undefined,
     )
-    const publication = objectKey(type, uuidToBytes(id))
     if (next.publications.get(publication)?.version !== version) {
       return this.json(400, { error: 'invalid_commit' })
     }
@@ -464,14 +515,7 @@ class FakeTeamServer {
     const receipt = this.signReceipt(team.id, projectId, seq, hash)
     chain.state = next
     chain.commits.push({ seq, hash: toBase64(hash), body: c.body, signature: c.signature, receipt })
-    list.push({
-      version,
-      header: String(body.header),
-      ciphertext: String(body.ciphertext),
-      signature: String(body.signature),
-      createdAt: new Date().toISOString(),
-    })
-    team.objects.set(key, list)
+    store()
     return this.json(create ? 201 : 200, { id, version, seq, receipt })
   }
 
@@ -6608,6 +6652,173 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       return member
     }
 
+    it.each([
+      ['without the published version', { storedVersion: 1 }, 1],
+      ['without the stored version', { publishedVersion: 2 }, 1],
+      ['ahead of the verified chain', { publishedVersion: 3, storedVersion: 1 }, 1],
+      ['on both attempts', { publishedVersion: 2, storedVersion: 1 }, 2],
+    ] as const)('list gap stops on a conflict %s', async (_, versions, limit) => {
+      server.listGaps = true
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const disabled = await owner.activateProjectResources({ teamId, projectId, entries: [] })
+      expect(disabled.ok).toBe(true)
+      const key = `proj:${projectId}:4:${projectId}`
+      lose(teamId, key)
+      await syncAndAccept(owner, teamId)
+
+      const path = `/api/v1/teams/${teamId}/projects/${projectId}`
+      const attempts: number[] = []
+      sent.length = 0
+      between = async (_path, forward) => {
+        if (sent.at(-1) !== `PUT ${path}/activations`) return forward()
+        attempts.push(sent.length - 1)
+        // Break a faulty retry loop and fail the request-count assertion below.
+        if (attempts.length > limit) return new Response(null, { status: 400 })
+        return Response.json({ error: 'version_conflict', ...versions }, { status: 409 })
+      }
+      expect((await owner.republishRestoredList(teamId, projectId, 'activations')).ok).toBe(false)
+      expect(attempts).toHaveLength(limit)
+      if (limit === 2) {
+        const reads = sent.slice(attempts[0]! + 1, attempts[1])
+        expect(reads.some((request) => request.startsWith(`GET ${path}/chain/from/`))).toBe(true)
+        expect(reads).toContain(`GET ${path}/activations`)
+      }
+      expect(server.teams.get(teamId)!.objects.get(key)!.at(-1)!.version).toBe(1)
+    })
+
+    it('list gap reads a concurrent signed publication instead of replacing it', async () => {
+      server.listGaps = true
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const entry = (await owner.runContent(teamId, projectId))!.resources[0]!.entry
+      const disabled = await owner.activateProjectResources({ teamId, projectId, entries: [] })
+      expect(disabled.ok).toBe(true)
+      const other = earlierCopy()
+      await other.syncAllTeams()
+      const key = `proj:${projectId}:4:${projectId}`
+      const [restore] = lose(teamId, key)
+      await syncAndAccept(owner, teamId)
+      let published = false
+      const put = `PUT /api/v1/teams/${teamId}/projects/${projectId}/activations`
+      sent.length = 0
+      between = async (_, forward) => {
+        const writing = sent.at(-1) === put
+        const response = await forward()
+        if (writing && response.status === 409) {
+          between = null
+          restore!()
+          const changed = await other.activateProjectResources({
+            teamId,
+            projectId,
+            entries: [entry],
+          })
+          published = changed.ok
+        }
+        return response
+      }
+      const result = await owner.republishRestoredList(teamId, projectId, 'activations')
+      expect(published).toBe(true)
+      expect(result.ok).toBe(false)
+      expect(sent.filter((r) => r === put)).toHaveLength(2) // One from each computer.
+      expect(owner.snapshot().byTeamId[teamId]!.restoredLists ?? []).toEqual([])
+      expect(await owner.runContent(teamId, projectId)).toMatchObject({
+        table: 3,
+        resources: [{ entry }],
+      })
+    })
+
+    it.each(['original', 'legacy cache'])(
+      'list gap restores reviewed lists after a restart with the %s',
+      async (copy) => {
+        server.listGaps = true
+        const owner = makeManager(ownerDir, ownerId)
+        const content = await teamWithContent(owner)
+        const { teamId, projectId, resourceId } = content
+        const target = { teamId, projectId, scope: 'project' as const }
+        const skill = await owner.publishResourceVersion({
+          ...target,
+          kind: 'skill',
+          name: 'Local',
+          body: 'old',
+        })
+        if (!skill.ok) throw new Error('publish failed')
+        const blocked = await owner.withdrawResourceVersion({
+          ...target,
+          resourceId: skill.data.resourceId,
+          resourceScope: 'project',
+          version: 1,
+          reason: 'superseded',
+          mode: 'block-new',
+        })
+        expect(blocked.ok).toBe(true)
+        await stopVersion(owner, content, 1)
+        const disabled = await owner.activateProjectResources({ teamId, projectId, entries: [] })
+        expect(disabled.ok).toBe(true)
+        const team = server.teams.get(teamId)!
+        const project = team.projects.get(projectId)!
+        const records = [
+          { key: `team:5:${teamId}`, projectId: null, kind: 'withdrawals' },
+          { key: `proj:${projectId}:5:${projectId}`, projectId, kind: 'withdrawals' },
+          { key: `proj:${projectId}:4:${projectId}`, projectId, kind: 'activations' },
+        ] as const
+        const originals = records.map(({ key }) => team.objects.get(key)!.at(-1)!)
+        const legacy = copy === 'legacy cache'
+        if (legacy) {
+          const saved = (await secretsOf(ownerDir, ownerId, teamId))!
+          const lists = saved.offlineCache!
+          for (const list of [
+            lists.activations[projectId]!,
+            lists.withdrawals.team!,
+            lists.withdrawals[projectId]!,
+          ]) {
+            Reflect.deleteProperty(list, 'original')
+          }
+          await writeTeamSecrets(ownerDir, STORAGE_KEY, ownerId, teamId, fakeCipher(), saved)
+        }
+        lose(teamId, ...records.map((r) => r.key))
+        await syncAndAccept(owner, teamId)
+        owner.stop()
+        const restarted = makeManager(ownerDir, ownerId)
+        await restarted.syncAllTeams()
+        for (const [index, record] of records.entries()) {
+          const { key, projectId: scope, kind } = record
+          const chain = scope ? project : team
+          const before = chain.commits.length
+          const { version, header, ciphertext, signature } = originals[index]!
+          if (legacy) {
+            expect(await restarted.republishRestoredList(teamId, scope, kind)).toMatchObject({
+              ok: false,
+              code: 'list_original_needed',
+            })
+            expect(chain.commits).toHaveLength(before)
+            expect(team.objects.get(key)!.at(-1)?.version ?? 0).toBe(version - 1)
+          }
+          const restored = legacy
+            ? await restarted.rebuildRestoredList(teamId, scope, kind, version)
+            : await restarted.republishRestoredList(teamId, scope, kind)
+          expect(restored).toMatchObject({ ok: true })
+          const current = team.objects.get(key)!.at(-1)!
+          expect(chain.commits).toHaveLength(before + Number(legacy))
+          if (legacy) expect(current.version).toBe(version + 1)
+          else expect(current).toMatchObject({ version, header, ciphertext, signature })
+        }
+        expect(restarted.snapshot().byTeamId[teamId]!.restoredLists ?? []).toEqual([])
+        const member = await newProjectMember(restarted, teamId, projectId)
+        const run = await member.runContent(teamId, projectId)
+        expect(run?.resources).toEqual([])
+        expect(run?.withdrawn.get(`team:${resourceId}:1`)).toMatchObject({
+          mode: 'security-stop',
+          fromScope: 'team',
+        })
+        expect(run?.withdrawn.get(`project:${skill.data.resourceId}:1`)).toMatchObject({
+          mode: 'block-new',
+          fromScope: 'project',
+        })
+        expect(run?.withdrawn.size).toBe(3)
+      },
+    )
+
     it.each(['team', 'project'] as const)(
       'republishes a restored %s withdrawal list with the earlier stop for new members',
       async (scope) => {
@@ -6644,10 +6855,19 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       },
     )
 
-    it('republishes all three accepted lists without edits exactly once', async () => {
+    it('list gap republishes each list only on a computer that read its original', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const content = await teamWithContent(owner)
       const { teamId, projectId, resourceId } = content
+      const skill = await owner.publishResourceVersion({
+        teamId,
+        projectId,
+        scope: 'project',
+        kind: 'skill',
+        name: 'Project review',
+        body: 'review',
+      })
+      if (!skill.ok) throw new Error('publish failed')
       await stopVersion(owner, content, 1)
       const disabled = await owner.activateProjectResources({ teamId, projectId, entries: [] })
       expect(disabled.ok).toBe(true)
@@ -6656,15 +6876,16 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       const other = earlierCopy()
       await other.syncAllTeams()
       const blocked = await other.withdrawResourceVersion({
-        ...content,
+        teamId,
+        projectId,
+        resourceId: skill.data.resourceId,
         scope: 'project',
-        resourceScope: 'team',
+        resourceScope: 'project',
         version: 1,
         reason: 'superseded',
         mode: 'block-new',
       })
       expect(blocked.ok).toBe(true)
-      other.stop()
       lose(
         teamId,
         `team:5:${teamId}`,
@@ -6675,17 +6896,45 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       await owner.syncAllTeams()
       expect(pending()).toEqual([])
       expect((await goOn(owner, teamId)).ok).toBe(true)
+      await syncAndAccept(other, teamId)
       const lists = [
-        { projectId: null, kind: 'withdrawals' },
         { projectId, kind: 'withdrawals' },
+        { projectId: null, kind: 'withdrawals' },
         { projectId, kind: 'activations' },
       ] as const
       expect(pending()).toHaveLength(lists.length)
+      sent.length = 0
+      expect(await owner.republishRestoredList(teamId, projectId, 'withdrawals')).toMatchObject({
+        ok: false,
+        code: 'list_original_needed',
+      })
+      expect(await owner.rebuildRestoredList(teamId, projectId, 'withdrawals', 1)).toMatchObject({
+        ok: false,
+        code: 'list_withdrawals_incomplete',
+      })
+      // An ordinary edit also replaces the entire list. It must not skip the same check.
+      expect(
+        await owner.withdrawResourceVersion({
+          teamId,
+          projectId,
+          scope: 'project',
+          resourceScope: 'team',
+          resourceId,
+          version: 1,
+          reason: 'security',
+          mode: 'security-stop',
+        }),
+      ).toMatchObject({ ok: false, code: 'list_original_needed' })
+      const path = `/api/v1/teams/${teamId}/projects/${projectId}/withdrawals`
+      expect(sent).not.toContain(`PUT ${path}`)
+      expect(server.teams.get(teamId)!.objects.get(`proj:${projectId}:5:${projectId}`)).toEqual([])
       for (const list of lists) {
-        expect(pending()).toContainEqual(list)
-        const publish = () => owner.republishRestoredList(teamId, list.projectId, list.kind)
+        expect(pending()).toContainEqual(expect.objectContaining(list))
+        const device = list === lists[0] ? other : owner
+        const publish = () => device.republishRestoredList(teamId, list.projectId, list.kind)
         expect((await publish()).ok).toBe(true)
-        expect(pending()).not.toContainEqual(list)
+        if (device === other) await owner.syncAllTeams()
+        expect(pending()).not.toContainEqual(expect.objectContaining(list))
         expect((await publish()).ok).toBe(false)
       }
       expect(pending()).toEqual([])
@@ -6700,8 +6949,42 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         mode: 'security-stop',
         fromScope: 'team',
       })
-      const cache = (await secretsOf(memberDir, memberId, teamId))!.offlineCache!
-      expect(cache.withdrawals[projectId]!.entries).toEqual([])
+      expect(run?.withdrawn.get(`project:${skill.data.resourceId}:1`)).toMatchObject({
+        mode: 'block-new',
+        fromScope: 'project',
+      })
+    })
+
+    it('list gap rebuilds an unseen activation table only at its reviewed version', async () => {
+      server.listGaps = true
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const other = earlierCopy()
+      await other.syncAllTeams()
+      const disabled = await owner.activateProjectResources({ teamId, projectId, entries: [] })
+      expect(disabled.ok).toBe(true)
+      const key = `proj:${projectId}:4:${projectId}`
+      lose(teamId, key)
+      await syncAndAccept(other, teamId)
+      sent.length = 0
+      expect(
+        await other.activateProjectResources({ teamId, projectId, entries: [] }),
+      ).toMatchObject({
+        ok: false,
+        code: 'list_original_needed',
+      })
+      expect(await other.republishRestoredList(teamId, projectId, 'activations')).toMatchObject({
+        ok: false,
+        code: 'list_original_needed',
+      })
+      const rebuild = (version: number) =>
+        other.rebuildRestoredList(teamId, projectId, 'activations', version)
+      expect((await rebuild(1)).ok).toBe(false)
+      expect(sent.some((r) => r.startsWith('PUT ') && r.endsWith('/activations'))).toBe(false)
+      expect((await other.createInvite({ teamId })).ok).toBe(true)
+      expect((await rebuild(2)).ok).toBe(true)
+      const member = await newProjectMember(other, teamId, projectId)
+      expect(await member.runContent(teamId, projectId)).toMatchObject({ table: 3, resources: [] })
     })
 
     it('list gap keeps a digest-only stop pending until signed history returns', async () => {

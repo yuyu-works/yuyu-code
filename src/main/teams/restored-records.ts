@@ -13,6 +13,7 @@ import {
   type WithdrawalEntry,
 } from '@shared/teams'
 import type { LocalTeam } from './manager'
+import type { TeamHttpError, WireObjectRecord } from './http'
 import type { StoredList, StoredTeamState, StoredWithdrawal } from './storage'
 import { noteDigests, resourceKey } from './withdrawals'
 
@@ -84,16 +85,19 @@ export function restoredLists(
 ): TeamRestoredList[] | undefined {
   if (!acceptedVersions) return undefined
   const lists: TeamRestoredList[] = []
-  if (acceptedVersions[recordName(null, 5, teamId)]) {
-    lists.push({ projectId: null, kind: 'withdrawals' })
+  const offer = (projectId: string | null, type: 4 | 5) => {
+    const choice = acceptedVersions[recordName(projectId, type, projectId ?? teamId)]
+    if (!choice) return
+    lists.push({
+      projectId,
+      kind: type === 4 ? 'activations' : 'withdrawals',
+      publishedVersion: choice.known,
+    })
   }
+  offer(null, 5)
   for (const { projectId } of projects) {
-    if (acceptedVersions[recordName(projectId, 4, projectId)]) {
-      lists.push({ projectId, kind: 'activations' })
-    }
-    if (acceptedVersions[recordName(projectId, 5, projectId)]) {
-      lists.push({ projectId, kind: 'withdrawals' })
-    }
+    offer(projectId, 4)
+    offer(projectId, 5)
   }
   return lists.length ? lists : undefined
 }
@@ -149,6 +153,7 @@ export function checkSeen(
 
 /** A published record, checked against the chain that names it. */
 export interface Published<T> {
+  original?: WireObjectRecord
   /** Names the publication and its versions in force, to tell a saved copy of them from others. */
   source: string
   latest: number
@@ -244,6 +249,26 @@ export function keepList<T>(
   read: Published<T[]> | null,
 ): boolean {
   if (!read) delete store[key]
-  else if (read.value) store[key] = { source: read.source, entries: read.value }
+  else if (read.value) {
+    const original = read.original ?? store[key]?.original
+    store[key] = { source: read.source, entries: read.value, ...(original && { original }) }
+  }
   return !read || store[key]?.source === read.source
+}
+
+/** Both fields are needed. A legacy version conflict grants no permission to fill a gap. */
+export function listGap(error: TeamHttpError) {
+  if (!error.fromServer || error.status !== 409 || error.errorCode !== 'version_conflict')
+    return null
+  const { publishedVersion, storedVersion } = error.body ?? {}
+  if (
+    typeof publishedVersion !== 'number' ||
+    typeof storedVersion !== 'number' ||
+    !Number.isSafeInteger(publishedVersion) ||
+    !Number.isSafeInteger(storedVersion) ||
+    storedVersion < 0 ||
+    publishedVersion <= storedVersion
+  )
+    return null
+  return { publishedVersion, storedVersion }
 }

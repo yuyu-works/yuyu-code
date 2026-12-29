@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { TeamsApi, TeamsSnapshot } from '@shared/teams'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -32,6 +32,8 @@ async function openPage(teams: Partial<TeamsApi>, scope?: string | null, role = 
   const team = {
     summary: {
       teamId: 'team',
+      instanceId: 'company',
+      myAccountId: 'editor',
       name: 'Example',
       myRole: 'admin',
       myDeviceStatus: 'approved',
@@ -53,7 +55,7 @@ async function openPage(teams: Partial<TeamsApi>, scope?: string | null, role = 
     ],
     restoredLists: [
       { projectId: null, kind: 'withdrawals' },
-      { projectId: 'project', kind: 'activations' },
+      { projectId: 'project', kind: 'activations', publishedVersion: 3 },
     ],
   }
   useTeamsStore.setState({
@@ -108,3 +110,75 @@ it('hides the restored project list from a team admin who is not a lead', async 
   const { queryByText } = await openPage({ republishRestoredList: vi.fn() }, 'project', 'member')
   expect(queryByText('Republish')).toBeNull()
 })
+
+const originalNeeded = { ok: false, code: 'list_original_needed' } as const
+
+it('requires a separate confirmation to rebuild a list and names the exact version', async () => {
+  const republishRestoredList = vi.fn().mockResolvedValue(originalNeeded)
+  const rebuildRestoredList = vi.fn().mockResolvedValue({ ok: true })
+  const { getByText, queryByText } = await openPage(
+    { republishRestoredList, rebuildRestoredList },
+    'project',
+  )
+  expect(queryByText('Rebuild list')).toBeNull()
+  fireEvent.click(getByText('Republish'))
+  await settle()
+  expect(republishRestoredList).toHaveBeenCalledExactlyOnceWith('team', 'project', 'activations')
+  expect(getByText(/computer that read the latest version/i)).toBeTruthy()
+  fireEvent.click(getByText('Rebuild list'))
+  expect(getByText(/stay off/i)).toBeTruthy()
+  expect(rebuildRestoredList).not.toHaveBeenCalled()
+  fireEvent.click(getByText('Cancel'))
+  expect(queryByText('Rebuild and publish')).toBeNull()
+  fireEvent.click(getByText('Rebuild list'))
+  fireEvent.click(getByText('Rebuild and publish'))
+  await settle()
+  expect(rebuildRestoredList).toHaveBeenCalledExactlyOnceWith('team', 'project', 'activations', 3)
+})
+
+it.each(['account', 'server', 'version'])('drops rebuild on %s change', async (what) => {
+  const republishRestoredList = vi.fn().mockResolvedValue(originalNeeded)
+  const rebuildRestoredList = vi.fn()
+  const { getByText, queryByText } = await openPage(
+    { republishRestoredList, rebuildRestoredList },
+    'project',
+  )
+  fireEvent.click(getByText('Republish'))
+  await settle()
+  fireEvent.click(getByText('Rebuild list'))
+  const snapshot = useTeamsStore.getState().snapshot!
+  const team = snapshot.byTeamId.team!
+  const changed = {
+    ...team,
+    summary: {
+      ...team.summary,
+      ...(what === 'account' ? { myAccountId: 'another' } : {}),
+      ...(what === 'server' ? { instanceId: 'another' } : {}),
+    },
+    restoredLists: team.restoredLists?.map((list) =>
+      what === 'version' ? { ...list, publishedVersion: 4 } : list,
+    ),
+  }
+  act(() => useTeamsStore.setState({ snapshot: { ...snapshot, byTeamId: { team: changed } } }))
+  expect(queryByText('Rebuild and publish')).toBeNull()
+  expect(queryByText('Rebuild list')).toBeNull()
+  expect(rebuildRestoredList).not.toHaveBeenCalled()
+})
+
+it.each(['missing API', 'no version', 'incomplete history'])(
+  'does not offer a rebuild with %s',
+  async (why) => {
+    const incomplete = why === 'incomplete history'
+    const failure = incomplete ? { ok: false, code: 'list_withdrawals_incomplete' } : originalNeeded
+    const republishRestoredList = vi.fn().mockResolvedValue(failure)
+    const api = why === 'missing API' ? {} : { rebuildRestoredList: vi.fn() }
+    const { getByText, queryByText } = await openPage(
+      { republishRestoredList, ...api },
+      why === 'no version' ? null : 'project',
+    )
+    fireEvent.click(getByText('Republish'))
+    await settle()
+    expect(queryByText('Rebuild list')).toBeNull()
+    expect(getByText(incomplete ? /complete withdrawal history/i : /latest version/i)).toBeTruthy()
+  },
+)

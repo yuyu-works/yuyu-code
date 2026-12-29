@@ -106,6 +106,8 @@ export function formatTeamError(
       return t('teamWorkspace.errors.rolled_back_changed')
     case 'list_rolled_back':
       return t('teamWorkspace.errors.list_rolled_back')
+    case 'list_original_needed':
+      return t('teamWorkspace.errors.list_original_needed')
     case 'list_withdrawals_incomplete':
       return t('teamWorkspace.errors.list_withdrawals_incomplete')
     case 'last_lead':

@@ -63,7 +63,6 @@ import {
   buildTeamAddMemberAndDeviceCommit,
   buildTeamAddOwnDeviceCommit,
   buildTeamGenesisCommit,
-  buildTeamPublishControlCommit,
   buildTeamRecoveryCommit,
   buildTeamRemoveMemberCommit,
   buildTeamRevokeDeviceCommit,
@@ -75,11 +74,9 @@ import {
   decodeProjectMetadata,
   decodeRepoLocator,
   decodeResourceVersion,
-  encodeActivationTable,
   encodeProjectMetadata,
   encodeRepoLocator,
   encodeResourceVersion,
-  encodeWithdrawalList,
   fromBase64,
   fromBase64Url,
   generateUuidV4,
@@ -131,7 +128,6 @@ import {
   type TeamSummary,
   type TeamTaskAccess,
   type UpdateProjectMetadataInput,
-  type WithdrawalEntry,
   type WithdrawResourceInput,
 } from '@shared/teams'
 import type { InstanceFetch } from '../instances/tls'
@@ -195,6 +191,7 @@ import {
   type StoredTeamSecrets,
   type StoredTeamState,
 } from './storage'
+import { prepareList, type ListAction } from './list-publication'
 import { PublishedWraps, resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
 import { noOwnRekeys, rememberRemovals, removalStillPending } from './recovery-rekeys'
 import {
@@ -202,6 +199,7 @@ import {
   entriesInForce,
   goOnWith,
   keepList,
+  listGap,
   pausesFor,
   publishedAt,
   RECORD_KINDS,
@@ -224,7 +222,6 @@ import {
   type SyncScope,
 } from './sync-scope'
 import {
-  completeWithdrawals,
   noteDigests,
   resourceKey,
   withdrawalTarget,
@@ -3663,7 +3660,14 @@ export class TeamManager {
       if (!object.ok && object.reason === 'invalid') {
         return alarm('invalid_object', 'A published record failed verification.')
       }
-      if (object.ok) scope.wraps.add(object.verified, res.data)
+      if (object.ok) {
+        scope.wraps.add(object.verified, res.data)
+        // Only the signed ciphertext can reproduce the published digest after a restore.
+        if ((type === 4 || type === 5) && version === newest.version) {
+          const { header, ciphertext, signature, wraps } = res.data
+          unread.original = { header, ciphertext, signature, version, wraps }
+        }
+      }
       if (object.versionPoint) {
         try {
           if (before) checkVersion(before, object.versionPoint)
@@ -7081,37 +7085,7 @@ export class TeamManager {
     }
   }
 
-  updateProjectMetadata(input: UpdateProjectMetadataInput): Promise<TeamActionResult<void>> {
-    return this.publishProjectRecord(input)
-  }
-
-  /** Do not require a second edit to publish a restored list, even when it is empty. */
-  async republishRestoredList(
-    teamId: string,
-    projectId: string | null,
-    kind: 'activations' | 'withdrawals',
-  ): Promise<TeamActionResult<void>> {
-    if (kind === 'activations') {
-      if (!projectId) return { ok: false, code: 'validation' }
-      return this.publishProjectRecord({ teamId, projectId, entries: null })
-    }
-    return this.publishWithdrawals({ teamId, projectId, scope: projectId ? 'project' : 'team' })
-  }
-
-  activateProjectResources(params: {
-    teamId: string
-    projectId: string
-    entries: ActivationTableEntry[]
-  }): Promise<TeamActionResult<void>> {
-    return this.publishProjectRecord(params)
-  }
-
-  /** A confirmed older body may supply content, but the signed chain determines the next number. */
-  private async publishProjectRecord(
-    params:
-      | UpdateProjectMetadataInput
-      | { teamId: string; projectId: string; entries: ActivationTableEntry[] | null },
-  ): Promise<TeamActionResult<void>> {
+  async updateProjectMetadata(params: UpdateProjectMetadataInput): Promise<TeamActionResult<void>> {
     const team = await this.openToSign(params.teamId, params.projectId)
     if (!team.ok) return team
     const { ctx, http, secrets, localState } = team
@@ -7134,37 +7108,14 @@ export class TeamManager {
     const signing = toSigningDevice(secrets.device)
     const pk = fromBase64(pkB64)
     try {
-      let payload: Uint8Array
-      const objectType = 'entries' in params ? 4 : 1
-      if ('entries' in params) {
-        const inUse = entriesInForce(
-          secrets.offlineCache?.activations[params.projectId],
-          records,
-          4,
-          params.projectId,
-        )
-        if (!inUse) return { ok: false, code: 'network' }
-        let entries = inUse
-        if (params.entries) {
-          // The table is written whole. Keep any entries the editor could not show.
-          const shown = this.details.get(params.teamId)?.resources ?? []
-          const known = new Set([...shown, ...params.entries].map(resourceKey))
-          entries = [...params.entries, ...inUse.filter((e) => !known.has(resourceKey(e)))]
-        } else if (!records.accepted.has(objectKey(4, uuidToBytes(params.projectId)))) {
-          return { ok: false, code: 'rolled_back_changed' }
-        }
-        payload = encodeActivationTable({ entries })
-      } else {
-        payload = encodeProjectMetadata(params)
-      }
       const built = buildProjectPublishControlCommit({
         projectState: projState,
         teamState: teamReplay.state,
         signer: signing,
         epochKey: pk,
-        objectType,
+        objectType: 1,
         objectId: params.projectId,
-        payload,
+        payload: encodeProjectMetadata(params),
       })
       const body = {
         header: toBase64(built.object.header),
@@ -7172,11 +7123,8 @@ export class TeamManager {
         signature: toBase64(built.object.signature),
         commit: encodeEnvelopeJson(built),
       }
-      const res =
-        objectType === 1
-          ? await http.updateProjectMetadata(params.teamId, params.projectId, body)
-          : await http.putProjectActivations(params.teamId, params.projectId, body)
-      if (!res.ok) return this.publishError(ctx, res, records, objectType, params.projectId)
+      const res = await http.updateProjectMetadata(params.teamId, params.projectId, body)
+      if (!res.ok) return this.publishError(ctx, res, records, 1, params.projectId)
       await this.syncTeam(ctx.instanceId, params.teamId)
       return { ok: true, data: undefined }
     } catch (err) {
@@ -7188,113 +7136,153 @@ export class TeamManager {
     }
   }
 
-  /** Appends a withdrawal entry to the team (op 9) or project (op 28) withdrawal list (type 5). */
-  withdrawResourceVersion(input: WithdrawResourceInput): Promise<TeamActionResult<void>> {
-    return this.publishWithdrawals(input)
+  republishRestoredList(
+    teamId: string,
+    projectId: string | null,
+    kind: 'activations' | 'withdrawals',
+  ): Promise<TeamActionResult<void>> {
+    return this.publishList(teamId, projectId, { kind })
   }
 
-  private async publishWithdrawals(
-    input: WithdrawResourceInput | Pick<WithdrawResourceInput, 'teamId' | 'scope' | 'projectId'>,
+  rebuildRestoredList(
+    teamId: string,
+    projectId: string | null,
+    kind: 'activations' | 'withdrawals',
+    publishedVersion: number,
   ): Promise<TeamActionResult<void>> {
-    const team = await this.openToSign(
-      input.teamId,
-      input.scope === 'project' ? input.projectId : null,
-    )
-    if (!team.ok) return team
-    const { ctx, http, secrets, localState } = team
+    return this.publishList(teamId, projectId, { kind, rebuild: publishedVersion })
+  }
 
-    const teamReplay = this.replayTeamChain(ctx, input.teamId, localState.teamChain)
-    const signing = toSigningDevice(secrets.device)
-    let scopeKey: Uint8Array | null = null
-    try {
-      const target = 'resourceId' in input ? withdrawalTarget(input) : null
-      // The list is written whole. Building on one that is not the current one would undo what
-      // others withdrew, so without it nothing is written.
-      const withTarget = (from: string, entries: WithdrawalEntry[], project?: ProjectReplay) =>
-        completeWithdrawals({
-          ...team,
-          from,
-          entries,
-          target,
-          teamId: input.teamId,
-          team: teamReplay.statesBySeq,
-          project: project?.statesBySeq,
-          save: () => this.saveSecrets(ctx, input.teamId, secrets),
-        })
-      const saved = secrets.offlineCache?.withdrawals
+  activateProjectResources(params: {
+    teamId: string
+    projectId: string
+    entries: ActivationTableEntry[]
+  }): Promise<TeamActionResult<void>> {
+    return this.publishList(params.teamId, params.projectId, {
+      kind: 'activations',
+      entries: params.entries,
+    })
+  }
 
-      if (input.scope === 'team') {
-        const records = recordsOf(teamReplay, localState)
-        if (!target && !records.accepted.has(objectKey(5, uuidToBytes(input.teamId)))) {
-          return { ok: false, code: 'rolled_back_changed' }
-        }
-        const entries = entriesInForce(saved?.team, records, 5, input.teamId)
-        if (!entries) return { ok: false, code: 'network' }
-        const tkB64 = secrets.teamKeys[String(teamReplay.state.epoch)]
-        if (!tkB64) return { ok: false, code: 'unauthorized' }
-        scopeKey = fromBase64(tkB64)
-        const list = await withTarget('team', entries)
-        if (!list.ok) return list
-        const built = buildTeamPublishControlCommit({
-          state: teamReplay.state,
-          signer: signing,
-          epochKey: scopeKey,
-          payload: encodeWithdrawalList({ entries: list.data }),
-        })
-        const res = await http.putTeamWithdrawals(input.teamId, {
-          header: toBase64(built.object.header),
-          ciphertext: toBase64(built.object.ciphertext),
-          signature: toBase64(built.object.signature),
-          commit: encodeEnvelopeJson(built),
-        })
-        if (!res.ok) return this.publishError(ctx, res, records, 5, input.teamId)
-      } else {
-        if (!input.projectId) return { ok: false, code: 'validation' }
-        const project = this.replayProjectChain(
-          ctx,
-          input.teamId,
-          input.projectId,
-          localState.projectChains[input.projectId] ?? [],
-          teamReplay,
-        )
-        const { state: projState, effective: counted } = project
-        const records = recordsOf(project, localState, { team: teamReplay, effective: counted })
-        if (!target && !records.accepted.has(objectKey(5, uuidToBytes(input.projectId)))) {
-          return { ok: false, code: 'rolled_back_changed' }
-        }
-        const entries = entriesInForce(saved?.[input.projectId], records, 5, input.projectId)
-        if (!entries) return { ok: false, code: 'network' }
-        const pkB64 = secrets.projectKeys[input.projectId]?.[String(projState.epoch)]
-        if (!pkB64) return { ok: false, code: 'unauthorized' }
-        scopeKey = fromBase64(pkB64)
-        const list = await withTarget(input.projectId, entries, project)
-        if (!list.ok) return list
-        const built = buildProjectPublishControlCommit({
-          projectState: projState,
-          teamState: teamReplay.state,
-          signer: signing,
-          epochKey: scopeKey,
-          objectType: 5,
-          objectId: input.projectId,
-          payload: encodeWithdrawalList({ entries: list.data }),
-        })
-        const res = await http.putProjectWithdrawals(input.teamId, input.projectId, {
-          header: toBase64(built.object.header),
-          ciphertext: toBase64(built.object.ciphertext),
-          signature: toBase64(built.object.signature),
-          commit: encodeEnvelopeJson(built),
-        })
-        if (!res.ok) return this.publishError(ctx, res, records, 5, input.projectId)
-      }
-      await this.syncTeam(ctx.instanceId, input.teamId)
-      return { ok: true, data: undefined }
-    } catch (err) {
-      return mapProtocolError(err)
-    } finally {
-      signing.seed.fill(0)
-      signing.secret.fill(0)
-      scopeKey?.fill(0)
+  async withdrawResourceVersion(input: WithdrawResourceInput): Promise<TeamActionResult<void>> {
+    const { teamId, scope } = input
+    if (scope === 'project' && !input.projectId) return { ok: false, code: 'validation' }
+    return this.publishList(teamId, scope === 'project' ? input.projectId! : null, {
+      kind: 'withdrawals',
+      target: withdrawalTarget(input),
+    })
+  }
+
+  private async publishList(
+    teamId: string,
+    projectId: string | null,
+    action: ListAction,
+  ): Promise<TeamActionResult<void>> {
+    const type = action.kind === 'activations' ? 4 : 5
+    if (type === 4 && !projectId) return { ok: false, code: 'validation' }
+    const account = this.accountOf(teamId)
+    const summary = this.details.get(teamId)?.summary
+    if (
+      !account ||
+      summary?.myAccountId !== account.accountId ||
+      summary.instanceId !== account.instanceId
+    ) {
+      return { ok: false, code: 'unauthorized' }
     }
+    let gap: ReturnType<typeof listGap> = null
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const opened = await this.openToSign(teamId, projectId)
+      if (!opened.ok) return opened
+      const { ctx, http, secrets, localState } = opened
+      if (!sameAccount(ctx, account) || !currentSync()) return { ok: false, code: 'unauthorized' }
+      const team = this.replayTeamChain(ctx, teamId, localState.teamChain)
+      const project = projectId
+        ? this.replayProjectChain(
+            ctx,
+            teamId,
+            projectId,
+            localState.projectChains[projectId] ?? [],
+            team,
+          )
+        : undefined
+      if (project?.effective?.pauseWrites) return { ok: false, code: 'scope_locked' }
+      const records = project
+        ? recordsOf(project, localState, { team, effective: project.effective })
+        : recordsOf(team, localState)
+      const id = projectId ?? teamId
+      const signing = toSigningDevice(secrets.device)
+      try {
+        const prepared = await prepareList({
+          teamId,
+          projectId,
+          http,
+          secrets,
+          localState,
+          records,
+          action,
+          gap,
+          team,
+          project,
+          signer: signing,
+          account: bytesToHex(uuidToBytes(ctx.accountId)),
+          shown: this.details.get(teamId)?.resources ?? [],
+          save: () => this.saveSecrets(ctx, teamId, secrets),
+          read: (version) =>
+            this.readControlObject(http, teamId, projectId ?? undefined, type, id, version),
+          verify: (record, pub) => {
+            const keys = projectId ? (secrets.projectKeys[projectId] ?? {}) : secrets.teamKeys
+            const result = this.verifyAndDecryptObject(
+              team.statesBySeq,
+              project?.statesBySeq,
+              record,
+              keys,
+              localState,
+              projectId ?? undefined,
+              pub,
+              false,
+            )
+            return result.ok && result.verified.ctx.type === type ? result.plain : null
+          },
+        })
+        if (!prepared.ok) {
+          if (prepared.code === 'rolled_back_changed' && !gap)
+            await this.syncTeam(ctx.instanceId, teamId)
+          return prepared
+        }
+        if (!currentSync()) return { ok: false, code: 'unauthorized' }
+        const { body, version } = prepared.data
+        const res = !projectId
+          ? await http.putTeamWithdrawals(teamId, body)
+          : type === 4
+            ? await http.putProjectActivations(teamId, projectId, body)
+            : await http.putProjectWithdrawals(teamId, projectId, body)
+        if (res.ok) {
+          const fresh = await this.syncTeam(ctx.instanceId, teamId)
+          if (res.data?.id !== id || res.data.version !== version)
+            return { ok: false, code: 'service' }
+          if (gap && !fresh.ok) return fresh
+          // Reinstating the signed original has no edit in it. Have the user review it first.
+          if (!body.commit && ('entries' in action || 'target' in action))
+            return { ok: false, code: 'rolled_back_changed' }
+          return { ok: true, data: undefined }
+        }
+        const conflict = listGap(res)
+        if (!conflict && !(gap && res.status === 409 && res.errorCode === 'version_conflict')) {
+          return this.publishError(ctx, res, records, type, id)
+        }
+        const fresh = await this.syncTeam(ctx.instanceId, teamId)
+        if (!fresh.ok) return fresh
+        if (gap || !conflict) return { ok: false, code: 'rolled_back_changed' }
+        if (fresh.data.summary.connection === 'offline') return { ok: false, code: 'network' }
+        gap = conflict
+      } catch (err) {
+        return mapProtocolError(err)
+      } finally {
+        signing.seed.fill(0)
+        signing.secret.fill(0)
+      }
+    }
+    return { ok: false, code: 'rolled_back_changed' }
   }
 
   /**

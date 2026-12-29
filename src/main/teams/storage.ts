@@ -23,7 +23,7 @@ import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
 import type { IdentityCipher } from '../remote-identity'
 import { canProtectSecrets } from '../secret-storage'
 import { instanceDataDir, instancesRootDir } from '../instances/storage'
-import type { WireRekeyTask } from './http'
+import type { WireObjectRecord, WireRekeyTask } from './http'
 import { teamFile } from './sync-scope'
 
 const FILE_MODE = 0o600
@@ -128,6 +128,8 @@ export interface StoredList<T> {
   /** The published versions it was read from, so a newer one is not taken for it. */
   source: string
   entries: T[]
+  /** Last verified signed list. An accepted older view must not replace the original. */
+  original?: WireObjectRecord
 }
 
 /**

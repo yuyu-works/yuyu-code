@@ -42,6 +42,7 @@ export type TeamErrorCode =
   | 'rolled_back_changed'
   /** The server went back to an older version of this list and refuses any that follows. */
   | 'list_rolled_back'
+  | 'list_original_needed'
   | 'list_withdrawals_incomplete'
   | 'last_lead'
   | 'team_owner'
@@ -106,6 +107,8 @@ export interface TeamRolledBackItem {
 export interface TeamRestoredList {
   projectId: string | null
   kind: 'activations' | 'withdrawals'
+  /** The version on the signed chain, not the one the backup happened to keep. */
+  publishedVersion?: number
 }
 
 export interface TeamScopeLockState {
@@ -749,6 +752,12 @@ export interface TeamsApi {
     teamId: string,
     projectId: string | null,
     kind: TeamRestoredList['kind'],
+  ): Promise<TeamActionResult<void>>
+  rebuildRestoredList?(
+    teamId: string,
+    projectId: string | null,
+    kind: TeamRestoredList['kind'],
+    publishedVersion: number,
   ): Promise<TeamActionResult<void>>
   resyncScope(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>>
   /** `shown`: what the user was told went back, which is all that this goes on with. */
