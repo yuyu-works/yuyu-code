@@ -40,6 +40,7 @@ export type RelayDialResult =
 
 /** A relay to try: its origin, and the pin of its certificate when it is at an IP address. */
 export interface RelayEndpoint {
+  id?: string
   url: string
   pin?: string
   /** Overrides `options.token` for this endpoint (e.g. `null` for an own relay). */
@@ -76,6 +77,7 @@ export interface RelayDialOptions {
   token: string | null
   /** Recheck after a stagger or socket handshake. A withdrawn credential cancels this attempt. */
   tokenFor?(relay: string): string | null
+  peer?: RelayPeer
   openSocket(url: string, pin?: string): WebSocket
   /** A relay's try ended: it joined, it could not be reached, or it answered without joining. */
   attempted?(relay: string, outcome: RelayAttempt): void
@@ -95,12 +97,29 @@ export interface RelayDialOptions {
   signal?: AbortSignal
 }
 
+export type RelayPeer = (url: string) => { login: number; id?: string; pin?: string }
+
+/** Capture before a stagger, including an absent certificate pin or an unlisted origin. */
+export function relayGuard(endpoint: RelayEndpoint, read?: RelayPeer): () => boolean {
+  if (!read || endpoint.own || endpoint.token === null) return () => true
+  const { url, pin } = endpoint
+  const original = read(url)
+  const id = endpoint.id ?? original.id
+  const login = original.login
+  const matches = original.id === id && original.pin === pin
+  return () => {
+    const current = read(url)
+    return matches && current.login === login && current.id === id && current.pin === pin
+  }
+}
+
 /** Joins the host through the first relay that can, or says why none did. */
 export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
   const { id, token, openSocket, timeoutMs, signal } = options
   const relays: RelayEndpoint[] = options.relays.map((relay) =>
-    typeof relay === 'string' ? { url: relay } : relay,
+    typeof relay === 'string' ? { url: relay } : { ...relay },
   )
+  const guards = new Map(relays.map((endpoint) => [endpoint, relayGuard(endpoint, options.peer)]))
   const mode = options.mode ?? 'auto'
   const stagger = options.staggerMs ?? RELAY_STAGGER_MS
   const tierStagger = options.tierStaggerMs ?? options.staggerMs ?? PRIORITY_TIER_STAGGER_MS
@@ -187,6 +206,10 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
         if (done) return close(socket)
         // Enforce zero token leakage: self-hosted endpoints NEVER receive Kettu tokens.
         const own = endpoint.own === true || endpoint.token === null
+        if (!own && !guards.get(endpoint)?.()) {
+          withdrawn = true
+          return close(socket)
+        }
         const endpointToken = own
           ? null
           : options.tokenFor

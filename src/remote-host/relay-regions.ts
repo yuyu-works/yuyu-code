@@ -480,8 +480,19 @@ export class RemoteRegions {
     return this.options.suspended?.() === true
   }
 
-  tokenFor(url: string): string | null {
+  peer(url: string, login: number) {
+    const region = this.source.regionByUrl(url)
+    return { login, id: url === this.options.main ? 'main' : region?.id, pin: region?.pin ?? undefined }
+  }
+
+  tokenFor(url: string, expected?: RelayRegion): string | null {
     if (this.suspended()) return null
+    if (expected && url !== this.options.main) {
+      const current = this.source.regionByUrl(url)
+      if (expected.url !== url || expected.pin !== (current?.pin ?? undefined)) return null
+      if (current && (current.id !== expected.id || current.state !== 'active')) return null
+      if (!current && this.usesNodeTokens) return null
+    }
     const relay = this.options.relayToken()
     if (url === this.options.main) return relay ?? this.options.accessToken()
     if (this.barred(url)) return null
@@ -490,7 +501,7 @@ export class RemoteRegions {
       return this.options.accessToken()
     }
     const region = this.source.regionByUrl(url)
-    if (!region) return null
+    if (!region || region.state !== 'active') return null
     const own = this.options.nodeTokens?.()[region.id]
     if (!own || !this.bindings.accept(region, own)) return null
     const tick = Number(process.hrtime.bigint()) / 1e6

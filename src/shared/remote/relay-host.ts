@@ -246,7 +246,7 @@ class Control {
   /** A fresh access token: sent to a relay signed in, or the reason to sign in now. */
   renewed(): void {
     const { token } = this
-    if (!token || token === this.sentToken) return
+    if (this.leaving || !token || token === this.sentToken) return
     if (this.connection.state === 'connected') {
       if (this.sendJson({ type: 'token', token })) this.sentToken = token
     } else if (!this.socket && this.connection.state !== 'conflict') {
@@ -499,7 +499,7 @@ class Control {
       if (this.socket === socket) {
         // The signature covers the challenge, not the credential, which may have rotated.
         const current = this.token
-        if (!current) return this.dropped(socket, 'closed')
+        if (!current || this.leaving) return this.dropped(socket, 'closed')
         if (this.sendJson({ ...message, token: current })) this.sentToken = current
       }
     } catch (error) {
@@ -884,7 +884,9 @@ export class RelayHost {
     const kept: Control[] = []
     // A region whose pin changed is a new one: its socket was let through by the old pin.
     const sameRelay = (entry: Control, region: RelayRegion): boolean =>
-      entry.region.url === region.url && entry.region.pin === region.pin
+      entry.region.id === region.id &&
+      entry.region.url === region.url &&
+      entry.region.pin === region.pin
     for (const region of next) {
       let control = this.controls.find((entry) => sameRelay(entry, region))
       if (!control) {

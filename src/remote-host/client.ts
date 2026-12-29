@@ -149,7 +149,13 @@ import {
   type RelayRegion,
   type RelayRoutingMode,
 } from '@shared/remote/relay'
-import { dialRelay, type RelayAttempt, type RelayEndpoint } from '@shared/remote/relay-device'
+import {
+  dialRelay,
+  relayGuard,
+  type RelayAttempt,
+  type RelayEndpoint,
+  type RelayPeer,
+} from '@shared/remote/relay-device'
 import {
   REGIONS_CHANNEL_FEATURE,
   SPONSORS_CHANNEL_FEATURE,
@@ -470,6 +476,7 @@ export interface RelayClient {
    * while there is none, when it is not asked. Absent, every cloud relay gets `token`.
    */
   tokenFor?(url: string): string | null
+  peer?: RelayPeer
   /** A listed node has no token here, or did not take it: new ones are to be had. */
   nodeRefused?(url: string, token?: string): void
   /** Opens a socket to a relay, through the pin of a region at an IP address. */
@@ -497,7 +504,11 @@ export interface RelayClient {
 }
 
 /** 经 `GET /v1/hosts` 列出主机的中继端点；`own: true` 表示来自自建中继。 */
-type DiscoveredRelay = { url: string; pin?: string; own?: true }
+type DiscoveredRelay = { id?: string; url: string; pin?: string; own?: true }
+
+function cloudEndpoint(region: Partial<RelayRegion> & { url: string }, token: string | null): RelayEndpoint {
+  return { id: region.id, url: region.url, pin: region.pin, token, own: false }
+}
 
 /** A host of the account that may be paired with, and the relays that listed it. */
 type AccountHost = DiscoveredHost & { relays: DiscoveredRelay[] }
@@ -5491,11 +5502,11 @@ export class HostClient {
         const verified = activeByUrl.get(entry.url)
         if (verified?.pin === entry.pin) {
           seen.add(entry.url)
-          endpoints.push({ url: entry.url, pin: entry.pin, token })
+          endpoints.push({ id: entry.id, url: entry.url, pin: entry.pin, token })
         }
       } else if (allowedDomain.has(entry.url)) {
         seen.add(entry.url)
-        endpoints.push({ url: entry.url, token })
+        endpoints.push({ id: entry.id, url: entry.url, token })
       }
     }
     if (token && hasOfficial && !seen.has(client.main) && allowedDomain.has(client.main)) {
@@ -5867,9 +5878,7 @@ export class HostClient {
         if (!groupPermitted(region.url)) continue
         officialEndpoints.push({
           url: region.url,
-          endpoint: region.pin
-            ? { url: region.url, pin: region.pin, token, own: false }
-            : { url: region.url, token, own: false },
+          endpoint: cloudEndpoint(region, token),
           rtt: region.rtt,
           penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
           own: false,
@@ -5899,9 +5908,7 @@ export class HostClient {
           if (officialEndpoints.some((entry) => entry.url === region.url)) continue
           officialEndpoints.push({
             url: region.url,
-            endpoint: region.pin
-              ? { url: region.url, pin: region.pin, token, own: false }
-              : { url: region.url, token, own: false },
+            endpoint: cloudEndpoint(region, token),
             rtt: region.rtt,
             penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
             own: false,
@@ -6008,16 +6015,7 @@ export class HostClient {
         rtt: region.rtt,
         penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
         own: false,
-        route: this.relayVia(
-          relay.id,
-          token,
-          [
-            region.pin
-              ? { url: region.url, pin: region.pin, token, own: false }
-              : { url: region.url, token, own: false },
-          ],
-          drained,
-        ),
+        route: this.relayVia(relay.id, token, [cloudEndpoint(region, token)], drained),
       }))
     if (token && hasOfficial) {
       if (ranked.length === 0) {
@@ -6045,16 +6043,7 @@ export class HostClient {
             rtt: region.rtt,
             penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
             own: false,
-            route: this.relayVia(
-              relay.id,
-              token,
-              [
-                region.pin
-                  ? { url: region.url, pin: region.pin, token, own: false }
-                  : { url: region.url, token, own: false },
-              ],
-              drained,
-            ),
+            route: this.relayVia(relay.id, token, [cloudEndpoint(region, token)], drained),
           })
         }
       }
@@ -6239,9 +6228,11 @@ export class HostClient {
     const client = this.options.relay!
     const regions = client.regions
     const account = this.account()
-    const tokenFor =
-      client.tokenFor &&
-      ((url: string) => (this.account() === account ? client.tokenFor!(url) : null))
+    const login = client.peer?.(client.main).login
+    const current = () => this.account() === account && login === client.peer?.(client.main).login
+    const guard = new Map(relays.map((entry) => [entry.url, relayGuard(entry, client.peer)]))
+    const tokenFor = client.tokenFor &&
+      ((url: string) => current() && guard.get(url)?.() ? client.tokenFor!(url) : null)
     const isOwnEndpoint = (endpoint: RelayEndpoint): boolean =>
       endpoint.own === true || (endpoint.token !== undefined ? endpoint.token : token) === null
     const isOwnUrl = (url: string): boolean => {
@@ -6254,7 +6245,7 @@ export class HostClient {
         if (isOwnEndpoint(endpoint) || !this.isOfficialRelayUrl(endpoint.url)) {
           return [{ ...endpoint, own: true, token: null }]
         }
-        if (regions?.barred?.(endpoint.url) || this.account() !== account) return []
+        if (regions?.barred?.(endpoint.url) || !current() || !guard.get(endpoint.url)?.()) return []
         if (!tokenFor) return [{ ...endpoint, own: false }]
         const given = tokenFor(endpoint.url)
         // A node without a token of its own is not asked; the main relay's is not for it.
@@ -6282,6 +6273,7 @@ export class HostClient {
           id,
           token,
           tokenFor,
+          peer: client.peer,
           openSocket: client.openSocket,
           timeoutMs: this.timeoutMs,
           ...(dialOptions?.mode ? { mode: dialOptions.mode } : {}),
@@ -6292,7 +6284,7 @@ export class HostClient {
             if (!isOwnUrl(url)) regions?.dialed(url, outcome)
           },
           refused: (url, sent) => {
-            if (isOwnUrl(url)) return
+            if (isOwnUrl(url) || !current()) return
             const refused = sent ?? token
             if (!refused) return
             if (tokenFor && !this.isMainOfficialRelay(url)) client.nodeRefused?.(url, refused)
@@ -6660,6 +6652,8 @@ export class HostClient {
     }
     const hasOwn = configuredOwns.length > 0
     const account = this.account()
+    const login = client.peer?.(client.main).login
+    const current = () => this.account() === account && login === client.peer?.(client.main).login
     const initialToken = client.token()
     if (!initialToken && !hasOwn) return { state: 'signed_out' }
 
@@ -6677,12 +6671,13 @@ export class HostClient {
         // The main relay alone is asked.
       }
       // Read the latest token so sign-out during info probe never reuses a stale credential.
-      officialToken = mainSupportsHosts && this.account() === account ? client.token() : null
+      officialToken = mainSupportsHosts && current() ? client.token() : null
       if (officialToken) {
         const targetsByUrl = new Map<string, DiscoveredRelay>()
         for (const region of client.regions?.activeRegions?.() ?? []) {
           if (!targetsByUrl.has(region.url)) {
             targetsByUrl.set(region.url, {
+              id: region.id,
               url: region.url,
               ...(region.pin ? { pin: region.pin } : {}),
             })
@@ -6700,6 +6695,7 @@ export class HostClient {
     // Strict key isolation: cloud targets get ONLY `officialToken`, and each own relay gets ONLY its own `key`.
     const targets: { target: DiscoveredRelay; bearer: string }[] = officialTargets.flatMap(
       (target) => {
+        if (!relayGuard(target, client.peer)()) return []
         const bearer = client.tokenFor ? client.tokenFor(target.url) : officialToken
         return bearer ? [{ target, bearer }] : []
       },
@@ -6722,6 +6718,7 @@ export class HostClient {
             bearer,
             target.pin,
           )
+          if (!target.own && !current()) return null
           if (status === 401 && !target.own) {
             if (client.tokenFor && !this.isMainOfficialRelay(target.url)) {
               client.nodeRefused?.(target.url, bearer)
@@ -6736,6 +6733,7 @@ export class HostClient {
         }
       }),
     )
+    if (!current() && initialToken) return { state: 'unavailable' }
     if (!answers.some(Array.isArray)) {
       if (!hasOwn && answers.includes('unauthorized')) return { state: 'signed_out' }
       return { state: 'unavailable' }
@@ -7912,6 +7910,7 @@ export class HostClient {
     } else if (token && hasOfficial) {
       const seen = new Set<string>()
       const addCloud = (region: {
+        id?: string
         url: string
         pin?: string
         rtt?: number | null
@@ -7940,9 +7939,7 @@ export class HostClient {
         seen.add(region.url)
         officialEndpoints.push({
           url: region.url,
-          endpoint: region.pin
-            ? { url: region.url, pin: region.pin, token, own: false }
-            : { url: region.url, token, own: false },
+          endpoint: cloudEndpoint(region, token),
           rtt: region.rtt ?? null,
           penaltyMs: client.regions?.regionPenalty?.(region.url) ?? 0,
           bulk: region.bulk === true || client.regions?.regionBulk?.(region.url) === true,

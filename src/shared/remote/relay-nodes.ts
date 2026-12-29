@@ -1,5 +1,11 @@
-import type { NodeToken, NodeTokens, RelayRegion } from './relay'
+import type { NodeToken, NodeTokens } from './relay'
 import { relayValidRemaining } from './relay-time'
+
+interface BindingRegion {
+  id: string
+  url: string
+  pin?: string | null
+}
 
 /** A nonempty response replaces the entire map. Never re-anchor a retained node's lifetime. */
 export function ordinaryNodes(
@@ -20,7 +26,7 @@ export function ordinaryNodes(
 export class NodeBindings {
   private readonly known = new Map<string, { token: string; url: string; pin?: string }>()
 
-  update(nodes: NodeTokens, regions: RelayRegion[]): void {
+  update(nodes: NodeTokens, regions: BindingRegion[]): void {
     for (const [id, previous] of this.known) {
       if (nodes[id]?.token !== previous.token) this.known.delete(id)
     }
@@ -30,8 +36,9 @@ export class NodeBindings {
     }
   }
 
-  accept(region: RelayRegion, node: NodeToken): boolean {
-    const { id, url, pin } = region
+  accept(region: BindingRegion, node: NodeToken): boolean {
+    const { id, url } = region
+    const pin = region.pin ?? undefined
     const previous = this.known.get(id)
     if (previous?.token === node.token) return previous.url === url && previous.pin === pin
     if (node.retained) return false

@@ -81,6 +81,7 @@ import {
   type OwnRelayEndpoint,
   type RelayGroup,
   type RelayPolicy,
+  type RelayRegion,
   type RelayRoutingMode,
 } from '@shared/remote/relay'
 import { RelayHost, type RelayStatus } from '@shared/remote/relay-host'
@@ -475,8 +476,8 @@ export function startRemoteHost(
     void refreshRdGrant()
   }
   /** What the cloud relay at `url` gets: the main relay the credential, a node its own token. */
-  const relayTokenFor = (url: string): string | null => {
-    if (regions) return credentials.forRelay(regions.tokenFor(url))
+  const relayTokenFor = (url: string, region?: RelayRegion): string | null => {
+    if (regions) return credentials.forRelay(regions.tokenFor(url, region))
     if (url !== relayUrl && (credentials.relay || credentials.hasNodes)) return null
     return credentials.forRelay(relayCredential())
   }
@@ -1426,7 +1427,7 @@ export function startRemoteHost(
         drained: () => regions?.hostDrained(),
         failed: () => regions?.regionFailed(),
         connected: (region, ok) => regions?.hostConnected(region, ok),
-        tokenFor: (region) => relayTokenFor(region.url),
+        tokenFor: (region) => relayTokenFor(region.url, region),
         tokenMissing: (region) => regions?.tokenMissing(region.url),
         unauthorized: (region, token) => reportRelayRefused(region.url, token),
         measured: (region, rtt) => regions?.hostMeasured(region, rtt),
@@ -1478,7 +1479,7 @@ export function startRemoteHost(
         drained: () => regions?.hostDrained(),
         failed: () => regions?.regionFailed(),
         connected: (region, ok) => regions?.hostConnected(region, ok),
-        tokenFor: (region) => relayTokenFor(region.url),
+        tokenFor: (region) => relayTokenFor(region.url, region),
         tokenMissing: (region) => regions?.tokenMissing(region.url),
         unauthorized: (region, token) => reportRelayRefused(region.url, token),
         measured: (region, rtt) => regions?.hostMeasured(region, rtt),
@@ -1845,6 +1846,7 @@ export function startRemoteHost(
               fetchJson: fetchRelayJson,
               unauthorized: reportRelayUnauthorized,
               tokenFor: relayTokenFor,
+              peer: (url) => regions?.peer(url, credentials.login) ?? { login: credentials.login },
               nodeRefused: (url, token) =>
                 token ? reportRelayRefused(url, token) : regions?.tokenMissing(url),
               ...(regions ? { regions } : {}),

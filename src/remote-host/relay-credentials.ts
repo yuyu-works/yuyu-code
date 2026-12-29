@@ -10,6 +10,7 @@ import { RelayRefusals } from '@shared/remote/relay-refusals'
 
 /** The parent renews these. Check them again here when a connection actually needs one. */
 export class RelayCredentials {
+  login = 0
   suspended = false
   access: string | null = null
   rdNodes: NodeTokens = {}
@@ -28,11 +29,15 @@ export class RelayCredentials {
     accessRefused = false,
     ordinary?: RelayGrant,
   ): void {
+    if (!this.access && access) this.login++
     if (access !== this.access) this.accessRefused = false
     if (accessRefused === true || (access && this.refused.rejected('', access)))
       this.accessRefused = true
     this.access = typeof access === 'string' && access.length > 0 ? access : null
-    if (!this.access) this.refused.clear()
+    if (!this.access) {
+      this.login++
+      this.refused.clear()
+    }
     this.main = this.access && typeof relay === 'string' && relay.length > 0 ? relay : null
     if (this.main && this.refused.rejected('', this.main)) this.main = null
     this.deadline = undefined

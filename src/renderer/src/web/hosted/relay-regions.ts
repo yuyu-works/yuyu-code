@@ -460,7 +460,7 @@ export class HostedRelay {
   private nodeToken(url: string): string | null {
     if (!this.nodes || !this.relayOnly) return null
     const region = this.source.regionByUrl(url)
-    if (!region || region.pin) return null
+    if (!region || region.pin || region.state !== 'active') return null
     const node = this.nodes[region.id]
     return node && relayValidRemaining(node) > 0 && this.bindings.accept(region, node)
       ? node.token
@@ -477,6 +477,10 @@ export class HostedRelay {
     const current = () => epoch === this.relayEpoch && this.account.accountId === this.poolAccountId
     return {
       current,
+      peer: (url: string) => {
+        const region = this.source.regionByUrl(url)
+        return { login: this.relayEpoch, id: region?.id, pin: region?.pin ?? undefined }
+      },
       tokenFor: (url: string) => {
         if (!current()) return null
         if (url === this.main) return this.cachedRelayToken() ?? access()

@@ -730,6 +730,14 @@ describe('a device dialing a node someone shares', () => {
     return dialer(grants)
   }
 
+  it('checks the original id and certificate before handing a host its node grant', async () => {
+    const { loaded } = await dialer()
+    expect(loaded.tokenFor(NODE, sponsor)).toBe('node-token')
+    expect(loaded.tokenFor(NODE, { ...sponsor, id: 'other' })).toBeNull()
+    expect(loaded.tokenFor(NODE, { ...sponsor, pin: 'other' })).toBeNull()
+    expect(loaded.tokenFor(NODE, { ...sponsor, pin: undefined })).toBeNull()
+  })
+
   it('reuses the same node token without requesting replacements a day ahead', async () => {
     const t = await timedDialer(day)
     for (let i = 0; i < 3; i++) {

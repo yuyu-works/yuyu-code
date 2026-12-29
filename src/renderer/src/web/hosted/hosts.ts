@@ -5,7 +5,7 @@
 import type { Platform } from '@shared/platform'
 import type { RelayProblem } from '@shared/remote/hosts'
 import { trustedRelay, type HostRelay } from '@shared/remote/relay'
-import { dialRelay, type RelayAttempt, type RelayEndpoint } from '@shared/remote/relay-device'
+import { dialRelay, type RelayAttempt, type RelayEndpoint, type RelayPeer } from '@shared/remote/relay-device'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import type { Dial } from '@shared/remote/link'
@@ -137,6 +137,7 @@ export class RelayMiss extends Error {
 export interface DialRegions {
   credentials?(token: () => string | null): {
     current?(): boolean
+    peer?: RelayPeer
     tokenFor(url: string): string | null
     refused(url: string, sent?: string): void
   }

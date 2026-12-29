@@ -77,6 +77,30 @@ describe('the relay protocol', () => {
     expect(refused.rejected('hk', 'b')).toBe(false)
   })
 
+  it.each(['id', 'pin', 'login', 'added pin'])(
+    'abandons the previous endpoint before sending after a change of %s',
+    async (change) => {
+      const url = 'https://relay.example.com'
+      const socket = new FakeSocket(url)
+      const peer = { id: 'node', pin: change === 'added pin' ? undefined : 'old', login: 1 }
+      const dial = dialRelay({
+        id: vectors.key.id,
+        relays: [{ url, id: peer.id, pin: peer.pin }],
+        token: 'previous',
+        peer: () => peer,
+        tokenFor: () => 'fresh',
+        openSocket: () => socket as unknown as WebSocket,
+        timeoutMs: 1000,
+      })
+      if (change === 'id') peer.id = 'replacement'
+      else if (change === 'login') peer.login++
+      else peer.pin = 'new'
+      socket.opened()
+      await dial
+      expect(socket.sent).toEqual([])
+    },
+  )
+
   it('does not report an authorization that failed to write', async () => {
     const socket = new FakeSocket('https://relay.example.com')
     const refused: string[] = []
