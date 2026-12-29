@@ -66,6 +66,29 @@ class AgentInboxStoreListTest {
     }
 
     @Test
+    fun aConsumedFollowUpCannotBeSentAgainBeforeTheButtonRefreshes() = runTest {
+        val channel = FixtureChannel().respondOk("sessions.queue")
+        val host = host(channel)
+        try {
+            val store = AgentInboxStore(this)
+            val closed = message("report").copy(status = AgentInboxStatus.DONE)
+            store.receive(host.id, AgentInboxChangedPayload(item = closed))
+            store.editDraft(host.id, closed.id) { it.copy(text = "Please continue") }
+            val sent = store.draft(host.id, closed.id)
+            assertTrue(store.sendFollowUp(host, closed, sent).isSuccess)
+            assertFalse(store.sendFollowUp(host, closed, sent).isSuccess)
+            store.editDraft(host.id, closed.id) { it.copy(text = sent.text) }
+            val fresh = store.draft(host.id, closed.id)
+            assertFalse(store.sendFollowUp(host, closed, sent).isSuccess)
+            assertEquals(1, channel.recorded.count { it.method == "sessions.queue" })
+            assertTrue(store.sendFollowUp(host, closed, fresh).isSuccess)
+            assertEquals(2, store.localReplies(host.id, closed.id).size)
+        } finally {
+            host.stop()
+        }
+    }
+
+    @Test
     fun lateListKeepsLiveChangesEvenWhenRemovedMessageWasNotLoadedYet() = runTest {
         val gate = CompletableDeferred<Unit>()
         val host = host(FixtureChannel().handle("agentInbox.list") {

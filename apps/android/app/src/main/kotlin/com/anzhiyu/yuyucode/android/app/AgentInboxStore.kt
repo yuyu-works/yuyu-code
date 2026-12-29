@@ -298,7 +298,7 @@ class AgentInboxStore(
     internal suspend fun sendFollowUp(host: HostModel, item: AgentInboxItem, submitted: InboxReplyDraft): Result<Unit> {
         val key = DraftKey(host.id, item.id)
         val text = submitted.reply.trim()
-        if (text.isEmpty() || item.sessionId.isBlank() || isReplying(host.id, item.id) ||
+        if (text.isEmpty() || drafts[key] !== submitted || item.sessionId.isBlank() || isReplying(host.id, item.id) ||
             item.status != AgentInboxStatus.DONE || _state.value.itemFor(host.id, item.id)?.matchesInboxReview(item) != true
         ) {
             return Result.failure(IllegalStateException(YuyuStrings.t("This request changed. Review it and confirm again.")))
