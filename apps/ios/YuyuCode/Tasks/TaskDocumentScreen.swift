@@ -568,7 +568,7 @@ private struct TaskReviewBar: View {
           Button {
             Task {
               needsSendBackReason = false
-              let sent = await model.sendBack(round, note: note.noteValue, comments: comments) {
+              let sent = await model.sendBack(round, note: note.noteValue) {
                 needsSendBackReason = true
                 noting = true
                 focused = true

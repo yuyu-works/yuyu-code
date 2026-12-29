@@ -42,31 +42,11 @@ struct TaskDock: View {
 }
 
 extension TaskPageModel {
-  /// Both review surfaces can appear before the comments arrive. An unread document may
-  /// already contain the feedback that goes back with the round.
   @discardableResult
-  func sendBack(_ round: RoundView, note: String?, comments: Int?, needsReason: () -> Void) async -> Bool {
-    if note == nil {
-      var count = comments
-      if count == nil, let document = round.document {
-        let key = host.stepKey(taskId, .review(stepId: round.stepId, roundId: round.id))
-        guard host.taskSends.insert(key).inserted else { return false }
-        defer { host.taskSends.remove(key) }
-        do {
-          let threads = try await host.client.artifactComments(document.artifactId)
-          guard !Task.isCancelled, view?.rounds.first(where: { $0.id == round.id }) == round,
-            host.taskDrafts[key]?.noteValue == nil
-          else { return false }
-          count = threads.count { !$0.isResolved }
-        } catch {
-          actionError = host.words(for: error)
-          return false
-        }
-      }
-      guard let count, count > 0 else {
-        needsReason()
-        return false
-      }
+  func sendBack(_ round: RoundView, note: String?, needsReason: () -> Void) async -> Bool {
+    if round.needsSendBackReason(note: note) {
+      needsReason()
+      return false
     }
     return await review(round.id, approve: false, note: note)
   }
@@ -504,7 +484,7 @@ private struct TaskNeedDock: View {
           Button {
             needsSendBackReason = false
             Task {
-              await model.sendBack(round, note: note.noteValue, comments: comments) {
+              await model.sendBack(round, note: note.noteValue) {
                 needsSendBackReason = true
                 noteFocused = true
               }
