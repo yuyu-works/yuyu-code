@@ -152,7 +152,7 @@ export function useTaskStopAction(
     explicitCapability ?? (task ? backgroundTaskStopCapability(task as BackgroundTaskView) : 'none')
   const isScheduled = explicitScheduled ?? (task ? isScheduledTask(task) : false)
   const survivesRestart = explicitSurvivesRestart ?? task?.schedule?.survivesRestart === true
-  const quotaLimited = isQuotaLimitedTurn(summary?.lastTurn, now)
+  const quotaLimited = isQuotaLimitedTurn(summary?.lastTurn, now, isScheduled)
   const rawResetsAt =
     summary?.lastTurn?.reason === 'limit' ? summary.lastTurn.limit?.resetsAt : null
   const quotaResetsAt =

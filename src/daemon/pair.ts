@@ -252,10 +252,10 @@ export function pairDevice(
     let counting = false
     let settled = false
     let shortCode: string | null = null
-    let shortCodeAsked = false
+    let pendingCode: { link: string; generation: number } | null = null
     let waitingExpiresAt: number | null = null
     let waitingGeneration = 0
-    let waitingShown = false
+    let waitingLink: string | null = null
     let activePrompt: 'none' | 'link' | 'discovery' = 'none'
     let linkPrompt: AbortController | null = null
     let activeDiscoveryId: number | null = null
@@ -364,7 +364,7 @@ export function pairDevice(
         'What follows # in a link is only read on the phone, never sent to the website.\n' +
         (mintedShortCode
           ? 'For the short code, the Kettu account service keeps the link for a while.\n\n'
-          : shortCodeAsked
+          : createShortCode
             ? 'No 8-character code could be made; use the link instead.\n\n'
             : shortCodeOffered
               ? 'For an 8-character code to type instead, run kettu pair --code, which hands the link to\n' +
@@ -400,35 +400,38 @@ export function pairDevice(
           discoveryBlock +
           autoApproveBlock,
       )
-      waitingShown = true
+      waitingLink = pairing.link
       waitingExpiresAt = pairing.expiresAt
       startCountdown(pairing.expiresAt)
     }
 
     const waiting = (pairing: Extract<PairingState, { state: 'waiting' }>): void => {
-      const generation = ++waitingGeneration
       const cancelled = cancelLinkPrompt()
-      if (waitingShown) {
-        if (cancelled) terminal.write('\nThe device disconnected before it was added.\n')
+      if (cancelled) terminal.write('\nThe device disconnected before it was added.\n')
+      if (waitingLink === pairing.link) {
         waitingExpiresAt = pairing.expiresAt
         if (activePrompt === 'none') startCountdown(pairing.expiresAt)
         return
       }
-      if (!createShortCode || shortCodeAsked) {
-        if (cancelled) terminal.write('\nThe device disconnected before it was added.\n\n')
-        renderWaiting(pairing, shortCode)
-        return
-      }
-      shortCodeAsked = true
+      if (pendingCode?.link === pairing.link && pendingCode.generation === waitingGeneration) return
+      // Releasing a pairing attempt can change the direct addresses in the link.
+      const generation = ++waitingGeneration
+      stopCounting()
+      waitingLink = null
+      waitingExpiresAt = null
+      if (shortCode) void revokeShortCode?.(shortCode).catch(() => undefined)
+      shortCode = null
+      if (!createShortCode) return renderWaiting(pairing, null)
+      pendingCode = { link: pairing.link, generation }
       void createShortCode(pairing.link, pairing.expiresAt)
         .catch(() => null)
         .then((minted) => {
-          if (settled) {
+          if (pendingCode?.generation === generation) pendingCode = null
+          if (settled || generation !== waitingGeneration || activePrompt !== 'none') {
             if (minted) void revokeShortCode?.(minted).catch(() => undefined)
             return
           }
           shortCode = minted
-          if (generation !== waitingGeneration || activePrompt !== 'none' || waitingShown) return
           renderWaiting(pairing, minted)
         })
     }

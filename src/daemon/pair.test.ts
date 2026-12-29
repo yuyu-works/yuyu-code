@@ -861,6 +861,98 @@ describe('kettu pair and the 8-character code', () => {
     expect(createShortCode).toHaveBeenCalledTimes(1)
     expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH']])
   })
+
+  const directLink = (host: string): string =>
+    pairingLink({
+      version: PAIRING_VERSION,
+      hostKey: new Uint8Array(32).fill(7),
+      secret: new Uint8Array(32).fill(5),
+      addresses: [{ host, port: 4567 }],
+    })
+
+  async function changingNetwork(options: Parameters<typeof pairDevice>[3] = {}) {
+    let connection: ControlConnection | undefined
+    const waiting = (link: string) =>
+      connection?.notify({
+        type: 'pairing',
+        codeId: 7,
+        pairing: { state: 'waiting', link, expiresAt: 300_000 },
+      })
+    const first = directLink('192.168.1.20')
+    const second = directLink('192.168.2.20')
+    const socketPath = await startControl({
+      'pair.open': async (_, conn) => {
+        connection = conn
+        waiting(first)
+        return { codeId: 7 }
+      },
+    })
+    const written: string[] = []
+    const stop = new AbortController()
+    const done = pairDevice(
+      await connectControl(socketPath),
+      { ...AT_TERMINAL, write: (text) => written.push(text), ask: async () => null },
+      stop.signal,
+      { now: () => 0, ...options },
+    )
+    const close = async () => {
+      if (stop.signal.aborted) return
+      stop.abort()
+      expect(await done).toBe(130)
+    }
+    cleanups.push(close)
+    return { first, second, waiting, output: () => written.join(''), close }
+  }
+
+  it('redraws a direct pairing QR only when the waiting link changes', async () => {
+    const { first, second, waiting, output } = await changingNetwork()
+    await vi.waitFor(() => expect(output()).toContain(first))
+    waiting(first)
+    waiting(second)
+    await vi.waitFor(() => expect(output()).toContain(second))
+    for (const link of [first, second]) {
+      expect(output().split(terminalQr(link))).toHaveLength(2)
+      expect(output().split(link)).toHaveLength(2)
+    }
+  })
+
+  it('revokes the displayed short code when the direct address changes', async () => {
+    const createShortCode = vi.fn(async () => 'WXYZ-1234').mockResolvedValueOnce('ABCD-EFGH')
+    const revokeShortCode = vi.fn(async () => {})
+    const { first, second, waiting, output } = await changingNetwork({
+      createShortCode,
+      revokeShortCode,
+    })
+    await vi.waitFor(() => expect(output()).toContain('ABCD-EFGH'))
+    waiting(first)
+    waiting(second)
+    await vi.waitFor(() => expect(output()).toContain('WXYZ-1234'))
+    expect(createShortCode).toHaveBeenCalledTimes(2)
+    expect(output().split('ABCD-EFGH')).toHaveLength(2)
+    expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH']])
+  })
+
+  it('discards a late short code after the direct pairing address changes', async () => {
+    const pending = Promise.withResolvers<string>()
+    const createShortCode = vi.fn(async () => 'WXYZ-1234').mockReturnValueOnce(pending.promise)
+    const revokeShortCode = vi.fn(async () => {})
+    const { first, second, waiting, output, close } = await changingNetwork({
+      createShortCode,
+      revokeShortCode,
+    })
+    await vi.waitFor(() => expect(createShortCode.mock.calls).toEqual([[first, 300_000]]))
+    waiting(first)
+    waiting(second)
+    await vi.waitFor(() => expect(output()).toContain(second))
+    pending.resolve('ABCD-EFGH')
+    await vi.waitFor(() => expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH']]))
+    await close()
+    expect(createShortCode).toHaveBeenCalledTimes(2)
+    expect(output()).not.toContain(first)
+    expect(output()).not.toContain('ABCD-EFGH')
+    expect(output()).toContain('WXYZ-1234')
+    expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH'], ['WXYZ-1234']])
+  })
 })
 
 describe('Pair per-attempt binding and re-prompting', () => {
