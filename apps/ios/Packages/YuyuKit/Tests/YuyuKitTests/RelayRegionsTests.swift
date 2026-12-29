@@ -727,6 +727,24 @@ private final class TokenAsk: Sendable {
     relays.main.open()
   }
 
+  @Test func aLegacyGrantJustIssuedIsOfferedToMainEvenWithAFastWallClock() async throws {
+    let file = try #require(RegionVectors.file)
+    let relays = FakeRegionRelays(file)
+    relays.state.withLock {
+      $0.relayTokenLife = -3600
+      $0.nodes = []
+    }
+    let service = relays.service()
+    await service.setActive(true)
+    let main = RelayEndpoint(origin: file.regions.main)
+    let value = try #require(await service.token(refused: nil))
+    #expect(value == "kr1.1")
+    #expect(await service.credential(for: main, offered: value, owner: nil) == value)
+    await service.refuse(value)
+    #expect(await service.credential(for: main, offered: value, owner: nil) == nil)
+    #expect(await service.token(refused: nil) == "kr1.2")
+  }
+
   @Test func aLegacyGrantFallsBackToAccessWhenOpeningCrossesExpiry() async throws {
     let file = try #require(RegionVectors.file)
     let relays = FakeRegionRelays(file)

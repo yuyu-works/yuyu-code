@@ -493,6 +493,19 @@ import Testing
     }
   }
 
+  @Test func aLegacyGrantWithNoAccessCannotBypassTheLastThirtySeconds() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let cache = account.pairingAccount.grants
+    let legacy = RelayToken(token: "kr1.old", expiresAt: f.now + 29, nodeTokens: nodeTokens(["hk-1"], at: f.now))
+    cache.accept(legacy, main: f.main, now: f.now, revision: cache.revision)
+    f.available.withLock { $0 = false }
+    let service = f.service(account)
+    #expect(await service.token(refused: nil) == nil)
+    #expect(await service.mainIfNeeded(for: [RelayEndpoint(origin: f.main)]) == nil)
+    #expect(await service.discoveryCredentials().0 == nil)
+  }
+
   @Test func aSlowRenewalDoesNotBlockANearbyNodeAfterTheFirstHour() async throws {
     let f = Fixture()
     let service = f.service(await f.signedIn())
