@@ -173,7 +173,7 @@ export const SHEET_LIMITS = {
   chartTitle: 120,
   chartSize: 2_000,
   filterValues: 1_000,
-  filterValue: 32_767,
+  filterValue: 255,
 } as const
 
 /** The fills the viewer's tools offer, light enough for dark text in either theme. */

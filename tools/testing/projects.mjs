@@ -307,5 +307,6 @@ export const ISOLATED_UNIT_TESTS = [
   'src/shared/remote/pairing.test.ts',
   'src/shared/yuyu/service-access.test.ts',
   'src/shared/remote/relay-ui-model.test.ts',
+  'src/shared/reply-cards/prompt.test.ts',
   'src/shared/url-parse-polyfill.test.ts',
 ]

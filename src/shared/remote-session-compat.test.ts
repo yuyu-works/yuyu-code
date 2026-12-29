@@ -92,6 +92,37 @@ describe('remote-session-compat (#13486)', () => {
     expect(cancelOffline).not.toHaveBeenCalled()
   })
 
+  it('only cancels the turn when the host explicitly lacks the goal method', async () => {
+    const cancel = vi.fn(async () => {})
+    for (const error of [
+      new PortRequestError({ code: 'unsupported', message: 'Cannot pause this goal' }),
+      new PortRequestError({ code: 'timeout', message: 'Timed out' }),
+      new Error('Unknown method "sessions.planContinue"'),
+    ]) {
+      await expect(
+        runCompatGoalAction({
+          action: 'pause',
+          callGoalAction: async () => {
+            throw error
+          },
+          callCancelFallback: cancel,
+        }),
+      ).rejects.toBe(error)
+    }
+    expect(cancel).not.toHaveBeenCalled()
+
+    await expect(
+      runCompatGoalAction({
+        action: 'pause',
+        callGoalAction: async () => {
+          throw new Error('Unknown method "sessions.goalAction"')
+        },
+        callCancelFallback: cancel,
+      }),
+    ).resolves.toEqual({ fallback: 'cancel' })
+    expect(cancel).toHaveBeenCalledTimes(1)
+  })
+
   it('formats host-named and version-aware upgrade prompts and keeps en/zh-CN keys in sync', () => {
     const translate = (key: string, values?: Record<string, string>) =>
       `${key}:${JSON.stringify(values ?? {})}`

@@ -1,27 +1,10 @@
 name: Release
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 # Builds every file of a release from one commit on main: the six desktop packages, the daemon's
 # three, the protocol bridge, the relay with its web client, and the browser extension. Nothing is
 # signed or published here, and the workflow has no secrets: on the Mac that keeps the certificate
 # and the update key, tools/yuyu/release.mjs takes a finished run, signs it and drafts the release.
 # tools/yuyu/release-files.mjs lists what each job builds.
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-# The gate before a release: the core tests pass once and every installer builds and packages on its
-# own runner. With a version, a run on main then uploads everything to a draft release of that
-# commit. Publishing the draft creates the tag and starts docker.yml, which pushes the daemon's
-# image. Without a version it touches no release, which checks a branch, or new macOS signing
-# secrets before a release depends on them.
-=======
-# The gate before a release: the core tests pass once and every installer builds and packages on its
-# own runner. With a version, a run on main then uploads everything to a draft release of that
-# commit. Publishing the draft creates the tag and starts docker.yml, which pushes the daemon's
-# image. Without a version it touches no release, which checks a branch, or new macOS signing
-# secrets before a release depends on them.
-#
-# The signing secrets live in the release environment, which only main can use, so a workflow changed
-# on another branch cannot read them. A run on a branch builds unsigned.
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 on:
   workflow_dispatch:
     inputs:
@@ -88,127 +71,15 @@ jobs:
           fi
           node tools/yuyu/market-key.mjs "${args[@]}"
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   desktop:
     name: ${{ matrix.target }}
     needs: version
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  # Decides once per run: macOS is signed with the Developer ID when every signing secret is set,
-  # and stays ad-hoc signed when none is; a half-configured set fails the run here.
-  mac-signing:
-    name: macOS signing
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    outputs:
-      signed: ${{ steps.decide.outputs.signed }}
-      notarize: ${{ steps.decide.outputs.notarize }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - id: decide
-        run: node tools/workflow/mac-signing.mjs
-        # Only whether each secret is set reaches this job, never its value.
-        env:
-          HAS_CSC_LINK: ${{ secrets.CSC_LINK != '' }}
-          HAS_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD != '' }}
-          HAS_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' }}
-          HAS_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID != '' }}
-          HAS_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
-          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' }}
-          HAS_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD != '' }}
-          HAS_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
-
-  # Decides before anything is built where the protocol bridge comes from: the previous release when
-  # native/bridge is as it was there, else a build. A bridge that changed without a version of its
-  # own ends the run here. The script says which release is the previous one.
-  bridge-source:
-    name: Protocol bridge source
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    outputs:
-      tag: ${{ steps.plan.outputs.tag }}
-      runner: ${{ steps.plan.outputs.runner }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - id: plan
-        run: node tools/workflow/protocol-bridge-source.mjs plan --version "$VERSION"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-
-  build:
-    name: ${{ matrix.os }}
-    needs: [version, mac-signing, bridge-source]
-=======
-  # Decides once per run: macOS is signed with the Developer ID when every signing secret is set,
-  # and stays ad-hoc signed when none is; a half-configured set fails the run here.
-  mac-signing:
-    name: macOS signing
-    runs-on: ubuntu-24.04
-    environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
-    permissions:
-      contents: read
-    outputs:
-      signed: ${{ steps.decide.outputs.signed }}
-      notarize: ${{ steps.decide.outputs.notarize }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - id: decide
-        run: node tools/workflow/mac-signing.mjs
-        # Only whether each secret is set reaches this job, never its value.
-        env:
-          HAS_CSC_LINK: ${{ secrets.CSC_LINK != '' }}
-          HAS_CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD != '' }}
-          HAS_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY != '' }}
-          HAS_APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID != '' }}
-          HAS_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER != '' }}
-          HAS_APPLE_ID: ${{ secrets.APPLE_ID != '' }}
-          HAS_APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD != '' }}
-          HAS_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID != '' }}
-
-  # Decides before anything is built where the protocol bridge comes from: the previous release when
-  # native/bridge is as it was there, else a build. A bridge that changed without a version of its
-  # own ends the run here. The script says which release is the previous one.
-  bridge-source:
-    name: Protocol bridge source
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-    outputs:
-      tag: ${{ steps.plan.outputs.tag }}
-      runner: ${{ steps.plan.outputs.runner }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-      - id: plan
-        run: node tools/workflow/protocol-bridge-source.mjs plan --version "$VERSION"
-        env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
-
-  build:
-    name: ${{ matrix.os }}
-    needs: [version, mac-signing, bridge-source]
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     strategy:
       fail-fast: false
       matrix:
         # Each architecture builds on its own runner, so node-pty is compiled or picked for the
         # machine that starts it.
         include:
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
           - target: mac-arm64
             runner: macos-latest
             daemon: daemon-darwin-arm64
@@ -227,50 +98,6 @@ jobs:
             daemon: daemon-linux-arm64
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-          - os: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
-            target: --mac --arm64
-            # Only a Developer ID signed build can replace itself; an ad-hoc one links to the release.
-            update_mode: ${{ needs.mac-signing.outputs.signed == 'true' && 'install' || 'link' }}
-          - os: macos-15-intel
-            target: --mac --x64
-            update_mode: ${{ needs.mac-signing.outputs.signed == 'true' && 'install' || 'link' }}
-          - os: ${{ vars.WINDOWS_RUNNER || 'windows-latest' }}
-            target: --win --x64
-            update_mode: install
-          - os: windows-11-arm
-            target: --win --arm64
-            update_mode: install
-          - os: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
-            target: --linux --x64
-            update_mode: install
-          - os: ${{ vars.LINUX_ARM_RUNNER || 'ubuntu-24.04-arm' }}
-            target: --linux --arm64
-            update_mode: install
-    runs-on: ${{ matrix.os }}
-=======
-          - os: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
-            target: --mac --arm64
-            # Only a Developer ID signed build can replace itself; an ad-hoc one links to the release.
-            update_mode: ${{ needs.mac-signing.outputs.signed == 'true' && 'install' || 'link' }}
-          - os: macos-15-intel
-            target: --mac --x64
-            update_mode: ${{ needs.mac-signing.outputs.signed == 'true' && 'install' || 'link' }}
-          - os: ${{ vars.WINDOWS_RUNNER || 'windows-latest' }}
-            target: --win --x64
-            update_mode: install
-          - os: windows-11-arm
-            target: --win --arm64
-            update_mode: install
-          - os: ${{ vars.LINUX_RUNNER || 'ubuntu-24.04' }}
-            target: --linux --x64
-            update_mode: install
-          - os: ${{ vars.LINUX_ARM_RUNNER || 'ubuntu-24.04-arm' }}
-            target: --linux --arm64
-            update_mode: install
-    runs-on: ${{ matrix.os }}
-    environment: ${{ github.ref == 'refs/heads/main' && startsWith(matrix.target, '--mac') && 'release' || '' }}
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     env:
       TARGET: ${{ matrix.target }}
     steps:
@@ -389,28 +216,9 @@ jobs:
   # version, which the release's manifest pins.
   protocol-bridge:
     name: Protocol bridge
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     needs: version
     runs-on: ubuntu-24.04
     timeout-minutes: 30
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    needs: [version, mac-signing, bridge-source]
-    runs-on: ${{ needs.bridge-source.outputs.runner }}
-    permissions:
-      contents: read
-    env:
-      MAC_SIGNED: ${{ needs.mac-signing.outputs.signed == 'true' }}
-      REUSED_TAG: ${{ needs.bridge-source.outputs.tag }}
-=======
-    needs: [version, mac-signing, bridge-source]
-    runs-on: ${{ needs.bridge-source.outputs.runner }}
-    environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
-    permissions:
-      contents: read
-    env:
-      MAC_SIGNED: ${{ needs.mac-signing.outputs.signed == 'true' }}
-      REUSED_TAG: ${{ needs.bridge-source.outputs.tag }}
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -574,23 +382,12 @@ jobs:
           NODE_OPTIONS: --max-old-space-size=8192
       - run: pnpm test
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   # Installs the published release before this version on macOS, Windows and Linux, gives it
   # sessions, projects and settings, puts this build over it and checks they are all still there.
   # A failure fails the run, which Sign release refuses.
   update:
     name: Update check
     needs: desktop
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  publish:
-    needs: [mac-signing, build, protocol-bridge, test]
-    runs-on: ubuntu-24.04
-=======
-  publish:
-    needs: [mac-signing, build, protocol-bridge, test]
-    runs-on: ubuntu-24.04
-    environment: ${{ github.ref == 'refs/heads/main' && 'release' || '' }}
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     permissions:
       contents: read
       actions: read
@@ -617,7 +414,6 @@ jobs:
           pattern: release-*
       - name: Check every part
         run: |
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
           node tools/yuyu/release-files.mjs join "$VERSION" "$GITHUB_SHA" parts build.json | tee sums
           printf '```\n%s\n```\n' "$(cat sums)" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -626,193 +422,3 @@ jobs:
           path: build.json
           retention-days: 14
           if-no-files-found: error
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-          mkdir release
-          cp artifacts/*/*.dmg artifacts/*/*-setup.exe artifacts/*/*.AppImage release/
-          # The daemon's packages, with one list of their checksums for the install script.
-          cp artifacts/*/yuyu-daemon-*.tar.gz tools/daemon/install.sh release/
-          cat artifacts/*/yuyu-daemon-*.tar.gz.sha256 > release/yuyu-daemon-sha256sums.txt
-          packages="$(wc -l < release/yuyu-daemon-sha256sums.txt)"
-          if [ "$packages" != 3 ]; then
-            echo "The checksums list $packages daemon packages, expected 3" >&2
-            exit 1
-          fi
-          # The web clients, the hosted one and the relays', with their checksums.
-          cp artifacts/release-web/kettu-web.tar.gz artifacts/release-web/kettu-web-relay.tar.gz \
-            artifacts/release-web/kettu-web-sha256sums.txt release/
-          # The protocol bridge's build for every target, which the app downloads on demand.
-          find artifacts/release-protocol-bridge -name 'kettu-protocol-bridge-*' \
-            ! -name '*.meta.json' -exec cp {} release/ \;
-          bridges="$(find release -name 'kettu-protocol-bridge-*' | wc -l)"
-          if [ "$bridges" != 6 ]; then
-            echo "The release has $bridges protocol bridge builds, expected 6" >&2
-            exit 1
-          fi
-          # A signed macOS build lists its zip next to its dmg and ships the zip's blockmap.
-          mac_files=2
-          if [ "$MAC_SIGNED" = true ]; then
-            cp artifacts/*/*.zip artifacts/*/*-mac.zip.blockmap release/
-            mac_files=4
-          fi
-          # Each build wrote the update file for its own architecture. macOS and Windows clients read
-          # one file that lists both, so the file lists are joined; Linux has a file per architecture.
-          for feed in latest.yml:2 latest-mac.yml:$mac_files latest-linux.yml:1 latest-linux-arm64.yml:1; do
-            name="${feed%:*}"
-            yq eval-all '. as $item ireduce ({}; . *+ $item)' artifacts/*/"$name" > "release/$name"
-            count="$(yq '.files | length' "release/$name")"
-            if [ "$count" != "${feed#*:}" ]; then
-              echo "$name lists $count files, expected ${feed#*:}" >&2
-              exit 1
-            fi
-            # The app reads the release's highlights from its signed update file alone.
-            if [ -n "$NOTES" ]; then
-              yq -i '.releaseNotes = strenv(NOTES)' "release/$name"
-            fi
-          done
-          ls -l release
-          tail -n +1 release/*.yml
-      # Every source serves these files, so the app and the daemon take one only with the release
-      # key's signature, which makes the install script and the checksums the daemon trusts the
-      # release's own.
-      - name: Sign the update files, the install script and the daemon's checksums
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          node tools/workflow/sign-update-files.mjs release/latest*.yml \
-            release/install.sh release/yuyu-daemon-sha256sums.txt
-          release_version="${VERSION:-$(yq '.version' release/latest-mac.yml)}"
-          # Dynamic Island now publishes independently via KettuAI/plugins; this release manifest carries protocol-bridge.
-          node tools/workflow/build-native-plugins-manifest.mjs \
-            --version "$release_version" \
-            --bridge-dir artifacts/release-protocol-bridge \
-            --out release/native-plugins-manifest.json
-      # A draft creates no tag: publishing it tags the commit it targets. A run after a fix moves the
-      # draft to the newer commit.
-      - name: Upload to a draft release
-        if: inputs.version != ''
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
-          NOTES: ${{ inputs.notes }}
-          CHANNEL: ${{ inputs.channel }}
-        run: |
-          tag="v$VERSION"
-          channel="${CHANNEL:-beta}"
-          prerelease_flag=()
-          if [ "$channel" = beta ]; then
-            prerelease_flag=(--prerelease)
-          fi
-          draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || true)"
-          if [ -z "$draft" ]; then
-            gh release create "$tag" release/* --draft "${prerelease_flag[@]}" --target "$GITHUB_SHA" \
-              --title "Kettu $VERSION" --notes "$NOTES"
-          elif [ "$draft" = true ]; then
-            if [ "$channel" = beta ]; then
-              gh release edit "$tag" --prerelease --target "$GITHUB_SHA" --notes "$NOTES"
-            else
-              gh release edit "$tag" --prerelease=false --target "$GITHUB_SHA" --notes "$NOTES"
-            fi
-            gh release upload "$tag" release/* --clobber
-          else
-            # Publishing created its tag, which a draft again could not move.
-            echo "Release $tag is published; release the fix as a new version" >&2
-            exit 1
-          fi
-=======
-          mkdir release
-          cp artifacts/*/*.dmg artifacts/*/*-setup.exe artifacts/*/*.AppImage release/
-          # The daemon's packages, with one list of their checksums for the install script.
-          cp artifacts/*/yuyu-daemon-*.tar.gz tools/daemon/install.sh release/
-          cat artifacts/*/yuyu-daemon-*.tar.gz.sha256 > release/yuyu-daemon-sha256sums.txt
-          packages="$(wc -l < release/yuyu-daemon-sha256sums.txt)"
-          if [ "$packages" != 3 ]; then
-            echo "The checksums list $packages daemon packages, expected 3" >&2
-            exit 1
-          fi
-          # The web clients, the hosted one and the relays', with their checksums.
-          cp artifacts/release-web/kettu-web.tar.gz artifacts/release-web/kettu-web-relay.tar.gz \
-            artifacts/release-web/kettu-web-sha256sums.txt release/
-          # The protocol bridge's build for every target, which the app downloads on demand.
-          find artifacts/release-protocol-bridge -name 'kettu-protocol-bridge-*' \
-            ! -name '*.meta.json' -exec cp {} release/ \;
-          bridges="$(find release -name 'kettu-protocol-bridge-*' | wc -l)"
-          if [ "$bridges" != 6 ]; then
-            echo "The release has $bridges protocol bridge builds, expected 6" >&2
-            exit 1
-          fi
-          # A signed macOS build lists its zip next to its dmg and ships the zip's blockmap.
-          mac_files=2
-          if [ "$MAC_SIGNED" = true ]; then
-            cp artifacts/*/*.zip artifacts/*/*-mac.zip.blockmap release/
-            mac_files=4
-          fi
-          # Each build wrote the update file for its own architecture. macOS and Windows clients read
-          # one file that lists both, so the file lists are joined; Linux has a file per architecture.
-          for feed in latest.yml:2 latest-mac.yml:$mac_files latest-linux.yml:1 latest-linux-arm64.yml:1; do
-            name="${feed%:*}"
-            yq eval-all '. as $item ireduce ({}; . *+ $item)' artifacts/*/"$name" > "release/$name"
-            count="$(yq '.files | length' "release/$name")"
-            if [ "$count" != "${feed#*:}" ]; then
-              echo "$name lists $count files, expected ${feed#*:}" >&2
-              exit 1
-            fi
-            # The app reads the release's highlights from its signed update file alone.
-            if [ -n "$NOTES" ]; then
-              yq -i '.releaseNotes = strenv(NOTES)' "release/$name"
-            fi
-          done
-          ls -l release
-          tail -n +1 release/*.yml
-      # Every source serves these files, so the app and the daemon take one only with the release
-      # key's signature, which makes the install script and the checksums the daemon trusts the
-      # release's own.
-      - name: Sign the update files, the install script and the daemon's checksums
-        if: github.ref == 'refs/heads/main'
-        env:
-          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
-          VERSION: ${{ inputs.version }}
-        run: |
-          node tools/workflow/sign-update-files.mjs release/latest*.yml \
-            release/install.sh release/yuyu-daemon-sha256sums.txt
-          release_version="${VERSION:-$(yq '.version' release/latest-mac.yml)}"
-          # Dynamic Island now publishes independently via KettuAI/plugins; this release manifest carries protocol-bridge.
-          node tools/workflow/build-native-plugins-manifest.mjs \
-            --version "$release_version" \
-            --bridge-dir artifacts/release-protocol-bridge \
-            --out release/native-plugins-manifest.json
-      # A draft creates no tag: publishing it tags the commit it targets. A run after a fix moves the
-      # draft to the newer commit.
-      - name: Upload to a draft release
-        if: inputs.version != ''
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ inputs.version }}
-          NOTES: ${{ inputs.notes }}
-          CHANNEL: ${{ inputs.channel }}
-        run: |
-          tag="v$VERSION"
-          channel="${CHANNEL:-beta}"
-          prerelease_flag=()
-          if [ "$channel" = beta ]; then
-            prerelease_flag=(--prerelease)
-          fi
-          draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || true)"
-          if [ -z "$draft" ]; then
-            gh release create "$tag" release/* --draft "${prerelease_flag[@]}" --target "$GITHUB_SHA" \
-              --title "Kettu $VERSION" --notes "$NOTES"
-          elif [ "$draft" = true ]; then
-            if [ "$channel" = beta ]; then
-              gh release edit "$tag" --prerelease --target "$GITHUB_SHA" --notes "$NOTES"
-            else
-              gh release edit "$tag" --prerelease=false --target "$GITHUB_SHA" --notes "$NOTES"
-            fi
-            gh release upload "$tag" release/* --clobber
-          else
-            # Publishing created its tag, which a draft again could not move.
-            echo "Release $tag is published; release the fix as a new version" >&2
-            exit 1
-          fi
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9

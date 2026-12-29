@@ -1,6 +1,15 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { replyCardsPrompt } from './prompt'
 import { BUILT_IN_REPLY_CARD_KINDS } from './types'
+
+const cards = vi.hoisted(() => ({ enabled: false }))
+
+vi.mock('../yuyu/features', async (original) => ({
+  ...(await original<typeof import('../yuyu/features')>()),
+  get MARKETPLACE_CARDS() {
+    return cards.enabled
+  },
+}))
 
 const CORE_PROMPTED = ['chart', 'stats', 'usage', 'compare', 'choice', 'ask', 'form', 'app']
 const MOVED_OUT = [
@@ -45,7 +54,7 @@ describe('replyCardsPrompt', () => {
   })
 
   it('lists installed Marketplace cards alongside the core built-in cards', () => {
-    const prompt = replyCardsPrompt('auto', [
+    const offers = [
       {
         name: 'kettu-labs/timeline',
         when: "tells what happened when, or a day's schedule",
@@ -56,7 +65,11 @@ describe('replyCardsPrompt', () => {
         when: 'reports tests, checks or a review',
         columns: ['Name', 'State', 'Detail'],
       },
-    ])
+    ]
+    expect(replyCardsPrompt('auto', offers)).not.toContain('ui kettu-labs/')
+    cards.enabled = true
+    const prompt = replyCardsPrompt('auto', offers)
+    cards.enabled = false
     expect(prompt).toContain('ui kettu-labs/timeline (Time | What | Detail | State)')
     expect(prompt).toContain('ui kettu-labs/checks (Name | State | Detail)')
   })

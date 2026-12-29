@@ -154,24 +154,6 @@ const BRAND_FILES = [
   'src/renderer/src/boot/boot.css',
   'src/renderer/src/boot/boot.html',
   // Partner model provider marks keep their vendor colors.
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  'src/renderer/src/assets/providers/apophiscode.svg',
-  'src/renderer/src/assets/providers/codecat.svg',
-  'src/renderer/src/assets/providers/hrouter.svg',
-  'src/renderer/src/assets/providers/infistar.svg',
-  'src/renderer/src/assets/providers/packycode.svg',
-  'src/renderer/src/assets/providers/packycode-lockup.svg',
-=======
-  'src/renderer/src/assets/providers/apophiscode.svg',
-  'src/renderer/src/assets/providers/codecat.svg',
-  'src/renderer/src/assets/providers/hrouter.svg',
-  'src/renderer/src/assets/providers/infistar.svg',
-  'src/renderer/src/assets/providers/modelgo.svg',
-  'src/renderer/src/assets/providers/nexa.svg',
-  'src/renderer/src/assets/providers/packycode.svg',
-  'src/renderer/src/assets/providers/packycode-lockup.svg',
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   'src/renderer/src/assets/providers/yuyu.svg',
   // Custom file-type icons keep their language brand colors (loaded via <img> URLs).
   'src/renderer/src/features/files/icons/ets.svg',

@@ -2289,10 +2289,8 @@
       "failedTitle": "无法移除 {{name}}",
       "trashFailedTitle": "无法将配置目录移到废纸篓",
       "trashFailedBody": "未能把 {{name}} 的托管配置目录移到废纸篓，因此该智能体仍保留在列表中。请选择后续处理方式：",
-      "trashFailedWarning": "永久删除会直接清空该目录中的登录凭据和本地配置，无法从废纸篓恢复。",
-      "deletePermanently": "永久删除目录并移除",
       "keepFolderAndRemove": "保留目录，仅从列表移除",
-      "chooseFallback": "选择降级处理…"
+      "chooseFallback": "选择处理方式…"
     },
     "turnedOff": "已停用",
     "enable": {

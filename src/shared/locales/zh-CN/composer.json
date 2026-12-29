@@ -595,26 +595,10 @@
     "triggerTooltip": "暂存草稿 <shortcut>{{shortcut}}</shortcut>",
     "triggerBoxLabel": "暂存箱",
     "triggerBoxTooltip": "暂存箱 <shortcut>{{shortcut}}</shortcut>",
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-    "triggerBoxTooltipCount_other": "暂存箱 · {{count}} 条 <shortcut>{{shortcut}}</shortcut>",
-    "emptyHeader": "暂存箱",
-    "emptySub": "暂无暂存草稿",
+    "emptyTitle": "没有暂存的草稿",
     "emptyBody": "输入后点暂存或按 {{shortcut}} 先存起来，不会自动发送，方便先插话或改写别的内容。",
     "emptyBodyTouch": "输入后点暂存先存起来，不会自动发送，方便先插话或改写别的内容。",
-    "rowLabel": "已暂存",
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    "triggerBoxTooltipCount_other": "暂存箱 · {{count}} 条 <shortcut>{{shortcut}}</shortcut>",
-    "emptyHeader": "暂存箱",
-    "emptySub": "暂无暂存草稿",
-    "emptyBody": "输入内容后点击暂存图标或按 {{shortcut}} 暂存，只用于临时腾出输入框（如先插话或改写），绝不自动发送。",
-    "emptyBodyTouch": "输入内容后点击暂存图标即可暂存，只用于临时腾出输入框（如先插话或改写），绝不自动发送。",
-    "rowLabel": "已暂存",
-=======
-    "emptyTitle": "没有暂存的草稿",
-    "emptyBody": "写到一半想先说别的，按 {{shortcut}} 收进来",
-    "emptyBodyTouch": "写到一半想先说别的，点草稿旁的暂存图标收进来",
     "swapLabel": "和输入框里的互换",
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     "regionLabel_other": "已暂存 {{count}} 条提示词",
     "stashedMemoryOnly": "已暂存到本次会话；本地存储空间已满",
     "stashStorageFull": "本地存储空间已满，无法暂存草稿",

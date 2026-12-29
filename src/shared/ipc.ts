@@ -216,12 +216,12 @@ import type {
   UpdateStatus,
 } from './updates'
 
-/** Optional configuration passed when creating an added agent. */
 export interface RemoveAgentOptions {
-  /** Permanently delete Kettu's managed folder via `fs.rm` instead of moving it to Trash. */
+  /** Permanently delete the app-managed folder via `fs.rm` instead of moving it to Trash. */
   permanent?: boolean
 }
 
+/** Optional configuration passed when creating an added agent. */
 export interface AddAgentOptions {
   sharedConfig?: boolean
 }
@@ -381,18 +381,8 @@ export type AppCommand =
   | { kind: 'show-screen'; handover: screens.ScreenHandover }
   /** An area capture finished, which `area-capture:take` hands over. */
   | { kind: 'area-captured' }
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   /** Stop reporting foreground sessions. A window away only by focus is still on screen. */
   | { kind: 'window-hidden'; blurredOnly?: boolean }
-  /** Chromium GPU process crashed; renderer disables WebGL and falls back to DOM rendering. */
-  | { kind: 'gpu-crashed' }
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  /** 主窗口因关闭隐藏、隐藏、最小化或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
-  | { kind: 'window-hidden' }
-=======
-  /** 主窗口因关闭隐藏、隐藏、最小化、失焦超时或 macOS 应用隐藏而不可见，当前页会话不计为前台已读。 */
-  | { kind: 'window-hidden'; blurredOnly?: boolean }
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   /** 主窗口恢复可见，重新上报当前前台会话。 */
   | { kind: 'window-shown' }
   /** Chromium GPU process crashed; renderer disables WebGL and falls back to DOM rendering. */
@@ -613,7 +603,7 @@ export interface IpcInvokeContract
     args: [agentId: AgentId, sharedConfig: boolean]
     result: void
   }
-  // `trash`: remove the folder Kettu made for the agent (to Trash by default, or permanently via `options.permanent`).
+  // `trash`: remove the app-managed agent folder (to Trash by default, or permanently via `options.permanent`).
   'settings:remove-agent': {
     args: [agentId: AgentId, trash: boolean, options: RemoveAgentOptions | null]
     result: void

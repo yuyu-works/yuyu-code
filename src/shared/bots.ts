@@ -2120,7 +2120,7 @@ export function resolveBotEmptyPermissionMode(params: {
       choices: choices.map((choice) => ({ value: choice.value, name: choice.value })),
     },
   ]
-  const offersFullAccess = choices.some((choice) => isFullAccessMode(choice.value))
+  const offersFullAccess = choices.some((choice) => isFullAccessMode(choice.value, agentId))
 
   // 1. 用户在空输入框手动选择的原生权限模式（外部群聊仍受入口上限约束）。
   const trimmedExplicit = typeof explicitMode === 'string' ? explicitMode.trim() : ''
@@ -2144,7 +2144,7 @@ export function resolveBotEmptyPermissionMode(params: {
       if (hasChoice(normalizedStart)) {
         return normalizedStart
       }
-      if (ranked && isFullAccessMode(normalizedStart) && !offersFullAccess) {
+      if (ranked && isFullAccessMode(normalizedStart, agentId) && !offersFullAccess) {
         const clamped = resolveWorkflowStepPermission({
           policy: { source: 'explicit', level: 'full-access' },
           targetAgentId: agentId,
@@ -2159,7 +2159,7 @@ export function resolveBotEmptyPermissionMode(params: {
   // 3. 回退到 Bot 对话级别，与后端 configureBotLevel / botChatLevelPlan 完全对齐。
   const level = botChatLevel(bot, chat)
   if (level === 'full') {
-    const full = findChoice((value) => isFullAccessMode(value))
+    const full = findChoice((value) => isFullAccessMode(value, agentId))
     if (full) return full
     if (ranked) {
       const clamped = resolveWorkflowStepPermission({
@@ -3564,19 +3564,14 @@ export type BotRemoteCall =
       /** When true, steer into or interrupt a running turn instead of queuing behind it. */
       now?: boolean
     } & BotRepeatable)
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-  /** `ifUnused`: nobody asked for it, so the session stays while it is still used over there. */
-  | { kind: 'archive_session'; hostId: string; sessionId: string; ifUnused?: true }
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  | { kind: 'archive_session'; hostId: string; sessionId: string }
-=======
   | {
       kind: 'archive_session'
       hostId: string
       sessionId: string
+      /** Keep the session if someone is still using it on its host. */
+      ifUnused?: true
       summary?: AutoArchiveSummaryPayload
     }
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'detach_session'; hostId: string; sessionId: string }
   | { kind: 'stop_session'; hostId: string; sessionId: string; routineAccessRevoked?: true }

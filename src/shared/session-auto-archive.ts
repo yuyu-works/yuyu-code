@@ -40,6 +40,14 @@ export interface AutoArchiveSummaryPayload {
   durationMs?: number
 }
 
+/** Parameters for `sessions.toolArchive` on the execution host. */
+export interface SessionToolArchiveParams {
+  sessionId: string
+  subSessions?: boolean
+  ifUnused?: boolean
+  summary?: AutoArchiveSummaryPayload
+}
+
 /** Parameters for `sessions.send` / `sessions.prompt` with optional atomic unarchive. */
 export interface SessionSendParams {
   sessionId: string
