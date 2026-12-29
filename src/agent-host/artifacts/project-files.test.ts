@@ -974,18 +974,57 @@ describe('ArtifactProjectFiles', () => {
     expect(await readFile(file, 'utf8')).toBe('resumed')
   })
 
-  it('reports an unreadable export without claiming it was edited', async () => {
-    const { files, store, newVersion, project } = await setup()
+  it('keeps sync active during a temporary read failure and retries the next version', async () => {
+    const { files, store, newVersion, project, stopped } = await setup()
     await store.save({ id: ID, version: 1, file: 'plan.md', sync: true, replace: false })
+    const read = files.exportStamp.bind(files)
+    files.exportStamp = async () => {
+      throw Object.assign(new Error('busy'), { code: 'EBUSY' })
+    }
+    await newVersion('second')
+    const summary = (await store.summaries())(ID)
+    expect(summary.projectFile).toBe('plan.md')
+    expect(summary.projectFilePending).toBeUndefined()
+    expect(stopped).toEqual([])
+    const file = path.join(project, 'plan.md')
+    expect(await readFile(file, 'utf8')).toBe('# Plan\n\nFirst.\n')
+    files.exportStamp = read
+    await newVersion('third')
+    expect(await readFile(file, 'utf8')).toBe('third')
+  })
+
+  it('still reports a temporary read failure on a manual save', async () => {
+    const { files, store } = await setup()
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true, replace: false }
+    await store.save(save)
     files.exportStamp = async () => {
       throw new Error('busy')
     }
-    await newVersion('second')
-    expect((await store.summaries())(ID).projectFilePending).toEqual({
-      path: 'plan.md',
-      reason: 'unverified',
+    await expect(store.save(save)).rejects.toMatchObject({
+      code: 'conflict',
+      data: { reason: 'unverified' },
     })
-    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('# Plan\n\nFirst.\n')
+  })
+
+  it('keeps the original legacy baseline after an offline first update', async () => {
+    const base = await realpath(await tempFolder('legacy-markdown-'))
+    await mkdir(path.join(base, 'state'))
+    await writeFile(
+      path.join(base, 'state/artifact-project-files.json'),
+      JSON.stringify({ version: 1, synced: { [ID]: { path: 'plan.md', at: 1 } } }),
+    )
+    const { files, project, store, newVersion } = await setup({ base })
+    const file = path.join(project, 'plan.md')
+    await writeFile(file, '# Plan\n\nFirst.\n')
+    const read = files.exportStamp.bind(files)
+    files.exportStamp = async () => {
+      throw new Error('offline')
+    }
+    await newVersion('second')
+    files.exportStamp = read
+    await newVersion('third')
+    expect(await readFile(file, 'utf8')).toBe('third')
+    expect(await store.synced(ID)).toBe('plan.md')
   })
 
   it('does not reuse a confirmation of absence after a file reappears', async () => {
@@ -1009,9 +1048,10 @@ describe('ArtifactProjectFiles', () => {
     const { project, store, newVersion } = await setup()
     const save = { id: ID, version: 1, file: 'plan.md', sync: true }
     await store.save({ ...save, replace: false })
-    await store.save({ ...save, replace: true })
+    expect(await store.save({ ...save, replace: true })).toBe('plan.md')
     await writeFile(path.join(project, 'plan.md'), 'mine')
     await newVersion('second')
+    expect((await store.summaries())(ID).projectFilePending?.path).toBe('plan.md')
     const copy = await store.save({ ...save, version: 2, replace: true })
     expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('mine')
     expect(copy).toBe('plan 2.md')
@@ -1113,22 +1153,54 @@ describe('ArtifactProjectFiles', () => {
     expect(await again.store.synced(ID)).toBe('plan.md')
   })
 
-  it('keeps a healthy link while the manual save waits for confirmation', async () => {
-    const { project, store, stopped } = await setup()
+  it.each([false, true])(
+    'honors a legacy replacement at a different path (already syncing: %s)',
+    async (linked) => {
+      const { project, store } = await setup()
+      const save = { id: ID, version: 1, file: 'other.md', sync: true }
+      if (linked) await store.save({ ...save, file: 'plan.md', replace: false })
+      const file = path.join(project, 'other.md')
+      await writeFile(file, 'original')
+      await expect(store.save({ ...save, replace: false })).rejects.toMatchObject({
+        code: 'conflict',
+      })
+      expect(await readFile(file, 'utf8')).toBe('original')
+      expect(await store.save({ ...save, replace: true })).toBe('other.md')
+      expect(await readFile(file, 'utf8')).toBe('# Plan\n\nFirst.\n')
+      expect(await store.synced(ID)).toBe('other.md')
+      await expect(stat(path.join(project, 'other 2.md'))).rejects.toMatchObject({ code: 'ENOENT' })
+    },
+  )
+
+  it('saves an unchanged synced file in one step without a replacement flag', async () => {
+    const { project, store, stopped, newVersion } = await setup()
     const save = { id: ID, version: 1, file: 'plan.md', sync: true, replace: false }
     await store.save(save)
-    await expect(store.save(save)).rejects.toMatchObject({ code: 'conflict' })
+    expect(await store.save(save)).toBe('plan.md')
     expect(await store.synced(ID)).toBe('plan.md')
     expect(stopped).toEqual([])
-    await writeFile(path.join(project, 'plan.md'), 'mine')
-    await expect(
-      store.save({
-        ...save,
-        replace: true,
-        confirmedHash: contentHash(Buffer.from('# Plan\n\nFirst.\n')),
-      }),
-    ).rejects.toMatchObject({ code: 'conflict' })
-    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('mine')
+    await newVersion('second')
+    expect(await readFile(path.join(project, 'plan.md'), 'utf8')).toBe('second')
+  })
+
+  it('asks again when a synced file changes between Save and Replace', async () => {
+    const { project, store } = await setup()
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true, replace: false }
+    await store.save(save)
+    const file = path.join(project, save.file)
+    await writeFile(file, 'mine')
+    const confirmedHash = contentHash(Buffer.from('mine'))
+    await expect(store.save(save)).rejects.toMatchObject({
+      code: 'conflict',
+      data: { reason: 'changed', currentHash: confirmedHash },
+    })
+    expect(await readFile(file, 'utf8')).toBe('mine')
+    await writeFile(file, 'later')
+    await expect(store.save({ ...save, replace: true, confirmedHash })).rejects.toMatchObject({
+      code: 'conflict',
+      data: { reason: 'changed', currentHash: contentHash(Buffer.from('later')) },
+    })
+    expect(await readFile(file, 'utf8')).toBe('later')
   })
 
   it('checks an implicit replacement of the synced path on a manual save', async () => {
@@ -1137,8 +1209,10 @@ describe('ArtifactProjectFiles', () => {
     await store.save({ ...save, replace: false })
     const file = path.join(project, 'plan.md')
     await writeFile(file, 'mine')
+    expect(await store.synced(ID)).toBe('plan.md')
     expect(await store.save({ ...save, replace: true })).toBe('plan 2.md')
     expect(await readFile(file, 'utf8')).toBe('mine')
+    expect(await readFile(path.join(project, 'plan 2.md'), 'utf8')).toBe('# Plan\n\nFirst.\n')
     expect(stopped).toEqual([])
     expect(await store.synced(ID)).toBe('plan 2.md')
   })

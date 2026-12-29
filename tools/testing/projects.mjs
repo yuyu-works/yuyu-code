@@ -121,6 +121,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/agent-host/bots/webhooks.test.ts',
   'src/agent-host/claude/claude-root-sandbox.test.ts',
   'src/agent-host/download-failure.test.ts',
+  'src/agent-host/files/export.test.ts',
   'src/agent-host/inbox/auto-report.test.ts',
   'src/agent-host/index.test.ts',
   'src/agent-host/marketplace/skill-folders.test.ts',
