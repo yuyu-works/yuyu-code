@@ -209,11 +209,15 @@ fun MarketBuiltinScreen(
                                 val canToggle = settings != null && !loading && !busy && sk.disabledByGroup != true
                                 val onToggleSkill: (Boolean) -> Unit = { on ->
                                     scope.launch {
+                                        if (busy) return@launch
                                         busy = true
                                         error = null
                                         runCatching {
-                                            val nextOff = if (on) offSet - sk.name else offSet + sk.name
-                                            settings = host.client.setBuiltInSkillsOff(nextOff.toList().sorted())
+                                            // The host replaces this entire list. Only apply the tapped switch to its latest value.
+                                            val latest = host.client.marketplace()
+                                            val off = latest.builtInSkillsOff.orEmpty().toSet()
+                                            val nextOff = if (on) off - sk.name else off + sk.name
+                                            settings = if (off == nextOff) latest else host.client.setBuiltInSkillsOff(nextOff.sorted())
                                             host.marketplaceState.markInstalledDirty()
                                         }.onFailure { error = it.message }
                                         busy = false

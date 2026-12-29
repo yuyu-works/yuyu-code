@@ -3,7 +3,9 @@ package com.anzhiyu.yuyucode.android.app
 import com.anzhiyu.yuyucode.android.system.ApprovalGate
 import com.anzhiyu.yuyucode.android.system.loadedPermissions
 import com.anzhiyu.yuyucode.android.system.requiredApprovalGate
+import com.anzhiyu.yuyucode.android.ui.bots.botWorkPermission
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
+import com.anzhiyu.yuyucode.android.ui.requests.isClippedEdit
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuServiceText
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 import kotlinx.coroutines.CancellationException
@@ -679,7 +681,7 @@ internal fun answerCall(
     decision: String,
     payload: Map<String, Any?>,
 ): (suspend (HostClient) -> Any?)? = when (request) {
-    is ThreadRequest.Permission -> permissionCall(sessionId, request.permission, decision, payload)
+    is ThreadRequest.Permission -> permissionCall(sessionId, request.permission, decision, payload, request)
     is ThreadRequest.PlanApproval -> permissionCall(sessionId, request.permission, decision, payload)
     is ThreadRequest.Questions -> {
         val answers = (payload["answers"] as? List<*>)?.filterIsInstance<QuestionAnswer>() ?: emptyList()
@@ -859,7 +861,7 @@ internal fun answerCall(
                         permissionCall(sessionId, permission, decision, payload)
                     }
                 }
-                else -> permissionCall(sessionId, permission, decision, payload)
+                else -> permissionCall(sessionId, permission, decision, payload, botWorkPermission(request.entry))
             }
         } else {
             null
@@ -948,8 +950,13 @@ private fun permissionCall(
     permission: PendingPermission,
     decision: String,
     payload: Map<String, Any?>,
+    request: ThreadRequest.Permission? = null,
 ): (suspend (HostClient) -> Any?)? {
     val optionId = permissionOptionId(permission.options, decision, payload) ?: return null
+    if (request?.isClippedEdit() == true) {
+        val option = permission.options.firstOrNull { it.id == optionId } ?: return null
+        if (option.kind == PermissionKind.ALLOW_ALWAYS) return null
+    }
     val note = payload["note"] as? String
     return { client -> client.respondToPermission(sessionId, permission.requestId, optionId, note) }
 }

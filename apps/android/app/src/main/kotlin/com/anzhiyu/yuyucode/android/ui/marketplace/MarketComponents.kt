@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -182,7 +183,8 @@ internal fun MarketTopBar(
                     }
                 }
                 if (hostSwitcher != null && !stackHostSwitcher) {
-                    hostSwitcher()
+                    // Only the inline capsule shares space with the page title.
+                    Box(Modifier.widthIn(max = 155.dp)) { hostSwitcher() }
                 }
                 if (trailing != null) {
                     trailing()
@@ -300,7 +302,7 @@ internal fun MarketHostSwitchCapsule(
             color = colors.ink,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 104.dp),
+            modifier = Modifier.weight(1f, fill = false),
         )
         YuyuIconView(icon = YuyuIcon.ChevronDown, size = 12.dp, tint = colors.ink3)
     }
@@ -1148,7 +1150,7 @@ internal fun MarketTonalSmallButton(
     Surface(
         modifier = Modifier
             .yuyuPressScale(pressedScale = 0.96f, enabled = enabled && !loading)
-            .height(34.dp)
+            .heightIn(min = 34.dp)
             .clip(shape)
             .clickable(enabled = enabled && !loading, onClick = onClick),
         shape = shape,
@@ -1300,14 +1302,7 @@ internal fun MarketDiscoverRow(
         }
     }.joinToString(" · ")
 
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onOpen)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
+    val content: @Composable () -> Unit = {
         MarketIconTile(
             title = entry.title,
             iconUrl = entry.iconUrl,
@@ -1319,23 +1314,21 @@ internal fun MarketDiscoverRow(
             accentTint = if (quietTile) colors.ink2 else colors.ink,
             useInitialFallback = false,
         )
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                Text(
-                    text = entry.title,
-                    style = YuyuType.rowTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
-                    color = colors.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (entry.verified) {
-                    MarketOfficialBadge(size = 15.dp)
-                }
-            }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            Text(
+                text = entry.title,
+                style = YuyuType.rowTitle.copy(fontSize = 16.sp, fontWeight = FontWeight.Medium),
+                color = colors.ink,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (entry.verified) MarketOfficialBadge(size = 15.dp)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             if (entry.description.isNotBlank()) {
                 Text(
                     text = entry.description,
@@ -1386,6 +1379,34 @@ internal fun MarketDiscoverRow(
                 loading = installing,
                 onClick = onInstallClick,
             )
+        }
+    }
+    Layout(
+        content = content,
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen).padding(horizontal = 16.dp, vertical = 12.dp),
+    ) { (icon, heading, details, action), constraints ->
+        val loose = constraints.copy(minWidth = 0, minHeight = 0)
+        val tile = icon.measure(loose)
+        val button = action.measure(loose)
+        val gap = 14.dp.roundToPx()
+        val textX = tile.width + gap
+        val available = (constraints.maxWidth - textX).coerceAtLeast(0)
+        val inline = available - gap - button.width
+        val stacked = heading.maxIntrinsicWidth(Constraints.Infinity) > inline
+        val textSpace = loose.copy(maxWidth = if (stacked) available else inline)
+        val name = heading.measure(textSpace)
+        val info = details.measure(textSpace)
+        val infoY = name.height + if (info.height > 0) 2.dp.roundToPx() else 0
+        val textHeight = infoY + info.height
+        val rowHeight = maxOf(tile.height, textHeight, if (stacked) 0 else button.height)
+        fun center(height: Int) = Alignment.CenterVertically.align(height, rowHeight)
+        val buttonY = if (stacked) rowHeight + 6.dp.roundToPx() else center(button.height)
+        layout(constraints.maxWidth, maxOf(rowHeight, buttonY + button.height)) {
+            val textY = center(textHeight)
+            tile.placeRelative(0, center(tile.height))
+            name.placeRelative(textX, textY)
+            info.placeRelative(textX, textY + infoY)
+            button.placeRelative(constraints.maxWidth - button.width, buttonY)
         }
     }
 }

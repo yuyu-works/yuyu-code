@@ -154,8 +154,18 @@ internal fun SwarmLanesCard(
     val taskById = remember(lanes.tasks) {
         lanes.tasks.associateBy { it.id }
     }
-    val agentIndexById = remember(lanes.agents) {
-        lanes.agents.withIndex().associate { (idx, agent) -> agent.id.lowercase() to idx }
+    // Waiting blocks all extend to now. Keep concurrent requests on separate, tappable rows.
+    val rows = remember(lanes.agents, tasksByAgent) {
+        lanes.agents.flatMap { agent ->
+            val tasks = tasksByAgent[agent.id.lowercase()].orEmpty()
+            val (waiting, history) = tasks.partition { it.status == SwarmLaneTaskStatus.WAITING }
+            listOf(agent to (history + waiting.take(1))) + waiting.drop(1).map { agent to listOf(it) }
+        }
+    }
+    val rowByTaskId = remember(rows) {
+        buildMap<String, Int> {
+            rows.forEachIndexed { index, (_, tasks) -> tasks.forEach { put(it.id, index) } }
+        }
     }
     val agentStatusById = remember(lanes.agents, tasksByAgent) {
         lanes.agents.associate { agent ->
@@ -274,7 +284,7 @@ internal fun SwarmLanesCard(
             HorizontalDivider(thickness = 0.5.dp, color = colors.lineSubtle)
 
             // Lanes Grid + Handoff Curves + Rows (scrolls only when member count exceeds viewport cap)
-            val totalLanesHeight = LANE_ROW_HEIGHT * lanes.agents.size.coerceAtLeast(1)
+            val totalLanesHeight = LANE_ROW_HEIGHT * rows.size.coerceAtLeast(1)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -330,14 +340,14 @@ internal fun SwarmLanesCard(
 
                         for (task in lanes.tasks) {
                             if (task.handoffTo.isEmpty()) continue
-                            val srcIdx = agentIndexById[task.agentId.lowercase()] ?: continue
+                            val srcIdx = rowByTaskId[task.id] ?: continue
                             val srcEndTs = task.end ?: windowEnd
                             val srcFrac = ((srcEndTs - windowStart).toFloat() / spanMs.toFloat())
                             val y1 = srcIdx * rowH + rowH * 0.5f
 
                             for (targetId in task.handoffTo) {
                                 val target = taskById[targetId] ?: continue
-                                val dstIdx = agentIndexById[target.agentId.lowercase()] ?: continue
+                                val dstIdx = rowByTaskId[target.id] ?: continue
                                 val dstFrac = ((target.start - windowStart).toFloat() / spanMs.toFloat())
                                 // Skip curves completely off-screen
                                 if (srcFrac < -0.05f && dstFrac < -0.05f) continue
@@ -387,8 +397,7 @@ internal fun SwarmLanesCard(
 
                 // Foreground member rows + timeline blocks
                 Column(modifier = Modifier.fillMaxSize()) {
-                    lanes.agents.forEachIndexed { index, agent ->
-                        val agentTasks = tasksByAgent[agent.id.lowercase()].orEmpty()
+                    rows.forEachIndexed { index, (agent, agentTasks) ->
                         val laneStatus = agentStatusById[agent.id.lowercase()] ?: AgentLaneStatus.Idle
                         val isFocusedOrAll = focusedAgentId == null ||
                             focusedAgentId.equals(agent.id, ignoreCase = true)
@@ -462,7 +471,7 @@ internal fun SwarmLanesCard(
                                 }
                             }
 
-                            if (index < lanes.agents.lastIndex) {
+                            if (index < rows.lastIndex) {
                                 HorizontalDivider(
                                     thickness = 0.5.dp,
                                     color = colors.lineSubtle,
