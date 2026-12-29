@@ -598,12 +598,18 @@ final class AppModel {
     companyServerRead(try instanceStore.updatePinnedCertificate(pin, for: instanceId))
   }
 
+  func removalOwner(of server: ServerInstance) -> PairingAccount? {
+    activeInstance.id == server.id ? account.pairingAccount : nil
+  }
+
   /// Removes a saved company server and purges its isolated Keychain credentials and disk caches.
-  func removeCompanyServer(id: String) throws {
+  func removeCompanyServer(_ confirmed: CompanyRemoval) throws {
     guard teamInstancesEnabled, !isSample else { throw InstanceStoreError.notFound }
+    let id = confirmed.server.id
     let wasActive = activeInstance.id == id
     let activeHostIds: Set<String> = wasActive ? Set(allHosts.map(\.id)) : []
-    let removed = try instanceStore.removeCompany(id: id, activeHostIds: activeHostIds)
+    let removed = try instanceStore.removeCompany(
+      confirmed, owner: removalOwner(of: confirmed.server), activeHostIds: activeHostIds)
     if wasActive {
       activateInstance(instanceStore.activeInstance, discardingCurrent: true)
     } else {

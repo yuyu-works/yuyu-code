@@ -77,6 +77,9 @@ final class CompanySession: Sendable {
 
   private struct State {
     var signIn: SignIn?
+    // A short-lived sign-in has no renewable session id. Count every replacement, even for the same user.
+    var signInRevision = 0
+    var removals = 0
     var ended: SignedOutReason?
     var unrevoked: [Unrevoked] = []
     /// The Keychain refused the last change, so it does not hold what there is here.
@@ -150,7 +153,7 @@ final class CompanySession: Sendable {
   let time: SessionTime
   let clock: ServerClock
   private let store: any SecretStore
-  private let scope: InstanceStorageScope
+  let scope: InstanceStorageScope
   private let state = Mutex(State())
 
   init(store: any SecretStore, scope: InstanceStorageScope, time: SessionTime = SessionTime()) {
@@ -185,6 +188,26 @@ final class CompanySession: Sendable {
   }
 
   // MARK: The sign-in on this device
+
+  var signInRevision: Int { state.withLock { $0.signInRevision } }
+  var removals: Int { state.withLock { $0.removals } }
+
+  /// The old address may still have its own browser sign-in or account read in flight.
+  static func retirePreviousAddress(_ key: String) {
+    let session = shared.withLock { $0[InstanceStorageScope.companyAccountPrefix + key] }
+    session?.discard(removing: true)
+  }
+
+  /// Only the local registry commit runs under this lock, never a network request or a queue drain.
+  func commitRemoval(ifUnchanged revision: Int, _ remove: () throws -> ServerInstance) throws -> ServerInstance {
+    try state.withLock { state in
+      guard state.signInRevision == revision else { throw InstanceStoreError.notFound }
+      let removed = try remove()
+      state.signInRevision += 1
+      state.removals += 1
+      return removed
+    }
+  }
 
   private var item: String { scope.keychainAccount }
 
@@ -234,7 +257,7 @@ final class CompanySession: Sendable {
   /// Keeps a new sign-in in place of the one before, which `giveBack` then ends at the server.
   /// - Parameter given: nil for a sign-in the server does not renew, which `record` then holds all of.
   /// - Returns: the id of a sign-in that is renewed.
-  func adopt(_ record: AccountStore.Stored, _ given: Given?) throws -> UUID? {
+  func adopt(_ record: AccountStore.Stored, _ given: Given?, removals: Int) throws -> UUID? {
     defer { changed() }
     var record = record
     if let given {
@@ -243,7 +266,10 @@ final class CompanySession: Sendable {
         key: given.key.seed, endsAt: given.tokens.endsIn.map { time.date().addingTimeInterval($0) })
     }
     return try state.withLock { [record] state in
+      // A browser reply from before removal cannot start a session on a later visit.
+      guard removals == state.removals else { throw CancellationError() }
       try store.write(JSONEncoder().encode(record), account: item)
+      state.signInRevision += 1
       state.isBehind = false
       if let before = state.signIn { state.unrevoked.append(contentsOf: Self.leftover(of: before)) }
       state.ended = nil
@@ -253,6 +279,14 @@ final class CompanySession: Sendable {
         return signIn
       }
       return state.signIn?.id
+    }
+  }
+
+  /// A short-lived sign-in can receive a profile update after removal and another sign-in.
+  func update(_ record: AccountStore.Stored, removals: Int) throws {
+    try state.withLock { state in
+      guard state.removals == removals, state.signIn == nil else { return }
+      try store.write(JSONEncoder().encode(record), account: item)
     }
   }
 
@@ -268,9 +302,12 @@ final class CompanySession: Sendable {
 
   /// Takes the sign-in off this device at once, also from a renewal under way, or only the one with `id`. The server
   /// hears of it through `giveBack`.
-  func discard(_ id: UUID? = nil) {
+  func discard(_ id: UUID? = nil, removals: Int? = nil, removing: Bool = false) {
     state.withLock { state in
+      if let removals, state.removals != removals { return }
       guard id == nil || state.signIn?.id == id else { return }
+      if removing { state.removals += 1 }
+      state.signInRevision += 1
       if let signIn = state.signIn { state.unrevoked.append(contentsOf: Self.leftover(of: signIn)) }
       state.signIn = nil
       state.ended = nil

@@ -241,6 +241,138 @@ struct InstanceRemovalTests {
     #expect(saved["removedCompanies"] == nil && saved["companyStorage"] == nil)
   }
 
+  @Test(arguments: [true, false])
+  func removalStillNeedsTheSignInThatConfirmedIt(changesAccount: Bool) throws {
+    let store = open()
+    let server = try save(store)
+    let account = AccountStore(store: credentials, scope: server.storageScope)
+    let session = try #require(account.session)
+    let originalVisit = session.removals
+    func signIn(_ id: String, visit: Int) throws {
+      let record = AccountStore.Stored(
+        refreshToken: nil, accessToken: "test", accessExpiresAt: Date.now.addingTimeInterval(600),
+        instanceId: server.instanceId, origin: server.origin,
+        account: SignedInAccount(
+          profile: AccountProfile(id: id, email: "", name: nil, avatarURL: nil),
+          subscription: "self-hosted", plan: nil, usage: nil))
+      _ = try session.adopt(record, nil, removals: visit)
+    }
+    try signIn("one", visit: originalVisit)
+    let confirmed = try #require(CompanyRemoval(server, account: account, owner: nil))
+    #expect(confirmed.matches(server, owner: nil))
+    // A sign-in completes while the server is processing the request to revoke this phone.
+    let next = changesAccount ? "two" : "one"
+    try signIn(next, visit: originalVisit)
+    #expect(!confirmed.matches(server, owner: nil))
+    #expect(throws: InstanceStoreError.notFound) { try store.removeCompany(confirmed, owner: nil) }
+    store.retryCompanyRemovals(afterClosing: server, storage: storage)
+    #expect(try account.signedInId() == next)
+    #expect(open().companyInstances.map(\.id) == [server.id])
+
+    let current = try #require(CompanyRemoval(server, account: account, owner: nil))
+    try store.removeCompany(current, owner: nil)
+    store.retryCompanyRemovals(afterClosing: server, storage: storage)
+    try save(store)
+    try signIn("new", visit: session.removals)
+    #expect(throws: CancellationError.self) { try signIn("late", visit: originalVisit) }
+    #expect(try account.signedInId() == "new")
+  }
+
+  @Test func aReplyFromThePreviousAddressCannotRestoreItsAccount() throws {
+    let store = open()
+    let origin = "https://\(UUID().uuidString.lowercased()).example"
+    let first = try save(store, at: origin)
+    let old = CompanySession.shared(first.storageScope, in: credentials)
+    let visit = old.removals
+    let record = AccountStore.Stored(
+      refreshToken: nil, accessToken: "test", accessExpiresAt: Date.now.addingTimeInterval(600),
+      instanceId: first.instanceId, origin: first.origin,
+      account: SignedInAccount(
+        profile: AccountProfile(id: "first", email: "", name: nil, avatarURL: nil),
+        subscription: "self-hosted", plan: nil, usage: nil))
+    _ = try old.adopt(record, nil, removals: visit)
+    let moved = try save(store, at: "https://moved.example")
+    let account = AccountStore(store: credentials, scope: moved.storageScope)
+    let confirmed = try #require(CompanyRemoval(moved, account: account, owner: nil))
+    try store.removeCompany(confirmed, owner: nil)
+    store.retryCompanyRemovals(afterClosing: moved, storage: storage)
+    try save(store, at: origin)
+    #expect(throws: CancellationError.self) { try old.adopt(record, nil, removals: visit) }
+    try old.update(record, removals: visit)
+    #expect(credentials.items.isEmpty)
+    _ = try old.adopt(record, nil, removals: old.removals)
+    old.discard(removals: visit)
+    #expect(credentials.items[first.storageScope.keychainAccount] != nil)
+  }
+
+  @Test func aMoveInvalidatesAnEarlierRemovalConfirmation() throws {
+    let store = open()
+    let server = try save(store)
+    let account = AccountStore(store: credentials, scope: server.storageScope)
+    let confirmed = try #require(CompanyRemoval(server, account: account, owner: nil))
+    let moved = try save(store, at: "https://moved.example")
+    #expect(throws: InstanceStoreError.notFound) { try store.removeCompany(confirmed, owner: nil) }
+    #expect(open().companyInstances.map(\.origin) == [moved.origin])
+  }
+
+  @Test func aLateTeamReplyCannotWriteIntoTheNextVisit() async throws {
+    let store = open()
+    let server = try save(store)
+    let key = server.storageScope.instanceKey
+    let world = TeamWorld()
+    let member = world.join("Member")
+    _ = world.project("Project", with: [member])
+    let place = TeamPlace(server: key, account: member.id, team: world.id)
+    try files.beginInstall {}
+    let device = TeamSuite.generateDevice()
+    world.add(device, of: member)
+    try storage.vault.write(TeamVault.Device(device), as: .device, of: place)
+
+    // Hold an actual reply even if the client cancels the request.
+    let replies = AsyncStream.makeStream(of: CheckedContinuation<Void, Never>.self)
+    let api = TeamServer(base: TeamWorld.url) { request in
+      let reply = try await world.fetch(request)
+      if request.url!.path().contains("envelopes") {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+          if case .terminated = replies.continuation.yield(continuation) { continuation.resume() }
+        }
+      }
+      return reply
+    } access: { _ in
+      .token(member.id)
+    }
+    let account = try #require(
+      TeamAccount(server: key, id: member.id, api: api, isOn: true) { world.identify() })
+    let sync = TeamSync(account, vault: storage.vault, files: files, marks: backup.marks, time: world.time)
+    let look = Task {
+      defer { replies.continuation.finish() }
+      await sync.refresh(open: world.id)
+    }
+    var waiting = replies.stream.makeAsyncIterator()
+    let held = await waiting.next()
+    let reply = try #require(held)
+    replies.continuation.finish()
+    do { try store.removeCompany(id: server.id) } catch {
+      reply.resume()
+      throw error
+    }
+    let end = Task { await sync.end() }
+    while await !sync.isOver { await Task.yield() }
+    store.retryCompanyRemovals(storage: storage)
+    #expect(throws: InstanceStoreError.removalPending) { try save(store) }
+    reply.resume()
+    await end.value
+    store.retryCompanyRemovals(afterClosing: server, storage: storage)
+    try save(store)
+    #expect(try files.names(of: place).isEmpty)
+    #expect(keys.items.isEmpty)
+    try files.write([1], as: "new", of: place, key: storage.vault.cacheKey(of: place))
+    await look.value
+    await sync.refresh(open: world.id)
+    open().retryCompanyRemovals(storage: storage)
+    #expect(try files.names(of: place) == ["new"])
+  }
+
   @Test func cannotReuseCompanyStorageUntilTheLastWriterEnds() throws {
     let store = open()
     let server = try save(store)

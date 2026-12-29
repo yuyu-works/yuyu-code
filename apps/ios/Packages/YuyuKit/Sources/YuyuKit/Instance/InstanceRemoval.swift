@@ -1,6 +1,27 @@
 import Darwin
 import Foundation
 
+/// A confirmation applies to one registration and one uninterrupted sign-in.
+public struct CompanyRemoval: Sendable {
+  public let server: ServerInstance
+  let session: CompanySession
+  let revision: Int
+  private let owner: PairingAccount?
+
+  public init?(_ server: ServerInstance, account: AccountStore, owner: PairingAccount?) {
+    guard let session = account.session, session.scope == server.storageScope else { return nil }
+    self.server = server
+    self.session = session
+    self.revision = session.signInRevision
+    self.owner = owner
+  }
+
+  public func matches(_ saved: ServerInstance?, owner: PairingAccount?) -> Bool {
+    saved?.storageScope == server.storageScope && saved?.addedAt == server.addedAt
+      && self.owner === owner && owner?.isCurrent != false && session.signInRevision == revision
+  }
+}
+
 /// Local data owned by a company server. It can take several launches to clear every store.
 struct InstanceRemoval: Sendable {
   let base: URL

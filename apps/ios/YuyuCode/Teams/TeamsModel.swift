@@ -233,10 +233,17 @@ final class TeamsModel {
 
   /// Takes this phone out of the teams on a server that is about to go, where that can still be asked for it. It
   /// takes a few seconds at most.
-  func leave(_ server: ServerInstance) async {
-    guard server.id == app?.activeInstance.id, let sync, all.contains(where: { $0.phone == .approved }) else { return }
+  func leave(_ server: ServerInstance, then remove: () throws -> Void) async rethrows {
+    guard server.id == app?.activeInstance.id, let sync, all.contains(where: { $0.phone == .approved }) else {
+      return try remove()
+    }
     stop()
     await sync.revokeThisPhone()
+    do { try remove() } catch {
+      // Only restart what this removal paused. A different account has its own loop.
+      if self.sync === sync { restart() }
+      throw error
+    }
   }
 
   /// The registry already remembers the removal. Finish after the last sync and any read of saved teams.

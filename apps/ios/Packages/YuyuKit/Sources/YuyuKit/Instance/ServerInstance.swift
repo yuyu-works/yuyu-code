@@ -1400,9 +1400,29 @@ public final class InstanceStore: Sendable {
     }
   }
 
+  /// Recheck after the request to revoke this phone, including a sign-in via a different account model.
+  @discardableResult
+  public func removeCompany(
+    _ confirmed: CompanyRemoval, owner: PairingAccount?, activeHostIds: Set<String> = []
+  ) throws -> ServerInstance {
+    let saved = companyInstances.first { $0.id == confirmed.server.id }
+    guard confirmed.matches(saved, owner: owner) else { throw InstanceStoreError.notFound }
+    let removed = try confirmed.session.commitRemoval(ifUnchanged: confirmed.revision) {
+      try removeCompany(id: confirmed.server.id, activeHostIds: activeHostIds, expected: confirmed.server)
+    }
+    // No session or registry lock is held while retiring the other addresses.
+    let keys = state.withLock { $0.keys(of: removed) }
+    for key in keys where key != removed.storageScope.instanceKey {
+      CompanySession.retirePreviousAddress(key)
+    }
+    return removed
+  }
+
   /// Records what must go in the same write that removes the server. A restart can interrupt any later step.
   @discardableResult
-  public func removeCompany(id: String, activeHostIds: Set<String> = []) throws -> ServerInstance {
+  func removeCompany(id: String, activeHostIds: Set<String> = [], expected: ServerInstance? = nil) throws
+    -> ServerInstance
+  {
     let queues = DispatchGroup()
     queues.enter()
     defer { queues.leave() }
@@ -1414,6 +1434,9 @@ public final class InstanceStore: Sendable {
         throw InstanceStoreError.notFound
       }
       let removed = current.companyInstances.remove(at: index)
+      if let expected, expected.storageScope != removed.storageScope || expected.addedAt != removed.addedAt {
+        throw InstanceStoreError.notFound
+      }
       // Journal every address together. Keep the association until the last one is clear.
       let keys = current.keys(of: removed)
       current.companyStorage[id] = keys

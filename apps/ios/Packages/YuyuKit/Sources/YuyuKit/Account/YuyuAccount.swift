@@ -327,6 +327,7 @@ public actor YuyuAccount {
   /// Changes with each try to sign in and when one is given up, so what the browser hands back late is dropped.
   private var attempt = 0
   private let session: CompanySession?
+  private let removalsAtStart: Int
   /// The company sign-in this follows, while there is one that is renewed.
   private var renewing: UUID?
   /// The Keychain did not say at launch whether there is a sign-in, which is not the same as none.
@@ -374,6 +375,7 @@ public actor YuyuAccount {
     self.pause = pause
     self.log = log ?? { Logger.account.warning("\($0, privacy: .public)") }
     session = store.session
+    removalsAtStart = store.session?.removals ?? 0
     let effectivePolicy: @Sendable () -> InstancePolicy =
       policy ?? {
         InstancePolicy.evaluate(instance: service.instance, appVersion: client.version ?? "1.0.0", at: now())
@@ -651,6 +653,7 @@ public actor YuyuAccount {
   /// Takes the sign-in off this device before anything else can happen, as when the app leaves its server for good.
   /// `signOut` then ends it at the service.
   public nonisolated func forgetCredentials() {
+    if let session { return session.discard(removals: removalsAtStart) }
     do { try store.remove() } catch {
       Logger.account.error("Could not forget the sign-in: \(error.localizedDescription)")
     }
@@ -691,6 +694,8 @@ public actor YuyuAccount {
             try session?.update(reading.account, of: renewing)
           } else if service.instance.isOfficial {
             try store.rotation.updateProfile(reading.account, store: store, generation: storedGeneration)
+          } else if let session {
+            try session.update(kept, removals: removalsAtStart)
           } else {
             try store.write(kept)
           }
@@ -1106,7 +1111,7 @@ public actor YuyuAccount {
       kept.accessExpiresAt = nil
     }
     if let session {
-      renewing = try session.adopt(kept, renewable)
+      renewing = try session.adopt(kept, renewable, removals: removalsAtStart)
     } else {
       storedGeneration = try store.rotation.replace { try store.write(kept) }
     }
@@ -1158,6 +1163,8 @@ public actor YuyuAccount {
         session?.discard(renewed)
       } else if service.instance.isOfficial {
         token = try store.rotation.remove(store, generation: storedGeneration) ?? token
+      } else if let session {
+        session.discard(removals: removalsAtStart)
       } else {
         try store.remove()
       }
