@@ -90,7 +90,7 @@ const INTERACTIVE_ACTIONS = new Set<string>([
   'sessions.delete', 'sessions.discard', 'sessions.fork', 'sessions.import', 'sessions.importBatch',
   'sessions.markUnread', 'sessions.mcpServer', 'sessions.moveQueued', 'sessions.pin', 'sessions.prepare',
   'sessions.prompt', 'sessions.putBack', 'sessions.queue', 'sessions.recordRemoteDelegation',
-  'sessions.removeAll', 'sessions.rename', 'sessions.resumeQueue', 'sessions.retry', 'sessions.retryEmpty',
+  'sessions.removeAll', 'sessions.rename', 'sessions.resumeInterrupted', 'sessions.resumeQueue', 'sessions.retry', 'sessions.retryEmpty',
   'sessions.rewind', 'sessions.runCommand', 'sessions.sendNow', 'sessions.setConfigOption',
   'sessions.setProvider', 'sessions.sideAsk', 'sessions.sideClear', 'sessions.sideStop', 'sessions.steer',
   'sessions.stopTask', 'sessions.switchAgent', 'sessions.switchBranch', 'sessions.unarchive',
