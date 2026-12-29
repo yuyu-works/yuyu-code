@@ -484,7 +484,9 @@ class AgentInboxStore(
     /** Reopens a resolved inbox item back to open status (`agentInbox.reopen`). */
     suspend fun reopen(host: HostModel, itemId: String, reviewed: AgentInboxItem? = null): Result<AgentInboxItem> {
         val prev = _state.value.itemFor(host.id, itemId)
-        if (prev?.status != AgentInboxStatus.DONE || (reviewed != null && !prev.matchesInboxReview(reviewed))) {
+        if (isReplying(host.id, itemId) || prev?.status != AgentInboxStatus.DONE ||
+            (reviewed != null && !prev.matchesInboxReview(reviewed))
+        ) {
             return changedReview()
         }
         val optimistic = prev.copy(

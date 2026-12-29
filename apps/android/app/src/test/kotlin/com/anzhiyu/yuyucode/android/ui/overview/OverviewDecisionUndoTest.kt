@@ -238,6 +238,7 @@ class OverviewDecisionUndoTest {
             testScheduler.runCurrent()
             val optimistic = requireNotNull(store.state.value.itemFor(host.id, "msg"))
             assertTrue(store.isReplying(host.id, "msg"))
+            assertTrue(store.reopen(host, "msg", reviewed = optimistic).isFailure)
             assertTrue(store.sendFollowUp(host, optimistic, draft).isFailure)
             store.receive(host.id, AgentInboxChangedPayload(item = original))
             assertTrue(store.answer(host, "msg", AgentInboxAnswer.Decline, reviewed = original).isFailure)

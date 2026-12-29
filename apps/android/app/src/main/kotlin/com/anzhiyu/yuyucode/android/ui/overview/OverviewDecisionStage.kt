@@ -837,7 +837,7 @@ internal fun OverviewDecisionStage(
                 },
             )
             is OverviewReviewItem.InboxMessage -> if (item.item.status == AgentInboxStatus.DONE) {
-                InboxReplyFooter(app, item, draft, connected, onShowToast)
+                InboxReplyFooter(app, item, draft, connected, busy, onShowToast)
             } else AgentInboxStickyDock(
                 item = item.item,
                 selectedOptionId = selectedOptionId,

@@ -225,6 +225,7 @@ internal fun InboxReplyFooter(
     row: OverviewReviewItem.InboxMessage,
     draft: InboxReplyDraft,
     connected: Boolean,
+    busy: Boolean,
     toast: OverviewStageToast,
 ) {
     val colors = Palette.colors
@@ -244,6 +245,22 @@ internal fun InboxReplyFooter(
             placeholder = YuyuStrings.t("Write a reply…"),
         )
         AnswerRow {
+            if (!archived) {
+                YuyuButton(
+                    text = YuyuStrings.t("Reopen"),
+                    style = YuyuButtonStyle.Subtle,
+                    enabled = connected && !busy && !sending,
+                    compact = true,
+                    maxLines = Int.MAX_VALUE,
+                    onClick = {
+                        app.launchPersistentAction {
+                            app.agentInbox.reopen(row.host, item.id, reviewed = item).onFailure {
+                                toast(it.message ?: YuyuStrings.t("Action failed"), null, null)
+                            }
+                        }
+                    },
+                )
+            }
             YuyuButton(
                 text = if (archived) YuyuStrings.t("Restore and send") else YuyuStrings.t("Send"),
                 modifier = Modifier.mainAnswer().weight(1f),
