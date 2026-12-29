@@ -1,7 +1,7 @@
 // The skills and MCP servers a Bot's agent keeps itself, which the add dialog offers while the Bot
 // leaves out what is installed on the computer. Adding one brings it into Kettu for the Bot.
 
-import { isAppMcpName } from '@shared/yuyu/mcp-names' // yuyu: app names
+import { availableMcpName } from '@shared/yuyu/mcp-names' // yuyu: app names
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/agents'
@@ -22,13 +22,6 @@ export interface FoundTool extends ToolText {
   key: string
   /** Brings it into Kettu for the Bot: its key in the library, or null when it was not. */
   add: () => Promise<string | null>
-}
-
-/** A name the library does not have yet. */
-function freeName(wanted: string, taken: ReadonlySet<string>): string {
-  let name = wanted
-  for (let i = 2; taken.has(name.toLowerCase()) || isAppMcpName(name); i++) name = `${wanted}-${i}` // yuyu: app names
-  return name
 }
 
 export function useFoundTools(agentId: AgentId): (FoundTool & { addedAs?: string })[] {
@@ -64,7 +57,7 @@ export function useFoundTools(agentId: AgentId): (FoundTool & { addedAs?: string
             {
               path: skill.path,
               ...(skill.installName === null && {
-                newName: freeName('skill', new Set(keptSkills(scope).map((s) => s.name))),
+                newName: availableMcpName('skill', new Set(keptSkills(scope).map((s) => s.name))),
               }),
             },
             { via: 'computer' },
@@ -85,7 +78,7 @@ export function useFoundTools(agentId: AgentId): (FoundTool & { addedAs?: string
           subject: serverSubject({ id: row.id, name: row.name, brand: null, spec: row.spec }),
           add: async () => {
             const taken = new Set(keptServers(scope).map((s) => s.name.toLowerCase()))
-            const name = freeName(MARKET_NAME.test(row.name) ? row.name : 'server', taken)
+            const name = availableMcpName(MARKET_NAME.test(row.name) ? row.name : 'server', taken)
             const from = row.sources.find((source) => source.agentId === agentId)
             const [id] = await scope.request('market.importMcp', {
               choices: [

@@ -7,6 +7,7 @@ import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { applyPatches, threadFromSnapshot, type ThreadState } from '@shared/thread'
 import { describe, expect, it } from 'vitest'
 import type { McpServer, PermissionRequest, SessionTarget } from '../connection'
+import { sideVerdict } from '../sessions/side-gate'
 import { newTurnScope } from '../session-updates'
 import { AgySessionGrants, evaluateAgyPermission } from './agy-auto-policy'
 import {
@@ -14,6 +15,7 @@ import {
   formatAgyMcpTitle,
   fromAgy,
   resolveAgyMcpIdentity,
+  titledMcpTool,
   unwrapAgyMcpTool,
 } from './agy-tools'
 import { AcpConnection, inProcessTransport, type AcpHooks } from './connection'
@@ -544,6 +546,7 @@ async function askedOver(
   version: 1 | 2,
   call: AgyUpdate,
   names: string[],
+  agentId: 'antigravity' | 'cline' = 'antigravity',
 ): Promise<{ request: PermissionRequest; title: string }> {
   let connection: AcpConnection | AcpV2Connection
   if (version === 1) {
@@ -563,7 +566,7 @@ async function askedOver(
         } as never)
         return { stopReason: 'end_turn' }
       })
-    connection = AcpConnection.connect(inProcessTransport(app), hooks())
+    connection = AcpConnection.connect(inProcessTransport(app), { ...hooks(), agentId })
   } else {
     const app = v2Agent({ name: 'agy' })
       .onRequest(v2Methods.agent.initialize, () => ({
@@ -587,12 +590,12 @@ async function askedOver(
         })()
         return { messageId: 'u1' }
       })
-    connection = AcpV2Connection.connect(inProcessTransport(app), hooks())
+    connection = AcpV2Connection.connect(inProcessTransport(app), { ...hooks(), agentId })
   }
   let thread: ThreadState = threadFromSnapshot({
     session: {
       id: 'k',
-      agentId: 'antigravity',
+      agentId,
       projectPath: '/repo',
       acpSessionId: 's',
       status: 'ready',
@@ -719,5 +722,56 @@ describe('the MCP server an agy call belongs to', () => {
       action: 'ask',
       sessionGrant: null,
     })
+  })
+})
+
+describe('joined ACP tool names', () => {
+  it.each(['mcp__kettu_notes__add', 'mcp__kettu_notes__list_sessions', 'mcp__kettu_tidy__sort'])(
+    'keeps the explicit server of %s',
+    (name) => {
+      const [, server, tool] = name.split('__')
+      expect(titledMcpTool({ toolCallId: 'c' }, name)).toEqual({ server, tool })
+      const call: AgyUpdate = { toolCallId: 'c', name }
+      expect(titledMcpTool(call, 'kettu: list_sessions')).toEqual({ server, tool })
+    },
+  )
+
+  it.each(['kettu_', 'mcp_kettu_', 'mcp__kettu_'])(
+    'checks the name before the title for %s',
+    (prefix) => {
+      const named = (name?: string): AgyUpdate => ({ toolCallId: 'c', name })
+      const own = { server: 'kettu', tool: 'list_sessions' }
+      expect(titledMcpTool(named(), prefix + 'list_sessions')).toEqual(
+        prefix === 'kettu_' ? own : undefined,
+      )
+      expect(titledMcpTool(named('kettu_list_sessions'), prefix + 'notes_add')).toEqual(own)
+      expect(titledMcpTool(named(), prefix + 'notes_add')).toBeNull()
+      expect(titledMcpTool(named(prefix + 'notes_add'), 'kettu: list_sessions')).toBeNull()
+      expect(titledMcpTool(named(), 'mcp__kettu__notes_add')).toEqual({
+        server: 'kettu',
+        tool: 'notes_add',
+      })
+    },
+  )
+
+  it('marks a listed tool with multiple candidate servers', () => {
+    expect(fromAgy(flat('mcp_kettu_list_sessions'), ['kettu_list']).title).toBe(
+      'MCP (?) mcp_kettu_list_sessions',
+    )
+  })
+
+  it.each([1, 2] as const)('identifies joined names over ACP v%s', async (version) => {
+    for (const title of ['kettu_list_sessions', 'kettu_notes_add']) {
+      const { request } = await askedOver(
+        version,
+        { toolCallId: 'tool', kind: 'other', title },
+        [],
+        'cline',
+      )
+      const own = title === 'kettu_list_sessions'
+      if (own) expect(request.mcpTool).toMatchObject({ server: 'kettu', tool: 'list_sessions' })
+      else expect(request.mcpTool).toBeNull()
+      expect(sideVerdict('cline', undefined, request)).toBe(own ? 'go' : 'stop')
+    }
   })
 })

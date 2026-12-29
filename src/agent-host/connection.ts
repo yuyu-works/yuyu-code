@@ -72,6 +72,8 @@ export interface PermissionRequest {
   toolName?: string
   /** Native search filter, kept inside the host for permission checks. */
   searchGlob?: string
+  /** OpenCode action on the app's server, another server, or ambiguous (null). Host only. */
+  ownTool?: boolean | null
   /** The call starts a subagent in a worktree of its own. */
   isolated?: true
   /**

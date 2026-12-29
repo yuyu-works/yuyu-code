@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import * as kit from '../main/ets/index.ts';
+import { formatContextListItem } from '../../../entry/src/main/ets/state/SessionInfoModel.ts';
 
 const samples = JSON.parse(
   readFileSync(new URL('../../../../../src/shared/yuyu/tool-name-samples.json', import.meta.url), 'utf8'),
@@ -33,6 +34,117 @@ function makePerm(overrides) {
 function emptyGrantStore() {
   return { hosts: [], projectsByHost: {}, sshServersByHost: {} };
 }
+
+function branded(tool, zh) {
+  return zh ? `鱼鱼 Code：${tool}` : `Yuyu Code: ${tool}`;
+}
+
+test('shared samples: preserve unlisted joined names throughout a title', () => {
+  for (const { lang, zh } of LANGS) {
+    for (const title of [...samples.flatOthers, ' mcp__github__search,  kettu_notes_add ']) {
+      assert.equal(kit.displayYuyuToolTitle(title, zh), title);
+      assert.equal(kit.formatToolShortName(title, lang).name, title);
+      assert.equal(kit.yuyuActivityTitle({ title, toolKind: 'other' }, zh), title);
+      assert.equal(kit.permissionTitle(makePerm({ title }), lang), title);
+      const body = (zh ? '想使用 ' : 'Wants to use ') + title;
+      assert.equal(kit.yuyuPermissionBody(body, zh), body);
+    }
+    const label = zh ? '查看会话' : 'List sessions';
+    for (const prefix of ['kettu_', 'mcp_kettu_', 'mcp__kettu_']) {
+      const title = prefix + 'list_sessions';
+      assert.equal(kit.displayYuyuToolTitle(title, zh), branded('list_sessions', zh));
+      assert.equal(kit.permissionTitle(makePerm({ title }), lang), title);
+      const ref = { server: 'kettu', tool: 'list_sessions' };
+      const confirmed = makePerm({ title, displayMcpTool: ref });
+      assert.equal(kit.permissionTitle(confirmed, lang), prefix === 'mcp_kettu_' ? label : branded('list_sessions', zh));
+      const context = { name: prefix + 'notes_add', detail: 'kettu', tokens: '42' };
+      assert.equal(formatContextListItem(context, 'MCP Tools', lang).name, branded('notes_add', zh));
+      assert.equal(formatContextListItem({ ...context, detail: undefined }, 'MCP Tools', lang).name, context.name);
+    }
+    for (const prefix of ['kettu: ', 'kettu：', 'kettu.', 'kettu/', 'mcp__kettu__']) {
+      const title = prefix + 'notes_add';
+      const shown = branded('notes_add', zh);
+      assert.equal(kit.displayYuyuToolTitle(title, zh), shown);
+      assert.equal(kit.formatToolShortName(title, lang).name, shown);
+      assert.equal(kit.yuyuActivityTitle({ title, toolKind: 'other' }, zh), shown);
+    }
+    assert.equal(kit.formatToolShortName('kettu_list_sessions', lang).name, label);
+    assert.equal(kit.yuyuActivityTitle({ title: 'kettu_list_sessions', toolKind: 'other' }, zh), label);
+  }
+});
+
+test('show joined plugin names as a pair only in the tool row', () => {
+  for (const { lang, zh } of LANGS) {
+    for (const prefix of ['kettu_', 'mcp_kettu_']) {
+      const title = prefix + 'tidy__sort';
+      assert.equal(kit.formatToolShortName(title, lang).name, 'tidy: sort');
+      assert.equal(kit.displayYuyuToolTitle(title, zh), title);
+      assert.equal(kit.yuyuActivityTitle({ title, toolKind: 'other' }, zh), title);
+      const perm = makePerm({ title });
+      assert.equal(kit.permissionTitle(perm, lang), title);
+      assert.equal(kit.externalApprovalTitle(perm) ?? kit.permissionTitle(perm, lang), title);
+      assert.equal(kit.formatToolShortName(title, lang, 'execute').name, title);
+      const list = `${title}, kettu_notes_add`;
+      assert.equal(kit.formatToolShortName(list, lang).name, list);
+    }
+    assert.equal(kit.formatToolShortName('kettu_tidy__1', lang).name, 'kettu_tidy__1');
+    const title = 'mcp__kettu_tidy__sort';
+    assert.deepEqual(kit.formatToolShortName(title, lang), { server: 'kettu_tidy', name: 'Sort', icon: 'mcp' });
+    assert.equal(kit.yuyuActivityTitle({ title, toolKind: 'other' }, zh), 'kettu_tidy: sort');
+    assert.equal(kit.externalApprovalTitle(makePerm({ title })), 'kettu_tidy: sort');
+    assert.equal(kit.displayYuyuToolTitle(title, zh), title);
+  }
+});
+
+test('wrapped names need one complete joined spelling', () => {
+  for (const { lang, zh } of LANGS) {
+    for (const prefix of ['mcp_kettu_', 'mcp__kettu_']) {
+      for (const suffix of [' notes_add', '\tlist_sessions', ' tidy__sort']) {
+        const title = prefix + suffix;
+        assert.equal(kit.displayYuyuToolTitle(title, zh), title);
+        assert.equal(kit.yuyuActivityTitle({ title, toolKind: 'other' }, zh), title);
+        assert.equal(kit.formatToolShortName(title, lang).name, title);
+        for (const list of [`kettu: browser_tabs, ${title}`, `mcp__github__search, ${title}`]) {
+          assert.equal(kit.displayYuyuToolTitle(list, zh), list);
+          assert.equal(kit.yuyuActivityTitle({ title: list, toolKind: 'other' }, zh), list);
+          assert.equal(kit.formatToolShortName(list, lang).name, list);
+        }
+      }
+    }
+  }
+});
+
+test('approval titles label listed dotted calls and keep the original action and line checks', () => {
+  for (const { lang, zh } of LANGS) {
+    const label = branded('list_sessions', zh);
+    for (const [title, shown] of [
+      ['kettu.list_sessions', label],
+      ['kettu.list_sessions, github.search', `${label}, github.search`],
+      ['kettu.json, kettu.list_sessions, kettu.notes_add', `kettu.json, ${label}, kettu.notes_add`],
+      ['kettu.json', 'kettu.json'],
+      ['kettu.notes_add', 'kettu.notes_add'],
+      ['kettu.list_sessions, github.search()', 'kettu.list_sessions, github.search()'],
+      ['kettu.list_sessions,\ngithub.search', 'kettu.list_sessions,\ngithub.search'],
+    ]) {
+      const perm = makePerm({ title });
+      assert.equal(kit.permissionTitle(perm, lang), shown);
+      assert.equal(perm.title, title);
+      assert.equal(kit.permissionSubject(perm, '', lang), title);
+      assert.equal(kit.permissionNotice(perm, '', zh).allowOnce, false);
+      assert.equal(kit.permissionTitle(makePerm({ title, toolKind: 'execute' }), lang), title);
+    }
+    for (const n of [1, 4]) {
+      const title = Array(n).fill('kettu.list_sessions').join(', ');
+      const perm = makePerm({ title, risk: 'safe' });
+      const req = { kind: 'permission', entry: { permission: perm } };
+      assert.equal(kit.permissionTitle(perm, lang), Array(n).fill(label).join(', '));
+      assert.equal(kit.permissionFitsLine(perm), n === 1);
+      assert.equal(kit.mayAllowPermission(perm, 'line'), n === 1);
+      assert.equal(kit.isBatchSafePermission(req), n === 1);
+    }
+  }
+  assert.deepEqual(kit.mcpToolOfTitle('kettu_notes_add'), { server: 'kettu', tool: 'notes_add' });
+});
 
 test('shared samples: own built-in tools never expose kettu across display, tool rows, activities, and approvals (en & zh-CN)', () => {
   for (const { lang, zh, appName } of LANGS) {
@@ -72,8 +184,8 @@ test('shared samples: own built-in tools never expose kettu across display, tool
       const headlineNoRef = kit.permissionHeadline(permNoRef, '', zh);
       const noticeNoRef = kit.permissionNotice(permNoRef, '', zh);
       if (AMBIGUOUS_LEGACY_RE.test(sample.title)) {
-        // HarmonyOS approval cards keep legacy kettu.x / kettu_x / kettu/x verbatim when host gave no server id.
-        assert.equal(titleNoRef, sample.title, `ambiguous approval title must stay verbatim: ${sample.title}`);
+        const title = sample.title.startsWith('kettu.') ? branded(sample.tools[0], zh) : sample.title;
+        assert.equal(titleNoRef, title);
         assert.equal(headlineNoRef, sample.title, `ambiguous approval headline must stay verbatim: ${sample.title}`);
         assert.equal(noticeNoRef.body, sample.title, `ambiguous notice body must stay verbatim: ${sample.title}`);
 
@@ -177,6 +289,14 @@ test('shared samples: external tools, user text, commands, and paths stay unchan
       assert.doesNotMatch(rowShown, /Yuyu Code|鱼鱼 Code/, `formatToolShortName(${sample.title}, ${lang}) -> ${rowShown}`);
 
       const perm = makePerm({ title: sample.title, toolKind: 'other' });
+      if (sample.title.startsWith('mcp__')) {
+        const [server, tool] = sample.keeps;
+        assert.equal(display, sample.title);
+        assert.equal(activity, `${server}: ${tool}`);
+        assert.equal(kit.externalApprovalTitle(perm), `${server}: ${tool}`);
+        assert.equal(row.server, server);
+        assert.equal(row.name, tool[0].toUpperCase() + tool.slice(1).replaceAll('_', ' '));
+      }
       const title = kit.permissionTitle(perm, lang);
       const headline = kit.permissionHeadline(perm, '', zh);
       const notice = kit.permissionNotice(perm, '', zh);
@@ -365,13 +485,13 @@ test('shared samples: kinds follow Rule 1 across displayYuyuToolTitle, formatToo
         }
         assert.doesNotMatch(short.name, /kettu/i, `formatToolShortName(${sample.kind}, ${sample.title}, ${lang}) -> ${short.name}`);
         assert.equal(short.server, undefined);
-        // Unambiguous titles rename on approval cards & activities regardless of execute/other;
-        // ambiguous approval titles without host server id intentionally stay verbatim (stricter existing rule).
+        // Approval headings use the listed dotted names for script calls.
         if (!AMBIGUOUS_LEGACY_RE.test(sample.title)) {
           assert.doesNotMatch(permShown, /kettu/i, `permissionTitle(${sample.kind}, ${sample.title}, ${lang}) -> ${permShown}`);
           assert.doesNotMatch(actShown, /kettu/i, `yuyuActivityTitle(${sample.kind}, ${sample.title}, ${lang}) -> ${actShown}`);
         } else {
-          assert.equal(permShown, sample.title);
+          const dotted = sample.kind === 'other' && sample.title.startsWith('kettu.');
+          assert.equal(permShown, dotted ? branded(sample.shows[0], zh) : sample.title);
         }
       } else {
         assert.equal(display, sample.title, `displayYuyuToolTitle(${sample.kind}, ${sample.title}, ${lang}) must stay verbatim`);
@@ -476,13 +596,13 @@ test('yuyuActivityTitle follows Rule 1 across read, search, fetch, switch_mode, 
     );
     assert.equal(
       kit.yuyuActivityTitle({ title: 'kettu_a_tool_added_later', toolKind: 'switch_mode', detail: '' }, zh),
-      expectedAdded,
+      'kettu_a_tool_added_later',
       `switch_mode + kettu_a_tool_added_later (${lang})`,
     );
     for (const unsetKind of ['', undefined]) {
       assert.equal(
         kit.yuyuActivityTitle({ title: 'kettu_a_tool_added_later', toolKind: unsetKind, detail: '' }, zh),
-        expectedAdded,
+        'kettu_a_tool_added_later',
         `unset(${String(unsetKind)}) + kettu_a_tool_added_later (${lang})`,
       );
     }

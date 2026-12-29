@@ -256,7 +256,7 @@ import {
   withConfirmedKeys,
   type KeyTargets,
 } from '@shared/yuyu/mcp-key-targets'
-import { isAppMcpName } from '@shared/yuyu/mcp-names' // yuyu: app names
+import { reservedMcpEdit } from './yuyu/mcp-undo'
 import { isAbsolutePath } from '../agent-host/paths'
 import { isAgentInstallLocation } from './agent-install-location'
 import {
@@ -2883,12 +2883,11 @@ function editedList<T extends MarketItem>(
 }
 
 // Carry key targets from the previous entry, or the original that Undo restores.
-function editedServer(server: MarketServer, before: readonly MarketServer[]): MarketServer {
-  const previous = before.find((item) => item.id === server.id)
+function editedServer(server: MarketServer, current: SettingsFile): MarketServer {
+  const previous = current.marketplace.mcp.find((item) => item.id === server.id)
   const next = { ...server }
   if (server.source !== 'plugin') {
-    if (previous?.name !== server.name && isAppMcpName(server.name)) {
-      // yuyu: new names only
+    if (reservedMcpEdit(current, server, previous)) {
       throw new SettingsError(t('settings.reservedServer', { name: server.name }))
     }
     delete next.keyTargets
@@ -3097,7 +3096,7 @@ export function mergeSettings(
   }
   if ((patch.marketplace?.mcp || patch.marketplace?.mcpEdit) && !options.synced) {
     const marketplace = edit('marketplace')
-    marketplace.mcp = marketplace.mcp.map((item) => editedServer(item, current.marketplace.mcp))
+    marketplace.mcp = marketplace.mcp.map((item) => editedServer(item, current))
   }
   if (patch.marketplace?.skillsEdit) {
     const marketplace = edit('marketplace')

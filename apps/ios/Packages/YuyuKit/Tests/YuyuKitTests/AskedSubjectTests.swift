@@ -588,6 +588,119 @@ struct AskedSubjectTests {
   }
 
   @Test(arguments: ["en", "zh-Hans"])
+  func approvalHeadingsKeepExplicitServerNames(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      for (server, name) in [("kettu_notes", "add"), ("kettu_notes", "list_sessions"), ("kettu_tidy", "sort")] {
+        let title = "mcp__\(server)__\(name)"
+        let entry = json(title: title, kind: "other", raw: nil)
+        let call = try tool(entry)
+        #expect(call.approvalTitle == title && AskedSubject(call).shownAgentTitle == title)
+        #expect(approval(entry)?.title == "\(server): \(name)")
+      }
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func joinedApprovalTitlesUseMatchingHostNames(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let expected = YuyuBrand.builtinToolTitle("list_sessions")
+      for prefix in ["kettu_", "mcp_kettu_", "mcp__kettu_"] {
+        let title = prefix + "list_sessions"
+        let original = json(title: title, kind: "other", raw: nil)
+        let plain = try tool(original)
+        let prior = AskedSubject(plain)
+        #expect(plain.approvalTitle == title && prior.shownAgentTitle == title)
+        for field in ["mcpTool", "displayMcpTool"] {
+          var entry = original
+          var permission = try #require(entry["permission"]?.objectValue)
+          permission[field] = ["server": "kettu", "tool": "list_sessions"]
+          entry["permission"] = .object(permission)
+          let call = try tool(entry)
+          let subject = AskedSubject(call)
+          #expect(call.approvalTitle == expected && subject.shownAgentTitle == expected)
+          #expect(call.approvalTitleForLayout == title)
+          #expect(subject.line == expected && approval(entry)?.title == expected)
+          #expect(subject.agentTitle == title && call.title == title)
+          #expect(subject == prior && Set([subject, prior]).count == 1)
+          let whole = AskedSubject.fitsLine(title) && AskedSubject.fitsLine(expected)
+          #expect(subject.isWholeInLine == whole)
+          #expect(call.isBatchSafePermission == plain.isBatchSafePermission)
+          #expect(approval(entry)?.approveOptionId == approval(original)?.approveOptionId)
+          for fits in [false, true] {
+            #expect(subject.allowsInOneStep(lineFits: fits, cardShown: false) == (fits && whole))
+          }
+          #expect(subject.allowsInOneStep(lineFits: false, cardShown: true))
+          let decoded = try JSONDecoder().decode(AskedSubject.self, from: JSONEncoder().encode(subject))
+          #expect(decoded == subject && decoded.shownAgentTitle == title)
+
+          permission["mcpTool"] = ["server": "github", "tool": "list_sessions"]
+          entry["permission"] = .object(permission)
+          #expect(try tool(entry).approvalTitle == title)
+          permission["mcpTool"] = ["server": "kettu", "tool": "get_session"]
+          entry["permission"] = .object(permission)
+          #expect(try tool(entry).approvalTitle == title)
+        }
+      }
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func approvalLayoutMeasuresToolParametersInNestedMessages(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let lead = language == "zh-Hans" ? "想使用 " : "Wants to use "
+      let name = "kettu_notes_add"
+      let label = YuyuBrand.builtinToolTitle("notes_add")
+      var call = try tool(json(title: name, kind: "other", raw: "note"))
+      let message = HostMessage("attention.wantsToUse", ["tool": .string(name)])
+      call.titleTemplate = message
+      #expect(call.approvalTitle == lead + name)
+      #expect(call.approvalTitleForLayout == lead + label)
+      call.titleTemplate = HostMessage("attention.wantsToUse", [
+        "tool": ["key": .string(message.key), "params": .object(message.params)]
+      ])
+      #expect(call.approvalTitle == lead + lead + name)
+      #expect(call.approvalTitleForLayout == lead + lead + label)
+      #expect(call.titleTemplate?.rawText == lead + lead + name)
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func scriptApprovalTitlesKeepTheOriginalLineLimits(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let expected = YuyuBrand.builtinToolTitle("list_sessions")
+      let wide = "github." + String(repeating: "a", count: 32)
+      let boundary = "kettu.list_sessions, \(wide)"
+      for (title, shown) in [
+        ("kettu.list_sessions", expected),
+        ("kettu.list_sessions, github.search", "\(expected), github.search"),
+        ("kettu.json, kettu.list_sessions", "kettu.json, \(expected)"),
+        (boundary, "\(expected), \(wide)"),
+        ("kettu.json", "kettu.json"),
+        ("kettu.notes_add", "kettu.notes_add"),
+        ("kettu.list_sessions, github/search", "kettu.list_sessions, github/search"),
+      ] {
+        let entry = json(title: title, kind: "other", raw: nil)
+        let call = try tool(entry)
+        let subject = AskedSubject(call)
+        #expect(call.approvalTitle == shown && subject.shownAgentTitle == shown)
+        #expect(call.approvalTitleForLayout == title)
+        #expect(approval(entry)?.title == shown && subject.agentTitle == title)
+        let whole = AskedSubject.fitsLine(title) && AskedSubject.fitsLine(shown)
+        #expect(subject.isWholeInLine == whole)
+        #expect(call.isBatchSafePermission == AskedSubject.fitsLine(title))
+        #expect(subject.allowsInOneStep(lineFits: false, cardShown: false) == (shown == title))
+        #expect(subject.allowsInOneStep(lineFits: true, cardShown: false) == whole)
+        if title == boundary {
+          #expect(AskedSubject.fitsLine(title) && !AskedSubject.fitsLine(shown))
+          #expect(!subject.isWholeInLine)
+          #expect(approval(entry)?.approveOptionId == nil)
+        }
+        #expect(try tool(json(title: title, kind: "execute", raw: nil)).approvalTitle == title)
+      }
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
   func batchShowsBothToolAndInputEvenWhenTheyOverlap(language: String) async throws {
     try await ShownLanguageTestGate.withLanguage(language) {
       let name = "mcp__kettu__terminal_run"

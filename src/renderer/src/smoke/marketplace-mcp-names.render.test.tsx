@@ -27,7 +27,17 @@ afterEach(() => {
 })
 
 it('reserves app names in the server form', () => {
-  for (const name of ['kettu', 'yuyu', 'yuyu-code', 'yuyu_code']) {
+  for (const name of [
+    'kettu',
+    'yuyu',
+    'yuyu-code',
+    'yuyu_code',
+    'kettu_notes',
+    'yuyu_x',
+    'kettu_',
+    'kettu_kettu_a',
+    'kettu_yuyu',
+  ]) {
     expect(nameProblem(name, [])).toBe('reserved')
   }
   expect(nameProblem('yuyu-2', [])).toBeNull()
@@ -39,7 +49,7 @@ for (const language of ['en', 'zh-CN'] as const) {
     const form = renderHook(() => useServerForm({ onAdded() {}, onReview() {} }))
     act(() => form.result.current.name.set('yuyu_code'))
     expect(form.result.current.name.error).toBeTruthy()
-    act(() => form.result.current.name.set('yuyu_code-2'))
+    act(() => form.result.current.name.set('yuyu-tools'))
     expect(form.result.current.name.error).toBeNull()
   })
 
@@ -58,11 +68,18 @@ for (const language of ['en', 'zh-CN'] as const) {
   )
 }
 
-it('numbers the app name when a bot imports a discovered server', async () => {
+it.each([
+  ['yuyu', 'yuyu-2'],
+  ['kettu_notes', 'notes'],
+  ['yuyu_x', 'x'],
+  ['kettu_', 'server'],
+  ['kettu_kettu_a', 'a'],
+  ['kettu_yuyu', 'yuyu-2'],
+])('suggests a free name for %s in a bot import', { timeout: 2000 }, async (name, expected) => {
   const request = vi.fn().mockResolvedValue([])
   const scope = { ...LOCAL_SCOPE, request, forBot: { id: 'bot', name: 'Bot' } }
   LOCAL_SCOPE.useMarketplaceStore.setState({
-    discovery: { servers: [row], errors: [], notice: null },
+    discovery: { servers: [{ ...row, name }], errors: [], notice: null },
   })
   const found = renderHook(() => useFoundTools('codex'), {
     wrapper: ({ children }: { children: ReactNode }) => (
@@ -71,6 +88,6 @@ it('numbers the app name when a bot imports a discovered server', async () => {
   })
   await found.result.current[0]!.add()
   expect(request).toHaveBeenCalledWith('market.importMcp', {
-    choices: [{ id: row.id, name: 'yuyu-2', agents: [] }],
+    choices: [{ id: row.id, name: expected, agents: [] }],
   })
 })

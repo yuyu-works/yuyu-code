@@ -45,7 +45,8 @@ import {
   type SessionTarget,
 } from '../connection'
 import type { HostedContext } from '../driver'
-import { KETTU_TOOLS } from '../acp/agy-tools'
+import { KETTU_TOOLS } from '@shared/yuyu/joined-tools'
+import { ownToolAction } from './own-tool'
 import { embeddedTextRef } from '../embedded-text'
 import { SERVICE_NAME } from '../service-name'
 import { guideBlock } from '../guide/guide'
@@ -161,31 +162,12 @@ interface PendingPrompt {
   reject(error: Error): void
 }
 
-/**
- * Display-only built-in MCP identity for OpenCode permission requests: matches only when
- * configured MCP servers uniquely resolve `<server>_<tool>` to the built-in server and `<tool>`
- * is in `KETTU_TOOLS`.
- */
-function builtinDisplayMcpTool(
-  action: string,
-  mcpServerNames: readonly string[] | null,
-): { server: string; tool: string } | undefined {
-  if (!mcpServerNames || mcpServerNames.length === 0) return undefined
-  const matches = mcpServerNames.filter((name) => name !== '' && action.startsWith(`${name}_`))
-  if (matches.length !== 1 || matches[0] !== SERVICE_NAME) return undefined
-  const tool = action.slice(SERVICE_NAME.length + 1)
-  if (!KETTU_TOOLS.has(tool)) return undefined
-  return { server: SERVICE_NAME, tool }
-}
-
 interface Session {
   id: string
   cwd: string
   mapper: SessionMapper
   /** The session a subagent runs under; null for one Kettu opened. */
   parentId: string | null
-  /** Configured MCP server names for this session, or null when unavailable. */
-  mcpServerNames: readonly string[] | null
   chosen: Chosen
   turn: Turn | null
   /** Prompt awaiting `streaming()`, so `cancel()` aborts dispatch before `session.turn` exists. */
@@ -206,6 +188,8 @@ interface Session {
   requests: Map<string, AbortController>
   /** Each in-flight snapshot ignores only the answers received while it was loading. */
   waitingReads: Set<Set<string>>
+  /** The thread awaiting a folder lookup, only until the request can be shown. */
+  lookups: Map<AbortController, SessionTarget>
   /** The replies of a turn Kettu collects instead of showing. */
   collected: string[] | null
   /** Activity callback for an in-flight `collect` turn. */
@@ -1215,9 +1199,6 @@ export class OpenCodeConnection implements AgentConnection {
       cwd,
       mapper: new SessionMapper(cwd),
       parentId,
-      mcpServerNames: options.mcpServers
-        ? [...new Set(options.mcpServers.map((server) => server.name))]
-        : null,
       chosen: { model: null, agent: null },
       turn: null,
       pendingPrompt: null,
@@ -1229,6 +1210,7 @@ export class OpenCodeConnection implements AgentConnection {
       listed: false,
       requests: new Map(),
       waitingReads: new Set(),
+      lookups: new Map(),
       collected: null,
       collectActivity: null,
       stepModel: null,
@@ -1270,9 +1252,6 @@ export class OpenCodeConnection implements AgentConnection {
   ): Promise<ConfigOption[]> {
     const offer = await this.offer(session.cwd)
     if (!session.hidden) {
-      if (options.mcpServers !== undefined) {
-        session.mcpServerNames = [...new Set(options.mcpServers.map((server) => server.name))]
-      }
       await this.mount(session.cwd, options.mcpServers ?? [])
       await this.instruct(session, options, fresh)
       this.deliver(session.id, {
@@ -2509,7 +2488,16 @@ export class OpenCodeConnection implements AgentConnection {
       if (this.done || this.sessions.get(session.id) !== session) return
       const needed = (id: string) => !answered.has(id) && !session.requests.has(id)
       for (const request of permissions?.data ?? []) {
-        if (needed(request.id)) this.detached(this.ask(session, request))
+        if (answered.has(request.id)) continue
+        const pending = session.requests.get(request.id)
+        if (pending) {
+          const previous = session.lookups.get(pending)
+          const current = this.targets.get(session.id)
+          if (!previous || !current || previous === current) continue
+          pending.abort()
+          session.requests.delete(request.id)
+        }
+        this.detached(this.ask(session, request))
       }
       for (const form of forms?.data ?? []) {
         if (needed(form.id)) this.detached(this.fill(session, form))
@@ -2715,7 +2703,6 @@ export class OpenCodeConnection implements AgentConnection {
     if (!parent || parent.hidden || this.sessions.has(data.sessionID)) return
     const child = this.open(data.sessionID, parent.cwd, {}, parent.id)
     child.chosen = { ...parent.chosen }
-    child.mcpServerNames = parent.mcpServerNames
     this.deliver(this.rootOf(parent.id), {
       patches: [],
       effects: [
@@ -2996,6 +2983,7 @@ export class OpenCodeConnection implements AgentConnection {
   }
 
   private async ask(session: Session, request: PermissionRequestInfo): Promise<void> {
+    if (session.requests.has(request.id)) return
     const route = `/api/session/${session.id}/permission/${request.id}/reply`
     const target = this.targets.get(session.id)
     if (!target || session.hidden) {
@@ -3004,9 +2992,6 @@ export class OpenCodeConnection implements AgentConnection {
       await this.api.request('POST', route, { decision: 'reject' }).catch(() => {})
       return
     }
-    const ctx = target.context()
-    const { callId, output } = session.mapper.asked(request, ctx)
-    const entryId = toolEntryId(ctx, callId)
     const saved = (request.save ?? []).filter((pattern) => pattern !== '')
     const options: PermissionOption[] = [
       { id: OPTION.allow, name: t('permission.allowOnce'), kind: 'allow_once' },
@@ -3027,18 +3012,43 @@ export class OpenCodeConnection implements AgentConnection {
     ]
     const abort = new AbortController()
     session.requests.set(request.id, abort)
+    let callId: string
     let answer: PermissionAnswer
-    const mcpTool =
-      request.source?.type === 'tool' && !session.mapper.isDirectCall(callId, request.action)
-        ? undefined
-        : builtinDisplayMcpTool(request.action, session.mcpServerNames)
     try {
+      let ownTool: boolean | null = false
+      if (request.action.startsWith(`${SERVICE_NAME}_`)) {
+        session.lookups.set(abort, target)
+        try {
+          ownTool = await ownToolAction(
+            this.api,
+            session.cwd,
+            request.action,
+            this.mounted.get(this.folderKey(session.cwd)),
+            abort.signal,
+            () => this.hooks.log('warn', 'OpenCode MCP list unavailable, using mounted servers'),
+          )
+        } finally {
+          session.lookups.delete(abort)
+        }
+      }
+      if (abort.signal.aborted || this.done || this.targets.get(session.id) !== target) return
+      // Replay may have supplied the call while the folder's servers were loading.
+      const ctx = target.context()
+      const asked = session.mapper.asked(request, ctx)
+      callId = asked.callId
+      const entryId = toolEntryId(ctx, callId)
+      const direct =
+        request.source?.type !== 'tool' || session.mapper.isDirectCall(callId, request.action)
+      const tool = request.action.slice(SERVICE_NAME.length + 1)
+      const mcpTool =
+        ownTool && direct && KETTU_TOOLS.has(tool) ? { server: SERVICE_NAME, tool } : undefined
       answer = await target.requestPermission(
         {
           toolCallId: callId,
           toolEntryId: entryId,
-          output,
+          output: asked.output,
           options,
+          ownTool,
           ...(mcpTool ? { mcpTool } : {}),
         },
         abort.signal,

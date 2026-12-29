@@ -342,6 +342,7 @@ public struct SessionActivity: Codable, Hashable, Sendable {
     }
     let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return nil }
+    if title != trimmed, YuyuBrand.unlistedJoinedTool(in: title) != nil { return title }
     let allowsAmbiguous = YuyuBrand.allowsAmbiguousToolTitle(kind: toolKind, rawInput: nil)
     return Self.formatTitle(trimmed, allowsAmbiguous: allowsAmbiguous, builtinName: builtinName)
   }
@@ -354,18 +355,10 @@ public struct SessionActivity: Codable, Hashable, Sendable {
     _ title: String, allowsAmbiguous: Bool, builtinName: (String) -> String?
   ) -> String {
     let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-    if allowsAmbiguous,
-      parts.contains(where: { $0.hasPrefix("kettu.") }),
-      parts.allSatisfy({ $0.wholeMatch(of: #/[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*/#) != nil })
-    {
-      return parts.map { part in
-        guard part.hasPrefix("kettu.") else { return part.replacingOccurrences(of: ".", with: ": ") }
-        let tool = String(part.dropFirst("kettu.".count))
-        return builtinName(tool) ?? YuyuBrand.builtinToolTitle(tool)
-      }.joined(separator: ", ")
-    }
+    if allowsAmbiguous, let dotted = YuyuBrand.dottedToolTitle(parts, builtinName: builtinName) { return dotted }
     var names: [String] = []
     for part in parts {
+      if let tool = YuyuBrand.joinedToolName(part), !yuyuOwnTools.contains(tool) { return title }
       guard let call = SafeTextParsers.parseMcpToolTitle(part) else {
         return allowsAmbiguous ? YuyuBrand.toolTitle(title) : title
       }
