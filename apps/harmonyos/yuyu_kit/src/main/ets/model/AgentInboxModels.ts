@@ -85,7 +85,45 @@ export interface AgentInboxDone {
   artifacts?: AgentInboxArtifact[];
 }
 
+export type AgentInboxSenderKind = 'session' | 'routine' | 'task' | 'bot';
+
+export interface AgentInboxSender {
+  kind: AgentInboxSenderKind;
+  id: string;
+}
+
+export interface AgentInboxPullRequest {
+  repo: string;
+  url: string;
+  number: number;
+  state?: string;
+}
+
+export interface AgentInboxFinished {
+  steps: number;
+  durationMs: number;
+  pullRequests?: AgentInboxPullRequest[];
+}
+
+export interface AgentInboxListResponse {
+  items: AgentInboxItem[];
+  /** Even an empty list indicates that the host supports sender operations. */
+  muted?: AgentInboxSender[];
+}
+
+export interface AgentInboxRemoveSenderResult {
+  removedIds: string[];
+  undoUntil: number;
+}
+
 export interface AgentInboxItem {
+  sender?: AgentInboxSender;
+  routineId?: string;
+  finished?: AgentInboxFinished;
+  autoArchiveSummary?: boolean;
+  notDone?: string;
+  sessionArchived?: boolean;
+  wasArchived?: boolean;
   id: string;
   sessionId: string;
   taskId?: string;
@@ -121,6 +159,7 @@ export interface ScopedAgentInboxItem {
 }
 
 export interface AgentInboxChangedEvent {
+  muted?: AgentInboxSender[];
   item?: AgentInboxItem;
   removedId?: string;
   allRead?: boolean;
@@ -135,6 +174,7 @@ export interface AgentInboxArchiveReportsResult {
 }
 
 export interface AgentInboxStoreState {
+  mutedByHost?: Map<string, AgentInboxSender[]>;
   /** Multi-host items keyed by `${hostId}/${item.id}`. */
   byKey: Record<string, ScopedAgentInboxItem>;
   /** Host ids that have completed at least one `agentInbox.list` sync. */
@@ -179,11 +219,9 @@ export interface HomeMessagePrimaryResolution {
 // Overview Stage 2 Shared Domain Contracts
 // ---------------------------------------------------------------------------
 
-export type OverviewTab = 'review' | 'panorama' | 'done';
 export type OverviewReviewFilter = 'all' | 'team' | 'permission' | 'plan' | 'delivery' | 'failure';
 export type OverviewDecisionGroup = 'blocking' | 'delivery' | 'failure';
 
-export const OVERVIEW_TABS: OverviewTab[] = ['review', 'panorama', 'done'];
 export const OVERVIEW_DECISION_GROUPS: OverviewDecisionGroup[] = ['blocking', 'delivery', 'failure'];
 
 export interface OverviewDecisionSource {
@@ -607,7 +645,7 @@ function parseFacts(raw: unknown): AgentInboxFact[] | undefined {
     if (obj === null) continue;
     const label = readString(obj.label);
     const value = readString(obj.value);
-    if (label.length === 0 || value.length === 0) continue;
+    if (label.length === 0 || typeof obj.value !== 'string') continue;
     const fact: AgentInboxFact = { label, value };
     if (obj.mono === true) fact.mono = true;
     out.push(fact);
@@ -695,6 +733,52 @@ function parseDone(raw: unknown): AgentInboxDone | undefined {
   return out;
 }
 
+function parseInboxSender(raw: Object | null | undefined): AgentInboxSender | undefined {
+  const record = asRecord(raw);
+  if (record === null) return undefined;
+  const id = readOptString(record.id);
+  const kind = readString(record.kind);
+  if (id === undefined || (kind !== 'session' && kind !== 'routine' && kind !== 'task' && kind !== 'bot')) {
+    return undefined;
+  }
+  return { kind, id };
+}
+
+function parseMutedSenders(raw: Object | null | undefined): AgentInboxSender[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const senders: AgentInboxSender[] = [];
+  for (const value of raw) {
+    const sender = parseInboxSender(value);
+    if (sender !== undefined) senders.push(sender);
+  }
+  return senders;
+}
+
+function parseInboxFinished(raw: Object | null | undefined): AgentInboxFinished | undefined {
+  const record = asRecord(raw);
+  if (record === null) return undefined;
+  const steps = readFiniteNum(record.steps);
+  const durationMs = readFiniteNum(record.durationMs);
+  if (steps === undefined || durationMs === undefined) return undefined;
+  const result: AgentInboxFinished = { steps, durationMs };
+  if (Array.isArray(record.pullRequests)) {
+    const pulls: AgentInboxPullRequest[] = [];
+    for (const value of record.pullRequests) {
+      const row = asRecord(value);
+      if (row === null) continue;
+      const repo = readOptString(row.repo);
+      const url = readOptString(row.url);
+      const number = readPosInt(row.number);
+      if (repo === undefined || number === undefined || url === undefined || !isSafeAgentInboxUrl(url)) continue;
+      const pr: AgentInboxPullRequest = { repo, url, number };
+      if (typeof row.state === 'string') pr.state = row.state;
+      pulls.push(pr);
+    }
+    result.pullRequests = pulls;
+  }
+  return result;
+}
+
 /** Parses one wire/persisted `AgentInboxItem`, returning `null` if required fields are invalid. */
 export function parseAgentInboxItem(raw: unknown): AgentInboxItem | null {
   const obj = asRecord(raw);
@@ -736,6 +820,15 @@ export function parseAgentInboxItem(raw: unknown): AgentInboxItem | null {
     status: rawStatus,
   };
 
+  const sender = parseInboxSender(obj.sender as Object);
+  if (sender !== undefined) item.sender = sender;
+  const finished = parseInboxFinished(obj.finished as Object);
+  if (finished !== undefined) item.finished = finished;
+  if (typeof obj.routineId === 'string') item.routineId = obj.routineId;
+  if (typeof obj.notDone === 'string') item.notDone = obj.notDone;
+  if (typeof obj.sessionArchived === 'boolean') item.sessionArchived = obj.sessionArchived;
+  if (typeof obj.wasArchived === 'boolean') item.wasArchived = obj.wasArchived;
+  if (typeof obj.autoArchiveSummary === 'boolean') item.autoArchiveSummary = obj.autoArchiveSummary;
   const taskId = readOptString(obj.taskId);
   if (taskId !== undefined) item.taskId = taskId;
   const projectPath = readOptString(obj.projectPath);
@@ -769,6 +862,22 @@ export function parseAgentInboxItem(raw: unknown): AgentInboxItem | null {
   return item;
 }
 
+export function parseAgentInboxListResponse(raw: Object | null | undefined): AgentInboxListResponse {
+  const result: AgentInboxListResponse = { items: parseAgentInboxListResult(raw) };
+  const muted = parseMutedSenders(asRecord(raw)?.muted as Object);
+  if (muted !== undefined) result.muted = muted;
+  return result;
+}
+
+export function parseAgentInboxRemoveSenderResult(
+  raw: Object | null | undefined,
+): AgentInboxRemoveSenderResult | undefined {
+  const row = asRecord(raw);
+  const undoUntil = readFiniteNum(row?.undoUntil);
+  if (row === null || !Array.isArray(row.removedIds) || undoUntil === undefined) return undefined;
+  return { removedIds: parseStringArray(row.removedIds) ?? [], undoUntil };
+}
+
 export function parseAgentInboxListResult(raw: unknown): AgentInboxItem[] {
   const obj = asRecord(raw);
   const listRaw: unknown = obj !== null && Array.isArray(obj.items) ? obj.items : raw;
@@ -799,7 +908,9 @@ export function parseAgentInboxChangedEvent(raw: unknown): AgentInboxChangedEven
   const obj = asRecord(raw);
   if (obj === null) return null;
   const event: AgentInboxChangedEvent = {};
-  let hasField = false;
+  const muted = parseMutedSenders(obj.muted as Object);
+  if (muted !== undefined) event.muted = muted;
+  let hasField = muted !== undefined;
   if (obj.allRead === true) {
     event.allRead = true;
     hasField = true;
@@ -836,12 +947,26 @@ export function encodeAgentInboxAnswerWire(answer: AgentInboxAnswer): Object {
 export function buildAgentInboxListParams(
   status: AgentInboxListStatus = 'all',
   limit?: number,
+  finished?: boolean,
 ): Record<string, Object> {
   const params: Record<string, Object> = { status };
+  if (finished === true) params['finished'] = true;
   if (limit !== undefined && Number.isSafeInteger(limit) && limit > 0) {
     params['limit'] = limit;
   }
   return params;
+}
+
+export function buildAgentInboxMuteParams(sender: AgentInboxSender, muted: boolean): Record<string, Object> {
+  return { sender, muted };
+}
+
+export function buildAgentInboxRemoveSenderParams(sender: AgentInboxSender): Record<string, Object> {
+  return { sender };
+}
+
+export function buildAgentInboxRestoreSenderParams(sender: AgentInboxSender): Record<string, Object> {
+  return { sender };
 }
 
 export function buildAgentInboxAnswerParams(
@@ -898,7 +1023,7 @@ export function createEmptyAgentInboxState(): AgentInboxStoreState {
   };
 }
 
-function cloneItemWithUnread(item: AgentInboxItem, unread: boolean): AgentInboxItem {
+export function cloneAgentInboxItemRead(item: AgentInboxItem, unread: boolean): AgentInboxItem {
   return {
     id: item.id,
     sessionId: item.sessionId,
@@ -926,6 +1051,13 @@ function cloneItemWithUnread(item: AgentInboxItem, unread: boolean): AgentInboxI
     done: item.done,
     autoGenerated: item.autoGenerated,
     turnId: item.turnId,
+    sender: item.sender,
+    routineId: item.routineId,
+    finished: item.finished,
+    autoArchiveSummary: item.autoArchiveSummary,
+    notDone: item.notDone,
+    sessionArchived: item.sessionArchived,
+    wasArchived: item.wasArchived,
   };
 }
 
@@ -945,96 +1077,28 @@ export function cloneAgentInboxItemAnswered(
   };
   if (outcome !== undefined && outcome.length > 0) done.outcome = outcome;
   if (item.artifacts !== undefined && item.artifacts.length > 0) done.artifacts = item.artifacts;
-  return {
-    id: item.id,
-    sessionId: item.sessionId,
-    taskId: item.taskId,
-    projectPath: item.projectPath,
-    agentId: item.agentId,
-    agentName: item.agentName,
-    harness: item.harness,
-    botId: item.botId,
-    kind: item.kind,
-    renderKind: item.renderKind,
-    title: item.title,
-    context: item.context,
-    taskTitle: item.taskTitle,
-    createdAt: item.createdAt,
-    updatedAt: at,
-    unread: false,
-    laterAt: undefined,
-    status: 'done',
-    options: item.options,
-    facts: item.facts,
-    suggestions: item.suggestions,
-    link: item.link,
-    artifacts: item.artifacts,
-    done,
-    autoGenerated: item.autoGenerated,
-    turnId: item.turnId,
-  };
+  const copy = cloneAgentInboxItemRead(item, false);
+  copy.updatedAt = at;
+  copy.laterAt = undefined;
+  copy.status = 'done';
+  copy.done = done;
+  return copy;
 }
 
 export function cloneAgentInboxItemLater(item: AgentInboxItem, laterAt: number, nowMs: number): AgentInboxItem {
-  return {
-    id: item.id,
-    sessionId: item.sessionId,
-    taskId: item.taskId,
-    projectPath: item.projectPath,
-    agentId: item.agentId,
-    agentName: item.agentName,
-    harness: item.harness,
-    botId: item.botId,
-    kind: item.kind,
-    renderKind: item.renderKind,
-    title: item.title,
-    context: item.context,
-    taskTitle: item.taskTitle,
-    createdAt: item.createdAt,
-    updatedAt: nowMs,
-    unread: false,
-    laterAt,
-    status: item.status,
-    options: item.options,
-    facts: item.facts,
-    suggestions: item.suggestions,
-    link: item.link,
-    artifacts: item.artifacts,
-    done: item.done,
-    autoGenerated: item.autoGenerated,
-    turnId: item.turnId,
-  };
+  const copy = cloneAgentInboxItemRead(item, false);
+  copy.updatedAt = nowMs;
+  copy.laterAt = laterAt;
+  return copy;
 }
 
 export function cloneAgentInboxItemReopened(item: AgentInboxItem, nowMs: number): AgentInboxItem {
-  return {
-    id: item.id,
-    sessionId: item.sessionId,
-    taskId: item.taskId,
-    projectPath: item.projectPath,
-    agentId: item.agentId,
-    agentName: item.agentName,
-    harness: item.harness,
-    botId: item.botId,
-    kind: item.kind,
-    renderKind: item.renderKind,
-    title: item.title,
-    context: item.context,
-    taskTitle: item.taskTitle,
-    createdAt: item.createdAt,
-    updatedAt: nowMs,
-    unread: item.unread,
-    laterAt: undefined,
-    status: 'open',
-    options: item.options,
-    facts: item.facts,
-    suggestions: item.suggestions,
-    link: item.link,
-    artifacts: item.artifacts,
-    done: undefined,
-    autoGenerated: item.autoGenerated,
-    turnId: item.turnId,
-  };
+  const copy = cloneAgentInboxItemRead(item, item.unread);
+  copy.updatedAt = nowMs;
+  copy.laterAt = undefined;
+  copy.status = 'open';
+  copy.done = undefined;
+  return copy;
 }
 
 function copyLoadedHosts(src: Record<string, boolean>): Record<string, boolean> {
@@ -1060,6 +1124,7 @@ export function applyAgentInboxList(
   state: AgentInboxStoreState,
   hostId: string,
   items: AgentInboxItem[],
+  muted?: AgentInboxSender[],
 ): AgentInboxStoreState {
   const byKey: Record<string, ScopedAgentInboxItem> = {};
   const existingKeys = Object.keys(state.byKey);
@@ -1077,7 +1142,10 @@ export function applyAgentInboxList(
   }
   const loadedHosts = copyLoadedHosts(state.loadedHosts);
   loadedHosts[hostId] = true;
-  return { byKey, loadedHosts };
+  const mutedByHost = new Map<string, AgentInboxSender[]>(state.mutedByHost);
+  if (muted === undefined) mutedByHost.delete(hostId);
+  else mutedByHost.set(hostId, muted);
+  return { byKey, loadedHosts, mutedByHost };
 }
 
 /** Applies one live `agentInbox.changed` event from `hostId`. */
@@ -1086,40 +1154,38 @@ export function applyAgentInboxEvent(
   hostId: string,
   event: AgentInboxChangedEvent,
 ): AgentInboxStoreState {
+  const byKey = copyByKey(state.byKey);
+  let changed = false;
+  let mutedByHost = state.mutedByHost;
+  if (event.muted !== undefined) {
+    mutedByHost = new Map<string, AgentInboxSender[]>(state.mutedByHost);
+    mutedByHost.set(hostId, event.muted);
+    changed = true;
+  }
   if (event.allRead === true) {
-    let changed = false;
-    const byKey = copyByKey(state.byKey);
-    const keys = Object.keys(byKey);
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      const entry = byKey[k];
+    for (const key of Object.keys(byKey)) {
+      const entry = byKey[key];
       if (entry.hostId !== hostId || !entry.item.unread) continue;
-      byKey[k] = { key: entry.key, hostId: entry.hostId, item: cloneItemWithUnread(entry.item, false) };
+      byKey[key] = { key, hostId, item: cloneAgentInboxItemRead(entry.item, false) };
       changed = true;
     }
-    return changed ? { byKey, loadedHosts: state.loadedHosts } : state;
   }
-
-  if (event.removedId !== undefined && event.removedId.length > 0) {
-    const targetKey = agentInboxItemKey(hostId, event.removedId);
-    if (state.byKey[targetKey] === undefined) return state;
-    const byKey: Record<string, ScopedAgentInboxItem> = {};
-    const keys = Object.keys(state.byKey);
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      if (k !== targetKey) byKey[k] = state.byKey[k];
+  if (event.removedId !== undefined) {
+    const removed = agentInboxItemKey(hostId, event.removedId);
+    if (byKey[removed] !== undefined) {
+      const remaining: Record<string, ScopedAgentInboxItem> = {};
+      for (const key of Object.keys(byKey)) {
+        if (key !== removed) remaining[key] = byKey[key];
+      }
+      return { byKey: remaining, loadedHosts: state.loadedHosts, mutedByHost };
     }
-    return { byKey, loadedHosts: state.loadedHosts };
   }
-
   if (event.item !== undefined) {
     const key = agentInboxItemKey(hostId, event.item.id);
-    const byKey = copyByKey(state.byKey);
     byKey[key] = { key, hostId, item: event.item };
-    return { byKey, loadedHosts: state.loadedHosts };
+    changed = true;
   }
-
-  return state;
+  return changed ? { byKey, loadedHosts: state.loadedHosts, mutedByHost } : state;
 }
 
 /** Removes every item and loaded marker belonging to a disconnected/removed host. */
@@ -1140,14 +1206,16 @@ export function removeAgentInboxHost(
     byKey[k] = entry;
   }
   const hasLoaded = state.loadedHosts[hostId] !== undefined;
-  if (!changed && !hasLoaded) return state;
+  if (!changed && !hasLoaded && !state.mutedByHost?.has(hostId)) return state;
   const loadedHosts: Record<string, boolean> = {};
   const loadedKeys = Object.keys(state.loadedHosts);
   for (let i = 0; i < loadedKeys.length; i++) {
     const hk = loadedKeys[i];
     if (hk !== hostId) loadedHosts[hk] = state.loadedHosts[hk];
   }
-  return { byKey, loadedHosts };
+  const mutedByHost = new Map<string, AgentInboxSender[]>(state.mutedByHost);
+  mutedByHost.delete(hostId);
+  return { byKey, loadedHosts, mutedByHost };
 }
 
 /** Optimistically marks all unread items across all hosts (or a single host) as read. */
@@ -1165,13 +1233,13 @@ export function applyAgentInboxMarkAllRead(
     if (!entry.item.unread) continue;
     if (hostId !== undefined && hostId !== null && entry.hostId !== hostId) continue;
     hostSet.add(entry.hostId);
-    byKey[k] = { key: entry.key, hostId: entry.hostId, item: cloneItemWithUnread(entry.item, false) };
+    byKey[k] = { key: entry.key, hostId: entry.hostId, item: cloneAgentInboxItemRead(entry.item, false) };
     changed = true;
   }
   const affectedHosts: string[] = [];
   hostSet.forEach((h: string): void => { affectedHosts.push(h); });
   return {
-    state: changed ? { byKey, loadedHosts: state.loadedHosts } : state,
+    state: changed ? { byKey, loadedHosts: state.loadedHosts, mutedByHost: state.mutedByHost } : state,
     affectedHosts,
   };
 }
@@ -1207,7 +1275,7 @@ export function applyAgentInboxArchiveReports(
   const affectedHosts: string[] = [];
   hostSet.forEach((h: string): void => { affectedHosts.push(h); });
   return {
-    state: count > 0 ? { byKey, loadedHosts: state.loadedHosts } : state,
+    state: count > 0 ? { byKey, loadedHosts: state.loadedHosts, mutedByHost: state.mutedByHost } : state,
     affectedHosts,
     count,
   };
@@ -1315,8 +1383,8 @@ export class AgentInboxStore {
     return this.current.byKey[agentInboxItemKey(hostId, id)];
   }
 
-  applyList(hostId: string, items: AgentInboxItem[]): AgentInboxStoreState {
-    this.current = applyAgentInboxList(this.current, hostId, items);
+  applyList(hostId: string, items: AgentInboxItem[], muted?: AgentInboxSender[]): AgentInboxStoreState {
+    this.current = applyAgentInboxList(this.current, hostId, items, muted);
     return this.current;
   }
 
@@ -1417,15 +1485,6 @@ export function selectPendingBotWorktreeDeliveries(
     return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
   return out;
-}
-
-/**
- * Resolves the smart default landing tab when opening Overview:
- * - `'review'` whenever there is at least one open review item;
- * - `'panorama'` when the review queue is clear (`<= 0`).
- */
-export function resolveDefaultOverviewTab(openReviewCount: number): 'review' | 'panorama' {
-  return Number.isFinite(openReviewCount) && openReviewCount > 0 ? 'review' : 'panorama';
 }
 
 /** Classifies an Overview review item into one of the three decision tiers. */

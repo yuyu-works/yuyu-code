@@ -387,7 +387,22 @@ export interface SessionActivity {
   toolKind: string;
 }
 
+export interface SessionAutoArchived {
+  at: number;
+  inboxItemId?: string;
+}
+
+export function parseSessionAutoArchived(raw: Object | null | undefined): SessionAutoArchived | undefined {
+  if (raw === null || typeof raw !== 'object') return undefined;
+  const marker = raw as Record<string, Object>;
+  if (typeof marker.at !== 'number' || !Number.isFinite(marker.at)) return undefined;
+  const result: SessionAutoArchived = { at: marker.at };
+  if (typeof marker.inboxItemId === 'string') result.inboxItemId = marker.inboxItemId;
+  return result;
+}
+
 export interface SessionSummary {
+  autoArchived?: SessionAutoArchived;
   id: string;
   hostId: string;
   hostName: string;

@@ -37,7 +37,6 @@ import {
   parseAgentInboxItemResult,
   parseAgentInboxListResult,
   removeAgentInboxHost,
-  resolveDefaultOverviewTab,
   homeMessageSecondary,
   resolveHomeMessagePrimary,
   resolveHomeMessageSentFeedback,
@@ -326,14 +325,7 @@ test('multi-host AgentInboxStore isolates hosts, orders deferred items at end, a
   assert.equal(store.getState().loadedHosts['host-2'], undefined);
 });
 
-test('three-tier decision grouping, pending Bot worktree delivery, smart default tab, calendar-day resolved grouping, and blocking-only badge', () => {
-  // Smart default landing tab
-  assert.equal(resolveDefaultOverviewTab(3), 'review');
-  assert.equal(resolveDefaultOverviewTab(1), 'review');
-  assert.equal(resolveDefaultOverviewTab(0), 'panorama');
-  assert.equal(resolveDefaultOverviewTab(-2), 'panorama');
-  assert.equal(resolveDefaultOverviewTab(Number.NaN), 'panorama');
-
+test('three-tier decision grouping, pending Bot worktree delivery, calendar-day resolved grouping, and blocking-only badge', () => {
   // Orange badge strictly counts blocking only
   assert.deepEqual(resolveOverviewBadge(4, 10), { kind: 'waiting', count: 4, label: '4' });
   assert.deepEqual(resolveOverviewBadge(105, 0), { kind: 'waiting', count: 105, label: '99+' });
