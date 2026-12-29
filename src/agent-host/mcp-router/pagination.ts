@@ -1,14 +1,14 @@
 // Bounded, deduplicated pagination for MCP tool and server lists. A broken or hostile server can
 // repeat cursors, emit empty pages with a `nextCursor`, or emit endless unique cursors; this stops
-// as soon as pagination fails to make progress or hits a cap, keeps everything already read, and
+// when pagination stalls or hits a cap, keeps everything already read, and
 // logs only the server name (never URLs, arguments, secrets, or raw cursor tokens).
 
 import type { LogFn } from '../storage'
 
-/** Maximum pages read from one paginated MCP list before stopping with what was collected. */
-export const MAX_MCP_LIST_PAGES = 100
 /** Maximum unique items kept from one paginated MCP list. */
 export const MAX_MCP_LIST_ITEMS = 2_000
+/** Some servers return only one tool per page. */
+export const MAX_MCP_LIST_PAGES = MAX_MCP_LIST_ITEMS
 
 export interface PaginatedPage<T> {
   items: readonly T[]
@@ -32,6 +32,8 @@ export interface PaginateOptions<T> {
   onTruncated?(): void
   maxPages?: number
   maxItems?: number
+  /** Consecutive pages with no new items or upstream keys before giving up. */
+  maxStalledPages?: number
   /** Unique key per item (typically its name), or `null` when the item has no usable key. */
   keyOf(item: T): string | null
   fetchPage(cursor: string | undefined): Promise<PaginatedPage<T>>
@@ -45,6 +47,7 @@ function safeName(name: string): string {
 export async function collectPaginatedItems<T>(options: PaginateOptions<T>): Promise<T[]> {
   const maxPages = Math.max(1, options.maxPages ?? MAX_MCP_LIST_PAGES)
   const maxItems = Math.max(1, options.maxItems ?? MAX_MCP_LIST_ITEMS)
+  const maxStalledPages = Math.max(1, options.maxStalledPages ?? 3)
   const itemLabel = options.itemLabel ?? 'tools'
   const target =
     options.source !== undefined
@@ -56,6 +59,7 @@ export async function collectPaginatedItems<T>(options: PaginateOptions<T>): Pro
   const seenCursors = new Set<string>()
   let cursor: string | undefined
   let pages = 0
+  let stalledPages = 0
 
   const warn = (reason: string): void => {
     options.onTruncated?.()
@@ -106,7 +110,8 @@ export async function collectPaginatedItems<T>(options: PaginateOptions<T>): Pro
       warn('pagination repeated a cursor')
       break
     }
-    if (!hadProgress) {
+    stalledPages = hadProgress ? 0 : stalledPages + 1
+    if (stalledPages >= maxStalledPages) {
       warn(`page returned no new ${itemLabel}`)
       break
     }

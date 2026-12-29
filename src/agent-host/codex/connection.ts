@@ -5795,6 +5795,8 @@ export class CodexConnection implements AgentConnection {
     return collectPaginatedItems<McpServerStatus>({
       source: 'Codex',
       itemLabel: 'MCP servers',
+      maxPages: 100,
+      maxStalledPages: 1,
       log: (level, message) => this.hooks.log(level, message),
       keyOf: (server) => server.name,
       fetchPage: async (cursor) => {
