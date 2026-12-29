@@ -223,6 +223,18 @@ async function startHost(
     },
   ]
   const turns: ((stopReason?: StopReason) => void)[] = []
+  const turnWaiters: (() => void)[] = []
+  const summaryListeners = new Set<(summary: SessionSummary) => void>()
+  const inFlight = new Set<Promise<void>>()
+  const track = <T>(promise: Promise<T>): Promise<T> => {
+    const done = promise.then(
+      () => undefined,
+      () => undefined,
+    )
+    inFlight.add(done)
+    void done.finally(() => inFlight.delete(done))
+    return promise
+  }
   let acp = 0
   const connection: Partial<AgentConnection> = {
     isClosed: false,
@@ -236,6 +248,7 @@ async function startHost(
     prompt: () =>
       new Promise<PromptResult>((resolve) => {
         turns.push((stopReason = 'end_turn') => resolve({ stopReason, tokens: null, models: [] }))
+        for (const notify of turnWaiters.splice(0)) notify()
       }),
     cancel: async () => turns.shift()?.('cancelled'),
     register: () => {},
@@ -261,12 +274,15 @@ async function startHost(
   })
   const events = {
     summary: (summary: SessionSummary) => {
-      void bots.onLocalSessionUpdate({
-        sessionId: summary.id,
-        ...stateOf(summary),
-        branch: summary.branch,
-        origin: summary.origin,
-      })
+      for (const listener of [...summaryListeners]) listener(summary)
+      void track(
+        bots.onLocalSessionUpdate({
+          sessionId: summary.id,
+          ...stateOf(summary),
+          branch: summary.branch,
+          origin: summary.origin,
+        }),
+      )
     },
   }
   const sessions: SessionManager = new SessionManager({
@@ -321,15 +337,17 @@ async function startHost(
     git: null as GitServiceApi | null,
   }
   const reports: string[] = []
+  const reportWaiters: (() => void)[] = []
   const bridge = {
     createMainSession: async () => ({ sessionId: 'main-1' }),
     createWorkSession: (params) => sessions.createBotWorkSession(params),
     sendMessage: async (id, content) => {
       reports.push(`${id} ${JSON.stringify(content)}`)
+      for (const notify of reportWaiters.splice(0)) notify()
     },
     addNotice: () => {},
     readLatestReply: async () => 'Done.',
-    archiveSession: (id) => sessions.archive(id, true),
+    archiveSession: (id) => track(sessions.archive(id, true)),
     stopSession: (id) => sessions.cancel(id),
     deleteSession: async () => {},
     countBotWorkSessions: () => 0,
@@ -352,7 +370,7 @@ async function startHost(
     updateHandoffEntry: () => {},
     worktreeState: (id) => sessions.worktreeState(id),
     isBotWorktreeMerged: (...args) => sessions.isBotWorktreeMerged(...args),
-    removeBotWorktree: (...args) => sessions.removeBotWorktree(...args),
+    removeBotWorktree: (...args) => track(sessions.removeBotWorktree(...args)),
   } as BotSessionBridge
   const bots: BotManager = new BotManager({
     userDataPath: dir,
@@ -380,6 +398,52 @@ async function startHost(
     remote: async (call: BotRemoteCall) => far.answer(call),
     now,
   } as unknown as BotManagerDeps)
+  const internal = bots as unknown as {
+    deliveryActions: {
+      sweepDeliveries(): Promise<void>
+      cleanUpDelivery(request: BotRequest, options?: { recheckSiblings?: boolean }): Promise<void>
+      cleanUpUndelivered(
+        request: BotRequest,
+        reason?: string,
+        left?: { turnEndedAt?: number },
+      ): Promise<boolean>
+      maybeAutoArchiveFinishedWork(request: BotRequest, late?: boolean): Promise<boolean>
+      archiveFinishedWork(): Promise<void>
+      heldCleanups: { arm(): void; stop(): void }
+    }
+    flushMainReports(botId: string): Promise<void>
+    deliveryCleaning: Set<string>
+    finishingRequests: Map<string, symbol>
+    autoArchivingWork: Set<string>
+    flushingReports: Map<string, number>
+    reportingRequests: Map<string, number>
+    deliveryRechecks: Map<string, boolean>
+  }
+  // The tests move `clock` by hand and drive sweeps through `round()`; keep the 5 s real-time
+  // held-cleanup timer from firing behind that clock on a busy machine.
+  const heldCleanupTimer = vi
+    .spyOn(internal.deliveryActions.heldCleanups, 'arm')
+    .mockImplementation(() => {})
+  const wrapTracked = <T extends object, K extends keyof T>(
+    target: T,
+    key: K,
+  ): { mockRestore(): void } => {
+    const original = target[key] as unknown as (...args: unknown[]) => Promise<unknown>
+    return vi.spyOn(target, key as never).mockImplementation(function (
+      this: unknown,
+      ...args: unknown[]
+    ) {
+      return track(original.apply(this, args))
+    } as never)
+  }
+  const trackedSpies = [
+    wrapTracked(internal.deliveryActions, 'cleanUpDelivery'),
+    wrapTracked(internal.deliveryActions, 'cleanUpUndelivered'),
+    wrapTracked(internal.deliveryActions, 'maybeAutoArchiveFinishedWork'),
+    wrapTracked(internal.deliveryActions, 'archiveFinishedWork'),
+    wrapTracked(internal, 'flushMainReports'),
+  ]
+
   await sessions.load()
   await bots.load()
   const sends = new BotWorkUserSends(sessions, bots, now)
@@ -388,7 +452,10 @@ async function startHost(
   const stop = async (): Promise<number> => {
     if (stopped) return clock
     stopped = true
+    heldCleanupTimer.mockRestore()
+    for (const spy of trackedSpies) spy.mockRestore()
     await bots.dispose()
+    await Promise.allSettled([...inFlight])
     sessions.shutdown()
     await sessions.flush()
     await projects.flush()
@@ -397,24 +464,55 @@ async function startHost(
   }
   cleanups.push(async () => void (await stop()))
 
-  const internal = bots as unknown as {
-    deliveryActions: { sweepDeliveries(): Promise<void> }
-    deliveryCleaning: Set<string>
-    finishingRequests: Set<string>
-    autoArchivingWork: Set<string>
+  const hasPendingWork = () =>
+    inFlight.size > 0 ||
+    internal.deliveryCleaning.size +
+      internal.finishingRequests.size +
+      internal.autoArchivingWork.size +
+      internal.flushingReports.size +
+      internal.reportingRequests.size +
+      internal.deliveryRechecks.size >
+      0
+  const quiet = async (): Promise<void> => {
+    while (inFlight.size > 0) await Promise.allSettled([...inFlight])
+    if (hasPendingWork()) {
+      await vi.waitFor(() => expect(hasPendingWork()).toBe(false), PATIENT)
+    }
+    while (inFlight.size > 0) await Promise.allSettled([...inFlight])
   }
-  const quiet = () =>
-    vi.waitFor(() => {
-      const { deliveryCleaning, finishingRequests, autoArchivingWork } = internal
-      expect(deliveryCleaning.size + finishingRequests.size + autoArchivingWork.size).toBe(0)
-    }, PATIENT)
-  const running = () => vi.waitFor(() => expect(turns.length).toBeGreaterThan(0), PATIENT)
+  const running = (): Promise<void> => {
+    if (turns.length > 0) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      turnWaiters.push(resolve)
+    })
+  }
+  const waitForSummary = (
+    sessionId: string,
+    match: (summary: SessionSummary) => boolean,
+  ): Promise<void> => {
+    if (sessions.has(sessionId) && match(sessions.summary(sessionId))) return Promise.resolve()
+    return new Promise<void>((resolve) => {
+      const listener = (summary: SessionSummary) => {
+        if (summary.id !== sessionId || !match(summary)) return
+        summaryListeners.delete(listener)
+        resolve()
+      }
+      summaryListeners.add(listener)
+    })
+  }
   /** Waits for the report of work that ends, and for what the host does after it. */
   const reported = async (ends: () => unknown): Promise<void> => {
     const before = reports.length
+    const waitReport = new Promise<void>((resolve) => {
+      const check = () => {
+        if (reports.length > before) resolve()
+        else reportWaiters.push(check)
+      }
+      reportWaiters.push(check)
+    })
     clock += MINUTE
     await ends()
-    await vi.waitFor(() => expect(reports.length).toBeGreaterThan(before), PATIENT)
+    if (reports.length <= before) await waitReport
     await quiet()
   }
   return {
@@ -425,7 +523,9 @@ async function startHost(
     seen,
     far,
     stop,
+    quiet,
     running,
+    waitForSummary,
     /** The round the host makes every 15 minutes, `later` than now. */
     async round(later = 15 * MINUTE): Promise<void> {
       clock += later
@@ -444,7 +544,7 @@ async function startHost(
       await sessions.queue(work.sessionId, [{ type: 'text', text: 'done' }], 'port')
       await running()
       turns.shift()!()
-      await vi.waitFor(() => expect(sessions.isSessionWorking(work.sessionId)).toBe(false), PATIENT)
+      await waitForSummary(work.sessionId, () => !sessions.isSessionWorking(work.sessionId))
     },
     /** The user writes in the session itself. */
     async say(work: Work): Promise<void> {
@@ -593,7 +693,7 @@ async function workSentHere(h: Host, project: Project) {
   })
   await h.running()
   h.endTurn()
-  await vi.waitFor(() => expect(h.sessions.sessionHoldReason(sessionId)).toBeNull(), PATIENT)
+  await h.waitForSummary(sessionId, () => h.sessions.sessionHoldReason(sessionId) === null)
   const folder = h.sessions.summary(sessionId).worktree!.path
   const work: Work = { botId: bot.botId, id: '', sessionId, folder, branch: branch! }
   const fetched: string[] = []
@@ -1281,7 +1381,9 @@ describe('finished work whose worktree is gone', () => {
     const before = await startHost(project)
     const work = await cleanedWork(before, project)
     const h = await startHost(project, { clock: await before.stop(), firstLookMs: 1 })
-    await vi.waitFor(() => expect(h.left(work)).toEqual(GONE), PATIENT)
+    await h.waitForSummary(work.sessionId, (summary) => summary.archivedAt !== null)
+    await h.quiet()
+    expect(h.left(work)).toEqual(GONE)
   })
 
   it('is archived when the user removed the worktree of a change long merged', async () => {
