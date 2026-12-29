@@ -2250,7 +2250,6 @@ export class AccountSession {
 
   discardRelayToken(): void {
     this.resetRelayRenewal();
-    this.relayServerWait = 0;
     this.relayWaiters.clear();
     this.exchanging = null;
     this.forgetRelay(true);
@@ -2345,11 +2344,10 @@ export class AccountSession {
     this.relayBackoff = 60000;
   }
 
-  private paceRelayRenewal(success: boolean, serverDelay: number): void {
+  private paceRelayRenewal(success: boolean): void {
     if (this.relayReceipt?.server === undefined || !this.hasRelayToken) return;
     const now = this.receipt().uptime;
-    this.relayServerWait = serverDelay ? now + serverDelay : 0;
-    this.relayNextAttempt = now + (success || serverDelay ? 60000 : this.relayBackoff);
+    this.relayNextAttempt = now + (success || now < this.relayServerWait ? 60000 : this.relayBackoff);
     this.relayBackoff = success ? 60000 : Math.min(600000, this.relayBackoff * 2);
   }
 
@@ -2455,12 +2453,16 @@ export class AccountSession {
       }
       // Refreshing access can rotate the binding while the secure-store read is still pending.
       const binding = this.unreadRelayBinding ?? this.relayBinding();
-      let serverDelay = 0;
+      const service = this.service;
       const exchanging = this.authorized(async (token: string): Promise<AccountRelayToken> => {
         try {
-          return await this.service.relayToken(token);
+          return await service.relayToken(token);
         } catch (error) {
-          if (error instanceof AccountError) serverDelay = error.retryAfterMs ?? 0;
+          // A refusal can retire this exchange, but its Retry-After still applies to this sign-in.
+          if (generation === this.generation && service === this.service &&
+            error instanceof AccountError && error.retryAfterMs !== undefined) {
+            this.relayServerWait = Math.max(this.relayServerWait, this.receipt().uptime + error.retryAfterMs);
+          }
           throw error;
         }
       }, true);
@@ -2509,7 +2511,7 @@ export class AccountSession {
           if (result.serverTime !== undefined) this.prepareRelayScope();
           this.keepRelay();
         }
-        this.paceRelayRenewal(result !== null && result === this.relay, serverDelay);
+        this.paceRelayRenewal(result !== null && result === this.relay);
         if (previous?.token !== this.relay?.token) this.onRelayTokenChanged?.();
         return generation === this.generation ? this.usableRelayToken : null;
       } finally {

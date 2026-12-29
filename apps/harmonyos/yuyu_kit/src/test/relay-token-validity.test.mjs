@@ -51,10 +51,13 @@ async function signedIn(first) {
     randomToken: bytes => randomBytes(bytes).toString('base64url'),
     challenge: async verifier => createHash('sha256').update(verifier).digest('base64url'),
   }, () => {}, () => f.now);
-  await f.session.signIn(
-    { kind: 'harmonyos', name: 'Phone', os: 'HarmonyOS', arch: 'arm64', version: '1' }, async () => {});
-  const state = JSON.parse(vault.value).pending.state;
-  await f.session.completeSignIn(`${ACCOUNT_REDIRECT_URI}?state=${state}&code=code`);
+  f.login = async () => {
+    await f.session.signIn(
+      { kind: 'harmonyos', name: 'Phone', os: 'HarmonyOS', arch: 'arm64', version: '1' }, async () => {});
+    const state = JSON.parse(vault.value).pending.state;
+    await f.session.completeSignIn(`${ACCOUNT_REDIRECT_URI}?state=${state}&code=code`);
+  };
+  await f.login();
   assert.equal((await f.session.relayToken())?.token, first.token);
   return f;
 }
@@ -220,6 +223,90 @@ test('a refused main grant cannot bypass Retry-After while a regional grant can 
   elapsed++;
   assert.equal(await f.session.mainRelayCredential(first.token, true), batch(elapsed).token);
   assert.equal(f.exchanges, 3);
+});
+
+const limited = () => ({ status: 429, headers: { 'retry-after': '900' }, body: '{}' });
+
+for (const refused of ['main', 'far']) {
+  test(`a late 429 still paces renewal after the ${refused} grant is refused`, async () => {
+    const first = batch(start);
+    const f = await signedIn(first);
+    f.now += 50 * 60_000;
+    const pending = Promise.withResolvers();
+    f.renew = () => pending.promise;
+    const renewal = f.session.renewRelayToken(false);
+    await turn();
+    assert.equal(f.exchanges, 2);
+    if (refused === 'main') f.session.refuseRelayCredential(first.token);
+    else assert.ok(f.session.dropNodeToken('far', f.session.nodeCredential('far')));
+    pending.resolve(limited());
+    await renewal;
+    f.renew = () => reply(batch(f.now));
+    f.session.resetRelayRenewal();
+    await f.session.renewRelayToken(false);
+    assert.equal(f.exchanges, 2);
+    assert.equal(f.session.nodeToken('near'), first.nodeTokens.near.token);
+    f.now += 899_999;
+    await f.session.renewRelayToken();
+    assert.equal(f.exchanges, 2);
+    f.now++;
+    await f.session.renewRelayToken(false);
+    assert.equal(f.exchanges, 3);
+  });
+}
+
+test('a replacement already in flight can succeed without erasing a late server hold', async () => {
+  const first = batch(start);
+  const f = await signedIn(first);
+  f.now += 50 * 60_000;
+  const old = Promise.withResolvers();
+  const next = Promise.withResolvers();
+  f.renew = () => old.promise;
+  const cancelled = f.session.renewRelayToken(false);
+  await turn();
+  f.session.refuseRelayCredential(first.token);
+  f.renew = () => next.promise;
+  const replacement = f.session.renewRelayToken();
+  await turn();
+  assert.equal(f.exchanges, 3);
+  old.resolve(limited());
+  await cancelled;
+  next.resolve(reply(batch(f.now)));
+  await replacement;
+  assert.equal(f.session.usableRelayToken?.token, batch(f.now).token);
+  await f.session.renewRelayToken();
+  assert.equal(f.exchanges, 3);
+});
+
+test('an empty cache can exchange on demand without lifting the server hold on subsequent renewals', async () => {
+  const f = await signedIn(batch(start));
+  f.now += 50 * 60_000;
+  f.renew = limited;
+  await f.session.renewRelayToken(false);
+  assert.equal(f.exchanges, 2);
+  f.session.discardRelayToken();
+  f.renew = () => reply(batch(f.now));
+  assert.equal((await f.session.relayToken())?.token, batch(f.now).token);
+  await f.session.renewRelayToken();
+  assert.equal(f.exchanges, 3);
+});
+
+test('a late 429 from an earlier sign-in does not pace the next one', async () => {
+  const f = await signedIn(batch(start));
+  f.now += 50 * 60_000;
+  const pending = Promise.withResolvers();
+  f.renew = () => pending.promise;
+  const renewal = f.session.renewRelayToken(false);
+  await turn();
+  assert.equal(f.exchanges, 2);
+  await f.session.signOut();
+  await f.login();
+  f.renew = () => reply(batch(f.now));
+  assert.equal((await f.session.relayToken())?.token, batch(f.now).token);
+  pending.resolve(limited());
+  await renewal;
+  await f.session.renewRelayToken();
+  assert.equal(f.exchanges, 4);
 });
 
 test('a refused main grant skips local backoff if the server did not ask the client to wait', async () => {
