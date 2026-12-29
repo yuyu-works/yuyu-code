@@ -677,3 +677,27 @@ test('overview can cancel a background session only on the original unlocked com
   assert.equal((await store.sessionActionResult('h1/background', 'cancel')).ok, false);
   assert.deepEqual(sent, [['sessions.cancel', 'background']]);
 });
+
+test('Bot side questions with history still offer an agent and reveal each new question once', () => {
+  const Sheet = buildClassFromMethods('components/SideChatSheet.ets',
+    ['needsAgentPick', 'isOtherRoute', 'entries', 'chat', 'revealLatestQuestion']);
+  const offsets = [];
+  const sideChat = { route: 'none', entries: [{ id: 'previous' }] };
+  const sheet = Object.assign(new Sheet(), {
+    sessionId: 'h/s', store: { activeThread: { sessionId: 'h/s', sideChat } },
+    botSideChat: true, pendingQuestion: true, scroller: { scrollTo: pos => offsets.push(pos.yOffset) },
+  });
+  assert.equal(sheet.needsAgentPick(), true);
+  sheet.choseAgent = true;
+  assert.equal(sheet.needsAgentPick(), false);
+  sheet.revealLatestQuestion(800);
+  sideChat.entries.push({ id: 'next', status: 'answering' });
+  sheet.revealLatestQuestion(900);
+  sideChat.entries[1].status = 'answered';
+  sheet.revealLatestQuestion(920);
+  assert.deepEqual(offsets, [800, 900]);
+  sheet.botSideChat = false;
+  sheet.pendingQuestion = false;
+  sheet.choseAgent = false;
+  assert.equal(sheet.needsAgentPick(), false);
+});

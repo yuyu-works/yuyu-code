@@ -764,6 +764,8 @@ export struct ComposerMenuLayer {
   @Prop historyRows: SentText[] = [];
   @Prop hasOlder: boolean = false;
   @Prop loadingOlder: boolean = false;
+  @Prop showSideChat: boolean = false;
+  onOpenSideChat: () => void = () => {};
   onHistory?: () => void;
   onOlder: () => void = () => {};
   onRecall: (item: SentText) => void = () => {};
@@ -977,6 +979,15 @@ export struct ComposerMenuLayer {
               this.AttachmentRow('photos', sessionStrings(this.strings.language).photos, 'artifacts');
               this.AttachmentRow('camera', sessionStrings(this.strings.language).camera, 'camera');
               this.AttachmentRow('files', sessionStrings(this.strings.language).files, 'folder');
+              if (this.showSideChat) {
+                Row({ space: 11 }) {
+                  YuyuIcon({ icon: 'side-chat', iconSize: 18, tint: this.palette.iconInk });
+                  Text(sessionStrings(this.strings.language).sideChat)
+                    .fontSize(scaledFont(16, this.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+                }
+                .width('100%').constraintSize({ minHeight: 44 }).padding({ left: 12, right: 12 })
+                .onClick((): void => this.onOpenSideChat());
+              }
               if (this.onHistory !== undefined) {
                 Row({ space: 11 }) {
                   YuyuIcon({ icon: 'clock', iconSize: 18, tint: this.palette.iconInk });

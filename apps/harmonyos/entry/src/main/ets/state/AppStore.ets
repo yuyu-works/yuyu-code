@@ -12057,6 +12057,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   draftText(id: string): string { return this.loadDraft(id).text; }
 
+  /** An identical retyped message is a new draft, even if the receipt arrives on another page. */
+  draftGuard(id: string): () => boolean {
+    const submitted = this.loadDraft(id);
+    return (): boolean => this.loadDraft(id) === submitted;
+  }
+
   /** The attachments of a draft that belongs to no session yet, for the page that shows them. */
   openDraftBox(id: string, hostId: string, changed: (recoveredText?: string) => void): AttachmentDraft {
     this.tileWatchers.set(id, changed);

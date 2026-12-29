@@ -66,6 +66,7 @@ import type {
 } from '@yuyu/kit';
 import type { ActiveDraft } from '../state/AppStore';
 import { refKey, withRefs } from '../state/ComposerDrafts';
+import { sideQuestion } from '../state/ComposerInput';
 import { attachmentsReady } from '../state/AttachmentDraft';
 import type { DraftTile } from '../state/AttachmentDraft';
 import { visibleHeldCards } from '../state/DraftTypes';
@@ -210,6 +211,8 @@ export struct ComposerBar {
   @Prop board: SessionBoardWork | undefined = undefined;
   openBoard: () => void = (): void => {};
   @Prop commands: SessionCommand[] = [];
+  @Prop sideCommand: boolean = false;
+  onSideQuestion: (text: string) => void = () => {};
   @Prop @Watch('draftChanged') recalledText: string = '';
   onLeaveHistory: () => void = () => {};
   @Prop host: HostSummary | undefined = undefined;
@@ -423,7 +426,18 @@ export struct ComposerBar {
     return id.length > 0 ? this.agentNameFor(id) : '';
   }
 
+  private isSideDraft(): boolean {
+    return this.sideCommand && sideQuestion(this.draftText()) !== undefined;
+  }
+
   private controls(): ComposerControls {
+    if (this.isSideDraft()) {
+      // A side question leaves pending approvals, staged switches and attachments alone.
+      const status = this.status();
+      const active = (status === 'running' && !this.thread.waitingBackground) || status === 'awaiting_permission';
+      return { action: 'send', enabled: this.online && this.canSend && !this.isPrimaryBusy(),
+        separateStop: active, stopEnabled: active && this.online };
+    }
     return composerControls(
       this.status(),
       waitingPermission(this.thread.entries),
@@ -727,7 +741,8 @@ export struct ComposerBar {
   }
 
   private canSubmitSwitch(): boolean {
-    return this.switchWaits() && this.hasContent() && this.canSend && attachmentsReady(this.items) && !this.draft.handingOver;
+    return this.switchWaits() && !this.isSideDraft() && this.hasContent() && this.canSend &&
+      attachmentsReady(this.items) && !this.draft.handingOver;
   }
 
   private actionLabel(): string {
@@ -772,14 +787,21 @@ export struct ComposerBar {
     // Bind the button to the request it was drawn for, even if a new one arrives before the tap.
     const sessionId = this.session.id;
     const control = this.controls();
+    const side = this.isSideDraft();
     const requestId = control.action === 'deny' ? waitingPermissionRequest(this.thread.entries)?.requestId : undefined;
     return (): void => {
-      if (this.currentSession() === sessionId) void this.submit(control, requestId);
+      if (this.currentSession() === sessionId && side === this.isSideDraft()) void this.submit(control, requestId);
     };
   }
 
+  private submitSideQuestion(): boolean {
+    if (!this.isSideDraft()) return false;
+    if (this.currentSession() === this.session.id && this.controls().enabled) this.onSideQuestion(this.draftText());
+    return true;
+  }
+
   private async submit(shown?: ComposerControls, requestId?: string): Promise<void> {
-    if (this.isPrimaryBusy()) return;
+    if (this.isPrimaryBusy() || this.submitSideQuestion()) return;
     if (this.switchWaits()) {
       if (!this.canSubmitSwitch()) return;
       await this.sendTrackedDraft('switch');
@@ -834,6 +856,7 @@ export struct ComposerBar {
   }
 
   private async sendDraft(action: 'send' | 'now'): Promise<void> {
+    if (this.submitSideQuestion()) return;
     if (!this.canSend || this.isPrimaryBusy() || !this.hasContent() || !attachmentsReady(this.items)) return;
     await this.sendTrackedDraft(action);
   }
@@ -1046,14 +1069,20 @@ export struct ComposerBar {
   @Builder
   private SendActions() {
     Menu() {
-      MenuItem({ content: this.supportsSteering
-        ? sessionStrings(this.strings.language).queueSteerAction
-        : sessionStrings(this.strings.language).sendNow })
-        .enabled(this.canSend && !this.isPrimaryBusy() && this.hasContent() && attachmentsReady(this.items))
-        .onClick((): void => { void this.sendDraft('now'); });
-      MenuItem({ content: this.strings.composerQueue })
-        .enabled(this.canSend && !this.isPrimaryBusy() && this.hasContent() && attachmentsReady(this.items))
-        .onClick((): void => { void this.sendDraft('send'); });
+      if (this.isSideDraft()) {
+        MenuItem({ content: this.strings.composerSend })
+          .enabled(this.controls().enabled)
+          .onClick(this.primaryClick());
+      } else {
+        MenuItem({ content: this.supportsSteering
+          ? sessionStrings(this.strings.language).queueSteerAction
+          : sessionStrings(this.strings.language).sendNow })
+          .enabled(this.canSend && !this.isPrimaryBusy() && this.hasContent() && attachmentsReady(this.items))
+          .onClick((): void => { void this.sendDraft('now'); });
+        MenuItem({ content: this.strings.composerQueue })
+          .enabled(this.canSend && !this.isPrimaryBusy() && this.hasContent() && attachmentsReady(this.items))
+          .onClick((): void => { void this.sendDraft('send'); });
+      }
     }
   }
 

@@ -472,6 +472,49 @@ function searchChat(props) {
   return { page, detail, opened, bot };
 }
 
+test('Bot chat menus open side questions only on the matching personal thread (#2251)', (t) => {
+  const { page, detail, bot } = searchChat({ chatId: 'main', fromParitySearch: true });
+  t.after(() => page.aboutToDisappear());
+  bot.chats[1].title = 'Planning';
+  const { store } = page;
+  const sideChat = { route: 'native', entries: [] };
+  const row = () => {
+    page.switcherOpen = true;
+    return controls(page).find(c => c.label.includes('Side chat'));
+  };
+  for (const chat of bot.chats.slice(0, 2)) {
+    page.switchToChat(chat.id);
+    const sessionId = 'h1/' + chat.sessionId;
+    store.activeSessionId = sessionId;
+    store.activeThread = { sessionId, entries: [], origin: 'bot_main', sideChat };
+    assert.equal(detail().botSideChat, true, chat.kind);
+    row().press();
+    assert.equal(page.switcherOpen, false);
+    assert.equal(detail().sessionId, sessionId);
+    assert.match(detail().externalActionSignal, /:sideChat$/);
+  }
+  const stale = row();
+  const previous = detail().externalActionSignal;
+  store.activeSessionId = 'h1/sess-main';
+  stale.press();
+  assert.equal(detail().externalActionSignal, previous);
+  assert.equal(detail().botSideChat, false);
+  assert.equal(row(), undefined);
+  store.activeSessionId = 'h1/sess-side';
+  for (const change of [{ sessionId: 'h1/sess-main' }, { sideChat: undefined }, { origin: 'bot_work' }]) {
+    store.activeThread = { sessionId: store.activeSessionId, entries: [], sideChat, ...change };
+    assert.equal(detail().botSideChat, false);
+    assert.equal(row(), undefined);
+  }
+  store.activeThread = { sessionId: store.activeSessionId, entries: [], sideChat };
+  bot.chats[1].kind = 'channel';
+  bot.chats[1].channel = { direct: true, channelKey: 'direct' };
+  assert.equal(detail().botSideChat, false);
+  assert.equal(row(), undefined);
+  page.switchToChat('blank');
+  assert.equal(row(), undefined);
+});
+
 test('searchEntryId stays with the exact Bot chat and never opens its default chat for a missing target', () => {
   const { page, detail } = searchChat({ searchEntryId: 'entry' });
   assert.equal(detail().sessionId, 'h1/sess-side');
