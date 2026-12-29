@@ -132,7 +132,6 @@ import type {
 } from '@yuyu/kit';
 import { common } from '@kit.AbilityKit';
 import type { RequestPlanEdit } from '../state/RequestStore';
-import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
 import { HostCallError, ownAnswers } from '../state/HostSessions';
 import { resolveProtectedPalette } from '../theme/Palette';
 import type { AnswerOutcome, AppStore } from '../state/AppStore';
@@ -252,7 +251,7 @@ export struct RequestDock {
   /** How these requests came to stand here; read once, when the dock comes up. */
   arrival: DockEntry = 'asked';
   private lastRequestId: string = '';
-  private linkRevision: number = 0;
+  linkVisible: () => boolean = (): boolean => false;
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
@@ -398,8 +397,6 @@ export struct RequestDock {
     const permission = shown?.kind === 'mcp_ask' ? shown.entry?.permission : undefined;
     const option = permission?.options.find(o => o.optionId === actionId);
     const url = option && permissionAllows(option.kind) ? permission?.elicitation?.url : undefined;
-    const requestId = permission?.requestId;
-    const revision = this.linkRevision;
     this.dockError = '';
     let outcome: AnswerOutcome | undefined = undefined;
     const result = await this.pendingActions.run(
@@ -411,16 +408,6 @@ export struct RequestDock {
     if (this.closed || key !== this.shownKey()) return;
     if (result.status === 'completed') {
       if (outcome === undefined || !this.acceptAnswerOutcome(outcome)) return;
-      if (url && evaluateAnswerOutcome(outcome, this.lang).kind === 'accepted') {
-        const live = this.current()?.entry?.permission;
-        if (!this.hostForeground || !this.online || this.answersWait || revision !== this.linkRevision ||
-          live?.requestId !== requestId || live?.elicitation?.url !== url) return;
-        try {
-          this.check?.(live.requestId);
-          const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-          openGuardedExternalLink(ctx, url, this.lang, { appLinkingOnly: false });
-        } catch { return; }
-      }
     } else {
       const err = result.error;
       if (err === undefined || err instanceof AnswerNotShown) return;
@@ -445,7 +432,6 @@ export struct RequestDock {
   }
 
   onForegroundChanged(): void {
-    this.linkRevision++;
     this.pause.setActive(this.hostForeground);
   }
 
@@ -467,7 +453,6 @@ export struct RequestDock {
       this.comparison = undefined;
     }
     if (this.requests.length === 0) {
-      this.linkRevision++;
       this.activeIndex = 0;
       this.lastRequestId = '';
       this.extAnswerStates = {};
@@ -503,7 +488,6 @@ export struct RequestDock {
     const req = this.current();
     const answerId = requestAnswerId(req);
     if (req === undefined || answerId === this.lastRequestId) return;
-    this.linkRevision++;
     this.lastRequestId = answerId;
     if (chosen) {
       this.secondTap.choose(answerId);
@@ -795,6 +779,8 @@ export struct RequestDock {
   private stepPage(delta: number): void {
     // While requests come up by themselves, a tap on the arrows was meant for the message too.
     if (this.requests.length <= 1 || this.pause.comesUp) return;
+    const permission = this.current()?.entry?.permission;
+    if (permission?.elicitation?.url) this.store.cancelLinkOpening(this.sessionId, permission.requestId);
     const len = this.requests.length;
     this.activeIndex = (this.activeIndex + delta + len) % len;
     this.syncActiveRequestState();
@@ -1327,7 +1313,9 @@ export struct RequestDock {
             const opt = perm.options.find((o: PermissionOption): boolean => o.optionId === actionId);
             const url = opt !== undefined && permissionAllows(opt.kind) ? perm.elicitation?.url : undefined;
             outcome = url
-              ? await this.store.resolveLink(this.sessionId, perm.requestId, actionId, url, this.permissionCheck())
+              ? await this.store.resolveLink(this.sessionId, perm.requestId, actionId, url, this.permissionCheck(), {
+                context: this.getUIContext().getHostContext() as common.UIAbilityContext, visible: this.linkVisible,
+              })
               : await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.permissionCheck());
           }
           break;

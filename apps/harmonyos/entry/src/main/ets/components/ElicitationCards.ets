@@ -68,6 +68,7 @@ export interface LinkApproval {
   store: AppStore;
   sessionId: string;
   check: AnswerCheck;
+  visible: () => boolean;
   current: () => boolean;
   finish?: () => void;
 }
@@ -265,12 +266,14 @@ export struct ElicitationCard {
     const approval = this.linkApproval?.();
     if (!approval || !approval.current()) return;
     const requestId = this.request.requestId;
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
     const revision = this.linkRevision;
     const current = (): boolean => this.linkRevision === revision && this.hostForeground && this.online &&
       this.request.requestId === requestId && this.request.elicitation?.url === url && approval.current();
     let outcome: AnswerOutcome | undefined;
     const result = await this.pending.run('open', async (): Promise<void> => {
-      outcome = await approval.store.resolveLink(approval.sessionId, requestId, opt.optionId, url, approval.check);
+      outcome = await approval.store.resolveLink(approval.sessionId, requestId, opt.optionId, url, approval.check,
+        { context, visible: approval.visible });
     }, {
       groupKey: 'elicitation', timeoutMs: 15000,
       onError: (err: Error, timedOut: boolean): void => {
@@ -279,7 +282,6 @@ export struct ElicitationCard {
     });
     if (result.status !== 'completed' || !current()) return;
     const decision = evaluateAnswerOutcome(outcome, this.lang);
-    if (decision.kind === 'accepted') this.openExternalUrl(url);
     if (decision.leaveRequest) approval.finish?.();
     else showAppToast(decision.message, '', undefined, 'alert', 3.0);
   }

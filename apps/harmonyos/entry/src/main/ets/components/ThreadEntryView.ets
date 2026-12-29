@@ -572,6 +572,7 @@ export struct StoreThreadEntryView {
   /** The entry the chat was just scrolled to. */
   @Prop highlightedEntryId: string = '';
   linkApproval?: () => LinkApproval;
+  linkVisible: () => boolean = (): boolean => false;
   onResolvePermission: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
   onSubmitQuestion: (requestId: string, answers: QuestionAnswer[]) => Promise<void> = async () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
@@ -1222,6 +1223,7 @@ export struct StoreThreadEntryView {
       } else if (this.row.entries[0].kind === 'bot_work_request' && this.row.entries[0].botWorkRequest !== undefined) {
         BotWorkRequestCard({
           store: this.store,
+          linkVisible: this.linkVisible,
           onOpenArtifactLink: this.onOpenArtifactLink,
           hostId: this.hostId,
           sessionId: this.sessionId,

@@ -600,6 +600,7 @@ import type { RelayRegionRow } from './RelayRegionStore';
 import { util } from '@kit.ArkTS';
 import { deviceInfo } from '@kit.BasicServicesKit';
 import { common } from '@kit.AbilityKit';
+import { openGuardedExternalLink } from './ExternalLinkGuard';
 import { ATTACHMENT_COUNT, AttachmentDraft, restoredTile } from './AttachmentDraft';
 import type { DraftTile, UploadData } from './AttachmentDraft';
 import { svgToPngDataUrl } from './BotAvatarPixels';
@@ -1026,7 +1027,14 @@ interface PinnedProjectOrderPayload {
   order: string[];
 }
 
+export interface LinkOpening {
+  context: common.UIAbilityContext;
+  visible: () => boolean;
+}
+
 interface LinkAttempt {
+  sameRecipient?: () => boolean;
+  cancelled?: boolean;
   recipient: string;
   requestId: string;
   url: string;
@@ -10624,6 +10632,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (link) {
         link.recipient = primaryFullId;
         link.requestId = primaryId;
+        if (primaryFullId !== sessionId) link.sameRecipient = this.linkRecipient(primaryFullId, primaryId, link.url);
       }
       const guard = (resending?: boolean): boolean =>
         (!batchCurrent || (!resending && batchCurrent())) && maySend(false, resending);
@@ -10669,6 +10678,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
               if (link) {
                 link.recipient = fallbackFullId;
                 link.requestId = fallbackId;
+                link.sameRecipient = this.linkRecipient(fallbackFullId, fallbackId, link.url);
               }
               await sendAnswer(requestId, check, (): Promise<LiveSessionUpdate> =>
                 fallbackTarget.client.call(buildRequest(fallbackTarget.client.wire, fallbackTarget.id, fallbackId), undefined,
@@ -10862,8 +10872,38 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       '电脑仍在等待，请重新确认。' : 'The computer is still waiting. Review the request again.' };
   }
 
+  // Paging by hand leaves a request. A host update advancing the pager does not.
+  cancelLinkOpening(sessionId: string, requestId: string): void {
+    const attempt = this.linkAnswers.get(sessionId + '/' + requestId);
+    if (attempt) attempt.cancelled = true;
+  }
+
+  // A settled tool loses its request id. Remember the row to check its recorded URL
+  // if it survives. A Bot chat carries that URL on the step inside the work card.
+  private linkRecipient(sessionId: string, requestId: string, url: string): () => boolean {
+    const current = this.approvalRecipient(sessionId);
+    const permission = (entry: ThreadEntry): PermissionRequest | undefined =>
+      entry.permission ?? entry.botWorkRequest?.step?.permission;
+    const original = this.approvalRows(sessionId, entry => permission(entry)?.requestId === requestId)[0]?.id;
+    const matches = (entry: ThreadEntry): boolean => {
+      const live = permission(entry);
+      if (live?.requestId === requestId && live.resolvedOptionId === undefined) return live.elicitation?.url === url;
+      const asked = live?.askedElicitation?.url;
+      return entry.id !== original || !asked || asked === url;
+    };
+    return (): boolean => {
+      if (!current() || !this.approvalThread(sessionId).entries.every(matches)) return false;
+      for (const request of this.pendingAsksBySession[sessionId]?.requests ?? []) {
+        const entry = request.asks?.entry ?? request.entry;
+        if (entry && !matches(entry)) return false;
+      }
+      const step = this.botPendingAsks[sessionId]?.botWorkRequest?.step;
+      return !step || matches(step);
+    };
+  }
+
   async resolveLink(sessionId: string, requestId: string, optionId: string, url: string,
-    check: AnswerCheck): Promise<AnswerOutcome> {
+    check: AnswerCheck, opening?: LinkOpening): Promise<AnswerOutcome> {
     const hostId = sessionId.split('/')[0];
     const key = sessionId + '/' + requestId;
     const previous = this.linkAnswers.get(key);
@@ -10872,15 +10912,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       throw new AnswerNotShown('');
     }
     if (previous?.active || previous?.checking || !url) throw new AnswerNotShown('');
-    const owner = this.hostWriteGuard(hostId);
-    const pairing = this.hostPairingKey(hostId);
-    const epoch = this.approvalEpoch;
+    const owner = this.botWriteGuard(hostId);
+    const original = opening && !previous ? this.linkRecipient(sessionId, requestId, url) : undefined;
     const deadline = Date.now() + 15000;
     // The read shares the receipt, but must never make a timed-out send active again.
     const attempt: LinkAttempt = previous ?? { recipient: sessionId, requestId, url,
       active: true, checking: false, received: false };
-    const same = (): boolean => this.linkAnswers.get(key) === attempt && owner() &&
-      pairing === this.hostPairingKey(hostId) && epoch === this.approvalEpoch;
+    const same = (): boolean => this.linkAnswers.get(key) === attempt && owner();
     let waiting = true;
     const current = (): boolean => waiting && same() && Date.now() < deadline;
     const stillShown = (id: string): void => {
@@ -10911,6 +10949,11 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         return { gone: true };
       }
       if (result.failureCode !== 'timeout' && result.failureCode !== 'host_restarted') this.linkAnswers.delete(key);
+      // Only this send can open the link. Neither a late receipt nor a read can do so.
+      if (attempt.received && opening && !attempt.cancelled && original?.() &&
+        (!attempt.sameRecipient || attempt.sameRecipient()) && opening.visible()) {
+        openGuardedExternalLink(opening.context, url, this.effectiveAppLanguage(), { appLinkingOnly: false });
+      }
       return result;
     } catch (error) {
       if (!previous && same()) this.linkAnswers.delete(key);
@@ -10918,6 +10961,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     } finally {
       waiting = false;
       attempt.active = false;
+      attempt.sameRecipient = undefined;
       attempt.checking = false;
       clearTimeout(timer);
     }

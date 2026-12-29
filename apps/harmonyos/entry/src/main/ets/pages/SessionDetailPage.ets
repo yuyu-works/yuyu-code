@@ -262,6 +262,7 @@ export struct SessionDetailPage {
   private restoreOffset?: number;
   private lastOffset?: number;
   private closed: boolean = false;
+  private linkVisit: number = 0;
   private editor: TextAreaController = new TextAreaController();
   @ObjectLink @Watch('onStoreChanged') store: AppStore;
   @Prop @Watch('resetScroll') sessionId: string;
@@ -594,6 +595,7 @@ export struct SessionDetailPage {
   }
 
   resetScroll(): void {
+    this.linkVisit++;
     // A closing detail can receive a final prop update before ArkUI removes it.
     if (!this.sessionId) return;
     this.recalled = undefined;
@@ -2923,6 +2925,27 @@ export struct SessionDetailPage {
       this.store.botJobContext(hostId, this.sessionId).chatBotId.length > 0;
   }
 
+  // A settled card can disappear while the same conversation stays on screen.
+  private linkPage(): () => boolean {
+    const sessionId = this.sessionId;
+    const visit = this.linkVisit;
+    return (): boolean => !this.closed && this.linkVisit === visit && this.sessionId === sessionId &&
+      this.store.readySession === sessionId && this.store.activeThread.sessionId === sessionId;
+  }
+
+  private threadLinkApproval(entry: ThreadEntry): LinkApproval {
+    const visible = this.linkPage();
+    const entryId = entry.id;
+    const requestId = entry.permission?.requestId;
+    const url = entry.permission?.elicitation?.url;
+    return { store: this.store, sessionId: this.sessionId, visible, check: this.threadAnswerCheck(entryId, url),
+      current: (): boolean => {
+        if (!visible() || !this.hostForeground || this.cardsWait || !url) return false;
+        const live = this.store.activeThread.entries.find(e => e.id === entryId)?.permission;
+        return live?.requestId === requestId && live?.elicitation?.url === url;
+      } };
+  }
+
   /** Recheck the visible request after identity verification, just before either route sends. */
   private threadAnswerCheck(entryId: string, url?: string): AnswerCheck {
     const sessionId = this.sessionId;
@@ -3266,21 +3289,8 @@ export struct SessionDetailPage {
                       await this.store.resolvePermission(this.sessionId, requestId, optionId, note,
                         this.threadAnswerCheck(row.entries[0].id));
                     },
-                    linkApproval: (): LinkApproval => {
-                      const sessionId = this.sessionId;
-                      const entryId = row.entries[0].id;
-                      const requestId = row.entries[0].permission?.requestId;
-                      const url = row.entries[0].permission?.elicitation?.url;
-                      return { store: this.store, sessionId, check: this.threadAnswerCheck(entryId, url),
-                        current: (): boolean => {
-                          const thread = this.store.activeThread;
-                          const live = thread.entries.find(e => e.id === entryId)?.permission;
-                          return !this.closed && this.hostForeground && !this.cardsWait &&
-                            this.sessionId === sessionId && this.store.readySession === sessionId &&
-                            thread.sessionId === sessionId && !!url && live?.requestId === requestId &&
-                            (live?.elicitation?.url ?? live?.askedElicitation?.url) === url;
-                        } };
-                    },
+                    linkVisible: this.linkPage(),
+                    linkApproval: (): LinkApproval => this.threadLinkApproval(row.entries[0]),
                     onSubmitQuestion: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
                       await this.store.submitQuestion(this.sessionId, requestId, answers,
                         this.threadAnswerCheck(row.entries[0].id));
@@ -3695,6 +3705,7 @@ export struct SessionDetailPage {
             this.BoardButton();
             RequestDock({
               store: this.store,
+              linkVisible: this.linkPage(),
               sessionId: this.sessionId,
               hostId: this.resolvedHostId(),
               hostName: this.resolvedHostName(),
@@ -3710,6 +3721,7 @@ export struct SessionDetailPage {
               inBotWorkSession: this.isBotWorkSession(),
               arrival: this.dockPlace.entry,
               onReplyInstead: (): void => {
+                this.linkVisit++;
                 this.suppressedDockSignature = this.dockSignature();
                 this.syncDockPlace();
               },

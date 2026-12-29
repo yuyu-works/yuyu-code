@@ -1839,6 +1839,7 @@ export struct BotChannelReplyCard {
 
 @Component
 export struct BotWorkRequestCard {
+  linkVisible: () => boolean = (): boolean => false;
   private closed: boolean = false;
   @ObjectLink store: AppStore;
   @Prop hostId: string;
@@ -2335,7 +2336,7 @@ export struct BotWorkRequestCard {
             const current = (): boolean => !this.closed && this.hostForeground && !this.answersWait &&
               this.hostId === hostId && this.sessionId === sessionId && botWorkRequestWaits(this.entry) &&
               JSON.stringify(this.planOrForm()) === permission;
-            return { store: this.store, sessionId, current, finish: (): void => this.onAnswered(),
+            return { store: this.store, sessionId, current, visible: this.linkVisible, finish: (): void => this.onAnswered(),
               check: (id: string): void => {
                 if (!current() || id !== requestId) throw new AnswerNotShown('');
                 this.check?.(id);

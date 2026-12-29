@@ -275,6 +275,7 @@ export struct OverviewDetailPage {
 
   onTargetChanged(): void {
     if (this.rowId === this.desk.key) return;
+    this.linkVisit++;
     this.desk.open(this.rowId, this.queueItems());
     this.openedKey = '';
     this.accessOpenedKey = '';
@@ -471,7 +472,15 @@ export struct OverviewDetailPage {
     }
   }
 
+  private linkVisit: number = 0;
+
+  private linkPage(): () => boolean {
+    const visit = this.linkVisit;
+    return (): boolean => !this.closed && visit === this.linkVisit;
+  }
+
   private stepQueue(delta: number): void {
+    this.linkVisit++;
     this.desk.step(delta, this.queueItems());
     this.showDesk(true);
   }
@@ -1670,6 +1679,7 @@ export struct OverviewDetailPage {
     } else if (req !== undefined && !req.answeredInline && need.sessionId !== undefined) {
       RequestDock({
         store: this.store,
+        linkVisible: this.linkPage(),
         sessionId: need.sessionId,
         hostId: need.hostId,
         hostName: need.hostName,
@@ -1755,7 +1765,7 @@ export struct OverviewDetailPage {
           }),
         linkApproval: (): LinkApproval => {
           const original = this.store.pendingAsksBySession[need.sessionId!];
-          return { store: this.store, sessionId: need.sessionId!, check: this.checkFor(item),
+          return { store: this.store, sessionId: need.sessionId!, visible: this.linkPage(), check: this.checkFor(item),
             current: (): boolean => !this.closed && this.hostForeground && !this.answersWait && !this.submitting &&
               this.desk.maySend(item, this.drawn.id, req.entry!.permission!.requestId) &&
               this.store.isCurrentOverviewResolution(item),
@@ -1792,6 +1802,7 @@ export struct OverviewDetailPage {
       need.sessionId !== undefined) {
       BotWorkRequestCard({
         store: this.store,
+        linkVisible: this.linkPage(),
         onOpenArtifactLink: this.onOpenArtifactLink,
         hostId: need.hostId,
         sessionId: need.sessionId,
