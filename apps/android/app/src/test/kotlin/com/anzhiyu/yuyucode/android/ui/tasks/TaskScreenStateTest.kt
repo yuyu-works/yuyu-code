@@ -109,6 +109,19 @@ class TaskScreenStateTest {
     }
 
     @Test
+    fun `the open comment sheet follows eligible session changes until a manual selection`() {
+        val first = SessionSummary(id = "a", agentId = "agent", projectPath = "/repo", status = SessionStatus.READY)
+        val next = first.copy(id = "b")
+        val target = TaskCommentTarget(first.id)
+        assertEquals(first, target.resolve(listOf(first, next)))
+        assertEquals(next, target.resolve(listOf(next)))
+        assertTrue(target.canSend(next, listOf(first.copy(archivedAt = 1.0), next)))
+        assertFalse(target.canSend(first, listOf(next)))
+        target.sessionId = next.id
+        assertNull(target.resolve(listOf(first)))
+    }
+
+    @Test
     fun `reopening comments refreshes a default until the user makes a choice`() {
         val store = TaskScreenStateStore(FakeBackend())
         assertEquals("a", store.commentTarget("host", "doc", "a").sessionId)

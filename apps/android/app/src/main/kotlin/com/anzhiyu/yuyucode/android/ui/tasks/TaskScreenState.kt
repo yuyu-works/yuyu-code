@@ -48,11 +48,15 @@ internal class TaskCommentTarget(private val initialId: String) {
         get() = choice ?: initialId
         set(value) { choice = value }
 
+    /** The sheet supplies eligible sessions in preferred order. */
     fun resolve(sessions: List<SessionSummary>): SessionSummary? =
-        sessions.firstOrNull { it.id == sessionId && it.archivedAt == null }
+        sessions.firstOrNull { it.archivedAt == null && (!hasChoice || it.id == sessionId) }
 
+    /** The live list is unfiltered. Check the displayed destination without picking a new one. */
     fun canSend(shown: SessionSummary, sessions: List<SessionSummary>): Boolean =
-        shown.id == sessionId && resolve(sessions)?.projectPath == shown.projectPath
+        (!hasChoice || shown.id == sessionId) && sessions.any {
+            it.id == shown.id && it.archivedAt == null && it.projectPath == shown.projectPath
+        }
 }
 
 /**
