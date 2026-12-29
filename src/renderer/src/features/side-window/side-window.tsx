@@ -50,6 +50,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { agentName } from '@renderer/stores/agents'
 import { resolveAttachmentName } from '@renderer/stores/attachments'
+import { useKeptPage } from '@renderer/stores/kept-page'
 import { useSideChatStore } from '@renderer/stores/side-chat'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { sideAsked, useSideWindow, useSidesStore } from '@renderer/stores/sides'
@@ -301,6 +302,9 @@ function SideHead({ sessionId, side }: { sessionId: string; side: SessionSummary
   const old = useThreadsStore(
     (s) => (s.replicas[sessionId]?.state?.session.sideChat?.entries.length ?? 0) > 0,
   )
+  const mainKept = useKeptPage(sessionId)
+  const sideKept = useKeptPage(side?.id ?? '')
+  const kept = mainKept || (side !== undefined && sideKept)
   const [renaming, setRenaming] = useState(false)
   const asked = side !== undefined && sideAsked(side)
   const answered = asked && (side.lastTurn != null || side.status === 'ready')
@@ -369,11 +373,19 @@ function SideHead({ sessionId, side }: { sessionId: string; side: SessionSummary
               <PaneIcon icon={MoreHorizontalIcon} size={15} />
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-44">
-              <DropdownMenuItem onClick={() => requestAnimationFrame(() => setRenaming(true))}>
+              <DropdownMenuItem
+                disabled={kept}
+                onClick={() => {
+                  if (!kept) requestAnimationFrame(() => setRenaming(true))
+                }}
+              >
                 <MenuGlyph icon={PencilEdit01Icon} />
                 {t('side.rename')}
               </DropdownMenuItem>
-              <DropdownMenuItem onClick={() => void keepSide(sessionId, side.id)}>
+              <DropdownMenuItem
+                disabled={!canAsk || kept}
+                onClick={() => void keepSide(sessionId, side.id)}
+              >
                 <MenuGlyph icon={ArrowUpRight01Icon} />
                 {t('side.keep')}
               </DropdownMenuItem>
@@ -384,6 +396,7 @@ function SideHead({ sessionId, side }: { sessionId: string; side: SessionSummary
               <DropdownMenuSeparator />
               <DropdownMenuItem
                 variant="destructive"
+                disabled={kept}
                 onClick={() => deleteSide(sessionId, side.id)}
               >
                 <MenuGlyph icon={Delete02Icon} />

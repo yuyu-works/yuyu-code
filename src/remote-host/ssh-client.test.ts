@@ -139,6 +139,7 @@ async function createSshServer(
       options?.onAgentPort?.(hostEnd)
       return remoteEnd
     },
+    openTerminalPort: async () => memoryPorts()[0],
     relay: () => null,
     changed: () => {},
     log,
@@ -342,7 +343,7 @@ describe('HostClient SSH startup mode and disconnect lifecycle', () => {
     expect(readLog(logPath).length).toBe(callsAfterSwitch)
   })
 
-  it('auto-disconnects an idle on_demand SSH host only after active remote sessions finish', async () => {
+  it('keeps a running SSH session even if the terminal list would stall', async () => {
     const hostDir = tempDir('kettu-ssh-idle-host-')
     const clientDir = tempDir('kettu-ssh-idle-client-')
     const logPath = path.join(clientDir, 'ssh-calls.log')
@@ -403,15 +404,17 @@ describe('HostClient SSH startup mode and disconnect lifecycle', () => {
       sshPaused: 'idle',
     })
 
-    // Wake on demand: connects cleanly.
+    // The terminal port never replies. A busy session alone settles the idle check.
+    server.setTerminal(true)
     expect(await client.wakeOnDemand(added.id)).toBe(true)
     expect(client.statusOf(added.id)?.connection.state).toBe('online')
 
-    // Pre-disconnect probe sees the running remote session, so the host stays online past 120ms.
-    await new Promise((resolve) => setTimeout(resolve, 260))
+    const link = client['links'].get(added.id)!
+    await vi.waitFor(() => expect(link['sshIdle'].hasTrackedWork).toBe(true))
     expect(client.statusOf(added.id)?.connection.state).toBe('online')
 
     // Once the session completes, the idle timer closes ssh -W and enters standby without retrying.
+    server.setTerminal(false)
     remoteSessions = [{ id: 'sess-1', status: 'ready' }]
     agentEnds.at(-1)?.send({
       type: 'event',

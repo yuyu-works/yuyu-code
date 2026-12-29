@@ -17,6 +17,7 @@ const log = (): void => {}
 const cleanups: (() => Promise<void> | void)[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   vi.restoreAllMocks()
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
@@ -45,7 +46,7 @@ describe('HostClient kept-session expiry during stalled reconnect', () => {
     })
   })
 
-  async function checkExpiry(onStall: () => void): Promise<void> {
+  async function setup() {
     const hostDir = tempDir('kettu-resume-host-')
     const clientDir = tempDir('kettu-resume-client-')
     const hostKey = await generateKeyPair()
@@ -91,6 +92,97 @@ describe('HostClient kept-session expiry during stalled reconnect', () => {
       addresses: [{ host: '127.0.0.1', port: 19999 }],
     }))!
 
+    return { hosts, known, deviceKey, server }
+  }
+
+  async function sshResume(startup: 'manual' | 'on_demand') {
+    const { hosts, known, deviceKey, server } = await setup()
+    const hostPortClosed = vi.fn()
+    const client = new HostClient({
+      key: deviceKey,
+      hosts,
+      client: { kind: 'desktop', version: '0.1.82', platform: 'macOS' },
+      name: () => 'Laptop',
+      openMainPort: async () => memoryPorts()[0],
+      hostPortClosed,
+      changed: () => {},
+      pairing: () => {},
+      connect: async () => {
+        const [device, host] = memoryTransports()
+        server.accept(host, 'direct')
+        return device
+      },
+      retryDelay: () => 20,
+      resumeMs: 120,
+      networkCheckMs: null,
+      log,
+    })
+    cleanups.push(() => client.stop())
+    client.start()
+    await vi.waitFor(() => expect(client.statusOf(known.id)?.connection.state).toBe('online'))
+    hostPortClosed.mockClear()
+    hosts.update(known.id, { ssh: { target: 'dev@sandbox', port: 19999, startup } })
+    const link = client['links'].get(known.id)!
+    const online = link['session']!
+    link['toMain']({
+      type: 'event',
+      event: { type: 'session.summary', summary: { id: 'active', status: 'running' } },
+    })
+    vi.useFakeTimers()
+    online.silent()
+    expect(link['timer']).not.toBeNull()
+    // Stand in for the retry dial completing its handshake, leaving the welcome pending.
+    link['cancel']()
+    const pending = link['newSession'](online.channel, online.via)
+    link['session'] = pending
+    return { link, hostPortClosed, end: link['handlersFor'](pending, true).ended }
+  }
+
+  it('retries SSH when the transport drops before the resume welcome', async () => {
+    const { link, hostPortClosed, end } = await sshResume('manual')
+    const deadline = link['keptUntil']
+    vi.advanceTimersByTime(40)
+    end({ welcomed: false, reason: null })
+    expect(link['timer']).not.toBeNull()
+    expect(link['keptUntil']).toBe(deadline)
+    expect(link['sshActiveReconnectUntil']).toBe(deadline)
+    expect(hostPortClosed).not.toHaveBeenCalled()
+  })
+
+  it('closes the kept SSH port when the welcome fails after the resume deadline', async () => {
+    const { link, hostPortClosed, end } = await sshResume('on_demand')
+    vi.advanceTimersByTime(121)
+    end({ welcomed: false, reason: null })
+    expect(hostPortClosed).toHaveBeenCalledTimes(1)
+    expect(link['resumeToken']).toBeNull()
+    expect(link['timer']).toBeNull()
+    expect(link.connection).toEqual({ state: 'offline', sshPaused: 'idle' })
+  })
+
+  it.each(['update_client', 'removed'] as const)(
+    'keeps a refused SSH resume stopped (%s)',
+    async (reason) => {
+      const { link, end, hostPortClosed } = await sshResume('manual')
+      end({ welcomed: false, reason })
+      vi.advanceTimersByTime(121)
+      expect(hostPortClosed).toHaveBeenCalledTimes(1)
+      expect(link['timer']).toBeNull()
+      expect(link.connection).toEqual({ state: 'stopped', reason })
+    },
+  )
+
+  it('ignores a late SSH resume failure after an explicit disconnect', async () => {
+    const { link, end, hostPortClosed } = await sshResume('on_demand')
+    link.disconnect()
+    end({ welcomed: false, reason: null })
+    vi.advanceTimersByTime(121)
+    expect(hostPortClosed).toHaveBeenCalledTimes(1)
+    expect(link['timer']).toBeNull()
+    expect(link.connection).toEqual({ state: 'offline', disconnected: true })
+  })
+
+  async function checkExpiry(onStall: () => void): Promise<void> {
+    const { hosts, known, deviceKey, server } = await setup()
     let attempt = 0
     let activeClientTransport: Transport | null = null
     let stalledAborted = false

@@ -1,6 +1,9 @@
 import { DRAFT_BROWSER_PREFIX } from '@shared/browser'
+import { isHostOnDemandStandby } from '@shared/remote/hosts'
 import { allPanes } from '@renderer/features/split/layout'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { sessionFolder } from '@renderer/lib/session-folder'
+import { useHostsStore } from './hosts'
 import { sessionArchived, useSessionsStore } from './sessions'
 import { docKey, keepDoc, useViewStore, type FileDocTab } from './view'
 
@@ -9,6 +12,25 @@ const DRAFT_NO_PROJECT_PREFIX = `${DRAFT_BROWSER_PREFIX}no-project:`
 // The project each side panel works in, as its row and its opens say. A tab belongs to its panel,
 // while a file's text and edits are the project's, shared by every panel that has it open.
 export const panelProjects = new Map<string, string>()
+
+/** A restored tab can mount after the port opened but before the first host list arrives. */
+export function useFileHostPending(projectPath: string, tab: FileDocTab): boolean {
+  const remote = !tab.agent && hostOfPath(tab.root ?? projectPath) !== null
+  return useHostsStore((s) => remote && !s.status?.hosts)
+}
+
+/** Restoring or refreshing a tab must not wake its host. The port can open before status arrives. */
+export function deferFileRead(
+  projectPath: string,
+  tab: FileDocTab,
+  openedHostId?: string | null,
+): boolean {
+  if (tab.agent) return false
+  const hostId = hostOfPath(tab.root ?? projectPath)
+  if (hostId === null || hostId === openedHostId) return false
+  const hosts = useHostsStore.getState().status?.hosts
+  return !hosts || isHostOnDemandStandby(hosts.find((host) => host.id === hostId))
+}
 
 /** A side panel's word on the project it works in. */
 export function notePanel(panel: string, projectPath: string): void {

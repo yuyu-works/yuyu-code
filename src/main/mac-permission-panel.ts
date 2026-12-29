@@ -14,6 +14,7 @@ import {
   type PermissionPanelState,
 } from '@shared/computer-overlay'
 import type { RemoteDesktopPermissionKind } from '@shared/remote-desktop'
+import { shownReduceMotion } from '@shared/settings'
 import { macPermissionFlow, type MacPermission } from '@shared/yuyu/mac-permissions'
 import { mayRecordScreen, screenRecording, requestComputerPermission } from './computer-use'
 import { fullDiskAccessStatus, openFullDiskAccessSettings, startYuyuAppDrag } from './file-access'
@@ -57,7 +58,7 @@ export function permissionHandlers(
     return file.remote.enabled && file.remoteDesktop.enabled
   }
   configurePermissionPanel(
-    () => settings.get().appearance.reduceMotion === 'always',
+    () => shownReduceMotion(settings.get().appearance) === 'always',
     async () => desktop()?.screenPermissionGranted(),
   )
   return {
