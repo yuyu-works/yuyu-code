@@ -413,7 +413,7 @@ final class AppModel {
       sample: sample)
     self.account = accountModel
     let drafts = DraftStore(
-      folder: scope.draftsFolder(), voiceAccount: teamEnabled && !sample ? accountModel.signedInId.read : nil)
+      folder: scope.draftsFolder(), voiceAccount: sample ? nil : accountModel.signedInId.read)
     self.draftStore = drafts
     if teamEnabled && !sample { store.trackWrites(for: active, cache: cache, drafts: drafts) }
     self.pairingLinks = PairingLinks(
@@ -762,7 +762,7 @@ final class AppModel {
     account = nextAccount
     let folder = scope.draftsFolder()
     draftStore = DraftStore(
-      folder: folder, voiceAccount: teamInstancesEnabled ? nextAccount.signedInId.read : nil,
+      folder: folder, voiceAccount: nextAccount.signedInId.read,
       resumingVoiceFrom: outgoingDrafts.object(forKey: folder as NSURL))
     if teamInstancesEnabled { instanceStore.trackWrites(for: next, cache: deviceCache, drafts: draftStore) }
     nextAccount.setForeground(foreground)

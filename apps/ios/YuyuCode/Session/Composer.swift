@@ -586,7 +586,7 @@ struct ComposerArea: View {
 
   private func startVoice(engine: VoiceInputEngine? = nil) {
     var draft: DraftStore.VoiceDraft?
-    if app.teamInstancesEnabled, app.host(model.host.id) === model.host, !model.host.wasRemoved {
+    if app.host(model.host.id) === model.host, !model.host.wasRemoved {
       draft = app.draftStore.voiceDraft(
         .session(model.id, on: model.host.id), owner: app.account.pairingAccount, text: model.draft, caret: caret)
     }

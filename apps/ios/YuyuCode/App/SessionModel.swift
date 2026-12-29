@@ -2281,7 +2281,7 @@ final class SessionModel {
 
   /// An open session model can outlive the sign-in. Changing the text on display is not an edit.
   func restoreInterruptedVoice(for accountId: String?) {
-    guard let app = host.app, app.teamInstancesEnabled, app.allHosts.contains(where: { $0 === host }),
+    guard let app = host.app, app.allHosts.contains(where: { $0 === host }),
       let restored = app.draftStore.reopenVoice(.session(id, on: host.id), for: accountId),
       currentSessionDraft() != restored.draft
     else { return }

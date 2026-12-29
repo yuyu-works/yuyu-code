@@ -1472,7 +1472,7 @@ struct BotChatView: View {
 
   private func startFirstVoice(engine: VoiceInputEngine? = nil) {
     var draft: DraftStore.VoiceDraft?
-    if app.teamInstancesEnabled, let target = firstDraftTarget, target == currentFirstMessageTarget,
+    if let target = firstDraftTarget, target == currentFirstMessageTarget,
       let writer = firstWriter, writer.isCurrent, writer.target == target, !writer.showingFirst, !sendingFirst
     {
       draft = app.draftStore.voiceDraft(

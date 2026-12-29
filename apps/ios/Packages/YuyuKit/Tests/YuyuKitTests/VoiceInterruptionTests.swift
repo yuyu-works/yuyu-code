@@ -318,6 +318,53 @@ import Testing
     #expect(!FileManager.default.fileExists(atPath: folder.path))
   }
 
+  @Test func pausingBeforeAccountChangeKeepsTheSpeakersNewSession() async throws {
+    let pause = try controller(from: "private func autoFinish(", to: "#if DEBUG")
+    #expect(pause.contains("keepInterrupted("))
+    let observers = try controller(from: "private func observeInterruptions(", to: "private func pushLevel(")
+    #expect(observers.contains("autoFinish(id: id, pausing: true)"))
+    let account = await AccountSetup().signedIn()
+    let current = Mutex<String?>("account-a")
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder, inbox: nil, voiceAccount: { current.withLock { $0 } })
+    let address = try #require(store.voiceDraft(.newSession, owner: account.pairingAccount, text: "", caret: 0))
+    let receipt = try #require(address.keep("partial"))
+    #expect(await receipt.value)
+    current.withLock { $0 = "account-b" }
+    #expect(store.newSessionDraft(opening: true)?.draft.text == "")
+    current.withLock { $0 = "account-a" }
+    #expect(store.newSessionDraft(opening: true)?.draft.text == "partial")
+  }
+
+  @Test func anotherAccountsFlushDoesNotRetryFailedSpeech() async throws {
+    let account = await AccountSetup().signedIn()
+    let current = Mutex<String?>("account-a")
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let blocked = Mutex(true)
+    let store = DraftStore(
+      folder: folder, beforeWrite: { _ in
+        if blocked.withLock({ $0 }) { try? Data("busy".utf8).write(to: folder) }
+      }, schedule: { _, _ in }, voiceAccount: { current.withLock { $0 } })
+    store.save(SessionDraft(text: "before"), for: "thread", on: "host")
+    let target = DraftStore.VoiceTarget.session("thread", on: "host")
+    let address = try #require(store.voiceDraft(target, owner: account.pairingAccount, text: "before", caret: 6))
+    let receipt = try #require(address.keep("partial"))
+    #expect(await !receipt.value)
+    #expect(store.draft("thread", on: "host")?.text == "before")
+    // A delayed save from the old page must not put the failed insertion back on the queue.
+    store.save(SessionDraft(text: "before partial"), for: "thread", on: "host")
+    current.withLock { $0 = "account-b" }
+    blocked.withLock { $0 = false }
+    try FileManager.default.removeItem(at: folder)
+    store.save(SessionDraft(text: "other"), for: "other", on: "host")
+    #expect(await store.flushAndWait())
+    let cold = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
+    #expect(cold.draft("thread", on: "host")?.text == "before")
+    #expect(cold.draft("other", on: "host")?.text == "other")
+  }
+
   @Test func aFailedWriteDoesNotAcknowledgeTheInterruptedDraft() async throws {
     let account = await AccountSetup().signedIn()
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

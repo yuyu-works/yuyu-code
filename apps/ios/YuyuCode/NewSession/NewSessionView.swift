@@ -782,7 +782,7 @@ struct NewSessionView: View {
 
   private func startVoice(engine: VoiceInputEngine? = nil) {
     var draft: DraftStore.VoiceDraft?
-    if app.teamInstancesEnabled, currentComposer, keeping == .on {
+    if currentComposer, keeping == .on {
       draft = openedStore?.voiceDraft(.newSession, owner: app.account.pairingAccount, text: prompt, caret: caret)
     }
     voice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, draft: draft)

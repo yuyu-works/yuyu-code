@@ -325,7 +325,14 @@ public final class DraftStore: Sendable {
     let account: String
     let saved = Mutex(false)
 
-    init(account: String) { self.account = account }
+    let previous: Pending?
+    let original: SessionDraft.VoiceCopy?
+
+    init(account: String, previous: Pending?, original: SessionDraft.VoiceCopy?) {
+      self.account = account
+      self.previous = previous
+      self.original = original
+    }
   }
 
   private struct Pending: Sendable {
@@ -343,6 +350,8 @@ public final class DraftStore: Sendable {
 
   private enum VoiceEditor: Equatable {
     case ordinary, interrupted, opened(String)
+    // Only the open editor keeps an unsaved insertion. Ignore its automatic save callbacks.
+    case unsaved(account: String, text: String)
 
     var scoped: Bool { self != .ordinary }
   }
@@ -644,6 +653,9 @@ public final class DraftStore: Sendable {
     let file = url(for: target)
     return writer.state.withLock { state in
       guard active(state), state.voiceEditors[file]?.scoped == true else { return nil }
+      if case .unsaved(let speaker, _) = state.voiceEditors[file], speaker == Self.voiceKey(account) {
+        return nil
+      }
       guard voiceAccount() == account, let voices = latestStored(file, state: state)?.interruptedVoice else {
         state.voiceEditors[file] = .interrupted
         return (SessionDraft(text: ""), nil)
@@ -658,6 +670,10 @@ public final class DraftStore: Sendable {
   /// words private as well, until the speaker sends or empties the box.
   private func editVoice(_ edit: inout SessionDraft?, in file: URL, host: String?, state: inout State) -> Bool {
     guard let voiceAccount, state.voiceEditors[file] != .ordinary else { return true }
+    if case .unsaved(let speaker, let text) = state.voiceEditors[file] {
+      guard edit?.text != text, speaker == Self.voiceKey(voiceAccount()) else { return false }
+      state.voiceEditors[file] = .opened(speaker)
+    }
     // The first operation after a restart may be a save, with no reader in this process yet.
     let original = latestStored(file, state: state)
     if original == nil, state.pending[file] == nil, state.writing[file] == nil,
@@ -751,15 +767,17 @@ public final class DraftStore: Sendable {
     let file = target.file
     let inserted = VoiceTranscriptInsertion.insert(transcript, into: target.text, caretUTF16Offset: target.caret)
     guard inserted.text != target.text else { return nil }
-    let receipt = VoiceReceipt(account: Self.voiceKey(target.owner.id))
-    let staged = writer.state.withLock { state in
+    let receipt = writer.state.withLock { state -> VoiceReceipt? in
       guard active(state), target.revision == nil || target.revision == state.newSessionRevision,
         target.hostId.map({ state.generations[$0, default: 0] == target.generation }) ?? true,
         target.original != nil || Self.canReceive(file, state: state),
         latestStored(file, state: state) == target.original
-      else { return false }
-      let key = receipt.account
+      else { return nil }
+      let key = Self.voiceKey(target.owner.id)
       var voices = target.original?.interruptedVoice ?? [:]
+      let receipt = VoiceReceipt(
+        account: key, previous: state.pending[file] ?? state.writing[file],
+        original: voices[key] ?? (voices.isEmpty ? target.original.map { .init(hostId: target.hostId, draft: $0) } : nil))
       var copy = voices[key]?.draft ?? (voices.isEmpty ? target.original : nil) ?? SessionDraft(text: "")
       copy.text = inserted.text
       voices[key] = .init(hostId: target.hostId, draft: copy)
@@ -772,9 +790,9 @@ public final class DraftStore: Sendable {
         hostId: target.hostId, generation: target.generation, draft: draft, consuming: consuming,
         voiceReceipts: [receipt])
       state.stage(item, at: file)
-      return true
+      return receipt
     }
-    guard staged else { return nil }
+    guard let receipt else { return nil }
     return Task {
       await self.flushAndWait()
       return self.writer.state.withLock { state in
@@ -1111,10 +1129,31 @@ public final class DraftStore: Sendable {
       } catch {
         Logger.drafts.error("Could not write a draft: \(error.localizedDescription)")
         writer.state.withLock { state in
-          // Kept for the next write unless a newer save replaced it or the host was removed since;
-          // New session's then keeps its text alone.
-          guard !state.discarded, state.cleared == cleared, state.pending[file] == nil else { return }
+          guard !state.discarded, state.cleared == cleared else { return }
           let current = item.hostId.map { state.generations[$0, default: 0] == item.generation } ?? true
+          if let receipt = item.voiceReceipts.last {
+            // A negative receipt is final. Another user's next flush must not retry these words.
+            state.writing[file] = nil
+            guard current else { return }
+            if var later = state.pending[file] {
+              // Another account can have opened the same file during the failed write.
+              for failed in item.voiceReceipts {
+                let key = failed.account
+                if let copy = item.draft?.interruptedVoice?[key], later.draft?.interruptedVoice?[key] == copy {
+                  later.draft?.interruptedVoice?[key] = failed.original
+                }
+              }
+              state.pending[file] = later
+            } else {
+              state.pending[file] = receipt.previous
+              if let text = item.draft?.interruptedVoice?[receipt.account]?.draft.text {
+                state.voiceEditors[file] = .unsaved(account: receipt.account, text: text)
+              }
+            }
+            return
+          }
+          // Ordinary drafts still retry after the phone unlocks.
+          guard state.pending[file] == nil else { return }
           if current {
             state.pending[file] = item
           } else if file == newSessionFile, let host = item.hostId {
