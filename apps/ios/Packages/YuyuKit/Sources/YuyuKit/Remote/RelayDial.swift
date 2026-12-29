@@ -170,6 +170,21 @@ extension RemoteChannel.RelayAccess {
     return (try? recheckOwnRelay(url)) == nil
   }
 
+  /// Surface a withdrawn origin separately from a network failure or another policy block.
+  func companyBlocks(_ origin: String) -> Bool {
+    guard let recheckOwnRelay, let url = URL(string: origin) else { return false }
+    return Self.companyBlocks(url, check: recheckOwnRelay)
+  }
+
+  static func companyBlocks(_ url: URL, check: (URL) throws -> Void) -> Bool {
+    do {
+      try check(url)
+    } catch let error as InstanceEgressBlockedError {
+      if case .relayNotListed = error.reason { return true }
+    } catch {}
+    return false
+  }
+
   /// Try the same routes again with one fresh credential only on an official auth refusal.
   /// A renewal can also change the permitted regions and their individual node tokens.
   func dial(

@@ -1628,6 +1628,7 @@ public actor RemoteChannel: HostChannel {
   private static func pairingFailure(_ relay: RelayProblem?) -> PairingError? {
     switch relay {
     case .signedOut: .signedOut
+    case .companyBlocked: .companyBlocked
     case .wrongAccount: .wrongAccount
     case .hostOffline, .unreachable, nil: nil
     }
@@ -1835,7 +1836,12 @@ public actor RemoteChannel: HostChannel {
     }
     let usableOwns = owns.filter { $0.url != excluding && !access.barsOwnRelay(at: $0.url) }
     let hasOfficial = hostRelay.mayUseOfficial(main: access.main, officialOrigins: knownOfficial) && access.allowed()
-    guard hasOfficial || !usableOwns.isEmpty else { return nil }
+    guard hasOfficial || !usableOwns.isEmpty else {
+      // A blocked relay is a reason for a failed round, never a candidate for a comparison.
+      guard comparing == nil, inRound || pairing != nil, owns.contains(where: { access.companyBlocks($0.url) })
+      else { return nil }
+      return { throw Missed(relay: .companyBlocked) }
+    }
 
     let (hostId, timeout, main, lastRelay) = (host.id, timing.attempt, access.main, host.lastRelay)
     let isPairing = pairing != nil

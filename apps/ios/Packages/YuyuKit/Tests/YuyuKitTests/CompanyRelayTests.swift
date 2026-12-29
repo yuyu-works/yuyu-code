@@ -27,9 +27,24 @@ import Testing
         #expect(decision.isAllowed == (origins == [relay]))
         let signedOut = InstanceEgressGuard.evaluateAuxiliaryRequest(
           url: url, kind: .ownRelay, instance: server, policy: policy, signedIn: false)
-        #expect(signedOut.isAllowed == (origins != []))
+        #expect(signedOut.isAllowed == (origins == [relay]))
       }
     }
+  }
+
+  @Test func absentPolicyBlocksSavedRelayDiscoveryBeforeSignIn() async throws {
+    let owner = AccountSetup().account().pairingAccount
+    let missing = InstancePolicy.evaluate(instance: company, appVersion: "1.0.0")
+    let check = InstanceEgressGuard.relayCheck(instance: company, policy: { missing }, account: { owner })
+    let result = await Discovery.ownRelayHosts(
+      link: OwnRelay.Link(url: relay, key: "krk_valid_access_key_1234"), paired: []
+    ) { _, url, _ in
+      try check(url)
+      Issue.record("The saved relay should not receive a key without company approval")
+      return (403, Data())
+    }
+    #expect(result == .companyBlocked)
+    #expect(MultiOwnRelayHosts(perRelay: [relay: result]).summary == .companyBlocked)
   }
 
   @Test func personalComputersKeepTheirOwnRelay() throws {
@@ -49,7 +64,7 @@ import Testing
     #expect(!signedIn.isAllowed)
     let signedOut = InstanceEgressGuard.evaluateAuxiliaryRequest(
       url: url, kind: .ownRelay, instance: company, policy: policy, signedIn: false)
-    #expect(signedOut.isAllowed)
+    #expect(!signedOut.isAllowed)
 
     var updated = company
     updated.policyFlags = InstancePolicyFlags(allowedRelayOrigins: [relay, "https://other.example.com"])
@@ -68,15 +83,19 @@ import Testing
     let owner = Mutex(AccountSetup().account().pairingAccount)
     let signedIn = await AccountSetup().signedIn().pairingAccount
     try #require(signedIn.id != nil)
-    let policy = InstancePolicy.evaluate(instance: company, appVersion: "1.0.0")
+    var listed = company
+    listed.policyFlags = InstancePolicyFlags(allowedRelayOrigins: [relay])
+    let policy = Mutex(InstancePolicy.evaluate(instance: listed, appVersion: "1.0.0"))
+    let missing = InstancePolicy.evaluate(instance: company, appVersion: "1.0.0")
     let check = InstanceEgressGuard.relayCheck(
-      instance: company, policy: { policy }, account: { owner.withLock { $0 } })
+      instance: company, policy: { policy.withLock { $0 } }, account: { owner.withLock { $0 } })
     let access = RemoteChannel.RelayAccess(
       token: { _ in nil }, recheckOwnRelay: check,
       open: { url, pin in
         try check(url)
         let socket = try relays.open(url, pin)
         // The account changes after the dial passed its first check but before the socket is ready.
+        policy.withLock { $0 = missing }
         owner.withLock { $0 = signedIn }
         return socket
       })
@@ -120,7 +139,7 @@ import Testing
     try #require(signedIn.id != nil)
     let owner = Mutex(change == .signIn ? signedOut : signedIn)
     let account: @Sendable () -> String? = { owner.withLock { $0.id } }
-    let current = Mutex(InstancePolicy.evaluate(instance: change == .signIn ? company : listed, appVersion: "1.0.0"))
+    let current = Mutex(InstancePolicy.evaluate(instance: listed, appVersion: "1.0.0"))
     let check = InstanceEgressGuard.relayCheck(
       instance: company, policy: { current.withLock { $0 } }, account: { owner.withLock { $0 } })
     let access = RemoteChannel.RelayAccess(
@@ -146,6 +165,8 @@ import Testing
     }
     try await recorder.until { $0.states.last == .unreachable || relays.opened.count > opened }
     #expect(relays.opened.count == opened)
+    #expect(recorder.reaches.last == .missed(relay: .companyBlocked))
+    current.withLock { $0 = InstancePolicy.evaluate(instance: listed, appVersion: "1.0.0") }
     owner.withLock { $0 = signedOut }
     await channel.accountChanged()
     try await recorder.until { $0.states.last == .connected }

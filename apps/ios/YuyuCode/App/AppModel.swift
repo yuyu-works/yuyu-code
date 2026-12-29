@@ -498,7 +498,7 @@ final class AppModel {
     if now.allowsOfficialRelay != before.allowsOfficialRelay {
       allHosts.forEach { host in Task { await host.remote?.relayChanged() } }
     }
-    if activeInstance.isPrivate && account.isSignedIn,
+    if activeInstance.isPrivate,
       now.hasServerRelayList != before.hasServerRelayList || now.allowedRelayOrigins != before.allowedRelayOrigins
         || now.blockingReasons != before.blockingReasons
     {

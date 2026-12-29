@@ -68,6 +68,22 @@ import Testing
     }
   }
 
+  @Test func savedComputerRequiresACompanyListEvenBeforeSignIn() async throws {
+    let owner = AccountSetup().account().pairingAccount
+    let policy = InstancePolicy.evaluate(instance: company, appVersion: "1.0.0")
+    let check = InstanceEgressGuard.relayCheck(instance: company, policy: { policy }, account: { owner })
+    let socket = PairingSocket()
+    defer { socket.close() }
+    let file = FileManager.default.temporaryDirectory.appending(path: "pairing-\(UUID()).json")
+    defer { try? FileManager.default.removeItem(at: file) }
+    let store = KnownHostStore(file: file)
+    let pairing = socket.pairing(owner: owner, store: store, check: check)
+    var steps: [AccountPairing.Step] = []
+    for await step in pairing.steps() { steps.append(step) }
+    #expect(steps.last == .failed(.companyBlocked))
+    #expect(store.hosts.isEmpty)
+  }
+
   enum Scenario: CaseIterable, Sendable {
     case revokedWhileComparing, notifiedWhileComparing, revokedBeforeSaving, personal, signedOut
   }
@@ -85,7 +101,9 @@ import Testing
     let revokedBeforeMatch = scenario == .revokedWhileComparing || scenario == .notifiedWhileComparing
     let revoked = revokedBeforeMatch || scenario == .revokedBeforeSaving
     var listed = instance
-    if revoked { listed.policyFlags = InstancePolicyFlags(allowedRelayOrigins: [ownRelay]) }
+    if revoked || scenario == .signedOut {
+      listed.policyFlags = InstancePolicyFlags(allowedRelayOrigins: [ownRelay])
+    }
     let policy = Mutex(InstancePolicy.evaluate(instance: listed, appVersion: "1.0.0"))
     let check = InstanceEgressGuard.relayCheck(
       instance: instance, policy: { policy.withLock { $0 } }, account: { owner })

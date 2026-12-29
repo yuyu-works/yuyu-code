@@ -356,7 +356,7 @@ public enum InstanceEgressGuard {
     kind: AuxiliaryRequestKind,
     instance: ServerInstance,
     policy: InstancePolicy,
-    signedIn: Bool = true
+    signedIn _: Bool = true
   ) -> EgressDecision {
     let host = url.host?.lowercased() ?? ""
     if !policy.allowsOfficialDomains && isOfficialHost(host) {
@@ -386,9 +386,9 @@ public enum InstanceEgressGuard {
       if isOfficialHost(host) {
         return policy.allowsOfficialRelay ? .allowed : .blocked(.officialDomainBlocked(host: host))
       }
-      // A company account needs an explicit origin. Personal and account-free pairing
-      // keep their existing rules, including any limits from device management.
-      if instance.isPrivate && signedIn && !policy.hasServerRelayList {
+      // A company must list its self-hosted relays even before sign-in. A device list
+      // may restrict those origins, but cannot authorize any by itself.
+      if instance.isPrivate && !policy.hasServerRelayList {
         return .blocked(.relayNotListed(host: host))
       }
       if let listed = policy.allowedRelayOrigins {
@@ -400,16 +400,16 @@ public enum InstanceEgressGuard {
     }
   }
 
-  /// Discovery and previously paired computers share this check. Read the account at the
-  /// request itself, since the screens can still be catching up with a new sign-in.
+  /// Discovery and previously paired computers read the same live policy on every request.
+  /// The selected server governs the list independently of the account's sign-in state.
   public static func relayCheck(
     instance: ServerInstance,
     policy: @escaping @Sendable () -> InstancePolicy,
-    account: @escaping @Sendable () -> PairingAccount
+    account _: @escaping @Sendable () -> PairingAccount
   ) -> @Sendable (URL) throws -> Void {
     { url in
       if case .blocked(let reason) = evaluateAuxiliaryRequest(
-        url: url, kind: .ownRelay, instance: instance, policy: policy(), signedIn: account().id != nil)
+        url: url, kind: .ownRelay, instance: instance, policy: policy())
       {
         throw InstanceEgressBlockedError(reason: reason, url: url)
       }

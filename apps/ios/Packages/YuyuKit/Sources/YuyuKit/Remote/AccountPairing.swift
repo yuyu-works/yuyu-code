@@ -272,6 +272,7 @@ public enum AccountHosts: Hashable, Sendable {
 
 /// 查询自建中继 `GET /v1/hosts` 的发现结果。
 public enum OwnRelayHosts: Hashable, Sendable {
+  case companyBlocked
   /// 成功获取可发现电脑列表（已按传入公钥集合过滤已配对电脑）。
   case listed([AccountHost])
   /// 自建中继拒绝访问密钥（401/403），或链接未提供有效访问密钥。
@@ -302,6 +303,7 @@ public struct MultiOwnRelayHosts: Hashable, Sendable {
     }) {
       return .listed([])
     }
+    if perRelay.values.contains(.companyBlocked) { return .companyBlocked }
     if perRelay.values.contains(.keyRefused) { return .keyRefused }
     if perRelay.values.contains(.unsupported) { return .unsupported }
     return .unreachable
@@ -424,6 +426,9 @@ extension Discovery {
     let body: Data
     do {
       (status, body) = try await fetch(endpoint, url, key)
+    } catch let error as InstanceEgressBlockedError {
+      if case .relayNotListed = error.reason { return .companyBlocked }
+      return .unreachable
     } catch {
       return .unreachable
     }
@@ -532,6 +537,7 @@ extension Discovery {
 
 /// Why pairing with a computer of the account ended without it.
 public enum AccountPairingFailure: String, Hashable, Sendable {
+  case companyBlocked = "company_blocked"
   /// Not signed in, or the relay took the sign-in no longer.
   case signedOut = "signed_out"
   /// The relay joins only devices of the computer's account.
@@ -664,6 +670,9 @@ public actor AccountPairing {
       case .unauthorized: throw Unreached(.signedOut)
       case .refused: throw Unreached(.unreachable)
       case .unreachable:
+        if !endpoints.isEmpty, endpoints.allSatisfy({ !$0.sendsToken && access.companyBlocks($0.origin) }) {
+          throw Unreached(.companyBlocked)
+        }
         let signedIn = access.account.map { $0() != nil } ?? (client.account != nil)
         let needsSignIn = !signedIn && !hadToken && access.allowed() && endpoints.contains(where: \.sendsToken)
         throw Unreached(needsSignIn ? .signedOut : .unreachable)
@@ -880,7 +889,11 @@ public actor AccountPairing {
     done = true
     task?.cancel()
     transport?.close()
-    continuation.yield(.failed(failure))
+    if let relay = joinedRelay, RemoteChannel.RelayAccess.companyBlocks(relay.url, check: relay.check) {
+      continuation.yield(.failed(.companyBlocked))
+    } else {
+      continuation.yield(.failed(failure))
+    }
     continuation.finish()
   }
 

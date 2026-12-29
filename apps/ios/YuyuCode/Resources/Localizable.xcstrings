@@ -116426,6 +116426,16 @@
           }
         }
       }
+    },
+    "Your company hasn’t allowed this relay.": {
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公司没有允许这个中继"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

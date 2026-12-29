@@ -220,6 +220,7 @@
     "Version %@ asks for additional permissions": "版本 %@ 需要更多权限",
     "Versions & installs": "版本和安装量",
     "View in Discover": "在「发现」中查看",
+    "Your company hasn’t allowed this relay.": "公司没有允许这个中继",
     "Voice input was interrupted, and the recognized text wasn’t kept.": "语音输入已中断，识别到的文字没有保留。",
     "Waiting for ^[%lld sub-agent](inflect: true)": "等待 %lld 个子智能体",
     "What it can do": "它能做什么",
