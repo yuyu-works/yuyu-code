@@ -16,7 +16,6 @@ import type {
   TeamDeviceResetNotice,
   TeamPostRemovalChecklist,
   TeamRecoveryMode,
-  TeamResourceWithdrawalInfo,
   TeamScopeLockState,
   WithdrawalEntry,
 } from '@shared/teams'
@@ -168,7 +167,13 @@ export interface StoredTeamSecrets {
    * What a list withdrew of versions that the user then went on without, by
    * `<project id or "team">:<digest>`. Here it is written at once with the lists it is taken from.
    */
-  withdrawnContent?: Record<string, Pick<TeamResourceWithdrawalInfo, 'reason' | 'mode'>>
+  withdrawnContent?: Record<
+    string,
+    Pick<WithdrawalEntry, 'reason' | 'mode'> & {
+      /** Earlier caches kept only a digest. A republished list also needs the original number. */
+      target?: Pick<WithdrawalEntry, 'scope' | 'resourceId' | 'version'>
+    }
+  >
 }
 
 export interface StoredChainCommit {

@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { randomBytes } from '@noble/hashes/utils.js'
 import { decode, encode, fields } from '@shared/team-crypto/cbor'
-import { apply, initial, type State } from '@shared/team-crypto/chain'
+import { apply, initial, objectKey, type State } from '@shared/team-crypto/chain'
 import { parseCommit } from '@shared/team-crypto/commit'
 import {
   fingerprint,
@@ -87,10 +87,6 @@ function rejectUnknownFields(body: Record<string, unknown>, allowed: readonly st
   return Object.keys(body).every((k) => set.has(k))
 }
 
-/** Whether what a commit publishes has the number that the server gives it. */
-const follows = (list: readonly unknown[], body: Uint8Array): boolean =>
-  parseCommit(body).ops.some((op) => 'version' in op && op.version === list.length + 1)
-
 type FakeTeam = NonNullable<ReturnType<FakeTeamServer['teams']['get']>>
 
 /**
@@ -112,6 +108,8 @@ class FakeTeamServer {
   envelopePageSize = 500
   inviteChainPageSize = 500
   failWithdrawalFetch = false
+  /** Older servers also required the new version to follow the last stored body. */
+  legacyObjectVersions = false
   /** Its administrator is restoring it from a backup, so it takes records back and nothing else. */
   restoring = false
   /** How far computers have shown each record to go, and who has compared one to its end. */
@@ -427,6 +425,54 @@ class FakeTeamServer {
     if (!found) return this.json(404, { error: 'not_found' })
     const wraps = team.wraps.get(`${key}:${found.version}`)
     return this.json(200, { id: key.split(':').pop(), ...found, ...(wraps ? { wraps } : {}) })
+  }
+
+  /** Restoring a backup can leave gaps in the bodies even after replaying the entire chain. */
+  private publishRecord(
+    team: FakeTeam,
+    type: 1 | 2 | 4 | 5,
+    id: string,
+    body: Record<string, unknown>,
+    projectId?: string,
+    create = false,
+  ): Response {
+    const allowed = ['header', 'ciphertext', 'signature', 'commit']
+    if (create) allowed.push('id')
+    if (!rejectUnknownFields(body, allowed)) return this.json(400, { error: 'invalid_request' })
+    const chain = projectId ? team.projects.get(projectId)! : team
+    const key = `${projectId ? 'proj:' + projectId : 'team'}:${type}:${id}`
+    const list = team.objects.get(key) ?? []
+    const header = decode(fromBase64(String(body.header))) as Map<number, unknown>
+    const version = Number(header.get(6))
+    const previous = list.at(-1)?.version ?? 0
+    if (version <= previous || (this.legacyObjectVersions && version !== previous + 1)) {
+      return this.json(409, { error: 'version_conflict' })
+    }
+    const c = body.commit as { body: string; signature: string }
+    const rawBody = fromBase64(c.body)
+    const next = apply(
+      chain.state,
+      { body: rawBody, signature: fromBase64(c.signature) },
+      projectId ? team.state : undefined,
+    )
+    const publication = objectKey(type, uuidToBytes(id))
+    if (next.publications.get(publication)?.version !== version) {
+      return this.json(400, { error: 'invalid_commit' })
+    }
+    const hash = digest('commit-hash', rawBody)
+    const seq = next.head![0]
+    const receipt = this.signReceipt(team.id, projectId, seq, hash)
+    chain.state = next
+    chain.commits.push({ seq, hash: toBase64(hash), body: c.body, signature: c.signature, receipt })
+    list.push({
+      version,
+      header: String(body.header),
+      ciphertext: String(body.ciphertext),
+      signature: String(body.signature),
+      createdAt: new Date().toISOString(),
+    })
+    team.objects.set(key, list)
+    return this.json(create ? 201 : 200, { id, version, seq, receipt })
   }
 
   private applyAttachedProjectGrant(
@@ -1315,45 +1361,11 @@ class FakeTeamServer {
       // Team withdrawals (type 5)
       const mTeamW = /^\/withdrawals(?:\/versions\/(\d+))?$/.exec(sub)
       if (mTeamW) {
-        const key = `team:5:${team.id}`
-        const list = team.objects.get(key) ?? []
         if (method === 'GET') {
           if (this.failWithdrawalFetch) return this.json(404, { error: 'not_found' })
-          return this.readRecord(team, key, mTeamW[1])
+          return this.readRecord(team, `team:5:${team.id}`, mTeamW[1])
         }
-        if (method === 'PUT' && !mTeamW[1]) {
-          if (!rejectUnknownFields(body, ['header', 'ciphertext', 'signature', 'commit'])) {
-            return this.json(400, { error: 'invalid_request' })
-          }
-          const c = body.commit as { body: string; signature: string }
-          const rawBody = fromBase64(c.body)
-          if (!follows(list, rawBody)) return this.json(409, { error: 'version_conflict' })
-          const next = apply(team.state, { body: rawBody, signature: fromBase64(c.signature) })
-          const hash = digest('commit-hash', rawBody)
-          const receipt = this.signReceipt(team.id, undefined, next.head![0], hash)
-          team.state = next
-          team.commits.push({
-            seq: next.head![0],
-            hash: toBase64(hash),
-            body: c.body,
-            signature: c.signature,
-            receipt,
-          })
-          list.push({
-            version: list.length + 1,
-            header: String(body.header),
-            ciphertext: String(body.ciphertext),
-            signature: String(body.signature),
-            createdAt: new Date().toISOString(),
-          })
-          team.objects.set(key, list)
-          return this.json(200, {
-            id: team.id,
-            version: list.length,
-            seq: next.head![0],
-            receipt,
-          })
-        }
+        if (method === 'PUT' && !mTeamW[1]) return this.publishRecord(team, 5, team.id, body)
       }
 
       if (method === 'POST' && sub === '/objects/wraps') return this.storeWraps(team, 'team', body)
@@ -1468,7 +1480,8 @@ class FakeTeamServer {
           return this.json(200, { accountId })
         }
 
-        // Type 1: project metadata read
+        // Type 1: Project metadata
+        if (method === 'PUT' && !pSub) return this.publishRecord(team, 1, proj.id, body, proj.id)
         const mProjMeta = /^(?:\/versions\/(\d+))?$/.exec(pSub)
         if (method === 'GET' && mProjMeta) {
           const list = team.objects.get(`proj:${proj.id}:1:${proj.id}`) ?? []
@@ -1682,139 +1695,28 @@ class FakeTeamServer {
 
         // Type 2: Repositories
         if (method === 'POST' && pSub === '/repositories') {
-          if (!rejectUnknownFields(body, ['id', 'header', 'ciphertext', 'signature', 'commit'])) {
-            return this.json(400, { error: 'invalid_request' })
-          }
-          const c = body.commit as { body: string; signature: string }
-          const rawBody = fromBase64(c.body)
-          const next = apply(
-            proj.state,
-            { body: rawBody, signature: fromBase64(c.signature) },
-            team.state,
-          )
-          const hash = digest('commit-hash', rawBody)
-          const receipt = this.signReceipt(team.id, proj.id, next.head![0], hash)
-          proj.state = next
-          proj.commits.push({
-            seq: next.head![0],
-            hash: toBase64(hash),
-            body: c.body,
-            signature: c.signature,
-            receipt,
-          })
-          const repoId = String(body.id)
-          const key = `proj:${proj.id}:2:${repoId}`
-          const list = team.objects.get(key) ?? []
-          list.push({
-            version: list.length + 1,
-            header: String(body.header),
-            ciphertext: String(body.ciphertext),
-            signature: String(body.signature),
-            createdAt: new Date().toISOString(),
-          })
-          team.objects.set(key, list)
-          return this.json(201, {
-            id: repoId,
-            version: list.length,
-            seq: next.head![0],
-            receipt,
-          })
+          return this.publishRecord(team, 2, String(body.id), body, proj.id, true)
         }
         const mRepo = /^\/repositories\/([^/]+)(?:\/versions\/(\d+))?$/.exec(pSub)
         if (mRepo && method === 'GET') {
           return this.readRecord(team, `proj:${proj.id}:2:${mRepo[1]}`, mRepo[2])
         }
-
-        // Type 4: Activations
-        const mAct = /^\/activations(?:\/versions\/(\d+))?$/.exec(pSub)
-        if (mAct) {
-          const key = `proj:${proj.id}:4:${proj.id}`
-          const list = team.objects.get(key) ?? []
-          if (method === 'GET') return this.readRecord(team, key, mAct[1])
-          if (method === 'PUT' && !mAct[1]) {
-            if (!rejectUnknownFields(body, ['header', 'ciphertext', 'signature', 'commit'])) {
-              return this.json(400, { error: 'invalid_request' })
-            }
-            const c = body.commit as { body: string; signature: string }
-            const rawBody = fromBase64(c.body)
-            if (!follows(list, rawBody)) return this.json(409, { error: 'version_conflict' })
-            const next = apply(
-              proj.state,
-              { body: rawBody, signature: fromBase64(c.signature) },
-              team.state,
-            )
-            const hash = digest('commit-hash', rawBody)
-            const receipt = this.signReceipt(team.id, proj.id, next.head![0], hash)
-            proj.state = next
-            proj.commits.push({
-              seq: next.head![0],
-              hash: toBase64(hash),
-              body: c.body,
-              signature: c.signature,
-              receipt,
-            })
-            list.push({
-              version: list.length + 1,
-              header: String(body.header),
-              ciphertext: String(body.ciphertext),
-              signature: String(body.signature),
-              createdAt: new Date().toISOString(),
-            })
-            team.objects.set(key, list)
-            return this.json(200, {
-              id: proj.id,
-              version: list.length,
-              seq: next.head![0],
-              receipt,
-            })
-          }
+        if (mRepo && method === 'PUT' && !mRepo[2]) {
+          return this.publishRecord(team, 2, mRepo[1]!, body, proj.id)
         }
 
-        // Type 5: Project withdrawals
-        const mPW = /^\/withdrawals(?:\/versions\/(\d+))?$/.exec(pSub)
-        if (mPW) {
-          const key = `proj:${proj.id}:5:${proj.id}`
-          const list = team.objects.get(key) ?? []
+        // Types 4 and 5: Project activations and withdrawals
+        const mList = /^\/(activations|withdrawals)(?:\/versions\/(\d+))?$/.exec(pSub)
+        if (mList) {
+          const type = mList[1] === 'activations' ? 4 : 5
           if (method === 'GET') {
-            if (this.failWithdrawalFetch) return this.json(404, { error: 'not_found' })
-            return this.readRecord(team, key, mPW[1])
-          }
-          if (method === 'PUT' && !mPW[1]) {
-            if (!rejectUnknownFields(body, ['header', 'ciphertext', 'signature', 'commit'])) {
-              return this.json(400, { error: 'invalid_request' })
+            if (type === 5 && this.failWithdrawalFetch) {
+              return this.json(404, { error: 'not_found' })
             }
-            const c = body.commit as { body: string; signature: string }
-            const rawBody = fromBase64(c.body)
-            if (!follows(list, rawBody)) return this.json(409, { error: 'version_conflict' })
-            const next = apply(
-              proj.state,
-              { body: rawBody, signature: fromBase64(c.signature) },
-              team.state,
-            )
-            const hash = digest('commit-hash', rawBody)
-            const receipt = this.signReceipt(team.id, proj.id, next.head![0], hash)
-            proj.state = next
-            proj.commits.push({
-              seq: next.head![0],
-              hash: toBase64(hash),
-              body: c.body,
-              signature: c.signature,
-              receipt,
-            })
-            list.push({
-              version: list.length + 1,
-              header: String(body.header),
-              ciphertext: String(body.ciphertext),
-              signature: String(body.signature),
-              createdAt: new Date().toISOString(),
-            })
-            team.objects.set(key, list)
-            return this.json(200, {
-              id: proj.id,
-              version: list.length,
-              seq: next.head![0],
-              receipt,
-            })
+            return this.readRecord(team, `proj:${proj.id}:${type}:${proj.id}`, mList[2])
+          }
+          if (method === 'PUT' && !mList[2]) {
+            return this.publishRecord(team, type, proj.id, body, proj.id)
           }
         }
 
@@ -6429,6 +6331,235 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       ])
     })
 
+    async function newProjectMember(owner: TeamManager, teamId: string, projectId: string) {
+      const member = await addMember(owner, teamId, memberDir, memberId)
+      const role = { teamId, projectId, accountId: memberId, role: 'member' as const }
+      expect((await owner.setProjectMemberRole(role)).ok).toBe(true)
+      await member.syncAllTeams()
+      return member
+    }
+
+    it.each(['team', 'project'] as const)(
+      'republishes a restored %s withdrawal list with the earlier stop for new members',
+      async (scope) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const content = await teamWithContent(owner)
+        const { teamId, projectId, resourceId } = content
+        const target = { ...content, scope, resourceScope: 'team' as const }
+        const stop = { version: 1, reason: 'security', mode: 'security-stop' } as const
+        expect((await owner.withdrawResourceVersion({ ...target, ...stop })).ok).toBe(true)
+        const key = scope === 'team' ? `team:5:${teamId}` : `proj:${projectId}:5:${projectId}`
+        lose(teamId, key)
+        await syncAndAccept(owner, teamId)
+
+        // Version 1 remains active in the table, but its stop now lives only on this computer.
+        await useNewVersion(owner, content, 'newer')
+        const block = { version: 2, reason: 'superseded', mode: 'block-new' } as const
+        expect((await owner.withdrawResourceVersion({ ...target, ...block })).ok).toBe(true)
+        const stored = server.teams.get(teamId)!.objects.get(key)!
+        expect(stored.map((r) => r.version)).toEqual(scope === 'team' ? [1, 3] : [2])
+
+        const member = await newProjectMember(owner, teamId, projectId)
+        const run = await member.runContent(teamId, projectId)
+        expect(run?.withdrawn.get(`team:${resourceId}:1`)).toEqual({
+          mode: 'security-stop',
+          reason: 'security',
+          fromScope: scope,
+        })
+        expect(run?.withdrawn.get(`team:${resourceId}:2`)).toEqual({
+          mode: 'block-new',
+          reason: 'superseded',
+          fromScope: scope,
+        })
+        expect(run?.withdrawn.size).toBe(3) // Also includes the team's original block on S.
+      },
+    )
+
+    it('republishes all three accepted lists without edits exactly once', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await stopVersion(owner, content, 1)
+      const disabled = await owner.activateProjectResources({ teamId, projectId, entries: [] })
+      expect(disabled.ok).toBe(true)
+
+      // Only the other computer saw the first project list before it was lost.
+      const other = earlierCopy()
+      await other.syncAllTeams()
+      const blocked = await other.withdrawResourceVersion({
+        ...content,
+        scope: 'project',
+        resourceScope: 'team',
+        version: 1,
+        reason: 'superseded',
+        mode: 'block-new',
+      })
+      expect(blocked.ok).toBe(true)
+      other.stop()
+      lose(
+        teamId,
+        `team:5:${teamId}`,
+        `proj:${projectId}:5:${projectId}`,
+        `proj:${projectId}:4:${projectId}`,
+      )
+      const pending = () => owner.snapshot().byTeamId[teamId]!.restoredLists ?? []
+      await owner.syncAllTeams()
+      expect(pending()).toEqual([])
+      expect((await goOn(owner, teamId)).ok).toBe(true)
+      const lists = [
+        { projectId: null, kind: 'withdrawals' },
+        { projectId, kind: 'withdrawals' },
+        { projectId, kind: 'activations' },
+      ] as const
+      expect(pending()).toHaveLength(lists.length)
+      for (const list of lists) {
+        expect(pending()).toContainEqual(list)
+        const publish = () => owner.republishRestoredList(teamId, list.projectId, list.kind)
+        expect((await publish()).ok).toBe(true)
+        expect(pending()).not.toContainEqual(list)
+        expect((await publish()).ok).toBe(false)
+      }
+      expect(pending()).toEqual([])
+
+      const member = await newProjectMember(owner, teamId, projectId)
+      const run = await member.runContent(teamId, projectId)
+      expect(run).toMatchObject({
+        latest: { activations: 3, teamWithdrawals: 3, projectWithdrawals: 2 },
+        resources: [],
+      })
+      expect(run?.withdrawn.get(`team:${resourceId}:1`)).toMatchObject({
+        mode: 'security-stop',
+        fromScope: 'team',
+      })
+      const cache = (await secretsOf(memberDir, memberId, teamId))!.offlineCache!
+      expect(cache.withdrawals[projectId]!.entries).toEqual([])
+    })
+
+    it('republishes withdrawals without applying an old stop to a reused number', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const content = await teamWithContent(owner)
+      const { teamId, projectId, resourceId } = content
+      await useNewVersion(owner, content, 'original', projectId)
+      await stopVersion(owner, content, 2)
+      lose(teamId, `team:3:${resourceId}`, `proj:${projectId}:4:${projectId}`, `team:5:${teamId}`)
+      await syncAndAccept(owner, teamId)
+      await useNewVersion(owner, content, 'replacement', projectId)
+      await stopVersion(owner, content, 1)
+
+      const member = await newProjectMember(owner, teamId, projectId)
+      const run = await member.runContent(teamId, projectId)
+      expect(run?.withdrawn.get(`team:${resourceId}:1`)).toMatchObject({ mode: 'security-stop' })
+      expect(run?.resources).toMatchObject([
+        { resource: { body: 'replacement', version: 2 }, withdrawn: null },
+      ])
+    })
+
+    it('republishes a deactivated entry only on explicit activation after a restart', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId, resourceId } = await teamWithContent(owner)
+      const entry = (await owner.runContent(teamId, projectId))!.resources[0]!.entry
+      expect(entry).toMatchObject({ resourceId, version: 1 })
+      const project = { teamId, projectId }
+      expect((await owner.activateProjectResources({ ...project, entries: [] })).ok).toBe(true)
+      lose(teamId, `proj:${projectId}:4:${projectId}`)
+      await syncAndAccept(owner, teamId)
+      owner.stop()
+
+      const restarted = makeManager(ownerDir, ownerId)
+      await restarted.syncAllTeams()
+      expect(await restarted.runContent(teamId, projectId)).toMatchObject({ resources: [] })
+      expect(contentOf(restarted, teamId).resources).toContainEqual({
+        name: 'Review',
+        version: 1,
+        active: false,
+        withdrawn: null,
+      })
+      const enabled = await restarted.activateProjectResources({ ...project, entries: [entry] })
+      expect(enabled.ok).toBe(true)
+      expect(await restarted.runContent(teamId, projectId)).toMatchObject({
+        table: 3,
+        resources: [{ entry, resource: { body: 'c' }, withdrawn: null }],
+      })
+    })
+
+    it('republishes a missing repository under its original ID and refreshes on conflict', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const repo = {
+        teamId,
+        projectId,
+        hostType: 'gitlab' as const,
+        remoteUrl: 'git@git.shanque.example:mobile/app.git',
+      }
+      const registered = await owner.registerProjectRepo(repo)
+      if (!registered.ok) throw new Error('register failed')
+      const { repoId } = registered.data
+      const record = `proj:${projectId}:2:${repoId}`
+      lose(teamId, record)
+      await syncAndAccept(owner, teamId)
+      const other = earlierCopy()
+      await other.syncAllTeams()
+      expect(await owner.registerProjectRepo({ ...repo, defaultBranch: 'main' })).toMatchObject({
+        ok: true,
+        data: { repoId },
+      })
+      const stale = await other.registerProjectRepo({ ...repo, defaultBranch: 'stale' })
+      expect(stale.ok).toBe(false)
+      expect(other.snapshot().byTeamId[teamId]!.projects[0]!.repo).toMatchObject({
+        repoId,
+        version: 2,
+        defaultBranch: 'main',
+      })
+      expect(server.teams.get(teamId)!.objects.get(record)).toHaveLength(1)
+    })
+
+    it('republishes project info, repository and activations after a gap for new members', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId, projectId } = await teamWithContent(owner)
+      const project = { teamId, projectId }
+      const update = (name: string) => owner.updateProjectMetadata({ ...project, name })
+      const register = (defaultBranch: string) =>
+        owner.registerProjectRepo({
+          ...project,
+          hostType: 'gitlab',
+          remoteUrl: 'git@git.shanque.example:mobile/app.git',
+          defaultBranch,
+        })
+      const deactivate = () => owner.activateProjectResources({ ...project, entries: [] })
+      const first = await register('main')
+      if (!first.ok) throw new Error('register failed')
+      const { repoId } = first.data
+      expect((await register('lost')).ok).toBe(true)
+      expect((await update('Lost')).ok).toBe(true)
+      expect((await deactivate()).ok).toBe(true)
+      const keys = [`1:${projectId}`, `2:${repoId}`, `4:${projectId}`].map(
+        (key) => `proj:${projectId}:${key}`,
+      )
+      lose(teamId, ...keys)
+      await syncAndAccept(owner, teamId)
+      expect((await owner.runContent(teamId, projectId))?.table).toBe(1)
+      expect((await update('Restored')).ok).toBe(true)
+      expect(await register('release')).toMatchObject({ ok: true, data: { repoId } })
+      expect((await deactivate()).ok).toBe(true)
+      for (const key of keys) {
+        const stored = server.teams.get(teamId)!.objects.get(key)!
+        expect(stored.map((r) => r.version)).toEqual([1, 3])
+      }
+
+      const member = await newProjectMember(owner, teamId, projectId)
+      expect(member.snapshot().byTeamId[teamId]!.projects).toMatchObject([
+        { name: 'Restored', repo: { repoId, version: 3, defaultBranch: 'release' } },
+      ])
+      expect(await member.runContent(teamId, projectId)).toMatchObject({ table: 3, resources: [] })
+      expect((await register('next')).ok).toBe(true)
+      await member.syncAllTeams()
+      expect(member.snapshot().byTeamId[teamId]!.projects[0]!.repo).toMatchObject({
+        repoId,
+        version: 4,
+        defaultBranch: 'next',
+      })
+    })
+
     it('1 goes on with the older content that is left once the user agreed to all of it', async () => {
       const owner = makeManager(ownerDir, ownerId)
       const { teamId, projectId, resourceId } = await teamWithContent(owner)
@@ -6493,6 +6624,7 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       // The new version 2 is another one than the one that was withdrawn.
       expect(await publish('Review', 'again', resourceId)).toMatchObject({ data: { version: 2 } })
       expect(contentOf(owner, teamId).resources?.[1]).toMatchObject({ version: 2, withdrawn: null })
+      server.legacyObjectVersions = true
       expect(await withdraw(1)).toEqual(refused('list_rolled_back'))
       expect(await activate()).toEqual(refused('list_rolled_back'))
       expect(rolledBackItems(shown())).toEqual([])

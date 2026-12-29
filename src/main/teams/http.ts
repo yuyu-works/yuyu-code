@@ -807,6 +807,14 @@ export class TeamHttpClient {
     return this.request('POST', `/api/v1/teams/${teamId}/projects/${projectId}/envelopes`, body)
   }
 
+  updateProjectMetadata(
+    teamId: string,
+    projectId: string,
+    body: { header: string; ciphertext: string; signature: string; commit: WireSignedCommit },
+  ): Promise<TeamHttpResult<{ id: string; version: number; seq: number; receipt: string }>> {
+    return this.request('PUT', `/api/v1/teams/${teamId}/projects/${projectId}`, body)
+  }
+
   registerProjectRepo(
     teamId: string,
     projectId: string,

@@ -101,6 +101,12 @@ export interface TeamRolledBackItem {
   found: number
 }
 
+/** A list accepted at an older version on this device and still awaiting publication. */
+export interface TeamRestoredList {
+  projectId: string | null
+  kind: 'activations' | 'withdrawals'
+}
+
 export interface TeamScopeLockState {
   /** Identifies the standing team alarm across refreshes and restarts. */
   alarmId?: string
@@ -408,6 +414,7 @@ export interface TeamDetailSnapshot {
   rekeyTasks: TeamRekeyTaskView[]
   projects: TeamProjectSummary[]
   resources: DecryptedResourceVersion[]
+  restoredLists?: TeamRestoredList[]
   postRemovalChecklists: TeamPostRemovalChecklist[]
   companyRecoveryNotice?: {
     fromOwnerName: string | null
@@ -485,6 +492,13 @@ export interface CreateProjectInput {
   enableProjectRecovery: boolean
   recoveryDraftToken?: string
   confirmedGroups?: Array<{ index: number; value: string }>
+}
+
+export interface UpdateProjectMetadataInput {
+  teamId: string
+  projectId: string
+  name: string
+  description?: string
 }
 
 export interface PublishResourceInput {
@@ -670,6 +684,8 @@ export interface TeamsApi {
   /** Available in the desktop app only. */
   leave?(input: LeaveMembershipInput): Promise<LeaveMembershipResult>
   createProject(input: CreateProjectInput): Promise<TeamActionResult<{ projectId: string }>>
+  /** Only the desktop app can publish project details. */
+  updateProjectMetadata?(input: UpdateProjectMetadataInput): Promise<TeamActionResult<void>>
   setProjectMemberRole(params: {
     teamId: string
     projectId: string
@@ -713,6 +729,11 @@ export interface TeamsApi {
     }>
   }): Promise<TeamActionResult<void>>
   withdrawResourceVersion(input: WithdrawResourceInput): Promise<TeamActionResult<void>>
+  republishRestoredList?(
+    teamId: string,
+    projectId: string | null,
+    kind: TeamRestoredList['kind'],
+  ): Promise<TeamActionResult<void>>
   resyncScope(teamId: string, projectId?: string | null): Promise<TeamActionResult<void>>
   /** `shown`: what the user was told went back, which is all that this goes on with. */
   acceptRolledBack(teamId: string, shown: TeamRolledBackItem[]): Promise<TeamActionResult<void>>

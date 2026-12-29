@@ -16,6 +16,7 @@ import type {
   TeamResourceWithdrawalReason,
   TeamRolledBackItem,
   TeamsApi,
+  UpdateProjectMetadataInput,
   WithdrawResourceInput,
 } from '@shared/teams'
 
@@ -343,6 +344,26 @@ export function parseCreateProjectInput(raw: unknown): CreateProjectInput {
   }
 }
 
+export function parseUpdateProjectMetadataInput(raw: unknown): UpdateProjectMetadataInput {
+  const obj = asPlainObject(raw, 'UpdateProjectMetadataInput')
+  const name = parseStringField(obj.name, 'UpdateProjectMetadataInput.name', 128).trim()
+  const description = parseOptionalStringField(
+    obj.description,
+    'UpdateProjectMetadataInput.description',
+    2048,
+  )?.trim()
+  // Project records limit the encoded bytes, even when the text fits the field above.
+  if (!name || Buffer.byteLength(name) > 128 || Buffer.byteLength(description ?? '') > 2048) {
+    throw new TypeError('Invalid project name or description')
+  }
+  return {
+    teamId: parseUuidField(obj.teamId, 'UpdateProjectMetadataInput.teamId'),
+    projectId: parseUuidField(obj.projectId, 'UpdateProjectMetadataInput.projectId'),
+    name,
+    ...(description ? { description } : {}),
+  }
+}
+
 export function parseSetProjectMemberRoleInput(
   raw: unknown,
 ): Parameters<TeamsApi['setProjectMemberRole']>[0] {
@@ -535,6 +556,20 @@ export function parseWithdrawResourceInput(raw: unknown): WithdrawResourceInput 
     reason: reason as TeamResourceWithdrawalReason,
     mode: mode as TeamResourceWithdrawalMode,
   }
+}
+
+export function parseRestoredListArgs(
+  teamId: unknown,
+  projectId: unknown,
+  kind: unknown,
+): Parameters<NonNullable<TeamsApi['republishRestoredList']>> {
+  // Only an explicit null selects the team's own list. Activations always belong to a project.
+  const project = projectId === null ? null : parseUuidField(projectId, 'projectId')
+  if (kind !== 'withdrawals' && kind !== 'activations') throw new TypeError('Invalid list kind')
+  if (kind === 'activations' && project === null) {
+    throw new TypeError('A project is required for activations')
+  }
+  return [parseUuidField(teamId, 'teamId'), project, kind]
 }
 
 const ROLLED_BACK_KINDS = [

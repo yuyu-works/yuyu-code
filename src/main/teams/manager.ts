@@ -138,6 +138,7 @@ import {
   type TeamsSnapshot,
   type TeamSummary,
   type TeamTaskAccess,
+  type UpdateProjectMetadataInput,
   type WithdrawalEntry,
   type WithdrawResourceInput,
 } from '@shared/teams'
@@ -205,7 +206,15 @@ import {
   type StoredWithdrawal,
 } from './storage'
 import { PublishedWraps, resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
-import { noteDigests, resourceKey } from './withdrawals'
+import {
+  goOnWith,
+  pausesFor,
+  RECORD_KINDS,
+  recordName,
+  resourceRollback,
+  restoredLists,
+} from './restored-records'
+import { noteDigests, resourceKey, withdrawalsForPublication } from './withdrawals'
 
 export interface TeamLogger {
   info(message: string, meta?: Record<string, unknown>): void
@@ -414,21 +423,6 @@ const RESTORE_RETRY_MS = 10 * 60_000
 
 function isConfirmedServerNotFound(err: TeamHttpError): boolean {
   return (err.fromServer && err.status === 404) || err.errorCode === 'version_rollback'
-}
-
-/**
- * For a list or a link that went back with a restored server. That numbers its versions on from
- * the one it has, and the record from the newest one, so no next version suits both.
- */
-function mapPublishError(
-  err: TeamHttpError,
-  { accepted }: PublishedRecords,
-  type: 2 | 4 | 5,
-  objectId: string,
-): TeamFailure {
-  const wentBack = accepted.has(objectKey(type, uuidToBytes(objectId)))
-  const refused = err.errorCode === 'version_conflict' || err.status === 404
-  return wentBack && refused ? { ok: false, code: 'list_rolled_back' } : mapHttpError(err)
 }
 
 /** Whether time alone may bring what could not be read of a team. */
@@ -838,13 +832,6 @@ async function openEnvelopes(
   return damaged
 }
 
-/** What the records of each type hold, from type 1 on. */
-const RECORD_KINDS = ['project-info', 'repo', 'resource', 'activations', 'withdrawals'] as const
-
-/** How this computer's notes on versions name a record. */
-const recordName = (projectId: string | null | undefined, type: number, id: string) =>
-  `${projectId ?? 'team'}:${type}:${id}`
-
 /**
  * What a team or project has published. Where the user agreed to go on with an older version, the
  * newer ones count as never published until another one follows them.
@@ -924,9 +911,11 @@ function withKnown(
   saved: StoredList<StoredWithdrawal> | undefined,
   objectId: string,
 ): Published<WithdrawalEntry[]> | null {
-  if (!scope.accepted.has(objectKey(5, uuidToBytes(objectId)))) return read
+  const accepted = scope.accepted.has(objectKey(5, uuidToBytes(objectId)))
   // Older clients kept number-only withdrawals without marking them after confirmation.
-  const carried = saved?.entries ?? []
+  // Keep them even when a different computer manages to republish first.
+  const carried = saved?.entries.filter((e) => accepted || e.digestHex === null) ?? []
+  if (!carried.length) return read
   for (const entry of carried) entry.digestHex ??= null
   if (!read?.value) return read
   const known = new Map<string, WithdrawalEntry>()
@@ -972,45 +961,6 @@ function addWithdrawn(
     if (pass.withdrawn.has(key) && entry.mode !== 'security-stop') continue
     const { reason, mode } = entry
     pass.withdrawn.set(key, { reason, mode, fromScope: from === 'team' ? 'team' : 'project' })
-  }
-}
-
-/** Whether a record that went back pauses its scope. A skill that is only gone does not. */
-const pausesFor = ({ kind, found }: TeamRolledBackItem) => kind !== 'resource' || found > 0
-
-function resourceRollback(items: readonly TeamRolledBackItem[], id: string, from: string | null) {
-  return items.find((i) => i.kind === 'resource' && i.id === id && i.projectId === from)
-}
-
-/** Notes what the user agreed to go on with, for the checks that follow. */
-function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }: LocalTeam): void {
-  const accepted = (localState.acceptedVersions ??= {})
-  const lists = secrets?.offlineCache
-  if (lists) noteDigests(lists, lists)
-  for (const item of items) {
-    const { kind, id, projectId, known, found } = item
-    const name = recordName(projectId, RECORD_KINDS.indexOf(kind) + 1, id)
-    if (pausesFor(item)) accepted[name] = { known, found }
-    else delete localState.highestVersions[name]
-    if (kind === 'activations') delete lists?.activations[id]
-  }
-  if (!secrets || !lists) return
-  const gone = (secrets.withdrawnContent ??= {})
-  for (const [from, list] of Object.entries(lists.withdrawals ?? {})) {
-    // A replacement can already have the same number when only the lists went back.
-    const olderList = items.some(
-      (i) => i.kind === 'withdrawals' && (i.projectId ?? 'team') === from,
-    )
-    list.entries = list.entries.filter((entry) => {
-      const { reason, mode, scope, resourceId } = entry
-      const projectId = scope === 'team' ? null : from
-      if (!olderList && !resourceRollback(items, resourceId, projectId)) return true
-      entry.digestHex ??= null
-      if (!entry.digestHex) return true
-      const name = `${from}:${entry.digestHex}`
-      if (gone[name]?.mode !== 'security-stop') gone[name] = { reason, mode }
-      return false
-    })
   }
 }
 
@@ -2795,6 +2745,7 @@ export class TeamManager {
         ? this.transferAcceptsOf(ctx, state, acceptRows, names)
         : (last?.transferAccepts ?? []),
       rekeyTasks,
+      restoredLists: restoredLists(localState, teamId, projects),
       projects,
       resources,
     }
@@ -4016,6 +3967,13 @@ export class TeamManager {
 
       const table = await this.readPublished(pass, scope, 4, projectId, activationsIn)
       const olderTable = scope.accepted.has(objectKey(4, uuidToBytes(projectId)))
+      const prior = lists.activations[projectId]
+      if (olderTable && prior && table?.value) {
+        // Accepting an earlier version of an active skill is different from turning a disabled
+        // skill back on. Carry this choice through rereads until a new table is published.
+        const enabled = new Set(prior.entries.map((e) => e.scope + ':' + e.resourceId))
+        table.value = table.value.filter((e) => enabled.has(e.scope + ':' + e.resourceId))
+      }
       if (!table || (table.value && !olderTable)) pass.currentTables++
       const tableRead = keepList(lists.activations, projectId, table)
       const withdrawals = await this.readPublished(pass, scope, 5, projectId, withdrawalsIn)
@@ -4032,8 +3990,10 @@ export class TeamManager {
       if (tableRead && withdrawalsRead) addActive(pass, projectId)
 
       pass.resources.push(...(await this.readResources(pass, scope, kept)))
-      // A version in use stays there to read when a newer one is out.
-      for (const entry of lists.activations[projectId]?.entries ?? []) {
+      // Keep older active bodies available, but never request a lost version just because
+      // the pre-restore table is still cached while the accepted one cannot be opened.
+      const activeTable = tableRead ? lists.activations[projectId] : undefined
+      for (const entry of activeTable?.entries ?? []) {
         const same = (r: DecryptedResourceVersion) =>
           resourceKey(r) === resourceKey(entry) && r.digestHex === entry.digestHex
         const from = entry.scope === 'team' ? pass.teamScope : scope
@@ -6861,6 +6821,32 @@ export class TeamManager {
     }
   }
 
+  /** Refresh a competing publication before the user retries. Never sign over an unseen edit. */
+  private async publishError(
+    ctx: TeamTransportContext,
+    err: TeamHttpError,
+    { state, accepted }: PublishedRecords,
+    type: 1 | 2 | 4 | 5,
+    objectId: string,
+  ): Promise<TeamFailure> {
+    const wentBack = accepted.has(objectKey(type, uuidToBytes(objectId)))
+    if (err.fromServer && err.errorCode === 'version_conflict') {
+      const read = await this.syncTeam(ctx.instanceId, bytesToUuid(state.team))
+      if (!read.ok) return read
+      const projectId = state.project && bytesToUuid(state.project)
+      const fresh = projectId
+        ? read.data.projects.find((p) => p.projectId === projectId)
+        : read.data.summary
+      if (!wentBack || fresh?.chainSeq !== state.head?.[0]) {
+        return { ok: false, code: 'chain_conflict' }
+      }
+      // An older server still counts bodies rather than publications after a restore.
+      return { ok: false, code: 'list_rolled_back' }
+    }
+    if (wentBack && isConfirmedServerNotFound(err)) return { ok: false, code: 'list_rolled_back' }
+    return mapHttpError(err)
+  }
+
   /** Registers or updates a project's signed Git repository locator (type 2 + op 28). */
   async registerProjectRepo(
     input: RegisterRepoInput,
@@ -6934,7 +6920,7 @@ export class TeamManager {
             signature: signatureB64,
             commit: commitWire,
           })
-      if (!res.ok) return mapPublishError(res, recordsOf(project, localState), 2, repoId)
+      if (!res.ok) return this.publishError(ctx, res, recordsOf(project, localState), 2, repoId)
       await this.syncTeam(ctx.instanceId, input.teamId)
       return { ok: true, data: { repoId } }
     } catch (err) {
@@ -7169,12 +7155,37 @@ export class TeamManager {
     }
   }
 
-  /** Publishes the project's active resource version table (type 4 + op 28). */
-  async activateProjectResources(params: {
+  updateProjectMetadata(input: UpdateProjectMetadataInput): Promise<TeamActionResult<void>> {
+    return this.publishProjectRecord(input)
+  }
+
+  /** Do not require a second edit to publish a restored list, even when it is empty. */
+  async republishRestoredList(
+    teamId: string,
+    projectId: string | null,
+    kind: 'activations' | 'withdrawals',
+  ): Promise<TeamActionResult<void>> {
+    if (kind === 'activations') {
+      if (!projectId) return { ok: false, code: 'validation' }
+      return this.publishProjectRecord({ teamId, projectId, entries: null })
+    }
+    return this.publishWithdrawals({ teamId, projectId, scope: projectId ? 'project' : 'team' })
+  }
+
+  activateProjectResources(params: {
     teamId: string
     projectId: string
     entries: ActivationTableEntry[]
   }): Promise<TeamActionResult<void>> {
+    return this.publishProjectRecord(params)
+  }
+
+  /** A confirmed older body may supply content, but the signed chain determines the next number. */
+  private async publishProjectRecord(
+    params:
+      | UpdateProjectMetadataInput
+      | { teamId: string; projectId: string; entries: ActivationTableEntry[] | null },
+  ): Promise<TeamActionResult<void>> {
     const team = await this.openToSign(params.teamId, params.projectId)
     if (!team.ok) return team
     const { ctx, http, secrets, localState } = team
@@ -7191,39 +7202,55 @@ export class TeamManager {
     const projState = project.state
     const { effective: counted } = project
     const records = recordsOf(project, localState, { team: teamReplay, effective: counted })
-    const inUse = entriesInForce(
-      secrets.offlineCache?.activations[params.projectId],
-      records,
-      4,
-      params.projectId,
-    )
-    if (!inUse) return { ok: false, code: 'network' }
-    // The table is written whole, and the caller only knows the versions this computer can show.
-    const shown = this.details.get(params.teamId)?.resources ?? []
-    const known = new Set([...shown, ...params.entries].map(resourceKey))
-    const entries = [...params.entries, ...inUse.filter((e) => !known.has(resourceKey(e)))]
     const pkB64 = secrets.projectKeys[params.projectId]?.[String(projState.epoch)]
     if (!pkB64) return { ok: false, code: 'unauthorized' }
 
     const signing = toSigningDevice(secrets.device)
     const pk = fromBase64(pkB64)
     try {
+      let payload: Uint8Array
+      const objectType = 'entries' in params ? 4 : 1
+      if ('entries' in params) {
+        const inUse = entriesInForce(
+          secrets.offlineCache?.activations[params.projectId],
+          records,
+          4,
+          params.projectId,
+        )
+        if (!inUse) return { ok: false, code: 'network' }
+        let entries = inUse
+        if (params.entries) {
+          // The table is written whole. Keep any entries the editor could not show.
+          const shown = this.details.get(params.teamId)?.resources ?? []
+          const known = new Set([...shown, ...params.entries].map(resourceKey))
+          entries = [...params.entries, ...inUse.filter((e) => !known.has(resourceKey(e)))]
+        } else if (!records.accepted.has(objectKey(4, uuidToBytes(params.projectId)))) {
+          return { ok: false, code: 'rolled_back_changed' }
+        }
+        payload = encodeActivationTable({ entries })
+      } else {
+        payload = encodeProjectMetadata(params)
+      }
       const built = buildProjectPublishControlCommit({
         projectState: projState,
         teamState: teamReplay.state,
         signer: signing,
         epochKey: pk,
-        objectType: 4,
+        objectType,
         objectId: params.projectId,
-        payload: encodeActivationTable({ entries }),
+        payload,
       })
-      const res = await http.putProjectActivations(params.teamId, params.projectId, {
+      const body = {
         header: toBase64(built.object.header),
         ciphertext: toBase64(built.object.ciphertext),
         signature: toBase64(built.object.signature),
         commit: encodeEnvelopeJson(built),
-      })
-      if (!res.ok) return mapPublishError(res, records, 4, params.projectId)
+      }
+      const res =
+        objectType === 1
+          ? await http.updateProjectMetadata(params.teamId, params.projectId, body)
+          : await http.putProjectActivations(params.teamId, params.projectId, body)
+      if (!res.ok) return this.publishError(ctx, res, records, objectType, params.projectId)
       await this.syncTeam(ctx.instanceId, params.teamId)
       return { ok: true, data: undefined }
     } catch (err) {
@@ -7236,7 +7263,13 @@ export class TeamManager {
   }
 
   /** Appends a withdrawal entry to the team (op 9) or project (op 28) withdrawal list (type 5). */
-  async withdrawResourceVersion(input: WithdrawResourceInput): Promise<TeamActionResult<void>> {
+  withdrawResourceVersion(input: WithdrawResourceInput): Promise<TeamActionResult<void>> {
+    return this.publishWithdrawals(input)
+  }
+
+  private async publishWithdrawals(
+    input: WithdrawResourceInput | Pick<WithdrawResourceInput, 'teamId' | 'scope' | 'projectId'>,
+  ): Promise<TeamActionResult<void>> {
     const team = await this.openToSign(
       input.teamId,
       input.scope === 'project' ? input.projectId : null,
@@ -7248,21 +7281,34 @@ export class TeamManager {
     const signing = toSigningDevice(secrets.device)
     let scopeKey: Uint8Array | null = null
     try {
-      const target = {
-        resourceId: input.resourceId,
-        scope: input.resourceScope,
-        version: input.version,
-      }
+      const target =
+        'resourceId' in input
+          ? {
+              resourceId: input.resourceId,
+              scope: input.resourceScope,
+              version: input.version,
+              reason: input.reason,
+              mode: input.mode,
+            }
+          : null
       // The list is written whole. Building on one that is not the current one would undo what
       // others withdrew, so without it nothing is written.
-      const withTarget = (entries: WithdrawalEntry[]) => [
-        ...entries.filter((e) => resourceKey(e) !== resourceKey(target)),
-        { ...target, reason: input.reason, mode: input.mode },
-      ]
+      const withTarget = (from: string, entries: WithdrawalEntry[]) =>
+        withdrawalsForPublication(
+          from,
+          entries,
+          target,
+          secrets.withdrawnContent,
+          secrets.offlineCache?.detail?.resources ?? [],
+          secrets.offlineCache?.activations,
+        )
       const saved = secrets.offlineCache?.withdrawals
 
       if (input.scope === 'team') {
         const records = recordsOf(teamReplay, localState)
+        if (!target && !records.accepted.has(objectKey(5, uuidToBytes(input.teamId)))) {
+          return { ok: false, code: 'rolled_back_changed' }
+        }
         const entries = entriesInForce(saved?.team, records, 5, input.teamId)
         if (!entries) return { ok: false, code: 'network' }
         const tkB64 = secrets.teamKeys[String(teamReplay.state.epoch)]
@@ -7272,7 +7318,7 @@ export class TeamManager {
           state: teamReplay.state,
           signer: signing,
           epochKey: scopeKey,
-          payload: encodeWithdrawalList({ entries: withTarget(entries) }),
+          payload: encodeWithdrawalList({ entries: withTarget('team', entries) }),
         })
         const res = await http.putTeamWithdrawals(input.teamId, {
           header: toBase64(built.object.header),
@@ -7280,7 +7326,7 @@ export class TeamManager {
           signature: toBase64(built.object.signature),
           commit: encodeEnvelopeJson(built),
         })
-        if (!res.ok) return mapPublishError(res, records, 5, input.teamId)
+        if (!res.ok) return this.publishError(ctx, res, records, 5, input.teamId)
       } else {
         if (!input.projectId) return { ok: false, code: 'validation' }
         const project = this.replayProjectChain(
@@ -7292,6 +7338,9 @@ export class TeamManager {
         )
         const { state: projState, effective: counted } = project
         const records = recordsOf(project, localState, { team: teamReplay, effective: counted })
+        if (!target && !records.accepted.has(objectKey(5, uuidToBytes(input.projectId)))) {
+          return { ok: false, code: 'rolled_back_changed' }
+        }
         const entries = entriesInForce(saved?.[input.projectId], records, 5, input.projectId)
         if (!entries) return { ok: false, code: 'network' }
         const pkB64 = secrets.projectKeys[input.projectId]?.[String(projState.epoch)]
@@ -7304,7 +7353,7 @@ export class TeamManager {
           epochKey: scopeKey,
           objectType: 5,
           objectId: input.projectId,
-          payload: encodeWithdrawalList({ entries: withTarget(entries) }),
+          payload: encodeWithdrawalList({ entries: withTarget(input.projectId, entries) }),
         })
         const res = await http.putProjectWithdrawals(input.teamId, input.projectId, {
           header: toBase64(built.object.header),
@@ -7312,7 +7361,7 @@ export class TeamManager {
           signature: toBase64(built.object.signature),
           commit: encodeEnvelopeJson(built),
         })
-        if (!res.ok) return mapPublishError(res, records, 5, input.projectId)
+        if (!res.ok) return this.publishError(ctx, res, records, 5, input.projectId)
       }
       await this.syncTeam(ctx.instanceId, input.teamId)
       return { ok: true, data: undefined }
