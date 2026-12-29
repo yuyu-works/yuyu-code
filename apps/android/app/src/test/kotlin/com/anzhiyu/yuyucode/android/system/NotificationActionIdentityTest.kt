@@ -37,8 +37,9 @@ class NotificationActionIdentityTest {
         PendingWidgetApprovalCache.clear()
     }
 
-    private fun actions() = manager.activeNotifications.single { it.tag == null }
-        .notification.actions.map { requireNotNull(it.actionIntent) }
+    private fun requestNotification() = manager.activeNotifications.single { it.tag == null }.notification
+
+    private fun actions() = requestNotification().actions.map { requireNotNull(it.actionIntent) }
 
     @Test
     fun anApprovalWaitingForUnlockStillNamesTheOriginalRequestAndOption() {
@@ -116,7 +117,7 @@ class NotificationActionIdentityTest {
             assertEquals(0, sent)
             assertEquals(2, manager.activeNotifications.size)
             post()
-            val lockScreen = requireNotNull(manager.activeNotifications.single().notification.publicVersion)
+            val lockScreen = requireNotNull(requestNotification().publicVersion)
             assertTrue(lockScreen.actions.isNullOrEmpty())
             assertEquals(
                 YuyuNotificationManager.sessionIntent(app, "host", "chat").component,
