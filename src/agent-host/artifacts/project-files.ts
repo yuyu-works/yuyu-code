@@ -37,26 +37,16 @@ export interface SyncedFile {
   at: number
   /** Folder under the Markdown file's parent holding its pictures, e.g. `images/plan`. */
   imagesDir?: string
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-  /**
-   * The Markdown file when Kettu last wrote it; absent from records made before it was kept,
-   * whose next sync writes without checking.
-   */
-=======
   /** The Markdown file when it was last written. Older links are verified on first use. */
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   stamp?: FileStamp
   /**
    * Artifact picture paths mapped to the folder-relative paths this synced artifact wrote, so
    * later syncs only overwrite pictures this artifact owns.
    */
   pictures?: Record<string, string>
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
   /** yuyu: The last contents of each exported picture, keyed by its artifact path. */
   pictureHashes?: Record<string, string>
   pictureParents?: Record<string, string>
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 }
 
 /** How a CSV file was written, so saving it back changes only its cells. */
@@ -132,10 +122,6 @@ function isDirectoryError(error: unknown): boolean {
 }
 
 class ExternalChangeConflictError extends HostError {
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-  constructor(file: string) {
-    super('conflict', `${file} changed outside ${PRODUCT_NAME}`)
-=======
   constructor(
     file: string,
     readonly reason: ProjectFilePending['reason'] = 'changed',
@@ -147,7 +133,6 @@ class ExternalChangeConflictError extends HostError {
         ? `${file} changed outside ${PRODUCT_NAME}`
         : 'Unable to verify the previous export',
     )
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
 }
 
@@ -307,11 +292,6 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
     if (!isTime(at)) continue
     const imagesDir = normalizeImagesDir(value.imagesDir)
     const stamp = isStamp(value.stamp)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      ? { mtime: value.stamp.mtime, size: value.stamp.size }
-      : undefined
-    const pictures = parseSyncedPictures(value.pictures, imagesDir)
-=======
       ? {
           mtime: value.stamp.mtime,
           size: value.stamp.size,
@@ -331,18 +311,14 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
         if (typeof parent === 'string' && parent) pictureParents[source] = parent
       }
     }
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     synced[id] = {
       path: normalizeProjectFile(file),
       at,
       ...(imagesDir ? { imagesDir } : {}),
       ...(stamp ? { stamp } : {}),
       ...(pictures ? { pictures } : {}),
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
       ...(Object.keys(pictureHashes).length > 0 && { pictureHashes }),
       ...(Object.keys(pictureParents).length > 0 && { pictureParents }),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     }
   }
   const office: Record<string, OfficeLink> = {}
@@ -431,11 +407,7 @@ export interface ProjectFilesDeps {
   /** The file at `relative` in the project at `project`; throws when it does not read. */
   bytes(project: string, relative: string): Promise<Uint8Array>
   /** Removes a project file created during an aborted multi-file write. */
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-  remove?(project: string, relative: string): Promise<void>
-=======
   remove?(project: string, relative: string, expected: FileStamp & { hash: string }): Promise<void>
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   /**
    * What of a file named `relative` opening it as an artifact leaves out, `before` for one opened
    * before what a sheet hides was kept; throws when it is no such file.
@@ -468,23 +440,14 @@ interface WriteVersionResult {
   stamp: FileStamp
   imagesDir?: string
   pictures?: Record<string, string>
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
   pictureHashes?: Record<string, string>
   pictureParents?: Record<string, string>
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 }
 
 interface WrittenPicture {
   relative: string
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-  existed: boolean
-  beforeBytes: Uint8Array | null
-  afterStamp: FileStamp
-=======
   beforeBytes: Uint8Array | null
   afterStamp: FileStamp & { hash: string }
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 }
 
 interface PlannedPicture {
@@ -694,14 +657,6 @@ export class ArtifactProjectFiles {
     try {
       await this.queue(input.id, async () => {
         const existing = this.data.synced[input.id]
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-        const sameSynced = existing?.path === file
-        const written = await this.writeVersion(found, file, input.replace, {
-          knownImagesDir: sameSynced ? existing.imagesDir : undefined,
-          ownedPictures: sameSynced ? existing.pictures : undefined,
-          allowExistingImages: input.replace && !sameSynced,
-        })
-=======
         const synced = existing?.path === requested ? existing : undefined
         const paused = this.data.pending?.[input.id]
         const confirmed = input.replace ? input.confirmedHash : undefined
@@ -749,7 +704,6 @@ export class ArtifactProjectFiles {
           }
           if (!written) throw error
         }
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         if (input.sync && this.generationOf(input.id) === gen && written) {
           await this.keep(input.id, file, written)
           const cursor = this.cursorFor(this.docCursor, input.id, file)
@@ -922,17 +876,9 @@ export class ArtifactProjectFiles {
         const found = await this.deps.read(id, version)
         if (this.generationOf(id) !== gen) return
         if (found.type?.name !== 'document') return
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-        const written = await this.writeVersion(found, kept.path, true, {
-          knownImagesDir: kept.imagesDir,
-          ownedPictures: kept.pictures,
-          expectedStamp: kept.stamp,
-          allowExistingImages: false,
-=======
         project = found.artifact.project
         const written = await this.writeVersion(found, kept.path, true, {
           synced: kept,
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
           shouldWrite: () =>
             this.generationOf(id) === gen && this.data.synced[id]?.path === targetPath,
         })
@@ -945,20 +891,8 @@ export class ArtifactProjectFiles {
           'warn',
           `Could not write ${id} v${version} to ${targetPath}: ${(error as Error).message}`,
         )
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-        // Changed outside Kettu: syncing stops so external edits are never overwritten.
-        if (
-          error instanceof ExternalChangeConflictError &&
-          this.generationOf(id) === gen &&
-          this.data.synced[id]?.path === targetPath
-        ) {
-          await this.keep(id, null)
-          this.docCursor.delete(id)
-          this.deps.syncStopped?.(id, targetPath, 'changed')
-=======
         if (error instanceof ExternalChangeConflictError && project !== undefined) {
           await this.pause(id, await this.describeConflict(project, targetPath, error.reason), gen)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         }
       }
     })
@@ -1148,11 +1082,7 @@ export class ArtifactProjectFiles {
     pictures: readonly { path: string; bytes: Uint8Array }[],
     allowExistingImages: boolean,
     knownImagesDir?: string,
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-  ): Promise<{ imagesDir: string; reusedDiskDir: boolean; release: () => void }> {
-=======
   ): Promise<{ imagesDir: string; release: () => void }> {
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     const folder = parentFolderOf(file)
     const reserve = (imagesDir: string): (() => void) => {
       const key = reservationKey(project, folder, imagesDir)
@@ -1162,11 +1092,7 @@ export class ArtifactProjectFiles {
       }
     }
     if (knownImagesDir) {
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      return { imagesDir: knownImagesDir, reusedDiskDir: false, release: reserve(knownImagesDir) }
-=======
       return { imagesDir: knownImagesDir, release: reserve(knownImagesDir) }
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     }
     const base = imageFolderName(file)
     const canReuseDiskDir = allowExistingImages
@@ -1184,17 +1110,11 @@ export class ArtifactProjectFiles {
       }
       const afterAwaitHolder = this.reservedImages.get(key)
       if (afterAwaitHolder !== undefined && afterAwaitHolder !== id) continue
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      return { imagesDir: candidate, reusedDiskDir: canReuseDiskDir, release: reserve(candidate) }
-=======
       return { imagesDir: candidate, release: reserve(candidate) }
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     }
     throw new HostError('conflict', `No free image folder for ${file} in the project`)
   }
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
   /** Old links recorded neither bytes nor a version. Only the preceding export can
    * vouch for an automatic update. A manual save can also be of the current head. */
   private async legacyStamp(
@@ -1226,23 +1146,10 @@ export class ArtifactProjectFiles {
     }
   }
 
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   private async verifyMarkdownTarget(
     project: string,
     file: string,
     replace: boolean,
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    expectedStamp?: FileStamp,
-  ): Promise<void> {
-    if (expectedStamp) {
-      const now = await this.deps.stamp(project, file)
-      if (!sameStamp(expectedStamp, now)) throw new ExternalChangeConflictError(file)
-      return
-    }
-    if (!replace && (await this.deps.stamp(project, file)) !== null) {
-      throw new HostError('conflict', t('files.alreadyExists', { path: file }))
-    }
-=======
     expectedStamp: FileStamp | undefined,
     automatic: boolean,
   ): Promise<FileStamp | undefined> {
@@ -1264,7 +1171,6 @@ export class ArtifactProjectFiles {
       throw new HostError('conflict', t('files.alreadyExists', { path: file }))
     }
     return now ?? undefined
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
 
   private async writeMarkdownFile(
@@ -1275,19 +1181,12 @@ export class ArtifactProjectFiles {
     expectedStamp?: FileStamp,
   ): Promise<FileStamp> {
     try {
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      return await this.deps.write(project, file, bytes, replace, expectedStamp)
-    } catch (error) {
-      if (expectedStamp && error instanceof HostError && error.code === 'conflict') {
-        throw new ExternalChangeConflictError(file)
-=======
       const stamp = await this.deps.write(project, file, bytes, replace, expectedStamp)
       return { ...stamp, hash: contentHash(bytes) }
     } catch (error) {
       if (expectedStamp && error instanceof HostError && error.code === 'conflict') {
         const committed = isRecord(error.data) && error.data.committed === true
         throw new ExternalChangeConflictError(file, 'changed', committed)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       }
       throw error
     }
@@ -1317,10 +1216,6 @@ export class ArtifactProjectFiles {
     imagesDir: string,
     pictures: readonly { path: string; bytes: Uint8Array }[],
     owned: Readonly<Record<string, string>>,
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    allowUnownedReplace: boolean,
-=======
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     usedTargetsLower: Set<string>,
   ): Promise<PlannedPicture[]> {
     const prefix = `${imagesDir}/`
@@ -1347,21 +1242,7 @@ export class ArtifactProjectFiles {
         continue
       }
       const baseTarget = mappedPicturePath(imagesDir, picture.path)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      if (allowUnownedReplace) {
-        usedTargetsLower.add(baseTarget.toLowerCase())
-        planned[i] = {
-          picture,
-          baseTarget,
-          target: baseTarget,
-          replace: true,
-          nextTry: 1,
-        }
-        continue
-      }
-=======
       // yuyu: Permission to replace the Markdown does not cover unrelated pictures.
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       pending.push({ index: i, picture, baseTarget })
     }
     // Prefer natural names for non-colliding new pictures before assigning suffixed fallbacks.
@@ -1410,18 +1291,9 @@ export class ArtifactProjectFiles {
     // Delete newly created files first (freeing disk space), then restore overwritten ones.
     for (let i = writtenPictures.length - 1; i >= 0; i--) {
       const entry = writtenPictures[i]!
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      if (entry.existed || !this.deps.remove) continue
-      try {
-        const now = await this.deps.stamp(project, entry.relative)
-        if (sameStamp(entry.afterStamp, now)) {
-          await this.deps.remove(project, entry.relative)
-        }
-=======
       if (entry.beforeBytes !== null || !this.deps.remove) continue
       try {
         await this.deps.remove(project, entry.relative, entry.afterStamp)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       } catch (error) {
         this.deps.log(
           'warn',
@@ -1431,11 +1303,7 @@ export class ArtifactProjectFiles {
     }
     for (let i = writtenPictures.length - 1; i >= 0; i--) {
       const entry = writtenPictures[i]!
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      if (!entry.existed || entry.beforeBytes === null) continue
-=======
       if (entry.beforeBytes === null) continue
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       try {
         await this.deps.write(project, entry.relative, entry.beforeBytes, true, entry.afterStamp)
       } catch (error) {
@@ -1456,26 +1324,13 @@ export class ArtifactProjectFiles {
     file: string,
     replace: boolean,
     options: {
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      knownImagesDir?: string
-      ownedPictures?: Readonly<Record<string, string>>
-      expectedStamp?: FileStamp
-      allowExistingImages?: boolean
-=======
       synced?: SyncedFile
       confirmed?: string
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       shouldWrite?: () => boolean
     } = {},
   ): Promise<WriteVersionResult | undefined> {
     const project = found.artifact.project
     const folder = parentFolderOf(file)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    const expectedStamp = options.expectedStamp
-    if (options.shouldWrite && !options.shouldWrite()) return undefined
-    await this.verifyMarkdownTarget(project, file, replace, expectedStamp)
-    if (options.shouldWrite && !options.shouldWrite()) return undefined
-=======
     const { synced, confirmed } = options
     const automatic = !!options.shouldWrite
     let expectedStamp = synced?.stamp
@@ -1505,31 +1360,10 @@ export class ArtifactProjectFiles {
     const verified = await verify()
     if (options.shouldWrite && !options.shouldWrite()) return undefined
     if (synced && !synced.stamp?.hash && !confirmed && verified) expectedStamp = verified
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     const files = await this.deps.markdown(found)
     if (options.shouldWrite && !options.shouldWrite()) return undefined
     const entry = files[0]!
     const pictures = files.slice(1)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    if (expectedStamp) {
-      await this.verifyMarkdownTarget(project, file, replace, expectedStamp)
-      if (options.shouldWrite && !options.shouldWrite()) return undefined
-    }
-    if (pictures.length === 0) {
-      const stamp = await this.writeMarkdownFile(project, file, entry.bytes, replace, expectedStamp)
-      return {
-        stamp,
-        imagesDir: options.knownImagesDir,
-        pictures: options.ownedPictures ? { ...options.ownedPictures } : undefined,
-      }
-    }
-    if (!expectedStamp && replace) {
-      // Fail before touching pictures when the Markdown target is a directory or leaves the project.
-      await this.deps.stamp(project, file)
-      if (options.shouldWrite && !options.shouldWrite()) return undefined
-    }
-    const { imagesDir, reusedDiskDir, release } = await this.allocateImagesDir(
-=======
     if (pictures.length === 0) {
       const stamp = await this.writeMarkdownFile(project, file, entry.bytes, replace, expectedStamp)
       return {
@@ -1541,7 +1375,6 @@ export class ArtifactProjectFiles {
       }
     }
     const { imagesDir, release } = await this.allocateImagesDir(
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       found.artifact.id,
       project,
       file,
@@ -1551,11 +1384,7 @@ export class ArtifactProjectFiles {
     )
     try {
       if (options.shouldWrite && !options.shouldWrite()) return undefined
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      const owned = options.ownedPictures ?? {}
-=======
       const owned = synced?.pictures ?? {}
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       const usedTargetsLower = new Set<string>()
       const planned = await this.planPictures(
         project,
@@ -1563,80 +1392,15 @@ export class ArtifactProjectFiles {
         imagesDir,
         pictures,
         owned,
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-        !options.knownImagesDir && reusedDiskDir,
-        usedTargetsLower,
-      )
-      if (options.shouldWrite && !options.shouldWrite()) return undefined
-      await this.verifyMarkdownTarget(project, file, replace, expectedStamp)
-=======
         usedTargetsLower,
       )
       if (options.shouldWrite && !options.shouldWrite()) return undefined
       await verify()
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       if (options.shouldWrite && !options.shouldWrite()) return undefined
 
       const writtenPictures: WrittenPicture[] = []
       const targets = new Map<string, string>()
       try {
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-        for (const item of planned) {
-          if (options.shouldWrite && !options.shouldWrite()) {
-            await this.rollbackPictures(project, writtenPictures)
-            return undefined
-          }
-          if (item.replace) {
-            const relative = projectRelative(folder, item.target)
-            const beforeStamp = await this.deps.stamp(project, relative)
-            let beforeBytes: Uint8Array | null = null
-            if (beforeStamp !== null) {
-              const bytes = await this.deps.bytes(project, relative).catch(() => null)
-              if (bytes !== null && bytes.byteLength === beforeStamp.size) {
-                beforeBytes = bytes
-              }
-            }
-            const afterStamp = await this.deps.write(project, relative, item.picture.bytes, true)
-            writtenPictures.push({
-              relative,
-              existed: beforeStamp !== null,
-              beforeBytes,
-              afterStamp,
-            })
-            targets.set(item.picture.path, item.target)
-          } else {
-            let target = item.target
-            let nextTry = item.nextTry
-            for (;;) {
-              const relative = projectRelative(folder, target)
-              try {
-                const afterStamp = await this.deps.write(
-                  project,
-                  relative,
-                  item.picture.bytes,
-                  false,
-                )
-                writtenPictures.push({
-                  relative,
-                  existed: false,
-                  beforeBytes: null,
-                  afterStamp,
-                })
-                targets.set(item.picture.path, target)
-                break
-              } catch (error) {
-                if (!(error instanceof HostError && error.code === 'conflict')) throw error
-                const next = await this.findFreePictureTarget(
-                  project,
-                  folder,
-                  item.baseTarget,
-                  usedTargetsLower,
-                  nextTry,
-                )
-                target = next.target
-                nextTry = next.nextTry
-              }
-=======
         const pictureHashes = { ...synced?.pictureHashes }
         const pictureParents = { ...synced?.pictureParents }
         for (const item of planned) {
@@ -1708,7 +1472,6 @@ export class ArtifactProjectFiles {
               chooseName = true
               expected = undefined
               beforeBytes = null
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
             }
           }
         }
@@ -1716,11 +1479,7 @@ export class ArtifactProjectFiles {
           await this.rollbackPictures(project, writtenPictures)
           return undefined
         }
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-        await this.verifyMarkdownTarget(project, file, replace, expectedStamp)
-=======
         await verify()
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         if (options.shouldWrite && !options.shouldWrite()) {
           await this.rollbackPictures(project, writtenPictures)
           return undefined
@@ -1741,11 +1500,6 @@ export class ArtifactProjectFiles {
           stamp,
           imagesDir,
           pictures: Object.keys(nextPictures).length > 0 ? nextPictures : undefined,
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-        }
-      } catch (error) {
-        await this.rollbackPictures(project, writtenPictures)
-=======
           pictureHashes,
           pictureParents,
         }
@@ -1754,7 +1508,6 @@ export class ArtifactProjectFiles {
         if (!(error instanceof ExternalChangeConflictError && error.committed)) {
           await this.rollbackPictures(project, writtenPictures)
         }
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         throw error
       }
     } finally {
@@ -1814,10 +1567,10 @@ export class ArtifactProjectFiles {
         )
       }
     }
-    const stamp = await this.deps.write(project, link.path, bytes, true, expectedStamp)
+    const { mtime, size } = await this.deps.write(project, link.path, bytes, true, expectedStamp)
     const latest = this.data.office?.[id]
     if (latest && latest.path === link.path) {
-      await this.setOffice(id, { ...latest, stamp })
+      await this.setOffice(id, { ...latest, stamp: { mtime, size } })
     }
     return true
   }
@@ -1857,55 +1610,6 @@ export class ArtifactProjectFiles {
     return next
   }
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-  private async keep(
-    id: string,
-    file: string | null,
-    state?: {
-      imagesDir?: string
-      stamp?: FileStamp
-      pictures?: Record<string, string>
-    },
-  ): Promise<void> {
-    await this.ready
-    const existing = this.data.synced[id]
-    const was = existing?.path ?? null
-    if (file === null) {
-      if (was === null) return
-      const synced = { ...this.data.synced }
-      delete synced[id]
-      this.data = { ...this.data, synced }
-      this.file.save(this.data)
-      this.deps.changed()
-      return
-    }
-    const sameFile = was === file
-    const nextImagesDir = state?.imagesDir ?? (sameFile ? existing?.imagesDir : undefined)
-    const nextStamp = state?.stamp ?? (sameFile ? existing?.stamp : undefined)
-    const nextPictures =
-      state?.pictures ??
-      (sameFile && existing?.imagesDir === nextImagesDir ? existing?.pictures : undefined)
-    const stampUnchanged =
-      (existing?.stamp === undefined && nextStamp === undefined) ||
-      (existing?.stamp !== undefined &&
-        nextStamp !== undefined &&
-        sameStamp(existing.stamp, nextStamp))
-    if (
-      sameFile &&
-      existing?.imagesDir === nextImagesDir &&
-      stampUnchanged &&
-      samePictures(existing?.pictures, nextPictures)
-    ) {
-      return
-    }
-    const synced = { ...this.data.synced }
-    synced[id] = {
-      path: file,
-      at: sameFile && existing ? existing.at : (this.deps.now ?? Date.now)(),
-      ...(nextImagesDir ? { imagesDir: nextImagesDir } : {}),
-      ...(nextStamp ? { stamp: nextStamp } : {}),
-      ...(nextPictures ? { pictures: nextPictures } : {}),
-=======
   private async keep(id: string, file: string | null, state?: WriteVersionResult): Promise<void> {
     await this.ready
     const existing = this.data.synced[id]
@@ -1921,7 +1625,6 @@ export class ArtifactProjectFiles {
       this.file.save(this.data)
       this.deps.changed()
       return
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     }
     const sameFile = was === file
     if (

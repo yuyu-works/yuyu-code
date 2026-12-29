@@ -385,8 +385,7 @@ export function BlockCopy({
   label: string
   className?: string
 }) {
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-  const [copied, setCopied] = useState(false)
+  const [copied, copyText] = useCopied()
   const buttonRef = useRef<HTMLButtonElement>(null)
   useEffect(() => {
     const host = buttonRef.current?.closest(COPY_TOOLS_HOST)
@@ -400,9 +399,6 @@ export function BlockCopy({
     host.removeAttribute('data-has-copied')
     return undefined
   }, [copied])
-=======
-  const [copied, copyText] = useCopied()
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   return (
     <BlockAction
       ref={buttonRef}

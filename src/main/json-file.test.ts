@@ -429,11 +429,7 @@ describe('flushBeforeExit', () => {
   })
 })
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
 describe('UTF-8 BOM JSON reading (#13436)', () => {
-=======
-describe('UTF-8 BOM JSON reading', () => {
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf])
 
   it('readJsonFile parses valid JSON prefixed with a UTF-8 BOM and rejects corrupt or double-BOM JSON', async () => {
@@ -486,8 +482,6 @@ describe('UTF-8 BOM JSON reading', () => {
 
     const reloaded = await SettingsStore.load(dir)
     expect(reloaded.get().general.language).toBe('zh-CN')
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
     await reloaded.flush()
   })
 
@@ -523,7 +517,6 @@ describe('UTF-8 BOM JSON reading', () => {
     const restored = await SettingsStore.load(dir)
     expect(restored.get().appearance.theme).toBe('dark')
     await restored.flush()
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   })
 
   it('SettingsStore.load still quarantines genuinely corrupt JSON that also has a UTF-8 BOM', async () => {

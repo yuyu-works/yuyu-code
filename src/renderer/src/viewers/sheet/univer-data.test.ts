@@ -141,7 +141,6 @@ describe('what the grid does not show', () => {
     expect(again.sheets[0]!.cells).toMatchObject({ A1: 1.2, A2: { v: 1.5, text: '1.50' } })
   })
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   it('keeps native Excel error flags until the cell is edited', () => {
     const withErrors: Workbook = {
       sheets: [
@@ -207,7 +206,8 @@ describe('what the grid does not show', () => {
     ]
     const readOverLimit = workbookOf(overLimitData, withLongFilter, FACE, keptMap)
     expect(readOverLimit.sheets[0]!.filter).toEqual({ range: 'A1:A3' })
-=======
+  })
+
   it.each([255, 256])('saves a whole filter column or omits it (%i characters)', (length) => {
     const values = ['12', 'a'.repeat(length)]
     const again = through((data) => {
@@ -228,6 +228,5 @@ describe('what the grid does not show', () => {
       length === 255 ? { range, columns: { A: { values } } } : { range },
     )
     expect(parseWorkbook(workbookText(again))).toEqual({ book: again })
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   })
 })

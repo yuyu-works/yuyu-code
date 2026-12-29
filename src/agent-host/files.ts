@@ -19,7 +19,6 @@ import {
   rmdir,
   stat,
   symlink,
-  unlink,
   type FileHandle,
 } from 'node:fs/promises'
 import path from 'node:path'
@@ -55,6 +54,7 @@ import {
   replaceFile,
   versionOf,
   writeInPlace,
+  writeNew,
   type FileWriteDeps,
 } from './files/write'
 import { commandFailureText, GIT_TIMEOUT_MS, type Exec, type ExecResult } from './git/exec'
@@ -454,22 +454,6 @@ export async function oversizeVersionFromHandle(
     }
   }
   return `${OVERSIZE_VERSION_PREFIX}${hash.digest('hex')}`
-}
-
-/** Writes `bytes` to a new file at `at`, which fails when anything is there, a link included. */
-async function writeNew(at: string, bytes: Uint8Array): Promise<{ mtime: number; size: number }> {
-  const handle = await open(at, 'wx', 0o666)
-  let info: Stats
-  try {
-    await handle.writeFile(bytes)
-    info = await handle.stat()
-  } catch (error) {
-    await handle.close().catch(() => {})
-    await unlink(at).catch(() => {})
-    throw error
-  }
-  await handle.close()
-  return { mtime: info.mtimeMs, size: info.size }
 }
 
 /** Parses `git grep -z -n` output: `path NUL line NUL text LF`, in that order. */
@@ -1847,15 +1831,6 @@ export class FilesService {
     }
   }
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-  /**
-   * Writes `bytes` to the file at `relativePath`, making the folders above it, which must lead to
-   * folders in the project; `replace` puts it in place of a file there, else that is `conflict`.
-   * When `expectedStamp` is given, replacement proceeds only if the existing file still matches
-   * that modified time and size immediately before renaming over it; otherwise it throws
-   * `conflict` and leaves the existing file untouched. Returns the stamp of the written file.
-   */
-=======
   /** yuyu: The hash of a project export, or an empty hash when it exceeds the bound. */
   async exportStamp(
     root: string,
@@ -1875,19 +1850,13 @@ export class FilesService {
   }
 
   /** Writes a project file under the Files pane's path and ancestor locks. */
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   async save(
     root: string,
     relativePath: string,
     bytes: Uint8Array,
     replace: boolean,
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    expectedStamp?: { mtime: number; size: number },
-  ): Promise<{ mtime: number; size: number }> {
-=======
     expectedStamp?: { mtime: number; size: number; hash?: string; parent?: string },
   ): Promise<{ mtime: number; size: number; parent: string }> {
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     const relative = this.editable(relativePath)
     const parent = await this.makeFolders(root, folderOf(relative))
     const target = this.paths.join(parent, nameOf(relative))
@@ -1975,10 +1944,7 @@ export class FilesService {
     replace: boolean,
     make: MakeAt<T>,
     checkExpected?: () => Promise<boolean>,
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
     commit?: (temp: string) => Promise<void>,
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   ): Promise<T> {
     const target = this.paths.join(parent, name)
     if (!checkExpected) {
@@ -1993,22 +1959,12 @@ export class FilesService {
     }
     const there = await lstat(target).catch(() => null)
     if (there?.isDirectory()) throw invalidParams(t('files.folderInTheWay', { path: relative }))
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    if (checkExpected && !(await checkExpected())) {
-      throw new HostError(
-        'conflict',
-        `${relative} changed outside ${PRODUCT_NAME} since it was opened`,
-      )
-    }
-    const temp = this.paths.join(parent, `.kettu-${randomBytes(6).toString('hex')}.tmp`)
-=======
     const changed = () =>
       new HostError('conflict', `${relative} changed outside ${PRODUCT_NAME} since it was opened`)
     if (checkExpected && !(await checkExpected())) throw changed()
     const temp = commit
       ? atomicWriteTempPathFor(target, this.deps.platform)
       : this.paths.join(parent, `.kettu-${randomBytes(6).toString('hex')}.tmp`)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     const result = await make(temp)
     try {
       if (checkExpected && !(await checkExpected())) throw changed()
