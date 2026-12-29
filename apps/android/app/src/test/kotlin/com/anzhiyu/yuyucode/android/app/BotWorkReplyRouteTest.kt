@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.android.ui.bots.findBotWorkRequest
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -15,10 +16,12 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -70,6 +73,7 @@ class BotWorkReplyRouteTest {
                     targetSessionId = if (fallback) "work-session" else "chat",
                     targetClient = if (fallback) work else home,
                     request = request,
+                    botWork = route(work, home),
                     decision = "allow_once",
                     payload = mapOf("optionId" to "yes", "openUrl" to link.url),
                     fallbackClient = if (fallback) home else null,
@@ -84,5 +88,109 @@ class BotWorkReplyRouteTest {
                 scope.cancel()
             }
         }
+    }
+
+    private fun route(
+        work: HostClient,
+        home: HostClient,
+        paired: () -> Boolean = { true },
+        show: () -> Unit = {},
+    ) = BotWorkReplyRoute(
+        work, home, "work-session", "chat", paired,
+        match = { ask, cards -> match(ask, cards) },
+        show = show,
+    )
+
+    private fun match(
+        ask: ThreadRequest.Elicitation = request,
+        cards: List<BotWorkRequestEntry> = listOf(forwarded),
+        jobs: List<BotRequest> = listOf(job),
+        task: String? = job.id,
+    ) = matchingBotWorkReply(
+        request = ask, cards = cards, jobs = jobs, workHostId = "work", workSessionId = "work-session",
+        homeHostId = "home", chatSessionId = "chat", botId = "bot", taskId = task, entryId = "card",
+    )
+
+    @Test
+    fun `another computer or Bot cannot redirect a work session with the same id`() {
+        val other = job.copy(id = "other", targetHostId = "different", updatedAt = 20.0)
+        val otherBot = job.copy(id = "other-bot", botId = "another", updatedAt = 10.0)
+        val jobs = listOf(job, otherBot, other)
+        assertEquals(job, findBotWorkRequest(jobs, "work-session", workHostId = "work", botId = "bot"))
+        assertNull(findBotWorkRequest(jobs, "work-session", other.id, workHostId = "work", botId = "bot"))
+    }
+
+    @Test
+    fun `only one matching job and one fully matching card can supply the reply id`() {
+        assertEquals("chat-ask", match()?.permission?.requestId)
+        for (other in listOf(
+            forwarded.copy(id = "different"),
+            forwarded.copy(workHostId = null),
+            forwarded.copy(workHostId = "another"),
+            forwarded.copy(workSessionId = "other"),
+            forwarded.copy(toolTitle = "Changed"),
+            forwarded.copy(rawInput = "Changed"),
+            forwarded.copy(permission = null),
+            forwarded.copy(permission = permission.copy(requestId = "")),
+            forwarded.copy(permission = permission.copy(elicitation = link.copy(url = "https://example.org/other"))),
+            forwarded.copy(permission = permission.copy(options = emptyList())),
+            forwarded.copy(permission = permission.copy(reason = "Changed")),
+        )) {
+            assertNull(match(cards = listOf(other)))
+        }
+        for (other in listOf(
+            job.copy(id = "different"),
+            job.copy(botId = "another"),
+            job.copy(sessionId = "other"),
+            job.copy(targetHostId = "another"),
+            job.copy(escalatedEntryId = "another"),
+            job.copy(escalatedSessionId = "other"),
+            job.copy(status = BotRequestStatus.Queued),
+        )) {
+            assertNull(match(jobs = listOf(other)))
+        }
+        assertNull(match(cards = listOf(forwarded, forwarded)))
+        assertNull(match(jobs = listOf(job, job.copy(id = "second")), task = null))
+    }
+
+    @Test
+    fun `a missing or replaced chat card opens the chat without reporting withdrawal`() = runBlocking {
+        for (mode in listOf("absent", "changed", "race", "repaired", "expired", "late")) {
+            var paired = true
+            var current = true
+            var jumps = 0
+            val channel = FixtureChannel().handle("sessions.requests") {
+                if (mode == "repaired") paired = false
+                if (mode == "expired") current = false
+                val json = when (mode) {
+                    "absent" -> """{"entries":[]}"""
+                    "changed" -> snapshot.replace("work-session", "other")
+                    else -> snapshot
+                }
+                kotlinx.serialization.json.Json.parseToJsonElement(json)
+            }.handle("permissions.respond") {
+                if (mode == "late") current = false
+                throw HostRpcException("not_found", "Gone")
+            }
+            val home = HostClient(channel)
+            val route = route(HostClient(FixtureChannel()), home, paired = { paired }) { jumps++ }
+            val error = runCatching {
+                route.submit(home, "chat", request, "allow_once", mapOf("optionId" to "yes")) { current }
+            }.exceptionOrNull()
+            assertTrue(error is HostRpcException && error.code == "request_changed")
+            assertEquals(if (mode == "race" || mode == "late") 1 else 0, channel.recorded.count { it.method == "permissions.respond" })
+            assertEquals(if (mode in listOf("absent", "changed", "race")) 1 else 0, jumps)
+        }
+    }
+
+    @Test
+    fun `rechecking a pending answer reads the same card and never sends`() = runBlocking {
+        val channel = FixtureChannel().respondJson("sessions.requests", snapshot)
+        val home = HostClient(channel)
+        val route = route(HostClient(FixtureChannel()), home)
+        assertTrue(route.stillWaiting(home, "chat", request))
+        channel.respondJson("sessions.requests", snapshot.replace("chat-ask", "another"))
+        assertFalse(route.stillWaiting(home, "chat", request))
+        assertEquals(listOf("sessions.requests", "sessions.requests"), channel.recorded.map { it.method })
     }
 }

@@ -159,6 +159,66 @@ class RequestAnswererTest {
     }
 
     @Test
+    fun `leaving and returning to the original page does not reopen a link`() {
+        val card = linkCard("https://example.org/start")
+        val gate = CompletableDeferred<Unit>()
+        val channel = FixtureChannel().handle("permissions.respond") { gate.await(); JsonNull }
+        var page = 1
+        val opened = mutableListOf<String>()
+        val answers = RequestAnswerer(
+            client = HostClient(channel), scope = scope, mayAuthorize = { _, _ -> true }, computerName = { "Studio" },
+            currentRequest = { _, _ -> card },
+            linkOrigin = { _ ->
+                val origin = page
+                val active = { page == origin }
+                active
+            },
+            openLink = { opened += it },
+        )
+        val payload = mapOf("optionId" to "allow-once", "openUrl" to "https://example.org/start")
+        assertTrue(answers.answer("s", card, "allow_once", payload))
+        assertFalse(answers.answer("s", card, "allow_once", payload))
+        page++
+        gate.complete(Unit)
+        assertTrue(answers.of("s").hides(card))
+        assertTrue(opened.isEmpty())
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `a timeout only rechecks and another tap requires the identical waiting link`() = runTest {
+        for (stillWaiting in listOf(true, false)) {
+            val url = "https://example.org/start"
+            val card = linkCard(url)
+            val gate = CompletableDeferred<Unit>()
+            val other = if (stillWaiting) url else "$url-changed"
+            val entries = """{"entries":[{"kind":"tool","id":"tool-1","title":"Run tests",
+                "permission":{"requestId":"p1-7","options":[{"id":"allow-once","name":"Allow","kind":"allow_once"},
+                {"id":"reject-once","name":"Deny","kind":"reject_once"}],
+                "elicitation":{"kind":"url","server":"Demo","message":"Sign in","url":"$other"}}}]}"""
+            val channel = FixtureChannel().handle("permissions.respond") { gate.await(); JsonNull }
+                .respondJson("sessions.requests", entries)
+            val opened = mutableListOf<String>()
+            val answers = RequestAnswerer(
+                client = HostClient(channel), scope = backgroundScope, mayAuthorize = { _, _ -> true },
+                computerName = { "Studio" }, currentRequest = { _, _ -> card }, openLink = { opened += it },
+            )
+            fun tap() = answers.answer("s", card, "allow_once", mapOf("optionId" to "allow-once", "openUrl" to url))
+            assertTrue(tap())
+            advanceTimeBy(15_001)
+            runCurrent()
+            assertEquals(listOf("permissions.respond", "sessions.requests"), channel.recorded.map { it.method })
+            channel.respondOk("permissions.respond")
+            assertTrue(tap())
+            runCurrent()
+            assertEquals(if (stillWaiting) 2 else 1, channel.recorded.count { it.method == "permissions.respond" })
+            gate.complete(Unit)
+            runCurrent()
+            assertEquals(if (stillWaiting) listOf(url) else emptyList<String>(), opened)
+        }
+    }
+
+    @Test
     fun `link approval verifies the reviewed address even with instant authorization`() {
         val channel = FixtureChannel().respondOk("permissions.respond")
         val card = linkCard("https://example.org/start")
