@@ -11,6 +11,7 @@ import { ShareButton } from '@renderer/features/artifacts/share-popover'
 import * as host from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import * as scopes from '@renderer/stores/host-scope'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { useInstancesStore } from '@renderer/stores/instances'
 import { createSharing, localSharing } from '@renderer/stores/sharing'
 import { seedStores } from './fixtures'
@@ -191,6 +192,30 @@ it.each(['personal', 'legacy'] as const)(
     await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1))
     expect(status).toHaveBeenCalledTimes(2)
     expect(refresh).not.toHaveBeenCalled()
+  },
+)
+
+it.each(['personal', 'legacy', 'policy', 'new session'] as const)(
+  'checks only a known policy across a short drop (%s)',
+  async (mode) => {
+    const id = 'drop-' + mode
+    const kind = mode === 'new session' ? 'policy' : mode
+    const { menu, status, reply } = await paired(id, legacy, kind)
+    const hosts = useHostsStore.getState().status!
+    const peer = { ...hosts.hosts![0]!, id }
+    const set = (connection: typeof peer.connection) =>
+      act(() => useHostsStore.setState({ status: { ...hosts, hosts: [{ ...peer, connection }] } }))
+    set(peer.connection)
+    set({ state: 'connecting' })
+    expect(menu.result.current).toBe(kind !== 'policy')
+    set({ state: 'offline' })
+    if (mode === 'new session') act(() => scopes.invalidateHostSharing(id))
+    set(peer.connection)
+    if (mode === 'new session') await act(async () => scopes.hostScopeOpened(id))
+    expect(status).toHaveBeenCalledTimes(kind === 'policy' ? 2 : 1)
+    expect(menu.result.current).toBe(kind !== 'policy')
+    await act(async () => reply.resolve(legacy))
+    expect(menu.result.current).toBe(true)
   },
 )
 
