@@ -597,7 +597,11 @@ describe('Kimi workflow step permissions at the first prompt', () => {
     await vi.waitFor(() => expect(prompted).toEqual(['default']))
     const notice = (await sessions.open(id)).entries.find((entry) => entry.kind === 'notice')
     expect(notice).toMatchObject({
-      noticeCopy: { kind: 'lost_values', held: false, items: [{ wanted: mode, actual: 'default' }] },
+      noticeCopy: {
+        kind: 'lost_values',
+        held: false,
+        items: [{ wanted: mode, actual: 'default' }],
+      },
     })
   })
 
