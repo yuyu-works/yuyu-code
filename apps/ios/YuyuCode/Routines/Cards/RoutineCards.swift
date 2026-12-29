@@ -2,15 +2,14 @@ import SwiftUI
 import YuyuKit
 
 enum RoutineCards {
-  #if DEBUG
-    static let isOn: Bool = {
-      let args = ProcessInfo.processInfo.arguments
-      guard let index = args.firstIndex(of: "-routineCards") else { return false }
-      return args.dropFirst(index + 1).first == "YES"
-    }()
-  #else
-    static let isOn = false
-  #endif
+  static let isOn: Bool = {
+    #if DEBUG
+      let isDebug = true
+    #else
+      let isDebug = false
+    #endif
+    return RoutineListPlan.cardsEnabled(isDebug: isDebug, arguments: ProcessInfo.processInfo.arguments)
+  }()
 }
 
 /// Keep the subject and the two actions together. A main answer by itself can be a lasting grant.

@@ -424,13 +424,7 @@ struct RoutineSnapshot {
         if wait != nil { waiting.append((host, routine)) }
         let id = Plan.Row.ID(host: host.id, routine: routine.id)
         entries[id] = Entry(host: host, routine: routine, wait: wait)
-        let state: Plan.State
-        switch routine.state {
-        case .off: state = .off
-        case .done: state = .done
-        case .paused: state = .paused
-        default: state = routine.enabled ? .on : .off
-        }
+        let state = Plan.State(routine: routine)
         let last = routine.lastRun
         let since = wait?.since ?? routine.activeRun?.startedAt ?? last?.endedAt ?? last?.time
         let asks: [Plan.Ask] = wait?.quick != nil ? [.quick] : (wait?.count ?? 0) > 0 ? [.look] : []
@@ -596,7 +590,11 @@ private struct RoutineListCard: View {
     case .starting: return Text("Starting")
     case .queued: return Text("Queued")
     case .waiting: return Text("Waiting for you", tableName: "Yuyu")
-    case .owed: return Text("Waiting for plan capacity", tableName: "Yuyu")
+    case .owed:
+      if case .owed(let wait, _) = routine.activity, wait != .planLimit {
+        return Text(verbatim: RoutineFormat.waitingTitle(wait))
+      }
+      return Text("Waiting for plan capacity", tableName: "Yuyu")
     case .paused:
       guard let percent = routine.pause?.usedPercent else { return Text("Paused near the plan limit") }
       return Text("Plan use at \(UsageFormat.wholePercent(percent)), paused", tableName: "Yuyu")
