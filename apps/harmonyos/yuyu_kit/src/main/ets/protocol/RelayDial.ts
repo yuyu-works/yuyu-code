@@ -307,6 +307,16 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
         finish({ kind: 'joined', transport, relay: endpoint.origin, endpoint });
       }).catch((error: unknown): void => {
         const wasPending = pending.delete(attemptId);
+        // A winning socket can settle this race while another relay's refusal is
+        // already in flight. Retire that exact credential without changing the winner.
+        const denied = endpoint.sendsToken && error instanceof HostClosedError &&
+          (error.reason === 'unauthorized' || error.reason === 'forbidden');
+        const nodeRefused = denied && endpoint.node !== undefined;
+        if (nodeRefused) {
+          options.attempted?.(endpoint.origin, 'refusedNodeToken', endpoint);
+        } else if (denied) {
+          options.credentialRefused?.(endpoint);
+        }
         if (settled || !wasPending) {
           return;
         }
@@ -314,13 +324,8 @@ export function dialRelays(options: DialRelaysOptions): Promise<RelayDialResult>
         if (error instanceof HostClosedError) {
           const rawRefusal: RelayRefusal = isRelayRefusal(error.reason) ? error.reason : 'offline';
           // What a node says of its own token says nothing of the account or the host.
-          const nodeRefused = endpoint.node !== undefined &&
-            (rawRefusal === 'unauthorized' || rawRefusal === 'forbidden');
-          if (endpoint.sendsToken && !nodeRefused && (rawRefusal === 'unauthorized' || rawRefusal === 'forbidden')) {
-            options.credentialRefused?.(endpoint);
-          }
-          if (!cancelled) {
-            options.attempted?.(endpoint.origin, nodeRefused ? 'refusedNodeToken' : 'answered', endpoint);
+          if (!cancelled && !nodeRefused) {
+            options.attempted?.(endpoint.origin, 'answered', endpoint);
           }
           refusals.push({ reason: nodeRefused ? 'offline' : rawRefusal, sendsToken: endpoint.sendsToken });
         } else if (!cancelled) {

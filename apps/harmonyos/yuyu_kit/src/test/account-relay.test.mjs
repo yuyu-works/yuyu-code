@@ -1632,6 +1632,33 @@ test('dialRelays fails over immediately, staggers silent endpoints, cancels lose
   assert.equal(closedB, true);
 });
 
+test('dialRelays keeps a late credential refusal without changing the winner or reporting owner failures', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const official = { origin: MAIN, pin: null, sendsToken: true };
+  const sponsor = { origin: 'https://node.example', pin: 'node-pin', sendsToken: true, node: 'node' };
+  const own = { origin: 'https://own.example', pin: 'own-pin', sendsToken: false, own: true };
+  const winner = { origin: 'https://joined.example', pin: null, sendsToken: true };
+  for (const reason of ['unauthorized', 'forbidden', 'offline']) {
+    const replies = new Map([official, sponsor, own].map(endpoint => [endpoint, Promise.withResolvers()]));
+    const reports = [];
+    const joined = fakeTransport();
+    const result = dialRelays({
+      endpoints: [official, sponsor, own, winner], timeoutMs: 1000, staggerMs: 10,
+      open: endpoint => endpoint === winner ? Promise.resolve(joined) : replies.get(endpoint).promise,
+      credentialRefused: endpoint => reports.push([endpoint.origin, 'rejected']),
+      attempted: (origin, attempt) => reports.push([origin, attempt]),
+    });
+    for (let i = 0; i < 3; i++) t.mock.timers.tick(10);
+    assert.equal((await result).transport, joined);
+    for (const reply of replies.values()) reply.reject(new HostClosedError(reason));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(reports, [
+      [winner.origin, 'joined'],
+      ...(reason === 'offline' ? [] : [[official.origin, 'rejected'], [sponsor.origin, 'refusedNodeToken']]),
+    ]);
+  }
+});
+
 test('dialRelays verdict prefers forbidden > refusal > offline > unreachable and isolates own-relay 4403', async () => {
   const own = { origin: 'https://own.example', pin: null, sendsToken: false };
   const off1 = { origin: 'https://a.yuyu-code-relay.anzhiyu.com', pin: null, sendsToken: true };
