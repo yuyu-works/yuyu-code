@@ -1297,13 +1297,11 @@ export interface SshAddressParts {
 }
 
 /**
- * Splits `user@host:port`, `host:port`, `[v6]:port` and bare hosts (IPv6 and `~/.ssh/config`
- * aliases included). Rejects URL schemes (`ssh://…`, `https://…`), multi-colon non-IPv6 inputs,
- * option-like hosts, whitespace, and out-of-range ports.
+ * Splits bare hosts, SSH addresses and SSH URLs containing only an endpoint.
+ * The extracted fields still have to pass the same host, username and port checks.
  */
 export function parseSshAddressInput(raw: string): SshAddressParts | null {
-  let text = raw.trim()
-  if (!text || SSH_ADDRESS_SCHEME_RE.test(text)) return null
+  let text = raw.trim().replace(/^ssh:\/\/([^/\s]+)\/?$/i, '$1')
   // `ssh root@host -p 2222` as copied from a provider's console.
   let flagPort: number | undefined
   const sshCmd = /^ssh\s+(.+)$/i.exec(text)
