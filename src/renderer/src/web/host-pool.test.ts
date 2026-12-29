@@ -112,6 +112,8 @@ describe('the other computers of a page', () => {
 
   it('connects to every computer but its own, and asks the one a request names', async () => {
     const { pool, link } = await open()
+    expect(pool.api.retryDeviceKey).toBeUndefined()
+    expect(pool.api.answerDeviceKeyReset).toBeUndefined()
     expect(links.FakeLink.made).toHaveLength(1)
     link.become(connected(studio))
     expect((await pool.api.status()).hosts).toMatchObject([

@@ -146,7 +146,6 @@ import {
   type TeamPostRemovalChecklist,
   type TeamProjectSummary,
   type TeamRecoveryMode,
-  type TeamResourceScope,
   type TeamResourceWithdrawalInfo,
   type TeamRestoreReport,
   type TeamRole,
@@ -215,7 +214,9 @@ import {
   type StoredTeamDeviceKey,
   type StoredTeamSecrets,
   type StoredTeamState,
+  type StoredWithdrawal,
 } from './storage'
+import { noteDigests, resourceKey } from './withdrawals'
 
 export interface TeamLogger {
   info(message: string, meta?: Record<string, unknown>): void
@@ -663,6 +664,9 @@ interface SyncPass {
   behind: boolean
   teamScope: ContentScope | null
   lists: Pick<StoredOfflineTeamCache, 'withdrawals' | 'activations'>
+  currentTables: number
+  resourceHeads: Record<string, number>
+  withdrawalHeads: Map<string, number>
   withdrawn: Map<string, TeamResourceWithdrawalInfo>
   /** By project, the resource versions its activation table turns on. */
   activeIn: Map<string, Set<string>>
@@ -833,9 +837,6 @@ async function openEnvelopes(
   return damaged
 }
 
-export const resourceKey = (r: { scope: TeamResourceScope; resourceId: string; version: number }) =>
-  `${r.scope}:${r.resourceId}:${r.version}`
-
 /** What the records of each type hold, from type 1 on. */
 const RECORD_KINDS = ['project-info', 'repo', 'resource', 'activations', 'withdrawals'] as const
 
@@ -915,19 +916,20 @@ function withdrawalsIn(contents: Contents): WithdrawalEntry[] {
   return decodeWithdrawalList(encode(fields(merged), true)).entries
 }
 
-/**
- * A withdrawal list as read, or null for a scope without one. Where the user went on with an older
- * one, what this computer knows to be withdrawn stays so: a restore must not bring it back.
- */
+/** An accepted older list cannot undo withdrawals already known to this computer. */
 function withKnown(
   read: Published<WithdrawalEntry[]> | null,
   scope: PublishedRecords,
-  saved: StoredList<WithdrawalEntry> | undefined,
+  saved: StoredList<StoredWithdrawal> | undefined,
   objectId: string,
 ): Published<WithdrawalEntry[]> | null {
-  if (!read?.value || !scope.accepted.has(objectKey(5, uuidToBytes(objectId)))) return read
+  if (!scope.accepted.has(objectKey(5, uuidToBytes(objectId)))) return read
+  // Older clients kept number-only withdrawals without marking them after confirmation.
+  const carried = saved?.entries ?? []
+  for (const entry of carried) entry.digestHex ??= null
+  if (!read?.value) return read
   const known = new Map<string, WithdrawalEntry>()
-  for (const entry of [...(saved?.entries ?? []), ...read.value]) {
+  for (const entry of [...carried, ...read.value]) {
     const key = resourceKey(entry)
     if (!known.has(key) || entry.mode === 'security-stop') known.set(key, entry)
   }
@@ -940,37 +942,12 @@ function keepList<T>(
   key: string,
   read: Published<T[]> | null,
 ): boolean {
-  if (!read) {
-    delete store[key]
-    return true
-  }
-  if (read.value) store[key] = { source: read.source, entries: read.value }
-  return store[key]?.source === read.source
+  if (!read) delete store[key]
+  else if (read.value) store[key] = { source: read.source, entries: read.value }
+  return !read || store[key]?.source === read.source
 }
 
-/**
- * Notes in the lists which content each entry withdraws, as far as it was read here. A newer version
- * takes its place soon, and after a restore even its number, so what was noted once stays.
- */
-function noteDigests(
-  lists: StoredOfflineTeamCache['withdrawals'],
-  before: StoredOfflineTeamCache | undefined,
-  resources: readonly DecryptedResourceVersion[] = [],
-): void {
-  for (const [from, list] of Object.entries(lists)) {
-    const noted = before?.withdrawals[from]?.entries ?? []
-    const seen = [...noted, ...(before?.detail.resources ?? []), ...resources]
-    list.entries = list.entries.map((entry) => {
-      const known = seen.find((r) => r.digestHex && resourceKey(r) === resourceKey(entry))
-      return known ? { ...entry, digestHex: known.digestHex } : entry
-    })
-  }
-}
-
-/**
- * What a list withdrew of these versions before the user went on without them. Their digest covers
- * the number as well as the content, so it fits no other version, even one with the same text.
- */
+/** Earlier withdrawals by digest, which covers both version number and content. */
 function withdrawnBefore(
   secrets: StoredTeamSecrets | null,
   from: string,
@@ -999,22 +976,15 @@ function addWithdrawn(
 /** Whether a record that went back pauses its scope. A skill that is only gone does not. */
 const pausesFor = ({ kind, found }: TeamRolledBackItem) => kind !== 'resource' || found > 0
 
-/** Whether a version of a skill or prompt is not one of those that went back or are gone. */
-const isLeft =
-  (items: readonly TeamRolledBackItem[]) =>
-  (r: { scope: TeamResourceScope; resourceId: string; version: number }): boolean =>
-    !items.some(
-      ({ kind, id, projectId, found }) =>
-        kind === 'resource' &&
-        id === r.resourceId &&
-        (projectId ? 'project' : 'team') === r.scope &&
-        r.version > found,
-    )
+function resourceRollback(items: readonly TeamRolledBackItem[], id: string, from: string | null) {
+  return items.find((i) => i.kind === 'resource' && i.id === id && i.projectId === from)
+}
 
 /** Notes what the user agreed to go on with, for the checks that follow. */
 function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }: LocalTeam): void {
   const accepted = (localState.acceptedVersions ??= {})
   const lists = secrets?.offlineCache
+  if (lists) noteDigests(lists, lists)
   for (const item of items) {
     const { kind, id, projectId, known, found } = item
     const name = recordName(projectId, RECORD_KINDS.indexOf(kind) + 1, id)
@@ -1023,16 +993,19 @@ function goOnWith(items: readonly TeamRolledBackItem[], { secrets, localState }:
     if (kind === 'activations') delete lists?.activations[id]
   }
   if (!secrets || !lists) return
-  // A withdrawn version that is gone must not count against the one that gets its number next, but
-  // it stays withdrawn should it come back. Without its digest nothing can tell the two apart.
-  noteDigests(lists.withdrawals, lists)
-  const staysListed = isLeft(items)
   const gone = (secrets.withdrawnContent ??= {})
   for (const [from, list] of Object.entries(lists.withdrawals)) {
+    // A replacement can already have the same number when only the lists went back.
+    const olderList = items.some(
+      (i) => i.kind === 'withdrawals' && (i.projectId ?? 'team') === from,
+    )
     list.entries = list.entries.filter((entry) => {
-      const { reason, mode, digestHex } = entry
-      if (staysListed(entry) || !digestHex) return true
-      const name = `${from}:${digestHex}`
+      const { reason, mode, scope, resourceId } = entry
+      const projectId = scope === 'team' ? null : from
+      if (!olderList && !resourceRollback(items, resourceId, projectId)) return true
+      entry.digestHex ??= null
+      if (!entry.digestHex) return true
+      const name = `${from}:${entry.digestHex}`
       if (gone[name]?.mode !== 'security-stop') gone[name] = { reason, mode }
       return false
     })
@@ -2485,9 +2458,14 @@ export class TeamManager {
     let { replay } = read
     const meta = teams?.find((t) => t.id === teamId)
     let last = this.lastDetail(ctx, teamId, secrets)
-    if (last && recheck?.accepted) {
+    const accepted = recheck?.accepted
+    if (last && accepted) {
       // The older version may be one that does not open here. The newer one is no copy of it.
-      last = { ...last, resources: last.resources.filter(isLeft(recheck.accepted)) }
+      const resources = last.resources.filter((r) => {
+        const rollback = resourceRollback(accepted, r.resourceId, r.projectId)
+        return !rollback || r.version <= rollback.found
+      })
+      last = { ...last, resources }
     }
     const missing: TeamHttpError[] = []
     const restoring = teams
@@ -2586,6 +2564,9 @@ export class TeamManager {
         withdrawals: { ...secrets?.offlineCache?.withdrawals },
         activations: { ...secrets?.offlineCache?.activations },
       },
+      currentTables: 0,
+      resourceHeads: {},
+      withdrawalHeads: new Map(),
       withdrawn: new Map(),
       activeIn: new Map(),
       resources: [],
@@ -2773,8 +2754,11 @@ export class TeamManager {
 
     if (secrets) {
       if (!localState.method4Confirmation && !isLocked(localState)) {
-        noteDigests(pass.lists.withdrawals, secrets.offlineCache, resources)
-        secrets.offlineCache = { detail: withoutCodes(detail), ...pass.lists }
+        const { resourceHeads } = pass
+        const cache = { detail: withoutCodes(detail), resourceHeads, ...pass.lists }
+        const complete = !!projectRows && pass.currentTables === projects.length
+        noteDigests(cache, secrets.offlineCache, complete, pass.withdrawalHeads)
+        secrets.offlineCache = cache
       }
       await this.saveSecrets(ctx, teamId, secrets)
     }
@@ -3671,6 +3655,13 @@ export class TeamManager {
     const { http, teamId, localState } = pass
     const { projectId } = scope
     if (isLocked(localState, projectId, pass.checking)) return kept
+    // A list can carry earlier stops. Use the first publication since our last verified list.
+    const from = projectId ?? 'team'
+    const saved = pass.secrets?.offlineCache?.withdrawals[from]
+    const first = Number(saved?.source.split(':')[0] ?? 0) + 1
+    const key = objectKey(5, uuidToBytes(projectId ?? teamId))
+    const stop = scope.accepted.has(key) ? undefined : scope.publications.get(key)?.get(first)
+    if (stop) pass.withdrawalHeads.set(from, stop.previous[0])
     const res = projectId
       ? await http.listProjectResources(teamId, projectId)
       : await http.listTeamResources(teamId)
@@ -3712,12 +3703,11 @@ export class TeamManager {
         return null
       }
       return this.tryDecryptResourceVersion(
-        pass.team.statesBySeq,
+        pass,
         scope.projectStates,
         resourceId,
         res.data,
         scope.keys,
-        localState,
         projectId ? 'project' : 'team',
         projectId ?? null,
         version === undefined,
@@ -3862,6 +3852,8 @@ export class TeamManager {
       }
 
       const table = await this.readPublished(pass, scope, 4, projectId, activationsIn)
+      const olderTable = scope.accepted.has(objectKey(4, uuidToBytes(projectId)))
+      if (!table || (table.value && !olderTable)) pass.currentTables++
       const tableRead = keepList(lists.activations, projectId, table)
       const withdrawals = await this.readPublished(pass, scope, 5, projectId, withdrawalsIn)
       const withdrawalsRead = keepList(
@@ -4351,16 +4343,17 @@ export class TeamManager {
   }
 
   private tryDecryptResourceVersion(
-    teamStatesBySeq: Map<number, State>,
+    pass: SyncPass,
     projStatesBySeq: Map<number, State> | undefined,
     resourceId: string,
     item: WireObjectRecord,
     keysByEpoch: Record<string, string>,
-    localState: StoredTeamState,
     scope: 'team' | 'project',
     projectId: string | null,
     enforceWatermark: boolean,
   ): DecryptedResourceVersion | { seen: number; found: number } | null {
+    const { localState, team } = pass
+    const teamStatesBySeq = team.statesBySeq
     try {
       const header = fromBase64(item.header)
       const ciphertext = fromBase64(item.ciphertext)
@@ -4398,6 +4391,8 @@ export class TeamManager {
         dek.fill(0)
       }
       const decoded = decodeResourceVersion(plain)
+      const digestHex = bytesToHex(objectDigest(header, ciphertext))
+      pass.resourceHeads[digestHex] = (resolved.projectHead ?? resolved.teamHead)[0]
       return {
         resourceId,
         scope,
@@ -4407,7 +4402,7 @@ export class TeamManager {
         body: decoded.body,
         summary: decoded.summary ?? null,
         version: verified.ctx.version,
-        digestHex: bytesToHex(objectDigest(header, ciphertext)),
+        digestHex,
         authorDeviceId: bytesToUuid(verified.signer),
         createdAt: item.createdAt ?? new Date().toISOString(),
         active: false,
@@ -7747,4 +7742,4 @@ export class TeamManager {
   }
 }
 
-export { isTeamManager }
+export { isTeamManager, resourceKey }

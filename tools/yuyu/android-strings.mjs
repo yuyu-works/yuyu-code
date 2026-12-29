@@ -40,6 +40,7 @@ import {
   MOBILE_ACCOUNT_TEXT,
   OLD_DEVICE_LIMIT_KEYS,
   OLD_ROUTINE_LIMIT_KEYS,
+  updateProxyHint,
 } from './ios-strings.mjs'
 
 export const ANDROID = fileURLToPath(new URL('../../apps/android/', import.meta.url))
@@ -166,7 +167,7 @@ const ANDROID_MAC_PERMISSION_TEXT = [
 
 /** YuyuStrings.kt with Yuyu Code in its tables, and how many strings that changed. */
 function brandTable(source) {
-  const text = closeHanGaps(source)
+  const text = closeHanGaps(updateProxyHint(source))
   const table = readTable(text)
   let changed = text === source ? 0 : 1
   const ours = (value, branded) => {
@@ -1373,6 +1374,90 @@ function brandTable(source) {
       'The routine “%@” failed. Find out why and fix it.\n\nPrompt\n%@\n\nFailure\n%@',
       '定时任务“%1$@”没跑成。请找出原因并修复。\n\n它收到的提示词\n%2$@\n\n停止的原因\n%3$@',
     ],
+    // Consistent Chinese wording: singular Bot and localized term for coding agents.
+    ['%@ · Agent tools', '%@ · 智能体工具'],
+    [
+      '%@ opens in the browser there. Kettu keeps the sign-in; agents never see it.',
+      '将在那台电脑的浏览器中打开 %@。鱼鱼 Code 保管登录状态，智能体永远看不到凭据。',
+    ],
+    ['%lld agents need you to sign in again', '%lld 个智能体登录已过期，需要重新登录'],
+    ['Accept handoffs from other Bots', '接受其他 Bot 的任务移交'],
+    ['Active Bots', '活跃 Bot'],
+    ['Agent & model', '智能体与模型'],
+    ['Agent is using', '智能体正在使用'],
+    ['Agent question', '智能体提问'],
+    ['Agent tools', '智能体工具'],
+    ["Agents can't use %@ until you sign in again", '重新登录前，智能体无法使用 %@'],
+    ['Agents reach %@ through Kettu, at %@.', '智能体通过鱼鱼 Code 访问 %1$@（%2$@）。'],
+    ['All agents (%lld)', '全部智能体 (%lld)'],
+    [
+      'Bind these channels to a Bot in Bots to chat with agents from external apps.',
+      '在 Bot 设置中绑定这些渠道，即可从外部聊天软件与智能体对话。',
+    ],
+    ['Bots', 'Bot'],
+    ['Bots active in %@', '在 %@ 中活跃的 Bot'],
+    [
+      'Bots selected here may still hand work to %@ when you ask them directly.',
+      '当你直接指示时，此处选中的 Bot 仍可将任务移交给 %@。',
+    ],
+    ['Choose agent', '选择智能体'],
+    [
+      "Choose which agents receive this plugin's tools in new sessions.",
+      '选择哪些智能体在新会话中获得该插件提供的工具。',
+    ],
+    ['Clean up idle Bots', '清理闲置 Bot'],
+    ['Connect and manage bots using these channels on %@', '在 %@ 上绑定并管理使用这些渠道的 Bot'],
+    ["Couldn't clean up Bots", '无法清理 Bot'],
+    ["Couldn't update tool agents for %@: %@", '无法更新 %1$@ 的工具智能体分配：%2$@'],
+    [
+      'Discovered in agents’ own skill folders. Importing copies the skill into Kettu without removing the original.',
+      '发现自各智能体自身的 Skill 目录。导入会复制到鱼鱼 Code 统一库，不会删除原文件。',
+    ],
+    [
+      'Enter a short code at %@. Kettu keeps the sign-in; agents never see it.',
+      '在 %@ 输入简短验证码。鱼鱼 Code 保管登录状态，智能体永远看不到凭据。',
+    ],
+    [
+      'Kettu only lists these. Change them where the agent keeps them.',
+      '鱼鱼 Code 仅作只读展示，请在对应智能体中修改。',
+    ],
+    ['Managed by agents', '由智能体管理'],
+    ['Meet Kettu Bots', '认识鱼鱼 Code Bot'],
+    ['No Bots working here', '此处暂无运行中的 Bot'],
+    ['Open Bots', '前往 Bot'],
+    [
+      'Pages, documents, and slides agents write for this work show here.',
+      '智能体为当前工作生成的页面、文档和幻灯片会显示在这里。',
+    ],
+    ['Permission requests and agent questions', '智能体请求授权或提问'],
+    [
+      'Private Bots stay hidden from other Bots and only accept private owner chats (no groups or webhooks).',
+      '私密 Bot 对其他 Bot 隐藏，仅响应主人私聊（不接收群聊或 Webhooks）。',
+    ],
+    ['Ready · Every agent', '可用 · 所有智能体'],
+    ['Review updated tools before agents run them', '在智能体调用前先审查更新后的工具'],
+    ['Show Bots', '显示 Bot'],
+    ['Switching branches is disabled while the agent is running.', '智能体运行时无法切换分支。'],
+    ['Target agent', '目标智能体'],
+    [
+      'The agent already continued with the recommended default. Leave it as is, or pick another option to redirect it.',
+      '智能体已先按推荐默认继续执行。确认无误可保持默认，换选或补充说明会通知它调整。',
+    ],
+    [
+      "They set these up themselves, so your other agents can't use them yet.",
+      '这些是它们各自配置的，其他智能体目前还无法使用。',
+    ],
+    ['Undone — asked the agent to hold off', '已撤回，已通知智能体先别做'],
+    ['Uses agent tools', '使用智能体工具'],
+    [
+      'You hold %lld resets, or another agent can carry on in this session.',
+      '你有 %lld 次重置额度，或者换一个智能体在此会话继续。',
+    ],
+    [
+      'You hold 1 reset, or another agent can carry on in this session.',
+      '你有 1 次重置额度，或者换一个智能体在此会话继续。',
+    ],
+    ['Your Bots', '你的 Bot'],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {
