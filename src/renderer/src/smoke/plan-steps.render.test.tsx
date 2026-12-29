@@ -65,7 +65,7 @@ it('draws the pending, finished and current arcs of the plan ring', () => {
   ]
   const { container } = render(
     <div>
-      <style>{`:root { --shell-line-strong: gray; --thread-fox: orange; } ${planStyles}`}</style>
+      <style>{`:root { --shell-line-strong: gray; --thread-fox: orange; --thread-done: green; } ${planStyles}`}</style>
       <PlanRing items={steps} tone="running" />
     </div>,
   )
@@ -76,6 +76,6 @@ it('draws the pending, finished and current arcs of the plan ring', () => {
   expect(pending.getPropertyValue('stroke-linecap')).toBe('round')
   expect(pending.getPropertyValue('stroke-width')).toBe('1.8')
   expect(pending.getPropertyValue('stroke')).toBe('gray')
-  expect(arc('completed').getPropertyValue('stroke')).toBe('orange')
+  expect(arc('completed').getPropertyValue('stroke')).toBe('green')
   expect(arc('in_progress').getPropertyValue('stroke')).toBe('orange')
 })

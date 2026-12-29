@@ -1,4 +1,5 @@
 import { act, cleanup, render } from '@testing-library/react'
+import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { BotRequest } from '@shared/bots'
 import type { ComputerUseView } from '@shared/thread'
@@ -17,6 +18,9 @@ import {
 } from '@renderer/stores/remote-desktop-sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores } from './fixtures'
+
+// happy-dom rejects the control pill's cancelled layout animation on the first frame.
+MotionGlobalConfig.skipAnimations = true
 
 beforeEach(() => {
   applyLanguage('en')
@@ -44,7 +48,7 @@ function showComputer(computer: ComputerUseView) {
 }
 
 it('shows the live local window label without a leading dot', async () => {
-  const stream = Object.assign(new EventTarget(), { getTracks: () => [], getVideoTracks: () => [] })
+  const stream = new window.MediaStream()
   const mediaDevices = { getDisplayMedia: async () => stream }
   vi.stubGlobal(
     'navigator',

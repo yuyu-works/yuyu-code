@@ -190,7 +190,7 @@
   stroke-linecap: round;
 }
 .ks-plan-ring [data-status='completed'] {
-  stroke: var(--thread-fox);
+  stroke: var(--thread-done);
 }
 .ks-plan-ring [data-status='in_progress'] {
   stroke: var(--ks-steps-now);

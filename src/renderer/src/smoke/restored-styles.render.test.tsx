@@ -10,7 +10,9 @@ const sources = import.meta.glob<string>('../styles/{globals,yuyu-*}.css', {
 const entry = sources['../styles/globals.css']
 const imports = entry.matchAll(/^@import\s+['"]\.\/(yuyu-[^'"]+\.css)['"]/gm)
 const sheet = new CSSStyleSheet()
-sheet.replaceSync(Array.from(imports, ([, name]) => sources[`../styles/${name}`]).join('\n'))
+const styles = Array.from(imports, ([, name]) => sources[`../styles/${name}`]).join('\n')
+// The simulated browser drops selectors that span lines inside :not().
+sheet.replaceSync(styles.replace(/\s+/g, ' '))
 const rules = Array.from(sheet.cssRules).filter((rule) => rule instanceof CSSStyleRule)
 
 it.each([
