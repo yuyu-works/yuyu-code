@@ -33,8 +33,29 @@ export async function readSignIn(
   }
 }
 
+/** Each part of /status gets its own deadline. A cancelled command skips the remaining parts. */
+export function statusRead<T>(
+  timers: Timers,
+  command: AbortSignal,
+  read: (signal: AbortSignal) => Promise<T>,
+): Promise<T | null> {
+  if (command.aborted) return Promise.resolve(null)
+  return withRpcTimeout(timers, 10_000, async (deadline) => {
+    const signal = AbortSignal.any([command, deadline])
+    // Account metadata may still be loading from disk after its RPC has returned.
+    const stopped = Promise.withResolvers<null>()
+    const cancel = () => stopped.resolve(null)
+    signal.addEventListener('abort', cancel, { once: true })
+    try {
+      return await Promise.race([read(signal), stopped.promise])
+    } finally {
+      signal.removeEventListener('abort', cancel)
+    }
+  })
+}
+
 /** Give up only this request. RpcPeer drops its pending entry and ignores a late reply. */
-export async function withRpcTimeout<T>(
+async function withRpcTimeout<T>(
   timers: Timers,
   timeoutMs: number,
   request: (signal: AbortSignal) => Promise<T>,

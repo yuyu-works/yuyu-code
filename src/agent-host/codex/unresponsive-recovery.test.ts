@@ -22,7 +22,7 @@ import type { SessionEvents, SessionManagerDeps } from '../sessions/deps'
 import { EnvironmentService } from '../shell-env'
 import { JsonFile, parseSessionsFile, returnedFile, type SessionsFile } from '../storage'
 import { SystemProxyEnv } from '../system-proxy-env'
-import { FakeAppServer, FakeRpcError, threadResponse } from '../testing/fake-app-server'
+import { FakeAppServer, FakeRpcError, threadResponse, turn } from '../testing/fake-app-server'
 import { hostSettings } from '../../main/settings-schema'
 import { CodexConnection } from './connection'
 import { codexFatalRuntimeStderr } from './fatal-stderr'
@@ -470,6 +470,74 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
       server.on('config/read', () => new Promise(() => {}))
       expect(await connection.probeLiveness(25)).toBe(false)
     } finally {
+      connection.close()
+    }
+  })
+})
+
+describe('Codex /status on a responsive server with stalled account requests', () => {
+  it.each([
+    ['account/rateLimits/read', 'timeout'],
+    ['account/read', 'timeout'],
+    ['account/rateLimits/read', 'cancel'],
+    ['account/read', 'cancel'],
+  ])('releases the session after %s %s and ignores late replies', async (method, action) => {
+    const server = new FakeAppServer()
+    const h = connectionHooks()
+    const balances = vi.fn()
+    h.hooks.balances = balances
+    // Keep local history out of the fake clock and exercise the uncached account path.
+    server.on('initialize', () => ({ userAgent: 'Codex/0.166.0' }))
+    server.on('config/read', () => ({ config: {} }))
+    if (method === 'account/read') {
+      server.on('account/read', () => {
+        throw new FakeRpcError(-32000, 'account not available yet')
+      })
+    }
+    const connection = new CodexConnection(server.transport, h.hooks, null)
+    await connection.initialize('1.0.0')
+    await connection.readAuthStatus()
+    const { sessionId } = await connection.newSession('/tmp/work')
+    const before = server.sent(method).length
+    const accounts = h.accounts.length
+    const stalled = Promise.withResolvers<unknown>()
+    server.on(method, () => stalled.promise)
+    vi.useFakeTimers()
+    try {
+      const finished = vi.fn()
+      const status = connection.prompt(sessionId, [{ type: 'text', text: '/status' }])
+      void status.then(finished, finished)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(server.sent(method)).toHaveLength(before + 1)
+      if (action === 'cancel') {
+        await connection.cancel(sessionId)
+        await vi.advanceTimersByTimeAsync(0)
+      } else {
+        await vi.advanceTimersByTimeAsync(9_999)
+        expect(finished).not.toHaveBeenCalled()
+        await vi.advanceTimersByTimeAsync(1)
+      }
+      expect(finished).toHaveBeenCalledWith(
+        expect.objectContaining({ stopReason: action === 'cancel' ? 'cancelled' : 'end_turn' }),
+      )
+
+      const next = connection.prompt(sessionId, [{ type: 'text', text: 'continue' }])
+      await vi.advanceTimersByTimeAsync(0)
+      expect(server.sent('turn/start')).toHaveLength(1)
+      stalled.resolve({
+        account: { type: 'apiKey' },
+        requiresOpenaiAuth: true,
+        rateLimits: { limitId: 'codex', credits: { hasCredits: true, balance: '30' } },
+      })
+      server.notify('turn/started', { threadId: sessionId, turn: turn('turn-1') })
+      server.notify('turn/completed', { threadId: sessionId, turn: turn('turn-1', 'completed') })
+      expect(await next).toMatchObject({ stopReason: 'end_turn' })
+      expect(h.accounts).toHaveLength(accounts)
+      expect(balances).not.toHaveBeenCalled()
+      expect(h.unresponsive).toEqual([])
+      expect(connection.isClosed).toBe(false)
+    } finally {
+      vi.useRealTimers()
       connection.close()
     }
   })
