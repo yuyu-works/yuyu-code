@@ -159,7 +159,9 @@ async function startHost(
     },
   }
 
+  let elapsed = 0
   const sessions: SessionManager = new SessionManager({
+    now: () => Date.now() + elapsed,
     platform: PLATFORM,
     agents: {
       has: (id: AgentId) => id === 'codex',
@@ -348,6 +350,9 @@ async function startHost(
     bot,
     turns,
     inspectSpy,
+    pass: (ms: number) => {
+      elapsed += ms
+    },
     enableGitFetch: () => {
       gitFetchEnabled = true
     },
@@ -1140,6 +1145,7 @@ describe(
 
       // 2. op: 'recheck_gone' after remote merge + external folder removal must fetch extra and report gone.
       remote.merge(branch)
+      h.pass(60_000)
       git(extra, 'worktree', 'remove', wtPath)
       fetched.length = 0
       expect(
@@ -1213,6 +1219,7 @@ describe(
       // 2. op: 'recheck_gone' after remote merge + external folder removal must fetch both and report gone.
       remoteApi.merge(branch)
       remoteWeb.merge(branch)
+      h.pass(60_000)
       git(api, 'worktree', 'remove', path.join(wtPath, 'api'))
       git(web, 'worktree', 'remove', path.join(wtPath, 'web'))
       await rm(wtPath, { recursive: true, force: true })

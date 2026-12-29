@@ -48,6 +48,7 @@ import {
   type WorktreeRequest,
 } from './api'
 import { copyLocalFiles } from './copy'
+import { originMergeRef, readDeliveryRefs } from './delivery-refs'
 import { findHiddenWork, HiddenWorkReview } from './inside'
 import { createWorktreeLister } from './list'
 import { readRefLog } from './ref-log'
@@ -863,8 +864,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return null
   }
 
-  async function primaryRemote(repo: string): Promise<string | null> {
+  async function primaryRemote(repo: string, strict = false): Promise<string | null> {
     const remotesResult = await git(repo, ['remote'])
+    if (strict && !ok(remotesResult)) throw gitError('git remote', remotesResult)
     const remotes = ok(remotesResult)
       ? remotesResult.stdout
           .split(/\r?\n/)
@@ -2104,12 +2106,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   }
 
   async function mergeTargets(repoPath: string, baseRefName: string): Promise<string[]> {
-    const remoteOriginRef =
-      !baseRefName.startsWith('refs/') &&
-      !baseRefName.startsWith('origin/') &&
-      baseRefName !== 'HEAD'
-        ? `refs/remotes/origin/${baseRefName}`
-        : null
+    const remoteOriginRef = originMergeRef(baseRefName)
     const targets = await Promise.all([
       resolveCommit(repoPath, baseRefName),
       upstreamRef((args) => git(repoPath, args), baseRefName, gitError).then((ref) =>
@@ -3324,6 +3321,17 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   }
 
   return {
+    deliveryRefs: (repo) =>
+      readDeliveryRefs(repo, {
+        git,
+        commonGitDir,
+        primaryRemote: (path) => primaryRemote(path, true),
+        platform,
+        canonical,
+        parseDotGitPointer,
+        resolveGitPath,
+        listWorktrees,
+      }),
     rootFor,
     defaultBase,
     resolveLinkedWorktree,

@@ -4443,10 +4443,19 @@ export class BotManager {
 
   private startDeliverySweep(): void {
     if (this.disposed || this.deliverySweepTimer) return
-    this.deliverySweepTimer = setInterval(
-      () => void this.deliveryActions.sweepDeliveries(),
-      DELIVERY_SWEEP_EVERY_MS,
-    )
+    this.deliverySweepTimer = setInterval(() => {
+      const started = performance.now()
+      void this.deliveryActions
+        .sweepDeliveries()
+        .catch((error: unknown) => {
+          this.deps.log('warn', `Could not check Bot deliveries: ${String(error)}`)
+        })
+        .finally(() => {
+          // Leave a full interval after an overrun without shifting the usual schedule.
+          const elapsed = performance.now() - started
+          if (elapsed >= DELIVERY_SWEEP_EVERY_MS) this.deliverySweepTimer?.refresh()
+        })
+    }, DELIVERY_SWEEP_EVERY_MS)
     this.deliverySweepTimer.unref?.()
     // Not at once: until the windows are back, nothing tells which session the user has open.
     if (!this.finishedWorkTimer) {

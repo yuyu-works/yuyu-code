@@ -1072,7 +1072,6 @@ import {
   isFrozenPromptPrefixCompatible,
   isFolder,
   isExternalWorktreeRecord,
-  fetchSessionWorktreeRepositories,
   sessionWorktreeRepositories,
   worktreeRepositories,
 } from './sessions/worktree-records'
@@ -1327,6 +1326,7 @@ import { ProviderEfforts } from './sessions/provider-efforts'
 import { ProviderReconnects } from './sessions/provider-reconnects'
 import { BotTargetCards } from './sessions/bot-target-cards'
 import { SessionWorktrees } from './sessions/session-worktrees'
+import { DeliveryChecks } from './sessions/delivery-checks'
 import { RequestCards, type BotToolLine } from './sessions/request-cards'
 import { GenUiCards } from './sessions/genui-cards'
 import { ThreadPages } from './sessions/thread-pages'
@@ -1905,6 +1905,7 @@ export class SessionManager {
   private readonly providerReconnects: ProviderReconnects
   private readonly botTargets: BotTargetCards
   readonly worktrees: SessionWorktrees
+  private readonly deliveryChecks: DeliveryChecks
   /** The chats kept here for Bots that live on another computer now. */
   readonly movedChats: MovedBotChats
   private readonly requestCards: RequestCards
@@ -1955,6 +1956,7 @@ export class SessionManager {
       touch: (sessionId) => this.touch(sessionId),
       update: (live, changes) => this.update(live, changes),
     })
+    this.deliveryChecks = new DeliveryChecks(deps)
     this.worktrees = new SessionWorktrees({
       deps: this.deps,
       records: this.records,
@@ -8201,10 +8203,7 @@ export class SessionManager {
       this.saveRecord(sessionId)
       return {}
     }
-    const fetchRepos = () =>
-      fetchSessionWorktreeRepositories(this.deps.git(), record, this.deps.platform, (level, msg) =>
-        this.deps.diagnostics.log(level, msg),
-      )
+    const fetchRepos = () => this.deliveryChecks.fetch(record, op.op === 'clean' && !!op.explain)
     if (op.op === 'recheck_gone') {
       const outcome = await this.recheckExternallyRemovedBotWorktree(sessionId, {
         ...(op.turnEndedAt !== undefined ? { turnEndedAt: op.turnEndedAt } : {}),
@@ -8225,6 +8224,7 @@ export class SessionManager {
     const later = op.why === 'merged' && !op.explain
     const left = later && record.botDelivery === undefined
     if (later && active && (await this.workKept(sessionId))) {
+      this.deliveryChecks.forget(sessionId)
       const merged =
         !left && (await this.isBotWorktreeMerged(sessionId, deliveredInto).catch(() => false))
       return { result: 'kept', ...(merged ? { merged } : {}) }
@@ -8505,7 +8505,21 @@ export class SessionManager {
     const into = why === 'merged' ? options.deliveredInto : undefined
     let state: WorktreeInspection & { others: string[] }
     try {
-      state = await this.worktrees.inspectWorktree(sessionId, into)
+      const current = await this.deliveryChecks.inspect(
+        record,
+        why === 'merged' ? options : null,
+        mark,
+        async () =>
+          !(await this.workKept(sessionId)) &&
+          this.turnMark(sessionId) === mark &&
+          this.worktreeActiveHold(worktree.path, sessionId) === null &&
+          !this.partlyRemovedWorktrees.has(key) &&
+          !this.deps.damaged?.mayUse('sessions', worktree.path) &&
+          !this.worktrees.worktreeUsers(worktree.path).some((user) => user.id !== sessionId),
+        () => this.worktrees.inspectWorktree(sessionId, into),
+      )
+      if (!current) return 'kept'
+      state = current
     } catch (error) {
       if (why === 'merged') await keep('unknown')
       if (why === 'discarded' && isMissingWorktreeOrRepoError(error)) {
