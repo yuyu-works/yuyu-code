@@ -77,6 +77,7 @@ internal fun SubscriptionRows(
     nowMs: Double,
     mode: PlanLimitDisplayMode,
     open: (PlanCardItem) -> Unit,
+    openResets: (PlanCardItem) -> Unit,
 ) {
     val colors = Palette.colors
     val today = LocalDate.now()
@@ -98,7 +99,7 @@ internal fun SubscriptionRows(
                     if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 14.dp),
                         thickness = 0.5.dp, color = colors.lineSubtle)
                     key(card.cardKey) {
-                        SubscriptionRow(app, card, today, nowMs, mode) { open(card) }
+                        SubscriptionRow(app, card, today, nowMs, mode, { open(card) }, { openResets(card) })
                     }
                 }
             }
@@ -118,6 +119,7 @@ private fun SubscriptionRow(
     now: Double,
     mode: PlanLimitDisplayMode,
     open: () -> Unit,
+    openResets: () -> Unit,
 ) {
     val colors = Palette.colors
     val status = card.status
@@ -181,8 +183,8 @@ private fun SubscriptionRow(
                     balance.expiryNote(now, locale)).joinToString(" · "), style = YuyuType.facts, color = colors.ink2)
             }
             card.resets?.let {
-                Text(if (it.count > 0) tf("Reset credits · %lld", it.count) else t("Reset credits"),
-                    style = YuyuType.facts, color = colors.ink2)
+                PlanButton(if (it.count > 0) tf("Reset credits · %lld", it.count) else t("Reset credits"),
+                    enabled = card.resetSource != null, onClick = openResets)
             }
             if (status.errors.isNotEmpty()) SubscriptionFeedback(card, rememberSubscriptionActions(app))
             words?.hint?.let { hint ->

@@ -229,6 +229,12 @@ internal data class PlanCardItem(
     val listAccountLabel: String? = null,
 ) {
     val balanceTotal: BalanceTotal? get() = balances.total
+
+    // A merged account can get its latest limits and its reset credits from different computers.
+    val resetSource: PlanCardHostRef? get() = resets?.let { credits ->
+        hosts.singleOrNull { it.hostId == credits.hostId && it.agentId == credits.agentId }
+    }
+    val canSpendReset: Boolean get() = resets?.spendable == true && resetSource?.isOnline == true
 }
 
 /** 跨筛选主机收集并归并套餐限额卡片（复用共享 `summarizePlanLimitSources`，与设置页预览严格同源）。 */
@@ -1173,7 +1179,7 @@ fun UsageTabScreen(
     // Reset Credits 详情与消耗弹窗
     val resetCard = activeResetCard
     if (resetCard != null && resetCard.resets != null) {
-        val resetHost = app.hostById(resetCard.resets.hostId) ?: app.hostById(resetCard.primaryHostId)
+        val resetHost = resetCard.resetSource?.let { app.hostById(it.hostId) }
         if (resetHost != null) {
             ResetCreditsSheet(
                 card = resetCard,
@@ -1559,7 +1565,7 @@ private fun PlanLimitsGrid(
     onOpenResets: (PlanCardItem) -> Unit,
 ) {
     if (subscriptionPlansEnabled) {
-        SubscriptionRows(app, cards, nowMs, displayMode, onOpenCard)
+        SubscriptionRows(app, cards, nowMs, displayMode, onOpenCard, onOpenResets)
         return
     }
     // 将卡片分为通栏卡（含多分组或全网格仅 1 张）与 2 列网格卡
@@ -3639,7 +3645,9 @@ fun PlanLimitsDetailScreen(
 
     val actions = if (subscriptionPlansEnabled && card != null) rememberSubscriptionActions(app) else null
     var refreshing by remember { mutableStateOf(false) }
-    var showResetSheet by remember(card?.cardKey) { mutableStateOf(false) }
+    var showResetSheet by remember(
+        card?.cardKey, card?.resets?.hostId, card?.resets?.agentId, card?.resets?.each?.firstOrNull()?.id,
+    ) { mutableStateOf(false) }
     var nowMs by remember { mutableStateOf(System.currentTimeMillis().toDouble()) }
     val readClock = rememberUsageReadClock(nowMs)
 
@@ -4002,7 +4010,7 @@ fun PlanLimitsDetailScreen(
                                     text = trU(isZh, "Use one…", "使用 1 次…"),
                                     style = YuyuButtonStyle.Primary,
                                     compact = true,
-                                    enabled = resets.spendable && host.isOnline,
+                                    enabled = card.canSpendReset,
                                     onClick = { showResetSheet = true },
                                 )
                             }
@@ -4124,8 +4132,8 @@ fun PlanLimitsDetailScreen(
         }
     }
 
-    if (showResetSheet && card != null && card.resets != null) {
-        val resetHost = app.hostById(card.resets.hostId) ?: host
+    val resetHost = card?.resetSource?.let { app.hostById(it.hostId) }
+    if (showResetSheet && card != null && resetHost != null) {
         ResetCreditsSheet(
             card = card,
             host = resetHost,
@@ -4738,6 +4746,14 @@ private fun ResetCreditsSheet(
     var feedback by remember { mutableStateOf<String?>(null) }
     val nextCredit = credits.firstOrNull()
 
+    fun canSpend(): Boolean {
+        if (spending || !resets.spendable || nextCredit == null || !host.isOnline ||
+            host.app?.hostById(resets.hostId) !== host) return false
+        val agent = host.state.value.agents.singleOrNull { it.id == resets.agentId } ?: return false
+        return (!subscriptionPlansEnabled || agent.planKey(host.id) == card.cardKey) &&
+            AccountResets.from(agent, host.id)?.each?.firstOrNull()?.id == nextCredit.id
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -4833,8 +4849,9 @@ private fun ResetCreditsSheet(
                 YuyuButton(
                     text = if (spending) trU(isZh, "Resetting…", "重置中…") else trU(isZh, "Use 1 credit", "消耗 1 次重置"),
                     style = YuyuButtonStyle.InkFill,
-                    enabled = resets.spendable && nextCredit != null && host.isOnline && !spending,
+                    enabled = canSpend(),
                     onClick = {
+                        if (!canSpend()) return@YuyuButton
                         val credit = nextCredit ?: return@YuyuButton
                         spending = true
                         feedback = null
