@@ -12,6 +12,7 @@ async function openApp() {
   const [send, drafts] = await Promise.all([import('./draft-send'), import('./drafts')])
   const taken = (prompt: string, draft = 's1') => ({
     prompt,
+    quotes: drafts.readDraftQuotes(draft),
     held: [],
     artifacts: [],
     browserAnnotations: [],
@@ -134,6 +135,45 @@ describe('a draft whose send timed out', () => {
     await vi.advanceTimersByTimeAsync(5_000)
     expect(second.app.readDraft('s1')).toBe('Ship it')
   })
+
+  it.each(['', '\n\nAlso check the logs'])(
+    'keeps the full side chat when the summary arrives late (added text %j)',
+    async (suffix) => {
+      const app = await openApp()
+      const { setDraftQuotes, switchSideQuote } = await import('./draft-quotes')
+      const prompt = 'Check [[quote:q1]]'
+      const send = () => app.draftSend('s1', 's1', app.taken(prompt), ['opus'])
+      app.writeDraft('s1', prompt)
+      setDraftQuotes('s1', [
+        {
+          id: 'q1',
+          text: 'Summary',
+          side: { sessionId: 's2', name: 'Review', what: 'summary', other: 'Full chat' },
+        },
+      ])
+      // The composer takes the quotes out of the draft before sending and restores them on failure.
+      const taken = app.taken(prompt)
+      setDraftQuotes('s1', [])
+      const made = app.draftSend('s1', 's1', taken, ['opus'])
+      const { requestId } = made.pending
+      setDraftQuotes('s1', taken.quotes)
+      app.keepDraftSend('s1', 'other', made, TIMEOUT)
+      expect(send()).toMatchObject({ again: true, pending: { requestId } })
+
+      switchSideQuote('s1', 'q1')
+      const retry = send()
+      expect.soft(retry.again).toBe(false)
+      expect.soft(retry.pending.requestId).not.toBe(requestId)
+      app.writeDraft('s1', prompt + suffix)
+      arrived.add(requestId)
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(app.readPendingSend('s1')).toBeNull()
+      expect.soft(app.readDraft('s1')).toBe(prompt + suffix)
+      expect(app.readDraftQuotes('s1')).toMatchObject([
+        { id: 'q1', text: 'Full chat', side: { what: 'whole', other: 'Summary' } },
+      ])
+    },
+  )
 
   it('is sent again under its id after a restart, and under a new one when anything changed', async () => {
     const { requestId } = await timedOutSend('Ship it')
@@ -344,6 +384,9 @@ describe('a timed-out send saved before remote session keys', () => {
     const taken = reloaded.taken(reloaded.readDraft(draft), draft)
     const retry = reloaded.draftSend(draft, draft, taken, options)
     expect(retry).toMatchObject({ again: true, pending: { requestId, scope: draft } })
+    // A removed quote held for undo does not change the old, plain message.
+    const unused = { ...taken, quotes: [{ id: 'q1', text: 'Removed' }] }
+    expect(reloaded.draftSend(draft, draft, unused, options).pending.requestId).toBe(requestId)
     const elsewhere = `kettu-host:${other}:same`
     for (const changed of [
       reloaded.draftSend(elsewhere, elsewhere, taken, options),
