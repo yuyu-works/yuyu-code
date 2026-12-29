@@ -774,8 +774,8 @@ fun deriveSwarmLanes(
             prevOwnTs = ts
         }
 
-        val activeApproval = approvalsByMember[memberKey]?.firstOrNull()
-        if (activeApproval != null) {
+        val approvals = approvalsByMember[memberKey].orEmpty()
+        for (activeApproval in approvals) {
             val requestedAt = if (activeApproval.requestedAt > 0L) {
                 activeApproval.requestedAt
             } else {
@@ -786,12 +786,13 @@ fun deriveSwarmLanes(
                 val stallEnd = maxOf(stall.second.start, minOf(now, requestedAt))
                 stall.second.end = stallEnd
                 lastBlockEnd = stallEnd
+                openStall = null
             }
             val rawStart = lastBlockEnd?.let { maxOf(it, requestedAt) } ?: requestedAt
             val start = minOf(now, rawStart)
             tasks.add(
                 InternalLaneTask(
-                    id = "ask-${activeApproval.sessionId}-${activeApproval.entryId}",
+                    id = "ask-${activeApproval.sessionId.length}:${activeApproval.sessionId}-${activeApproval.entryId}",
                     agentId = member.name,
                     agentKey = memberKey,
                     title = activeApproval.title.ifBlank { member.name },
@@ -801,6 +802,8 @@ fun deriveSwarmLanes(
                     approval = activeApproval,
                 ),
             )
+        }
+        if (approvals.isNotEmpty()) {
             needsYouCount++
         } else if (member.state == SwarmMemberState.WORKING) {
             val trigger = findTrigger(prevOwnSeq, null)
