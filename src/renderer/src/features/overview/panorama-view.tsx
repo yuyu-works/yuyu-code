@@ -988,6 +988,7 @@ export function PanoramaView({
                         </div>
                         <div className="k-ov-live-row__sub">
                           <span
+                            data-running-mark={job.state === 'running' ? '' : undefined}
                             className={
                               job.state === 'running' ? 'k-ov-shimmer' : 'k-ov-live-row__state'
                             }

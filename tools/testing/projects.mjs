@@ -178,6 +178,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/editors.test.ts',
   'src/main/events.test.ts',
   'src/main/git-menu.test.ts',
+  'src/main/graphics.test.ts',
   'src/main/host-bridge.test.ts',
   'src/main/host-sessions.test.ts',
   'src/main/ipc.test.ts',
