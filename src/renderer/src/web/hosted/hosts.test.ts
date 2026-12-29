@@ -2,7 +2,7 @@
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { RelayProblem } from '@shared/remote/hosts'
-import { FakeRelays } from '@shared/remote/fake-relay'
+import { FakeRelays, FakeSocket } from '@shared/remote/fake-relay'
 import type { HostRelay } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
 import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
@@ -23,6 +23,36 @@ afterEach(() => {
 })
 
 describe('hosted relayDial when signed out', () => {
+  it('dials with a remaining node grant alone and reports a refusal to its owner', async () => {
+    const url = 'https://hk-1.relay.kettu.sh'
+    const refused = vi.fn()
+    class BrowserSocket extends FakeSocket {
+      constructor(url: string) {
+        super(url)
+        this.onSend = () => this.closed(4401)
+        queueMicrotask(() => this.opened())
+      }
+    }
+    vi.stubGlobal('WebSocket', BrowserSocket)
+    const regions = prioritizeRelays(
+      {
+        endpoints: () => [{ url, node: true, token: 'previous' }],
+        credentials: () => ({ tokenFor: () => 'current', refused }),
+        dialed: () => {},
+        drained: () => {},
+      },
+      [url],
+    )
+    const dial = relayDial(
+      { id: 'a'.repeat(26), urls: [url] },
+      async () => null,
+      () => {},
+      regions,
+    )
+    await expect(dial()).rejects.toThrow(RelayMiss)
+    expect(refused).toHaveBeenCalledWith(url, 'current')
+  })
+
   it('fails with signed_out when no tokenless own-relay endpoint is available', async () => {
     const opened: string[] = []
     class RecordingSocket {

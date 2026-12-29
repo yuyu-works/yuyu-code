@@ -422,6 +422,26 @@ describe('listAccountHosts', () => {
     ).toEqual({ state: 'unavailable' })
   })
 
+  it('uses a separate grant for discovery and scopes a node refusal to that grant', async () => {
+    const relays = new FakeRelays()
+    relays.relay(MAIN).regions = [{ id: 'sg', url: REGION }]
+    relays.accounts.set('main', ACCOUNT_ID)
+    const refused = vi.fn()
+    const onUnauthorized = vi.fn()
+    await listAccountHosts({
+      main: MAIN,
+      token: async () => 'main',
+      credentials: () => ({ tokenFor: (url) => (url === MAIN ? 'main' : 'sg'), refused }),
+      allowed: (urls) => urls,
+      paired: [],
+      accountId: ACCOUNT_ID,
+      onUnauthorized,
+      fetchJson: relays.fetchJson,
+    })
+    expect(refused).toHaveBeenCalledWith(REGION, 'sg')
+    expect(onUnauthorized).not.toHaveBeenCalled()
+  })
+
   it('returns signed_out and notifies onUnauthorized on 401, and distinguishes offline token failure', async () => {
     const relays = new FakeRelays()
     const onUnauthorized = vi.fn()

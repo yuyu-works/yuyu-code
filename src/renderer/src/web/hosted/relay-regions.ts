@@ -5,7 +5,7 @@
 // front, each host's regions are ranked by the whole path, and the day is counted for the round
 // trip report, sent once it is over.
 
-import { AccountApi, AccountServiceError } from '@shared/account-api'
+import { AccountApi, AccountServiceError, isRelaySignInError } from '@shared/account-api'
 import { SPONSOR_NODES } from '@shared/yuyu/features'
 import type {
   ClientRelayNodes,
@@ -29,6 +29,7 @@ import {
   reportsPath,
   trustedRelay,
   type HostRelay,
+  type NodeTokens,
   type RelayGroup,
   type RelayPolicy,
   type RelayRegion,
@@ -50,7 +51,14 @@ import {
   type RelayRegionsMessage,
 } from '@shared/remote/relay-regions'
 import { parseRelayHistory, type RelayHistory } from '@shared/remote/relay-rest'
-import { relayDeadline, relayRemaining, type RelayDeadline } from '@shared/remote/relay-time'
+import { RelayRefusals } from '@shared/remote/relay-refusals'
+import {
+  relayDeadline,
+  relayRemaining,
+  relayValidRemaining,
+  timedNodeTokens,
+  type RelayDeadline,
+} from '@shared/remote/relay-time'
 import type { Transport } from '@shared/remote/transport'
 import { RelayStats, parseRelayStats } from '@shared/remote/relay-report'
 import {
@@ -133,6 +141,9 @@ export class HostedRelay {
   private features: string[] | null = null
   private featuresAt = -Infinity
   private relay: (RelayDeadline & { token: string }) | null = null
+  private nodes: NodeTokens | undefined
+  private readonly refusals = new RelayRefusals()
+  private needsRenewal = false
   private relayAccountId: string | null | undefined = undefined
   private poolAccountId: string | null | undefined = undefined
   private relayOnly = false
@@ -175,7 +186,11 @@ export class HostedRelay {
           cache: relayToken ? 'no-store' : 'no-cache',
           ...(Object.keys(headers).length > 0 ? { headers } : {}),
           signal: AbortSignal.timeout(TIMEOUT_MS),
+        }).catch((error: unknown) => {
+          if (relayToken) throw new Error('Could not read relay regions')
+          throw error
         })
+        if (response.status === 401 && relayToken) this.refused(this.main, relayToken)
         return {
           status: response.status,
           etag: response.headers.get('etag'),
@@ -193,6 +208,7 @@ export class HostedRelay {
       },
       log: (level, message) => console[level](message),
     })
+    this.account.onRelayInvalidated?.(() => this.resetAccountRelay(this.account.accountId))
     this.account.onChanged?.((status) => {
       const nextAccountId = status.state === 'signed-in' ? status.account.id : null
       if (status.state === 'signed-out' || nextAccountId !== this.poolAccountId) {
@@ -409,6 +425,9 @@ export class HostedRelay {
     }
     this.poolAccountId = nextAccountId
     this.relay = null
+    this.nodes = undefined
+    this.refusals.clear()
+    this.needsRenewal = false
     this.relayAccountId = undefined
     this.relayOnly = false
     if (this.sponsors) {
@@ -420,7 +439,54 @@ export class HostedRelay {
   }
 
   private cachedRelayToken(): string | null {
-    return this.relayOnly && this.relay && relayRemaining(this.relay) > 0 ? this.relay.token : null
+    if (this.relay && relayValidRemaining(this.relay) <= 0) this.relay = null
+    return this.relayOnly ? (this.relay?.token ?? null) : null
+  }
+
+  private nodeToken(url: string): string | null {
+    if (!this.nodes || !this.relayOnly) return null
+    const id = this.source.regionByUrl(url)?.id
+    const node = id && this.nodes[id]
+    return node && relayValidRemaining(node) > 0 ? node.token : null
+  }
+
+  /** A delayed socket must never send the previous login or a grant for another region. */
+  credentials(token: string | null) {
+    const epoch = this.relayEpoch
+    const access = () => (token && this.account.hasAccess?.(token) ? token : null)
+    const current = () => epoch === this.relayEpoch && this.account.accountId === this.poolAccountId
+    return {
+      tokenFor: (url: string) => {
+        if (!current()) return null
+        if (url === this.main) return this.cachedRelayToken() ?? access()
+        if (this.nodes !== undefined) return this.nodeToken(url)
+        if (!this.isOfficialUrl(url)) return null
+        if (this.relayOnly) return this.cachedRelayToken()
+        return this.allowed([url]).length ? access() : null
+      },
+      refused: (url: string, sent?: string) => {
+        if (current() && sent) this.refused(url, sent)
+      },
+    }
+  }
+
+  refused(url: string, token: string): void {
+    if (url !== this.main && this.nodes !== undefined) {
+      const id = Object.keys(this.nodes).find((id) => this.nodes?.[id]?.token === token)
+      if (!id) return
+      this.refusals.add(id, token)
+      const nodes = { ...this.nodes }
+      delete nodes[id]
+      this.nodes = nodes
+    } else if (token === this.relay?.token) {
+      this.refusals.add('', token)
+      this.relay = null
+    } else {
+      this.account.refuseAccess?.(token)
+      return
+    }
+    this.needsRenewal = true
+    this.relayOnly = Boolean(this.relay || Object.keys(this.nodes ?? {}).length)
   }
 
   /** What the relays get: the relay token once the main relay takes them, else the access token. */
@@ -434,8 +500,8 @@ export class HostedRelay {
     const access = await this.account.accessToken()
     if (!current()) return null
     if (!access) {
-      this.resetAccountRelay(accountId)
-      return null
+      if (accountId === null) this.resetAccountRelay(accountId)
+      return this.cachedRelayToken()
     }
     await this.readFeatures()
     if (!current()) return null
@@ -444,7 +510,7 @@ export class HostedRelay {
       return access
     }
     const hadRelay = this.relay !== null
-    if (!this.relay || relayRemaining(this.relay) < RENEW_MS) {
+    if (!this.relay || this.needsRenewal || relayRemaining(this.relay) < RENEW_MS) {
       if (this.exchanging) {
         await this.exchanging
       } else if (performance.now() >= this.exchangeRetryAt) {
@@ -452,10 +518,30 @@ export class HostedRelay {
           try {
             const fetched = await this.api.relayToken(access)
             if (!current()) return
-            this.relay = { token: fetched.token, ...relayDeadline(fetched.expiresAt) }
+            const now = Date.now()
+            const tick = performance.now()
+            this.relay = this.refusals.rejected('', fetched.token)
+              ? null
+              : {
+                  token: fetched.token,
+                  ...relayDeadline(fetched.expiresAt, now, fetched.validUntil, tick),
+                }
+            // Only legacy grants without a node map can be used on other trusted domains.
+            this.nodes = fetched.nodeTokens
+              ? timedNodeTokens(fetched.nodeTokens, now, tick)
+              : fetched.validUntil === undefined
+                ? undefined
+                : {}
+            this.needsRenewal = !this.relay
+            if (this.nodes && this.refusals.size) {
+              const entries = Object.entries(this.nodes)
+              const usable = entries.filter(([id, node]) => !this.refusals.rejected(id, node.token))
+              if (usable.length !== entries.length) this.needsRenewal = true
+              this.nodes = Object.fromEntries(usable)
+            }
             this.relayAccountId = accountId
             this.poolAccountId = accountId
-            this.exchangeRetryAt = 0
+            this.exchangeRetryAt = this.needsRenewal ? tick + EXCHANGE_RETRY_MS : 0
             this.exchangeRateLimitStreak = 0
             if (!hadRelay && this.sponsors) this.sponsors.needsPoolRefresh = true
             const groups =
@@ -466,6 +552,12 @@ export class HostedRelay {
           } catch (error) {
             if (!current()) return
             const failNow = performance.now()
+            if (isRelaySignInError(error)) {
+              this.resetAccountRelay(accountId)
+              this.account.refuseAccess?.(access)
+              this.exchangeRetryAt = failNow + EXCHANGE_RETRY_MS
+              return
+            }
             if (
               error instanceof AccountServiceError &&
               (error.status === 429 || error.code === 'rate_limited' || error.retryAfter !== null)
@@ -490,12 +582,16 @@ export class HostedRelay {
       }
     }
     if (!current()) return null
-    // After a failed renewal, keep using the previous token only while it has time to connect.
+    // Preserve the old connection margin for services without a separate cutoff.
     if (this.relay) {
-      const left = relayRemaining(this.relay)
-      if (left <= 0 || (this.exchangeRetryAt > 0 && left < 30_000)) this.relay = null
+      const left = relayValidRemaining(this.relay)
+      if (
+        left <= 0 ||
+        (this.relay.validUntil === undefined && this.exchangeRetryAt > 0 && left < 30_000)
+      )
+        this.relay = null
     }
-    this.relayOnly = this.relay !== null
+    this.relayOnly = Boolean(this.relay || Object.keys(this.nodes ?? {}).length)
     return this.relay?.token ?? access
   }
 
@@ -504,6 +600,9 @@ export class HostedRelay {
    * takes none; the main relay alone with the access token once it does, or before it said.
    */
   allowed(urls: string[]): string[] {
+    if (this.relayOnly && this.nodes !== undefined) {
+      return urls.filter((url) => url === this.main || this.nodeToken(url) !== null)
+    }
     if (this.relayOnly) return urls
     if (this.features !== null && !this.features.includes(RELAY_TOKENS_FEATURE)) return urls
     return urls.filter((url) => url === this.main)
@@ -671,6 +770,16 @@ export class HostedRelay {
       if (a.score !== null && b.score === null) return -1
       if (a.unknownPenalty !== b.unknownPenalty) return a.unknownPenalty - b.unknownPenalty
       return a.order - b.order
+    }
+    if (this.relayOnly && this.nodes !== undefined) {
+      official = official.filter(({ endpoint }) => {
+        if (endpoint.url === this.main) return true
+        const token = this.nodeToken(endpoint.url)
+        if (!token) return false
+        endpoint.token = token
+        endpoint.node = true
+        return true
+      })
     }
     official = this.devices.available(official, (entry) => entry.endpoint.url, manual)
     official.sort(compare)
@@ -987,7 +1096,8 @@ export class HostedRelay {
   /** Sends the day before's report, once a day, to a main relay that takes it. */
   private async report(): Promise<void> {
     const token = await this.token()
-    if (!token || !this.relayOnly || !this.features?.includes(REPORTS_FEATURE)) return
+    if (!token || token !== this.cachedRelayToken() || !this.features?.includes(REPORTS_FEATURE))
+      return
     const body = this.stats?.due('web')
     if (!body) return
     try {
@@ -997,6 +1107,7 @@ export class HostedRelay {
         body: JSON.stringify(body),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       })
+      if (response.status === 401) this.refused(this.main, token)
       if (response.status < 500 && response.status !== 401 && response.status !== 429) {
         this.stats?.sent(body.day)
       }

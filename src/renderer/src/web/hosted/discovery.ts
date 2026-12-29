@@ -28,7 +28,7 @@ import {
 } from '@shared/remote/relay'
 import type { Transport } from '@shared/remote/transport'
 import type { SystemLogoName } from '@renderer/components/system-logo'
-import type { HostedHost } from './hosts'
+import type { DialRegions, HostedHost } from './hosts'
 
 const FETCH_TIMEOUT_MS = 15_000
 
@@ -100,6 +100,7 @@ export interface ListAccountHostsOptions {
   main: string
   /** Bearer token for the relays (relay token when supported, else account access token). */
   token(): Promise<string | null>
+  credentials?: DialRegions['credentials']
   /** Filters relay origins to those allowed to receive the token from `token()`. */
   allowed(urls: string[]): string[]
   /** Computers already paired in this browser for the signed-in account. */
@@ -230,7 +231,8 @@ export async function listAccountHosts(
   if (options.signal?.aborted) return { state: 'unavailable' }
   const token = await options.token()
   if (options.signal?.aborted) return { state: 'unavailable' }
-  if (!token) {
+  const credentials = options.credentials?.(token)
+  if (!token && !(credentials && options.isSignedIn?.())) {
     return options.isSignedIn?.() ? { state: 'unavailable' } : { state: 'signed_out' }
   }
 
@@ -241,8 +243,14 @@ export async function listAccountHosts(
   const answers = await Promise.all(
     relays.map(async (url) => {
       try {
-        const { status, body } = await fetchJson(`${url}${hostsPath()}`, token, options.signal)
-        if (status === 401) return 'unauthorized' as const
+        const bearer = credentials ? credentials.tokenFor(url) : token
+        if (!bearer) return null
+        const { status, body } = await fetchJson(`${url}${hostsPath()}`, bearer, options.signal)
+        if (status === 401) {
+          credentials?.refused(url, bearer)
+          if (credentials && url !== options.main) return null
+          return 'unauthorized' as const
+        }
         return status === 200 ? parseRelayHosts(body) : null
       } catch {
         return null

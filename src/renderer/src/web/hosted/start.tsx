@@ -313,6 +313,7 @@ async function showPairing(
     return listAccountHosts({
       main: relayUrl,
       token: () => relays.token(),
+      credentials: (token) => relays.credentials(token),
       allowed: (urls) => relays.allowed(urls),
       paired: hosts.hosts,
       accountId,
@@ -481,6 +482,7 @@ async function showApp(
         routeKind: relays.routeKind(end.host().relay.id, url),
         penaltyMs: relays.regionPenalty(url),
         dial: relayDial(end.host().relay, () => relays.token(), missed, {
+          credentials: (token) => relays.credentials(token),
           // Asked after the token, so a region it may not go to is never dialed.
           endpoints: (hostId, named) =>
             relays.endpoints(hostId, named).filter((endpoint) => endpoint.url === url),
