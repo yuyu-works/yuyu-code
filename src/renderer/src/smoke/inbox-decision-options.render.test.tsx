@@ -12,7 +12,11 @@ import * as notifications from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
-import { inboxUndoQueue, openInboxItem, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import {
+  inboxUndoQueue,
+  openInboxItem,
+  useInboxUiStore,
+} from '@renderer/features/inbox/inbox-store'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { buildRoutineFailureRunSpecs } from '@renderer/features/inbox/routine-runs-model'
 import { formatInboxDetailTime, formatInboxTime } from '@renderer/features/inbox/time-format'
@@ -501,7 +505,11 @@ describe('Inbox request bar answers', () => {
       .flatMap((root) => [...root.querySelectorAll('button')])
       .find((button) => button.textContent === 'Allow once')
 
-  async function openRequests(entries: ToolEntry[], respond = () => Promise.resolve()) {
+  async function openRequests(
+    entries: ToolEntry[],
+    respond = () => Promise.resolve(),
+    read = (pending: ToolEntry[]) => pending,
+  ) {
     await applyLanguage('en')
     resetInboxRequestsStore()
     useTasksStore.setState({ summaries: {} })
@@ -519,9 +527,10 @@ describe('Inbox request bar answers', () => {
       useSessionsStore.setState({ byId: { waiting: summary } })
     }
     updateSummary(entries)
-    const request = vi.fn((method: string, _params: unknown) => {
+    type TestRequest = (method: string, params: unknown) => Promise<unknown>
+    const request = vi.fn<TestRequest>((method) => {
       if (method === 'sessions.requests') {
-        return Promise.resolve({ entries: hostEntries, askedAt: {}, suggestions: [] })
+        return Promise.resolve({ entries: read(hostEntries), askedAt: {}, suggestions: [] })
       }
       if (method === 'permissions.respond') return respond()
       return new Promise<never>(() => {})
@@ -580,6 +589,40 @@ describe('Inbox request bar answers', () => {
     act(() => updateSummary([]))
     await settle()
     expect(badge()).toBe('0')
+  })
+
+  it('offers retry for the remaining request after the first answer and a failed read', async () => {
+    const second = permission('b')
+    let unavailable = false
+    const read = (entries: ToolEntry[]) => {
+      if (unavailable) throw new Error('Host busy')
+      return entries
+    }
+    const { updateSummary, bar, badge } = await openRequests(
+      [permission('a'), second],
+      undefined,
+      read,
+    )
+    const button = allow()
+    if (button === undefined) throw new Error('Missing first request')
+    fireEvent.click(button)
+    await settle()
+    expect(commands()).toEqual(['echo b'])
+    unavailable = true
+    act(() => updateSummary([second]))
+    await settle()
+    expect(badge()).toBe('1')
+    expect(bar()?.textContent).toContain('1 needs you')
+    unavailable = false
+    const retry = roots()
+      .flatMap((root) => [...root.querySelectorAll('button')])
+      .find((action) => action.textContent === 'Retry')
+    if (retry === undefined) throw new Error('Missing retry action')
+    const now = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => now() + ANSWER_PAUSE_MS + 1)
+    fireEvent.click(retry)
+    await settle()
+    expect(commands()).toEqual(['echo b'])
   })
 
   it('keeps both answers hidden when the summary confirms only the first', async () => {

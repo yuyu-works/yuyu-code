@@ -94,6 +94,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { deliveryBaseName } from '@renderer/features/bots/bot-tasks'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { isInboxItemSessionArchived } from '@renderer/features/inbox/senders-model'
 import { DecisionFullCard } from '@renderer/features/session/decision/decision-card'
 import { PausedTitle } from '@renderer/components/paused-title'
 import {
@@ -144,6 +145,7 @@ import { createOverviewNoteSender } from './session-note-delivery'
 import {
   HomeBatchDetail,
   HomeBlockingEntryBody,
+  HomeLoadingRequest,
   HomeBlockingSuggestionBody,
   HomeBlockingTaskBody,
   NativeBotDeliveryDetail,
@@ -180,6 +182,7 @@ import {
   matchesOverviewHostFilter,
   useOverviewTaskRows,
   useOverviewUiStore,
+  useReviewWidth,
   usePanoramaLiveJobs,
   useTaskViews,
   type ContextDrawerTab,
@@ -202,7 +205,6 @@ const glideQueue = pageGlide('.k-ov-q-row', '[data-selected], [data-checked]')
 const ANSWERED_HOLD_MS = 1200
 const MESSAGE_SENT_MS = 1100
 const ACTION_WINDOW_MS = OVERVIEW_ACTION_WINDOW_MS
-const NARROW_WIDTH_PX = 760
 const ALL_HOSTS_MENU = '\nall'
 
 type ReviewCategory = Exclude<ReviewFilterKind, 'all'>
@@ -250,7 +252,7 @@ interface MessageSentHold {
   item: AgentInboxItem
   updated: AgentInboxItem
   answer: AgentInboxAnswer
-  feedback: HomeMessageSentFeedback
+  feedback: HomeMessageSentFeedback | 'restored'
   nextKey: string | null
 }
 
@@ -358,12 +360,11 @@ export default function OverviewPage() {
   const [answeredHold, setAnsweredHold] = useState<AnsweredHold | null>(null)
   const [messageSentHold, setMessageSentHold] = useState<MessageSentHold | null>(null)
   const [undoing, setUndoing] = useState(false)
-  const [narrow, setNarrow] = useState(false)
   const [narrowView, setNarrowView] = useState<'list' | 'detail'>('list')
+  const pendingMessage = useOverviewUiStore((s) => s.pendingMessage)
   const [enlargedDecisionIme] = useState(createImeCompositionGuard)
 
   const batchReviewPauseUntilRef = useRef(0)
-  const rootRef = useRef<HTMLDivElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
   // A ref rather than an effect: the list mounts only once the items load and the tab shows.
   const attachList = useCallback((list: HTMLDivElement) => {
@@ -407,23 +408,6 @@ export default function OverviewPage() {
     useOverviewUiStore.getState().resetSessionView()
     setNarrowView('list')
   }, [resetSeq])
-
-  // Track narrow workbench width for compact phone/split layout.
-  useLayoutEffect(() => {
-    const el = rootRef.current
-    if (!el) return
-    const measure = () => {
-      const isNarrow = el.offsetWidth < NARROW_WIDTH_PX
-      setNarrow((prev) => {
-        if (prev !== isNarrow) setNarrowView('list')
-        return isNarrow
-      })
-    }
-    measure()
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
 
   const clearBlockingHold = useCallback(() => {
     holdEpochRef.current += 1
@@ -540,7 +524,9 @@ export default function OverviewPage() {
           ? t('home.sentDeclined')
           : messageSentHold.feedback === 'kept_default'
             ? t('home.sentKeptDefault')
-            : t('home.sentTitle')
+            : messageSentHold.feedback === 'restored'
+              ? t('inbox.status.restoredIdle')
+              : t('home.sentTitle')
     const detail = item.done?.label || defaultAgentInboxAnswerLabel(item, messageSentHold.answer)
     return { item, title, detail }
   }, [messageSentHold, i18n.language, t])
@@ -705,8 +691,17 @@ export default function OverviewPage() {
     if (answeredHold) return answeredHold.key
     if (messageSentHold) return messageSentHold.key
     if (pickedOpen && visibleKeys.includes(pickedOpen)) return pickedOpen
+    if (pickedOpen?.startsWith('loading:')) {
+      const resolved = flatVisibleQueue.find(
+        (row) =>
+          row.kind === 'blocking' &&
+          row.item.source !== 'task' &&
+          `loading:${row.item.sessionId}` === pickedOpen,
+      )
+      if (resolved) return resolved.key
+    }
     return visibleKeys[0] ?? null
-  }, [answeredHold, messageSentHold, pickedOpen, visibleKeys])
+  }, [answeredHold, messageSentHold, pickedOpen, visibleKeys, flatVisibleQueue])
 
   const selectedReview = useMemo(
     () => (activeKey ? (flatVisibleQueue.find((i) => i.key === activeKey) ?? null) : null),
@@ -720,21 +715,10 @@ export default function OverviewPage() {
     }
   }, [drawerOpen, selectedReview, picking, setDrawerOpen])
 
-  // Auto-mark a viewed non-blocking unread message as read after 600ms.
-  const viewedUnreadMessageId =
-    tab === 'review' &&
-    selectedReview?.kind === 'message' &&
-    selectedReview.item.unread &&
-    !messageSentHold
-      ? selectedReview.item.id
-      : null
-  useEffect(() => {
-    if (!viewedUnreadMessageId) return
-    const timer = window.setTimeout(() => {
-      void useAgentInboxStore.getState().markRead(viewedUnreadMessageId, false)
-    }, 600)
-    return () => window.clearTimeout(timer)
-  }, [viewedUnreadMessageId])
+  const reviewingDetail = tab === 'review' && narrowView === 'detail'
+  const emptyDetail =
+    reviewingDetail && !loading && !activeKey && !pendingMessage && !msgBusyId && !batchBusy
+  const { rootRef, narrow } = useReviewWidth(setNarrowView, emptyDetail)
 
   // ---- Enlarged visual comparison (F) ----
   const enlargedBlockingMatch = useMemo(() => {
@@ -1129,6 +1113,16 @@ export default function OverviewPage() {
     [clearBlockingHold, clearMessageSentHold, setPicked, narrow, narrowView],
   )
 
+  useLayoutEffect(() => {
+    if (pendingMessage === null || narrow === null || loading) return
+    if (useOverviewUiStore.getState().pendingMessage !== pendingMessage) return
+    useOverviewUiStore.setState({ pendingMessage: null })
+    const target = flatVisibleQueue.find((row) => row.key === pendingMessage.key)
+    if (tab === 'review' && target?.kind === 'message' && target.hostId === pendingMessage.hostId) {
+      selectRow(target.key)
+    }
+  }, [pendingMessage, narrow, loading, flatVisibleQueue, tab, selectRow])
+
   const scrollRowIntoView = useCallback((key: string) => {
     const container = listRef.current
     if (!container) return
@@ -1229,20 +1223,26 @@ export default function OverviewPage() {
     async (item: AgentInboxItem, answer: AgentInboxAnswer) => {
       if (msgBusyId) return
       const key = messageKey(item.id)
+      const epoch = holdEpochRef.current
       const nextKey = nextReviewKeyAfter(key)
+      const archived =
+        item.autoArchiveSummary === true &&
+        isInboxItemSessionArchived(useSessionsStore.getState().byId[item.sessionId], item)
       setMsgBusyId(item.id)
       try {
         const updated =
           answer === 'archive'
             ? await useAgentInboxStore.getState().archive(item.id)
             : await useAgentInboxStore.getState().answer(item.id, answer)
+        if (!mountedRef.current || holdEpochRef.current !== epoch) return
         const feedback = resolveHomeMessageSentFeedback(item, answer)
         setMessageSentHold({
           key,
           item,
           updated,
           answer,
-          feedback,
+          feedback:
+            archived && feedback === 'sent' && typeof answer === 'object' ? 'restored' : feedback,
           nextKey,
         })
         if (msgSentTimerRef.current !== null) clearTimeout(msgSentTimerRef.current)
@@ -3117,15 +3117,10 @@ export default function OverviewPage() {
                         onLater={() => handleLaterSelected()}
                       />
                     ) : (
-                      <div className="k-ov-stage-scroll">
-                        <div className="k-ov-stage-inner">
-                          {renderSelectedHeader(selectedReview)}
-                          <div className="k-ov-card-skeleton" aria-busy="true">
-                            <Skeleton className="h-4 w-48" />
-                            <Skeleton className="h-24 w-full" />
-                          </div>
-                        </div>
-                      </div>
+                      <HomeLoadingRequest
+                        item={selectedReview.item}
+                        header={renderSelectedHeader(selectedReview)}
+                      />
                     )
                   ) : selectedReview.kind === 'bot_delivery' ? (
                     <NativeBotDeliveryDetail
@@ -3159,6 +3154,7 @@ export default function OverviewPage() {
                   ) : (
                     <HomeAgentMessageBody
                       key={selectedReview.key}
+                      visible={narrow !== null}
                       item={selectedReview.item}
                       header={renderSelectedHeader(selectedReview)}
                       contextChips={contextChipsNode}

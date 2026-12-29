@@ -9,7 +9,7 @@ import {
 import type { AppCommand } from '@shared/ipc'
 import { matchesExpiryAgent } from '@shared/subscription-expiry'
 import { TEAM_INSTANCES } from '@shared/yuyu/features'
-import { emitAppEvent } from '@renderer/app/events'
+import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { landingPlace } from '@renderer/features/artifacts/change-walk'
 import { readPlaceOutline } from '@renderer/features/artifacts/place-outline'
 import { hasUsableBotSession } from '@renderer/features/bots/bot-tasks'
@@ -26,11 +26,11 @@ import { openProviderForm } from '@renderer/features/settings/providers/open-pro
 import { openMarketplaceLink } from '@renderer/features/marketplace/open-link'
 import { openInboxItem } from '@renderer/features/inbox/inbox-store'
 import { pickSide } from '@renderer/features/side-window/side-actions'
-import { openOverviewDecision } from '@renderer/features/overview/use-overview'
+import { openOverviewDecision, useOverviewUiStore } from '@renderer/features/overview/use-overview'
 import { toggleActiveSidePanel } from '@renderer/features/shell/open-surfaces'
 import { openUpdatesFromCommand } from '@renderer/features/updates/open-updates'
 import { recordAction, watchNavigation } from '@renderer/lib/action-log'
-import { rawSessionId, sessionKey } from '@shared/session-keys'
+import { hostOfSessionKey, rawSessionId, sessionKey } from '@shared/session-keys'
 import { botHost, hostAt, sessionHost } from '@renderer/lib/host'
 import { hostOfPath, hostPath, onHost } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -178,6 +178,12 @@ export function useAppCommands(): void {
         useTasksStore.subscribe(onHydrationUpdate),
         useConnectionStore.subscribe(onHydrationUpdate),
         subscribeHostLists(onHydrationUpdate),
+        useOverviewUiStore.subscribe((state, previous) => {
+          // Picking another summary can leave the window on the same page.
+          if (state.pendingMessage && state.pendingMessage !== previous.pendingMessage) {
+            coordinator.cancel()
+          }
+        }),
         useViewStore.subscribe((state) => {
           const nextNavKey = viewNavigationKey(state)
           if (nextNavKey === lastNavKey) return
@@ -357,6 +363,18 @@ export function useAppCommands(): void {
       return useSessionsStore.getState().byId[scoped] ? scoped : sessionId
     }
 
+    // A notification with no host names this computer, even when a remote session has the same ID.
+    const openNoticeSession = (sessionId: string, hostId?: string) => {
+      coordinator.submit({
+        kind: 'open-session',
+        sessionId: rawSessionId(sessionId),
+        hostId: hostId ?? hostOfSessionKey(sessionId) ?? 'self',
+      })
+    }
+    const stopNoticeSessions = onAppEvent((event) => {
+      if (event.kind === 'open-notice-session') openNoticeSession(event.sessionId, event.hostId)
+    })
+
     let subscriptionClick = 0
     const stopCommands = window.kettu.app.onCommand((command) => {
       if (command.kind.startsWith('open-') && command.kind !== 'open-subscription')
@@ -431,11 +449,7 @@ export function useAppCommands(): void {
             !openInboxItem(command.itemId, command.hostId ?? null, command.sessionId) &&
             command.sessionId
           ) {
-            coordinator.submit({
-              kind: 'open-session',
-              sessionId: command.sessionId,
-              ...(command.hostId ? { hostId: command.hostId } : {}),
-            })
+            openNoticeSession(command.sessionId, command.hostId)
           }
           break
         case 'open-routines':
@@ -574,6 +588,7 @@ export function useAppCommands(): void {
     return () => {
       subscriptionClick++
       stopCommands()
+      stopNoticeSessions()
       coordinator.dispose()
       detachWatchers()
     }

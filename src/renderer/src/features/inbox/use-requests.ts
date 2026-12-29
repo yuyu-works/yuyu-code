@@ -578,13 +578,19 @@ export function useInboxRequests(
       const bucket = buckets[summary.id]
       const replicaState = waitingReplicaStates[i]
       let addedForSession = 0
+      let dismissedHere = 0
 
       if (bucket) {
         for (const rawEntry of bucket.entries) {
           // Prefer the live replica entry when available so external/local answers settle instantly.
           const liveEntry = replicaState?.byId[rawEntry.id] ?? rawEntry
           if (summary.origin === 'bot_work' && liveEntry.kind === 'tool') continue
-          if (!isEntryWaiting(liveEntry) || isDismissed(liveEntry, bucket.dismissed)) continue
+          if (!isEntryWaiting(liveEntry)) continue
+          if (isDismissed(liveEntry, bucket.dismissed)) {
+            seenKeys.add(`${summary.id}:${liveEntry.id}`)
+            dismissedHere++
+            continue
+          }
           const workId =
             liveEntry.kind === 'bot_work_request'
               ? sessionKeyForHost(
@@ -620,7 +626,11 @@ export function useInboxRequests(
       if (replicaState) {
         for (const entry of waitingEntriesOfReplica(replicaState)) {
           const key = `${summary.id}:${entry.id}`
-          if (seenKeys.has(key) || isDismissed(entry, bucket?.dismissed)) continue
+          if (seenKeys.has(key)) continue
+          if (isDismissed(entry, bucket?.dismissed)) {
+            dismissedHere++
+            continue
+          }
           if (summary.origin === 'bot_work' && entry.kind === 'tool') continue
           const workId =
             entry.kind === 'bot_work_request'
@@ -639,11 +649,11 @@ export function useInboxRequests(
         }
       }
 
-      // Keep a path to the session when a lookup fails.
+      // Only answers still present in this snapshot can account for the current waiting count.
       if (
         addedForSession === 0 &&
         (!bucket?.loaded || bucket.error) &&
-        (!bucket?.dismissed?.size || userWaitingCount(summary) > bucket.dismissed.size)
+        userWaitingCount(summary) > dismissedHere
       ) {
         const hostId = hostOfSession(summary)
         items.push({

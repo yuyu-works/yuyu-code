@@ -2,7 +2,15 @@
 // `default_chosen`, `report`, `failed`), inline Sent confirmation with Undo hold,
 // and enlarged visual pick comparison (`F`).
 
-import { useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+  type RefObject,
+} from 'react'
 import {
   Alert02Icon,
   Archive03Icon,
@@ -18,12 +26,14 @@ import {
   isSafeAgentInboxUrl,
   type AgentInboxArtifact,
   type AgentInboxFact,
+  type AgentInboxFinishedPullRequest,
   type AgentInboxItem,
   type AgentInboxLink,
   type AgentInboxOption,
   type AgentInboxOptionPreview,
 } from '@shared/agent-inbox'
 import type { DecisionOption } from '@shared/decision'
+import { githubReferenceFromLink } from '@shared/git'
 import { markHidden } from '@shared/hidden-text'
 import { homeMessageViewModeOf, resolveHomeMessagePrimary } from '@shared/home-inbox'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -33,6 +43,7 @@ import {
   ProjectPathContext,
   useBotGrantedFileRoots,
 } from '@renderer/features/files/file-refs'
+import { isInboxItemSessionArchived } from '@renderer/features/inbox/senders-model'
 import { DecisionPreviewMedia } from '@renderer/features/session/decision/decision-preview'
 import { Markdown } from '@renderer/features/session/markdown'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
@@ -41,9 +52,12 @@ import { TurnDots } from '@renderer/features/session/turn-dots'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
 import { localizeAutoFailedInboxItem } from '@renderer/lib/turn-failure'
+import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useViewStore } from '@renderer/stores/view'
 import type { BlockingFact, MessageDraft } from './home-helpers'
 import { StageActionDock } from './home-blocking-detail'
+import { useOverviewUiStore } from './use-overview'
 import { useRegisterRequestFold } from '@renderer/features/session/entries/request-folds'
 
 /** Converts an `AgentInboxOption` with preview into the shape `DecisionPreviewMedia` expects. */
@@ -80,15 +94,27 @@ function useMessageDetails(item: AgentInboxItem) {
   )
   const links = new Map<string, AgentInboxLink>()
   const primary = safeInboxUrl(item.link?.url)
-  if (primary && item.link) links.set(primary, { ...item.link, url: primary })
-  if (!item.autoArchiveSummary) return { links, facts: item.facts ?? [] }
+  if (item.autoArchiveSummary !== true) {
+    if (primary && item.link) links.set(primary, { ...item.link, url: primary })
+    return { links, facts: item.facts ?? [] }
+  }
 
   // The same pull request can appear in the finished turn, the main link and the facts.
-  for (const pr of item.finished?.pullRequests ?? []) {
-    const url = safeInboxUrl(pr.url)
-    if (!url) continue
-    const state = sessionPrs?.find((entry) => entry.url === url)?.state ?? pr.state
-    links.set(url, {
+  const addPullRequest = (url: string, saved?: AgentInboxFinishedPullRequest) => {
+    const ref = githubReferenceFromLink(url.replace(/^http:/i, 'https:'))
+    const pr =
+      ref?.kind === 'pull' ? { repo: `${ref.owner}/${ref.repo}`, number: ref.number } : saved
+    if (pr === undefined) return false
+    const repo = pr.repo.toLowerCase()
+    const key = ref?.kind === 'pull' ? `${repo}#${pr.number}` : url
+    if (links.has(key)) return true
+    const live = sessionPrs?.find(
+      (entry) =>
+        entry.url === url ||
+        (entry.number === pr.number && `${entry.owner}/${entry.repo}`.toLowerCase() === repo),
+    )
+    const state = live?.state ?? saved?.state
+    links.set(key, {
       url,
       label: t('inbox.attachments.pullRequest', { number: pr.number }),
       subtitle:
@@ -96,15 +122,31 @@ function useMessageDetails(item: AgentInboxItem) {
           ? [pr.repo, t('inbox.attachments.merged')].join(t('inbox.meta.sep'))
           : pr.repo,
     })
+    return true
+  }
+  for (const pr of item.finished?.pullRequests ?? []) {
+    const url = safeInboxUrl(pr.url)
+    if (url) addPullRequest(url, pr)
   }
   const facts: AgentInboxFact[] = []
+  if (primary && item.link) {
+    if (links.has(primary) || addPullRequest(primary)) {
+      if (item.link.subtitle) facts.push({ label: item.link.label, value: item.link.subtitle })
+    } else links.set(primary, { ...item.link, url: primary })
+  }
   for (const fact of item.facts ?? []) {
     const url = safeInboxUrl(fact.url)
-    if (!url || links.has(url)) facts.push(fact)
-    else links.set(url, { url, label: fact.label, subtitle: fact.value })
+    if (url === null) facts.push(fact)
+    else if (links.has(url) || addPullRequest(url)) {
+      if (fact.value) facts.push(fact)
+    } else links.set(url, { url, label: fact.label, subtitle: fact.value })
   }
-  if (item.notDone) facts.push({ label: t('inbox.summary.notDone'), value: item.notDone })
-  return { links, facts }
+  const details = facts.filter((fact) => {
+    const match = /^(?:合并请求|pull\s*request|pr)?\s*#(\d+)$/i.exec(fact.label.trim())
+    return match === null || links.has(`${fact.value.trim().toLowerCase()}#${match[1]}`) === false
+  })
+  if (item.notDone) details.push({ label: t('inbox.summary.notDone'), value: item.notDone })
+  return { links, facts: details }
 }
 
 export function HomeContextMarkdown({
@@ -425,7 +467,32 @@ function MessageVisualVariants({
   )
 }
 
+// A picked row can be hidden behind a receipt, the batch controls, or the narrow list.
+function useVisibleMessage({ id, sessionId, unread }: AgentInboxItem, visible: boolean) {
+  const active = useViewStore((s) => s.main.kind === 'overview' && !s.settings.open)
+  const hostId = useAgentInboxStore((s) => s.hosts[id] ?? null)
+  useLayoutEffect(() => {
+    if (!visible) return
+    const visibleMessage = { id, hostId, sessionId }
+    useOverviewUiStore.setState({ visibleMessage })
+    return () => {
+      if (useOverviewUiStore.getState().visibleMessage === visibleMessage) {
+        useOverviewUiStore.setState({ visibleMessage: null })
+      }
+    }
+  }, [visible, id, hostId, sessionId])
+
+  useEffect(() => {
+    if (!visible || !active || !unread) return
+    const timer = window.setTimeout(() => {
+      void useAgentInboxStore.getState().markRead(id, false)
+    }, 600)
+    return () => window.clearTimeout(timer)
+  }, [visible, active, unread, id, hostId, sessionId])
+}
+
 export interface HomeAgentMessageBodyProps {
+  visible?: boolean
   item: AgentInboxItem
   header: ReactNode
   contextChips?: ReactNode
@@ -442,6 +509,7 @@ export interface HomeAgentMessageBodyProps {
 
 /** Single-layer body + sticky unified action dock for a non-blocking `agentInbox` item. */
 export function HomeAgentMessageBody({
+  visible = true,
   item,
   header,
   contextChips,
@@ -456,8 +524,14 @@ export function HomeAgentMessageBody({
   onEnlarge,
 }: HomeAgentMessageBodyProps) {
   const { t, i18n } = useTranslation(['overview', 'yuyu'])
+  useVisibleMessage(item, visible)
+  const archived = useSessionsStore(
+    (s) =>
+      item.autoArchiveSummary === true && isInboxItemSessionArchived(s.byId[item.sessionId], item),
+  )
   const displayItem = localizeAutoFailedInboxItem(item, i18n.language)
   const { links, facts } = useMessageDetails(displayItem)
+  if (!visible) return null
   const hasVisualPreviews = Boolean(displayItem.options?.some((o) => Boolean(o.preview)))
   const mode = homeMessageViewModeOf(displayItem)
   const isQuestion = mode === 'question'
@@ -481,6 +555,7 @@ export function HomeAgentMessageBody({
       <div className="k-ov-stage-scroll">
         <div className="k-ov-stage-inner">
           {header}
+          {archived && <p className="k-ov-nonblocking-hint">{t('inbox.meta.sessionArchived')}</p>}
 
           {item.context && (
             <HomeContextMarkdown
@@ -591,7 +666,9 @@ export function HomeAgentMessageBody({
       <StageActionDock
         noteRef={isQuestion ? undefined : replyRef}
         noteValue={isQuestion ? undefined : draft.text}
-        notePlaceholder={t('workbench.stage.notePlaceholder')}
+        notePlaceholder={
+          archived ? t('inbox.reply.archivedPlaceholder') : t('workbench.stage.notePlaceholder')
+        }
         noteDisabled={busy}
         onNoteChange={isQuestion ? undefined : (text) => onDraftChange({ text })}
         onNoteEnter={isQuestion ? undefined : onSend}

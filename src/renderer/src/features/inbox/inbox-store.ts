@@ -541,6 +541,7 @@ export function openInboxItem(
     hostFilter: targetHost ?? THIS_COMPUTER,
     queueFilter: 'all',
     pickedOpen: reviewMessageKey(itemId),
+    pendingMessage: { key: reviewMessageKey(itemId), hostId: targetHost },
     enlargedKey: null,
     drawerOpen: false,
   })

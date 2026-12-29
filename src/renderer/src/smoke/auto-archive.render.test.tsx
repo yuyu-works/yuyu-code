@@ -14,7 +14,11 @@ import type { AgentInboxItem } from '@shared/agent-inbox'
 import type { SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import * as toastMod from '@renderer/components/ui/toast'
-import { inboxUndoQueue, openInboxItem, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import {
+  inboxUndoQueue,
+  openInboxItem,
+  useInboxUiStore,
+} from '@renderer/features/inbox/inbox-store'
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { followShownSession } from '@renderer/app/actions'
 import { dismissAllAttentionNotices, noticeOf } from '@renderer/app/attention-notices'
@@ -155,6 +159,7 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     const previous = useOverviewUiStore.getState()
     const preview = 'https://preview.example.org/build'
     const pull = 'https://github.com/acme/web/pull/218'
+    const otherPull = 'https://github.com/acme/mobile/pull/218'
     const item: AgentInboxItem = {
       id: 'remote-archive',
       sessionId: 'kettu-host:studio:finished',
@@ -169,9 +174,13 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       autoArchiveSummary: true,
       sessionArchived: true,
       notDone: 'Check the first frame on mobile.',
+      link: { label: 'Code', url: `${pull}/files` },
       facts: [
         { label: 'Preview', value: 'Build 12', url: preview },
         { label: 'Pull request', value: 'Ready for release', url: pull },
+        { label: 'Review', value: '', url: `${pull}#issuecomment-4` },
+        { label: 'Mobile', value: '', url: otherPull },
+        { label: 'PR #218', value: 'acme/web' },
         { label: 'Local path', value: 'Keep as text', url: 'file:///tmp/build' },
       ],
       finished: {
@@ -231,16 +240,24 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
       expect(prs).toHaveLength(1)
       expect(prs[0]?.textContent).toContain('合并请求 #218')
       expect(prs[0]?.textContent).toContain('已合并')
+      expect(detail.querySelectorAll('a[href^="https://github.com/"]')).toHaveLength(2)
+      expect(detail.textContent).not.toContain('PR #218')
+      expect(detail.querySelector(`a[href="${otherPull}"]`)?.textContent).toContain('acme/mobile')
+      expect(links).toHaveBeenCalledWith(otherPull, item.sessionId)
       expect(detail.querySelector('a[href^="file:"], a[href^="javascript:"]')).toBeNull()
       expect(links).toHaveBeenCalledWith(preview, item.sessionId)
       expect(links).toHaveBeenCalledWith(pull, item.sessionId)
       const note = container.querySelector('.k-ov-note-input')
       const send = container.querySelector('[data-ov-primary]')
       if (!note || !send) throw new Error('Missing Review reply controls')
+      expect(detail.textContent).toContain('会话已归档')
+      expect(note.getAttribute('placeholder')).toBe('回复它，会话会恢复并接着干…')
+      expect(container.textContent).not.toContain('会话已恢复')
       fireEvent.change(note, { target: { value: 'Check mobile' } })
       fireEvent.click(send)
       await settle()
       expect(answer).toHaveBeenCalledExactlyOnceWith(item.id, { text: 'Check mobile' })
+      expect(container.querySelector('.k-ov-sent')?.textContent).toContain('会话已恢复')
     } finally {
       cleanup()
       dismissAllAttentionNotices()
