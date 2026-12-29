@@ -746,15 +746,22 @@ test('HostLink.connectionGeneration ignores metadata pushes and advances on netw
   let moveRetired = 0;
   const connMove = link.computerLiveConnection(hostKey, 'req-move-1', 'sess-1', () => {}, () => { moveRetired++; });
   assert.ok(connMove);
+  let attempted = false;
   const failedCandidate = {
     pathKey: 'direct 10.0.0.2:12345',
+    // A LAN candidate passes the relay check before its connection attempt fails.
+    relayCurrent: true,
     origin: undefined,
     failure: null,
     supportsStandby: false,
-    async connectPrepared() { throw new Error('move candidate failed'); },
+    async connectPrepared() {
+      attempted = true;
+      throw new Error('move candidate failed');
+    },
     disconnect() {},
   };
   const moved = await link.move(link.connection, failedCandidate, false);
+  assert.equal(attempted, true);
   assert.equal(moved, false);
   assert.equal(moveRetired, 1);
   assert.ok(link.connectionGeneration > genBeforeMove);
