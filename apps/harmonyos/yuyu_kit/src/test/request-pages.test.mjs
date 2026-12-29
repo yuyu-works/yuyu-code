@@ -346,7 +346,7 @@ test('a wide Inbox never transfers the selected request to a replacement or anot
   assert.deepEqual(picked(), []);
 });
 
-test('wrapping Inbox rows leave room for the entire command at large text sizes', () => {
+test('large Inbox titles ellipsize after two lines and the detail still shows the whole command', () => {
   const store = waiting();
   store.textSizeIndex = 5;
   const command = 'echo ' + 'a'.repeat(115);
@@ -355,7 +355,11 @@ test('wrapping Inbox rows leave room for the entire command at large text sizes'
   const page = inbox(store, { textSizeIndex: 5 });
   const title = textNodes(page).find(node => node.text === command);
   assert.ok(title);
-  assert.ok((title.set.maxLines?.[0] ?? Infinity) >= command.length);
+  assert.equal(title.set.maxLines?.[0], 2);
+  assert.equal(title.set.textOverflow[0].overflow, 'TextOverflow.Ellipsis');
+  const rowId = store.globalNeedItems().find(n => n.sessionId === 'mac/Read').id;
+  const detail = open(YuyuInboxDetailPage, { store, rowId, palette: {}, lang: 'en', textSizeIndex: 5 });
+  assert.ok(textOn(detail).includes(command));
 });
 
 for (const change of ['answered', 'replaced', 'clipped', 'mustAsk']) {

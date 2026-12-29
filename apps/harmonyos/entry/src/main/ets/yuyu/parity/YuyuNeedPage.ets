@@ -182,7 +182,8 @@ export struct YuyuNeedPage {
               .backgroundColor(row.danger ? this.palette.dangerTint : this.palette.controlTint);
           }
           Text(row.title).fontSize(scaledFont(TypeSize.row, this.textSizeIndex)).fontColor(this.palette.ink)
-            .fontWeight(row.unread ? FontWeight.Bold : FontWeight.Medium).wordBreak(WordBreak.BREAK_WORD);
+            .fontWeight(row.unread ? FontWeight.Bold : FontWeight.Medium).wordBreak(WordBreak.BREAK_WORD)
+            .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis });
           Text(row.detail).fontSize(scaledFont(TypeSize.detail, this.textSizeIndex)).fontColor(this.palette.ink2);
         }
         .alignItems(HorizontalAlign.Start).layoutWeight(1).accessibilityGroup(true)

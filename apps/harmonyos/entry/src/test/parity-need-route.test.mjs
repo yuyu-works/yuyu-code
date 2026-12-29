@@ -1102,7 +1102,7 @@ test('a stale confirmation never transfers to a new owner, connection or reused 
   }
 });
 
-test('Inbox shows both wrapping commands in full and batch submission rechecks their last character', async t => {
+test('Inbox keeps unabridged command values and batch submission rechecks their last character', async t => {
   const { rows, child, pick, prepare, sent } = approvals(t);
   const commands = ['echo ' + 'a'.repeat(56), 'echo ' + 'b'.repeat(115)];
   rows.forEach((row, i) => { row.request.entry.permission.command = commands[i]; });
