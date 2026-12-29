@@ -297,17 +297,12 @@ public enum DraftMentionPlanner {
     }
 
     var candidate = (hasCollision ? normalized : base) + suffix
-    let candidateToken = "@" + candidate
-
-    // Guarantee two distinct paths can never collide on the exact same `@` token (for example,
-    // if `a/readme.md` was already inserted as `@readme.md` before root `readme.md` was picked).
-    let collidesWithDifferentPathToken = existing.contains { item in
-      guard !item.isTextPaste, item.isFolder == folder, item.token == candidateToken else { return false }
-      let itemPath = item.path.map(normalizePath)
-      return itemPath != normalized
-    }
-    if collidesWithDifferentPathToken, !normalized.contains("/") {
-      candidate = "./" + normalized + suffix
+    // An exact match was reused before asking for a new name. Other projects and older
+    // drafts can still own the same relative path, so keep each token independently removable.
+    let tokens = Set(existing.filter { !$0.isTextPaste && $0.isFolder == folder }.compactMap(\.token))
+    if tokens.contains("@" + candidate) {
+      candidate = normalized + suffix
+      while tokens.contains("@" + candidate) { candidate = "./" + candidate }
     }
     return candidate
   }
@@ -348,9 +343,7 @@ public enum DraftMentionPlanner {
     guard let rawPath = item.path else { return false }
     let itemPath = normalizePath(rawPath)
     guard itemPath == normalizedPath else { return false }
-    if let rawProject = item.projectPath, !rawProject.isEmpty, !normalizedProject.isEmpty {
-      return normalizePath(rawProject) == normalizedProject
-    }
-    return true
+    guard let rawProject = item.projectPath, !normalizedProject.isEmpty else { return false }
+    return normalizePath(rawProject) == normalizedProject
   }
 }

@@ -12,6 +12,9 @@ public struct SessionDraft: Codable, Hashable, Sendable {
   public struct Item: Codable, Hashable, Sendable {
     public var attachment: Attachment
     public var mention: String?
+    /// A relative path alone cannot identify a file after the draft changes projects.
+    public var mentionProjectPath: String?
+    public var mentionPath: String?
     /// Set for an attachment created from a pending share, to prevent duplicate uploads across restarts.
     public var sharedFile: SharedFile?
     public var shareKey: String?
@@ -19,11 +22,14 @@ public struct SessionDraft: Codable, Hashable, Sendable {
     public var shareDestination: PendingShare.Destination?
 
     public init(
-      attachment: Attachment, mention: String? = nil, shareKey: String? = nil,
+      attachment: Attachment, mention: String? = nil, mentionProjectPath: String? = nil,
+      mentionPath: String? = nil, shareKey: String? = nil,
       shareDestination: PendingShare.Destination? = nil, sharedFile: SharedFile? = nil
     ) {
       self.attachment = attachment
       self.mention = mention
+      self.mentionProjectPath = mentionProjectPath
+      self.mentionPath = mentionPath
       self.shareKey = shareKey
       self.sharedFile = sharedFile
       self.shareDestination = shareDestination

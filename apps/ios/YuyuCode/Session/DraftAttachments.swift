@@ -313,7 +313,8 @@ final class DraftAttachments {
       items.compactMap { item in
         item.record.map {
           SessionDraft.Item(
-            attachment: $0, mention: item.mention, shareKey: item.shareKey,
+            attachment: $0, mention: item.mention, mentionProjectPath: item.mentionProjectPath,
+            mentionPath: item.mentionPath, shareKey: item.shareKey,
             shareDestination: item.shared?.source.destination ?? item.savedDestination, sharedFile: item.sharedFile)
         }
       },
@@ -1107,7 +1108,8 @@ struct DraftAttachment: Identifiable {
     self.init(record: item.attachment)
     mention = item.mention
     sharedFile = item.sharedFile
-    mentionPath = DraftMentionPlanner.inferredPath(fromMention: item.mention)
+    mentionProjectPath = item.mentionProjectPath
+    mentionPath = item.mentionPath ?? DraftMentionPlanner.inferredPath(fromMention: item.mention)
     shareKey = item.shareKey
     savedDestination = item.shareDestination
     shared = SharedFile(saved: item, host: host)
