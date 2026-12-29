@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef, Profiler } from 'react'
 import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest'
@@ -15,7 +16,6 @@ import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
-import inboxCss from '@renderer/features/inbox/inbox.css?raw'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { RequestCard } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
@@ -226,6 +226,7 @@ it('lets a wrapped command and its final directory scroll with the whole request
   await show(item({}, { rawInput: command }))
   fireEvent.click(button('Show full request')!)
   expect(text()).toContain('last-directory')
+  const inboxCss = readFileSync(new URL('../features/inbox/inbox.css', import.meta.url), 'utf8')
   const rule = inboxCss.match(/\.k-ib-ask__code\s*\{([^}]+)\}/)?.[1]
   expect(rule).toContain('pre-wrap')
   expect(rule).not.toMatch(/max-height|overflow(?:-y)?:\s*(auto|scroll)/)
