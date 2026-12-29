@@ -324,7 +324,7 @@ class PushTest {
         val otherPublicKey = CryptoPrimitives.ed25519PublicKey(otherSeed)
         val otherId = Relay.hostId(otherPublicKey)
         val subscriptionOpener = PushOpener(device,
-            mapOf(hostId to hostPublicKey, otherId to otherPublicKey), subscriptions = true)
+            mapOf(hostId to hostPublicKey, otherId to otherPublicKey))
         val expiry = sealContent(base("subscription-expiry", "level" to "soon", "key" to "a", "agentId" to "a1"))
         assertNotNull(subscriptionOpener.open(expiry))
         assertNull(subscriptionOpener.open(expiry))
