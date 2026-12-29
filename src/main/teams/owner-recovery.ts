@@ -6,6 +6,7 @@ import {
   buildTeamRecoveryCommit,
   bytesToUuid,
   fromBase64,
+  teamRecoveryTargets,
   toBase64,
   type BuiltRotatedCommitResult,
   type TeamActionResult,
@@ -29,6 +30,7 @@ interface OwnerRecovery {
   read: (
     recipient: Uint8Array,
     secret: Uint8Array,
+    refresh: boolean,
   ) => Promise<TeamActionResult<{ state: State; keys: Record<string, string> }>>
   receiptKeys: () => Uint8Array[]
   save: (secrets: StoredTeamSecrets) => Promise<void>
@@ -36,8 +38,21 @@ interface OwnerRecovery {
     built: BuiltRotatedCommitResult,
     backfill: WireBackfillEnvelopeItem[],
   ) => Promise<AppendResult>
-  sync: () => Promise<unknown>
+  sync: () => Promise<TeamActionResult<unknown>>
   reconcile: (deviceId: string) => Promise<TeamActionResult>
+}
+
+/** Sync checks the proposal's own slot, even if later commits have already advanced the head. */
+export async function checkOwnerRecovery(
+  deviceId: string,
+  sync: OwnerRecovery['sync'],
+  load: () => Promise<StoredTeamSecrets | null>,
+): Promise<TeamActionResult> {
+  const synced = await sync()
+  const current = await load()
+  if (current?.device?.deviceId === deviceId) return { ok: true, data: undefined }
+  if (!synced.ok) return synced
+  return { ok: false, code: current?.pendingRecovery ? 'network' : 'chain_conflict' }
 }
 
 /** The old device's requests end with it. Its project keys and offline records still belong here. */
@@ -108,16 +123,42 @@ function confirmedTasks(
 }
 
 export async function recoverOwner(request: OwnerRecovery): Promise<TeamActionResult> {
+  const first = await proposeRecovery(request, false)
+  // Only a definite server conflict allows a second submission. Never replay an uncertain write.
+  if (first !== 'conflict') return first
+  const retry = await proposeRecovery(request, true)
+  return retry === 'conflict' ? { ok: false, code: 'chain_conflict' } : retry
+}
+
+async function proposeRecovery(
+  request: OwnerRecovery,
+  refresh: boolean,
+): Promise<TeamActionResult | 'conflict'> {
   const { teamId, http, secrets, oldSeed, newSeed } = request
   const device = generateDevice()
   const previous = recovery(oldSeed, 3)
   const replacement = recovery(newSeed, 3)
   try {
-    const history = await request.read(deviceID(previous), previous.secret)
+    const history = await request.read(deviceID(previous), previous.secret, refresh)
     if (!history.ok) return history
     const { state, keys } = history.data
-    const targets = await http.getTeamAnchors(teamId, { accountIds: [request.accountId] })
-    if (!targets.ok) return mapHttpError(targets)
+    // This endpoint reads current project heads, including projects the owner cannot open.
+    const { deviceIds } = teamRecoveryTargets(state, previous)
+    let targets = await http.getTeamAnchors(teamId, { deviceIds })
+    if (
+      !targets.ok &&
+      targets.fromServer &&
+      targets.status === 400 &&
+      targets.errorCode === 'invalid_request'
+    ) {
+      // Older servers reject unknown request fields. No transport or permission error is a fallback.
+      targets = await http.getTeamAnchors(teamId, { accountIds: [request.accountId] })
+    }
+    if (!targets.ok) {
+      if (targets.fromServer && targets.status === 409 && targets.errorCode === 'chain_conflict')
+        return 'conflict'
+      return mapHttpError(targets)
+    }
     const built = await buildTeamRecoveryCommit({
       state,
       oldRecoverySeed: oldSeed,
@@ -163,6 +204,7 @@ export async function recoverOwner(request: OwnerRecovery): Promise<TeamActionRe
     if (!result.ok && result.fromServer && [400, 401, 403, 404, 409, 429].includes(result.status)) {
       // Only a definite rejection lets us discard the staged identity without checking the chain.
       await request.save(secrets)
+      if (result.status === 409 && result.errorCode === 'chain_conflict') return 'conflict'
       return mapHttpError(result)
     }
     const tasks =

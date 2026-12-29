@@ -640,6 +640,17 @@ export async function buildTeamTransferOwnerCommit(params: {
   return { body, signature, nextState, epochKey, envelopes }
 }
 
+/** The anchor query and the two sets of op 7 entries must name exactly the same devices. */
+export function teamRecoveryTargets(state: State, previous: Keys) {
+  const oldOwnerDevices = [...state.devices].filter(
+    ([, d]) => !d.revoked && d.kind <= 2 && d.account === state.owner,
+  )
+  const oldKind3Id = deviceID(previous)
+  const deviceIds = oldOwnerDevices.map(([hex]) => bytesToUuid(hexToBytes(hex)))
+  deviceIds.push(bytesToUuid(oldKind3Id))
+  return { oldOwnerDevices, oldKind3Id, deviceIds }
+}
+
 /** Builds a kind-3 owner recovery commit revoking all old owner devices, adding new device, and rotating YTRK. */
 export async function buildTeamRecoveryCommit(params: {
   state: State
@@ -653,14 +664,11 @@ export async function buildTeamRecoveryCommit(params: {
   const oldKind3 = recovery(params.oldRecoverySeed, 3)
   const newKind3 = recovery(params.newRecoverySeed, 3)
   try {
-    const oldKind3Id = deviceID(oldKind3)
+    const { oldOwnerDevices, oldKind3Id } = teamRecoveryTargets(params.state, oldKind3)
     const oldKind3Hex = bytesToHex(oldKind3Id)
     const newKind3Id = deviceID(newKind3)
     const newKind3Hex = bytesToHex(newKind3Id)
     const ownerBytes = hexToBytes(params.state.owner)
-    const oldOwnerDevices = [...params.state.devices.entries()].filter(
-      ([, d]) => !d.revoked && d.kind <= 2 && d.account === params.state.owner,
-    )
     const ops: Value[] = []
     for (const [devHex] of oldOwnerDevices) {
       ops.push(fields(7, hexToBytes(devHex), 4))

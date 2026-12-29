@@ -206,7 +206,7 @@ import {
   type StoredWithdrawal,
 } from './storage'
 import { PublishedWraps, resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
-import { reconcileRecovery, recoverOwner } from './owner-recovery'
+import { checkOwnerRecovery, reconcileRecovery, recoverOwner } from './owner-recovery'
 import { noOwnRekeys, rememberRemovals, removalStillPending } from './recovery-rekeys'
 import {
   goOnWith,
@@ -5992,28 +5992,19 @@ export class TeamManager {
       return { ok: false, code: 'unauthorized' }
     }
     const { ctx, http } = resolved
-
-    const { teamId } = params
+    const { teamId, newRecoveryDraftToken, confirmedGroups } = params
     let newSeed: Uint8Array | undefined
     try {
       const held = await this.readLocal(ctx, teamId)
       const { localState } = held
-      const reconcile = async (deviceId: string): Promise<TeamActionResult> => {
-        const synced = await this.syncTeam(ctx.instanceId, teamId)
-        const current = await this.readLocal(ctx, teamId)
-        if (current.secrets?.device?.deviceId === deviceId) return { ok: true, data: undefined }
-        if (!synced.ok) return synced
-        return { ok: false, code: current.secrets?.pendingRecovery ? 'network' : 'chain_conflict' }
-      }
+      const sync = () => this.syncTeam(ctx.instanceId, teamId)
+      const reconcile = (id: string) =>
+        checkOwnerRecovery(id, sync, async () => (await this.readLocal(ctx, teamId)).secrets)
       if (held.secrets?.pendingRecovery)
         return await reconcile(held.secrets.pendingRecovery.device.deviceId)
       if (held.secrets?.recoveryRekeys) return { ok: false, code: 'rekey_pending' }
       if (isLocked(localState)) return { ok: false, code: 'scope_locked' }
-      const consumed = this.consumeRecoveryDraft(
-        params.newRecoveryDraftToken,
-        3,
-        params.confirmedGroups,
-      )
+      const consumed = this.consumeRecoveryDraft(newRecoveryDraftToken, 3, confirmedGroups)
       if (!consumed.ok) return consumed
       newSeed = consumed.seed
 
@@ -6026,13 +6017,20 @@ export class TeamManager {
         secrets: held.secrets ?? emptyTeamSecrets(),
         last: this.lastDetail(ctx, teamId, held.secrets),
         receiptKeys: () => receiptKeysOf(ctx),
-        read: async (recipient, secret) => {
+        read: async (recipient, secret, refresh) => {
+          const pulled =
+            refresh &&
+            (await this.pullChain(localState.teamChain, (seq) => http.getTeamChain(teamId, seq)))
+          if (pulled && !pulled.ok) return mapHttpError(pulled)
+          if (pulled && (pulled.conflict || !pulled.head || !endsAt(pulled.chain, pulled.head))) {
+            return { ok: false, code: 'chain_conflict' }
+          }
           const replay = await this.withReceiptKeys(ctx, () =>
-            this.checkTeamChain(ctx, teamId, localState.teamChain),
+            this.checkTeamChain(ctx, teamId, pulled ? pulled.chain : localState.teamChain),
           )
           const onChain = replay.state.devices.get(bytesToHex(recipient))
           if (!onChain || onChain.revoked || onChain.kind !== 3) {
-            return { ok: false, code: 'invalid_code' }
+            return { ok: false, code: refresh ? 'chain_conflict' : 'invalid_code' }
           }
           const history = await this.fetchAllEnvelopes((from) =>
             http.getTeamEnvelopes(teamId, bytesToUuid(recipient), from),
@@ -6054,7 +6052,7 @@ export class TeamManager {
             backfillEnvelopes,
           }),
         reconcile,
-        sync: () => this.syncTeam(ctx.instanceId, teamId),
+        sync,
       })
     } catch (err) {
       return mapProtocolError(err)
