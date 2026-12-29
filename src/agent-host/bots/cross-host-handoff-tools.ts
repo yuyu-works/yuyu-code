@@ -204,6 +204,7 @@ export async function resolveHandoffTarget(
     if (!found) {
       throw new Error(`Bot ${clean} not found on "${matchedHost.hostName}" (${matchedHost.hostId})`)
     }
+    if (matchedHost.handoffUnavailable) throw new Error(matchedHost.handoffUnavailable)
     return {
       kind: 'remote',
       target: {
@@ -220,11 +221,16 @@ export async function resolveHandoffTarget(
   const lookup = byLocalId ? { background: true, staleConflict: visibleMatch } : undefined
   const remoteHosts = (await deps.listRemoteBots?.(lookup)) ?? []
   const matches: ResolvedHandoffTarget[] = []
+  let unavailable: string | undefined
   if (local) matches.push({ kind: 'local', bot: local })
   for (const host of remoteHosts) {
     if (!host.online) continue
     for (const bot of host.bots) {
       if (!visibleMatch(bot)) continue
+      if (host.handoffUnavailable) {
+        unavailable ??= host.handoffUnavailable
+        continue
+      }
       matches.push({
         kind: 'remote',
         target: {
@@ -237,7 +243,7 @@ export async function resolveHandoffTarget(
     }
   }
 
-  if (matches.length === 0) throw new Error(`Bot ${clean} not found`)
+  if (matches.length === 0) throw new Error(unavailable ?? `Bot ${clean} not found`)
   if (matches.length === 1) return matches[0]!
   if (
     local &&

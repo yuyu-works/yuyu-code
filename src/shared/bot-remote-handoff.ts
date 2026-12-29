@@ -18,6 +18,8 @@ export interface RemoteHostBots {
   hostName: string
   platform: Platform
   online: boolean
+  /** A known older host can list Bots without accepting cross-host handoffs. */
+  handoffUnavailable?: string
   bots: BotView[]
 }
 

@@ -517,6 +517,33 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     expect(dup.localHandoffs).toHaveLength(1)
   })
 
+  it('keeps older hosts visible without blocking a local handoff to the same handle', async () => {
+    const local = makeBotView()
+    const old = {
+      hostId: 'b',
+      hostName: 'B',
+      platform: 'darwin' as const,
+      online: true,
+      bots: [makeBotView({ id: 'bot-b' })],
+      handoffUnavailable: 'Upgrade B to hand off work.',
+    }
+    const h = makeToolsHarness({ localBots: [local], remoteHosts: [old] })
+    const args = { bot: '@helper-bot', text: 'Check' }
+    expect((await h.tools.call(h.caller, HANDOFF_TO_BOT, args)).isError).toBeUndefined()
+    const explicit = await h.tools.call(h.caller, HANDOFF_TO_BOT, { ...args, host: 'b' })
+    expect(explicit.isError).toBe(true)
+    expect(resultText(explicit)).toContain('Upgrade B')
+    expect(h.localHandoffs).toHaveLength(1)
+    expect(h.remoteHandoffs).toHaveLength(0)
+
+    const only = makeToolsHarness({ remoteHosts: [old] })
+    expect(resultText(await only.tools.call(only.caller, LIST_BOTS, {}))).toContain('bot-b')
+    expect(resultText(await only.tools.call(only.caller, HANDOFF_TO_BOT, args))).toContain(
+      'Upgrade B',
+    )
+    expect(only.remoteHandoffs).toHaveLength(0)
+  })
+
   it('uses an active local handle when its only remote namesake is paused', async () => {
     const local = makeBotView()
     const paused = makeBotView({ id: 'bot-b', paused: true })

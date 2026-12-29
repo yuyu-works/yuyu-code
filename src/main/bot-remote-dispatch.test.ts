@@ -34,6 +34,7 @@ import {
   handleBotRemoteCall,
   readRemoteBotSessionReply,
   listRemoteBotTargets,
+  listRemoteHostBots,
   readRemoteBotSessionState,
   remoteBotWorkDelivery,
   REMOTE_HOST_DISCOVERY_TIMEOUT_MS,
@@ -1750,6 +1751,28 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     await expect(check([])).resolves.toEqual(unpaired)
     await expect(check([{ ...makeHost(), removed: true }])).resolves.toEqual(unpaired)
     expect(callHost).not.toHaveBeenCalled()
+  })
+
+  it('distinguishes Bot discovery from handoff support on older hosts', async () => {
+    const hosts = ['0.2.14', '0.2.17', '0.2.18', SINCE_KETTU_0_2_0, '0.0.0'].map((version) => ({
+      ...makeHost(),
+      id: version,
+      version,
+    }))
+    const bots = [{ id: 'helper' }]
+    const listed = await listRemoteHostBots({
+      hosts,
+      openHostIds: new Set(hosts.map((host) => host.id)),
+      callHost: async () => ({ bots }),
+    })
+    for (const host of listed) expect(host).toMatchObject({ online: true, bots })
+    expect(listed.map((item) => item.handoffUnavailable)).toEqual([
+      expect.stringContaining('Upgrade'),
+      expect.stringContaining('Upgrade'),
+      expect.stringContaining('Upgrade'),
+      undefined,
+      undefined,
+    ])
   })
 
   it('routes all remote Bot calls and their results', async () => {

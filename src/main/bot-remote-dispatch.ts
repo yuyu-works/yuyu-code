@@ -60,6 +60,7 @@ import {
 import type { WorktreeInspection } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import { isBotWorkRulesContext } from '@shared/prompt-headers'
+import { hostIsSince } from '@shared/project-menu'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
 import {
@@ -1536,6 +1537,9 @@ export async function listRemoteHostBots(params: {
         platform: h.platform,
         online: true,
         bots: listRes.value.bots,
+        ...(listRes.value.bots.length && !hostIsSince(h.version, SINCE_KETTU_0_2_0)
+          ? { handoffUnavailable: remoteHandoffNeedsUpdate(hosts, h.id) }
+          : {}),
       }
     }),
   )

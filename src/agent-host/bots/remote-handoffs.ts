@@ -738,7 +738,10 @@ export class RemoteBotHandoffs {
         void pending.catch(() => {})
         const conflict = options.staleConflict
         const stale = this.remoteBotsCache?.items
-        if (conflict && stale?.some((host) => host.online && host.bots.some(conflict))) {
+        if (
+          conflict &&
+          stale?.some((host) => host.online && !host.handoffUnavailable && host.bots.some(conflict))
+        ) {
           throw new Error('Bot matches multiple hosts. Pass the "host" parameter to disambiguate.')
         }
         return []
@@ -802,7 +805,7 @@ export class RemoteBotHandoffs {
       const clean = rawHandle.trim().replace(/^@/, '').toLowerCase()
       if (!clean) continue
       for (const host of remoteHosts) {
-        if (!host.online) continue
+        if (!host.online || host.handoffUnavailable) continue
         for (const bot of host.bots) {
           if (bot.handle.toLowerCase() !== clean) continue
           const dedupKey = `${host.hostId}\0${bot.id}`
