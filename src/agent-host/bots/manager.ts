@@ -4108,6 +4108,22 @@ export class BotManager {
     }
   }
 
+  private nativeReassignLevel(handoff: BotHandoffRecord | null, sessionId: string): BotGrantLevel {
+    // A remote session ID can also name an unrelated local session.
+    if (
+      handoff &&
+      this.handoffs.get(handoff.id) === handoff &&
+      handoff.remoteSource === undefined &&
+      handoff.fromBotId === null &&
+      handoff.origin === 'owner' &&
+      handoff.sourceSessionId === sessionId &&
+      handoff.callerLevel
+    ) {
+      return minGrantLevel(handoff.callerLevel, this.safeNativeCallerLevel(sessionId) ?? 'read')
+    }
+    return 'read'
+  }
+
   /** The level of a plugin's job: how far its own sessions may go; reading for anything else. */
   private async pluginLevel(starterId: string, agentId: AgentId): Promise<BotGrantLevel> {
     const plugin = pluginOfStarter(starterId)
@@ -6404,7 +6420,7 @@ export class BotManager {
           )
         : starterRank !== null
           ? grantLevelOfModeRank(starterRank)
-          : 'read'
+          : this.nativeReassignLevel(liveHandoff, sourceSessionId)
       const chain =
         fromBotId && fromBotId !== targetBot.id ? [fromBotId, targetBot.id] : [targetBot.id]
 

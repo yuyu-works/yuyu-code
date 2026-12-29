@@ -3465,6 +3465,46 @@ describe("A Bot main chat's permissions in its workspace", () => {
         'read',
       )
 
+      const reassignLevel = async (handoffId: string | undefined, botId: string) => {
+        if (handoffId === undefined) throw new Error('Expected a live handoff')
+        const { handoff } = await bots.reassign({ handoffId, target: { kind: 'bot', botId } })
+        expect(handoff?.reassignedFrom?.handoffId).toBe(handoffId)
+        const work = await bots.workOf(botId)
+        return work.find((r) => r.source.kind === 'handoff' && r.source.handoffId === handoff?.id)
+          ?.level
+      }
+
+      // Recheck the local native caller and apply the new Bot's lower ceiling.
+      expect(await reassignLevel(fullHand.handoffId, commandsBot.id)).toBe('commands')
+
+      const capped = await bots.handoff({
+        botId: fullBot.id,
+        sessionId: topPi.id,
+        text: 'Read only, even after reassignment',
+        allowedByOwner: true,
+      })
+      expect(await reassignLevel(capped.handoffId, commandsBot.id)).toBe('read')
+
+      // The same session ID on a different host cannot inherit the local Pi session's access.
+      const remote = await bots.acceptRemoteAgentHandoff({
+        botId: fullBot.id,
+        sourceSessionId: topPi.id,
+        sourceHostId: 'other-host',
+        text: 'Report from another computer',
+        callerLevel: 'full',
+        origin: 'owner',
+        chain: [],
+        fromBotId: null,
+      })
+      expect(await reassignLevel(remote.handoffId, commandsBot.id)).toBe('read')
+
+      const unavailable = vi.spyOn(hPiNative.sessions, 'nativeCallerLevel').mockReturnValue(null)
+      try {
+        expect(await reassignLevel(cmdHand.handoffId, fullBot.id)).toBe('read')
+      } finally {
+        unavailable.mockRestore()
+      }
+
       // Unknown caller and read-only derived Pi child remain fail-closed to 'read'.
       const unknownHand = await bots.handoff({
         botId: fullBot.id,
