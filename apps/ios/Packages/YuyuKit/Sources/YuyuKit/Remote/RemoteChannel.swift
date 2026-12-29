@@ -192,6 +192,7 @@ public actor RemoteChannel: HostChannel {
     public var failbackCooldown: Duration = .seconds(60)
     /// The clock the paths' round trips are taken by, which a test may turn itself.
     var now: @Sendable () -> ContinuousClock.Instant = { .now }
+    var uploadClock = UploadClock()
     var trialPause: PathTrial.Pause = { try await Task.sleep(for: $0) }
     /// The same for the ways to a desktop.
     var desktop = RemoteDesktopWatchdogClock.continuous
@@ -498,6 +499,7 @@ public actor RemoteChannel: HostChannel {
   private var inFlight: [Int: Int] = [:]
   /// Uploads the host may still give up, to their calls.
   private var uploads: [UInt32: Int] = [:]
+  var uploadQueue = UploadQueue()
   private var downloads: [UInt32: Download] = [:]
   private var sleeping: CheckedContinuation<Void, Never>?
   private var sleepTimer: Task<Void, Never>?
@@ -1388,6 +1390,10 @@ public actor RemoteChannel: HostChannel {
         if onKettuRelay(session.reach) { session.watchingRelaySince = timing.now() }
         self.session = session
         connection += 1
+        let handoff = session.transport as? HandoffTransport
+        uploadQueue = UploadQueue(
+          route: handoff?.route ?? .direct, version: welcome.version, clock: timing.uploadClock,
+          probes: handoff?.probes ?? ConnectionPings())
         let installed = connection
         desktopControl.withLock { $0 = installed }
         // A relay picked during the move need not wait for the anti-flap failback.
@@ -1907,7 +1913,9 @@ public actor RemoteChannel: HostChannel {
         }
         Logger.remote.info("Joined the host through a relay")
         // Read through a handoff, so the connection can pass to the standby and back.
-        let transport = HandoffTransport(RelayTransport(socket, reportingDrain: { drained(origin, isOwn, $0) }))
+        let route = UploadQueue.route(origin: origin, main: main, endpoint: joinedEndpoint)
+        let transport = HandoffTransport(
+          RelayTransport(socket, reportingDrain: { drained(origin, isOwn, $0) }), route: route)
         if !isOwn { comparing?.joined(transport, at: origin) }
         if isOwn {
           return (transport, .relay(origin: origin, region: nil, regionNames: [:], own: true))
@@ -2343,6 +2351,12 @@ public actor RemoteChannel: HostChannel {
     compareAgainTimer = nil
   }
 
+  private func pingPath() {
+    if uploadQueue.pacing { pings?.hold(at: timing.now()) }
+    uploadQueue.pinged(on: connection, path: true)
+    sendJSON(["type": "ping"])
+  }
+
   /// Does what timing the path asks for next.
   private func timePath(_ step: PathPings.Step) {
     if pings?.checking == nil { endCheck() }
@@ -2358,7 +2372,7 @@ public actor RemoteChannel: HostChannel {
     case .check(let check, let limit):
       let current = connection
       // The heartbeat alone ends a silent connection, so this ping is not one of its own.
-      sendJSON(["type": "ping"])
+      pingPath()
       checkTimer = Task { [weak self] in
         guard (try? await Task.sleep(for: limit)) != nil else { return }
         await self?.checkUnanswered(check, on: current)
@@ -3037,7 +3051,10 @@ public actor RemoteChannel: HostChannel {
     moveWaiter = nil
     // What was asked meanwhile goes on the connection the session stayed on; after a move, on the
     // new one once the run loop is on it.
-    if moved == nil { flushQueued() }
+    if moved == nil {
+      admitUploads()
+      flushQueued()
+    }
   }
 
   /// Requests wait instead of going out, while the session's connection may be about to change.
@@ -3344,7 +3361,8 @@ public actor RemoteChannel: HostChannel {
         guard case .json(let value)? = try channel.open(try await transport.receive()) else { continue }
         if let welcome = Welcome(json: value) { return (channel, welcome) }
         switch value["type"]?.stringValue {
-        case "ping", "pong", "standby": continue
+        case "pong": (transport as? HandoffTransport)?.probes.take(value)
+        case "ping", "standby": continue
         default: return nil
         }
       }
@@ -3391,6 +3409,8 @@ public actor RemoteChannel: HostChannel {
           guard let welcome = Welcome(json: value) else { return .dropped }
           reclaiming = false
           return .reclaimed(welcome)
+        case "pong":
+          uploadQueue.probes.take(value)
         case "ping":
           sendJSON(["type": "pong"])
         case "closing":
@@ -3559,7 +3579,11 @@ public actor RemoteChannel: HostChannel {
       case "pong":
         if PathTrial.isPadded(value) { continue }
         session?.answeredAt = .now
-        if let step = pings?.answered(&times, behind: PathTrial.behind(value), at: timing.now()) { timePath(step) }
+        if uploadQueue.answered(value, on: connection),
+          let step = pings?.answered(&times, behind: PathTrial.behind(value), at: timing.now())
+        {
+          timePath(step)
+        }
         await confirmRelayStability()
       case "closing":
         // A reason this side does not know yet reconnects as after a drop.
@@ -3855,7 +3879,7 @@ public actor RemoteChannel: HostChannel {
       if let due = steadyPings.due(after: timing.quiet), now >= due {
         steadyPings.pinged()
         pings?.pinged(&times, at: timing.now())
-        sendJSON(["type": "ping"])
+        pingPath()
       }
       next = nextCheckAt(for: session, waiting: waiting)
     } else {
@@ -3868,7 +3892,7 @@ public actor RemoteChannel: HostChannel {
       // The last one may have gone before the app was suspended when this check comes late.
       if steadyPings.pinged() || late {
         pings?.pinged(&times, at: timing.now())
-        sendJSON(["type": "ping"])
+        pingPath()
       }
       next = now + (early ?? limit)
     }
@@ -3901,7 +3925,7 @@ public actor RemoteChannel: HostChannel {
     pingAnswerLimit = limit
     pingEarlyCompareLimit = early
     pingEarlyCompared = false
-    sendJSON(["type": "ping"])
+    pingPath()
     scheduleAlive(connection, at: now + (early ?? limit))
   }
 
@@ -4006,6 +4030,7 @@ public actor RemoteChannel: HostChannel {
       releaseUploads(call)
       calls[id]?.uploads = []
     }
+    releaseSlot(id)
     if call.connection == nil { queued.append(id) } else { pausedResends.insert(id) }
     return false
   }
@@ -4013,23 +4038,43 @@ public actor RemoteChannel: HostChannel {
   /// Sends a call on the connection: its binary values first, each opened as an upload in its
   /// place, then the bytes, then the request that names them.
   private func send(_ id: Int) {
-    guard session != nil, var call = calls[id], maySend(id, call) else { return }
-    if Self.binaryValues(in: call.params).contains(where: { $0.count > ByteStreams.maxUpload }) {
+    guard session != nil, let call = calls[id], maySend(id, call) else { return }
+    let files = Self.binaryValues(in: call.params)
+    if files.contains(where: { $0.count > ByteStreams.maxUpload }) {
       return finish(id, .failure(HostRequestError(code: "invalid_params", message: Self.tooLarge)))
     }
+    calls[id]?.connection = connection
+    if files.isEmpty { return post(id, call.params) }
+    uploadQueue.enqueue(id, count: files.count)
+    admitUploads()
+  }
+
+  private func admitUploads() {
+    guard session != nil, !holdsRequests, moved == nil else { return }
+    while let id = uploadQueue.admit() {
+      guard let call = calls[id], maySend(id, call) else { continue }
+      openUploads(id, call)
+    }
+  }
+
+  private func releaseSlot(_ id: Int, on expected: Int? = nil) {
+    guard expected == nil || expected == connection else { return }
+    if uploadQueue.release(id) { admitUploads() }
+  }
+
+  private func openUploads(_ id: Int, _ original: Call) {
+    var call = original
     var streams: [(stream: UInt32, data: Data)] = []
     let params = placing(call.params, into: &streams)
-    call.connection = connection
     call.uploads = streams.map(\.stream)
     calls[id] = call
-    if streams.isEmpty { return post(id, params) }
     // Opened here and in order, since each id has to be above the last one opened.
     for (stream, data) in streams {
       uploads[stream] = id
       sendJSON(["type": "stream.open", "stream": .int(Int(stream)), "size": .int(data.count)])
     }
     let current = connection
-    Task { await upload(id, streams, then: params, on: current) }
+    uploadQueue.writing(id, task: Task { await upload(id, streams, then: params, on: current) })
   }
 
   /// The value with each binary value replaced by an upload's ref, the uploads kept in order.
@@ -4058,25 +4103,51 @@ public actor RemoteChannel: HostChannel {
   private func upload(
     _ id: Int, _ streams: [(stream: UInt32, data: Data)], then params: JSONValue, on connection: Int
   ) async {
+    let clock = uploadQueue.clock
     for (stream, data) in streams {
       var offset = 0
       while offset < data.count {
-        guard let transport = transport(for: id, on: connection) else { return }
-        let end = min(offset + Self.bytesPerFrame, data.count)
+        let left = data.count - offset
+        guard !Task.isCancelled, isOn(connection) else { return }
+        if uploadQueue.pace != nil, !(await waitForUploadTurn(on: connection)) { return }
+        guard let transport = transport(for: id, stream: stream, on: connection) else { return }
+        let piece = uploadQueue.pace?.acquire(left, at: clock.now())
+        let size = piece?.bytes ?? min(Self.bytesPerFrame, left)
+        guard size > 0 else { return }
+        if piece?.ping == true {
+          uploadQueue.pinged(on: connection, path: false)
+          guard sendJSON(["type": "ping"]) else { return }
+        }
+        let end = offset + size
         guard sendMessage(.bytes(stream: stream, data: data.subdata(in: offset..<end))) else { return }
         offset = end
+        let buffered = uploadQueue.pace != nil ? (transport as? HandoffTransport)?.relay?.bufferedBytes ?? 0 : 0
+        let since = buffered >= Self.highWater ? clock.now() : nil
         await transport.drained(below: Self.highWater)
+        if let since, isOn(connection), !Task.isCancelled {
+          uploadQueue.pace?.drained(buffered, since: since, at: clock.now())
+        }
       }
-      guard transport(for: id, on: connection) != nil else { return }
+      guard transport(for: id, stream: stream, on: connection) != nil else { return }
       sendJSON(["type": "stream.end", "stream": .int(Int(stream))])
     }
-    guard transport(for: id, on: connection) != nil else { return }
+    guard let last = streams.last, transport(for: id, stream: last.stream, on: connection) != nil else { return }
     post(id, params)
+    guard calls[id]?.posted == true else { return }
+    uploadQueue.posted(
+      id,
+      timer: Task { [weak self] in
+        do { try await clock.sleep(.seconds(30)) } catch { return }
+        guard !Task.isCancelled else { return }
+        await self?.releaseSlot(id, on: connection)
+      })
   }
 
   /// App Lock can change at each drain, including the one just before the request.
-  private func transport(for id: Int, on connection: Int) -> (any Transport)? {
-    guard self.connection == connection, let call = calls[id], maySend(id, call) else { return nil }
+  private func transport(for id: Int, stream: UInt32, on connection: Int) -> (any Transport)? {
+    guard self.connection == connection, !Task.isCancelled, uploads[stream] == id,
+      let call = calls[id], !call.cancelled, maySend(id, call)
+    else { return nil }
     return session?.transport
   }
 
@@ -4258,7 +4329,8 @@ public actor RemoteChannel: HostChannel {
   private func cancel(_ id: Int) {
     guard let call = calls[id] else { return }
     if call.method == "account.attach" || sessionLimit(call.method) != nil
-      || (!call.posted && (call.shareGate != nil || call.notificationAnswer != nil || !call.uploads.isEmpty))
+      || (!call.posted
+        && (call.shareGate != nil || call.notificationAnswer != nil || !Self.binaryValues(in: call.params).isEmpty))
       || !call.waiting.isEmpty
     {
       return finish(id, .failure(CancellationError()))
@@ -4278,6 +4350,7 @@ public actor RemoteChannel: HostChannel {
       sendJSON(Self.cancelling(stream))
     }
     releaseUploads(call, gaveUp: gaveUp)
+    releaseSlot(id)
     if !awaitsAnswer { waitingSince = nil }
     settle(call, result)
   }
@@ -4380,6 +4453,7 @@ public actor RemoteChannel: HostChannel {
   /// Ends the connection, leaving the session to the next one; `closingTransport` false when the
   /// transport goes on elsewhere.
   private func closeConnection(closingTransport: Bool = true) {
+    uploadQueue.close()
     desktopControl.withLock { $0 = nil }
     // A resumed session must never replay credentials or adopt a late receipt.
     for (id, call) in calls where call.method == "account.attach" {

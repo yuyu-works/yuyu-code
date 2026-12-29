@@ -119,6 +119,13 @@ public final class URLSessionRelaySocket: RelaySocket {
     }
   }
 
+  var bufferedBytes: Int {
+    switch backend {
+    case .network(let socket): socket.bufferedBytes
+    case .urlSession(let events, _, _): events.bufferedBytes
+    }
+  }
+
   public func drained(below limit: Int) async {
     switch backend {
     case .network(let socket):
@@ -267,6 +274,8 @@ public final class NWRelaySocket: RelaySocket {
     read()
     return message
   }
+
+  var bufferedBytes: Int { state.withLock { $0.unsent } }
 
   public func drained(below limit: Int) async {
     await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -446,6 +455,8 @@ private final class SocketEvents: Sendable {
     }
     return state.withLock { $0.ended ?? nil }
   }
+
+  var bufferedBytes: Int { state.withLock { $0.unsent } }
 
   func queued(_ count: Int) {
     state.withLock { $0.unsent += count }
