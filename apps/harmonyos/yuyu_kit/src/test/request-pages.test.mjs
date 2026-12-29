@@ -89,6 +89,24 @@ test('the approval dock clears the bottom navigation in both narrow and split In
   }
 });
 
+test('putting off a request does not let the same tap answer the next request', async t => {
+  const store = waiting();
+  store.deferOverviewItem = key => { store.overviewDeferredAt[key] = Date.now(); };
+  const page = open(YuyuInboxDetailPage, {
+    store, rowId: store.globalNeedItems()[1].id, palette: {}, lang: 'en',
+  });
+  settled(page);
+  const before = page.view.item;
+  assert.equal(page.answersWait, false);
+  await page.deferActiveItem(before);
+  assert.notEqual(page.view.item.key, before.key);
+  assert.equal(page.answersWait, true);
+  t.mock.timers.tick(kit.ANSWER_PAUSE_MS - 1);
+  assert.equal(page.answersWait, true);
+  t.mock.timers.tick(1);
+  assert.equal(page.answersWait, false);
+});
+
 test('Overview allows the command on screen, however it got there', async () => {
   const at = (store, index) =>
     open(YuyuInboxDetailPage, { store, rowId: store.globalNeedItems()[index].id, palette: {}, lang: 'en' });
@@ -161,6 +179,26 @@ test('Overview names a request that is read only once its page is open', () => {
   // So are the artifacts of its session.
   store.sessionOutputsFor = () => ({ artifacts: [{ id: 'notes', title: 'Release notes' }] });
   assert.equal(named(), `2 / 3,Permission · Risky,${PUSH},Release notes`);
+});
+
+test('a Bot delivery still waits after an ordinary answer sent by this phone', () => {
+  const store = waiting();
+  store.deliveries = [{ id: 'deliver', hostId: 'mac', botId: 'b', title: 'Site', projectName: 'repo',
+    delivery: { base: 'dev', steps: [], checks: [], reportedAt: 1 } }];
+  const page = open(YuyuInboxDetailPage, {
+    store, rowId: store.globalNeedItems()[2].id, palette: {}, lang: 'en',
+  });
+  settled(page);
+  const previous = page.view.item;
+  ownAnswers.sending('r3');
+  try {
+    store.markRequestAnsweredOptimistically('mac/Tidy');
+    page.advanceAfterResolve(previous.key);
+    assert.equal(page.view.item.kind, 'bot_delivery');
+    assert.equal(page.answersWait, true);
+  } finally {
+    ownAnswers.failed('r3');
+  }
 });
 
 test('Overview shows the delivery its buttons answer when a Bot reports it again', () => {
@@ -584,9 +622,12 @@ test('Overview keeps a failed note banner past 60s and other toasts, isolated fr
     return 0;
   };
   try {
+    // Model the local send tracked by HostSessions, so the next ordinary card can open immediately.
+    ownAnswers.sending('r2');
     write('Only push the release tag');
     await press(page, 'Allow once');
   } finally {
+    ownAnswers.failed('r2');
     globalThis.setTimeout = realSetTimeout;
   }
 

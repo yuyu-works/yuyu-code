@@ -283,7 +283,8 @@ export struct YuyuInboxDetailPage {
     if (item === undefined) return undefined;
     const need = item.needItem;
     if (need?.request !== undefined) {
-      const asked = askedRequestOf(need.sessionId ?? need.id, need.request);
+      const kind = need.request.kind;
+      const asked = askedRequestOf(need.sessionId ?? need.id, need.request, kind === 'decision' || kind.startsWith('bot_'));
       asked.key += reviewItemAnswerId(item);
       return asked;
     }
@@ -291,12 +292,13 @@ export struct YuyuInboxDetailPage {
       const view = this.store.taskViewFor(need.hostId, need.task.id);
       const stepNeed = view !== undefined && view.needs.length > 0 ? view.needs[0] : undefined;
       if (stepNeed !== undefined) {
-        return { key: `${need.id}\n${taskNeedKey(stepNeed)}`, answers: [], loading: false };
+        return { key: `${need.id}\n${taskNeedKey(stepNeed)}`, answers: [], loading: false, waitsAfterAnswer: true };
       }
     }
     const id = reviewItemAnswerId(item);
     const name = item.botRequest?.id ?? item.inboxItem?.id ?? '';
-    return { key: id.length > 0 ? id : item.key, answers: [name], loading: id.length === 0 };
+    return { key: id.length > 0 ? id : item.key, answers: [name], loading: id.length === 0,
+      waitsAfterAnswer: item.kind === 'bot_delivery' || item.kind === 'message' };
   }
 
   onTargetChanged(): void {
@@ -336,7 +338,6 @@ export struct YuyuInboxDetailPage {
     if (!same || before.index !== next.index || before.count !== next.count || before.gone !== next.gone) {
       this.view = next;
     }
-    if (moved) this.pause.choose();
     this.pause.show(this.askedNow());
     const previousId = before.item === undefined ? '' : reviewItemAnswerId(before.item);
     const nextId = next.item === undefined ? '' : reviewItemAnswerId(next.item);
@@ -589,6 +590,7 @@ export struct YuyuInboxDetailPage {
   private stepQueue(delta: number): void {
     this.linkVisit++;
     this.desk.step(delta, this.queueItems());
+    this.pause.choose();
     this.showDesk(true);
   }
 
