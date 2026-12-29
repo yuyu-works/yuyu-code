@@ -331,6 +331,39 @@ class YuyuNodesTest {
     }
 
     @Test
+    fun `an old socket refusal cannot restart renewal or reject the same value after reactivation`() = withCloud { cloud ->
+        val service = cloud.service
+        service.setForeground(false)
+        val original = checkNotNull(service.token())
+        val lookups = mutableListOf<String?>()
+        val sent = mutableListOf<String>()
+        var reissued: String? = null
+        val outcome = RemoteChannel.RelayAccess(
+            main = main, regions = service,
+            token = { prior -> lookups.add(prior); service.token(prior) },
+            open = { _, _ ->
+                object : RelaySocket by RefusingSocket(4401, sent) {
+                    override suspend fun receive(): RelaySocketMessage {
+                        service.setActive(false)
+                        cloud.exchanges.set(0)
+                        service.setActive(true)
+                        reissued = service.token()
+                        throw RelaySocketClosedException(4401)
+                    }
+                }
+            },
+        ).dial(
+            id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+            plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+        )
+        assertEquals(listOf(Relay.connectMessage(original)), sent)
+        assertEquals(original, reissued)
+        assertEquals(RelayDialResult.Unreachable, outcome.result)
+        assertEquals(original, service.token())
+        assertEquals(listOf<String?>(null), lookups)
+    }
+
+    @Test
     fun `a second refusal and a refusal before an own win both retire the main credential`() {
         for (ownWins in listOf(false, true)) withCloud { cloud ->
             val service = cloud.service

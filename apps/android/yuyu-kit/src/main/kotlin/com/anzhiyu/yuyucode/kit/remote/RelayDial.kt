@@ -191,10 +191,10 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
     allowAfterToken: suspend (RelayEndpoint) -> Boolean = { true },
     attempted: (String, RelayAttempt, Boolean) -> Unit = { _, _, _ -> },
 ): RelayDialOutcome {
-    fun credential(refused: String?) = DialToken(clock, tokenTimeoutMs, waiting) {
-        if (canUseOfficial) token(refused) else null
-    }
     val generation = regions?.dialGeneration()
+    fun credential(refused: String?) = DialToken(clock, tokenTimeoutMs, waiting) {
+        if (canUseOfficial && (refused == null || regions?.dialCurrent(generation) != false)) token(refused) else null
+    }
     var shared = credential(null)
     var refreshed = false
     var expiredResult: RelayDialResult = RelayDialResult.Unreachable
@@ -222,6 +222,10 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
         val refused = result is RelayDialResult.Forbidden ||
             (result is RelayDialResult.Refused && result.refusal == RelayRefusal.UNAUTHORIZED)
         val current = shared.refusedMainToken
+        // A retry would pass this refusal back to the credential provider under a different login.
+        if (refused && current != null && regions?.dialCurrent(generation) == false) {
+            return RelayDialOutcome(RelayDialResult.Unreachable, endpoints, true, shared.timedOut)
+        }
         if (refused && !refreshed && fallback == null && current != null && canUseOfficial && clock.remainingMs(timeoutMs) > 0) {
             val renewal = credential(current)
             val fresh = renewal.value()
