@@ -1,4 +1,4 @@
-import { effectiveSessionPinScope, rawSessionIdOf, resumeInterruptedSession, SECOND_TAP_MS, workflowNoteSession } from '@yuyu/kit';
+import { currentWorkflowStep, effectiveSessionPinScope, rawSessionIdOf, resumeInterruptedSession, SECOND_TAP_MS, workflowNoteSession } from '@yuyu/kit';
 import type { OverviewBatchFailure, OverviewBatchSummary, PinScope, ResumeSessionParams, SessionSummary } from '@yuyu/kit';
 import type { PinTarget } from '../../components/PinPlaceSheet';
 import type { AppStore } from '../../state/AppStore';
@@ -189,7 +189,15 @@ export class OverviewSelection {
     if (!this.current() || note.isSending()) return false;
     if (retryId ? overviewRetryId(note, item) !== retryId : !!note.unanswered()) return false;
     if (item.task) {
-      return !!await store.sendWorkflowNote(item.hostId, item.task.id, workflowNoteSession(item.task) ?? '');
+      const task = item.task;
+      const step = currentWorkflowStep(task);
+      const target = workflowNoteSession(task);
+      return !!await store.sendWorkflowNote(item.hostId, task.id, target ?? '', (): boolean => {
+        const live = store.tasks.find(t => t.hostId === item.hostId && t.id === task.id);
+        if (!this.paired() || !this.sameTask?.() || !live || live.status !== 'running') return false;
+        const now = currentWorkflowStep(live);
+        return now?.id === step?.id && now?.rounds === step?.rounds && workflowNoteSession(live) === target;
+      });
     }
     if (!item.session || !store.prepareDraftSend(workflowNoteId(item.hostId, noteKey(item), store.workflowOwner()))) return false;
     const raw = rawSessionIdOf(item.session.id);

@@ -231,6 +231,24 @@ test('a queued stop cannot cancel a later workflow or routine run', async () => 
   assert.equal(result.failures.length, 2);
 });
 
+test('a workflow note stops at a changed step without waiting on unrelated task updates', async () => {
+  const { store, targets } = fixture();
+  const step = { id: 'build', state: 'running', sessionId: 'worker' };
+  const task = { ...completedWorkflow(), status: 'running', from: { sessionId: 'source' }, steps: [step] };
+  store.tasks = [task];
+  store.taskWriteGuard = () => () => true;
+  store.sendWorkflowNote = async (host, id, target, current) => {
+    assert.equal(target, 'worker');
+    store.tasks = [{ ...task, updatedAt: 900 }];
+    assert.equal(current(), true);
+    store.tasks = [{ ...task, steps: [{ ...step, id: 'publish', sessionId: 'next' }] }];
+    assert.equal(current(), false);
+    return undefined;
+  };
+  const [row] = targets([{ id: 'task', hostId: 'a', online: true, children: [], task }]);
+  assert.equal(await row.sendNote(), false);
+});
+
 test('undo restores only acknowledged archives, once, on computers still paired to the original runs', async () => {
   const { store, scope, view, targets, toasts } = fixture();
   const quiet = { phase: 'idle', status: 'idle' };

@@ -5797,7 +5797,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
    * itself. Returns where it went, undefined when nothing did. Throws `WorkflowStepOver` once the
    * workflow is past that step.
    */
-  async sendWorkflowNote(hostId: string, taskId: string, stepId: string): Promise<string | undefined> {
+  async sendWorkflowNote(hostId: string, taskId: string, stepId: string, current?: () => boolean): Promise<string | undefined> {
     const note = this.workflowNote(hostId, taskId);
     if (!this.prepareDraftSend(workflowNoteId(hostId, taskId, this.workflowOwner()))) return undefined;
     const client = this.requireHostClient(hostId);
@@ -5811,9 +5811,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (!activeWorkflow(view.summary) || workflowNoteSession(view.summary) !== stepId) throw new WorkflowStepOver();
       return stepId;
     }, async (words: string, requestId: string): Promise<void> => {
-      if (!mine()) throw new HostRequestNotStarted('offline');
-      if (stepId.length === 0) await this.addTaskNote(hostId, taskId, words, requestId);
-      else await client.call(client.wire.queueText(stepId, words, [], [], requestId));
+      if (!mine() || (current && !current())) throw new HostRequestNotStarted('offline');
+      if (stepId.length === 0) await this.addTaskNote(hostId, taskId, words, requestId, current);
+      else await client.call(client.wire.queueText(stepId, words, [], [], requestId), undefined, current, current ? 'noReplay' : undefined);
     });
   }
 
@@ -5831,11 +5831,13 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     throw new Error('Missing task view');
   }
 
-  private async addTaskNote(hostId: string, taskId: string, text: string, requestId: string): Promise<TaskViewSummary> {
+  private async addTaskNote(hostId: string, taskId: string, text: string, requestId: string,
+    current?: () => boolean): Promise<TaskViewSummary> {
     const client = this.clients.get(hostId);
     if (client === undefined || !this.hostOnline(hostId)) throw new Error('Host is offline');
-    const res = await client.call(client.wire.addTaskNote(taskId, text, requestId));
+    const res = await client.call(client.wire.addTaskNote(taskId, text, requestId), undefined, current, current ? 'noReplay' : undefined);
     if (res.taskView !== undefined) {
+      if (current) return res.taskView;
       this.upsertTask(res.taskView.summary);
       this.upsertTaskView(hostId, res.taskView);
       return res.taskView;
