@@ -95,7 +95,7 @@ test('planExternalSession synthesizes contextual back stacks across user, scratc
     { kind: 'session', hostId: 'h2', sessionId: 'h2/bw1' },
   ]);
 
-  // Routine run switches to Routines tab with routine parent (g13-system backstack & iOS parity).
+  // Routine runs keep the Library and the complete list on the way back.
   const routineAction = planExternalSession(
     'sessions',
     {},
@@ -104,8 +104,9 @@ test('planExternalSession synthesizes contextual back stacks across user, scratc
     { hostId: 'h1', sessionId: 'h1/r-run-1', origin: 'routine', routineId: 'daily-ci' },
   );
   assert.equal(routineAction.kind, 'replace');
-  assert.equal(routineAction.tab, 'routines');
+  assert.equal(routineAction.tab, 'library');
   assert.deepEqual(routineAction.stack, [
+    { kind: 'routines' },
     { kind: 'routine', hostId: 'h1', routineId: 'daily-ci' },
     { kind: 'routine_run', hostId: 'h1', sessionId: 'h1/r-run-1' },
   ]);
@@ -122,12 +123,20 @@ test('planExternalSession synthesizes contextual back stacks across user, scratc
 });
 
 test('backfillExternalSession and planExternalTask preserve context cleanly', () => {
+  const cold = planExternalSession('sessions', {}, 'h1', 'h1/r1', undefined, true);
+  assert.equal(cold.tab, 'library');
+  assert.equal(cold.needsBackfill, true);
+  assert.deepEqual(cold.stack, [{ kind: 'routines' }, { kind: 'routine_run', hostId: 'h1', sessionId: 'h1/r1' }]);
+  const context = { hostId: 'h1', sessionId: 'h1/r1', origin: 'routine', routineId: 'nightly' };
+  assert.equal(backfillExternalSession('library', cold.stack, { ...context, hostId: 'h2' }), undefined);
+  assert.equal(backfillExternalSession('library', cold.stack, { ...context, routineId: '' }), undefined);
   const filled = backfillExternalSession(
-    'routines',
-    [{ kind: 'routine_run', hostId: 'h1', sessionId: 'h1/r1' }],
+    'library',
+    cold.stack,
     { hostId: 'h1', sessionId: 'h1/r1', origin: 'routine', routineId: 'nightly' },
   );
   assert.deepEqual(filled, [
+    { kind: 'routines' },
     { kind: 'routine', hostId: 'h1', routineId: 'nightly' },
     { kind: 'routine_run', hostId: 'h1', sessionId: 'h1/r1' },
   ]);
@@ -322,4 +331,15 @@ test('resolveAdaptiveLayout and planTierNavigationTransition cover phone, foldab
   });
   assert.equal(foldPlan.pushSelectionOntoCompactStack, true);
   assert.equal(foldPlan.targetTab, 'sessions');
+});
+
+test('overview and inbox links route to a host and item without executing public actions', () => {
+  const target = { kind: 'overview', hostId: 'h1', itemId: 'msg:h1/m.1', inbox: true };
+  const uri = buildNotificationDeepLinkUri(target);
+  assert.deepEqual(parseExternalDeepLink(uri), { ...target, rawUri: uri });
+  const legacy = 'yuyu://inbox?kettuHostId=h1&kettuRequestId=q1&action=allow';
+  assert.deepEqual(parseExternalDeepLink(legacy), {
+    kind: 'overview', hostId: 'h1', inbox: true, requestId: 'q1', rawUri: legacy,
+  });
+  assert.equal(parseExternalDeepLink('yuyu://overview?taskId=t1&hostId=h2').taskId, 't1');
 });
