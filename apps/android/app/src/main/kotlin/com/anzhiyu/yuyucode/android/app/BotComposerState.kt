@@ -366,6 +366,7 @@ class BotComposerController(
     private val _state = MutableStateFlow(BotPreSessionState.of(draftKey?.let(host::readDraft), host.unsureWords))
     val state: StateFlow<BotPreSessionState> = _state.asStateFlow()
     private val uploadHandoffLock = Any()
+    @Volatile private var disposed = false
     private var inFlight: Pair<UnsentMessage, BotUnsentStart>? = null
     private var uploadHandoffSessionId: String? = null
     private val completedUploads = LinkedHashMap<String, Attachment>()
@@ -384,7 +385,11 @@ class BotComposerController(
             scope.launch {
                 // A message on its way stays saved until the computer has answered.
                 _state.filterNot { it.sending }.map { it.toDraft() }.distinctUntilChanged().drop(1)
-                    .collect { host.saveDraft(draftKey, it) }
+                    .collect { draft ->
+                        synchronized(uploadHandoffLock) {
+                            if (!disposed && !_state.value.sending) host.saveDraft(draftKey, draft)
+                        }
+                    }
             }
         }
     }
@@ -469,6 +474,7 @@ class BotComposerController(
 
     fun updateDraft(text: String) {
         synchronized(uploadHandoffLock) {
+            if (disposed) return
             _state.update {
                 it.copy(draft = text, pendingSend = it.pendingSend.takeIf { _ -> text.isNotBlank() || it.attachments.isNotEmpty() })
             }
@@ -1094,7 +1100,7 @@ class BotComposerController(
 
     /** Saves the message with its send before it goes, in case the app ends before the answer. */
     private fun saveOnItsWay(state: BotPreSessionState) {
-        if (draftKey != null) host.saveDraft(draftKey, state.toDraft())
+        if (!disposed && draftKey != null) host.saveDraft(draftKey, state.toDraft())
     }
 
     private fun resolveStartPlan(
@@ -1226,6 +1232,8 @@ class BotComposerController(
      */
     fun dispose() {
         val unsentIds = synchronized(uploadHandoffLock) {
+            disposed = true
+            inFlight = null
             uploadHandoffSessionId = null
             completedUploads.clear()
             val snapshot = _state.getAndUpdate { BotPreSessionState() }

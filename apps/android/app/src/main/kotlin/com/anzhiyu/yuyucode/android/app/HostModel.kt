@@ -6223,6 +6223,8 @@ class HostModel(
             ?.sessionId
             ?.takeIf(String::isNotBlank)
         val updated = client.archiveBotChat(botId, chatId)
+        // Empty chats disappear. Archived chats and the last open blank still own their drafts.
+        if (updated.allChats.none { it.id == chatId }) forgetBotComposer(botId, chatId)
         hostCache.applyBotAnswer(updated)
         if (previousSessionId != null) {
             val updatedChat = updated.allChats.firstOrNull { it.sessionId == previousSessionId }

@@ -800,7 +800,7 @@ fun BotChatScreen(
 
     // Pre-session composer controller (used before the chat has a backing sessionId).
     // It belongs to the computer's model, so what it holds is still there on the next visit.
-    val botComposer = remember(host, bot.id, activeChatId) { host.botComposer(bot.id, activeChatId) }
+    val botComposer = host.botComposer(bot.id, activeChatId)
     LaunchedEffect(botComposer, host.isOnline) {
         botComposer.checkRestoredAttachments()
         botComposer.checkPendingSends()
@@ -3043,7 +3043,7 @@ fun BotChatScreen(
                     }
                     BotComposerBar(
                         host = host,
-                        composerKey = "${host.id}:${bot.id}:$activeChatId:$mainSessionId",
+                        composerKey = botComposer to sessionModel,
                         botName = bot.name,
                         isPersonalAgent = isPersonalAgent,
                         hostName = hostState.name,
@@ -4494,7 +4494,7 @@ internal fun botProjectsChipText(bot: BotView): String {
 @Composable
 private fun BotComposerBar(
     host: HostModel,
-    composerKey: String,
+    composerKey: Any,
     botName: String,
     isPersonalAgent: Boolean = false,
     hostName: String,

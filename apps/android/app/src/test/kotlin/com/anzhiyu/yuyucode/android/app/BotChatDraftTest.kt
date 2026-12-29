@@ -214,6 +214,50 @@ class BotChatDraftTest {
     }
 
     @Test
+    fun `closing an empty main retires its composer but archiving a real chat keeps its draft`(@TempDir folder: File) {
+        val side = BotChat(id = "side", sessionId = "thread")
+        val both = bot.copy(chats = bot.allChats + side)
+        val remaining = bot.copy(chats = listOf(side))
+        val archived = bot.copy(chats = listOf(side.copy(archived = true)))
+        val channel = channel()
+            .handle("bots.list") { YuyuJson.encodeToJsonElement(BotList(bots = listOf(both))) }
+            .handle("bots.archiveChat") { params ->
+                YuyuJson.encodeToJsonElement(if (params.str("chatId") == "main") remaining else archived)
+            }
+            .handle("bots.restoreChat") { YuyuJson.encodeToJsonElement(remaining) }
+        run(folder, channel) { host ->
+            val old = host.botComposer(bot.id, "main")
+            old.updateDraft("before closing")
+            host.archiveBotChat(bot.id, "main").getOrThrow()
+            old.updateDraft("late speech")
+            assertEquals("", old.state.value.draft)
+
+            host.sessionModel("thread").updateDraft("keep this")
+            val updated = host.archiveBotChat(bot.id, "side").getOrThrow()
+            assertEquals("main", updated.allChats.first().id)
+            val reused = host.botComposer(bot.id, "main")
+            assertFalse(old === reused)
+            assertEquals("", reused.state.value.draft)
+            host.restoreBotChat(bot.id, "side").getOrThrow()
+            assertEquals("keep this", host.sessionModel("thread").state.value.draft)
+        }
+        run(folder) { host ->
+            assertEquals("", host.botComposer(bot.id, "main").state.value.draft)
+            assertEquals("keep this", host.sessionModel("thread").state.value.draft)
+        }
+    }
+
+    @Test
+    fun `an unchanged answer for the last empty chat keeps the current draft`(@TempDir folder: File) {
+        run(folder, channel().handle("bots.archiveChat") { YuyuJson.encodeToJsonElement(bot) }) { host ->
+            val current = host.botComposer(bot.id, "main")
+            current.updateDraft("still open")
+            host.archiveBotChat(bot.id, "main").getOrThrow()
+            assertEquals("still open", host.botComposer(bot.id, "main").state.value.draft)
+        }
+    }
+
+    @Test
     fun `a draft that was emptied, or whose chat was deleted, does not come back`(@TempDir folder: File) {
         run(folder) { host ->
             host.botComposer(bot.id, "main").apply {
