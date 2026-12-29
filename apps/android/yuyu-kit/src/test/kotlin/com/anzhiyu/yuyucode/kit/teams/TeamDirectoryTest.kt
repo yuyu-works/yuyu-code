@@ -7,6 +7,8 @@ import com.anzhiyu.yuyucode.kit.teamcrypto.ChainHead
 import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamCbor
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -539,7 +541,7 @@ class TeamDirectoryTest {
     }
 
     @Test
-    fun `a server that is being put back takes nothing from the phone`() = runTest {
+    fun `a restore in the list does not hide removal from another team`() = runTest {
         settle()
         val other = world.team("Support", desk)
         phone.identify(other)
@@ -552,10 +554,102 @@ class TeamDirectoryTest {
         world.teams.remove(other.id)
         phone.app.refresh()
         assertEquals(read.copy(isRestoring = true), view)
-        assertTrue(phone.view(other).isRestoring)
-        assertNull(phone.view(other).ending)
-        assertNotNull(phone.keys(other))
+        assertEquals(TeamView(other.id, "Support", ending = TeamEnding.REMOVED), phone.view(other))
+        assertNull(phone.keys(other))
         assertTrue(world.alarms.isEmpty())
+    }
+
+    private fun pauseTeamReads() {
+        world.instead = { path ->
+            TeamWorld.refusal(409, "restore_replay_mode").takeIf { path.startsWith("/teams/${team.id}/chain/") }
+        }
+    }
+
+    @Test
+    fun `a restore before the first record never shows a removal`() = runTest {
+        team.people[tang.account] = tang
+        pauseTeamReads()
+        val endings = mutableListOf<TeamEnding>()
+        backgroundScope.launch(Dispatchers.Unconfined) {
+            phone.app.state.collect { state -> endings.addAll(state.teams.mapNotNull { it.ending }) }
+        }
+        phone.app.refresh()
+        assertEquals(TeamReach.ANSWERED, state.reach)
+        assertTrue(view.isRestoring)
+        assertNull(view.stop)
+        assertTrue(endings.isEmpty())
+        assertEquals(listOf(TeamSession.STATE), phone.files(team))
+
+        phone.restart()
+        phone.app.load()
+        assertTrue(view.isRestoring)
+        assertNull(view.ending)
+        world.instead = { null }
+        phone.app.refresh()
+        assertFalse(view.isRestoring)
+        assertEquals(TeamStanding.NOT_APPROVED, view.standing)
+    }
+
+    @Test
+    fun `a missing team waits a week from its last restore reply across logins and restarts`() = runTest {
+        val project = settle()
+        phone.app.refresh()
+        val waiting = view.copy(isRestoring = true)
+        val keys = phone.keys(team)!!.encoded()
+        val ledgers = listOf(TeamSession.TEAM_RECORDS, TeamSession.PROJECT_RECORDS + project.id)
+            .associateWith { phone.store.read(tang.account, team.id, it)!! }
+        val day = 24 * 3_600_000L
+        team.people.remove(tang.account)
+        pauseTeamReads()
+        val mark = world.asked.size
+        phone.app.refresh()
+        assertEquals(waiting, view)
+        // The team's own answer suffices without probing the whole server.
+        assertEquals(1, world.asked.drop(mark).count { it == "/teams" })
+        world.now += 2 * day
+        phone.app.refresh()
+        val last = world.now
+        phone.signIn.isSignedIn = false
+        phone.app.refresh()
+        assertEquals(TeamReach.SIGN_IN, state.reach)
+        assertEquals(waiting, view)
+
+        world.instead = { null }
+        val other = WorldPhone(world, lin, folder)
+        other.app.refresh()
+        assertFalse(other.view(team).isRestoring)
+        phone.signIn.isSignedIn = true
+        phone.restart()
+        phone.app.load()
+        assertEquals(waiting, view)
+        assertTrue(keys.contentEquals(phone.keys(team)!!.encoded()))
+        for ((name, records) in ledgers) assertTrue(records.contentEquals(phone.store.read(tang.account, team.id, name)))
+        assertEquals("Round half up.", phone.text(team, view.resources.single { it.id == rules }))
+
+        world.now = last + 7 * day - 1
+        phone.app.refresh()
+        assertEquals(waiting, view)
+        assertTrue(keys.contentEquals(phone.keys(team)!!.encoded()))
+        world.now++
+        phone.app.refresh()
+        assertEquals(TeamEnding.REMOVED, view.ending)
+        assertNull(phone.keys(team))
+    }
+
+    @Test
+    fun `a signed removal counts even in the week after the team was restored`() = runTest {
+        settle()
+        phone.app.refresh()
+        team.people.remove(tang.account)
+        pauseTeamReads()
+        phone.app.refresh()
+        assertTrue(view.isRestoring)
+        world.instead = { null }
+        team.people[tang.account] = tang
+        team.remove(tang)
+        phone.app.refresh()
+        assertEquals(TeamEnding.REMOVED, view.ending)
+        assertNull(phone.keys(team))
     }
 
     @Test
