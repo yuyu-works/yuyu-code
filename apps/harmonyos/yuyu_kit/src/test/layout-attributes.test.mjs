@@ -100,6 +100,16 @@ test('the Overview and Inbox segments share the width and can grow for large tex
   assert.equal(settings.get('accessibilitySelected'), 'this.inbox === inbox');
 });
 
+test('the inbox source action can wrap beside the pager at large text sizes', () => {
+  const page = readFileSync(new URL('yuyu/parity/YuyuInboxDetailPage.ets', ets), 'utf8');
+  const label = [...components(page, 'Text')].find(({ args }) => args.includes('this.openSourceLabel('));
+  const settings = new Map(label.set);
+  assert.equal(settings.has('maxLines'), false);
+  assert.equal(settings.has('textOverflow'), false);
+  const header = [...components(page, 'Flex')].find(({ inside }) => inside.includes('this.SourceActions()'));
+  assert.match(header.args, /wrap:\s*FlexWrap.Wrap/);
+});
+
 test('sheets beside an active composer stop voice capture before opening', () => {
   const hosts = new Set([
     'components/WorktreeSetupCard.ets', 'components/HomeBotsStrip.ets',

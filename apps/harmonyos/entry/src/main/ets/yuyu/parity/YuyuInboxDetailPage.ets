@@ -1524,7 +1524,7 @@ export struct YuyuInboxDetailPage {
   }
 
   @Builder
-  private DetailTopBar() {
+  private PagerActions() {
     Row({ space: 4 }) {
       if (!this.embedded) {
         Stack({ alignContent: Alignment.Center }) {
@@ -1575,13 +1575,16 @@ export struct YuyuInboxDetailPage {
         }
         .alignItems(VerticalAlign.Center);
       }
+    }
+  }
 
-      Blank();
-
+  @Builder
+  private SourceActions() {
+    Row({ space: 4 }) {
       if (this.view.item !== undefined) {
         Row({ space: 4 }) {
           Text(this.openSourceLabel(this.view.item))
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+            .flexShrink(1)
             .fontSize(scaledFont(12.5, this.textStep()))
             .fontWeight(FontWeight.Medium)
             .fontColor(this.palette.control);
@@ -1602,6 +1605,14 @@ export struct YuyuInboxDetailPage {
         .bindMenu(this.SenderMenu(), popMenuOptions(this.palette));
       }
     }
+  }
+
+  @Builder
+  private DetailTopBar() {
+    Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween, alignItems: ItemAlign.Center }) {
+      this.PagerActions();
+      this.SourceActions();
+    }
     .width('100%')
     .padding({
       left: 16,
@@ -1610,8 +1621,7 @@ export struct YuyuInboxDetailPage {
       bottom: 10,
     })
     .backgroundColor(this.palette.app)
-    .border({ width: { bottom: 0.5 }, color: this.palette.lineSubtle })
-    .alignItems(VerticalAlign.Center);
+    .border({ width: { bottom: 0.5 }, color: this.palette.lineSubtle });
   }
 
   @Builder
