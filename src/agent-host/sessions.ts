@@ -20396,8 +20396,12 @@ export class SessionManager {
         (candidate) => candidate.category === 'mode' && candidate.type === 'select',
       )
       for (const option of modeOptions) {
-        const mode = option.value
-        if (typeof mode !== 'string' || unrankedModeAllowed(mode, ceiling, agentId)) continue
+        if (
+          typeof option.value !== 'string' ||
+          unrankedModeAllowed(option.value, ceiling, agentId)
+        ) {
+          continue
+        }
         const safe = safeUnrankedModeFrom(option.choices?.map((choice) => choice.value) ?? [])
         if (safe !== null) {
           try {
@@ -43587,7 +43591,10 @@ export class SessionManager {
       ...(this.live.get(sessionId)?.thread.session.config ?? []),
       ...(this.deps.options?.get(agentId)?.config ?? []),
     ].flatMap((option) => (option.category === 'mode' ? (option.choices ?? []) : []))
-    return choices.length > 0 && !choices.some((c) => isUnrankedFullAccessMode(c.value, agentId))
+    return (
+      choices.length > 0 &&
+      !choices.some((choice) => isUnrankedFullAccessMode(choice.value, agentId))
+    )
   }
 
   /**

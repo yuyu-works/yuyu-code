@@ -663,7 +663,9 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     await fx.sessions.sendWithOptionalUnarchive(created.id, true, () =>
       fx.sessions.queue(created.id, [{ type: 'text', text: 'Continue work' }], 'win-1'),
     )
-    await fx.waitForPrompts(1)
+    await vi.waitFor(() => {
+      expect(fx.promptCalls.some((call) => call.text === 'Continue work')).toBe(true)
+    })
     expect(fx.sessions.summary(created.id).archivedAt).toBeNull()
     expect(fx.sessions.summary(created.id).autoArchived).toBeNull()
     expect(fx.inboxStore.get(item.id)?.sessionArchived).toBeUndefined()

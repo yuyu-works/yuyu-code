@@ -342,10 +342,12 @@ describe('ZCode native model fallback & picker selection (#13488)', () => {
       expect(pick({ bindings, defaultSelection: preferred }, unavailable)).toBeNull()
     }
     const unchecked = { ...model, id: 'GLM-5.4', enabled: false }
-    expect(pick({ bindings, defaultSelection: preferred }, { models: [unchecked, model] })).toEqual({
-      providerId: first.providerId,
-      model: model.id,
-    })
+    expect(pick({ bindings, defaultSelection: preferred }, { models: [unchecked, model] })).toEqual(
+      {
+        providerId: first.providerId,
+        model: model.id,
+      },
+    )
   })
 
   it('inherits a configured Kettu Model Provider for imported ZCode sessions and exposes initialModel for native ones', () => {

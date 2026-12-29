@@ -1,12 +1,7 @@
 // Cohesive handoff report delivery and parent-request attempt matching helpers shared between
 // local `BotManager.reportHandoff` and cross-host `RemoteBotHandoffs.deliverSettledOutbound`.
 
-import {
-  BOT_TERMINAL_STATUSES,
-  type Bot,
-  type BotDeliverable,
-  type BotRequest,
-} from '@shared/bots'
+import { BOT_TERMINAL_STATUSES, type Bot, type BotDeliverable, type BotRequest } from '@shared/bots'
 import type { HandoffReply } from '@shared/bot-handoff-reply'
 import type { FromSession } from '@shared/thread'
 import { cutText } from '@shared/whole-text'
