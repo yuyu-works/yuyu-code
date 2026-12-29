@@ -1,0 +1,91 @@
+package com.anzhiyu.yuyucode.android.system
+
+import android.Manifest
+import android.app.Application
+import android.app.NotificationManager
+import android.app.PendingIntent
+import com.anzhiyu.yuyucode.kit.push.HostAttention
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class, manifest = Config.NONE)
+class NotificationActionIdentityTest {
+    private val app = RuntimeEnvironment.getApplication()
+    private val manager = app.getSystemService(NotificationManager::class.java)
+    private val notices = YuyuNotificationManager(app)
+
+    @Before
+    fun setup() {
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        assertTrue(notices.hasPermission())
+    }
+
+    @After
+    fun clear() {
+        PendingWidgetApprovalCache.clear()
+    }
+
+    private fun actions() = manager.activeNotifications.single().notification.actions.map { requireNotNull(it.actionIntent) }
+
+    @Test
+    fun anApprovalWaitingForUnlockStillNamesTheOriginalRequestAndOption() {
+        fun post(request: String, option: String): List<PendingIntent> {
+            notices.showApprovalNotification(
+                "host", "Studio", "chat", "Chat", "pwd", HostAttention.AllowOnce(request, option),
+                requestLoaded = true,
+            )
+            return actions()
+        }
+        val (deny, allow) = post("first", "read")
+        val (_, changed) = post("first", "write")
+        val (nextDeny, nextAllow) = post("second", "read")
+        assertNotEquals(deny, nextDeny)
+        assertNotEquals(allow, changed)
+        assertNotEquals(allow, nextAllow)
+        assertEquals("first", shadowOf(deny).savedIntent.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID))
+        assertEquals("read", shadowOf(allow).savedIntent.getStringExtra(YuyuNotificationManager.EXTRA_OPTION_ID))
+    }
+
+    @Test
+    fun replacingAQuestionKeepsAnOutstandingChoiceAndTextReplyOnThatQuestion() {
+        fun post(request: String, index: Int): List<PendingIntent> {
+            val spec = QuestionNotificationSpec(request, listOf(QuestionNotificationOption(index, "Yes")))
+            notices.showQuestionNotification("host", "Studio", "chat", "Chat", "Continue?", spec)
+            return actions()
+        }
+        val (choice, reply) = post("first", 0)
+        val (changed, sameReply) = post("first", 1)
+        val (nextChoice, nextReply) = post("second", 0)
+        assertNotEquals(choice, changed)
+        assertNotEquals(choice, nextChoice)
+        assertEquals(reply, sameReply)
+        assertNotEquals(reply, nextReply)
+        assertEquals(0, shadowOf(choice).savedIntent.getIntExtra(YuyuNotificationManager.EXTRA_CHOICE_INDEX, -1))
+        assertEquals("first", shadowOf(reply).savedIntent.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID))
+    }
+
+    @Test
+    fun liveButtonsWithOneRequestCodeKeepTheirComputerSessionAndTarget() {
+        fun tap(host: String, session: String, request: String, option: String) =
+            YuyuNotificationManager.quickActionPendingIntent(
+                app, YuyuNotificationManager.ACTION_ALLOW_ONCE, host, session, request, option,
+                notifId = 90001, requestCode = 90013,
+            )
+        val first = tap("host", "chat", "a/b", "c")
+        assertNotEquals(first, tap("host", "chat", "a", "b/c"))
+        assertNotEquals(first, tap("other", "chat", "a/b", "c"))
+        assertNotEquals(first, tap("host", "other", "a/b", "c"))
+        assertNotEquals(first, tap("host", "chat", "a/b", "d"))
+        assertEquals(first, tap("host", "chat", "a/b", "c"))
+    }
+}
