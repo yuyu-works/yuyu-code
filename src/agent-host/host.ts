@@ -177,7 +177,7 @@ import {
   type MarketCallAnswer,
   type MarketResults,
 } from '@shared/market-publish'
-import type { AgentId, FormValues, FromDevice, QuestionAnswer, UserContent } from '@shared/thread'
+import type { AgentId, UserContent } from '@shared/thread'
 import { TranslationRuns } from '@shared/thought-auto-translate'
 import { AgentFiles } from './agent-files'
 import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-options'
@@ -248,6 +248,7 @@ import {
   runSessionSwitchAgentRpc,
   type SessionSendRpcDeps,
 } from './host/session-send-rpcs'
+import { respondPermission } from './host/permission-response'
 import {
   classifyProtectedPath,
   type FileAccessCopiedFile,
@@ -9988,29 +9989,9 @@ export class AgentHost {
     this.options.send({ type: 'host:report', requestId: message.requestId, result })
   }
 
-  /** 统一受理权限响应：`bot_work` 与 Bot 的定时任务运行先经 BotManager 走幂等锁、并发槽位与主对话双向消卡链路，其余交由会话层处理。 */
-  private async respondPermission(
-    sessionId: string,
-    requestId: string,
-    answer:
-      { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues },
-    from?: FromDevice,
-  ): Promise<void> {
-    if (this.sessions.asksInBotChat(sessionId)) {
-      const handled = await this.bots.answerWorkPermissionFromUser(
-        sessionId,
-        requestId,
-        answer,
-        from,
-      )
-      if (handled) return
-    }
-    await this.sessions.respond(sessionId, requestId, answer, from)
-  }
-
   /** Allow once from a request's notification; a request already answered elsewhere is left. */
   answerPermission(sessionId: string, requestId: string, optionId: string): void {
-    void this.respondPermission(sessionId, requestId, { optionId }).catch((error: unknown) => {
+    void respondPermission(this, { sessionId, requestId, optionId }).catch((error: unknown) => {
       this.diagnostics.log(
         'info',
         `A notification's answer was not taken: ${(error as Error).message}`,
@@ -13838,19 +13819,8 @@ export class AgentHost {
         await sessions.removeAll()
         this.options.send({ type: 'host:media-revoke', sessionId: null })
       },
-      'permissions.respond': async (
-        { sessionId, requestId, version, optionId, note, answers, values },
-        { device },
-      ) => {
-        if (version !== undefined)
-          this.sessions.checkPermissionVersion(sessionId, requestId, version)
-        const answer = answers
-          ? { answers }
-          : values
-            ? { values }
-            : { optionId: optionId!, ...(note === undefined ? {} : { note }) }
-        return this.respondPermission(sessionId, requestId, answer, fromDevice(device))
-      },
+      'permissions.respond': (params, { device }) =>
+        respondPermission(this, params, fromDevice(device)),
       ...gitHandlers({
         platform: this.options.platform,
         env: this.env,

@@ -69,7 +69,8 @@ function useDecisionAnswer(sessionId: string, entry?: DecisionEntry) {
     revision.current = { version, until }
   }, [version])
   const answer = useAnswering(sessionId, undefined, identity)
-  return { ...answer, revision, identity }
+  const canPick = useCallback(() => performance.now() >= revision.current.until, [])
+  return { ...answer, revision, canPick, identity }
 }
 
 function primaryPickLabel(
@@ -676,8 +677,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
     const raw = s.replicas[sessionId]?.state?.byId[entryId]
     return raw?.kind === 'decision' ? raw : undefined
   })
-  const { answering, error, away, send, revision } = useDecisionAnswer(sessionId, entry)
-  const canPick = useCallback(() => performance.now() >= revision.current.until, [revision])
+  const { answering, error, away, send, canPick } = useDecisionAnswer(sessionId, entry)
 
   const storedSelection = useStoredDecisionSelection(sessionId, entryId)
   const [expandedSettled, setExpandedSettled] = useState(false)
