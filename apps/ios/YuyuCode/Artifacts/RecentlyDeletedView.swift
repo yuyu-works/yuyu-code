@@ -9,7 +9,7 @@ struct RecentlyDeletedView: View {
   let scope: ArtifactsView.Scope?
 
   @Environment(AppModel.self) private var app
-  @State private var model = ArtifactsModel()
+  @State private var model = ArtifactsModel(deletedOnly: true)
   @State private var permanentDeleteTarget: (host: HostModel, artifact: ArtifactSummary)?
 
   private var hosts: [HostModel] {
@@ -34,7 +34,9 @@ struct RecentlyDeletedView: View {
     let count = hosts.reduce(0) { $0 + list($1).count }
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 0) {
-        if count == 0 {
+        if count == 0, hosts.contains(where: { !model.loaded.contains($0.id) }) {
+          ProgressView().frame(maxWidth: .infinity).padding(.top, 60)
+        } else if count == 0, !hosts.contains(where: { model.failures[$0.id] != nil }) {
           ContentUnavailableView {
             Text("Nothing in Recently deleted")
           }
@@ -47,6 +49,16 @@ struct RecentlyDeletedView: View {
               SectionTitle(text: Text(verbatim: host.displayName), count: items.count) { EmptyView() }
             }
             ForEach(items) { row(host, $0) }
+          }
+          if let failure = model.failures[host.id] {
+            HStack {
+              Text("Couldn't read the artifacts on \(host.displayName): \(failure)")
+                .font(.footnote)
+                .foregroundStyle(Palette.danger)
+              Spacer()
+              Button("Retry") { Task { await model.load(host) } }.buttonStyle(.secondary(.small))
+            }
+            .padding(.horizontal, 20)
           }
         }
         Text("Deleted artifacts stay here for 30 days, then they and every version of them are removed for good.")

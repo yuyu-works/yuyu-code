@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -8,6 +9,34 @@ private func json(_ text: String) throws -> JSONValue {
 }
 
 @Suite struct ArtifactSummaries {
+  @Test func expiredDeletedListSurvivesTimeoutsUntilAnEmptyReply() async throws {
+    let clock = Mutex(Date())
+    let cache = ArtifactCache(now: { clock.withLock { $0 } })
+    let item = try json(
+      #"{"id":"gone","title":"Report","project":"/p","version":1,"deletedAt":5}"#
+    ).decode(as: ArtifactSummary.self)
+    _ = try await cache.list(deleted: true) { [item] }
+    _ = try await cache.list(deleted: false) { [] }
+    clock.withLock { $0.addTimeInterval(61) }
+    #expect(cache.deletedListSnapshot == [item])
+    #expect(ArtifactCache().deletedListSnapshot == nil)
+
+    for deleted in [false, true] {
+      await #expect(throws: HostRequestError.self) {
+        _ = try await cache.list(deleted: deleted) { throw HostRequestError(code: "timeout", message: "") }
+      }
+      #expect(cache.deletedListSnapshot == [item])
+    }
+    _ = try await cache.list(deleted: true) { [] }
+    #expect(cache.deletedListSnapshot == [])
+    cache.invalidateLists()
+    _ = try await cache.list(deleted: true) {
+      cache.invalidateLists()
+      return [item]
+    }
+    #expect(cache.deletedListSnapshot == nil)
+  }
+
   @Test func readsAnOlderHostWithoutKindFields() throws {
     let summary = try json(
       """
