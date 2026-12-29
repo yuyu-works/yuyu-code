@@ -287,19 +287,19 @@ private fun WorkflowAnswer(
         onValueChange = { value -> app.agentInbox.editDraft(host.id, draftId, true) { it.copy(text = value) } },
         modifier = Modifier.fillMaxWidth(),
         isError = reasonRequired && draft.text.isBlank(),
-        label = { Text(if (reasonRequired) YuyuStrings.t("What should change?") else YuyuStrings.t("Your note")) },
+        label = { Text(if (need is TaskNeed.Review) YuyuStrings.t("What should change?") else YuyuStrings.t("Your note")) },
     )
     fun submit(approve: Boolean? = null, outcome: String? = null) {
         scheduleOverviewAnswer(
             app, host, view, need, entryId ?: draftId,
-            approve = approve, outcome = outcome, note = draft.text.trim().takeIf { it.isNotEmpty() },
-            onSuccess = { app.agentInbox.consumeBlockingNote(host.id, draftId, draft) },
+            approve = approve, outcome = outcome, note = draft.text.trim().takeIf { approve != true && it.isNotEmpty() },
+            onSuccess = { if (approve != true) app.agentInbox.consumeBlockingNote(host.id, draftId, draft) },
         )
     }
     if (need is TaskNeed.Review) {
         Row(Modifier.dropsPausedTaps(pause).horizontalScroll(rememberScrollState())) {
             TextButton(enabled = ready, onClick = {
-                if (draft.text.isBlank()) reasonRequired = true else submit(approve = false)
+                if (view.canSendBack(need, draft.text)) submit(approve = false) else reasonRequired = true
             }) { Text(YuyuStrings.t("Send back"), color = if (ready) colors.ink else colors.ink3) }
             TextButton(enabled = ready, onClick = { submit(approve = true) }) {
                 Text(YuyuStrings.t("Approve"), color = if (ready) colors.primaryInk else colors.ink3)

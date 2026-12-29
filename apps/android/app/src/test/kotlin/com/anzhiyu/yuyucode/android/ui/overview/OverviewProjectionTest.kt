@@ -11,6 +11,7 @@ import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
+import com.anzhiyu.yuyucode.kit.model.HandedDocument
 import com.anzhiyu.yuyucode.kit.model.BotRequest
 import com.anzhiyu.yuyucode.kit.model.BotRequestStatus
 import com.anzhiyu.yuyucode.kit.model.BotView
@@ -278,6 +279,22 @@ class OverviewProjectionTest {
         assertFalse(row.canStop)
         assertTrue(row.canArchive)
         assertTrue(project(state(stopped.copy(archivedAt = 3_000.0))).items.isEmpty())
+    }
+
+    @Test
+    fun sendBackAcceptsDocumentCommentsWithoutRequiringADuplicateNote() {
+        val need = TaskNeed.Review("build", "r")
+        val round = RoundView("r", "build", 1, document = HandedDocument("doc", 2, "Plan"))
+        val view = TaskView(
+            task.copy(needKinds = listOf("review")), "Please review", Pace.BALANCED,
+            workflow = Workflow(name = "Flow", steps = listOf(WorkflowStep("build", "Build"))),
+            workflowHash = "v1", rounds = listOf(round), needs = listOf(need),
+        )
+        assertTrue(view.canSendBack(need, null))
+        assertFalse(view.canSendBack(TaskNeed.Review("build", "other"), null))
+        val plain = view.copy(rounds = listOf(round.copy(document = null)))
+        assertFalse(plain.canSendBack(need, "  "))
+        assertTrue(plain.canSendBack(need, "Change the date"))
     }
 
     @Test

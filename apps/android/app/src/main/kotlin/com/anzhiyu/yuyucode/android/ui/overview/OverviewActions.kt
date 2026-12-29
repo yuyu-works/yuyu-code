@@ -46,6 +46,10 @@ internal fun isCurrentWorkflowAnswer(seen: TaskView, live: TaskView, need: TaskN
         seen.summary.steps.firstOrNull { it.id == step } == live.summary.steps.firstOrNull { it.id == step }
 }
 
+/** The host checks open document comments when the reviewer sends back without a note. */
+internal fun TaskView.canSendBack(need: TaskNeed.Review, note: String?): Boolean =
+    !note.isNullOrBlank() || rounds.singleOrNull { it.id == need.roundId && it.stepId == need.stepId }?.document != null
+
 internal enum class OverviewAnswerPhase { WAITING, SENDING }
 
 private val answerPhases = mutableStateMapOf<String, OverviewAnswerPhase>()
@@ -70,7 +74,7 @@ internal fun scheduleOverviewAnswer(
 ) {
     val roundId = when (need) {
         is TaskNeed.Review -> {
-            if (approve == null || (!approve && note.isNullOrBlank())) return
+            if (approve == null || (!approve && !view.canSendBack(need, note))) return
             need.roundId
         }
         is TaskNeed.Person -> {
