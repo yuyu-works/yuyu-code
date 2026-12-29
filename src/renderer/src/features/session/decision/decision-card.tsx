@@ -228,12 +228,9 @@ export function DecisionFullCard({
   const submitAnswer = useCallback(
     async (kind: 'pick' | 'revise' | 'none') => {
       if (pageIsKept(sessionId) || !interactive || away || answering !== null) return
-<<<<<<< refs/sync-200/main/d2/wip
-=======
       if (pendingAnswer(entryKey(sessionId, entry.id))) return
       // The enlarged reader owns the pause from the moment it opens.
       if (canRespond ? !canRespond() : performance.now() < revision.current.until) return
->>>>>>> refs/sync-200/main/overview-看过
       const trimmed = note.trim()
       if (kind === 'pick' && !selectedOption) return
       if (kind === 'revise' && trimmed === '') {
