@@ -1538,7 +1538,7 @@ final class RemoteDesktopStream {
     }
   }
 
-  /// Expires stale `session.stats` RTT on legacy RPC streams once neither stats nor frames arrive.
+  /// Expires stale `session.stats` RTT on legacy RPC streams once no stats arrive.
   private func startLegacyStatsWatchdog(generation gen: Int) {
     pingTask?.cancel()
     pingTask = Task { [weak self] in
@@ -1700,7 +1700,6 @@ final class RemoteDesktopStream {
 
     case .frame(let frame):
       guard frame.viewerId == viewerId else { return }
-      latency.noteActivity(atMs: Self.monotonicMillis())
       recordPacketMetrics(
         kind: frame.kind,
         wireBytes: RemoteDesktopBinaryConstants.videoHeaderBytes + frame.data.count,

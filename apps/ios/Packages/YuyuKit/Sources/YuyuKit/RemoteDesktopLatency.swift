@@ -8,7 +8,7 @@ public struct RemoteDesktopLatency: Sendable {
   static let silentMs: Int64 = 4000
   /// It does well again only after nothing was slow for this long.
   static let calmMs: Int64 = 5000
-  /// A fallback stats reading without binary heartbeats expires once nothing arrives for this long.
+  /// A fallback stats reading without binary heartbeats expires once no stats arrive for this long.
   static let statsStaleMs: Int64 = 5000
 
   /// The delay smoothed over the heartbeats that came back; nil until the first one has.
@@ -24,7 +24,7 @@ public struct RemoteDesktopLatency: Sendable {
   private var slowInARow = 0
   /// Since when nothing is slow.
   private var calmSince: Int64?
-  /// Last monotonic timestamp when fallback stats or a video frame arrived.
+  /// Last monotonic timestamp when fallback stats arrived.
   private var statsUpdatedAtMs: Int64?
 
   public init() {}
@@ -57,13 +57,6 @@ public struct RemoteDesktopLatency: Sendable {
     }
     statsRttMs = rttMs
     statsUpdatedAtMs = now
-  }
-
-  /// Refreshes the freshness deadline of a fallback `session.stats` RTT when a video frame arrives.
-  public mutating func noteActivity(atMs now: Int64) {
-    if statsRttMs != nil {
-      statsUpdatedAtMs = now
-    }
   }
 
   /// Judges anew as time goes by, which it does without an answer too.

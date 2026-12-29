@@ -93,27 +93,25 @@ private struct Beats {
     #expect(beats.latency.shownMs == nil)
   }
 
-  @Test func expiresFallbackStatsRttAfterSilenceAndRefreshesOnActivity() {
+  @Test func keepsFallbackStatsRttWhilePeriodicStatsArriveAndClearsAfterFiveSeconds() {
     var latency = RemoteDesktopLatency()
-    latency.noteStats(rttMs: 28, atMs: 1_000)
-    #expect(latency.statsRttMs == 28)
-    #expect(latency.shownMs == nil)
-    #expect(!latency.isPoor)
+    for second in 1...6 {
+      let now = Int64(second) * 1_000
+      latency.noteStats(rttMs: Double(25 + second), atMs: now)
+      latency.look(atMs: now)
+      #expect(latency.statsRttMs == Double(25 + second))
+      #expect(latency.shownMs == nil)
+      #expect(!latency.isPoor)
+    }
 
-    latency.look(atMs: 5_999)
-    #expect(latency.statsRttMs == 28)
-
-    // Receiving a video frame extends the freshness window.
-    latency.noteActivity(atMs: 5_500)
-    latency.look(atMs: 10_499)
-    #expect(latency.statsRttMs == 28)
-
-    // Once silent for 5 seconds without stats or frames, the stale RTT clears.
-    latency.look(atMs: 10_500)
+    // Without new stats, the last reading stays visible until 5 seconds elapse.
+    latency.look(atMs: 10_999)
+    #expect(latency.statsRttMs == 31)
+    latency.look(atMs: 11_000)
     #expect(latency.statsRttMs == nil)
     #expect(!latency.isPoor)
 
-    // A fresh stats update restores the display, and non-positive RTT clears it.
+    // Receiving stats again restores the reading, and non-positive RTT clears it.
     latency.noteStats(rttMs: 35, atMs: 12_000)
     #expect(latency.statsRttMs == 35)
     latency.noteStats(rttMs: 0, atMs: 13_000)
