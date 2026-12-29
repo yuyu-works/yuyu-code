@@ -1071,7 +1071,7 @@ describe('built-in tool and server display branding (#2227)', () => {
         const lineText = render(
           createElement(YuyuEventLine, {
             from,
-            event: event as Exclude<FromYuyuEvent, { kind: 'resumed' | 'handoff_resume' }>,
+            event: event as Extract<FromYuyuEvent, { kind: 'work_asks' }>,
           }),
         ).replace(/<[^>]+>/g, '')
         const sessionView = {
@@ -1592,7 +1592,7 @@ describe('built-in tool and server display branding (#2227)', () => {
         }),
       ).replace(/<[^>]+>/g, '')
       expect(kettuSyncCard).toContain(
-        language === 'zh-CN' ? '想运行命令' : 'wants to run a command',
+        language === 'zh-CN' ? '想要运行命令' : 'wants to run a command',
       )
       expect(kettuSyncCard).toContain('kettu_sync')
       expect(kettuSyncCard).not.toContain(appName)
