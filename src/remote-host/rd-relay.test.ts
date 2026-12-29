@@ -1,6 +1,7 @@
 import { X509Certificate } from 'node:crypto'
 import { getEventListeners } from 'node:events'
 import https from 'node:https'
+import type { NetworkInterfaceInfo } from 'node:os'
 import type { Socket } from 'node:net'
 import { describe, expect, it, vi, onTestFinished } from 'vitest'
 import { WebSocketServer, type WebSocket } from 'ws'
@@ -193,6 +194,7 @@ async function setup(
   const log: string[] = []
   const viewerLog: string[] = []
   let picture: PortChannel | undefined
+  let viewers = 0
   let goodbye: (() => void) | undefined
   const env = await setupRdRelayServer({
     remoteDesktopMedia: true,
@@ -220,6 +222,7 @@ async function setup(
         signal,
       ),
     openRemoteDesktopLanePort: async ({ channel, meta }) => {
+      if (channel === 'rd/control') viewers++
       const [remote, main] = memoryPorts()
       main.send({ type: 'lane.ack', ok: true })
       if (channel === 'rd/video') {
@@ -366,6 +369,7 @@ async function setup(
     log,
     viewerLog,
     online: () => client.hostRouteInfo(hostId).online,
+    viewers: () => viewers,
     live: () => sockets.clients.size,
     videoBytes: () => bytes,
   }
@@ -587,6 +591,63 @@ describe('bringing a desktop back', () => {
     expect(read).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
     expect(read).toHaveBeenCalledOnce()
+  })
+
+  async function changeNetwork(picture: 'quiet' | 'lost') {
+    const t = await returning()
+    const { events, ui } = await t.watch({ lastRoute: 'rd-relay' })
+    const session = t.session()
+    const path = t.node.mock.settledResults[0]!
+    if (path.type !== 'fulfilled') throw new Error('No picture lane')
+    const { lane } = path.value
+    vi.useFakeTimers()
+    // Deliver the pongs on the same clock as the probes, independently of socket scheduling.
+    const ping = vi.spyOn(session.channel, 'send').mockImplementationOnce(async () => {
+      setTimeout(() => session['receive']({ type: 'pong' }), 400)
+    })
+    const probe = vi.spyOn(lane['channel'], 'send').mockImplementationOnce(async () => {
+      if (picture === 'quiet') setTimeout(() => lane['receiveJson']({ type: 'pong' }), 400)
+    })
+    t.client.options.networkInterfaces = () => ({
+      en0: [{ address: '198.51.100.5', internal: false } as NetworkInterfaceInfo],
+    })
+    t.client.resume()
+    expect(ping).toHaveBeenCalledWith(expect.objectContaining({ type: 'ping' }))
+    expect(probe).toHaveBeenCalledWith({ type: 'ping' })
+    await vi.advanceTimersByTimeAsync(350)
+    expect(session.pingPending).toBe(true)
+    expect(lane.closed).toBe(false)
+    expect(t.viewers()).toBe(1)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(session.pingPending).toBe(false)
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(t.session()).toBe(session)
+    expect(session.open).toBe(true)
+    expect(t.viewers()).toBe(1)
+    vi.useRealTimers()
+    return { t, events, ui, session, lane }
+  }
+
+  it('keeps both connections and one viewer on a static desktop with a 400 ms round trip', async () => {
+    const { t, events, ui, lane } = await changeNetwork('quiet')
+    expect(lane.closed).toBe(false)
+    expect(lane.draining).toBe(false)
+    expect(events.some((m) => m.type === 'closed' || m.type === 'error')).toBe(false)
+    t.showFrame(2)
+    await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ packet: { seq: 2 } }))
+    ui.close()
+  })
+
+  it('replaces only a silent picture lane when the session answers its ping', async () => {
+    const { t, events, lane, session } = await changeNetwork('lost')
+    expect(events.at(-1)).toMatchObject({ type: 'closed', transportDropped: true })
+    expect(lane.draining).toBe(true)
+    const next = t.view({ lastRoute: 'rd-relay' })
+    await vi.waitFor(() => expect(next.events.some((m) => m.type === 'video')).toBe(true))
+    expect(t.viewers()).toBe(2)
+    expect(t.session()).toBe(session)
+    expect(session.open).toBe(true)
+    next.ui.close()
   })
 
   it.each(['dead', 'answering', 'still sending frames'])(

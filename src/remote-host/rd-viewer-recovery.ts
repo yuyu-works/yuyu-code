@@ -2,6 +2,7 @@ import { PortRequestError } from '@shared/port-rpc'
 import { portError } from '@shared/hosts-text'
 import type { RdRelayGrant } from '@shared/remote/rd-relay'
 import type { RemoteDesktopViewerError } from '@shared/remote-desktop'
+import type { RdRelay, RdRelayPending } from './rd-relay'
 import type { ViewerSession } from './rd-viewer-session'
 
 /** One host link. Its pictures can survive several connections of the session. */
@@ -44,6 +45,16 @@ export class ViewerRecovery {
     const between = this.lastEndedAt >= this.lostAt && now - this.lastEndedAt <= 10_000
     return this.viewers.size || between ? Math.min(delay, 5_000) : delay
   }
+}
+
+/** A failed pick clears the last node, which can still get a new grant during this race. */
+export async function pickViewerGrant(
+  relay: RdRelay,
+  comesBack: boolean,
+): Promise<RdRelayGrant | RdRelayPending> {
+  const last = relay.lastNode
+  const grant = await relay.pick(comesBack).catch(() => null)
+  return grant ?? relay.pending(null, last)
 }
 
 export function relayErrors(grant: RdRelayGrant, nodeName: string, direct: boolean) {

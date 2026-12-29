@@ -22,7 +22,7 @@ import {
 import { REMOTE_DESKTOP_ID, type RemoteDesktopViewerError } from '@shared/remote-desktop'
 import { READS_REPLACES_FEATURE } from '@shared/remote-desktop-comeback'
 import { RdRelayControl } from './rd-relay-control'
-import { ViewerRecovery, relayErrors } from './rd-viewer-recovery'
+import { ViewerRecovery, pickViewerGrant, relayErrors } from './rd-viewer-recovery'
 import { isHostGone, RdRelayFailure, RdRelayPending, type RdRelay } from './rd-relay'
 import type { PortChannel } from '@shared/port-channel'
 import { PortRequestError } from '@shared/port-rpc'
@@ -7546,13 +7546,9 @@ export class HostClient {
       (groups && !groups.includes('community'))
     )
       throw new RdRelayFailure('unavailable')
-    const last = relay.lastNode
     const [session, grant] = await Promise.all([
       link.connected(signal),
-      relay
-        .pick(comesBack)
-        .catch(() => null)
-        .then((picked) => picked ?? relay.pending(null, last)),
+      pickViewerGrant(relay, comesBack),
     ])
     if (signal.aborted) throw new RdRelayFailure('unavailable')
     if (!session?.welcome) throw new RdRelayPending()
