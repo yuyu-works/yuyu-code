@@ -435,3 +435,76 @@ test('shared samples: bodies follow Rule 2 in yuyuPermissionBody and raw command
     assert.doesNotMatch(bareNotice.body, /Yuyu Code|鱼鱼 Code/);
   }
 });
+
+test('yuyuActivityTitle follows Rule 1 across read, search, fetch, switch_mode, unset, and think kinds (en & zh-CN)', () => {
+  for (const { lang, zh, appName } of LANGS) {
+    const readArtifactLabel = zh ? '读取产物' : 'Read artifact';
+    const expectedAdded = zh ? `${appName}：a_tool_added_later` : `${appName}: a_tool_added_later`;
+
+    assert.equal(
+      kit.yuyuActivityTitle({ title: 'mcp__kettu__read_artifact', toolKind: 'read', detail: '' }, zh),
+      readArtifactLabel,
+      `read + mcp__kettu__read_artifact (${lang})`,
+    );
+    assert.equal(
+      kit.yuyuActivityTitle({ title: 'kettu: read_artifact', toolKind: 'read', detail: '' }, zh),
+      readArtifactLabel,
+      `read + kettu: read_artifact (${lang})`,
+    );
+    assert.equal(
+      kit.yuyuActivityTitle({ title: 'kettu: a_tool_added_later', toolKind: 'search', detail: '' }, zh),
+      expectedAdded,
+      `search + kettu: a_tool_added_later (${lang})`,
+    );
+    for (const kind of ['edit', 'delete', 'move']) {
+      assert.equal(
+        kit.yuyuActivityTitle({ title: 'mcp__kettu__a_tool_added_later', toolKind: kind, detail: '' }, zh),
+        expectedAdded,
+        `${kind} + mcp__kettu__a_tool_added_later (${lang})`,
+      );
+    }
+
+    assert.equal(
+      kit.yuyuActivityTitle({ title: 'kettu.log', toolKind: 'read', detail: '' }, zh),
+      'kettu.log',
+      `read + kettu.log (${lang})`,
+    );
+    assert.equal(
+      kit.yuyuActivityTitle({ title: 'kettu.dev', toolKind: 'fetch', detail: '' }, zh),
+      'kettu.dev',
+      `fetch + kettu.dev (${lang})`,
+    );
+    assert.equal(
+      kit.yuyuActivityTitle({ title: 'kettu_a_tool_added_later', toolKind: 'switch_mode', detail: '' }, zh),
+      expectedAdded,
+      `switch_mode + kettu_a_tool_added_later (${lang})`,
+    );
+    for (const unsetKind of ['', undefined]) {
+      assert.equal(
+        kit.yuyuActivityTitle({ title: 'kettu_a_tool_added_later', toolKind: unsetKind, detail: '' }, zh),
+        expectedAdded,
+        `unset(${String(unsetKind)}) + kettu_a_tool_added_later (${lang})`,
+      );
+    }
+    assert.equal(
+      kit.yuyuActivityTitle({ title: 'mcp__github__kettu_search', toolKind: 'read', detail: '' }, zh),
+      'mcp__github__kettu_search',
+      `read + mcp__github__kettu_search (${lang})`,
+    );
+    assert.equal(
+      kit.yuyuActivityTitle({ title: 'mcp__kettu__terminal_run', toolKind: 'think', detail: '' }, zh),
+      'mcp__kettu__terminal_run',
+      `think + mcp__kettu__terminal_run (${lang})`,
+    );
+    assert.equal(
+      kit.yuyuActivityTitle({ title: 'mcp__kettu__read_artifact\nline2', toolKind: 'read', detail: '' }, zh),
+      'mcp__kettu__read_artifact\nline2',
+      `multiline title stays verbatim (${lang})`,
+    );
+    assert.equal(
+      kit.yuyuActivityTitle({ title: 'mcp__kettu__read_artifact', toolKind: 'read', detail: '  kettu.log  ' }, zh),
+      'kettu.log',
+      `detail wins over title (${lang})`,
+    );
+  }
+});

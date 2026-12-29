@@ -725,3 +725,38 @@ test('ThreadParityCards YuyuEventLine brands work_asks permission labels and pre
     }
   }
 });
+
+test('formatContextListItem renames standalone built-in server rows in MCP tools and keeps other servers and lists verbatim (en & zh-CN)', () => {
+  for (const [lang, appName] of [['en', 'Yuyu Code'], ['zh-CN', '鱼鱼 Code']]) {
+    for (const listName of ['MCP Tools', 'MCP tools']) {
+      for (const detail of [null, undefined]) {
+        for (const builtIn of ['kettu', 'kettu-kettu', 'kettu-kettu-2']) {
+          const row = sessionInfo.formatContextListItem(
+            { name: builtIn, detail, tokens: '8k tokens' },
+            listName,
+            lang,
+          );
+          assert.deepEqual(row, { name: appName, detail: undefined }, `${listName}/${builtIn}/${String(detail)} (${lang})`);
+        }
+        for (const external of ['github', 'kettu-fork']) {
+          const row = sessionInfo.formatContextListItem(
+            { name: external, detail, tokens: '4k tokens' },
+            listName,
+            lang,
+          );
+          assert.deepEqual(row, { name: external, detail: undefined }, `${listName}/${external}/${String(detail)} (${lang})`);
+          assert.doesNotMatch(row.name, /Yuyu Code|鱼鱼 Code/);
+        }
+      }
+    }
+
+    for (const detail of [null, undefined]) {
+      const mem = sessionInfo.formatContextListItem(
+        { name: 'kettu', detail, tokens: '1k tokens' },
+        'Memory Files',
+        lang,
+      );
+      assert.deepEqual(mem, { name: 'kettu', detail: undefined }, `Memory Files/kettu/${String(detail)} (${lang})`);
+    }
+  }
+});

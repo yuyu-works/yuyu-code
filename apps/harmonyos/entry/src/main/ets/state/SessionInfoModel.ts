@@ -340,7 +340,7 @@ export function formatContextListItem(
 ): ContextListItemDisplay {
   const chinese = language.toLowerCase().startsWith('zh');
   const lowerList = listName.toLowerCase();
-  const rawDetail = item.detail !== undefined ? item.detail.trim() : '';
+  const rawDetail = (item.detail ?? '').trim();
   if (lowerList === 'skills') {
     return { name: item.name, detail: undefined };
   }
@@ -357,6 +357,9 @@ export function formatContextListItem(
         return { name, detail: undefined };
       }
       return { name: item.name, detail: rawDetail };
+    }
+    if (isBuiltinYuyuContextServer(item.name.trim())) {
+      return { name: yuyuShownName(chinese), detail: undefined };
     }
     return { name: displayYuyuToolTitle(item.name, chinese), detail: undefined };
   }

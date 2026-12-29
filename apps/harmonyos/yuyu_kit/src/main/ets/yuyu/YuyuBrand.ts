@@ -187,26 +187,33 @@ export function yuyuActivityTitle(activity: SessionActivity | undefined, zh: boo
   const detail = activity.detail?.trim() ?? '';
   if (detail.length > 0) return detail;
   const title = activity.title;
-  if ((activity.toolKind !== 'other' && activity.toolKind !== 'execute') || /[\r\n\u2028\u2029]/.test(title)) return title;
+  if (activity.toolKind === 'think' || /[\r\n\u2028\u2029]/.test(title)) return title;
   const allowAmbiguous = allowsAmbiguousYuyuToolTitle(activity.toolKind);
+  const isOther = activity.toolKind === 'other';
   const parts = title.split(',').map((part: string): string => part.trim());
   const script = allowAmbiguous && parts.some((part: string): boolean => part.startsWith('kettu.')) &&
     parts.every((part: string): boolean => /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/.test(part));
   const names: string[] = [];
+  let hasOwn = false;
   for (const part of parts) {
     const call = script ? part.replace('.', ': ') : part;
-    const tool = APPROVAL_TOOL_RE.exec(call)?.[1] ?? (allowAmbiguous && !script ? JOINED_KETTU_RE.exec(call)?.[2] : undefined);
+    const tool = APPROVAL_TOOL_RE.exec(call)?.[1] ??
+      (allowAmbiguous && !script
+        ? (JOINED_KETTU_RE.exec(call)?.[2] ?? (builtinYuyuToolName(call) !== call ? call : undefined))
+        : undefined);
     if (tool !== undefined) {
+      hasOwn = true;
       const label = approvalToolLabel(tool);
       names.push(label !== undefined ? (zh ? label.zh : label.en) : builtinYuyuToolTitle(tool, zh));
     } else if (script) {
-      names.push(call);
+      names.push(isOther ? call : part);
     } else {
       const external = CLAUDE_MCP_RE.exec(call);
       if (external === null || external[1] === KETTU_SERVER) return title;
-      names.push(`${external[1]}: ${external[2]}`);
+      names.push(isOther ? `${external[1]}: ${external[2]}` : call);
     }
   }
+  if (!hasOwn && !isOther) return title;
   return names.join(', ');
 }
 
