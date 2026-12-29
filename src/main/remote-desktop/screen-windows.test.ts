@@ -88,7 +88,8 @@ it('cancels only the window opened by the matching request', () => {
   const windows = new ScreenWindows({ systemLocale: 'en' })
   const handlers = new Map<string, (event: IpcMainEvent, ...args: unknown[]) => void>()
   registerScreenWindowIpc(vi.fn(), (name, handler) => handlers.set(name, handler), windows)
-  const send = (name: string, ...args: unknown[]) => handlers.get(name)!({} as IpcMainEvent, ...args)
+  const send = (name: string, ...args: unknown[]) =>
+    handlers.get(name)!({} as IpcMainEvent, ...args)
   const create = () =>
     Object.assign(new EventEmitter(), {
       webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() }),

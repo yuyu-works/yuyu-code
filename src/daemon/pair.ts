@@ -283,7 +283,10 @@ export function pairDevice(
     let activeDiscoveryId: number | null = null
     let discoveryPrompt: AbortController | null = null
     let queuedLink: Extract<PairingState, { state: 'confirm' | 'waiting' }> | null = null
-    const queuedDiscovery = new Map<number, Extract<DiscoveryRequestEvent['request'], { state: 'confirm' }>>()
+    const queuedDiscovery = new Map<
+      number,
+      Extract<DiscoveryRequestEvent['request'], { state: 'confirm' }>
+    >()
     let approvedDiscovery: { requestId: number; name: string } | null = null
     const seenDiscovery = new Set<number>()
     const closedDiscovery = new Set<number>()
@@ -690,7 +693,10 @@ export function pairDevice(
     }
 
     const show = (pairing: PairingState): void => {
-      if (activePrompt === 'discovery' && (pairing.state === 'waiting' || pairing.state === 'confirm')) {
+      if (
+        activePrompt === 'discovery' &&
+        (pairing.state === 'waiting' || pairing.state === 'confirm')
+      ) {
         queuedLink = pairing
         return
       }

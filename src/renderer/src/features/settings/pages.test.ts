@@ -153,7 +153,8 @@ it('offers and sends only settings the selected host reports', { timeout: 20_000
     return part
   }
   await readSettings({ platform: 'darwin', hosts: silentBridge({ request }) })
-  const { hostScope, hostScopeEvent, HostScopeContext } = await import('@renderer/stores/host-scope')
+  const { hostScope, hostScopeEvent, HostScopeContext } =
+    await import('@renderer/stores/host-scope')
   const { useSettingsSections, useClientParts } = await import('./pages')
   const id = 'settings-host'
   const scope = hostScope(id)

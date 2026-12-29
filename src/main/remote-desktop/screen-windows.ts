@@ -159,7 +159,10 @@ export class ScreenWindows {
   giveBack(contents: WebContents, handover: ScreenHandover): void {
     const entry = this.entryOf(contents)
     if (!entry || handover.hostId !== entry.target.hostId) return
-    sendCommand({ kind: 'show-screen', handover: { ...handover, requestId: entry.target.requestId } })
+    sendCommand({
+      kind: 'show-screen',
+      handover: { ...handover, requestId: entry.target.requestId },
+    })
   }
 
   closeOf(contents: WebContents): void {
