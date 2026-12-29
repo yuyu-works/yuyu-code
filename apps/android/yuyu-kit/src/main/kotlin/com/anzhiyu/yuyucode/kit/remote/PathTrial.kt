@@ -132,6 +132,7 @@ internal class PathTrial(
     urgent: Boolean,
     val picked: Boolean,
     val allowPaddedPings: Boolean,
+    private val withdrawn: (HostReach) -> Boolean,
 ) {
     var skipped = urgent
         private set
@@ -170,7 +171,14 @@ internal class PathTrial(
         return true
     }
 
-    fun accepts(reach: HostReach): Boolean = reach.pathKey !in discarded
+    /** Detach just the disallowed probes. Their caller closes the sockets outside the channel lock. */
+    fun withdrawRelays(): List<Transport> {
+        val removed = relays.filterValues { withdrawn(it) }.keys.toList()
+        for (transport in removed) discard(transport)
+        return removed
+    }
+
+    fun accepts(reach: HostReach): Boolean = reach.pathKey !in discarded && !withdrawn(reach)
 
     /** The session must leave. Keep the handshakes ready to use, including any already timed. */
     fun skip(drain: Boolean = false) {

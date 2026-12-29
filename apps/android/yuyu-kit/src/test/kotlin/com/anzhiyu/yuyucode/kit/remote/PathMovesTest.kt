@@ -69,6 +69,7 @@ class PathMovesTest {
         var pauseWriter = false
         var joins = 0
         var hellos = 0
+        var beforeWelcome: ((String?) -> Unit)? = null
 
         /** The computer's end of its last connection. */
         lateinit var end: MemoryTransport
@@ -618,6 +619,77 @@ class PathMovesTest {
                 assertEquals(main.name, path())
             }
         }
+    }
+
+    @Test
+    fun `withdrawing a self hosted trial closes just that probe before hello`() = onTestClock {
+        trials = true
+        here.ms = 250
+        val own = Line("https://own.example.com", 30)
+        own.trialDelay = NEVER
+        relays = listOf(here, own)
+        var allowed = true
+        connect(
+            relay = HostRelay(relayId, listOf(here.name), own = OwnRelayEndpoint(own.name)),
+            access = RemoteChannel.RelayAccess(token = { "token" }, allowsOwnRelay = { allowed }),
+        )
+        val active = here.end
+        until { own.pads.isNotEmpty() }
+        val probe = own.end
+        allowed = false
+        channel.accountChanged()
+        runCurrent()
+        assertTrue(probe.isClosed)
+        assertEquals(0, own.hellos)
+        assertFalse(active.isClosed)
+        assertEquals(here.name, path())
+    }
+
+    @Test
+    fun `a relay withdrawn between hello and welcome cannot replace the current route`() = onTestClock {
+        val own = Line("https://own.example.com", 20)
+        relays = listOf(here, own)
+        var allowed = true
+        connect(
+            relay = HostRelay(relayId, listOf(here.name), own = OwnRelayEndpoint(own.name)),
+            access = RemoteChannel.RelayAccess(token = { "token" }, allowsOwnRelay = { allowed }),
+        )
+        val active = here.end
+        own.beforeWelcome = { allowed = false }
+        channel.setRelayRoutePreference(HostRelayPreference.OWN)
+        until { !allowed }
+        runCurrent()
+        assertTrue(own.end.isClosed)
+        assertFalse(active.isClosed)
+        assertEquals(here.name, path())
+        channel.request("sessions.list", JsonObject(emptyMap()))
+        assertTrue("request:sessions.list" in here.uploads.wireOrder)
+    }
+
+    @Test
+    fun `a standby withdrawn during promotion leaves the same LAN connection serving requests`() = onTestClock {
+        standby = true
+        lan.ms = 300
+        val own = Line("https://own.example.com", 15)
+        own.joinMs = 500
+        relays = listOf(own)
+        var allowed = true
+        connect(
+            ADDRESS, by = lan, relay = HostRelay(relayId, emptyList(), own = OwnRelayEndpoint(own.name)),
+            access = RemoteChannel.RelayAccess(token = { "token" }, allowsOwnRelay = { allowed }),
+        )
+        val active = lan.end
+        until { own.joins == 1 }
+        runCurrent()
+        own.beforeWelcome = { if (it == "standby.promote") allowed = false }
+        channel.comparePaths()
+        runCurrent()
+        assertFalse(allowed)
+        assertTrue(own.end.isClosed)
+        assertFalse(active.isClosed)
+        assertEquals(lan.name, path())
+        channel.request("sessions.list", JsonObject(emptyMap()))
+        assertTrue("request:sessions.list" in lan.uploads.wireOrder)
     }
 
     @Test
@@ -1571,6 +1643,7 @@ class PathMovesTest {
                     hello = next()
                 }
                 if (hello.str("type") == "hello") line.hellos++
+                line.beforeWelcome?.invoke(hello.str("type"))
                 val resumed = if (hello.obj("resume") != null || hello.str("type") == "standby.promote") 0 else null
                 val features = buildList {
                     addAll(FEATURES)

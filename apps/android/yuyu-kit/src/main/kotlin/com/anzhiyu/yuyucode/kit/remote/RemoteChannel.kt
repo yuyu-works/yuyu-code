@@ -562,7 +562,7 @@ class RemoteChannel private constructor(
     private var keepAside: Boolean = false
     private var reclaiming: Boolean = false
     private var reclaimedResume: ResumeRequest? = null
-    private var promoting: Boolean = false
+    private var promoting: AsideConnection? = null
 
     private val times = PathTimes(nowMs = nowMonotonicMs)
     private var comparison: PathTrial? = null
@@ -892,7 +892,7 @@ class RemoteChannel private constructor(
                     _connectionState.value is ConnectionState.Reconnecting ||
                     session != null ||
                     quiet ||
-                    promoting
+                    promoting != null
                 )
             if (!canAccept) {
                 throw offlineError()
@@ -934,7 +934,7 @@ class RemoteChannel private constructor(
                     _connectionState.value is ConnectionState.Reconnecting ||
                     session != null ||
                     quiet ||
-                    promoting
+                    promoting != null
                 )
             if (!canAccept) {
                 return callsList.map { Result.failure(offlineError()) }
@@ -1391,6 +1391,7 @@ class RemoteChannel private constructor(
      *   with the updated `hello.account`.
      */
     fun accountChanged() {
+        val closeProbes = mutableSetOf<Transport>()
         var closeAsideConn: AsideConnection? = null
         var closeStandbyConn: AsideConnection? = null
         var closeSessionTransport: Transport? = null
@@ -1407,6 +1408,10 @@ class RemoteChannel private constructor(
             val mustDropOfficial = !signedInNow || signedIn != activeAccount
             fun withdrawn(reach: HostReach?) =
                 (mustDropOfficial && onKettuRelay(reach)) || ownRelayWithdrawn(reach)
+            comparison?.let { closeProbes.addAll(it.withdrawRelays()) }
+            // A dropped connection can promote a standby outside a comparison. Once promote()
+            // starts, the reader has relinquished the socket and AsideConnection.close() is a no-op.
+            promoting?.takeIf { withdrawn(it.reach) }?.let { closeProbes.add(it.transport) }
             if (withdrawn(aside?.reach)) {
                 closeAsideConn = aside
                 aside = null
@@ -1452,6 +1457,7 @@ class RemoteChannel private constructor(
                 }
             }
         }
+        for (probe in closeProbes) probe.close()
         closeAsideConn?.close()
         closeStandbyConn?.close()
         closeSessionTransport?.close()
@@ -1887,7 +1893,7 @@ class RemoteChannel private constructor(
                             if (candidate != null) {
                                 lastOnlineWallMs = nowWallMs()
                                 closeConnectionLocked(closingTransport = true)
-                                promoting = true
+                                promoting = candidate
                             }
                             candidate
                         } else {
@@ -1903,16 +1909,15 @@ class RemoteChannel private constructor(
                         } catch (_: Throwable) {
                             null
                         } finally {
-                            synchronized(lock) { promoting = false }
+                            synchronized(lock) { promoting = null }
                         }
                         val (stoppedMeanwhile, shouldContinue) = synchronized(lock) {
-                            if (!stopped && promotedMove != null) movedTarget = promotedMove
-                            stopped to (promotedMove != null)
+                            val accepted = !stopped && promotedMove != null && !ownRelayWithdrawn(promotedMove.session.reach)
+                            if (accepted) movedTarget = promotedMove
+                            stopped to accepted
                         }
-                        if (stoppedMeanwhile) {
-                            promotedMove?.session?.transport?.close()
-                            return
-                        }
+                        if (!shouldContinue) promotedMove?.session?.transport?.close()
+                        if (stoppedMeanwhile) return
                         if (shouldContinue) continue
                     }
 
@@ -3579,6 +3584,7 @@ class RemoteChannel private constructor(
             val trial = PathTrial(
                 lock, times, nowMonotonicMs, suspect, picked,
                 allowPaddedPings = automatic && maySendPaddedPingsLocked(active),
+                withdrawn = ::ownRelayWithdrawn,
             )
             val candidates = ArrayList<Candidate>()
             for (addr in filterDirectAddresses(_host.addresses, cellularOnly == true)) {
@@ -3762,7 +3768,8 @@ class RemoteChannel private constructor(
             }
             if (testing != null) {
                 val (current, others, burst) = testing
-                trial.run(current, others, beside?.trial(current), burst, prep.backlogMs > 0)
+                val parallel = beside?.takeIf { synchronized(lock) { trial.accepts(it.reach) } }
+                trial.run(current, others, parallel?.trial(current), burst, prep.backlogMs > 0)
             }
 
             synchronized(lock) {
@@ -3984,7 +3991,11 @@ class RemoteChannel private constructor(
                                     } else raw
                                     transport = tr
                                     openedReach = reach
-                                    synchronized(lock) { prep.trial.track(tr, reach) }
+                                    val allowed = synchronized(lock) {
+                                        prep.trial.track(tr, reach)
+                                        prep.trial.accepts(reach)
+                                    }
+                                    if (!allowed) return@withTimeoutOrNull null
                                     ProbeResult.Opened(shake(tr, reach, prep.hostKey, prep.deviceKey, null))
                                 } catch (e: CancellationException) {
                                     throw e
@@ -4014,15 +4025,14 @@ class RemoteChannel private constructor(
 
     private suspend fun moveToRoute(target: OpenedRoute, prep: ComparePrep): Boolean {
         val fromConn = prep.fromConn
-        val (resume, keep, standbys) = synchronized(lock) {
+        val move = synchronized(lock) {
             val current = session
             val token = resumeToken
             if (prep.trial.cancelled || stopped || connectionId != fromConn || current == null ||
                 holdsRequestsLocked() || token == null || !prep.trial.accepts(target.reach) ||
                 relay?.regions?.bars(target.reach) == true
             ) {
-                target.transport.close()
-                return false
+                return@synchronized null
             }
             val res = ResumeRequest(token, receivedCount)
             val supportsStandby = STANDBY_FEATURE in current.features
@@ -4032,6 +4042,11 @@ class RemoteChannel private constructor(
             moveGate = CompletableDeferred()
             Triple(res, shouldKeep, supportsStandby)
         }
+        if (move == null) {
+            target.transport.close()
+            return false
+        }
+        val (resume, keep, standbys) = move
 
         var releaseTransport: Transport? = null
         var closeOldTransport: Transport? = null
@@ -4046,10 +4061,11 @@ class RemoteChannel private constructor(
             )
 
             val movedOk = synchronized(lock) {
+                val accepted = prep.trial.accepts(target.reach)
                 if (greeted == null || stopped || connectionId != fromConn || session == null ||
-                    relay?.regions?.bars(target.reach) == true
+                    !accepted || relay?.regions?.bars(target.reach) == true
                 ) {
-                    if (!stopped && connectionId == fromConn && session != null && standbys) {
+                    if (accepted && !stopped && connectionId == fromConn && session != null && standbys) {
                         reclaimLocked(resume)
                     }
                     endMovingLocked()
@@ -4126,7 +4142,9 @@ class RemoteChannel private constructor(
             }
             promotedMove = move
             synchronized(lock) {
-                if (move == null || stopped || connectionId != fromConn || session == null) {
+                if (move == null || stopped || connectionId != fromConn || session == null ||
+                    !prep.trial.accepts(move.session.reach) || !standbyReachAllowedLocked(move.session.reach)
+                ) {
                     endMovingLocked()
                     false
                 } else {
@@ -4159,7 +4177,7 @@ class RemoteChannel private constructor(
         }
     }
 
-    private fun holdsRequestsLocked(): Boolean = moving || reclaiming || promoting
+    private fun holdsRequestsLocked(): Boolean = moving || reclaiming || promoting != null
 
     private fun flushQueuedLocked() {
         if (session == null || holdsRequestsLocked() || queuedCallIds.isEmpty()) return
@@ -4184,15 +4202,14 @@ class RemoteChannel private constructor(
     }
 
     private suspend fun promoteAside(kept: AsideConnection): PendingMove? {
-        val (token, recv) = synchronized(lock) {
-            val t = resumeToken ?: return run {
-                kept.close()
-                null
-            }
-            t to receivedCount
+        val resume = synchronized(lock) {
+            if (stopped || ownRelayWithdrawn(kept.reach)) null else resumeToken?.let { ResumeRequest(it, receivedCount) }
         }
-        val resume = ResumeRequest(token, recv)
-        val promoted = kept.promote(recv)
+        if (resume == null) {
+            kept.close()
+            return null
+        }
+        val promoted = kept.promote(resume.received)
         if (promoted == null) {
             failed(kept.reach, kept.dialedAtMs, kept.heardAtMs)
             return null
