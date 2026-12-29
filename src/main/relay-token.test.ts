@@ -570,7 +570,7 @@ describe('the tokens the remote host holds', () => {
     t.token.stop()
   })
 
-  it.each(['wake', 'timer'])('keeps a refusal behind an earlier access renewal on %s', async (when) => {
+  it.each(['wake', 'timer'])('keeps a refusal across early access renewal on %s', async (when) => {
     const t = tokens({ relayTokens: true })
     await t.token.ready()
     t.token.unauthorized('relay-1')

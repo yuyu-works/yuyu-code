@@ -816,7 +816,8 @@ describe('RemoteHost disconnects', () => {
   })
 
   it('keeps a paired computer disconnected over a restart and lets its owner reconnect it', async () => {
-    const { host } = createRemoteHost({ hostsKnown: async () => true })
+    const relayReconnect = vi.fn()
+    const { host } = createRemoteHost({ hostsKnown: async () => true, relayReconnect })
     await host.setEnabled(false)
     await flushChanges(host)
     const fake = fakeHosts.instances.at(-1)!
@@ -847,7 +848,9 @@ describe('RemoteHost disconnects', () => {
     expect(await host.manageSshHost(id, { kind: 'update' })).toEqual(unknown)
     expect(fake.posted.some((m) => m.type === 'remote-host:manage-ssh')).toBe(false)
 
+    expect(relayReconnect).not.toHaveBeenCalled()
     const reconnect = host.manageSshHost(id, { kind: 'reconnect' })
+    expect(relayReconnect).toHaveBeenCalledTimes(1)
     const message = fake.posted.at(-1)
     expect(message).toMatchObject({
       type: 'remote-host:manage-ssh',
@@ -867,18 +870,22 @@ describe('RemoteHost disconnects', () => {
   })
 })
 
-it('retries relay credentials on a manual retry and only on changes from the current host', async () => {
+it('retries on user request and network changes from the current host only', async () => {
   const relayReconnect = vi.fn()
   const { host } = createRemoteHost({ relayReconnect })
   await host.setEnabled(true)
   const child = fakeHosts.instances[0]!
+  host.resume()
+  expect(relayReconnect).not.toHaveBeenCalled()
   host.retryRelay()
   expect(relayReconnect).toHaveBeenCalledTimes(1)
-  child.emit({ type: 'remote-host:network-changed' })
+  host.resume({ retry: true })
   expect(relayReconnect).toHaveBeenCalledTimes(2)
+  child.emit({ type: 'remote-host:network-changed' })
+  expect(relayReconnect).toHaveBeenCalledTimes(3)
   await host.stop()
   child.emit({ type: 'remote-host:network-changed' })
-  expect(relayReconnect).toHaveBeenCalledTimes(2)
+  expect(relayReconnect).toHaveBeenCalledTimes(3)
 })
 
 describe('RemoteHost relayNodes lifecycle (#6810)', () => {

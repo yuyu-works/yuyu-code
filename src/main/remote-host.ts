@@ -204,6 +204,8 @@ export interface RemoteHostDeps {
   relayTokenReady?(): Promise<void>
   /** An official relay refused the active credential (4401); parent refreshes if still current. */
   relayUnauthorized?(token: string): void
+  /** A usable network changed or the user requested another relay connection. */
+  relayReconnect?(): void
   /** A listed relay node has no token, or did not take it; new ones are to be had. */
   nodeTokensMissing?(): void
   /** The key this computer connects to other hosts with, made on first use; rejects like it. */
@@ -1249,6 +1251,7 @@ export class RemoteHost {
 
   /** Tries every relay now, after a conflict or an error. */
   retryRelay(): void {
+    this.deps.relayReconnect?.()
     this.toServer({ type: 'remote-host:relay-retry' })
   }
 
@@ -1301,6 +1304,7 @@ export class RemoteHost {
 
   /** The computer woke from sleep: the host reads its addresses again and tries its hosts. */
   resume(options?: { retry?: boolean }): void {
+    if (options?.retry) this.deps.relayReconnect?.()
     this.host?.post(
       options?.retry ? { type: 'remote-host:resume', retry: true } : { type: 'remote-host:resume' },
     )
@@ -1703,6 +1707,7 @@ export class RemoteHost {
     if (!host || (!host.ssh && action.kind !== 'reconnect')) {
       return { ok: false, reason: 'unknown_host' }
     }
+    if (!host.ssh && action.kind === 'reconnect') this.deps.relayReconnect?.()
     const answer = await this.request(
       (requestId) => ({ type: 'remote-host:manage-ssh', requestId, id, action }),
       MANAGE_SSH_TIMEOUT_MS,
@@ -2831,6 +2836,9 @@ export class RemoteHost {
         ) {
           this.deps.relayUnauthorized?.(message.token)
         }
+        break
+      case 'remote-host:network-changed':
+        if (this.host === host) this.deps.relayReconnect?.()
         break
       case 'remote-host:node-tokens-missing':
         if (this.host === host) this.deps.nodeTokensMissing?.()
