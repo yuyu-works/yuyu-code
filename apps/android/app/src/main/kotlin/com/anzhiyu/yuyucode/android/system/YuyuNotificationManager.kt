@@ -901,7 +901,7 @@ class YuyuNotificationManager(
     }
 
     /** An answer from a notification that did not get through: it opens the request and offers no answers. */
-    fun showAnswerNotSent(hostId: String, sessionId: String, text: String) {
+    fun showAnswerNotSent(hostId: String, sessionId: String, text: String, requestId: String? = null) {
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
@@ -922,6 +922,7 @@ class YuyuNotificationManager(
             .setVisibility(display.visibility)
             .setPublicVersion(lockScreenVersion(CHANNEL_ATTENTION, display.publicTitle, display.publicBody, contentPi))
             .build()
+        if (requestId != null) notification.extras.putString(EXTRA_REQUEST_ID, requestId)
         runCatching { NotificationManagerCompat.from(context).notify("answer:$hostId:$sessionId", notifId, notification) }
     }
 
@@ -1308,12 +1309,17 @@ class YuyuNotificationManager(
         val current = shown[entryKey]
         val id = notificationId(hostId, sessionId)
         val manager = NotificationManagerCompat.from(context)
+        // A second tap may have posted a failure while the first answer was still in flight.
+        val answerTag = "answer:$hostId:$sessionId"
+        val postedNotices = runCatching { manager.activeNotifications }.getOrNull().orEmpty()
+        val failure = postedNotices.firstOrNull { it.id == id && it.tag == answerTag }
+        if (failure?.notification?.extras?.getString(EXTRA_REQUEST_ID) == requestId) manager.cancel(answerTag, id)
         if (current != null) {
             if (current.requestId != requestId || !shown.remove(entryKey, current)) return
         } else {
             // On cold start, use the identity saved on the posted notification.
             val matches = runCatching {
-                manager.activeNotifications.any { posted ->
+                postedNotices.any { posted ->
                     posted.id == id && posted.tag == null && posted.notification.extras.run {
                         getString(EXTRA_HOST_ID) == hostId && getString(EXTRA_SESSION_ID) == sessionId &&
                             getString(EXTRA_REQUEST_ID) == requestId
@@ -1778,7 +1784,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             }
             NotificationActionDisposition.NOTIFY_OPEN_IN_APP -> {
                 val notifier = app?.notifications ?: YuyuNotificationManager(appContext)
-                notifier.showAnswerNotSent(hostId, sessionId, blockedNotificationPrompt(intent.action))
+                notifier.showAnswerNotSent(hostId, sessionId, blockedNotificationPrompt(intent.action), requestId)
                 return
             }
             NotificationActionDisposition.SEND -> Unit
@@ -1808,7 +1814,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         if (shouldBlockExternalAllow(allow, AppLockController.requiresUnlockToAllowExternally(appContext))) {
             val notifier = (appContext as? YuyuApplication)?.appModel?.notifications
                 ?: YuyuNotificationManager(appContext)
-            notifier.showAnswerNotSent(hostId, sessionId, YuyuStrings.t("Open Kettu to allow this request."))
+            notifier.showAnswerNotSent(hostId, sessionId, YuyuStrings.t("Open Kettu to allow this request."), requestId)
             return
         }
         // Android 12 and later unlock the phone before an allow is sent; earlier versions open the session.

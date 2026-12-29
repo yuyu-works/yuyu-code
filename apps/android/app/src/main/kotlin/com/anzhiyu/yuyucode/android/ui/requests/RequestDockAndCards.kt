@@ -467,7 +467,16 @@ internal fun RequestDock(
                         }
                     }
 
-                    failure(current)?.let { HostBanner(text = it) }
+                    failure(current)?.let { message ->
+                        // The unweighted banner is measured before the request and its retry buttons.
+                        BoxWithConstraints {
+                            val errors = remember(current.answerKey, message) { ScrollState(0) }
+                            HostBanner(
+                                text = message,
+                                modifier = Modifier.heightIn(max = maxHeight * 0.3f).verticalScroll(errors),
+                            )
+                        }
+                    }
                 }
             }
         }

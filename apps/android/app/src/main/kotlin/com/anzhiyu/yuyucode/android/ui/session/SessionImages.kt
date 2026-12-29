@@ -346,6 +346,13 @@ internal class SessionBlobCache(
     }
 
     @Synchronized
+    fun remove(key: String, bytes: ByteArray) {
+        if (entries[key] !== bytes) return
+        entries.remove(key)
+        totalBytes -= bytes.size.toLong()
+    }
+
+    @Synchronized
     fun sizeBytes(): Long = totalBytes
 
     @Synchronized
@@ -412,17 +419,15 @@ internal fun createSessionGalleryMedia(
     onOpenImage: (ConversationImage, ByteArray?) -> Unit,
 ): ReplyGalleryMedia {
     val normalizedDefaultProject = projectPath.trim()
+    fun cacheKey(path: String): String {
+        val (project, target) = resolveGalleryMediaTarget(path, normalizedDefaultProject, projectRoots)
+        return remoteMediaCacheKey(host.id, sessionId, project, target)
+    }
     return ReplyGalleryMedia(
         cacheScopeKey = "${host.id}:$sessionId:$normalizedDefaultProject",
         isOnline = isOnline,
-        peekCached = { path ->
-            val (targetProject, targetPath) = resolveGalleryMediaTarget(
-                rawPath = path,
-                defaultProjectPath = normalizedDefaultProject,
-                projectRoots = projectRoots,
-            )
-            cache.get(remoteMediaCacheKey(host.id, sessionId, targetProject, targetPath))
-        },
+        peekCached = { path -> cache.get(cacheKey(path)) },
+        onDecodeFailed = { path, bytes -> cache.remove(cacheKey(path), bytes) },
         loadImage = { path ->
             val image = ConversationImage.RemoteMedia(
                 path = path,

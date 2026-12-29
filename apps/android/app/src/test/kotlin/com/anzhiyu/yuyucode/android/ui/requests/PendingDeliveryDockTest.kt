@@ -78,7 +78,12 @@ class PendingDeliveryDockTest {
             delivery = card.entry.delivery,
         )
         assertEquals(listOf(card), waitingRequests(entries, listOf(live)))
-        assertTrue(waitingRequests(entries, listOf(live.copy(status = BotRequestStatus.Running))).isEmpty())
+        // yuyu: A live delivery can arrive before the work status reaches Delivered.
+        val running = live.copy(status = BotRequestStatus.Running)
+        assertEquals(listOf(card), waitingRequests(entries, listOf(running)))
+        assertTrue(waitingRequests(entries, listOf(running.copy(delivery = null))).isEmpty())
+        assertTrue(waitingRequests(entries, listOf(running.copy(delivery = card.entry.delivery.copy(triaging = true)))).isEmpty())
+        assertTrue(waitingRequests(entries, listOf(running.copy(delivery = card.entry.delivery.copy(passedAt = 1.0)))).isEmpty())
         val quiet = live.copy(delivery = card.entry.delivery.copy(passedInChat = true))
         assertTrue(waitingRequests(entries, listOf(quiet)).isEmpty())
     }

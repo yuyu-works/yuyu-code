@@ -1245,6 +1245,7 @@ class HostModel(
             CommentDeliveryStore(
                 it.folder, id, knownHost.accountId,
                 isCurrent = ::canSaveCommentReceipts,
+                currentAccount = { currentKnownHost.accountId },
                 deviceId = { ownDeviceId },
             )
         },
@@ -3928,7 +3929,7 @@ class HostModel(
         requestId: String,
         answer: QuestionAnswer,
         onAccepted: () -> Unit = {},
-        onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
+        onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words, requestId) },
         onTypedUnused: ((TypedAnswer) -> Unit)? = null,
     ): Boolean {
         if (NotificationReplySupport.blocksExternalQuestionReply(appLockEnabled = app?.lock?.lockApp?.value == true)) {
@@ -3996,7 +3997,7 @@ class HostModel(
         allowOptionId: String?,
         allow: Boolean,
         onAccepted: () -> Unit = {},
-        onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words) },
+        onNotSent: (String) -> Unit = { words -> app?.notifications?.showAnswerNotSent(id, sessionId, words, requestId) },
     ) {
         // A notification or widget snapshot created before app lock or approval verification was
         // turned on may still offer Allow; enforce the live lock policy before sending.
@@ -5180,6 +5181,13 @@ class HostModel(
                 settingsRevision = cur.settingsRevision + 1,
             )
         }
+    }
+
+    internal suspend fun saveAntigravityThreshold(next: HostSettings.Harness.AutoCompactThreshold?): HostSettings {
+        val revision = state.value.settingsRevision
+        val updated = client.updateHostSettings(HostSettingsPatch().autoCompactThreshold("antigravity", next))
+        applyHostSettings(updated, revision)
+        return updated
     }
 
     internal suspend fun changeAccount(action: AccountAction, target: AgentStatus?, current: () -> Boolean) {

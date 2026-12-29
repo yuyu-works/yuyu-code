@@ -55,6 +55,7 @@ import com.anzhiyu.yuyucode.android.ui.common.ANSWER_PAUSE_OPEN_MS
 import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
 import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
+import com.anzhiyu.yuyucode.android.ui.instances.ServerReviewScaffold
 import com.anzhiyu.yuyucode.android.ui.main.RouteHostGate
 import com.anzhiyu.yuyucode.android.ui.main.SecondaryTopBar
 import com.anzhiyu.yuyucode.android.ui.marketplace.MarketTopBar
@@ -574,6 +575,7 @@ class LargeTextAndNarrowLayoutTest {
     private fun withDock(
         requests: List<ThreadRequest>,
         fontScale: Float = 2f,
+        errorText: String? = null,
         onAnswer: (String, Map<String, Any?>) -> Unit = { _, _ -> error("Unexpected answer") },
         verify: Scene.(setKeyboardHeight: (Int) -> Unit) -> Unit,
     ) {
@@ -593,6 +595,7 @@ class LargeTextAndNarrowLayoutTest {
                         replyInstead = false,
                         onToggleReplyInstead = {},
                         onAnswer = { _, decision, payload -> onAnswer(decision, payload) },
+                        failure = { errorText },
                         keyboardInsets = WindowInsets(bottom = keyboard.intValue),
                         modifier = Modifier.align(Alignment.BottomCenter),
                     )
@@ -604,7 +607,7 @@ class LargeTextAndNarrowLayoutTest {
     }
 
     @Test
-    fun unseenDecisionOptionsRequireReviewBeforePicking() {
+    fun pinnedDecisionActionsDoNotDoubleAsScrollButtons() {
         val sample = sampleDecisionRequest().entry
         val request = ThreadRequest.Decision(
             sample.copy(options = (1..8).map { n ->
@@ -618,14 +621,15 @@ class LargeTextAndNarrowLayoutTest {
             assertButtonOnScreen(hint)
             assertTrue(assertButtonOnScreen(pick).config[SemanticsActions.OnClick].action!!.invoke())
             settle()
-            assertTrue("Picking must not skip the remaining options", answers.isEmpty())
+            // yuyu: Only a collapsed preview requires opening before answering.
+            assertEquals(listOf("pick"), answers)
             val range = requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange]
             val before = range.value()
             assertTrue(assertButtonOnScreen(hint).config[SemanticsActions.OnClick].action!!.invoke())
             settle { range.value() > before }
             scrollToEnd()
             assertFalse(hasText(hint))
-            assertTrue(answers.isEmpty())
+            assertEquals(listOf("pick"), answers)
         }
     }
 
@@ -691,13 +695,13 @@ class LargeTextAndNarrowLayoutTest {
                     onSelectIndex = {},
                     replyInstead = false,
                     onToggleReplyInstead = {},
-                    onAnswer = { _, _, _ -> error("Unread files must not be approved") },
+                    onAnswer = { _, _, _ -> error("Scrolling must not answer") },
                 )
             },
         ) {
             assertButtonOnScreen(hint)
-            val allow = assertButtonOnScreen(YuyuStrings.t("Allow once"))
-            assertTrue(allow.config[SemanticsActions.OnClick].action!!.invoke())
+            assertButtonOnScreen(YuyuStrings.t("Allow once"))
+            assertTrue(assertButtonOnScreen(hint).config[SemanticsActions.OnClick].action!!.invoke())
             settle()
             scrollToEnd()
             assertFalse(hasText(hint))
@@ -705,6 +709,22 @@ class LargeTextAndNarrowLayoutTest {
             settle { hasText(hint) }
             assertButtonOnScreen(hint)
             assertEquals(0f, requireNotNull(scroller()).config[SemanticsProperties.VerticalScrollAxisRange].value(), 0f)
+        }
+    }
+
+    @Test
+    fun longHostFailuresLeaveRoomToRetry() {
+        val answers = mutableListOf<String>()
+        val message = "Computer offline. ".repeat(120)
+        withDock(
+            samplePermissionRequests().take(1), fontScale = 1.5f, errorText = message,
+            onAnswer = { action, _ -> answers += action },
+        ) {
+            assertTrue(hasText(message))
+            assertButtonOnScreen(YuyuStrings.t("Allow once"))
+            assertTrue(assertButtonOnScreen(YuyuStrings.t("Deny")).config[SemanticsActions.OnClick].action!!.invoke())
+            settle()
+            assertEquals(listOf("reject_once"), answers)
         }
     }
 
@@ -936,6 +956,25 @@ class LargeTextAndNarrowLayoutTest {
                     "back=${backNode!!.boundsInRoot} badge=${badgeNode.boundsInRoot}",
                 badgeNode.boundsInRoot.left >= backNode.boundsInRoot.left + 42f,
             )
+        }
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp-mdpi", application = Application::class, manifest = Config.NONE)
+    fun reviewPageKeepsTheWholeInvitationExpiryAtLargeTextSizes() {
+        val expiry = "This invitation expires in 59 minutes"
+        withScene(
+            widthDp = 320, heightDp = 640, fontScale = 2f, locale = "en",
+            content = {
+                ServerReviewScaffold(
+                    title = "Review", subtitle = expiry, onBack = {}, primaryLabel = "Join", onPrimary = {},
+                ) { _, _ -> }
+            },
+        ) {
+            val (_, layout) = assertTextUnclipped(expiry)
+            assertFalse(layout.hasVisualOverflow)
+            assertTrue(layout.lineCount > 1)
+            assertButtonOnScreen("Join")
         }
     }
 
