@@ -2557,6 +2557,9 @@ describe('host-admin-remote', () => {
         result: {},
       })
       expect(set).toHaveBeenCalledWith(patch, CALLER_ID)
+      const expectedTargetVersion = 'a'.repeat(64)
+      await admin.answer(CALLER_ID, 'marketplace.setKeys', { patch, expectedTargetVersion })
+      expect(set).toHaveBeenLastCalledWith(patch, CALLER_ID, expectedTargetVersion)
       const name = 'Workshop'
       await admin.answer(CALLER_ID, 'settings.update', { patch: { remote: { name } } })
       expect(settings.get().remote.name).toBe(name)
@@ -2600,7 +2603,10 @@ describe('host-admin-remote', () => {
       const own = kept().keyTargets
       expect([own, held()]).toEqual([{ '--notes-key': [first] }, ['--notes-key']])
 
-      const [shown] = await ask('settings.get')
+      const answer = await admin.answer(CALLER_ID, 'settings.get', undefined)
+      const part = (answer as { result: HostSettingsPart }).result
+      expect(part.mcpKeyTargetVersions?.[kept().id]).toMatch(/^[a-f0-9]{64}$/)
+      const [shown] = part.marketplace.mcp
       expect(shown).toEqual({ ...kept(), keyTargets: { '--notes-key': [untold] } })
       expect(JSON.stringify(events)).toContain(JSON.stringify(shown))
       expect(JSON.stringify(events)).not.toContain(JSON.stringify(first).slice(1, -1))

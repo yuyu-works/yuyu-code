@@ -51,6 +51,37 @@ private func makeSkill(id: String, name: String) -> MarketSkill {
   )
 }
 
+@Test(arguments: [false, true]) func marketKeysUseTheTargetFromTheOpenedSettings(versioned: Bool) async throws {
+  let server = makeServer(id: "io.example/alpha", name: "alpha")
+  let marketplace: JSONValue = ["mcp": [try JSONValue(encoding: server)], "skills": []]
+  let refusal = HostRequestError(code: "invalid_params", message: "Server changed")
+  let channel = MarketplaceEditChannel { method, params in
+    if method == "settings.get" || method == "settings.update" {
+      var settings: JSONObject = ["marketplace": marketplace]
+      if versioned {
+        settings["mcpKeyTargetVersions"] = .object([server.id: method == "settings.get" ? "first" : "next"])
+      }
+      return .object(settings)
+    }
+    #expect(method == "marketplace.setKeys")
+    let expected: JSONValue? = versioned ? .string("first") : nil
+    #expect(params["expectedTargetVersion"] == expected)
+    #expect(params["patch"] == ["serverId": .string(server.id), "values": ["Authorization": .null]])
+    throw refusal
+  }
+  let client = HostClient(channel: channel)
+  let opened = try await client.marketplace()
+  #expect(try JSONValue(encoding: opened) == marketplace)
+  let updated = try await client.editMarketServers(put: [server])
+  #expect(updated.mcpKeyTargetVersions[server.id] == (versioned ? "next" : nil))
+  await #expect(throws: refusal) {
+    try await client.setMarketKeys(
+      serverId: server.id, values: ["Authorization": nil],
+      expectedTargetVersion: opened.mcpKeyTargetVersions[server.id])
+  }
+  #expect(channel.recorded.map(\.method) == ["settings.get", "settings.update", "marketplace.setKeys"])
+}
+
 @Test func editMarketServersUsesIncrementalMcpEditWithoutFullListReplacement() async throws {
   let existing = makeServer(id: "io.example/alpha", name: "alpha")
   let added = makeServer(id: "io.example/beta", name: "beta")

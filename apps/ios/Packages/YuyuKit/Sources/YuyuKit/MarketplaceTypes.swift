@@ -731,10 +731,19 @@ public struct McpStatus: Hashable, Sendable, Codable {
 
 /// 宿主机设置中保存的 `marketplace` 配置段。
 public struct MarketSettings: Hashable, Sendable, Codable {
+  /// Read-only metadata from the same host reply as the servers, never part of a settings edit.
+  public private(set) var mcpKeyTargetVersions: [String: String] = [:]
   public var mcp: [MarketServer]
   public var skills: [MarketSkill]
   /// 被用户关闭的 Kettu 内置 Skill 名称列表（与桌面端 `settings-schema.ts` 的 `disabledBuiltinSkills` 保持一致）。
   public var disabledBuiltinSkills: [String]?
+
+  public init(hostSettings: JSONValue) throws {
+    self = try (hostSettings["marketplace"] ?? .null).decode()
+    if let versions = hostSettings["mcpKeyTargetVersions"] {
+      mcpKeyTargetVersions = try versions.decode()
+    }
+  }
 
   public init(mcp: [MarketServer] = [], skills: [MarketSkill] = [], disabledBuiltinSkills: [String]? = nil) {
     self.mcp = mcp

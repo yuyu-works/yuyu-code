@@ -168,6 +168,7 @@ function cloneServer(s: McpLibraryServer): McpLibraryServer {
       : undefined,
     importedFrom: s.importedFrom.slice(),
     terminal: s.terminal,
+    keyTargetVersion: s.keyTargetVersion,
     raw: s.raw,
   };
 }
@@ -687,7 +688,19 @@ export struct McpServerPage {
         return true;
       });
       if (!current()) return false;
-      this.displayServer(next, submitted);
+      // A local address or command edit cannot reuse the previous target version.
+      if (submitted && latest.keyTargetVersion !== undefined &&
+        (settingsFields(latest).command !== submitted.command || settingsFields(latest).url !== submitted.url)) {
+        const saved = await this.readLibrary(host);
+        if (!current()) return false;
+        if (!saved) {
+          this.loadFailed = true;
+          return false;
+        }
+        this.displayServer(saved.find((server: McpLibraryServer): boolean => server.id === id) ?? null, submitted);
+      } else {
+        this.displayServer(next, submitted);
+      }
       if (submitted) this.store.showToast(this.ms().serverSaved);
       return true;
     } catch (err) {
@@ -1072,6 +1085,7 @@ export struct McpServerPage {
         palette: this.palette,
         lang: this.strings.language,
         textSizeIndex: this.store.textSizeIndex,
+        onRefresh: (): void => { void this.loadAll(); },
         onSaved: (): void => {
           this.store.showToast(this.ms().keysSaved);
           void this.refreshKeys();

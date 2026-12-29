@@ -298,7 +298,7 @@ final class MarketplaceModel {
       await loadAccount()
       if event["accountChanged"]?.boolValue == true { await loadCommunityInstalled(refresh: true) }
     case "settings.changed":
-      if let settings = try? (event["settings"]?["marketplace"] ?? .null).decode(as: MarketSettings.self) {
+      if let settings = try? MarketSettings(hostSettings: event["settings"] ?? .null) {
         kept = settings
       }
     default: break
@@ -839,18 +839,27 @@ final class MarketplaceModel {
     return true
   }
 
+  /// A menu can outlive the server it showed. Keep the target with the form until it closes.
+  func keysSheet(_ server: MarketServer) -> MarketSheet? {
+    guard let kept, kept.mcp.contains(server) else {
+      show(yuyuText("This request changed. Review it and confirm again."), ok: false)
+      return nil
+    }
+    return .keys(server, targetVersion: kept.mcpKeyTargetVersions[server.id])
+  }
+
   /// Sends the values typed for a kept server's inputs to the host's key store; the rest stay.
-  func changeKeys(_ server: MarketServer, values: [String: String]) async -> Bool {
-    guard !values.isEmpty, !busy.contains(server.id) else { return false }
+  func changeKeys(_ server: MarketServer, values: [String: String], targetVersion: String?) async throws {
+    guard !values.isEmpty, !busy.contains(server.id) else { throw CancellationError() }
     busy.insert(server.id)
     defer { busy.remove(server.id) }
     do {
-      keys = try await host.client.setMarketKeys(serverId: server.id, values: values)
+      keys = try await host.client.setMarketKeys(
+        serverId: server.id, values: values, expectedTargetVersion: targetVersion)
       show(String(localized: "Saved \(server.title)'s keys on \(host.displayName)."))
-      return true
-    } catch {
-      show(String(localized: "Couldn't save \(server.title)'s keys: \(error.localizedDescription)"), ok: false)
-      return false
+    } catch let error as HostRequestError where error.code == "invalid_params" {
+      await loadKept()
+      throw error
     }
   }
 

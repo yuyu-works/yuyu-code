@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -976,6 +977,47 @@ describe('what the values of a server were given for', () => {
     expect(held(later, next)).toEqual(['NOTES_TOKEN'])
   })
 
+  it('rejects a stale phone form even after the move notice expires', async () => {
+    let time = 1_000_000
+    servers = [at(ONE)]
+    const keys = await load({ now: () => time })
+    await set(keys, TOKEN, 'phone')
+    const version = createHash('sha256').update(mcpTargetOf(at(ONE))).digest('hex')
+    await change(keys, at(TWO), 'desktop')
+    time += MOVE_NOTICE_MS + 1
+    const patch = { serverId: github.id, values: { Authorization: 'replacement' } }
+    await expect(keys.set(patch, 'phone', version)).rejects.toMatchObject({
+      code: 'invalid_params',
+      message: t('marketKeys.serverChanged'),
+    })
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+    expect(held(keys, at(TWO))).toEqual(['Authorization'])
+  })
+
+  it('accepts a phone form for the same target after the move notice expires', async () => {
+    let time = 1_000_000
+    servers = [at(ONE)]
+    const keys = await load({ now: () => time })
+    const version = createHash('sha256').update(mcpTargetOf(at(ONE))).digest('hex')
+    await change(keys, at(ONE, { title: 'Renamed' }), 'desktop')
+    time += MOVE_NOTICE_MS + 1
+    await keys.set({ serverId: github.id, values: { Authorization: TOKEN } }, 'phone', version)
+    expect(given(keys, github)).toEqual({ Authorization: [ONE] })
+  })
+
+  it('checks every stale form but accepts a freshly reviewed address', async () => {
+    servers = [at(ONE)]
+    const keys = await load()
+    await change(keys, at(TWO), 'desktop')
+    const patch = { serverId: github.id, values: { Authorization: TOKEN } }
+    const stale = createHash('sha256').update(mcpTargetOf(at(ONE))).digest('hex')
+    const current = createHash('sha256').update(mcpTargetOf(at(TWO))).digest('hex')
+    await expect(keys.set(patch, 'phone', stale)).rejects.toBeInstanceOf(MarketKeysError)
+    await keys.set(patch, 'phone', current)
+    await expect(keys.set(patch, 'phone', stale)).rejects.toBeInstanceOf(MarketKeysError)
+    expect(given(keys, github)).toEqual({ Authorization: [TWO] })
+  })
+
   it('is refused once from a device that may not know yet where the server went', async () => {
     let time = 1_000_000
     servers = [at(ONE)]
@@ -1026,6 +1068,10 @@ describe('what the values of a server were given for', () => {
     // A device has no way to tell when, so it is refused.
     await expect(
       keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'typed-for-one' } }, 'phone'),
+    ).rejects.toBeInstanceOf(MarketKeysError)
+    const version = createHash('sha256').update(target).digest('hex')
+    await expect(
+      keys.set({ serverId: notes.id, values: { NOTES_TOKEN: TOKEN } }, 'tablet', version),
     ).rejects.toBeInstanceOf(MarketKeysError)
     await type({ NOTES_TOKEN: 'typed-for-one' }, start)
     expect(held(keys, notes)).toEqual(['NOTES_TOKEN'])

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { friendlyServiceErrorWords } from '../main/ets/state/ErrorWords.ts';
+import { friendlyErrorWords, friendlyServiceErrorWords } from '../main/ets/state/ErrorWords.ts';
+import { HostCallError } from '../main/ets/state/HostSessions.ts';
 import * as protocol from '../main/ets/state/McpProtocol.ts';
 import * as market from '../main/ets/yuyu/YuyuMarketText.ts';
 import { yuyuUiCopy } from '../main/ets/yuyu/YuyuUiCopy.ts';
@@ -674,4 +675,73 @@ test('MCP stop rechecks the connection and permission after reading the process'
     assert.equal(writes.length, 0, change);
     assert.equal(page.stopping, false);
   }
+});
+
+test('MCP key edits keep the target shown when the sheet opened and refresh after refusal', async () => {
+  const { McpKeysSheet } = load('components/McpImportSheet.ets', {
+    ...kit, ...protocol, ...market, friendlyErrorWords, HostCallError,
+  });
+  const from = (url, version) => protocol.mcpInstallServers({
+    marketplace: { mcp: [{ id: 'test', name: 'Example', spec: { type: 'http', url,
+      headers: [{ name: 'Authorization', input: true }] } }] },
+    ...(version ? { mcpKeyTargetVersions: { test: version } } : {}),
+  })[0];
+  const before = from('https://first.example/mcp', 'a'.repeat(64));
+  const after = from('https://second.example/mcp', 'b'.repeat(64));
+  const sent = [];
+  let saved = 0, refreshed = 0;
+  const requestHost = async (host, method, params) => {
+    sent.push([host, method, params.patch.serverId, params.expectedTargetVersion]);
+    if (params.expectedTargetVersion === 'a'.repeat(64)) {
+      throw new HostCallError('invalid_params', 'Server changed. Check it again.');
+    }
+  };
+  const store = {
+    requestHost, hostPairingKey: () => 'first', hostWriteGuard: () => () => true,
+    setMcpKeys: (host, id, values) => requestHost(host, 'marketplace.setKeys',
+      protocol.buildMarketplaceSetKeysParams(id, values)),
+  };
+  const openKeys = server => {
+    const sheet = Object.assign(new McpKeysSheet.struct(), {
+      store, hostId: 'A', server, lang: 'en', onSaved: () => saved++, onRefresh: () => refreshed++,
+    });
+    sheet.aboutToAppear();
+    sheet.fields[0].value = 'fixture';
+    return sheet;
+  };
+  const sheet = openKeys(before);
+  sheet.server = after;
+  await sheet.saveKeys();
+  await sheet.clearKey('Authorization');
+  assert.deepEqual(sent, Array(2).fill(['A', 'marketplace.setKeys', 'test', 'a'.repeat(64)]));
+  assert.equal(saved, 0);
+  assert.match(sheet.errorText, /Check it again/);
+  assert.equal(refreshed, 2);
+  assert.equal('keyTargetVersion' in protocol.encodeMcpLibraryServerForPut(before), false);
+  assert.equal('keyTargetVersion' in before.raw, false);
+
+  await openKeys(after).saveKeys();
+  await openKeys(from('https://legacy.example/mcp')).saveKeys();
+  assert.deepEqual(sent.slice(2).map(x => x[3]), ['b'.repeat(64), undefined]);
+  assert.equal(saved, 2);
+  const moved = openKeys(before);
+  moved.hostId = 'B';
+  await moved.saveKeys();
+  assert.equal(sent.length, 4);
+  assert.equal(saved, 2);
+  assert.deepEqual(protocol.buildMarketplaceSetKeysParams('test', {}), { patch: { serverId: 'test', values: {} } });
+});
+
+test('MCP details use the saved address and its key target version together', async () => {
+  const { page, store, server, writes } = detail({ spec: { type: 'http', url: 'https://first.example' } });
+  library(store, () => ({
+    marketplace: { mcp: [writes.length ? protocol.encodeMcpLibraryServerForPut(writes[0]) : server.raw] },
+    mcpKeyTargetVersions: { test: (writes.length ? 'b' : 'a').repeat(64) },
+  }));
+  await page.loadAll();
+  page.editUrl = 'https://second.example';
+  page.saveSettingsForm();
+  await settle();
+  assert.equal(page.server.spec.url, 'https://second.example');
+  assert.equal(page.server.keyTargetVersion, 'b'.repeat(64));
 });

@@ -48,7 +48,7 @@ extension HostClient {
 
   /// The servers and skills Kettu keeps, from the host's settings.
   public func marketplace() async throws -> MarketSettings {
-    try await (channel.request("settings.get", .null)["marketplace"] ?? .null).decode()
+    try await MarketSettings(hostSettings: channel.request("settings.get", .null))
   }
 
   // MARK: Changes
@@ -99,14 +99,17 @@ extension HostClient {
 
   private func updateMarketplace(_ section: JSONObject) async throws -> MarketSettings {
     let answer = try await channel.request("settings.update", ["patch": ["marketplace": .object(section)]])
-    return try (answer["marketplace"] ?? .null).decode()
+    return try MarketSettings(hostSettings: answer)
   }
 
   /// Fills a kept server's inputs, or clears them with nil; the values stay on the host.
-  public func setMarketKeys(serverId: String, values: [String: String?]) async throws -> [String: [String]] {
+  public func setMarketKeys(
+    serverId: String, values: [String: String?], expectedTargetVersion: String? = nil
+  ) async throws -> [String: [String]] {
     let values = JSONObject(uniqueKeysWithValues: values.map { ($0.key, $0.value.map(JSONValue.string) ?? .null) })
-    return try await call(
-      "marketplace.setKeys", ["patch": ["serverId": .string(serverId), "values": .object(values)]])
+    var params: JSONObject = ["patch": ["serverId": .string(serverId), "values": .object(values)]]
+    if let expectedTargetVersion { params["expectedTargetVersion"] = .string(expectedTargetVersion) }
+    return try await call("marketplace.setKeys", .object(params))
   }
 
   /// 向宿主发起 OAuth 登录；`openOnHost: true` 时宿主会尝试直接在宿主机浏览器中打开授权页。

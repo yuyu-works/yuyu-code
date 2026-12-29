@@ -95,6 +95,7 @@ import com.anzhiyu.yuyucode.kit.client.previewMcp
 import com.anzhiyu.yuyucode.kit.client.reportCommunity
 import com.anzhiyu.yuyucode.kit.client.setMarketKeys
 import com.anzhiyu.yuyucode.kit.client.editMarketSkills
+import com.anzhiyu.yuyucode.kit.core.HostRpcException
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
@@ -1177,9 +1178,11 @@ internal fun PluginInstallPlanSheet(
 internal fun ServerKeysSheet(
     host: HostModel,
     server: MarketServer,
+    expectedTargetVersion: String?,
     setKeys: Set<String>,
     heldKeys: Set<String>,
     onDismiss: () -> Unit,
+    onTargetChanged: (MarketSettings, String) -> Unit,
     onSaved: (Map<String, List<String>>) -> Unit,
 ) {
     val colors = Palette.colors
@@ -1229,9 +1232,17 @@ internal fun ServerKeysSheet(
                     busy = true
                     scope.launch {
                         runCatching {
-                            val updated = host.client.setMarketKeys(server.id, drafts.mapValues { it.value.trim().ifBlank { null } })
-                            onSaved(updated)
-                        }.onFailure { error = it.message }
+                            val values = drafts.mapValues { it.value.trim().ifBlank { null } }
+                            onSaved(host.client.setMarketKeys(server.id, values, expectedTargetVersion))
+                        }.onFailure { failure ->
+                            error = failure.message
+                            if (expectedTargetVersion != null && failure is HostRpcException && failure.code == "invalid_params") {
+                                val latest = runCatching { host.client.marketplace() }.getOrNull()
+                                if (latest != null && latest.mcpKeyTargetVersions[server.id] != expectedTargetVersion) {
+                                    onTargetChanged(latest, failure.message)
+                                }
+                            }
+                        }
                         busy = false
                     }
                 },

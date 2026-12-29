@@ -46,7 +46,7 @@ struct MarketSheetView: View {
       case .install(let thing): MarketInstallSheet(lead: model, thing: thing)
       case .serverAgents(let server): AgentsSheet(model: model, kind: .server(server))
       case .skillAgents(let skill): AgentsSheet(model: model, kind: .skill(skill))
-      case .keys(let server): KeysSheet(model: model, server: server)
+      case .keys(let server, let version): KeysSheet(model: model, server: server, targetVersion: version)
       case .addSkill: AddSkillSheet(model: model)
       case .addFromGitHub: MarketGitHubAddSheet(model: model, follow: follow)
       case .addPlugin: AddPluginSheet(model: model, follow: follow)
@@ -148,6 +148,8 @@ struct CodeTiles: View {
 private struct KeysSheet: View {
   let model: MarketplaceModel
   let server: MarketServer
+  let targetVersion: String?
+  @State private var failure: String?
   @State private var values: [String: String] = [:]
   @Environment(\.putAway) private var putAway
 
@@ -170,8 +172,27 @@ private struct KeysSheet: View {
           .padding(.vertical, 8)
         }
       }
+      if let failure {
+        Text(verbatim: failure).font(.footnote).foregroundStyle(Palette.dangerStrong).padding(.top, 8)
+      }
       SheetButton(title: Text("Save"), busy: model.busy.contains(server.id)) {
-        Task { if await model.changeKeys(server, values: typed) { putAway() } }
+        Task {
+          failure = nil
+          do {
+            try await model.changeKeys(server, values: typed, targetVersion: targetVersion)
+            putAway()
+          } catch is CancellationError {
+            return
+          } catch {
+            let message = String(localized: "Couldn't save \(server.title)'s keys: \(error.localizedDescription)")
+            if model.kept?.mcpKeyTargetVersions[server.id] != targetVersion {
+              model.show(message, ok: false)
+              putAway()
+            } else {
+              failure = message
+            }
+          }
+        }
       }
       .disabled(typed.isEmpty)
     }

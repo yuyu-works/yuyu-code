@@ -38,6 +38,7 @@ import {
   type McpSpec,
 } from '@shared/marketplace'
 import { t, tEnglish } from './i18n'
+import { marketKeyVersion } from './market-key-version'
 import { quarantineFile, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
 import {
@@ -1269,19 +1270,24 @@ export class MarketKeys {
    * be one the server's spec declares. `from` is the device that sent it, if one did. Settles once
    * the file holds the change.
    */
-  async set(raw: unknown, from?: string): Promise<MarketKeyState> {
+  async set(raw: unknown, from?: string, expectedTargetVersion?: unknown): Promise<MarketKeyState> {
     const patch = parsePatch(raw)
     return this.run(async () => {
       if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
       const servers = this.options.servers()
       const server = servers?.find((each) => each.id === patch.serverId)
       if (!servers || !server) throw invalid(t('marketKeys.noServer'))
+      if (expectedTargetVersion !== undefined && expectedTargetVersion !== marketKeyVersion(server)) {
+        throw invalid(t('marketKeys.serverChanged'))
+      }
       const { spec } = server
       const inputs = changedInputs(server, this.contents.keys.get(server.id), patch.values)
       const move = this.moves.get(server.id)
       if (from !== undefined && patch.target === undefined && move && !move.told.has(from)) {
         // A key may be typed for what the server was. The next one is for what it is now.
-        const isFresh = (this.options.now ?? Date.now)() - move.at < MOVE_NOTICE_MS
+        // A matching version covers the spec, but not a destination supplied by another input.
+        const since = expectedTargetVersion === undefined ? move.at : move.inputAt
+        const isFresh = (this.options.now ?? Date.now)() - since < MOVE_NOTICE_MS
         if (isFresh && patch.values.some(([, value]) => value !== null)) {
           move.told.add(from)
           throw invalid(t('marketKeys.serverChanged'))

@@ -20,7 +20,8 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import type { AppStore, HostEventUnsubscribe } from '../state/AppStore';
 import { friendlyErrorWords, friendlyServiceErrorWords } from '../state/ErrorWords';
 import type { HostWireEvent } from '../state/LiveSessions';
-import { parseMarketWireEvent } from '../state/McpProtocol';
+import { HostCallError } from '../state/HostSessions';
+import { buildMarketplaceSetKeysParams, parseMarketWireEvent } from '../state/McpProtocol';
 import { mcpStrings, McpStrings } from '../theme/McpStrings';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -28,7 +29,7 @@ import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
-import { chooseMcpKeySource } from '../yuyu/YuyuMarketText';
+import { chooseMcpKeySource, marketControls } from '../yuyu/YuyuMarketText';
 
 function copyClipboardText(text: string): void {
   try {
@@ -709,9 +710,19 @@ export struct McpKeysSheet {
   @State private saving: boolean = false;
   @State private errorText: string = '';
   onSaved: () => void = () => {};
+  onRefresh: () => void = () => {};
   onClose: () => void = () => {};
+  private targetVersion?: string;
+  private sameServer?: () => boolean;
 
   aboutToAppear(): void {
+    // A settings refresh can replace the server prop while the same draft is open.
+    const host = this.hostId;
+    const id = this.server.id;
+    const pairing = this.store.hostPairingKey(host);
+    this.sameServer = (): boolean => this.hostId === host && this.server.id === id &&
+      this.store.hostPairingKey(host) === pairing;
+    this.targetVersion = this.server.keyTargetVersion;
     const items: KeyFieldItem[] = [];
     const seen = new Set<string>();
     const addSpecs = (list: McpSpecHeaderOrEnv[]): void => {
@@ -746,6 +757,24 @@ export struct McpKeysSheet {
     return mcpStrings(this.lang);
   }
 
+  aboutToDisappear(): void {
+    this.sameServer = undefined;
+  }
+
+  private async writeKeys(values: Record<string, string | null>): Promise<void> {
+    const allowed = this.store.hostWriteGuard(this.hostId);
+    const sameServer = this.sameServer;
+    const current = (): boolean => this.sameServer === sameServer && !!sameServer?.() && allowed();
+    if (!current()) throw new Error(marketControls(this.lang).serverChanged);
+    const params = buildMarketplaceSetKeysParams(this.server.id, values, this.targetVersion);
+    try {
+      await this.store.requestHost(this.hostId, 'marketplace.setKeys', params, undefined, current, 'noReplay');
+    } catch (err) {
+      if (current() && err instanceof HostCallError && err.code === 'invalid_params') this.onRefresh();
+      throw (err instanceof Error ? err : new Error(marketControls(this.lang).serverChanged));
+    }
+  }
+
   private async saveKeys(): Promise<void> {
     if (this.saving) return;
     this.saving = true;
@@ -761,7 +790,7 @@ export struct McpKeysSheet {
         }
       }
       if (hasChange) {
-        await this.store.setMcpKeys(this.hostId, this.server.id, values);
+        await this.writeKeys(values);
       }
       this.onSaved();
       this.onClose();
@@ -779,7 +808,7 @@ export struct McpKeysSheet {
     try {
       const values: Record<string, string | null> = {};
       values[name] = null;
-      await this.store.setMcpKeys(this.hostId, this.server.id, values);
+      await this.writeKeys(values);
       const next = this.fields.map((f: KeyFieldItem): KeyFieldItem => ({
         name: f.name,
         description: f.description,
