@@ -1,4 +1,4 @@
-import { generateKeyPairSync } from 'node:crypto'
+import { generateKeyPairSync, randomUUID } from 'node:crypto'
 import { chmod, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -987,6 +987,41 @@ describe('SshVault, SshSecretsStore and SshAuditLog', () => {
       'ssh_agent',
     )
   })
+
+  it.each(['secret', 'metadata'])(
+    'keeps the synced login when its %s arrives during an auth type change',
+    async (arrival) => {
+      const secrets = await SshSecretsStore.load({
+        file: sshSecretsFile(dir),
+        cipher: fakeCipher(),
+        changed: () => {},
+        log: createLogger('ssh-secrets-sync'),
+      })
+      const vault = await SshVault.load({
+        file: sshVaultFile(dir),
+        secrets,
+        changed: () => {},
+        log: createLogger('ssh-vault-sync'),
+      })
+      const original = randomUUID()
+      const { id } = await vault.upsertCredential({
+        name: 'Deploy',
+        authType: 'managed_password',
+        password: original,
+      })
+
+      // yuyu: The secret and metadata can arrive independently while the vault write is pending.
+      const expected = arrival === 'secret' ? randomUUID() : original
+      const changing = vault.upsertCredential({ id, name: 'Local', authType: 'ssh_agent' })
+      const incoming =
+        arrival === 'secret'
+          ? secrets.set(id, { password: expected })
+          : vault.upsertSyncedCredential({ id, name: 'Synced', authType: 'managed_password' })
+      const [local] = await Promise.all([changing, incoming])
+      expect(local.id).not.toBe(id)
+      expect(secrets.get(id)?.password === expected).toBe(true)
+    },
+  )
 
   it('rejects untrusted configFile values on upsert/import/configFileFor while preserving legitimate SSH config edits', async () => {
     const fakeHome = join(dir, 'home')

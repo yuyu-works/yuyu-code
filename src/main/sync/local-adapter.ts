@@ -109,6 +109,7 @@ import {
   exportPortableWorkspace,
   isAddedAgentEnv,
   isClearedSetting,
+  sanitizeSshBookmark,
   THEME_TWEAK_SYNC_PREFIX,
   type ExportedSyncItems,
   type LocalOriginals,
@@ -2492,7 +2493,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
               deletedCredentialIds: deletedCredIds,
             })
 
-            await this.deps.sshVault.upsertServer(
+            const saved = await this.deps.sshVault.upsertServer(
               {
                 id: item.id,
                 alias: item.alias,
@@ -2511,11 +2512,21 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
               },
               {
                 preserveId: true,
-                ...(item.hostKey ? { hostKey: item.hostKey, replaceHostKey: replaces } : {}),
+                // yuyu: A retry must not take a host key skipped when the address changed.
+                ...(item.hostKey && (replaces || !existingServer?.syncCredentialIssue)
+                  ? { hostKey: item.hostKey, replaceHostKey: replaces }
+                  : {}),
               },
             )
             const outcome: SyncApplyItemOutcome = resolved.deferredReason
-              ? { domain, itemId, status: 'deferred', reason: resolved.deferredReason }
+              ? {
+                  domain,
+                  itemId,
+                  status: 'deferred',
+                  reason: resolved.deferredReason,
+                  // yuyu: The saved bookmark without its login is not a concurrent local edit.
+                  pendingLocalChecksum: computeSyncChecksum(sanitizeSshBookmark(saved)),
+                }
               : { domain, itemId, status: 'applied' }
             applied.set(itemId, { checksum, replaces: replaces === true, outcome })
             upsertOutcomes.push(outcome)

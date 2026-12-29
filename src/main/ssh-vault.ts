@@ -1286,12 +1286,13 @@ export class SshVault {
       !usedByServer(existing.id)
     const prevMeta =
       !authTypeChanged && existingIndex >= 0 ? this.credentials[existingIndex] : undefined
-    const prevRetiredUpdatedAt = retireExisting && existing ? existing.updatedAt : undefined
+    const prevRetiredUpdatedAt = retireExisting ? existing.updatedAt : undefined
+    const retireSecret = retireExisting ? this.secrets.prepareDeletion(existing.id) : undefined
     if (!authTypeChanged && existingIndex >= 0) {
       this.credentials[existingIndex] = meta
     } else {
       this.credentials.push(meta)
-      if (retireExisting && existing) {
+      if (retireExisting) {
         existing.deletedAt = now
         existing.updatedAt = now
       }
@@ -1307,15 +1308,21 @@ export class SshVault {
       } else {
         const idx = this.credentials.indexOf(meta)
         if (idx >= 0) this.credentials.splice(idx, 1)
-        if (retireExisting && existing && existing.deletedAt === now) {
+        if (retireExisting && existing.deletedAt === now) {
           delete existing.deletedAt
           if (prevRetiredUpdatedAt !== undefined) existing.updatedAt = prevRetiredUpdatedAt
         }
       }
       throw error
     }
-    if (retireExisting && existing.deletedAt === now && !this.secrets.isReadOnly()) {
-      await this.secrets.delete(existing.id)
+    // yuyu: Sync can restore the metadata or replace the secret independently during the write.
+    if (
+      retireExisting &&
+      this.credentials[existingIndex] === existing &&
+      existing.deletedAt === now &&
+      !this.secrets.isReadOnly()
+    ) {
+      await retireSecret?.()
     }
     return { ...meta }
   }

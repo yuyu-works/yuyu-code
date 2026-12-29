@@ -3774,6 +3774,7 @@ describe('Single-host cross-device Bot sync (#6194)', () => {
         itemId: 'ssh-bookmark:srv-delayed',
         status: 'deferred',
         reason: 'missing_ssh_credential',
+        pendingLocalChecksum: expect.any(String),
       })
       expect(
         devB.sshVault.snapshot().servers.find((s) => s.id === 'srv-delayed')?.credentialId,

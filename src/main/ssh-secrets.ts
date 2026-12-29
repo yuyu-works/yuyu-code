@@ -413,6 +413,14 @@ export class SshSecretsStore {
     this.onChanged(this.pushPayload())
   }
 
+  /** Retire only the entry that was current when the vault started writing its metadata. */
+  prepareDeletion(id: string): () => Promise<void> {
+    const entry = this.secrets[id]
+    return async () => {
+      if (entry && this.secrets[id] === entry) await this.delete(id)
+    }
+  }
+
   async delete(id: string): Promise<void> {
     this.assertWritable()
     if (!(id in this.secrets)) return

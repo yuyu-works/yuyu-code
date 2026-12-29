@@ -296,6 +296,7 @@ export interface SyncApplyItemOutcome {
   itemId: string
   status: SyncApplyItemStatus
   reason?: string
+  pendingLocalChecksum?: string
 }
 
 /** Per-field outcome for a setting inside `SyncApplyBatch.settings`. */
@@ -6815,10 +6816,7 @@ export class ConfigSyncManager {
     })
   }
 
-  /**
-   * Updates `pendingApply` on tracked items based on adapter apply outcomes and returns
-   * the set of item keys that were confirmed applied.
-   */
+  /** Updates `pendingApply` from adapter outcomes and returns the confirmed item keys. */
   private recordApplyOutcomes(
     upserts: SyncApplyBatch['upserts'],
     result: SyncApplyResult | void,
@@ -6836,6 +6834,8 @@ export class ConfigSyncManager {
       if (outcome && (outcome.status === 'deferred' || outcome.status === 'failed')) {
         if (entry && !entry.record.deleted && !entry.gated) {
           notePendingApply(entry, outcome.status, outcome.reason, this.now())
+          if (outcome.pendingLocalChecksum)
+            entry.pendingLocalChecksum = outcome.pendingLocalChecksum
         }
       } else {
         appliedKeys.add(key)

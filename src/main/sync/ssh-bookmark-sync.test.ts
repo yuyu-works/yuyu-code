@@ -4,7 +4,7 @@ import { generateKeyPairSync } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SettingsStore } from '../settings'
 import { SshSecretsStore } from '../ssh-secrets'
 import { SshVault, sshVaultFile } from '../ssh-vault'
@@ -353,6 +353,7 @@ describe('a synced SSH bookmark and its named credential', () => {
       itemId: 'ssh-bookmark:srv-shared',
       status: 'deferred',
       reason: 'missing_ssh_credential',
+      pendingLocalChecksum: expect.any(String),
     })
     expect(b.server()?.credentialId).toBeUndefined()
     expect(b.server()?.syncCredentialIssue).toBe('waiting_credential')
@@ -372,6 +373,32 @@ describe('a synced SSH bookmark and its named credential', () => {
     expect(b.server()?.syncCredentialIssue).toBeUndefined()
   })
 
+  it('retries both bookmark domains after a delayed credential without trusting a new address', async () => {
+    const [a, b] = await createPair()
+    const { id } = await a.ssh.upsertServer(BOOKMARK)
+    await settle(a, b, 1)
+    const credentialId = 'cred-delayed'
+    await a.ssh.upsertSyncedCredential({
+      id: credentialId,
+      name: 'Managed login',
+      authType: 'managed_password',
+    })
+    await a.ssh.upsertServer({ ...BOOKMARK, id, host: '192.0.2.99', credentialId })
+    await a.trust(KEY_ONE)
+    const delayed = vi.spyOn(b.ssh, 'upsertSyncedCredential').mockRejectedValue(new Error('Busy'))
+    await settle(a, b, 1)
+    delayed.mockRestore()
+    expect(b.server()?.syncCredentialIssue).toBe('waiting_credential')
+    expect(b.server()?.hostKey).toBeUndefined()
+    expect(await b.manager.listConflicts()).toEqual([])
+
+    await b.sync()
+    expect(b.server()?.credentialId).toBe(credentialId)
+    expect(b.server()?.syncCredentialIssue).toBeUndefined()
+    expect(b.server()?.hostKey).toBeUndefined()
+    await expectQuiet(a, b)
+  })
+
   it.each(['key_file', 'ssh_agent'] as const)(
     'keeps a local %s separate from a managed credential with the same ID',
     async (authType) => {
@@ -387,6 +414,9 @@ describe('a synced SSH bookmark and its named credential', () => {
           itemId,
           status: 'deferred',
           reason: 'ssh_credential_source_conflict',
+          ...(itemId.startsWith('ssh-bookmark:')
+            ? { pendingLocalChecksum: expect.any(String) }
+            : {}),
         })
       }
       expect(b.ssh.snapshot().credentials).toContainEqual(local)
