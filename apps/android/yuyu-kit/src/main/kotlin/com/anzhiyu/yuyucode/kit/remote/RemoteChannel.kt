@@ -531,6 +531,7 @@ class RemoteChannel private constructor(
     // Keep only recent wire IDs so a late stream header can still be refused without
     // retaining the request, its caller or the keepalive's outstanding-answer state.
     private val cancelledReads = ArrayDeque<Int>()
+    private var uploads: UploadQueue? = null
     private val uploadsByStream = HashMap<UInt, Int>()
     private val downloadsByStream = HashMap<UInt, ActiveDownload>()
 
@@ -1758,6 +1759,12 @@ class RemoteChannel private constructor(
                         session = active
                         sentAccount = active.sentAccount
                         connectionId += 1
+                        val handoff = active.transport as? HandoffTransport
+                        val paced = active.reach.pacesUploads(active.version, handoff?.joinedGroup) { cloudRelayTier(it) }
+                        val probes = handoff?.probes ?: ConnectionPings()
+                        uploads = UploadQueue(lock, scope, nowMonotonicMs, paced, probes) {
+                            sendJsonLocked(pingMessage())
+                        }
                         sentAtMs = nowMonotonicMs()
                         missedProblem = null
                         missedFailure = null
@@ -1838,12 +1845,12 @@ class RemoteChannel private constructor(
                                 val old = session
                                 val keep = keepAside
                                 keepAside = false
+                                closeConnectionLocked(closingTransport = !keep)
                                 if (keep && old != null && old.transport is HandoffTransport) {
                                     if (ending.heldFrame != null) old.transport.putBack(ending.heldFrame)
                                     oldAsideToClose = aside
                                     aside = makeAsideLocked(old.transport, old.channel, old.reach, old.dialedAtMs)
                                 }
-                                closeConnectionLocked(closingTransport = !keep)
                             }
                             oldAsideToClose?.close()
                             continue
@@ -2924,6 +2931,7 @@ class RemoteChannel private constructor(
                             scope.launch { onRegionDrained(result.relay, isOwnJoined, dropped) }
                         },
                         dispatcher,
+                        joinedGroup = joinedEndpoint?.group,
                     )
                     handoff to reach
                 }
@@ -4517,7 +4525,8 @@ class RemoteChannel private constructor(
                 val welcome = Welcome.fromJson(msg.value)
                 if (welcome != null) return@withTimeoutOrNull channel to welcome
                 when (msg.value.str("type")) {
-                    "ping", "pong", "standby" -> continue
+                    "pong" -> if (!isPadded(msg.value)) (transport as? HandoffTransport)?.probes?.takePrevious()
+                    "ping", "standby" -> continue
                     else -> return@withTimeoutOrNull null
                 }
             }
@@ -4593,6 +4602,10 @@ class RemoteChannel private constructor(
                         }
                         "ping" -> {
                             sendJsonLocked(pongMessage())
+                            null
+                        }
+                        "pong" -> {
+                            if (!isPadded(json)) uploads?.pong(null, behindOf(json))
                             null
                         }
                         "closing" -> Ending.Closing(ClosingReason.fromRawValue(json.str("reason")))
@@ -4792,7 +4805,7 @@ class RemoteChannel private constructor(
                                 if (active.version >= KEEPALIVE_VERSION) sendJsonLocked(pongMessage())
                             }
                             "pong" -> if (!isPadded(value)) {
-                                pings?.pong(behindOf(value))
+                                uploads?.pong(pings, behindOf(value))
                                 relayPong = active.relaySinceMs != null
                             }
                             "closing" -> {
@@ -5122,7 +5135,7 @@ class RemoteChannel private constructor(
             times = times,
             key = active.reach.pathKey,
             nowMs = nowMonotonicMs,
-            send = { sendJsonLocked(pingMessage()) },
+            send = { uploads?.ping(pings) == true },
             later = { ms, then ->
                 scope.launch {
                     delay(ms)
@@ -5402,13 +5415,16 @@ class RemoteChannel private constructor(
             postCallLocked(callId, resolvedParams)
             return
         }
-        // Open upload streams in strictly ascending odd ID order before launching the streamer.
-        for ((streamId, data) in streams) {
-            uploadsByStream[streamId] = callId
-            if (!sendJsonLocked(streamOpenMessage(streamId, data.size))) return
-        }
+        val queue = checkNotNull(uploads)
         val currentConn = connectionId
-        scope.launch { uploadStreams(callId, streams, resolvedParams, currentConn) }
+        queue.run(callId, streams.size) {
+            // Admission follows stream id allocation order, even across concurrent requests.
+            for ((streamId, data) in streams) {
+                uploadsByStream[streamId] = callId
+                if (!sendJsonLocked(streamOpenMessage(streamId, data.size))) return@run null
+            }
+            scope.launch { uploadStreams(callId, streams, resolvedParams, currentConn, queue) }
+        }
     }
 
     private fun placeBinaryStreamsLocked(
@@ -5461,20 +5477,25 @@ class RemoteChannel private constructor(
         streams: List<Pair<UInt, ByteArray>>,
         params: JsonElement,
         connId: Int,
+        queue: UploadQueue,
     ) {
+        fun currentLocked(): Boolean = connectionId == connId && session != null && movedTarget == null &&
+            calls[callId]?.let { it.connectionId == connId && !it.cancelled } == true
+
         for ((streamId, data) in streams) {
             var offset = 0
             while (offset < data.size) {
-                val end = minOf(offset + BYTES_PER_FRAME, data.size)
-                val chunk = data.copyOfRange(offset, end)
+                val size = queue.acquire(callId, data.size - offset)
+                if (size == 0) return
+                val chunk = data.copyOfRange(offset, offset + size)
                 val transport = synchronized(lock) {
-                    if (connectionId != connId || callId !in calls) return
+                    if (!currentLocked()) return
                     if (!sendMessageLocked(NoiseChannel.Message.Bytes(streamId, chunk))) return
                     session?.transport
                 } ?: return
-                offset = end
+                offset += size
                 try {
-                    transport.drained(HIGH_WATER)
+                    queue.drain(transport)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Throwable) {
@@ -5482,13 +5503,14 @@ class RemoteChannel private constructor(
                 }
             }
             synchronized(lock) {
-                if (connectionId != connId || callId !in calls || session == null) return
+                if (!currentLocked()) return
                 if (!sendJsonLocked(streamEndMessage(streamId))) return
             }
         }
         synchronized(lock) {
-            if (connectionId != connId || callId !in calls || session == null) return
+            if (!currentLocked()) return
             postCallLocked(callId, params)
+            queue.posted(callId)
         }
     }
 
@@ -5729,11 +5751,12 @@ class RemoteChannel private constructor(
             sendJsonLocked(streamCancelMessage(sid))
         }
         for (sid in call.uploadStreams) {
-            uploadsByStream.remove(sid)
+            if (uploadsByStream.remove(sid) == null) continue
             if (!call.posted && sid != gaveUpStream) {
                 sendJsonLocked(streamCancelMessage(sid))
             }
         }
+        if (call.uploadStreams.isNotEmpty()) uploads?.release(callId)
         if (!awaitsAnswerLocked()) waitingSinceMs = null
         if (result.isSuccess) {
             call.deferred.complete(result.getOrNull())
@@ -6274,6 +6297,8 @@ class RemoteChannel private constructor(
         compareAtMs = null
         wanted.clear()
         val previous = session
+        uploads?.close()
+        uploads = null
         sidebarPinsConnection = null
         session = null
         // The next connection compares the paths by itself.
