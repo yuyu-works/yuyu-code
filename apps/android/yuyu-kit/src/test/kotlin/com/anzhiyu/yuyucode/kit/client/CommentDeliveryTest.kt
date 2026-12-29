@@ -19,9 +19,12 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
+import org.junit.jupiter.params.ParameterizedTest
+import org.junit.jupiter.params.provider.ValueSource
 
 class CommentDeliveryTest {
     @TempDir lateinit var folder: File
@@ -236,12 +239,41 @@ class CommentDeliveryTest {
         assertTrue(queues.last().text().contains("later"))
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = ["unknown_method", "method_not_found"])
+    fun `retrying on a host without receipts reuses the saved request ID`(code: String) = runTest {
+        channel.fail("sessions.queue", "timeout")
+        assertTrue(runCatching { open().post() }.exceptionOrNull() is HostRpcException)
+        val requestId = queues.single().str("requestId")!!
+        assertTrue(marks.isEmpty())
+        channel.fail("sessions.checkSend", code)
+        channel.respondOk("sessions.queue")
+        assertTrue(open().post())
+        val check = channel.recorded.single { it.method == "sessions.checkSend" }
+        assertEquals(requestId, check.params.str("requestId"))
+        assertEquals(listOf(requestId, requestId), queues.map { it.str("requestId") })
+        assertEquals(1, marks.size)
+    }
+
+    @Test
+    fun `background confirmation stops on an unknown method without resending`() = runTest {
+        val once = SendOnce(client, backgroundScope, wait = {})
+        channel.fail("sessions.queue", "timeout")
+        channel.fail("sessions.checkSend", "unknown_method")
+        assertTrue(runCatching { once.post() }.exceptionOrNull() is HostRpcException)
+        testScheduler.runCurrent()
+        assertEquals(1, channel.recorded.count { it.method == "sessions.checkSend" })
+        assertEquals(1, queues.size)
+        assertTrue(marks.isEmpty())
+    }
+
     @Test
     fun `unknown receipts retain the request identity and malformed reads never mark`() = runTest {
         val once = SendOnce(client, backgroundScope)
         channel.fail("sessions.queue", "timeout")
         assertTrue(runCatching { once.post() }.isFailure)
         // yuyu: An unknown result needs another check, not another queue call.
+        channel.fail("sessions.checkSend", "timeout")
         assertTrue(runCatching { once.post() }.exceptionOrNull() is UnconfirmedComments)
         assertEquals(1, queues.size)
         channel.respondJson("sessions.checkSend", """{"sent":false}""")
@@ -360,12 +392,36 @@ class CommentDeliveryTest {
         assertEquals(5, marks.size)
     }
 
+    @ParameterizedTest
+    @ValueSource(strings = ["broken", "", "[]"])
+    fun `an invalid reservation is replaced by a durable new receipt`(contents: String) = runTest {
+        channel.fail("artifacts.markSent", "host_offline")
+        assertTrue(runCatching { open().post() }.exceptionOrNull() is HostRpcException)
+        val file = folder.walkTopDown().single { it.extension == "comments" }
+        file.writeText(contents)
+
+        // Leave the mark outstanding so a restart must recover the new receipt.
+        assertTrue(runCatching { open().post() }.exceptionOrNull() is HostRpcException)
+        assertEquals(2, queues.size)
+        val saved = CommentDeliveryStore(folder, "computer", "account") { "phone" }.load("doc").single()
+        assertTrue(saved.received)
+        assertEquals(queues.last().str("requestId"), saved.send.requestId)
+        assertNotEquals(queues.first().str("requestId"), saved.send.requestId)
+        channel.respondOk("artifacts.markSent")
+        assertTrue(open().post())
+        assertEquals(2, queues.size)
+        assertFalse(file.exists())
+    }
+
     @Test
     fun `an unreadable reservation blocks a new send`() = runTest {
         channel.fail("artifacts.markSent", "host_offline")
         assertTrue(runCatching { open().post() }.isFailure)
-        folder.walkTopDown().single { it.extension == "comments" }.writeText("broken")
+        val file = folder.walkTopDown().single { it.extension == "comments" }
+        assertTrue(file.delete())
+        assertTrue(file.mkdir())
         assertTrue(runCatching { open().post() }.exceptionOrNull() is CommentStorageFailure)
         assertEquals(1, queues.size)
+        assertTrue(file.isDirectory)
     }
 }
