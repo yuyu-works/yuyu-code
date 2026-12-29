@@ -95,10 +95,15 @@ import Testing
       ).relayToken("access", remoteDesktop: rd)
     }
 
-    func service(_ account: YuyuAccount? = nil, main origin: String? = nil) -> RelayRegionService {
+    func service(_ account: YuyuAccount? = nil, main origin: String? = nil, accessGate: Latch? = nil)
+      -> RelayRegionService
+    {
       RelayRegionService(
         main: origin ?? main, keys: file.keys, file: nil,
-        accessToken: { [self] _ in available.withLock { $0 } ? "access" : nil },
+        accessToken: { [self] _ in
+          await accessGate?.pass()
+          return available.withLock { $0 } ? "access" : nil
+        },
         exchange: { [self] in
           let number = calls.withLock {
             $0 += 1; return $0

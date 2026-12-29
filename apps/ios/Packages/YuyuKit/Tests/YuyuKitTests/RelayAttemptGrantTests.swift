@@ -258,6 +258,80 @@ import Testing
     #expect(await service.token(refused: nil) == "kr1.3")
   }
 
+  enum DuringOpen: CaseIterable, Sendable {
+    case unchanged, expired, rejected, signedOut, disabled
+  }
+
+  @Test(arguments: DuringOpen.allCases)
+  func legacyRenewalCanFailInsideTheLastThirtySecondsWhileOpening(_ change: DuringOpen) async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let cache = account.pairingAccount.grants
+    let legacy = RelayToken(token: "kr1.old", expiresAt: f.now + 31)
+    cache.accept(legacy, main: f.main, now: f.now, revision: cache.revision)
+    let service = f.service(account)
+    f.canExchange.withLock { $0 = false }
+    f.blocked.shut()
+    defer { f.blocked.open() }
+    let opens = Mutex(0)
+    let socket = Socket(opening: {
+      opens.withLock { $0 += 1 }
+      try await waitFor { f.blocked.held == 1 }
+      f.advance(change == .expired ? 32 : 2)
+      f.blocked.open()
+      _ = await service.exchanging?.value
+      switch change {
+      case .unchanged, .expired: break
+      case .rejected: await service.refuse(legacy.token)
+      case .signedOut: await account.signOut()
+      case .disabled: await service.setActive(false)
+      }
+    })
+    let result = try await Relay.dial(
+      relays: [RelayEndpoint(origin: f.main)], id: Self.host, token: { await service.token(refused: nil) },
+      timeout: .seconds(2), regions: service, open: { _, _ in socket })
+    #expect(opens.withLock { $0 } == 1)
+    #expect(f.calls.withLock { $0 } == 1)
+    if change == .unchanged || change == .expired {
+      guard case .joined(let connected, _) = result else { Issue.record("Expected access on the open socket"); return }
+      connected.close()
+      #expect(socket.tokens == ["access"])
+    } else {
+      #expect(socket.tokens.isEmpty)
+    }
+  }
+
+  @Test func rejectingTheLegacyGrantWhileWaitingForAccessSuppressesTheWrite() async throws {
+    let f = Fixture()
+    let account = await f.signedIn()
+    let cache = account.pairingAccount.grants
+    let legacy = RelayToken(token: "kr1.old", expiresAt: f.now + 31)
+    cache.accept(legacy, main: f.main, now: f.now, revision: cache.revision)
+    let gate = Latch()
+    gate.shut()
+    defer { gate.open() }
+    let service = f.service(account, accessGate: gate)
+    f.blocked.shut()
+    defer { f.blocked.open() }
+    f.canExchange.withLock { $0 = false }
+    let socket = Socket(opening: {
+      try await waitFor { f.blocked.held == 1 }
+      f.advance(2)
+      f.blocked.open()
+      _ = await service.exchanging?.value
+    })
+    let dial = Task {
+      try await Relay.dial(
+        relays: [RelayEndpoint(origin: f.main)], id: Self.host, token: { await service.token(refused: nil) },
+        timeout: .seconds(3), regions: service, open: { _, _ in socket })
+    }
+    try await waitFor(within: .seconds(1)) { gate.held == 1 }
+    await service.refuse(legacy.token)
+    gate.open()
+    _ = try await dial.value
+    #expect(socket.tokens.isEmpty)
+  }
+
   @Test func aCloseWhenTheConnectWriteFailsDoesNotRefuseTheGrant() async throws {
     let f = Fixture()
     let service = f.service()

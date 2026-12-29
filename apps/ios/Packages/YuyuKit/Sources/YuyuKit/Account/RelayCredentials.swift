@@ -91,7 +91,7 @@ final class RelayCredentials: Sendable {
     }
   }
 
-  private static func fingerprint(_ token: String) -> Data { Data(SHA256.hash(data: Data(token.utf8))) }
+  static func fingerprint(_ token: String) -> Data { Data(SHA256.hash(data: Data(token.utf8))) }
 
   private struct State {
     let vault: Vault?
