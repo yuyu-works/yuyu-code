@@ -14635,7 +14635,13 @@ export class AgentHost {
           deviceId: device.id,
           sourceSessionId,
           action,
-        }).catch(() => null)
+        }).catch((error: unknown) => {
+          if (!windowHold) throw error
+          return null
+        })
+        if (!windowHold && screenAnswer && !screenAnswer.ok) {
+          throw new HostError('internal', screenAnswer.message)
+        }
         const screenHold =
           screenAnswer?.ok && typeof screenAnswer.data === 'object' && screenAnswer.data !== null
             ? ((screenAnswer.data as { hold?: RemoteComputerHoldSnapshot | null }).hold ?? null)

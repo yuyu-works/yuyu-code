@@ -44,10 +44,13 @@ import type { HostSyncBotPersonaItem } from '@shared/config-sync-bridge'
 import type { WorktreeInspection } from '@shared/git'
 import { IMAGE_AVATAR_STAND_IN } from '@shared/left-out-values'
 import type { ModeRank } from '@shared/permission-modes'
+import type { HostStatus } from '@shared/remote/hosts'
+import { SESSION_SCOPE_FEATURE } from '@shared/remote/protocol'
 import type { RoutineRun } from '@shared/routines'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { BotHandoffDispatchRef, FromDevice, FromSession } from '@shared/thread'
 import type { TurnOrigin } from '@shared/turn-origin'
+import { handleBotRemoteCall } from '../../main/bot-remote-dispatch'
 import { HostError } from '../errors'
 import { setLocale } from '../i18n'
 import { MemoryService } from '../memory/service'
@@ -903,6 +906,114 @@ describe('BotManager & BotTools', () => {
         permissionMode: level === 'full' ? 'full-access' : 'auto',
       })
       expect(sent?.mode).toBe(level === 'full' ? 'auto' : undefined)
+    },
+  )
+
+  it.each(['dispatch', 'retry', 'removed'])(
+    'rechecks the project after an explicit SSH wake, never during discovery (%s)',
+    async (scenario) => {
+      const hostId = 'host-linux'
+      const projectPath = '/srv/api'
+      const online: HostStatus['connection'] = {
+        state: 'online',
+        peer: true,
+        features: [SESSION_SCOPE_FEATURE],
+      }
+      const host: HostStatus = {
+        id: hostId,
+        publicKey: 'test-key',
+        name: 'Linux Build Box',
+        platform: 'linux',
+        version: '0.2.17',
+        addresses: [],
+        deviceName: 'Home',
+        addedAt: 1,
+        lastOnlineAt: 1,
+        removed: false,
+        ssh: { target: 'dev@build', port: 47821, startup: 'on_demand' },
+        connection: online,
+      }
+      const actions: string[] = []
+      const ensureHostOnline = vi.fn(async (id: string) => {
+        if (id !== hostId) return false
+        actions.push('wake')
+        host.connection = online
+        return true
+      })
+      const callHost = async (_id: string, method: string) => {
+        if (method === 'projects.list') {
+          actions.push('projects')
+          if (scenario === 'removed' && actions.includes('wake')) return []
+          return [{ path: projectPath, name: 'api', missing: false, lastOpenedAt: 1 }]
+        }
+        if (method === 'agents.list') return [fakeAgent('codex', 'Codex')]
+        if (method === 'sessions.create') {
+          actions.push('create')
+          return { id: 'remote-work', branch: null }
+        }
+        return []
+      }
+      remoteHook = (call) =>
+        handleBotRemoteCall({
+          call,
+          hosts: [{ ...host }],
+          openHostIds: new Set(host.connection.state === 'online' ? [hostId] : []),
+          getAccountContext: async () => ({
+            hostId: 'local',
+            accessToken: null,
+            webhookRoute: null,
+            webhookUnavailable: null,
+          }),
+          ensureHostOnline,
+          callHost,
+        })
+      const bot = await manager.create({
+        name: 'Build',
+        handle: 'build',
+        agentId: 'codex',
+        grants: [{ kind: 'project', hostId, path: projectPath, level: 'read' }],
+      })
+      const work = {
+        botId: bot.id,
+        targetHostId: hostId,
+        projectPath,
+        title: 'Review',
+        prompt: 'Review the API',
+      }
+      await manager.listTargets(bot.id)
+      expect(actions).toContain('projects')
+      actions.length = 0
+      let waitingId: string | undefined
+      if (scenario === 'retry') {
+        host.connection = {
+          state: 'offline',
+          disconnected: true,
+          sshFailure: { problem: 'failed' },
+        }
+        const waiting = await manager.dispatch(work)
+        expect(waiting.status).toBe('waiting_host')
+        waitingId = waiting.id
+      }
+      host.connection = { state: 'offline', sshFailure: { problem: 'failed' } }
+      await manager.listTargets(bot.id)
+      if (waitingId) {
+        const poller = manager as unknown as { reconcileWaitingHosts(): Promise<void> }
+        await poller.reconcileWaitingHosts()
+      }
+      expect(ensureHostOnline).not.toHaveBeenCalled()
+      expect(actions).toEqual([])
+      const sent = waitingId ? manager.retryPending(waitingId) : manager.dispatch(work)
+      if (scenario === 'removed') {
+        await expect(sent).rejects.toMatchObject({ code: 'forbidden' })
+        expect(actions).not.toContain('create')
+      } else {
+        expect(await sent).toMatchObject({ status: 'running', sessionId: 'remote-work' })
+        expect(actions.filter((action) => action === 'create')).toHaveLength(1)
+        expect(actions.indexOf('create')).toBeGreaterThan(actions.indexOf('projects'))
+      }
+      expect(ensureHostOnline).toHaveBeenCalledOnce()
+      expect(ensureHostOnline).toHaveBeenCalledWith(hostId)
+      expect(actions.slice(0, 2)).toEqual(['wake', 'projects'])
     },
   )
 

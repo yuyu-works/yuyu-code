@@ -1539,8 +1539,9 @@ export class HostLink {
               dialed.close()
               return
             }
-            // With no standby left, a slow opening still gets its own handshake deadline.
-            if (!hasFallback && this.options.dialTimeoutMs === undefined) {
+            // Keep the first switch fast. After all routes failed, allow a full handshake
+            // even if an unusable standby is still listed.
+            if ((!hasFallback || this.failures > 0) && this.options.dialTimeoutMs === undefined) {
               armTimeout(soloMs ?? this.routeDialTimeoutMs(route))
             }
             transport = dialed

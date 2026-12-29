@@ -57,8 +57,7 @@ interface PendingRemoteCall {
 
 interface AppliedRemoteControl {
   seq: number
-  hostId: string
-  action: 'take-over' | 'hand-back' | 'stop'
+  action: 'take-over' | 'hand-back'
 }
 
 interface PendingRelease {
@@ -112,11 +111,12 @@ function toView(
 export class ComputerToolsRouter {
   /** Unique router instance prefix so per-turn tokens stay distinct across restarts. */
   private readonly instanceId = randomUUID().replaceAll('-', '').slice(0, 12)
-  /** Which paired remote computer each local session currently holds, if any. */
-  private readonly activeRemote = new Map<string, ActiveRemoteHold>()
+  /** Concurrent holds by session and host, most recently displayed last. */
+  private readonly activeRemote = new Map<string, Map<string, ActiveRemoteHold>>()
   /** In-flight remote calls so control actions still reach a host before the first call settles. */
-  private readonly pendingRemote = new Map<string, PendingRemoteCall>()
+  private readonly pendingRemote = new Map<string, Map<string, PendingRemoteCall>>()
   /** Local sessions holding this computer via full-screen Remote Desktop vision. */
+  private readonly pendingLocalScreen = new Map<string, number>()
   private readonly activeLocalScreen = new Set<string>()
   /** Remote hosts stopped by the user during a local session's current turn (hostId -> hostName). */
   private readonly stoppedRemote = new Map<string, Map<string, string>>()
@@ -134,8 +134,8 @@ export class ComputerToolsRouter {
   /** Never reuse a token if the same session is unloaded and later resumed. */
   private nextTurnSeq = 1
   private readonly turnSeq = new Map<string, number>()
-  /** Latest confirmed remote control action per session for reconciling overlapping calls. */
-  private readonly appliedControl = new Map<string, AppliedRemoteControl>()
+  /** Latest confirmed remote control action per target for reconciling overlapping calls. */
+  private readonly appliedControl = new Map<string, Map<string, AppliedRemoteControl>>()
 
   constructor(private readonly deps: ComputerToolsRouterDeps) {}
 
@@ -230,12 +230,15 @@ export class ComputerToolsRouter {
       if (paused) return paused
     }
 
-    // If this session held a different remote computer earlier in the turn, release the old one.
-    const previous = this.activeRemote.get(sessionId)
-    if (previous && previous.hostId !== target.hostId) {
-      this.activeRemote.delete(sessionId)
-      this.deps.using(sessionId, null)
-      this.publishOutgoingHold()
+    // A sequential switch releases the previous computer. Parallel calls still need it.
+    for (const previous of this.activeRemote.get(sessionId)?.values() ?? []) {
+      if (
+        previous.hostId === target.hostId ||
+        this.pendingRemote.get(sessionId)?.has(previous.hostId)
+      ) {
+        continue
+      }
+      this.dropRemoteHold(sessionId, previous.hostId)
       void this.dispatchRemoteRelease(sessionId, previous.hostId, previous.hostName)
     }
 
@@ -281,25 +284,16 @@ export class ComputerToolsRouter {
         const stopped = this.stoppedRemote.get(sessionId) ?? new Map<string, string>()
         stopped.set(target.hostId, target.name)
         this.stoppedRemote.set(sessionId, stopped)
-        if (this.activeRemote.get(sessionId)?.hostId === target.hostId) {
-          this.activeRemote.delete(sessionId)
-          this.deps.using(sessionId, null)
-          this.publishOutgoingHold()
-        }
+        this.dropRemoteHold(sessionId, target.hostId)
       } else if (remote.hold) {
         if (!this.isStaleCallHold(sessionId, target.hostId, callControlSeq, remote.hold)) {
           const remoteHost = { hostId: target.hostId, hostName: target.name }
-          this.activeRemote.set(sessionId, { ...remoteHost, hold: remote.hold })
+          this.setRemoteHold(sessionId, { ...remoteHost, hold: remote.hold })
           this.deps.using(sessionId, toView(remote.hold, remoteHost))
           this.publishOutgoingHold()
         }
-      } else if (
-        (this.controlSeq.get(sessionId) ?? 0) === callControlSeq &&
-        this.activeRemote.get(sessionId)?.hostId === target.hostId
-      ) {
-        this.activeRemote.delete(sessionId)
-        this.deps.using(sessionId, null)
-        this.publishOutgoingHold()
+      } else if ((this.controlSeq.get(sessionId) ?? 0) === callControlSeq) {
+        this.dropRemoteHold(sessionId, target.hostId)
       }
     }
 
@@ -316,7 +310,10 @@ export class ComputerToolsRouter {
     const turnSeq = this.turnSeq.get(sessionId) ?? 0
     const tasks: Promise<void>[] = []
 
-    if (this.activeLocalScreen.has(sessionId)) {
+    if (
+      this.activeLocalScreen.has(sessionId) ||
+      (action === 'stop' && this.pendingLocalScreen.has(sessionId))
+    ) {
       if (action === 'stop') {
         this.stoppedLocalScreen.add(sessionId)
         this.activeLocalScreen.delete(sessionId)
@@ -352,22 +349,25 @@ export class ComputerToolsRouter {
     }
 
     const active = this.activeRemote.get(sessionId)
-    const target = active ?? this.pendingRemote.get(sessionId)
+    const pending = this.pendingRemote.get(sessionId)
+    const target = [...(active?.values() ?? [])].at(-1) ?? [...(pending?.values() ?? [])].at(-1)
     if (target) {
       if (action === 'stop') {
         const stopped = this.stoppedRemote.get(sessionId) ?? new Map<string, string>()
-        stopped.set(target.hostId, target.hostName)
         this.stoppedRemote.set(sessionId, stopped)
-        this.appliedControl.set(sessionId, { seq, hostId: target.hostId, action: 'stop' })
+        const targets = new Map<string, string>()
+        for (const { hostId, hostName } of active?.values() ?? []) targets.set(hostId, hostName)
+        for (const { hostId, hostName } of pending?.values() ?? []) targets.set(hostId, hostName)
+        for (const [hostId, hostName] of targets) {
+          stopped.set(hostId, hostName)
+          tasks.push(this.sendRemoteControl(hostId, hostName, sessionId, 'stop').then(() => {}))
+        }
         if (active) {
           this.activeRemote.delete(sessionId)
           this.deps.using(sessionId, null)
           this.publishOutgoingHold()
         }
         this.deps.stopped(sessionId)
-        tasks.push(
-          this.sendRemoteControl(target.hostId, target.hostName, sessionId, 'stop').then(() => {}),
-        )
       } else {
         tasks.push(
           this.sendRemoteControl(target.hostId, target.hostName, sessionId, action).then(
@@ -385,11 +385,14 @@ export class ComputerToolsRouter {
               ) {
                 return
               }
-              const current = this.activeRemote.get(sessionId)
-              if (current && current.hostId !== target.hostId) return
-              this.appliedControl.set(sessionId, { seq, hostId: target.hostId, action })
+              const current = this.activeRemote.get(sessionId)?.get(target.hostId)
+              if (!current && !this.pendingRemote.get(sessionId)?.has(target.hostId)) return
+              const applied =
+                this.appliedControl.get(sessionId) ?? new Map<string, AppliedRemoteControl>()
+              applied.set(target.hostId, { seq, action })
+              this.appliedControl.set(sessionId, applied)
               if (result.hold) {
-                this.activeRemote.set(sessionId, {
+                this.setRemoteHold(sessionId, {
                   hostId: target.hostId,
                   hostName: target.hostName,
                   hold: result.hold,
@@ -405,10 +408,8 @@ export class ComputerToolsRouter {
                     `Computer control on “${target.hostName}” is still held by the user.`,
                   )
                 }
-              } else if (current?.hostId === target.hostId) {
-                this.activeRemote.delete(sessionId)
-                this.deps.using(sessionId, null)
-                this.publishOutgoingHold()
+              } else if (current) {
+                this.dropRemoteHold(sessionId, target.hostId)
               }
             },
           ),
@@ -433,7 +434,7 @@ export class ComputerToolsRouter {
     if (wasActiveLocal) {
       this.deps.using(sessionId, null)
     }
-    if (wasActiveLocal || wasStoppedLocal) {
+    if (this.pendingLocalScreen.delete(sessionId) || wasActiveLocal || wasStoppedLocal) {
       void this.dispatchLocalScreenRelease(sessionId)
     }
     const active = this.activeRemote.get(sessionId)
@@ -443,8 +444,8 @@ export class ComputerToolsRouter {
       this.publishOutgoingHold()
     }
     const hostsToRelease = new Map<string, string>()
-    if (active) hostsToRelease.set(active.hostId, active.hostName)
-    if (pending) hostsToRelease.set(pending.hostId, pending.hostName)
+    for (const [id, host] of active ?? []) hostsToRelease.set(id, host.hostName)
+    for (const [id, host] of pending ?? []) hostsToRelease.set(id, host.hostName)
     if (stoppedRemotes) {
       for (const [hostId, hostName] of stoppedRemotes) hostsToRelease.set(hostId, hostName)
     }
@@ -468,10 +469,10 @@ export class ComputerToolsRouter {
       remoteTargets.set(`${sessionId}\0${hostId}`, { sessionId, hostId, hostName })
     }
     for (const [sessionId, active] of this.activeRemote) {
-      addRemote(sessionId, active.hostId, active.hostName)
+      for (const [id, host] of active) addRemote(sessionId, id, host.hostName)
     }
     for (const [sessionId, pending] of this.pendingRemote) {
-      addRemote(sessionId, pending.hostId, pending.hostName)
+      for (const [id, host] of pending) addRemote(sessionId, id, host.hostName)
     }
     for (const [sessionId, stopped] of this.stoppedRemote) {
       for (const [hostId, hostName] of stopped) addRemote(sessionId, hostId, hostName)
@@ -481,12 +482,14 @@ export class ComputerToolsRouter {
     }
     const localEntries = new Set<string>([
       ...this.activeLocalScreen,
+      ...this.pendingLocalScreen.keys(),
       ...this.stoppedLocalScreen,
       ...this.pendingReleaseLocalScreen.keys(),
     ])
     this.activeRemote.clear()
     this.pendingRemote.clear()
     this.activeLocalScreen.clear()
+    this.pendingLocalScreen.clear()
     this.stoppedRemote.clear()
     this.stoppedLocalScreen.clear()
     this.pendingReleaseRemote.clear()
@@ -539,6 +542,7 @@ export class ComputerToolsRouter {
     if (paused) return paused
 
     let answer: HostBridgeAnswer
+    this.pendingLocalScreen.set(sessionId, (this.pendingLocalScreen.get(sessionId) ?? 0) + 1)
     try {
       answer = await this.deps.bridge({
         kind: 'remote_desktop_agent_call',
@@ -552,6 +556,12 @@ export class ComputerToolsRouter {
         'failed',
         `Screen vision action failed: ${error instanceof Error ? error.message : String(error)}`,
       )
+    } finally {
+      if (this.turnSeq.get(sessionId) === callTurnSeq) {
+        const count = this.pendingLocalScreen.get(sessionId) ?? 0
+        if (count <= 1) this.pendingLocalScreen.delete(sessionId)
+        else this.pendingLocalScreen.set(sessionId, count - 1)
+      }
     }
 
     if (!answer.ok) {
@@ -598,11 +608,12 @@ export class ComputerToolsRouter {
   private publishOutgoingHold(): void {
     if (!this.deps.held) return
     const latest = [...this.activeRemote.entries()].at(-1)
-    if (!latest) {
+    const active = latest && [...latest[1].values()].at(-1)
+    if (!latest || !active) {
       this.deps.held(null)
       return
     }
-    const [sessionId, active] = latest
+    const [sessionId] = latest
     const agent = this.deps.agent(sessionId)
     this.deps.held({
       sessionId,
@@ -623,21 +634,38 @@ export class ComputerToolsRouter {
     return next
   }
 
+  private setRemoteHold(sessionId: string, active: ActiveRemoteHold): void {
+    const hosts = this.activeRemote.get(sessionId) ?? new Map<string, ActiveRemoteHold>()
+    hosts.delete(active.hostId)
+    hosts.set(active.hostId, active)
+    this.activeRemote.set(sessionId, hosts)
+  }
+
+  private dropRemoteHold(sessionId: string, hostId: string): void {
+    const hosts = this.activeRemote.get(sessionId)
+    if (!hosts?.delete(hostId)) return
+    if (!hosts.size) this.activeRemote.delete(sessionId)
+    const next = [...hosts.values()].at(-1)
+    this.deps.using(
+      sessionId,
+      next ? toView(next.hold, { hostId: next.hostId, hostName: next.hostName }) : null,
+    )
+    this.publishOutgoingHold()
+  }
+
   private trackPendingRemote(sessionId: string, hostId: string, hostName: string): void {
-    const existing = this.pendingRemote.get(sessionId)
-    if (existing && existing.hostId === hostId) {
-      existing.count += 1
-      existing.hostName = hostName
-      return
-    }
-    this.pendingRemote.set(sessionId, { hostId, hostName, count: 1 })
+    const hosts = this.pendingRemote.get(sessionId) ?? new Map<string, PendingRemoteCall>()
+    const count = (hosts.get(hostId)?.count ?? 0) + 1
+    hosts.set(hostId, { hostId, hostName, count })
+    this.pendingRemote.set(sessionId, hosts)
   }
 
   private releasePendingRemote(sessionId: string, hostId: string): void {
-    const existing = this.pendingRemote.get(sessionId)
-    if (!existing || existing.hostId !== hostId) return
-    if (existing.count <= 1) this.pendingRemote.delete(sessionId)
-    else existing.count -= 1
+    const hosts = this.pendingRemote.get(sessionId)
+    const existing = hosts?.get(hostId)
+    if (!hosts || !existing) return
+    if (--existing.count === 0) hosts.delete(hostId)
+    if (!hosts.size) this.pendingRemote.delete(sessionId)
   }
 
   private isStaleCallHold(
@@ -646,9 +674,9 @@ export class ComputerToolsRouter {
     callControlSeq: number,
     hold: RemoteComputerHoldSnapshot,
   ): boolean {
-    const applied = this.appliedControl.get(sessionId)
-    if (!applied || applied.seq <= callControlSeq || applied.hostId !== hostId) return false
-    return applied.action === 'hand-back' && hold.control === 'you'
+    const applied = this.appliedControl.get(sessionId)?.get(hostId)
+    if (!applied || applied.seq <= callControlSeq) return false
+    return applied.action === 'hand-back' ? hold.control === 'you' : hold.control === 'agent'
   }
 
   private dispatchRemoteRelease(

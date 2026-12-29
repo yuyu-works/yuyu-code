@@ -219,6 +219,14 @@ export function isHostOnDemandWakeable(
   )
 }
 
+export function isHostReconnecting(host: Pick<HostStatus, 'ssh' | 'connection'>): boolean {
+  const { connection, ssh } = host
+  if (connection.state === 'connecting') return true
+  if (connection.state !== 'offline' || connection.disconnected) return false
+  if (connection.sshPaused || connection.wslPaused) return false
+  return !!connection.retrying || !connection.sshFailure || sshStartupMode(ssh) === 'on_launch'
+}
+
 /** Only an explicit request can retry a failed SSH wake. Polls keep the standby rules. */
 export function canWaitForHostPort(host: HostStatus, retryFailed = false): boolean {
   return (

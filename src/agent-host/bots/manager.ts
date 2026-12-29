@@ -567,6 +567,7 @@ import {
   webhookRefusal,
 } from './webhook-fields'
 import { BotTargets, stillAway } from './bot-targets'
+import { authorizeDispatchTarget, retrySshWake } from './dispatch-target'
 import { handoffCard } from './handoff-card'
 import {
   buildHandoffOutcome,
@@ -12460,33 +12461,17 @@ export class BotManager {
       )
     }
     const targetHostId = params.targetHostId ?? null
-    const requestedPaths = await this.targets.targetPaths(targetHostId, params.projectPath)
-    const allTargets = await this.targets.discoverAllTargets()
-    const freshBot = this.bots.get(bot.id) ?? bot
-    const callerSessionId = source?.sessionId ?? freshBot.mainSessionId
-    const temporary = [
-      ...this.getTemporaryGrants(freshBot.id, callerSessionId),
-      ...(params.once
-        ? [
-            {
-              hostId: targetHostId,
-              projectMode: 'selected_projects' as const,
-              projectPaths: requestedPaths,
-              // The card may have been for a plain folder; it goes through the folder checks.
-              folderPaths: requestedPaths,
-              level: params.once,
-            },
-          ]
-        : []),
-    ]
-    const authorized = await this.targets.authorizeTarget(
-      freshBot,
-      targetHostId,
-      params.projectPath,
-      allTargets,
-      temporary,
-    )
-    if (!authorized.ok) throw new HostError('forbidden', authorized.reason)
+    const { freshBot, callerSessionId, temporary, authorized } = await authorizeDispatchTarget({
+      bot,
+      params,
+      source,
+      turnOrigin,
+      targets: this.targets,
+      currentBot: () => this.bots.get(bot.id),
+      assertCanStart: () => this.moves.assertCanStart(bot.id, params.source),
+      getTemporaryGrants: (id, session) => this.getTemporaryGrants(id, session),
+      callRemote: (call) => this.callRemote(call),
+    })
     const isExtraFolder = authorized.source === 'extra_folder'
     const hostInfo = authorized.host
     const targetHostName = hostInfo.name
@@ -14750,6 +14735,8 @@ export class BotManager {
     ) {
       this.activeRequestStarts.add(request.id)
       try {
+        await retrySshWake(request.targetHostId, (call) => this.callRemote(call))
+        if (this.disposed || request.status !== 'waiting_host' || request.sessionId) return request
         const existing = await this.remoteReconciler.findExistingRemoteSession(request)
         if (this.disposed) return request
         if (existing.kind === 'found') {
@@ -14788,6 +14775,10 @@ export class BotManager {
       }
     }
     // Work that is over is handed in again: a computer that is away is waited for, as at first.
+    if (request.targetHostId && BOT_TERMINAL_STATUSES.has(request.status)) {
+      await retrySshWake(request.targetHostId, (call) => this.callRemote(call))
+      assertNotReplaced(request)
+    }
     return this.restartPending(bot, request, {
       keepWaiting: BOT_TERMINAL_STATUSES.has(request.status),
     })

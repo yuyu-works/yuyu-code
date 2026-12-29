@@ -1273,6 +1273,57 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
     },
   )
 
+  it('allows a slow handshake on retry after the standby relay fails', async () => {
+    const hostKey = await generateKeyPair()
+    const key = await generateKeyPair()
+    const transport = await makeWorkingTransport(hostKey)
+    const sent = Promise.withResolvers<void>()
+    let release!: () => void
+    let first = true
+    const joined = Promise.withResolvers<void>()
+    const dial = vi.fn(async () => {
+      await joined.promise
+      return {
+        ...transport,
+        send: (frame: Uint8Array) => {
+          if (!first) return transport.send(frame)
+          first = false
+          release = () => transport.send(frame)
+          sent.resolve()
+        },
+      }
+    })
+    dial.mockImplementationOnce(() => new Promise(() => {}))
+    const retryDelay = vi.fn(() => 100)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    const link = new HostLink({
+      dial,
+      routes: () => [
+        { key: 'first', relay: true, dial },
+        { key: 'other', relay: true, dial: () => Promise.reject(new Error('offline')) },
+      ],
+      preferredRelay: () => 'first',
+      hostKey: hostKey.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1.0.0-test', platform: 'linux' }),
+      retryDelay,
+    })
+    try {
+      link.start()
+      await vi.advanceTimersByTimeAsync(15_000 + 100 + 14_000)
+      expect(dial).toHaveBeenCalledTimes(2)
+      joined.resolve()
+      await sent.promise
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(retryDelay).toHaveBeenCalledTimes(1)
+      vi.useRealTimers()
+      release()
+      await expect.poll(() => link.state.kind).toBe('connected')
+    } finally {
+      link.stop()
+    }
+  })
+
   it('keeps the quick relay deadline when another route is on standby', async () => {
     const hostKey = await generateKeyPair()
     const key = await generateKeyPair()

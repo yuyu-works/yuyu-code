@@ -221,6 +221,7 @@ export const WEB_REMOTE_ADMIN_SETTING_KEYS = {
 /** Options controlling whether delegated web-admin remote settings are treated as writable. */
 export interface HostSettingPatchOptions {
   webRemoteAdmin?: boolean
+  remoteGeneral?: HostSettingsPart['general'] | null
 }
 
 /** The host's part of the settings file. */
@@ -806,7 +807,6 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
           DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
         archiveInactiveDays: hostGeneral.archiveInactiveDays ?? null,
         archiveInactiveConfirmedDays: hostGeneral.archiveInactiveConfirmedDays ?? null,
-        toolLoopAbortCap: hostGeneral.toolLoopAbortCap ?? null,
         localizeUpstreamTitles:
           hostGeneral.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles,
         sessionTitleConstraints:
@@ -917,6 +917,11 @@ export function splitSettingsPatch(
       host[section] = value
     } else {
       const kept = pick(value as object, keys, true)
+      if (section === 'general' && options?.remoteGeneral !== undefined) {
+        for (const key of ['toolLoopAbortCap', 'replyCards'] as const) {
+          if (options.remoteGeneral?.[key] === undefined) delete kept[key]
+        }
+      }
       const rest = pick(value as object, keys, false)
       if (Object.keys(kept).length > 0) host[section] = kept
       if (Object.keys(rest).length > 0) client[section] = rest
