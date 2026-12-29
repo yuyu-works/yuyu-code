@@ -127,10 +127,10 @@ final class AgentInboxStore {
   // MARK: - Sync & Live Events
 
   func applyEvent(hostId: String, event: AgentInboxChangedEvent) {
-    state.applyEvent(hostId: hostId, event: event)
+    let readWholeHost = state.applyEvent(hostId: hostId, event: event)
     if let item = event.item, !item.unread {
       Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, sessionId: item.sessionId) }
-    } else if event.allRead == true {
+    } else if readWholeHost {
       Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, sessionId: nil) }
     }
     // Sender removal emits removedId for each message. Keep drafts through Undo until unpairing.
@@ -203,6 +203,51 @@ final class AgentInboxStore {
   }
 
   // MARK: - Read State Actions
+
+  func markAllReadHosts(in threads: [InboxSenderThread]) -> [HostModel] {
+    guard let app, !app.lock.locked else { return [] }
+    let unread = Set(threads.compactMap { thread in
+      thread.latest.unread || thread.earlier.contains(where: \.unread) ? thread.hostId : nil
+    })
+    return app.hosts.filter { host in
+      unread.contains(host.id) && host.state.isConnected && owns(host) && state.pendingMarkAllRead(hostId: host.id) == nil
+    }
+  }
+
+  func cancelMarkAllRead(hostId: String) {
+    state.cancelMarkAllRead(hostId: hostId)
+  }
+
+  func markAllReadAnswered(hostId: String, mark: UUID) {
+    guard state.pendingMarkAllRead(hostId: hostId) == mark else { return }
+    state.markAllReadAnswered(hostId: hostId, mark: mark)
+  }
+
+  func markAllRead() {
+    guard let app else { return }
+    let owner = app.account.pairingAccount
+    let through = Date.now
+    for host in markAllReadHosts(in: senderThreads()) {
+      let id = host.id
+      let generation = host.welcomeGeneration
+      guard let token = state.beginMarkAllRead(hostId: id) else { continue }
+      Task { @MainActor in
+        @MainActor func current() -> Bool {
+          owner.isCurrent && app.account.pairingAccount === owner && owns(host) && host.state.isConnected
+            && host.welcomeGeneration == generation && state.pendingMarkAllRead(hostId: id) == token
+        }
+        var result: (count: Int, marked: Bool)?
+        if !app.lock.locked && current() { result = try? await host.client.agentInboxMarkAllRead(mark: token) }
+        guard current() else {
+          if state.pendingMarkAllRead(hostId: id) == token { state.cancelMarkAllRead(hostId: id) }
+          return
+        }
+        if state.finishMarkAllRead(hostId: id, token: token, count: result?.count, marked: result?.marked == true) {
+          await NotificationsModel.shared.clearMessageNotifications(hostId: id, sessionId: nil, through: through)
+        }
+      }
+    }
+  }
 
   private func retryRead(after error: any Error) -> Bool {
     guard let failure = error as? HostRequestError else { return error is URLError || error is CancellationError }
