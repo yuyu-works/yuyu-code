@@ -652,9 +652,6 @@ internal fun OverviewDecisionStage(
                         },
                     )
                     is ThreadRequest.PlanApproval -> PlanApprovalStickyDock(
-                        openInstead = if (requiresSessionReview(req.permission, req.tool.toolKind)) {
-                            openSourceLabelAndAction.second
-                        } else null,
                         connected = connected,
                         busy = busy,
                         note = draft.text,
@@ -1368,9 +1365,7 @@ private fun BlockingStageBody(
                         botMainSessionId = botMainTarget?.second ?: bot?.bot?.mainSessionId,
                         directRestrictedByHost = directRestricted,
                     )
-                    val requiresBotReview = req is ThreadRequest.BotWorkRequest &&
-                        req.entry.permission?.let { requiresSessionReview(it, req.entry.toolKind) } == true
-                    if (route is BotWorkApprovalRoute.FallbackBanner || requiresBotReview) {
+                    if (route is BotWorkApprovalRoute.FallbackBanner) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(
                                 text = YuyuStrings.t("Respond to this request in the Bot's chat."),
@@ -1959,6 +1954,25 @@ internal fun StageNoteInput(
     }
 }
 
+internal data class OverviewPermissionActions(
+    val step: AllowStep,
+    val primary: PendingPermission.Option?,
+    val always: PendingPermission.Option?,
+)
+
+internal fun overviewPermissionActions(
+    request: ThreadRequest.Permission,
+    folded: Boolean,
+): OverviewPermissionActions {
+    val options = request.permission.options
+    val isDestructive = resolvePermissionRisk(request.permission, request.tool.toolKind) == PermissionRisk.DESTRUCTIVE
+    val step = allowStep(buildPermissionRequestPresentation(request), inOwnSession = false, folded = folded)
+    val once = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE }
+    val always = options.firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS }
+        .takeIf { step == AllowStep.ANSWER && !isDestructive }
+    return OverviewPermissionActions(step, once ?: always, always.takeIf { once != null })
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PermissionStickyDock(
@@ -1973,19 +1987,11 @@ private fun PermissionStickyDock(
 ) {
     val colors = Palette.colors
     val options = request.permission.options
-    val allowOnceOpt = options.firstOrNull { it.kind == PermissionKind.ALLOW_ONCE } ?: options.firstOrNull { it.kind.allows }
-    val isDestructive = remember(request) {
-        resolvePermissionRisk(request.permission, request.tool.toolKind) == PermissionRisk.DESTRUCTIVE
-    }
     val folds = LocalRequestFolds.current
     val folded = folds?.any == true
-    val presentation = remember(request) { buildPermissionRequestPresentation(request) }
-    val step = allowStep(presentation, inOwnSession = false, folded = folded)
-    val opens = step == AllowStep.OPEN || requiresSessionReview(request.permission, request.tool.toolKind)
+    val (step, allowOnceOpt, allowAlwaysOpt) = remember(request, folded) { overviewPermissionActions(request, folded) }
+    val opens = step == AllowStep.OPEN
     val showingAll = step == AllowStep.SHOW
-    val allowAlwaysOpt = options
-        .firstOrNull { it.kind == PermissionKind.ALLOW_ALWAYS && it != allowOnceOpt }
-        .takeIf { !opens && !showingAll && !isDestructive }
     val denyOpt = options.firstOrNull { it.kind == PermissionKind.REJECT_ONCE } ?: options.firstOrNull { !it.kind.allows }
 
     Column(
@@ -2045,6 +2051,8 @@ private fun PermissionStickyDock(
                         },
                     )
                 }
+                // Resolving allow_once without an option id can fall back to a lasting grant.
+                if (allowOnceOpt == null && !opens && !showingAll) return@AnswerRow
                 val allowLabel = allowOnceOpt?.let(::localizedPermissionOptionLabel) ?: YuyuStrings.t("Allow once")
                 YuyuButton(
                     text = when {
@@ -2062,9 +2070,8 @@ private fun PermissionStickyDock(
                             return@YuyuButton
                         }
                         if (folds?.interceptAllow(true) == true) return@YuyuButton
-                        val decision = allowOnceOpt?.kind?.rawValue ?: "allow_once"
-                        val payload = if (allowOnceOpt != null) mapOf<String, Any?>("optionId" to allowOnceOpt.id) else emptyMap()
-                        onAnswerPermission(decision, payload, allowLabel, false)
+                        val option = allowOnceOpt ?: return@YuyuButton
+                        onAnswerPermission(option.kind.rawValue, mapOf("optionId" to option.id), allowLabel, false)
                     },
                 )
             }
@@ -2072,14 +2079,8 @@ private fun PermissionStickyDock(
     }
 }
 
-/** The compact page never grants elevated or incomplete requests directly. */
-internal fun requiresSessionReview(permission: PendingPermission, kind: com.anzhiyu.yuyucode.kit.model.ToolEntry.Kind): Boolean =
-    permission.mustAsk == true || !permission.clippedDetails.isNullOrEmpty() ||
-        resolvePermissionRisk(permission, kind) != PermissionRisk.SAFE
-
 @Composable
 private fun PlanApprovalStickyDock(
-    openInstead: (() -> Unit)?,
     connected: Boolean,
     busy: Boolean,
     note: String,
@@ -2123,11 +2124,11 @@ private fun PlanApprovalStickyDock(
                     onClick = onRequestChanges,
                 )
                 YuyuButton(
-                    text = if (openInstead != null) YuyuStrings.t("Open session") else YuyuStrings.t("Approve plan"),
+                    text = YuyuStrings.t("Approve plan"),
                     style = YuyuButtonStyle.Primary,
                     compact = true,
                     enabled = connected && !busy,
-                    onClick = openInstead ?: onApprove,
+                    onClick = onApprove,
                 )
             }
         }
