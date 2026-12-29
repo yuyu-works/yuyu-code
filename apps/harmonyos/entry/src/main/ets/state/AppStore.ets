@@ -12770,7 +12770,15 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return true;
   }
 
-  private discardSessionDraft(fullSessionId: string, removingHost: boolean = false): void {
+  forgetCompanyDrafts(scope: string): void {
+    this.drafts.forgetCompany(scope, (id: string): void => {
+      this.tileWatchers.delete(id);
+      // The current server can have pictures under the same host and attachment ids.
+      this.discardSessionDraft(id, true, false);
+    });
+  }
+
+  private discardSessionDraft(fullSessionId: string, removingHost: boolean = false, clearPictures: boolean = true): void {
     this.botDraftClaims.delete(fullSessionId);
     const draft = this.loadDraft(fullSessionId);
     const hostId = draft.attachmentHost ?? fullSessionId.substring(0, fullSessionId.indexOf('/'));
@@ -12788,10 +12796,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (box !== undefined) {
       for (const item of box.items) if (item.record !== undefined) addAttachment(box.hostId, item.record.id);
     }
-    attachmentsByHost.forEach((attachments: Set<string>, attachmentHost: string): void => {
-      const pictures = this.deviceCache?.pictures?.of(attachmentHost);
-      attachments.forEach((attachmentId: string): void => pictures?.removed(attachmentId));
-    });
+    if (clearPictures) {
+      attachmentsByHost.forEach((attachments: Set<string>, attachmentHost: string): void => {
+        const pictures = this.deviceCache?.pictures?.of(attachmentHost);
+        attachments.forEach((attachmentId: string): void => pictures?.removed(attachmentId));
+      });
+    }
     if (box !== undefined) {
       box.releaseTiles(box.items);
       this.attachmentDrafts.delete(fullSessionId);

@@ -2654,6 +2654,7 @@ struct Index {
       this.computerPickerOpen = true;
       return true;
     };
+    this.store.draftStorage?.watchRemoval?.((scope: string): void => this.store.forgetCompanyDrafts(scope));
     instanceStore.onInstanceSwitched = (): void => {
       // The next server may have no computers, which must not bring the first run back.
       if (!this.store.showsOnboarding) {
@@ -2780,6 +2781,7 @@ struct Index {
     this.store.isOfficialRelayAllowedByPolicy = null;
     this.store.onAddComputerRefused = null;
     instanceStore.onInstanceSwitched = null;
+    this.store.draftStorage?.watchRemoval?.(null);
     this.store.closeConnections();
   }
 

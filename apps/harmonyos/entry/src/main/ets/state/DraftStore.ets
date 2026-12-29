@@ -1,14 +1,14 @@
 import { common } from '@kit.AbilityKit';
 import { preferences } from '@kit.ArkData';
 
-import { legacyNewSessionDraftKey, NEW_SESSION_DRAFT_PREFIX } from '@yuyu/kit';
+import { legacyNewSessionDraftKey, NEW_SESSION_DRAFT_PREFIX, newSessionDraftKey } from '@yuyu/kit';
 import type { AccountViewState, AttachmentRecord, ContentRefItem } from '@yuyu/kit';
 import type { HeldMessage, SessionDraft, SessionSwitchPick } from './DraftTypes';
 import { isDraftEmpty, serializeDraftForStorage } from './DraftTypes';
 import type { SentMark } from './OptimisticSend';
 
 import type { DraftOptions, DraftStorage } from './ComposerDrafts';
-import { decodeDraft, recoverDraft } from './ComposerDrafts';
+import { decodeDraft, draftOwnerOnServer, recoverDraft, withoutServerDraft } from './ComposerDrafts';
 
 export type { HeldMessage, SessionDraft, SessionSwitchPick };
 
@@ -16,6 +16,7 @@ let storage: preferences.Preferences | undefined;
 // A separate preferences file holds only generation decisions the draft file could not flush.
 let recovery: preferences.Preferences | undefined;
 let writes: Promise<void> = Promise.resolve();
+let clearEditors: ((scope: string) => void) | null = null;
 
 // The original pairing uses host/session. While old records remain, /host/
 // selects /host/generation/session, including its unreadable backup.
@@ -257,7 +258,40 @@ export function writeDraft(id: string, draft: SessionDraft): Promise<void> {
   return write;
 }
 
+/** A removed server can own a draft in any pairing generation. The generations themselves remain shared. */
+export async function purgeInstanceDrafts(scope: string): Promise<void> {
+  if (!/^inst_[0-9a-f]{24}$/.test(scope)) throw new Error('Invalid draft scope');
+  clearEditors?.(scope);
+  const write = writes.then(async (): Promise<void> => {
+    const prefs = storage;
+    if (prefs === undefined) throw new Error('Session draft storage is unavailable');
+    const keys = Object.keys(prefs.getAllSync());
+    const legacy = prefs.getSync(LEGACY_OWNER, '');
+    // A guest binding can be the fallback applied at startup to an old record of unknown origin.
+    if (typeof legacy === 'string' && legacy !== newSessionDraftKey(scope) && draftOwnerOnServer(legacy, scope)) {
+      prefs.deleteSync(LEGACY_DRAFT);
+      prefs.deleteSync(LEGACY_OWNER);
+      legacyKey = '';
+    }
+    for (const key of keys) {
+      if (key === LEGACY_DRAFT || key === LEGACY_OWNER) continue;
+      const encoded = prefs.getSync(key, '');
+      const next = withoutServerDraft(key, typeof encoded === 'string' ? encoded : '', scope);
+      if (next === null) prefs.deleteSync(key);
+      else if (typeof encoded === 'string' && next !== encoded) prefs.putSync(key, next);
+    }
+    // An earlier attempt can have changed the in-memory preferences and failed its flush.
+    await prefs.flush();
+  });
+  writes = write.catch((): void => {});
+  await write;
+}
+
 export class PreferencesDraftStorage implements DraftStorage {
+  watchRemoval(clear: ((scope: string) => void) | null): void {
+    clearEditors = clear;
+  }
+
   private record(key: string): string {
     if (storage === undefined) throw new Error('Session draft storage is unavailable');
     const encoded = storage.getSync(key, '');

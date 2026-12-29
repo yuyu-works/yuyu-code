@@ -1116,6 +1116,7 @@ function createWiredInstances(TEAM_INSTANCES = true) {
     getAppVersionName: () => '0.1.21',
     botAvatarImageStore: { clearMemory() {}, async pendingDiskWrites() {} },
     purgeInstanceCache: () => {},
+    purgeInstanceDrafts: scope => wired.purgeDrafts?.(scope),
     setDeviceCacheScope: () => {},
     LiveHost: { purgeScopeHosts: async () => {} },
     setHostStorageScope: (scope) => { wired.hostScope = scope; },
@@ -1930,6 +1931,26 @@ test('removing one installation clears all its addresses before reuse while keep
   assert.equal((await addCompany(wired, again, probe, COMPANY_A_ORIGIN)).id, company.id);
   assert.deepEqual(removed.slice(2), [company.id, company.id]);
   assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals ?? [], []);
+});
+
+test('a failed company draft cleanup stays pending before the same installation can return', async t => {
+  const { wired, dir, store, company, probe } = await wiredWithCompany(t, 'yuyu-remove-drafts-');
+  const cleared = [];
+  let locked = true;
+  wired.purgeDrafts = async scope => {
+    cleared.push(scope);
+    if (locked) throw new Error('draft storage locked');
+  };
+  store.onServerRemoved = async () => {};
+  assert.equal(await store.removeCompanyServer(company.id), true);
+  assert.deepEqual(JSON.parse(wired.prefs.get('registryJson')).pendingRemovals, [company.id]);
+  const again = restart(wired, dir);
+  again.onServerRemoved = async () => {};
+  wired.probeQueue.push(() => probe);
+  assert.equal((await again.probeCompanyServer(COMPANY_A_ORIGIN)).error, 'cleanup_pending');
+  locked = false;
+  assert.equal((await addCompany(wired, again, probe, COMPANY_A_ORIGIN)).id, company.id);
+  assert.deepEqual(cleared, [company.id, company.id, company.id]);
 });
 
 test('a managed address protects its installation even when another address is removable by itself', async (t) => {

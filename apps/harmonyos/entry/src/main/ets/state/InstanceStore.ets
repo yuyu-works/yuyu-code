@@ -67,6 +67,7 @@ import { appUpdateStore } from './AppUpdateStore';
 import { getAppVersionName } from './AppVersion';
 import { botAvatarImageStore } from './BotAvatarImageStore';
 import { purgeInstanceCache, setDeviceCacheScope } from './DeviceCacheStore';
+import { purgeInstanceDrafts } from './DraftStore';
 import { LiveHost, setHostStorageScope } from './LiveHost';
 import { ManagedPolicyLoadResult, unmanagedPolicyResult } from './ManagedPolicySource';
 import { ownRelayDiscoveryStore } from './OwnRelayDiscoveryStore';
@@ -1014,6 +1015,7 @@ export class InstanceStore {
     try { await accountAvatarStore.pendingDiskWrites(); } catch { /* The purge checks the result. */ }
     try { await botAvatarImageStore.pendingDiskWrites(); } catch { /* The purge checks the result. */ }
     try { await purgeInstanceCache(scope); } catch { done = false; }
+    try { await purgeInstanceDrafts(scope); } catch { done = false; }
     if (this.onServerRemoved === null) return;
     try { await this.onServerRemoved(scope); } catch { done = false; }
     if (done) await this.recordRemoval(scope, false);

@@ -3,6 +3,7 @@
 
 import type { AttachmentRecord, ContentRefItem } from '../../../../../yuyu_kit/src/main/ets/model/DomainModels';
 import type { ProviderProtocol, SessionProviderView } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
+import { NEW_SESSION_DRAFT_PREFIX, newSessionDraftKey } from '../../../../../yuyu_kit/src/main/ets/model/NewSessionDraft';
 import type { StepPick, WorkflowPace } from '../../../../../yuyu_kit/src/main/ets/model/WorkflowModels';
 import type { HeldMessage, SessionSwitchPick } from './DraftTypes';
 import { savedSend, sentMessage } from './PendingSend';
@@ -99,6 +100,7 @@ export interface DraftStorage {
   forgetPairing?(prefix: string, forget: () => Promise<boolean>): Promise<boolean>;
   /** Retry only the cleanup, without retiring the current pairing. */
   retryCleanup?(failed: (prefix: string) => void): void;
+  watchRemoval?(clear: ((scope: string) => void) | null): void;
 }
 
 /** A storage failure, a draft moved aside after decoding failed, or an uncertain delivery. */
@@ -299,6 +301,42 @@ interface StoredDraft extends SessionDraft {
   voiceTexts?: VoiceText[];
   shareUnconfirmed?: boolean;
   shareSend?: PendingSend;
+}
+
+/** A paired computer or a matching account name alone is never proof of ownership. */
+export function draftOwnerOnServer(owner: string | undefined, scope: string): boolean {
+  if (typeof owner !== 'string' || !owner.startsWith(NEW_SESSION_DRAFT_PREFIX)) return false;
+  try {
+    const pair = JSON.parse(owner.slice(NEW_SESSION_DRAFT_PREFIX.length)) as string[];
+    return Array.isArray(pair) && pair.length === 2 && pair[0] === scope && typeof pair[1] === 'string' &&
+      owner === newSessionDraftKey(scope, pair[1]);
+  } catch {
+    return false;
+  }
+}
+
+function draftOnServer(key: string, scope: string, firstOwner?: string): boolean {
+  const id = key.endsWith('.unreadable') ? key.slice(0, -'.unreadable'.length) : key;
+  if (draftOwnerOnServer(id, scope)) return true;
+  // Original and rotated pairing keys. Only the first Bot owner uses the unsuffixed form.
+  const bot = /^(?:[^/]+\/|\/[^/]+\/[0-9]+\/)bot-chat\/[^/]+\/[^/]+(?:\/(new-session@.*))?$/.exec(id);
+  if (!bot) return false;
+  if (bot[1] && firstOwner !== undefined && firstOwner !== bot[1]) return false;
+  return draftOwnerOnServer(bot[1] ?? firstOwner, scope);
+}
+
+/** Return null only for an exclusively owned draft. Preserve unsent messages and unrelated fields. */
+export function withoutServerDraft(key: string, encoded: string, scope: string): string | null {
+  let draft: StoredDraft | undefined;
+  if (key.includes('/bot-chat/') || encoded.includes('"voiceTexts"')) {
+    try { draft = JSON.parse(encoded) as StoredDraft; } catch { /* A scoped backup still has its own key. */ }
+  }
+  if (draftOnServer(key, scope, draft?.firstOwner)) return null;
+  if (!draft || !Array.isArray(draft.voiceTexts)) return encoded;
+  const kept = draft.voiceTexts.filter((voice: VoiceText): boolean => !draftOwnerOnServer(voice?.owner, scope));
+  if (kept.length === draft.voiceTexts.length) return encoded;
+  draft.voiceTexts = kept;
+  return JSON.stringify(draft);
 }
 
 function savedShareSends(draft: StoredDraft): SharedSessionSend[] | undefined {
@@ -785,6 +823,27 @@ export class ComposerDrafts {
     this.moves.delete(id);
     if (this.openId === id) this.openId = null;
     this.drafts.set(id, { text: '', held: [] });
+  }
+
+  /** Retire cached editors and delayed saves before the storage queue purges a removed server. */
+  forgetCompany(scope: string, release: (id: string) => void): void {
+    if (!/^inst_[0-9a-f]{24}$/.test(scope)) return;
+    this.drafts.forEach((draft: SessionDraft, id: string): void => {
+      if (draftOnServer(id, scope, draft.firstOwner)) {
+        release(id);
+        this.clear(id);
+        this.deleting.delete(id);
+        return;
+      }
+      const texts = this.voices.get(id);
+      if (!texts) return;
+      for (const owner of texts.keys()) {
+        if (draftOwnerOnServer(owner, scope)) texts.delete(owner);
+      }
+      if (draftOwnerOnServer(this.voiceOwner, scope)) {
+        this.drafts.set(id, withSessionChanges(draft, { text: '' }));
+      }
+    });
   }
 
   /** The owner is gone or the user confirmed removal. Never restore the draft on this path. */
