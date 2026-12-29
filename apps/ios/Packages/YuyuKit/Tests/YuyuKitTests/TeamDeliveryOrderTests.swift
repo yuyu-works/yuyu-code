@@ -71,7 +71,9 @@ struct TeamDeliveryOrderTests {
     }
     let api = TeamServer(base: TeamWorld.url) { request in
       try await (request.url!.path().contains(second) ? later : world).fetch(request)
-    } access: { _ in .token(owner.id) }
+    } access: { _ in
+      .token(owner.id)
+    }
     await s.phone.start(api).refresh(open: first)
     let calls = world.now.asked
     let resources = try #require(calls.firstIndex { $0.hasSuffix("/resources") })
@@ -100,7 +102,9 @@ struct TeamDeliveryOrderTests {
         world.publish(.project, TeamCBOR.fields([.text("Renamed")]), in: project)
       }
       return reply
-    } access: { _ in .token(world.owner.id) }
+    } access: { _ in
+      .token(world.owner.id)
+    }
     let sync = s.phone.start(api)
     let team = try await s.phone.look(sync)
     #expect(world.now.asked.count { $0 == "GET /\(world.id)/projects" } == 2)
