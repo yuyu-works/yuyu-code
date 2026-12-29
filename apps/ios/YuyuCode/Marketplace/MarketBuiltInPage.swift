@@ -47,7 +47,7 @@ struct MarketBuiltInPage: View {
         HStack(spacing: 12) {
           MarketTile(art: .kettu, size: .discover)
           VStack(alignment: .leading, spacing: 2) {
-            Text(verbatim: server.title)
+            Text(verbatim: YuyuBrand.shownName)
               .font(Typography.scaled(16, .semibold, relativeTo: .callout))
               .foregroundStyle(Palette.ink)
             Text(

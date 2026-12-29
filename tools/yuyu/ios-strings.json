@@ -402,6 +402,7 @@
     "Your Bots": "你的 Bot"
   },
   "YuyuWidgets/Localizable.xcstrings": {
+    "Kettu": "鱼鱼 Code",
     "Plan %lld/%lld": "计划 %1$lld/%2$lld",
     "%lldh %lldm": "%1$lld小时%2$lld分",
     "%lldh": "%lld小时",

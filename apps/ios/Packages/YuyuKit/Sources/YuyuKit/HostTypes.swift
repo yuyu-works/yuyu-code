@@ -341,25 +341,39 @@ public struct SessionActivity: Codable, Hashable, Sendable {
       return detail
     }
     let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-    return trimmed.isEmpty ? nil : Self.displayTitle(trimmed, builtinName: builtinName)
+    guard !trimmed.isEmpty else { return nil }
+    let allowsAmbiguous = YuyuBrand.allowsAmbiguousToolTitle(kind: toolKind, rawInput: nil)
+    return Self.formatTitle(trimmed, allowsAmbiguous: allowsAmbiguous, builtinName: builtinName)
   }
 
   public static func displayTitle(_ title: String, builtinName: (String) -> String? = { _ in nil }) -> String {
+    formatTitle(title, allowsAmbiguous: true, builtinName: builtinName)
+  }
+
+  private static func formatTitle(
+    _ title: String, allowsAmbiguous: Bool, builtinName: (String) -> String?
+  ) -> String {
     let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-    if parts.contains(where: { $0.hasPrefix("kettu.") }),
+    if allowsAmbiguous,
+      parts.contains(where: { $0.hasPrefix("kettu.") }),
       parts.allSatisfy({ $0.wholeMatch(of: #/[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*/#) != nil })
     {
       return parts.map { part in
         guard part.hasPrefix("kettu.") else { return part.replacingOccurrences(of: ".", with: ": ") }
         let tool = String(part.dropFirst("kettu.".count))
-        return builtinName(tool) ?? YuyuBrand.toolTitle("mcp__kettu__\(tool)")
+        return builtinName(tool) ?? YuyuBrand.builtinToolTitle(tool)
       }.joined(separator: ", ")
     }
     var names: [String] = []
     for part in parts {
-      guard let call = SafeTextParsers.parseMcpToolTitle(part) else { return YuyuBrand.toolTitle(title) }
+      guard let call = SafeTextParsers.parseMcpToolTitle(part) else {
+        return allowsAmbiguous ? YuyuBrand.toolTitle(title) : title
+      }
       if call.server == "kettu" {
-        names.append(builtinName(call.tool) ?? YuyuBrand.toolTitle(part))
+        if !allowsAmbiguous && !YuyuBrand.isExplicitBuiltinPrefix(part) {
+          return title
+        }
+        names.append(builtinName(call.tool) ?? YuyuBrand.builtinToolTitle(call.tool))
       } else {
         names.append("\(call.server): \(call.tool)")
       }

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
-import { permissionHeadline } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { permissionHeadline, swarmLanePopoverKey } from '../../../yuyu_kit/src/main/ets/index.ts';
 
 const source = (path) => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
 
@@ -13,7 +13,7 @@ function keysOf(path, anchor, items, page = {}) {
   const at = from.indexOf(anchor);
   assert.ok(at >= 0, `${anchor} is gone`);
   const key = /\n\s*\}, (\([^()]*\): string =>\s*[^;]*?)\);/.exec(from.slice(at))[1];
-  return items.map((item) => new Function(`return ${stripTypeScriptTypes(`(${key})`)}`).call(page)(item, 0));
+  return items.map((item) => new Function('swarmLanePopoverKey', `return ${stripTypeScriptTypes(`(${key})`)}`).call(page, swarmLanePopoverKey)(item, 0));
 }
 
 test('the lists of the dock are drawn anew for the next request', () => {

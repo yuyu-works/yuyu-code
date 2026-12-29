@@ -21,6 +21,7 @@ import {
   isSubSessionWaiting,
   modelLine,
   modelNameOnly,
+  permissionTitle,
   rawSessionIdOf,
   resolveGitFileDiffView,
   sessionFolderOf,
@@ -1181,7 +1182,9 @@ struct BoardWaitingSubagentRow {
     if (ask.kind === 'execute' && ask.preview.length > 0) {
       return copy.boardWantsToRun.replace('{cmd}', (): string => ask.preview);
     }
-    return ask.preview.length > 0 ? ask.preview : (ask.title.length > 0 ? ask.title : copy.boardWaitingForYou);
+    const title = ask.permission !== undefined ? permissionTitle(ask.permission, this.strings.language) : ask.title;
+    const preview = ask.preview.length > 0 && ask.preview !== ask.title ? ask.preview : title;
+    return preview.length > 0 ? preview : copy.boardWaitingForYou;
   }
 
   private spokenInfo(): string {

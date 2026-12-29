@@ -172,7 +172,7 @@
     "showErrors": "Show console errors",
     "hideErrors": "Hide console errors",
     "clearErrors": "Clear errors",
-    "sendToAgent": "Send to Agent",
+    "sendToAgent": "Send to agent",
     "sentToAgent": "Added to composer",
     "noActiveSession": "Open an active session to send console errors."
   },

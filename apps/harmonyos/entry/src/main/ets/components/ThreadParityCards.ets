@@ -8,6 +8,7 @@
 
 import { pasteboard } from '@kit.BasicServicesKit';
 import {
+  displayYuyuToolTitle,
   formatEffortChoiceLabel,
   formatModelChoiceLabel,
   formatProviderChoicesInText,
@@ -354,8 +355,9 @@ export struct YuyuEventLine {
       const title = e.title ?? '';
       const label = e.label ?? '';
       if (e.ask === 'permission') {
-        return label.length > 0
-          ? s.kettuWorkAsksPermission.replace('{title}', title).replace('{label}', label)
+        const shownLabel = displayYuyuToolTitle(label, this.lang === 'zh-CN');
+        return shownLabel.length > 0
+          ? s.kettuWorkAsksPermission.replace('{title}', title).replace('{label}', shownLabel)
           : s.kettuWorkAsksPermissionBare.replace('{title}', title);
       }
       if (e.ask === 'question') {
