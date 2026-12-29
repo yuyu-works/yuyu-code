@@ -2199,3 +2199,24 @@ test('Bot side answers notify once if the sheet was closed, never on initial loa
   page.openSheet = () => assert.fail('stale action');
   shown[0][2]();
 });
+
+test('a late /btw receipt clears only the original unchanged Bot draft', async () => {
+  const text = '/btw original';
+  for (const replacement of [undefined, 'replacement', text]) {
+    const { store, page } = botDetail(text);
+    let accept;
+    store.sideAskResult = () => new Promise(resolve => { accept = resolve; });
+    const pending = page.submitSideQuestion(text);
+    page.closed = true;
+    store.activeSessionId = 'h1/new';
+    store.setDraft('h1/new', text);
+    if (replacement !== undefined) {
+      store.setDraft('h1/s', '');
+      store.setDraft('h1/s', replacement);
+    }
+    accept({ ok: true });
+    await pending;
+    assert.equal(store.draftText('h1/new'), text);
+    assert.equal(store.draftText('h1/s'), replacement ?? '');
+  }
+});

@@ -29,6 +29,9 @@ export struct SideChatSheet {
   @Prop palette: ThemePalette;
   @Prop strings: YuyuStrings;
   @Prop isDark: boolean = false;
+  @Prop botSideChat: boolean = false;
+  @Prop pendingQuestion: boolean = false;
+  private revealedQuestion: string = '';
   @State private draft: string = '';
   @State private agents: SideChatAgent[] = [];
   @State private pickedAgentId: string = '';
@@ -59,6 +62,7 @@ export struct SideChatSheet {
     this.agents = [];
     this.pickedAgentId = '';
     this.choseAgent = false;
+    this.revealedQuestion = '';
     this.cleared = false;
     this.copiedId = '';
     this.draft = '';
@@ -129,8 +133,18 @@ export struct SideChatSheet {
 
   private needsAgentPick(): boolean {
     const c = this.chat();
-    return this.isOtherRoute() && !this.choseAgent && this.entries().length === 0 &&
+    return this.isOtherRoute() && !this.choseAgent && (this.pendingQuestion || this.entries().length === 0) &&
       (c?.answerAgent === undefined || c.answerAgent.length === 0);
+  }
+
+  // Reveal a new question once. Streaming updates should not pull the reader back down.
+  private revealLatestQuestion(height: number): void {
+    if (!this.botSideChat || height <= 0) return;
+    const entries = this.entries();
+    const last = entries[entries.length - 1];
+    if (!last || last.id === this.revealedQuestion) return;
+    this.revealedQuestion = last.id;
+    this.scroller.scrollTo({ xOffset: 0, yOffset: height });
   }
 
   private async runSideAction(key: string, send: (id: string) => Promise<ActionResult>): Promise<ActionResult | undefined> {
@@ -295,7 +309,8 @@ export struct SideChatSheet {
           }
           .width('100%')
           .alignItems(HorizontalAlign.Start)
-          .padding({ left: 18, right: 18, top: 4, bottom: 14 });
+          .padding({ left: 18, right: 18, top: 4, bottom: 14 })
+          .onAreaChange((_old: Area, next: Area): void => this.revealLatestQuestion(Number(next.height)));
         }
         .align(Alignment.Top)
         .scrollBar(BarState.Off)

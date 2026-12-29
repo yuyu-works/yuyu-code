@@ -284,7 +284,7 @@ export struct SessionDetailPage {
   @StorageProp(BOTTOM_INSET_KEY) bottomInset: number = 0;
   @StorageProp(KEYBOARD_UP_KEY) @Watch('onKeyboardChanged') keyboardUp: boolean = false;
   @Prop botSideChat: boolean = false;
-  private sideDraftForAgent: string = '';
+  @State private sideDraftForAgent: string = '';
   private lastSideAnswer?: string;
   @Prop botChatCeiling: BotGrantLevel | '' = '';
   @Prop modeFooterNote: string = '';
@@ -1883,20 +1883,24 @@ export struct SessionDetailPage {
       }
     }
     const recalled = this.recalled;
+    const unchanged = this.store.draftGuard(id);
     if (question.length > 0) {
       const current = this.store.hostWriteGuard(this.resolvedHostId());
       if (!current()) return;
       const result = await this.store.sideAskResult(id, question, undefined, agentId);
-      if (!current() || this.closed || this.sessionId !== id || this.store.activeSessionId !== id) return;
+      if (!current()) return;
       if (!result.ok) {
+        if (this.closed || this.sessionId !== id || this.store.activeSessionId !== id) return;
         showAppToast(formatAppActionFailure('side_chat_ask', result.error, this.strings.language), '', undefined, 'alert', 4.5);
         return;
       }
     }
     // History previews and pending attachments do not belong to the side question.
-    if (recalled !== this.recalled || this.composerText() !== text) return;
-    if (recalled !== undefined) this.recalled = undefined;
-    else this.editComposer('', false);
+    if (recalled !== undefined) {
+      if (!this.closed && this.sessionId === id && this.recalled === recalled) this.recalled = undefined;
+    } else if (unchanged() && this.store.draftText(id) === text) {
+      this.store.setDraft(id, '');
+    }
   }
 
   private historyRows(): SentText[] {
@@ -4277,6 +4281,8 @@ export struct SessionDetailPage {
     } else if (this.activeSheetKind === 'sideChat') {
       SideChatSheet({
         store: this.store,
+        botSideChat: this.botSideChat,
+        pendingQuestion: this.sideDraftForAgent.length > 0,
         sessionId: this.sessionId,
         palette: this.palette,
         strings: this.strings,
