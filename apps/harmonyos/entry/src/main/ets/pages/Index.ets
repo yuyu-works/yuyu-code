@@ -277,6 +277,7 @@ import { RoutinePage } from './RoutinePage';
 import BuildProfile from 'BuildProfile';
 import { routineCardsEnabled } from '../yuyu/parity/YuyuRoutineCards';
 import { YuyuRoutineCardPage } from '../yuyu/parity/YuyuRoutineCardPage';
+import { YuyuRoutinesRoute } from '../yuyu/parity/YuyuRoutinesRoute';
 import type { RoutineQuestionDrafts } from '../yuyu/parity/YuyuRoutineRequests';
 import { RoutinesTabView } from './RoutinesTabView';
 import { SessionDetailPage, ThreadReading, ThreadVisit } from './SessionDetailPage';
@@ -3092,7 +3093,7 @@ struct Index {
       this.switchToTab(1);
       return;
     }
-    if (route === 'routines') {
+    if (route === 'routines' || route === 'routine-cards' || route.startsWith('routine-cards-')) {
       this.switchToTab(2);
       return;
     }
@@ -4646,8 +4647,7 @@ struct Index {
       .height('100%')
       .backgroundColor(this.palette().app);
     } else if (route.kind === 'routine_detail') {
-      if (BuildProfile.DEBUG &&
-        routineCardsEnabled(AppStorage.get<string>('kettu_demo_launch'))) {
+      if (routineCardsEnabled(BuildProfile.DEBUG ? AppStorage.get<string>('kettu_demo_launch') : '')) {
         YuyuRoutineCardPage({
           store: this.store,
           hostId: route.hostId ?? '',
@@ -6001,32 +6001,52 @@ struct Index {
       .height('100%')
       .padding({ top: 52 });
     } else if (!this.useShellTabs() && this.currentTab === 2) {
-      Stack({ alignContent: Alignment.TopEnd }) {
-        RoutinesTabView({
+      if (routineCardsEnabled(BuildProfile.DEBUG ? AppStorage.get<string>('kettu_demo_launch') : '')) {
+        YuyuRoutinesRoute({
+          root: true,
+          scopeHostId: '',
+          pageVisible: this.topRoute() === undefined,
           store: this.store,
           palette: this.palette(),
-          lang: this.strings().language,
-          topSpace: 52,
-          bottomSpace: Math.max(24, this.bottomInset + 16),
-          onDockScroll: (): void => {},
-          onOpenRoutine: (rt: Routine): void => this.openRoutine(rt.hostId, rt.id),
-          onOpenSession: (sid: string): void => this.openSessionInStack(sid),
-          onNewRoutine: (tpl?: RoutineExample): void => this.openNewRoutine(tpl),
+          language: this.strings().language,
+          isDark: this.isDark(),
+          textSizeIndex: this.store.textSizeIndex,
+          reduceMotion: this.store.reduceMotion,
+          topInset: 0,
+          bottomInset: Math.max(24, this.bottomInset + 16),
+          onLeave: (): void => this.switchToTab(0),
+          onNewRoutine: (host: string, example?: RoutineExample): void => this.openNewRoutine(example, undefined, host),
+          onOpenRoutine: (host: string, id: string): void => this.openRoutine(host, id),
+          onOpenSession: (_host: string, sid: string): void => this.openSessionInStack(sid),
         });
+      } else {
+        Stack({ alignContent: Alignment.TopEnd }) {
+          RoutinesTabView({
+            store: this.store,
+            palette: this.palette(),
+            lang: this.strings().language,
+            topSpace: 52,
+            bottomSpace: Math.max(24, this.bottomInset + 16),
+            onDockScroll: (): void => {},
+            onOpenRoutine: (rt: Routine): void => this.openRoutine(rt.hostId, rt.id),
+            onOpenSession: (sid: string): void => this.openSessionInStack(sid),
+            onNewRoutine: (tpl?: RoutineExample): void => this.openNewRoutine(tpl),
+          });
 
-        Stack({ alignContent: Alignment.Center }) {
-          YuyuIcon({ icon: 'plus', iconSize: 17, tint: this.palette().ink });
+          Stack({ alignContent: Alignment.Center }) {
+            YuyuIcon({ icon: 'plus', iconSize: 17, tint: this.palette().ink });
+          }
+          .width(36)
+          .height(36)
+          .borderRadius(18)
+          .margin({ top: 8, right: 16 })
+          .backgroundColor(this.palette().subtle)
+          .border({ width: 0.5, color: this.palette().line })
+          .onClick((): void => this.openNewRoutine());
         }
-        .width(36)
-        .height(36)
-        .borderRadius(18)
-        .margin({ top: 8, right: 16 })
-        .backgroundColor(this.palette().subtle)
-        .border({ width: 0.5, color: this.palette().line })
-        .onClick((): void => this.openNewRoutine());
+        .width('100%')
+        .height('100%');
       }
-      .width('100%')
-      .height('100%');
     } else if (!this.useShellTabs() && this.currentTab === 3) {
       Stack({ alignContent: Alignment.TopEnd }) {
         Column() {
@@ -6596,17 +6616,37 @@ struct Index {
             .tabBar(this.DockItem(this.dockTabs()[1]))
 
             TabContent() {
-              RoutinesTabView({
-                store: this.store,
-                palette: this.palette(),
-                lang: this.strings().language,
-                topSpace: TAB_TOP_BAR_HEIGHT + 10,
-                bottomSpace: this.dockSpace(true),
-                onDockScroll: (delta: number, atTop: boolean): void => this.handleDockScroll(delta, atTop),
-                onOpenRoutine: (rt: Routine): void => this.openRoutine(rt.hostId, rt.id),
-                onOpenSession: (sid: string): void => this.openSessionInStack(sid),
-                onNewRoutine: (tpl?: RoutineExample): void => this.openNewRoutine(tpl),
-              });
+              if (routineCardsEnabled(BuildProfile.DEBUG ? AppStorage.get<string>('kettu_demo_launch') : '')) {
+                YuyuRoutinesRoute({
+                  root: true,
+                  scopeHostId: '',
+                  pageVisible: this.currentTab === 2 && this.topRoute() === undefined,
+                  store: this.store,
+                  palette: this.palette(),
+                  language: this.strings().language,
+                  isDark: this.isDark(),
+                  textSizeIndex: this.store.textSizeIndex,
+                  reduceMotion: this.store.reduceMotion,
+                  topInset: 0,
+                  bottomInset: this.dockSpace(true),
+                  onLeave: (): void => this.switchToTab(0),
+                  onNewRoutine: (host: string, example?: RoutineExample): void => this.openNewRoutine(example, undefined, host),
+                  onOpenRoutine: (host: string, id: string): void => this.openRoutine(host, id),
+                  onOpenSession: (_host: string, sid: string): void => this.openSessionInStack(sid),
+                });
+              } else {
+                RoutinesTabView({
+                  store: this.store,
+                  palette: this.palette(),
+                  lang: this.strings().language,
+                  topSpace: TAB_TOP_BAR_HEIGHT + 10,
+                  bottomSpace: this.dockSpace(true),
+                  onDockScroll: (delta: number, atTop: boolean): void => this.handleDockScroll(delta, atTop),
+                  onOpenRoutine: (rt: Routine): void => this.openRoutine(rt.hostId, rt.id),
+                  onOpenSession: (sid: string): void => this.openSessionInStack(sid),
+                  onNewRoutine: (tpl?: RoutineExample): void => this.openNewRoutine(tpl),
+                });
+              }
             }
             .tabBar(this.DockItem(this.dockTabs()[2]))
 
@@ -6675,8 +6715,10 @@ struct Index {
         .width('100%')
         .height('100%');
 
-        // Unified scroll-reactive TabTopBar across all 4 tab roots
-        TabTopBar({
+        // Unified scroll-reactive TabTopBar across legacy tab roots
+        if (!(this.currentTab === 2 &&
+          routineCardsEnabled(BuildProfile.DEBUG ? AppStorage.get<string>('kettu_demo_launch') : ''))) {
+          TabTopBar({
           store: this.store,
           currentTab: this.currentTab,
           scrolled: this.tabScrolled,
@@ -6703,7 +6745,8 @@ struct Index {
           onRefreshUsage: (): void => {
             if (!this.usageRefreshing()) this.usageRefresh++;
           },
-        });
+          });
+        }
       }
       .width('100%')
       .height('100%')

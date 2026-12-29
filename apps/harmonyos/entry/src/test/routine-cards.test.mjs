@@ -99,12 +99,15 @@ function fixture(t) {
   return { page, pending, sent, alerts, routine, store };
 }
 
-test('the routine list stays off without the explicit demo launch', () => {
-  assert.equal(cards.ROUTINE_CARDS, false);
-  for (const launch of ['', 'invalid', '{"route":"routines"}', '{"enabled":true,"route":"home"}']) {
-    assert.equal(cards.routineCardsEnabled(launch), false);
+test('the routine list is enabled by default while gallery scenes stay demo-only', () => {
+  assert.equal(cards.ROUTINE_CARDS, true);
+  for (const launch of ['', 'invalid', '{"route":"routines"}', '{"enabled":true,"route":"home"}', '{"enabled":true,"route":"routines"}']) {
+    assert.equal(cards.routineCardsEnabled(launch), true);
   }
-  assert.ok(cards.routineCardsEnabled('{"enabled":true,"route":"routines"}'));
+  assert.equal(cards.routineGalleryScene(''), '');
+  assert.equal(cards.routineGalleryScene('{"enabled":true,"route":"routines"}'), '');
+  assert.equal(cards.routineGalleryScene('{"enabled":true,"route":"routine-cards"}'), 'two');
+  assert.equal(cards.routineGalleryScene('{"enabled":true,"route":"routine-cards-asks"}'), 'asks');
 });
 
 for (const [label, option] of [['Allow once', 'yes'], ['Deny', 'no']]) {
@@ -304,19 +307,80 @@ test('the demo gallery renders all states without reading live requests or sendi
   assert.match(samples.get('nohost'), /添加电脑/);
 });
 
-test('the old route stays selected in release and in a normal debug launch', () => {
+test('the routine cards route is selected in release and debug and forwards root and host scope', () => {
   const key = 'kettu_demo_launch';
-  const launch = JSON.stringify({ enabled: true, route: 'routines' });
-  for (const [debug, json, expected] of [[false, launch, false], [true, '', false], [true, launch, true]]) {
+  const demo = JSON.stringify({ enabled: true, route: 'routines' });
+  const gallery = JSON.stringify({ enabled: true, route: 'routine-cards' });
+  for (const [debug, json] of [[false, ''], [false, demo], [false, gallery], [true, ''], [true, demo]]) {
     const picked = [];
     const { YuyuRoutinesRoute } = load('yuyu/parity/YuyuRoutinesRoute.ets', {
       ...scope, emptySecuritySnapshot: () => ({ locked: false }), BuildProfile: { DEBUG: debug }, AppStorage: { get: name => name === key ? json : '' },
-      YuyuRoutinesPage: () => picked.push(false), YuyuRoutineCardsPage: () => picked.push(true),
+      YuyuRoutinesPage: () => picked.push(['old']),
+      YuyuRoutineCardsPage: props => picked.push(['new', props.root, props.onlyHostId]),
     });
-    const page = new YuyuRoutinesRoute.struct();
+    const page = Object.assign(new YuyuRoutinesRoute.struct(), { root: false, scopeHostId: 'mac' });
     textOn(page);
-    assert.deepEqual(picked, [expected]);
+    assert.deepEqual(picked, [['new', false, 'mac']]);
   }
+});
+
+test('release builds never open the demo gallery even when a demo launch value is present', t => {
+  const key = 'kettu_demo_launch';
+  const gallery = JSON.stringify({ enabled: true, route: 'routine-cards-asks' });
+  for (const [debug, json, expected] of [[false, '', 'list'], [false, gallery, 'list'], [true, '', 'list'], [true, gallery, 'gallery']]) {
+    const { YuyuRoutineCardsPage, RoutineChecklist, YuyuRoutineCardsGallery } = load('yuyu/parity/YuyuRoutineCardsPage.ets', {
+      ...scope, BuildProfile: { DEBUG: debug }, AppStorage: { get: name => name === key ? json : '' },
+    });
+    const { store } = fixture(t);
+    const page = open(YuyuRoutineCardsPage, { store, palette: LIGHT_PALETTE, root: false, onlyHostId: 'a' });
+    const list = mountedComponent(page, RoutineChecklist);
+    const demo = mountedComponent(page, YuyuRoutineCardsGallery);
+    if (expected === 'gallery') {
+      assert.equal(demo?.initialScene, 'asks');
+      assert.equal(list?.scene, 'asks');
+    } else {
+      assert.equal(demo, undefined);
+      assert.equal(list?.scene, '');
+      assert.equal(list?.root, false);
+      assert.equal(list?.onlyHostId, 'a');
+    }
+    list?.aboutToDisappear?.();
+  }
+});
+
+test('the checklist shows a back button when pushed or host-scoped and an avatar at the tab root', t => {
+  const glass = load('components/GlassParts.ets', load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }));
+  const { RoutineChecklist } = load('yuyu/parity/YuyuRoutineCardsPage.ets', { ...scope, ...glass });
+  const { store } = fixture(t);
+  const page = open(RoutineChecklist, { store, palette: LIGHT_PALETTE, root: true, onlyHostId: '' });
+  t.after(() => page.aboutToDisappear());
+  const hasBack = () => controls(page).some(c => c.label === 'back');
+  assert.equal(hasBack(), false);
+  page.root = false;
+  assert.equal(hasBack(), true);
+  page.root = true;
+  page.onlyHostId = 'a';
+  assert.equal(hasBack(), true);
+});
+
+test('the Bot routines page refreshes unloaded routines when online on appear', t => {
+  const { store, routine } = fixture(t);
+  const refreshed = [];
+  store.routinesLoadedByHost = {};
+  store.routinesUnsupportedByHost = {};
+  store.botById = () => ({ name: 'Helper' });
+  store.refreshRoutines = async hostId => { refreshed.push(hostId); };
+  const page = open(YuyuBotRoutinesPage, { store, palette: LIGHT_PALETTE, hostId: 'a', botId: 'helper' });
+  t.after(() => page.aboutToDisappear());
+  assert.deepEqual(refreshed, ['a']);
+  store.routinesLoadedByHost = { a: true };
+  const loaded = open(YuyuBotRoutinesPage, { store, palette: LIGHT_PALETTE, hostId: 'a', botId: 'helper' });
+  t.after(() => loaded.aboutToDisappear());
+  store.routinesLoadedByHost = {};
+  const preview = open(YuyuBotRoutinesPage, { store, palette: LIGHT_PALETTE, hostId: 'a', botId: 'helper', previewOnly: true });
+  t.after(() => preview.aboutToDisappear());
+  assert.deepEqual(refreshed, ['a']);
+  assert.ok(routine);
 });
 
 test('a live routine request goes through the app lock and identity check before permissions.respond', async t => {
