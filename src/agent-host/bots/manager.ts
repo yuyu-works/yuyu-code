@@ -333,7 +333,6 @@ import {
   CHECKS_FAILED_TEXT,
   deliveryAfterAction,
   deliveryContext,
-  deliveryEndTriage,
   deliveryFromReport,
   deliveryNextText,
   deliveryPassed,
@@ -15642,21 +15641,11 @@ export class BotManager {
     if (snapshot.previousRework === undefined) this.pendingRework.delete(request.id)
     else this.pendingRework.set(request.id, snapshot.previousRework)
     if (snapshot.heldAnswer !== undefined) this.heldAnswers.set(request.id, snapshot.heldAnswer)
-    if (snapshot.hadPendingReport) {
-      const bot = this.bots.get(request.botId)
-      const scheduled =
-        bot &&
-        request.archivedAt === null &&
-        request.status !== 'cancelled' &&
-        this.scheduleMainReport(bot, request)
-      if (!scheduled) this.deliveryTriage.clear(request.id)
-    }
-    if (request.delivery?.triaging && !this.deliveryTriage.tracks(request.id)) {
-      request.delivery = deliveryEndTriage(request.delivery)
-      this.touchRequest(request)
-      return true
-    }
-    return published
+    const { hadPendingReport } = snapshot
+    const changed = this.deliveryTriage.restoreAfterRework(request, hadPendingReport, (bot) =>
+      this.scheduleMainReport(bot, request),
+    )
+    return changed || published
   }
 
   /**

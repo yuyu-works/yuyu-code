@@ -51,12 +51,23 @@ export class DeliveryTriage {
   }
 
   /** The queued report may have finished while a work message was being sent. */
-  tracks(requestId: string): boolean {
-    if (this.hasPending(requestId)) return true
-    for (const queue of this.queues.values()) {
-      if (queue.some((batch) => batch.ids.includes(requestId))) return true
+  restoreAfterRework(
+    request: BotRequest,
+    hadPendingReport: boolean,
+    reschedule: (bot: Bot) => boolean,
+  ): boolean {
+    if (hadPendingReport) {
+      const bot = this.host.bots.get(request.botId)
+      const eligible = bot && request.archivedAt === null && request.status !== 'cancelled'
+      if (!eligible || !reschedule(bot)) this.clear(request.id)
     }
-    return false
+    if (!request.delivery?.triaging || this.hasPending(request.id)) return false
+    for (const queue of this.queues.values()) {
+      if (queue.some((batch) => batch.ids.includes(request.id))) return false
+    }
+    request.delivery = deliveryEndTriage(request.delivery)
+    request.updatedAt = Math.max(request.updatedAt, this.host.now())
+    return true
   }
 
   /** Drops tracking for a request whose delivery moved on (re-reported, merged, discarded, etc.). */
