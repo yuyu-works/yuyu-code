@@ -71,8 +71,8 @@ export interface ConfigWatchHost {
   refreshProviders(slot: Slot, force: boolean): Promise<void>
   chosenFolder(slot: Slot): string | null
   readZCodeSignIn(slot: Slot): Promise<void>
-  /** Take over notifying sessions once the busy process can stop. */
-  takeDeferredSignIn(slot: Slot): boolean
+  /** Whether the running process goes on without the last sign-in. */
+  signInWaits(slot: Slot): boolean
   emit(slot: Slot): void
 }
 
@@ -916,14 +916,14 @@ export class ConfigWatch {
       try {
         if (this.host.stopped() || !slot.codexRestartPending) return
         if (busySessionCount(slot, this.host.hooks()) > 0) return
+        const signedIn = this.host.signInWaits(slot)
         if (this.host.hooks().liveSessions(slot.id) > 0) {
           await this.host.hooks().accountChanged(slot.id)
         }
         if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
           await this.host.hooks().dropPrepared?.(slot.id)
         }
-        if (!slot.codexRestartPending || this.needed(slot)) return
-        const signedIn = this.host.takeDeferredSignIn(slot)
+        if (this.needed(slot)) return
         slot.codexOptionsDirty = true
         if (slot.runtime) await this.host.stopProcess(slot)
         if (this.host.stopped() || this.host.isDisabled(slot.id)) return

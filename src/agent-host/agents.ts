@@ -588,7 +588,7 @@ export class AgentManager {
       refreshProviders: (slot, force) => this.refreshProviders(slot, force),
       chosenFolder: (slot) => this.chosenFolder(slot),
       readZCodeSignIn: (slot) => this.readZCodeSignIn(slot),
-      takeDeferredSignIn: (slot) => !!this.codexSignIns.takeDeferred(slot),
+      signInWaits: (slot) => this.codexSignIns.waits(slot),
       emit: (slot) => this.emit(slot),
     })
     this.codexSignIns = new CodexSignIns({
@@ -2567,7 +2567,6 @@ export class AgentManager {
       if (!this.stopped && !this.givenUpRuns(slot) && slot.runtime) this.cleanUpVersions(slot)
     }
     if (slot.launched !== launched) return
-    const login = this.codexSignIns.takeDeferred(slot)
     slot.launched = null
     slot.runtime = null
     slot.startedAt = 0
@@ -2596,7 +2595,7 @@ export class AgentManager {
     }
     const exitInfo: ExitInfo =
       unresponsiveReason && !info.error ? { ...info, error: unresponsiveReason } : info
-    // Its sessions go back to closed, except for a refused message waiting for a new login.
+    // Nothing restarts it: its sessions go back to closed, and the next one used starts it.
     slot.lastExit = { at: Date.now(), info: exitInfo }
     this.hooks.agentExited(agentId, exitInfo)
     if (this.recordFailure(slot)) {
@@ -2608,7 +2607,6 @@ export class AgentManager {
     } else {
       slot.state = slot.h.detection?.state ?? 'available'
       slot.detail = null
-      if (login) void this.codexSignIns.recover(slot, login, () => this.hooks.signedIn(agentId))
     }
     this.emit(slot)
   }
@@ -8653,9 +8651,9 @@ export class AgentManager {
         })
     }
     this.emit(slot)
-    const ready = this.codexSignIns.defer(slot)
     await this.hooks.accountChanged(agentId)
-    if (!ready || ready()) this.hooks.signedIn(agentId)
+    // While a busy session keeps the old process, that would only refuse the others again.
+    if (!this.codexSignIns.waits(slot)) this.hooks.signedIn(agentId)
     // 浏览器或委托 OAuth 完成后在后台补刷一次套餐限额，避免 Settings 停留空配额或旧缓存。
     const shouldRefreshLimits =
       this.usageLimits.hasLimits(agentId) &&
@@ -8715,12 +8713,6 @@ export class AgentManager {
 
   async logout(agentId: AgentId): Promise<void> {
     const slot = this.registeredSlot(agentId)
-    const restore = this.codexSignIns.suspend(slot)
-    return this.logoutSlot(slot).finally(restore)
-  }
-
-  private async logoutSlot(slot: Slot): Promise<void> {
-    const agentId = slot.id
     await this.usageLimits.cancelAntigravityUsage(slot)
     const ownHome = slot.def.id === 'antigravity' ? this.ownHome(slot) : null
     if (ownHome) {
