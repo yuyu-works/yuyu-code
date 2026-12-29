@@ -676,6 +676,10 @@ internal class TeamSync(
         } finally {
             reservedRequests = 0
         }
+        // Never displace a project still waiting for its first turn in a bounded reading.
+        if (bounded && saved.nextProject == null && deferred.isNotEmpty()) {
+            saved = saved.copy(nextProject = order.firstOrNull { it in deferred })
+        }
         return grants
     }
 
@@ -687,7 +691,15 @@ internal class TeamSync(
         val state = session.projects.getValue(project).state!!
         val teamState = session.ledger!!.state!!
         if (!TeamChain.active(state, teamState, me)) return null
-        return ProjectGrant(effective, takeKeys(project))
+        return try {
+            ProjectGrant(effective, takeKeys(project))
+        } catch (e: TeamCallException.Refused) {
+            // Only a project's own key page can be deferred here. Never substitute old grants
+            // for this reading, or let a departure continue on incomplete information.
+            if (!e.isTooOften || api.requestsLeft == null || isRestoring || former != null) throw e
+            deferred.add(project)
+            null
+        }
     }
 
     private suspend fun readProject(project: String, grant: ProjectGrant): TeamProjectView {

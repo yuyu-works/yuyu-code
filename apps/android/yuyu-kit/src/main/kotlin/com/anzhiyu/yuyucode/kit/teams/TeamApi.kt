@@ -815,7 +815,8 @@ internal class TeamApi(
     /** The keys sealed to [device], from generation [from] on. */
     suspend fun envelopes(place: TeamPlace, device: String, from: Long): EnvelopePage {
         require(TeamIds.isCanonical(device)) { "Not an id of the team service" }
-        return get("${place.path}/devices/$device/envelopes/from/$from") { answer ->
+        val path = "${place.path}/devices/$device/envelopes/from/$from"
+        return call(path, "GET", null, scope = place.project.orEmpty()) { answer ->
             EnvelopePage(
                 envelopes = answer.rows("envelopes").map { row -> EnvelopeRow(row.number("epoch"), row.bytes("envelope")) },
                 nextEpoch = answer["nextEpoch"]?.takeUnless { it is JsonNull }?.let { answer.number("nextEpoch") },
@@ -865,7 +866,7 @@ internal class TeamApi(
 
     private suspend fun <T> get(path: String, read: (JsonObject) -> T): T = call(path, "GET", null, read = read)
 
-    // Retain the team, but not the project, request, device, or page within an operation.
+    // The caller supplies a project scope only for operations limited by project.
     private fun operationOf(path: String, method: String, scope: String): String {
         val parts = path.split('/')
         val route = parts.mapIndexed { index, part ->

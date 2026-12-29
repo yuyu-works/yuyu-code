@@ -35,6 +35,41 @@ class TeamProjectRotationTest {
     }
 
     @Test
+    fun aProjectKeyReadLimitDoesNotHoldUpAnotherVerifiedProject() = runTest {
+        val (ready, waiting) = projects(2)
+        waiting.records.resource(lead.gear, UUID.randomUUID().toString(), "Guide", "Keep this text.")
+        team.demand("restore")
+        lead.app.refresh()
+        assertTrue(team.handedOver.isEmpty())
+        val before = lead.view(team)
+        val guide = before.resources.single()
+        val keys = lead.keys(team)!!
+        lead.store.saveKeys(lead.person.account, team.id, keys.without(waiting.id))
+        lead.restart()
+        team.tasks.clear()
+        world.asked.clear()
+        fun keyRead(path: String) = "/projects/${waiting.id}/devices/" in path && "/envelopes/from/" in path
+        world.instead = { if (keyRead(it)) TeamWorld.tooMany(90) else null }
+        val sent = Triple(ready.id, 2L, replacement.gear.hex)
+        repeat(2) {
+            lead.app.refresh()
+            assertEquals(listOf(sent), team.handedOver)
+            assertEquals(1, world.asked.count(::keyRead))
+            val view = lead.view(team)
+            assertEquals(before.projects.last().name, view.projects.last().name)
+            assertEquals(guide, view.resources.single())
+            val saved = SavedTeam.decode(lead.store.read(lead.person.account, team.id, TeamSession.STATE)!!)
+            assertEquals(waiting.id, saved.nextProject)
+        }
+        world.now += 90_000
+        world.instead = { null }
+        lead.app.refresh()
+        assertEquals(2, world.asked.count(::keyRead))
+        assertEquals(listOf(sent, Triple(waiting.id, 2L, replacement.gear.hex)), team.handedOver)
+        assertEquals("Keep this text.", lead.text(team, guide))
+    }
+
+    @Test
     fun aHundredProjectsTakeTurnsAcrossRestartsWithoutLosingEarlierWork() = runTest {
         val all = projects(100)
         val first = all.first()
