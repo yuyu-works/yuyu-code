@@ -1606,9 +1606,11 @@ describe('fresh re-verification before allowing on the island', () => {
       const island = await runningMutable(() => entry)
       try {
         const drawn = island.card()
-        // yuyu: the forwarded card also identifies the work computer above the command.
-        if (source === 'remote Bot') expect(drawn.lines[0]).toContain('Mac')
-        expect(drawn.lines.slice(source === 'remote Bot' ? 1 : 0)).toEqual(['pnpm test'])
+        if (source === 'remote Bot') {
+          expect(drawn.lines).toEqual([expect.stringContaining('Mac'), 'pnpm test'])
+        } else {
+          expect(drawn.lines).toEqual(['pnpm test'])
+        }
         const once = drawn.options.find((o) => o.style === 'allow_once')!.id
         entry = mappedCommand(source, { cwd: '/other' })
         const response = await island.answerRaw('changed', once)
@@ -1732,6 +1734,8 @@ describe('fresh re-verification before allowing on the island', () => {
     const tool = { ...entry, permission: { ...entry.permission, risky } }
     const item = entryToInboxItem(tool, session, NOW)
     expect.soft(item).toMatchObject({
+      sessionId: session.id,
+      hostId: null,
       requestKind: 'permission',
       risk: 'safe',
       title: 'touch a.txt',
@@ -1739,12 +1743,20 @@ describe('fresh re-verification before allowing on the island', () => {
     })
     const singleUse = item?.entry.permission?.options.filter((o) => o.kind === 'allow_once')
     expect.soft(singleUse?.map((o) => o.id)).toEqual(['allow_once'])
+    expect.soft(item?.entry.permission?.options).toContainEqual(
+      expect.objectContaining({ id: 'cancel', kind: 'reject_once' }),
+    )
     const island = await runningMutable(() => entry)
     try {
       const once = island.card().options.find((o) => o.style === 'allow_once')
       expect(once).toBeDefined()
       await island.answerRaw('allow', once!.id)
       expect(island.responded).toHaveBeenCalledTimes(1)
+      expect(island.responded).toHaveBeenCalledWith({
+        sessionId: session.id,
+        requestId: entry.permission.requestId,
+        optionId: 'allow_once',
+      })
     } finally {
       island.quit()
     }
@@ -2374,11 +2386,14 @@ describe('fresh re-verification before allowing on the island', () => {
       })
       expect(island.responded).not.toHaveBeenCalled()
       island.setRequestsHandler(() => new Promise(() => {}))
-      // yuyu: echo the session option as sent, including the app identity on older hosts.
-      const option = island
-        .card()
-        .options.find(({ id }) => id === 'session' || id.startsWith('session:'))!
-      expect(await island.answerRaw('allow', option.id)).toBeUndefined()
+      if (method === 'computer.answerApp') {
+        // An older host supplies an app id even without an executable path.
+        expect(await island.answerRaw('unbound', 'session')).toMatchObject({ result: 'failed' })
+        const option = island.card().options.find(({ id }) => id.startsWith('session:'))!
+        expect(await island.answerRaw('allow', option.id)).toBeUndefined()
+      } else {
+        expect(await island.answerRaw('allow', 'session')).toBeUndefined()
+      }
       expect(await island.answerRaw('deny', 'deny')).toMatchObject({ result: 'answered' })
       await vi.advanceTimersByTimeAsync(3_100)
       expect(island.responded.mock.calls).toEqual([
