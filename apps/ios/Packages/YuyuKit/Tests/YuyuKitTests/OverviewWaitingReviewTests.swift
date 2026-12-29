@@ -59,6 +59,20 @@ import YuyuKit
     #expect(message.contains(#""status": page == "inbox-sent" ? "done" : "open""#))
   }
 
+  @Test func unrelatedInboxSamplesDoNotInheritTheReportPullRequest() throws {
+    let source = try read("Home/HomeGallery.swift")
+    let list = try #require(source.range(of: "private static func galleryAgentInbox("))
+    let samples = source[list.upperBound...]
+    let handoff = try #require(samples.range(of: #""id": "msg-handoff""#))
+    let pick = try #require(samples.range(of: #""id": "msg-pick""#))
+    let merge = try #require(samples.range(of: #""id": "msg-done-merge""#))
+    let release = samples[handoff.upperBound..<pick.lowerBound]
+    let icons = samples[pick.upperBound..<merge.lowerBound]
+    #expect(release.contains(#""sessionId": "g-mobile-release""#))
+    #expect(icons.contains(#""sessionId": "g-project-icons""#))
+    #expect(!samples.contains("kettu-ios"))
+  }
+
   private func reviewSource() throws -> String {
     let source = try read("Overview/OverviewView.swift")
     let drawer = try #require(source.range(of: "func reviewKey(in store:"))

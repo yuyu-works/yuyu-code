@@ -2175,8 +2175,8 @@
           ],
           [
             "id": "msg-handoff",
-            "sessionId": "g-ready",
-            "projectPath": "/Users/dev/kettu-ios",
+            "sessionId": "g-mobile-release",
+            "projectPath": "/Users/dev/habits-ios",
             "agentId": "claude-code",
             "agentName": "Claude Code",
             "kind": "hand_off",
@@ -2192,14 +2192,14 @@
             "link": [
               "label": "Open App Store Connect",
               "url": "https://appstoreconnect.apple.com",
-              "subtitle": "kettu-ios · Version 0.0.10 (30)",
+              "subtitle": "Habits · Version 1.2 (30)",
             ],
             "suggestions": ["Done, it’s submitted", "Remind me tonight", "Hold this release"],
           ],
           [
             "id": "msg-pick",
-            "sessionId": "g-ready",
-            "projectPath": "/Users/dev/kettu-ios",
+            "sessionId": "g-project-icons",
+            "projectPath": "/Users/dev/habits-ios",
             "agentId": "codex",
             "agentName": "Codex",
             "kind": "default_chosen",
