@@ -57,7 +57,7 @@ import {
 } from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale, t } from '../i18n'
-import { fitsCard, fitsTitle } from './card-text'
+import { choicePreview, fitsCard, fitsTitle } from './card-text'
 import { buildNotices, type NoticeAction } from './notices'
 import { limitLabel, limitPhrase } from './windows'
 import type {
@@ -575,6 +575,7 @@ function approvalFacts(pending: PendingRequest): string {
     tool.locations,
     permission.requestId,
     permission.options,
+    permission.questions,
     permission.mcpTool,
     permission.displayMcpTool,
     permission.risk,
@@ -640,6 +641,9 @@ export function mayStillAnswer(
   const answer = sent.answers.get(optionId)
   if (!answer || pending.entryId !== sent.entryId || !matchesPendingRequest(answer, pending)) {
     return false
+  }
+  if (answer.method === 'permissions.respond' && answer.params.answers) {
+    return sent.original === approvalFacts(pending)
   }
   // Only the card that was sent can say which button granted access.
   if (!sent.granting.has(optionId)) return !answerAllowsRequest(answer, pending)
@@ -746,15 +750,26 @@ function buildRequest(
             false,
           )
         }
-        const options = first.options.map((option, i) => {
-          const id = `q${i}:${scope}`
+        const labels = first.options.map(({ label, description }) =>
+          clip(description ? `${label} · ${description}` : label),
+        )
+        const lines = [clip(first.question)]
+        first.options.forEach((option, i) => {
+          if (option.description) lines.push(labels[i]!)
+        })
+        if (new Set(labels.map(choicePreview)).size !== labels.length) {
+          return make('kettu', islandT('request.question'), lines, false)
+        }
+        const questionScope = optionScopeOf(approvalFacts(pending))
+        const options = labels.map((label, i) => {
+          const id = `q${i}:${questionScope}`
           answers.set(id, {
             method: 'permissions.respond',
             params: { sessionId, requestId, answers: [{ question: 0, choices: [i] }] },
           })
-          return { id, label: clip(option.label), style: 'normal' as const }
+          return { id, label, style: 'normal' as const }
         })
-        return make('question', islandT('request.question'), [clip(first.question)], false, options)
+        return make('question', islandT('request.question'), lines, false, options)
       }
       // A plan's answers that go with a note are written in the window, and a request for access,
       // which the island does not list, is answered there.

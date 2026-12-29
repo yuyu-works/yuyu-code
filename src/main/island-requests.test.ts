@@ -832,6 +832,42 @@ describe('a request on the island', () => {
     }
   })
 
+  it('keeps choice descriptions and sends only distinguishable options', () => {
+    const ask = (label: string, second = 'Staging') =>
+      pending(
+        {},
+        {
+          requestId: 'choose',
+          options: [],
+          questions: [
+            {
+              header: 'Target',
+              question: 'Which project?\n请选择',
+              multiSelect: false,
+              allowsText: false,
+              secret: false,
+              options: [
+                { label, description: 'Production' },
+                { label, description: second },
+              ],
+            },
+          ],
+        },
+      )
+    const { card, sent } = build(ask('App'))
+    expect(card.lines.join(' ')).toContain('Production')
+    expect(card.lines.join(' ')).toContain('Staging')
+    expect(card.options[1]!.label).toContain('Staging')
+    expect(sent.answers.get(card.options[1]!.id)?.params).toMatchObject({
+      answers: [{ question: 0, choices: [1] }],
+    })
+    expect(mayStillAnswer(sent, card.options[1]!.id, ask('App', 'Test'))).toBe(false)
+    for (const request of [ask('App', 'Production'), ask('a'.repeat(301)), ask('项目'.repeat(60))]) {
+      expect(build(request).card.kind).toBe('kettu')
+      expect(build(request).sent.answers.size).toBe(0)
+    }
+  })
+
   it('keeps question choices available when island approvals are off', () => {
     const question = pending(
       {},
