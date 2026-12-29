@@ -76,6 +76,19 @@ async function press(page, label) {
 }
 const shows = (page, texts) => texts.filter(text => textOn(page).includes(text)).join();
 
+test('the approval dock clears the bottom navigation in both narrow and split Inbox', () => {
+  const store = waiting();
+  const page = open(YuyuInboxDetailPage, {
+    store, rowId: store.globalNeedItems()[1].id, palette: {}, lang: 'en', bottomInset: 104,
+  });
+  for (const embedded of [false, true]) {
+    page.embedded = embedded;
+    assert.equal(shows(page, [PUSH]), PUSH);
+    const insets = all(page, 'Column').filter(node => node.onAreaChange).map(node => node.padding?.[0]?.bottom);
+    assert.ok(insets.some(bottom => bottom >= page.bottomInset), JSON.stringify({ embedded, insets, expected: page.bottomInset }));
+  }
+});
+
 test('Overview allows the command on screen, however it got there', async () => {
   const at = (store, index) =>
     open(YuyuInboxDetailPage, { store, rowId: store.globalNeedItems()[index].id, palette: {}, lang: 'en' });

@@ -2722,7 +2722,7 @@ export struct YuyuInboxDetailPage {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Center)
-    .padding({ left: 12, right: 12, bottom: this.embedded ? 12 : (this.bottomInset + 10) })
+    .padding({ left: 12, right: 12, bottom: Math.max(12, this.bottomInset + 10) })
     .onAreaChange((_before: Area, now: Area): void => {
       const height = Number(now.height);
       if (Math.abs(height - this.dockHeight) >= 1) this.dockHeight = height;

@@ -359,7 +359,7 @@ export struct YuyuOverviewView {
         }
       }
     }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).padding(12)
-    .backgroundColor(this.palette.card).enabled(!this.busy);
+    .backgroundColor(this.palette.card).enabled(!this.busy).margin({ bottom: this.bottomInset });
   }
 
   @Builder
@@ -586,7 +586,7 @@ export struct YuyuOverviewView {
           }
         }
       }.width('100%').layoutWeight(1).padding({ left: 14, right: 14 }).scrollBar(BarState.Off)
-      .contentEndOffset(this.bottomInset + 14);
+      .contentEndOffset(this.editing ? 14 : this.bottomInset + 14);
       if (this.editing) {
         this.BatchBar();
       }

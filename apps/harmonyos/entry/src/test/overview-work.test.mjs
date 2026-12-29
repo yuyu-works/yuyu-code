@@ -150,6 +150,22 @@ test('queued work has a target before the session exists and cannot open an unpa
   assert.equal(button(stale, 'Open Bot'), undefined);
 });
 
+test('the batch controls clear the floating dock even when the list cannot scroll', () => {
+  const { store, page } = fixture();
+  store.sessions = [session('a', 'stop')];
+  const work = page({ bottomInset: 104 });
+  const listEnd = () => all(work, 'List')[0].contentEndOffset[0];
+  assert.ok(listEnd() >= work.bottomInset);
+  button(work, 'Select').press();
+  button(work, 'Select all').press();
+  assert.ok(button(work, 'Stop 1'));
+  const containers = all(work, 'Column').concat(all(work, 'Scroll'));
+  assert.ok(containers.some(node => node.padding?.[0]?.bottom >= work.bottomInset ||
+    node.margin?.[0]?.bottom >= work.bottomInset), 'the fixed action bar needs its own clearance');
+  button(work, 'Cancel').press();
+  assert.ok(listEnd() >= work.bottomInset);
+});
+
 test('a rejected stop shows the row failure and never reports success even on repeated taps', async () => {
   const { store, page, actions, toasts } = fixture();
   store.sessions = [session('a', 'stop')];
