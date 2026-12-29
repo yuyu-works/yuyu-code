@@ -40,39 +40,39 @@ test('swarm approval targets use both session and entry, including session-only 
   assert.equal(open(), 'other');
 });
 
+const { ElicitationCard } = load('components/ElicitationCards.ets', {
+  ...kit, evaluateAnswerOutcome, PendingActionTracker, showAppToast() {}, pendingErrorMessage: () => 'timeout',
+});
+
 for (const change of ['same frame', 'settled', 'unmounted', 'left', 'background', 'locked', 'reconnected',
-  'url', 'queued url', 'not_found', 'timeout']) {
+  'url', 'queued url', 'replaced then settled', 'not_found', 'timeout', 'new visit']) {
   test('the session receives its permission update before the link receipt: ' + change, async t => {
     const { store, sessionId, url, opened, patch, reply, context } = linkSession(t);
-    const page = component('pages/SessionDetailPage', ['threadAnswerCheck'], {
+    const page = component('pages/SessionDetailPage', ['threadAnswerCheck', 'linkPage', 'threadLinkApproval'], {
       AnswerNotShown: kit.AnswerNotShown, overviewStrings: () => ({ detailItemChanged: 'changed' }),
     });
     Object.assign(page, { store, sessionId, strings: {}, hostForeground: true });
-    const { ElicitationCard } = load('components/ElicitationCards.ets', {
-      ...kit, evaluateAnswerOutcome, PendingActionTracker, showAppToast() {}, pendingErrorMessage: () => 'timeout',
-      openGuardedExternalLink: (_, target) => opened.push(target),
-    });
-    const visible = () => !page.closed && page.sessionId === store.readySession;
     const request = () => store.activeThread.entries[0].permission;
     const card = open(ElicitationCard, {
       request: request(), hostForeground: true, getUIContext: () => ({ getHostContext: () => context }),
-      linkApproval: () => ({ store, sessionId, check: page.threadAnswerCheck('one', url), visible,
-        current: () => visible() && request().requestId === 'p' && request().elicitation?.url === url }),
+      linkApproval: () => page.threadLinkApproval(store.activeThread.entries[0]),
     });
     const answer = card.openUrlAndAllow();
     assert.equal(card.isBusy(), true);
+    if (change === 'replaced then settled') patch('url');
     patch(change.endsWith('url') ? 'url' : undefined);
     if (!['same frame', 'queued url', 'timeout'].includes(change)) {
       t.mock.timers.tick(16);
       card.request = request();
       card.syncSight();
       if (change === 'url') assert.notEqual(card.request.elicitation.url, url);
-      else assert.equal(card.request.askedElicitation.url, url);
+      else assert.equal(card.request.askedElicitation.url, change === 'replaced then settled' ? url + 'other' : url);
       if (change === 'unmounted' || change === 'left') {
         card.aboutToDisappear();
         card.getUIContext = () => assert.fail('the card was unmounted');
       }
       if (change === 'left') page.closed = true;
+      if (change === 'new visit') page.linkVisit = 2;
       if (change === 'background') {
         store.connections.get('h1').setForeground = () => {};
         store.setForeground(false);
@@ -131,11 +131,16 @@ function linkSession(t, two = false) {
   const snapshot = client.wire.receive({ type: 'response', id: client.wire.snapshotSession('s').id,
     result: { session, entries, seq: 1 } });
   store.installThread(sessionId, snapshot.thread);
+  let seq = 1;
+  let asked = first.permission.elicitation;
   function patch(change) {
-    const changes = change === 'url' ? { permission: entry('one', 'p', url + 'other').permission } :
-      { permission: null, permissionResult: { optionId: 'yes' }, elicitation: first.permission.elicitation };
+    const next = entry('one', 'p', url + 'other').permission;
+    if (change === 'url') asked = next.elicitation;
+    const changes = change === 'url' ? { permission: next } :
+      { permission: null, permissionResult: { optionId: 'yes' }, elicitation: asked };
+    seq++;
     client.receive({ type: 'event', event: { type: 'session.patches', batch: {
-      sessionId: 's', from: 2, seq: 2, patches: [{ op: 'entry.update', id: 'one', changes }],
+      sessionId: 's', from: seq, seq, patches: [{ op: 'entry.update', id: 'one', changes }],
     } } });
   }
   function reply(code) {
@@ -148,7 +153,6 @@ function linkSession(t, two = false) {
 
 const { RequestDock } = load('components/RequestDock.ets', {
   ...kit, ownAnswers, PendingActionTracker, evaluateAnswerOutcome, showAppToast() {},
-  openGuardedExternalLink: (ctx, href) => ctx.opened.push(href),
 });
 
 for (const change of ['accepted', 'same frame', 'dock removed', 'next request', 'manual page', 'left',
@@ -193,6 +197,39 @@ for (const change of ['accepted', 'same frame', 'dock removed', 'next request', 
     await new Promise(setImmediate);
     const accepted = ['accepted', 'same frame', 'dock removed', 'next request'].includes(change);
     assert.deepEqual(opened, accepted ? [url] : []);
+  });
+}
+
+for (const change of ['auto', 'closed', 'reopened', 'left']) {
+  test('only the sheet clearing itself preserves a pending link: ' + change, async t => {
+    const { store, sessionId, url, opened, patch, reply, context } = linkSession(t);
+    const backSteps = { page: 1, tab: 0 };
+    const { RequestSheet } = load('components/RequestSheet.ets', { ...kit, ownAnswers, backSteps });
+    const request = kit.waitingOpenRequests(store.activeThread.entries)[0];
+    let item = { id: 'row', hostId: 'h1', sessionId, hostOnline: true, request };
+    store.requestSheetOpen = true;
+    const sheet = Object.assign(new RequestSheet.struct(), {
+      store, current: () => item, pagerCurrent: () => true, onDismiss: () => store.closeRequestSheet(),
+    });
+    sheet.drawn.enter(sheet.answerIdOf(item));
+    sheet.secondTap.choose(sheet.shownAnswerId());
+    assert.equal(request.answeredInline, false);
+    const dock = open(RequestDock, { store, sessionId, hostId: 'h1', inSheet: true, requests: [request],
+      getUIContext: () => ({ getHostContext: () => context }), allowStep: () => 'now',
+      check: sheet.checkFor(item), linkVisible: sheet.linkPage() });
+    const answer = dock.runAction(request, 'yes');
+    patch();
+    t.mock.timers.tick(16);
+    item = undefined;
+    dock.aboutToDisappear();
+    if (change === 'closed') sheet.onDismiss();
+    else sheet.dismissIfClear();
+    sheet.aboutToDisappear();
+    if (change === 'reopened') store.requestSheetVisit++;
+    if (change === 'left') backSteps.page++;
+    reply();
+    await answer;
+    assert.deepEqual(opened, change === 'auto' ? [url] : []);
   });
 }
 
