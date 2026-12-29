@@ -376,17 +376,19 @@ export function useLocalResult(
     key: string
     result: TeamTaskResult<TeamTaskLocalResult | null>
   } | null>(null)
-  const [retry, setRetry] = useState({ attempt: null as string | null, count: 0 })
-  const retrySave = attemptId !== null && retry.attempt === attemptId
-  const key = JSON.stringify([
+  // A host change refreshes the read, without repeating an earlier request to save.
+  const version = JSON.stringify([
     myAccountId,
     teamId,
     projectId,
     taskId,
     attemptId,
     after,
-    retry.count,
+    run?.run?.resultSaveFailed,
   ])
+  const [retry, setRetry] = useState({ version: null as string | null, count: 0 })
+  const retrySave = attemptId !== null && retry.version === version
+  const key = version + retry.count
   useEffect(() => {
     if (!attemptId) return
     let over = false
@@ -413,7 +415,7 @@ export function useLocalResult(
     steps: result?.ok ? result.data?.steps : undefined,
     attemptNo: attemptId ? run?.attemptNo : undefined,
     result,
-    again: () => setRetry(({ count }) => ({ attempt: attemptId, count: count + 1 })),
+    again: () => setRetry(({ count }) => ({ version, count: count + 1 })),
   }
 }
 

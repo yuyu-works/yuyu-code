@@ -14,7 +14,7 @@ import {
   type TeamTaskResult,
 } from '@shared/teams'
 import { Notice, Toggle } from '@renderer/features/routines/kit'
-import { openTeamTasks, placeOf, useViewStore } from '@renderer/stores/view'
+import { openTeamTasks } from '@renderer/stores/view'
 import {
   Button,
   Head,
@@ -58,6 +58,7 @@ import {
   useTaskStore,
   type ResultDraft,
 } from './store'
+import { watchSubmission } from './submission'
 import { failureText, useTaskText, type TaskTextKey } from './text'
 
 type TextField = 'summary' | 'files' | 'tests' | 'unfinished'
@@ -270,27 +271,23 @@ export function ResultPage({ scope, detail }: { scope: TaskScope; detail: TeamTa
     return command(current, 'deliver', { attemptId, draft: toSend })
   }
   const submit = async () => {
-    // History can restore the same page object. Remember leaving even if the member comes back.
-    const page = placeOf(useViewStore.getState())
-    let stayed =
-      page.kind === 'team-tasks' &&
-      page.teamId === teamId &&
-      page.projectId === projectId &&
-      page.taskId === taskId &&
-      page.page === 'result'
-    const stop = useViewStore.subscribe((state) => {
-      if (placeOf(state) !== page) stayed = false
+    const pending = watchSubmission(team.summary, {
+      page: 'result',
+      projectId,
+      taskId,
+      attemptId,
+      draft: drafts[attemptId],
     })
     try {
       const result = await send('deliver', deliver)
+      if (!pending.isMine()) return
       if (result.ok) {
-        // Each edit replaces the stored draft. Suggestions shown above are not part of its identity.
-        if (useTaskStore.getState().resultDrafts[attemptId] !== drafts[attemptId]) return
+        if (!pending.unchanged) return
         keepResultDraft(attemptId, null)
-        if (stayed) back()
+        if (pending.stayed) back()
       } else if (result.deliveryProblems?.length) found(result.deliveryProblems)
     } finally {
-      stop()
+      pending.stop()
     }
   }
 

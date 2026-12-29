@@ -171,7 +171,13 @@ export class TeamTaskRunner {
         if (scope) {
           if (stored.teamId !== scope.teamId) return []
           if (scope.projectId !== null && stored.projectId !== scope.projectId) return []
-        } else if (!this.visible(run)) return []
+        } else {
+          const owner = this.localOwner(run)
+          if (!owner) return []
+          if (owner.access === 'signed-out') {
+            return live && stored.endedAt === null ? [forStop(live.view)] : []
+          }
+        }
         return live ? [live.view] : stored.launched ? [shownRun(stored)] : []
       })
       return ok(runs.sort((a, b) => b.startedAt - a.startedAt))
@@ -190,7 +196,16 @@ export class TeamTaskRunner {
   stop(input: StopTeamTaskInput): Promise<TeamTaskResult> {
     return this.guarded(async () => {
       const known = this.known.get(input.attemptId)
-      if (known && !this.visible(known)) return fail('not_found')
+      if (known) {
+        const { teamId, projectId, taskId } = known.stored
+        if (
+          teamId !== input.teamId ||
+          projectId !== input.projectId ||
+          taskId !== input.taskId ||
+          !(known.live ? this.localOwner(known) : this.visible(known))
+        )
+          return fail('not_found')
+      }
       const run = known?.live
       if (!run) return this.options.tasks.stopElsewhere(input)
       const gone = await run.stop('user_stop')
@@ -241,24 +256,39 @@ export class TeamTaskRunner {
         return fail('not_found')
       }
       const known = this.known.get(input.attemptId)
-      const live = known?.store.teamDir === store.teamDir ? known.live : null
+      const local = known?.store.teamDir === store.teamDir ? known : null
+      const live = local?.live
       // The same full disk may also have kept the last journal update from reaching disk.
-      const unsaved = run.resultSaveFailed || live?.view.run?.resultSaveFailed
-      if (unsaved && input.retrySave) {
+      const unsaved = run.resultSaveFailed || local?.stored.resultSaveFailed
+      let result = await readLocalResult(userDataPath, input)
+      if (result.ok && result.data) return result
+      let snapshot = live?.view.run
+      if (unsaved && (input.retrySave || !snapshot?.resultSaveFailed)) {
         if (!this.visible({ stored: run, store })) return fail('account_changed')
         try {
-          await this.host.request('teamIsolation.getRun', {
+          // A restarted desktop may reconnect to the old host. Reading must never trigger a save.
+          snapshot = await this.host.request('teamIsolation.getRun', {
             runId: input.attemptId,
-            retryResultSave: true,
+            ...(input.retrySave ? { retryResultSave: true } : {}),
           })
         } catch {
-          // A disconnected host can still have the answer. Check the file again below.
+          // A disconnected host can still have the answer.
+          snapshot = undefined
         }
+        // Another window may have saved it while we waited.
+        result = await readLocalResult(userDataPath, input)
+        if (result.ok && result.data) return result
       }
-      const result = await readLocalResult(userDataPath, input)
-      if (result.ok && result.data) return result
       const steps = live?.localSteps()
-      if (unsaved) return ok({ reply: null, changedFiles: null, saveFailed: true, steps })
+      if (unsaved) {
+        const canRetrySave =
+          snapshot === undefined
+            ? undefined
+            : !!snapshot?.resultSaveFailed &&
+              snapshot.worktreePreserved &&
+              snapshot.status !== 'revoked'
+        return ok({ reply: null, changedFiles: null, saveFailed: true, canRetrySave, steps })
+      }
       // The final result is not written until the host has stopped the entire run.
       if (result.ok && steps?.length) return ok({ reply: null, changedFiles: null, steps })
       return result
@@ -583,8 +613,13 @@ export class TeamTaskRunner {
         store: { writeRun: (state) => this.saveRun(known, state) },
         loads: { resources: resources.map(({ entry }) => entry), latest },
         readContent: () => this.options.teams.runContent(teamId, projectId),
+        canReportStop: () =>
+          this.options
+            .listAccounts()
+            .some((a) => a.access === 'open' && sameMember(a, scope.account)),
         changed: (view) => {
-          if (this.visible(known)) this.options.changed(view)
+          const owner = this.localOwner(known)
+          if (owner) this.options.changed(owner.access === 'signed-out' ? forStop(view) : view)
         },
         gone: release,
         ...{ log: this.options.log, now: this.now, wait: this.wait },
@@ -654,12 +689,17 @@ export class TeamTaskRunner {
 
   // Keep earlier members' pending runs alive, but never send them to the current window.
   // The account can change before the team snapshot and again while the files are read.
-  private visible({ stored, store }: Pick<Known, 'stored' | 'store'>): boolean {
-    const owner = taskMember(this.options, stored)
-    if (!owner.ok) return false
+  private localOwner({ stored, store }: Pick<Known, 'stored' | 'store'>): TeamAccount | null {
+    const owner = taskMember(this.options, stored, 'local-stop')
+    if (!owner.ok) return null
     const { instanceId, accountId: myAccountId } = owner.data
     const scope = { teamId: stored.teamId, instanceId, myAccountId, projectId: null }
-    return this.options.teams.teamDirs(scope).includes(store.teamDir)
+    return this.options.teams.teamDirs(scope).includes(store.teamDir) ? owner.data : null
+  }
+
+  private visible(run: Pick<Known, 'stored' | 'store'>): boolean {
+    const owner = this.localOwner(run)
+    return !!owner && owner.access !== 'signed-out'
   }
 
   private async find(runId: string): Promise<Known | null> {
@@ -755,6 +795,11 @@ export class TeamTaskRunner {
       return portFailure(error)
     }
   }
+}
+
+// An expired session needs the stop control and its outcome, not the copy or tool questions.
+function forStop(view: TeamTaskRun): TeamTaskRun {
+  return { ...view, run: null, runId: null }
 }
 
 const leaseOf = ({ leaseExpiresAt }: ServerStart) => ({

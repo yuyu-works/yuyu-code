@@ -16,7 +16,10 @@ export function LocalResult({ run, attemptNo, result, again }: ReturnType<typeof
     return <ReadFailed title={t('run.resultUnread')} failure={result} onRetry={again} />
   }
   if (!result.data) return null
-  if (result.data.saveFailed) return <ReadFailed title={t('run.resultUnsaved')} onRetry={again} />
+  if (result.data.saveFailed) {
+    if (result.data.canRetrySave === false) return <ReadFailed title={t('run.resultUnavailable')} />
+    return <ReadFailed title={t('run.resultUnsaved')} onRetry={again} />
+  }
   const { reply, changedFiles, steps } = result.data
   const stepText = ({ at, action, description }: TeamTaskLocalStep) =>
     `${t(ANSWERED[action].text, { time: clockTime(at) })}\n${description}`

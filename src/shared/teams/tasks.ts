@@ -269,6 +269,8 @@ export interface TeamTaskRecoveryList {
 export interface TeamTaskLocalResult {
   /** A new run tried to save an answer. Earlier runs simply have no file. */
   saveFailed?: true
+  /** False only when the host has confirmed it no longer holds the original answer. */
+  canRetrySave?: boolean
   reply: string | null
   /** Paths relative to the isolated copy at the end of the run. Null if unreadable. */
   changedFiles: string[] | null

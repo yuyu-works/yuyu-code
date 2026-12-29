@@ -671,6 +671,105 @@ describe('a run that goes on', () => {
     },
   )
 
+  it('stops locally after sign-in expires and reports only when the owner returns', async () => {
+    const task = await given()
+    let account = world.account('ann')
+    const ann = desk('ann', undefined, { listAccounts: () => [account] })
+    const { attemptId } = await begun(ann, task)
+    const input = { ...refTo(task), attemptId }
+    const copy = { runId: attemptId }
+    account.access = 'signed-out'
+    ann.state.signedIn = false
+    world.renewSignIn('ann')
+    const stops = await Promise.all([ann.runner.stop(input), ann.runner.stop(input)])
+    expect(stops).toEqual([
+      { ok: true, data: undefined },
+      { ok: true, data: undefined },
+    ])
+    expect(ann.host.did('revoke')).toHaveLength(1)
+    expect(ann.host.run.processesGone).toBe(true)
+    expect(last(ann)).toMatchObject({ phase: 'stopped', stopConfirmed: false })
+    expect(failed(await ann.runner.removeWorktree(copy)).code).toBe('not_found')
+    expect(ann.host.did('cleanupWorktree')).toEqual([])
+    await world.clock.pass(5 * SECOND)
+    account = world.account('bo')
+    ann.state.signedIn = true
+    await world.clock.pass(10 * SECOND)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([0, 0])
+    expect(task.status).toBe('running')
+    account = world.account('ann')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([1, 1])
+    expect(attempt(task)).toMatchObject({ status: 'stopped', stopReason: 'user_stop' })
+  })
+
+  it('keeps only the local stop available to the same member after expiry', async () => {
+    const task = await given()
+    let account = world.account('ann')
+    const ann = desk('ann', undefined, { listAccounts: () => [account] })
+    const { attemptId } = await begun(ann, task)
+    const input = { ...refTo(task), attemptId }
+    account.access = 'signed-out'
+    const runs = done(await ann.runner.runs())
+    expect(runs).toMatchObject([{ attemptId, endedAt: null, run: null }])
+    const copy = { runId: attemptId }
+    const approve = { ...copy, confirmationId: 'one', decision: 'allow_once' as const }
+    expect(failed(await ann.runner.answerConfirmation(approve)).code).toBe('not_found')
+    expect(failed(await ann.runner.inspectWorktree(copy)).code).toBe('not_found')
+    expect(failed(await ann.runner.openWorktree(copy)).code).toBe('not_found')
+    for (const key of ['teamId', 'projectId', 'taskId']) {
+      expect(failed(await ann.runner.stop({ ...input, [key]: generateUuidV4() })).code).toBe(
+        'not_found',
+      )
+    }
+    ann.state.folders = []
+    expect(failed(await ann.runner.stop(input)).code).toBe('not_found')
+    ann.state.folders = [ann.dir]
+    account = world.account('bo')
+    expect(failed(await ann.runner.stop(input)).code).toBe('not_found')
+    expect(ann.host.did('revoke')).toEqual([])
+    account = world.account('ann')
+  })
+
+  it('keeps a local stop pending when the server notices expiry first', async () => {
+    const task = await given()
+    let login = world.scope('ann', '').ctx
+    const ann = desk('ann', undefined, { resolveTransport: async () => login })
+    const { attemptId } = await begun(ann, task)
+    // The server has moved on while the desktop still returns the expired sign-in.
+    world.renewSignIn('ann')
+    done(await ann.runner.stop({ ...refTo(task), attemptId }))
+    await world.clock.until(() => asks('stop') === 1)
+    await world.clock.pass(10 * SECOND)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([1, 0])
+    expect(last(ann).stopConfirmed).toBe(false)
+    login = world.scope('ann', ann.dir).ctx
+    await world.clock.pass(20 * SECOND)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([2, 1])
+    expect(last(ann).stopConfirmed).toBe(true)
+  })
+
+  it('waits for sign-in again if it expires between stop and acknowledgement', async () => {
+    const task = await given()
+    const account = world.account('ann')
+    const ann = desk('ann', undefined, { listAccounts: () => [account] })
+    const { attemptId } = await begun(ann, task)
+    world.after = async (request) => {
+      if (!request.endsWith('/stop')) return
+      account.access = 'signed-out'
+      ann.state.signedIn = false
+      world.renewSignIn('ann')
+    }
+    done(await ann.runner.stop({ ...refTo(task), attemptId }))
+    await world.clock.until(() => account.access === 'signed-out')
+    await world.clock.pass(5 * SECOND)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([1, 0])
+    account.access = 'open'
+    ann.state.signedIn = true
+    await world.clock.until(() => last(ann).stopConfirmed)
+    expect([asks('stop'), asks('stop-ack')]).toEqual([1, 1])
+  })
+
   it('tells the server of a stop as soon as it is there again', async () => {
     const task = await given()
     const ann = desk()
@@ -955,6 +1054,31 @@ describe('something that was withdrawn', () => {
 })
 
 describe('after a run', () => {
+  it('offers to save only while the host still holds the original answer', async () => {
+    const ann = desk()
+    const task = await given()
+    const { attemptId } = await begun(ann, task)
+    Object.assign(ann.host.run, { resultSaveFailed: true })
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const input = { ...refTo(task), attemptId, myAccountId: world.account('ann').accountId }
+    const read = async (owner: Desk) => done(await owner.runner.localResult(input))
+    const held = await read(ann)
+    ann.host.crash()
+    expect(last(ann).run?.resultSaveFailed).toBeUndefined()
+    expect(await read(ann)).toMatchObject({ saveFailed: true, canRetrySave: false })
+    expect(held).toMatchObject({ saveFailed: true, canRetrySave: true })
+    const restarted = desk('ann', ann.dir)
+    expect(await read(restarted)).toMatchObject({ saveFailed: true, canRetrySave: false })
+    expect(restarted.host.did('getRun')).toEqual([{ runId: attemptId }])
+    restarted.host.before = async () => {
+      throw new Error('Host unavailable')
+    }
+    const unknown = await read(restarted)
+    expect(unknown?.saveFailed).toBe(true)
+    expect(unknown?.canRetrySave).toBeUndefined()
+  })
+
   it('distinguishes an unsaved result from an older run and only retries for its member', async () => {
     const ann = desk()
     const task = await given()

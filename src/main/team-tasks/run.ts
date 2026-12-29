@@ -69,6 +69,7 @@ export interface TaskRunOptions {
   loads: { resources: ActivationTableEntry[]; latest: TeamListVersions }
   /** Reads those lists again; null when they could not be read whole. */
   readContent(): Promise<TeamRunContent | null>
+  canReportStop(): boolean
   changed(run: TeamTaskRun): void
   /** Nothing of the run is left on this computer. */
   gone(): void
@@ -338,6 +339,12 @@ export class TaskRun {
   /** The agent host is gone, and with it all that could say what became of the run. */
   hostClosed(): void {
     this.hostGone = true
+    if (this.snapshot?.resultSaveFailed) {
+      // The journal still records the failure. Ask again before offering the in-memory answer.
+      this.snapshot = { ...this.snapshot }
+      delete this.snapshot.resultSaveFailed
+      this.show()
+    }
     void this.end({ by: 'computer', reason: 'adapter_error' })
   }
 
@@ -393,6 +400,8 @@ export class TaskRun {
   /** Whether the server took it. It does only until the lease would have run out. */
   private async tellEnd(how: End): Promise<boolean> {
     const { client, leaseGen, stored } = this.options
+    const signedIn =
+      how.by === 'computer' && how.reason === 'user_stop' ? this.options.canReportStop : undefined
     if (how.by === 'itself') {
       const reportSeq = ++this.reports
       const told = await this.tell(() =>
@@ -410,11 +419,11 @@ export class TaskRun {
       stored.stopReason = reason
       this.phase('stopped')
     } else if (how.by === 'computer') {
-      const told = await this.tell(() => client.stop(leaseGen))
+      const told = await this.tell(() => client.stop(leaseGen, signedIn))
       if (!told?.ok) return false
     }
     const changes = await this.hasChanges()
-    return (await this.tell(() => client.confirmStop(leaseGen, changes)))?.ok ?? false
+    return (await this.tell(() => client.confirmStop(leaseGen, changes, signedIn)))?.ok ?? false
   }
 
   private async tell(
