@@ -467,8 +467,7 @@ import {
   commandRequestTitle,
   permissionNotice,
   requestText,
-  workRequestNotice,
-  workRequestTitle,
+  workRequestAttention,
 } from './attention'
 import { formatAgentInboxAnswerNote, withAgentInboxAnswerNote } from '@shared/agent-inbox'
 import type { InboxSessionMeta } from './inbox/auto-report'
@@ -9797,31 +9796,7 @@ export class SessionManager {
     if (this.runCardIds(live).has(requestId)) return entryId
     // Its own chat tells the user already.
     if (isExternalAgent(draft.workAgentId)) return entryId
-    const permission = draft.permission!
-    const project = entry.workProjectPath || ''
-    const notice = workRequestNotice(draft, permission, project)
-    const localized =
-      !notice.parts && !permission.questions?.length && draft.toolTitle
-        ? displayToolTitle(draft.toolTitle, currentLocale(), draft) || draft.workSessionTitle
-        : notice.body
-    const meta =
-      notice.parts || (draft.toolTitleTemplate && !permission.questions?.length)
-        ? {
-            ...(notice.parts ? { parts: notice.parts } : {}),
-            ...(draft.toolTitleTemplate && !notice.parts && !permission.questions?.length
-              ? { bodyTemplate: draft.toolTitleTemplate }
-              : {}),
-          }
-        : undefined
-    this.deps.events.attention(
-      live.id,
-      'permission',
-      workRequestTitle(entry, project, this.titleOf(live)),
-      localized,
-      notice.request,
-      undefined,
-      meta,
-    )
+    this.deps.events.attention(live.id, 'permission', ...workRequestAttention(entry, this.titleOf(live)))
     return entryId
   }
 
