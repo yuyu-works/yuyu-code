@@ -977,7 +977,7 @@ fun NewSessionScreen(
             )
 
     val onSubmit: () -> Unit = {
-        val submitted = drafts.store.read(opened.draft.id)
+        val submitted = drafts.submission(opened.draft.id, ::keepDraft)
         submitNewSession(
             scope = scope,
             host = selectedHost,
