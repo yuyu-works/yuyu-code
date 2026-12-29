@@ -3474,6 +3474,34 @@ describe('comment and direct edit requests', () => {
     missing: true,
   }
 
+  it.each([200, 201, 1_000, 1_001])(
+    'applies the same thread limit when starting and queueing a batch of %i comments',
+    (count) => {
+      const batchId = 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+      const items = Array.from({ length: count }, (_, i) => ({
+        threadId: `thr_${String(i).padStart(26, '0')}`,
+        n: i + 1,
+        text: 'Fix',
+        where: 'Page',
+      }))
+      const threadIds = items.map((item) => item.threadId)
+      const sentComments = threadIds.map((threadId) => ({ threadId, comments: [{ n: 0 }] }))
+      const start = { id, sessionId: 's', batchId, threadIds, sentComments }
+      const queue = {
+        sessionId: 's',
+        content: [{ type: 'text', text: 'Apply the comments' }],
+        commentBatch: { batchId, artifactId: id, title: 'Plan', items },
+      }
+      if (count > 1_000) {
+        rejects(() => posix['artifacts.startCommentBatch'](start))
+        rejects(() => posix['sessions.queue'](queue))
+        return
+      }
+      expect(posix['artifacts.startCommentBatch'](start)).toEqual(start)
+      expect(posix['sessions.queue'](queue)).toEqual(queue)
+    },
+  )
+
   it('takes an anchor as the page reported it, never already missing', () => {
     expect(posix['artifacts.comment']({ id, anchor, body: 'Hi' })).toEqual({
       id,
