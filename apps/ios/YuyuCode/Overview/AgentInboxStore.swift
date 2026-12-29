@@ -127,11 +127,12 @@ final class AgentInboxStore {
   // MARK: - Sync & Live Events
 
   func applyEvent(hostId: String, event: AgentInboxChangedEvent) {
+    let batch = event.allRead == true ? state.notificationsForMarkAllRead(hostId: hostId, through: .now) : nil
     let readWholeHost = state.applyEvent(hostId: hostId, event: event)
     if let item = event.item, !item.unread {
       Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, sessionId: item.sessionId) }
-    } else if readWholeHost {
-      Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, sessionId: nil) }
+    } else if readWholeHost, let batch {
+      Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, matching: batch) }
     }
     // Sender removal emits removedId for each message. Keep drafts through Undo until unpairing.
     if let itemId = event.removedId {
@@ -230,6 +231,7 @@ final class AgentInboxStore {
     for host in markAllReadHosts(in: senderThreads()) {
       let id = host.id
       let generation = host.welcomeGeneration
+      let batch = state.notificationsForMarkAllRead(hostId: id, through: through)
       guard let token = state.beginMarkAllRead(hostId: id) else { continue }
       Task { @MainActor in
         @MainActor func current() -> Bool {
@@ -243,7 +245,7 @@ final class AgentInboxStore {
           return
         }
         if state.finishMarkAllRead(hostId: id, token: token, count: result?.count, marked: result?.marked == true) {
-          await NotificationsModel.shared.clearMessageNotifications(hostId: id, sessionId: nil, through: through)
+          await NotificationsModel.shared.clearMessageNotifications(hostId: id, matching: batch)
         }
       }
     }

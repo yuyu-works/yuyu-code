@@ -833,24 +833,19 @@ final class NotificationsModel {
     return !ids.isEmpty
   }
 
-  /// Removes delivered non-request message notifications for a computer (and optionally a specific
-  /// session) once read on any device. Permission/request notifications stay untouched.
-  func clearMessageNotifications(hostId: String, sessionId: String?, through: Date? = nil) async {
+  func clearMessageNotifications(hostId: String, sessionId: String) async {
+    await clearMessageNotifications(hostId: hostId, matching: .session(sessionId))
+  }
+
+  /// A batch is limited to the messages in the inbox when the read started.
+  func clearMessageNotifications(hostId: String, matching read: InboxReadNotifications) async {
     guard let signingId = app?.knownHosts.hosts.first(where: { $0.id == hostId })?.signingId else { return }
     let center = UNUserNotificationCenter.current()
     let opener = PushOpener.shared()
     let ids = await center.deliveredNotifications()
       .filter { notification in
-        if let through, notification.date > through { return false }
         guard let notice = Self.notice(of: notification.request.content, opener: opener) else { return false }
-        guard notice.host == signingId, notice.typed == nil else { return false }
-        if let sessionId, notice.sessionId != sessionId { return false }
-        switch notice.kind {
-        case .turnEnded, .error, .routineEnded:
-          return true
-        case .permission, .routinePaused, .planLimit, .subscriptionExpiry, .deviceRequest, .deviceJoined:
-          return false
-        }
+        return read.includes(notice, signingId: signingId, deliveredAt: notification.date)
       }
       .map(\.request.identifier)
     if !ids.isEmpty { center.removeDeliveredNotifications(withIdentifiers: ids) }

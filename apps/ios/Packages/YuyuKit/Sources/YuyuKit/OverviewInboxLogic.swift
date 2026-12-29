@@ -450,6 +450,26 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
   }
 }
 
+/// Older notifications identify only the session. A message ID, when present, must match it too.
+public enum InboxReadNotifications: Sendable {
+  case session(String)
+  case batch(through: Date, items: [String: Set<String>])
+
+  public func includes(_ notice: PushNotice, signingId: String, deliveredAt: Date) -> Bool {
+    guard notice.host == signingId, notice.typed == nil, let session = notice.sessionId else { return false }
+    switch notice.kind {
+    case .turnEnded, .error, .routineEnded: break
+    case .permission, .routinePaused, .planLimit, .subscriptionExpiry, .deviceRequest, .deviceJoined: return false
+    }
+    switch self {
+    case .session(let id): return session == id
+    case .batch(let through, let items):
+      guard deliveredAt <= through, let ids = items[session] else { return false }
+      return notice.inboxItemId.map { ids.contains($0) } ?? true
+    }
+  }
+}
+
 /// Pure multi-host state reducer for non-blocking `agentInbox` items, sender grouping, and muted senders.
 public struct AgentInboxReducerState: Equatable, Sendable {
   /// Items keyed by `"\(hostId)/\(item.id)"`.
@@ -919,6 +939,16 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   }
 
   public func pendingMarkAllRead(hostId: String) -> UUID? { allReadBatches[hostId]?.token ?? allReadMarks[hostId] }
+
+  /// Capture before applying the read. A batch also confirms earlier optimistic single reads.
+  public func notificationsForMarkAllRead(hostId: String, through: Date) -> InboxReadNotifications {
+    var ids: [String: Set<String>] = [:]
+    for scoped in items.values where scoped.hostId == hostId {
+      guard scoped.item.unread || localReads[scoped.id] != nil else { continue }
+      ids[scoped.item.sessionId, default: []].insert(scoped.item.id)
+    }
+    return .batch(through: through, items: ids)
+  }
 
   private func readTokens(on hostId: String) -> Set<UUID> {
     Set(localReads.values.compactMap { $0.original.hostId == hostId ? $0.token : nil })

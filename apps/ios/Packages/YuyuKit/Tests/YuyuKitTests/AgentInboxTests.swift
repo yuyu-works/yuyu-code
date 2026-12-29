@@ -594,6 +594,57 @@ private func sampleInboxItemJSON(
     }
   }
 
+  @Test func localAndRemoteAllReadOnlyClearNotificationsOfTheReadMessages() throws {
+    let first = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    var second = try sampleInboxItemJSON(id: "second").decode(as: AgentInboxItem.self)
+    second.sessionId = "s-2"
+    var old = try sampleInboxItemJSON(id: "old", unread: false).decode(as: AgentInboxItem.self)
+    old.sessionId = "s-3"
+    var elsewhere = old
+    elsewhere.unread = true
+    let cutoff = Date(timeIntervalSince1970: 100)
+    for local in [true, false] {
+      var state = AgentInboxReducerState()
+      state.applyList(hostId: "a", items: [first, second, old])
+      state.applyList(hostId: "b", items: [elsewhere])
+      state.markRead(ScopedAgentInboxItem(hostId: "a", item: first))
+      let batch = state.notificationsForMarkAllRead(hostId: "a", through: cutoff)
+      let token = local ? state.beginMarkAllRead(hostId: "a") : nil
+      let external = state.applyEvent(hostId: "a", event: AgentInboxChangedEvent(allRead: true))
+      #expect(external == !local)
+      if let token { state.finishMarkAllRead(hostId: "a", token: token, count: 2) }
+
+      func clears(_ notice: PushNotice, at date: Date? = nil) -> Bool {
+        batch.includes(notice, signingId: "signer-a", deliveredAt: date ?? cutoff)
+      }
+      var notice = PushNotice(
+        host: "signer-a", hostName: "Studio", tag: "one", kind: .turnEnded, sessionId: first.sessionId,
+        inboxItemId: first.id)
+      #expect(clears(notice))
+      #expect(!clears(notice, at: cutoff.addingTimeInterval(1)))
+      notice.host = "signer-b"
+      #expect(!clears(notice))
+      notice.host = "signer-a"
+      notice.inboxItemId = second.id
+      #expect(!clears(notice))
+      notice.sessionId = second.sessionId
+      #expect(clears(notice))
+      notice.inboxItemId = nil
+      #expect(clears(notice))
+      notice.typed = "Unsent reply"
+      #expect(!clears(notice))
+      notice.typed = nil
+      notice.kind = .permission
+      #expect(!clears(notice))
+      notice.kind = .error
+      notice.sessionId = old.sessionId
+      #expect(!clears(notice))
+      notice.kind = .routineEnded
+      notice.sessionId = "unrelated"
+      #expect(!clears(notice))
+    }
+  }
+
   @Test func reconnectOrRePairingInvalidatesAnOutstandingAllRead() throws {
     let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
     for removing in [true, false] {
