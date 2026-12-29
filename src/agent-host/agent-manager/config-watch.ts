@@ -779,7 +779,7 @@ export class ConfigWatch {
       slot.proxyRestartPending = false
       return
     }
-    if (!this.needed(slot)) {
+    if (!slot.signInAbort && !this.needed(slot)) {
       slot.proxyRestartPending = false
       await this.host.stopProcess(slot)
       return
@@ -793,13 +793,13 @@ export class ConfigWatch {
     const affected = [...this.host.slots.values()].filter(
       (slot) =>
         !this.host.isDisabled(slot.id) &&
-        slot.runtime !== null &&
+        (slot.runtime !== null || slot.starting !== null) &&
         !slot.stopping &&
         this.host.deps.env.followsSystemProxy(slot.id),
     )
     await Promise.all(
       affected.map(async (slot) => {
-        if (slot.starting || busySessionCount(slot, this.host.hooks()) > 0) {
+        if (slot.starting || slot.signInAbort || busySessionCount(slot, this.host.hooks()) > 0) {
           slot.proxyRestartPending = true
           return
         }
@@ -810,11 +810,11 @@ export class ConfigWatch {
 
   /** yuyu: detectAll already refreshes the proxy. Catch a change deferred during startup. */
   shouldRecycleProxyBeforeReuse(slot: Slot): boolean {
-    return slot.proxyRestartPending && !slot.starting && !this.needed(slot)
+    return slot.proxyRestartPending && !slot.starting && !slot.signInAbort && !this.needed(slot)
   }
 
   scheduleProxyPendingFlush(slot: Slot): void {
-    if (slot.proxyIdleFlush || this.host.stopped()) return
+    if (slot.proxyIdleFlush || slot.starting || slot.signInAbort || this.host.stopped()) return
     if (slot.idleTimer) {
       clearTimeout(slot.idleTimer)
       slot.idleTimer = null
@@ -831,7 +831,7 @@ export class ConfigWatch {
         if (this.host.hooks().liveSessions(slot.id) > 0 && this.host.hooks().dropPrepared) {
           await this.host.hooks().dropPrepared?.(slot.id)
         }
-        if (this.needed(slot)) return
+        if (slot.signInAbort || this.needed(slot)) return
         slot.proxyRestartPending = false
         if (slot.runtime) await this.host.stopProcess(slot)
       } finally {

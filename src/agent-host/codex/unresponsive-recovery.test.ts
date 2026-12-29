@@ -301,7 +301,11 @@ describe('CodexConnection liveness probing on stalled control-plane RPCs', () =>
 
 describe('AgentManager Codex unresponsive and fatal panic recovery', () => {
   async function createCodexManagerHarness(
-    options: { readAccount?: (launch: number) => Promise<void>; probes?: boolean } = {},
+    options: {
+      initialize?: () => Promise<void>
+      readAccount?: (launch: number) => Promise<void>
+      probes?: boolean
+    } = {},
   ) {
     const root = await tempFolder('kettu-agents-codex-recovery-')
     const program = path.join(root, process.platform === 'win32' ? 'codex.cmd' : 'codex')
@@ -402,30 +406,33 @@ describe('AgentManager Codex unresponsive and fatal panic recovery', () => {
               closed: new Promise<void>(() => {}),
               unpromptedSessions: true,
               hiddenSessions: true,
-              initialize: async (): Promise<AgentInit> => ({
-                name: 'Codex',
-                version: '0.179.0',
-                authMethods: [],
-                raw: {},
-                capabilities: {
-                  authStatus: true,
-                  loadSession: true,
-                  listSessions: true,
-                  listAllSessions: true,
-                  resumeSession: true,
-                  closeSession: true,
-                  deleteSession: true,
-                  forkSession: true,
-                  forkAtMessage: true,
-                  ownTitles: null,
-                  logout: true,
-                  steering: true,
-                  mcpHttp: true,
-                  mcpSse: false,
-                  mcpStdio: true,
-                  prompt: { image: true, audio: false, embeddedContext: true },
-                },
-              }),
+              initialize: async (): Promise<AgentInit> => {
+                if (options.initialize) await options.initialize()
+                return {
+                  name: 'Codex',
+                  version: '0.179.0',
+                  authMethods: [],
+                  raw: {},
+                  capabilities: {
+                    authStatus: true,
+                    loadSession: true,
+                    listSessions: true,
+                    listAllSessions: true,
+                    resumeSession: true,
+                    closeSession: true,
+                    deleteSession: true,
+                    forkSession: true,
+                    forkAtMessage: true,
+                    ownTitles: null,
+                    logout: true,
+                    steering: true,
+                    mcpHttp: true,
+                    mcpSse: false,
+                    mcpStdio: true,
+                    prompt: { image: true, audio: false, embeddedContext: true },
+                  },
+                }
+              },
               readAuthStatus: () => options.readAccount?.(rec.id) ?? Promise.resolve(),
               newSession: async () => ({ sessionId: `thr-${rec.id}`, config: [] }),
               closeSession: async () => {},
@@ -467,8 +474,8 @@ describe('AgentManager Codex unresponsive and fatal panic recovery', () => {
     return { agents, env, platform, launches, exited, setLiveCount: (n: number) => (liveCount = n) }
   }
 
-  async function createProxyHarness() {
-    const harness = await createCodexManagerHarness()
+  async function createProxyHarness(initialize?: () => Promise<void>) {
+    const harness = await createCodexManagerHarness({ initialize })
     const { agents, env, platform } = harness
     const proxy = { result: 'PROXY 10.8.0.1:8080', now: 0 }
     env.followSystem(
@@ -500,6 +507,63 @@ describe('AgentManager Codex unresponsive and fatal panic recovery', () => {
       expect(launches).toHaveLength(2)
       expect(launches[0]!.stopped).toBe(true)
       expect(launches[1]!.httpsProxy).toBeUndefined()
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('replaces Codex before reuse if the proxy changed during initialize', async () => {
+    const initializing = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<void>()
+    const { agents, env, launches, setLiveCount, proxy } = await createProxyHarness(() => {
+      initializing.resolve()
+      return reply.promise
+    })
+    try {
+      setLiveCount(0)
+      const start = agents.ensureReady('codex')
+      await initializing.promise
+      expect(launches[0]!.httpsProxy).toBe('http://10.8.0.1:8080')
+      proxy.result = 'DIRECT'
+      await env.refreshSystemProxy({ force: true })
+      reply.resolve()
+      const first = await start
+      expect(launches).toHaveLength(1)
+      expect(launches[0]!.stopped).toBe(false)
+
+      expect(await agents.ensureReady('codex')).not.toBe(first)
+      expect(launches[0]!.stopped).toBe(true)
+      expect(launches[1]!.httpsProxy).toBeUndefined()
+    } finally {
+      reply.resolve()
+      await agents.stopAll()
+    }
+  })
+
+  it('waits for sign-in cancellation before recycling Codex after a proxy change', async () => {
+    const { agents, env, launches, setLiveCount, proxy } = await createProxyHarness()
+    try {
+      setLiveCount(0)
+      const runtime = await agents.ensureReady('codex')
+      const signingIn = Promise.withResolvers<void>()
+      runtime.init.authMethods.push({ id: 'test', name: 'Test', type: 'agent', args: [], env: {} })
+      runtime.connection.authenticate = (_method, client) =>
+        new Promise<void>((resolve) => {
+          client!.signal.addEventListener('abort', () => resolve(), { once: true })
+          signingIn.resolve()
+        })
+      const signIn = agents.authenticate('codex', 'test', { device: false, openLink: () => {} })
+      await signingIn.promise
+      try {
+        proxy.result = 'DIRECT'
+        await env.refreshSystemProxy({ force: true })
+        expect(await agents.ensureReady('codex')).toBe(runtime)
+        expect(launches[0]!.stopped).toBe(false)
+      } finally {
+        agents.cancelSignIn('codex')
+        await expect(signIn).rejects.toThrow(/cancelled/i)
+      }
+      await vi.waitFor(() => expect(launches[0]!.stopped).toBe(true))
     } finally {
       await agents.stopAll()
     }

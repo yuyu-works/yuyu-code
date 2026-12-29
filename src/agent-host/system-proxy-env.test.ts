@@ -338,6 +338,16 @@ describe('Windows system PAC/WPAD proxy handling and forced refresh', () => {
     },
   )
 
+  it('does not give Codex the proxy for a private npm registry', async () => {
+    const env = environment(
+      'win32',
+      { npm_config_registry: 'https://registry.corp.test/' },
+      async (url) => (url.includes('corp.test') ? 'PROXY npm.test:80' : 'PROXY vpn.test:81'),
+    )
+    await env.ready()
+    expect(proxies(env.agentEnv('codex'))).toEqual({})
+  })
+
   it('keeps a static proxy when the system explicitly exempts a site', async () => {
     const env = environment(
       'win32',

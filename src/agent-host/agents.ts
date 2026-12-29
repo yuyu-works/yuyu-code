@@ -1789,6 +1789,8 @@ export class AgentManager {
       }
     }
     await this.deps.env.ready()
+    // A proxy change after this snapshot, even during initialize, belongs to the next start.
+    slot.proxyRestartPending = false
     const baseEnv = this.startEnv(slot)
     const env =
       protocolFor(slot.def, this.deps, slot.protocol) === 'codex-app-server'
@@ -2018,7 +2020,6 @@ export class AgentManager {
           slot.runtime = runtime
           slot.startedAt = Date.now()
           slot.runtimeProgram = program
-          slot.proxyRestartPending = false
           slot.unhealthyRestartPending = false
           if (openCodeStartSnapshot) {
             slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint

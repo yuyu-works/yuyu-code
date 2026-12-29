@@ -238,7 +238,8 @@ export class SystemProxyEnv {
       // Even when OS PAC metadata is unavailable, refuse to flatten split-horizon probe results
       // (multiple proxies across hosts, or DIRECT hosts not in the static bypass list).
       const coreSecure = secure.slice(asked.length)
-      const distinctHttps = new Set(coreSecure.map(({ proxy }) => proxy).filter((p) => p !== null))
+      // yuyu: A private registry may have its own proxy. It must not become Codex's proxy.
+      const distinctHttps = new Set(secure.map(({ proxy }) => proxy).filter((p) => p !== null))
       if (distinctHttps.size > 1) return null
       const bypassList = [...bypass, ...around].join(',')
       const hasUnlistedDirect =
