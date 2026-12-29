@@ -158,6 +158,8 @@
       "pastDecisions": "Earlier decisions",
       "notePlaceholder": "Add a note…",
       "stepNotePlaceholder": "Add a note for \"{{step}}\"…",
+      "rerunStep": "Retrigger with input",
+      "confirmRerun": "This will rerun the step. Press again to confirm.",
       "stepRetriggerPlaceholder": "Send instructions to re-run \"{{step}}\"…",
       "promptExpand": "Show more",
       "promptCollapse": "Show less"

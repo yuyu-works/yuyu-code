@@ -141,6 +141,8 @@
       "pastDecisions": "你定过的",
       "notePlaceholder": "补一句…",
       "stepNotePlaceholder": "补一句给「{{step}}」这一步…",
+      "rerunStep": "重跑这一步",
+      "confirmRerun": "会重跑这一步。再点一次确认。",
       "stepRetriggerPlaceholder": "给「{{step}}」补充要求并重跑…",
       "promptExpand": "展开",
       "promptCollapse": "收起"

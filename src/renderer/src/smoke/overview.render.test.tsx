@@ -7,6 +7,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TaskSummary, TaskView } from '@shared/workflow'
+import * as notices from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import InboxPage from '@renderer/features/inbox/inbox-page'
@@ -1001,6 +1002,119 @@ describe('OverviewPage render smoke', () => {
     } finally {
       setViewerState(id, { version: null })
     }
+  })
+
+  // yuyu: the workflow footer shares its drafts with the task page.
+  function composerView(working: boolean) {
+    const view = reviewView()
+    view.steps[1]!.state = 'done'
+    view.steps[2]!.state = working ? 'running' : 'done'
+    view.needsYou = false
+    view.needKinds = []
+    view.needs = []
+    view.rounds[0]!.state = working ? 'working' : 'done'
+    view.rounds[0]!.document = null
+    if (!working) {
+      view.running = false
+      view.status = 'done'
+      view.end = 'done'
+      view.endedAt = Date.now()
+    }
+    return view
+  }
+
+  const stepComposer = () => document.querySelector('[data-testid="overview-flow-composer"]')!
+  const stepSend = () => stepComposer().querySelector<HTMLButtonElement>('.k-ov-send-btn')!
+
+  it.each(['', 'Check the image'])('sends a step attachment with text "%s"', async (text) => {
+    const view = composerView(false)
+    const tasks = useTasksStore.getState()
+    const image = { kind: 'image', name: 'screen.png', mimeType: 'image/png' } as const
+    const file = new File(['image'], image.name, { type: image.mimeType })
+    const receipt = Promise.withResolvers<TaskView>()
+    vi.spyOn(notices, 'toast').mockImplementation(() => {})
+    try {
+      await showWorkflow(view)
+      expect(stepSend().disabled).toBe(true)
+      act(() => {
+        tasks.setStepDraftAttachments(view.id, 'web', [{ id: 'first', attachment: image, file }])
+      })
+      const input = stepComposer().querySelector<HTMLInputElement>('input[type="text"]')!
+      if (text) fireEvent.change(input, { target: { value: text } })
+      expect(stepComposer().textContent).toContain(image.name)
+      expect(stepSend().disabled).toBe(false)
+      const request = vi.spyOn(rpc, 'hostAt')
+      if (text) {
+        request.mockRejectedValueOnce(new Error('Upload failed'))
+        fireEvent.click(stepSend())
+        await settle()
+        expect(request).toHaveBeenCalledExactlyOnceWith(null, 'attachments.add', expect.anything())
+        expect(stepComposer().textContent).toContain(image.name)
+        expect(input.value).toBe(text)
+        expect(stepSend().disabled).toBe(false)
+      }
+      request
+        .mockResolvedValueOnce({ id: 'uploaded', mimeType: image.mimeType } as never)
+        .mockReturnValueOnce(receipt.promise)
+      fireEvent.click(stepSend())
+      await settle()
+      expect(request).toHaveBeenLastCalledWith(null, 'tasks.retriggerStep', {
+        taskId: view.id,
+        stepId: 'web',
+        requestId: expect.any(String),
+        ...(text ? { text } : {}),
+        attachments: [expect.objectContaining({ ...image, attachmentId: 'uploaded' })],
+      })
+      act(() => {
+        tasks.appendStepDraftAttachments(
+          view.id,
+          'web',
+          [{ id: 'next', attachment: { ...image, name: 'later.png' } }],
+          2,
+        )
+        tasks.setStepDraftText(view.id, 'web', 'Next draft')
+        receipt.resolve(view)
+      })
+      await settle()
+      expect(stepComposer().textContent).not.toContain(image.name)
+      expect(stepComposer().textContent).toContain('later.png')
+      expect(input.value).toBe('Next draft')
+    } finally {
+      act(() => tasks.clearStepDraft(view.id, 'web'))
+    }
+  })
+
+  it('confirms a change from sending to a running step to rerunning it', async () => {
+    const view = composerView(true)
+    await showWorkflow(view)
+    const input = stepComposer().querySelector('input[type="text"]')!
+    fireEvent.change(input, { target: { value: 'Follow up' } })
+    expect(stepSend().textContent).toContain('Send')
+    const next = reviewView()
+    next.steps[1]!.state = 'done'
+    next.rounds[0]!.document = null
+    next.updatedAt++
+    act(() => useTasksStore.getState().receive(next, null))
+    await settle()
+    expect(stepSend().textContent).toContain('Retrigger with input')
+    const send = vi.spyOn(rpc, 'host').mockResolvedValueOnce(next)
+    const rerun = vi.spyOn(rpc, 'hostAt').mockResolvedValueOnce(next)
+    const notice = vi.spyOn(notices, 'toast').mockImplementation(() => {})
+    fireEvent.click(stepSend())
+    await settle()
+    expect(send).not.toHaveBeenCalled()
+    expect(rerun).not.toHaveBeenCalled()
+    const messages = [stepComposer().textContent, ...notice.mock.calls.map(([title]) => title)]
+    expect(messages.join(' ')).toContain('This will rerun the step.')
+    fireEvent.click(stepSend())
+    await settle()
+    expect(rerun).toHaveBeenCalledExactlyOnceWith(null, 'tasks.retriggerStep', {
+      taskId: view.id,
+      stepId: 'web',
+      text: 'Follow up',
+      requestId: expect.any(String),
+    })
+    expect(stepSend().disabled).toBe(true)
   })
 
   it('renders workflow original prompt, bottom step composer, inline document review excerpt, and completed session prompt before summary', async () => {
