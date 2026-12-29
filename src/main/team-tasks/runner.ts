@@ -10,12 +10,14 @@ import {
   toBase64,
   type AnswerTeamTaskConfirmationInput,
   type LocalTaskAttempt,
+  type LocalTaskProject,
   type MembershipScope,
   type PreviewTeamTaskRunInput,
   type StartTeamTaskRunInput,
   type StopTeamTaskInput,
   type TeamTaskFailure,
   type TeamTaskLocalResult,
+  type TeamTaskRecovery,
   type TeamTaskRef,
   type TeamTaskResult,
   type TeamTaskRun,
@@ -192,7 +194,11 @@ export class TeamTaskRunner {
     })
   }
 
-  localResult(input: LocalTaskAttempt): Promise<TeamTaskResult<TeamTaskLocalResult | null>> {
+  /** Reading the local copy must never load a run into the runner or settle an outstanding stop. */
+  private local<T>(
+    input: LocalTaskProject,
+    read: (store: TaskStore, userDataPath: string) => Promise<TeamTaskResult<T>>,
+  ): Promise<TeamTaskResult<T>> {
     return this.guarded(async () => {
       const owner = taskMember(this.options, input)
       if (!owner.ok) return owner
@@ -202,7 +208,24 @@ export class TeamTaskRunner {
       const scope = { ...input, instanceId: owner.data.instanceId }
       const [dir] = teams.teamDirs(scope)
       if (!dir) return fail('not_found')
-      const run = await new TaskStore(dir).readRun(input.attemptId)
+      // Local paths and parser diagnostics are private. An unreadable record can be retried.
+      const result = await read(new TaskStore(dir), userDataPath).catch(() => fail('service'))
+      if (!currentMember(this.options, owner.data) || !teams.teamDirs(scope).includes(dir)) {
+        return fail('account_changed')
+      }
+      return result
+    })
+  }
+
+  recoveryCopies(input: LocalTaskProject): Promise<TeamTaskResult<TeamTaskRecovery[]>> {
+    return this.local(input, async (store, userDataPath) =>
+      ok(await store.recoveryCopies(input, userDataPath)),
+    )
+  }
+
+  localResult(input: LocalTaskAttempt): Promise<TeamTaskResult<TeamTaskLocalResult | null>> {
+    return this.local<TeamTaskLocalResult | null>(input, async (store, userDataPath) => {
+      const run = await store.readRun(input.attemptId)
       if (
         !run?.launched ||
         run.teamId !== input.teamId ||
@@ -212,13 +235,10 @@ export class TeamTaskRunner {
         return fail('not_found')
       }
       const result = await readLocalResult(userDataPath, input)
-      if (!currentMember(this.options, owner.data) || !teams.teamDirs(scope).includes(dir)) {
-        return fail('account_changed')
-      }
       // The final result is not written until the host has stopped the entire run.
       if (result.ok && !result.data) {
         const known = this.known.get(input.attemptId)
-        const steps = known?.store.teamDir === dir && known.live?.localSteps()
+        const steps = known?.store.teamDir === store.teamDir && known.live?.localSteps()
         if (steps && steps.length) return ok({ reply: null, changedFiles: null, steps })
       }
       return result

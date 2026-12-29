@@ -562,6 +562,7 @@ const api: YuyuApi = {
           answerConfirmation: (input) => invoke('team-tasks:answer-confirmation', input),
           stop: (input) => invoke('team-tasks:stop', input),
           localResult: (input) => invoke('team-tasks:local-result', input),
+          recoveryCopies: (input) => invoke('team-tasks:recovery-copies', input),
           inspectWorktree: (input) => invoke('team-tasks:inspect-worktree', input),
           openWorktree: (input) => invoke('team-tasks:open-worktree', input),
           removeWorktree: (input) => invoke('team-tasks:remove-worktree', input),

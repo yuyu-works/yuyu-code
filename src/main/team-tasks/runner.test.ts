@@ -1119,6 +1119,120 @@ describe('after a run', () => {
   })
 })
 
+describe('local copies after a server rollback', () => {
+  async function rolledBack() {
+    const ann = desk()
+    const task = await given()
+    const ref = refTo(task)
+    const { attemptId, attemptNo } = await begun(ann, task)
+    ann.host.end('completed')
+    await world.clock.until(() => last(ann).stopConfirmed)
+    const { revision } = done(await ann.tasks.get(ref)).task
+    const command = { ...ref, requestId: generateUuidV4(), revision }
+    done(await ann.tasks.deliver({ ...command, attemptId, draft: { summary: 'Both work' } }))
+    const lead = desk('lead')
+    const review = done(await lead.tasks.get(ref))
+    const { deliveryId } = review.deliveries[0]!
+    done(
+      await lead.tasks.review({
+        ...ref,
+        requestId: generateUuidV4(),
+        revision: review.task.revision,
+        deliveryId,
+        verdict: 'returned',
+        comment: 'Check once more.',
+      }),
+    )
+    // Starting and ending the run advanced the revision without adding signed steps.
+    const seen = done(await ann.tasks.get(ref))
+    expect(seen.steps).toHaveLength(3)
+    expect(seen.task.revision).toBeGreaterThan(seen.steps.length)
+    task.steps.length = 1
+    const locked = done(await ann.tasks.get(ref))
+    expect(locked.task.lock).toMatchObject({ reason: 'rollback', seq: 2 })
+    await world.clock.until(() => world.alarms.length === 1)
+    await ann.runner.quit()
+    ann.tasks.stop()
+    const { dir } = ann
+    const { teamId, projectId, taskId } = ref
+    const input = { teamId, projectId, myAccountId: world.account('ann').accountId }
+    const recordPath = join(dir, 'tasks', projectId, taskId + '.json')
+    const path = join(dir, 'team-isolation', 'runs', attemptId, 'workspace')
+    mkdirSync(path, { recursive: true })
+    world.requests.length = 0
+    const copy = { attemptId, attemptNo, path }
+    return { dir, ref, input, recordPath, copy, lock: locked.task.lock! }
+  }
+
+  it('shows copies only to their owner after restart and keeps the task locked', async () => {
+    const { dir, ref, input, recordPath, copy, lock } = await rolledBack()
+    let member = 'ann'
+    const after = desk('ann', dir, { listAccounts: () => [world.account(member)] })
+    const { runner } = after
+    const other = { ...input, myAccountId: world.account('bo').accountId }
+    expect(failed(await runner.recoveryCopies(other)).code).toBe('account_changed')
+    expect(done(await desk('bo').runner.recoveryCopies(other))).toEqual([])
+    const reading = runner.recoveryCopies(input)
+    member = 'bo'
+    expect(failed(await reading).code).toBe('account_changed')
+    member = 'ann'
+    const record = readFileSync(recordPath, 'utf8')
+    const row = {
+      taskId: ref.taskId,
+      recordPath,
+      localSteps: 3,
+      serverSteps: 1,
+      missingSteps: 2,
+      detectedAt: lock.detectedAt,
+    }
+    world.clock.sleep(SECOND)
+    expect(done(await runner.recoveryCopies(input))).toEqual([{ ...row, copies: [copy] }])
+    rmSync(copy.path, { recursive: true })
+    expect(done(await runner.recoveryCopies(input))).toEqual([{ ...row, copies: [] }])
+    expect(readFileSync(recordPath, 'utf8')).toBe(record)
+    expect(journal(after)).toEqual([copy.attemptId + '.json'])
+    expect(failed(await runner.preview(ref))).toMatchObject({ code: 'task_locked', lock })
+    expect([world.requests, after.host.asked]).toEqual([[], []])
+  })
+
+  it('does not settle unfinished runs, remove records or quarantine damaged files', async () => {
+    const { dir, input, recordPath, copy } = await rolledBack()
+    const after = desk('ann', dir)
+    const read = () => after.runner.recoveryCopies(input)
+    const file = join(dir, 'task-runs', copy.attemptId + '.json')
+    const run = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>
+    const unfinished = JSON.stringify({
+      ...run,
+      phase: 'running',
+      endedAt: null,
+      stopConfirmed: false,
+    })
+    writeFileSync(file, unfinished)
+    const attemptId = generateUuidV4()
+    const pendingFile = join(dir, 'task-runs', attemptId + '.json')
+    const pending = JSON.stringify({
+      ...run,
+      attemptId,
+      phase: 'starting',
+      launched: false,
+      endedAt: null,
+      stopConfirmed: false,
+    })
+    writeFileSync(pendingFile, pending)
+    expect(done(await read())).toMatchObject([{ copies: [copy] }])
+    expect(readFileSync(file, 'utf8')).toBe(unfinished)
+    expect(readFileSync(pendingFile, 'utf8')).toBe(pending)
+    for (const damaged of [file, recordPath]) {
+      const saved = readFileSync(damaged, 'utf8')
+      writeFileSync(damaged, '{"version":')
+      expect(failed(await read()).code).toBe('service')
+      expect(readFileSync(damaged, 'utf8')).toBe('{"version":')
+      writeFileSync(damaged, saved)
+    }
+    expect([world.requests, after.host.asked, after.shown]).toEqual([[], [], []])
+  })
+})
+
 describe('after the app was gone', () => {
   it('forgets a trashed copy only when its absence is confirmed after restart', async () => {
     const before = desk()
@@ -1414,6 +1528,7 @@ describe('off', () => {
       runner.preview(ref),
       runner.start({ ...ref, requestId: id, revision: 1, previewId: id }),
       runner.runs(),
+      runner.recoveryCopies({ teamId: ref.teamId, projectId: ref.projectId, myAccountId: id }),
       runner.localResult({ ...ref, attemptId: id, myAccountId: id }),
       runner.answerConfirmation({ runId: id, confirmationId: id, decision: 'allow_once' }),
       runner.stop({ ...ref, attemptId: id }),

@@ -233,10 +233,28 @@ export interface TeamTaskRef {
   taskId: string
 }
 
-/** A local attempt, addressed through the member's own run record. */
-export interface LocalTaskAttempt extends TeamTaskRef {
-  attemptId: string
+export interface LocalTaskProject {
+  teamId: string
+  projectId: string
   myAccountId: string
+}
+
+/** A local attempt, addressed through the member's own run record. */
+export interface LocalTaskAttempt extends LocalTaskProject {
+  taskId: string
+  attemptId: string
+}
+
+/** What was kept here when the server last showed a shorter history. Local paths only. */
+export interface TeamTaskRecovery {
+  taskId: string
+  detectedAt: number
+  localSteps: number
+  serverSteps: number
+  missingSteps: number
+  recordPath: string
+  /** A task can have a record here even if its code was never on this computer. */
+  copies: Array<{ attemptId: string; attemptNo: number; path: string }>
 }
 
 /** Only the running member can request this. It is never a task event or a delivery. */
@@ -891,6 +909,8 @@ export interface TeamTasksApi {
   stop(input: StopTeamTaskInput): Promise<TeamTaskResult<void>>
   /** Older executors leave no result. */
   localResult(input: LocalTaskAttempt): Promise<TeamTaskResult<TeamTaskLocalResult | null>>
+  /** Read only. Neither rechecks a lock nor resumes a run. */
+  recoveryCopies(input: LocalTaskProject): Promise<TeamTaskResult<TeamTaskRecovery[]>>
   inspectWorktree(input: { runId: string }): Promise<TeamTaskResult<TeamWorktreeInspection>>
   /** Shows a run's worktree in the file manager. */
   openWorktree(input: { runId: string }): Promise<TeamTaskResult<void>>
@@ -934,6 +954,7 @@ export const TEAM_TASK_CHANNELS = {
   stop: 'team-tasks:stop',
   inspectWorktree: 'team-tasks:inspect-worktree',
   localResult: 'team-tasks:local-result',
+  recoveryCopies: 'team-tasks:recovery-copies',
   openWorktree: 'team-tasks:open-worktree',
   removeWorktree: 'team-tasks:remove-worktree',
 } as const satisfies Record<TeamTaskMethod, `team-tasks:${string}`>
