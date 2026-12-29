@@ -18,6 +18,7 @@ import { noteTerminalHosts, useHostsStore } from '@renderer/stores/hosts'
 import {
   holdsTerminalInput,
   reattachTerminals,
+  showTerminal,
   takeTerminalEvent,
   useTerminalsStore,
 } from '@renderer/stores/terminals'
@@ -88,6 +89,13 @@ function makeRawHostTerminal(overrides: Partial<TerminalInfo> = {}): TerminalInf
     localUrl: null,
     ...overrides,
   }
+}
+
+function remoteTerminalList(title = 'Build'): TerminalInfo[] {
+  return [
+    makeRawHostTerminal(),
+    makeRawHostTerminal({ id: 'term-build', title, waiting: null, waitingSource: null }),
+  ]
 }
 
 function BotTerminalHarness({
@@ -244,6 +252,62 @@ describe('Remote Bot terminal discovery, streaming, and top-bar entry (#13185)',
     fireEvent.click(reopenBtn)
     expect(useViewStore.getState().bottomTerminalOpen[SCOPED_CHAT_SESSION_ID]).toBe(true)
     expect(useTerminalsStore.getState().focusing).toBe('term-sudo-1')
+  })
+
+  it('selects the password prompt ahead of a later agent terminal on mount', async () => {
+    installHostRequestMock(async (_hostId, method) => {
+      if (method === 'terminals.list') return remoteTerminalList()
+      return true
+    })
+
+    render(<BotTerminalHarness allowed projectPath={onHost(REMOTE_HOST_ID, RAW_BOT_WORKSPACE)} />)
+
+    await waitFor(() => {
+      const { byId, active, focusing } = useTerminalsStore.getState()
+      expect(byId['term-build']?.sessionId).toBe(SCOPED_CHAT_SESSION_ID)
+      expect(useViewStore.getState().bottomTerminalOpen[SCOPED_CHAT_SESSION_ID]).toBe(true)
+      expect(active[SCOPED_CHAT_SESSION_ID]).toBe('term-sudo-1')
+      expect(focusing).toBe('term-sudo-1')
+    })
+  })
+
+  it('selects the current Bot prompt on reconnect even if another chat has one', async () => {
+    const other = () =>
+      makeRawHostTerminal({
+        id: 'term-other',
+        sessionId: 'other',
+        owner: { agentId: 'claude-code', sessionId: 'other' },
+      })
+    takeTerminalEvent(
+      fromHostTerminalEvent(REMOTE_HOST_ID, { type: 'terminal.info', info: other() }),
+    )
+    installHostRequestMock(async (_hostId, method) => {
+      if (method === 'terminals.list') return [other(), ...remoteTerminalList()]
+      return true
+    })
+
+    await reattachTerminals(REMOTE_HOST_ID)
+
+    const { active, focusing } = useTerminalsStore.getState()
+    expect(active[SCOPED_CHAT_SESSION_ID]).toBe('term-sudo-1')
+    expect(focusing).toBe('term-sudo-1')
+  })
+
+  it('keeps the user-selected tab when refreshing a dock with a pending prompt', async () => {
+    for (const info of remoteTerminalList()) {
+      takeTerminalEvent(fromHostTerminalEvent(REMOTE_HOST_ID, { type: 'terminal.info', info }))
+    }
+    showTerminal(SCOPED_CHAT_SESSION_ID, 'term-build')
+    installHostRequestMock(async (_hostId, method) => {
+      if (method === 'terminals.list') return remoteTerminalList('Done')
+      return true
+    })
+
+    render(<BotTerminalHarness allowed />)
+
+    await waitFor(() => expect(useTerminalsStore.getState().byId['term-build']?.title).toBe('Done'))
+    expect(useTerminalsStore.getState().active[SCOPED_CHAT_SESSION_ID]).toBe('term-build')
+    expect(useTerminalsStore.getState().focusing).toBe('term-build')
   })
 
   it('opens the remote terminal port on mount even with zero initial terminals so later sudo broadcasts surface immediately', async () => {

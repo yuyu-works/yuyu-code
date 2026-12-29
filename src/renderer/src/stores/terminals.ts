@@ -50,6 +50,7 @@ import {
   openAgentTerminal,
   panelSession,
   shownLayoutSessions,
+  shownPanel,
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
@@ -616,6 +617,22 @@ export async function loadTerminals(
   }
 }
 
+function applyHostTerminalList(hostId: string | null, list: readonly TerminalInfo[]): void {
+  const before = useViewStore.getState()
+  const panel = hostId !== null && isHostShownInBot(hostId) ? shownPanel(before) : null
+  for (const info of list) upsert(info)
+
+  // A later arrival can select a different tab. Only refocus a dock opened by this batch.
+  if (panel === null || before.bottomTerminalOpen[panel] || agentOpenedTerminals(panel) === false) {
+    return
+  }
+  const { byId, order } = useTerminalsStore.getState()
+  const waiting = terminalsOf(byId, panel, order[panel]).find(
+    (terminal) => terminal.stale === false && isAgentPasswordWaiting(terminal),
+  )
+  if (waiting) showTerminal(panel, waiting.id)
+}
+
 /**
  * Lists all live terminals on `hostId` (local when null, or a remote host). For remote hosts this
  * also opens the paired device's terminal port on the host so subsequent `terminal.info` broadcasts
@@ -636,7 +653,7 @@ export async function syncHostTerminals(
     }
     const list = await terminalsAt(hostId, 'terminals.list', {})
     if (!Array.isArray(list)) return false
-    for (const info of list) upsert(info)
+    applyHostTerminalList(hostId, list)
     return true
   } catch (error) {
     if (options?.panel !== undefined) setError([options.panel], error)
@@ -1043,7 +1060,7 @@ export async function reattachTerminals(
     // Only those known before the request: the list may predate a terminal started meanwhile.
     const asked = new Set(known.map((t) => t.id))
     markStale((id) => asked.has(id) && !alive.has(id))
-    for (const info of list) upsert(info)
+    applyHostTerminalList(hostId, list)
     await Promise.all(
       known.map(async ({ id }) => {
         const before = useTerminalsStore.getState().byId[id]
