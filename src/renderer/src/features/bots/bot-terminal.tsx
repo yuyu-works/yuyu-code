@@ -66,7 +66,7 @@ export function BotTopBarTerminalButton({
             data-bot-terminal-toggle=""
             aria-label={tooltip}
             aria-pressed={state.open}
-            data-tone={state.needsPassword ? 'fox' : undefined}
+            data-tone={state.needsPassword || state.unseen ? 'fox' : undefined}
             className={cn(
               'kbw-bar-btn kbp-bar-browser',
               state.open && !state.needsPassword && 'bg-selected text-foreground',
@@ -75,16 +75,13 @@ export function BotTopBarTerminalButton({
           />
         }
       >
-        {state.needsPassword ? (
-          <span className="kbp-fdot" aria-hidden />
-        ) : state.agentActive ? (
+        {state.agentActive && !state.needsPassword ? (
           <TurnDots phase="working" className="text-(--thread-fox)" />
         ) : (
           <Glyph icon={ComputerTerminal01Icon} size={14} />
         )}
         <span className="@max-[520px]/top-bar:hidden">{label}</span>
         {state.tabCount > 1 && <span className="kbw-bar-count">{state.tabCount}</span>}
-        {state.unseen && <span className="kbw-bar-dot" aria-hidden />}
       </TooltipTrigger>
       <TooltipContent>{tooltip}</TooltipContent>
     </Tooltip>

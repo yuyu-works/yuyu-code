@@ -4572,6 +4572,13 @@ button.kbs-crumb:hover {
   margin-bottom: var(--border-width);
   padding: 0 calc(8px + var(--caption-room)) 0 10px;
 }
+/* Docked drawers share the corner-aware header with floating ones. */
+:root:not([data-overlay-open]) .kbp-browser:not(.kbp-browser--overlay) > .kbp-browser__head {
+  -webkit-app-region: drag;
+}
+.kbp-browser__head :is(button, .kbp-browser__tab, .kbp-browser__tools) {
+  -webkit-app-region: no-drag;
+}
 .kbp-browser--overlay > .kbp-browser__head {
   padding-right: 8px;
   margin-bottom: 0;

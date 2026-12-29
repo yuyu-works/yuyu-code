@@ -329,46 +329,7 @@ export function BotBrowserDrawer({
         )}
         style={drawerStyle}
       >
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-        {!overlay && !maximized && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t('bots:browser.resize')}
-            aria-valuemin={MIN_BOT_BROWSER_WIDTH}
-            aria-valuemax={MAX_BOT_BROWSER_WIDTH}
-            aria-valuenow={layout.width}
-            tabIndex={0}
-            className="kbp-divider-handle"
-            data-separator={resizing ? 'active' : undefined}
-            onPointerDown={handleResizePointerDown}
-            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_BROWSER_WIDTH)}
-          />
-        )}
         <BotDrawerHead left={maximized ? 0 : sheetWidth - layout.width}>
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-        {!overlay && !maximized && (
-          <div
-            role="separator"
-            aria-orientation="vertical"
-            aria-label={t('bots:browser.resize')}
-            aria-valuemin={MIN_BOT_BROWSER_WIDTH}
-            aria-valuemax={MAX_BOT_BROWSER_WIDTH}
-            aria-valuenow={layout.width}
-            tabIndex={0}
-            className="kbp-divider-handle"
-            data-separator={resizing ? 'active' : undefined}
-            onPointerDown={handleResizePointerDown}
-            onDoubleClick={() => setPreferredWidth(DEFAULT_BOT_BROWSER_WIDTH)}
-          />
-        )}
-        <header className="kbp-browser__head app-region-no-drag">
-=======
-        <header
-          data-kettu-region={!overlay ? 'topbar' : undefined}
-          className={cn('kbp-browser__head', overlay ? 'app-region-no-drag' : 'app-region-drag')}
-        >
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
           {!externalMode && tabs.length > 0 ? (
             <>
               <div
