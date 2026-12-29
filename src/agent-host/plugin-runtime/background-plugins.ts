@@ -9,6 +9,7 @@ import {
   type PluginBackgroundDecl,
   type PluginBackgroundInfo,
 } from '@shared/plugin-background'
+import { PluginRestores } from './restore'
 
 /** How often the clock is looked at while a schedule waits: a timer stands still in sleep. */
 const LOOK_MS = 30_000
@@ -88,6 +89,7 @@ function keptOf(value: unknown): Kept {
 }
 
 export class BackgroundPlugins {
+  private readonly restores: PluginRestores
   private readonly kept = new Map<string, Kept>()
   /** The plugins waiting to be loaded, or loading, null once they are. */
   private readonly loading = new Map<string, ReturnType<typeof setTimeout> | null>()
@@ -101,6 +103,7 @@ export class BackgroundPlugins {
 
   constructor(private readonly deps: BackgroundDeps) {
     this.now = deps.now ?? Date.now
+    this.restores = new PluginRestores((message) => deps.log(message))
   }
 
   /** Kettu's own start-up work is done, so plugins may run by themselves from here on. */
@@ -121,7 +124,14 @@ export class BackgroundPlugins {
         this.failures.delete(id)
         this.deps.forget(id)
       }
-      for (const plugin of plugins) if (plugin.on) await this.follow(plugin)
+      for (const plugin of plugins) {
+        if (!plugin.on) continue
+        await this.restores.run(
+          `schedules of ${plugin.id}`,
+          () => this.follow(plugin),
+          () => this.retry(plugin.id),
+        )
+      }
       this.look()
     })
   }
@@ -193,6 +203,7 @@ export class BackgroundPlugins {
 
   dispose(): void {
     this.ended = true
+    this.restores.dispose()
     if (this.timer) clearTimeout(this.timer)
     for (const timer of this.loading.values()) if (timer) clearTimeout(timer)
     this.loading.clear()
@@ -217,10 +228,32 @@ export class BackgroundPlugins {
   private async keptBy(pluginId: string): Promise<Kept> {
     let kept = this.kept.get(pluginId)
     if (!kept) {
-      kept = keptOf(await this.deps.read(pluginId))
+      const value = await this.deps.read(pluginId)
+      // Never replace a damaged schedule table with the defaults from the manifest.
+      if (
+        value != null &&
+        (!isRecord(value) ||
+          (value.schedules !== undefined && !isRecord(value.schedules)) ||
+          (value.cancelled !== undefined && !Array.isArray(value.cancelled)))
+      ) {
+        this.deps.forget(pluginId)
+        throw new Error(`The background schedules of ${pluginId} are corrupt`)
+      }
+      kept = keptOf(value)
       this.kept.set(pluginId, kept)
     }
     return kept
+  }
+
+  /** A retry runs after the original settle, so recheck the current manifest and permissions. */
+  private retry(pluginId: string): Promise<void> {
+    return this.queued(async () => {
+      if (this.ended) return
+      const plugin = this.deps.plugins().find((item) => item.id === pluginId)
+      if (!plugin?.on) return
+      await this.follow(plugin)
+      this.look()
+    })
   }
 
   private async follow(plugin: BackgroundPlugin): Promise<void> {
