@@ -1021,6 +1021,7 @@ export struct SettingsPage {
                 }
               }
               .width('100%')
+              .constraintSize({ maxWidth: 760 })
               .padding({ left: 16, right: 16, top: 14, bottom: 36 + this.bottomInset });
             }
             .layoutWeight(1)

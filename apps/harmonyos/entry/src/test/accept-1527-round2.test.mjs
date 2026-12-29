@@ -160,3 +160,14 @@ test('Review cleanup: SearchMarketplace SpaceSegmentBar preserves 36/32 height a
   assert.doesNotMatch(block, /\.height\(38\)/);
   assert.doesNotMatch(block, /\.height\(36\)/);
 });
+
+test('Review cleanup: SettingsPage centers all scrolled subpages at 760 vp on wide screens', () => {
+  const sp = readEts('pages/SettingsPage.ets');
+  const start = sp.indexOf("else if (this.effectiveSubPage() === 'connection')");
+  assert.ok(start >= 0);
+  const end = sp.indexOf('if (this.editingDeviceName)', start);
+  assert.ok(end > start);
+  const block = sp.slice(start, end);
+  const matches = block.match(/\.constraintSize\(\{\s*maxWidth:\s*760\s*\}\)/g) ?? [];
+  assert.equal(matches.length, 2, 'Both connection and general subpage Scroll columns should cap width at 760');
+});
