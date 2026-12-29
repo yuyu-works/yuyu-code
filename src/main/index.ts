@@ -2507,7 +2507,7 @@ async function start(): Promise<void> {
     },
     media: hostMedia,
     directWindowEvents: true,
-    wakeOnDemand: (hostId) => onDemandWaker.trigger(hostId),
+    wakeOnDemand: (hostId, method) => onDemandWaker.trigger(hostId, method),
   })
   const onDemandWaker = createOnDemandHostWaker({
     hosts: () => remoteHost.hosts,

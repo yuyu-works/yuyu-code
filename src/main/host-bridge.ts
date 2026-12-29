@@ -28,7 +28,7 @@ import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import {
   canWaitForHostPort,
   hostDisplayName,
-  isHostOnDemandStandby,
+  isHostOnDemandWakeable,
   type HostStatus,
 } from '@shared/remote/hosts'
 import type { SessionSnapshot } from '@shared/thread'
@@ -128,7 +128,7 @@ function bareTarget(host: HostStatus, online: boolean): HostBridgeTarget {
     name: hostDisplayName(host),
     platform: host.platform,
     online,
-    ...(!online && isHostOnDemandStandby(host) ? { onDemand: true as const } : {}),
+    ...(!online && isHostOnDemandWakeable(host) ? { onDemand: true as const } : {}),
     self: false,
     projects: [],
     agents: [],
@@ -354,7 +354,7 @@ export async function handleHostBridgeCall(params: {
       return { ok: false, code: 'not_found', message: `Unknown host "${call.hostId}".` }
     }
     let online = openHostIds.has(known.id)
-    if (!online && ensureHostOnline && canWaitForHostPort(known)) {
+    if (!online && ensureHostOnline && canWaitForHostPort(known, true)) {
       online = await ensureHostOnline(known.id)
     }
     if (!online) {
@@ -404,13 +404,14 @@ export async function handleHostBridgeCall(params: {
   }
   if (!openHostIds.has(call.hostId)) {
     const known = hosts.find((host) => host.id === call.hostId)
+    const dispatch = call.kind === 'create_session' || call.kind === 'send_session'
     let woke = false
     if (
       known &&
       !known.removed &&
       !(call.kind === 'inspect_session' && call.silent) &&
       ensureHostOnline &&
-      canWaitForHostPort(known)
+      canWaitForHostPort(known, dispatch)
     ) {
       woke = await ensureHostOnline(call.hostId)
     }

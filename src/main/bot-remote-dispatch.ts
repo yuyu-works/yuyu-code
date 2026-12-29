@@ -1506,7 +1506,7 @@ export async function listRemoteHostBots(params: {
   return Promise.all(
     known.map(async (h): Promise<RemoteHostBots> => {
       let online = openHostIds.has(h.id)
-      if (!online && hostId !== undefined && ensureHostOnline && canWaitForHostPort(h)) {
+      if (!online && hostId !== undefined && ensureHostOnline && canWaitForHostPort(h, true)) {
         online = await ensureHostOnline(h.id)
       }
       if (!online) {
@@ -1616,17 +1616,16 @@ export async function handleBotRemoteCall(params: {
       return { ok: true, data: { unpaired: true } }
     }
     if (!openHostIds.has(call.hostId)) {
-      const known = hosts.find((host) => host.id === call.hostId)
+      const host = hosts.find((item) => !item.removed && item.id === call.hostId)
+      const retry = call.kind === 'dispatch_session' || call.kind === 'send_session'
       const mayWake =
         call.kind !== 'session_state' &&
         call.kind !== 'find_request_session' &&
         call.kind !== 'read_remote_handoff' &&
         !(call.kind === 'stop_session' && call.guard === 'checked') &&
         !(call.kind === 'work_delivery' && call.op === 'recheck_gone')
-      let woke = false
-      if (mayWake && known && !known.removed && ensureHostOnline && canWaitForHostPort(known)) {
-        woke = await ensureHostOnline(call.hostId)
-      }
+      const woke =
+        mayWake && host && canWaitForHostPort(host, retry) && (await ensureHostOnline?.(host.id))
       if (!woke) {
         return {
           ok: false,
