@@ -12,6 +12,7 @@ import {
 import { isPortError } from '@shared/port-rpc'
 import { HostError } from '../errors'
 import { SessionToolError } from '../session-tools/errors'
+import { WAITING_LOOK_MAX_MS, WAITING_LOOK_MS } from './manager-timings'
 import { completedAfterWait } from './request-times'
 import { setWorkErrorTemplate } from './manager-state'
 import { isLeftToUser, isQueuedResume, isReleased, updateTurnFailureError } from './resume-order'
@@ -141,14 +142,73 @@ export type ReconcileRemoteOutcome =
   | { kind: 'offline' }
   | { kind: 'failed' }
 
+interface CutRetry {
+  delay: number
+  readAt: number
+  timer: ReturnType<typeof setTimeout>
+  current(): boolean
+  run(): Promise<void>
+}
+
 /** Reconciles remote Bot work sessions against online hosts without false positives. */
 export class RemoteWorkReconciler {
   private readonly lastProbedAt = new Map<string, number>()
+  private readonly cutRetries = new Map<string, CutRetry>()
 
   constructor(private readonly host: RemoteWorkReconcilerHost) {}
 
   clear(): void {
     this.lastProbedAt.clear()
+    for (const retry of this.cutRetries.values()) clearTimeout(retry.timer)
+    this.cutRetries.clear()
+  }
+
+  cutRetry(request: BotRequest): (() => Promise<void>) | undefined {
+    const retry = this.cutRetries.get(request.id)
+    return retry?.current() ? retry.run : undefined
+  }
+
+  /** A lost reconnect reply may be the last event for this work. Retry only that cut,
+   * through the same recovery checks as a reconnect, including any pending resume. */
+  retryCutLater(request: BotRequest, settle: () => Promise<void>): void {
+    const { id, cutAt, targetHostId } = request
+    if (targetHostId === null || cutAt === undefined || !this.host.hasRemote()) return
+    const sameTurn = this.host.workTurnGuard(request)
+    const current = () =>
+      sameTurn() &&
+      request.targetHostId === targetHostId &&
+      request.cutAt === cutAt &&
+      request.status === 'running' &&
+      request.archivedAt === null &&
+      !request.supersededBy
+    if (!current()) return
+    const previous = this.cutRetries.get(id)
+    if (previous) clearTimeout(previous.timer)
+    const delay = previous?.current()
+      ? Math.min(previous.delay * 2, WAITING_LOOK_MAX_MS)
+      : WAITING_LOOK_MS
+    let pending: Promise<void> | undefined
+    const run = async (): Promise<void> => {
+      if (pending) return pending
+      if (this.cutRetries.get(id)?.run !== run) return
+      clearTimeout(timer)
+      try {
+        if (!current()) return
+        pending = settle()
+        await pending
+      } finally {
+        if (this.cutRetries.get(id)?.run === run) this.cutRetries.delete(id)
+      }
+    }
+    const timer = setTimeout(() => void run().catch(() => {}), delay)
+    timer.unref?.()
+    this.cutRetries.set(id, {
+      delay,
+      readAt: this.host.now() + REMOTE_RECONCILE_COOLDOWN_MS,
+      timer,
+      current,
+      run,
+    })
   }
 
   /** Probes a local or remote work session, separating explicit missing from offline/errors. */
@@ -273,10 +333,15 @@ export class RemoteWorkReconciler {
     )
     if (candidates.length === 0) return null
 
-    const run = Promise.all(
-      candidates.map((request) =>
-        this.reconcileRemoteRequest(request, { force: options.force }).catch(() => {}),
-      ),
+    const run = Promise.allSettled(
+      candidates.map(async (request) => {
+        const retry = this.cutRetries.get(request.id)
+        if (request.cutAt !== undefined && retry) {
+          if (options.force && !options.hostId && this.host.now() >= retry.readAt) await retry.run()
+          return
+        }
+        await this.reconcileRemoteRequest(request, { force: options.force })
+      }),
     ).then(() => undefined)
 
     if (options.waitMs !== undefined && options.waitMs > 0) {

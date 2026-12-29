@@ -1174,6 +1174,7 @@ export class BotManager {
       requests: this.requests,
       localState: (sessionId) => this.deps.sessions.workState?.(sessionId) ?? null,
       remoteState: async (request) => {
+        if (this.remoteReconciler.cutRetry(request)) return null
         const probe = await this.readWorkStateProbe(request)
         if (probe.kind === 'found') return probe.state
         return probe.kind === 'missing' ? 'gone' : null
@@ -18485,7 +18486,7 @@ export class BotManager {
    */
   private async settleCutWork(
     hostId?: string | null,
-    options?: { startup?: boolean },
+    options?: { startup?: boolean; only?: BotRequest },
   ): Promise<void> {
     if (this.disposed) return
     const startupThrottle = options?.startup === true
@@ -18496,7 +18497,7 @@ export class BotManager {
       if (hostId === undefined) {
         await this.reconcileStaleUnstartedWork()
       }
-      const cut = [...this.requests.values()].filter(
+      const cut = (options?.only ? [options.only] : [...this.requests.values()]).filter(
         (r) =>
           r.cutAt !== undefined &&
           !r.supersededBy &&
@@ -18519,16 +18520,28 @@ export class BotManager {
           this.releaseStartupAutoResumeSlot(request.id)
           continue
         }
+        const { cutAt } = request
+        if (cutAt === undefined) continue
+        const retry = !options?.only && this.remoteReconciler.cutRetry(request)
+        if (retry) {
+          await retry()
+          continue
+        }
         const probe = await this.readWorkStateProbe(request)
         if (this.disposed) return
-        if (request.cutAt === undefined) continue
+        if (request.cutAt !== cutAt || request.supersededBy) continue
         if (probe.kind === 'missing' || probe.kind === 'damaged') {
           if (!this.hasOpenChildWork(request)) {
             await this.failMissingWork(request, probe.kind)
           }
           continue
         }
+        const retryLater = () =>
+          this.remoteReconciler.retryCutLater(request, () =>
+            this.settleCutWork(request.targetHostId, { only: request }),
+          )
         if (probe.kind !== 'found') {
+          retryLater()
           if (probe.kind === 'failed') {
             this.deps.log(
               'warn',
@@ -18540,6 +18553,7 @@ export class BotManager {
         const verdict = this.classifyCutProbe(request, probe.state)
         if (verdict.kind === 'settle') {
           await this.applySessionState(request, probe.state)
+          if (request.cutAt === cutAt) retryLater()
           continue
         }
         if (verdict.kind === 'wait_user') {
@@ -18732,7 +18746,7 @@ export class BotManager {
         }
       }
 
-      await this.takeBackUnreadWork(hostId)
+      if (!options?.only) await this.takeBackUnreadWork(hostId)
       if (hostId === undefined || hostId === null) {
         await this.reconcileLocalActiveWork({ treatMissingAsFailed: true })
       }
