@@ -39,6 +39,12 @@ let expectSnapshot: boolean = false;
 let invalidateCache: boolean = false;
 let stageDir: string = '';
 let inboxPath: string = '';
+let companyStorage: () => boolean = (): boolean => true;
+let hasRetainedShares: boolean = false;
+
+function protectStaging(): boolean {
+  return hasRetainedShares || companyStorage();
+}
 let cancellationsPath: string = '';
 let inbox: PendingSystemShare[] | undefined;
 let snapshot: ShareSnapshot | undefined;
@@ -178,7 +184,7 @@ function replaceShareFile(path: string, next: PendingSystemShare[] | string[] | 
   // A complete but uncommitted inbox may contain an independent edit from another owner.
   let temp = path + '.tmp';
   try {
-    if (fileIo.accessSync(temp)) temp = path + '.keep';
+    if ((path !== inboxPath || protectStaging()) && fileIo.accessSync(temp)) temp = path + '.keep';
   } catch {
     return false;
   }
@@ -326,7 +332,8 @@ export interface StagedShareFileResult {
   oversized: boolean;
 }
 
-export function initializeOfflineShares(context: common.Context): void {
+export function initializeOfflineShares(context: common.Context,
+  hasCompany: () => boolean = (): boolean => true): void {
   // Recreating the ability during a flush must not reconcile the inbox against tentative claims.
   if (queueWrites || writingClaims !== undefined || queueReader?.writeTail || queueReader?.pending) return;
   stageDir = `${context.filesDir}/${STAGE_SUBDIR}`;
@@ -353,7 +360,14 @@ export function initializeOfflineShares(context: common.Context): void {
   snapshot = undefined;
   botClaims.clear();
   unverified.clear();
-  const held = readStoppedIds(inboxPath + '.held');
+  companyStorage = hasCompany;
+  // A completed removal may have left personal attachments awaiting review.
+  try {
+    hasRetainedShares = fileIo.accessSync(inboxPath + '.held');
+  } catch {
+    hasRetainedShares = true;
+  }
+  const held = protectStaging() ? readStoppedIds(inboxPath + '.held') : [];
   const queued = held && restoreShareQueue(held);
   if (!queued || !held) {
     // Only new arrivals can be edited until we know which older shares the Bot owns.
@@ -364,7 +378,7 @@ export function initializeOfflineShares(context: common.Context): void {
 }
 
 /** Reconcile receipts and the inbox with the exact queue the app will resume. */
-function restoreShareQueue(held: string[] | undefined = readStoppedIds(inboxPath + '.held')): QueuedBotShare[] | undefined {
+function restoreShareQueue(held: string[] | undefined = protectStaging() ? readStoppedIds(inboxPath + '.held') : []): QueuedBotShare[] | undefined {
   const saved = readSnapshot();
   if (!saved) return undefined;
   const retained = parseStoredBotShares(saved.claims);
@@ -393,7 +407,7 @@ function sweepStagedFiles(queued: QueuedBotShare[], held: string[]): void {
     if (inbox === undefined) return;
     const files = fileIo.listFileSync(stageDir);
     if (!files.length) return;
-    const staged = readInbox(inboxPath + '.tmp');
+    const staged = protectStaging() ? readInbox(inboxPath + '.tmp') : [];
     if (!staged) return;
     const kept = new Set<string>(held);
     for (const uri of unfiled.keys()) kept.add(stagedPath(uri));
@@ -764,6 +778,7 @@ function holdUnclassified(
     const file = stageDir + '/' + name;
     if (!known.has(file)) held.add(file);
   }
+  if (held.size > 0) hasRetainedShares = true;
   if (held.size !== prior.length && !replaceShareFile(path, Array.from(held))) {
     throw new Error('Cannot retain unclassified shares.');
   }

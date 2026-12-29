@@ -581,6 +581,12 @@ export class InstanceStore {
       : storageScopeKeyForInstance(this.registry.activeInstance());
   }
 
+  /** Check again on writes: a company can be added after the ability starts. */
+  hasCompanyStorage(): boolean {
+    return !this.registryReadable || !!this.repairGeneration ||
+      this.registry.listInstances().length > 1 || this.registry.pendingRemovals().length > 0;
+  }
+
   listInstances(): SavedInstanceRecord[] {
     return this.registry.listInstances();
   }

@@ -64,7 +64,7 @@ test('a shared file is copied to its end, and a part of it never passes for the 
   assert.deepEqual(await stage(9, 'quo', 'te'), { staged: null, copies: [] });
 });
 
-function inbox(t) {
+function inbox(t, hasCompany = () => true) {
   const filesDir = fs.mkdtempSync(join(tmpdir(), 'yuyu-share-'));
   t.after(() => fs.rmSync(filesDir, { recursive: true, force: true }));
   const accountSession = { state: { status: 'signedOut' } };
@@ -115,7 +115,7 @@ function inbox(t) {
       ' beginShareIntake: owner => beginShareIntake(owner),' +
       ' savePendingShare, removePendingShare,' +
       ' stagedShareFileExists, cleanupStagedShareFiles };')(...Object.values(deps));
-    store.initializeOfflineShares(context);
+    store.initializeOfflineShares(context, hasCompany);
     return store;
   };
   deps.stagePath = join(filesDir, 'shared-intake');
@@ -1678,3 +1678,23 @@ for (const damaged of ['claims', 'queue']) {
     assert.ok(!fs.readFileSync(join(filesDir, 'shared-inbox.json.held'), 'utf8').includes(item.payload.id));
   });
 }
+
+test('personal inbox overwrites interrupted staging and sweeps unattached copies', t => {
+  const { restart, filesDir, deps } = inbox(t, () => false);
+  const { path } = fileShare(restart(), deps);
+  const main = join(filesDir, 'shared-inbox.json');
+  fs.writeFileSync(main, '[]');
+  fs.writeFileSync(main + '.tmp', '[{"note":');
+  const read = deps.fileIo.readTextSync;
+  const extra = [];
+  deps.fileIo.readTextSync = p => {
+    if (p === main + '.tmp' || p === main + '.held') extra.push(p);
+    return read(p);
+  };
+  const cold = restart();
+  assert.ok(!fs.existsSync(path));
+  incoming(cold);
+  assert.ok(!fs.existsSync(main + '.tmp'));
+  assert.equal(restart().pendingShares()[0].payload.combinedText, 'Hello');
+  assert.deepEqual(extra, []);
+});

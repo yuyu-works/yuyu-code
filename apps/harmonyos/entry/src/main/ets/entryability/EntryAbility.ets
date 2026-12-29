@@ -176,7 +176,7 @@ export default class EntryAbility extends UIAbility {
     }, (state: AccountViewState): void => {
       voiceVault.willBind(accountScopeKey(), state);
     });
-    initializeOfflineShares(this.context);
+    initializeOfflineShares(this.context, (): boolean => instanceStore.hasCompanyStorage());
     appUpdateStore.initialize();
     themeStore.initialize(this.context.filesDir);
     initializeAccount(this.context.filesDir);
