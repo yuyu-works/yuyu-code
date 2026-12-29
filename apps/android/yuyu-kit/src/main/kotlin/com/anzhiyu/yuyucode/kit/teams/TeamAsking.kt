@@ -102,10 +102,10 @@ internal class TeamAsking(
                         declined(request, answer)
                         return true
                     }
-                    answer?.status != DeviceRequestAnswer.APPROVED
+                    if (answer == null) !sawApproval(request) else answer.status != DeviceRequestAnswer.APPROVED
                 }
                 // One that never came through is not there.
-                e.isNotThere -> true
+                e.isNotThere -> !sawApproval(request)
                 else -> throw e
             }
         }
@@ -152,7 +152,12 @@ internal class TeamAsking(
         // By the records it is in, and otherwise waits for its user to say that the digits are the same.
         if (isApproved(request)) return request.stage != RequestStage.COMPARING
         if (request.stage == RequestStage.SENDING || request.stage == RequestStage.CHOSEN) return true
-        val answer = answerTo(request) ?: return true
+        val answer = try {
+            answerTo(request, polling = true) ?: return true
+        } catch (_: TeamStoreException) {
+            // Let the guarded team read retry storage and report any failure. Keep the mark in memory.
+            return true
+        }
         return answer.mark != session.answered
     }
 
@@ -160,7 +165,8 @@ internal class TeamAsking(
     suspend fun look(): Look {
         val request = session.request ?: return Look.OVER
         takeApproval(request)?.let { return it }
-        if (request.expiresAtMs != null) return readAnswer(request)
+        // A retry may have found the approval just before saving the expiry failed.
+        if (request.expiresAtMs != null || sawApproval(request)) return readAnswer(request)
         return try {
             send(request)
             Look.SAME
@@ -191,9 +197,21 @@ internal class TeamAsking(
         keep(request.copy(expiresAtMs = expiresAtMs))
     }
 
-    /** Null when the server does not have the request any more. */
-    private suspend fun answerTo(request: OwnRequest): DeviceRequestAnswer? = try {
-        api.request(team, request.id)
+    private fun sawApproval(request: OwnRequest) = session.saved.approvedRequestId == request.id
+
+    /** Keep the report even if a poll sees it and the next read cannot find this request. */
+    private suspend fun answerTo(request: OwnRequest, polling: Boolean = false): DeviceRequestAnswer? = try {
+        api.request(team, request.id).also { answer ->
+            if (answer.status == DeviceRequestAnswer.APPROVED && !sawApproval(request) && !isApproved(request) &&
+                answer.record.body.contentEquals(request.record.body) &&
+                answer.record.signature.contentEquals(request.record.signature)
+            ) {
+                session.saved = session.saved.copy(approvedRequestId = request.id)
+                // A cold poll only has the summary. A full resync must not open or replace the old records.
+                if (polling && !session.isStateLost) session.open(store, account)
+                if (session.isOpen && !session.isStateLost) session.saveState(store, account)
+            }
+        }
     } catch (e: TeamCallException.Refused) {
         if (!e.isNotThere) throw e
         null
@@ -224,8 +242,8 @@ internal class TeamAsking(
         }
         if (approval.method == BY_CODE) {
             if (request.secret == null) return refuse(request, RequestEnd.UNCONFIRMED, ProtocolReason.INVALID_SIGNATURE)
-            // The server clears a request away some time after it was over, and nothing is left to go by then.
-            val answer = answerTo(request) ?: return end(request, RequestEnd.EXPIRED)
+            // Even after the records catch up we still need the answer to the code.
+            val answer = answerTo(request) ?: return if (sawApproval(request)) Look.SAME else end(request, RequestEnd.EXPIRED)
             val signer = state.devices.getValue(TeamSuite.hexEncode(commit.signer)).keys()
             val given = answer.checks.firstOrNull { it.deviceId == TeamIds.text(commit.signer) }?.nonce
             if (given == null || !request.isAnsweredBy(signer, given)) {
@@ -266,6 +284,7 @@ internal class TeamAsking(
     private suspend fun readAnswer(request: OwnRequest): Look {
         val answer = answerTo(request)
         if (answer == null) {
+            if (sawApproval(request)) return Look.SAME
             // A server that is being put back from a backup may not have it yet, and the records can still bring its approval.
             if (!view.isRestoring && !api.isRestoring()) return end(request, RequestEnd.EXPIRED)
             view = view.copy(isRestoring = true)

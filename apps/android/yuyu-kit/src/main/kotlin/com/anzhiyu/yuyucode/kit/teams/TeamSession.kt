@@ -147,6 +147,8 @@ internal data class SavedTeam(
     val readResourceLists: Set<String> = emptySet(),
     /** The inbox part of the total, retained while only project content is refreshed. */
     val rejectedRequests: Int = 0,
+    /** A request the service said it approved. Only the checked records can admit this device. */
+    val approvedRequestId: String? = null,
 ) {
     fun encoded(): ByteArray = json.encodeToString(serializer(), this).toByteArray(Charsets.UTF_8)
 
@@ -309,6 +311,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         val previous = saved.view.lastRequest?.takeIf { keepDecline && it.reason == RequestEnd.DECLINED }
         saved = saved.copy(
             view = saved.view.copy(request = null, lastRequest = previous),
+            approvedRequestId = null,
             lost = saved.lost + listOfNotNull(lost).map(TeamIds::text),
         )
     }
