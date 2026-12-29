@@ -780,6 +780,56 @@ test('unavailable or unrecognized displayed membership never blocks a new alert 
   }
 });
 
+for (const offset of [-1, 15]) {
+  test(offset < 0 ? 'signing out after a clock correction and restart retires the old alert' :
+    'signing out after receipt expiry and restart retires the old alert', async t => {
+    let now = Date.UTC(2027, 0, 2);
+    t.mock.method(Date, 'now', () => now);
+    const phone = controller({ dates: true });
+    const { app } = livePhone(phone);
+    assert.equal(app.handleHostSoundEvent('host:attention', stopped, expiryHost), true);
+    await tick();
+    const id = phone.notices[0].id;
+    now += offset * dayMs;
+    const restored = livePhone(phone);
+    assert.ok(restored.store.hosts.some(h => h.id === 'one'));
+    restored.logout();
+    await tick();
+    assert.ok(phone.cancelled.includes(id));
+  });
+}
+
+test('legacy receipts do not identify the displayed members but logout still retires paired alerts', async () => {
+  const phone = controller({ dates: true });
+  const { app } = livePhone(phone);
+  app.handleHostSoundEvent('host:attention', stopped, expiryHost);
+  await tick();
+  const id = phone.notices[0].id;
+  phone.stored.delete('notifExpiryShown');
+  const restored = livePhone(phone);
+  assert.equal(restored.app.handleHostSoundEvent('host:attention', stopped, expiryHost), false);
+  await tick();
+  assert.deepEqual(phone.cancelled, []);
+  restored.logout();
+  await tick();
+  assert.ok(phone.cancelled.includes(id));
+  assert.equal(phone.cancelled.length, 2);
+});
+
+test('a cold login change withdraws the previous owner’s alerts even without a current pairing list', async () => {
+  const phone = controller({ dates: true });
+  livePhone(phone, 'first').app.handleHostSoundEvent('host:attention', stopped, expiryHost);
+  await tick();
+  const restored = livePhone(phone, 'loading');
+  restored.store.hosts = [];
+  restored.login('second');
+  await tick();
+  assert.deepEqual(phone.cancelled, [phone.notices[0].id]);
+  assert.equal(restored.app.handleHostSoundEvent('host:attention', stopped, expiryHost), true);
+  await tick();
+  assert.equal(phone.notices.length, 2);
+});
+
 test('signing out drops receipts and snapshots that were still waiting for choices or a tap', async () => {
   const phone = controller({ dates: true });
   const { app, store, logout } = livePhone(phone);

@@ -728,11 +728,18 @@ class NotificationController implements SubscriptionDelivery {
     if (this.expiryEvents) {
       this.expiryInbox?.disconnect();
       this.forgetSubscriptions(undefined, hosts);
-    } else {
-      const restored = new DisplayedSubscriptions(this.readText(KEY_SHOWN_EXPIRY));
-      if (restored.owner === fingerprint) this.shownExpiry = restored;
     }
     const saved = this.readText(KEY_EXPIRY);
+    if (!this.expiryEvents) {
+      this.shownExpiry = new DisplayedSubscriptions(this.readText(KEY_SHOWN_EXPIRY));
+      // Earlier clients saved a login but no notification ids. Never infer members from receipts.
+      if (!this.shownExpiry.owner && /^[a-f0-9]{32}\n/.test(saved)) {
+        this.shownExpiry.owner = saved.slice(0, 32);
+        this.shownExpiry.legacy = true;
+        this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+      }
+      if (this.shownExpiry.owner && this.shownExpiry.owner !== fingerprint) this.retireDisplayedSubscriptions(hosts);
+    }
     this.expiryEvents = new SubscriptionReceipts(fingerprint, saved);
     const current = this.expiryEvents.encode();
     if (current !== saved) this.writeText(KEY_EXPIRY, current);
@@ -758,29 +765,29 @@ class NotificationController implements SubscriptionDelivery {
     }
   }
 
+  private retireDisplayedSubscriptions(hosts: string[] = []): void {
+    // Look up ids after any in-flight publish, before the new login can post to the same id.
+    this.expirySync = this.expirySync.then(async (): Promise<void> => {
+      const ids = new Set<number>(Array.from(this.shownExpiry.members.keys()));
+      if (this.shownExpiry.legacy || !this.shownExpiry.owner) {
+        for (const host of hosts) ids.add(stableNotificationId('subscription/' + host));
+      }
+      for (const id of ids) await this.cancelById(id);
+      this.shownExpiry = new DisplayedSubscriptions('');
+      this.writeText(KEY_SHOWN_EXPIRY, '');
+    });
+  }
+
   forgetSubscriptions(hostId?: string, hosts: string[] = []): void {
     const receipts = this.subscriptionReceipts();
-    const ids: Set<number> = new Set();
-    if (hostId !== undefined) {
-      ids.add(stableNotificationId('subscription/' + hostId));
-    } else {
-      // Receipts can outlive the process that displayed a notification.
-      const senders = receipts.senders();
-      for (const host of hosts) {
-        if (senders.has(this.subscriptionFingerprint(host))) ids.add(stableNotificationId('subscription/' + host));
-      }
-    }
-    // An in-flight publish can add a displayed id before this turn in the queue.
-    this.expirySync = this.expirySync.then(async (): Promise<void> => {
-      if (hostId === undefined) {
-        for (const id of this.shownExpiry.members.keys()) ids.add(id);
-      }
-      for (const id of ids) {
-        this.shownExpiry.members.delete(id);
+    if (hostId === undefined) this.retireDisplayedSubscriptions(hosts);
+    else {
+      const id = stableNotificationId('subscription/' + hostId);
+      this.expirySync = this.expirySync.then(async (): Promise<void> => {
         await this.cancelById(id);
-      }
-      this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
-    });
+        if (this.shownExpiry.members.delete(id)) this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+      });
+    }
     for (const pending of this.pendingExpiry) {
       if (hostId === undefined || pending.link.hostId === hostId) this.pendingExpiry.delete(pending);
     }

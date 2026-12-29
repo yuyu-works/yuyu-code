@@ -149,13 +149,15 @@ export class SubscriptionInbox {
 // Store only the login and member fingerprints and the system notification id.
 export class DisplayedSubscriptions {
   owner: string = '';
+  legacy: boolean = false;
   readonly members: Map<number, string[]> = new Map();
 
   constructor(text: string) {
     const rows = text.split('\n');
     const header = rows.shift();
-    if (!header || !/^1:[a-f0-9]{32}$/.test(header)) return;
-    this.owner = header.slice(2);
+    if (!header || !/^1:[a-f0-9]{32}(:legacy)?$/.test(header)) return;
+    this.owner = header.slice(2, 34);
+    this.legacy = header.endsWith(':legacy');
     for (const row of rows) {
       const fields = row.split(':');
       const id = fields.shift();
@@ -167,7 +169,7 @@ export class DisplayedSubscriptions {
 
   encode(): string {
     if (!/^[a-f0-9]{32}$/.test(this.owner)) return '';
-    const rows = ['1:' + this.owner];
+    const rows = ['1:' + this.owner + (this.legacy ? ':legacy' : '')];
     this.members.forEach((keys: string[], id: number): void => {
       if (keys.every((key: string): boolean => /^[a-f0-9]{32}$/.test(key))) {
         rows.push(id.toString() + ':' + keys.join(':'));
@@ -235,10 +237,6 @@ export class SubscriptionReceipts {
     if (this.delivered.size > RECEIPT_LIMIT) {
       for (const key of Array.from(this.delivered.keys()).slice(0, -RECEIPT_LIMIT)) this.delivered.delete(key);
     }
-  }
-
-  senders(): Set<string> {
-    return new Set<string>(Array.from(this.delivered.values()).map((receipt: SubscriptionReceipt) => receipt.sender));
   }
 
   forget(sender?: string): void {
