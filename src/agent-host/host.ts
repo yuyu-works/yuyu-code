@@ -13297,7 +13297,8 @@ export class AgentHost {
       'bots.show': ({ botId, chatSessionId, opened }, { portId }) =>
         this.bots.show(botId, portId, chatSessionId ?? null, opened),
       'bots.create': (draft) => this.bots.create(draft),
-      'bots.update': ({ botId, changes }) => this.bots.update(botId, changes),
+      'bots.update': ({ botId, changes, baseGrants }) =>
+        this.bots.update(botId, changes, baseGrants),
       'bots.delete': ({ botId, keepSessions }) => this.bots.delete(botId, keepSessions ?? true),
       // A paired device's answer crosses the encrypted channel, which caps one message.
       'bots.export': async ({ botId }, { device }) => {

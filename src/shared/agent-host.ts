@@ -3324,7 +3324,10 @@ export interface HostContract
     result: void
   }
   'bots.create': { params: BotDraft; result: BotView }
-  'bots.update': { params: { botId: string; changes: BotChanges }; result: BotView }
+  'bots.update': {
+    params: { botId: string; changes: BotChanges; baseGrants?: BotChanges['grants'] }
+    result: BotView
+  }
   /**
    * Deletes a Bot with its chats, memory, space, entries and work record. The work sessions it ran
    * in projects stay as the user's own unless `keepSessions` is false; work in its space goes too.

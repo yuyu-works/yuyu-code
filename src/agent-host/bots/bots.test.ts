@@ -1390,6 +1390,30 @@ describe('BotManager & BotTools', () => {
     await narrowPromise
   })
 
+  it('keeps a concurrent SSH downgrade when another device removes a different grant', async () => {
+    const a = { kind: 'ssh', serverId: 'a', level: 'exec' } as const
+    const b = { ...a, serverId: 'b' }
+    const read = { ...a, level: 'read' } as const
+    const bot = await manager.create({
+      name: 'Worker',
+      handle: 'worker',
+      agentId: 'claude-code',
+      grants: [a, b],
+    })
+    await Promise.all([
+      manager.update(bot.id, { grants: [read, b] }, bot.grants),
+      manager.update(bot.id, { grants: [a] }, bot.grants),
+    ])
+    expect((await manager.get(bot.id)).grants).toEqual([read])
+
+    // Changing the very same grant needs a fresh decision. Never recreate a revoked grant.
+    await manager.update(bot.id, { grants: [] })
+    await expect(manager.update(bot.id, { grants: [a] }, [read])).rejects.toThrow(/refresh/i)
+    expect((await manager.get(bot.id)).grants).toEqual([])
+    await manager.update(bot.id, { grants: [a] })
+    expect((await manager.get(bot.id)).grants).toEqual([a])
+  })
+
   it('excludes unchanged and downgraded existing grants from widerGrantIndices on update_bot', async () => {
     const proposer = await manager.create({
       name: 'Reader',

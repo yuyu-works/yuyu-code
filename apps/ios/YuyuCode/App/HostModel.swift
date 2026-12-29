@@ -2207,8 +2207,8 @@ final class HostModel: Identifiable {
   }
 
   /// 增量更新 Bot 配置、受管项目、权限上限或 ROLE.md，并刷新本地状态。
-  func updateBot(_ botId: String, changes: BotChanges) async throws -> BotView {
-    let updated = try await client.updateBot(botId, changes: changes)
+  func updateBot(_ botId: String, changes: BotChanges, baseGrants: [BotGrant]? = nil) async throws -> BotView {
+    let updated = try await client.updateBot(botId, changes: changes, baseGrants: baseGrants)
     cache.applyBotAnswer(updated)
     saveLists()
     return updated

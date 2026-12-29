@@ -101,7 +101,7 @@ import {
 } from './RoutineProtocol';
 import {
   encodeBotAvatarCrop, encodeBotChanges, encodeBotChannelBindingPatch, encodeBotChannelConfigPatch,
-  encodeBotChatStart, encodeBotDispatchParams, encodeBotDraft, encodeBotReassignParams, encodeBotSetPersonalParams,
+  encodeBotChatStart, encodeBotDispatchParams, encodeBotDraft, encodeBotGrants, encodeBotReassignParams, encodeBotSetPersonalParams,
   encodeBotWebhookInput, parseAgentStartOptions,
   parseBotChangeEntry, parseBotChannelReplyEntry, parseBotChannelTestResult, parseBotChannelView,
   parseBotCheckFolderResult, parseBotDeliveryEntry, parseBotDispatchEntry, parseBotEventEntry, parseBotExportResult,
@@ -2937,7 +2937,9 @@ export class LiveSessions {
   }
   createBot(draft: BotDraft): LiveSessionRequest { return this.request('bots.create', encodeBotDraft(draft)); }
   updateBot(botId: string, changes: BotChanges): LiveSessionRequest {
-    return this.request('bots.update', { botId: identifier(botId), changes: encodeBotChanges(changes) });
+    const params: WireObject = { botId: identifier(botId), changes: encodeBotChanges(changes) };
+    if (changes.baseGrants !== undefined) params.baseGrants = encodeBotGrants(changes.baseGrants);
+    return this.request('bots.update', params);
   }
   deleteBot(botId: string, keepSessions: boolean = true): LiveSessionRequest {
     return this.request('bots.delete', { botId: identifier(botId), keepSessions });

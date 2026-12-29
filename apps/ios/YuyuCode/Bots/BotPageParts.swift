@@ -111,7 +111,13 @@ extension HostModel {
   func editBotInTurn(_ botId: String, _ change: @escaping @MainActor (BotView) -> BotChanges) async throws {
     try await saves.run("bot/\(botId)") { [self] in
       guard !wasRemoved, app?.lock.locked != true, let bot = bot(botId) else { throw CancellationError() }
-      _ = try await updateBot(botId, changes: change(bot))
+      let changes = change(bot)
+      do {
+        _ = try await updateBot(botId, changes: changes, baseGrants: changes.grants == nil ? nil : bot.effectiveGrants)
+      } catch let error as HostRequestError where error.code == "conflict" && changes.grants != nil {
+        await refreshBot(botId)
+        throw error
+      }
     }
   }
 }
