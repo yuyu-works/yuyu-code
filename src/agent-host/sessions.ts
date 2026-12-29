@@ -313,7 +313,7 @@ import { SERVICE_NAME } from './service-name'
 import { sliceTextAsTaskLog } from './acp/agy-task-log'
 import { SSH_APPROVAL_WAIT_MS, type SshLeaseDurationMinutes } from '@shared/ssh-vault'
 import type { GenUiState } from '@shared/genui'
-import type { DecisionAnswer, DecisionAnswerKind } from '@shared/decision'
+import type { DecisionAnswer } from '@shared/decision'
 import type {
   DecisionCreateRequest,
   DecisionCreateResult,
@@ -6271,13 +6271,7 @@ export class SessionManager {
    * the undo grace window (`decisionUndoGraceMs`).
    */
   answerDecision(
-    params: {
-      sessionId: string
-      entryId: string
-      kind: DecisionAnswerKind
-      optionId?: string
-      note?: string
-    },
+    params: HostParams<'decisions.answer'>,
     portId?: string,
     device?: FromDevice,
   ): Promise<{ answeredAt: number; undoUntil: number }> {
@@ -6293,8 +6287,9 @@ export class SessionManager {
     entryId: string,
     portId?: string,
     device?: FromDevice,
+    shown?: Pick<HostParams<'decisions.undo'>, 'version' | 'answeredAt'>,
   ): Promise<{ dispatched: boolean }> {
-    return this.decisions.undoDecision(sessionId, entryId, portId, device)
+    return this.decisions.undoDecision(sessionId, entryId, portId, device, shown)
   }
 
   /** Number of waiting requests on `live` excluding non-blocking decision cards. */

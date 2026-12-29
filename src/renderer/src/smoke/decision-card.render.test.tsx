@@ -1,0 +1,148 @@
+import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { useRef } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { DecisionEntry } from '@shared/thread'
+import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import {
+  DecisionFullCard,
+  DecisionThreadCard,
+} from '@renderer/features/session/decision/decision-card'
+import { useWaitingPause } from '@renderer/features/session/use-waiting-pause'
+import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
+import { applyLanguage } from '@renderer/lib/i18n'
+import { resetDecisionSelection } from '@renderer/stores/decision-selection'
+import { useThreadsStore } from '@renderer/stores/threads'
+import { seedStores } from './fixtures'
+
+const { kettu } = window
+const sessionId = 'waiting'
+const entryId = 'design'
+
+function decision(version: number, answeredAt?: number): DecisionEntry {
+  return {
+    kind: 'decision',
+    id: entryId,
+    format: 1,
+    version,
+    title: 'Choose a layout',
+    context: '',
+    compare: 'side',
+    options: ['A', 'B'].map((id) => ({
+      id,
+      label: id,
+      summary: 'Layout ' + id,
+      then: `Apply layout ${id} to page ${version}`,
+      preview: { kind: 'artifact', artifactId: 'mockup', artifactVersion: version, frame: id },
+      ...(id === 'A' ? { recommended: true as const } : {}),
+    })),
+    blocking: false,
+    status: answeredAt ? 'answered' : 'waiting',
+    answer: answeredAt ? { kind: 'pick', optionId: 'A', answeredAt, pendingDispatch: true } : null,
+    fallbackMarkdown: '',
+    after: null,
+    at: version,
+  }
+}
+
+function show(entry: DecisionEntry) {
+  const state = { order: [entryId], byId: { [entryId]: entry }, session: { id: sessionId } }
+  act(() => {
+    useThreadsStore.setState({ replicas: { [sessionId]: { state, status: 'ready' } } as never })
+  })
+}
+
+function Card({ full }: { full: boolean }) {
+  const root = useRef<HTMLDivElement>(null)
+  const { handlers } = useWaitingPause(sessionId, root)
+  const entry = useThreadsStore((s) => s.replicas[sessionId]?.state?.byId[entryId])
+  if (entry?.kind !== 'decision') return null
+  return (
+    <TooltipProvider>
+      <div ref={root} {...handlers}>
+        {full ? (
+          <DecisionFullCard sessionId={sessionId} entry={entry} agentName="Agent" />
+        ) : (
+          <DecisionThreadCard
+            sessionId={sessionId}
+            entryId={entryId}
+            agentName="Agent"
+            onEnlarge={() => {}}
+          />
+        )}
+      </div>
+    </TooltipProvider>
+  )
+}
+
+function open(full: boolean, respond: () => Promise<unknown> = () => Promise.resolve()) {
+  const request = vi.fn<(method: string, params: unknown) => Promise<unknown>>((method) =>
+    method.startsWith('decisions.') ? respond() : new Promise<never>(() => {}),
+  )
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: new Proxy(kettu, {
+      get: (target, key) => (key === 'agents' ? { request } : Reflect.get(target, key)),
+    }),
+  })
+  show(decision(1))
+  render(<Card full={full} />)
+  return request
+}
+
+function pick() {
+  const button = document.querySelector<HTMLButtonElement>('[data-answer-enter]')!
+  fireEvent.pointerDown(button)
+  fireEvent.click(button, { detail: 1 })
+}
+
+function undo() {
+  const selector = '.ks-dec-settled__row .ks-dec__btn, .ks-dec__result button'
+  fireEvent.click(document.querySelector(selector)!)
+}
+
+beforeEach(async () => {
+  await applyLanguage('en')
+  seedStores()
+})
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  resetDecisionSelection(sessionId, entryId)
+  useThreadsStore.setState({ replicas: {} })
+  Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
+})
+
+describe('Decision revisions', () => {
+  it.each([false, true])('pauses before answering the new version (full=%s)', async (full) => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    const request = open(full)
+    fireEvent.click(document.querySelector('[data-answer-option="1"]')!)
+    show(decision(2))
+    clock.mockReturnValue(100 + ANSWER_PAUSE_MS - 1)
+    pick()
+    expect(request).not.toHaveBeenCalled()
+
+    clock.mockReturnValue(100 + ANSWER_PAUSE_MS)
+    await act(async () => pick())
+    expect(request).toHaveBeenCalledExactlyOnceWith('decisions.answer', {
+      sessionId,
+      entryId,
+      version: 2,
+      kind: 'pick',
+      optionId: 'A',
+    })
+  })
+
+  it.each([false, true])('undoes just the displayed answer (full=%s)', async (full) => {
+    const request = open(full)
+    show(decision(2, 1234))
+    await act(async () => undo())
+    expect(request).toHaveBeenCalledExactlyOnceWith('decisions.undo', {
+      sessionId,
+      entryId,
+      version: 2,
+      answeredAt: 1234,
+    })
+  })
+})

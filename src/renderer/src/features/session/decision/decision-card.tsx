@@ -1,5 +1,5 @@
 import { Badge } from '@renderer/components/ui/badge'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown01Icon,
   ArrowLeft01Icon,
@@ -24,6 +24,7 @@ import {
 } from '@shared/decision'
 import { markHidden } from '@shared/hidden-text'
 import type { DecisionEntry } from '@shared/thread'
+import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { host } from '@renderer/lib/host'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
@@ -114,6 +115,14 @@ export function DecisionFullCard({
   const kept = useKeptPage(sessionId)
   const { answering, error, away, send } = useAnswering(sessionId)
 
+  // Enlarged cards also accept global shortcuts outside the thread's capture handlers.
+  const revision = useRef({ version: entry.version, until: 0 })
+  useLayoutEffect(() => {
+    if (revision.current.version !== entry.version) {
+      revision.current = { version: entry.version, until: performance.now() + ANSWER_PAUSE_MS }
+    }
+  }, [entry.version])
+
   const versions = useMemo<DecisionSnapshot[]>(() => {
     const current: DecisionSnapshot = {
       version: entry.version,
@@ -196,6 +205,7 @@ export function DecisionFullCard({
   const submitAnswer = useCallback(
     async (kind: 'pick' | 'revise' | 'none') => {
       if (pageIsKept(sessionId) || !interactive || away || answering !== null) return
+      if (performance.now() < revision.current.until) return
       const trimmed = note.trim()
       if (kind === 'pick' && !selectedOption) return
       if (kind === 'revise' && trimmed === '') {
@@ -208,6 +218,7 @@ export function DecisionFullCard({
         await host('decisions.answer', {
           sessionId,
           entryId: entry.id,
+          version: entry.version,
           kind,
           ...(kind === 'pick' && selectedOption ? { optionId: selectedOption.id } : {}),
           ...(trimmed ? { note: trimmed } : {}),
@@ -218,15 +229,20 @@ export function DecisionFullCard({
         setNoteState({ key: noteDraftKey, text: '' })
       }
     },
-    [answering, away, entry.id, interactive, note, noteDraftKey, selectedOption, send, sessionId],
+    [answering, away, entry, interactive, note, noteDraftKey, selectedOption, send, sessionId],
   )
 
   const handleUndo = useCallback(async () => {
     if (pageIsKept(sessionId) || away || answering !== null || entry.status !== 'answered') return
     await send('undo', async () => {
-      await host('decisions.undo', { sessionId, entryId: entry.id })
+      await host('decisions.undo', {
+        sessionId,
+        entryId: entry.id,
+        version: entry.version,
+        answeredAt: entry.answer?.answeredAt,
+      })
     })
-  }, [answering, away, entry.id, entry.status, send, sessionId])
+  }, [answering, away, entry, send, sessionId])
 
   // Card-scoped keyboard shortcuts: 1-4 select option, Cmd/Ctrl+Enter confirms, Cmd/Ctrl+Z undoes.
   useEffect(() => {
@@ -646,6 +662,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
       await host('decisions.answer', {
         sessionId,
         entryId: entry.id,
+        version: entry.version,
         kind: 'pick',
         optionId: selectedOption.id,
       })
@@ -655,7 +672,12 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
   const undoNow = async () => {
     if (pageIsKept(sessionId) || away || answering !== null || entry.status !== 'answered') return
     await send('undo', async () => {
-      await host('decisions.undo', { sessionId, entryId: entry.id })
+      await host('decisions.undo', {
+        sessionId,
+        entryId: entry.id,
+        version: entry.version,
+        answeredAt: entry.answer?.answeredAt,
+      })
     })
   }
 

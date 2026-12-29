@@ -218,6 +218,7 @@
         "answered": "这个方案已经回答过了",
         "invalidOption": "所选方案不存在",
         "noteRequired": "请先写下修改意见，再让它改一版",
+        "changed": "决策卡已更新，请看过新版再选择。",
         "cannotUndo": "这个选择当前无法撤回"
       },
       "routine": {

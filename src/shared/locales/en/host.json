@@ -218,6 +218,7 @@
         "answered": "This decision was already answered",
         "invalidOption": "Selected option does not exist on this decision card",
         "noteRequired": "Add a note saying what to change before asking for another version",
+        "changed": "This decision changed. Review the new version before answering.",
         "cannotUndo": "This decision cannot be undone"
       },
       "routine": {

@@ -34,9 +34,10 @@ export function answerKeyOf(sessionId: string, entry: ThreadEntry): string {
 
 /**
  * Content fingerprint for waiting cards that can mutate in place under the same entry id when
- * folder configuration changes (`project_mcp` / `project_hooks`).
+ * folder configuration changes or a decision is revised.
  */
 export function waitingEntryRevision(entry: ThreadEntry): string | null {
+  if (entry.kind === 'decision') return String(entry.version)
   if (entry.kind === 'project_mcp') {
     return JSON.stringify({
       servers: entry.servers,
