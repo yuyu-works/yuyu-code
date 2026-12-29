@@ -1255,6 +1255,7 @@
       "suspend": "停用",
       "restore": "恢复",
       "restoreTitle": "恢复{{name}}的成员身份？",
+      "restorePending": "已恢复成员身份，成员列表尚未刷新。",
       "restoreNote": "恢复后是普通成员。原来的管理员身份、项目权限和项目负责人身份不会自动恢复。设备需要重新核准。",
       "remove": "移出",
       "removeTitle": "移出{{name}}？",

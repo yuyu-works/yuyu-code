@@ -938,12 +938,16 @@ export default function TeamMembersPage({ teamId }: TeamMembersPageProps) {
                 key={member.accountId}
                 mark={<TeamFace name={labelName} />}
                 name={labelName}
-                lines={canRestore && t('teamWorkspace.members.restoreNote')}
+                lines={
+                  member.restorePending
+                    ? t('teamWorkspace.members.restorePending')
+                    : canRestore && t('teamWorkspace.members.restoreNote')
+                }
                 badge={
                   <span className="inline-flex items-center gap-1.5">
                     {isSelf && <Pill>{t('teamWorkspace.common.you')}</Pill>}
                     <Pill tone="neutral">{roleLabel(member.role)}</Pill>
-                    {memberStatusPill(member.status)}
+                    {!member.restorePending && memberStatusPill(member.status)}
                   </span>
                 }
               >

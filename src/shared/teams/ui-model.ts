@@ -49,6 +49,7 @@ export function needsTeamDevice({ myDeviceStatus }: Pick<TeamSummary, 'myDeviceS
 export function canRestoreMember(team: TeamSummary, member: TeamMemberRecord): boolean {
   return (
     member.status === 'suspended' &&
+    !member.restorePending &&
     member.accountId !== team.myAccountId &&
     member.role !== 'owner' &&
     team.myDeviceStatus === 'approved' &&

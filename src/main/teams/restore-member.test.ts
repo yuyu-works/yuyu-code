@@ -3,6 +3,7 @@ import type { TeamDetailSnapshot } from '@shared/teams'
 import type { InstanceFetch, InstanceManager } from '../instances'
 import type { TeamAccount, TeamManager, TeamTransportContext } from './manager'
 import { restoreMember } from './restore-member'
+import { TeamSyncs } from './sync-scope'
 
 const teamId = '11111111-1111-4111-8111-111111111111'
 const myAccountId = '22222222-2222-4222-8222-222222222222'
@@ -35,8 +36,13 @@ function setup() {
       teams: [detail.summary],
       byTeamId: { [teamId]: detail },
     }),
-    syncTeam: vi.fn<TeamManager['syncTeam']>().mockResolvedValue({ ok: true, data: detail }),
-  } satisfies Pick<TeamManager, 'snapshot' | 'syncTeam'>
+    captureSync: (owner: TeamAccount) => new TeamSyncs(() => [account]).capture(owner),
+    noteRestorePending: vi.fn(),
+    syncTeam: vi.fn<TeamManager['syncTeam']>().mockResolvedValue({
+      ok: true,
+      data: { ...detail, members: [{ ...detail.members[0]!, status: 'waiting-key' }] },
+    }),
+  } satisfies Pick<TeamManager, 'snapshot' | 'syncTeam' | 'captureSync' | 'noteRestorePending'>
   const account: TeamAccount = {
     instanceId,
     origin,
@@ -73,7 +79,15 @@ describe('restoring a suspended team member', () => {
     expect(url).toBe(`${origin}/api/v1/teams/${teamId}/members/${accountId}`)
     expect(init?.method).toBe('PATCH')
     expect(JSON.parse(String(init?.body))).toEqual({ status: 'active' })
-    expect(teams.syncTeam).toHaveBeenCalledExactlyOnceWith(instanceId, teamId)
+    expect(teams.syncTeam).toHaveBeenCalledExactlyOnceWith(
+      instanceId,
+      teamId,
+      undefined,
+      undefined,
+      expect.objectContaining({
+        account: expect.objectContaining({ instanceId, accountId: myAccountId }),
+      }),
+    )
   })
 
   it('reports a pending key rotation without retrying the request', async () => {

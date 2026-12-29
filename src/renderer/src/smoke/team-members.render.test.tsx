@@ -23,7 +23,7 @@ afterEach(() => {
   Object.defineProperty(window, 'kettu', { configurable: true, value: kettu })
 })
 
-async function show(supported: boolean) {
+async function show(supported: boolean, member: { restorePending?: true } = {}) {
   await applyLanguage('en')
   seedStores()
   const restoreMember = vi.fn(async () => ({ ok: true, data: null }))
@@ -42,7 +42,13 @@ async function show(supported: boolean) {
       deviceResetNotices: [],
     },
     members: [
-      { accountId: 'member', displayName: 'Alex', role: 'member', status: 'suspended' },
+      {
+        accountId: 'member',
+        displayName: 'Alex',
+        role: 'member',
+        status: 'suspended',
+        ...member,
+      },
       { accountId: 'active', displayName: 'Robin', role: 'member', status: 'active' },
     ],
     enrollmentRequests: [],
@@ -75,5 +81,12 @@ it('restores only the confirmed suspended member without changing roles', async 
 it('omits Restore when the host lacks the API', async () => {
   const { view } = await show(false)
   expect(view.getByText('Alex')).toBeTruthy()
+  expect(view.queryByRole('button', { name: 'Restore' })).toBeNull()
+})
+
+it('shows a confirmed restoration while the list catches up', async () => {
+  const { view } = await show(true, { restorePending: true })
+  expect(view.getByText('Membership restored. The member list hasn’t refreshed yet.')).toBeTruthy()
+  expect(view.queryByText('Suspended')).toBeNull()
   expect(view.queryByRole('button', { name: 'Restore' })).toBeNull()
 })

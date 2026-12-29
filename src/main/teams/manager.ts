@@ -207,7 +207,7 @@ import {
   type StoredWithdrawal,
 } from './storage'
 import { PublishedWraps, resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
-import { unreadProject, withoutCodes } from './sync-detail'
+import { pendingRestoration, sameMembership, unreadProject, withoutCodes } from './sync-detail'
 import {
   activeScope,
   currentSync,
@@ -1954,6 +1954,17 @@ export class TeamManager {
     }
   }
 
+  captureSync(account: TeamAccount): SyncScope {
+    return this.syncs.capture(account)
+  }
+
+  noteRestorePending(scope: SyncScope, teamId: string, accountId: string): void {
+    const detail = this.details.get(teamId)
+    if (scope.current() && detail && sameMembership(detail.summary, scope.account)) {
+      this.show(pendingRestoration(detail, accountId))
+    }
+  }
+
   /** A new sign-in may reuse the exact same directory. Never let an earlier sync write to it. */
   async invalidateInstance(storageKey: string): Promise<void> {
     await this.syncs.invalidate(storageKey)
@@ -2007,13 +2018,7 @@ export class TeamManager {
 
   private dropMissingTeams(accounts: TeamAccount[]): void {
     for (const [teamId, { summary }] of this.details) {
-      const known = accounts.some(
-        (a) =>
-          a.instanceId === summary.instanceId &&
-          a.origin === summary.instanceOrigin &&
-          a.accountId === summary.myAccountId,
-      )
-      if (!known) this.forgetTeam(teamId)
+      if (!accounts.some((a) => sameMembership(summary, a))) this.forgetTeam(teamId)
     }
   }
 
@@ -3024,7 +3029,7 @@ export class TeamManager {
     const saved = secrets?.offlineCache?.detail ?? null
     const shown = this.details.get(teamId)
     if (!shown || shown.summary.syncedAt === null) return saved
-    if (shown.summary.myAccountId !== account.accountId) return saved
+    if (!sameMembership(shown.summary, account)) return saved
     // What was read while the keyring was locked lacks all that the keys open.
     return saved && shown.summary.myDeviceStatus === 'keyring-unavailable' ? saved : shown
   }
@@ -3530,6 +3535,7 @@ export class TeamManager {
       return {
         accountId,
         displayName: nameOf(accountId),
+        ...(before?.restorePending && { restorePending: true as const }),
         role:
           state.owner === hex
             ? 'owner'
