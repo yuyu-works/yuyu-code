@@ -50,6 +50,7 @@ export struct UsageTabView {
   @Prop strings: YuyuStrings;
   @Prop originHost: string = '';
   @Prop originAgent: string = '';
+  @Prop openedFromUsage: boolean = false;
   @Prop originProviderCardId: string = '';
   onBack: () => void = () => {};
   onShowUsage: (hostId: string) => void = () => {};
@@ -456,7 +457,7 @@ export struct UsageTabView {
         if (this.fromAgent()) this.onShowUsage(this.originHost);
       },
       onOpenAgent: (host: string, agent: string) => {
-        if (this.fromAgent() && host === this.originHost && agent === this.originAgent) {
+        if (!this.openedFromUsage && this.fromAgent() && host === this.originHost && agent === this.originAgent) {
           this.closeAccount();
           return;
         }

@@ -183,7 +183,7 @@ test('stopped usage is identified as the last reading, and a balance is not an u
   assert.doesNotMatch(textOn(detail), /尚未读取|会自动续费/);
 });
 
-function usageCardRoute() {
+function usageCardRoute(visits) {
   const { UsageTabView } = load('pages/UsageTabView.ets', { ...pages(),
     usageText: format.usageLimitsText, loadUsageFilterSelection: () => ({}) });
   const { YuyuShellPage } = load('yuyu/parity/YuyuShellPage.ets', { UsageTabView, ShellNav, shellRouteFor });
@@ -191,6 +191,10 @@ function usageCardRoute() {
     securityLock: { isLocked: false }, accountScopeKey: () => 'official', emptyInstanceSnapshot: () => ({ gate: '' }) });
   page.syncShellOwner();
   const nav = page.shellNav();
+  if (visits) {
+    nav.back = () => visits.push('back');
+    nav.openComputer = (...args) => visits.push(args);
+  }
   return async (selected, fresh) => {
     const listed = Promise.withResolvers();
     const store = { hosts: [host], planLimitDisplayMode: 'used', usageLimits: { cards: [selected] },
@@ -201,6 +205,7 @@ function usageCardRoute() {
     store.usageLimits = { cards: fresh };
     listed.resolve();
     await new Promise(setImmediate);
+    if (visits) return view;
     return textOn(view);
   };
 }
@@ -247,6 +252,14 @@ test('an ordinary account card still opens its own limits through the shell', as
   const detail = await usageCardRoute()(account, [...providerCards('one'), account]);
   assert.match(detail, /example@example.invalid.*47%/);
   assert.doesNotMatch(detail, /23%|315 credits|No plan limits/);
+});
+
+test('choosing another account from a usage card opens the original agent instead of backing out to usage', async () => {
+  const visits = [];
+  const stopped = card({ subscription: { renews: false, stoppedAt: now, routines: 1 }, stoppedPlaces: [host] });
+  const view = await usageCardRoute(visits)(stopped, [stopped]);
+  controls(view).find(c => c.label.includes('Choose another account')).press();
+  assert.deepEqual(visits, [[host.hostId, 'agents', host.agentId]]);
 });
 
 test('an agent link waits for its own place, stays on the same account, then returns to its agent', async () => {
