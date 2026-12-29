@@ -2074,13 +2074,10 @@ function botScopeLevelOfGrant(level: BotGrantLevel): PermissionScope['level'] {
 }
 
 /**
- * 解析未启动 Bot 对话输入框中应展示的原生权限模式值，使其与后端 `createBotMainSession` 的实际启动模式完全一致，
- * 避免首条消息发出后权限胶囊发生跳变：
- * 1. 用户在空输入框手动选择的 `explicitMode`（受外部群聊上限约束）优先级最高；
- * 2. 个人对话且未显式固定 `chat.level` / `bot.chatLevel` 时，继承「设置 › 智能体」中的 `agentStartMode`
- *    （若为分级 Harness 的满权限模式但当前宿主禁用了完全访问选项，则与后端一致安全收口为最高非满权限模式）；
- * 3. 其余场景按 `botChatLevel(bot, chat)` 与后端 `configureBotLevel` / `botChatLevelPlan` 对齐映射；
- * 4. 均未命中时回退至 `fallbackValue`。
+ * Match createBotMainSession before the first message. Prefer the user's choice within the
+ * channel ceiling, then the agent's start mode for personal chats with no fixed level.
+ * Respect the host's full access setting. Use the chat level or the agent's reported fallback
+ * when no explicit or inherited mode applies.
  */
 export function resolveBotEmptyPermissionMode(params: {
   agentId: AgentId
