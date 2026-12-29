@@ -22,18 +22,15 @@ import {
   writeDraft,
 } from '@renderer/features/session/composer/drafts'
 import LegacySideChat from '@renderer/features/side-window/legacy-side'
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
 import {
   hideSide,
   keepSide,
   loadSides,
   openSide,
+  pickEarlier,
   pickNoticeSide,
 } from '@renderer/features/side-window/side-actions'
-=======
-import { hideSide, loadSides, openSide } from '@renderer/features/side-window/side-actions'
 import { SideChatContext } from '@renderer/features/side-window/side-context'
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 import SideWindow from '@renderer/features/side-window/side-window'
 import { useSideComposer } from '@renderer/features/side-window/use-side-composer'
 import { useLoadedSides } from '@renderer/features/side-window/use-sides'
@@ -353,7 +350,6 @@ function exchange(question: string, answer: string): ThreadEntry[] {
   ]
 }
 
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
 it('selects a notified side chat only under its own host and parent', () => {
   const base = useSessionsStore.getState().byId.pinned!
   const parent = 'kettu-host:studio:pinned'
@@ -367,7 +363,8 @@ it('selects a notified side chat only under its own host and parent', () => {
   sessions.upsert({ ...base, id: side, side: { of: parent, access: 'read', readAt: 1 } })
   pickNoticeSide(parent, 'review')
   expect(sideWindowOf(parent)).toMatchObject({ open: true, shown: side })
-=======
+})
+
 it.each([
   { agentId: 'opencode', mainAgent: 'codex', readOnly: true },
   { agentId: 'codex', mainAgent: 'opencode', readOnly: false },
@@ -398,7 +395,6 @@ it.each([
   })
   const read = result.current?.mode.approvalModes?.find((mode) => mode.id === 'read')
   expect(read?.disabled).toBe(agentId === 'opencode')
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 })
 
 it('asks OpenCode in a side chat that follows the main chat permissions', async () => {
@@ -750,6 +746,43 @@ it('reconnects an open legacy draft to one blank side chat without sending', asy
   expect(sideDraft(main).text).toBe('Continue editing')
   expect(readDraft(id)).toBe('')
   expect(methods).not.toContain('sessions.sideAsk')
+})
+
+it('keeps an earlier chat selected when a fresh side chat finishes opening late', async () => {
+  const main = 'pinned'
+  const id = 'side-draft'
+  markSessionLocal(id)
+  const opening = Promise.withResolvers<void>()
+  const request = vi.fn(async (method: string) => {
+    if (method !== 'sessions.sideOpen') throw new Error(method)
+    await opening.promise
+    return {
+      ...useSessionsStore.getState().byId[main],
+      id,
+      parentId: main,
+      side: { of: main, access: 'read', readAt: null },
+    }
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  setSideWindow(main, { open: true, setup: { way: 'cached', readOnly: true, rereads: null } })
+  openSideChat(main, 'Earlier passage')
+  pickEarlier(main)
+  openSide(main, {
+    fresh: true,
+    passage: { text: 'New passage', entryId: 'a', start: 0, end: 11 },
+  })
+  const view = renderSideWindow()
+  await settle()
+  expect(view.container.querySelector('.ks-side__note')).not.toBeNull()
+  expect(sideInput()).toBeNull()
+  act(() => pickEarlier(main))
+  expect(sideWindowOf(main).openingFresh).toBe(false)
+  await act(async () => opening.resolve())
+  await settle()
+  expect(sideWindowOf(main).shown).toBe(main)
+  expect(sideDraft(main).quote).toBe('Earlier passage')
+  expect(readDraft(id)).toBe('')
+  expect(request).toHaveBeenCalledTimes(1)
 })
 
 it('does not silently switch read-only access when keeping a side chat on an older host', async () => {

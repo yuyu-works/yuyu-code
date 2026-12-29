@@ -328,18 +328,13 @@ async function show(
     return
   }
   if (!asksHere(setup)) {
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-    // One asked before its session was given to this agent stays readable.
-    setSideWindow(sessionId, { shown: lastShown(sessionId), openingFresh: false })
-=======
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
     if (passage) heldPassages.set(sessionId, passage)
     const shown = setup?.way === 'separate' ? null : lastShown(sessionId)
     if (setup?.way === 'separate') {
       const quote = passage && joinSideQuotes(sideDraft(sessionId).quote, passage.text)
       openSideChat(sessionId, quote ?? undefined)
     }
-    setSideWindow(sessionId, { shown })
+    setSideWindow(sessionId, { shown, openingFresh: false })
     return
   }
   const side = (options.fresh ? null : lastShown(sessionId)) ?? (await openBlank(sessionId))
@@ -398,7 +393,6 @@ export function newSide(sessionId: string): void {
   openSide(sessionId, { fresh: true })
 }
 
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
 /** A notification may arrive before the parent's list, or after a side chat moved out. */
 export function pickNoticeSide(main: string, rawId: string): void {
   const id = sessionKey(hostOfSessionKey(main), rawId)
@@ -412,14 +406,15 @@ export function pickNoticeSide(main: string, rawId: string): void {
       if (openSeq.get(main) === seq && validSide(main, id)) pickSide(main, id)
     })
     .catch(tellSideError)
-=======
+}
+
 /** Keep the parent draft, queue and answers together, separate from a fork's composer. */
 export function pickEarlier(sessionId: string): void {
   if (!asksHere(sideWindowOf(sessionId).setup)) return
   cancelSideQuestion(sessionId)
-  setSideWindow(sessionId, { shown: sessionId, error: null })
+  nextOpenSeq(sessionId)
+  setSideWindow(sessionId, { shown: sessionId, openingFresh: false, error: null })
   openSideChat(sessionId)
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
 }
 
 export function pickSide(sessionId: string, sideId: string): void {
