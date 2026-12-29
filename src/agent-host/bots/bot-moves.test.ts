@@ -709,6 +709,42 @@ describe('moving a Bot to another computer', () => {
     expect(send.mock.calls.map(([id]) => id)).toEqual(['chat-main'])
   })
 
+  it('stops a remote retry when relocation sync arrives during target discovery', async () => {
+    const remote = vi.fn(studio.bots['deps'].remote!)
+    studio.bots['deps'].remote = remote
+    const targets = studio.bots['targets']
+    const discover = targets.discoverAllTargetsWithStatus.bind(targets)
+    let online = false
+    vi.spyOn(targets, 'discoverAllTargetsWithStatus').mockImplementation(async (options) => {
+      const result = await discover(options)
+      const target = result.targets.find((host) => host.hostId === 'laptop')!
+      target.projects = [{ path: '/repo', name: 'repo' }]
+      target.agents = [{ id: 'claude-code', name: 'Claude Code', ready: true, mcp: true }]
+      target.online = online
+      if (online) {
+        await studio.bots.syncUpsertPersona({
+          ...persona,
+          relocatedTo: { hostId: 'laptop', hostName: 'Laptop', at: Date.now() },
+        })
+      }
+      return result
+    })
+    const request = await studio.bots.dispatch({
+      botId: BOT,
+      targetHostId: 'laptop',
+      projectPath: '/repo',
+      title: 'Review',
+      prompt: 'Review the change',
+      once: 'commands',
+    })
+    expect(request.status).toBe('waiting_host')
+
+    online = true
+    await expect(studio.bots.retryPending(request.id)).rejects.toThrow(/is paused/)
+    expect((await studio.bots.get(BOT)).relocatedTo?.hostId).toBe('laptop')
+    expect(remote.mock.calls.map(([call]) => call.kind)).not.toContain('dispatch_session')
+  })
+
   it('allows takeover when relocation sync beats the lost reply', async () => {
     deliver = async (bundle) => {
       const { homeClaimedAt } = await laptop.bots.moveIn(bundle, 'studio')

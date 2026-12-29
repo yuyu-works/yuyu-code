@@ -14387,6 +14387,7 @@ export class BotManager {
     if (request.supersededBy) return request
     const previousSession = request.sessionId
     if (!options?.fromDispatch) {
+      this.moves.dispatchBot(bot.id, request.source)
       this.resetRequestForRestart(request)
     }
     const fromOutside = this.isRequestFromOutside(request)
@@ -14478,7 +14479,7 @@ export class BotManager {
             : (workRulesContext({ botName: bot.name, botHandle: bot.handle, role }) ?? undefined)
         const cancelled = () => request.status === 'cancelled' && request.endedAt !== null
         if (cancelled() || request.supersededBy || this.disposed) return request
-        if (options?.fromDispatch) this.moves.dispatchBot(bot.id, request.source)
+        this.moves.dispatchBot(bot.id, request.source)
         // Keep the final permission check and the send in the same turn.
         if (
           level === 'full' &&
@@ -14925,9 +14926,7 @@ export class BotManager {
     request: BotRequest,
     options: { keepWaiting: boolean },
   ): Promise<BotRequest> {
-    if (bot.paused) {
-      throw new HostError('conflict', `Bot "${bot.name}" is paused.`)
-    }
+    this.moves.dispatchBot(bot.id, request.source)
     // 用户手动重启终态任务时，若此前绑定的前置依赖已结束，先清掉过期依赖再重新排队或执行。
     if (request.waitsFor && BOT_TERMINAL_STATUSES.has(request.status)) {
       const wait = this.awaitedState(request)
@@ -14976,10 +14975,8 @@ export class BotManager {
       temporary,
     )
     if (request.status === 'cancelled' && request.endedAt !== endedAt) return request
-    if (options.keepWaiting) {
-      this.moves.assertCanStart(bot.id)
-      if (this.requests.get(request.id) !== request) return request
-    }
+    this.moves.dispatchBot(bot.id, request.source)
+    if (options.keepWaiting && this.requests.get(request.id) !== request) return request
     if (!verdict.ok) {
       const transientRemoteUnavailable =
         options.keepWaiting &&
