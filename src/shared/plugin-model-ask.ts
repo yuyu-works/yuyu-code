@@ -14,7 +14,7 @@ export const NON_CHAT_MODEL_RE =
 export function isModelAskReadyProvider(
   provider: Pick<ModelProvider, 'disabled' | 'key' | 'authKind' | 'isLocal'>,
 ): boolean {
-  if (provider.disabled || provider.key.unconfirmed) return false
+  if (provider.disabled || provider.key.unconfirmed || provider.key.headersHeld) return false
   return provider.key.set || provider.authKind === 'none' || provider.isLocal
 }
 

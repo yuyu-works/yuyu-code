@@ -8,7 +8,7 @@ import { harnessOf } from '@shared/agents'
 import { pluginProvider } from '@shared/plugin-additions'
 import { PLUGIN_MODEL_DELTA_EVENT } from '@shared/plugin-events'
 import { PLUGIN_MODEL_WAIT_MS } from '@shared/plugin-host'
-import { isModelAskReadyProvider, NON_CHAT_MODEL_RE } from '@shared/plugin-model-ask'
+import { isModelAskReadyProvider as ready, NON_CHAT_MODEL_RE } from '@shared/plugin-model-ask'
 import {
   defaultProviderModelId,
   offeredProviderModels,
@@ -247,11 +247,6 @@ function lightModels(provider: ModelProvider, refused: ReadonlySet<string>): Pro
     (m) => (SMALL_MODEL.test(m.name ?? '') || SMALL_MODEL.test(m.id)) && !refused.has(m.id),
   )
   return [...new Set([...small.slice(0, SMALL_MODELS_ASKED), ...models.slice(0, 1)])]
-}
-
-/** Whether it can be asked now: neither its key nor its headers wait for the user to confirm them. */
-function ready(provider: ModelProvider): boolean {
-  return isModelAskReadyProvider(provider) && !provider.key.headersHeld
 }
 
 export interface ModelAskParts {

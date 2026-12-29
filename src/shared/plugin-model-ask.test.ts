@@ -90,6 +90,10 @@ describe('plugin model setting models.ask capability filtering (#13487)', () => 
       id: 'unconfirmed',
       key: { set: true, last4: '1234', unconfirmed: true },
     })
+    const heldHeaders = provider({
+      id: 'held-headers',
+      key: { set: true, last4: '1234', headersHeld: true },
+    })
     const missingKey = provider({ id: 'no-key', key: { set: false, last4: null } })
 
     expect(isModelAskReadyProvider(readyKeyed)).toBe(true)
@@ -97,6 +101,13 @@ describe('plugin model setting models.ask capability filtering (#13487)', () => 
     expect(isModelAskReadyProvider(keylessNone)).toBe(true)
     expect(isModelAskReadyProvider(disabled)).toBe(false)
     expect(isModelAskReadyProvider(unconfirmed)).toBe(false)
+    expect(isModelAskReadyProvider(heldHeaders)).toBe(false)
+    expect(
+      isPluginModelChoiceSupported(
+        { provider: heldHeaders.id, model: 'gpt-5-mini' },
+        { providers: [heldHeaders], allowAgents: false },
+      ),
+    ).toBe(false)
     expect(isModelAskReadyProvider(missingKey)).toBe(false)
 
     const offered = modelAskOfferedProviders([
@@ -105,6 +116,7 @@ describe('plugin model setting models.ask capability filtering (#13487)', () => 
       keylessNone,
       disabled,
       unconfirmed,
+      heldHeaders,
       missingKey,
     ])
     expect(offered.map((entry) => entry.provider.id)).toEqual(['ready', 'local', 'auth-none'])
