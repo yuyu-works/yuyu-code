@@ -1976,7 +1976,8 @@ private fun NewSessionComposerBar(
                         model = { compact ->
                             when {
                                 (form.composeKind == ComposeKind.Session && form.agentNeedsChoice) ||
-                                    (selectedHostState?.settingsReadFailed == true && !form.agentUserSelected) -> {
+                                    (selectedHostState?.settingsReadFailed == true && !form.agentUserSelected &&
+                                        form.startAgent(selectedHostState) == null) -> {
                                     Text(
                                         text = YuyuStrings.t("Choose agent"),
                                         style = YuyuType.buttonSmall.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),

@@ -2,8 +2,10 @@ package com.anzhiyu.yuyucode.android.system
 
 import android.Manifest
 import android.app.Application
+import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.app.PendingIntent
+import com.anzhiyu.yuyucode.kit.model.YuyuNotificationSoundScenario
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -72,6 +74,55 @@ class NotificationActionIdentityTest {
         assertNotEquals(reply, nextReply)
         assertEquals(0, shadowOf(choice).savedIntent.getIntExtra(YuyuNotificationManager.EXTRA_CHOICE_INDEX, -1))
         assertEquals("first", shadowOf(reply).savedIntent.getStringExtra(YuyuNotificationManager.EXTRA_REQUEST_ID))
+    }
+
+    @Test
+    fun unresolvedQuestionsStayInTheirOwnSessionUntilTheRequestArrives() {
+        val attention = HostAttention(HostAttention.Kind.PERMISSION, "chat", "Chat", "Asks: Which color?", denyRequestId = "q")
+        val pending = YuyuNotificationManager.PendingQuestionNotice(
+            attention, "Studio", "Chat", attention.body, true, null, YuyuNotificationSoundScenario.APPROVAL,
+        )
+        notices.showApprovalNotification(
+            "host", "Studio", "chat", "Chat", attention.body, null,
+            denyRequestId = "q", pendingQuestion = pending,
+        )
+        assertEquals(pending, notices.pendingQuestionNotice("host", "chat"))
+        assertEquals(null, notices.pendingQuestionNotice("host", "other"))
+        assertEquals(null, notices.pendingQuestionNotice("other", "chat"))
+        assertEquals(YuyuNotificationManager.sessionIntent(app, "host", "chat").component, shadowOf(actions().single()).savedIntent.component)
+        val spec = QuestionNotificationSpec("q", listOf(QuestionNotificationOption(0, "Red")))
+        notices.showApprovalNotification(
+            "host", "Studio", "chat", "Chat", attention.body, null,
+            denyRequestId = "q", questionSpec = spec, silent = true,
+        )
+        assertEquals(null, notices.pendingQuestionNotice("host", "chat"))
+        assertEquals(2, actions().size)
+    }
+
+    @Test
+    fun lockingThePhoneWithholdsQuestionActionsAndStopsAnEarlierTap() {
+        val spec = QuestionNotificationSpec("q", listOf(QuestionNotificationOption(0, "Red")))
+        fun post() = notices.showQuestionNotification("host", "Studio", "chat", "Chat", "Which color?", spec)
+        post()
+        val tap = shadowOf(actions().first()).savedIntent
+        val lock = shadowOf(app.getSystemService(KeyguardManager::class.java))
+        val saved = NotificationActionReceiver.onQuestionAnswer
+        var sent = 0
+        try {
+            NotificationActionReceiver.onQuestionAnswer = { _, _, _, _, _ -> sent++ }
+            lock.setIsDeviceLocked(true)
+            NotificationActionReceiver().onReceive(app, tap)
+            assertEquals(0, sent)
+            post()
+            val target = shadowOf(actions().single()).savedIntent
+            assertEquals(YuyuNotificationManager.sessionIntent(app, "host", "chat").component, target.component)
+            lock.setIsDeviceLocked(false)
+            NotificationActionReceiver().onReceive(app, tap)
+            assertEquals(1, sent)
+        } finally {
+            lock.setIsDeviceLocked(false)
+            NotificationActionReceiver.onQuestionAnswer = saved
+        }
     }
 
     @Test
