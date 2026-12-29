@@ -477,7 +477,7 @@ class RelayRegionService(
     private var nodeTokensAskedAtMs: Long? = null
     private var renewAfterMs = 0L
     private var renewalBackoffMs = 0L
-    private var rateLimited = false
+    private var serverRenewAfterMs = 0L
     private var features: Set<String>? = null
     private var featuresAtMs: Long? = null
     private var grant: RelayGrant? = null
@@ -581,6 +581,8 @@ class RelayRegionService(
     private var featuresJob: Job? = null
     // A validated restore can release dials. Other callers still need the exchange itself.
     private class RelayExchange(val generation: Long) {
+        // A refusal can retire the credentials while the request still owes us a Retry-After.
+        var discardCredentials = false
         // Dials recheck the live grant under the lock. Only a one-shot legacy reply travels here.
         val dialReady = CompletableDeferred<RelayToken?>()
         val result = CompletableDeferred<RelayToken?>()
@@ -746,7 +748,7 @@ class RelayRegionService(
                 nodeTokensAskedAtMs = null
                 renewAfterMs = 0L
                 renewalBackoffMs = 0L
-                rateLimited = false
+                if (switched) serverRenewAfterMs = 0L
                 val previous = sponsorList
                 sponsorList = previous?.withoutProRouting()
                 if (switched || previous !== sponsorList) saved.etag = null
@@ -2858,8 +2860,8 @@ class RelayRegionService(
                 saveGrantLocked()
                 return
             }
-            relayTokenJob = null
             grant = grant?.withTokens(held.copy(nodeTokens = held.nodeTokens - id))
+            retireExchangeLocked()
             saveGrantLocked()
         }
         askNodeTokens()
@@ -3008,6 +3010,12 @@ class RelayRegionService(
         saveGrantLocked(discard = true)
     }
 
+    private fun retireExchangeLocked() {
+        // Do not start a second background exchange before the first response arrives.
+        if (grant?.extended == true && hasRelayTokenLocked()) relayTokenJob?.discardCredentials = true
+        else relayTokenJob = null
+    }
+
     /** A rejection retires the exact credential even when another socket won the race. */
     suspend fun refusedMainToken(refused: String, generation: Long? = null) = mutex.withLock {
         if (!currentLoginLocked() || (generation != null && generation != activeGeneration)) return@withLock
@@ -3020,8 +3028,8 @@ class RelayRegionService(
         rememberRefusalLocked(refused)
         val matched = relay?.token == refused
         if (matched) {
-            relayTokenJob = null
             grant = grant?.without(refusedGrants.keys)
+            retireExchangeLocked()
         }
         saveGrantLocked(discard = matched)
     }
@@ -3068,27 +3076,24 @@ class RelayRegionService(
 
     /** A dial without a usable credential, and legacy synchronous renewal, never wait on backoff. */
     private fun renewalDeferredLocked(): Boolean =
-        elapsedMs() < renewAfterMs && grant?.extended == true && hasRelayTokenLocked()
+        elapsedMs() < maxOf(renewAfterMs, serverRenewAfterMs) && grant?.extended == true && hasRelayTokenLocked()
 
-    private fun recordRenewalLocked(success: Boolean, retryAfterMs: Long?) {
+    private fun recordRenewalLocked(success: Boolean) {
         if (grant?.extended != true || !hasRelayTokenLocked()) return
         renewalBackoffMs = when {
             success -> 0L
             renewalBackoffMs == 0L -> NODE_TOKENS_GAP_MS
             else -> minOf(2 * renewalBackoffMs, 10 * 60_000L)
         }
-        val requested = retryAfterMs?.takeIf { it > 0L }
-        rateLimited = requested != null
-        val delay = (requested ?: renewalBackoffMs).coerceIn(NODE_TOKENS_GAP_MS, RelayToken.MAX_LIFETIME_MS)
-        renewAfterMs = elapsedMs() + delay
+        renewAfterMs = elapsedMs() + maxOf(NODE_TOKENS_GAP_MS, renewalBackoffMs)
     }
 
     /** A user retry or a new network can bypass local delays, but not the service's Retry-After. */
     private fun retryRenewalLocked() {
         if (grant?.extended != true || !hasRelayTokenLocked() || relayTokenJob != null) return
-        if (rateLimited && elapsedMs() < renewAfterMs) return
         renewAfterMs = 0L
         nodeTokensAskedAtMs = null
+        if (elapsedMs() < serverRenewAfterMs) return
         val current = mainGrantLocked()
         if (renewalBackoffMs > 0L || current == null || current.expiresAtMs - grantTimeLocked() <= timing.renewMs) {
             renewInBackgroundLocked(force = true)
@@ -3289,7 +3294,9 @@ class RelayRegionService(
                 return current
             }
             val existing = relayTokenJob
-            if (existing != null && existing.generation == activeGeneration) {
+            if (existing != null && existing.generation == activeGeneration &&
+                (!existing.discardCredentials || hasRelayTokenLocked())
+            ) {
                 existing
             } else {
                 if (renewalDeferredLocked()) return current.takeUnless { forDial }
@@ -3318,11 +3325,19 @@ class RelayRegionService(
                         } else emptySet()
                         val settled = withContext(NonCancellable) {
                             mutex.withLock {
-                                if (relayTokenJob !== created) return@withLock null to false
-                                relayTokenJob = null
                                 if (activeGeneration != gen || !currentLoginLocked() || !scope.isActive ||
                                     features?.contains(Relay.RELAY_TOKENS_FEATURE) == false
                                 ) return@withLock null to false
+                                // The server limit belongs to this login, independent of which grant survived.
+                                retryAfterMs?.takeIf { it > 0 }?.let {
+                                    serverRenewAfterMs = maxOf(serverRenewAfterMs, elapsedMs() + it)
+                                }
+                                if (relayTokenJob !== created) return@withLock null to false
+                                relayTokenJob = null
+                                if (created.discardCredentials) {
+                                    recordRenewalLocked(success = fresh != null)
+                                    return@withLock null to false
+                                }
                                 val hadValid = hasRelayTokenLocked()
                                 val hadNodes = relay?.nodeTokens?.keys
                                 val wall = nowMs()
@@ -3340,10 +3355,10 @@ class RelayRegionService(
                                     grant = next.withTokens(next.credentials.copy(nodeTokens = nodes))
                                     restored = false
                                     rememberMainLocked(next.credentials.token)
-                                    recordRenewalLocked(success = true, retryAfterMs = null)
+                                    recordRenewalLocked(success = true)
                                     saveGrantLocked()
                                 } else if (hadValid) {
-                                    recordRenewalLocked(success = false, retryAfterMs = retryAfterMs)
+                                    recordRenewalLocked(success = false)
                                 } else {
                                     if (grant != null) forgetGrantLocked()
                                     // Only the dial that requested a legacy grant may try the fresh response.
