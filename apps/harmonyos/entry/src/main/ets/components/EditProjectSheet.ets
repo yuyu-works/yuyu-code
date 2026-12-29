@@ -393,7 +393,7 @@ export struct EditProjectSheet {
         return;
       }
       if (this.rejectBlocked()) return;
-      if (!current()) throw new Error('');
+      if (!current()) return;
       await this.store.requestHost(hostId, 'projects.update', params, undefined, current, 'noReplay');
       await this.store.refreshHostProjects(hostId);
       if (!this.canSubmitNow()) return;
