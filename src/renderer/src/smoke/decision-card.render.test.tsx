@@ -181,6 +181,33 @@ it('does not prune against cached decisions still awaiting a reread', async () =
 })
 
 describe('Decision revisions', () => {
+  it('guards keyboard activation of a revised second card without pausing the first', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    const request = open(false)
+    const revise = (version: number) =>
+      act(() => {
+        const state = {
+          session: { id: sessionId },
+          order: ['first', entryId],
+          byId: { first: { ...decision(1), id: 'first' }, [entryId]: decision(version) },
+        }
+        useThreadsStore.setState({ replicas: { [sessionId]: { state, status: 'ready' } } as never })
+      })
+    revise(1)
+    clock.mockReturnValue(100 + ANSWER_PAUSE_MS)
+    const button = document.querySelector<HTMLButtonElement>('[data-answer-enter]')!
+    button.focus()
+    revise(2)
+    fireEvent.click(button, { detail: 0 })
+    expect(request).not.toHaveBeenCalled()
+    clock.mockReturnValue(100 + 2 * ANSWER_PAUSE_MS)
+    await act(async () => fireEvent.click(button, { detail: 0 }))
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'decisions.answer',
+      expect.objectContaining({ entryId, version: 2 }),
+    )
+  })
+
   it.each([false, true])('pauses before answering the new version (full=%s)', async (full) => {
     const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
     const request = open(full)
