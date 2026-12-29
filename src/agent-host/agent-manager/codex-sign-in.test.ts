@@ -5,6 +5,8 @@
 import { expect, it, onTestFinished, vi } from 'vitest'
 import type { AgentAccount, AgentStatus, PlanLimit } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import { AgentFolders } from '../../main/agent-folders'
+import { SettingsStore } from '../../main/settings'
 import { AgentManager } from '../agents'
 import { CODEX } from '../agents/codex'
 import { AgentRequestError, type AgentConnection, type AgentInit } from '../connection'
@@ -61,7 +63,7 @@ async function codex(options: Options = {}) {
     stored: before,
     busy: options.busy === true,
     failing: 0,
-    onRead: (() => {}) as (account: AgentAccount) => void,
+    onRead: (() => {}) as (account: AgentAccount) => void | Promise<void>,
     login: async (): Promise<void> => {},
     readLimits: async (): Promise<PlanLimit[]> => [],
   }
@@ -86,7 +88,7 @@ async function codex(options: Options = {}) {
         if (own.account === NONE && own.late-- <= 0) own.account = state.stored
         events.push(`read ${own.account.email ?? own.account.kind}`)
         hooks.account(own.account)
-        state.onRead(own.account)
+        await state.onRead(own.account)
       }
       return {
         closed: new Promise<void>(() => {}),
@@ -253,14 +255,38 @@ it('waits for a first account in the process a session is busy in', async () => 
 })
 
 it('says another account waits for the busy session, then has it', async () => {
-  const c = await codex({ before: ADA, busy: true })
-  await c.signIn(GRACE)
+  const before = { ...ADA, id: 'ada' }
+  const c = await codex({ before, busy: true })
+  const dir = await tempFolder('codex-removal-')
+  const settings = await SettingsStore.load(dir)
+  const folders = new AgentFolders(settings, dir, vi.fn())
+  const reading = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  c.state.onRead = () => {
+    reading.resolve()
+    return resume.promise
+  }
+  const signingIn = c.signIn(GRACE)
+  await reading.promise
+  try {
+    // The busy process still reports the old account before the wait is announced.
+    expect(c.status()).toEqual(signedInAs(ADA))
+    expect(c.agents.status('codex').account?.id).toBe(before.id)
+    expect(c.events).toContain('authorized')
+    await expect(folders.remove('codex', false, before.id, () => c.agents.list())).rejects.toThrow(
+      /confirm again/i,
+    )
+  } finally {
+    resume.resolve()
+    await signingIn
+  }
   expect(c.status()).toEqual({ signIn: 'signed-in', email: ADA.email, waits: true })
   expect([c.stops(), c.launches()]).toEqual([0, 1])
 
   c.state.busy = false
   c.agents.sessionsChanged('codex')
   await vi.waitFor(() => expect(c.status()).toEqual(signedInAs(GRACE)))
+  expect(c.agents.status('codex').signInPending).toBeUndefined()
   expect(c.logs).toEqual([])
 })
 

@@ -10239,6 +10239,7 @@ export class AgentManager {
         : null,
       signIn: slot.signIn,
       ...(this.codexSignIns.waits(slot) ? { signInWaits: true } : {}),
+      ...(this.codexSignIns.pending(slot) ? { signInPending: true } : {}),
       ...(slot.credentialExpired ? { credentialExpired: true } : {}),
       ...(this.canClearCredentials(slot) ? { canClearCredentials: true } : {}),
       authMethods,

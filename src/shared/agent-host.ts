@@ -1206,6 +1206,8 @@ export interface AgentStatus {
    * is busy.
    */
   signInWaits?: true
+  /** The account may still belong to the previous login while reading or waiting for a new one. */
+  signInPending?: true
   /**
    * True once a live request (such as `session/prompt`) failed with 401/`auth_required`,
    * blocking local-only probes like `session/new` or cached user info from flipping `signIn`

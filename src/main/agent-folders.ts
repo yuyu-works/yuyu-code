@@ -61,9 +61,8 @@ async function isMissing(folder: string): Promise<boolean> {
 
 /** Phones use the vendor id when available, otherwise their existing session login digest. */
 function matchesLogin(status: AgentStatus, expected: unknown): boolean {
-  if (typeof expected !== 'string' || !expected || !status.registered || status.signInWaits) {
-    return false
-  }
+  if (typeof expected !== 'string' || !expected || !status.registered) return false
+  if (status.signInPending || status.signInWaits) return false
   if (status.account?.id) return status.account.id === expected
   const email = status.account?.email?.trim()
   const label = status.account?.label?.trim() || status.name?.trim()
