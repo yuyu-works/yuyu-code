@@ -234,6 +234,7 @@ import type {
 import { neutralCodexCwd } from './neutral-cwd'
 import { readCodexDefaultMode } from './originator'
 import { codexContextWindows, type CodexContextWindows } from './context-windows'
+import { probeAppServer, withRpcTimeout } from './liveness'
 import { messageStream, methodNotFound, RpcClosed, RpcError, RpcPeer } from './rpc'
 import { botModeAtStart, holdTurnPolicy, nativeOverrides, type TurnPolicy } from './turn-policy'
 import {
@@ -886,12 +887,15 @@ function lacksGeneratedImage(item: ThreadItem): item is GeneratedImageFile {
 export interface CodexConnectionTimings {
   /** How long a control-plane RPC stays unanswered before triggering a liveness probe (0 disables). */
   rpcStallProbeMs?: number
-  /** How long a liveness probe (`account/read`) waits before declaring app-server unresponsive. */
+  /** How long a liveness probe waits before declaring app-server unresponsive. */
   livenessTimeoutMs?: number
+  /** How long to wait for account/read before checking that app-server can still open a session. */
+  accountReadTimeoutMs?: number
 }
 
 const DEFAULT_RPC_STALL_PROBE_MS = 15_000
 const DEFAULT_LIVENESS_TIMEOUT_MS = 10_000
+const DEFAULT_ACCOUNT_READ_TIMEOUT_MS = 10_000
 
 export class CodexConnection implements AgentConnection {
   private readonly rpc: RpcPeer
@@ -966,6 +970,7 @@ export class CodexConnection implements AgentConnection {
   private readonly windows: CodexContextWindows
   private readonly rpcStallProbeMs: number
   private readonly livenessTimeoutMs: number
+  private readonly accountReadTimeoutMs: number
   private readonly turnClosers = new Set<() => void>()
   private readonly stallTimers = new Set<ReturnType<typeof setTimeout>>()
   private livenessProbe: Promise<boolean> | null = null
@@ -979,6 +984,7 @@ export class CodexConnection implements AgentConnection {
   ) {
     this.rpcStallProbeMs = timings.rpcStallProbeMs ?? DEFAULT_RPC_STALL_PROBE_MS
     this.livenessTimeoutMs = timings.livenessTimeoutMs ?? DEFAULT_LIVENESS_TIMEOUT_MS
+    this.accountReadTimeoutMs = timings.accountReadTimeoutMs ?? DEFAULT_ACCOUNT_READ_TIMEOUT_MS
     this.windows = codexContextWindows(launch, (level, message) => hooks.log(level, message))
     const { stream, close } = messageStream(transport)
     this.closeTransport = close
@@ -1044,43 +1050,11 @@ export class CodexConnection implements AgentConnection {
     this.stallTimers.clear()
   }
 
-  /**
-   * Probes whether `codex app-server`'s JSON-RPC loop still responds to a local-only
-   * `account/read({ refreshToken: false })` request. Returns `true` when alive (or already closed)
-   * and `false` when the probe timed out with no answer.
-   */
+  /** Share one local probe across stalled requests. Only a timeout means unresponsive. */
   async probeLiveness(timeoutMs = this.livenessTimeoutMs): Promise<boolean> {
     if (this.isClosed || !this.initialized) return true
     if (this.livenessProbe) return this.livenessProbe
-    const effectiveMs = Math.max(1, timeoutMs)
-    const probe = (async (): Promise<boolean> => {
-      const abort = new AbortController()
-      let timedOut = false
-      const timer = setTimeout(() => {
-        timedOut = true
-        abort.abort(new Error(`Codex liveness probe timed out after ${effectiveMs}ms`))
-      }, effectiveMs)
-      timer.unref?.()
-      this.stallTimers.add(timer)
-      try {
-        await this.rpc.request<GetAccountResponse>(
-          'account/read',
-          { refreshToken: false },
-          undefined,
-          abort.signal,
-        )
-        return true
-      } catch (error) {
-        if (this.isClosed || error instanceof RpcClosed) return true
-        // Any JSON-RPC error answer from app-server still proves the server loop is responsive.
-        if (error instanceof RpcError) return true
-        if (timedOut || abort.signal.aborted) return false
-        return true
-      } finally {
-        clearTimeout(timer)
-        this.stallTimers.delete(timer)
-      }
-    })().finally(() => {
+    const probe = probeAppServer(this.rpc, this.stallTimers, timeoutMs).finally(() => {
       if (this.livenessProbe === probe) this.livenessProbe = null
     })
     this.livenessProbe = probe
@@ -1504,12 +1478,38 @@ export class CodexConnection implements AgentConnection {
   private async requireSignIn(): Promise<void> {
     this.initialAccountRead = null
     const seq = ++this.accountReadSeq
-    let response: GetAccountResponse
+    const timeoutMs = this.accountReadTimeoutMs
+    let response: GetAccountResponse | null
     try {
-      response = await this.call<GetAccountResponse>('account/read', { refreshToken: false })
+      response =
+        timeoutMs > 0 && this.initialized
+          ? await withRpcTimeout(this.stallTimers, timeoutMs, (signal) =>
+              this.rpc.request<GetAccountResponse>(
+                'account/read',
+                { refreshToken: false },
+                undefined,
+                signal,
+              ),
+            )
+          : await this.call<GetAccountResponse>('account/read', { refreshToken: false })
     } catch (error) {
       // An answer without the login lets the session open; a missing login fails its first turn.
-      if (error instanceof AgentRequestError && error.kind === 'closed') throw error
+      const failure = this.toError(error)
+      if (failure.kind === 'closed') throw failure
+      return
+    }
+    if (!response) {
+      if (!(await this.probeLiveness())) {
+        this.reportUnresponsive(
+          'Codex app-server did not answer liveness probe while waiting on account/read',
+        )
+        throw new AgentRequestError('closed', 'The agent connection closed')
+      }
+      if (this.isClosed) throw new AgentRequestError('closed', 'The agent connection closed')
+      this.hooks.log(
+        'warn',
+        `Codex account/read timed out after ${timeoutMs}ms while app-server remained responsive (likely network or proxy stall); continuing session open`,
+      )
       return
     }
     if (seq === this.accountReadSeq) {
