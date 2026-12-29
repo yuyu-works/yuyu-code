@@ -3813,10 +3813,12 @@ struct Index {
     if (target === undefined && (press.action === 'allow' || press.action === 'deny' || press.action === 'reply')) {
       this.tellIfGone(sessionId, press.requestId);
     }
-    const matches = verified && target?.hostOnline === true && contentOf(target) === content;
+    // A refresh retains the preceding round for display until the new requests arrive.
+    const ready = (): boolean => !this.store.pendingAsksBySession[sessionId]?.loading;
+    const matches = verified && ready() && target?.hostOnline === true && contentOf(target) === content;
     const check = (id: string): void => {
       const current = noticedRequest(this.store.globalNeedItems(), sessionId, id);
-      if (!matches || !current?.hostOnline || id !== press.requestId || this.security.locked || securityLock.isLocked ||
+      if (!matches || !ready() || !current?.hostOnline || id !== press.requestId || this.security.locked || securityLock.isLocked ||
         scope !== this.store.overviewResolutionScope(host) || contentOf(current) !== content) {
         throw new AnswerNotShown(id);
       }

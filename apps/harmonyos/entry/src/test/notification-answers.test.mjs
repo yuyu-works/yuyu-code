@@ -107,6 +107,7 @@ function phone(overrides = {}, beforeOpen = () => {}) {
       waitsKnown: () => store.known,
       showToast: (text) => done.push(['toast', text]),
       globalNeedItems: () => items,
+      pendingAsksBySession: {},
       isHostConnected: () => store.online,
       owner: 'person-a',
       pairings: new Map(),
@@ -1465,4 +1466,26 @@ test('a late failed reply keeps its draft without covering the newer notificatio
   assert.deepEqual(app.done, [['need', 'mac', 'mac/s2::req-2']]);
   const key = await answers.NoticeSubjects.replyKey(app.items[0], app.store.workflowOwner(), app.store.hostPairingKey);
   assert.equal(app.store.inboxNotes.get(key)?.text, 'On dev');
+});
+
+test('a notification cannot answer a previous round while the new requests are loading', async () => {
+  for (const when of ['before tap', 'before write', 'other session']) {
+    const on = phone();
+    const app = on.start([permission()]);
+    await app.post(app.items);
+    const reloading = { requests: [app.items[0].request], loading: true, readKey: 'new round' };
+    if (when === 'before write') {
+      const send = app.store.resolvePermissionOutcome;
+      app.store.resolvePermissionOutcome = (...args) => {
+        app.store.pendingAsksBySession['mac/s1'] = reloading;
+        return send(...args);
+      };
+    } else {
+      app.store.pendingAsksBySession[when === 'other session' ? 'mac/s2' : 'mac/s1'] = reloading;
+    }
+    await app.press(on.button('notifActionAllowOnce'));
+    assert.deepEqual(app.done, when === 'other session'
+      ? [['permission', 'mac/s1', 'req-1', 'yes']]
+      : [['need', 'mac', 'mac/s1::req-1']], when);
+  }
 });
