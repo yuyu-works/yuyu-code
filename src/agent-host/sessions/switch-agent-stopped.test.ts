@@ -565,6 +565,15 @@ describe('stopped-state agent & provider switching (auth_required / failed)', ()
     await reloaded.open(sid)
     expect(reloaded.summary(sid).status).toBe('failed')
 
+    await expect(
+      reloaded.setProvider(
+        sid,
+        { providerId: 'provider-a', protocol: 'chat', model: 'MiniMax-M2.5' },
+        false,
+      ),
+    ).rejects.toThrow(HostError)
+    expect(reloaded.summary(sid).status).toBe('failed')
+
     // Switching models on the same provider clears `failed` and transitions cleanly to `closed`.
     failResume = false
     const switched = await reloaded.setProvider(

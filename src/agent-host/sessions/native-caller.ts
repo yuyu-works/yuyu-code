@@ -22,6 +22,7 @@ import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
 import { piPermissionModesEnabled, type HostSettings } from '@shared/settings'
 import type { ConfigOption, ToolEntry } from '@shared/thread'
+import { workRequestContent, workRequestInput } from '../bots/work-permissions'
 import { isInside, pathKey, samePath } from '../paths'
 import { withinResolvedScope } from '../routines/scope'
 import { SYNTHETIC_MODE_ID } from '../session-updates'
@@ -31,7 +32,8 @@ import type { TurnOrigin } from '../turn-origin'
 import { isSyntheticOnlyConfig } from './config-values'
 import type { BotWorkPermissionReason, BotWorkPermissionSnapshot } from './deps'
 import type { Live } from './live'
-import { hasActiveWorktree, workDir } from './worktree-records'
+import { parentOrFormer } from './top-level'
+import { workDir } from './worktree-records'
 
 /** Reads the permission mode string persisted in `record.config`, if any. */
 export function storedModeOfRecord(
@@ -46,7 +48,8 @@ export function storedModeOfRecord(
   const fromSynthetic = saved[SYNTHETIC_MODE_ID]
   if (typeof fromSynthetic === 'string') return fromSynthetic
   const fromCached = cachedModeId ? saved[cachedModeId] : undefined
-  return typeof fromCached === 'string' ? fromCached : undefined
+  if (typeof fromCached === 'string') return fromCached
+  return knownId === null && typeof saved.mode === 'string' ? saved.mode : undefined
 }
 
 /** Reads the saved mode rank from `record.config` and reports whether a mode key was persisted. */
@@ -92,6 +95,9 @@ export interface NativeCallerLevelInput {
     | 'agentId'
     | 'origin'
     | 'parentId'
+    | 'formerParentId'
+    | 'ownerDelegatedFullAccess'
+    | 'ownerDelegatedTraeEdits'
     | 'startedBy'
     | 'remoteStartedBy'
     | 'side'
@@ -130,7 +136,9 @@ export function resolveNativeCallerLevel(input: NativeCallerLevelInput): BotGran
   if (!record || input.prepared) return null
   if (record.origin !== 'user') return null
   if (
-    record.parentId !== null ||
+    parentOrFormer(record) !== null ||
+    record.ownerDelegatedFullAccess !== undefined ||
+    record.ownerDelegatedTraeEdits !== undefined ||
     record.startedBy !== undefined ||
     record.remoteStartedBy !== undefined ||
     record.side !== undefined ||
@@ -150,28 +158,35 @@ export function resolveNativeCallerLevel(input: NativeCallerLevelInput): BotGran
     return null
   }
 
-  const policy = input.taskPermission ?? record.permissionPolicy ?? null
-  if (policy?.readOnly === true) return 'read'
-  const policyCap: BotGrantLevel | null =
-    policy?.level != null || policy?.ceiling != null
-      ? minGrantLevel(
-          policy.level != null ? grantLevelOfWorkflowPermission(policy.level) : 'full',
-          policy.ceiling != null ? grantLevelOfWorkflowPermission(policy.ceiling) : null,
-        )
-      : null
+  let policyCap: BotGrantLevel = 'full'
+  for (const policy of [input.taskPermission, record.permissionPolicy]) {
+    if (!policy) continue
+    if (policy.readOnly) return 'read'
+    policyCap = minGrantLevel(
+      policyCap,
+      policy.level != null ? grantLevelOfWorkflowPermission(policy.level) : null,
+      policy.ceiling != null ? grantLevelOfWorkflowPermission(policy.ceiling) : null,
+      requestedModeGrantLevel(policy.agentId ?? record.agentId, policy.mode),
+    )
+  }
 
   const harness = harnessOf(record.agentId)
-  const hasLiveConfig = input.liveConfig !== null && !isSyntheticOnlyConfig(input.liveConfig)
+  const hasLiveConfig =
+    input.liveConfig !== null &&
+    input.liveConfig.length > 0 &&
+    !isSyntheticOnlyConfig(input.liveConfig)
   const liveEffective = hasLiveConfig ? effectiveModeOf(record.agentId, input.liveConfig!) : null
   const storedMode = storedModeOfRecord(record, input.cachedModeId)
 
   if (harness === 'pi' && !piPermissionModesEnabled(input.settings)) {
     if (hasLiveConfig) {
-      if (liveEffective !== null) return null
+      if (liveEffective !== null || input.liveConfig?.some((option) => option.category === 'mode')) {
+        return null
+      }
     } else if (storedMode !== undefined) {
       return null
     }
-    return policyCap ?? 'full'
+    return policyCap
   }
 
   if (isRanked(harness)) return null
@@ -182,12 +197,12 @@ export function resolveNativeCallerLevel(input: NativeCallerLevelInput): BotGran
     if (isReadOnlyModeValue(trimmed) || trimmed.toLowerCase() === 'plan') {
       return 'read'
     }
+    if (harness === 'opencode' && trimmed === 'build') return policyCap
     const modeLevel = requestedModeGrantLevel(record.agentId, trimmed)
-    if (modeLevel !== null) {
-      return minGrantLevel(modeLevel, policyCap)
-    }
+    if (modeLevel !== null) return minGrantLevel(modeLevel, policyCap)
   }
-  return policyCap ?? 'full'
+  // An unknown mode or a missing option on an unranked agent proves no native grant.
+  return null
 }
 
 /**
@@ -199,7 +214,7 @@ export function resolveNativeCallerLevel(input: NativeCallerLevelInput): BotGran
 export function resolveBotWorkspaceAdditionalDirectories(params: {
   record: Pick<
     SessionRecord,
-    'origin' | 'worktree' | 'bot' | 'botWorkPermission' | 'permissionPolicy'
+    'origin' | 'worktree' | 'agentWorktree' | 'bot' | 'botWorkPermission' | 'permissionPolicy'
   >
   cwd: string
   extraRoots: readonly string[]
@@ -213,7 +228,8 @@ export function resolveBotWorkspaceAdditionalDirectories(params: {
   const merged: string[] = [...extraRoots]
   const isLocalNonWorktreeBotWork =
     record.origin === 'bot_work' &&
-    !hasActiveWorktree(record.worktree) &&
+    !record.worktree &&
+    !record.agentWorktree &&
     record.bot !== undefined &&
     (record.bot.homeHostId === undefined || record.bot.homeHostId === null)
   if (!isLocalNonWorktreeBotWork || botWriteRoots.length === 0) {
@@ -223,6 +239,8 @@ export function resolveBotWorkspaceAdditionalDirectories(params: {
     routineScopeLevel === 'read' ||
     record.botWorkPermission?.level === 'read' ||
     record.permissionPolicy?.level === 'ask' ||
+    record.permissionPolicy?.ceiling === 'ask' ||
+    record.permissionPolicy?.readOnly ||
     isReadOnlyOrPlan
   ) {
     return merged
@@ -241,33 +259,19 @@ export function resolveBotWorkspaceAdditionalDirectories(params: {
   return merged
 }
 
-/** Classifies a pending Bot work session request and whether the Bot is forbidden to self-approve it. */
-export function buildBotWorkPermissionSnapshot(params: {
-  live: Pick<Live, 'id' | 'record' | 'routineScope'>
-  requestId: string
+/** Classifies a pending Bot work session request and whether the Bot can self-approve it. */
+export function classifyBotWorkPermission(params: {
+  live: Pick<Live, 'record' | 'routineScope' | 'launchMapping'>
   tool: ToolEntry | undefined
-  permission: NonNullable<ToolEntry['permission']>
-  mcpTool?: { server: string; tool: string } | null
-  hostId: string | null
+  permission: Pick<
+    NonNullable<ToolEntry['permission']>,
+    'questions' | 'plan' | 'elicitation' | 'risky' | 'risk'
+  >
   platform: Platform
-  defaultTitle: string
   readRoots: readonly string[]
   writeRoots: readonly string[]
-}): BotWorkPermissionSnapshot | null {
-  const {
-    live,
-    requestId,
-    tool,
-    permission,
-    mcpTool,
-    hostId,
-    platform,
-    defaultTitle,
-    readRoots,
-    writeRoots,
-  } = params
-  const bot = live.record.bot
-  if (!bot) return null
+}): Pick<BotWorkPermissionSnapshot, 'reason' | 'requiresUser'> {
+  const { live, tool, permission, platform, readRoots, writeRoots } = params
   const toolKind = tool?.toolKind ?? 'other'
   const locations = tool?.locations ?? []
   let reason: BotWorkPermissionReason
@@ -297,7 +301,7 @@ export function buildBotWorkPermissionSnapshot(params: {
                 : 'read',
           )
         : null)
-    const scopeOptions = writeRoots.length > 0 ? { writeRoots } : undefined
+    const scopeOptions = { writeRoots, launchMapping: live.launchMapping }
     const inGrant =
       effectiveScope !== null &&
       withinResolvedScope(
@@ -327,6 +331,27 @@ export function buildBotWorkPermissionSnapshot(params: {
       requiresUser = false
     }
   }
+  return { reason, requiresUser }
+}
+
+export function buildBotWorkPermissionSnapshot(params: {
+  live: Pick<Live, 'id' | 'record' | 'routineScope' | 'launchMapping'>
+  requestId: string
+  tool: ToolEntry | undefined
+  permission: NonNullable<ToolEntry['permission']>
+  mcpTool?: { server: string; tool: string } | null
+  workDecision?: Pick<BotWorkPermissionSnapshot, 'reason' | 'requiresUser'>
+  hostId: string | null
+  platform: Platform
+  defaultTitle: string
+  readRoots: readonly string[]
+  writeRoots: readonly string[]
+}): BotWorkPermissionSnapshot | null {
+  const { live, requestId, tool, permission, mcpTool, hostId, defaultTitle } = params
+  const bot = live.record.bot
+  if (!bot) return null
+  const decision = params.workDecision ?? classifyBotWorkPermission(params)
+  const content = workRequestContent(permission, tool?.content)
   return {
     workSessionId: live.id,
     botId: bot.botId,
@@ -334,16 +359,17 @@ export function buildBotWorkPermissionSnapshot(params: {
     requestId,
     toolEntryId: tool?.id ?? '',
     toolTitle: tool?.title ?? defaultTitle,
-    toolKind,
+    ...(tool?.titleTemplate ? { toolTitleTemplate: tool.titleTemplate } : {}),
+    toolKind: tool?.toolKind ?? 'other',
     agentId: live.record.agentId,
     hostId,
     hostName: null,
     projectPath: live.record.projectPath,
-    locations,
-    ...(tool?.rawInput !== undefined ? { rawInput: tool.rawInput } : {}),
+    ...workRequestInput(tool),
+    ...(content.length > 0 ? { content } : {}),
     permission,
-    reason,
-    requiresUser,
+    ...decision,
     ...(mcpTool ? { mcpTool } : {}),
+    ...(live.record.origin === 'routine' ? { requiresUser: true, userOnly: true as const } : {}),
   }
 }

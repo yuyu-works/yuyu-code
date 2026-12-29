@@ -142,6 +142,11 @@ describe('resolveNativeCallerLevel (#13319)', () => {
     expect(
       resolveNativeCallerLevel(makeNativeInput({ agentId: 'pi' }, { liveConfig: [piMode] })),
     ).toBeNull()
+    expect(
+      resolveNativeCallerLevel(
+        makeNativeInput({ agentId: 'pi' }, { liveConfig: [{ ...piMode, id: 'custom-mode' }] }),
+      ),
+    ).toBeNull()
   })
 
   it('maps unranked top-level user harnesses accurately (OpenCode build/plan, Kimi auto/yolo) and returns null for ranked harnesses', () => {
@@ -190,6 +195,17 @@ describe('resolveNativeCallerLevel (#13319)', () => {
       ),
     ).toBe('write')
 
+    expect(
+      resolveNativeCallerLevel(
+        makeNativeInput({ agentId: 'opencode' }, { liveConfig: [modeOpt('custom')] }),
+      ),
+    ).toBeNull()
+    expect(
+      resolveNativeCallerLevel(
+        makeNativeInput({ agentId: 'opencode', config: { mode: 'plan' } }, { liveConfig: [] }),
+      ),
+    ).toBe('read')
+
     // Ranked harnesses always defer to starterRank (return null).
     for (const agentId of ['claude-code', 'codex', 'antigravity', 'omp'] as const) {
       expect(resolveNativeCallerLevel(makeNativeInput({ agentId }))).toBeNull()
@@ -204,6 +220,7 @@ describe('resolveNativeCallerLevel (#13319)', () => {
     expect(resolveNativeCallerLevel(makeNativeInput({ origin: 'bot_main' }))).toBeNull()
     expect(resolveNativeCallerLevel(makeNativeInput({ origin: 'bot_work' }))).toBeNull()
     expect(resolveNativeCallerLevel(makeNativeInput({ parentId: 'parent-1' }))).toBeNull()
+    expect(resolveNativeCallerLevel(makeNativeInput({ formerParentId: 'parent-1' }))).toBeNull()
     expect(resolveNativeCallerLevel(makeNativeInput({ startedBy: 'starter-1' }))).toBeNull()
     expect(
       resolveNativeCallerLevel(
@@ -233,6 +250,15 @@ describe('resolveNativeCallerLevel (#13319)', () => {
     ).toBeNull()
     expect(resolveNativeCallerLevel(makeNativeInput({}, { hasStartedMode: true }))).toBeNull()
     expect(resolveNativeCallerLevel(makeNativeInput({}, { isReadOnlyOrPlan: true }))).toBeNull()
+
+    expect(
+      resolveNativeCallerLevel(
+        makeNativeInput(
+          { permissionPolicy: { source: 'inherited', level: 'auto', ceiling: 'accept-edits' } },
+          { taskPermission: { source: 'explicit', level: 'full-access' } },
+        ),
+      ),
+    ).toBe('write')
 
     // Explicit permissionPolicy narrows cleanly and readOnly clamps to read.
     expect(
@@ -342,6 +368,15 @@ describe('resolveBotWorkspaceAdditionalDirectories & buildBotWorkPermissionSnaps
         platform: 'darwin',
       },
       {
+        record: { ...baseRecord, agentWorktree: { path: '/wt/agent', branch: 'feat/x' } },
+        cwd: '/wt/agent',
+        extraRoots: [],
+        botWriteRoots: ['/Volumes/External/project'],
+        routineScopeLevel: null,
+        isReadOnlyOrPlan: false,
+        platform: 'darwin',
+      },
+      {
         record: { ...baseRecord, origin: 'bot_main' },
         cwd: '/ws',
         extraRoots: [],
@@ -422,5 +457,24 @@ describe('resolveBotWorkspaceAdditionalDirectories & buildBotWorkPermissionSnaps
       writeRoots: [grantedDir],
     })
     expect(ungrantedSnap).toMatchObject({ reason: 'outside_scope', requiresUser: true })
+
+    const routineSnap = buildBotWorkPermissionSnapshot({
+      live: { ...live, record: { ...live.record, origin: 'routine' } },
+      requestId: 'perm-3',
+      tool: { ...makeTool(path.join(grantedSub, 'doc.md')), commandInput: 'write doc.md' },
+      permission,
+      hostId: null,
+      platform: 'darwin',
+      defaultTitle: 'Permission',
+      readRoots: [grantedDir],
+      writeRoots: [grantedDir],
+      workDecision: { reason: 'risky', requiresUser: true },
+    })
+    expect(routineSnap).toMatchObject({
+      commandInput: 'write doc.md',
+      reason: 'risky',
+      requiresUser: true,
+      userOnly: true,
+    })
   })
 })

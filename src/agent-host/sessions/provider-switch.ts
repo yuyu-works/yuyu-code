@@ -8,6 +8,7 @@ import type { ConfigOption, SessionProviderView, SessionStatus } from '@shared/t
 import { managedProviderKey, stripManagedProviderPrefix } from '../providers/backup'
 import type { AgentProviderManager } from '../providers/manager'
 import type { SessionRecord } from '../storage'
+import { modelOf } from './usage-values'
 
 export interface RecoverWithProviderInput {
   status: SessionStatus
@@ -20,16 +21,15 @@ export interface RecoverWithProviderInput {
   isProviderHandoffWhileRunning: boolean
 }
 
-/**
- * Whether `sessions.setProvider` may recover a `failed` or `auth_required` session:
- * - Always allows clearing a dangling deleted provider.
- * - On `failed`, allows any custom-provider switch/model change/re-apply (never wedging in
- *   `failed: busy` when switching models on the same provider or recovering from a startup error),
- *   and allows switching back to official when `providerChanged` or `canRecoverCodexOfficial`.
- * - On `auth_required`, allows switching models/protocols on the same custom provider, or switching
- *   providers/Codex official when it does not require a running handoff (keeping unchanged
- *   official `null -> null` rejected).
- */
+/** Older bindings can omit the wire protocol. Do not reuse a session across a known change. */
+function compatibleProvider(prev: SessionProviderView, next: SessionProviderView): boolean {
+  return (
+    prev.providerId === next.providerId &&
+    (!prev.protocol || !next.protocol || prev.protocol === next.protocol)
+  )
+}
+
+/** Allow a failed launch to retry on a compatible model without bypassing provider handoff. */
 export function canRecoverSessionWithProvider(input: RecoverWithProviderInput): boolean {
   const {
     status,
@@ -44,20 +44,11 @@ export function canRecoverSessionWithProvider(input: RecoverWithProviderInput): 
   if (status !== 'failed' && status !== 'auth_required') return false
   if (danglingProvider) return true
   const providerChanged = (prev?.providerId ?? null) !== (next?.providerId ?? null)
-  const sameProviderChanged =
-    next !== null &&
-    prev !== null &&
-    !providerChanged &&
-    (prev.model !== next.model || prev.protocol !== next.protocol)
-  if (status === 'failed') {
-    if (next !== null) return true
-    return providerChanged || canRecoverCodexOfficial
+  if (hasTurns && !sameProtocol && isProviderHandoffWhileRunning) return false
+  if (prev && next && !providerChanged) {
+    return compatibleProvider(prev, next) && (status === 'failed' || prev.model !== next.model)
   }
-  if (sameProviderChanged) return true
-  return (
-    (providerChanged || canRecoverCodexOfficial) &&
-    (!hasTurns || sameProtocol || !isProviderHandoffWhileRunning)
-  )
+  return providerChanged || canRecoverCodexOfficial
 }
 
 /**
@@ -67,12 +58,15 @@ export function canRecoverSessionWithProvider(input: RecoverWithProviderInput): 
  */
 export function shouldResetStoppedSameProviderSwitch(input: {
   status: SessionStatus
+  prev: SessionProviderView | null
   provider: SessionProviderView | null
   hasConnection: boolean
   isCodexProviderFailure: boolean
 }): boolean {
   if (input.status !== 'failed' && input.status !== 'auth_required') return false
-  if (input.provider !== null) return true
+  if (input.provider !== null) {
+    return input.prev !== null && compatibleProvider(input.prev, input.provider)
+  }
   return !input.hasConnection && input.isCodexProviderFailure
 }
 
@@ -82,7 +76,7 @@ export function shouldResetStoppedSameProviderSwitch(input: {
  * and recovering a raw synthetic `kettu_<slug>/<model>` left in `rawConfig`/`record.model`.
  */
 export function encodedWorkflowProviderChoice(
-  record: Pick<SessionRecord, 'agentId' | 'provider' | 'model'>,
+  record: Pick<SessionRecord, 'agentId' | 'provider' | 'model' | 'explicitOfficial'>,
   rawConfig: readonly ConfigOption[],
   agentProviders?: Pick<AgentProviderManager, 'resolveManagedModelKeySync'>,
 ): string | null {
@@ -90,6 +84,7 @@ export function encodedWorkflowProviderChoice(
     const bare = stripManagedProviderPrefix(record.provider.providerId, record.provider.model)
     return encodeProviderModelChoice(record.provider.providerId, bare)
   }
+  if (record.explicitOfficial) return null
   const modelOpt = rawConfig.find(
     (option) => option.category === 'model' && option.type === 'select',
   )
@@ -110,12 +105,13 @@ export function providerModelFromConfig(
 ): string | null {
   const provider = record.provider
   if (!provider) return null
-  const modelOpt = config.find((option) => option.category === 'model')
-  const raw = typeof modelOpt?.value === 'string' ? modelOpt.value.trim() : ''
+  const raw = modelOf(config)?.trim() ?? ''
   if (!raw) return null
   const decoded = decodeProviderModelChoice(raw)
   if (decoded) {
-    return decoded.providerId === provider.providerId ? decoded.modelId : null
+    return decoded.providerId === provider.providerId
+      ? stripManagedProviderPrefix(provider.providerId, decoded.modelId)
+      : null
   }
   const harness = harnessOf(record.agentId)
   if (harness === 'claude-code' && raw === 'default') return null
@@ -124,6 +120,12 @@ export function providerModelFromConfig(
     if (raw.startsWith(prefix)) {
       const bare = raw.slice(prefix.length).trim()
       return bare || null
+    }
+    if (
+      harness === 'omp' &&
+      raw === stripManagedProviderPrefix(provider.providerId, provider.model)
+    ) {
+      return raw
     }
     if (raw.includes('/')) return null
   }
@@ -154,8 +156,9 @@ export function extractStartProviderModel(
     if (typeof raw !== 'string') continue
     const decoded = decodeProviderModelChoice(raw)
     if (decoded) {
-      decodedFromOption ??= { providerId: decoded.providerId, model: decoded.modelId }
-      cleanOptions[modelId] = decoded.modelId
+      const model = stripManagedProviderPrefix(decoded.providerId, decoded.modelId)
+      decodedFromOption ??= { providerId: decoded.providerId, model }
+      cleanOptions[modelId] = model
       continue
     }
     const managed = agentProviders?.resolveManagedModelKeySync?.(agentId, raw)
