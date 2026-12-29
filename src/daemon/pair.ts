@@ -436,8 +436,6 @@ export function pairDevice(
 
     const waiting = (pairing: Extract<PairingState, { state: 'waiting' }>): void => {
       latestWaiting = pairing
-      const cancelled = cancelLinkPrompt()
-      if (cancelled) terminal.write('\nThe device disconnected before it was added.\n')
       if (waitingLink === pairing.link) {
         if (activePrompt === 'none' && !approvedDiscovery) startCountdown(pairing.expiresAt)
         return
@@ -718,8 +716,10 @@ export function pairDevice(
         case 'waiting':
           // Release a queued attempt immediately, even while a discovery prompt owns the terminal.
           queuedLink = null
-          waiting(pairing)
+          if (cancelLinkPrompt()) terminal.write('\nThe device disconnected before it was added.\n')
+          // Let queued discovery take the terminal before requesting a new short code.
           drainPrompts()
+          if (!settled) waiting(pairing)
           return
         case 'confirm':
           return void confirm(pairing.device, pairing.code, pairing.attempt).catch(fail)

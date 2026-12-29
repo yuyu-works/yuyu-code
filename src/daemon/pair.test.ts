@@ -1039,6 +1039,49 @@ describe('kettu pair and the 8-character code', () => {
     },
   )
 
+  it('waits for queued discovery before requesting a replacement short code', async () => {
+    const answer = Promise.withResolvers<string>()
+    const ask = vi.fn(async () => answer.promise)
+    const createShortCode = vi.fn(async () => 'WXYZ-1234').mockResolvedValueOnce('ABCD-EFGH')
+    const revokeShortCode = vi.fn(async () => {})
+    const { first, second, waiting, output, connection } = await changingNetwork(
+      { watchDiscovery: true, createShortCode, revokeShortCode },
+      ask,
+    )
+    await vi.waitFor(() => expect(output()).toContain('ABCD-EFGH'))
+    connection().notify({
+      type: 'pairing',
+      codeId: 7,
+      pairing: { state: 'confirm', device: sampleDevice(), code: '111222', attempt: 'att_phone' },
+    })
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledOnce())
+    connection().notify({
+      type: 'discovery',
+      event: {
+        requestId: 9,
+        request: {
+          state: 'confirm',
+          device: sampleDevice({ name: 'Tablet' }),
+          code: '314159',
+          startedAt: 0,
+          expiresAt: 120_000,
+          deviceConfirmed: false,
+          transcript: { hash: 'a', hostNonce: 'b', deviceNonce: 'c' },
+        },
+      },
+    })
+    waiting(second)
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(2))
+    expect(revokeShortCode.mock.calls).toEqual([['ABCD-EFGH']])
+    expect(createShortCode).toHaveBeenCalledOnce()
+    answer.resolve('n')
+    await vi.waitFor(() => expect(output()).toContain('WXYZ-1234'))
+    expect(createShortCode.mock.calls).toEqual([
+      [first, 300_000],
+      [second, 300_000],
+    ])
+  })
+
   it('discards a late short code after the direct pairing address changes', async () => {
     const pending = Promise.withResolvers<string>()
     const createShortCode = vi.fn(async () => 'WXYZ-1234').mockReturnValueOnce(pending.promise)
