@@ -1164,10 +1164,9 @@ describe("Kettu's extension for Pi", () => {
 
     // Fresh empty session without resume flag does not wait.
     const freshStart = Date.now()
-    await boundedHandlers.get('before_agent_start')![0]!(
-      request,
-      { sessionManager: { getBranch: () => [] } },
-    )
+    await boundedHandlers.get('before_agent_start')![0]!(request, {
+      sessionManager: { getBranch: () => [] },
+    })
     expect(Date.now() - freshStart).toBeLessThan(40)
 
     // After session_tree (rewind), waits up to the bounded timeout and returns cleanly.

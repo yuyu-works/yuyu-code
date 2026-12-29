@@ -2672,7 +2672,10 @@ describe('ExternalBrowserManager + BrowserTools (Chrome AutoConnect)', () => {
   })
 
   it('keeps Chrome tabs from legacy settings available to the next turn', async () => {
-    const { settings } = parseSettingsFile({ version: 1, browser: { defaultEngine: 'autoconnect' } })
+    const { settings } = parseSettingsFile({
+      version: 1,
+      browser: { defaultEngine: 'autoconnect' },
+    })
     const { server, external, tools } = await setup({ browserSettings: settings.browser })
     // Older hosts can only send the URL, without keep_open.
     const url = 'http://localhost:5173/read-later'
