@@ -33,7 +33,7 @@ const LAZY_WRAPPER_TITLE = /^(?:run\s+)?call_mcp_tool$/i
 const MCP_RESOURCE_TOOLS: ReadonlySet<string> = new Set(['list_resources', 'read_resource'])
 
 /** Kettu's tools clients name in a thread, to tell a flat name of theirs from another server's. */
-const KETTU_TOOLS: ReadonlySet<string> = new Set(Object.keys(kettuTool))
+export const KETTU_TOOLS: ReadonlySet<string> = new Set(Object.keys(kettuTool))
 
 /** 经 agy `call_mcp_tool` 或 Kettu 网关解包后的精确 MCP 来源（按 server 严格隔离）。 */
 export interface AgyMcpOrigin {

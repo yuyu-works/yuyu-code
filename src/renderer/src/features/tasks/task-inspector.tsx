@@ -14,6 +14,7 @@ import {
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { displayWorkflowToolName } from '@shared/yuyu/tool-labels'
 import { isFullAccessMode } from '@shared/agents'
 import {
   isWorkflowPermissionMode,
@@ -863,7 +864,7 @@ function StepDetailBody({
             {t('inspector.toolsNotCarried', {
               host: round.hostName ?? remoteHost ?? round.hostId ?? '',
               names: new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(
-                round.missingTools,
+                round.missingTools.map((tool) => displayWorkflowToolName(tool, i18n.language)),
               ),
               count: round.missingTools.length,
             })}
