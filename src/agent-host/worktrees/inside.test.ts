@@ -362,6 +362,24 @@ const ONLY_HERE: [string, WorktreeUnsettled, Put][] = [
       return folder
     },
   ],
+  [
+    'a clone as it came, with a tag on no branch',
+    'unpushed',
+    (work) => {
+      tagOffBranch(work.origin)
+      return clone(work, 'copy')
+    },
+  ],
+  [
+    'a clone of no more than such a tag',
+    'unpushed',
+    (work) => {
+      tagOffBranch(work.origin)
+      const from = `file://${work.origin}`
+      git(work.inside, 'clone', '-q', '--depth', '1', '--branch', 'v1', from, 'copy')
+      return path.join(work.inside, 'copy')
+    },
+  ],
   ['a clone with a commit that only a tag of its own has', 'unpushed', cloneWithTag],
   [
     'such a clone whose log no longer goes back to that',
@@ -527,19 +545,10 @@ const ELSEWHERE_TOO: [string, Put][] = [
     },
   ],
   [
-    'a clone as it came, with a tag on no branch',
+    'a clone with a tag on its remote branch',
     (work) => {
-      tagOffBranch(work.origin)
+      git(work.origin, 'tag', 'v1', 'main')
       return clone(work, 'copy')
-    },
-  ],
-  [
-    'a clone of no more than such a tag',
-    (work) => {
-      tagOffBranch(work.origin)
-      const from = `file://${work.origin}`
-      git(work.inside, 'clone', '-q', '--depth', '1', '--branch', 'v1', from, 'copy')
-      return path.join(work.inside, 'copy')
     },
   ],
   [
@@ -568,88 +577,152 @@ const ELSEWHERE_TOO: [string, Put][] = [
       return path.join(inside, 'part')
     },
   ],
-  [
-    // How Swift keeps the packages of a project, in `.build`.
-    'a mirror and a clone of that',
-    (work) => {
-      tagOffBranch(work.origin)
-      const mirror = clone(work, 'copy.git', '--mirror')
-      git(work.inside, 'clone', '-q', '--shared', '--no-checkout', mirror, 'copy')
-      git(path.join(work.inside, 'copy'), 'checkout', '-q', 'v1')
-      return mirror
-    },
-  ],
 ]
 
-it('checks a pinned submodule URL in the local Git pool', async () => {
-  const base = createExec(() => ENV).exec
-  const pools: string[] = []
-  const exec: Exec = (file, args, options) => {
-    if (args.includes('ls-remote') || args.includes('get-url')) {
-      pools.push(classifyExecPool(file, args))
+/** The same unconfirmed request as a failed AutoFix round. */
+async function discard({ manager, project, record }: Work) {
+  return manager.remove(project, record, {
+    branch: 'discard',
+    checkHiddenWork: true,
+    expected: await manager.inspect(project, record),
+  })
+}
+
+it('keeps a mirror and its shared clone when only a tag has the commit', async () => {
+  const work = await makeWork(['app'])
+  tagOffBranch(work.origin)
+  const mirror = clone(work, 'copy.git', '--mirror')
+  git(work.inside, 'clone', '-q', '--shared', '--no-checkout', mirror, 'copy')
+  git(path.join(work.inside, 'copy'), 'checkout', '-q', 'v1')
+  await expect(cleanUp(work)).rejects.toMatchObject({ found: { reason: 'unpushed' } })
+  expect(hasCommit(mirror, 'v1')).toBe(true)
+})
+
+describe('remote evidence for submodules', () => {
+  async function pinned(manager = worktrees) {
+    const work = await makeWork(['app'], manager)
+    git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+    const part = goOffBranch(path.join(work.at, 'part'), work.origin)
+    git(part, 'remote', 'rename', 'origin', 'upstream')
+    git(work.at, 'commit', '-qam', 'pin part')
+    git(work.at, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
+    return { work, part, gitDir: partGitDir(work.at) }
+  }
+
+  it('looks up configured branches in the local Git pool', async () => {
+    const base = createExec(() => ENV).exec
+    const pools: string[] = []
+    const exec: Exec = (file, args, options) => {
+      if (args.includes('ls-remote') || args.includes('remote')) {
+        pools.push(classifyExecPool(file, args))
+      }
+      return base(file, args, options)
     }
-    return base(file, args, options)
-  }
-  const manager = createWorktreeGit({ exec, platform: PLATFORM, homeDir: dir })
-  const work = await makeWork(['app'], manager)
-  git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
-  goOffBranch(path.join(work.at, 'part'), work.origin)
-  await cleanUpHidden(work)
-  expect(new Set(pools)).toEqual(new Set(['local']))
-})
+    const { work } = await pinned(createWorktreeGit({ exec, platform: PLATFORM, homeDir: dir }))
+    await rm(work.at, { recursive: true })
+    await discard(work)
+    expect(new Set(pools)).toEqual(new Set(['local']))
+  })
 
-it('checks a submodule without origin against its remote branches', async () => {
-  const work = await makeWork(['app'])
-  git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
-  git(path.join(work.at, 'part'), 'remote', 'rename', 'origin', 'upstream')
-  await cleanUpHidden(work)
-  expect(await isThere(work.at)).toBe(false)
-})
+  it.each([false, true])('cleans a published upstream pin (later fetch: %s)', async (later) => {
+    const { work, part, gitDir } = await pinned()
+    if (later) git(part, 'fetch', '-q', '--prune', 'upstream')
+    expect(git(part, 'branch', '--remotes', '--contains', 'HEAD')).toBe('')
+    await rm(work.at, { recursive: true })
+    await expect(discard(work)).resolves.toMatchObject({ branchDeleted: true })
+    expect(await isThere(work.at)).toBe(false)
+    expect(await isThere(gitDir)).toBe(false)
+  })
 
-it.each([false, true])('checks a pin fetched from upstream (later fetch: %s)', async (later) => {
-  const work = await makeWork(['app'])
-  git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
-  const part = goOffBranch(path.join(work.at, 'part'), work.origin)
-  git(part, 'remote', 'rename', 'origin', 'upstream')
-  expect(git(part, 'branch', '--remotes', '--contains', 'HEAD')).toBe('')
-  if (later) {
+  it('checks an upstream pin after another fetch when only the registration remains', async () => {
+    const { work, part, gitDir } = await pinned()
     git(part, 'fetch', '-q', '--prune', 'upstream')
-    await expect(cleanUpHidden(work)).rejects.toMatchObject({
-      found: { path: part, reason: 'unpushed' },
-    })
-    expect(await isThere(part)).toBe(true)
-    return
-  }
-  await cleanUpHidden(work)
-  expect(await isThere(work.at)).toBe(false)
-})
+    await rm(work.at, { recursive: true })
+    await expect(discard(work)).resolves.toMatchObject({ branchDeleted: true })
+    expect(await isThere(gitDir)).toBe(false)
+  })
 
-it('checks an upstream pin when only the worktree registration remains', async () => {
-  const work = await makeWork(['app'])
-  git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
-  const part = goOffBranch(path.join(work.at, 'part'), work.origin)
-  git(part, 'remote', 'rename', 'origin', 'upstream')
-  const gitDir = partGitDir(work.at)
-  await rm(work.at, { recursive: true })
-  await expect(cleanUp(work)).resolves.toMatchObject({ branchDeleted: true })
-  expect(await isThere(gitDir)).toBe(false)
-})
+  it('checks a submodule without origin against its remote branches', async () => {
+    const work = await makeWork(['app'])
+    git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+    git(path.join(work.at, 'part'), 'remote', 'rename', 'origin', 'upstream')
+    await rm(work.at, { recursive: true })
+    await expect(discard(work)).resolves.toMatchObject({ branchDeleted: true })
+  })
 
-it.each([false, true])('checks a linked submodule worktree (local commit: %s)', async (local) => {
-  const work = await makeWork(['app'])
-  git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
-  const part = path.join(work.at, 'part')
-  const linked = path.join(work.inside, 'linked')
-  git(part, 'worktree', 'add', '-q', '--detach', linked, 'HEAD')
-  if (local) {
-    await commit(linked, 'only-here.txt')
-    const oid = git(linked, 'rev-parse', 'HEAD')
-    await expect(cleanUpHidden(work)).rejects.toMatchObject({ found: { reason: 'unpushed' } })
-    expect(hasCommit(partGitDir(work.at), oid)).toBe(true)
-    return
-  }
-  await cleanUpHidden(work)
-  expect(await isThere(work.at)).toBe(false)
+  it.each(['renamed', 'packed tag', 'deleted remote', 'published local commit'])(
+    'keeps a linked checkout commit despite a %s',
+    async (how) => {
+      const work = await makeWork(['app'])
+      git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+      const part = path.join(work.at, 'part')
+      const linked = path.join(work.inside, 'other')
+      git(part, 'worktree', 'add', '-q', '--detach', linked, 'HEAD')
+      await commit(linked, 'only-here.txt')
+      const oid = git(linked, 'rev-parse', 'HEAD')
+      const gitDir = partGitDir(work.at)
+      git(part, 'checkout', '-q', oid)
+      if (how === 'packed tag') {
+        git(part, 'tag', 'local', oid)
+        git(part, 'pack-refs', '--all')
+        const at = (await stat(path.join(gitDir, 'config'))).mtimeMs / 1000 - 1
+        await utimes(path.join(gitDir, 'packed-refs'), at, at)
+      } else if (how === 'deleted remote') {
+        git(part, 'update-ref', 'refs/remotes/gone/main', oid)
+      } else {
+        git(part, 'remote', 'rename', 'origin', 'upstream')
+        git(part, 'fetch', '-q', 'upstream', oid)
+        if (how === 'published local commit') {
+          git(work.at, 'commit', '-qam', 'pin a local commit')
+          git(work.at, 'push', '-q', 'origin', 'HEAD:refs/heads/main')
+        }
+      }
+      expect(hasCommit(work.origin, oid)).toBe(false)
+      await rm(work.at, { recursive: true })
+      const error = await worktrees.prune(work.project, work.record).catch((e: unknown) => e)
+      expect(hasCommit(gitDir, oid)).toBe(true)
+      expect(error).toMatchObject({ code: 'conflict' })
+    },
+  )
+
+  it.each(['ordinary confirmation', 'prune', 'stale fetch', 'credentials', 'insteadOf'])(
+    'keeps a commit fetched from a vanished remote during %s',
+    async (how) => {
+      const work = await makeWork(['app'])
+      git(work.at, 'submodule', '--quiet', 'add', work.origin, 'part')
+      const part = path.join(work.at, 'part')
+      const gitDir = partGitDir(work.at)
+      const scratch = path.join(dir, `scratch-${made}`)
+      git(dir, 'clone', '-q', work.origin, scratch)
+      await commit(scratch, 'only-here.txt')
+      const oid = git(scratch, 'rev-parse', 'HEAD')
+      git(part, 'remote', 'add', 'scratch', scratch)
+      git(part, 'fetch', '-q', 'scratch', oid)
+      git(part, 'checkout', '-q', oid)
+      if (how === 'stale fetch') {
+        git(scratch, 'reset', '--hard', 'HEAD^')
+        git(scratch, 'reflog', 'expire', '--expire=now', '--all')
+        git(scratch, 'gc', '--prune=now')
+        expect(hasCommit(path.join(scratch, '.git'), oid)).toBe(false)
+      } else {
+        if (how === 'insteadOf') {
+          git(part, 'config', `url.${scratch}.insteadOf`, 'alias:')
+          git(part, 'remote', 'set-url', 'scratch', 'alias:')
+        }
+        if (how === 'credentials') {
+          git(part, 'remote', 'set-url', 'scratch', 'https://reader@example.invalid/lib.git')
+          await writeFile(path.join(gitDir, 'FETCH_HEAD'), `${oid}\t\t'${oid}' of https://example.invalid/lib\n`)
+        }
+        await rm(scratch, { recursive: true })
+      }
+      const manual = how === 'ordinary confirmation'
+      if (!manual) await rm(work.at, { recursive: true })
+      const removal = manual ? cleanUpHidden(work) : worktrees.prune(work.project, work.record)
+      const error = await removal.catch((e: unknown) => e)
+      expect(hasCommit(gitDir, oid)).toBe(true)
+      expect(error).toMatchObject({ found: { reason: 'unpushed' } })
+    },
+  )
 })
 
 describe('a missing worktree with a submodule', () => {

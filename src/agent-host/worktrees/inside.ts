@@ -7,7 +7,7 @@
 
 import { createHmac, randomBytes } from 'node:crypto'
 import { createReadStream } from 'node:fs'
-import { lstat, readdir, readFile, readlink, stat } from 'node:fs/promises'
+import { lstat, readdir, readlink, stat } from 'node:fs/promises'
 import { devNull } from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
@@ -16,6 +16,7 @@ import { commandFailureText, type Exec } from '../git/exec'
 import { isInside, pathKey, samePath } from '../paths'
 import type { HiddenWork, WorktreeUnsettled } from './api'
 import { readRefLog } from './ref-log'
+import { remoteBranches } from './remote-branches'
 import { changedFiles } from './unlisted'
 
 const LOOK_TIMEOUT_MS = 120_000
@@ -27,9 +28,6 @@ const MOVED_ONLY_RE = /^(?:clone|checkout|reset): |^(?:merge|pull)\b.*: Fast-for
 const FILTER_RE = /^(?:filter\..*\.(?:clean|process)|lfs\.extension\.)/is
 /** Where git's configuration is the user's own. */
 const TRUSTED_SCOPES: ReadonlySet<string | undefined> = new Set(['system', 'global', 'command'])
-/** Of a mirror: the remote's refs replace its own. */
-const MIRROR_RE = /^\s*fetch\s*=\s*\+refs\/\*:refs\/\*\s*$/m
-
 const reviewKey = randomBytes(32)
 
 /** Bind the second confirmation to this host, removal and all the work in the warning. */
@@ -103,7 +101,10 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
 
   // Git would fetch what a partial clone lacks, from where and how its configuration says.
   const exec: Exec = (file, args, options) =>
-    at.exec(file, args, { ...options, env: { ...options.env, GIT_ALLOW_PROTOCOL: 'none' } })
+    at.exec(file, args, {
+      ...options,
+      env: { ...options.env, GIT_ALLOW_PROTOCOL: 'none', GIT_NO_REPLACE_OBJECTS: '1' },
+    })
 
   const git = async (cwd: string, args: readonly string[]): Promise<string> => {
     const result = await exec(
@@ -204,59 +205,36 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     return commits.trim() === (review ? '' : '0') ? null : 'unpushed'
   }
 
-  /**
-   * What came from the remote of a clone besides its branches, if HEAD was only moved since. The tags,
-   * when all of them came with the clone: one made there may have a commit alone. And the commit that
-   * a submodule of `own` is at, when git wrote down that it fetched it by its id from there, as it does
-   * for a pinned one that no branch has: that would keep a folder after every failed round. Git writes
-   * the same of a commit it already had, so the log has to show that none was made there. One fetched
-   * from elsewhere looks no different after `git submodule update`.
+  /** Only the gitlink at a published parent commit can vouch for a pin off all branches.
+   * A fetch by id can succeed entirely from local objects. Never use FETCH_HEAD as a receipt.
    */
-  const cameAlong = async (gitDir: string): Promise<string[]> => {
+  const publishedPin = async (gitDir: string, entries: readonly string[]): Promise<string[]> => {
+    const parent = ownGitDirs.find((dir) => isInside(gitDir, p.join(dir, 'modules'), platform))
+    if (!parent || entries.includes('commondir')) return []
     const moves = await readRefLog(p.join(gitDir, 'logs', 'HEAD'))
-    if (!moves?.[0]?.why.startsWith('clone: ')) return []
+    if (!moves?.[0]?.why.startsWith('clone: ') || moves[0].from !== null) return []
     if (!moves.every(({ why }) => MOVED_ONLY_RE.test(why))) return []
-    const known: string[] = []
-    const tags = await readdir(p.join(gitDir, 'refs', 'tags')).catch(() => null)
-    // A clone writes its log after this file. Git may have packed a tag made there since.
-    const packed = await stat(p.join(gitDir, 'packed-refs')).catch(() => null)
-    const packedAt = Math.floor((packed?.mtimeMs ?? Infinity) / 1000)
-    if (tags?.length === 0 && packedAt <= moves[0].at) known.push('--tags')
-    if (ownGitDirs.some((dir) => isInside(gitDir, dir, platform))) {
-      const { to } = moves.at(-1)!
-      const fetched = await readFile(p.join(gitDir, 'FETCH_HEAD'), 'utf8').catch(() => '')
-      const prefix = `${to}\t\t'${to}' of `
-      const pins = fetched.split('\n').filter((line) => line.startsWith(prefix))
-      if (pins.length === 0) return known
-      const remotes = (await askGitDir(gitDir, 'remote')).split(/\r?\n/)
-      for (const name of remotes) {
-        if (!name) continue
-        const url = (await askGitDir(gitDir, 'remote', 'get-url', '--', name)).trim()
-        // Git omits credentials, trailing slashes and the .git suffix in FETCH_HEAD.
-        const from = url.replace(/^([^:/]+:\/\/)?[^@/]*@/, '$1').replace(/(?:\.git)?\/*$/, '')
-        if (from && pins.includes(prefix + from)) {
-          known.push(to)
-          break
-        }
+    const pin = moves.at(-1)!.to
+    if ((await askGitDir(gitDir, 'rev-parse', '--verify', 'HEAD')).trim() !== pin) return []
+    // A commit may have been made in a second checkout, then checked out here.
+    if (entries.includes('worktrees')) {
+      const linked = p.join(gitDir, 'worktrees')
+      for (const name of await readdir(linked)) {
+        const log = await readRefLog(p.join(linked, name, 'logs', 'HEAD'))
+        if (!log?.every(({ from, why }) => (!from && !why) || MOVED_ONLY_RE.test(why))) return []
       }
     }
-    return known
-  }
-
-  /** Whether it is a mirror of its remote that nothing was put in since. */
-  const isMirror = async (gitDir: string, entries: readonly string[]): Promise<boolean> => {
-    // A linked worktree uses the common repository's config.
-    if (entries.includes('commondir')) return false
-    if (!MIRROR_RE.test(await readFile(p.join(gitDir, 'config'), 'utf8'))) return false
-    if (entries.includes('worktrees') || !entries.includes('packed-refs')) return false
-    const refs = await readdir(p.join(gitDir, 'refs'), { recursive: true, withFileTypes: true })
-    if (!refs.every((entry) => entry.isDirectory())) return false
-    // A clone writes its HEAD last. Git may have packed since what was put in.
-    const [packed, head] = await Promise.all([
-      stat(p.join(gitDir, 'packed-refs')),
-      stat(p.join(gitDir, 'HEAD')),
-    ])
-    return packed.mtimeMs <= head.mtimeMs
+    const outer = (...args: string[]) => askGitDir(parent, ...args)
+    const head = (await outer('rev-parse', '--verify', 'HEAD')).trim()
+    if (!(await remoteBranches(outer, head)).length) return []
+    const name = p.relative(p.join(parent, 'modules'), gitDir).split(p.sep).join('/')
+    const key = `submodule.${name}.path`
+    const file = await outer('config', '-z', '--blob', `${head}:.gitmodules`, '--get', key)
+      .then((path) => path.split('\0')[0])
+      .catch(() => null)
+    if (!file) return []
+    const tree = await outer('--literal-pathspecs', 'ls-tree', '-z', head, '--', file)
+    return tree === `160000 commit ${pin}\t${file}\0` ? [pin] : []
   }
 
   /** Whether it is a fixture that the repository around it keeps, whose files git compared. */
@@ -270,8 +248,9 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
 
   /** Whether a repository that goes along has commits that no remote of it is known to have. */
   const hasOwnCommits = async (gitDir: string, entries: readonly string[]): Promise<boolean> => {
-    if ((await isTracked(gitDir)) || (await isMirror(gitDir, entries))) return false
-    const known = ['--remotes', ...(await cameAlong(gitDir))]
+    if (await isTracked(gitDir)) return false
+    const known = await remoteBranches((...args) => askGitDir(gitDir, ...args))
+    known.push(...(await publishedPin(gitDir, entries)))
     const commits = await askGitDir(
       gitDir,
       'rev-list',
