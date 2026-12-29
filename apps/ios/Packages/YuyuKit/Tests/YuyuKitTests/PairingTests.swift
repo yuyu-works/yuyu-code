@@ -1415,7 +1415,7 @@ private final class Flag: Sendable {
 
     await #expect(throws: HostRequestError.self) { try await channel.rename(" \n ") }
     await channel.stop()
-    await #expect(throws: HostRequestError(code: "offline", message: "The host is offline.")) {
+    await #expect(throws: HostRequestError(code: "offline", message: "The host is offline.", unsentLocally: true)) {
       try await channel.rename("Pocket")
     }
   }

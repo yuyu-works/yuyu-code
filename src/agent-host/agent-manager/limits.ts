@@ -1539,6 +1539,7 @@ export class UsageLimits {
           this.host.emit(slot)
           return
         }
+        slot.agyLimitsReason = 'region-unavailable'
         // Save the new retry deadline without advancing the last successful reading.
         if (refusedBefore && !force) {
           this.host.emit(slot)

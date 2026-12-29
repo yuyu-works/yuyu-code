@@ -462,7 +462,6 @@ import {
   turnEndedSoundScenario,
   workRequestNotice,
 } from './attention'
-import { formatAgentInboxAnswerNote, withAgentInboxAnswerNote } from '@shared/agent-inbox'
 import type { InboxSessionMeta } from './inbox/auto-report'
 import {
   bindCommand,
@@ -1235,6 +1234,7 @@ import {
   queueWithUndo,
   rollbackQueueMove,
   restoreQueueIndex,
+  applyAnswerNote,
   promptAttachmentIds,
   queuedAttachments,
 } from './sessions/prompt-queue'
@@ -6118,33 +6118,26 @@ export class SessionManager {
    * what the session posted since. An answer queued by an older version has no time of its own, so
    * the time it was queued stands in. Any other prompt is returned as it is.
    */
-  private withAnswerNote<T extends Pick<QueuedPrompt, 'content' | 'from' | 'at'>>(
-    sessionId: string,
-    item: T,
-  ): T {
-    const event = item.from?.event
-    if (!item.from || event?.kind !== 'inbox_answer') return item
-    const answeredAt = event.answeredAt ?? item.at
-    const note = formatAgentInboxAnswerNote({
-      answeredAt,
-      deliveredAt: this.now(),
-      newer: this.deps.agentInbox?.postedAfter?.(sessionId, answeredAt) ?? [],
-    })
-    // In the answer's own text part: agents join the text parts of a message when they replay it, and
-    // its origin is found again only by the same text.
-    const last = item.content.at(-1)
-    const content: UserContent[] =
-      last?.type === 'text'
-        ? [
-            ...item.content.slice(0, -1),
-            { type: 'text', text: withAgentInboxAnswerNote(last.text, note) },
-          ]
-        : [...item.content, { type: 'text', text: note }]
-    return {
-      ...item,
-      content,
-      from: { ...item.from, event: { ...event, answeredAt } },
-    }
+  private withAnswerNote<
+    T extends { content: UserContent[]; from?: QueuedPrompt['from']; at?: number },
+  >(sessionId: string, item: T): T {
+    return applyAnswerNote(
+      item,
+      this.now(),
+      (since) => this.deps.agentInbox?.postedAfter?.(sessionId, since) ?? [],
+    )
+  }
+
+  private refreshRetryAnswerNote(live: Live, entryId: string | null, content: UserContent[]) {
+    const entry = entryId ? live.thread.byId[entryId] : undefined
+    if (entry?.kind !== 'user' || entry.from?.event?.kind !== 'inbox_answer') return content
+    const sent = this.withAnswerNote(live.id, { content, from: entry.from, at: entry.at })
+    if (sent.content === content && sent.from === entry.from) return content
+    this.emit(live, [
+      { op: 'entry.update', id: entry.id, changes: { content: sent.content, from: sent.from } },
+    ])
+    this.keepOrigin(live, { ...entry, content: sent.content, from: sent.from })
+    return sent.content
   }
 
   /** Marks a decision card withdrawn on behalf of the agent. */
@@ -23039,10 +23032,11 @@ export class SessionManager {
     recoverGoneWorktree?: boolean,
   ): void {
     this.clearReturnedForRetry(live.id, failure.content)
+    const content = this.refreshRetryAnswerNote(live, failure.entryId, failure.content)
     this.startTurn(
       live,
       [CARRIED_ON],
-      failure.content,
+      content,
       this.now(),
       failure.entryId,
       portId,
@@ -23185,11 +23179,12 @@ export class SessionManager {
         return 'started'
       }
       if (!failed.prompt.from?.ended) this.clearReturnedForRetry(sessionId, failed.content)
+      const content = this.refreshRetryAnswerNote(live, failed.prompt.id, failed.content)
       // The same prompt again, under its own entry; the turn attaches the session if it has to.
       this.startTurn(
         live,
         [CARRIED_ON],
-        failed.content,
+        content,
         this.now(),
         failed.prompt.id,
         portId,
@@ -23266,21 +23261,24 @@ export class SessionManager {
           if (live.thread.session.queuePaused) this.update(live, { queuePaused: false })
           // Sent again as the message it was, so it keeps who wrote it and what they may do.
           const failed = failure.entryId ? live.thread.byId[failure.entryId] : undefined
-          const sent = failed?.kind === 'user' ? failed : undefined
+          const base = failed?.kind === 'user' ? failed : unsent
+          const sent = base
+            ? this.withAnswerNote(live.id, { ...base, content: failure.content })
+            : { content: failure.content, from: undefined }
           this.sendPrompt(
             live,
             'resume',
-            failure.content,
-            (sent ?? unsent)?.from && turnOriginOf(live.record) === 'outside'
-              ? { ...(sent ?? unsent)!.from!, ceiling: live.record.turnCeiling, outside: true }
-              : (sent ?? unsent)?.from,
+            sent.content,
+            sent.from && turnOriginOf(live.record) === 'outside'
+              ? { ...sent.from, ceiling: live.record.turnCeiling, outside: true }
+              : sent.from,
             portId,
-            (sent ?? unsent)?.device,
-            (sent ?? unsent)?.approval,
-            (sent ?? unsent)?.kettu,
+            base?.device,
+            base?.approval,
+            base?.kettu,
             failure.interSession || undefined,
             undefined,
-            (sent ?? unsent)?.channel,
+            base?.channel,
             options?.recoverGoneWorktree,
           )
           return 'resent'
@@ -23464,10 +23462,11 @@ export class SessionManager {
       if (failed && hadNoAgentOutput && !failedAfterEnd) {
         live.used = true
         if (!failed.prompt.from?.ended) this.clearReturnedForRetry(sessionId, failed.content)
+        const content = this.refreshRetryAnswerNote(live, failed.prompt.id, failed.content)
         this.startTurn(
           live,
           [CARRIED_ON],
-          failed.content,
+          content,
           this.now(),
           failed.prompt.id,
           portId,
@@ -32980,6 +32979,7 @@ export class SessionManager {
     if (sendsKettuWords(live, turn)) return this.endTurn(live, turn, 'cancelled', null)
     const expectedGeneration = live.handoffGeneration ?? 0
     const isSessionStale = (): boolean =>
+      this.stopped ||
       live.closing ||
       live.removing ||
       this.live.get(live.id) !== live ||
@@ -33003,12 +33003,7 @@ export class SessionManager {
         // The new prompt is already appended to the thread; if the session is still alive and idle
         // (not torn down, archived, or taken over by a newer turn), still commit the pending rewind
         // so the agent's history matches the thread instead of stranding `record.rewound`.
-        if (
-          !isSessionStale() &&
-          !this.stopped &&
-          !this.isArchived(live.record) &&
-          live.turn === null
-        ) {
+        if (!isSessionStale() && !this.isArchived(live.record) && live.turn === null) {
           try {
             await this.applyRewind(live)
           } catch {
@@ -33155,9 +33150,7 @@ export class SessionManager {
         ) {
           prePromptEvicted = true
           await this.evictPoisonedAgySession(live, 'pre-prompt poisoned agy process')
-          if (this.stopped || cancelledBeforePrompt()) {
-            return
-          }
+          if (cancelledBeforePrompt()) return
           if (!live.connection) {
             connection = await this.connect(
               live,
@@ -33170,7 +33163,7 @@ export class SessionManager {
           }
         }
       } catch (error) {
-        if (!turn.ended && live.turn === turn) {
+        if (!this.stopped && !turn.ended && live.turn === turn) {
           if (attempt > 0) this.failTurn(live, turn, error)
           else this.failConnect(live, turn, error)
         }
@@ -36607,6 +36600,7 @@ export class SessionManager {
     error: unknown,
     options: { forceContextOverflow?: boolean; compactFailed?: boolean } = {},
   ): void {
+    if (this.stopped) return
     // yuyu: the host stopped it over the provider's error, not the user.
     if (turn.gaveUp) {
       error = turn.gaveUp
@@ -37214,6 +37208,7 @@ export class SessionManager {
 
   /** The session could not attach for the turn: it fails as a start does, and Retry sends again. */
   private failConnect(live: Live, turn: Turn, error: unknown): void {
+    if (this.stopped) return
     const conversionFailure = this.resolveConversionFailure(live, error)
     if (conversionFailure) {
       // Sidecar startup failure ends this turn with the dedicated protocol conversion notice

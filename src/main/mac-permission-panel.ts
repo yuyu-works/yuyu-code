@@ -55,7 +55,14 @@ export function permissionHandlers(
 ) {
   canControl = () => {
     const file = settings.get()
-    return file.remote.enabled && file.remoteDesktop.enabled
+    if (!file.remote.enabled || !file.remoteDesktop.enabled) return false
+    const status = desktop()?.getStatus()
+    return Boolean(
+      status?.enabled &&
+      status.permissionsReady &&
+      status.permissions.screenRecording &&
+      status.permissions.accessibility,
+    )
   }
   configurePermissionPanel(
     () => shownReduceMotion(settings.get().appearance) === 'always',
@@ -404,9 +411,9 @@ class PermissionPanel {
   }
 
   private refreshRecording(): void {
-    void refreshScreen().catch((error: unknown) =>
-      log.error('Could not refresh screen access', error),
-    )
+    void refreshScreen()
+      .catch((error: unknown) => log.error('Could not refresh screen access', error))
+      .finally(() => this.draw())
   }
 
   private draw(): void {

@@ -786,3 +786,41 @@ test('draft recovery: an explicit reread after a failed autosave still leaves th
   await settle();
   assert.equal(start().load('id').text, 'today\n\nyesterday');
 });
+
+
+test('#2334: reopening an unread session or bot first draft retries disk read and restores text', () => {
+  const phone = device();
+  const original = { text: 'yesterday', held: [{ id: 'h', text: 'queued' }], attachments: [file], attachmentHost: 'h', refs: [page] };
+  phone.saved.set('h/a', JSON.stringify(original));
+  const realRead = phone.storage.read;
+  phone.storage.read = () => { throw new Error('unavailable'); };
+  const drafts = phone.start();
+
+  const first = drafts.open('h/a');
+  assert.equal(first.text, '');
+  assert.equal(drafts.isUnread('h/a'), true);
+  drafts.close();
+
+  phone.storage.read = realRead;
+  const reopened = drafts.open('h/a');
+  assert.equal(drafts.isUnread('h/a'), false);
+  assert.equal(reopened.text, 'yesterday');
+  assert.equal(reopened.held.length, 1);
+  assert.deepEqual(reopened.attachments, [file]);
+  assert.deepEqual(reopened.refs, [page]);
+
+  // Bot first-message draft also retries when reopened via firstDraftKey.
+  phone.saved.set('h/bot/main', JSON.stringify({ text: 'bot draft', held: [] }));
+  phone.storage.read = (key) => {
+    if (key === 'h/bot/main') throw new Error('unavailable');
+    return realRead(key);
+  };
+  const key1 = drafts.firstDraftKey('h/bot/main', 'owner-a');
+  assert.equal(key1, 'h/bot/main');
+  assert.equal(drafts.isUnread('h/bot/main'), true);
+  phone.storage.read = realRead;
+  const key2 = drafts.firstDraftKey('h/bot/main', 'owner-a');
+  assert.equal(key2, 'h/bot/main');
+  assert.equal(drafts.isUnread('h/bot/main'), false);
+  assert.equal(drafts.load('h/bot/main').text, 'bot draft');
+});

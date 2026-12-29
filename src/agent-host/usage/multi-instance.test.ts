@@ -6,6 +6,7 @@ import type { AgentId } from '@shared/thread'
 import { inUsageWorker } from '../testing/usage-worker'
 import { canonicalLocationKey, deduplicateReaderLocations } from './locations'
 import { UsageManager } from './manager'
+import type { LogReader } from './model'
 import { claudeReader, projectsFolder } from './readers/claude'
 import { codexHome, codexReader } from './readers/codex'
 import { UsageStore } from './store'
@@ -946,6 +947,200 @@ describe('disabled instances excluded from directory deduplication (#7753)', () 
       expect(afterSwapByAgent['claude-code~work']).toBeUndefined()
       expect(afterSwapByAgent.codex).toMatchObject({ input: 900, output: 120 })
       expect(afterSwapByAgent['codex~work']).toBeUndefined()
+    } finally {
+      await manager.close()
+    }
+  })
+})
+
+describe('reimport guards', () => {
+  it('keeps imported logs when reimport runs with fromComputer off', async () => {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultClaude = path.join(home, '.claude')
+    const ts = '2026-12-10T15:00:00.000Z'
+    const dayStart = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const dayEnd = Date.UTC(2026, 11, 11, 0, 0, 0)
+
+    writeClaudeLog(defaultClaude, 'sess-from-computer-off', [
+      { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1200, output: 300 },
+    ])
+
+    const { store, manager } = createHarness({
+      root,
+      home,
+      envMap: () => ({ 'claude-code': {} }),
+    })
+
+    try {
+      await store.ready
+      await manager.sync()
+
+      expect(manager.status().logs.find((item) => item.agentId === 'claude-code')).toMatchObject({
+        found: true,
+        rows: 1,
+      })
+
+      manager.setFromComputer(false)
+      await manager.reimport('claude-code')
+
+      expect(manager.status().logs.find((item) => item.agentId === 'claude-code')).toMatchObject({
+        found: true,
+        rows: 1,
+      })
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 1 }),
+        ]),
+      )
+
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      expect(summary.days).toHaveLength(0)
+    } finally {
+      await manager.close()
+    }
+  })
+
+  function createSlowScanHarness() {
+    const root = tempDir()
+    const home = path.join(root, 'home')
+    const defaultClaude = path.join(home, '.claude')
+    const ts = '2026-12-10T15:00:00.000Z'
+    writeClaudeLog(defaultClaude, 'sess-scan-race', [
+      { id: 'msg_1', timestamp: ts, model: 'claude-sonnet-4-6', input: 1200, output: 300 },
+      { id: 'msg_2', timestamp: ts, model: 'claude-sonnet-4-6', input: 800, output: 200 },
+    ])
+    let scanCount = 0
+    const scanStarted = Promise.withResolvers<void>()
+    const slowClaude: LogReader = {
+      agentId: 'claude-code',
+      locations: (...args) => claudeReader.locations(...args),
+      scan: async (context) => {
+        if (++scanCount === 1) return claudeReader.scan(context)
+        scanStarted.resolve()
+        await new Promise<void>((_, reject) => {
+          if (context.signal.aborted) {
+            reject(new Error('aborted'))
+            return
+          }
+          context.signal.addEventListener('abort', () => reject(new Error('aborted')), {
+            once: true,
+          })
+        })
+        return true
+      },
+    }
+    const readers = [slowClaude]
+    const dbFile = path.join(root, 'state', 'usage.db')
+    const store = new UsageStore({
+      file: dbFile,
+      createWorker: (file) => inUsageWorker(file, readers),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers,
+      fromComputer: true,
+      platform: process.platform,
+      home,
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+      timings: { enableWatcher: false },
+    })
+    return { home, store, manager, scanStarted }
+  }
+
+  it('keeps imported logs if fromComputer turns off during scan reimport', async () => {
+    const { store, manager, scanStarted } = createSlowScanHarness()
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 2 }),
+        ]),
+      )
+
+      const scanning = manager.sync()
+      await scanStarted.promise
+      const reimporting = manager.reimport('claude-code')
+      manager.setFromComputer(false)
+      await Promise.all([scanning, reimporting])
+
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 2 }),
+        ]),
+      )
+      expect(manager.status().logs.find((item) => item.agentId === 'claude-code')).toMatchObject({
+        found: true,
+        rows: 2,
+      })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('keeps imported logs when reimport starts during a scan and manager stops', async () => {
+    const { store, manager, scanStarted } = createSlowScanHarness()
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 2 }),
+        ]),
+      )
+
+      const scanning = manager.sync()
+      await scanStarted.promise
+      const reimporting = manager.reimport('claude-code')
+      manager.stop()
+      await Promise.all([scanning, reimporting])
+
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 2 }),
+        ]),
+      )
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('skips queued removeLogs in usage service when cancel runs before it', async () => {
+    const { home, store, manager, scanStarted } = createSlowScanHarness()
+    try {
+      await store.ready
+      await manager.sync()
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 2 }),
+        ]),
+      )
+
+      const scanning = store.scan({
+        agents: ['claude-code'],
+        envs: { 'claude-code': {} },
+        home,
+        platform: process.platform,
+      })
+      await scanStarted.promise
+      const removing = store.removeLogs('claude-code', false)
+      await store.cancel()
+      const [outcome] = await Promise.all([scanning, removing])
+      expect(outcome.cancelled).toBe(true)
+      expect(await store.stats()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ agentId: 'claude-code', source: 'log', rows: 2 }),
+        ]),
+      )
     } finally {
       await manager.close()
     }

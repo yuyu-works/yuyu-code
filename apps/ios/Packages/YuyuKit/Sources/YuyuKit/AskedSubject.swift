@@ -1061,4 +1061,27 @@ extension SwarmPendingApproval {
       approveOptionId: canApprove ? permission.options.first(where: { $0.kind == .allowOnce })?.id : nil,
       rejectOptionId: option(.rejectOnce, .rejectAlways), subject: subject)
   }
+
+  /// Title for a non-plain tool request (elicitation form, plan, or question) on a Swarm card.
+  /// Formats bare third-party `mcp__<server>__<tool>` titles without overriding questions or templates.
+  public static func fallbackToolTitle(_ tool: ToolEntry, fallbackTitle: String) -> String {
+    func trimmed(_ value: String?) -> String? {
+      guard let text = value?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+      return text
+    }
+    if let question = trimmed(tool.question) ?? trimmed(tool.permission?.questions?.first?.question) {
+      return question
+    }
+    if let templated = trimmed(tool.titleTemplate?.text) {
+      return templated
+    }
+    guard let shown = trimmed(tool.displayTitle) else { return fallbackTitle }
+    if tool.toolKind == .other, shown.hasPrefix("mcp__"),
+      let call = SafeTextParsers.parseMcpToolTitle(shown),
+      call.server != "kettu"
+    {
+      return "\(call.server): \(call.tool)"
+    }
+    return shown
+  }
 }

@@ -92,4 +92,29 @@ private struct Beats {
     #expect(beats.changes.isEmpty)
     #expect(beats.latency.shownMs == nil)
   }
+
+  @Test func keepsFallbackStatsRttWhilePeriodicStatsArriveAndClearsAfterFiveSeconds() {
+    var latency = RemoteDesktopLatency()
+    for second in 1...6 {
+      let now = Int64(second) * 1_000
+      latency.noteStats(rttMs: Double(25 + second), atMs: now)
+      latency.look(atMs: now)
+      #expect(latency.statsRttMs == Double(25 + second))
+      #expect(latency.shownMs == nil)
+      #expect(!latency.isPoor)
+    }
+
+    // Without new stats, the last reading stays visible until 5 seconds elapse.
+    latency.look(atMs: 10_999)
+    #expect(latency.statsRttMs == 31)
+    latency.look(atMs: 11_000)
+    #expect(latency.statsRttMs == nil)
+    #expect(!latency.isPoor)
+
+    // Receiving stats again restores the reading, and non-positive RTT clears it.
+    latency.noteStats(rttMs: 35, atMs: 12_000)
+    #expect(latency.statsRttMs == 35)
+    latency.noteStats(rttMs: 0, atMs: 13_000)
+    #expect(latency.statsRttMs == nil)
+  }
 }

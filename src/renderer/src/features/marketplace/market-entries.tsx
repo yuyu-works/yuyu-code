@@ -595,7 +595,7 @@ function ListedSkillCard({ item, view }: { item: CommunityItem; view: EntryView 
           update={next && record ? () => void updateCommunitySkill(scope, record) : null}
           busy={busy}
           name={listed.name}
-          onGet={() => void getSkill(scope, listingSkillGet(item))}
+          onGet={() => void getSkill(scope, listingSkillGet(item, listed.name))}
         />
       }
     />

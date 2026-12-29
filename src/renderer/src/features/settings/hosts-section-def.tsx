@@ -26,6 +26,7 @@ import {
   HostRowById,
   HostsLoading,
   HostsNote,
+  HostsReadFailed,
   OtherAccountHosts,
   SelfRowFromStore,
   ThisComputerNameChoice,
@@ -154,7 +155,9 @@ function useDesktopHostsSection(): SectionDef {
     const origin = mainRelayOrigin(st.relayNodes)
     const hostsPart =
       st.hosts === null
-        ? 'NULL'
+        ? st.hostsReadFailed
+          ? 'FAILED'
+          : 'NULL'
         : st.hosts
             .map(
               (h) =>
@@ -192,9 +195,10 @@ function useDesktopHostsSection(): SectionDef {
     const selfVersion = hasStatus && parts[2] ? parts[2] : undefined
     const folded = hasStatus ? Number(parts[3] ?? '0') : 0
     const hostsRaw = hasStatus ? (parts[4] ?? '') : ''
+    const hostsReadFailed = hasStatus && hostsRaw === 'FAILED'
     const hostsNull = hasStatus && hostsRaw === 'NULL'
     const hostItems =
-      hasStatus && !hostsNull && hostsRaw !== ''
+      hasStatus && !hostsNull && !hostsReadFailed && hostsRaw !== ''
         ? hostsRaw.split('\x1e').map((entry) => {
             const [id, name, description, sshFlag] = entry.split('\x1f')
             return {
@@ -263,7 +267,15 @@ function useDesktopHostsSection(): SectionDef {
         render: () => <OtherAccountHosts count={folded} />,
       })
     }
-    if (hostsNull) {
+    if (hostsReadFailed) {
+      rows.push({
+        id: 'hosts-read-failed',
+        setting: 'hosts.hosts',
+        group: list,
+        layout: 'custom',
+        render: () => <HostsReadFailed />,
+      })
+    } else if (hostsNull) {
       rows.push({
         id: 'hosts-loading',
         setting: 'hosts.hosts',

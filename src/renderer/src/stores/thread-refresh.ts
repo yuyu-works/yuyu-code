@@ -6,6 +6,7 @@ import {
   type ThreadEntry,
   type ThreadState,
 } from '@shared/thread'
+import type { Item } from '@shared/thread-items'
 import type { HistoryGap, Replica } from './threads'
 
 // Joins the latest page of a thread to what the window had loaded before it, so a refresh asks for
@@ -20,16 +21,104 @@ export interface JoinedPage extends Loaded {
   page: { entryId: string; older: number } | null
   /**
    * The kept entries that the page says nothing of and that the host may have changed or taken back
-   * since they were loaded, the latest first, to be read again.
+   * since they were loaded, in the order to read them again.
    */
-  unsure: string[]
+  unsure: Set<string>
+}
+
+export const MAX_REREADS = 16
+const SCROLL_SETTLE_MS = 75
+const REREAD_PAUSE_MS = 250
+type Viewport = () => readonly Item[]
+const viewports = new Map<string, Set<Viewport>>()
+/** One queue per snapshot, shared by all panes showing the same session. */
+export const rereads = new Map<string, { pending: Set<string>; schedule?: () => void }>()
+
+export function registerThreadViewport(
+  sessionId: string,
+  read: Viewport,
+  viewport?: EventTarget | null,
+): () => void {
+  const panes = viewports.get(sessionId) ?? new Set<Viewport>()
+  panes.add(read)
+  viewports.set(sessionId, panes)
+  const schedule = () => rereads.get(sessionId)?.schedule?.()
+  viewport?.addEventListener('scroll', schedule)
+  schedule()
+  return () => {
+    viewport?.removeEventListener('scroll', schedule)
+    panes.delete(read)
+    if (!panes.size) viewports.delete(sessionId)
+  }
+}
+
+function visibleEntries(sessionId: string): Set<string> {
+  const visible = new Set<string>()
+  for (const read of viewports.get(sessionId) ?? []) {
+    for (const item of read()) {
+      if (item.type === 'entry') visible.add(item.id)
+      if ('ids' in item) {
+        for (const id of item.ids) visible.add(id)
+      }
+      if ('endId' in item && item.endId) visible.add(item.endId)
+    }
+  }
+  return visible
+}
+
+function prioritize(sessionId: string, candidates: string[], verifyTail: boolean): Set<string> {
+  if (!viewports.has(sessionId) || candidates.length < 2) return new Set(candidates)
+  const visible = visibleEntries(sessionId)
+  // Verify the boundary first: a rewind there invalidates the entire kept prefix.
+  const selected = new Set<string>(verifyTail ? [candidates[0]!] : [])
+  for (const id of candidates) {
+    if (visible.has(id)) selected.add(id)
+    if (selected.size === MAX_REREADS) break
+  }
+  for (const id of candidates) selected.add(id)
+  return selected
+}
+
+/** After the first batch, only revisit pending entries still on screen when scrolling settles. */
+export function startRereads(sessionId: string, read: (batch: string[]) => Promise<void>): void {
+  const queue = rereads.get(sessionId)
+  if (!queue) return
+  const { pending } = queue
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let running = false
+  function schedule(delay = SCROLL_SETTLE_MS): void {
+    if (running || !viewports.has(sessionId)) return
+    clearTimeout(timer)
+    timer = setTimeout(() => void run(true), delay)
+  }
+  async function run(visibleOnly: boolean): Promise<void> {
+    if (rereads.get(sessionId) !== queue) return
+    const batch: string[] = []
+    for (const id of visibleOnly ? visibleEntries(sessionId) : pending) {
+      if (pending.has(id)) batch.push(id)
+      if (batch.length === MAX_REREADS) break
+    }
+    if (!batch.length) return
+    const before = pending.size
+    running = true
+    try {
+      await read(batch)
+    } finally {
+      running = false
+    }
+    if (rereads.get(sessionId) !== queue) return
+    if (!pending.size) rereads.delete(sessionId)
+    else if (pending.size < before) schedule(REREAD_PAUSE_MS)
+  }
+  queue.schedule = schedule
+  void run(false)
 }
 
 /** `unread` are those an earlier page left unsure that were not read again since. */
 export function joinLatestPage(
   previous: Pick<Replica, 'state' | 'older' | 'gap'> | undefined,
   snapshot: SessionSnapshot,
-  unread: readonly string[] = [],
+  unread?: ReadonlySet<string>,
 ): JoinedPage {
   const latest = threadFromSnapshot(snapshot)
   const alone: JoinedPage = {
@@ -37,7 +126,7 @@ export function joinLatestPage(
     older: snapshot.older,
     gap: null,
     page: null,
-    unsure: [],
+    unsure: new Set(),
   }
   const first = latest.order[0]
   if (!previous?.state || first === undefined || snapshot.older === null) return alone
@@ -69,7 +158,7 @@ export function joinLatestPage(
 
   const { plan } = snapshot
   const entries = kept.map((id) => (id === plan?.id ? plan : byId[id]!))
-  const unsure = kept.filter((id) => unread.includes(id) || mayChange(byId[id]!))
+  const unsure = kept.filter((id) => unread?.has(id) || mayChange(byId[id]!))
   // With no entry in common, the last one kept tells whether the host took any of them back.
   const last = kept.at(-1)!
   if (joint < 0 && unsure.at(-1) !== last) unsure.push(last)
@@ -78,7 +167,7 @@ export function joinLatestPage(
     older: previous.older,
     gap,
     page: { entryId: first, older: snapshot.older },
-    unsure: unsure.reverse(),
+    unsure: prioritize(snapshot.session.id, unsure.reverse(), joint < 0),
   }
 }
 
@@ -116,6 +205,18 @@ const OPEN: ReadonlySet<unknown> = new Set([
 
 /** Whether more may come to the entry: it still streams, runs or waits, or can be asked anew. */
 function mayChange(entry: ThreadEntry): boolean {
+  if (entry.kind === 'artifact') return entry.action !== 'delete'
+  if (entry.kind === 'turn_end') return entry.usage === undefined
+  if (
+    entry.kind === 'settings_change' ||
+    entry.kind === 'mcp_change' ||
+    entry.kind === 'extension_change'
+  ) {
+    const outcome = entry.outcome
+    if (!outcome) return true
+    if (outcome.kind !== 'changed' && outcome.kind !== 'done') return false
+    return !outcome.undone && !outcome.stale
+  }
   // The agent can put an answered card back to waiting under the same id.
   if (entry.kind === 'decision' || entry.kind === 'genui') return true
   if (entry.kind === 'bot_handoff') return entry.status === 'sent'

@@ -92,6 +92,8 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
   public var p2pReason: P2pFailureReason?
   /// Local observations only. A peer cannot supply these through an error payload.
   public var dataLaneFailure: DataLaneFailure?
+  /// True only when the local channel rejected the request before sending any bytes.
+  public var unsentLocally: Bool = false
   /// Optional cooldown wait in milliseconds before the next automatic P2P attempt.
   public var retryAfterMs: Int?
   /// Why the Marketplace refused, where the host passes that on: its `data.code`.
@@ -112,7 +114,8 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     retryAfterMs: Int? = nil,
     marketCode: String? = nil,
     problems: [MarketPublishEntry.Problem] = [],
-    reply: ReplyFailure? = nil
+    reply: ReplyFailure? = nil,
+    unsentLocally: Bool = false
   ) {
     self.code = code
     self.message = message
@@ -128,6 +131,7 @@ public struct HostRequestError: Error, Hashable, Sendable, LocalizedError {
     self.marketCode = marketCode
     self.problems = problems
     self.reply = reply
+    self.unsentLocally = unsentLocally
   }
 
   /// The connection went before the answer came. The channel says so as a change of state too.

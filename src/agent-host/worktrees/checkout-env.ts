@@ -1,13 +1,15 @@
 // Helpers for fast worktree creation: parallel checkout configuration via `GIT_CONFIG_*`,
 // bounded pre-check concurrency, and single-pass pre-add snapshots.
 
-import { lstat, readFile, stat } from 'node:fs/promises'
+import { lstat, mkdir, readFile, stat } from 'node:fs/promises'
 import { availableParallelism } from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { mapLimit } from '../map-limit'
 import { samePath } from '../paths'
 import type { ListedWorktree } from './stale-entries'
+import type { WorktreeRequest } from './api'
+import { branchFromTemplate, checkWorktreeBranch, nameWithSuffix, slugOf } from './names'
 import { TASK_FOLDER_CONCURRENCY } from './task-folder'
 
 export const MIN_PARALLEL_CHECKOUT_CPUS = 4
@@ -358,4 +360,67 @@ export async function isPreAddBranchCollision(input: {
   if (hasWorktreeCheckedOut(input.stdout)) return false
   if (input.branchExistedBefore) return true
   return input.branchExistsNow()
+}
+
+export async function isDirectory(target: string): Promise<boolean> {
+  try {
+    return (await stat(target)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+export async function dotGitKind(
+  folder: string,
+  platform: Platform,
+): Promise<'directory' | 'file' | null> {
+  const p = platform === 'win32' ? path.win32 : path.posix
+  try {
+    const info = await stat(p.join(folder, '.git'))
+    if (info.isDirectory()) return 'directory'
+    if (info.isFile()) return 'file'
+    return null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Makes the folder, or returns false when something is there. Only one caller can make it, so
+ * creates that run at the same time, in this process or another, never share a folder and
+ * undoing a failed one never removes another's worktree.
+ */
+export async function claimFolder(folder: string): Promise<boolean> {
+  try {
+    await mkdir(folder)
+    return true
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false
+    throw error
+  }
+}
+
+export function wantedBranch(
+  request: Pick<WorktreeRequest, 'branch' | 'text' | 'template' | 'type' | 'issue'>,
+  random: () => string,
+): string {
+  if (request.branch !== undefined && request.branch.trim() !== '') {
+    return checkWorktreeBranch(request.branch.trim())
+  }
+  const slug = slugOf(request.text) || `session-${random().slice(0, 6)}`
+  return checkWorktreeBranch(
+    branchFromTemplate(request.template, { slug, type: request.type, issue: request.issue }),
+  )
+}
+
+/** The names to try for a new branch, in order: as wanted, numbered, then with random hex. */
+export function* branchCandidates(
+  wanted: string,
+  maxSuffix: number,
+  randomSuffixes: number,
+  random: () => string,
+): Generator<string> {
+  yield wanted
+  for (let n = 2; n <= maxSuffix; n++) yield nameWithSuffix(wanted, String(n))
+  for (let n = 0; n < randomSuffixes; n++) yield nameWithSuffix(wanted, random().slice(0, 6))
 }

@@ -103,6 +103,9 @@ export function startUsageService(
   const failedPeerLogs = new FailedReads()
   // Scans run one after another; a request during one waits for it.
   let queue: Promise<unknown> = Promise.resolve()
+  let cancelAllGen = 0
+  let cancelAgentSeq = 0
+  const cancelledAgentGen = new Map<AgentId, number>()
   const readerCache = new Map<AgentId, LogReader>(readers.map((reader) => [reader.agentId, reader]))
 
   const reclaimStartDelayMs = reclaimOptions?.startDelayMs ?? DEFAULT_RECLAIM_START_DELAY_MS
@@ -267,7 +270,13 @@ export function startUsageService(
       }
     }
     if (request.op === 'cancel') {
-      scanning?.abort()
+      if (request.agents && request.agents.length > 0) {
+        const next = ++cancelAgentSeq
+        for (const agentId of request.agents) cancelledAgentGen.set(agentId, next)
+      } else {
+        cancelAllGen++
+        scanning?.abort()
+      }
       answer(() => null)
       return
     }
@@ -284,10 +293,20 @@ export function startUsageService(
       case 'scan':
       case 'removeLogs': {
         // Both wait for the scan in progress, so a re-import never races the reader it resets.
-        const run =
+        const queuedAllGen = cancelAllGen
+        const queuedAgentGen =
+          request.op === 'removeLogs' ? (cancelledAgentGen.get(request.agentId) ?? 0) : 0
+        const run: () => Promise<unknown> =
           request.op === 'scan'
             ? () => scan(store, request)
             : async () => {
+                if (
+                  closed ||
+                  cancelAllGen !== queuedAllGen ||
+                  (cancelledAgentGen.get(request.agentId) ?? 0) !== queuedAgentGen
+                ) {
+                  return false
+                }
                 store.removeLogs(request.agentId, request.includeAdded)
                 said.clear()
                 // Reset cached reader state (such as Codex deferred rollouts) before re-import.
@@ -298,7 +317,7 @@ export function startUsageService(
                 }
                 changed.call()
                 scheduleReclaim(reclaimSliceRestMs)
-                return null
+                return true
               }
         queue = queue.then(run, run).then(
           (value) => reply({ type: 'result', id: request.id, value }),
@@ -368,6 +387,7 @@ export function startUsageService(
         return
       case 'close':
         closed = true
+        cancelAllGen++
         stopWalFolding?.()
         if (reclaimTimer) {
           clearTimeout(reclaimTimer)

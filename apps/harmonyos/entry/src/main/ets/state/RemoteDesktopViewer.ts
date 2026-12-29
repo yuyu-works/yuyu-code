@@ -218,6 +218,76 @@ function legacyFrame(e: DesktopEvent): RemoteDesktopVideoPacket | undefined {
 
 type PictureRecovery = 'startup' | 'display' | 'decode' | 'retry';
 
+const CLIPBOARD_WRITE_TIMEOUT_MS = 5000;
+
+interface ClipboardWriteJob {
+  isActive: () => boolean;
+  write: () => Promise<void>;
+  onStart: () => void;
+  onSuccess: () => void;
+  onFailure: () => void;
+}
+
+type ClipboardWriteOutcome = 'ok' | 'error' | 'timeout';
+
+// The system pasteboard is shared across viewers and cannot cancel an in-flight write.
+class DesktopClipboardQueue {
+  private writing = false;
+  private waiting?: ClipboardWriteJob;
+
+  enqueue(job: ClipboardWriteJob): void {
+    this.waiting = job;
+    if (this.writing) return;
+    void this.drain();
+  }
+
+  cancel(job: ClipboardWriteJob): void {
+    if (this.waiting === job) this.waiting = undefined;
+  }
+
+  private waitForWrite(work: Promise<void>): Promise<ClipboardWriteOutcome> {
+    return new Promise<ClipboardWriteOutcome>((resolve): void => {
+      let done: ((outcome: ClipboardWriteOutcome) => void) | undefined = resolve;
+      const finish = (outcome: ClipboardWriteOutcome): void => {
+        const cb = done;
+        if (cb === undefined) return;
+        done = undefined;
+        clearTimeout(timer);
+        cb(outcome);
+      };
+      const timer = setTimeout((): void => finish('timeout'), CLIPBOARD_WRITE_TIMEOUT_MS);
+      work.then(
+        (): void => finish('ok'),
+        (): void => finish('error'),
+      );
+    });
+  }
+
+  private async drain(): Promise<void> {
+    this.writing = true;
+    try {
+      while (this.waiting !== undefined) {
+        const next = this.waiting;
+        this.waiting = undefined;
+        next.onStart();
+        if (!next.isActive()) continue;
+        let outcome: ClipboardWriteOutcome;
+        try {
+          outcome = await this.waitForWrite(next.write());
+        } catch {
+          outcome = 'error';
+        }
+        if (outcome === 'ok') next.onSuccess();
+        else next.onFailure();
+      }
+    } finally {
+      this.writing = false;
+    }
+  }
+}
+
+const sharedClipboardQueue = new DesktopClipboardQueue();
+
 // A viewer belongs to one authenticated connection. Reopening always creates a new instance.
 export class RemoteDesktopViewer {
   private readonly state = new DesktopViewState();
@@ -235,8 +305,7 @@ export class RemoteDesktopViewer {
   private readonly clipboard = new RemoteDesktopClipboardShare();
   private sharesClipboard = false;
   private clipboardRevision = 0;
-  private waitingText?: string;
-  private writing = false;
+  private pendingClipboard?: ClipboardWriteJob;
   private pasting?: RemoteDesktopPasteQueue;
   private legacy = false;
   private modern = false;
@@ -669,7 +738,10 @@ export class RemoteDesktopViewer {
         this.output.clipboardNotice('tooLong');
       } else {
         const text = this.clipboard.receive(e);
-        if (e.part === 0) this.clipboardRevision++;
+        if (e.part === 0) {
+          this.clipboardRevision++;
+          this.cancelPendingClipboard();
+        }
         if (text !== undefined) void this.writeClipboard(text);
       }
       return;
@@ -996,29 +1068,38 @@ export class RemoteDesktopViewer {
     this.pasting = undefined;
   }
 
+  private cancelPendingClipboard(): void {
+    if (this.pendingClipboard !== undefined) {
+      sharedClipboardQueue.cancel(this.pendingClipboard);
+      this.pendingClipboard = undefined;
+    }
+  }
+
   private resetClipboard(): void {
     this.clipboard.reset();
     this.clipboardRevision++;
-    this.waitingText = undefined;
+    this.cancelPendingClipboard();
   }
 
-  // The system cannot cancel a write. Keep only the newest text waiting behind it.
-  private async writeClipboard(text: string): Promise<void> {
-    this.waitingText = text;
-    if (this.writing) return;
-    this.writing = true;
-    while (this.waitingText) {
-      const next: string = this.waitingText;
-      this.waitingText = undefined;
-      const revision = this.clipboardRevision;
-      try {
-        await this.output.writeClipboard(next);
-        if (revision === this.clipboardRevision) this.clipboard.took(next);
-      } catch {
-        if (revision === this.clipboardRevision) this.output.clipboardNotice('writeFailed');
-      }
-    }
-    this.writing = false;
+  // The system cannot cancel a write. Serialize across viewers and keep only the newest waiting text.
+  private writeClipboard(text: string): void {
+    const revision = this.clipboardRevision;
+    const isActive = (): boolean => !this.closed && revision === this.clipboardRevision;
+    const job: ClipboardWriteJob = {
+      isActive,
+      write: (): Promise<void> => this.output.writeClipboard(text),
+      onStart: (): void => {
+        if (this.pendingClipboard === job) this.pendingClipboard = undefined;
+      },
+      onSuccess: (): void => {
+        if (isActive()) this.clipboard.took(text);
+      },
+      onFailure: (): void => {
+        if (isActive()) this.output.clipboardNotice('writeFailed');
+      },
+    };
+    this.pendingClipboard = job;
+    sharedClipboardQueue.enqueue(job);
   }
 
   private canInput(event?: RemoteDesktopInputEvent): boolean {

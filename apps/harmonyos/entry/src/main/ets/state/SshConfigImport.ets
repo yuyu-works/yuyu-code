@@ -1,7 +1,7 @@
 import { activeSshVaultServers } from '@yuyu/kit';
 import type { SshVaultFullSnapshot } from '@yuyu/kit';
 import { HostRequestNotStarted, isUnsentHostRequest } from './HostSessions';
-import { discoverSshConfig, fetchSshVault, importSshServers } from './SshVaultProtocol';
+import { discoverSshConfig, fetchSshVault, importedSshAliases, importSshServers } from './SshVaultProtocol';
 import type { SshImportCandidate, SshVaultRpcCaller } from './SshVaultProtocol';
 import { isUnknownMethodError } from '../yuyu/YuyuServerCopy';
 
@@ -20,6 +20,7 @@ interface ImportRequests {
 interface ImportReceipt {
   before: string[];
   submitted: SshImportCandidate[];
+  imported: string[];
   skipped: string[];
 }
 
@@ -184,7 +185,7 @@ export class SshConfigImport {
       this.phase = 'sending';
       const result = await importSshServers(rpc, submitted);
       if (seq !== this.requests.sequence) return false;
-      this.receipt = { before, submitted, skipped: result.skipped };
+      this.receipt = { before, submitted, imported: importedSshAliases(result.imported), skipped: result.skipped };
     } catch (error) {
       if (this.submissionId !== seq || this.submission === null) return false;
       if (error instanceof HostRequestNotStarted || isUnsentHostRequest(error as Error)) {
@@ -232,20 +233,54 @@ export class SshConfigImport {
     this.receipt = null;
     this.saved = aliases(snapshot);
     this.phase = 'ready';
-    // The host checks capacity in submission order. A later success may have used the last slot.
-    const importedCount = receipt.submitted.length - receipt.skipped.length;
-    let count = Math.max(receipt.before.length, this.saved.length - importedCount);
+    // The host checks the 500-server limit before duplicates, in submission order.
+    const seen = new Set<string>(receipt.before);
+    let count = Math.max(receipt.before.length, this.saved.length - receipt.imported.length);
     const skipped: SkippedSshServer[] = [];
-    let next = 0;
-    for (const alias of receipt.skipped) {
+    let imp = 0;
+    let skip = 0;
+    const recordSkip = (alias: string): void => {
       const lower = alias.toLowerCase();
-      while (next < receipt.submitted.length && receipt.submitted[next].alias.toLowerCase() !== lower) {
-        count++;
-        next++;
+      const importedLater = receipt.imported.slice(imp).some(
+        (name: string): boolean => name.toLowerCase() === lower,
+      );
+      const existing = seen.has(lower) || (!importedLater && this.saved.includes(lower));
+      skipped.push({
+        alias,
+        reason: count >= SSH_SERVER_LIMIT ? 'full' : existing ? 'existing' : 'invalid',
+      });
+    };
+    for (let i = 0; i < receipt.submitted.length; i++) {
+      const alias = receipt.submitted[i].alias;
+      const lower = alias.toLowerCase();
+      const impAlias = imp < receipt.imported.length ? receipt.imported[imp] : undefined;
+      const skipAlias = skip < receipt.skipped.length ? receipt.skipped[skip] : undefined;
+      const matchImp = impAlias !== undefined && (impAlias.length === 0 || impAlias.toLowerCase() === lower);
+      const matchSkip = skipAlias !== undefined && skipAlias.toLowerCase() === lower;
+      let takeImp = false;
+      if (matchImp && !matchSkip) {
+        takeImp = true;
+      } else if (matchImp && matchSkip) {
+        const exactImp = impAlias === alias;
+        const exactSkip = skipAlias === alias;
+        if (exactImp !== exactSkip) {
+          takeImp = exactImp;
+        } else {
+          takeImp = count < SSH_SERVER_LIMIT && !seen.has(lower);
+        }
       }
-      next++;
-      const existing = receipt.before.includes(lower) || this.saved.includes(lower);
-      skipped.push({ alias, reason: existing ? 'existing' : count >= SSH_SERVER_LIMIT ? 'full' : 'invalid' });
+      if (takeImp) {
+        count++;
+        seen.add(lower);
+        imp++;
+      } else if (matchSkip && skipAlias !== undefined) {
+        recordSkip(skipAlias);
+        skip++;
+      }
+    }
+    while (skip < receipt.skipped.length) {
+      recordSkip(receipt.skipped[skip]);
+      skip++;
     }
     this.skipped = skipped;
     return skipped.length === 0;

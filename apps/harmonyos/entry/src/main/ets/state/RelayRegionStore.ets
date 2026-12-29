@@ -224,6 +224,7 @@ class RelayRegionStore {
   private manualMeasurementToken: number = 0;
   private manualCancelResolve: (() => void) | null = null;
   private lastOfficialSession: number = -1;
+  private readonly repeatedCooldownOrigins: Set<string> = new Set();
   private rdApproved: string = '';
   private readonly measureScheduler: RelayMeasureScheduler = new RelayMeasureScheduler({
     now: (): number => this.now(),
@@ -606,6 +607,7 @@ class RelayRegionStore {
     if (changed && Object.keys(this.history).length > 0) this.retryOnReturn = true;
     this.scheduleRetries();
     const cleared = this.failureTracker.clearFailures() || this.waits.size > 0;
+    this.repeatedCooldownOrigins.clear();
     this.waits.clear();
     this.waitsChanged = false;
     this.cancelMeasurements();
@@ -1300,6 +1302,9 @@ class RelayRegionStore {
       this.failureTracker.failed(normalized);
       if (official) {
         const nowRepeated = this.isRepeatedFailureCoolingDown(normalized);
+        if (nowRepeated) {
+          this.repeatedCooldownOrigins.add(normalized);
+        }
         const preferAfter = JSON.stringify(this.preferredRegions());
         if (restChanged || (!wasRepeated && nowRepeated) || preferBefore !== preferAfter) {
           this.publish();
@@ -2341,6 +2346,12 @@ class RelayRegionStore {
         return;
       }
       await this.measureStale();
+      if (!this.foreground || this.measureScheduler.currentEpoch !== epoch) {
+        return;
+      }
+      if (this.pruneExpiredRepeatedCooldowns()) {
+        this.publish();
+      }
     }
     if (!this.foreground || this.measureScheduler.currentEpoch !== epoch) {
       return;
@@ -2972,8 +2983,25 @@ class RelayRegionStore {
     return rows;
   }
 
+  private pruneExpiredRepeatedCooldowns(): boolean {
+    if (this.repeatedCooldownOrigins.size === 0) {
+      return false;
+    }
+    let expired = false;
+    for (const origin of Array.from(this.repeatedCooldownOrigins)) {
+      if (!this.isRepeatedFailureCoolingDown(origin)) {
+        this.repeatedCooldownOrigins.delete(origin);
+        expired = true;
+      }
+    }
+    return expired;
+  }
+
   /** Publishes the whole state as one object; ArkUI V1 re-renders on the replacement. */
   private publish(): void {
+    if (this.officialActive()) {
+      this.pruneExpiredRepeatedCooldowns();
+    }
     this.scheduleRetries();
     const rows = this.knownRegionRows();
     const sponsorRows: RelayRegionRow[] = this.officialActive() && this.sponsorList !== null

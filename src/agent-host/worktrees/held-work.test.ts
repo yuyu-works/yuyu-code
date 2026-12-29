@@ -407,16 +407,15 @@ describe('work a worktree holds', { timeout: 60_000 }, () => {
       args.includes('remove') && args.at(-1) === target
         ? { code: 128, stderr: 'fatal: failed to delete: Permission denied' }
         : undefined
-    const prunes = (args: readonly string[]) =>
-      args.includes('prune')
-        ? { code: 0, stderr: 'error: failed to delete: Permission denied' }
+    // Even when both are stale, each verified entry gets its own removal.
+    answer = (args) =>
+      args.includes('remove')
+        ? { code: 128, stderr: 'fatal: failed to delete: Permission denied' }
         : undefined
-
-    answer = prunes
     await expect(worktrees.prune(project, undefined, own.path)).rejects.toThrow(/Permission denied/)
     expect(logs.join()).toContain(other.path)
 
-    // With another one on a drive that is not there, each entry is dropped by itself.
+    // An entry on an unplugged drive must not be touched.
     await create('away', path.join(drive, 'worktrees'))
     await rename(drive, path.join(dir, 'unplugged'))
     answer = stuck(own.path)
