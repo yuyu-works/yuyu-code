@@ -32,6 +32,7 @@ import type { Platform } from '@shared/platform'
 import type { PermissionScope } from '@shared/routines'
 import { cutText } from '@shared/whole-text'
 import { HostError } from '../errors'
+import { tYuyu } from '../i18n'
 
 /** Harnesses that gate each tool call, so a main chat's automatic allows stay in the Bot's folder. */
 export const WORKSPACE_SCOPED_HARNESSES = new Set(['claude-code', 'codex'])
@@ -306,7 +307,8 @@ export function mergeGrantEdit(
   base?: BotGrant[],
 ): BotGrant[] {
   if (!base || sameBotGrantPermissions(base, current)) return requested
-  const conflict = new HostError('conflict', 'Bot permissions changed. Refresh and try again.')
+  const reason = 'botGrantCard.grantsChanged'
+  const conflict = new HostError('conflict', tYuyu(reason), { reason })
   const before = normalizeBotGrants(base)
   const other = (grant: BotGrant) => grant.kind !== 'ssh'
   if (!sameBotGrantPermissions(before.filter(other), requested.filter(other))) throw conflict

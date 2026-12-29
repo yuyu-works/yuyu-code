@@ -461,6 +461,20 @@ import Testing
     }
   }
 
+  @Test func wordsAGrantConflictInThePhonesLanguage() async throws {
+    let conflict = HostRequestError.from(
+      hostError: [
+        "code": "conflict", "message": "Bot permissions changed. Refresh and try again.",
+        "data": ["reason": "botGrantCard.grantsChanged"],
+      ], fallbackMessage: "")
+    try await inChinese {
+      #expect(conflict.localizedDescription == "Bot 授权已更改，请刷新后重试。")
+    }
+    try await inEnglish {
+      #expect(conflict.localizedDescription == conflict.message)
+    }
+  }
+
   @Test func wordsARefusalByItsReason() async throws {
     func refusal(_ message: String, _ data: JSONValue) -> any Error {
       HostRequestError.from(

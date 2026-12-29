@@ -1408,7 +1408,10 @@ describe('BotManager & BotTools', () => {
 
     // Changing the very same grant needs a fresh decision. Never recreate a revoked grant.
     await manager.update(bot.id, { grants: [] })
-    await expect(manager.update(bot.id, { grants: [a] }, [read])).rejects.toThrow(/refresh/i)
+    await expect(manager.update(bot.id, { grants: [a] }, [read])).rejects.toMatchObject({
+      code: 'conflict',
+      data: { reason: 'botGrantCard.grantsChanged' },
+    })
     expect((await manager.get(bot.id)).grants).toEqual([])
     await manager.update(bot.id, { grants: [a] })
     expect((await manager.get(bot.id)).grants).toEqual([a])
