@@ -200,6 +200,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/remote-desktop/host-system.test.ts',
   'src/main/remote-desktop/mac-screen-lock.test.ts',
   'src/main/remote-desktop/privacy-settings.test.ts',
+  'src/main/remote-desktop/screen-windows.test.ts',
   'src/main/remote-desktop/video-grid.test.ts',
   'src/main/remote-host.test.ts',
   'src/main/remote-update-flow.test.ts',

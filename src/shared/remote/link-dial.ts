@@ -30,8 +30,8 @@ export function retryDelay(failures: number): number {
   return Math.round(base * (0.8 + Math.random() * 0.4))
 }
 
-/** Opens a transport to the host; tests give one of their own. */
-export type Dial = (signal?: AbortSignal) => Promise<Transport>
+/** Opens a transport. A lone route can give a slow WebSocket upgrade more time. */
+export type Dial = (signal?: AbortSignal, openTimeoutMs?: number) => Promise<Transport>
 
 /** One way to the host: a key that names it for ranking, whether a relay carries it, its dial. */
 export interface LinkRoute {
@@ -63,9 +63,9 @@ export function dialWebSocket(
   signal?: AbortSignal,
   options?: DialWebSocketOptions,
 ): Dial {
-  const timeoutMs = options?.timeoutMs ?? DIAL_TIMEOUT_MS
   const openSocket = options?.openSocket ?? ((target: string) => new WebSocket(target))
-  return (callSignal?: AbortSignal) => {
+  return (callSignal, openTimeoutMs) => {
+    const timeoutMs = options?.timeoutMs ?? openTimeoutMs ?? DIAL_TIMEOUT_MS
     if (signal?.aborted || callSignal?.aborted) return Promise.reject(aborted())
     const socket = openSocket(url)
     return new Promise<Transport>((resolve, reject) => {

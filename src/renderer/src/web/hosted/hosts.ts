@@ -180,10 +180,12 @@ export function relayDial(
   token: () => Promise<string | null>,
   missed: (problem: RelayProblem | null) => void,
   regions: DialRegions,
-  signal?: AbortSignal,
+  pairingSignal?: AbortSignal,
+  additional?: Promise<unknown>,
 ): Dial {
   const named = namedRelays(relay)
-  return async () => {
+  return async (attemptSignal) => {
+    const signal = pairingSignal ?? attemptSignal
     if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
     const access = await token()
     if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
@@ -196,16 +198,30 @@ export function relayDial(
       throw new RelayMiss('signed_out')
     }
     let joined: Transport | null = null
-    const result = await dialRelay({
-      relays: usable,
-      id: relay.id,
-      token: access,
-      openSocket: (url) => new WebSocket(url),
-      timeoutMs: RELAY_TIMEOUT_MS,
-      attempted: (url, outcome) => regions.dialed(url, outcome),
-      drained: (url) => regions.drained(url, () => joined?.close()),
-      ...(signal ? { signal } : {}),
-    })
+    const join = (relays: RelayEndpoint[], token: string | null) =>
+      dialRelay({
+        relays,
+        id: relay.id,
+        token,
+        openSocket: (url) => new WebSocket(url),
+        timeoutMs: RELAY_TIMEOUT_MS,
+        attempted: (url, outcome) => regions.dialed(url, outcome),
+        drained: (url) => regions.drained(url, () => joined?.close()),
+        ...(signal ? { signal } : {}),
+      })
+    const tried = additional && new Set(usable.map((endpoint) => endpoint.url))
+    let result = await join(usable, access)
+    if (tried && access && (result.kind === 'unreachable' || result.kind === 'offline')) {
+      // A pairing code may have started a signed list refresh. Only a miss needs to wait for it.
+      await additional
+      if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
+      const renewed = await token()
+      if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError')
+      if (renewed) {
+        const more = regions.endpoints(relay.id, named).filter(({ url }) => !tried.has(url))
+        if (more.length) result = await join(more, renewed)
+      }
+    }
     if (result.kind === 'aborted') {
       throw new DOMException('The request was aborted', 'AbortError')
     }

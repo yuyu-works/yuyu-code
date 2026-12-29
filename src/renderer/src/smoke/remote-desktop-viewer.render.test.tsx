@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs'
+import { PictureInPictureExitIcon } from '@hugeicons/core-free-icons'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
@@ -7,12 +8,22 @@ import {
   type RemoteDesktopViewerProps,
 } from '@renderer/features/remote-desktop/remote-desktop-viewer'
 import * as systemKeys from '@renderer/features/remote-desktop/use-system-keys'
+import { ScreenRoot } from '@renderer/features/screen-window/screen-root'
 import { applyLanguage } from '@renderer/lib/i18n'
 import * as sessions from '@renderer/stores/remote-desktop-sessions'
 import { createEmptySnapshot } from '@renderer/stores/remote-desktop-snapshot'
 import * as topology from '@renderer/stores/topology'
 import * as view from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
+
+const standalone = vi.hoisted(() => ({
+  taken: vi.fn(),
+  failed: vi.fn(),
+  giveBack: vi.fn(),
+  onAskedBack: () => () => {},
+  saveLastFrame: vi.fn(),
+}))
+vi.mock('@renderer/features/screen-window/api', () => ({ screenApi: { screen: standalone } }))
 
 const flags = vi.hoisted(() => ({ privacy: false }))
 vi.mock('@shared/yuyu/features', async (original) => ({
@@ -436,6 +447,39 @@ it('retains the painted frame and thumbnail across automatic reconnection', () =
   expect(thumbnail).toHaveBeenCalledTimes(1)
 })
 
+it('disconnects and reconnects in a standalone window without handing the screen back', () => {
+  const disconnect = vi.spyOn(sessions, 'disconnectRemoteDesktopSession').mockReturnValue(undefined)
+  const reconnect = vi.spyOn(sessions, 'reconnectRemoteDesktopSession').mockReturnValue(undefined)
+  const target = {
+    hostId: 'studio',
+    hostName: 'Studio',
+    mode: 'control',
+    quality: 'auto',
+    routeKind: 'p2p',
+  } as const
+  store.setState({ byKey: { [key]: createEmptySnapshot(key, 'studio', 'Studio', 'jpeg') } })
+  render(
+    <TooltipProvider>
+      <ScreenRoot target={target} />
+    </TooltipProvider>,
+  )
+  patch({ phase: 'connecting' })
+  patch({ phase: 'live', viewerId: 'first', hasFirstFrame: true })
+  expect(standalone.taken).toHaveBeenCalledOnce()
+  fireEvent.click(button('Stream diagnostics'))
+  expect(screen.queryByRole('button', { name: 'Dedicated route' })).toBeNull()
+  fireEvent.click(button('Stream diagnostics'))
+  fireEvent.click(button('Disconnect'))
+  expect(disconnect).toHaveBeenCalledExactlyOnceWith('studio', 'user', null)
+  patch({ phase: 'closed', viewerId: null, hasFirstFrame: false })
+  fireEvent.click(button('Reconnect'))
+  expect(reconnect).toHaveBeenCalledExactlyOnceWith('studio', 'Studio')
+  patch({ phase: 'live', viewerId: 'second', hasFirstFrame: true })
+  expect(standalone.taken).toHaveBeenCalledOnce()
+  expect(standalone.failed).not.toHaveBeenCalled()
+  expect(standalone.giveBack).not.toHaveBeenCalled()
+})
+
 it('hands the first painted picture and the last thumbnail back to the standalone window', () => {
   const thumbnail = vi.fn()
   const drawImage = vi.fn()
@@ -446,10 +490,11 @@ it('hands the first painted picture and the last thumbnail back to the standalon
   vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(jpeg)
   const { container, unmount } = mount(
     { lastFrameDataUrl: jpeg },
-    { hideDisconnect: true, onThumbnail: thumbnail },
+    { hideRouteTools: true, onThumbnail: thumbnail },
   )
   const sink = vi.mocked(sessions.attachRemoteDesktopViewer).mock.lastCall![2]
-  expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull()
+  // yuyu: Disconnect leaves the standalone window open for another connection.
+  expect(button('Disconnect').hasAttribute('disabled')).toBe(false)
   expect(sink.canvas).toBe(container.querySelector('canvas'))
   expect(sink.drawFrame({} as ImageBitmap, 640, 480)).toBe(false)
   expect(thumbnail).not.toHaveBeenCalled()
@@ -489,8 +534,8 @@ it('copies blocked text on demand and shows only the watched cursor in read-only
   expect(container.querySelector('canvas')?.hasAttribute('data-remote-control')).toBe(false)
 })
 
-function fullscreenViewer(theme = 'light') {
-  const { container } = mount()
+function fullscreenViewer(theme = 'light', props: Partial<RemoteDesktopViewerProps> = {}) {
+  const { container } = mount({}, props)
   const page = container.querySelector('.k-rd-page')!
   container.dataset.theme = theme
   const original = Object.getOwnPropertyDescriptor(document, 'fullscreenElement')
@@ -634,4 +679,90 @@ it('lets the viewer decline the privacy cover without sending a command', async 
   await settle()
   expect(screen.queryByText('Cover screen')).toBeNull()
   expect(toggle).not.toHaveBeenCalled()
+})
+
+it.each(['Move out', 'Move back'])('leaves full screen before %s', async (label) => {
+  const run = vi.fn()
+  const move = { icon: PictureInPictureExitIcon, label, run }
+  const { restore } = fullscreenViewer('light', { move })
+  const original = Object.getOwnPropertyDescriptor(document, 'exitFullscreen')
+  const exit = vi.fn(async () => {
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    fireEvent(document, new Event('fullscreenchange'))
+  })
+  Object.defineProperty(document, 'exitFullscreen', { value: exit, configurable: true })
+  try {
+    fireEvent(document, new Event('fullscreenchange'))
+    await act(async () => {
+      fireEvent.click(button(label))
+    })
+    expect(exit).toHaveBeenCalledBefore(run)
+    expect(run).toHaveBeenCalledOnce()
+  } finally {
+    if (original) Object.defineProperty(document, 'exitFullscreen', original)
+    else Reflect.deleteProperty(document, 'exitFullscreen')
+    restore()
+  }
+})
+
+it('lets the full-screen toolbar choose shortcut capture for after exit', () => {
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  const { header, restore } = fullscreenViewer()
+  try {
+    fireEvent(document, new Event('fullscreenchange'))
+    const control = header.querySelector('.k-rd-bar-shortcuts')!
+    const stage = document.querySelector('.k-rd-stage')!
+    const tab = () => {
+      fireEvent.keyDown(stage, { key: 'Tab', code: 'Tab' })
+      return send.mock.lastCall?.[3]?.captureShortcuts
+    }
+    expect(control.getAttribute('aria-pressed')).toBe('false')
+    expect(tab()).toBe(true)
+    fireEvent.click(control)
+    expect(control.getAttribute('aria-pressed')).toBe('true')
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    fireEvent(document, new Event('fullscreenchange'))
+    expect(tab()).toBe(true)
+    fireEvent.click(control)
+    expect(tab()).toBe(false)
+  } finally {
+    restore()
+  }
+})
+
+it('does not move a busy screen again in full screen', () => {
+  const run = vi.fn()
+  const move = { icon: PictureInPictureExitIcon, label: 'Moving', busy: true, run }
+  const { restore } = fullscreenViewer('light', { move })
+  try {
+    fireEvent(document, new Event('fullscreenchange'))
+    const moving = button('Moving')
+    expect(moving.hasAttribute('disabled')).toBe(true)
+    fireEvent.click(moving)
+    expect(run).not.toHaveBeenCalled()
+  } finally {
+    restore()
+  }
+})
+
+it('can opt out of shortcut capture on exit through the folded full-screen toolbar', async () => {
+  const send = vi.spyOn(sessions, 'sendRemoteDesktopKeyEvent').mockReturnValue(true)
+  const { header, restore } = fullscreenViewer()
+  vi.useRealTimers()
+  try {
+    fireEvent.click(header.querySelector('.k-rd-bar-shortcuts')!)
+    fireEvent(document, new Event('fullscreenchange'))
+    const menu = within(await narrow())
+    fireEvent.click(menu.getByText(/Capture shortcuts/))
+    await settle()
+    const stage = document.querySelector('.k-rd-stage')!
+    fireEvent.keyDown(stage, { key: 'Tab', code: 'Tab' })
+    expect(send.mock.lastCall?.[3]?.captureShortcuts).toBe(true)
+    Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
+    fireEvent(document, new Event('fullscreenchange'))
+    fireEvent.keyDown(stage, { key: 'Tab', code: 'Tab' })
+    expect(send.mock.lastCall?.[3]?.captureShortcuts).toBe(false)
+  } finally {
+    restore()
+  }
 })

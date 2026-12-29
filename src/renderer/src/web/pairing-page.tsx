@@ -49,7 +49,10 @@ export type PairingNotice = 'removed' | null
 
 /** Account-backed computer discovery and one-click pairing for the hosted web client. */
 export interface HostedAccountDiscovery {
-  list(signal?: AbortSignal): Promise<HostedDiscoveredHosts>
+  list(
+    signal?: AbortSignal,
+    onHosts?: (hosts: HostedDiscoveredHost[]) => void,
+  ): Promise<HostedDiscoveredHosts>
   pair(
     host: HostedDiscoveredHost,
     progress: (state: DiscoveryPairProgress) => void,
@@ -134,15 +137,15 @@ export function PairingPage({
     const controller = new AbortController()
     listAbort.current = controller
     const run = ++listRun.current
-    try {
-      const next = await discovery.list(controller.signal)
+    const show = (next: HostedDiscoveredHosts): void => {
       if (!mounted.current || run !== listRun.current || controller.signal.aborted) return
       setDiscovered(next)
+      setRefreshing(false)
+    }
+    try {
+      show(await discovery.list(controller.signal, (hosts) => show({ state: 'ok', hosts })))
     } catch {
-      if (!mounted.current || run !== listRun.current || controller.signal.aborted) return
-      setDiscovered({ state: 'unavailable' })
-    } finally {
-      if (mounted.current && run === listRun.current) setRefreshing(false)
+      show({ state: 'unavailable' })
     }
   }, [discovery])
 
@@ -151,6 +154,21 @@ export function PairingPage({
     setRefreshing(true)
     void loadHosts()
   }, [discovery, loadHosts])
+
+  const retryDiscovery = (): void => {
+    const host = discoveryPairing?.host
+    if (host && discovered?.state === 'ok') {
+      // A slower relay may have reported the same computer since the first attempt.
+      const latest = discovered.hosts.find(
+        (next) => next.relayId === host.relayId && next.key === host.key,
+      )
+      if (latest) {
+        controllerRef.current?.startDiscovery({ ...host, relays: latest.relays })
+        return
+      }
+    }
+    controllerRef.current?.retryDiscovery()
+  }
 
   const hostedAccountBase = hosted ? hosted.accountBase || DEFAULT_SHORT_PAIRING_BASE : null
   const callbacksRef = useRef({ onPair, discovery, refreshHosts })
@@ -191,29 +209,9 @@ export function PairingPage({
 
   useEffect(() => {
     if (!discovery || initial) return
-    listAbort.current?.abort()
-    const controller = new AbortController()
-    listAbort.current = controller
-    const run = ++listRun.current
-    void discovery
-      .list(controller.signal)
-      .then(
-        (next) => {
-          if (mounted.current && run === listRun.current && !controller.signal.aborted) {
-            setDiscovered(next)
-          }
-        },
-        () => {
-          if (mounted.current && run === listRun.current && !controller.signal.aborted) {
-            setDiscovered({ state: 'unavailable' })
-          }
-        },
-      )
-      .finally(() => {
-        if (mounted.current && run === listRun.current) setRefreshing(false)
-      })
-    return () => controller.abort()
-  }, [discovery, initial])
+    void loadHosts()
+    return () => listAbort.current?.abort()
+  }, [discovery, initial, loadHosts])
 
   useEffect(() => {
     if (!discovery || linkBusy || discoveryBusy) return
@@ -290,7 +288,7 @@ export function PairingPage({
       onSelectHost={(host) => controllerRef.current?.startDiscovery(host)}
       onConfirmDiscovery={() => controllerRef.current?.confirmDiscovery()}
       onCancelDiscovery={() => controllerRef.current?.cancelDiscovery()}
-      onRetryDiscovery={() => controllerRef.current?.retryDiscovery()}
+      onRetryDiscovery={retryDiscovery}
       onSubmit={submit}
     />
   )

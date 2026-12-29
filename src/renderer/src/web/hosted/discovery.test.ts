@@ -465,6 +465,68 @@ describe('listAccountHosts', () => {
     ).toEqual({ state: 'signed_out' })
   })
 
+  it('shows a listed host before regions and slow peers reply, then merges later routes', async () => {
+    const regions = Promise.withResolvers<ListedRegion[]>()
+    const peers = Promise.withResolvers<void>()
+    const mainHost = {
+      id: 'abcdefghijklmnopqrstuvwxyz',
+      name: 'Studio',
+      platform: 'darwin',
+      key: encodeRelayBytes((await generateKeyPair()).publicKey),
+    }
+    const slow = Array.from({ length: 7 }, (_, i) => ({
+      id: `c-${i}`,
+      url: `https://c-${i}.kettu.test`,
+    }))
+    const partial: HostedDiscoveredHost[][] = []
+    const queried: string[] = []
+    const pending = listAccountHosts({
+      main: MAIN,
+      token: async () => 'token',
+      allowed: (urls) => urls,
+      relayGroups: () => ['official', 'community'],
+      signedRegions: () => regions.promise,
+      paired: [],
+      accountId: ACCOUNT_ID,
+      onHosts: (hosts) => partial.push(hosts),
+      fetchJson: async (url) => {
+        if (url === `${MAIN}/v1`) {
+          return {
+            status: 200,
+            body: { relay: 'kettu', protocol: 1, regions: slow, features: [HOSTS_FEATURE] },
+          }
+        }
+        queried.push(url)
+        if (url !== `${MAIN}/v1/hosts`) await peers.promise
+        return { status: 200, body: { hosts: [mainHost] } }
+      },
+    })
+    try {
+      await vi.waitFor(() => expect(partial[0]?.[0]?.relays).toEqual([MAIN]))
+      expect(queried.length).toBeLessThanOrEqual(7)
+    } finally {
+      regions.resolve([
+        {
+          id: 'sg',
+          name: 'Singapore',
+          country: 'SG',
+          url: REGION,
+          pin: null,
+          group: 'official',
+          state: 'active',
+          penaltyMs: 0,
+        },
+      ])
+      peers.resolve()
+    }
+    const result = await pending
+    if (result.state !== 'ok') throw new Error('expected ok')
+    expect(result.hosts).toHaveLength(1)
+    expect(result.hosts[0]?.relays).toEqual([MAIN, ...slow.map((region) => region.url), REGION])
+    expect(partial[0]?.[0]?.relays).toEqual([MAIN])
+    expect(new Set(queried).size).toBe(queried.length)
+  })
+
   it('merges signed domain official nodes beyond MAX_REGIONS when entitled, bounds concurrency, and skips them without official entitlement (#11361)', async () => {
     const kr1ProPayload = encodeRelayBytes(
       new TextEncoder().encode(

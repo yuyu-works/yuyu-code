@@ -283,10 +283,9 @@ async function showPairing(
     const key = await deviceKey()
     if (signal?.aborted) return false
     const relays = relaysOf(account)
-    if (code.relay.groups?.includes('official')) {
-      await relays.ensureRegions(signal)
-      if (signal?.aborted) return false
-    }
+    const additional = code.relay.groups?.includes('official')
+      ? relays.ensureRegions(signal).catch(() => null)
+      : undefined
     const paired = await pair(
       {
         dial: relayDial(
@@ -295,6 +294,7 @@ async function showPairing(
           () => {},
           prioritizeRelays(relays.pairingRegions(code.relay), code.relay.urls),
           signal,
+          additional,
         ),
         payload: code,
         key,
@@ -312,7 +312,7 @@ async function showPairing(
     }
     return finishPairing(key, code.hostKey, code.relay, paired)
   }
-  const listHosts = (signal?: AbortSignal) => {
+  const listHosts = (signal?: AbortSignal, onHosts?: (hosts: HostedDiscoveredHost[]) => void) => {
     const relays = relaysOf(account)
     return listAccountHosts({
       main: relayUrl,
@@ -320,6 +320,7 @@ async function showPairing(
       allowed: (urls) => relays.allowed(urls),
       relayGroups: () => relays.entitledGroups(),
       signedRegions: (sig) => relays.ensureRegions(sig),
+      onHosts,
       paired: hosts.hosts,
       accountId,
       isSignedIn: () => account.status().state === 'signed-in',

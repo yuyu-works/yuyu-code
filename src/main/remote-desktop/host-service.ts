@@ -1561,7 +1561,7 @@ export class RemoteDesktopHostService {
       case 'remoteDesktop.probePermissions':
         return this.permissions
           .connect(() => this.permissions.probe())
-          .finally(() => this.stopBridgeIfIdle())
+          .finally(() => void this.stopBridgeIfIdle())
 
       case 'remoteDesktop.requestPermission': {
         const record = asRecord(params)
@@ -1573,7 +1573,7 @@ export class RemoteDesktopHostService {
         }
         return this.permissions
           .handleRequestPermission(this.requireProgram('unsupported'), record.permission)
-          .finally(() => this.stopBridgeIfIdle())
+          .finally(() => void this.stopBridgeIfIdle())
       }
 
       case 'remoteDesktop.privacyInfo':

@@ -25,7 +25,7 @@ export interface ScreenHandover {
   quality: RemoteDesktopQuality
   /** How the computer was reached, to say until the new connection knows. */
   routeKind: RemoteDesktopRouteKind | null
-  /** Wait to show the window until its own connection is live, so a failure leaves no blank window. */
+  /** Wait until the connection is live or needs an answer from the user. */
   deferShow?: boolean
 }
 
@@ -100,6 +100,7 @@ export interface ScreenWindowSends {
   'screen-window:ask-back': [hostId: string]
   'screen-window:close': [hostId: string]
   /** From such a window's own page. */
+  'screen-window:needs-consent': []
   'screen-window:taken': []
   'screen-window:failed': [error: ScreenWindowError]
   'screen-window:last-frame': [dataUrl: string]
