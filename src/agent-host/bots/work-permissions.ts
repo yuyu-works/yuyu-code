@@ -79,24 +79,28 @@ export class HeldWorkAnswers extends Map<string, Map<string, HeldWorkAnswer>> {
     permissions: ReadonlyMap<string, TrackedWorkPermission>,
     current: () => boolean,
     forward: (id: string, held: HeldWorkAnswer) => Promise<void>,
+    reopen: (tracked: TrackedWorkPermission) => Promise<void>,
   ): Promise<void> {
     for (const [id, entry] of held) {
       if (this.get(request.id) !== held || !current()) return
       const { tracked } = entry
-      if (
-        request.archivedAt !== null ||
-        BOT_TERMINAL_STATUSES.has(request.status) ||
-        request.sessionId !== tracked.workSessionId ||
-        request.targetHostId !== tracked.targetHostId ||
-        permissions.get(workPermissionKey(tracked.workSessionId, id)) !== tracked ||
-        tracked.state !== 'escalated'
-      ) {
-        continue
-      }
+      const stillWaiting = () =>
+        request.archivedAt === null &&
+        !BOT_TERMINAL_STATUSES.has(request.status) &&
+        request.sessionId === tracked.workSessionId &&
+        request.targetHostId === tracked.targetHostId &&
+        permissions.get(workPermissionKey(tracked.workSessionId, id)) === tracked &&
+        tracked.state === 'escalated'
+      if (!stillWaiting()) continue
       try {
         await forward(id, entry)
-      } catch (error) {
-        if (!isWorkPermissionAlreadySettledError(error)) throw error
+      } catch {
+        // The work host may have settled this card before the reply was lost. Only
+        // reopen a still-pending card, and let the other answers go through either way.
+        if (this.get(request.id) !== held || !current()) return
+        if (held.get(id) !== entry || !stillWaiting()) continue
+        this.forget(tracked)
+        await reopen(tracked)
       }
     }
     if (this.get(request.id) === held) this.delete(request.id)

@@ -4799,6 +4799,7 @@ export class BotManager {
     const wokeAt = this.now()
     this.touchRequest(request, wokeAt)
     if (escalated.length) {
+      const current = this.workTurnGuard(request)
       const waiting = escalated.some((item) => held?.get(item.snapshot.requestId)?.tracked !== item)
       request.status = waiting ? 'waiting_user' : 'running'
       if (waiting) request.waitingUserSince = wokeAt
@@ -4807,25 +4808,28 @@ export class BotManager {
       this.emitRequest(request)
       await this.emitBotChanged(this.bots.get(bot.id) ?? bot)
       if (!held) return
-      try {
-        await this.heldAnswers.deliver(
-          request,
-          held,
-          this.workPermissions,
-          () => !this.disposed && this.requests.get(request.id) === request,
-          async (id, { tracked, answer, device }) => {
-            const guardInserted = !this.answeringWorkPermissions.has(id)
-            if (guardInserted) this.answeringWorkPermissions.set(id, device ?? null)
-            try {
-              await this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device)
-            } finally {
-              if (guardInserted) await this.finishAnsweringWorkPermission(id)
-            }
-          },
-        )
-      } catch (error) {
-        await this.failResumed(bot, request, error)
-      }
+      await this.heldAnswers.deliver(
+        request,
+        held,
+        this.workPermissions,
+        current,
+        async (id, { tracked, answer, device }) => {
+          const guardInserted = !this.answeringWorkPermissions.has(id)
+          if (guardInserted) this.answeringWorkPermissions.set(id, device ?? null)
+          try {
+            await this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device)
+          } finally {
+            if (guardInserted) await this.finishAnsweringWorkPermission(id)
+          }
+        },
+        async (tracked) => {
+          tracked.escalatedEntryId = null
+          await this.escalateTrackedPermission(tracked, tracked.waiting ?? {}).catch((error) => {
+            this.deps.log('warn', `Could not reopen a held approval: ${String(error)}`)
+          })
+          if (tracked.targetHostId !== null && current()) void this.syncRemoteWorkPermissions(request)
+        },
+      )
       return
     }
     this.heldAnswers.delete(request.id)

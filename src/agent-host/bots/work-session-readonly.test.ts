@@ -3535,6 +3535,49 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     )
   })
 
+  it.each(['failed', 'settled', 'cancelled'] as const)(
+    'handles a late reply to one held card when the first answer is %s',
+    async (state) => {
+      const { h, bot, work, sessionId, chat, phone, allow, deny, stored } = await pausedApprovals()
+      await Promise.all([
+        h.manager.answerEscalatedWorkRequest(chat, 'one', allow, phone),
+        h.manager.answerWorkPermissionFromUser(sessionId, 'two', deny, { id: 'pad', name: 'Pad' }),
+      ])
+      const first = Promise.withResolvers<NonNullable<ToolEntry['permissionResult']>>()
+      const respond = vi.mocked(h.bridge.respondWorkPermission!)
+      respond.mockImplementationOnce(() => first.promise)
+      await h.manager.setPaused(bot.id, false)
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1))
+      expect(respond.mock.calls[0]![1]).toBe('one')
+      if (state === 'settled') {
+        await h.manager.onWorkPermissionSettled(sessionId, 'one', {
+          kind: 'allow_once',
+          optionId: 'allow-once',
+          device: phone,
+        })
+      }
+      if (state === 'cancelled') await h.manager.cancelRequest(work.id)
+      first.reject(new Error('Connection lost'))
+      if (state === 'cancelled') {
+        await vi.waitFor(() => expect(h.manager['answeringWorkPermissions'].size).toBe(0))
+        expect((await stored()).status).toBe('cancelled')
+        expect(respond).toHaveBeenCalledTimes(1)
+        return
+      }
+      await vi.waitFor(() =>
+        expect(h.forwardedAnswers).toEqual([{ sessionId, requestId: 'two', answer: deny }]),
+      )
+      if (state === 'failed') {
+        await vi.waitFor(() => expect(h.addedCards).toHaveLength(3))
+        expect(h.addedCards[2]!.entry.permission?.requestId).toBe('one')
+        await h.manager.answerEscalatedWorkRequest(chat, 'one', allow)
+      } else {
+        expect(h.addedCards).toHaveLength(2)
+      }
+      expect((await stored()).status).toBe('running')
+    },
+  )
+
   it('holds separate answers from chat and work while a released job is paused', async () => {
     const { h, bot, sessionId, chat, phone, allow, deny, stored } = await pausedApprovals()
     await h.manager.answerEscalatedWorkRequest(chat, 'one', allow, phone)
