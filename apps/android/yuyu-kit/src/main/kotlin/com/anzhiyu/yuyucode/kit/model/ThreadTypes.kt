@@ -1059,6 +1059,7 @@ data class PendingPermission(
     val commandPreview: String? = null,
     /** Absent on older hosts. An empty list confirms that all details arrived in full. */
     val clippedDetails: List<String>? = null,
+    val version: Int? = null,
 ) {
     @Serializable
     data class McpTool(val server: String, val tool: String)
