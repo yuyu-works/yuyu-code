@@ -265,6 +265,19 @@ describe('the live mode before the policy a session started with (#9133)', () =>
     }
   })
 
+  it('uses the live Kimi mode without changing its value or granting a remote caller more access', async () => {
+    const { sessions, startFull } = await setup(['auto', 'yolo', 'default'])
+    const id = await startFull('kimi')
+    const { session } = await sessions.open(id)
+    expect(session.config.find((option) => option.id === 'mode')?.value).toBe('auto')
+    expect(sessions.surfaceAccessOf(id).fullAccess).toBe(true)
+    expect(sessions.accessTier(id)).toBe('ask')
+
+    await sessions.setConfigOption(id, 'mode', 'yolo')
+    expect(sessions.surfaceAccessOf(id).fullAccess).toBe(false)
+    expect(sessions.accessTier(id)).toBe('ask')
+  })
+
   it('keeps the policy of a harness without Full access until the user picks a mode', async () => {
     const { sessions, startFull, targets, file } = await setup(['default', 'build', 'read-only'])
     const id = await startFull('opencode')

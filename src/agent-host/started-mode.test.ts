@@ -452,6 +452,14 @@ describe('the mode of a started session', () => {
     expect(safeUnrankedModeFrom(['act', 'plan'])).toBe('plan')
     expect(safeUnrankedModeFrom(['build', 'plan'])).toBe('plan')
     expect(safeUnrankedModeFrom(['yolo', 'act'])).toBeNull()
+
+    // Kimi Code: auto is Full access while yolo is Ask When Needed.
+    expect(isUnrankedFullAccessMode('auto', 'kimi')).toBe(true)
+    expect(isUnrankedFullAccessMode('yolo', 'kimi')).toBe(false)
+    expect(isUnrankedFullAccessMode('yolo', 'zcode')).toBe(true)
+    expect(unrankedModeAllowed('auto', 3, 'kimi')).toBe(false)
+    expect(unrankedModeAllowed('yolo', 3, 'kimi')).toBe(false)
+    expect(unrankedModeAllowed('default', 1, 'kimi')).toBe(true)
   })
 })
 
@@ -477,6 +485,10 @@ describe("the mode of a session that becomes the user's own", () => {
     expect(narrowedMode('opencode', 'yolo', 3, choices)).toBe('ask')
     expect(narrowedMode('opencode', 'yolo', 4, choices)).toBe('yolo')
     expect(narrowedMode('opencode', 'build', 3, choices)).toBe('build')
+    expect(ownRank('kimi', 'auto')).toBe(FULL_ACCESS_RANK)
+    expect(ownRank('kimi', 'yolo')).toBe(3)
+    expect(narrowedMode('kimi', 'auto', 3, choices)).toBe('ask')
+    expect(narrowedMode('kimi', 'yolo', 3, choices)).toBe('yolo')
   })
 })
 

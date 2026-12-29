@@ -54,6 +54,59 @@ function wireModeOption(value = 'default', pending = undefined) {
   return option;
 }
 
+function kimiModes() {
+  const option = wireModeOption();
+  option.choices[2] = { value: 'yolo', name: 'YOLO' };
+  return option;
+}
+
+test('Kimi reserves Full access for auto in the menu and the composer chip', () => {
+  const { ModeMenuCard, modeIconOf } = load('components/ModeMenuCard.ets', { ...kit, scaledFont: n => n });
+  const menu = Object.assign(new ModeMenuCard.struct(), { option: kimiModes(), botAgentId: 'kimi~work' });
+  assert.deepEqual(menu.full().map(choice => choice.value), ['auto']);
+  assert.equal(modeIconOf('auto', 'Auto', 'kimi'), 'alert');
+  assert.equal(modeIconOf('yolo', 'YOLO', 'kimi~work'), 'shield-check');
+  assert.equal(kit.shortPermissionModeLabel('auto', 'Auto', 'en', 'Auto', 'kimi'), 'Bypass');
+  assert.equal(kit.shortPermissionModeLabel('yolo', 'YOLO', 'zh-CN', 'YOLO', 'kimi~work'), '自动');
+  menu.botAgentId = 'zcode';
+  assert.deepEqual(menu.full().map(choice => choice.value), ['yolo']);
+});
+
+test('Kimi Bot ceilings and work badges use the agent that owns the mode', () => {
+  const mode = kimiModes();
+  for (const value of ['auto', 'yolo']) {
+    mode.value = value;
+    assert.equal(kit.isBotPermissionModeAllowed('kimi~work', value, 'commands'), value === 'yolo');
+    assert.equal(kit.isBotPermissionModeAllowed('zcode', value, 'commands'), value === 'auto');
+    const expected = value === 'auto' ? 'full' : 'commands';
+    assert.equal(kit.resolveBotWorkExecutionLevel('kimi', undefined, [mode]), expected);
+    assert.equal(kit.resolveBotWorkExecutionLevel('kimi~work', { level: 'full' }, [mode]), expected);
+    assert.equal(kit.resolveBotWorkExecutionLevel('kimi', { level: 'write' }, [mode]), 'write');
+  }
+});
+
+test('only a change to Kimi auto prompts for Full access and each mode keeps its wire value', async () => {
+  const lock = gate();
+  const { store, calls } = openApp(new Map(), { securityLock: lock });
+  const id = 'h1/s';
+  store.sessions = [{ id, hostId: 'h1', agentId: 'kimi~work', status: 'ready' }];
+  store.activeSessionId = id;
+  store.readySession = id;
+  store.installThread(id, {
+    sessionId: id, entries: [], queuedMessages: [], status: 'ready', config: [kimiModes()],
+  });
+  await store.setConfig(id, 'mode', 'auto');
+  assert.equal(lock.prompts, 1);
+  assert.equal(calls.length, 0);
+  await store.setConfig(id, 'mode', 'yolo');
+  assert.equal(lock.prompts, 1);
+  lock.verified = true;
+  await store.setConfig(id, 'mode', 'auto');
+  assert.equal(lock.prompts, 2);
+  assert.deepEqual(calls.map(call => call.params.value), ['yolo', 'auto']);
+  assert.equal(kit.picksFullAccess(kimiModes(), 'auto', 'auto', 'kimi'), false);
+});
+
 function openSessionWithConfig(live, config) {
   const reqs = live.openSession('s-agy');
   live.receive({ type: 'response', id: reqs[0].id, result: null });

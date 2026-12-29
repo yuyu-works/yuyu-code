@@ -485,6 +485,26 @@ struct BotTypesV2Tests {
     #expect(empty.resolvedTitle(summaryTitle: nil) == nil)
   }
 
+  @Test func kimiPermissionModesRespectEntryCeilingsAndReportedAccess() {
+    let agent = "kimi~work"
+    for level in [BotGrantLevel.read, .write, .commands, .full] {
+      #expect(BotPermissionMode.isAllowed(agentId: agent, mode: "auto", ceiling: level) == (level == .full))
+      #expect(BotPermissionMode.isAllowed(agentId: agent, mode: "yolo", ceiling: level) == (level != .read))
+    }
+    #expect(BotPermissionMode.isAllowed(agentId: "claude-code", mode: "auto", ceiling: .commands))
+    #expect(!BotPermissionMode.isAllowed(agentId: "zcode", mode: "yolo", ceiling: .commands))
+
+    func reportedAccess(_ mode: String) -> BotGrantLevel? {
+      let option = ConfigOption(
+        id: "mode", name: "Mode", description: nil, category: .mode, type: "select",
+        value: .string(mode), choices: nil
+      )
+      return BotWorkApprovalRouting.executionLevel(agentId: agent, request: nil, config: [option])
+    }
+    #expect(reportedAccess("auto") == .full)
+    #expect(reportedAccess("yolo") == .commands)
+  }
+
   @Test func validatesNativePermissionModesAgainstEntryCeilingsAndEncodesStartMode() throws {
     #expect(BotPermissionMode.isAllowed(agentId: "antigravity", mode: "full-access", ceiling: .full))
     #expect(!BotPermissionMode.isAllowed(agentId: "antigravity", mode: "full-access", ceiling: .commands))
