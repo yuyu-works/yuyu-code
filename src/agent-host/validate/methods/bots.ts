@@ -3,6 +3,8 @@ import {
   sessionId,
   string,
   ID_CHARS,
+  nonNegInt,
+  optionalCardVersion,
   optionalString,
   optionalRequestId,
   optionalFlag,
@@ -162,6 +164,7 @@ export function botsValidators(
       return {
         sessionId: sessionId(o),
         entryId: string(o, 'entryId', ID_CHARS),
+        ...optionalCardVersion(o),
         kind: o.kind,
         ...(optionId !== undefined ? { optionId } : {}),
         ...(note !== undefined ? { note } : {}),
@@ -169,7 +172,12 @@ export function botsValidators(
     },
     'decisions.undo': (params) => {
       const o = fields(params)
-      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        ...optionalCardVersion(o),
+        ...(o.answeredAt !== undefined ? { answeredAt: nonNegInt(o, 'answeredAt') } : {}),
+      }
     },
     'agentInbox.list': (params) => {
       const o = params === undefined || params === null ? {} : fields(params)

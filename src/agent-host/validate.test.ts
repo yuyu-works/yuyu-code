@@ -1737,6 +1737,22 @@ describe('createValidators', () => {
     )
   })
 
+  it('preserves the displayed card version and the answer being undone across validation', () => {
+    const card = { sessionId: 's', entryId: 'e' }
+    const pick = { ...card, kind: 'pick', optionId: 'A' }
+    const undo = { ...card, version: 3, answeredAt: 123456 }
+    expect(posix['decisions.answer']({ ...pick, version: 3 })).toEqual({ ...pick, version: 3 })
+    expect(posix['decisions.undo'](undo)).toEqual(undo)
+    expect(posix['decisions.answer'](pick)).toEqual(pick)
+    expect(posix['decisions.undo'](card)).toEqual(card)
+    const allow = { sessionId: 's', requestId: 'r', optionId: 'once', version: 7 }
+    expect(posix['permissions.respond'](allow)).toEqual(allow)
+    rejects(() => posix['permissions.respond']({ ...allow, version: 0 }))
+    rejects(() => posix['decisions.answer']({ ...pick, version: '3' }))
+    rejects(() => posix['decisions.undo']({ ...undo, version: 1.5 }))
+    rejects(() => posix['decisions.undo']({ ...undo, answeredAt: -1 }))
+  })
+
   it('takes one answer to a request: an option with a note, answers or form values', () => {
     const respond = posix['permissions.respond']
     const base = { sessionId: 's', requestId: 'r' }

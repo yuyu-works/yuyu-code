@@ -9770,6 +9770,8 @@ export class SessionManager {
     const folder = draft.workHostId ? null : this.sessionFolder(draft.workSessionId)
     const entry: BotWorkRequestEntry = {
       ...draft,
+      // A failed handoff can reopen the same request in the main chat.
+      permission: { ...draft.permission!, version: ++this.requestCounter },
       ...(folder ? { workProjectPath: folder } : {}),
       id: entryId,
       after: agentEntryBefore(live.thread),
@@ -9777,7 +9779,7 @@ export class SessionManager {
     live.workRequests.set(requestId, {
       entryId,
       workSessionId: draft.workSessionId,
-      permission: draft.permission!,
+      permission: entry.permission!,
     })
     this.emit(live, [{ op: 'entry.add', entry }])
     this.touch(live.id)
@@ -40058,7 +40060,8 @@ export class SessionManager {
     const approvedByPlugin =
       ambiguous || request.askedByPlugin ? null : this.pluginRequests.approval(live, request)
     if (approvedByPlugin) return Promise.resolve(approvedByPlugin)
-    const requestId = `${this.requestPrefix}${++this.requestCounter}`
+    const version = ++this.requestCounter
+    const requestId = `${this.requestPrefix}${version}`
     const { elicitation } = request
     const plan = request.plan === undefined ? null : planRevision(live.thread, request.toolEntryId)
     const asked = live.thread.byId[request.toolEntryId]
@@ -40230,6 +40233,7 @@ export class SessionManager {
           changes: {
             permission: {
               requestId,
+              version,
               options,
               // Permission details are sent whole. The raw input has its own size limit.
               clippedDetails: [],
@@ -40599,6 +40603,18 @@ export class SessionManager {
     }
   }
 
+  checkPermissionVersion(sessionId: string, requestId: string, version: number): void {
+    const live = this.live.get(sessionId)
+    const forwarded = live?.workRequests.get(requestId)
+    const pending = live?.permissions.get(requestId)
+    if (!forwarded && !pending) return // Keep normal already-answered reporting.
+    const tool = pending && live?.thread.byId[pending.toolEntryId]
+    const shown = forwarded?.permission ?? (tool?.kind === 'tool' ? tool.permission : null)
+    if (shown?.requestId !== requestId || shown.version !== version) {
+      throw notFound(t('session.waiting.permission.gone'))
+    }
+  }
+
   respond(
     sessionId: string,
     requestId: string,
@@ -40894,6 +40910,7 @@ export class SessionManager {
           entry,
           this.requestPrefix + ++this.requestCounter,
         )
+        permission.version = this.requestCounter
         this.emit(live, [{ op: 'entry.update', id: entry.id, changes: { permission } }])
         if (this.asksInBotChat(live.id)) {
           this.deps.botWorkPermissionSettled?.(live.id, requestId, 'withdrawn')

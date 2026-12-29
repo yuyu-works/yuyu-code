@@ -68,6 +68,7 @@ import { ARRANGEMENTS, type ArtifactArrange } from '@renderer/features/artifacts
 import {
   clearArtifactScrollForPanelArtifact,
   migrateArtifactScrollPanel,
+  setViewerState,
 } from '@renderer/stores/artifact-viewer'
 import {
   allPanes,
@@ -3830,9 +3831,15 @@ export const MAIN_ARTIFACT_PANEL = 'main'
  */
 export function openArtifact(
   id: string,
-  { history = false, page, slide }: { history?: boolean; page?: string; slide?: number } = {},
+  { history = false, page, slide, version }: {
+    history?: boolean
+    page?: string
+    slide?: number
+    version?: number | null
+  } = {},
 ): void {
   guardViewChange(() => {
+    if (version !== undefined) setViewerState(id, { version })
     useViewStore.setState((s) => {
       const sideArtifactPage = { ...s.sideArtifactPage }
       if (page)

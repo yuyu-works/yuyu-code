@@ -246,8 +246,6 @@ export function contentsCan(
     })
   }
   for (const slot of PLUGIN_SLOT_IDS) {
-    // Legacy plugins can still declare this slot, but Overview no longer renders it.
-    if (slot === 'overview.card') continue
     const entries = (contents.slots ?? []).filter((entry) => entry.slot === slot)
     if (entries.length === 0) continue
     const takes = [

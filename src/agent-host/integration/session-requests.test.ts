@@ -125,9 +125,20 @@ it("carries the tool the running turn calls in the session's summary", async () 
   const entry = entries[0]
   expect(entry?.kind === 'tool' && entry.id).toBe(activity?.entryId)
   if (entry?.kind !== 'tool' || !entry.permission) throw new Error('No request')
+  // yuyu: A late click on a different revision cannot settle the current request.
+  expect(entry.permission.version).toBeGreaterThan(0)
+  await expect(
+    window.request('permissions.respond', {
+      sessionId: id,
+      requestId: entry.permission.requestId,
+      version: entry.permission.version! + 1,
+      optionId: 'allow-once',
+    }),
+  ).rejects.toMatchObject({ code: 'not_found' })
   await window.request('permissions.respond', {
     sessionId: id,
     requestId: entry.permission.requestId,
+    version: entry.permission.version,
     optionId: 'reject-once',
   })
   await window.until(() => window.summary(id)?.status === 'ready')

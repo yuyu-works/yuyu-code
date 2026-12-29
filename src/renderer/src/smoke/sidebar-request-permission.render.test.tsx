@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { act, cleanup, fireEvent, render } from '@testing-library/react'
 import { createRef, Profiler } from 'react'
 import { afterEach, assert, beforeEach, expect, it, vi } from 'vitest'
@@ -16,18 +17,19 @@ import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { RequestCard } from '@renderer/features/inbox/request-card'
+import { EntryRequestBody, RequestCard, RequestCardBody } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
 import {
   resetInboxRequestsStore,
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
-import { applyLanguage } from '@renderer/lib/i18n'
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { isMac } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
@@ -219,6 +221,17 @@ function itemFactory(permission: Partial<PendingPermission>, tool: Partial<ToolE
   return () => item({ ...permission, risk: 'destructive' }, tool)
 }
 
+it('lets a wrapped command and its final directory scroll with the whole request', async () => {
+  const command = 'run ' + '文件夹/'.repeat(70) + 'last-directory'
+  await show(item({}, { rawInput: command }))
+  fireEvent.click(button('Show full request')!)
+  expect(text()).toContain('last-directory')
+  const inboxCss = readFileSync(new URL('../features/inbox/inbox.css', import.meta.url), 'utf8')
+  const rule = inboxCss.match(/\.k-ib-ask__code\s*\{([^}]+)\}/)?.[1]
+  expect(rule).toContain('pre-wrap')
+  expect(rule).not.toMatch(/max-height|overflow(?:-y)?:\s*(auto|scroll)/)
+})
+
 it('requires revealing the complete marked command and extra text first', async () => {
   await show(
     item(
@@ -342,6 +355,13 @@ it('keeps number shortcuts out of editable fields and composition', async () => 
   expect(answer).not.toHaveBeenCalled()
   fireEvent.keyDown(dialog(), { key: '1' })
   expect(answer).toHaveBeenCalledTimes(1)
+})
+
+it.each(['Allow once', 'Deny'])('returns the displayed permission revision on %s', async (label) => {
+  await show(item({ version: 42 }))
+  fireEvent.click(button(label)!)
+  await settle()
+  expect(answer.mock.calls[0]?.[1]).toMatchObject({ requestId: 'req', version: 42 })
 })
 
 it('offers a pause message, never an undo of a permission', async () => {
@@ -709,6 +729,46 @@ it.each(['channel', 'webhook'] as const)('bar with source %s', async (sourceKind
   expect(text()).toContain('Job')
   expect(button('Allow once')).toBeUndefined()
   expect(button('Open session')).toBeDefined()
+})
+
+it.each(['overview', 'inbox'])('identifies the working computer inside %s', async (place) => {
+  const ask = item()
+  const entry = { ...forwardedEntry(ask), workHostId: 'studio', workHostName: 'Studio' }
+  const main = {
+    ...ask.summary,
+    projectPath: '/main/app',
+    bot: { botId: 'release-bot', role: 'main' as const, sourceKind: 'main' as const },
+  }
+  const work = {
+    ...main,
+    id: sessionKey('studio', 'work'),
+    projectPath: '/remote/app',
+    bot: { ...main.bot, role: 'work' as const },
+  }
+  useSessionsStore.getState().upsertMany([main, work])
+  const requestItem = entryToInboxItem(entry, main, 1, work)!
+  useInboxRequestsStore.getState().setBucket(main.id, {
+    signature: 'fixture', entries: [entry], askedAt: {}, suggestions: [], loaded: true, error: null,
+  })
+  const Body = place === 'inbox' ? EntryRequestBody : RequestCardBody
+  render(
+    <TooltipProvider>
+      <Body
+        item={requestItem}
+        ts={i18n.getFixedT('en', 'session')}
+        onAnswered={vi.fn()}
+        onEnlargeDecision={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </TooltipProvider>,
+  )
+  await settle()
+  expect(text()).toContain('Studio')
+  expect(text()).toContain('/remote/app')
+  expect(text()).not.toContain('/main/app')
+  fireEvent.click(button('Allow once')!)
+  await settle()
+  expect(answer.mock.calls[0]).toMatchObject([null, { sessionId: main.id, requestId: 'req' }])
 })
 
 it('marks LF in a file name', async () => {
@@ -1082,13 +1142,29 @@ it.each([
   expect(button('Open session')).toBeDefined()
 })
 
+it('distinguishes projects on the same computer and keeps the full path on hover', async () => {
+  const ask = item()
+  const project = useProjectsStore.getState().projects[0]!
+  const path = '/client/a/team/app'
+  useProjectsStore.setState({
+    projects: [path, '/client/b/team/app'].map((path) => ({ ...project, path })),
+  })
+  await show({ ...ask, projectPath: path, summary: { ...ask.summary, scratch: false } })
+  const sub = dialog().querySelector<HTMLElement>('.k-ib-pop__sub')!
+  expect(sub.textContent).toContain('a/team/app')
+  expect(sub.title).toContain(path)
+  expect(sub.title).not.toBe(path)
+  expect(button('Allow once')).toBeDefined()
+})
+
 it('puts the remote computer before a long project and exposes both in the tooltip', async () => {
   const ask = item({}, {}, 'studio')
   const project = 'long-project'.repeat(30)
   await show({ ...ask, projectPath: '/' + project, summary: { ...ask.summary, scratch: false } })
   const sub = dialog().querySelector<HTMLElement>('.k-ib-pop__sub')!
   expect(sub.textContent).toBe('On Studio, ' + project)
-  expect(sub.title).toBe(sub.textContent)
+  // yuyu: The tooltip includes the full path, even for unique project names.
+  expect(sub.title).toBe('On Studio, /' + project)
 })
 
 it.each(['channel', 'webhook', 'routine'] as const)(

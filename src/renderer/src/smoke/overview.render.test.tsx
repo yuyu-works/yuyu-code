@@ -7,6 +7,7 @@
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { TaskSummary, TaskView } from '@shared/workflow'
+import * as notices from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import InboxPage from '@renderer/features/inbox/inbox-page'
@@ -40,9 +41,11 @@ import {
 } from '@renderer/features/overview/overview-store'
 import * as teamTasks from '@renderer/features/team/tasks/tasks-nav'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
+import * as rpc from '@renderer/lib/host'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { setViewerState, viewerStateOf } from '@renderer/stores/artifact-viewer'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -717,12 +720,9 @@ describe('OverviewPage render smoke', () => {
     ).toContain('1 / 3')
   })
 
-  it('renders workflow original prompt, bottom step composer, inline document review excerpt, and completed session prompt before summary', async () => {
-    applyLanguage('zh-CN')
-    const now = Date.now()
-    const base = Object.values(useSessionsStore.getState().byId)[0]!
-    const flow = makeThreeWayTask()
-    const fullView: TaskView = {
+  // yuyu: share the same workflow between the detail and Inbox readers.
+  function reviewView(flow = makeThreeWayTask(), now = Date.now()): TaskView {
+    return {
       ...flow,
       from: flow.from ?? null,
       text: '让一单能用两张优惠券，退款时也算得对。这里是补充说明，长文本默认折叠。',
@@ -820,7 +820,309 @@ describe('OverviewPage render smoke', () => {
         },
       ],
     }
+  }
 
+  function parallelReviews() {
+    const view = reviewView()
+    view.steps[1] = { ...view.steps[1]!, state: 'needs_you', mode: 'review' }
+    view.workflow.steps[1] = { ...view.workflow.steps[1]!, mode: 'review', youReview: true }
+    const web = view.rounds[0]!
+    web.document = null
+    web.note = 'All checks passed.'
+    view.rounds.unshift({
+      ...web,
+      id: 'r-api-2',
+      stepId: 'api',
+      n: 2,
+      sessionId: 's-api',
+      by: { agentId: 'codex', model: null, effort: null },
+    })
+    view.needs.unshift({ kind: 'review', stepId: 'api', roundId: 'r-api-2' })
+    return view
+  }
+
+  async function showWorkflow(view: TaskView, inbox = false) {
+    await applyLanguage('en')
+    useSessionsStore.setState({ byId: {} })
+    useRoutinesStore.setState({ byId: {}, order: [] })
+    useAgentInboxStore.setState({ byId: {}, hosts: {}, loaded: true })
+    useTasksStore.setState({
+      summaries: { [view.id]: view },
+      views: { [view.id]: view },
+      hosts: { [view.id]: null },
+    })
+    const key = `task:${view.id}`
+    if (inbox) {
+      useOverviewUiStore.getState().setTab('inbox')
+      useInboxUiStore.getState().selectInboxItem(key, { senderKey: null, narrowOpen: true })
+    }
+    render(
+      <TooltipProvider delay={0}>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    if (!inbox) {
+      fireEvent.click(document.querySelector(`[data-overview-row="${key}"] .k-ov-l1`)!)
+      await settle()
+    }
+  }
+
+  const reviews = () =>
+    [document.body, ...getProtectedOverlayRoots()].flatMap((root) => [
+      ...root.querySelectorAll('.ks-need-review'),
+    ])
+
+  it.each(['automatic', 'manual'])('guards only an automatic review change (%s)', async (how) => {
+    const view = parallelReviews()
+    await showWorkflow(view)
+    expect(reviews()[0]?.textContent).toContain('Backend · Round 2')
+    let now = performance.now() + ANSWER_PAUSE_MS
+    vi.spyOn(performance, 'now').mockImplementation(() => now)
+    const next = structuredClone(view)
+    if (how === 'manual') {
+      fireEvent.click(document.querySelector('.k-ov-flow-detail button[title="Web"]')!)
+    } else {
+      next.steps[1]!.state = 'done'
+      next.rounds[0]!.state = 'done'
+      next.needs.shift()
+      next.updatedAt++
+      act(() => useTasksStore.getState().receive(next, null))
+    }
+    await settle()
+    expect(reviews()[0]?.textContent).toContain('Web · Round 1')
+    const approve = reviews()[0]!.querySelector('.ui-apc__approve')!
+    const request = vi.spyOn(rpc, 'host').mockResolvedValueOnce(next)
+    if (how === 'automatic') {
+      now += ANSWER_PAUSE_MS - 1
+      fireEvent.click(approve)
+      expect(request).not.toHaveBeenCalled()
+      now++
+    }
+    fireEvent.click(approve)
+    await settle()
+    expect(request).toHaveBeenCalledExactlyOnceWith('tasks.review', {
+      taskId: view.id,
+      roundId: 'r-web-1',
+      approve: true,
+    })
+  })
+
+  it.each(['review', 'error'])('names the round in Inbox beside another %s', async (kind) => {
+    const view = parallelReviews()
+    if (kind === 'error') {
+      const stuck = { reason: 'no_report', detail: null } as const
+      view.error = true
+      view.steps[1]!.state = 'error'
+      view.rounds[0] = { ...view.rounds[0]!, state: 'stuck', stuck }
+      view.needs[0] = { kind: 'stuck', stepId: 'api', roundId: 'r-api-2', ...stuck }
+    }
+    await showWorkflow(view, true)
+    const cards = reviews()
+    if (kind === 'review') {
+      expect(cards.some((card) => card.textContent?.includes('Backend · Round 2'))).toBe(true)
+    }
+    const web = cards.find((card) => card.textContent?.includes('Web · Round 1'))
+    expect(web).toBeDefined()
+    const request = vi.spyOn(rpc, 'host').mockResolvedValueOnce(view)
+    mockAnswerClock()()
+    fireEvent.click(web!.querySelector('.ui-apc__approve')!)
+    await settle()
+    expect(request).toHaveBeenCalledExactlyOnceWith('tasks.review', {
+      taskId: view.id,
+      roundId: 'r-web-1',
+      approve: true,
+    })
+  })
+
+  // yuyu: the preview and the full document belong to the submitted round, even after a revisit.
+  it.each([
+    { source: 'detail', missing: false, exact: false },
+    { source: 'inbox', missing: false, exact: true },
+    { source: 'inbox', missing: true, exact: false },
+  ])('opens the submitted document from $source (missing=$missing)', async (test) => {
+    const view = reviewView()
+    const round = view.rounds[0]!
+    const id = 'review-doc'
+    const excerpt = 'Export is ready.'
+    round.document = { artifactId: id, version: 2, title: 'Report' }
+    round.note = test.exact ? excerpt : `${excerpt} Two attachments are unverified. Do not publish.`
+    const loaded = Promise.withResolvers<void>()
+    const host = rpc.host
+    const request = vi.spyOn(rpc, 'host').mockImplementation((method, params) => {
+      if (method === 'tasks.review') return Promise.resolve(view as never)
+      if (method !== 'artifacts.read' && method !== 'artifacts.file') return host(method, params)
+      const version = (params as { version?: number }).version ?? 3
+      if (version === 2 && test.missing) return Promise.reject(new Error('Missing version'))
+      if (method === 'artifacts.read') {
+        return Promise.resolve({
+          version,
+          title: 'Report',
+          files: [{ path: 'document.md' }],
+        } as never)
+      }
+      const bytes = new TextEncoder().encode(version === 2 ? excerpt : 'Later revision.')
+      return loaded.promise.then(() => ({ bytes: bytes.buffer }) as never)
+    })
+
+    setViewerState(id, { version: test.source === 'detail' ? 1 : null })
+    try {
+      await showWorkflow(view, test.source === 'inbox')
+      expect(request).toHaveBeenCalledWith('artifacts.read', { id, version: 2 })
+      expect(reviews()[0]?.textContent).toContain(round.note)
+      loaded.resolve()
+      await settle()
+      const card = reviews()[0]!
+      if (test.missing) {
+        expect(card.textContent).toMatch(/latest/i)
+        expect(card.textContent).toMatch(/2.*3|3.*2/s)
+      } else {
+        const preview = card.querySelector('[data-testid="review-document-preview"]')!
+        expect(preview.textContent).toContain('Version 2')
+        expect(preview.textContent).toContain(excerpt)
+      }
+      if (test.exact) expect(card.textContent?.split(excerpt)).toHaveLength(2)
+      else expect(card.textContent).toContain(round.note)
+      const full = [...card.querySelectorAll('button')].find((button) =>
+        button.textContent?.includes('View full document'),
+      )
+      mockAnswerClock()()
+      fireEvent.click(full!)
+      await settle()
+      expect(useViewStore.getState().main).toMatchObject({ kind: 'artifact', id })
+      expect(viewerStateOf(id).version ?? 3).toBe(test.missing ? 3 : 2)
+      act(() => openOverview())
+      fireEvent.click(reviews()[0]!.querySelector('.ui-apc__approve')!)
+      await settle()
+      expect(request).toHaveBeenCalledWith('tasks.review', {
+        taskId: view.id,
+        roundId: round.id,
+        approve: true,
+      })
+    } finally {
+      setViewerState(id, { version: null })
+    }
+  })
+
+  // yuyu: the workflow footer shares its drafts with the task page.
+  function composerView(working: boolean) {
+    const view = reviewView()
+    view.steps[1]!.state = 'done'
+    view.steps[2]!.state = working ? 'running' : 'done'
+    view.needsYou = false
+    view.needKinds = []
+    view.needs = []
+    view.rounds[0]!.state = working ? 'working' : 'done'
+    view.rounds[0]!.document = null
+    if (!working) {
+      view.running = false
+      view.status = 'done'
+      view.end = 'done'
+      view.endedAt = Date.now()
+    }
+    return view
+  }
+
+  const stepComposer = () => document.querySelector('[data-testid="overview-flow-composer"]')!
+  const stepSend = () => stepComposer().querySelector<HTMLButtonElement>('.k-ov-send-btn')!
+
+  it.each(['', 'Check the image'])('sends a step attachment with text "%s"', async (text) => {
+    const view = composerView(false)
+    const tasks = useTasksStore.getState()
+    const image = { kind: 'image', name: 'screen.png', mimeType: 'image/png' } as const
+    const file = new File(['image'], image.name, { type: image.mimeType })
+    const receipt = Promise.withResolvers<TaskView>()
+    vi.spyOn(notices, 'toast').mockImplementation(() => {})
+    try {
+      await showWorkflow(view)
+      expect(stepSend().disabled).toBe(true)
+      act(() => {
+        tasks.setStepDraftAttachments(view.id, 'web', [{ id: 'first', attachment: image, file }])
+      })
+      const input = stepComposer().querySelector<HTMLInputElement>('input[type="text"]')!
+      if (text) fireEvent.change(input, { target: { value: text } })
+      expect(stepComposer().textContent).toContain(image.name)
+      expect(stepSend().disabled).toBe(false)
+      const request = vi.spyOn(rpc, 'hostAt')
+      if (text) {
+        request.mockRejectedValueOnce(new Error('Upload failed'))
+        fireEvent.click(stepSend())
+        await settle()
+        expect(request).toHaveBeenCalledExactlyOnceWith(null, 'attachments.add', expect.anything())
+        expect(stepComposer().textContent).toContain(image.name)
+        expect(input.value).toBe(text)
+        expect(stepSend().disabled).toBe(false)
+      }
+      request
+        .mockResolvedValueOnce({ id: 'uploaded', mimeType: image.mimeType } as never)
+        .mockReturnValueOnce(receipt.promise)
+      fireEvent.click(stepSend())
+      await settle()
+      expect(request).toHaveBeenLastCalledWith(null, 'tasks.retriggerStep', {
+        taskId: view.id,
+        stepId: 'web',
+        requestId: expect.any(String),
+        ...(text ? { text } : {}),
+        attachments: [expect.objectContaining({ ...image, attachmentId: 'uploaded' })],
+      })
+      act(() => {
+        tasks.appendStepDraftAttachments(
+          view.id,
+          'web',
+          [{ id: 'next', attachment: { ...image, name: 'later.png' } }],
+          2,
+        )
+        tasks.setStepDraftText(view.id, 'web', 'Next draft')
+        receipt.resolve(view)
+      })
+      await settle()
+      expect(stepComposer().textContent).not.toContain(image.name)
+      expect(stepComposer().textContent).toContain('later.png')
+      expect(input.value).toBe('Next draft')
+    } finally {
+      act(() => tasks.clearStepDraft(view.id, 'web'))
+    }
+  })
+
+  it('confirms a change from sending to a running step to rerunning it', async () => {
+    const view = composerView(true)
+    await showWorkflow(view)
+    const input = stepComposer().querySelector('input[type="text"]')!
+    fireEvent.change(input, { target: { value: 'Follow up' } })
+    expect(stepSend().textContent).toContain('Send')
+    const next = reviewView()
+    next.steps[1]!.state = 'done'
+    next.rounds[0]!.document = null
+    next.updatedAt++
+    act(() => useTasksStore.getState().receive(next, null))
+    await settle()
+    expect(stepSend().textContent).toContain('Retrigger with input')
+    const send = vi.spyOn(rpc, 'host').mockResolvedValueOnce(next)
+    const rerun = vi.spyOn(rpc, 'hostAt').mockResolvedValueOnce(next)
+    const notice = vi.spyOn(notices, 'toast').mockImplementation(() => {})
+    fireEvent.click(stepSend())
+    await settle()
+    expect(send).not.toHaveBeenCalled()
+    expect(rerun).not.toHaveBeenCalled()
+    const messages = [stepComposer().textContent, ...notice.mock.calls.map(([title]) => title)]
+    expect(messages.join(' ')).toContain('This will rerun the step.')
+    fireEvent.click(stepSend())
+    await settle()
+    expect(rerun).toHaveBeenCalledExactlyOnceWith(null, 'tasks.retriggerStep', {
+      taskId: view.id,
+      stepId: 'web',
+      text: 'Follow up',
+      requestId: expect.any(String),
+    })
+    expect(stepSend().disabled).toBe(true)
+  })
+
+  it('renders workflow original prompt, bottom step composer, inline document review excerpt, and completed session prompt before summary', async () => {
+    applyLanguage('zh-CN')
+    const now = Date.now()
+    const base = Object.values(useSessionsStore.getState().byId)[0]!
+    const flow = makeThreeWayTask()
+    const fullView = reviewView(flow, now)
     const origKettu = window.kettu
     const docBytes = new TextEncoder().encode(
       '# 网页界面稿\n\n入口放在结算页金额上方，最多选两张券，不能一起用的自动变灰。',

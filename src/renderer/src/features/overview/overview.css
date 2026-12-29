@@ -1949,6 +1949,13 @@
   cursor: default;
 }
 
+.k-ov-send-btn.k-ov-send-btn--step {
+  width: auto;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: calc(12.5px * var(--ui-scale));
+}
+
 .k-ov-send-btn:disabled {
   background: transparent;
   color: var(--thread-faint);

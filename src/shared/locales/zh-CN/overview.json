@@ -141,6 +141,8 @@
       "pastDecisions": "你定过的",
       "notePlaceholder": "补一句…",
       "stepNotePlaceholder": "补一句给「{{step}}」这一步…",
+      "rerunStep": "重跑这一步",
+      "confirmRerun": "会重跑这一步。再点一次确认。",
       "stepRetriggerPlaceholder": "给「{{step}}」补充要求并重跑…",
       "promptExpand": "展开",
       "promptCollapse": "收起"
@@ -164,6 +166,7 @@
       "keepGoing": "继续做"
     },
     "toast": {
+      "roundChanged": "「{{names}}」的轮次已变，已跳过。请核对后再操作。",
       "sent": "已发送",
       "partialStopFailed": "停下了 {{done}}/{{total}} 件，未成功：{{names}}",
       "stopFailed": "停止失败（{{names}}）：{{error}}"
@@ -319,6 +322,8 @@
       "stoppedAt": "停在第 {{done}} 步，共 {{total}} 步"
     },
     "requests": {
+      "workTarget": "工作电脑 {{computer}}，项目 {{project}}",
+      "unknownWorkProject": "项目未知",
       "needYou_other": "{{count}} 件等你",
       "moreInInbox_other": "另外 {{count}} 件在收件箱",
       "dialogLabel": "等你处理",
