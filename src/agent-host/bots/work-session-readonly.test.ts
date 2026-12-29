@@ -6664,10 +6664,11 @@ describe('workWaitingTitle and workAskEvent locale-neutral storage (#2227)', () 
       ask: 'permission',
       label: 'kettu: list_sessions, mcp__github__search',
     })
-    expect(displayExplicitToolTitle(mixedAsk.label, 'en')).toBe(
+    const mixedLabel = mixedAsk.kind === 'work_asks' ? mixedAsk.label : ''
+    expect(displayExplicitToolTitle(mixedLabel, 'en')).toBe(
       'Yuyu Code: list_sessions, mcp__github__search',
     )
-    expect(displayExplicitToolTitle(mixedAsk.label, 'zh-CN')).toBe(
+    expect(displayExplicitToolTitle(mixedLabel, 'zh-CN')).toBe(
       '鱼鱼 Code：list_sessions, mcp__github__search',
     )
 

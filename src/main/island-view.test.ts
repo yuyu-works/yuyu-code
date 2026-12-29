@@ -1361,7 +1361,10 @@ describe('Dynamic Island built-in tool and server branding (#2227)', () => {
       const entries = [first, ...fillers, last]
       const host: HostState = {
         ...makeHost([
-          makeSession('s-budget', { status: 'awaiting_permission', permissionCount: entries.length }),
+          makeSession('s-budget', {
+            status: 'awaiting_permission',
+            permissionCount: entries.length,
+          }),
         ]),
         requests: new Map([['s-budget', { requests: pendingRequests(entries), askedAt: {} }]]),
       }

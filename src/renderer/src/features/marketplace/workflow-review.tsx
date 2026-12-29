@@ -189,7 +189,9 @@ function ApprovalForm({
             <>
               {' '}
               {t('workflow.approval.missingTools', {
-                tools: missing.map((tool) => displayWorkflowToolName(tool, i18n.language)).join(', '),
+                tools: missing
+                  .map((tool) => displayWorkflowToolName(tool, i18n.language))
+                  .join(', '),
               })}
             </>
           )}

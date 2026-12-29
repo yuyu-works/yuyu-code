@@ -324,11 +324,7 @@ function stepLine(
   return null
 }
 
-function toolTitles(
-  tools: readonly SuggestedTool[],
-  step: WorkflowStep,
-  locale: string,
-): string[] {
+function toolTitles(tools: readonly SuggestedTool[], step: WorkflowStep, locale: string): string[] {
   const named = [
     ...step.tools.skills.map((ref) => ({ kind: 'skill' as const, ref })),
     ...step.tools.mcp.map((ref) => ({ kind: 'mcp' as const, ref })),

@@ -465,7 +465,9 @@ export function checkOwnCatalog(file, text, errors) {
         const value = JSON.parse(`"${match[1]}"`)
         const cleaned = withoutAllowRules(file, value)
         if (OWN_CATALOG_KETTU.test(cleaned)) {
-          errors.push(`${file}:${i + 1}: HostMessageTable value names Kettu: ${value.slice(0, 120)}`)
+          errors.push(
+            `${file}:${i + 1}: HostMessageTable value names Kettu: ${value.slice(0, 120)}`,
+          )
         }
       }
     }
@@ -784,8 +786,7 @@ const RAW_NAME_QUICK =
 // Strip comments and single-line plain (non-interpolated) string literals only.
 // Deliberately leaves template literals (`${tool.title}`), Kotlin `"$..."`, and Swift `"\(...)"`
 // intact so interpolated raw-name reads are counted and regex literals like `/[`]/` never desync.
-const CODE_SKIP_SWIFT_KT =
-  /\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/|"(?:\\[^(\n]|[^"$\\\n])*"/g
+const CODE_SKIP_SWIFT_KT = /\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/|"(?:\\[^(\n]|[^"$\\\n])*"/g
 const CODE_SKIP_TS =
   /\/\/[^\n]*|\/\*[^*]*(?:\*(?!\/)[^*]*)*\*\/|"(?:\\[^\n]|[^"\\\n])*"|(?<!\w)'(?:\\[^\n]|[^'\\\n])*'/g
 
@@ -796,7 +797,8 @@ function stripCommentsAndStrings(text, file) {
 }
 
 function rawFieldKey(matched) {
-  if (matched.startsWith('?.')) return matched.slice(1) === '.missingTools' ? 'missingTools' : matched.slice(1)
+  if (matched.startsWith('?.'))
+    return matched.slice(1) === '.missingTools' ? 'missingTools' : matched.slice(1)
   if (matched.startsWith('.')) return matched === '.missingTools' ? 'missingTools' : matched
   return matched.replace('?.', '.')
 }
@@ -1150,7 +1152,9 @@ function main() {
     )
   } else {
     if (gone.length) {
-      console.log(`Gone since the baseline (run with --update to drop them):\n  ${gone.join('\n  ')}`)
+      console.log(
+        `Gone since the baseline (run with --update to drop them):\n  ${gone.join('\n  ')}`,
+      )
     }
     if (rawResult.gone.length) {
       console.log(

@@ -1871,16 +1871,14 @@ describe('built-in tool and server display branding (#2227)', () => {
         rounds: [roundView],
         steps: [],
       } as unknown as TaskView
-      const roundText = render(createElement(RoundCard, { view: taskView, round: roundView })).replace(
-        /<[^>]+>/g,
-        '',
-      )
+      const roundText = render(
+        createElement(RoundCard, { view: taskView, round: roundView }),
+      ).replace(/<[^>]+>/g, '')
       expect(roundText).toContain(appName)
       expect(roundText).toContain('yuyu-artifacts')
       expect(roundText).toContain('kettu-fork')
       expect(roundText).toContain('kettu-notes')
       expect(roundText).not.toMatch(/\bkettu\b(?!-)/i)
-
     },
   )
 })
