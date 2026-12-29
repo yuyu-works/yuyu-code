@@ -495,7 +495,9 @@ async function createHarness(opts: {
       failQueues.set(id, q)
     },
     updateSettings: (patch: Partial<HostSettings>) => {
+      const previous = settings
       settings = { ...settings, ...patch }
+      return previous
     },
     advanceClock: (ms: number) => {
       clock += ms
@@ -773,6 +775,32 @@ describe('per-agent atLimit host behavior', () => {
     h.updateSettings({ atLimit: { [CODEX_ID]: { mode: 'wait' } } })
     h.sessions.atLimitSettingChanged()
     expect(h.sessions.summary(sRule.id).lastTurn?.continuesAt).toBe(resetAt)
+  })
+
+  it('preserves the reset grace period when another agent changes its rule', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({ settings: { atLimit: {} } })
+    const s = await h.sessions.create({ agentId: CODEX_ID, projectPath: h.repoDir })
+    const reset = h.now() + 5 * MIN
+    h.setLimits(CODEX_ID, [reachedLimit(reset)])
+    h.failNext(CODEX_ID, new AgentRequestError('agent_error', 'You have reached your usage limit'))
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Keep working' }])
+    await vi.advanceTimersByTimeAsync(50)
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(reset)
+
+    h.setLimits(CODEX_ID, [])
+    h.advanceClock(5 * MIN + 5_000)
+    await vi.advanceTimersByTimeAsync(5 * MIN + 5_000)
+    const previous = h.updateSettings({ atLimit: { [CLAUDE_ID]: { mode: 'stop' } } })
+    h.sessions.atLimitSettingChanged(previous)
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(reset)
+    expect(h.prompts).toHaveLength(1)
+    h.advanceClock(25_000)
+    await vi.advanceTimersByTimeAsync(25_000)
+    await vi.waitFor(() => expect(h.prompts).toHaveLength(2))
+    h.advanceClock(AT_LIMIT_FALLBACK_WAIT_MS)
+    await vi.advanceTimersByTimeAsync(AT_LIMIT_FALLBACK_WAIT_MS)
+    expect(h.prompts).toHaveLength(2)
   })
 
   it('plans only what still waits when a rule changes, and never starts sessions stopped long ago', async () => {

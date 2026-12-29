@@ -7212,7 +7212,7 @@ export class AgentHost {
       this.tasks.recheck()
     }
     if (atLimitSettingsChanged(previous, next)) {
-      this.sessions.atLimitSettingChanged()
+      this.sessions.atLimitSettingChanged(previous)
     }
     if (previous.routinePausePercent !== next.routinePausePercent) {
       this.routines.pausePercentChanged()

@@ -287,6 +287,7 @@ import type { PermissionScope, RoutineHold } from '@shared/routines'
 import {
   antigravityAutoCompactThreshold,
   DEFAULT_SETTINGS,
+  type HostSettings,
   piPermissionModesEnabled,
 } from '@shared/settings'
 import {
@@ -35616,8 +35617,8 @@ export class SessionManager {
   }
 
   /** Reconciles waiting and stopped sessions after per-agent atLimit settings change. */
-  atLimitSettingChanged(): void {
-    this.atLimit.settingChanged()
+  atLimitSettingChanged(previous?: HostSettings): void {
+    this.atLimit.settingChanged(previous)
   }
 
   /** A session's workflow suggestions changed, which its count of what waits includes. */

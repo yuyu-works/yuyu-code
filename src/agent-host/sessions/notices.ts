@@ -426,8 +426,7 @@ export class AtLimitController {
     this.retryTold.delete(sessionId)
   }
 
-  private ruleFor(record: SessionRecord) {
-    const settings = this.host.deps.settings()
+  private ruleFor(record: SessionRecord, settings = this.host.deps.settings()) {
     return resolveAtLimitRule({
       agentId: record.agentId,
       atLimit: settings.atLimit,
@@ -862,11 +861,13 @@ export class AtLimitController {
   }
 
   /** Reconciles waiting/stopped sessions after per-agent `atLimit` or legacy settings change. */
-  settingChanged(): void {
+  settingChanged(previous?: HostSettings): void {
     let indexDirty = false
     for (const record of this.host.records.values()) {
       const turn = record.lastTurn
       if (!isQuotaLimitLastTurn(turn)) continue
+      if (record.manualContinue) continue
+      if (previous && this.ruleFor(record, previous).mode === this.ruleFor(record).mode) continue
       if (record.origin === 'subagent' || this.host.isArchived(record)) continue
       if (record.origin === 'bot_work' && this.host.deps.botWorkSuperseded?.(record.id)) continue
 
@@ -882,7 +883,7 @@ export class AtLimitController {
         record.lastTurn = { ...turn, continuesAt: null }
         delete record.lastTurn.continuePaused
         this.clearSession(record.id)
-      } else if (this.planContinue(record) !== 'waiting' || turn.continuesAt === before) {
+      } else if (before != null || this.planContinue(record) !== 'waiting') {
         continue
       }
       if (live) this.host.persist(live)
