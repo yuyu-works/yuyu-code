@@ -1107,12 +1107,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     return { branchExistedBefore, worktreeRegisteredBefore, dirExistedBefore }
   }
 
-  /**
-   * Rolls back a single `git worktree add -b` attempt (including when a `post-checkout` hook fails
-   * after Git already registered the worktree and created the branch). Only removes a registration
-   * and branch proven to belong to this attempt, leaving pre-existing branches and unrelated
-   * worktrees untouched.
-   */
+  /** After checking the whole rollback, remove only this attempt's own registration and branch. */
   async function rollbackAttemptedWorktree(
     target: RollbackWorktreeTarget,
     branch: string,
@@ -1121,9 +1116,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const canonicalRepo = await canonical(target.repo).catch(() => p.resolve(target.repo))
     const canonicalTarget = await canonicalOrResolved(target.path)
     const listed = await listWorktrees(target.repo).catch(() => null)
-    const findOwnWorktree = (
-      entries: readonly ListedWorktree[] | null,
-    ): ListedWorktree | undefined =>
+    const findOwnWorktree = (entries: readonly ListedWorktree[] | null) =>
       entries
         ?.slice(1)
         .find(
@@ -1141,28 +1134,24 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         (ownWorktree.branch === null && ownWorktree.head === target.baseOid))
 
     const checkedOutElsewhere =
-      listed === null
-        ? true
-        : listed.some(
-            (entry) =>
-              entry !== ownWorktree && entry.branch !== null && fold(entry.branch) === fold(branch),
-          )
-
-    // Verify branch ownership before unregistering the worktree so we never delete a pre-existing
-    // or concurrently created branch when `git worktree add -b` failed before registering ours.
+      !listed ||
+      listed.some(
+        (entry) =>
+          entry !== ownWorktree && entry.branch !== null && fold(entry.branch) === fold(branch),
+      )
+    // The hook may also have committed directly on the new branch.
     const branchHeadBeforeDelete = await branchHead(target.repo, branch).catch(() => null)
     const branchOwnedByAttempt =
       !target.branchExistedBefore &&
       !checkedOutElsewhere &&
-      branchHeadBeforeDelete !== null &&
-      ((ownWorktreeOwned && ownWorktree?.branch === branch) ||
-        (target.worktreeAddSucceeded && branchHeadBeforeDelete === target.baseOid))
+      branchHeadBeforeDelete === target.baseOid &&
+      ((ownWorktreeOwned && ownWorktree?.branch === branch) || target.worktreeAddSucceeded)
 
     let worktreeRemoved = !ownWorktreeOwned
     if (ownWorktreeOwned && ownWorktree) {
-      const removed = await runWorktreeRemove(target.repo, ownWorktree.path, ['--force']).catch(
-        () => null,
-      )
+      const undo = () =>
+        runWorktreeRemove(target.repo, ownWorktree.path, ['--force']).catch(() => null)
+      const removed = await undo()
       if (removed && ok(removed)) {
         worktreeRemoved = true
       } else {
@@ -1174,9 +1163,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
             retryDelaysMs: removeRetryDelaysMs,
           }).catch(() => {})
         }
-        const retryRemove = await runWorktreeRemove(target.repo, ownWorktree.path, [
-          '--force',
-        ]).catch(() => null)
+        const retryRemove = await undo()
         if (retryRemove && ok(retryRemove)) {
           worktreeRemoved = true
         } else {
@@ -1355,7 +1342,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           { target: attempt, branch },
         )
         if (!ok(result)) {
-          await rollbackAttemptedWorktree(attempt, branch, { ownedRoot: root })
+          await rollbackAdd([attempt], branch, { ownedRoot: root })
           // Only an empty folder goes, so nothing written there is lost.
           await rmdir(folder).catch(() => {})
           if (BRANCH_MADE_MEANWHILE_RE.test(result.stderr) && ++lost <= MAX_LOST_NAMES) continue
@@ -1378,7 +1365,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           }
           return { path: canonicalFolder, branch, base, baseOid }
         } catch (error) {
-          await rollbackAttemptedWorktree(attempt, branch, { ownedRoot: root })
+          await rollbackAdd([attempt], branch, { ownedRoot: root })
           throw error
         }
       }
@@ -1389,19 +1376,30 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     })
   }
 
-  async function rollbackTaskFolder(
-    container: string,
-    branch: string,
+  async function rollbackAdd(
     attempted: readonly RollbackWorktreeTarget[],
+    branch: string,
+    options: { ownedRoot?: string; containerRoot?: string; wholeTask?: true },
   ): Promise<void> {
     const ordered = sortDeepestFirst(attempted, (entry) => entry.path, platform)
     await inTurn(
       ordered.map((entry) => entry.repo),
       async () => {
-        for (const entry of ordered) {
-          await rollbackAttemptedWorktree(entry, branch, { containerRoot: container })
+        // A post-checkout hook can leave a private submodule commit even when the add fails.
+        // Check the whole task before removing its first registration or branch.
+        const folder = options.wholeTask ? options.containerRoot! : ordered[0]!.path
+        const repositories = []
+        for (const { repo, path, baseOid } of ordered) {
+          const own = await entryOf(repo, path)
+          if (own && (own.locked || own.head !== baseOid)) {
+            throw new HostError('conflict', t('worktree.checkoutUnknown', { path }))
+          }
+          repositories.push({ repo, path, exists: await exists(path), unlisted: !own })
         }
-        await removeContainerSafely(container, platform, {
+        await assertNothingHidden(folder, folder, { exists: await exists(folder), repositories })
+        for (const entry of ordered) await rollbackAttemptedWorktree(entry, branch, options)
+        if (!options.wholeTask) return
+        await removeContainerSafely(folder, platform, {
           retryDelaysMs: removeRetryDelaysMs,
         }).catch(() => {})
       },
@@ -1630,7 +1628,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         ...(agentCopies.length > 0 ? { agentCopies } : {}),
       }
     } catch (error) {
-      await rollbackTaskFolder(canonicalContainer, chosenBranch, attempted)
+      await rollbackAdd(attempted, chosenBranch, {
+        containerRoot: canonicalContainer,
+        wholeTask: true,
+      })
       if (madeMeanwhile && lost < MAX_LOST_NAMES) {
         return createTaskFolder(
           request,
@@ -2511,7 +2512,11 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
   async function assertNothingHidden(
     projectPath: string,
     folder: string,
-    state?: WorktreeInspection,
+    state?: {
+      exists: boolean
+      unlisted?: boolean
+      repositories?: { repo: string; path: string; exists: boolean; unlisted?: boolean }[]
+    },
     options?: RemoveWorktreeOptions,
   ): Promise<void> {
     const review =
@@ -2890,7 +2895,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         { target: attempt, branch },
       )
       if (!ok(result)) {
-        await rollbackAttemptedWorktree(attempt, branch, { containerRoot })
+        await rollbackAdd([attempt], branch, { containerRoot })
         throw gitError('git worktree add', result)
       }
       attempt.worktreeAddSucceeded = true
@@ -2908,7 +2913,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           baseOid,
         }
       } catch (error) {
-        await rollbackAttemptedWorktree(attempt, branch, { containerRoot })
+        await rollbackAdd([attempt], branch, { containerRoot })
         throw error
       }
     })
