@@ -247,6 +247,40 @@ describe('resolveNativeCallerLevel (#13319)', () => {
     }
   })
 
+  it.each([
+    ['custom', null],
+    ['agent', null],
+    ['auto', null],
+    ['workspace-write', null],
+    ['yolo', null],
+    ['full-access', null],
+    ['build', 'full'],
+    ['plan', 'read'],
+    ['default', 'read'],
+    ['accept-edits', 'write'],
+  ] as const)('checks live and saved OpenCode primary agent ID %s for handoffs', (id, expected) => {
+    const mode: ConfigOption = {
+      id: 'mode',
+      name: 'Agent',
+      category: 'mode',
+      type: 'select',
+      value: id,
+      choices: [{ value: id, name: 'Primary agent' }],
+    }
+    const live = makeNativeInput(
+      { agentId: 'opencode', config: { mode: 'build' } },
+      { liveConfig: [mode] },
+    )
+    const saved = makeNativeInput(
+      { agentId: 'opencode', config: { mode: id } },
+      { liveConfig: null },
+    )
+    expect({
+      live: resolveNativeCallerLevel(live),
+      saved: resolveNativeCallerLevel(saved),
+    }).toEqual({ live: expected, saved: expected })
+  })
+
   it('fails closed on derived, Bot, routine, outside, read-only, prepared, and policy-restricted callers', () => {
     expect(resolveNativeCallerLevel({ ...makeNativeInput(), record: null })).toBeNull()
     expect(resolveNativeCallerLevel(makeNativeInput({}, { prepared: true }))).toBeNull()
