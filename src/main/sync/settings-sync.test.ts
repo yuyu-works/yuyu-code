@@ -1148,6 +1148,24 @@ describe('settings newer than 0.1.96 (#9593)', () => {
     expect(changed['general.runningSend.choice']?.value).toBe('queue')
   })
 
+  it('syncs an edit to the old compact and indicator choices without adding new defaults', async () => {
+    const { vault, device, cloud, a } = await shared()
+    const b = await device('dev_b', start(false, ['context', 'quota', 'reset']))
+    await settle(vault, [a, b])
+    expect(b.adapter.settings).toEqual(start(true, ['context', 'cacheHit']))
+    b.set('idleSessions.compact', false)
+    b.set('usage.indicators', ['context'])
+    await b.sync()
+    await settle(vault, [a, b])
+    expect(a.adapter.settings).toEqual(start(false, ['context']))
+    const idle = await cloud('agent-defaults')
+    expect(idle.idleSessions?.value).toEqual(IDLE)
+    expect(idle['idleSessions.compact']?.value).toBe(false)
+    expect(idle['idleSessions.compactMinPercent']).toBeUndefined()
+    expect(idle['idleSessions.compactLeadMinutes']).toBeUndefined()
+    expect(idle['idleSessions.compactShortCache']).toBeUndefined()
+  })
+
   it('uploads what 0.1.96 refuses under keys it skips', async () => {
     const { vault, device, cloud, a } = await shared()
     const idle = await cloud('agent-defaults')

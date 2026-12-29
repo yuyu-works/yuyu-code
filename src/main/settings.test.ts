@@ -3330,7 +3330,7 @@ describe('sending while a turn is running', () => {
   })
 
   it('accepts queue, steer, or quickReply in a change, refuses the rest, and keeps it on the client', () => {
-    for (const choice of ['steer', 'quickReply'] as const) {
+    for (const choice of ['queue', 'steer', 'quickReply'] as const) {
       const patch = validateSettingsPatch({ general: { runningSend: choice } })
       expect(patch).toEqual({ general: { runningSend: choice } })
       const next = mergeSettings(DEFAULT_SETTINGS, patch)
