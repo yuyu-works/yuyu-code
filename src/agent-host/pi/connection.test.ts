@@ -1961,6 +1961,33 @@ describe("an extension's dialogs", () => {
     ])
   })
 
+  it('cancels a confirmation arriving during clear_queue without showing it', async () => {
+    const { connection, spawned, cwd } = await connect()
+    const { sessionId } = await connection.newSession(cwd)
+    const seen = watch()
+    connection.register(sessionId, seen.target)
+    const pi = spawned[0]!
+    pi.runs.push([{ type: 'agent_start' }])
+    const turn = connection.prompt(sessionId, text('Work'))
+    await until(() => pi.sent('prompt').length === 1)
+    pi.handlers.clear_queue = () => {
+      pi.send({
+        type: 'extension_ui_request',
+        id: 'late',
+        method: 'confirm',
+        title: 'Continue?',
+        message: 'Run the next step?',
+      })
+      return { steering: [], followUp: [] }
+    }
+    await connection.cancel(sessionId)
+    await expect(turn).resolves.toMatchObject({ stopReason: 'cancelled' })
+    expect(seen.asked).toEqual([])
+    expect(pi.sent('extension_ui_response')).toEqual([
+      { type: 'extension_ui_response', id: 'late', cancelled: true },
+    ])
+  })
+
   it('cancels a dialog the user dismissed, and one its run ended', async () => {
     const dismissed = await ask(
       { method: 'select', title: 'Pick', options: ['A'] },

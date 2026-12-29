@@ -3297,6 +3297,11 @@ export class PiConnection implements AgentConnection {
       case 'confirm':
       case 'input':
       case 'editor':
+        if (proc.cancelling) {
+          const gate = request.method === 'confirm' && request.title === PERMISSION_TITLE
+          proc.rpc.answer(request.id, gate ? { confirmed: false } : { cancelled: true })
+          return true
+        }
         if (request.method === 'confirm' && request.title === PLAN_CHECK_TITLE) {
           const valid =
             proc.permissionNonce !== null &&
