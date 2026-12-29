@@ -1770,13 +1770,68 @@ test('a wall clock jump cannot erase a refusal while a replaced credential is in
   assert.ok(f.session.isRelayCredentialRefused(response.token));
 });
 
-test('a clock change cannot prolong a saved relay credential or revive one in memory', async () => {
-  for (const shift of [-60000, 600000]) {
+test('the account Date and elapsed time govern renewal and each independent deadline after restart', async () => {
+  const hour = 3600000;
+  const server = 1700000000000;
+  for (const skew of [2 * hour, -2 * hour, 180000, -180000]) {
+    const { f, saved, response } = await withRelay(true);
+    f.now = server + skew;
+    let up = 600000;
+    f.session.renewal = { uptime: () => up };
+    const first = { ...response, token: 'kr1.clock', expiresAt: server + hour, validUntil: server + 6 * hour,
+      nodeTokens: { east: { ...response.nodeTokens.east, expiresAt: server + hour, validUntil: server + 2 * hour } } };
+    f.respond = req => ({ status: 200, headers: { date: new Date(server).toUTCString() },
+      body: JSON.stringify(req.path === '/api/oauth/token' ? tokenBody : first) });
+    await f.session.renewRelayToken();
+    assert.deepEqual(JSON.parse(saved.value).receipt, { wall: f.now, uptime: up, server });
+    let attempts = 0;
+    f.respond = () => { attempts++; return { status: 503, body: '{}' }; };
+    const session = f.reopen(() => up);
+    f.now += 4 * hour;
+    up += 50 * 60000 - 1;
+    assert.equal((await session.relayToken())?.token, first.token);
+    assert.equal(attempts, 0);
+    up++;
+    assert.equal((await session.relayToken())?.token, first.token);
+    await tick();
+    assert.equal(attempts, 1);
+    assert.equal(session.nodeToken('east'), first.nodeTokens.east.token);
+    up += 3 * hour;
+    const afterSleep = f.reopen(() => up);
+    assert.equal(afterSleep.nodeToken('east'), null);
+    assert.equal(afterSleep.usableRelayToken?.token, first.token);
+    up += 3 * hour;
+    assert.equal(afterSleep.hasRelayToken, false);
+  }
+});
+
+test('a shorter uptime restarts the clock from nonnegative wall elapsed time and prompts one renewal', async () => {
+  for (const delta of [3600000, -7200000]) {
+    const { f, response } = await withRelay(true);
+    let up = 50;
+    f.now += delta;
+    let attempts = 0;
+    f.respond = () => { attempts++; return { status: 503, body: '{}' }; };
+    const active = f.reopen(() => up);
+    assert.equal(active.usableRelayToken?.token, response.token);
+    await tick();
+    assert.equal(attempts, 1);
+    up += 4 * 3600000 - Math.max(0, delta) - 1;
+    assert.equal(active.usableRelayToken?.token, response.token);
+    up++;
+    assert.equal(active.usableRelayToken, null);
+    assert.equal(active.nodeToken('east'), response.nodeTokens.east.token);
+  }
+});
+
+test('clock adjustments never discard a relay grant and sleep counts toward its deadline', async () => {
+  for (const shift of [-60000, -3 * 3600000, 3 * 3600000]) {
     const { f, saved } = await withRelay(true);
     const uptime = f.now;
     f.now += shift;
-    assert.equal(f.reopen(() => uptime).hasRelayToken, false);
-    assert.equal(saved.value, null);
+    const before = saved.value;
+    assert.ok(f.reopen(() => uptime).usableRelayToken);
+    assert.equal(saved.value, before);
   }
   const { f, saved } = await withRelay(true);
   let uptime = f.now;
