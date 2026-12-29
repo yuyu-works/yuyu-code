@@ -1917,16 +1917,14 @@ describe('the grant for app confirmations on another computer', () => {
   it('returns a completed upload before checking an expired grant for the next tool', async () => {
     const h = await remoteWork()
     const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
-    const started = Promise.withResolvers<void>()
-    const selected = vi.fn()
+    const selection = Promise.withResolvers<void>()
+    const select = vi.fn(() => selection.promise)
     vi.spyOn(h.host, 'browserCall').mockImplementation(async (request) => {
       if (request.allowUpload !== upload.id) {
         clock.mockReturnValue(9_100)
         return { error: { code: 'needs_allow', message: 'Confirm upload', upload } }
       }
-      started.resolve()
-      await new Promise((resolve) => setTimeout(resolve, 7_000))
-      selected()
+      await select()
       clock.mockReturnValue(16_100)
       h.answer.mockImplementationOnce((...args) => {
         setTimeout(() => h.sessions.botWorkFullAccess(...args), 4_000)
@@ -1937,12 +1935,18 @@ describe('the grant for app confirmations on another computer', () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     try {
       const input = { ref: 'e1', paths: [upload.files[0]!.path] }
+      const finishSelection = async () => {
+        await vi.waitFor(() => expect(select).toHaveBeenCalledOnce(), PATIENT)
+        await vi.advanceTimersByTimeAsync(7_000)
+        selection.resolve()
+        await vi.advanceTimersByTimeAsync(4_000)
+      }
       const [result] = await Promise.all([
         callTool(h.far, h.id, 'browser_upload_file', input),
-        started.promise.then(() => vi.advanceTimersByTimeAsync(11_000)),
+        finishSelection(),
       ])
       expect(result.files).toEqual(upload.files)
-      expect(selected).toHaveBeenCalledOnce()
+      expect(select).toHaveBeenCalledOnce()
       expect(h.answer).toHaveBeenCalledOnce()
       h.answer.mockReset()
       vi.useRealTimers()
