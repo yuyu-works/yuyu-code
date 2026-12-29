@@ -25,7 +25,9 @@ import { mediaRoute } from './rd-media-route'
 import type { ClientDataLane } from './data-lane'
 
 export type ViewerLane = Pick<ClientDataLane, 'routeKind' | 'closed' | 'openStream' | 'answers'> & {
-  welcome?: { features: readonly string[] }
+  welcome?: { features: readonly string[]; protocol?: number }
+  readonly received?: number
+  markDraining?(): void
 }
 
 export interface HostViewerEvents {

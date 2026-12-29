@@ -115,6 +115,7 @@ export function attachRemoteDesktopViewerPort(
   const comesBack = params?.lastRoute === 'rd-relay'
   session = new ViewerSession({
     params: params ?? {},
+    recovery: client.viewerRecovery?.(hostId),
     media,
     relayed: info.routeKind?.endsWith('-relay') === true,
     punchFailed: info.punchFailed === true,

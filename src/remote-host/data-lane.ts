@@ -589,6 +589,7 @@ export class ClientDataLane {
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   /** Those who wait for an answer, told whether one came. */
   private readonly asking = new Set<(answered: boolean) => void>()
+  private incoming = 0
   private _draining = false
   private _closed = false
   private _closingReason: ClosingReason | null = null
@@ -663,6 +664,7 @@ export class ClientDataLane {
     this.channel.onMessage((value) => this.receiveJson(value))
     this.channel.onBytes((stream, data) => {
       if (this._closed) return
+      this.incoming++
       this.keepalive?.heard()
       this.mux.handleBytes(stream, data)
     })
@@ -702,6 +704,11 @@ export class ClientDataLane {
     return this.mux.openStream(target, openOptions)
   }
 
+  /** Even part of a frame can arrive ahead of the pong on a busy connection. */
+  get received(): number {
+    return this.incoming
+  }
+
   /** Whether the host answers here `within` so many milliseconds. */
   answers(within: number): Promise<boolean> {
     if (this._closed) return Promise.resolve(false)
@@ -739,6 +746,7 @@ export class ClientDataLane {
 
   private receiveJson(value: unknown): void {
     if (this._closed) return
+    this.incoming++
     this.keepalive?.heard()
     const pingPong = keepaliveMessage(value)
     if (pingPong === 'ping') {

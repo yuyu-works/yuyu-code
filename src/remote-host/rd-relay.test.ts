@@ -19,7 +19,8 @@ import type { PortChannel } from '@shared/port-channel'
 import vector from '@shared/remote/rd-relay-vectors.json'
 import type { HostClientOptions } from './client'
 import type { RegisterUdp } from './rd-relay-udp'
-import { RdRelay } from './rd-relay'
+import { ClientDataLane } from './data-lane'
+import { RdRelay, RdRelayFailure } from './rd-relay'
 import { registrationLost } from './rd-relay-preparations'
 import * as relayNet from './relay-net'
 import { attachRemoteDesktopViewerPort } from './rd-viewer-bridge'
@@ -284,8 +285,8 @@ async function setup(
     return { events, ui }
   }
   /** A window that shows its first picture, which the user agreed to. */
-  const watch = async () => {
-    const { events, ui } = view()
+  const watch = async (params?: RemoteDesktopBinaryViewerOpenParams) => {
+    const { events, ui } = view(params)
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
     ui.send({ type: 'rd-consent', allow: true })
     await vi.waitFor(() => expect(events.some((m) => m.type === 'video')).toBe(true))
@@ -322,6 +323,8 @@ async function setup(
     url,
     view,
     watch,
+    client,
+    hostId,
     reach,
     session,
     names,
@@ -367,6 +370,255 @@ async function setup(
     videoBytes: () => bytes,
   }
 }
+
+describe('bringing a desktop back', () => {
+  async function returning(delay = 1_000) {
+    const env = await setup(undefined, undefined, { retryDelay: () => delay })
+    onTestFinished(async () => {
+      vi.useRealTimers()
+      vi.restoreAllMocks()
+      await env.close()
+    })
+    const connect = env.client.connectDataLane.bind(env.client)
+    const dial = vi.spyOn(env.client, 'connectDataLane').mockImplementation((id, leg, signal) => {
+      if (leg !== 'direct') return connect(id, leg, signal)
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    })
+    return { ...env, dial, node: vi.spyOn(env.client, 'openRdRelay') }
+  }
+
+  it.each([true, false])(
+    'rejoins when a late grant arrives while direct is trying (known node: %s)',
+    async (known) => {
+      const t = await returning()
+      if (known) await t.rdRelay.pick(true)
+      let ready = false
+      const current = () => (ready ? t.grants.viewer : null)
+      t.rdRelay.catalog.rdCurrent = current
+      if (!known) t.rdRelay.catalog.rdAvailable = current
+      t.rdRelay.catalog.rdGrant = async () => current()
+      vi.useFakeTimers()
+      const { events, ui } = t.view({ lastRoute: 'rd-relay' })
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(t.node).toHaveBeenCalledTimes(1)
+      t.rdRelay.changed()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(t.node).toHaveBeenCalledTimes(1)
+      ready = true
+      t.rdRelay.changed()
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
+      expect(t.node).toHaveBeenCalledTimes(2)
+      ui.send({ type: 'rd-consent', allow: false })
+      await vi.advanceTimersByTimeAsync(50)
+      t.grants.viewer = t.issue(vector.f, 'later')
+      t.rdRelay.changed()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(t.node).toHaveBeenCalledTimes(2)
+      ui.close()
+    },
+  )
+
+  it('keeps the same preparation when the host grant follows the viewer grant', async () => {
+    const t = await returning()
+    let available = false
+    const current = () => (available ? t.grants.host : null)
+    t.hostRelay.catalog.rdCurrent = current
+    const grant = vi.spyOn(t.hostRelay.catalog, 'rdGrant').mockImplementation(async () => current())
+    const controller = new AbortController()
+    onTestFinished(() => controller.abort())
+    vi.useFakeTimers()
+    const prepare = () =>
+      t.hostRelay.prepare(
+        { id: t.id, key: t.key, accept: () => {}, lost: () => {} },
+        { generation, regionId: vector.regionId, viewerId: 'viewer' },
+        controller.signal,
+      )
+    const first = prepare()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(await first).toBe('unavailable')
+    const pending = prepare()
+    await vi.advanceTimersByTimeAsync(160)
+    t.hostRelay.changed()
+    expect(grant).toHaveBeenCalledTimes(2)
+    available = true
+    t.hostRelay.changed()
+    vi.useRealTimers()
+    expect(await pending).toBeNull()
+    expect(grant).toHaveBeenCalledTimes(3)
+  })
+
+  it('tries a late session before the direct dial times out', async () => {
+    const t = await returning(12_000)
+    vi.useFakeTimers()
+    t.move()
+    await vi.waitFor(() => expect(t.online()).toBe(false))
+    const { events, ui } = t.view({ lastRoute: 'rd-relay' })
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(t.node).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(1_000)
+    await vi.waitFor(() => expect(t.online()).toBe(true))
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
+    expect(t.node).toHaveBeenCalledTimes(2)
+    expect(t.dial.mock.calls.filter(([, leg]) => leg === 'p2p')).toHaveLength(2)
+    ui.close()
+  })
+
+  it('finds a host that resumes after a minute without resetting the long outage backoff', async () => {
+    const t = await returning()
+    const connect = t.client.connect
+    let paused = true
+    vi.spyOn(t.client, 'retryDelay').mockImplementation((n) => Math.min(60_000, 900 * 2 ** (n - 1)))
+    const attempts = vi.spyOn(t.client, 'connect').mockImplementation(async (...args) => {
+      if (paused) throw new Error('Host asleep')
+      return connect(...args)
+    })
+    vi.useFakeTimers()
+    const { ui } = t.view({ lastRoute: 'rd-relay' })
+    t.move()
+    await vi.waitFor(() => expect(t.online()).toBe(false))
+    await vi.advanceTimersByTimeAsync(60_000)
+    const before = attempts.mock.calls.length
+    expect(before).toBeGreaterThan(1)
+    expect(before).toBeLessThan(20)
+    paused = false
+    await vi.advanceTimersByTimeAsync(9_000)
+    expect(attempts.mock.calls.length).toBeGreaterThan(before)
+    await vi.waitFor(() => expect(t.online()).toBe(true))
+    ui.close()
+  })
+
+  it('keeps the short delay between picture attempts only during the first minute', async () => {
+    const t = await returning(12_000)
+    const recovery = t.client.viewerRecovery(t.hostId)!
+    vi.spyOn(t.client, 'connect').mockRejectedValue(new Error('Host asleep'))
+    vi.useFakeTimers()
+    t.move()
+    await vi.waitFor(() => expect(t.online()).toBe(false))
+    expect(recovery.retryDelay(60_000)).toBe(60_000)
+    const first = t.view({ lastRoute: 'rd-relay' })
+    first.ui.close()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(recovery.retryDelay(60_000)).toBe(5_000)
+    const next = t.view({ lastRoute: 'rd-relay' })
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(recovery.retryDelay(60_000)).toBe(60_000)
+    next.ui.close()
+  })
+
+  it.each(['forbidden', 'busy', 'account-limit', 'policy', 'signed-out'] as const)(
+    'does not retry %s when the catalog changes',
+    async (reason) => {
+      const t = await returning()
+      vi.useFakeTimers()
+      vi.spyOn(t.rdRelay, 'connect').mockRejectedValue(new RdRelayFailure(reason))
+      const { events, ui } = t.view({ lastRoute: 'rd-relay' })
+      await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
+      ui.send({ type: 'rd-consent', allow: true })
+      await vi.waitFor(() => expect(t.rdRelay.connect).toHaveBeenCalledOnce())
+      t.grants.viewer = t.issue(vector.f, 'later')
+      t.rdRelay.changed()
+      await vi.advanceTimersByTimeAsync(5_000)
+      expect(t.node).toHaveBeenCalledTimes(1)
+      ui.close()
+    },
+  )
+
+  it('limits fresh attempts on flapping grants and stops listening when closed', async () => {
+    const t = await returning()
+    vi.useFakeTimers()
+    vi.spyOn(t.rdRelay, 'connect').mockRejectedValue(new RdRelayFailure('unavailable'))
+    const { events, ui } = t.view({ lastRoute: 'rd-relay' })
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('rd-consent'))
+    ui.send({ type: 'rd-consent', allow: true })
+    await vi.waitFor(() => expect(t.rdRelay.connect).toHaveBeenCalledOnce())
+    t.rdRelay.changed()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(t.node).toHaveBeenCalledOnce()
+    for (let i = 0; i < 120; i++) {
+      await vi.advanceTimersByTimeAsync(200)
+      t.grants.viewer = t.issue(vector.f, 'new' + i)
+      t.rdRelay.changed()
+    }
+    const count = t.node.mock.calls.length
+    expect(count).toBeGreaterThan(1)
+    expect(count).toBeLessThanOrEqual(6)
+    ui.close()
+    await vi.advanceTimersByTimeAsync(10)
+    t.grants.viewer = t.issue(vector.f, 'last')
+    t.rdRelay.changed()
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(t.node).toHaveBeenCalledTimes(count)
+  })
+
+  it('does not dial after a grant arrives for a window that has gone', async () => {
+    const t = await returning()
+    let ready = false
+    t.rdRelay.catalog.rdAvailable = () => (ready ? t.grants.viewer : null)
+    t.rdRelay.catalog.rdGrant = async () => null
+    vi.useFakeTimers()
+    const { ui } = t.view({ lastRoute: 'rd-relay' })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(t.node).toHaveBeenCalledOnce()
+    ui.close()
+    await vi.advanceTimersByTimeAsync(50)
+    ready = true
+    t.rdRelay.changed()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(t.node).toHaveBeenCalledOnce()
+  })
+
+  it('notices address changes sooner only while showing a desktop', async () => {
+    const t = await returning()
+    const { ui } = await t.watch({ lastRoute: 'rd-relay' })
+    vi.useFakeTimers()
+    const read = vi.fn(() => ({}))
+    t.client.options.networkInterfaces = read
+    t.client.options.networkCheckMs = undefined
+    t.client.start()
+    read.mockClear()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(read).toHaveBeenCalledOnce()
+    ui.close()
+    await vi.advanceTimersByTimeAsync(2_000)
+    read.mockClear()
+    await vi.advanceTimersByTimeAsync(4_999)
+    expect(read).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(read).toHaveBeenCalledOnce()
+  })
+
+  it.each(['dead', 'answering', 'still sending frames'])(
+    'probes the picture on wake when the old lane is %s',
+    async (state) => {
+      const t = await returning()
+      const { events, ui } = await t.watch({ lastRoute: 'rd-relay' })
+      const probes = vi.spyOn(ClientDataLane.prototype, 'answers').mockImplementation(
+        (within) =>
+          new Promise((resolve) => {
+            setTimeout(() => resolve(state === 'answering'), state === 'answering' ? 40 : within)
+          }),
+      )
+      vi.useFakeTimers()
+      t.dial.mockClear()
+      t.client.resume()
+      t.client.resume()
+      expect(probes).toHaveBeenCalledOnce()
+      await vi.advanceTimersByTimeAsync(500)
+      if (state === 'still sending frames') {
+        t.showFrame(2)
+        await vi.waitFor(() => expect(events.at(-1)).toMatchObject({ packet: { seq: 2 } }))
+      }
+      expect(events.some((m) => m.type === 'closed')).toBe(false)
+      if (state === 'dead') expect(t.dial.mock.calls.some(([, leg]) => leg === 'direct')).toBe(true)
+      await vi.advanceTimersByTimeAsync(3_000)
+      expect(events.some((m) => m.type === 'closed')).toBe(state === 'dead')
+      expect(t.node).toHaveBeenCalledTimes(1)
+      ui.close()
+    },
+  )
+})
 
 describe('the paired desktop relay path', () => {
   it.each(peers.flatMap((host) => peers.map((viewer) => ({ host, viewer }))))(

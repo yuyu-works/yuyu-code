@@ -519,6 +519,19 @@ export class RemoteRegions {
       .map(({ region }) => region)
   }
 
+  /** A local hint only. A new connection still revalidates the signed list. */
+  rdAvailable(): RdRelayGrant | null {
+    if (this.source.rdSuspended) return null
+    const session = this.rdSession()
+    if (session) {
+      for (const region of this.source.rdRegions(session)) {
+        const grant = this.rdCurrent(region.id)
+        if (grant) return grant
+      }
+    }
+    return null
+  }
+
   /** Recheck the original node, even if a different one would win a new dial. */
   rdCurrent(regionId: string): RdRelayGrant | null {
     const session = this.rdSession()
