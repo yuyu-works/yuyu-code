@@ -493,6 +493,29 @@ test('a same-account foreground check drops only the interruption it started wit
   assert.deepEqual(toasts, []);
 });
 
+test('personal dictation goes only to the original draft even if the profile changes on resume', async t => {
+  for (const background of [false, true]) {
+    const saved = [];
+    const toasts = [];
+    const { bar, changes, preview, change, complete } = accountVoiceBar(t, '', saved, toasts);
+    await settled();
+    preview('partial');
+    change('alice');
+    assert.equal(bar.phase, 'recording');
+    if (background) {
+      bar.foreground = false;
+      bar.visibilityChanged();
+      assert.deepEqual(saved, []);
+    }
+    change('bob');
+    complete();
+    await settled();
+    assert.deepEqual(saved, [[kit.newSessionDraftKey('official', 'alice'), 'mac/session', 'ab', 'apartialb']]);
+    assert.deepEqual(changes, []);
+    assert.deepEqual(toasts, []);
+  }
+});
+
 test('the desktop receives a preview before dismissal and can stop capture before redraw', async t => {
   const actions = [];
   let stop;

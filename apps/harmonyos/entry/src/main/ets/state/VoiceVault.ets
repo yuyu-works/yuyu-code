@@ -65,12 +65,15 @@ class VoiceVault {
     const switched = this.scope !== undefined && scope !== this.scope;
     if (state.status === 'loading' && !switched) return;
     const account = state.status === 'signedIn' ? state.reading?.account.id ?? '' : '';
-    const next = newSessionDraftKey(scope, account);
+    // With server selection off the account binding is empty, but drafts still use the official scope.
+    const draftScope = scope || 'official';
+    const next = newSessionDraftKey(draftScope, account);
+    if (next === this.draftOwner) return;
+    const restore = this.suspended;
+    this.suspended = undefined;
     // A switch can publish a loading state before the new sign-in is known. A refresh on the same
     // server, on the other hand, must not interrupt dictation until it actually changes accounts.
-    if ((switched || scope.startsWith('inst_')) && this.draftOwner && next !== this.draftOwner) {
-      const restore = this.suspended;
-      this.suspended = undefined;
+    if (this.draftOwner && (switched || scope.startsWith('inst_') || this.draftOwner !== newSessionDraftKey(draftScope))) {
       try { restore?.(this.draftOwner); } catch { /* The original editor may have closed. */ }
       this.recordings.forEach((stop: (owner: string) => void): void => {
         try { stop(this.draftOwner); } catch { /* A closed editor must not block publication of the new account. */ }

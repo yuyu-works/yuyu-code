@@ -174,7 +174,7 @@ export default class EntryAbility extends UIAbility {
       accountAvatarStore.onAccountState(state);
       observeCardAccount(this.context.filesDir, accountScopeKey(), state, this.context.config?.fontSizeScale);
     }, (state: AccountViewState): void => {
-      if (TEAM_INSTANCES) voiceVault.willBind(accountScopeKey(), state);
+      voiceVault.willBind(accountScopeKey(), state);
     });
     initializeOfflineShares(this.context);
     appUpdateStore.initialize();
