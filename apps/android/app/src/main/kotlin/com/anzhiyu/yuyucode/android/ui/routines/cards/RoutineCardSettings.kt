@@ -15,6 +15,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -219,13 +220,16 @@ private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
 private fun Setting(
     label: String, value: String, icon: YuyuIcon?, enabled: Boolean, click: (() -> Unit)?,
     leading: (@Composable () -> Unit)? = null, avatar: (@Composable () -> Unit)? = null,
-    trailing: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null, chosen: Boolean? = null,
 ) {
     val colors = Palette.colors
     val large = LocalDensity.current.fontScale >= 1.3f
     val style = YuyuType.body.copy(fontSize = 16.sp)
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp)
-        .then(if (click == null) Modifier else Modifier.clickable(enabled = enabled, role = Role.Button, onClick = click))
+        .then(if (chosen == null) Modifier else Modifier.semantics { selected = chosen })
+        .then(if (click == null) Modifier else Modifier.clickable(
+            enabled = enabled, role = if (chosen == null) Role.Button else Role.RadioButton, onClick = click,
+        ))
         .padding(horizontal = 16.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         if (leading != null) leading() else if (icon != null) YuyuIconView(icon, size = 20.dp, tint = colors.ink2)
@@ -279,11 +283,13 @@ internal fun RoutineEditors(page: RoutinePageState, state: HostUiState, clock: R
             RoutineEditSheet(t("Model"), online, close, null) {
                 @Composable
                 fun Choices(list: List<ConfigOption.Choice>, selected: String?, effort: Boolean) {
+                    if (list.isEmpty()) return
                     SettingsGroup {
                         list.forEach { choice ->
-                            Setting(choice.name, "", if (choice.value == selected) YuyuIcon.Check else null, enabled, {
-                                if (choice.value == selected) close() else save(options.select(choice.value, effort))
-                            })
+                            val active = choice.value == selected
+                            Setting(choice.name, "", if (active) YuyuIcon.Check else null, enabled, {
+                                if (active) close() else save(options.select(choice.value, effort))
+                            }, chosen = active)
                         }
                     }
                 }
