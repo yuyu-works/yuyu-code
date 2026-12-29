@@ -943,11 +943,7 @@ describe('git partial-file commit, amend, and commit context (#11097)', () => {
   ]
 
   it.each(bomEncodings)(
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     'removes deleted BOM-encoded file completely from HEAD and index when all lines are selected ($label, #13211)',
-=======
-    'removes deleted BOM-encoded file completely from HEAD and index when all lines are selected ($label)',
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     async ({ label, encode }) => {
       const content = encode('first\nsecond\nthird\n')
       const fixture = await createRepoFixture({
@@ -988,11 +984,7 @@ describe('git partial-file commit, amend, and commit context (#11097)', () => {
   )
 
   it.each(bomEncodings)(
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
     'preserves BOM when partially deleting a subset of lines from a deleted BOM-encoded file ($label, #13211)',
-=======
-    'preserves BOM when partially deleting a subset of lines from a deleted BOM-encoded file ($label)',
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     async ({ label, encode, bom }) => {
       const text = 'first\nsecond\nthird\n'
       const content = encode(text)
