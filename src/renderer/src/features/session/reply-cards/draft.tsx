@@ -27,8 +27,8 @@ export function Draft({
   const { to, cc, subject, kind = '' } = card.set
   const mono = /^(?:commit|提交)/i.test(kind)
   const edited = body.trim() !== written
-  const editable = !plain && card.done && sessionId !== null
-  const isEditing = !plain && editing
+  const editable = !plain && card.done && sessionId !== null && !memory.pending
+  const isEditing = editable && editing
 
   const submit = () => {
     send(
@@ -121,7 +121,12 @@ export function Draft({
             sessionId !== null && (
               <span className="rc-tones">
                 {listOf(card.set.tone ?? t('cards.draft.tones')).map((how) => (
-                  <button key={how} type="button" onClick={() => change(how)}>
+                  <button
+                    key={how}
+                    type="button"
+                    disabled={!!memory.pending}
+                    onClick={() => change(how)}
+                  >
                     {how}
                   </button>
                 ))}
@@ -133,10 +138,11 @@ export function Draft({
             {copied ? t('cards.copied') : t('cards.copy')}
           </CardButton>
           {sessionId !== null && (
-            <CardButton onClick={submit}>
-              {to
-                ? t(edited ? 'cards.draft.useEdit' : 'cards.draft.send')
-                : (card.set.submit ?? t('cards.draft.use'))}
+            <CardButton onClick={submit} disabled={!!memory.pending}>
+              {memory.pending ??
+                (to
+                  ? t(edited ? 'cards.draft.useEdit' : 'cards.draft.send')
+                  : (card.set.submit ?? t('cards.draft.use')))}
             </CardButton>
           )}
         </CardFooter>

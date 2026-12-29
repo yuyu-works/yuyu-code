@@ -461,6 +461,40 @@ describe('The session', () => {
     expect(asked()).toEqual(['ask-a', 'ask-c'])
   })
 
+  it('releases clicks once both overlapping local answers are accepted', async () => {
+    await open()
+    controlClock()
+    const receipt = Promise.withResolvers<void>()
+    firstReceipt = receipt.promise
+    click(allow('b'))
+    elsewhere('a', 'c')
+    press('Enter')
+    elsewhere('c')
+    await settle()
+    click(allow('c'))
+    expect(asked()).toEqual(['ask-b', 'ask-a'])
+    receipt.resolve()
+    await settle()
+    click(allow('c'))
+    expect(asked()).toEqual(['ask-b', 'ask-a', 'ask-c'])
+  })
+
+  it('keeps the original deadline when a local answer overlaps a remote one', async () => {
+    await open()
+    controlClock()
+    elsewhere('a', 'c')
+    later(300)
+    press('Enter')
+    elsewhere('c')
+    await settle()
+    click(allow('c'))
+    expect(asked()).toEqual(['ask-a'])
+    later(301)
+    click(allow('c'))
+    await settle()
+    expect(asked()).toEqual(['ask-a', 'ask-c'])
+  })
+
   it('never slows down answering one card after another', async () => {
     await open()
     press('Enter')

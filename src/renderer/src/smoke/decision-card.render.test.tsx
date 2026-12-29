@@ -17,7 +17,8 @@ import { useWaitingPause } from '@renderer/features/session/use-waiting-pause'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { resetDecisionSelection } from '@renderer/stores/decision-selection'
-import { reloadSession, useThreadsStore } from '@renderer/stores/threads'
+import { flushFrame } from '@renderer/stores/frame-batch'
+import { receiveBatch, reloadSession, useThreadsStore } from '@renderer/stores/threads'
 import { seedStores } from './fixtures'
 
 const { kettu } = window
@@ -149,6 +150,37 @@ it('keeps a note for an older page until a complete snapshot confirms settlement
   expect(readCardDraft(sessionId, key)).toBeNull()
 })
 
+it('clears a resolved decision on a partial page but keeps the off-page note', async () => {
+  const visible = decisionCardDraftKey(entryId, 1)
+  const older = decisionCardDraftKey('earlier', 1)
+  const draft = { kind: 'decision' as const, note: 'Still waiting' }
+  writeCardDraft(sessionId, visible, { kind: 'decision', note: 'Answered elsewhere' })
+  writeCardDraft(sessionId, older, draft)
+  const request = async (method: string) =>
+    method === 'sessions.open'
+      ? {
+          seq: 1,
+          session: { id: sessionId, status: 'ready', config: [], queue: [] },
+          entries: [decision(1, 1234)],
+          older: 4,
+          plan: null,
+        }
+      : undefined
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: new Proxy(kettu, {
+      get: (target, prop) => (prop === 'agents' ? { request } : Reflect.get(target, prop)),
+    }),
+  })
+  try {
+    await reloadSession(sessionId)
+    expect(readCardDraft(sessionId, older)).toEqual(draft)
+    expect(readCardDraft(sessionId, visible)).toBeNull()
+  } finally {
+    clearCardDraft(sessionId, older)
+  }
+})
+
 it('does not prune against cached decisions still awaiting a reread', async () => {
   const key = decisionCardDraftKey(entryId, 2)
   const draft = { kind: 'decision' as const, note: 'Second version' }
@@ -181,6 +213,33 @@ it('does not prune against cached decisions still awaiting a reread', async () =
 })
 
 describe('Decision revisions', () => {
+  it('guards keyboard activation of a revised second card without pausing the first', async () => {
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    const request = open(false)
+    const revise = (version: number) =>
+      act(() => {
+        const state = {
+          session: { id: sessionId },
+          order: ['first', entryId],
+          byId: { first: { ...decision(1), id: 'first' }, [entryId]: decision(version) },
+        }
+        useThreadsStore.setState({ replicas: { [sessionId]: { state, status: 'ready' } } as never })
+      })
+    revise(1)
+    clock.mockReturnValue(100 + ANSWER_PAUSE_MS)
+    const button = document.querySelector<HTMLButtonElement>('[data-answer-enter]')!
+    button.focus()
+    revise(2)
+    fireEvent.click(button, { detail: 0 })
+    expect(request).not.toHaveBeenCalled()
+    clock.mockReturnValue(100 + 2 * ANSWER_PAUSE_MS)
+    await act(async () => fireEvent.click(button, { detail: 0 }))
+    expect(request).toHaveBeenCalledExactlyOnceWith(
+      'decisions.answer',
+      expect.objectContaining({ entryId, version: 2 }),
+    )
+  })
+
   it.each([false, true])('pauses before answering the new version (full=%s)', async (full) => {
     const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
     const request = open(full)
@@ -215,6 +274,44 @@ describe('Decision revisions', () => {
 })
 
 describe('Decision answer locks', () => {
+  it.each([false, true])('unlocks after an answer and undo in one frame (full=%s)', async (full) => {
+    const old = Promise.withResolvers<void>()
+    const request = open(full, () => old.promise)
+    if (full) {
+      fireEvent.change(document.querySelector('.ks-dec__note')!, { target: { value: 'Old' } })
+    }
+    pick()
+    expect(request).toHaveBeenCalledTimes(1)
+    act(() => {
+      const replica = useThreadsStore.getState().replicas[sessionId]!
+      useThreadsStore.setState({
+        replicas: { [sessionId]: { ...replica, seq: 0, gap: null, older: null } },
+      })
+      receiveBatch({
+        sessionId,
+        seq: 1,
+        patches: [
+          {
+            op: 'entry.update',
+            id: entryId,
+            changes: { status: 'answered', answer: decision(1, 1234).answer },
+          },
+        ],
+      })
+      receiveBatch({
+        sessionId,
+        seq: 2,
+        patches: [{ op: 'entry.update', id: entryId, changes: { status: 'waiting', answer: null } }],
+      })
+      flushFrame()
+    })
+    expect(useThreadsStore.getState().replicas[sessionId]?.seq).toBe(2)
+    await act(async () => old.resolve())
+    await act(async () => pick())
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(request.mock.calls[1]![1]).not.toHaveProperty('note')
+  })
+
   it('forgets the accepted answer when a decision reopens under the same id', async () => {
     open(false)
     await act(async () => pick())
