@@ -94,8 +94,7 @@ import com.anzhiyu.yuyucode.kit.client.mcpTerminalRestore
 import com.anzhiyu.yuyucode.kit.client.previewMcp
 import com.anzhiyu.yuyucode.kit.client.reportCommunity
 import com.anzhiyu.yuyucode.kit.client.setMarketKeys
-import com.anzhiyu.yuyucode.kit.client.setMarketServers
-import com.anzhiyu.yuyucode.kit.client.setMarketSkills
+import com.anzhiyu.yuyucode.kit.client.editMarketSkills
 import com.anzhiyu.yuyucode.kit.model.BundlePlan
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.model.CatalogServer
@@ -313,7 +312,7 @@ internal fun MarketDetailSheet(
                                                 version = srv.version.ifBlank { null },
                                                 spec = srv.spec,
                                             )
-                                            val updated = host.client.editMarketServers(put = listOf(added), kept = settings.mcp)
+                                            val updated = host.client.editMarketServers(put = listOf(added))
                                             onSettingsUpdated(updated)
                                             app.showToast(YuyuStrings.tf("%@ installed", srv.title))
                                             if (srv.spec.oauthFlow != null) {
@@ -392,7 +391,7 @@ internal fun MarketDetailSheet(
                                 busy = true
                                 scope.launch {
                                     runCatching {
-                                        val updated = host.client.setMarketSkills(settings.skills.filterNot { it.id == sk.id })
+                                        val updated = host.client.editMarketSkills(remove = listOf(sk.id))
                                         onSettingsUpdated(updated)
                                         onDismiss()
                                     }.onFailure { error = it.message }
@@ -598,7 +597,7 @@ internal fun MarketDetailSheet(
                                                         version = listed.listing.version.ifBlank { null },
                                                         spec = srv.spec,
                                                     )
-                                                    val updated = host.client.editMarketServers(put = listOf(added), kept = settings.mcp)
+                                                    val updated = host.client.editMarketServers(put = listOf(added))
                                                     onSettingsUpdated(updated)
                                                     app.showToast(YuyuStrings.tf("%@ installed", ci.name))
                                                     onDismiss()
@@ -887,7 +886,7 @@ internal fun BundleConfigSheet(
                                 version = plan.version.ifBlank { null },
                                 spec = server.spec,
                             )
-                            val updated = host.client.editMarketServers(put = listOf(added), kept = currentServers)
+                            val updated = host.client.editMarketServers(put = listOf(added))
                             onInstalled(updated)
                         }.onFailure { error = it.message }
                         busy = false
@@ -1399,7 +1398,7 @@ internal fun AddMarketItemSheet(
                                             source = "manual",
                                             spec = McpSpec(specJson),
                                         )
-                                        val updated = host.client.setMarketServers(currentServers + srv)
+                                        val updated = host.client.editMarketServers(put = listOf(srv))
                                         onSettingsUpdated(updated)
                                     } else {
                                         error = YuyuStrings.t("Could not parse any MCP server from this text.")
