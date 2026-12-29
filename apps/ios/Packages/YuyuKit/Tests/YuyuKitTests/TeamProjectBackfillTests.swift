@@ -358,8 +358,9 @@ struct TeamProjectBackfillTests {
   @Test func aChangedProjectHeadDefersSending() async throws {
     let s = try Setting()
     let (lead, account, project) = (s.world.owner.device, s.person.account, s.project)
+    let lastPage = (s.world.chain(project).commits.count - 1) / 2 * 2
     s.world.change {
-      $0.next["\(project)/resources"] = { state in
+      $0.next["\(project)/chain/from/\(lastPage)"] = { state in
         state.commit([.projectRevoke(account: account, reason: 1)], by: lead, in: project)
       }
     }

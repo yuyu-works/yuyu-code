@@ -123,13 +123,14 @@ extension TeamSync {
   /// Rebuild a rejected batch from the next pass's records, never from cached envelopes.
   /// The caller checkpoints the success together with its delivery progress.
   func deliver(
-    _ batch: [TeamSealedKey], from sender: Data, project: String?, group: String, held: Held, look: Look
+    _ batch: [TeamSealedKey], from sender: Data, project: String?, group: String, held: Held, look: Look,
+    api: TeamServer
   ) async throws(TeamServerError) -> Bool {
     guard !isOver, !look.receiptWriteFailed else { return false }
     var retries = held.saved[project].deliveryRetries ?? [:]
     var plan = retries[group] ?? TeamDeliveryRetry()
     do {
-      try await look.api.handOver(batch, from: sender, in: held.place.team, project: project)
+      try await api.handOver(batch, from: sender, in: held.place.team, project: project)
     } catch {
       guard case .refused(let reason) = error, reason.status == 409, reason.code == "team_conflict" else {
         throw error
@@ -197,17 +198,27 @@ extension TeamSync {
       }
       guard !batch.isEmpty else { return }
       let name = held.saved.detail.id
-      // Reading all content can take a while. Check the exact verified heads and pending removals
-      // again before sending. The server also checks both records under its write lock.
-      guard try await look.api.matches(team, in: name),
-        try await look.api.matches(project, in: name, project: id),
-        try await look.api.rekeys(name).allSatisfy({ $0.projectId != nil && $0.projectId != id }),
+      // Reserve the entire final check before it starts. If access expires, a new
+      // pass must verify both heads and removals again before any upload.
+      guard look.api.requestsLeft >= TeamServer.deliveryRequests, saveDelivery(held, look),
+        let reservation = await requests.reserve(TeamServer.deliveryRequests, forSync: true)
+      else {
+        look.retryBackfill = true
+        return
+      }
+      defer { requests.window.release(reservation.id) }
+      var api = look.api
+      api.finalPass = reservation
+      guard try await api.matches(team, in: name),
+        try await api.matches(project, in: name, project: id),
+        try await api.rekeys(name).allSatisfy({ $0.projectId != nil && $0.projectId != id }),
         !isOver, !Task.isCancelled, !held.isPaused(id), requests.isCurrent
       else {
         look.retryBackfill = true
         return
       }
-      guard try await deliver(batch, from: own.id, project: id, group: "", held: held, look: look) else { return }
+      guard try await deliver(batch, from: own.id, project: id, group: "", held: held, look: look, api: api)
+      else { return }
       progress.delivered(batch)
       held.saved[id].backfill = progress
       guard saveDelivery(held, look) else { return }
@@ -220,6 +231,8 @@ extension TeamSync {
 }
 
 extension TeamServer {
+  static let deliveryRequests = 4
+
   fileprivate func matches(_ record: TeamRecord, in team: String, project: String? = nil)
     async throws(TeamServerError) -> Bool
   {

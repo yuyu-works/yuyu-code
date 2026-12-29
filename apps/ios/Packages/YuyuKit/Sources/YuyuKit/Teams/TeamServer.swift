@@ -85,10 +85,14 @@ public struct TeamServer: Sendable {
   /// Whether something was not asked for because this sync has asked enough, although the server answers.
   var isSpent: Bool { !hasGivenUp && patience?.isSpent == true }
 
+  /// Requests still available to this pass, including the checks before delivering project keys.
+  var requestsLeft: Int { patience?.remaining ?? .max }
+
   private final class Patience: Sendable {
     private let state = Mutex((left: TeamServer.requestsPerSync, unanswered: 0, isBusy: false))
     var isOver: Bool { state.withLock { $0.unanswered >= 2 || $0.isBusy } }
     var isSpent: Bool { state.withLock { $0.left < 0 } }
+    var remaining: Int { state.withLock { max(0, $0.left) } }
     /// Counts one more request, and says whether it may go out.
     func allowsOneMore() -> Bool {
       state.withLock { state in

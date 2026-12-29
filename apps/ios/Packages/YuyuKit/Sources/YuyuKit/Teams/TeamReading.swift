@@ -17,6 +17,10 @@ extension TeamSync {
 
     var team: String { held.saved.detail.id }
     var isStopped: Bool { look.failed.contains(nil) || look.failed.contains(project) }
+    var mayDeliver: Bool {
+      !isStopped && !held.isPaused(project) && !look.gaps.contains(project)
+        && (project == nil || effective?.pauseWrites == false)
+    }
   }
 
   /// - Parameter isFull: also reads what the record tells nothing of when it changes, such as the projects.
@@ -268,14 +272,40 @@ extension TeamSync {
     let known = held.saved.scopes.filter { !$0.key.isEmpty && !$0.value.isLeft }.map(\.key)
     let unlisted = known.filter { listed?.contains($0) != true }.sorted()
     let all = (listed ?? []) + unlisted
+    let start = held.saved.nextProject.flatMap { all.firstIndex(of: $0) } ?? 0
+    let order = all[start...] + all[..<start]
+    let position = Dictionary(all.enumerated().map { ($1, $0) }, uniquingKeysWith: min)
+    held.saved.nextProject = nil
     var areas: [Area] = []
-    for id in all {
-      guard !isOver, !team.isStopped else { return }
-      let area = await readProject(
-        id, held, record, look, isListed: listed == nil || !unlisted.contains(id))
-      if let area { areas.append(area) }
-      held.saved.detail.projects.sort { all.firstIndex(of: $0.id) ?? 0 < all.firstIndex(of: $1.id) ?? 0 }
+    for id in order {
+      guard !isOver, !Task.isCancelled, !team.isStopped else { return }
+      // Keep room for the next chain, its four delivery requests and a resource
+      // listing for each scope already visited. Pages can still cost more than one.
+      if look.api.requestsLeft < 1 + TeamServer.deliveryRequests + areas.count + 1 {
+        held.saved.nextProject = id
+        look.missed(id)
+        break
+      }
+      let isListed = listed?.contains(id) == true
+      let area = await readProject(id, held, record, look, isListed: listed == nil || isListed)
+      if let area {
+        areas.append(area)
+        // Scheduling changes the order of reads only, never the visible order.
+        held.saved.detail.projects.sort { position[$0.id, default: 0] < position[$1.id, default: 0] }
+        if isListed, area.mayDeliver {
+          await backfill(held, look, team: record, project: area.record, id: id, keys: area.reader.keys)
+        }
+      }
+      if look.api.isSpent {
+        held.saved.nextProject = id
+        look.missed(id)
+        break
+      }
       save(held)
+    }
+    guard !isOver, !team.isStopped else { return }
+    if !held.saved.owed.isEmpty, saveDelivery(held, look) {
+      await handOver(held, look, [team] + areas)
     }
 
     // Several projects can use the same version of a skill that the team shares.
@@ -285,20 +315,17 @@ extension TeamSync {
     await readResources(team, uses: uses)
     for area in areas {
       guard !isOver, !team.isStopped else { return }
+      if look.api.requestsLeft == 0 {
+        if held.saved.nextProject == nil { held.saved.nextProject = area.project }
+        look.missed(area.project)
+        break
+      }
       await readResources(area, uses: held.saved[area.project].uses?.content.filter { !$0.version.isTeams } ?? [])
       if look.isRecheck, !area.isStopped, !look.gaps.contains(area.project) { held.saved[area.project].pause = nil }
     }
     guard !isOver, !team.isStopped else { return }
     save(held)
     tidy(held)
-    guard saveDelivery(held, look) else { return }
-    await handOver(held, look, [team] + areas)
-    for area in areas where !area.isStopped && area.effective?.pauseWrites == false {
-      guard !isOver, !Task.isCancelled else { return }
-      if let id = area.project, listed?.contains(id) == true {
-        await backfill(held, look, team: record, project: area.record, id: id, keys: area.reader.keys)
-      }
-    }
     for area in [team] + areas { await reseal(area) }
   }
 
@@ -589,8 +616,7 @@ extension TeamSync {
         continue
       }
       for area in areas where !isOver && !area.isStopped && !owed.done.contains(area.project ?? "") {
-        guard !held.isPaused(area.project), !look.gaps.contains(area.project),
-          !held.renewals.contains(where: { $0.project == area.project }), area.effective?.pauseWrites != true,
+        guard area.mayDeliver, !held.renewals.contains(where: { $0.project == area.project }),
           look.allowsDelivery(to: device, id: id)
         else { continue }
         let state = area.record.state
@@ -610,7 +636,8 @@ extension TeamSync {
           guard let keys = try? area.record.seal(area.reader.keys, to: device.keys, epochs: sending) else { continue }
           do throws(TeamServerError) {
             for batch in keys.batches(of: plan.limit) {
-              guard try await deliver(batch, from: own.id, project: area.project, group: id, held: held, look: look)
+              guard try await deliver(
+                batch, from: own.id, project: area.project, group: id, held: held, look: look, api: look.api)
               else { break }
               for key in batch { delivered[scope, default: []].insert(Int(key.epoch)) }
               held.saved.owed[id]?.delivered = delivered

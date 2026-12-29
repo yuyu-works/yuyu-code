@@ -1099,6 +1099,8 @@ struct SavedTeam: Codable, Equatable, Sendable {
   var refusedTexts = 0
   /// By project, and the team under an empty name.
   var scopes: [String: Scope] = [:]
+  /// First project still to read. A stable id survives changes to the server's list and restarts.
+  var nextProject: String?
   /// This phone is let in by digits only, and shows no code to scan. That goes with the team alone, not with keys.
   var needsDigits = false
   /// How this phone's last request ended.
