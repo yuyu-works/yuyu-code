@@ -551,7 +551,8 @@ export async function pinnedHttpGet(
   pin: string,
   headers?: Record<string, string>,
   timeoutMs: number = 10000,
-  signal?: CancelSignal
+  signal?: CancelSignal,
+  beforeWrite?: () => void
 ): Promise<PinnedHttpResponse | null> {
   const target = pinnedTarget(origin);
   if (target === null || !isValidPin(pin)) {
@@ -567,7 +568,7 @@ export async function pinnedHttpGet(
   try {
     return await stream.withDeadline(timeoutMs, async (): Promise<PinnedHttpResponse | null> => {
       await stream.connect(target, pin, timeoutMs);
-      await stream.write(requestBytes);
+      await stream.write(requestBytes, beforeWrite);
       let buffer = new Uint8Array(0);
       for (;;) {
         const head = parsePinnedHttpResponseHead(buffer);
@@ -833,7 +834,7 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
         await transport.handshake(desktop ? '/v1/rd/hosts/' + hostId + '/connect' : connectSocketPath(hostId));
         transport.upgraded = true;
         if (options?.canSend?.() === false) throw new Error('Relay credential no longer valid');
-        await transport.awaitJoin(token);
+        await transport.awaitJoin(token, options?.canSend);
         if (desktop) {
           checkRdAccess(desktop, desktop.grant);
           transport.watchExpiry(desktop.grant);
@@ -934,11 +935,13 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
     }
   }
 
-  private async awaitJoin(token: string | null): Promise<void> {
+  private async awaitJoin(token: string | null, canSend?: () => boolean): Promise<void> {
     if (this.desktop) {
       await this.writeGrant(this.desktop, 'connect', this.desktop.grant);
     } else {
-      await writeFrame(this.stream, WS_TEXT, utf8Encode(JSON.stringify(connectMessage(token))));
+      await writeFrame(this.stream, WS_TEXT, utf8Encode(JSON.stringify(connectMessage(token))), (): void => {
+        if (canSend?.() === false) throw new Error('Relay credential no longer valid');
+      });
     }
     for (;;) {
       const message = await this.nextMessage();

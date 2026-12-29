@@ -96,7 +96,8 @@ async function fetchHosts(
   origin: string,
   token: string,
   allowRegional: boolean = false,
-  pin?: string
+  pin?: string,
+  canSend: () => boolean = (): boolean => relayRegions.relayCredentialCheck(token).canSend(origin)
 ): Promise<HostsResponse | null> {
   if (!allowRegional) {
     if (origin !== RELAY_URL) {
@@ -112,7 +113,9 @@ async function fetchHosts(
         'Authorization': `Bearer ${token}`,
         'Accept': 'application/json',
       };
-      const pinned = await pinnedHttpGet(origin, '/v1/hosts', pin, headers, 10000);
+      const pinned = await pinnedHttpGet(origin, '/v1/hosts', pin, headers, 10000, undefined, (): void => {
+        if (!canSend() || relayRegions.officialPinOf(origin) !== pin) throw new Error('Relay credential no longer valid');
+      });
       if (pinned === null) {
         return null;
       }
@@ -126,6 +129,7 @@ async function fetchHosts(
   }
   const request = http.createHttp();
   try {
+    if (!canSend()) return null;
     const response = await request.request(origin + '/v1/hosts', {
       method: http.RequestMethod.GET,
       header: { 'Authorization': `Bearer ${token}`, 'Accept': 'application/json' },
@@ -164,8 +168,9 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
     publish({ status: 'signedOut', computers: [] });
     return null;
   }
-  const current = (): boolean => generation === refreshGeneration && session === accountSession.sessionGeneration &&
+  const sameLogin = (): boolean => session === accountSession.sessionGeneration &&
     accountSession.state.status === 'signedIn' && accountSession.state.reading?.account.id === account;
+  const current = (): boolean => generation === refreshGeneration && sameLogin();
   const publishNow = publishedAccount === account && publishedSession === session
     ? AppStorage.get<AccountComputersState>(ACCOUNT_COMPUTERS_KEY) ?? emptyAccountComputers()
     : emptyAccountComputers();
@@ -209,7 +214,10 @@ export async function refreshAccountComputers(known: KnownHostRef[]): Promise<Ac
     }
     const fetchNode = async (origin: string, tok: string): Promise<HostsResponse | null> => {
       if (!current() || !relayRegions.relayOn) return null;
-      const reply = await fetchHosts(origin, tok, usedScoped, usedScoped ? pinByOrigin.get(origin) : undefined);
+      const check = relayRegions.relayCredentialCheck(tok);
+      const canSend = (): boolean => sameLogin() && officialDiscoveryAllowed() && relayRegions.relayOn &&
+        check.canSend(origin);
+      const reply = await fetchHosts(origin, tok, usedScoped, usedScoped ? pinByOrigin.get(origin) : undefined, canSend);
       // One successful read must not mask another relay rejecting the credential.
       if (current() && ((usedScoped && reply?.status === 401) || reply?.status === 403)) {
         accountSession.refuseRelayCredential(tok);

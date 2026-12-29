@@ -44,6 +44,7 @@ function discoveryFixture() {
     relayOn: true,
     supportsRelayTokens: null,
     discoveryEndpoints: () => [{ url: kit.RELAY_URL }],
+    relayCredentialCheck: token => ({ canSend: () => true, refused: () => account.refuseRelayCredential(token) }),
     officialPinOf: () => null,
     async mainCredential() { return 'fixture-main-credential'; },
   };

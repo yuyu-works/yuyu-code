@@ -3371,6 +3371,45 @@ test('an official refusal stops other handshakes before the retry', async () => 
   assert.equal(f.exchanges, 1);
 });
 
+function computerRefresh(f, pinnedHttpGet) {
+  const code = readFileSync(new URL('../main/ets/state/AccountComputers.ets', import.meta.url), 'utf8')
+    .replace(/^import[\s\S]*?;\r?\n/gm, '').replace(/^export /gm, '');
+  const deps = { ...kit, accountSession: f.account, relayRegions: f.store, pinnedHttpGet,
+    AppStorage: { setOrCreate() {}, get() {} } };
+  f.account.clients = async () => [];
+  return new Function(...Object.keys(deps), stripTypeScriptTypes(code) +
+    '\nreturn refreshAccountComputers;')(...Object.values(deps));
+}
+
+test('pinned computer discovery checks the sign-in and credential at the actual TLS write', async () => {
+  const code = readFileSync(new URL('../../../yuyu_kit/src/main/ets/transport/HarmonyTransport.ets', import.meta.url), 'utf8')
+    .replace(/^import .*;\r?\n/gm, '').replace(/^export /gm, '');
+  const writes = [];
+  const socket = { constructTLSSocketInstance: () => ({ async send() { writes.push(true); }, async close() {} }) };
+  const wire = new Function(...Object.keys(kit), 'socket', stripTypeScriptTypes(code) +
+    '\nreturn { pinnedHttpGet, PinnedSocket };')(...Object.values(kit), socket);
+  const pin = kit.encodeBase64Url(new Uint8Array(32).fill(7));
+  const url = 'https://203.0.113.21:7443';
+  for (const change of ['none', 'sign-out', 'policy', 'refusal', 'pin']) {
+    const f = await coldStore();
+    f.store.discoveryEndpoints = () => [{ url, pin }];
+    f.store.officialPinOf = () => pin;
+    let opened = false;
+    wire.PinnedSocket.prototype.connect = async () => {
+      opened = true;
+      if (change === 'sign-out') await f.account.signOut();
+      if (change === 'policy') f.store.setRelayOn(false);
+      if (change === 'refusal') f.account.refuseRelayCredential('held');
+      if (change === 'pin') f.store.officialPinOf = () => null;
+    };
+    wire.PinnedSocket.prototype.read = async () => new Uint8Array(0);
+    writes.length = 0;
+    await computerRefresh(f, wire.pinnedHttpGet)([]);
+    assert.equal(opened, true, change);
+    assert.equal(writes.length, change === 'none' ? 1 : 0, change);
+  }
+});
+
 test('computer discovery does not hold a short-lived credential behind the clients request', async () => {
   const f = await coldStore();
   const clients = deferred();
