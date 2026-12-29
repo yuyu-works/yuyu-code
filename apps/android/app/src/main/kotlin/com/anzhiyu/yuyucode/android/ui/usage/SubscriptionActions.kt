@@ -29,6 +29,19 @@ internal fun planRouteKey(key: String): String =
 internal fun AgentStatus.planKey(hostId: String): String =
     planRouteKey(accountKey?.let { "account:$it" } ?: "agent:$hostId:$id")
 
+/** Only a retry carries forward failures that cannot be attempted on the current account card. */
+internal fun subscriptionTargets(
+    hosts: List<PlanCardHostRef>,
+    change: SubscriptionChange?,
+    retry: List<PlanCardHostRef>?,
+): Pair<List<PlanCardHostRef>, List<PlanCardHostRef>> {
+    val candidates = if (retry == null) hosts else hosts.filter { ref ->
+        retry.any { it.hostId == ref.hostId && it.agentId == ref.agentId }
+    }
+    val (ready, skipped) = candidates.partition { it.isOnline && (change == null || it.editable) }
+    return ready to if (retry == null) emptyList() else skipped
+}
+
 internal class SubscriptionActions(
     private val app: AppModel,
     private val scope: CoroutineScope,
@@ -47,10 +60,7 @@ internal class SubscriptionActions(
 
     fun run(card: PlanCardItem, change: SubscriptionChange? = null, retry: List<PlanCardHostRef>? = null) {
         if (press.waits || !scope.isActive) return
-        val targets = card.hosts.filter { ref ->
-            ref.isOnline && (change == null || ref.editable) && (retry == null ||
-                retry.any { it.hostId == ref.hostId && it.agentId == ref.agentId })
-        }
+        val (targets, pending) = subscriptionTargets(card.hosts, change, retry)
         if (targets.isEmpty()) {
             app.showToast(t("No matching computer is online"))
             return
@@ -80,7 +90,7 @@ internal class SubscriptionActions(
                                 ref
                             }
                         }
-                    }.awaitAll().filterNotNull()
+                    }.awaitAll().filterNotNull() + pending
                     if (isActive) failure = failed.takeIf { it.isNotEmpty() }?.let { Failure(it, change) }
                 } finally {
                     press.ended()

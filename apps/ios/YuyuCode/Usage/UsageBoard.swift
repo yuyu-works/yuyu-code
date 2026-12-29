@@ -96,6 +96,7 @@ struct UsageBoard {
   var dayCount: Int
   var hourly: Bool
   var needsHours: Bool
+  var readingHours: Bool
   var isPreview: Bool
   /// The range ends with today.
   var current: Bool
@@ -139,6 +140,7 @@ struct UsageBoard {
     self.calendar = calendar
     self.hourly = hourly
     needsHours = page.needsHourlySummary
+    readingHours = page.readingHours
     isPreview = page.isPreview
     self.current = current
     today = page.today
