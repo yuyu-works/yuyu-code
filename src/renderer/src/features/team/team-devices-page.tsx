@@ -17,9 +17,9 @@ import type {
   PreparedRecoveryCode,
   TeamDetailSnapshot,
   TeamDeviceRecord,
+  TeamRemovalTarget,
   TeamRestoreReport,
 } from '@shared/teams'
-import { TEAM_TASKS } from '@shared/yuyu/features'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { monthDayTime } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
@@ -39,7 +39,7 @@ import { RecoveryCodeConfirmPanel } from './recovery-code-panel'
 import { TeamConnectionNotice } from './team-connection'
 import { formatResyncError, formatTeamError, useTeamText, useTeamWorkspaceText } from './team-i18n'
 import { TeamPeopleNotices, TeamWebNotice } from './team-notices'
-import { leavesSomething } from './tasks/left'
+import { manageCopies } from './tasks/left'
 import { RemoveQuestion } from './tasks/remove-question'
 import { RolledBackNotice, TeamRestoreNotice } from './team-restore'
 import {
@@ -126,7 +126,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
   const [error, setError] = useState<string | null>(null)
   const [infoNotice, setInfoNotice] = useState<string | null>(null)
   const [restored, setRestored] = useState<TeamRestoreReport | null>(null)
-  const [removing, setRemoving] = useState(false)
+  const [requested, request] = useState<Extract<TeamRemovalTarget, { of: 'team' }> | null>(null)
 
   const { dialog, confirm, confirmEnrollment } = useConfirmDialog()
 
@@ -165,30 +165,35 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
     }
   }
 
-  /** Answers whether it is gone from this computer. */
-  const dismissTeam = async (): Promise<boolean> => {
-    setError(null)
+  const dismissTeam = async () => {
     const res = await window.kettu?.teams?.dismissRemovedTeam(teamId)
-    if (res && !res.ok) {
-      setError(formatTeamError(t, res.code))
-      setRemoving(false)
-      return false
-    }
+    if (res && !res.ok) return setError(formatTeamError(t, res.code))
     await selectActiveTeam(null)
     openNewSession(null, null)
-    return true
   }
-  // The runs of its tasks are forgotten with it, so what they left here is asked about first.
-  const asksFirst = TEAM_TASKS && !isWeb
-  const removeQuestion = (action: string) => (
-    <RemoveQuestion
-      of="team"
-      teams={[teamId]}
-      action={action}
-      onCancel={() => setRemoving(false)}
-      onRemove={dismissTeam}
-    />
-  )
+  const { instanceId, myAccountId } = detail.summary
+  const removing =
+    requested?.teamId === teamId &&
+    requested.instanceId === instanceId &&
+    requested.myAccountId === myAccountId
+  const askToRemove = () => {
+    setError(null)
+    request({ of: 'team', teamId, instanceId, myAccountId })
+  }
+  const removeQuestion = (action: string, dismissIfEmpty = false) =>
+    requested && (
+      <RemoveQuestion
+        target={requested}
+        dismissIfEmpty={dismissIfEmpty}
+        action={action}
+        onCancel={() => request(null)}
+        onAnswer={(answer) => {
+          request(null)
+          if (answer.ok) openNewSession(null, null)
+          else setError(formatTeamError(t, answer.code))
+        }}
+      />
+    )
 
   // Frame B7: Full-page removed-from-team state
   if (detail.summary.myDeviceStatus === 'removed' || detail.summary.removedInfo) {
@@ -217,10 +222,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                   size="md"
                   loading={busy !== null}
                   onClick={() =>
-                    void runAction('dismiss', async () => {
-                      if (asksFirst && (await leavesSomething([teamId]))) setRemoving(true)
-                      else await dismissTeam()
-                    })
+                    manageCopies ? askToRemove() : void runAction('dismiss', dismissTeam)
                   }
                 >
                   {t('teamWorkspace.devices.dismissRemoved')}
@@ -230,7 +232,7 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
           </div>
           {removing && (
             <div className="yy-team-remove-box">
-              {removeQuestion(t('teamWorkspace.devices.dismissRemoved'))}
+              {removeQuestion(t('teamWorkspace.devices.dismissRemoved'), true)}
             </div>
           )}
         </TeamCard>
@@ -542,17 +544,13 @@ export default function TeamDevicesPage({ teamId }: TeamDevicesPageProps) {
                     variant="ghost"
                     disabled={busy !== null || removing}
                     onClick={() =>
-                      asksFirst
-                        ? setRemoving(true)
+                      manageCopies
+                        ? askToRemove()
                         : confirm({
                             title: removeMissingTitle,
                             body: t('teamWorkspace.devices.removeMissingBody'),
                             action: t('teamWorkspace.devices.removeMissing'),
-                            run: () =>
-                              void runAction(
-                                'remove-missing',
-                                async () => void (await dismissTeam()),
-                              ),
+                            run: () => void runAction('remove-missing', dismissTeam),
                           })
                     }
                   >

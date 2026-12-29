@@ -23,8 +23,8 @@ export type TaskTranslate = (key: TaskTextKey, values?: Record<string, string | 
 
 type Translate = (key: string, values?: Record<string, string | number>) => string
 
-export function taskText(key: TaskTextKey): string {
-  return (appI18n.getFixedT(null, 'yuyu') as unknown as Translate)(`teamTasks.${key}`)
+export function taskText(key: TaskTextKey, values?: Record<string, string | number>): string {
+  return (appI18n.getFixedT(null, 'yuyu') as unknown as Translate)(`teamTasks.${key}`, values)
 }
 
 export function useTaskText(): TaskTranslate {
