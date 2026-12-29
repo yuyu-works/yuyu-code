@@ -447,6 +447,30 @@ describe('OAuth sign-ins in the key store', () => {
     },
   )
 
+  it('keeps all 200 keys when sync fills the last slot before Undo during recovery', async () => {
+    const { store, keys } = await duringRecovery(() => 1_000)
+    await keys.applySyncSecrets({
+      mcpValues: Object.fromEntries(
+        Array.from({ length: 198 }, (_, i) => [`waiting-${i}`, { TOKEN: String(i) }]),
+      ),
+    })
+    const install = { marketplace: { mcpEdit: { put: [github] } } }
+    store.update(install)
+    await keys.set({ serverId: github.id, values: { Authorization: TOKEN } })
+    store.update({ marketplace: { mcpEdit: { remove: [github.id] } } })
+    await keys.flush()
+    expect(Object.keys(keys.values())).toHaveLength(199)
+    await keys.applySyncSecrets({ mcpValues: { incoming: { TOKEN: 'peer' } } })
+    const full = keys.contentsForHost()
+    expect(Object.keys(full.values)).toHaveLength(200)
+
+    store.update(install)
+    await Promise.all([store.flush(), keys.flush()])
+    const reloaded = await load()
+    expect(keys.values()[github.id]).toBeUndefined()
+    expect(reloaded.contentsForHost()).toEqual(full)
+  })
+
   it('keeps a sign-in across sync but not an uninstall and immediate replacement', async () => {
     const { store, keys, waiting } = await duringRecovery()
     const install = { marketplace: { mcpEdit: { put: [linear] } } }

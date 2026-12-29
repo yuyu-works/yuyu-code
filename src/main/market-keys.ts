@@ -1807,6 +1807,11 @@ export class MarketKeys {
       if (!held) continue
       this.held.delete(server.id)
       if (now - held.at >= UNINSTALL_HOLD_MS || held.spec !== specOf(server)) continue
+      // Sync can fill the last slot before Undo. Keep the file readable on the next start.
+      const full = (entries: ReadonlyMap<string, unknown>): boolean =>
+        entries.size >= MAX_MARKET_SERVERS && !entries.has(server.id)
+      if (held.keys && full(keys ?? this.contents.keys)) continue
+      if (held.oauth && full(oauth ?? this.contents.oauth)) continue
       if (held.targets) {
         // Values that sync brought meanwhile are newer, and so is what they were given for.
         const synced = this.contents.keys.get(server.id)
