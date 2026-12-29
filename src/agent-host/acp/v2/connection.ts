@@ -4038,11 +4038,11 @@ export class AcpV2Connection implements AgentConnection {
       if (
         modeOption.pending &&
         typeof modeOption.pending.value === 'string' &&
-        !isFullAccessMode(modeOption.pending.value)
+        !isFullAccessMode(modeOption.pending.value, this.hooks.agentId)
       ) {
         return false
       }
-      if (!isFullAccessMode(modeOption.value)) return false
+      if (!isFullAccessMode(modeOption.value, this.hooks.agentId)) return false
     }
     const direct = this.fullAccessSessions.get(sessionId)
     if (direct !== undefined) return direct
@@ -4051,24 +4051,10 @@ export class AcpV2Connection implements AgentConnection {
       const root = this.fullAccessSessions.get(rootId)
       if (root !== undefined) return root
     }
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-    return typeof modeOption?.value === 'string' && isFullAccessMode(modeOption.value)
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    const config = target.context().thread.session.config
-    const modeOption = config.find(
-      (option) => option.category === 'mode' && option.type === 'select',
-    )
-    return typeof modeOption?.value === 'string' && isFullAccessMode(modeOption.value)
-=======
-    const config = target.context().thread.session.config
-    const modeOption = config.find(
-      (option) => option.category === 'mode' && option.type === 'select',
-    )
     return (
       typeof modeOption?.value === 'string' &&
       isFullAccessMode(modeOption.value, this.hooks.agentId)
     )
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   }
 
   isAgySessionPoisoned(sessionId: string): boolean {

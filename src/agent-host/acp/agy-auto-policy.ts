@@ -2010,56 +2010,6 @@ function evaluateShellInterpreter(
   ctx: AgyEvalContext,
   depth: number,
 ): CommandVerdict {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-  const innerShell: Shell = head === 'pwsh' || head === 'powershell' ? 'powershell' : 'posix'
-  if (args.length === 1 && (args[0] === '--version' || args[0] === '-v')) return SAFE_VERDICT
-  // sh -c "..." / bash -lc "..." / zsh -c "..."
-  if (args.length >= 2 && /^-[A-Za-z]*c$/.test(args[0]!)) {
-    const exportsAssignments = ctx.exportsAssignments || /[ak]/.test(args[0]!)
-    const nested = { ...ctx, shell: innerShell, exportsAssignments }
-    return evaluateAgyCommand(args[1]!, nested, depth + 1)
-  }
-  if (heredocBody !== null) {
-    return evaluateAgyCommand(heredocBody, { ...ctx, shell: innerShell }, depth + 1)
-  }
-  // 执行外部脚本文件：非安全区域或无法审查其内部命令，保守拦截。
-  const script = args.find((a) => !a.startsWith('-'))
-  if (script && isInSafeWriteArea(script, ctx)) {
-    return SAFE_VERDICT
-  }
-  return {
-    safe: false,
-    risk: 'risky',
-    reason: t('antigravity.auto.reason.opaqueCommand', { command: head }),
-    grantPrefix: null,
-  }
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-  const innerShell: Shell = head === 'pwsh' || head === 'powershell' ? 'powershell' : 'posix'
-  if (args.length === 1 && (args[0] === '--version' || args[0] === '-v')) return SAFE_VERDICT
-  // sh -c "..." / bash -lc "..." / zsh -c "..."
-  if (args.length >= 2 && /^-[A-Za-z]*c$/.test(args[0]!)) {
-    const exportsAssignments = ctx.exportsAssignments || /[ak]/.test(args[0]!)
-    return evaluateAgyCommand(
-      args[1]!,
-      { ...ctx, shell: innerShell, exportsAssignments },
-      depth + 1,
-    )
-  }
-  if (heredocBody !== null) {
-    return evaluateAgyCommand(heredocBody, { ...ctx, shell: innerShell }, depth + 1)
-  }
-  // 执行外部脚本文件：非安全区域或无法审查其内部命令，保守拦截。
-  const script = args.find((a) => !a.startsWith('-'))
-  if (script && isInSafeWriteArea(script, ctx)) {
-    return SAFE_VERDICT
-  }
-  return {
-    safe: false,
-    risk: 'risky',
-    reason: t('antigravity.auto.reason.opaqueCommand', { command: head }),
-    grantPrefix: null,
-  }
-=======
   return evaluateShellInterpreterWithDeps(
     head,
     args,
@@ -2068,7 +2018,6 @@ function evaluateShellInterpreter(
     depth,
     SHELL_INTERPRETER_DEPS,
   )
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 }
 
 /** 扫描内联脚本中是否存在破坏性删除、子进程执行、敏感凭据访问或文件写入。 */

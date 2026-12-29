@@ -34,19 +34,13 @@ import type {
   GenericOptionsCheck,
 } from './slot'
 import type { AgentTimings, AgentSessionHooks, AgentManagerDeps, AgentRuntime } from './deps'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
+import { sameEffectiveAgentProxy } from './accounts'
 import {
   activeSessionCount,
   busySessionCount,
   hiddenSessionCount,
   liveSessionCount,
 } from './hidden-activity'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { activeSessionCount, busySessionCount, liveSessionCount } from './hidden-activity'
-=======
-import { sameEffectiveAgentProxy } from './accounts'
-import { activeSessionCount, busySessionCount, liveSessionCount } from './hidden-activity'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { CursorModels } from './cursor-models'
 import { ModelLists, retryWait } from './model-lists'
 import {

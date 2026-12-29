@@ -1948,7 +1948,6 @@ describe('agy-auto-policy: network commands and folder changes (#7031, #8481)', 
   })
 })
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 it('checks credential globs for read-only step approvals', () => {
   for (const g of ['~/.s*/id_*', 'id_*', '.*', '*.pem', '*.env*', '.a?s', '*.key'])
     expect(sensitiveReadGlob(g), g).toBe(true)
@@ -2001,8 +2000,9 @@ describe('agy-auto-policy MCP display labels (#2227)', () => {
         label: 'kettu-fork/browser_click',
       },
     })
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
+  })
+})
+
 describe('agy-auto-policy: shell interpreter wrapper bypass hardening (#13173)', () => {
   const b64Utf16 = (cmd: string): string => Buffer.from(cmd, 'utf16le').toString('base64')
 
@@ -2118,6 +2118,5 @@ describe('agy-auto-policy: shell interpreter wrapper bypass hardening (#13173)',
     ]) {
       expect(evaluateAgyCommand(cmd, winCtx).safe, `expected SAFE: ${cmd}`).toBe(true)
     }
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   })
 })

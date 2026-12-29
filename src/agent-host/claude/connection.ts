@@ -3172,13 +3172,7 @@ export class ClaudeConnection implements AgentConnection {
     const turn = session.turn
     if (!turn) return
     session.turn = null
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     session.wake.endRequest()
-    resetSteerState(session)
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    resetSteerState(session)
-=======
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     clearTurnTimers(turn)
     turn.resultSettling = false
     turn.awaitingSteer = false
