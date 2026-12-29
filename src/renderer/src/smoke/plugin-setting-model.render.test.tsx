@@ -157,4 +157,26 @@ describe('Plugin ModelSetting models.ask filtering (#13487)', () => {
     await openMenu()
     expect(screen.getByText('Agents')).toBeTruthy()
   })
+
+  it.each([
+    { permissions: ['sessions.control'] },
+    { permissions: ['sessions.start', 'models.ask'] },
+  ])('keeps the saved agent model and menu for $permissions', async ({ permissions }) => {
+    render(
+      <ModelSetting
+        setting={SETTING}
+        value={{ agent: 'codex', model: 'gpt-5-codex' }}
+        onCommit={async () => null}
+        pluginPermissions={permissions}
+      />,
+    )
+    await settle()
+
+    expect(screen.queryByRole('alert')).toBeNull()
+    const trigger = screen.getByRole('button', { name: 'Summary model' })
+    expect(trigger.getAttribute('aria-invalid')).toBeNull()
+    await openMenu()
+    expect(screen.getByText('Agents')).toBeTruthy()
+    expect(screen.queryByText(/not supported/i)).toBeNull()
+  })
 })
