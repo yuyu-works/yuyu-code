@@ -88,6 +88,7 @@ export struct YuyuUsagePage {
 
   aboutToAppear(): void {
     this.hostId = this.initialHostId;
+    this.stats = this.focus !== null;
     this.update();
     this.clock = setInterval((): void => { this.update(); }, 30000);
   }

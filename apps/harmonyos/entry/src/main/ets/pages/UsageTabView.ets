@@ -453,6 +453,10 @@ export struct UsageTabView {
       now: Date.now(), today: this.cardToday(), refreshing: this.accountBusy, refreshFailed: this.accountRefreshFailed,
       onBack: () => this.closeAccount(), onRefresh: () => { void this.refreshAccount(); },
       onOpenUsage: (host: string, agent: string) => {
+        if (this.openedFromUsage) {
+          this.onShowUsage(this.originHost);
+          return;
+        }
         if (!this.fromAgent()) this.selectHost(host);
         this.change(this.selection.range, this.selection.scope, this.selection.metric, this.fromAgent() ? this.originAgent : agent);
         this.accountOpen = false;
