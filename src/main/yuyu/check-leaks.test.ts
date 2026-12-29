@@ -170,4 +170,100 @@ describe('check-leaks own catalogs, mobile literals, and raw-name reads (#2227)'
     expect(decreased.gone).toEqual([`${file}: tool.title`])
     expect(shrinkRawNameReadsBaseline({}, baseline)).toEqual({ files: {} })
   })
+
+  it('does not treat info./error./warn./debug. property reads as logs and catches Kotlin multiline strings (#2227)', () => {
+    const hmFile = 'apps/harmonyos/entry/src/main/ets/state/x.ts'
+    const hmPrevInfo: string[] = []
+    checkMobileLiterals(
+      hmFile,
+      "const a = info.title;\nreturn '请先更新 Kettu';",
+      EMPTY_KEYS,
+      hmPrevInfo,
+    )
+    expect(hmPrevInfo).toHaveLength(1)
+
+    const hmSameLineError: string[] = []
+    checkMobileLiterals(
+      hmFile,
+      "return error.code === 1 ? '请先更新 Kettu' : '';",
+      EMPTY_KEYS,
+      hmSameLineError,
+    )
+    expect(hmSameLineError).toHaveLength(1)
+
+    const hmAfterClosedLog: string[] = []
+    checkMobileLiterals(
+      hmFile,
+      "console.warn('ok'); return '请先更新 Kettu';",
+      EMPTY_KEYS,
+      hmAfterClosedLog,
+    )
+    expect(hmAfterClosedLog).toHaveLength(1)
+
+    const hmMultilineLog: string[] = []
+    checkMobileLiterals(
+      hmFile,
+      "hilog.info(0,\n  'x', 'Kettu started');",
+      EMPTY_KEYS,
+      hmMultilineLog,
+    )
+    expect(hmMultilineLog).toEqual([])
+
+    const iosAlert: string[] = []
+    checkMobileLiterals(
+      'apps/ios/YuyuCode/Hosts/Page.swift',
+      '.alert(error.title) {\n  Text("Update Kettu first")\n}',
+      EMPTY_KEYS,
+      iosAlert,
+    )
+    expect(iosAlert).toHaveLength(1)
+
+    const ktAfterError: string[] = []
+    checkMobileLiterals(
+      'apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/Page.kt',
+      'val e = error.message\nText("Update Kettu first")',
+      EMPTY_KEYS,
+      ktAfterError,
+    )
+    expect(ktAfterError).toHaveLength(1)
+
+    const ktMultiline: string[] = []
+    checkMobileLiterals(
+      'apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/Page.kt',
+      'val msg = """\nUpdate Kettu first\n""".trimIndent()',
+      EMPTY_KEYS,
+      ktMultiline,
+    )
+    expect(ktMultiline).toHaveLength(1)
+  })
+
+  it('counts raw-name reads inside TS/ArkTS/Kotlin/Swift interpolations while stripping dead string text (#2227)', () => {
+    expect(
+      scanRawNameReads(
+        'src/renderer/src/features/session/sample.tsx',
+        'export const s = (call: any) => `tool.title ${call.title}`',
+      ),
+    ).toEqual({ 'call.title': 1 })
+
+    expect(
+      scanRawNameReads(
+        'apps/harmonyos/entry/src/main/ets/components/Sample.ets',
+        'const label = `entry.title ${call.title}`',
+      ),
+    ).toEqual({ 'call.title': 1 })
+
+    expect(
+      scanRawNameReads(
+        'apps/android/app/src/main/kotlin/com/anzhiyu/yuyucode/android/ui/Page.kt',
+        'Text("call.title ${tool.title} x")',
+      ),
+    ).toEqual({ 'tool.title': 1 })
+
+    expect(
+      scanRawNameReads(
+        'apps/ios/YuyuCode/Session/Page.swift',
+        'Text("call.title \\(tool.title) x")',
+      ),
+    ).toEqual({ 'tool.title': 1 })
+  })
 })

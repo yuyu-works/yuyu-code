@@ -1418,7 +1418,7 @@
     },
     "src/renderer/src/features/session/entries/control-ask-entry.tsx": {
       "reads": {
-        "entry.target": 2
+        "entry.target": 3
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
