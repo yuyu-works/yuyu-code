@@ -10,6 +10,7 @@ import {
   effectiveModeOf,
   isRankedHarness,
   isReadOnlyModeValue,
+  permissionModeRank,
   resolveInheritedParentMode,
   resolveWorkflowStepPermission,
 } from '@shared/permission-modes'
@@ -47,6 +48,7 @@ import { cutEnd, renderTurns, sideContext, threadTurns } from '../carried-contex
 import { HostError } from '../errors'
 import { t } from '../i18n'
 import { askSmallModelWithModel } from '../outline-titles'
+import { within } from '../path-completion'
 import type { SessionRecord } from '../storage'
 import type { MapperOutput } from '../session-updates'
 import { safeUnrankedModeFrom } from '../started-mode'
@@ -92,6 +94,7 @@ export interface SideSessionsHost extends Pick<SessionTitlesHost, 'runLightTask'
     append: boolean,
   ): void
   setMode(sessionId: string, optionId: string, value: string, beforePrompt: boolean): Promise<void>
+  cancel(sessionId: string): Promise<void>
   update(live: Live, changes: Partial<SessionView>): void
   emit(live: Live, patches: readonly Patch[]): void
   applyOutput(live: Live, output: MapperOutput): void
@@ -136,6 +139,8 @@ const DIGEST_CHARS = 4_000
 const DIGEST_SOURCE_BYTES = 60_000
 
 export class SideSessions {
+  private readonly narrowing = new WeakMap<SideRecord, Promise<void>>()
+
   constructor(private readonly host: SideSessionsHost) {}
 
   /** The side chat a session is, or the one the session its subagent is in; null for any other. */
@@ -453,6 +458,51 @@ export class SideSessions {
     if (beforePrompt || live.connection) this.assertLevel(live)
   }
 
+  /** Claude can change modes mid-turn. Only a narrower choice needs to take effect now. */
+  tighten(main: Live): void {
+    if (main.replaying || main.record.side) return
+    for (const { id, side } of this.host.children(main.id)) {
+      if (side?.access !== 'follow' || this.narrowing.has(side)) continue
+      const live = this.host.live.get(id)
+      if (!live?.turn?.promptDispatched || live.turn.ended || live.turn.cancelRequested) continue
+      if (harnessOf(live.record.agentId) !== 'claude-code' || !this.tooWide(live)) continue
+      this.narrowing.set(side, this.narrow(live, side))
+    }
+  }
+
+  async whenSettled(sessionId: string): Promise<void> {
+    const children = this.host.children(sessionId)
+    await Promise.all(children.map(({ side }) => side && this.narrowing.get(side)))
+  }
+
+  private tooWide(live: Live): boolean {
+    if (this.atLevel(live)) return false
+    const mode = this.modeFor(live)
+    const current = effectiveModeOf(live.record.agentId, live.thread.session.config)
+    const rank = current && permissionModeRank('claude-code', current.value)
+    const limit = mode === null ? null : permissionModeRank('claude-code', mode)
+    return rank === null || limit === null || rank > limit
+  }
+
+  private async narrow(live: Live, side: SideRecord): Promise<void> {
+    const turn = live.turn!
+    // Hold writes until the agent confirms the change, even if cancellation takes time.
+    await within(
+      this.syncMode(live, false).catch(() => {}),
+      5_000,
+      null,
+    )
+    if (turn.ended || live.turn !== turn || !this.tooWide(live)) {
+      this.narrowing.delete(side)
+      return
+    }
+    turn.ends.push(() => this.narrowing.delete(side))
+    const message = t('session.startedModeFailed', { agent: this.nameOf(live.record.agentId) })
+    this.host.update(live, { queuePaused: true, error: { message } })
+    this.host.touch(live.id)
+    void this.host.cancel(live.id).catch(() => {})
+  }
+
   /** Before its agent starts or takes the next message: what its session changed since. */
   async prepare(live: Live): Promise<void> {
     const { side } = live.record
@@ -608,7 +658,7 @@ export class SideSessions {
   /** Whether a session may only look, being a side chat or a subagent of one. */
   looksOnly(live: Live | string): boolean {
     const side = typeof live === 'string' ? this.ofId(live) : this.of(live.record)
-    return !!side && this.accessOf(side) === 'read'
+    return !!side && (this.narrowing.has(side) || this.accessOf(side) === 'read')
   }
 
   /** Stop writes without exempting reads from the session's normal approvals. */

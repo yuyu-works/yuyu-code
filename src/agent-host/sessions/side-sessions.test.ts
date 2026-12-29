@@ -16,7 +16,7 @@ import type { SessionEvents } from './deps'
 interface Sent {
   acpSessionId: string
   text: string
-  end: () => void
+  end: (stopReason?: StopReason) => void
 }
 
 const MODE = {
@@ -77,10 +77,10 @@ describe('side chats', () => {
           sent.push({
             acpSessionId,
             text: blocks.map((block) => (block.type === 'text' ? block.text : '')).join(''),
-            end: () => resolve({ stopReason: 'end_turn' as StopReason, tokens: null, models: [] }),
+            end: (stopReason = 'end_turn') => resolve({ stopReason, tokens: null, models: [] }),
           })
         }),
-      cancel: async () => {},
+      cancel: async (_id: string) => {},
       closeSession: async () => {},
     }
     const runtime = {
@@ -161,7 +161,19 @@ describe('side chats', () => {
       const turn = await ask(main.id, 'Fix the parser')
       return { id: main.id, turn }
     }
-    return { sessions, sent, targets, summaries, forkSession, file, ask, entries, idle, running }
+    return {
+      sessions,
+      sent,
+      targets,
+      summaries,
+      forkSession,
+      file,
+      ask,
+      entries,
+      idle,
+      running,
+      connection,
+    }
   }
 
   const request = (over: Partial<PermissionRequest>): PermissionRequest => ({
@@ -354,13 +366,31 @@ describe('side chats', () => {
         effects: [],
       })
     }
+    const attempt = async (text: string) => {
+      const before = h.sent.length
+      await h.sessions.prompt(side.id, [{ type: 'text', text }], 'p1')
+      await vi.waitFor(() => {
+        expect(h.sent.length > before || target.context().thread.session.error).toBeTruthy()
+      })
+      return h.sent[before]
+    }
     const follow = async (agentId: AgentId, value: string) => {
       setMain(agentId, value)
-      ;(await h.ask(side.id, 'Continue')).end()
+      const sent = await attempt('Continue')
+      expect(target.context().thread.session.error).toBeNull()
+      sent!.end()
       await h.idle(side.id)
     }
-    return { h, side, target, current, setMain, follow }
+    const blocked = async (agentId: AgentId, value: string, text: string) => {
+      setMain(agentId, value)
+      expect(await attempt(text)).toBeUndefined()
+      expect(target.context().thread.session.error?.message).toBeTruthy()
+    }
+    return { h, main, side, target, current, follow, blocked }
   }
+
+  const fullClaude = () =>
+    followingChat('claude-code', 'bypassPermissions', ['default', 'bypassPermissions'])
 
   it.each(['auto', 'yolo'])('follows Kimi %s in an existing Claude chat', async (mode) => {
     const { current, follow } = await followingChat('claude-code', 'default', [
@@ -369,6 +399,82 @@ describe('side chats', () => {
     ])
     await follow('kimi', mode)
     expect(current()).toBe('bypassPermissions')
+  })
+
+  it('stops before sending when a Claude chat cannot follow a narrower mode', async () => {
+    const { blocked } = await followingChat('claude-code', 'bypassPermissions', [
+      'bypassPermissions',
+    ])
+    await blocked('claude-code', 'default', 'Continue')
+  })
+
+  it('tightens a running Claude chat but leaves upgrades for the next turn', async () => {
+    const { h, main, side, current } = await fullClaude()
+    const turn = await h.ask(side.id, 'Continue')
+    const change = vi.spyOn(h.connection, 'setConfigOption')
+    await h.sessions.setConfigOption(main.id, 'mode', 'default')
+    expect(change).toHaveBeenCalledWith(turn.acpSessionId, 'mode', 'default')
+    expect(current()).toBe('default')
+    expect(h.sessions.summary(side.id).status).toBe('running')
+    await h.sessions.setConfigOption(main.id, 'mode', 'bypassPermissions')
+    expect(change).not.toHaveBeenCalledWith(turn.acpSessionId, 'mode', 'bypassPermissions')
+    expect(current()).toBe('default')
+    expect(h.sessions.summary(side.id).status).toBe('running')
+    turn.end()
+    await h.idle(side.id)
+    const next = await h.ask(side.id, 'Next')
+    expect(current()).toBe('bypassPermissions')
+    next.end()
+  })
+
+  it('stops a running Claude chat when it cannot switch to the stricter mode', async () => {
+    const { h, main, side, target } = await fullClaude()
+    const turn = await h.ask(side.id, 'Continue')
+    const set = h.connection.setConfigOption
+    vi.spyOn(h.connection, 'setConfigOption').mockImplementation(async (id, key, value) => {
+      if (id === turn.acpSessionId) throw new Error('Mode change unavailable')
+      return set(id, key, value)
+    })
+    const stop = vi.spyOn(h.connection, 'cancel').mockImplementation(async () => {
+      turn.end('cancelled')
+    })
+    await h.sessions.setConfigOption(main.id, 'mode', 'default')
+    expect(stop).toHaveBeenCalledWith(turn.acpSessionId)
+    await h.idle(side.id)
+    await vi.waitFor(async () => {
+      const notices = (await h.entries(side.id)).filter((entry) => entry.kind === 'notice')
+      const reason = target.context().thread.session.error?.message || notices.at(-1)?.description
+      expect(reason).toBeTruthy()
+    })
+  })
+
+  it('holds writes while a running Claude chat takes a mode reported by its parent', async () => {
+    const { h, main, side, target, current } = await fullClaude()
+    const turn = await h.ask(side.id, 'Continue')
+    const gate = Promise.withResolvers<void>()
+    const set = h.connection.setConfigOption
+    vi.spyOn(h.connection, 'setConfigOption').mockImplementation(async (...args) => {
+      await gate.promise
+      return set(...args)
+    })
+    h.targets.get('acp-main')!.apply({
+      patches: [{ op: 'session.update', changes: { config: [{ ...MODE, value: 'default' }] } }],
+      effects: [],
+    })
+    const { signal } = new AbortController()
+    try {
+      expect(target.hasToolPlugins!()).toBe(true)
+      expect(h.sessions.sides.looksOnly(main.id)).toBe(false)
+      const write = await target.beforeTool!(request({ toolName: 'Write' }), signal)
+      expect(write).toHaveProperty('stop')
+    } finally {
+      gate.resolve()
+    }
+    await vi.waitFor(() => {
+      expect(current()).toBe('default')
+      expect(target.hasToolPlugins!()).toBe(false)
+    })
+    turn.end()
   })
 
   it('holds a following Claude chat to read-only after a Codex handoff', async () => {
@@ -413,19 +519,9 @@ describe('side chats', () => {
   it.each(['Continue', '/review'])(
     'stops an OpenCode chat that cannot follow read-only before sending %s',
     async (text) => {
-      const { h, side, setMain, target, current } = await followingChat('opencode', 'build', [
-        'build',
-        'plan',
-      ])
-      setMain('codex', 'read-only')
-      const before = h.sent.length
-      await h.sessions.prompt(side.id, [{ type: 'text', text }], 'p1')
-      await vi.waitFor(() => {
-        expect(h.sent.length > before || target.context().thread.session.error).toBeTruthy()
-      })
-      expect(h.sent).toHaveLength(before)
+      const { current, blocked } = await followingChat('opencode', 'build', ['build', 'plan'])
+      await blocked('codex', 'read-only', text)
       expect(current()).toBe('build')
-      expect(target.context().thread.session.error?.message).toBeTruthy()
     },
   )
 

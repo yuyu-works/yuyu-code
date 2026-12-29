@@ -2529,6 +2529,7 @@ export class SessionManager {
           remember: false,
           ...(beforePrompt ? { beforePrompt: true as const } : {}),
         }),
+      cancel: (id) => this.cancel(id),
       update: (live, changes) => this.update(live, changes),
       emit: (live, patches) => this.emit(live, patches),
       applyOutput: (live, output) => this.applyOutput(live, output),
@@ -4900,6 +4901,7 @@ export class SessionManager {
       if (live.permissions.size) patch = previewForTitle(live, patch)
       const applied = this.applyWithPlanLinks(live, patch)
       if (!applied.applied) continue
+      if (patch.op === 'session.update' && patch.changes.config) this.sides.tighten(live)
       // A batch can change a command and change it back before the final reconciliation.
       if (
         live.permissions.size &&
@@ -41324,13 +41326,9 @@ export class SessionManager {
       this.setConfigOptionInternal(sessionId, optionId, value, { remember, byOwner: true }),
     )
     const live = this.live.get(sessionId)
-    if (
-      live &&
-      managedRun(live.record) &&
-      live.thread.session.config.some((o) => o.id === optionId && o.category === 'mode')
-    ) {
-      this.takeOverRoutine(live)
-    }
+    const mode = live?.thread.session.config.some((o) => o.id === optionId && o.category === 'mode')
+    if (live && mode && managedRun(live.record)) this.takeOverRoutine(live)
+    if (mode) await this.sides.whenSettled(sessionId)
     this.noteModeChosen(sessionId, optionId)
     if (live && resetBotModeRetry(live, optionId)) this.maybeResumeInterSessionDelivery(live)
   }
