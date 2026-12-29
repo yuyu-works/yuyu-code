@@ -18,6 +18,8 @@ import {
   type RemoteDesktopViewerToHostControl,
 } from '@shared/remote-desktop'
 import { remoteDesktopRefused, remoteDesktopReturnsAfter } from '@shared/remote-desktop-comeback'
+import { KEEPALIVE_VERSION } from '@shared/remote/keepalive'
+import type { ViewerRecovery } from './rd-viewer-recovery'
 import type { DataLaneRouteKind } from './data-lane'
 import type { MediaConnection } from './rd-media/line'
 import { HostViewer } from './rd-viewer-lane'
@@ -38,6 +40,8 @@ const TAKE_OVER_MS = 3_000
 /** When to look for a better way again while a relay carries the picture. */
 const BETTER_AFTER_MS = [30_000, 60_000, 120_000, 300_000]
 const MAX_EARLY = 128
+const WAKE_ANSWER_MS = 1_500
+const PREPARE_AFTER_MS = 250
 
 const LINE_BROKE: PortError = { code: 'unavailable', message: 'Data lane closed' }
 
@@ -48,6 +52,7 @@ export interface ViewerConsent {
 }
 
 export interface ViewerSessionOptions {
+  recovery?: ViewerRecovery
   media?: MediaConnection | null
   /** Tries one way; `allowed` is asked before anything reaches a sponsor's node. */
   connect(
@@ -200,6 +205,7 @@ export class ViewerSession {
   private readonly settings: RemoteDesktopOpenParams
   private sawPicture = false
   private declined = false
+  private probing = false
 
   constructor(private readonly options: ViewerSessionOptions) {
     const { params } = options
@@ -219,11 +225,58 @@ export class ViewerSession {
       if (this.over || this.live || !(node?.trying || node?.path)) return
       this.options.send({ type: 'phase', phase: 'connecting', routeKind: 'rd-relay' })
     })
+    options.recovery?.watch(this, this.ending.signal)
     void this.begin()
   }
 
   private get over(): boolean {
     return this.ending.signal.aborted
+  }
+
+  get showing(): boolean {
+    return this.live && !this.over && !this.paused
+  }
+
+  online(): void {
+    if (!this.live && !this.over) this.race.online()
+  }
+
+  /** Keep all streams in place while testing the picture separately from the session. */
+  async probe(silent: () => void): Promise<void> {
+    const from = this.shown
+    if (!from || !this.showing || this.probing || this.moving) return
+    const { lane } = from.viewer
+    if (!lane.welcome?.protocol || lane.welcome.protocol < KEEPALIVE_VERSION) return
+    const seq = this.lastSeq
+    const received = lane.received
+    const stillQuiet = (): boolean =>
+      !this.over &&
+      !this.paused &&
+      !this.moving &&
+      from === this.shown &&
+      !from.viewer.closed &&
+      this.lastSeq === seq &&
+      lane.received === received
+    this.probing = true
+    // Warm only a pooled connection. Opening another viewer can displace this one at the host.
+    const warm = new AbortController()
+    const timer = setTimeout(() => {
+      if (!stillQuiet()) return
+      const way = from.attempt.way === 'direct' ? 'p2p' : 'direct'
+      const signal = AbortSignal.any([warm.signal, from.viewer.signal])
+      new Attempt(way, (leg, options) => this.connect(leg, options), signal, true)
+    }, PREPARE_AFTER_MS)
+    try {
+      if (await lane.answers(WAKE_ANSWER_MS)) return
+      if (!stillQuiet()) return
+      lane.markDraining?.()
+      silent()
+      this.dropped(from)
+    } finally {
+      clearTimeout(timer)
+      warm.abort()
+      this.probing = false
+    }
   }
 
   /** What the window says to the host. */
