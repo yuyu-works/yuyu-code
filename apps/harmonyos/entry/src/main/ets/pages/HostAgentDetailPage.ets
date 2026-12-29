@@ -24,7 +24,8 @@ import { agentLoginNote, agentSubscriptionCard } from '../state/AgentSubscriptio
 import { SUBSCRIPTION_DATES, subscriptionRisk } from '../state/UsageSubscriptions';
 import type { SubscriptionChange } from '../state/UsageSubscriptions';
 import type { UsageLimitsCard, UsageLimitsPlace } from '../state/UsageLimitsModel';
-import { usageLimitsText } from '../state/UsageLimitsFormat';
+import { formattedPlanPercent, usageLimitsFullest } from '../state/UsageLimitsModel';
+import { usageLimitsShortName, usageLimitsText } from '../state/UsageLimitsFormat';
 import { UsageSubscriptionPanel } from '../components/UsageSubscriptionPanel';
 import type { AppStore } from '../state/AppStore';
 import type { AgentStartOptions } from '../state/BotProtocol';
@@ -549,6 +550,7 @@ export struct HostAgentDetailPage {
   private Subscription(initial: RichAgentStatus | undefined) {
     if (initial !== undefined) {
       UsageSubscriptionPanel({
+        embedded: true, onSwitch: () => { this.choosingAccount = !this.choosingAccount; },
         card: this.plan(initial), language: this.strings.language, palette: this.palette, textSizeIndex: this.store.textSizeIndex,
         loginNote: agentLoginNote(this.strings.language, this.offersCodexDeviceSignIn(), this.hostName()),
         now: Date.now(), refreshing: this.checkingPlan, onRefresh: (): void => { void this.checkPlan(); },
@@ -560,10 +562,6 @@ export struct HostAgentDetailPage {
           .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.dangerStrong);
       }
       if (this.agent()?.subscription?.stoppedAt !== undefined || subscriptionRisk(this.plan(initial), Date.now()) === 'soon') {
-        Button(this.t('Choose another account', '换个账号'))
-          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
-          .backgroundColor(this.palette.controlTint).constraintSize({ minHeight: 44 })
-          .enabled(this.online()).onClick((): void => { this.choosingAccount = !this.choosingAccount; });
         if (this.choosingAccount) {
           if (this.offersCodexDeviceSignIn()) {
             Button(this.t('Sign in with another account', '用另一个账号登录'))
@@ -614,14 +612,188 @@ export struct HostAgentDetailPage {
             .onClick((): void => this.setDefault());
         }
       }
-      Button(yuyuAgentText(this.strings.language).removeAccount)
-        .width('100%').constraintSize({ minHeight: 44 }).borderRadius(12).margin({ top: 8 })
-        .fontSize(scaledFont(14, this.store.textSizeIndex))
-        .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
-        .accessibilityText(yuyuAgentText(this.strings.language).removeAccount + ' ' + this.accountLabel())
-        .enabled(this.online() && !this.busy && this.store.hostSettingsByHost[this.hostId]?.disabledAgents !== undefined)
-        .onClick((): void => this.confirmRemoveAgent());
+      if (!SUBSCRIPTION_DATES) {
+        this.RemoveAccount();
+      }
     }
+  }
+
+  @Builder
+  private RemoveAccount() {
+    Button(yuyuAgentText(this.strings.language).removeAccount)
+      .width('100%').constraintSize({ minHeight: 44 }).borderRadius(12).margin({ top: 8 })
+      .fontSize(scaledFont(14, this.store.textSizeIndex))
+      .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
+      .accessibilityText(yuyuAgentText(this.strings.language).removeAccount + ' ' + this.accountLabel())
+      .enabled(this.online() && !this.busy && this.store.hostSettingsByHost[this.hostId]?.disabledAgents !== undefined)
+      .onClick((): void => this.confirmRemoveAgent());
+  }
+
+  @Builder
+  private DeviceLogin() {
+    if (this.offersCodexDeviceSignIn()) {
+      Divider().color(this.palette.lineSubtle);
+      Button(codexSignInText(this.strings.language).buttonLabel)
+        .width('100%').height(40).borderRadius(10)
+        .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
+        .fontColor(this.online() && !this.busy ? this.palette.onFill : this.palette.ink3)
+        .backgroundColor(this.online() && !this.busy ? this.palette.control : this.palette.subtle)
+        .enabled(this.online() && !this.busy)
+        .onClick((): void => { this.showCodexSignInSheet = true; });
+      Text(codexSignInText(this.strings.language).securityNote)
+        .fontSize(scaledFont(12, this.store.textSizeIndex))
+        .fontColor(this.palette.ink3)
+        .width('100%');
+    }
+  }
+
+  @Builder
+  private SignOut() {
+    if (this.agent()?.account?.signedIn && this.agent()?.supportsLogout) {
+      Button(hostAdminStrings(this.strings.language).agentSignOut)
+        .width('100%').height(38).borderRadius(10)
+        .fontSize(scaledFont(13.5, this.store.textSizeIndex))
+        .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
+        .onClick((): void => toastFailure(
+          this.store.logoutHostAgent(this.hostId, this.agentId), this.strings.language));
+    }
+  }
+
+  private quota(): string {
+    if (this.agent()?.subscription?.stoppedAt !== undefined || this.isSignInExpired(this.agent())) return '';
+    const cards = this.store.usageLimits.cards.filter(card => !card.provider &&
+      card.places.some(place => place.hostId === this.hostId && place.agentId === this.agentId));
+    const item = usageLimitsFullest(cards, Date.now())?.window;
+    if (!item) return '';
+    return usageLimitsShortName(item.limit, this.strings.language) + ' ' +
+      formattedPlanPercent(item.percent, this.store.planLimitDisplayMode, item.reached);
+  }
+
+  @Builder
+  private PlanAccount() {
+    Column() {
+      this.Subscription(this.agent());
+      Column({ space: 4 }) {
+        Divider().color(this.palette.lineSubtle);
+        Row({ space: 12 }) {
+          Column({ space: 2 }) {
+            Text(this.agent()?.account?.label ?? this.agent()?.account?.plan ??
+              hostAdminStrings(this.strings.language).agentNotSignedIn)
+              .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink);
+            if (this.accountEmail()) {
+              Row({ space: 6 }) {
+                Text(this.accountEmail()).fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink3)
+                  .flexShrink(1);
+                YuyuIcon({ icon: this.emailCopied ? 'check' : 'copy', iconSize: 14,
+                  tint: this.emailCopied ? this.palette.success : this.palette.ink3 });
+              }.accessibilityGroup(true).onClick((): void => this.copyAccountEmail(this.accountEmail()));
+            }
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+          Button(hostAdminStrings(this.strings.language).refresh)
+            .constraintSize({ minHeight: 30 }).padding({ left: 10, right: 10 }).borderRadius(15)
+            .responseRegion({ x: 0, y: -7, width: '100%', height: 44 })
+            .fontSize(scaledFont(12, this.store.textSizeIndex))
+            .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+            .enabled(this.online() && !this.busy)
+            .onClick((): void => toastFailure(
+              this.store.refreshHostAgentAccount(this.hostId, this.agentId), this.strings.language));
+        }.width('100%').padding({ top: 6, bottom: 6 });
+        this.DeviceLogin();
+        Divider().color(this.palette.lineSubtle);
+        Row({ space: 5 }) {
+          Text(this.t('View limits for this account', '看这个账号的额度'))
+            .fontSize(scaledFont(15, this.store.textSizeIndex)).fontColor(this.palette.ink).layoutWeight(1);
+          if (this.quota()) {
+            Text(this.quota()).fontSize(scaledFont(13.5, this.store.textSizeIndex)).fontColor(this.palette.ink2);
+          }
+          YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 });
+        }.width('100%').constraintSize({ minHeight: 44 }).accessibilityGroup(true)
+          .onClick((): void => this.onOpenLimits(this.hostId, this.agentId));
+        this.SignOut();
+      }.width('100%').padding({ left: 14, right: 14, bottom: 14 });
+    }.width('100%').backgroundColor(this.palette.card).borderRadius(18).clip(true)
+      .border({ width: 1, color: this.palette.lineSubtle });
+    Text(this.t(`Dates and email are stored only on ${this.hostName()}.`, `日期和邮箱只存在 ${this.hostName()} 上。`))
+      .fontSize(scaledFont(13, this.store.textSizeIndex)).fontColor(this.palette.ink3).padding({ left: 4, right: 4 });
+  }
+
+  @Builder
+  private PlainAccount() {
+    Column({ space: 10 }) {
+      if (SUBSCRIPTION_DATES && this.isSignInExpired(this.agent())) {
+        Text(agentLoginNote(this.strings.language, this.offersCodexDeviceSignIn(), this.hostName()))
+          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
+          .width('100%').padding(12).borderRadius(12).backgroundColor(this.palette.attTint);
+      }
+      Row() {
+        Column({ space: 2 }) {
+          Text(this.agent()?.account?.signedIn && this.agent()?.signIn !== 'required' &&
+            this.agent()?.signIn !== 'expired' && (!SUBSCRIPTION_DATES || !this.agent()?.credentialExpired)
+            ? (this.agent()?.account?.label ?? hostAdminStrings(this.strings.language).agentSignedIn)
+            : hostAdminStrings(this.strings.language).agentNotSignedIn)
+            .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink);
+          if (this.agent()?.account?.plan !== undefined) {
+            Text(this.agent()?.account?.plan ?? '').fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
+          }
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+
+        Button(hostAdminStrings(this.strings.language).refresh)
+          .height(30).padding({ left: 10, right: 10 }).borderRadius(15)
+          .fontSize(scaledFont(12, this.store.textSizeIndex))
+          .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
+          .enabled(this.online() && !this.busy)
+          .onClick((): void => toastFailure(
+            this.store.refreshHostAgentAccount(this.hostId, this.agentId), this.strings.language));
+      }.width('100%');
+
+      if (this.accountEmail().length > 0) {
+        Divider().color(this.palette.lineSubtle);
+        Row({ space: 10 }) {
+          Text(hostAdminStrings(this.strings.language).agentEmail)
+            .fontSize(scaledFont(14.5, this.store.textSizeIndex))
+            .fontColor(this.palette.ink);
+          Row({ space: 6 }) {
+            Text(this.accountEmail())
+              .fontSize(scaledFont(14, this.store.textSizeIndex))
+              .fontColor(this.palette.ink2)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .textAlign(TextAlign.End)
+              .layoutWeight(1);
+            YuyuIcon({
+              icon: this.emailCopied ? 'check' : 'copy',
+              iconSize: 14,
+              tint: this.emailCopied ? this.palette.success : this.palette.ink3,
+            });
+          }
+          .alignItems(VerticalAlign.Center)
+          .layoutWeight(1);
+        }
+        .width('100%')
+        .padding({ top: 6, bottom: 6, left: 4, right: 4 })
+        .borderRadius(8)
+        .stateStyles({
+          pressed: { .backgroundColor(this.palette.hover) },
+          normal: { .backgroundColor(Color.Transparent) },
+        })
+        .onClick((): void => {
+          this.copyAccountEmail(this.accountEmail());
+        });
+      }
+
+      if (SUBSCRIPTION_DATES && (this.agent()?.account || this.isSignInExpired(this.agent()))) {
+        Button(this.t('View limits for this account', '看这个账号的额度'))
+          .width('100%').constraintSize({ minHeight: 44 })
+          .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
+          .backgroundColor(this.palette.controlTint)
+          .onClick((): void => this.onOpenLimits(this.hostId, this.agentId));
+      }
+
+      this.DeviceLogin();
+      this.SignOut();
+    }
+    .padding(14).borderRadius(14).backgroundColor(this.palette.card)
+    .border({ width: 0.5, color: this.palette.line }).width('100%');
   }
 
   @Builder
@@ -632,105 +804,10 @@ export struct HostAgentDetailPage {
           .fontSize(scaledFont(12.5, this.store.textSizeIndex)).fontWeight(600)
           .fontColor(this.palette.ink3).padding({ left: 4 });
         if (SUBSCRIPTION_DATES && this.agent()?.subscription) {
-          this.Subscription(this.agent());
+          this.PlanAccount();
+        } else {
+          this.PlainAccount();
         }
-        Column({ space: 10 }) {
-          if (SUBSCRIPTION_DATES && this.isSignInExpired(this.agent()) &&
-            (!this.agent()?.subscription || this.agent()?.subscription?.stoppedAt !== undefined)) {
-            Text(agentLoginNote(this.strings.language, this.offersCodexDeviceSignIn(), this.hostName()))
-              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.ink)
-              .width('100%').padding(12).borderRadius(12).backgroundColor(this.palette.warningTint);
-          }
-          Row() {
-            Column({ space: 2 }) {
-              Text(this.agent()?.account?.signedIn && this.agent()?.signIn !== 'required' &&
-                this.agent()?.signIn !== 'expired' && (!SUBSCRIPTION_DATES || !this.agent()?.credentialExpired)
-                ? (this.agent()?.account?.label ?? hostAdminStrings(this.strings.language).agentSignedIn)
-                : hostAdminStrings(this.strings.language).agentNotSignedIn)
-                .fontSize(scaledFont(14.5, this.store.textSizeIndex)).fontColor(this.palette.ink);
-              if (this.agent()?.account?.plan !== undefined) {
-                Text(this.agent()?.account?.plan ?? '').fontSize(scaledFont(12, this.store.textSizeIndex)).fontColor(this.palette.ink3);
-              }
-            }.alignItems(HorizontalAlign.Start).layoutWeight(1);
-
-            Button(hostAdminStrings(this.strings.language).refresh)
-              .height(30).padding({ left: 10, right: 10 }).borderRadius(15)
-              .fontSize(scaledFont(12, this.store.textSizeIndex))
-              .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
-              .enabled(this.online() && !this.busy)
-              .onClick((): void => toastFailure(
-                this.store.refreshHostAgentAccount(this.hostId, this.agentId), this.strings.language));
-          }.width('100%');
-
-          if (this.accountEmail().length > 0) {
-            Divider().color(this.palette.lineSubtle);
-            Row({ space: 10 }) {
-              Text(hostAdminStrings(this.strings.language).agentEmail)
-                .fontSize(scaledFont(14.5, this.store.textSizeIndex))
-                .fontColor(this.palette.ink);
-              Row({ space: 6 }) {
-                Text(this.accountEmail())
-                  .fontSize(scaledFont(14, this.store.textSizeIndex))
-                  .fontColor(this.palette.ink2)
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .textAlign(TextAlign.End)
-                  .layoutWeight(1);
-                YuyuIcon({
-                  icon: this.emailCopied ? 'check' : 'copy',
-                  iconSize: 14,
-                  tint: this.emailCopied ? this.palette.success : this.palette.ink3,
-                });
-              }
-              .alignItems(VerticalAlign.Center)
-              .layoutWeight(1);
-            }
-            .width('100%')
-            .padding({ top: 6, bottom: 6, left: 4, right: 4 })
-            .borderRadius(8)
-            .stateStyles({
-              pressed: { .backgroundColor(this.palette.hover) },
-              normal: { .backgroundColor(Color.Transparent) },
-            })
-            .onClick((): void => {
-              this.copyAccountEmail(this.accountEmail());
-            });
-          }
-
-          if (SUBSCRIPTION_DATES && (this.agent()?.subscription || this.agent()?.account || this.isSignInExpired(this.agent()))) {
-            Button(this.t('View limits for this account', '看这个账号的额度'))
-              .width('100%').constraintSize({ minHeight: 44 })
-              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontColor(this.palette.control)
-              .backgroundColor(this.palette.controlTint)
-              .onClick((): void => this.onOpenLimits(this.hostId, this.agentId));
-          }
-
-          if (this.offersCodexDeviceSignIn()) {
-            Divider().color(this.palette.lineSubtle);
-            Button(codexSignInText(this.strings.language).buttonLabel)
-              .width('100%').height(40).borderRadius(10)
-              .fontSize(scaledFont(14, this.store.textSizeIndex)).fontWeight(600)
-              .fontColor(this.online() && !this.busy ? this.palette.onFill : this.palette.ink3)
-              .backgroundColor(this.online() && !this.busy ? this.palette.control : this.palette.subtle)
-              .enabled(this.online() && !this.busy)
-              .onClick((): void => { this.showCodexSignInSheet = true; });
-            Text(codexSignInText(this.strings.language).securityNote)
-              .fontSize(scaledFont(12, this.store.textSizeIndex))
-              .fontColor(this.palette.ink3)
-              .width('100%');
-          }
-
-          if (this.agent()?.account?.signedIn && this.agent()?.supportsLogout) {
-            Button(hostAdminStrings(this.strings.language).agentSignOut)
-              .width('100%').height(38).borderRadius(10)
-              .fontSize(scaledFont(13.5, this.store.textSizeIndex))
-              .fontColor(this.palette.dangerStrong).backgroundColor(this.palette.dangerTint)
-              .onClick((): void => toastFailure(
-                this.store.logoutHostAgent(this.hostId, this.agentId), this.strings.language));
-          }
-        }
-        .padding(14).borderRadius(14).backgroundColor(this.palette.card)
-        .border({ width: 0.5, color: this.palette.line }).width('100%');
       }
       .alignItems(HorizontalAlign.Start).width('100%');
     }
@@ -1106,6 +1183,9 @@ export struct HostAgentDetailPage {
               }
             }
             .width('100%');
+            if (SUBSCRIPTION_DATES && this.agent()?.registered !== false && this.agent() !== undefined) {
+              this.RemoveAccount();
+            }
           }
         }
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })

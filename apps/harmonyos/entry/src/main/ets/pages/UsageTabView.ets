@@ -34,6 +34,8 @@ import { UsageFormat, usageText } from '../components/UsageFormat';
 import { UsageDashboard } from '../components/UsageDashboard';
 import { UsageFilters } from '../components/UsageFilters';
 import { UsageLimitsSection } from '../components/UsageLimitsSection';
+import { subscriptionSummary } from '../state/UsageSubscriptionText';
+import type { SubscriptionSummary } from '../state/UsageSubscriptionText';
 import { SUBSCRIPTION_DATES } from '../state/UsageSubscriptions';
 import type { SubscriptionChange } from '../state/UsageSubscriptions';
 import type { UsageLimitsPlace } from '../state/UsageLimitsModel';
@@ -151,6 +153,16 @@ export struct UsageTabView {
   private card(key: string): UsageLimitsCard | null {
     return this.store.usageLimits.cards.find((card: UsageLimitsCard): boolean =>
       card.key === key && (!this.fromAgent() || this.fromOriginalPlace(card))) ?? null;
+  }
+
+  private loginPlace(): UsageLimitsPlace | null {
+    const card = this.card(this.accountKey);
+    if (!card?.loginRequired || card.subscription?.stoppedAt !== undefined) return null;
+    return card.places.find(place => {
+      if (!place.connected || place.agentId.split('~')[0] !== 'codex') return false;
+      const agent = this.store.hostRichAgentsByHost[place.hostId]?.find(item => item.id === place.agentId);
+      return this.store.offersCodexDeviceSignInFor(place.hostId, agent);
+    }) ?? null;
   }
 
   private cardTitle(key: string): string {
@@ -428,6 +440,7 @@ export struct UsageTabView {
       language: this.strings.language, textSizeIndex: this.store.textSizeIndex, isDark: this.palette.app === '#141416',
       displayMode: this.store.planLimitDisplayMode,
       hostsCount: this.store.hosts.length, subscriptionDates: SUBSCRIPTION_DATES,
+      loginPlace: SUBSCRIPTION_DATES ? this.loginPlace() : null,
       onSaveSubscription: (key: string, change: SubscriptionChange, retry?: UsageLimitsPlace[]) =>
         this.store.saveUsageSubscription(key, change, retry),
       onDisplayModeChange: (mode: PlanLimitDisplayMode): void => this.store.setPlanLimitDisplayMode(mode),
@@ -743,6 +756,29 @@ export struct UsageTabView {
       .width('100%').backgroundColor(this.palette.subtle).borderRadius(20).margin({ top: 12 }).accessibilityGroup(true)
   }
 
+  private attention(): SubscriptionSummary {
+    return subscriptionSummary(this.store.usageLimits.cards, Date.now(), this.strings.language);
+  }
+
+  @Builder
+  private Headline() {
+    if (SUBSCRIPTION_DATES && this.store.usageLimits.cards.length > 0 && this.attention().title) {
+      Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+        Text(this.attention().title).fontSize(this.font(14.5)).fontWeight(FontWeight.Bold)
+          .fontColor(this.attention().stopped ? this.palette.danger : this.palette.att).margin({ right: 6 });
+        Text(this.attention().detail).fontSize(this.font(14.5)).fontColor(this.palette.ink3);
+      }.width('100%').padding({ left: 4, right: 4, top: 5 }).accessibilityGroup(true);
+    } else if (usageLimitsFullest(this.store.usageLimits.cards, Date.now())) {
+      UsagePlanHeadline({
+        fullest: usageLimitsFullest(this.store.usageLimits.cards, Date.now())!,
+        palette: this.palette,
+        language: this.strings.language,
+        textSizeIndex: this.store.textSizeIndex,
+        displayMode: this.store.planLimitDisplayMode,
+      });
+    }
+  }
+
   @Builder
   private Content() {
     if (this.store.usage!.hosts.length === 0) {
@@ -750,15 +786,7 @@ export struct UsageTabView {
     } else {
       Text(this.title(this.store.usage!)).fontSize(this.font(26)).fontWeight(FontWeight.Bold).fontColor(this.palette.ink)
         .width('100%').padding({ left: 4, right: 4, top: 8 });
-      if (usageLimitsFullest(this.store.usageLimits.cards, Date.now())) {
-        UsagePlanHeadline({
-          fullest: usageLimitsFullest(this.store.usageLimits.cards, Date.now())!,
-          palette: this.palette,
-          language: this.strings.language,
-          textSizeIndex: this.store.textSizeIndex,
-          displayMode: this.store.planLimitDisplayMode,
-        });
-      }
+      this.Headline();
       this.Notices();
       this.Limits();
       if (this.store.usage!.page || this.store.usage!.hosts.some((host: UsageCacheHost) => host.online || host.cacheMiss !== undefined)) {

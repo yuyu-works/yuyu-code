@@ -15,7 +15,6 @@ import { UsageLimitsRings } from './UsageLimitsRings';
 import { UsageSubscriptionRow } from './UsageSubscriptionRow';
 import type { UsageLimitsPhase } from '../state/UsageLimitsFeed';
 import { subscriptionRisk } from '../state/UsageSubscriptions';
-import { subscriptionSummary } from '../state/UsageSubscriptionText';
 
 @Component
 export struct UsageLimitsSection {
@@ -57,14 +56,10 @@ export struct UsageLimitsSection {
       .sort((a, b) => this.priority(a) - this.priority(b));
   }
 
-  private summary(): string {
-    return subscriptionSummary(this.cards, this.now, this.language);
-  }
-
   @Builder
   private Group(attention: boolean) {
     if (this.rows(attention).length > 0) {
-      if (this.summary()) {
+      if (attention || this.rows(true).length > 0) {
         Text((attention ? usageLimitsText(this.language, 'Needs your attention', '要你处理') :
           usageLimitsText(this.language, 'Other accounts', '其余')) + '  ' + this.rows(attention).length)
           .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2).margin({ top: 6, left: 4 });
@@ -138,14 +133,6 @@ export struct UsageLimitsSection {
 
   build() {
     Column({ space: 9 }) {
-      if (this.subscriptionDates && this.summary()) {
-        Column({ space: 4 }) {
-          Text(this.summary().split('\n')[0]).fontSize(scaledFont(16, this.textSizeIndex)).fontWeight(FontWeight.Medium)
-            .fontColor(this.cards.some(card => card.subscription?.stoppedAt !== undefined) ?
-              this.palette.dangerStrong : this.palette.att);
-          Text(this.summary().split('\n')[1]).fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink2);
-        }.alignItems(HorizontalAlign.Start).padding({ left: 4, bottom: 5 }).accessibilityGroup(true);
-      }
       Row({ space: 8 }) {
         Column({ space: 1 }) {
           Row({ space: 6 }) {
@@ -157,7 +144,7 @@ export struct UsageLimitsSection {
           }
           if (this.readLine().length > 0) {
             Text(this.readLine()).fontSize(scaledFont(11.5, this.textSizeIndex)).fontColor(this.palette.ink3)
-              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis });
+              .maxLines(this.subscriptionDates ? undefined : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
           }
         }
         .alignItems(HorizontalAlign.Start)
@@ -170,7 +157,7 @@ export struct UsageLimitsSection {
               .fontColor(this.displayMode === 'used' ? this.palette.ink : this.palette.ink3)
               .backgroundColor(this.displayMode === 'used' ? this.palette.card : Color.Transparent)
               .borderRadius(8)
-              .height(26)
+              .height(this.subscriptionDates ? scaledFont(26, this.textSizeIndex) : 26)
               .padding({ left: 10, right: 10 })
               .onClick((): void => this.onDisplayModeChange('used'));
             Button(usageLimitsText(this.language, 'Left', '剩余'), { type: ButtonType.Normal })
@@ -179,7 +166,7 @@ export struct UsageLimitsSection {
               .fontColor(this.displayMode === 'left' ? this.palette.ink : this.palette.ink3)
               .backgroundColor(this.displayMode === 'left' ? this.palette.card : Color.Transparent)
               .borderRadius(8)
-              .height(26)
+              .height(this.subscriptionDates ? scaledFont(26, this.textSizeIndex) : 26)
               .padding({ left: 10, right: 10 })
               .onClick((): void => this.onDisplayModeChange('left'));
           }
