@@ -18119,6 +18119,10 @@ export class BotManager {
     if (this.awayWorkOf(update.sessionId)) await this.recallWorkOf(update.sessionId)
     const mainBotId = this.botIdOfMainSession(update.sessionId)
     const chatBotId = mainBotId ? null : this.botIdOfChat(update.sessionId)
+    // Sign-in interrupts delivery reports without ending other work owned by the chat.
+    if ((mainBotId || chatBotId) && update.status === 'auth_required') {
+      await this.deliveryTriage.onChatTurnEnded(update.sessionId, false)
+    }
     if (chatBotId) {
       await this.onChatSessionUpdate(chatBotId, update)
       return

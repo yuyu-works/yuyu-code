@@ -412,6 +412,29 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     expect(h.notices).toHaveLength(0)
   })
 
+  it.each(['main', 'sibling'])(
+    'returns the delivery once when the %s chat needs to sign in',
+    async (chat) => {
+      const { h, mgr, bot, work, main, failPush, otherChat, delivery } = await startPush()
+      if (chat === 'sibling') await mgr.setDefaultChat(bot.id, (await otherChat()).chatId)
+      await failPush()
+      await mgr.onLocalSessionUpdate({
+        sessionId: main,
+        status: 'awaiting_permission',
+        permissionCount: 1,
+      })
+      expect((await delivery()).triaging).toBe(true)
+
+      const expired = { sessionId: main, status: 'auth_required', permissionCount: 0 }
+      await mgr.onLocalSessionUpdate(expired)
+      await mgr.onLocalSessionUpdate(expired)
+      expect(botDeliveryWaits(await delivery())).toBe(true)
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+      expect(h.notices).toHaveLength(1)
+      expect((await mgr.deliveryAction(work.id, 'discard')).delivery?.choice).toBe('discard')
+    },
+  )
+
   it('escalates stuck delivery to Waiting for you when the Bot chat turn fails, is cancelled, or Bot is paused', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-delivery-triage-fallback-'))
     cleanups.push(() => rm(tmp, { recursive: true, force: true }))
