@@ -197,6 +197,63 @@ test('a successful renewal cannot immediately retrigger and a 429 controls the n
   }
 });
 
+test('a refused main grant cannot bypass Retry-After while a regional grant can still dial', async () => {
+  const first = batch(start);
+  const f = await signedIn(first);
+  let elapsed = start + 50 * 60_000;
+  f.session.renewal = { uptime: () => elapsed };
+  f.renew = () => ({ status: 429, headers: { 'retry-after': '900' }, body: '{}' });
+  assert.equal(await f.session.mainRelayCredential('', true), first.token);
+  await turn();
+  assert.equal(f.exchanges, 2);
+  f.session.refuseRelayCredential(first.token);
+  f.renew = () => ({ ...reply(batch(elapsed)), headers: { date: new Date(elapsed).toUTCString() } });
+  for (const delta of [0, 0, 899999]) {
+    elapsed += delta;
+    f.now += hour;
+    f.session.resetRelayRenewal();
+    assert.equal(await f.session.mainRelayCredential(first.token, true), 'access');
+    await f.session.renewRelayToken();
+    assert.equal(f.exchanges, 2);
+    assert.equal(f.session.nodeToken('near'), first.nodeTokens.near.token);
+  }
+  elapsed++;
+  assert.equal(await f.session.mainRelayCredential(first.token, true), batch(elapsed).token);
+  assert.equal(f.exchanges, 3);
+});
+
+test('a refused main grant skips local backoff if the server did not ask the client to wait', async () => {
+  const first = batch(start);
+  const f = await signedIn(first);
+  f.now += 50 * 60_000;
+  await f.session.renewRelayToken(false);
+  assert.equal(f.exchanges, 2);
+  const next = batch(f.now);
+  f.renew = () => reply(next);
+  assert.equal(await f.session.mainRelayCredential(first.token, true), next.token);
+  assert.equal(f.exchanges, 3);
+});
+
+test('a refusal can still exchange on demand without any usable regional grant after a 429', async () => {
+  const first = batch(start);
+  delete first.nodeTokens;
+  const f = await signedIn(first);
+  f.now += 50 * 60_000;
+  f.renew = () => ({ status: 429, headers: { 'retry-after': '900' }, body: '{}' });
+  await f.session.renewRelayToken(false);
+  assert.equal(f.exchanges, 2);
+  const pending = Promise.withResolvers();
+  f.renew = () => pending.promise;
+  const retry = () => f.session.mainRelayCredential(first.token, true);
+  const both = Promise.all([retry(), retry()]);
+  await turn();
+  assert.equal(f.exchanges, 3);
+  const next = batch(f.now);
+  pending.resolve(reply(next));
+  assert.deepEqual(await both, [next.token, next.token]);
+  assert.equal(f.exchanges, 3);
+});
+
 test('no usable grant bypasses renewal pacing but overlapping calls share the same attempt', async () => {
   const f = await signedIn(batch(start));
   f.now += 13 * hour;

@@ -2448,8 +2448,11 @@ export class AccountSession {
         await this.exchanging;
         return generation === this.generation ? this.usableRelayToken : null;
       }
-      if (!refused && this.relayReceipt?.server !== undefined && this.hasRelayToken &&
-        this.receipt().uptime < Math.max(this.relayNextAttempt, this.relayServerWait)) return held;
+      if (this.relayReceipt?.server !== undefined && this.hasRelayToken) {
+        // A refusal can skip local backoff, but not Retry-After while a node still has a grant.
+        const elapsed = this.receipt().uptime;
+        if (elapsed < this.relayServerWait || (!refused && elapsed < this.relayNextAttempt)) return held;
+      }
       // Refreshing access can rotate the binding while the secure-store read is still pending.
       const binding = this.unreadRelayBinding ?? this.relayBinding();
       let serverDelay = 0;
