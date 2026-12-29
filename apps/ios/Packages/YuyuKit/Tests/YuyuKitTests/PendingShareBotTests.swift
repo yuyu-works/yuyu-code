@@ -393,4 +393,93 @@ struct PendingShareBotTests {
     store.markFileCompleted(share.id, index: 0, now: Date(timeIntervalSince1970: 40_030))
     #expect(PendingShareStore(folder: sharesDir).pendingEntries(now: Date(timeIntervalSince1970: 40_040)).isEmpty)
   }
+
+  @Test func botShareCreatesAPersonalChatOnlyForTheOriginalLiveBot() {
+    let share = PendingShare(
+      destination: .bot(hostId: "h", botId: "b"), text: "Private", files: [], action: .sendNow,
+      deliveryStatus: .queued, accountId: "owner")
+    let channel = BotChat(
+      id: "main", kind: .channel, sessionId: "outside",
+      channel: BotChatChannel(channelKey: "telegram", chatId: "external", direct: true))
+    let archived = BotChat(id: "history", kind: .user, sessionId: "old", archived: true)
+    let bot = BotView(id: "b", name: "Bot", handle: "bot", chats: [archived, channel])
+    func target(_ live: BotView?, host: String = "h", account: String? = "owner") -> PendingShare.BotSendTarget? {
+      share.botSendTarget(hostId: host, accountId: account, liveBot: live)
+    }
+
+    #expect(bot.defaultChat == nil)
+    #expect(target(bot) == .main)
+    #expect(target(nil) == nil)
+    #expect(target(BotView(id: "replacement", name: "Bot", handle: "bot", chats: [channel])) == nil)
+    #expect(target(bot, host: "other") == nil)
+    #expect(target(bot, account: "other") == nil)
+    #expect(target(bot, account: nil) == nil)
+
+    var current = bot
+    current.chats = [archived]
+    #expect(target(current) == .chat("main"))
+    current.chats = [channel, BotChat(id: "private", kind: .user, sessionId: "s")]
+    #expect(target(current) == .chat("private"))
+    current = bot
+    current.mainSessionId = channel.sessionId
+    #expect(target(current) == nil)
+  }
+
+  @Test func channelOnlyBotShareSurvivesLoadingAndIsTakenOnceAcrossReconnects() async throws {
+    let root = try makeTempDir()
+    defer { try? FileManager.default.removeItem(at: root) }
+    let store = PendingShareStore(folder: root)
+    let share = PendingShare(
+      destination: .bot(hostId: "h", botId: "b"), text: "Private", files: [], action: .sendNow,
+      queuedOffline: true, deliveryStatus: .queued, accountId: "owner")
+    try store.add(share, copying: [])
+    let bot = BotView(
+      id: "b", name: "Bot", handle: "bot", chats: [BotChat(id: "external", kind: .channel, sessionId: "outside")])
+    let serial = PendingShareHostSerialQueue()
+    actor Sends: HostChannel {
+      var methods: [String] = []
+      nonisolated func messages() -> AsyncStream<ChannelMessage> { AsyncStream { $0.finish() } }
+      func request(_ method: String, _ params: JSONValue) async throws -> JSONValue {
+        methods.append(method)
+        #expect(params["botId"]?.stringValue == "b")
+        #expect(params["chatId"]?.stringValue == (method == "bots.sendMain" ? nil : "personal"))
+        await Task.yield()
+        let opened = BotView(
+          id: "b", name: "Bot", handle: "bot", mainSessionId: "s", defaultChatId: "personal",
+          chats: [
+            BotChat(id: "personal", kind: .user, sessionId: "s"),
+            BotChat(id: "external", kind: .channel, sessionId: "outside"),
+          ])
+        return try JSONValue(encoding: BotSendMainResult(sessionId: "s", bot: opened))
+      }
+    }
+    let sends = Sends()
+    let client = HostClient(channel: sends)
+    let attempts = [nil, bot, bot].map { live in
+      serial.enqueue(hostId: "h") {
+        guard let item = store.entry(share.id)?.share, item.isAutoRetryable,
+          let target = item.botSendTarget(hostId: "h", accountId: "owner", liveBot: live)
+        else { return }
+        var sending = item
+        sending.deliveryStatus = .sending
+        guard store.updateIfPresent(sending) else { return }
+        do {
+          #expect(target == .main && target.chatId == nil)
+          let result = try await client.sendBotMain(botId: "b", text: item.text)
+          store.remove(item)
+          let next = try #require(item.botSendTarget(hostId: "h", accountId: "owner", liveBot: result.bot))
+          #expect(target.accepts(next))
+          #expect(!next.accepts(.chat("other")) && !next.accepts(.main))
+          let chatId = try #require(next.chatId)
+          let second = try await client.sendBotChat(botId: "b", chatId: chatId, text: "Next")
+          #expect(second.sessionId == result.sessionId)
+        } catch {
+          Issue.record(error)
+        }
+      }
+    }
+    for attempt in attempts { await attempt.value }
+    #expect(await sends.methods == ["bots.sendMain", "bots.sendChat"])
+    #expect(!store.contains(share.id))
+  }
 }

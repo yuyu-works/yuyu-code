@@ -50,6 +50,8 @@ final class HostModel: Identifiable {
   var hostSettings: HostSettings? { accountSettings.value }
   var waitingForSettings: Bool { accountSettings.waiting }
   var needsSessionAccountPick: Bool { accountSettings.requiresChoice }
+  private var hasCompleteAgentList = false
+  var hasLiveSessionAgents: Bool { state.isConnected && !wasRemoved && hasCompleteAgentList }
   private(set) var changingAccount = false
   /// Shared by the Marketplace, task deliveries and pending publish cards on this computer.
   private(set) var marketAccount: MarketAccount?
@@ -268,6 +270,8 @@ final class HostModel: Identifiable {
   @ObservationIgnored private var remoteDesktopFeeds: [UUID: AsyncStream<ChannelMessage>.Continuation] = [:]
   /// Where the lists and threads are saved; nil once the host is removed, so nothing is saved again.
   @ObservationIgnored private(set) var deviceCache: DeviceCache?
+  /// Keep the pre-upgrade registrations apart from cache writes triggered by reconnecting.
+  @ObservationIgnored private(set) var previousShareAgents: (savedAt: Date, agents: [AgentStatus])?
   /// Saves the threads of the sessions likely to be opened next, while the user waits for nothing.
   @ObservationIgnored private var readAhead: ThreadReadAhead?
   /// The channel of `client`, which knows what the user waits for.
@@ -647,6 +651,7 @@ final class HostModel: Identifiable {
     self.deviceCache = deviceCache
     self.drafts = drafts
     if let saved = deviceCache?.lists(info.id) {
+      if saved.known?.contains(.agents) != false { previousShareAgents = (saved.savedAt, saved.agents) }
       cache.load(saved)
       cachedAt = saved.savedAt
       // Its assistant stays marked and first until the computer says what it has.
@@ -711,6 +716,7 @@ final class HostModel: Identifiable {
   func discardCaches(deleteSharedDiskCaches: Bool = true) {
     readAhead?.stop()
     readAhead = nil
+    previousShareAgents = nil
     deviceCache = nil
     drafts = nil
     client.artifactCache.discard(deleteDisk: deleteSharedDiskCaches)
@@ -726,6 +732,7 @@ final class HostModel: Identifiable {
     readAhead = nil
     hasLiveBotsSync = false
     deviceCache?.remove(id)
+    previousShareAgents = nil
     deviceCache = nil
     drafts?.remove(host: id)
     drafts = nil
@@ -929,11 +936,13 @@ final class HostModel: Identifiable {
   /// Keeps which account the host belongs to, its relay id, and dual-relay endpoints from KnownHost.
   func remember(_ known: KnownHost) {
     if account != known.account {
+      if account != nil { previousShareAgents = nil }
       // Reset delta sync cursor when the host switches accounts so cursors are never reused across accounts.
       if account != nil || known.account != nil {
         cache.resetSessionsRevision()
         hasLiveSessionSync = false
         hasLiveBotsSync = false
+        hasCompleteAgentList = false
       }
       account = known.account
     }
@@ -1079,6 +1088,7 @@ final class HostModel: Identifiable {
     if isOffline { triedAgain = true }
     switch connectionRecovery.retry(hasRemote: remote != nil, forceReconnect: isRestartingForUpdate) {
     case .none:
+      if state.isConnected && needsSessionAccountPick { readResumedSettings() }
       return
     case .retryTransport:
       guard let remote else { return }
@@ -1720,6 +1730,7 @@ final class HostModel: Identifiable {
     guard state.isConnected, let latest = try? await client.agents(), state.isConnected,
       connection == welcomeGeneration, cache.loadAgents(latest, askedAt: revision)
     else { return }
+    hasCompleteAgentList = true
     saveLists()
   }
 
@@ -2592,6 +2603,7 @@ final class HostModel: Identifiable {
         app?.pairingRequests.connected(self)
         if !resuming {
           appIssue = nil
+          hasCompleteAgentList = false
           readAhead?.connected()
           cache.reconnected()
           browserTabs.clear()
@@ -2857,7 +2869,7 @@ final class HostModel: Identifiable {
   }
 
   private func readResumedSettings() {
-    guard waitingForSettings else { return }
+    guard waitingForSettings || needsSessionAccountPick else { return }
     resumedSettingsTask?.cancel()
     let connection = welcomeGeneration
     resumedSettingsTask = Task { [weak self, accountSettings, client] in
@@ -2866,6 +2878,8 @@ final class HostModel: Identifiable {
         self.accountSettings.finish(read, connection: self.welcomeGeneration)
       else { return }
       if let settings = self.hostSettings { self.applySettingsMetadata(settings) }
+      // Retry the first failed read once, without putting the composer back into its waiting state.
+      if accountSettings.waiting && self.needsSessionAccountPick { self.readResumedSettings() }
     }
   }
 
@@ -3324,10 +3338,9 @@ final class HostModel: Identifiable {
     }
     var metadataLists = lists
     metadataLists.sessions = .failure(CancellationError())
-    if accountConnection != welcomeGeneration {
-      metadataLists.agents = .failure(CancellationError())
-    }
-    cache.load(metadataLists, agentsAskedAt: accountsAt)
+    // Apply agents separately so a rejected or partial list cannot certify a single account.
+    metadataLists.agents = .failure(CancellationError())
+    cache.load(metadataLists)
     // A quiet resume changes the welcome without starting a new reload. Keep the other
     // replies and catch up once per outstanding read, even if several welcomes arrived.
     while accountConnection != welcomeGeneration {
@@ -3335,10 +3348,12 @@ final class HostModel: Identifiable {
       accountsAt = cache.accountRevision
       lists.agents = await client.agentListResult()
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
-      if accountConnection == welcomeGeneration, case .success(let items) = lists.agents {
-        let current = items.filled { id in cache.agents.first { $0.id == id } }
-        cache.loadAgents(current, askedAt: accountsAt)
-      }
+    }
+    if case .success(let items) = lists.agents {
+      let current = items.filled { id in cache.agents.first { $0.id == id } }
+      if cache.loadAgents(current, askedAt: accountsAt) { hasCompleteAgentList = items.failure == nil }
+    } else {
+      hasCompleteAgentList = false
     }
     // Read again once the connection is back.
     guard !lists.isInterrupted else { return }
@@ -3386,6 +3401,7 @@ final class HostModel: Identifiable {
         acceptSettings(full)
       } else {
         accountSettings.accept(nil, unsupported: settings.unsupported)
+        if needsSessionAccountPick { readResumedSettings() }
         if let settings = settings.snapshot {
           setCloudEnabled(settings.cloudEnabled)
           agentOrder = settings.agentOrder
