@@ -308,8 +308,14 @@ test('switching the selection updates the wide inspector, including status, repl
   assert.doesNotMatch(now, /Reply from a\/red/);
   assert.match(now, /Reply from b\/green/);
   assert.match(now, /Computer Linux/);
+  assert.match(now, /Project repo/);
   assert.match(now, /Interrupted · now/);
-  button(work, 'Close').press();
+  work.language = 'zh-CN';
+  const translated = textOn(work);
+  assert.match(translated, /电脑 Linux/);
+  assert.match(translated, /项目 repo/);
+  assert.doesNotMatch(translated, /Computer Linux|Project repo/);
+  button(work, '关闭').press();
   assert.equal(work.detailId, '');
 });
 

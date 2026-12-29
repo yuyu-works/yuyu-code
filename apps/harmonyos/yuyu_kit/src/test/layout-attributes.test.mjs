@@ -86,11 +86,11 @@ test('a short Inbox starts at the top', () => {
 
 test('the Overview and Inbox segments share the width and can grow for large text', () => {
   const page = readFileSync(new URL('yuyu/parity/YuyuOverviewShell.ets', ets), 'utf8');
-  assert.match(page, /this\.Segment\(false, this\.strings\.navOverview\)/);
-  assert.match(page, /this\.Segment\(true, this\.inboxLabel\(\)\)/);
+  assert.match(page, /this\.Segment\(false\)/);
+  assert.match(page, /this\.Segment\(true\)/);
   assert.match(page, /private inboxLabel\(\): string \{\s*const title = this\.strings\.ovModeInbox;/);
   assert.match(page, /return title \+ [^;]*words\.waiting : words\.unread/);
-  const labels = [...components(page, 'Text')].filter(({ args }) => args === 'text');
+  const labels = [...components(page, 'Text')].filter(({ args }) => args === 'inbox ? this.inboxLabel() : this.strings.navOverview');
   assert.equal(labels.length, 1);
   const settings = new Map(labels[0].set);
   assert.equal(settings.get('layoutWeight'), '1');

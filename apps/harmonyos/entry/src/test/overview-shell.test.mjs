@@ -44,13 +44,17 @@ test('an external visit selects a specific item, back clears just the detail and
   assert.equal(f.backSteps.back(), false);
 });
 
-test('unread and waiting are text with waiting taking priority', () => {
+test('the retained switcher follows unread, waiting and language changes', () => {
   const { page } = fixture({ kind: 'overview' });
   const threads = [];
   page.store.inboxThreads = () => threads;
-  assert.equal(page.inboxLabel(), 'Inbox');
+  assert.equal(textOn(page), 'Overview Inbox');
   threads.push({ hasUnread: true });
-  assert.match(page.inboxLabel(), /Unread/);
+  assert.match(textOn(page), /Inbox\s+Unread/);
   threads.push({ hasWaitingHandOff: true });
-  assert.match(page.inboxLabel(), /Needs you/);
+  assert.match(textOn(page), /Inbox\s+Needs you$/);
+  page.strings = { language: 'zh-CN', navOverview: '总览', ovModeInbox: '收件箱' };
+  assert.match(textOn(page), /总览 收件箱\s+等你$/);
+  threads.length = 0;
+  assert.equal(textOn(page), '总览 收件箱');
 });

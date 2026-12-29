@@ -96,8 +96,9 @@ export struct YuyuOverviewShell {
   }
 
   @Builder
-  private Segment(inbox: boolean, text: string) {
-    Text(text).fontSize(scaledFont(TypeSize.row, this.store.textSizeIndex)).fontWeight(this.inbox === inbox ? FontWeight.Bold : FontWeight.Medium)
+  private Segment(inbox: boolean) {
+    Text(inbox ? this.inboxLabel() : this.strings.navOverview)
+      .fontSize(scaledFont(TypeSize.row, this.store.textSizeIndex)).fontWeight(this.inbox === inbox ? FontWeight.Bold : FontWeight.Medium)
       .fontColor(this.inbox === inbox ? this.palette.ink : this.palette.ink2)
       .backgroundColor(this.inbox === inbox ? this.palette.card : Color.Transparent).borderRadius(16)
       .constraintSize({ minHeight: BarSize.button }).layoutWeight(1).padding({ top: 8, bottom: 8 })
@@ -112,8 +113,8 @@ export struct YuyuOverviewShell {
           BackArrow({ iconSize: 18, tint: this.palette.ink, onBack: (): void => this.leave() });
         }
         Row() {
-          this.Segment(false, this.strings.navOverview);
-          this.Segment(true, this.inboxLabel());
+          this.Segment(false);
+          this.Segment(true);
         }.padding(3).borderRadius(19).backgroundColor(this.palette.subtle).layoutWeight(1)
           .constraintSize({ maxWidth: 420 });
       }.width('100%').justifyContent(FlexAlign.Center)

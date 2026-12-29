@@ -263,10 +263,10 @@ export struct YuyuOverviewDetailPage {
   }
 
   @Builder
-  private Property(label: string, value: () => string) {
+  private Property(label: () => string, value: () => string) {
     if (value()) {
       Row({ space: 8 }) {
-        this.Label(() => label);
+        this.Label(label);
         Text(value()).fontSize(this.font(14)).fontColor(this.palette.ink).layoutWeight(1).textAlign(TextAlign.End);
       }.width('100%');
     }
@@ -323,11 +323,11 @@ export struct YuyuOverviewDetailPage {
   @Builder
   private Session(s: SessionSummary) {
     if (s.plan?.total) {
-      this.Property(this.w().plan, () => s.plan!.done + '/' + s.plan!.total);
+      this.Property(() => this.w().plan, () => s.plan!.done + '/' + s.plan!.total);
       Progress({ total: s.plan.total, value: s.plan.done, type: ProgressType.Linear })
         .width('100%').color(this.palette.control).backgroundColor(this.palette.line);
       ForEach(this.outputs()?.plan ?? [], (step: PlanStep, i: number) => {
-        this.Property(String(i + 1), () => step.title + ' · ' + (step.status === 'done' ? this.w().finished :
+        this.Property(() => String(i + 1), () => step.title + ' · ' + (step.status === 'done' ? this.w().finished :
           step.status === 'in_progress' ? this.w().running : this.w().pending));
       }, (step: PlanStep, i: number): string => JSON.stringify([i, step]));
     }
@@ -353,13 +353,13 @@ export struct YuyuOverviewDetailPage {
   @Builder
   private Properties() {
     Column({ space: 8 }) {
-      this.Property(this.w().computer, () => this.item.hostName);
-      this.Property(this.w().project, () => this.item.projectName);
-      this.Property(this.w().agent, () => this.item.session?.agentName || this.item.routine?.agentId ||
+      this.Property(() => this.w().computer, () => this.item.hostName);
+      this.Property(() => this.w().project, () => this.item.projectName);
+      this.Property(() => this.w().agent, () => this.item.session?.agentName || this.item.routine?.agentId ||
         this.item.task?.agents.join(', ') || '');
-      this.Property(this.w().branch, () => this.item.task?.branch || this.item.session?.branch || '');
+      this.Property(() => this.w().branch, () => this.item.task?.branch || this.item.session?.branch || '');
       if (this.item.routine) {
-        this.Property(this.w().routine, () => formatRoutineSchedule(this.item.routine!.trigger.schedule, this.language));
+        this.Property(() => this.w().routine, () => formatRoutineSchedule(this.item.routine!.trigger.schedule, this.language));
       }
     }.padding(14).backgroundColor(this.palette.card).borderRadius(14).width('100%');
   }
