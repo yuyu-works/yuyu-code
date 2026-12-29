@@ -984,8 +984,21 @@ class AppModel(val context: Context) {
             if (attention.kind == HostAttention.Kind.PERMISSION) {
                 val waitingReqs = requests.state.value
                     .waitingRequestsFor(host.id, attention.sessionId, host.answers.of(attention.sessionId))
-                val canMatchQuestion = NotificationReplySupport.canMatchQuestion(attention)
-                val cachedQuestionReq = NotificationReplySupport.matchAttentionQuestion(attention, waitingReqs)
+                val cleanBody = words.body.trim().takeIf { it.isNotEmpty() }
+                val questionNotice = if (NotificationReplySupport.canMatchQuestion(attention)) {
+                    YuyuNotificationManager.PendingQuestionNotice(
+                        attention = attention,
+                        hostName = hostName,
+                        sessionTitle = words.title,
+                        summary = cleanBody.orEmpty(),
+                        details = choices.details,
+                        agentName = agentName,
+                        soundScenario = soundScenario,
+                    )
+                } else {
+                    null
+                }
+                val cachedQuestionReq = questionNotice?.match(waitingReqs)
                 val isQuestionNotice = cachedQuestionReq != null || NotificationReplySupport.isQuestionAttention(attention)
                 val cachedDestructiveReq = if (isQuestionNotice) {
                     null
@@ -993,7 +1006,7 @@ class AppModel(val context: Context) {
                     waitingReqs
                         .filterIsInstance<ThreadRequest.Permission>()
                         .firstOrNull {
-                            (!canMatchQuestion || it.permission.requestId == attention.denyRequestId) &&
+                            (questionNotice == null || it.permission.requestId == attention.denyRequestId) &&
                                 resolvePermissionRisk(it.permission, it.tool.toolKind) == PermissionRisk.DESTRUCTIVE
                         }
                 }
@@ -1011,7 +1024,6 @@ class AppModel(val context: Context) {
                 }
                 val effectiveAllowOnce = if (isDestructive || asksAccess) null else attention.allowOnce
                 val approvalKey = "${host.id}:${attention.sessionId}"
-                val cleanBody = words.body.trim().takeIf { it.isNotEmpty() }
                 val rawApproval = LivePendingApproval(
                     allowOnce = effectiveAllowOnce,
                     summary = cleanBody,
@@ -1025,20 +1037,8 @@ class AppModel(val context: Context) {
                     livePendingApprovalsByKey[approvalKey] = rawApproval
                     syncWidgetsAndLiveNotifications()
                 }
-                val pendingQuestion = if (questionSpec == null && canMatchQuestion &&
-                    (attention.denyRequestId == null || !requestLoaded)
-                ) {
-                    YuyuNotificationManager.PendingQuestionNotice(
-                        attention = attention,
-                        hostName = hostName,
-                        sessionTitle = words.title,
-                        summary = cleanBody.orEmpty(),
-                        details = choices.details,
-                        agentName = agentName,
-                        soundScenario = soundScenario,
-                    )
-                } else {
-                    null
+                val pendingQuestion = questionNotice?.takeIf {
+                    questionSpec == null && (attention.denyRequestId == null || !requestLoaded)
                 }
                 notifications.showApprovalNotification(
                     hostId = host.id,
@@ -1283,7 +1283,7 @@ class AppModel(val context: Context) {
         }
         val pendingQuestion = notifications.pendingQuestionNotice(hostId, sessionId)
         if (pendingQuestion != null) {
-            val matched = NotificationReplySupport.matchAttentionQuestion(pendingQuestion.attention, waiting)
+            val matched = pendingQuestion.match(waiting)
             // A notice without structured parts may instead be a permission. Restore its own
             // actions once the matching request arrives, without guessing from another row.
             val permission = pendingQuestion.attention.denyRequestId?.let { id ->

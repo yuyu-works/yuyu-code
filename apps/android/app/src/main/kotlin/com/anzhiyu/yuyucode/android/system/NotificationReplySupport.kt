@@ -105,14 +105,19 @@ object NotificationReplySupport {
     fun matchAttentionQuestion(
         attention: HostAttention,
         waiting: List<ThreadRequest>,
+        onAmbiguous: () -> Unit = {},
     ): ThreadRequest.Questions? {
         if (!canMatchQuestion(attention)) return null
         val candidates = waiting.filterIsInstance<ThreadRequest.Questions>()
         if (candidates.isEmpty()) return null
+        fun unique(matches: List<ThreadRequest.Questions>): ThreadRequest.Questions? {
+            if (matches.size > 1) onAmbiguous()
+            return matches.singleOrNull()
+        }
 
         val explicitId = (attention.denyRequestId ?: attention.requestId)?.trim()?.takeIf { it.isNotEmpty() }
         if (explicitId != null) {
-            return candidates.singleOrNull { it.permission.requestId == explicitId }
+            return unique(candidates.filter { it.permission.requestId == explicitId })
         }
 
         val partsPrompt = (attention.parts as? AttentionParts.Ask)?.question?.trim()?.takeIf { it.isNotEmpty() }
@@ -120,7 +125,7 @@ object NotificationReplySupport {
         if (attention.parts == null) {
             val raw = attention.body.trim()
             val exact = candidates.filter { it.questions.firstOrNull()?.question?.trim() == raw }
-            if (exact.isNotEmpty() || bodyPrompt == null) return exact.singleOrNull()
+            if (exact.isNotEmpty() || bodyPrompt == null) return unique(exact)
         }
         val rawPrompt = partsPrompt ?: bodyPrompt ?: return null
         val normPrompt = normalizePrompt(rawPrompt)
@@ -144,7 +149,7 @@ object NotificationReplySupport {
                 true
             }
         }
-        return matched.singleOrNull()
+        return unique(matched)
     }
 
     private fun stripTrailingNumberedOptions(text: String): String {
