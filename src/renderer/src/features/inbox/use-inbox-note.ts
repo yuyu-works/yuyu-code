@@ -1,6 +1,9 @@
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import { answerOverviewPermission, type OverviewNoteTransport } from '@shared/overview-note-delivery'
+import {
+  answerOverviewPermission,
+  type OverviewNoteTransport,
+} from '@shared/overview-note-delivery'
 import type { PendingPermission, PermissionOption } from '@shared/thread'
 import { respondToPermission } from '@renderer/features/session/entries/helpers'
 import { toast } from '@renderer/components/ui/toast'
@@ -46,7 +49,8 @@ export async function respondWithInboxNote(
       sessionId: item.sessionId,
       option,
       note,
-      action: option.kind === 'reject_once' || option.kind === 'reject_always' ? 'denied' : 'allowed',
+      action:
+        option.kind === 'reject_once' || option.kind === 'reject_always' ? 'denied' : 'allowed',
       respond,
       transport: noteTransport,
     })
@@ -54,15 +58,19 @@ export async function respondWithInboxNote(
     // The approval is final. Retry only its note, retaining the original queue id.
     const t = i18n.getFixedT(null, 'overview')
     const failed = (error: unknown) => {
-      toast(t('inbox.requests.noteFailed'), {
-        label: t('inbox.requests.retryLoad'),
-        onClick: () => {
-          void retryNote().then(() => {
-            clearSentDraft(key, edit)
-            toast(t('overview.toast.sent'), undefined, { tone: 'success' })
-          }, failed)
+      toast(
+        t('inbox.requests.noteFailed'),
+        {
+          label: t('inbox.requests.retryLoad'),
+          onClick: () => {
+            void retryNote().then(() => {
+              clearSentDraft(key, edit)
+              toast(t('overview.toast.sent'), undefined, { tone: 'success' })
+            }, failed)
+          },
         },
-      }, { description: errorMessage(error), tone: 'warning', duration: Infinity })
+        { description: errorMessage(error), tone: 'warning', duration: Infinity },
+      )
     }
     failed(noteError)
   } finally {

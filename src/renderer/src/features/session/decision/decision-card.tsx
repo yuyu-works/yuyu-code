@@ -142,7 +142,14 @@ export function DecisionFullCard({
 }: DecisionFullCardProps) {
   const { t } = useTranslation('session')
   const kept = useKeptPage(sessionId)
-  const { answering, error, away, send, revision, identity: editorKey } = useDecisionAnswer(sessionId, entry)
+  const {
+    answering,
+    error,
+    away,
+    send,
+    revision,
+    identity: editorKey,
+  } = useDecisionAnswer(sessionId, entry)
 
   const versions = useMemo<DecisionSnapshot[]>(() => {
     const current: DecisionSnapshot = {

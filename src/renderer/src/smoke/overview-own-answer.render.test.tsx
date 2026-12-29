@@ -659,7 +659,10 @@ describe('Overview request receipts', () => {
     expect(button('Pick JSON and go')).toBeUndefined()
     fireEvent.click(button('JSON')!)
     fireEvent.click(button('Pick JSON and go')!)
-    expect(rpcsOf('decisions.answer')[0]?.params).toMatchObject({ version: 2, optionId: 'opt-json' })
+    expect(rpcsOf('decisions.answer')[0]?.params).toMatchObject({
+      version: 2,
+      optionId: 'opt-json',
+    })
     await act(async () => rpcsOf('decisions.answer')[0]!.resolve({ answeredAt: NOW }))
   })
 

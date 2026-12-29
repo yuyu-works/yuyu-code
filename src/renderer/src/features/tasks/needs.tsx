@@ -332,7 +332,9 @@ function ReviewDocumentPreview({
   onExcerptLoaded?: (excerpt: string | null) => void
 }) {
   const { t } = useTranslation('tasks')
-  const [preview, setPreview] = useState<{ excerpt: string | null; version: number | null } | null>(null)
+  const [preview, setPreview] = useState<{ excerpt: string | null; version: number | null } | null>(
+    null,
+  )
   const openWhenReady = useRef(false)
 
   useEffect(() => {

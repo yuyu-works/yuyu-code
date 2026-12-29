@@ -272,13 +272,18 @@ export default function OverviewPage() {
           changed.push(item.title)
           return false
         },
-        archived: (sessions, tasks) => clearSucceeded([
-          ...sessions.map((id) => `session:${id}`),
-          ...tasks.map((id) => `task:${id}`),
-        ]),
+        archived: (sessions, tasks) =>
+          clearSucceeded([
+            ...sessions.map((id) => `session:${id}`),
+            ...tasks.map((id) => `task:${id}`),
+          ]),
       })
       if (changed.length) {
-        toast(t('overview.toast.roundChanged', { names: changed.join(t('overview.away.sep')) }), undefined, { tone: 'warning' })
+        toast(
+          t('overview.toast.roundChanged', { names: changed.join(t('overview.away.sep')) }),
+          undefined,
+          { tone: 'warning' },
+        )
       }
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })

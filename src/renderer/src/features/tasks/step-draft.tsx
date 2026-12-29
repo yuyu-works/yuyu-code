@@ -91,11 +91,7 @@ export function StepDraftAttachments({
         >
           <Glyph
             icon={
-              item.error
-                ? Alert02Icon
-                : item.attachment.kind === 'image'
-                  ? Image01Icon
-                  : File01Icon
+              item.error ? Alert02Icon : item.attachment.kind === 'image' ? Image01Icon : File01Icon
             }
             size={11}
             className={cn('shrink-0', item.error ? 'text-danger' : 'text-secondary')}

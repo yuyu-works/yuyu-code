@@ -17,7 +17,11 @@ import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { EntryRequestBody, RequestCard, RequestCardBody } from '@renderer/features/inbox/request-card'
+import {
+  EntryRequestBody,
+  RequestCard,
+  RequestCardBody,
+} from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
 import {
   resetInboxRequestsStore,
@@ -357,12 +361,15 @@ it('keeps number shortcuts out of editable fields and composition', async () => 
   expect(answer).toHaveBeenCalledTimes(1)
 })
 
-it.each(['Allow once', 'Deny'])('returns the displayed permission revision on %s', async (label) => {
-  await show(item({ version: 42 }))
-  fireEvent.click(button(label)!)
-  await settle()
-  expect(answer.mock.calls[0]?.[1]).toMatchObject({ requestId: 'req', version: 42 })
-})
+it.each(['Allow once', 'Deny'])(
+  'returns the displayed permission revision on %s',
+  async (label) => {
+    await show(item({ version: 42 }))
+    fireEvent.click(button(label)!)
+    await settle()
+    expect(answer.mock.calls[0]?.[1]).toMatchObject({ requestId: 'req', version: 42 })
+  },
+)
 
 it('offers a pause message, never an undo of a permission', async () => {
   await show()
@@ -748,7 +755,12 @@ it.each(['overview', 'inbox'])('identifies the working computer inside %s', asyn
   useSessionsStore.getState().upsertMany([main, work])
   const requestItem = entryToInboxItem(entry, main, 1, work)!
   useInboxRequestsStore.getState().setBucket(main.id, {
-    signature: 'fixture', entries: [entry], askedAt: {}, suggestions: [], loaded: true, error: null,
+    signature: 'fixture',
+    entries: [entry],
+    askedAt: {},
+    suggestions: [],
+    loaded: true,
+    error: null,
   })
   const Body = place === 'inbox' ? EntryRequestBody : RequestCardBody
   render(

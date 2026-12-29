@@ -357,10 +357,9 @@ it('skips a session that started a new turn during archive confirmation', async 
   const question = useArchiveQuestion.getState().question
   if (question?.kind !== 'running') throw new Error('Expected an archive question')
   await act(async () => {
-    useSessionsStore.getState().setAll([
-      { ...first, status: 'running', attention: 'none', turnStartedAt: Date.now() },
-      next,
-    ])
+    useSessionsStore
+      .getState()
+      .setAll([{ ...first, status: 'running', attention: 'none', turnStartedAt: Date.now() }, next])
   })
   await act(async () => question.answer(question.decided))
   await settle()

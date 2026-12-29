@@ -305,7 +305,11 @@ it('keeps overview notes with the decision version shown when they were typed', 
     useInboxUiStore.setState(useInboxUiStore.getInitialState())
   })
   openOverview()
-  const { container } = render(<TooltipProvider><OverviewPage /></TooltipProvider>)
+  const { container } = render(
+    <TooltipProvider>
+      <OverviewPage />
+    </TooltipProvider>,
+  )
   await settle()
   fireEvent.click(container.querySelector(`[data-overview-row="session:${SESSION}"]`)!)
   await settle()

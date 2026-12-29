@@ -13849,7 +13849,8 @@ export class AgentHost {
         { sessionId, requestId, version, optionId, note, answers, values },
         { device },
       ) => {
-        if (version !== undefined) this.sessions.checkPermissionVersion(sessionId, requestId, version)
+        if (version !== undefined)
+          this.sessions.checkPermissionVersion(sessionId, requestId, version)
         const answer = answers
           ? { answers }
           : values
