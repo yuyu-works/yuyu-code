@@ -2089,6 +2089,59 @@ describe('agy-auto-policy: shell interpreter wrapper bypass hardening (#13173)',
     }
   })
 
+  it('recognizes only static PowerShell status calls and literal annotation searches', () => {
+    const ctx = makeCtx({
+      cwd: 'C:\\Users\\dev\\project',
+      homeDir: 'C:\\Users\\dev',
+      agentHome: 'C:\\Users\\dev',
+      platform: 'win32',
+      shell: 'powershell',
+      tempDirs: ['C:\\Temp'],
+    })
+    const action = (CommandLine: string) =>
+      evaluateAgyPermission(call('run_command', { CommandLine }), ctx).action
+    for (const cmd of [
+      '& git status',
+      "& 'git' status",
+      "rg '@deprecated' src",
+      "git grep '@Override'",
+    ]) {
+      expect(action(cmd), cmd).toBe('allow')
+    }
+    for (const cmd of [
+      '& $program status',
+      '& git restore .',
+      '& git add .',
+      '& git status; git status',
+      '& git status | git restore .',
+      "& 'git' status > result.txt",
+      'rg @deprecated src',
+      'git grep @Override',
+      "rg '@deprecated' @args",
+      "git grep '@Override' @args",
+      "rg '@deprecated' src; git restore .",
+    ]) {
+      expect(action(cmd), cmd).toBe('ask')
+    }
+  })
+
+  it('recognizes fish no-config status without accepting other opaque commands', () => {
+    const ctx = makeCtx()
+    for (const flags of ['-Nc', '-N -c']) {
+      const run = (body: string) =>
+        evaluateAgyPermission(call('run_command', { CommandLine: `fish ${flags} '${body}'` }), ctx)
+      expect(run('git status')).toMatchObject({ action: 'allow' })
+      for (const body of [
+        'git add .',
+        'git restore .',
+        'git status; git status',
+        'git status | git restore .',
+      ]) {
+        expect(run(body).action, body).toBe('ask')
+      }
+    }
+  })
+
   it('allows git status with or without the zsh -d startup flag', () => {
     const ctx = makeCtx()
     for (const flags of ['-fc', '-dfc', '-d -fc']) {
