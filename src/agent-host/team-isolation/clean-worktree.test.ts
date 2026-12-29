@@ -690,6 +690,58 @@ describe('clean-worktree resource validation', () => {
     ])
   })
 
+  it('keeps discovery, compilation and uncertain commands as steps without test verdicts', async () => {
+    const { runId, workspace, gitConfigSha256 } = await preservedWorktree()
+    const runDir = path.dirname(workspace)
+    const scope = { teamId: 'team-1', taskId: 'task-1' }
+    const result = new LocalRunResult([])
+    const commands = [
+      'go test -list . ./...',
+      'go test -c',
+      'go test -run "^$"',
+      'cargo test -- --list',
+      'swift test list',
+      'dotnet test --list-tests',
+      'pytest --co',
+      'python -m pytest --collectonly',
+      'ctest -N',
+      'make test -n',
+      'npm run test:list',
+      'pnpm exec vitest list',
+      'npx jest --showConfig',
+      'mocha --dry-run',
+      'node --test --unknown-option',
+      'go test ./...',
+      'node --test sample.test.js',
+    ]
+    for (const [i, command] of commands.entries()) {
+      const id = String(i)
+      result.asked({
+        requestId: id,
+        toolCallId: id,
+        toolName: 'bash',
+        cwd: '/workspace',
+        targetPaths: [],
+        command,
+      })
+      result.settled({ requestId: id, action: 'tool_confirmation_allowed', at: i })
+      result.observe({
+        type: 'tool_execution_end',
+        toolCallId: id,
+        toolName: 'bash',
+        isError: false,
+        result: { content: [], structuredContent: { exit_code: 0 } },
+      })
+    }
+    await result.save({ runId, runDir, gitConfigSha256, scope })
+    const saved = JSON.parse(await readFile(path.join(runDir, 'result.json'), 'utf8'))
+    expect(saved.steps).toMatchObject(commands.map((description) => ({ description })))
+    expect(saved.tests).toEqual([
+      { command: 'go test ./...', passed: true },
+      { command: 'node --test sample.test.js', passed: true },
+    ])
+  })
+
   it('keeps late writes through open handles recoverable after the final departure scan', async () => {
     const { host, runId, workspace, trash, inspect } = await preservedWorktree()
     await writeFile(path.join(workspace, '.gitignore'), '*.local\n')

@@ -29,33 +29,29 @@ interface Asked {
   test: boolean
 }
 
-/** A combined command's status need not belong to its test step. */
+/** Match run forms only. Discovery and build-only options can succeed without running tests. */
 function isTestCommand(command: string): boolean {
   const steps = commandSteps(command)
   if (steps?.length !== 1) return false
   const words = steps[0]!
-  if (
-    words.some((w) =>
-      /^(?:-h|-V|--help|--version|--dry-run|--no-run|--collect-only|--listTests)$/.test(w),
-    )
-  )
-    return false
   const [program, action, sub] = words
   if (!program) return false
+  const files = (from: number, extension: RegExp) =>
+    words.slice(from).every((word) => !/^[-@]/.test(word) && extension.test(word))
   if (['npm', 'pnpm', 'yarn', 'bun'].includes(program)) {
-    const script = action === 'run' ? sub : action
-    if (script && /^test(?::[\w-]+)?$/.test(script)) return true
+    if (action === 'test') return words.length === 2
+    if (action === 'run') return sub === 'test' && words.length === 3
   }
-  if (
-    ['go', 'cargo', 'swift', 'dotnet', 'deno', 'make', 'gradle', './gradlew', 'mvn'].includes(
-      program,
-    )
-  )
-    return action === 'test'
-  if (program === 'node') return action === '--test'
+  if (program === 'go')
+    return action === 'test' && words.slice(2).every((w) => w === '.' || w.startsWith('./'))
+  const drivers = ['cargo', 'swift', 'dotnet', 'deno', 'make', 'gradle', './gradlew', 'mvn']
+  if (drivers.includes(program)) return action === 'test' && words.length === 2
+  if (program === 'ctest') return words.length === 1
+  if (program === 'pytest') return files(1, /\.py$/)
   if (program === 'python' || program === 'python3')
-    return action === '-m' && (sub === 'pytest' || sub === 'unittest')
-  if (program === 'pytest' || program === 'ctest') return true
+    return action === '-m' && (sub === 'pytest' || sub === 'unittest') && files(3, /\.py$/)
+  const js = /\.[cm]?[jt]sx?$/
+  if (program === 'node') return action === '--test' && files(2, js)
   const start =
     ['npm', 'pnpm', 'yarn'].includes(program) && action === 'exec'
       ? 2
@@ -63,9 +59,8 @@ function isTestCommand(command: string): boolean {
         ? 1
         : 0
   const runner = words[start]
-  return (
-    runner === 'jest' || runner === 'mocha' || (runner === 'vitest' && words[start + 1] !== 'list')
-  )
+  if (runner === 'vitest') return words[start + 1] === 'run' && files(start + 2, js)
+  return (runner === 'jest' || runner === 'mocha') && files(start + 1, js)
 }
 
 /** Pi may report the exit code, a tool error flag, or both. Never infer success from output. */
