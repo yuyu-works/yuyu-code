@@ -1282,7 +1282,7 @@ import {
 } from './sessions/bot-sessions'
 import { toolChange } from './sessions/tool-names'
 import { settingsKey, valuesToKeep, withKeptValues } from './sessions/kept-settings'
-import { endsCall, StepMessages, steerOptions } from './sessions/step-messages'
+import { endsCall, StepMessages, steerOptions, steerUntilTurnEnds } from './sessions/step-messages'
 import { aboveCodexPlan, levelLeft, OutsideTurns, type LevelPrompt } from './sessions/outside-turns'
 import {
   isDirectKettuUserPrompt,
@@ -34630,8 +34630,9 @@ export class SessionManager {
     }
     let outcome: SteerOutcome
     try {
-      outcome = await this.steerUntilTurnEnds(
+      outcome = await steerUntilTurnEnds(
         live.turn,
+        this.timings.steerSettleMs,
         live.connection.steer(live.record.acpSessionId, [{ type: 'text', text: '/compact' }]),
       )
     } catch (error) {
@@ -45417,29 +45418,6 @@ export class SessionManager {
   }
 
   /**
-   * Waits for a steer's answer, but not for long once its turn has ended: an agent that hangs may
-   * never answer, and the delivery lock its caller holds would keep every later message queued.
-   */
-  private async steerUntilTurnEnds(turn: Turn, sent: Promise<SteerOutcome>): Promise<SteerOutcome> {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    let onTurnEnded = (): void => {}
-    const abandoned = new Promise<'promptRequired'>((resolve) => {
-      onTurnEnded = () => {
-        timer = setTimeout(() => resolve('promptRequired'), this.timings.steerSettleMs)
-        timer.unref?.()
-      }
-    })
-    turn.ends.push(onTurnEnded)
-    try {
-      return await Promise.race([sent, abandoned])
-    } finally {
-      clearTimeout(timer)
-      const index = turn.ends.indexOf(onTurnEnded)
-      if (index >= 0) turn.ends.splice(index, 1)
-    }
-  }
-
-  /**
    * Steers an inter-session batch directly into a running turn. Keeps each report/message as its
    * own thread entry while sending a single coalesced wire prompt, and never skips user questions.
    * Unless it goes `now` it stops none of the turn's calls: an agent that would stop them holds it
@@ -45524,8 +45502,9 @@ export class SessionManager {
     let outcome: SteerOutcome = 'promptRequired'
     this.flushPatches(live)
     try {
-      outcome = await this.steerUntilTurnEnds(
+      outcome = await steerUntilTurnEnds(
         live.turn,
+        this.timings.steerSettleMs,
         live.connection.steer(live.record.acpSessionId, steerWire, {
           interSession: true,
           interSessionKind,
@@ -45729,7 +45708,12 @@ export class SessionManager {
     } finally {
       live.deliveringInterSession = false
     }
-    if (live.pendingInterSession.length === 0) return
+    if (live.pendingInterSession.length === 0) {
+      if (outcome === 'injected' && !live.turn && this.isLiveCurrent(live.id, live)) {
+        if (live.record.origin === 'routine') this.deps.routine?.current?.childWorkSettled?.(live.id)
+      }
+      return
+    }
     if (outcome === 'promptRequired') {
       if (canSend(live.thread.session.status)) this.drainInterSessionSync(live)
       else if (this.isIdleOmpWait(live)) await this.endOmpWaitForInterSession(live, batch[0]!)

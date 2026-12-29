@@ -1004,17 +1004,20 @@ describe('sub-session completion reports while stuck in waitingBackground (#1183
     expect(fx.fake.prompts[3]!.text).toContain(`session ${childId} for has ended.`)
   })
 
-  async function reportingRoutine() {
+  async function reportingRoutine({ reportsLimit = 0, steering = false } = {}) {
     const settledChecks: Array<{ sessionId: string; openChildren: boolean }> = []
+    const turnEnded = vi.fn()
     const ref: { sessions?: SessionManager } = {}
     const fx = setup({
-      reportsLimit: 0,
+      reportsLimit,
+      steering,
       routine: {
         current: {
           sessionCreated() {},
           turnStarted() {},
           waiting() {},
-          turnEnded() {},
+          turnEnded,
+          isRunActive: () => true,
           sessionGone() {},
           childWorkSettled(sessionId: string) {
             settledChecks.push({
@@ -1039,8 +1042,48 @@ describe('sub-session completion reports while stuck in waitingBackground (#1183
       mode: null,
       allowSubsessions: true,
     })
-    return { fx, routine, settledChecks }
+    return { fx, routine, settledChecks, turnEnded }
   }
+
+  it('rechecks a routine once when its last child report is accepted after turn end', async () => {
+    const { fx, routine, settledChecks, turnEnded } = await reportingRoutine({
+      reportsLimit: 1,
+      steering: true,
+    })
+    fx.fake.capabilities.stepSteering = true
+    const receipt = deferred<'injected'>()
+    const steer = vi.spyOn(fx.fake.connection, 'steer').mockReturnValueOnce(receipt.promise)
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(1))
+    const childId = await fx.sessions.startFromTool(routine.id, {
+      agentId: 'claude-code',
+      projectPath: '/repo',
+      title: 'Last child',
+      prompt: 'Report back',
+      options: {},
+      report: true,
+    })
+    await vi.waitFor(() => expect(fx.fake.prompts).toHaveLength(2))
+    fx.fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledOnce())
+    expect(blocksText(steer.mock.calls[0]![1])).toContain(childId)
+
+    fx.fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
+    await vi.waitFor(() =>
+      expect(turnEnded).toHaveBeenCalledWith(
+        routine.id,
+        expect.objectContaining({ openChildWork: true }),
+      ),
+    )
+    expect(settledChecks).toEqual([])
+    receipt.resolve('injected')
+    await vi.waitFor(() =>
+      expect(settledChecks).toEqual([{ sessionId: routine.id, openChildren: false }]),
+    )
+    expect(fx.sessions.summary(routine.id).status).toBe('ready')
+    expect(steer).toHaveBeenCalledOnce()
+    expect(turnEnded).toHaveBeenCalledOnce()
+    expect(fx.fake.prompts).toHaveLength(2)
+  })
 
   it('rechecks the idle routine once after each reporting child is stopped', async () => {
     const { fx, routine, settledChecks } = await reportingRoutine()
