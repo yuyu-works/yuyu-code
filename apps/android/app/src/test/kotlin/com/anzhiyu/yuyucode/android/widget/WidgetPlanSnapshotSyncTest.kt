@@ -61,7 +61,7 @@ class WidgetPlanSnapshotSyncTest {
                 if (status != null) channel.emitEvent("agent.status", agentStatusEvent(status))
                 runCurrent()
                 val input = buildWidgetPlanHostInput(host.id, host.state.value.agents, false, 2_000L,
-                    formatResetCountdown = { "" }, subscriptions = true)
+                    formatResetCountdown = { "" })
                 WidgetSnapshotStore.reconcileAndSavePlanToFile(file, true, listOf(input),
                     PlanLimitDisplayMode.USED.rawValue, onRefreshWidgets = {})
                 return WidgetSnapshotStore.readPlanFile(file).accounts

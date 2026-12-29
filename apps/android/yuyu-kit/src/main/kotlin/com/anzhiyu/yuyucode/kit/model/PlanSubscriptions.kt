@@ -5,7 +5,7 @@ import java.time.LocalDate
 import java.time.format.DateTimeParseException
 import java.time.temporal.ChronoUnit
 
-val subscriptionPlansEnabled = false
+val subscriptionPlansEnabled = true
 
 enum class PlanAttention { STOPPED, LOGIN, SOON }
 enum class PlanReadError { TIMEOUT, OFFLINE, DENIED, OTHER }
