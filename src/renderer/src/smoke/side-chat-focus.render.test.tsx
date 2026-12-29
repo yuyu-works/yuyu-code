@@ -12,8 +12,15 @@ import {
   draftQuotes,
   quoteToken,
   setDraftQuotes,
+  switchSideQuote,
 } from '@renderer/features/session/composer/draft-quotes'
-import { clearDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
+import {
+  clearDraft,
+  flushDraft,
+  parseDraft,
+  readDraft,
+  writeDraft,
+} from '@renderer/features/session/composer/drafts'
 import LegacySideChat from '@renderer/features/side-window/legacy-side'
 import { hideSide, loadSides, openSide } from '@renderer/features/side-window/side-actions'
 import SideWindow from '@renderer/features/side-window/side-window'
@@ -82,6 +89,7 @@ afterEach(() => {
   forgetSessionHost('side-draft')
   setDraftAttachments('side-draft', [])
   setDraftQuotes('side-draft', [])
+  setDraftQuotes('pinned', [])
   clearDraft('side-draft')
   clearDraft('pinned')
   useSideChatStore.setState(useSideChatStore.getInitialState())
@@ -421,6 +429,59 @@ it('keeps a side chat readable without sending or losing its draft while setup i
   await settle()
   expect(view.container.querySelector('.cm-content')?.textContent).toContain('Keep this question')
 })
+
+it.each(['accepted', 'refused', 'changed quote'])(
+  'keeps /btw on disk until an older host accepts the question (%s)',
+  async (outcome) => {
+    const sessionId = 'pinned'
+    const changed = outcome === 'changed quote'
+    const command = changed ? '/btw [[quote:q1]]' : '/btw preserved'
+    if (changed) {
+      setDraftQuotes(sessionId, [
+        {
+          id: 'q1',
+          text: 'preserved',
+          side: { sessionId: 's2', name: 'Review', what: 'summary', other: 'Full chat' },
+        },
+      ])
+    }
+    const saved = () => parseDraft(localStorage.getItem(`draft:${sessionId}`) ?? '').text
+    const receipt = Promise.withResolvers<void>()
+    const request = vi.fn(async (method: string) => {
+      if (method === 'sessions.sides') {
+        throw Object.assign(new Error('old host'), { code: 'unknown_method' })
+      }
+      if (method !== 'sessions.sideAsk') throw new Error(`Unexpected request: ${method}`)
+      await receipt.promise
+      return { outcome: 'started' }
+    })
+    Object.assign(window.kettu, { agents: { request } })
+    writeDraft(sessionId, command)
+    flushDraft(sessionId)
+    expect(saved()).toBe(command)
+    openSide(sessionId, { question: 'preserved', command })
+    await settle()
+    expect(saved()).toBe(command)
+    expect(request.mock.calls).toMatchObject([
+      ['sessions.sides', { sessionId }],
+      ['sessions.sideAsk', { sessionId, question: 'preserved' }],
+    ])
+    expect(sideDraft(sessionId).text).toBe('')
+
+    const edited = `${command}\n\nNew paragraph`
+    writeDraft(sessionId, edited)
+    if (changed) switchSideQuote(sessionId, 'q1')
+    flushDraft(sessionId)
+    if (outcome === 'refused') receipt.reject(new Error('Question refused'))
+    else receipt.resolve()
+    await settle()
+    const remaining = outcome === 'accepted' ? 'New paragraph' : edited
+    expect(readDraft(sessionId)).toBe(remaining)
+    expect(saved()).toBe(remaining)
+    if (changed) expect(draftQuotes(sessionId)[0]?.text).toBe('Full chat')
+    if (outcome === 'refused') expect(sideWindowOf(sessionId).error).toBe('Question refused')
+  },
+)
 
 it.each([false, true])('sends /btw alone (side draft %s)', async (prior) => {
   const main = 'pinned'

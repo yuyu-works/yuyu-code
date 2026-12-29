@@ -2,6 +2,7 @@
 // as single-line atomic quote chips and expand to standard Markdown blockquotes when sent.
 
 import { create } from 'zustand'
+import { fingerprint } from '@shared/pending-send'
 import { isDraftQuote, quoteSource, sameQuote, type SideQuote } from '@shared/prompt-stash'
 import { randomId } from '@shared/random-id'
 import { i18n } from '@renderer/lib/i18n'
@@ -114,6 +115,14 @@ export function referencedDraftQuotes(text: string, quotes: readonly DraftQuote[
     out.push(quote)
   }
   return out
+}
+
+/** A chip keeps its id when its author switches between the summary and the whole chat. */
+export function quoteFingerprint(text: string, quotes: readonly DraftQuote[]): string | null {
+  const used = referencedDraftQuotes(text, quotes)
+  // Older drafts identify ordinary passages by token alone. Only side quotes can switch in place.
+  if (!used.some((quote) => quote.side)) return null
+  return fingerprint(used.map(({ id, text, side }) => [id, text, side?.what, side?.name]))
 }
 
 /**
