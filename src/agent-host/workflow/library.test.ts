@@ -1,4 +1,5 @@
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -984,7 +985,7 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
     expect(await library.list()).toEqual([])
   })
 
-  it('still refuses removing a broken plugin workflow directly while removePlugin cleans it up completely', async () => {
+  it('refuses removing a broken plugin workflow directly and removePlugin keeps user sibling files', async () => {
     const root = tempDir()
     const { dir, library } = await makeLibrary(root)
     const origin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'flow', plugin: 'P' } as const
@@ -992,7 +993,7 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
     const yamlPath = path.join(dir, `${id}.yaml`)
     const ymlPath = path.join(dir, `${id}.yml`)
     writeFileSync(yamlPath, BROKEN_YAML, 'utf8')
-    writeFileSync(ymlPath, VALID_WORKFLOW('Plugin Sibling'), 'utf8')
+    writeFileSync(ymlPath, VALID_WORKFLOW('User Sibling'), 'utf8')
 
     await expect(library.remove(id)).rejects.toMatchObject({ code: 'restricted' })
     expect(existsSync(yamlPath)).toBe(true)
@@ -1001,7 +1002,139 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
     await library.removePlugin(origin.pluginId)
     await library.flush()
     expect(existsSync(yamlPath)).toBe(false)
-    expect(existsSync(ymlPath)).toBe(false)
-    expect(await library.list()).toEqual([])
+    expect(existsSync(ymlPath)).toBe(true)
+
+    const listed = await library.list()
+    expect(listed).toHaveLength(1)
+    expect(listed[0]).toMatchObject({
+      id,
+      name: 'User Sibling',
+      source: 'user',
+      origin: null,
+      file: ymlPath,
+      problems: [],
+    })
+    expect(listed[0]!.workflow).not.toBeNull()
   })
+
+  it('keeps user cased .yaml intact when removePlugin runs after plugin file was replaced', async () => {
+    const root = tempDir()
+    const { dir, library } = await makeLibrary(root)
+    const origin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'flow', plugin: 'P' } as const
+    const id = await library.installPlugin(VALID_WORKFLOW('Plugin Flow'), origin)
+    const pluginPath = path.join(dir, `${id}.yaml`)
+    const casedName = `${id[0]!.toUpperCase()}${id.slice(1)}.yaml`
+    const casedPath = path.join(dir, casedName)
+    rmSync(pluginPath)
+    writeFileSync(casedPath, VALID_WORKFLOW('User Cased'), 'utf8')
+
+    await library.removePlugin(origin.pluginId)
+    await library.flush()
+    expect(existsSync(casedPath)).toBe(true)
+    const listed = await library.list()
+    expect(listed).toHaveLength(1)
+    expect(listed[0]).toMatchObject({
+      id,
+      name: 'User Cased',
+      source: 'user',
+      origin: null,
+      file: casedPath,
+    })
+  })
+
+  it('fails without deleting files or records when directory listing fails on remove or removePlugin', async () => {
+    const root = tempDir()
+    let changes = 0
+    const dir = path.join(root, 'workflows')
+    const library = new WorkflowLibrary({
+      dir,
+      file: workflowsFile(root, () => {}),
+      knownTools: () => ({ mcp: new Set(), skills: new Set() }),
+      log: () => {},
+      changed: () => {
+        changes++
+      },
+    })
+    await library.load()
+
+    // 1. First readdir fails during remove(): fail cleanly and keep files, approval, pins, record.
+    mkdirSync(dir, { recursive: true })
+    const casedYaml = path.join(dir, 'Draft.yaml')
+    const casedYml = path.join(dir, 'Draft.yml')
+    writeFileSync(casedYaml, VALID_WORKFLOW('Draft'), 'utf8')
+    writeFileSync(casedYml, VALID_WORKFLOW('Draft YML'), 'utf8')
+    const listed = await library.list()
+    await library.approve('draft', listed[0]!.hash)
+    await library.setPin('draft', 'work', { agentId: 'codex', model: null, effort: null })
+    const origin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'plug', plugin: 'P' } as const
+    const plugId = await library.installPlugin(VALID_WORKFLOW('Plug'), origin)
+    const plugPath = path.join(dir, `${plugId}.yaml`)
+
+    const internal = library as unknown as { listWorkflowFileNames(): Promise<string[]> }
+    const realList = internal.listWorkflowFileNames.bind(library)
+    internal.listWorkflowFileNames = async () => {
+      throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+    }
+
+    await expect(library.remove('draft')).rejects.toMatchObject({ code: 'EACCES' })
+    await expect(library.removePlugin(origin.pluginId)).rejects.toMatchObject({ code: 'EACCES' })
+    expect(existsSync(casedYaml)).toBe(true)
+    expect(existsSync(casedYml)).toBe(true)
+    expect(existsSync(plugPath)).toBe(true)
+    expect(existsSync(path.join(dir, '.approved', 'draft.yaml'))).toBe(true)
+    expect(library.pins('draft')).toEqual({
+      work: { agentId: 'codex', model: null, effort: null },
+    })
+
+    // 2. Second readdir fails after deleting the displayed broken file: notify change, throw, keep records.
+    internal.listWorkflowFileNames = realList
+    rmSync(casedYml)
+    writeFileSync(casedYaml, BROKEN_YAML, 'utf8')
+    changes = 0
+    let listCalls = 0
+    internal.listWorkflowFileNames = async () => {
+      listCalls++
+      if (listCalls === 2) {
+        throw Object.assign(new Error('EIO: i/o error'), { code: 'EIO' })
+      }
+      return realList()
+    }
+
+    await expect(library.remove('draft')).rejects.toMatchObject({ code: 'EIO' })
+    expect(existsSync(casedYaml)).toBe(false)
+    expect(changes).toBe(1)
+    expect(existsSync(path.join(dir, '.approved', 'draft.yaml'))).toBe(true)
+    expect(library.pins('draft')).toEqual({
+      work: { agentId: 'codex', model: null, effort: null },
+    })
+    internal.listWorkflowFileNames = realList
+  })
+
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'rejects remove and removePlugin on an unreadable directory without dropping records',
+    async () => {
+      const root = tempDir()
+      const { dir, library } = await makeLibrary(root)
+      mkdirSync(dir, { recursive: true })
+      const casedYaml = path.join(dir, 'Draft.yaml')
+      writeFileSync(casedYaml, VALID_WORKFLOW('Draft'), 'utf8')
+      const listed = await library.list()
+      await library.approve('draft', listed[0]!.hash)
+      const origin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'plug', plugin: 'P' } as const
+      const plugId = await library.installPlugin(VALID_WORKFLOW('Plug'), origin)
+
+      chmodSync(dir, 0o300)
+      try {
+        await expect(library.remove('draft')).rejects.toMatchObject({ code: 'EACCES' })
+        await expect(library.removePlugin(origin.pluginId)).rejects.toMatchObject({
+          code: 'EACCES',
+        })
+      } finally {
+        chmodSync(dir, 0o700)
+      }
+      expect(existsSync(casedYaml)).toBe(true)
+      expect(existsSync(path.join(dir, `${plugId}.yaml`))).toBe(true)
+      expect(existsSync(path.join(dir, '.approved', 'draft.yaml'))).toBe(true)
+    },
+  )
 })

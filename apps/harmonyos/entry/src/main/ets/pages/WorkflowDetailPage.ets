@@ -35,7 +35,18 @@ import {
   workflowCopy,
   workflowSourceLabel,
 } from '../theme/WorkflowStrings';
-import { workflowLimitsText, workflowStepReviewText } from '../yuyu/YuyuWorkflowText';
+import {
+  brokenWorkflowChangedText,
+  brokenWorkflowRemoveUnconfirmedText,
+  brokenWorkflowTargetFromEntry,
+  canRemoveBrokenWorkflowEntry,
+  isBrokenWorkflowEntry,
+  removeBrokenWorkflowFile,
+  unreadableWorkflowText,
+  workflowLimitsText,
+  workflowStepReviewText,
+} from '../yuyu/YuyuWorkflowText';
+import type { BrokenWorkflowTarget } from '../yuyu/YuyuWorkflowText';
 import { YuyuIcon } from '../components/YuyuIcon';
 import { StepPickSheet } from '../components/StepPickSheet';
 import { TurnDots } from '../components/TurnDots';
@@ -47,7 +58,7 @@ type YamlViewMode = 'changes' | 'full';
 
 @Component
 export struct WorkflowDetailPage {
-  @ObjectLink store: AppStore;
+  @ObjectLink @Watch('checkRemoveTarget') store: AppStore;
   @Prop hostId: string = '';
   @Prop workflowId: string = '';
   @Prop topInset: number = 0;
@@ -68,11 +79,20 @@ export struct WorkflowDetailPage {
   @State refreshingSource: boolean = false;
   @State confirmRemove: boolean = false;
   @State removing: boolean = false;
+  @State removeUnsupported: boolean = false;
   @State togglingEnabled: boolean = false;
   @State errorText: string = '';
+  private closed: boolean = false;
+  private removeGuard?: () => boolean;
+  private pendingBrokenTarget?: BrokenWorkflowTarget;
 
   aboutToAppear(): void {
     void this.loadFile();
+  }
+
+  aboutToDisappear(): void {
+    this.closed = true;
+    this.cancelRemove();
   }
 
   private entry(): WorkflowEntry | undefined {
@@ -133,7 +153,55 @@ export struct WorkflowDetailPage {
 
   private canRemove(): boolean {
     const e = this.entry();
-    return e !== undefined && e.source !== 'official' && this.hostOnline();
+    if (this.closed || e === undefined || !this.hostOnline()) return false;
+    if (isBrokenWorkflowEntry(e)) {
+      return !this.removeUnsupported &&
+        canRemoveBrokenWorkflowEntry(e, this.store.hostById(this.hostId)?.version) &&
+        this.store.workflowFor(this.hostId, e.id)?.workflow === undefined;
+    }
+    return e.source !== 'official';
+  }
+
+  private cancelRemove(): void {
+    this.removeGuard = undefined;
+    this.pendingBrokenTarget = undefined;
+    this.confirmRemove = false;
+  }
+
+  checkRemoveTarget(): void {
+    if (this.confirmRemove && this.removeGuard !== undefined && !this.removeGuard()) {
+      this.cancelRemove();
+    }
+  }
+
+  private openRemoveConfirm(): void {
+    const e = this.entry();
+    if (this.removing || e === undefined || !this.canRemove()) return;
+    if (!isBrokenWorkflowEntry(e)) {
+      this.removeGuard = undefined;
+      this.pendingBrokenTarget = undefined;
+      this.confirmRemove = true;
+      return;
+    }
+    const target = brokenWorkflowTargetFromEntry(e);
+    if (target === undefined) return;
+    const host = this.hostId;
+    const pairing = this.store.hostPairingKey(host);
+    let guard: () => boolean;
+    try {
+      guard = this.store.hostWriteGuard(host);
+    } catch {
+      return;
+    }
+    this.removeGuard = (): boolean => this.hostId === host && this.entry() === e && this.canRemove() &&
+      guard() && this.store.hostPairingKey(host) === pairing;
+    if (!this.removeGuard()) {
+      this.cancelRemove();
+      return;
+    }
+    this.pendingBrokenTarget = target;
+    this.errorText = '';
+    this.confirmRemove = true;
   }
 
   private canCheckUpdate(): boolean {
@@ -232,14 +300,54 @@ export struct WorkflowDetailPage {
 
   private async handleRemove(): Promise<void> {
     const e = this.entry();
-    if (e === undefined || this.removing) return;
+    if (e === undefined || this.removing || !this.canRemove()) {
+      this.cancelRemove();
+      return;
+    }
+    if (isBrokenWorkflowEntry(e)) {
+      const current = this.removeGuard;
+      const target = this.pendingBrokenTarget;
+      if (!this.confirmRemove || current === undefined || target === undefined || !current()) {
+        this.cancelRemove();
+        return;
+      }
+      this.confirmRemove = false;
+      this.removing = true;
+      this.errorText = '';
+      try {
+        const result = await removeBrokenWorkflowFile(this.store, this.hostId, target, current);
+        if (this.closed) return;
+        if (result.outcome === 'removed') {
+          this.onBack();
+        } else if (result.outcome === 'changed') {
+          if (result.latestFile !== undefined) {
+            this.wfFile = result.latestFile;
+            this.yamlTab = this.hasApprovedDiff() ? 'changes' : 'full';
+          }
+          const message = brokenWorkflowChangedText(this.lang);
+          this.errorText = message;
+          this.store.showToast(message, '', undefined, 'alert');
+        } else if (result.outcome === 'unsupported') {
+          this.removeUnsupported = true;
+          this.errorText = brokenWorkflowRemoveUnconfirmedText(this.lang);
+        } else if (result.outcome === 'failed') {
+          this.errorText = brokenWorkflowRemoveUnconfirmedText(this.lang);
+        }
+      } finally {
+        this.removeGuard = undefined;
+        this.pendingBrokenTarget = undefined;
+        this.removing = false;
+      }
+      return;
+    }
     this.removing = true;
     try {
       await this.store.removeWorkflow(this.hostId, e.id);
-      this.confirmRemove = false;
+      this.cancelRemove();
       this.onBack();
     } catch (err) {
       this.errorText = friendlyErrorWords(err, this.lang);
+    } finally {
       this.removing = false;
     }
   }
@@ -598,13 +706,20 @@ export struct WorkflowDetailPage {
         }
 
         // Problems section if any
-        if (e.problems.length > 0) {
+        if (e.problems.length > 0 || isBrokenWorkflowEntry(e)) {
           Column({ space: 6 }) {
             Text(workflowCopy(this.lang).workflowProblemsSection)
               .fontSize(12.5)
               .fontWeight(600)
               .fontColor(this.palette.danger)
               .padding({ left: 4 });
+
+            if (isBrokenWorkflowEntry(e)) {
+              Text(unreadableWorkflowText(this.lang))
+                .fontSize(12.5)
+                .fontColor(this.palette.danger)
+                .padding({ left: 4 });
+            }
 
             ForEach(
               e.problems,
@@ -758,7 +873,7 @@ export struct WorkflowDetailPage {
           .padding({ left: 16, right: 16 })
           .borderRadius(12)
           .backgroundColor(this.palette.dangerTint)
-          .onClick((): void => { this.confirmRemove = true; });
+          .onClick((): void => { this.openRemoveConfirm(); });
         }
 
         if (workflowAwaitsApproval(e)) {
@@ -974,7 +1089,7 @@ export struct WorkflowDetailPage {
   @Builder
   private RemoveConfirmModal() {
     Stack({ alignContent: Alignment.Center }) {
-      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.confirmRemove = false; } });
+      Scrim({ tint: this.palette.scrim, onBack: (): void => { this.cancelRemove(); } });
 
       Column({ space: 12 }) {
         Text(workflowCopy(this.lang).workflowDelete)
@@ -993,7 +1108,7 @@ export struct WorkflowDetailPage {
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)
-          .onClick((): void => { this.confirmRemove = false; });
+          .onClick((): void => { this.cancelRemove(); });
 
           Button({ type: ButtonType.Normal }) {
             Text(workflowCopy(this.lang).workflowDelete).fontSize(14).fontWeight(600).fontColor('#FFFFFF');
