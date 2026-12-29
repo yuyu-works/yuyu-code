@@ -192,7 +192,9 @@ describe('#12341 two drafts in one reply', () => {
     confirmation = late.promise
     const view = await renderReply(ONE_DRAFT)
     fireEvent.click(screen.getByRole('button', { name: 'Ask agent to send' }))
-    await act(async () => pending.reject(Object.assign(new Error('Timed out'), { code: 'timeout' })))
+    await act(async () =>
+      pending.reject(Object.assign(new Error('Timed out'), { code: 'timeout' })),
+    )
     receipt = undefined
     fireEvent.click(screen.getByRole('button', { name: 'Edit the text' }))
     const field = screen.getByLabelText('Text')
@@ -216,7 +218,9 @@ describe('#12341 two drafts in one reply', () => {
     await settle()
     expect(prompts[0]?.text).toBe('Send it')
     expect(view.container.textContent).toContain('Asking agent')
-    await act(async () => pending.reject(Object.assign(new Error('Refused'), { code: 'restricted' })))
+    await act(async () =>
+      pending.reject(Object.assign(new Error('Refused'), { code: 'restricted' })),
+    )
     expect(screen.getByRole('button', { name: 'Ask agent to send' })).toBeTruthy()
 
     receipt = undefined

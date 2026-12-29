@@ -44,7 +44,10 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import * as platform from '@renderer/lib/platform'
-import { findHiddenProtectedEntry, queryProtectedEntryControl } from '@renderer/lib/protected-surface'
+import {
+  findHiddenProtectedEntry,
+  queryProtectedEntryControl,
+} from '@renderer/lib/protected-surface'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
 
