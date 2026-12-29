@@ -262,9 +262,8 @@ export class ComputerToolsRouter {
     }
 
     if (!answer.ok) {
-      const code: ComputerToolErrorCode =
-        answer.code === 'offline' ? 'unavailable' : answer.code === 'conflict' ? 'busy' : 'failed'
-      return failure(code, answer.message)
+      if (answer.code === 'offline') return failure('unavailable', answer.message, 'host_offline')
+      return failure(answer.code === 'conflict' ? 'busy' : 'failed', answer.message)
     }
 
     const remote = answer.data as RemoteComputerCallResult
