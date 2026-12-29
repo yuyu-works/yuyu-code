@@ -20186,24 +20186,15 @@ export class BotManager {
       return
     }
     // A probe can be the first news of a whole turn after a pause, with no running event.
-    if (
-      request.status === 'paused' &&
-      request.targetHostId !== null &&
-      update.resumedAt !== undefined &&
-      update.resumedAt > (request.remoteResumedAt ?? 0)
-    ) {
-      const rearming = this.noteRemoteResume(request, update)
-      const current = this.workTurnGuard(request)
-      await rearming
-      if (!current()) return
-    }
-    if (
-      request.status === 'running' &&
-      request.targetHostId !== null &&
-      update.resumedAt !== undefined &&
-      update.resumedAt > (request.remoteResumedAt ?? 0)
-    ) {
-      request.remoteResumedAt = update.resumedAt
+    const { resumedAt } = update
+    const priorResume = request.remoteResumedAt ?? 0
+    if (request.targetHostId !== null && resumedAt !== undefined && resumedAt > priorResume) {
+      if (request.status === 'paused') {
+        const rearming = this.noteRemoteResume(request, update)
+        const current = this.workTurnGuard(request)
+        await rearming
+        if (!current()) return
+      } else if (request.status === 'running') request.remoteResumedAt = resumedAt
     }
     const retryResult = request.remoteRetry && hasRetryResult(update)
     const cutBefore = request.cutAt
@@ -20219,9 +20210,11 @@ export class BotManager {
     if (update.branch) request.branch = update.branch
     if (update.archivedAt) request.archivedAt = update.archivedAt
     const newlyArchived = prevArchivedAt === null && request.archivedAt !== null
-    // The first summary of a finished retry can already carry its archive time.
-    // Keep that time while recording the outcome once, without reopening an archived request.
-    const finishingRetry = newlyArchived && retryResult
+    // A retry or a resumed turn may already be archived when its result first arrives.
+    const pending = newlyArchived && resumedAt !== undefined && this.pendingRework.get(request.id)
+    const resumed =
+      pending && pending.resumedAt === resumedAt && completedAfterBoundary(pending, update)
+    const finishingRetry = newlyArchived && (retryResult || (resumed && hasRetryResult(update)))
     const checkArchive = newlyArchived || (request.status === 'paused' && update.archivedAt != null)
     let clearedStaleEscalation = false
     // 处于终态或已归档的任务绝不因被动会话状态更新重新打开；

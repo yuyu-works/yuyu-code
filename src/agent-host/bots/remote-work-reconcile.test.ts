@@ -198,17 +198,23 @@ async function createBotWithRunningRemoteWork(manager: BotManager, maxConcurrent
 }
 
 describe('remote work turns', () => {
-  it.each(['push', 'probe'])(
-    'settles paused work once when a %s first sees the completed remote turn',
-    async (via) => {
-      const ready = (resumedAt?: number) => ({
+  it.each([
+    { via: 'push', archived: false },
+    { via: 'probe', archived: false },
+    { via: 'push', archived: true },
+    { via: 'probe', archived: true },
+  ])(
+    'settles paused work once on a completed remote turn via $via (archived: $archived)',
+    async ({ via, archived }) => {
+      const ready = (resumedAt?: number, archivedAt?: number) => ({
         status: 'ready' as const,
         permissionCount: 0,
         error: null,
-        lastTurnEndedAt: clock,
+        lastTurnEndedAt: archivedAt === undefined ? clock : archivedAt - 1,
         lastTurnReason: 'end_turn' as const,
         workPending: false,
         ...(resumedAt !== undefined ? { resumedAt } : {}),
+        ...(archivedAt !== undefined ? { archivedAt } : {}),
       })
       let state = ready()
       const { manager, remoteCalls } = setupRemoteBot(async (call) => {
@@ -233,13 +239,17 @@ describe('remote work turns', () => {
       await manager.finishSessionStop({ ...stop, stopId, sessionIds: [sessionId] })
       const push = () =>
         manager.onRemoteEvent({ kind: 'session_update', hostId, sessionId, ...state })
-      const receive = async (resumedAt?: number) => {
-        state = ready(resumedAt)
+      const receive = async (resumedAt?: number, archivedAt?: number) => {
+        state = ready(resumedAt, archivedAt)
+        if (archivedAt !== undefined) {
+          await manager.onRemoteEvent({ kind: 'host_online', hostId, hostName: 'Remote PC' })
+        }
         if (via === 'push') await push()
         return (await manager.workOf(botId, request.id))[0]
       }
       const reads = () => remoteCalls.filter((call) => call.kind === 'read_session_reply')
-      clock += 30_000
+      // A short resumed turn can finish inside the initial registration grace period.
+      clock += archived ? 2_000 : 30_000
       for (const marker of [undefined, previous - 1, previous]) {
         expect(await receive(marker)).toMatchObject({
           status: 'paused',
@@ -249,16 +259,21 @@ describe('remote work turns', () => {
       expect(reads()).toHaveLength(0)
 
       // The runner resumed and finished while its home missed the running update.
+      if (archived) await manager.onRemoteEvent({ kind: 'host_offline', hostId })
       const resumedAt = clock + 100
       clock += 1_000
-      expect(await receive(resumedAt)).toMatchObject({
+      const archivedAt = archived ? clock : undefined
+      expect(await receive(resumedAt, archivedAt)).toMatchObject({
         status: 'delivered',
         summary: 'New result',
         remoteResumedAt: resumedAt,
+        archivedAt: archivedAt ?? null,
       })
       await push()
       expect(reads()).toHaveLength(1)
-      expect(await manager.workOf(botId, request.id)).toMatchObject([{ status: 'delivered' }])
+      expect(await manager.workOf(botId, request.id)).toMatchObject([
+        { status: 'delivered', archivedAt: archivedAt ?? null },
+      ])
     },
   )
 
