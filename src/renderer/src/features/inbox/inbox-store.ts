@@ -4,15 +4,16 @@
 
 import { create } from 'zustand'
 import type { AgentInboxAnswer, AgentInboxKind, AgentInboxSubItemAnswer } from '@shared/agent-inbox'
+import { selectOpenAgentInboxItems } from '@shared/home-inbox'
 import { INBOX_UNDO_MS, InboxUndoQueue } from '@shared/inbox-undo'
+import { hostOfSessionKey, rawSessionId } from '@shared/session-keys'
 import type { AgentId } from '@shared/thread'
-import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
-import { resolveAgentInboxSender } from '@shared/agent-inbox'
-import { agentInboxHostKey } from '@shared/home-inbox'
-import { rawSessionId } from '@shared/session-keys'
+import { messageKey as reviewMessageKey } from '@renderer/features/overview/overview-page-helpers'
+import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
+import { useTasksStore } from '@renderer/stores/tasks'
+import { openOverview, openSession, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 
 export interface InboxToastPayload {
   itemId: string
@@ -121,8 +122,6 @@ let commitSeq = 0
 interface InboxUiStore {
   /** Currently selected sender key in the Inbox list. */
   selectedSenderKey: string | null
-  /** Currently selected unified Inbox item key (covers blocking requests, tasks, routines, and senders). */
-  selectedInboxItemKey: string | null
   /** Whether an Inbox reading view is mounted (tracks visible sender accurately across narrow Back). */
   readingPaneMounted: boolean
   /** Sender key currently visible in the Inbox reading pane (null on narrow list / Overview tab). */
@@ -164,15 +163,6 @@ interface InboxUiStore {
     senderKey: string | null,
     options?: { narrowOpen?: boolean; holdInNews?: boolean; showAllClear?: boolean },
   ): void
-  selectInboxItem(
-    itemKey: string | null,
-    options?: {
-      senderKey?: string | null
-      narrowOpen?: boolean
-      holdInNews?: boolean
-      showAllClear?: boolean
-    },
-  ): void
   setReadingPaneState(mounted: boolean, senderKey: string | null): void
   closeNarrowMessage(): void
   holdSenderUnread(senderKey: string | null): void
@@ -208,7 +198,6 @@ interface InboxUiStore {
 
 export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
   selectedSenderKey: null,
-  selectedInboxItemKey: null,
   readingPaneMounted: false,
   readingPaneSenderKey: null,
   allClearShown: false,
@@ -238,7 +227,6 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
             : null
       return {
         selectedSenderKey: senderKey,
-        selectedInboxItemKey: null,
         allClearShown:
           options?.showAllClear !== undefined
             ? options.showAllClear
@@ -247,32 +235,6 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
               : s.allClearShown,
         narrowOpened: options?.narrowOpen ?? (senderKey !== null ? s.narrowOpened : false),
         heldUnreadSenderKey: s.heldUnreadSenderKey === senderKey ? s.heldUnreadSenderKey : null,
-        heldNewsSenderKey: nextHeldNews,
-        inboxToast: senderKey && s.inboxToast?.senderKey === senderKey ? null : s.inboxToast,
-      }
-    }),
-
-  selectInboxItem: (itemKey, options) =>
-    set((s) => {
-      const senderKey = options?.senderKey ?? null
-      const nextHeldNews =
-        options?.holdInNews === true && senderKey
-          ? senderKey
-          : senderKey && senderKey === s.heldNewsSenderKey
-            ? s.heldNewsSenderKey
-            : null
-      return {
-        selectedInboxItemKey: itemKey,
-        selectedSenderKey: senderKey,
-        allClearShown:
-          options?.showAllClear !== undefined
-            ? options.showAllClear
-            : itemKey !== null
-              ? false
-              : s.allClearShown,
-        narrowOpened: options?.narrowOpen ?? (itemKey !== null ? s.narrowOpened : false),
-        heldUnreadSenderKey:
-          senderKey && s.heldUnreadSenderKey === senderKey ? s.heldUnreadSenderKey : null,
         heldNewsSenderKey: nextHeldNews,
         inboxToast: senderKey && s.inboxToast?.senderKey === senderKey ? null : s.inboxToast,
       }
@@ -542,35 +504,49 @@ if (typeof window !== 'undefined' && typeof window.addEventListener === 'functio
 
 /** Opens Inbox focused on a specific sender (e.g. from the new-message toast). */
 export function openInboxSender(senderKey: string): void {
-  useOverviewUiStore.getState().setTab('inbox')
+  const toast = useInboxUiStore.getState().inboxToast
+  if (toast?.senderKey === senderKey && openInboxItem(toast.itemId, toast.hostId)) return
   useInboxUiStore.getState().selectSender(senderKey, { narrowOpen: true, showAllClear: false })
   useInboxUiStore.getState().dismissInboxToast()
   openOverview()
 }
 
-/** Opens Inbox directly to a specific Inbox item (e.g. clicking an auto-archive notification). */
+/** Let the caller open the original session if its message is no longer in Review. */
 export function openInboxItem(
   itemId: string,
   hostId: string | null = null,
   sessionId?: string,
-): void {
+): boolean {
   const { byId, hosts } = useAgentInboxStore.getState()
   const item = byId[itemId]
-  if (item) {
-    const itemHostId = hosts[item.id] ?? hostId
-    const sender = resolveAgentInboxSender(item)
-    const senderKey = `${agentInboxHostKey(itemHostId)}:${sender.kind}:${sender.id}`
-    openInboxSender(senderKey)
-    return
+  const targetHost = hostId ?? (sessionId ? hostOfSessionKey(sessionId) : null)
+  if (
+    !item ||
+    (hosts[itemId] ?? null) !== targetHost ||
+    (sessionId && rawSessionId(item.sessionId) !== rawSessionId(sessionId))
+  ) {
+    return false
   }
-  if (sessionId) {
-    const senderKey = `${agentInboxHostKey(hostId)}:session:${rawSessionId(sessionId)}`
-    openInboxSender(senderKey)
-    return
-  }
-  useOverviewUiStore.getState().setTab('inbox')
-  useInboxUiStore.getState().dismissInboxToast()
-  openOverview()
+  // Review falls back to its first row when a picked message is filtered out.
+  // Use its selector so a hidden message opens the original session instead.
+  const visible = selectOpenAgentInboxItems({ [itemId]: item }, Date.now(), {
+    sessionsById: useSessionsStore.getState().byId,
+    tasksById: useTasksStore.getState().summaries,
+  })
+  if (!visible.length) return false
+  useInboxUiStore.getState().dismissInboxToast(itemId)
+  useOverviewUiStore.setState({
+    tab: 'review',
+    tabLocked: true,
+    hostFilter: targetHost ?? THIS_COMPUTER,
+    queueFilter: 'all',
+    pickedOpen: reviewMessageKey(itemId),
+    enlargedKey: null,
+    drawerOpen: false,
+  })
+  const view = useViewStore.getState()
+  if (view.main.kind !== 'overview' || view.settings.open) openOverview()
+  return true
 }
 
 /**

@@ -19,7 +19,6 @@ import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { shownBotId, shownLayoutSessions, shownTaskId, useViewStore } from '@renderer/stores/view'
-import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { useInboxUiStore } from './inbox-store'
 import { inboxSenderHostKey, resolveItemSender } from './senders-model'
 
@@ -94,17 +93,6 @@ function showInboxToastForItem(item: AgentInboxItem, hostId: string | null): voi
 
   const senderKey = inboxSenderHostKey(hostId, sender)
   const view = useViewStore.getState()
-  const ui = useInboxUiStore.getState()
-  const overviewTab = useOverviewUiStore.getState().tab
-  // Quiet only when the user is actually looking at this sender in the Inbox reading pane
-  // (never suppress after pressing Back in a narrow window or while on the Overview tab).
-  if (view.main.kind === 'overview' && !view.settings.open) {
-    if (ui.readingPaneMounted) {
-      if (ui.readingPaneSenderKey === senderKey) return
-    } else if (overviewTab === 'inbox' && ui.selectedSenderKey === senderKey) {
-      return
-    }
-  }
   // Quiet if the user is already looking at the session, Bot, or task in front.
   if (item.sessionId && shownLayoutSessions(view).includes(item.sessionId)) return
   if (sender.kind === 'task' && shownTaskId(view) === sender.id) return

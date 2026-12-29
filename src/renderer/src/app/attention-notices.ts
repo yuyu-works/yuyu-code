@@ -129,8 +129,8 @@ function openNoticeTarget(notice: AttentionNotice): boolean {
   }
   if (command.kind === 'open-inbox-item') {
     if (openInboxItem(command.itemId, command.hostId ?? null, command.sessionId)) return true
-    if (!command.sessionId) return false
   }
+  if (!command.sessionId) return false
   const sid = resolveNoticeSessionId(command.sessionId, command.hostId)
   const summary = useSessionsStore.getState().byId[sid]
   if (!summary) return false
