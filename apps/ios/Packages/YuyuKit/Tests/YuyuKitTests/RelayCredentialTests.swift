@@ -506,6 +506,50 @@ import Testing
     #expect(await service.discoveryCredentials().0 == nil)
   }
 
+  @Test func emptyNodeListCanArriveBeforeTheKeychainIsReadable() async throws {
+    let store = Intermittent()
+    let f = Fixture()
+    let first = store.cache(f)
+    let value = try await f.answer("kr1.first")
+    first.accept(value, main: f.main, now: f.now, revision: first.revision)
+    try await waitFor { !first.restoring }
+    store.paused.withLock { $0 = true }
+    defer { store.gate.signal() }
+    let before = store.reads.withLock { $0 }
+    let cache = store.cache(f)
+    try await waitFor { store.reads.withLock { $0 } > before }
+    var newMain = try await f.answer("kr1.new")
+    newMain.nodeTokens = [:]
+    newMain.emptyNodeList = true
+    cache.accept(newMain, main: f.main, now: f.now, revision: cache.revision)
+    #expect(cache.current(main: f.main, now: f.now)?.token == newMain.token)
+    store.paused.withLock { $0 = false }
+    store.gate.signal()
+    try await waitFor { !cache.restoring }
+    let reopened = store.cache(f)
+    try await waitFor { !reopened.restoring }
+    for item in [cache, reopened] {
+      let result = try #require(item.current(main: f.main, now: f.now))
+      #expect(result.token == newMain.token)
+      #expect(result.nodeTokens == value.nodeTokens)
+    }
+  }
+
+  @Test func declinedGrantInAnExchangeDoesNotInvalidateOtherNewNodes() async throws {
+    let f = Fixture()
+    let cache = RelayCredentials()
+    let old = try await f.answer("kr1.rejected")
+    let fresh = try await f.answer("kr1.other")
+    cache.accept(old, main: f.main, now: f.now, revision: cache.revision)
+    #expect(cache.refuse(old.token, main: f.main, now: f.now))
+    var mixed = fresh
+    mixed.token = old.token
+    cache.accept(mixed, main: f.main, now: f.now, revision: cache.revision)
+    let held = try #require(cache.current(main: f.main, now: f.now))
+    #expect(held.token.isEmpty)
+    #expect(held.nodeTokens == fresh.nodeTokens)
+  }
+
   @Test func aSlowRenewalDoesNotBlockANearbyNodeAfterTheFirstHour() async throws {
     let f = Fixture()
     let service = f.service(await f.signedIn())

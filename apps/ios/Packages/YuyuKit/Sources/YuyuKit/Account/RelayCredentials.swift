@@ -106,6 +106,7 @@ final class RelayCredentials: Sendable {
     var pending: Set<Data>?
     var retryCleanupAt: TimeInterval = 0
     var writePending = false
+    var awaitingNodes = false
     var revalidatedBoot = false
     var nextRenewal: TimeInterval = 0
     var rateLimitedUntil: TimeInterval = 0
@@ -120,18 +121,32 @@ final class RelayCredentials: Sendable {
     mutating func restore(_ data: Data?, from original: Binding) {
       loaded = true
       readBinding = nil
-      guard let data else { mark(nil); return }
+      let mergeNodes = awaitingNodes
+      awaitingNodes = false
+      guard let data else {
+        if mergeNodes { save() } else { mark(nil) }
+        return
+      }
       guard pending?.isEmpty != true, var decoded = try? JSONDecoder().decode(Record.self, from: data),
         decoded.binding == original, decoded.lostMain || decoded.grant.token.hasPrefix(Relay.relayTokenPrefix),
         decoded.grant.nodeTokens.count <= RelayRegions.maxListed
-      else { remove(); return }
+      else { save(); return }
       let count = decoded.grant.nodeTokens.count
       if rejected[fingerprint(decoded.grant.token)] != nil {
         decoded.lostMain = true
         decoded.grant.token = ""
       }
       guard decoded.prune(at: decoded.receipt?.server ?? decoded.received, refused: rejected) else {
-        remove()
+        save()
+        return
+      }
+      if mergeNodes {
+        // An empty directory won the race. Only fill in missing nodes, never the old main grant.
+        if record?.main == decoded.main {
+          record?.grant.nodeTokens = decoded.grant.nodeTokens
+          record?.retainedReceipt = decoded.retainedReceipt ?? decoded.receipt
+        }
+        save()
         return
       }
       decoded.binding = binding
@@ -150,7 +165,7 @@ final class RelayCredentials: Sendable {
     }
 
     mutating func save() {
-      guard let vault else { return }
+      guard let vault, !awaitingNodes else { return }
       guard let record else { remove(); return }
       guard record.lostMain || record.grant.token.hasPrefix(Relay.relayTokenPrefix) else { return }
       do {
@@ -167,6 +182,7 @@ final class RelayCredentials: Sendable {
     mutating func reset() {
       revision = UUID()
       loaded = true
+      awaitingNodes = false
       record = nil
       revalidatedBoot = false
       nextRenewal = 0
@@ -206,6 +222,7 @@ final class RelayCredentials: Sendable {
        readClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
     self.readClock = readClock
     var initial = State(vault: vault, uptime: uptime, binding: binding)
+    initial.loaded = vault == nil || binding == nil
     if let binding, let pending = vault?.pending(binding) {
       initial.pending = pending
       let until = uptime().seconds + RelayToken.maximumLife
@@ -231,8 +248,8 @@ final class RelayCredentials: Sendable {
       guard let self else { return }
       self.state.withLock { state in
         state.reading = false
-        guard !state.loaded, !state.ended, state.revision == revision,
-          state.readBinding == binding, state.record == nil else { return }
+        guard !state.loaded, !state.ended, state.readBinding == binding,
+          state.awaitingNodes || (state.revision == revision && state.record == nil) else { return }
         switch result {
         case .success(let data):
           state.restore(data, from: binding)
@@ -255,8 +272,6 @@ final class RelayCredentials: Sendable {
     restoreIfNeeded()
     return state.withLock { $0.current(main: main, now: now) }
   }
-
-  var tick: TimeInterval { state.withLock { $0.uptime().seconds } }
 
   func needsRenewal(main: String, now: Date, within window: TimeInterval) -> Bool {
     state.withLock { state in
@@ -304,14 +319,26 @@ final class RelayCredentials: Sendable {
       let tick = state.uptime().seconds
       state.rejected = state.rejected.filter { $0.value > tick || state.pending?.contains($0.key) == true }
       var record = Record(binding: state.binding, main: main, received: now, receipt: receipt, grant: grant)
+      let replay = state.rejected[Self.fingerprint(grant.token)] != nil
+      if replay {
+        record.lostMain = true
+        record.grant.token = ""
+      }
       guard record.prune(at: issued, refused: state.rejected) else { return }
-      if grant.emptyNodeList ?? grant.nodeTokens.isEmpty,
+      if replay, var current = state.record, current.main == main, !current.lostMain {
+        current.grant.nodeTokens = record.grant.nodeTokens
+        current.retainedReceipt = record.receipt
+        record = current
+      }
+      let emptyList = grant.emptyNodeList ?? grant.nodeTokens.isEmpty
+      if emptyList,
         let previous = state.current(main: main, now: now), !previous.nodeTokens.isEmpty {
         record.grant.nodeTokens = previous.nodeTokens
         record.retainedReceipt = state.record?.retainedReceipt ?? state.record?.receipt
       }
       state.revision = UUID()
-      state.loaded = true
+      state.awaitingNodes = !state.loaded && emptyList
+      state.loaded = !state.awaitingNodes
       state.record = record
       state.revalidatedBoot = false
       state.save()
