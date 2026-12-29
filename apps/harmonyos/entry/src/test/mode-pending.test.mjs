@@ -981,6 +981,7 @@ function sessionApproval(confirmAllow, confirmFullAccess, description) {
   const prompts = [];
   const auth = { outcome: 'success' };
   const app = openApp(new Map(), {
+    botV2Strings: () => ({ botWorkRestrictedBanner: 'Answer in the Bot chat' }),
     isSessionPending, pendingAskReadKey,
     swarmFullSnapshotOf: () => undefined,
     swarmBadgeSummaryOf: () => undefined,
@@ -1055,8 +1056,15 @@ function escalatedApproval(confirm = true) {
   const job = { hostId: 'home', botId: 'agent', id: 'job', targetHostId: 'h1', targetHostName: 'same',
     sessionId: 's', status: 'waiting_user', escalatedEntryId: 'entry', escalatedSessionId: 'review', updatedAt: 1 };
   store.botRequests = [job];
+  const forwarded = { ...structuredClone(app.permission), sessionId: 'review', requestId: 'home-p' };
+  const card = {
+    id: 'entry', workHostId: 'h1', workSessionId: 's', permission: { ...forwarded, sessionId: 's' },
+    step: { id: 'entry', kind: 'permission', permission: forwarded },
+  };
+  const entries = [{ id: 'entry', kind: 'bot_work_request', botWorkRequest: card }];
+  store.installThread('home/review', { sessionId: 'home/review', status: 'ready', entries });
   assert.equal(store.botWorkApprovalRouteFor(app.id, 'permission').targetHostId, 'home');
-  return { ...app, sent, link, job };
+  return { ...app, sent, link, job, card, entries };
 }
 
 test('Bot work without a job id uses only the unique waiting job on this computer, in either order', async () => {
@@ -1064,15 +1072,107 @@ test('Bot work without a job id uses only the unique waiting job on this compute
     const app = escalatedApproval();
     const { store, job } = app;
     delete store.sessions[0].bot.requestId;
-    delete job.escalatedEntryId; // Older hosts can give just the escalation session.
     const peer = { ...job, id: 'peer', targetHostId: 'h2', escalatedSessionId: 'other', updatedAt: 10 };
     const otherBot = { ...job, id: 'another', botId: 'another-bot', escalatedSessionId: 'other', updatedAt: 20 };
     store.botRequests = [peer, job, otherBot];
     if (reverse) store.botRequests.reverse();
     assert.equal(store.botWorkApprovalRouteFor(app.id, 'permission').targetSessionId, 'review');
     await app.answer('once');
-    assert.deepEqual(app.sent.map((p) => [p.sessionId, p.requestId]), [['review', 'p']]);
+    assert.deepEqual(app.sent.map((p) => [p.sessionId, p.requestId]), [['review', 'home-p']]);
     assert.deepEqual(app.calls, []);
+  }
+});
+
+test('an escalated answer uses only the matching chat permission, with or without verification', async () => {
+  for (const confirm of [true, false]) {
+    const app = escalatedApproval(confirm);
+    app.permission.elicitation = { kind: 'url', url: 'https://example.test/one' };
+    app.card.step.permission.elicitation = { ...app.permission.elicitation };
+    assert.deepEqual(await app.answer('once'), {});
+    assert.deepEqual(app.sent.map(p => [p.sessionId, p.requestId, p.optionId]), [['review', 'home-p', 'once']]);
+    assert.deepEqual(app.calls, []);
+    assert.equal(app.prompts.length, Number(confirm));
+  }
+});
+
+test('an uncertain escalation leaves the work request open and offers the Bot chat', async () => {
+  for (const change of [
+    app => { app.entries.length = 0; },
+    app => { app.entries.push(structuredClone(app.entries[0])); },
+    app => { app.job.escalatedEntryId = 'other'; },
+    app => { delete app.job.escalatedEntryId; },
+    app => { app.card.workHostId = 'another'; },
+    app => { app.card.workSessionId = 'other'; },
+    app => { app.card.permissionResult = { kind: 'withdrawn' }; },
+    app => { app.card.step.permission.elicitation = { kind: 'url', url: 'https://example.test/two' }; },
+    app => { app.card.step.permission.options[0].label = 'Something else'; },
+    app => { app.card.step.permission.options[0].takesNote = true; },
+  ]) {
+    const app = escalatedApproval(false);
+    change(app);
+    const outcome = await app.store.resolvePermissionOutcome(app.id, 'p', 'once');
+    assert.equal(outcome.status, 'failed');
+    assert.equal(outcome.failureCode, 'restricted');
+    assert.equal(app.store.isBotWorkDirectRestricted(app.id), true);
+    assert.deepEqual([...app.calls, ...app.sent], []);
+  }
+});
+
+test('a new escalation while verifying cannot take the original answer', async () => {
+  const app = escalatedApproval();
+  const answer = app.answer('once');
+  app.card.permission.requestId = app.card.step.permission.requestId = 'new';
+  assert.ok((await answer).failure);
+  assert.deepEqual([...app.calls, ...app.sent], []);
+});
+
+test('the fallback button opens the escalation chat even when the work session omits its job id', () => {
+  const { SessionDetailPage } = load('pages/SessionDetailPage.ets', kit);
+  const page = Object.create(SessionDetailPage.struct.prototype);
+  const app = escalatedApproval(false);
+  const opened = [];
+  delete app.store.sessions[0].bot.requestId;
+  app.store.markBotWorkDirectRestricted(app.id);
+  app.store.activeSummary = app.store.sessions[0];
+  app.store.bots = [{ id: 'agent', hostId: 'home', mainSessionId: 'main', chats: [
+    { id: 'main', kind: 'main', sessionId: 'main' }, { id: 'job-chat', kind: 'chat', sessionId: 'review' },
+  ] }];
+  Object.assign(page, { store: app.store, sessionId: app.id, onOpenBotChat: (...args) => opened.push(args) });
+  page.openBotWorkFallbackChat();
+  assert.deepEqual(opened, [['home', 'agent', 'job-chat']]);
+});
+
+test('the full request in an unread Bot chat names the recipient of a link, form or question', async () => {
+  const decoded = (sessionId, row) => {
+    const wire = new LiveSessions('h1', 'Mac');
+    const [, open] = wire.openSession(sessionId);
+    const session = { id: sessionId, agentId: 'codex', status: 'ready', updatedAt: 1 };
+    return wire.receive({ type: 'response', id: open.id, result: { session, entries: [row], seq: 1 } }).thread;
+  };
+  for (const [extra, send] of [
+    [{ elicitation: { kind: 'url', server: 'app', message: 'Continue', url: 'https://example.test/go' } },
+      (app, check) => app.store.resolveLink(app.id, 'p', 'once', 'https://example.test/go', check)],
+    [{ elicitation: { kind: 'form', server: 'app', message: 'Review', fields: [] } },
+      (app, check) => app.store.submitElicitationForm(app.id, 'p', {}, check)],
+    [{ questions: [{ question: 'Continue?', options: [{ label: 'Yes' }] }] },
+      (app, check) => app.store.submitQuestion(app.id, 'p', [{ question: 0, choices: [0] }], check)],
+  ]) {
+    const app = escalatedApproval();
+    const permission = { requestId: 'p', options: [{ id: 'once', name: 'Allow once', kind: 'allow_once' }], ...extra };
+    const tool = { id: 'work-row', kind: 'tool', title: 'Review', toolKind: 'other', permission };
+    const card = { ...tool, id: 'entry', kind: 'bot_work_request', toolTitle: tool.title, workHostId: 'h1',
+      workSessionId: 's', permission: { ...permission, requestId: 'home-p' }, reason: 'Needs review' };
+    app.store.installThread(app.id, decoded('s', tool));
+    app.store.installThread('home/review', { sessionId: 'home/review', entries: [] });
+    app.store.pendingAsksBySession['home/review'] = {
+      requests: kit.waitingOpenRequests(decoded('review', card).entries),
+    };
+    const checked = [];
+    await assert.rejects(send(app, () => { throw new kit.AnswerNotShown(''); }), kit.AnswerNotShown);
+    assert.deepEqual(app.sent, []);
+    assert.deepEqual(await send(app, id => checked.push(id)), {});
+    assert.deepEqual(checked, ['p']);
+    assert.deepEqual(app.sent.map(p => [p.sessionId, p.requestId]), [['review', 'home-p']]);
   }
 });
 
@@ -1123,10 +1223,21 @@ test('an ambiguous, mismatched or settled job never redirects a permission, ques
     patch(app.store, app.job);
     app.store.bots = [{ id: 'agent', hostId: 'home', mainSessionId: 'wrong-chat' }];
     assert.ok((await app.answer('once')).failure);
+    assert.equal(app.store.isBotWorkDirectRestricted(app.id), true);
     assert.ok((await app.store.submitQuestion(app.id, 'q', [])).failure);
     assert.ok((await app.store.submitElicitationForm(app.id, 'form', {})).failure);
     assert.deepEqual([...app.sent, ...app.calls], []);
   }
+});
+
+test('the chat withdrawing its forwarded card cannot settle the request in the work session', async () => {
+  const app = escalatedApproval(false);
+  app.store.clients.get('home').call = async () => {
+    throw Object.assign(new Error('Request unavailable'), { code: 'not_found' });
+  };
+  const outcome = await app.store.resolvePermissionOutcome(app.id, 'p', 'once');
+  assert.equal(outcome.status, 'failed');
+  assert.equal(app.store.isBotWorkDirectRestricted(app.id), true);
 });
 
 test('a queued Bot answer cannot follow a replacement job into the same escalation chat', async () => {
@@ -1169,10 +1280,8 @@ test('verified Bot approvals stay with the receiving computer, session and conne
 test('an older host can forward the approval only to the original fallback connection', async () => {
   for (const reconnect of [false, true]) {
     const app = escalatedApproval();
-    app.store.botWorkApprovalRouteFor = () => ({
-      kind: 'direct', targetHostId: 'h1', targetSessionId: 's',
-      fallbackHostId: 'home', fallbackSessionId: 'review',
-    });
+    delete app.job.escalatedSessionId;
+    app.store.bots = [{ id: 'agent', hostId: 'home', chats: [], mainSessionId: 'review' }];
     app.store.clients.get('h1').call = async () => {
       if (reconnect) app.link.connectionGeneration++;
       throw Object.assign(new Error('restricted'), { code: 'restricted' });
@@ -1180,6 +1289,7 @@ test('an older host can forward the approval only to the original fallback conne
     const outcome = await app.store.resolvePermissionOutcome(app.id, 'p', 'once');
     assert.equal(outcome.status, reconnect ? 'failed' : 'answered');
     assert.equal(app.sent.length, reconnect ? 0 : 1);
+    if (!reconnect) assert.equal(app.sent[0].requestId, 'home-p');
     assert.equal(app.prompts.length, 1);
   }
 });

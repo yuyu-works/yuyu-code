@@ -10,6 +10,7 @@
 //   `bindSheet` (`OverviewContextSheet`)
 // - Sticky bottom unified action dock + Undo toast
 
+import type { LinkApproval } from '../components/ElicitationCards';
 import {
   AnswerNotShown,
   AnswerPause,
@@ -161,6 +162,10 @@ function dockBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleOp
   };
 }
 
+interface PendingDecisionNote extends PendingOverviewNote {
+  onDelivered: () => void;
+}
+
 @Component
 export struct OverviewDetailPage {
   private closed: boolean = false;
@@ -200,7 +205,7 @@ export struct OverviewDetailPage {
   @State submitting: boolean = false;
   @State dockHeight: number = 0;
   @State dockRowWidth: number = 0;
-  @State pendingNote: PendingOverviewNote | null = null;
+  @State pendingNote: PendingDecisionNote | null = null;
   @State retryingNote: boolean = false;
   @State contextSheetOpen: boolean = false;
   @State contextSheetItem: UnifiedReviewItem | undefined = undefined;
@@ -271,6 +276,7 @@ export struct OverviewDetailPage {
 
   onTargetChanged(): void {
     if (this.rowId === this.desk.key) return;
+    this.linkVisit++;
     this.desk.open(this.rowId, this.queueItems());
     this.openedKey = '';
     this.accessOpenedKey = '';
@@ -401,6 +407,33 @@ export struct OverviewDetailPage {
     this.refreshQueue();
   }
 
+  private decisionNoteKey(item: UnifiedReviewItem): string | undefined {
+    const need = item.needItem;
+    const key = permissionAnswerKey(need?.sessionId, need?.request);
+    return key === undefined ? undefined : item.hostId + '/decision/' + key;
+  }
+
+  // A retry confirms the original edit, even if the same words were typed again while it waited.
+  private submittedNote(item: UnifiedReviewItem, note: string): () => void {
+    const key = this.decisionNoteKey(item);
+    const submitted = key === undefined ? undefined : this.store.inboxNotes.get(key);
+    return (): void => {
+      if (key !== undefined && note.length > 0 && submitted?.text.trim() === note &&
+        this.store.inboxNotes.get(key) === submitted) this.store.inboxNotes.delete(key);
+    };
+  }
+
+  private editNote(text: string): void {
+    this.noteText = text;
+    const item = this.view.item;
+    if (item === undefined || !this.store.isCurrentOverviewResolution(item)) return;
+    const key = item.kind === 'message' && item.inboxItem !== undefined
+      ? item.hostId + '/message/' + item.inboxItem.id : this.decisionNoteKey(item);
+    if (key === undefined) return;
+    if (text.length === 0) this.store.inboxNotes.delete(key);
+    else this.store.inboxNotes.set(key, { text });
+  }
+
   private syncDraftForActiveItem(): void {
     this.noteText = '';
     this.selectedOptionId = '';
@@ -408,6 +441,7 @@ export struct OverviewDetailPage {
     if (item === undefined) return;
     if (item.kind === 'message' && item.inboxItem !== undefined) {
       const msg = item.inboxItem;
+      this.noteText = this.store.inboxNotes.get(item.hostId + '/message/' + msg.id)?.text ?? '';
       if (msg.unread) {
         void this.store.markAgentInboxRead(item.hostId, msg.id, false);
       }
@@ -429,6 +463,9 @@ export struct OverviewDetailPage {
           }
         }
       }
+    } else if (item.kind === 'blocking') {
+      const key = this.decisionNoteKey(item);
+      if (key !== undefined) this.noteText = this.store.inboxNotes.get(key)?.text ?? '';
     }
     const fullSid = reviewItemFullSessionId(item);
     if (fullSid !== undefined && this.store.hostOnline(item.hostId)) {
@@ -436,7 +473,15 @@ export struct OverviewDetailPage {
     }
   }
 
+  private linkVisit: number = 0;
+
+  private linkPage(): () => boolean {
+    const visit = this.linkVisit;
+    return (): boolean => !this.closed && visit === this.linkVisit;
+  }
+
   private stepQueue(delta: number): void {
+    this.linkVisit++;
     this.desk.step(delta, this.queueItems());
     this.showDesk(true);
   }
@@ -583,6 +628,7 @@ export struct OverviewDetailPage {
     failureDetail: string,
     successLabel: string,
     undoLabel: string,
+    onDelivered: () => void,
     onUndo?: () => void,
   ): void {
     this.pendingNote = {
@@ -597,6 +643,7 @@ export struct OverviewDetailPage {
       failureDetail,
       successLabel,
       undoLabel,
+      onDelivered,
       onUndo,
     };
   }
@@ -621,6 +668,7 @@ export struct OverviewDetailPage {
         pending.pendingRequestId,
       );
       if (result.delivered) {
+        pending.onDelivered();
         if (this.pendingNote?.permissionRequestId === pending.permissionRequestId &&
           this.pendingNote.pendingRequestId === pending.pendingRequestId) {
           this.pendingNote = null;
@@ -645,6 +693,7 @@ export struct OverviewDetailPage {
           this.noteFailureDetail(result.error, pending.hostName),
           pending.successLabel,
           pending.undoLabel,
+          pending.onDelivered,
           pending.onUndo,
         );
       }
@@ -663,6 +712,7 @@ export struct OverviewDetailPage {
           rpcFailureWords(err, this.lang, yuyuUiCopy(this.lang).requestFailed, pending.hostName),
           pending.successLabel,
           pending.undoLabel,
+          pending.onDelivered,
           pending.onUndo,
         );
       }
@@ -706,6 +756,7 @@ export struct OverviewDetailPage {
       return;
     }
     const inlineNote = permissionAnswerNote(note, option.takesNote);
+    const onDelivered = this.submittedNote(item, note);
     const original = this.store.pendingAsksBySession[need.sessionId];
     const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
@@ -729,12 +780,14 @@ export struct OverviewDetailPage {
         this.advanceAfterResolve(item.key);
         return;
       }
-      if (shouldClearPendingOverviewNote(this.pendingNote?.permissionRequestId, perm.requestId)) {
+      if (this.pendingNote?.sessionId === need.sessionId &&
+        shouldClearPendingOverviewNote(this.pendingNote.permissionRequestId, perm.requestId)) {
         this.pendingNote = null;
       }
       const noteResult: OverviewDecisionNoteResult | undefined = note.length > 0 && inlineNote === undefined
         ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, !isDeny)
         : undefined;
+      if (inlineNote !== undefined || noteResult?.delivered) onDelivered();
       const answerLabel = option.label.length > 0
         ? permissionOptionLabel(option, this.lang)
         : (isDeny ? s.detailAnsweredDenied : s.detailAnsweredAllowed);
@@ -770,6 +823,7 @@ export struct OverviewDetailPage {
           this.noteFailureDetail(noteResult.error, item.hostName),
           answerLabel,
           !isDeny ? s.detailUndo : '',
+          onDelivered,
           undoAction,
         );
       } else {
@@ -806,6 +860,7 @@ export struct OverviewDetailPage {
       (option: PermissionOption): boolean => option.optionId === optionId,
     );
     const inlineNote = permissionAnswerNote(note, selectedOption?.takesNote);
+    const onDelivered = this.submittedNote(item, note);
     const original = this.store.pendingAsksBySession[need.sessionId];
     const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
@@ -829,12 +884,14 @@ export struct OverviewDetailPage {
         this.advanceAfterResolve(item.key);
         return;
       }
-      if (shouldClearPendingOverviewNote(this.pendingNote?.permissionRequestId, perm.requestId)) {
+      if (this.pendingNote?.sessionId === need.sessionId &&
+        shouldClearPendingOverviewNote(this.pendingNote.permissionRequestId, perm.requestId)) {
         this.pendingNote = null;
       }
       const noteResult: OverviewDecisionNoteResult | undefined = note.length > 0 && inlineNote === undefined
         ? await this.store.deliverOverviewDecisionNote(need.sessionId, note, approve)
         : undefined;
+      if (inlineNote !== undefined || noteResult?.delivered) onDelivered();
       const label = approve ? s.detailApprovePlan : s.detailRequestChanges;
       this.store.recordOverviewResolved({
         key: answerKey,
@@ -867,6 +924,7 @@ export struct OverviewDetailPage {
           this.noteFailureDetail(noteResult.error, item.hostName),
           label,
           approve ? s.detailUndo : '',
+          onDelivered,
           undoAction,
         );
       } else {
@@ -970,11 +1028,18 @@ export struct OverviewDetailPage {
     const s = overviewStrings(this.lang);
     const zh = this.lang === 'zh-CN';
     const label = explicitLabel ?? defaultAgentInboxAnswerLabel(msg, answer, zh);
+    const key = item.hostId + '/message/' + msg.id;
+    const submitted = this.store.inboxNotes.get(key);
     try {
       if (answer === 'archive') {
         await this.store.archiveAgentInbox(item.hostId, msg.id, this.checkFor(item));
       } else {
         await this.store.answerAgentInbox(item.hostId, msg.id, answer, label, this.checkFor(item));
+      }
+      if (!this.store.isCurrentOverviewResolution(item)) return;
+      if (typeof answer !== 'string' && submitted !== undefined && answer.text === submitted.text.trim() &&
+        this.store.inboxNotes.get(key) === submitted) {
+        this.store.inboxNotes.delete(key);
       }
       const feedback = resolveHomeMessageSentFeedback(msg, answer);
       const toastText = feedback === 'archived'
@@ -1618,6 +1683,7 @@ export struct OverviewDetailPage {
     } else if (req !== undefined && !req.answeredInline && need.sessionId !== undefined) {
       RequestDock({
         store: this.store,
+        linkVisible: this.linkPage(),
         sessionId: need.sessionId,
         hostId: need.hostId,
         hostName: need.hostName,
@@ -1701,6 +1767,17 @@ export struct OverviewDetailPage {
             this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, requestId, original);
             return true;
           }),
+        linkApproval: (): LinkApproval => {
+          const original = this.store.pendingAsksBySession[need.sessionId!];
+          return { store: this.store, sessionId: need.sessionId!, visible: this.linkPage(), check: this.checkFor(item),
+            current: (): boolean => !this.closed && this.hostForeground && !this.answersWait && !this.submitting &&
+              this.desk.maySend(item, this.drawn.id, req.entry!.permission!.requestId) &&
+              this.store.isCurrentOverviewResolution(item),
+            finish: (): void => {
+              this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, req.entry!.permission!.requestId, original);
+              if (!this.queueItems().some(row => row.key === item.key)) this.advanceAfterResolve(item.key);
+            } };
+        },
         onRespondOption: (requestId: string, optionId: string): Promise<void> =>
           this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
             const original = this.store.pendingAsksBySession[need.sessionId!];
@@ -1729,6 +1806,7 @@ export struct OverviewDetailPage {
       need.sessionId !== undefined) {
       BotWorkRequestCard({
         store: this.store,
+        linkVisible: this.linkPage(),
         onOpenArtifactLink: this.onOpenArtifactLink,
         hostId: need.hostId,
         sessionId: need.sessionId,
@@ -2162,7 +2240,7 @@ export struct OverviewDetailPage {
                   .border({ width: 0.5, color: this.approvalPalette().line })
                   .margin({ right: 6, bottom: 6 })
                   .onClick((): void => {
-                    this.noteText = sug;
+                    this.editNote(sug);
                   });
               },
               (sug: string): string => sug,
@@ -2356,7 +2434,7 @@ export struct OverviewDetailPage {
             .backgroundColor(this.approvalPalette().subtle)
             .borderRadius(10)
             .padding({ left: 12, right: 12 })
-            .onChange((val: string): void => { this.noteText = val; });
+            .onChange((val: string): void => { this.editNote(val); });
         }
 
         // Action buttons tailored to item kind

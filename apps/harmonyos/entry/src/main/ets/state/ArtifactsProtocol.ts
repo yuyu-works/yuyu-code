@@ -151,10 +151,6 @@ export function buildArtifactResolveParams(id: string, threadId: string, resolve
   return { id, threadId, resolved };
 }
 
-export function buildArtifactMarkSentParams(id: string, threadIds: string[], sessionId: string): Object {
-  return { id, threadIds, sessionId };
-}
-
 export function parseArtifactCommentThreadFull(raw: unknown): ArtifactCommentThreadFull | null {
   const o = obj(raw);
   if (o === undefined) return null;

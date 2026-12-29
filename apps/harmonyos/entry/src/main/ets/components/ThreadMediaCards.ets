@@ -20,7 +20,8 @@ import { TurnDots } from './TurnDots';
 
 function videoExtForMime(mime: string, name: string): string {
   const dot = name.lastIndexOf('.');
-  if (dot > 0 && dot < name.length - 1) return name.slice(dot + 1).toLowerCase();
+  const suffix = dot > 0 ? name.slice(dot + 1) : '';
+  if (/^[a-zA-Z0-9]{1,16}$/.test(suffix)) return suffix.toLowerCase();
   if (mime.includes('webm')) return 'webm';
   if (mime.includes('quicktime')) return 'mov';
   return 'mp4';

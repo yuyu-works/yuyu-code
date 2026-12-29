@@ -48,7 +48,7 @@ export function waiting() {
   const store = {
     hosts: [{ id: 'mac', name: 'Mac' }], textSizeIndex: 2, threads: {}, overviewDeferredAt: {}, pendingAsksBySession: {},
     selectedHostId: null, sessions, botSessions: [], botRequests: [], bots: [], tasks: [], routines: [], messages: [], deliveries: [],
-    allowed: [], sent: [],
+    allowed: [], sent: [], inboxNotes: new Map(),
     ask(title, requestId, createdAt, entry, hostId = 'mac') {
       const id = `${hostId}/${title}`;
       sessions.push({

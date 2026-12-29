@@ -90,7 +90,7 @@ function pairedDevice() {
       LiveHost, writeStoredStringListPref() {}, writeAppearancePref() {},
       deviceInfo: {}, getAppVersionName: () => '1', parsePairingLink: () => ({ hostKey: 'h1' }),
       encodeBase64Url: id => id, ownHostIdOf: async () => 'fixture',
-      relayRegions: { officialPinOf: () => null, setHostRoutePreference() {}, failed() {} },
+      relayRegions: { relayOn: true, officialPinOf: () => null, setHostRoutePreference() {}, failed() {} },
     });
     store.connections.clear();
     store.clients.clear();
