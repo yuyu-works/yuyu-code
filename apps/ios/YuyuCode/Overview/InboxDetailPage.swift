@@ -772,6 +772,7 @@ struct InboxDetailPage: View {
         submitMessageAnswer(
           host: host,
           item: item,
+          draft: draft,
           answer: .reply(option: activeOption?.id, text: trimmed),
           label: nil,
           routes: routes,
@@ -801,6 +802,7 @@ struct InboxDetailPage: View {
             submitMessageAnswer(
               host: host,
               item: item,
+              draft: draft,
               answer: .reply(option: activeOption.id, text: trimmed.isEmpty ? nil : trimmed),
               label: answerLabel,
               routes: routes,
@@ -821,6 +823,7 @@ struct InboxDetailPage: View {
             submitMessageAnswer(
               host: host,
               item: item,
+              draft: draft,
               answer: submission.answer,
               label: approvalLabelText(submission.label),
               routes: routes,
@@ -841,6 +844,7 @@ struct InboxDetailPage: View {
             submitMessageAnswer(
               host: host,
               item: item,
+              draft: draft,
               answer: submission.answer,
               label: approvalLabelText(submission.label),
               routes: routes,
@@ -861,6 +865,7 @@ struct InboxDetailPage: View {
               submitMessageAnswer(
                 host: host,
                 item: item,
+                draft: draft,
                 answer: .reply(option: nil, text: trimmed),
                 label: nil,
                 routes: routes,
@@ -905,6 +910,7 @@ struct InboxDetailPage: View {
             submitMessageAnswer(
               host: host,
               item: item,
+              draft: draft,
               answer: .reply(option: activeOption?.id, text: trimmed.isEmpty ? nil : trimmed),
               label: nil,
               routes: routes,
@@ -982,14 +988,15 @@ struct InboxDetailPage: View {
   private func submitMessageAnswer(
     host: HostModel,
     item: AgentInboxItem,
+    draft: InboxReplyDraft,
     answer: AgentInboxAnswer,
     label: String?,
     routes: [InboxDetailRoute],
     index: Int?
   ) {
     let route = InboxDetailRoute.message(hostId: host.id, itemId: item.id)
-    guard !busy, current == route else { return }
-    let draft = app.agentInbox[draft: route]
+    // A text field can commit a change before SwiftUI replaces the previous button action.
+    guard !busy, current == route, app.agentInbox[draft: route] == draft else { return }
     busy = true
     inlineError = nil
     Task { @MainActor in
