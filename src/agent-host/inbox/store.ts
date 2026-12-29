@@ -746,13 +746,13 @@ export class AgentInboxStore {
     const match =
       sameTurnSummary ?? findRepeatedItem(this.items.values(), { ...input, renderKind, sender })
     const repeated = match?.autoArchiveSummary && !sameTurnSummary ? null : match
-    // An automatic summary can follow another run, but a cached Retry button must never do so.
+    // Alerts also accept free text. Never move a cached reply target to another session.
     const sameRun = repeated && mergeScope !== null && sameFailureRun(repeated, input)
     const withdrawn =
       repeated &&
       mergeScope !== null &&
       !sameRun &&
-      (repeated.options?.length || input.options?.length)
+      (repeated.sessionId !== input.sessionId || repeated.options?.length || input.options?.length)
         ? repeated
         : null
     const id = repeated && !withdrawn ? repeated.id : `ibx-${this.random()}`
