@@ -972,3 +972,18 @@ test('WelcomeView and SharePageView chrome buttons have 48x48 hit regions and bu
   const sp = readEts('yuyu/share/SharePageView.ets');
   assert.ok(sp.includes(".responseRegion({ x: -2, y: -2, width: 48, height: 48 })\n      .accessibilityRole(AccessibilityRoleType.BUTTON).accessibilityText(this.zh ? '关闭' : 'Close')"), 'SharePageView close button should have 48x48 hit region');
 });
+
+test('Parity BotChats tabs, Home/Project nested rows, and Routines delete dialog have >=48 hit areas', () => {
+  const bc = readEts('yuyu/parity/YuyuBotChatsPage.ets');
+  assert.ok(!bc.includes(".layoutWeight(1).constraintSize({ minHeight: 32 })"), 'YuyuBotChatsPage segment tabs should have >=36 height and 48vp hit region');
+  assert.ok(bc.includes(".responseRegion({ x: 0, y: -6, width: '100%', height: 48 })"), 'YuyuBotChatsPage segment tabs should have 48vp hit height');
+
+  const hp = readEts('yuyu/parity/YuyuHomePage.ets');
+  assert.ok(!hp.includes("}.padding({ left: 20, right: 16 }).constraintSize({ minHeight: 42 }).width('100%')"), 'YuyuHomePage nested child row should be >=48 tall');
+
+  const pp = readEts('yuyu/parity/YuyuProjectListPage.ets');
+  assert.ok(!pp.includes("}.padding({ left: 20, right: 16 }).constraintSize({ minHeight: 42 }).width('100%')"), 'YuyuProjectListPage nested child row should be >=48 tall');
+
+  const rr = readEts('yuyu/parity/YuyuRoutinesRoute.ets');
+  assert.ok(!rr.includes(".height(38).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)"), 'YuyuRoutinesRoute delete dialog buttons should grow with large text');
+});
