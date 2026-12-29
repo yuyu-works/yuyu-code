@@ -56,6 +56,8 @@ class HostMentionPromptTest {
         assertEquals("host_win", parsed.hosts[1].hostId)
         assertEquals("win32", parsed.hosts[1].platform)
         assertEquals("standby", parsed.hosts[1].status)
+        assertEquals("Studio Mac #2", parsed.hosts[1].name)
+        assertEquals("Sync @Studio Mac and @Studio Mac #2 now.", visibleUserText(prompt))
     }
 
     @Test

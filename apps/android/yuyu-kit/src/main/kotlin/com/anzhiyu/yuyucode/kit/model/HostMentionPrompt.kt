@@ -234,11 +234,14 @@ private fun parseHostMentionLine(line: String, id: String): Pair<String, HostMen
     val hostId = if (rawHost == "local") null else rawHost
     val hostName = fields["hostName"]?.takeIf { it.isNotEmpty() }
     val status = fields["status"]?.takeIf { it in KNOWN_HOST_STATUSES }
+    // Desktop disambiguates computers with the same name in the inline marker only.
+    val label = marker.substring(2, marker.lastIndex)
+    val numbered = label.startsWith("$name #") && label.substringAfterLast('#').toIntOrNull()?.let { it >= 2 } == true
 
     return marker to HostMentionRef(
         id = id,
         hostId = hostId,
-        name = name,
+        name = if (numbered) label else name,
         platform = platform,
         hostName = hostName,
         status = status,
