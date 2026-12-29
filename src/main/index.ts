@@ -2403,8 +2403,7 @@ async function start(): Promise<void> {
       // Another host writes in its own language.
       const attention = alertText(sent as HostAttention, currentLocale())
       // While the island runs, it shows another host's too in place of a notification.
-      island.remoteAttention(hostId, attention)
-      if (island.shows(attention)) {
+      if (island.remoteAttention(hostId, attention)) {
         playAttentionSound(attention, settings.get())
         return
       }
