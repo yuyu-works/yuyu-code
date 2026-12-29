@@ -421,7 +421,7 @@ export struct ElicitationCard {
               .borderRadius(10)
               .enabled(this.online && !this.isBusy())
               .opacity(this.online && (!this.isBusy() || this.isKeySpinning('open')) ? 1 : 0.55)
-              .onClick((): void => this.openUrlAndAllow());
+              .onClick((): void => { void this.openUrlAndAllow(); });
           }
           .width('100%')
           .padding(10);

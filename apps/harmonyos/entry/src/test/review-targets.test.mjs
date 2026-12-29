@@ -228,3 +228,40 @@ test('an uncertain link answer rechecks the computer on the next tap without sen
   await new Promise(setImmediate);
   assert.equal(calls.filter(x => x === 'send').length, 1);
 });
+
+test('a late acceptance wins over an earlier pending snapshot during recheck', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { store } = openApp(new Map(), { requestStrings: () => ({ allowed: 'Allowed' }) });
+  const receipt = Promise.withResolvers();
+  const read = Promise.withResolvers();
+  const calls = [];
+  const url = 'https://example.org/';
+  const invoke = () => store.resolveLink('h1/s', 'p', 'yes', url, () => {});
+  store.showToast = text => calls.push(text);
+  store.sendPermissionChoice = () => { calls.push('send'); return receipt.promise; };
+  store.clients.get('h1').call = request => { calls.push(request.method); return read.promise; };
+  const first = invoke();
+  t.mock.timers.tick(15001);
+  assert.equal((await first).failureCode, 'timeout');
+  const check = invoke();
+  receipt.resolve({ status: 'answered' });
+  await new Promise(setImmediate);
+  read.resolve({ sessionRequests: { entries: [{ permission: { requestId: 'p', elicitation: { url } } }] } });
+  assert.deepEqual(await check, { gone: true });
+  assert.deepEqual(calls, ['send', 'sessions.requests', 'Allowed']);
+});
+
+test('a transcript link checks the live entry even before a replacement card is drawn', () => {
+  const page = component('pages/SessionDetailPage', ['threadAnswerCheck'], {
+    AnswerNotShown: Error, overviewStrings: () => ({ detailItemChanged: 'changed' }),
+  });
+  const url = 'https://example.org/';
+  const permission = { requestId: 'r', elicitation: { url } };
+  const thread = { sessionId: 'h1/s', entries: [{ id: 'one', permission }] };
+  Object.assign(page, { sessionId: thread.sessionId, strings: {}, hostForeground: true,
+    store: { readySession: thread.sessionId, activeThread: thread } });
+  const check = page.threadAnswerCheck('one', url);
+  check('r');
+  thread.entries = [{ id: 'one', permission: { requestId: 'r', elicitation: { url: url + 'next' } } }];
+  assert.throws(() => check('r'), /changed/);
+});

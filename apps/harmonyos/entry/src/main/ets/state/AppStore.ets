@@ -1031,6 +1031,7 @@ interface LinkAttempt {
   requestId: string;
   url: string;
   active: boolean;
+  checking: boolean;
   received: boolean;
 }
 
@@ -10870,21 +10871,23 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.linkAnswers.delete(key);
       throw new AnswerNotShown('');
     }
-    if (previous?.active || !url) throw new AnswerNotShown('');
+    if (previous?.active || previous?.checking || !url) throw new AnswerNotShown('');
     const owner = this.hostWriteGuard(hostId);
     const pairing = this.hostPairingKey(hostId);
     const epoch = this.approvalEpoch;
     const deadline = Date.now() + 15000;
-    const attempt: LinkAttempt = { recipient: previous?.recipient ?? sessionId,
-      requestId: previous?.requestId ?? requestId, url, active: false, received: previous?.received ?? false };
+    // The read shares the receipt, but must never make a timed-out send active again.
+    const attempt: LinkAttempt = previous ?? { recipient: sessionId, requestId, url,
+      active: true, checking: false, received: false };
     const same = (): boolean => this.linkAnswers.get(key) === attempt && owner() &&
       pairing === this.hostPairingKey(hostId) && epoch === this.approvalEpoch;
-    const current = (): boolean => attempt.active && same() && Date.now() < deadline;
+    let waiting = true;
+    const current = (): boolean => waiting && same() && Date.now() < deadline;
     const stillShown = (id: string): void => {
       if (!current() || id !== requestId || attempt.url !== url) throw new AnswerNotShown('');
       check(id);
     };
-    attempt.active = true;
+    attempt.checking = previous !== undefined;
     this.linkAnswers.set(key, attempt);
     let timer = -1;
     const timeout: AnswerOutcome = { failureCode: 'timeout', failure: 'Request timed out' };
@@ -10903,13 +10906,19 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     try {
       const result = await Promise.race([previous ? this.recheckLink(attempt, current) : send(), wait]);
       if (!current() || result === timeout) return timeout;
+      if (previous && attempt.received) {
+        this.linkAnswers.delete(key);
+        return { gone: true };
+      }
       if (result.failureCode !== 'timeout' && result.failureCode !== 'host_restarted') this.linkAnswers.delete(key);
       return result;
     } catch (error) {
       if (!previous && same()) this.linkAnswers.delete(key);
       throw error as Error;
     } finally {
+      waiting = false;
       attempt.active = false;
+      attempt.checking = false;
       clearTimeout(timer);
     }
   }

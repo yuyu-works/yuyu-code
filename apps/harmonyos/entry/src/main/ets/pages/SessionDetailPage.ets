@@ -2924,14 +2924,15 @@ export struct SessionDetailPage {
   }
 
   /** Recheck the visible request after identity verification, just before either route sends. */
-  private threadAnswerCheck(entryId: string): AnswerCheck {
+  private threadAnswerCheck(entryId: string, url?: string): AnswerCheck {
     const sessionId = this.sessionId;
     return (sentTo: string): void => {
       if (!this.closed && this.hostForeground && !this.cardsWait && this.sessionId === sessionId &&
         this.store.readySession === sessionId && this.store.activeThread.sessionId === sessionId) {
         const entry = this.store.activeThread.entries.find((row: ThreadEntry): boolean => row.id === entryId);
-        if (entry?.permission?.requestId === sentTo && entry.permission.resolvedOptionId === undefined) return;
-        if (entry?.question?.requestId === sentTo && !entry.question.submitted) return;
+        if (entry?.permission?.requestId === sentTo && entry.permission.resolvedOptionId === undefined &&
+          (url === undefined || entry.permission.elicitation?.url === url)) return;
+        if (url === undefined && entry?.question?.requestId === sentTo && !entry.question.submitted) return;
       }
       throw new AnswerNotShown(overviewStrings(this.strings.language).detailItemChanged);
     };
@@ -3268,10 +3269,17 @@ export struct SessionDetailPage {
                     linkApproval: (): LinkApproval => {
                       const sessionId = this.sessionId;
                       const entryId = row.entries[0].id;
-                      return { store: this.store, sessionId, check: this.threadAnswerCheck(entryId),
-                        current: (): boolean => !this.closed && this.hostForeground && !this.cardsWait &&
-                          this.sessionId === sessionId && this.store.readySession === sessionId &&
-                          this.store.activeThread.sessionId === sessionId && row.entries[0].id === entryId };
+                      const requestId = row.entries[0].permission?.requestId;
+                      const url = row.entries[0].permission?.elicitation?.url;
+                      return { store: this.store, sessionId, check: this.threadAnswerCheck(entryId, url),
+                        current: (): boolean => {
+                          const thread = this.store.activeThread;
+                          const live = thread.entries.find(e => e.id === entryId)?.permission;
+                          return !this.closed && this.hostForeground && !this.cardsWait &&
+                            this.sessionId === sessionId && this.store.readySession === sessionId &&
+                            thread.sessionId === sessionId && !!url && live?.requestId === requestId &&
+                            (live?.elicitation?.url ?? live?.askedElicitation?.url) === url;
+                        } };
                     },
                     onSubmitQuestion: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
                       await this.store.submitQuestion(this.sessionId, requestId, answers,
