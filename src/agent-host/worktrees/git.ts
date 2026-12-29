@@ -1386,7 +1386,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     validRepos: readonly string[],
     requestedCanonical: readonly string[] | undefined,
     lost = 0,
-    probeErrors?: ReadonlyMap<string, unknown>,
   ): Promise<WorktreeRecord> {
     const selection = selectWorktreeRepositories({
       available: validRepos,
@@ -1427,12 +1426,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         throw invalidParams(t('worktree.repoNotInProject', { path: given.repo }))
       }
       givenBases.set(pathKey(repo, platform), given)
-    }
-    for (const repo of selected) {
-      const key = pathKey(repo, platform)
-      if (givenBases.has(key)) continue
-      const probeErr = probeErrors?.get(key)
-      if (probeErr !== undefined) throw probeErr
     }
 
     const wanted = wantedBranch(request)
@@ -1806,13 +1799,8 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       requestedCanonical = resolvedRequested
     }
 
-    const explicitBase = request.base !== undefined ? checkWorktreeBase(request.base) : undefined
-    const { validRepos, probeErrors } = await probeCreateRepositories({
+    const validRepos = await probeCreateRepositories({
       targets: requestedCanonical ?? canonicalProjectRepos,
-      explicitBase,
-      platform,
-      isInsideWorkTree,
-      resolveExplicitBase,
       resolveCurrentOrDefaultBase,
     })
 
@@ -1827,8 +1815,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         (requestedCanonical.length === 1 &&
           samePath(requestedCanonical[0]!, validRepos[0]!, platform)))
     ) {
-      const probeErr = probeErrors.get(pathKey(validRepos[0]!, platform))
-      if (probeErr !== undefined) throw probeErr
       return createSingle(request)
     }
 
@@ -1838,8 +1824,6 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       canonicalProjectRepos,
       validRepos,
       requestedCanonical,
-      0,
-      probeErrors,
     )
   }
 

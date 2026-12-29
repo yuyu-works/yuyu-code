@@ -339,7 +339,7 @@ describe('worktree create deduplication, parallelism, and retry freshness', () =
     expect(addCall!.options.env?.GIT_CONFIG_VALUE_0).toBe('6')
   })
 
-  it('skips redundant current-branch probing and duplicate pre-add queries in task-folder create with explicit base', async () => {
+  it('probes candidates via current branch once and deduplicates pre-add queries in task-folder create with explicit base', async () => {
     const { root, repo, commonGitDir, wtAdminDir, wtRoot } = await setupFakeRepo('yuyu-code')
     const otherRepo = path.join(root, 'other-repo')
     await mkdir(path.join(otherRepo, '.git'), { recursive: true })
@@ -371,7 +371,7 @@ describe('worktree create deduplication, parallelism, and retry freshness', () =
 
     expect(record.base).toBe('origin/dev')
     expect(record.repositories).toHaveLength(1)
-    expect(calls.filter((c) => c.args[0] === 'symbolic-ref')).toHaveLength(0)
+    expect(calls.filter((c) => c.args[0] === 'symbolic-ref')).toHaveLength(1)
     expect(calls.filter((c) => c.args[0] === 'for-each-ref')).toHaveLength(1)
     expect(calls.filter((c) => c.args[0] === 'worktree' && c.args[1] === 'list')).toHaveLength(1)
     expect(preCheckBarrier.maxConcurrent).toBe(2)
@@ -1118,7 +1118,13 @@ describe('independent review regressions', () => {
     const runner = createExec(() => gitEnv, { platform: PLATFORM })
     const wrappedExec: Exec = async (file, args, options) => {
       if (args.includes('worktree') && args.includes('add')) addCount += 1
-      if (options.cwd === repoB && args[0] === 'rev-parse' && args.includes('--verify') && !moved) {
+      if (
+        options.cwd === repoB &&
+        args[0] === 'rev-parse' &&
+        args.includes('--verify') &&
+        (args[args.length - 1] ?? '').includes('release/stable') &&
+        !moved
+      ) {
         moved = true
         await rename(repoB, movedB)
       }
@@ -1562,5 +1568,168 @@ describe('independent review regressions', () => {
       releaseRemote()
     }
     await remoteDone
+  })
+})
+
+describe('0.2.17 candidate probing parity', () => {
+  it('skips a repository that throws during candidate probing when selecting all repositories by default', async () => {
+    const { root, repo: repoA, wtRoot, gitEnv } = await setupRealRepo('repo-a')
+    const repoB = path.join(root, 'repo-b')
+    await mkdir(repoB, { recursive: true })
+    runRealGit(repoB, ['init', '-b', 'main'], gitEnv)
+    await writeFile(path.join(repoB, 'b.txt'), 'b1\n')
+    runRealGit(repoB, ['add', 'b.txt'], gitEnv)
+    runRealGit(repoB, ['commit', '-m', 'init b'], gitEnv)
+
+    const movedB = path.join(root, 'repo-b-moved')
+    let moved = false
+    const runner = createExec(() => gitEnv, { platform: PLATFORM })
+    const wrappedExec: Exec = async (file, args, options) => {
+      if (options.cwd === repoB && args[0] === 'rev-parse' && args.includes('--verify') && !moved) {
+        moved = true
+        await rename(repoB, movedB)
+      }
+      return runner.exec(file, args, options)
+    }
+
+    try {
+      const wtGit = createWorktreeGit({
+        exec: wrappedExec,
+        platform: PLATFORM,
+        homeDir: root,
+        env: () => gitEnv,
+        checkoutWorkers: 4,
+      })
+
+      const record = await wtGit.create({
+        projectPath: root,
+        projectRoot: root,
+        projectRepositories: [repoA, repoB],
+        root: wtRoot,
+        template: 'yuyu/{slug}',
+        text: 'probe error skips repo',
+      })
+
+      expect(moved).toBe(true)
+      expect(record.repositories!.map((entry) => entry.repo)).toEqual([repoA])
+    } finally {
+      await runner.killAll()
+    }
+  })
+
+  it('excludes an unborn repository from candidates even when an explicit base ref exists on it', async () => {
+    const { root, repo: repoA, wtRoot, gitEnv } = await setupRealRepo('repo-a')
+    runRealGit(repoA, ['checkout', '-b', 'release/stable'], gitEnv)
+    await writeFile(path.join(repoA, 'release.txt'), 'release\n')
+    runRealGit(repoA, ['add', 'release.txt'], gitEnv)
+    runRealGit(repoA, ['commit', '-m', 'release'], gitEnv)
+    runRealGit(repoA, ['checkout', 'main'], gitEnv)
+
+    const bare = path.join(root, 'origin.git')
+    runRealGit(root, ['init', '--bare', bare], gitEnv)
+    runRealGit(repoA, ['remote', 'add', 'origin', bare], gitEnv)
+    runRealGit(repoA, ['push', 'origin', 'release/stable'], gitEnv)
+
+    // repoB has an unborn HEAD (no local commits or default branches) and only the remote ref.
+    const repoB = path.join(root, 'repo-b')
+    await mkdir(repoB, { recursive: true })
+    runRealGit(repoB, ['init', '-b', 'wip'], gitEnv)
+    runRealGit(repoB, ['remote', 'add', 'origin', bare], gitEnv)
+    runRealGit(repoB, ['fetch', 'origin'], gitEnv)
+
+    const runner = createExec(() => gitEnv, { platform: PLATFORM })
+    try {
+      const wtGit = createWorktreeGit({
+        exec: runner.exec,
+        platform: PLATFORM,
+        homeDir: root,
+        env: () => gitEnv,
+        checkoutWorkers: 4,
+      })
+
+      const record = await wtGit.create({
+        projectPath: root,
+        projectRoot: root,
+        projectRepositories: [repoA, repoB],
+        root: wtRoot,
+        base: 'origin/release/stable',
+        template: 'yuyu/{slug}',
+        text: 'unborn repo excluded',
+      })
+
+      expect(record.repositories!.map((entry) => entry.repo)).toEqual([repoA])
+      expect(record.base).toBe('origin/release/stable')
+    } finally {
+      await runner.killAll()
+    }
+  })
+
+  it('resolves explicit base only after candidate probing passes and throws the original error with zero adds if the repo disconnects in between', async () => {
+    const { root, repo: repoA, wtRoot, gitEnv } = await setupRealRepo('repo-a')
+    runRealGit(repoA, ['branch', 'release/stable'], gitEnv)
+    const repoB = path.join(root, 'repo-b')
+    await mkdir(repoB, { recursive: true })
+    runRealGit(repoB, ['init', '-b', 'main'], gitEnv)
+    await writeFile(path.join(repoB, 'b.txt'), 'b1\n')
+    runRealGit(repoB, ['add', 'b.txt'], gitEnv)
+    runRealGit(repoB, ['commit', '-m', 'init b'], gitEnv)
+    runRealGit(repoB, ['branch', 'release/stable'], gitEnv)
+
+    const movedB = path.join(root, 'repo-b-disconnected')
+    let probeCurrentPassed = false
+    let explicitSeenBeforeProbe = false
+    let moved = false
+    let addCount = 0
+
+    const runner = createExec(() => gitEnv, { platform: PLATFORM })
+    const wrappedExec: Exec = async (file, args, options) => {
+      if (args.includes('worktree') && args.includes('add')) addCount += 1
+      const rev =
+        args[0] === 'rev-parse' && args.includes('--verify') ? (args[args.length - 1] ?? '') : ''
+      if (options.cwd === repoB && rev.includes('release/stable') && !probeCurrentPassed) {
+        explicitSeenBeforeProbe = true
+      }
+      const res = await runner.exec(file, args, options)
+      if (
+        options.cwd === repoB &&
+        rev === 'refs/heads/main^{commit}' &&
+        res.failure === null &&
+        res.code === 0 &&
+        !moved
+      ) {
+        probeCurrentPassed = true
+        moved = true
+        await rename(repoB, movedB)
+      }
+      return res
+    }
+
+    try {
+      const wtGit = createWorktreeGit({
+        exec: wrappedExec,
+        platform: PLATFORM,
+        homeDir: root,
+        env: () => gitEnv,
+        checkoutWorkers: 4,
+      })
+
+      await expect(
+        wtGit.create({
+          projectPath: root,
+          projectRoot: root,
+          projectRepositories: [repoA, repoB],
+          root: wtRoot,
+          base: 'release/stable',
+          template: 'yuyu/{slug}',
+          text: 'disconnect after probe',
+        }),
+      ).rejects.toThrow('git rev-parse: working directory does not exist')
+      expect(probeCurrentPassed).toBe(true)
+      expect(explicitSeenBeforeProbe).toBe(false)
+      expect(moved).toBe(true)
+      expect(addCount).toBe(0)
+    } finally {
+      await runner.killAll()
+    }
   })
 })

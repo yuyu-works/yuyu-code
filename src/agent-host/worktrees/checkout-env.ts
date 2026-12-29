@@ -6,7 +6,7 @@ import { availableParallelism } from 'node:os'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import { mapLimit } from '../map-limit'
-import { pathKey, samePath } from '../paths'
+import { samePath } from '../paths'
 import type { ListedWorktree } from './stale-entries'
 import { TASK_FOLDER_CONCURRENCY } from './task-folder'
 
@@ -157,38 +157,22 @@ export function preAddFromSnapshot(input: {
 }
 
 /**
- * Probes candidate repositories to determine which ones are committed Git worktrees while
- * preserving per-repository lookup errors (e.g. timeouts or vanished directories) so a selected
- * repository fails loudly instead of being silently dropped. Does not cache mutable commit OIDs;
- * callers re-resolve bases right before creating worktrees.
+ * Probes candidate repositories with `resolveCurrentOrDefaultBase`, matching 0.2.17 candidate
+ * selection: a repository is admitted only when `resolveCurrentOrDefaultBase` resolves non-null
+ * without throwing. Explicit base refs are resolved later for selected repositories only.
  */
 export async function probeCreateRepositories(input: {
   targets: readonly string[]
-  explicitBase: string | undefined
-  platform: Platform
-  isInsideWorkTree(repo: string): Promise<boolean>
-  resolveExplicitBase(repo: string, base: string): Promise<{ base: string; baseOid: string } | null>
   resolveCurrentOrDefaultBase(repo: string): Promise<{ base: string; baseOid: string } | null>
-}): Promise<{ validRepos: string[]; probeErrors: Map<string, unknown> }> {
-  const { targets, explicitBase, platform } = input
-  const probeErrors = new Map<string, unknown>()
-  const probed = await mapLimit(targets, TASK_FOLDER_CONCURRENCY, async (repo) => {
-    const key = pathKey(repo, platform)
+}): Promise<string[]> {
+  const probed = await mapLimit(input.targets, TASK_FOLDER_CONCURRENCY, async (repo) => {
     try {
-      if (explicitBase !== undefined) {
-        if (!(await input.isInsideWorkTree(repo))) return null
-        const matched = await input.resolveExplicitBase(repo, explicitBase)
-        if (matched !== null) return repo
-        // Only fall back when Git explicitly answered that the explicit ref does not exist.
-        return (await input.resolveCurrentOrDefaultBase(repo)) !== null ? repo : null
-      }
       return (await input.resolveCurrentOrDefaultBase(repo)) !== null ? repo : null
-    } catch (error) {
-      probeErrors.set(key, error)
-      return repo
+    } catch {
+      return null
     }
   })
-  return { validRepos: probed.filter((repo): repo is string => repo !== null), probeErrors }
+  return probed.filter((repo): repo is string => repo !== null)
 }
 
 /** Normalizes a project-relative repository path with `/` separators; null if absolute or escaping. */
