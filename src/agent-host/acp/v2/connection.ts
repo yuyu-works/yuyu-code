@@ -4002,11 +4002,7 @@ export class AcpV2Connection implements AgentConnection {
     const agentId = this.hooks.agentId
     const kimi = agentId !== undefined && harnessOf(agentId) === 'kimi'
     const fullAccessFallback =
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      typeof value === 'string' && isFullAccessMode(value, this.hooks.agentId)
-=======
       (!kimi || isModeSwitch) && isFullAccessMode(value, agentId)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         ? 'enable'
         : isModeSwitch
           ? 'disable'
@@ -4058,14 +4054,7 @@ export class AcpV2Connection implements AgentConnection {
       const root = this.fullAccessSessions.get(rootId)
       if (root !== undefined) return root
     }
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    return (
-      typeof modeOption?.value === 'string' &&
-      isFullAccessMode(modeOption.value, this.hooks.agentId)
-    )
-=======
     return isFullAccessMode(modeOption?.value, this.hooks.agentId)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   }
 
   isAgySessionPoisoned(sessionId: string): boolean {

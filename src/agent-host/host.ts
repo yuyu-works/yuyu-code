@@ -2911,13 +2911,8 @@ export class AgentHost {
       },
       bytes: (project, relative) =>
         this.filesCall(project, (root) => this.files.fileBytes(root, relative, DISK_FILE_BYTES)),
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      remove: (project, relative) =>
-        this.filesCall(project, (root) => this.files.delete(root, [relative], true)),
-=======
       remove: (project, file, stamp) =>
         this.filesCall(project, (root) => this.files.removeIfUnchanged(root, file, stamp)),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: officeFileLost,
       syncStopped: (id, file, reason) =>
         this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file, reason }),
@@ -6057,16 +6052,9 @@ export class AgentHost {
     })
     this.env.onSystemProxy(() => {
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      void this.agents?.systemProxyChanged().catch(() => {})
-    })
-    // As Reload does: the fallback's PATH may have missed programs the login shell's finds. Git's
-    // tools are probed again by setEnvironment above.
-=======
       void this.agents.systemProxyChanged().catch(() => {})
     })
     // The login shell may find programs that the fallback PATH missed.
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     this.env.onRecovered(() => {
       this.agents.redetect().catch((error: unknown) => {
         log('warn', `Could not detect the agents again: ${(error as Error).message}`)

@@ -165,12 +165,8 @@ export function resolveTargetAgentModes(input: {
   const allowedModes = allFromOptions.filter((choice) => {
     if (ceilingRank === null) return true
     if (!isRankedHarness(targetHarness)) {
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      return ceilingRank >= 4 || !isFullAccessMode(choice.id, targetAgentId)
-=======
       // yuyu: Keep other unranked agents' choices as offered.
       return targetHarness !== 'kimi' || unrankedModeAllowed(choice.id, ceilingRank, targetAgentId)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     }
     if (isUnrestrictedSandboxMode(choice.id)) {
       return ceilingRank >= 4 || parentMode?.value === choice.id

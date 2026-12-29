@@ -9,11 +9,7 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-import { harnessOf, isFullAccessMode, type AgentId } from '@shared/agents'
-=======
 import { isFullAccessMode, type AgentId } from '@shared/agents'
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 
 export type ModeLook = 'asks' | 'edits' | 'plan' | 'auto' | 'full'
 
@@ -42,10 +38,6 @@ const LOOKS: Record<string, ModeLook> = {
 
 export function modeLook(value: string | undefined, agent?: AgentId): ModeLook {
   if (isFullAccessMode(value, agent)) return 'full'
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-  if (value === 'yolo' && agent !== undefined && harnessOf(agent) === 'kimi') return 'auto'
-=======
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   return (value !== undefined && Object.hasOwn(LOOKS, value) && LOOKS[value]) || 'asks'
 }
 

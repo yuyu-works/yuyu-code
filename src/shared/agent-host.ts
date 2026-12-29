@@ -5,6 +5,7 @@ import type {
   UnusedProgramReason,
 } from './installed-program'
 import type { AgentGateway, AgentGatewayModels, AgentGatewayUpdate } from './agent-gateway'
+import type { BotTargetAccessParams } from './bot-grants'
 import type { BotToolSet } from './bot-tools'
 import { EXTERNAL_BOTS, MARKETPLACE_CARDS, MARKETPLACE_PEOPLE } from './yuyu/features'
 import type { ShownPart } from './yuyu/shown-parts'
@@ -281,7 +282,6 @@ import type {
   BotDraft,
   BotGrantLevel,
   BotGrantRef,
-  BotHostProjectMode,
   BotList,
   BotMoveBundle,
   BotMoveInResult,
@@ -296,7 +296,6 @@ import type {
   BotRequest,
   BotSessionRef,
   BotSshGrantLevel,
-  BotTargetAccessDecision,
   BotView,
   BotWebhookInput,
   BotWorkDeliveryAnswer,
@@ -5238,21 +5237,7 @@ export interface HostContract
   }
   // The user's answer to a Bot's Just-In-Time target computer/project authorization card.
   'sessions.answerBotTargetAccess': {
-    params: {
-      sessionId: string
-      entryId: string
-      decision: BotTargetAccessDecision
-      projectMode?: BotHostProjectMode
-      projectPaths?: string[]
-      /** A lower level than the card asked for; the card's level when absent. */
-      level?: BotGrantLevel
-      /** When true with `allow_permanent` on an unregistered local folder, registers it as a sidebar project. */
-      registerProject?: boolean
-      /** When true with `allow_permanent` on an unregister-project card, unregisters the selected sidebar projects. */
-      unregisterProject?: boolean
-      grantRevision?: number
-      shown?: ShownPart[]
-    }
+    params: BotTargetAccessParams
     result: void
   }
   // The user's answer to a Bot's ask for an SSH server: Deny, Just this once or Add to grants.

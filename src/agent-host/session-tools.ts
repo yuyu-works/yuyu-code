@@ -1584,12 +1584,8 @@ export class SessionTools {
         )
       }
       const ceiling = unrankedCeiling(starter, scope)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      if (!unrankedModeAllowed(matched.id, ceiling, agentId)) {
-=======
       const selected = allowedNativeMode(agentId, unranked.modes, matched, ceiling, action)
       if (!selected) {
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         throw new SessionToolError(
           'not_allowed',
           `${name} mode ${matched.id} ${pastCeiling(caller, ceiling)}. ` +
@@ -3974,9 +3970,6 @@ export class SessionTools {
             `${chosenAgent.name} on "${remoteHost.name}" has no mode ${params.rawWantedMode}.`,
           )
         }
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-        if (!unrankedModeAllowed(matched.id, unrankedCap, chosenAgent.id)) {
-=======
         const selected = allowedNativeMode(
           chosenAgent.id,
           unrankedModes,
@@ -3985,7 +3978,6 @@ export class SessionTools {
           'start',
         )
         if (!selected) {
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
           throw new SessionToolError(
             'not_allowed',
             `${chosenAgent.name} on "${remoteHost.name}" mode ${matched.id} ${pastCeiling(caller, unrankedCap)}.`,

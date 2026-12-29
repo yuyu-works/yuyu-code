@@ -362,10 +362,7 @@ export function botModeAllowedByCeiling(
   ceiling: 'read' | 'write' | 'commands' | 'full',
 ): boolean {
   if (ceiling === 'full') return true
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
   if (harnessOf(agentId) === 'kimi') return unrankedModeAllowed(mode, 3, agentId)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   if (isFullAccessMode(mode, agentId) || isUnrestrictedSandboxMode(mode)) return false
   const harness = harnessOf(agentId)
   if (isRankedHarness(harness)) {
@@ -452,30 +449,6 @@ function targetModeOptionOf(
   }
   const modes = targetConfig.filter((o) => o.category === 'mode' && o.type === 'select')
   return modes.length === 1 ? modes[0]! : null
-}
-
-/** Unranked asking/read-only mode ids considered safe below Full access, ordered by clamping priority. */
-const SAFE_UNRANKED_MODES: readonly string[] = [
-  'default',
-  'ask',
-  'read-only',
-  'read_only',
-  'readonly',
-  PLAN_MODE,
-]
-
-/** Whether an unranked harness mode id is an explicit asking or read-only mode. */
-export function isSafeUnrankedModeValue(mode: string): boolean {
-  return SAFE_UNRANKED_MODES.includes(mode.trim().toLowerCase())
-}
-
-/** Picks the safest offered mode from an unranked harness's choices (preferring asking over plan). */
-export function safeUnrankedModeValue(choices: readonly string[]): string | null {
-  for (const preferred of SAFE_UNRANKED_MODES) {
-    const matched = choices.find((choice) => choice.trim().toLowerCase() === preferred)
-    if (matched !== undefined) return matched
-  }
-  return null
 }
 
 /** Widest non-plan mode of `harness` with rank <= `ceiling`, respecting full-access & offered choices. */
@@ -913,14 +886,6 @@ export function resolveWorkflowStepPermission(input: {
   if (sourceHarness !== targetHarness || policy.mode === undefined) {
     return { mode: null, fullAccess: false }
   }
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-  // Unranked agents report no ranked Full access even when they offer a native mode.
-  const disallowsFull =
-    (targetHarness === 'kimi' && allowFullAccess === false) ||
-    policy.readOnly === true ||
-    (policy.ceiling !== undefined && policy.ceiling !== 'full-access') ||
-    (policy.level !== null && policy.level !== 'full-access')
-=======
   // Use the same cap when resolving a native Kimi pick and when starting the step.
   const disallowsFull =
     targetHarness === 'kimi'
@@ -928,7 +893,6 @@ export function resolveWorkflowStepPermission(input: {
       : policy.readOnly === true ||
         (policy.ceiling !== undefined && policy.ceiling !== 'full-access') ||
         (policy.level !== null && policy.level !== 'full-access')
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   if (
     disallowsFull &&
     (isFullAccessMode(policy.mode, targetAgentId) || isUnrestrictedSandboxMode(policy.mode))
