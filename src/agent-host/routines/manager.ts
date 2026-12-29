@@ -1761,6 +1761,13 @@ export class RoutinesManager {
     if (live.botRecordPending) this.deps.bots?.slotChanged?.(sessionId, false)
   }
 
+  private publishRunState(run: RoutineRun): void {
+    this.persist(run)
+    this.emit(run)
+    void this.publish(run.routineId)
+    this.setWorking()
+  }
+
   private turnStarted(sessionId: string): void {
     const live = this.liveOfSession(sessionId)
     if (
@@ -1776,10 +1783,7 @@ export class RoutinesManager {
     live.run.status = 'running'
     live.run.startedAt ??= this.now()
     this.resumeClock(live)
-    this.persist(live.run)
-    this.emit(live.run)
-    void this.publish(live.run.routineId)
-    this.setWorking()
+    this.publishRunState(live.run)
   }
 
   private setWaiting(sessionId: string, waiting: boolean, title?: string): void {
@@ -1793,10 +1797,7 @@ export class RoutinesManager {
       live.run.status = 'waiting'
       live.run.startedAt ??= this.now()
       this.arm(live)
-      this.persist(live.run)
-      this.emit(live.run)
-      void this.publish(live.run.routineId)
-      this.setWorking()
+      this.publishRunState(live.run)
       if (live.run.sessionId) {
         this.deps.events.attention(
           'permission',
@@ -1818,10 +1819,7 @@ export class RoutinesManager {
     live.waitingChildren = false
     live.run.status = 'running'
     this.resumeClock(live)
-    this.persist(live.run)
-    this.emit(live.run)
-    void this.publish(live.run.routineId)
-    this.setWorking()
+    this.publishRunState(live.run)
   }
 
   waitingForChildren(sessionId: string): boolean {
