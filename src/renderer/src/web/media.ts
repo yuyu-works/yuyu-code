@@ -658,9 +658,11 @@ async function readPipelinedFile(options: {
         scheduledOffset = offset
         fill()
       }
-      const next = queue.shift()
+      // Keep the current read reachable by abortQueued until the host answers.
+      const next = queue[0]
       if (!next) break
       const part = await next.promise
+      queue.shift()
       if (part.kind === 'cancelled' || signal.aborted) {
         abortQueued()
         return { cancelled: true, offset, total }

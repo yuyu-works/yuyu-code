@@ -1643,6 +1643,43 @@ describe('web Blob fallback file downloads without Service Worker (#7229, #7230)
     expect(harness.saved).toHaveLength(0)
   })
 
+  it('cancels the pending first chunk and all prefetched chunks without saving a Blob', async () => {
+    const signals: AbortSignal[] = []
+    const harness = await createBlobFallbackHarness(async (method, rawParams, signal) => {
+      expect(method).toBe('file.read')
+      if ((rawParams as FileReadParams).length === 0) {
+        return {
+          kind: 'granted',
+          name: 'slow.bin',
+          size: PART_BYTES * 3,
+          offset: 0,
+          length: 0,
+          bytes: new ArrayBuffer(0),
+        }
+      }
+      if (!signal) throw new Error('Missing read signal')
+      signals.push(signal)
+      return new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+    })
+    activeCleanup = harness.cleanup
+    const { cancelWebTransfer } = await import('./media')
+    const events: RemoteTransferItem[] = []
+    const { transferId } = await harness.downloadRemoteFileWeb(
+      harness.link,
+      { hostId: 'host-1', path: '/tmp/slow.bin' },
+      (item) => events.push(item),
+    )
+    await vi.waitFor(() => expect(signals).toHaveLength(3))
+
+    cancelWebTransfer(transferId)
+    expect(signals.every((signal) => signal.aborted)).toBe(true)
+    await vi.waitFor(() => expect(events.at(-1)?.state).toBe('cancelled'))
+    expect(events.map((event) => event.state)).toEqual(['running', 'cancelled'])
+    expect(harness.saved).toHaveLength(0)
+  })
+
   it('pipelines concurrent 1 MiB file.read chunks in Blob fallback and reassembles in offset order (#11247)', async () => {
     expect(PART_BYTES).toBe(1024 * 1024)
     const totalSize = PART_BYTES * 3 + 64
