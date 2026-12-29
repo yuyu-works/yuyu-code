@@ -33,6 +33,7 @@ import {
   homeMessageViewModeOf,
   isDestructivePermission,
   isSessionApproval,
+  KETTU_ALLOW_READ_ONLY_OPTION_ID,
   permissionAnswerKey,
   parseArtifactLink,
   parseMarkdown,
@@ -140,7 +141,7 @@ import {
 } from '../components/OverviewReviewTypes';
 import type { UnifiedReviewItem } from '../components/OverviewReviewTypes';
 import { QuestionCard } from '../components/QuestionCard';
-import { permissionOptionLabel } from '../components/RequestCardParts';
+import { permissionOptionLabel, ReadOnlyStepScope } from '../components/RequestCardParts';
 import { RequestDock } from '../components/RequestDock';
 import { ReviewItemTitle } from '../components/ReviewItemTitle';
 import { GenUiCard } from '../components/WorkflowGenUiCards';
@@ -507,6 +508,9 @@ export struct OverviewDetailPage {
   }
 
   private grantLabel(opt: PermissionOption): string {
+    if (opt.optionId === KETTU_ALLOW_READ_ONLY_OPTION_ID && opt.kind === 'allow_always') {
+      return permissionOptionLabel(opt, this.lang);
+    }
     const s = overviewStrings(this.lang);
     return isSessionApproval(opt.optionId, opt.kind) ? s.detailAllowSession : s.detailAllowAlways;
   }
@@ -2448,6 +2452,12 @@ export struct OverviewDetailPage {
 
   @Builder
   private PlainPermissionDockButtons(item: UnifiedReviewItem, need: NeedItem, perm: PermissionRequest) {
+    if (this.findAllowAlwaysOption(perm)?.optionId === KETTU_ALLOW_READ_ONLY_OPTION_ID &&
+      this.allowStep(perm, need.folder, need) === 'now') {
+      ReadOnlyStepScope({
+        options: perm.options, lang: this.lang, palette: this.approvalPalette(), textSizeIndex: this.textStep(),
+      });
+    }
     DockActionRow({
       actions: this.permissionActions(need, perm),
       rowWidth: this.dockRowWidth,
