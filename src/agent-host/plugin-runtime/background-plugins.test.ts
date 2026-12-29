@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PluginBackgroundDecl } from '@shared/plugin-background'
 import { BackgroundPlugins, type BackgroundPlugin } from './background-plugins'
+import { PluginStorage } from './storage'
 
 const MINUTE = 60_000
 const ID = 'p00000000000a'
@@ -220,6 +221,81 @@ describe('a plugin that runs with Kettu', () => {
     breaks(false)
     await pass(5 * MINUTE)
     expect(loads()).toBe(1)
+    plugins.dispose()
+  })
+})
+
+describe('recovering background schedules', () => {
+  function start(order: string[], read: (id: string) => Promise<unknown>) {
+    const writes: string[] = []
+    const wakes: string[] = []
+    const plugins = new BackgroundPlugins({
+      plugins: () => order.map((id) => ({ id, on: true, declared: every15 })),
+      read,
+      write: async (id) => void writes.push(id),
+      forget: () => {},
+      state: () => 'idle',
+      wake: async (id) => void wakes.push(id),
+      changed: () => {},
+      log: () => {},
+    })
+    return { plugins, writes, wakes }
+  }
+
+  for (const order of [
+    ['bad', 'good'],
+    ['good', 'bad'],
+  ]) {
+    it(`keeps waking the healthy plugin when restoring ${order.join(' then ')}`, async () => {
+      const store = new PluginStorage(
+        (id) => id,
+        () => {},
+        'background.json',
+        async (file) => (file.startsWith('bad') ? '{broken' : '{}'),
+      )
+      const read = vi.fn((id: string) => store.get(id, 'background'))
+      const { plugins, writes, wakes } = start(order, read)
+      await plugins.begin()
+      await pass(30 * MINUTE)
+      expect(wakes).toEqual(['good', 'good'])
+      expect(writes).not.toContain('bad')
+      expect(read).toHaveBeenCalledTimes(2)
+      plugins.dispose()
+    })
+  }
+
+  it('does not replace malformed stored schedules with the manifest defaults', async () => {
+    const { plugins, writes, wakes } = start(['broken', 'good'], async (id) =>
+      id === 'broken' ? { schedules: 'damaged' } : null,
+    )
+    await plugins.begin()
+    await pass(30 * MINUTE)
+    expect(writes).not.toContain('broken')
+    expect(wakes).toEqual(['good', 'good'])
+    plugins.dispose()
+  })
+
+  it('retries a busy file without reloading the other plugin or missing its first wake', async () => {
+    const read = vi.fn<(id: string) => Promise<unknown>>().mockResolvedValue(null)
+    read.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'EBUSY' }))
+    const { plugins, wakes } = start(['busy', 'good'], read)
+    await plugins.begin()
+    await pass(16 * MINUTE)
+    expect(read.mock.calls.flat()).toEqual(['busy', 'good', 'busy'])
+    expect(wakes).toEqual(['good', 'busy'])
+    plugins.dispose()
+  })
+
+  it('leaves the plugin alone if it was removed while its file was busy', async () => {
+    const read = vi.fn().mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY' }))
+    const order = ['busy']
+    const { plugins, writes, wakes } = start(order, read)
+    await plugins.begin()
+    order.pop()
+    await pass(30 * MINUTE)
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(writes).toEqual([])
+    expect(wakes).toEqual([])
     plugins.dispose()
   })
 })
