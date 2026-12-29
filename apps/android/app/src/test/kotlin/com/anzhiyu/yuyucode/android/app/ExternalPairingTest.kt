@@ -50,6 +50,11 @@ class ExternalPairingTest {
     private var unlocked = true
     private var session = 0L
     private var companyProfile: String? = null
+        set(value) {
+            if (field != value) identity = Any()
+            field = value
+        }
+    private var identity = Any()
 
     private fun CoroutineScope.links(
         redeem: suspend (String) -> Result<PairingCode> = {
@@ -69,7 +74,7 @@ class ExternalPairingTest {
         },
     ) = ExternalPairing(
         this, { unlocked }, { session }, redeem, pair, { saved++ },
-        companyOwner = { companyProfile?.let { ExternalPairing.CompanyOwner("office", it) } },
+        companyOwner = { companyProfile?.let { ExternalPairing.CompanyOwner("office", it, identity) } },
     ) { host, generation ->
         reviews.add(host to generation)
         null
@@ -550,6 +555,7 @@ class ExternalPairingTest {
         var cancelled = 0
         request.cancellations += { cancelled++ }
         companyProfile = "carol"
+        companyProfile = "bob"
         // The tap can precede the UI's status collector, with no new sign-in generation.
         assertTrue(!links.isCurrent(request))
         links.invalidateSession()

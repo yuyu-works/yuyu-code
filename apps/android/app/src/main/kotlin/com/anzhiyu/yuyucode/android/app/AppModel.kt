@@ -632,7 +632,7 @@ class AppModel(val context: Context) {
         session = { account.sessionGeneration },
         companyOwner = {
             activeScope.instance.takeIf { it.isSelfHosted }?.let {
-                ExternalPairing.CompanyOwner(it.key, currentSignedInAccountId())
+                ExternalPairing.CompanyOwner(it.key, currentSignedInAccountId(), account.profileIdentities.value)
             }
         },
         redeem = ::redeemShortCode,
@@ -1391,6 +1391,12 @@ class AppModel(val context: Context) {
                     targetScope.account.sessions.collect {
                         if (activeScope === targetScope) alerts.syncLogin(subscriptionLogin())
                     }
+                }
+            }
+            // Status alone can conflate a quick switch away from and back to the same profile.
+            if (targetScope.instance.isSelfHosted) launch {
+                targetScope.account.profileIdentities.collect {
+                    if (activeScope === targetScope) externalPairing.invalidateSession()
                 }
             }
             val initialRegionsReady = CompletableDeferred<Unit>()

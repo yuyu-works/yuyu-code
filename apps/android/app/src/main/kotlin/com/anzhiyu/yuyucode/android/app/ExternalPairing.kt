@@ -43,7 +43,7 @@ internal class ExternalPairing(
     sealed interface State
     class Invalid : State
     // A profile refresh can change the company account without starting a new sign-in generation.
-    data class CompanyOwner(val server: String, val profile: String?)
+    data class CompanyOwner(val server: String, val profile: String?, val identity: Any)
     sealed class Bound(val session: Long, val owner: CompanyOwner?) : State
     class Lookup(val shortCode: String, session: Long, val account: String?, owner: CompanyOwner?) : Bound(session, owner)
     class Prompt(code: PairingCode, session: Long, val account: String?, owner: CompanyOwner? = null) : Bound(session, owner) {

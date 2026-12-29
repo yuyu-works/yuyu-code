@@ -185,7 +185,9 @@ class VolcengineAsrProtocolTest {
         assertTrue(account.signIn { auth.approve(it) } is AccountStatus.SignedIn)
         val login = account.sessions.value
         val first = account.voiceSessions.value
+        val original = account.profileIdentities.value
         for (next in listOf("account-b", "account-a")) {
+            val identity = account.profileIdentities.value
             val owner = account.voiceSessions.value
             var stopped = false
             owner.onEnd { stopped = true }
@@ -198,6 +200,7 @@ class VolcengineAsrProtocolTest {
             }
             account.check()
             assertFalse(stream.cancelled || check.cancelled)
+            assertTrue(identity === account.profileIdentities.value)
             assertFalse(stopped)
             auth.accountId = next
             account.check()
@@ -209,6 +212,7 @@ class VolcengineAsrProtocolTest {
             assertNull(account.commitVoiceIfCurrent(owner) { true })
             assertTrue(account.sessions.value === login && login.isCurrent)
         }
+        assertTrue(original !== account.profileIdentities.value)
         assertFalse(first.allowsCloudVoice)
         assertTrue(account.voiceSessions.value.allowsCloudVoice)
         assertEquals(true, account.commitVoiceIfCurrent(account.voiceSessions.value) { true })

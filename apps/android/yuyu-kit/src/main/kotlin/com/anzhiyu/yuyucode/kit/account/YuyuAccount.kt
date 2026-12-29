@@ -342,6 +342,9 @@ class YuyuAccount(
     private val activeReportOwner = MutableStateFlow(ReportOwner(sessions.value))
     val reportOwners = activeReportOwner.asStateFlow()
 
+    /** Opaque identity replaced on every login or profile change, even on a quick return to the same id. */
+    val profileIdentities: StateFlow<Any> get() = reportOwners
+
     private val generation get() = activeSession.value.generation
 
     private fun advanceSession(signingOut: Boolean = false, signedIn: Boolean = false) {
