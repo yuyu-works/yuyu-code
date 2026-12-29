@@ -578,3 +578,62 @@ test('SessionWorkbenchSheet, SideChatSheet, WorkflowSheet, MediaViewerSheet, and
   );
   assert.ok(clearBtn && hitDim(clearBtn.attrs, 'width') >= 48 && hitDim(clearBtn.attrs, 'height') >= 48 && clearBtn.attrs.has('accessibilityText'));
 });
+
+test('SessionSheets, SessionPanelSheets, ArtifactSheets, and ComputerPicker controls are 48x48 labeled', () => {
+  const ss = readEts('components/SessionSheets.ets');
+  const ssClose = [...components(ss, 'Stack')].filter(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes('this.onDismiss()'),
+  );
+  assert.equal(ssClose.length, 4, 'Expected 4 sheet close buttons in SessionSheets');
+  for (const btn of ssClose) {
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `SessionSheets close L${btn.line}`);
+  }
+  const ssClear = [...components(ss, 'Stack')].find(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes("this.query = ''"),
+  );
+  assert.ok(ssClear && hitDim(ssClear.attrs, 'width') >= 48 && hitDim(ssClear.attrs, 'height') >= 48 && ssClear.attrs.has('accessibilityText'));
+
+  const sp = readEts('components/SessionPanelSheets.ets');
+  for (const [needle, clickNeedle, name] of [
+    ['BackArrow(', 'closeSubView', 'back'],
+    ["'refresh'", 'loadPanel', 'refresh'],
+    ["'close'", 'this.onClose()', 'close'],
+  ]) {
+    const btn = [...components(sp, 'Row|Stack|Button')].find(
+      n => n.children.includes(needle) && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
+    );
+    assert.ok(btn && hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `SessionPanelSheets ${name}`);
+  }
+
+  const art = readEts('components/ArtifactSheets.ets');
+  const artClose = [...components(art, 'Row|Stack')].filter(
+    n => n.children.includes("'close'") && (n.attrs.get('onClick') ?? '').includes('this.onClose()'),
+  );
+  assert.equal(artClose.length, 2, 'Expected 2 close buttons in ArtifactSheets');
+  for (const btn of artClose) {
+    assert.ok(hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `ArtifactSheets close L${btn.line}`);
+  }
+  const artSend = [...components(art, 'Row|Stack')].find(
+    n => n.children.includes("'send-up'") && (n.attrs.get('onClick') ?? '').includes('submitComment'),
+  );
+  assert.ok(artSend && hitDim(artSend.attrs, 'width') >= 48 && hitDim(artSend.attrs, 'height') >= 48 && artSend.attrs.has('accessibilityText'));
+
+  const cp = readEts('components/ComputerPicker.ets');
+  const pill = [...components(cp, 'Row')].find(
+    n => n.children.includes('ComputerDot(') && (n.attrs.get('onClick') ?? '').includes('onOpenSheet'),
+  );
+  assert.ok(pill && !pill.attrs.has('height') && hitDim(pill.attrs, 'height') >= 48, 'ComputerScopeCapsule pill should not clip at height(34)');
+  for (const [icon, clickNeedle, name] of [
+    ["'settings'", 'onOpenHost', 'host settings'],
+    ["'close'", 'this.onDismiss()', 'close sheet'],
+  ]) {
+    const btn = [...components(cp, 'Stack')].find(
+      n => n.children.includes(icon) && (n.attrs.get('onClick') ?? '').includes(clickNeedle),
+    );
+    assert.ok(btn && hitDim(btn.attrs, 'width') >= 48 && hitDim(btn.attrs, 'height') >= 48 && btn.attrs.has('accessibilityText'),
+      `ComputerPicker ${name}`);
+  }
+});
