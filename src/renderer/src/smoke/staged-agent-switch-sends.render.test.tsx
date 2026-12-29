@@ -212,6 +212,55 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
     expect(useAgentSwitchStore.getState().providers[SESSION]).toBeUndefined()
   })
 
+  it.each(['success', 'late receipt'])(
+    'preserves later agent and provider choices on Resume %s',
+    async (outcome) => {
+      seedSession(
+        { status: 'ready' },
+        {
+          'u-1': { id: 'u-1', kind: 'user', content: [{ type: 'text', text: 'hi' }], at: 1 },
+          'cut-2': { id: 'cut-2', kind: 'notice', level: 'error', title: 'Cut short', at: 2 },
+        },
+      )
+      const reply = Promise.withResolvers<{ sent: boolean }>()
+      requestOverride = (method) => {
+        if (method === 'sessions.switchAgent') {
+          if (outcome === 'success') return reply.promise
+          return Promise.reject(Object.assign(new Error('Timed out'), { code: 'timeout' }))
+        }
+        if (method === 'sessions.checkSend') return reply.promise
+        return undefined
+      }
+      setPendingSwitch(SESSION, { agentId: CODEX, values: {}, summarize: false })
+      render(<CutTurnEnd sessionId={SESSION} entryId="cut-2" title="Cut short" />)
+      fireEvent.click(screen.getByRole('button', { name: 'Resume' }))
+      const waiting = outcome === 'success' ? 'sessions.switchAgent' : 'sessions.checkSend'
+      await waitFor(() => expect(calls.some((c) => c.method === waiting)).toBe(true))
+
+      const next = { agentId: 'gemini' as AgentId, values: {}, summarize: true }
+      setPendingSwitch(SESSION, next)
+      setProviderSwitch(SESSION, {
+        target: { kind: 'official' },
+        targetProviderName: 'ChatGPT',
+        targetModel: 'gpt-5.4',
+        targetModelValue: 'gpt-5.4',
+        targetModelOptionId: 'model',
+        mode: 'handoff',
+        reason: 'official-boundary',
+        previousTarget: { kind: 'provider', ...DEEPSEEK, protocol: 'responses' },
+        previousModelValue: DEEPSEEK.model,
+      })
+      const provider = useAgentSwitchStore.getState().providers[SESSION]
+      await act(async () => {
+        reply.resolve({ sent: true })
+        await settle()
+      })
+      expect(useAgentSwitchStore.getState().pending[SESSION]).toBe(next)
+      expect(useAgentSwitchStore.getState().providers[SESSION]).toBe(provider)
+      expect(calls.filter((c) => c.method === 'sessions.switchAgent')).toHaveLength(1)
+    },
+  )
+
   it('routes CutTurnEnd Resume and UpdateResumeBlockedNotice Resume through sessions.switchAgent', async () => {
     seedSession(
       { status: 'ready' },

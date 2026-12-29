@@ -141,8 +141,11 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
-import { clearStagedSwitch, stagedSwitchTarget } from '@renderer/features/session/send-with-switch'
-import { setPendingSwitch } from '@renderer/stores/agent-switch'
+import {
+  clearStagedSwitch,
+  stagedChoices,
+  stagedSwitchTarget,
+} from '@renderer/features/session/send-with-switch'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import { withBotStashRestore } from '@renderer/stores/bots'
 import { botStashAccountId } from '@renderer/stores/prompt-stash'
@@ -994,7 +997,8 @@ export async function retrySession(
     failure?: RetryTarget
   },
 ): Promise<HostResult<'sessions.retry'>> {
-  const staged = options?.switchAgent ? null : stagedSwitchTarget(sessionId)
+  const choices = stagedChoices(sessionId)
+  const staged = options?.switchAgent ? null : stagedSwitchTarget(sessionId, choices)
   const switchAgent: RetrySwitchAgentParams | undefined = options?.switchAgent ?? staged?.target
   const state = useThreadsStore.getState().replicas[sessionId]?.state
   const retry = retryContext(state, useSessionsStore.getState().byId[sessionId], options?.failure)
@@ -1003,9 +1007,9 @@ export async function retrySession(
   const result = await host('sessions.retry', { sessionId, switchAgent, failure: retry.failure })
   if (result === 'skipped') return result
   if (staged) {
-    clearStagedSwitch(sessionId, staged.kind)
+    clearStagedSwitch(sessionId, choices)
   } else if (options?.switchAgent) {
-    setPendingSwitch(sessionId, null)
+    clearStagedSwitch(sessionId, { pending: choices.pending })
   }
   // Only a confirmed resend may clear the matching draft.
   if (result !== 'resent' || retry.keepDraft || !retryContent?.length) return result

@@ -25,14 +25,20 @@ export interface StagedSwitch {
   target: RetrySwitchAgentParams
 }
 
+export function stagedChoices(sessionId: string) {
+  const { pending, providers } = useAgentSwitchStore.getState()
+  return { pending: pending[sessionId], provider: providers[sessionId] }
+}
+
 /**
  * Resolves any staged agent/role switch or staged provider handoff waiting on `sessionId` into
  * parameters for `sessions.switchAgent` / `sessions.retry`, or returns null if none is staged.
  */
-export function stagedSwitchTarget(sessionId: string): StagedSwitch | null {
-  const { pending: pendingMap, providers: providerMap } = useAgentSwitchStore.getState()
+export function stagedSwitchTarget(
+  sessionId: string,
+  { pending, provider: providerSwitch }: ReturnType<typeof stagedChoices>,
+): StagedSwitch | null {
   const language = i18n.language || undefined
-  const pending = pendingMap[sessionId] ?? null
   if (pending) {
     return {
       kind: 'agent',
@@ -49,7 +55,6 @@ export function stagedSwitchTarget(sessionId: string): StagedSwitch | null {
     }
   }
 
-  const providerSwitch = providerMap[sessionId] ?? null
   if (providerSwitch?.mode !== 'handoff') return null
   const threadSession = useThreadsStore.getState().replicas[sessionId]?.state?.session
   const summary = useSessionsStore.getState().byId[sessionId]
@@ -91,12 +96,15 @@ export function stagedSwitchTarget(sessionId: string): StagedSwitch | null {
   }
 }
 
-/** Clears the staged switch state corresponding to a completed `sessions.switchAgent` / retry. */
-export function clearStagedSwitch(sessionId: string, kind: StagedSwitch['kind']): void {
-  if (kind === 'agent') {
+/** A choice made while the host was answering belongs to the next message. */
+export function clearStagedSwitch(
+  sessionId: string,
+  { pending, provider }: Partial<ReturnType<typeof stagedChoices>>,
+): void {
+  if (pending && useAgentSwitchStore.getState().pending[sessionId] === pending) {
     setPendingSwitch(sessionId, null)
-    setProviderSwitch(sessionId, null)
-  } else {
+  }
+  if (provider && useAgentSwitchStore.getState().providers[sessionId] === provider) {
     setProviderSwitch(sessionId, null)
   }
 }
@@ -252,7 +260,8 @@ export async function sendSessionMessage(
     beforeSend,
     onArrived,
   } = options
-  const staged = method === 'queue-current' ? null : stagedSwitchTarget(sessionId)
+  const choices = stagedChoices(sessionId)
+  const staged = method === 'queue-current' ? null : stagedSwitchTarget(sessionId, choices)
   const shouldUnarchive =
     explicitUnarchive === true || sessionArchived(useSessionsStore.getState().byId, sessionId)
 
@@ -278,7 +287,7 @@ export async function sendSessionMessage(
             requestId: reqId,
           }),
       )
-      clearStagedSwitch(sessionId, staged.kind)
+      clearStagedSwitch(sessionId, choices)
       return { itemId: null, switched: true }
     }
     if (method === 'prompt') {
@@ -288,8 +297,8 @@ export async function sendSessionMessage(
         () => host('sessions.prompt', { sessionId, content, unarchive: true, requestId: reqId }),
         () => host('sessions.prompt', { sessionId, content, requestId: reqId }),
       )
-      if (useAgentSwitchStore.getState().providers[sessionId]?.mode === 'same-protocol') {
-        setProviderSwitch(sessionId, null)
+      if (choices.provider?.mode === 'same-protocol') {
+        clearStagedSwitch(sessionId, { provider: choices.provider })
       }
       return { itemId: null, switched: false }
     }
@@ -315,12 +324,8 @@ export async function sendSessionMessage(
         }),
     )
     const itemId = result?.itemId ?? null
-    if (
-      method !== 'queue-current' &&
-      itemId === null &&
-      useAgentSwitchStore.getState().providers[sessionId]?.mode === 'same-protocol'
-    ) {
-      setProviderSwitch(sessionId, null)
+    if (method === 'queue' && itemId === null && choices.provider?.mode === 'same-protocol') {
+      clearStagedSwitch(sessionId, { provider: choices.provider })
     }
     return { itemId, switched: false }
   }
@@ -336,7 +341,7 @@ export async function sendSessionMessage(
     sent: staged ? [sent, staged] : sent,
     send: dispatch,
     onArrived: () => {
-      if (staged) clearStagedSwitch(sessionId, staged.kind)
+      if (staged) clearStagedSwitch(sessionId, choices)
       onArrived?.()
     },
   })
