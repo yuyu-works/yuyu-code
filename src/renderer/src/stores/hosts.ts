@@ -716,6 +716,7 @@ function mergeHostsStatus(prev: HostsStatus | null, incoming: HostsStatus): Host
   if (
     self === prev.self &&
     hosts === prev.hosts &&
+    Boolean(incoming.hostsReadFailed) === Boolean(prev.hostsReadFailed) &&
     incoming.plainTextKey === prev.plainTextKey &&
     incoming.keyFailed === prev.keyFailed &&
     incoming.keyResettable === prev.keyResettable &&
@@ -728,6 +729,7 @@ function mergeHostsStatus(prev: HostsStatus | null, incoming: HostsStatus): Host
   return {
     self,
     hosts,
+    ...(incoming.hostsReadFailed ? { hostsReadFailed: true } : {}),
     plainTextKey: incoming.plainTextKey,
     keyFailed: incoming.keyFailed,
     keyResettable: incoming.keyResettable,

@@ -519,7 +519,7 @@ interface BotsStore {
    * Opens a new chat (or the empty one already open) and shows it; one the Bot's page awaited,
    * only while it still does.
    */
-  newChat(botId: string, options?: { awaited?: boolean }): Promise<string>
+  newChat(botId: string, options?: { awaited?: boolean; silent?: boolean }): Promise<string>
   /** Sends into a chat, the main one too; its first message can pick its agent. */
   sendChat(
     botId: string,
@@ -1610,12 +1610,12 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     })
   },
 
-  async newChat(botId, { awaited = false } = {}) {
+  async newChat(botId, { awaited = false, silent = false } = {}) {
     const home = get().homes[botId] ?? botHost(botId)
     const res = await hostAt(home, 'bots.newChat', { botId })
     const bot = scopeBotView(home, res.bot)
     get().receiveBot(bot, home)
-    if (!awaited || botId in get().startingChat) get().showChat(botId, res.chatId)
+    if (!silent && (!awaited || botId in get().startingChat)) get().showChat(botId, res.chatId)
     return res.chatId
   },
 

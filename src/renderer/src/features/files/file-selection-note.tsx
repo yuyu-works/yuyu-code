@@ -12,7 +12,7 @@ import { Popover, PopoverContent } from '@renderer/components/ui/popover'
 import { Textarea } from '@renderer/components/ui/textarea'
 import { toast } from '@renderer/components/ui/toast'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
-import { sendErrorMessage } from '@renderer/lib/send-once'
+import { fileMessageError } from '@renderer/stores/sent-messages'
 import { formatShortcut } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { getBuffer, type OpenFile } from '@renderer/stores/files'
@@ -288,7 +288,7 @@ export function FileSelectionNoteCard({
       },
       (reason: unknown) => {
         setBusy(false)
-        setError(sendErrorMessage(reason))
+        setError(fileMessageError(reason))
       },
     )
   }

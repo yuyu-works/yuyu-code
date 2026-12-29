@@ -461,6 +461,7 @@ export class RemoteDesktopHostService {
     })
     this.unsubBridgeRunState = this.bridge.onRunStateChange((runState) => {
       if (runState.state === 'failed' || runState.state === 'off') {
+        this.invalidatePluginState()
         if (this.viewers.size > 0) {
           void this.disconnectAll('plugin_stopped')
         } else if (this.windowGates.size > 0) {
@@ -3315,6 +3316,17 @@ export class RemoteDesktopHostService {
 
   private isTurnedOn(): boolean {
     return this.deps.getSettings().enabled
+  }
+
+  private invalidatePluginState(): void {
+    this.pluginState = {
+      version: null,
+      hardwareEncoder: false,
+      permissions: { screenRecording: false, accessibility: false },
+      displays: [],
+      capabilities: [],
+    }
+    this.hasProbedState = false
   }
 
   private effectivePermissions(): { screenRecording: boolean; accessibility: boolean } {

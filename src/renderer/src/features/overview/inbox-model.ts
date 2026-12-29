@@ -14,10 +14,12 @@ import { isMcpToolDisplay, mcpToolSummaryOf, parseJsonToolInput } from '@shared/
 import { textWidth } from '@shared/text-width'
 import {
   askedAccessOf,
+  isSshExecWaiting,
   ONE_LINE_CELLS,
   previewsCommand,
   type AgentId,
   type PendingPermission,
+  type SshExecEntry,
   type ThreadEntry,
   type ThreadState,
   type ToolContent,
@@ -151,8 +153,9 @@ export function isEntryWaiting(entry: ThreadEntry): boolean {
     case 'bot_target_access':
     case 'bot_ssh_access':
     case 'ssh_access':
-    case 'ssh_exec':
       return entry.outcome === null
+    case 'ssh_exec':
+      return isSshExecWaiting(entry)
     case 'memory':
       return entry.status === 'proposed'
     case 'bot_channel_reply':
@@ -166,6 +169,91 @@ export function isEntryWaiting(entry: ThreadEntry): boolean {
     default:
       return false
   }
+}
+
+function sshExecPhaseRank(entry: Pick<SshExecEntry, 'phase' | 'outcome'>): number {
+  if (entry.outcome !== null) return 4
+  switch (entry.phase) {
+    case 'pending_exec':
+      return 0
+    case 'canary_running':
+      return 1
+    case 'pending_rollout':
+      return 2
+    case 'rolling':
+      return 3
+    case 'settled':
+      return 4
+    default:
+      return -1
+  }
+}
+
+/**
+ * Picks the more progressed copy of the same thread entry between a host `sessions.requests`
+ * response and a local thread replica. Normally the live replica leads because answers arrive over
+ * patches before `sessions.requests` refreshes; after a reconnect or failed snapshot refresh,
+ * however, the host's waiting list may already have advanced an `ssh_exec` card (for example
+ * `canary_running` -> `pending_rollout`) or attached a pending permission while the local replica
+ * is still behind.
+ */
+export function pickFresherRequestEntry(
+  hostEntry: ThreadEntry,
+  replicaEntry: ThreadEntry | undefined,
+): ThreadEntry {
+  if (!replicaEntry || replicaEntry.kind !== hostEntry.kind) return hostEntry
+  if (hostEntry.kind === 'ssh_exec' && replicaEntry.kind === 'ssh_exec') {
+    return sshExecPhaseRank(hostEntry) > sshExecPhaseRank(replicaEntry) ? hostEntry : replicaEntry
+  }
+  if (
+    (hostEntry.kind === 'tool' && replicaEntry.kind === 'tool') ||
+    (hostEntry.kind === 'bot_work_request' && replicaEntry.kind === 'bot_work_request')
+  ) {
+    if (
+      hostEntry.permission !== null &&
+      replicaEntry.permission === null &&
+      replicaEntry.permissionResult === null &&
+      (replicaEntry.kind !== 'tool' ||
+        (replicaEntry.status !== 'completed' &&
+          replicaEntry.status !== 'failed' &&
+          replicaEntry.status !== 'cancelled'))
+    ) {
+      return hostEntry
+    }
+    return replicaEntry
+  }
+  return replicaEntry
+}
+
+/**
+ * Reconciles host `sessions.requests` entries with a local live thread replica so neither a stale
+ * local copy after reconnect nor a stale cached RPC bucket hides or duplicates waiting cards.
+ */
+export function reconcileWaitingEntries(
+  bucketEntries: readonly ThreadEntry[] | null | undefined,
+  replicaState: ThreadState | null | undefined,
+): ThreadEntry[] {
+  const out: ThreadEntry[] = []
+  const seen = new Set<string>()
+  if (bucketEntries) {
+    for (const rawEntry of bucketEntries) {
+      if (seen.has(rawEntry.id)) continue
+      const entry = pickFresherRequestEntry(rawEntry, replicaState?.byId[rawEntry.id])
+      if (!isEntryWaiting(entry)) continue
+      seen.add(entry.id)
+      out.push(entry)
+    }
+  }
+  if (replicaState) {
+    for (const entryId of replicaState.order) {
+      if (seen.has(entryId)) continue
+      const entry = replicaState.byId[entryId]
+      if (!entry || !isEntryWaiting(entry)) continue
+      seen.add(entry.id)
+      out.push(entry)
+    }
+  }
+  return out
 }
 
 export interface BatchEntryDetails {

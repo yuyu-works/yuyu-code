@@ -1374,3 +1374,36 @@ test('project removal lists the computer and each project, with only Deny on the
     assert.match(textOn(card), expected);
   }
 });
+
+test('BotTargetAccessCard renders only Allowed for legacy unchecked project receipts and keeps checked levels', () => {
+  const store = {
+    textSizeIndex: 2, reduceMotion: true, isHostConnected: () => true,
+    async answerBotTargetAccess() {},
+  };
+  const legacy = parseBotTargetAccessEntry({
+    id: 'ta-legacy', hostId: null, hostName: 'Mac', botName: 'Dev',
+    requestedProjectPath: '/project', requestedProjectName: 'project',
+    registerProjectOnly: true, existingFolderGrantLevel: 'write', level: 'read',
+    outcome: { decision: 'allow_permanent', projectMode: 'selected_projects', projectPaths: ['/project'], level: 'read' },
+  });
+  const card = open(BotTargetAccessCard, {
+    store, fullSessionId: 'h1/s1', entry: legacy, online: true, palette, lang: 'zh-CN',
+  });
+  assert.match(textOn(card), /已允许：project/);
+  assert.doesNotMatch(textOn(card), /只读|读写|修改|命令|完全/);
+  card.lang = 'en';
+  assert.match(textOn(card), /Allowed: project/);
+  assert.doesNotMatch(textOn(card), /Read|Write|Commands|Full/i);
+
+  const checked = parseBotTargetAccessEntry({
+    id: 'ta-checked', hostId: null, hostName: 'Mac', botName: 'Dev',
+    requestedProjectPath: '/project', requestedProjectName: 'project',
+    registerProjectOnly: true, grantsChecked: true, existingFolderGrantLevel: 'write', level: 'read',
+    outcome: { decision: 'allow_permanent', projectMode: 'selected_projects', projectPaths: ['/project'], level: 'read' },
+  });
+  card.entry = checked;
+  assert.match(textOn(card), /Read/);
+  card.lang = 'zh-CN';
+  assert.match(textOn(card), /只读/);
+  card.aboutToDisappear?.();
+});

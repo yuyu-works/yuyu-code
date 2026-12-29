@@ -1169,8 +1169,11 @@ export interface BotTargetAccessEntry {
   requestedProjectPath?: string;
   requestedProjectName?: string;
   requestedFolder?: boolean;
+  grantsChecked?: boolean;
   registerProjectOnly?: boolean;
   unregisterProjectOnly?: boolean;
+  existingFolderGrantLevel?: BotGrantLevel;
+  existingComputerGrantLevel?: BotGrantLevel;
   availableProjects: BotTargetAccessProjectItem[];
   existingProjects: string[];
   reason: string;
@@ -1185,6 +1188,47 @@ export interface BotTargetAccessEntry {
 
 export function botTargetAccessRequestedLevel(entry: BotTargetAccessEntry): BotGrantLevel {
   return entry.level ?? 'read';
+}
+
+export interface BotTargetAccessReceipt {
+  registered: boolean;
+  migrated: boolean;
+  level?: BotGrantLevel;
+}
+
+/** Mirrors desktop botTargetAccessReceipt so legacy unchecked receipts never show a certain level. */
+export function botTargetAccessReceipt(
+  entry: BotTargetAccessEntry,
+  outcome: BotTargetAccessOutcome,
+): BotTargetAccessReceipt {
+  const selected = outcome.level ?? entry.level;
+  const permanent = outcome.kind === 'allowed' && outcome.permanent === true;
+  const registered = permanent && (outcome.promotedProject === true || entry.registerProjectOnly === true);
+  const folder = entry.existingFolderGrantLevel;
+  const computer = entry.existingComputerGrantLevel;
+  const migrated =
+    permanent &&
+    !registered &&
+    entry.requestedFolder !== true &&
+    (folder !== undefined || computer !== undefined);
+  if (!registered && !migrated) {
+    return { registered, migrated, level: selected ?? 'read' };
+  }
+  if (entry.grantsChecked === true && outcome.level !== undefined) {
+    return { registered, migrated, level: outcome.level };
+  }
+  let known: BotGrantLevel = outcome.level ?? 'read';
+  if (folder !== undefined && botGrantLevelRank(folder) > botGrantLevelRank(known)) {
+    known = folder;
+  }
+  if (computer !== undefined && botGrantLevelRank(computer) > botGrantLevelRank(known)) {
+    known = computer;
+  }
+  const fallbackRank = botGrantLevelRank(entry.level ?? 'full');
+  const uncertain =
+    (computer === undefined && (folder === undefined || entry.grantsChecked !== true) && known !== 'full') ||
+    (outcome.level === undefined && botGrantLevelRank(known) < fallbackRank);
+  return { registered, migrated, level: uncertain ? undefined : known };
 }
 
 export type BotSshAccessDecision = 'decline' | 'allow_once' | 'allow_permanent';

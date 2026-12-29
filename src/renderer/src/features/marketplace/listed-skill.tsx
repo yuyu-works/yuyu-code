@@ -50,7 +50,7 @@ export function ListedSkillPage(props: ListedPageProps) {
   const version = newerThan(listing, kept)
   const installable = listing.installable !== false && !words.needs && !same
   const subject = communitySubject({ ...listing, icon })
-  const get = listingSkillGet(listing)
+  const get = listingSkillGet(listing, words.name)
   return (
     <SkillView
       back={back}

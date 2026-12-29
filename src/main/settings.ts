@@ -316,7 +316,11 @@ function parseValidatedExternalDisk(
   return withDirectPort(parsed.settings, randomDirectPort)
 }
 
-export type SettingsListener = (settings: SettingsFile, changed: Set<SettingsSection>) => void
+export type SettingsListener = (
+  settings: SettingsFile,
+  changed: Set<SettingsSection>,
+  uninstalled?: readonly MarketServer[],
+) => void
 
 export interface SettingsLoadOptions {
   /**
@@ -1129,7 +1133,15 @@ export class SettingsStore {
         options.synced === true,
       )
     }
-    const next = this.replace(withDirectPort(merged, randomDirectPort))
+    // A partial list during recovery proves no uninstall. Only count an explicit removal
+    // of a server that was here and did not survive the edit.
+    const remove = !this.readOnly && !options.synced && checked.marketplace?.mcpEdit?.remove
+    const uninstalled = remove
+      ? before.marketplace.mcp.filter(
+          ({ id }) => remove.includes(id) && !merged.marketplace.mcp.some((s) => s.id === id),
+        )
+      : undefined
+    const next = this.replace(withDirectPort(merged, randomDirectPort), 'edit', uninstalled)
     if (next === before && (edited || chosen.length > 0)) this.save()
     return next
   }
@@ -1479,7 +1491,11 @@ export class SettingsStore {
     this.current = next
   }
 
-  private replace(next: SettingsFile, change: SettingsChange = 'edit'): SettingsFile {
+  private replace(
+    next: SettingsFile,
+    change: SettingsChange = 'edit',
+    uninstalled?: readonly MarketServer[],
+  ): SettingsFile {
     const changed = changedSections(this.current, next)
     if (changed.size === 0) return this.current
     for (const key of this.unset) {
@@ -1498,14 +1514,18 @@ export class SettingsStore {
     }
     this.setCurrent(next, change)
     this.save()
-    this.tell(next, changed)
+    this.tell(next, changed, uninstalled)
     return next
   }
 
-  private tell(settings: SettingsFile, changed: Set<SettingsSection>): void {
+  private tell(
+    settings: SettingsFile,
+    changed: Set<SettingsSection>,
+    uninstalled?: readonly MarketServer[],
+  ): void {
     for (const listener of this.listeners) {
       try {
-        listener(settings, changed)
+        listener(settings, changed, uninstalled)
       } catch (error) {
         log.error('A settings listener failed', error)
       }

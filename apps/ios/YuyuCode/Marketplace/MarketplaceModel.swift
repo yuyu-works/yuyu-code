@@ -623,27 +623,26 @@ final class MarketplaceModel {
     busy.insert("update-all")
     defer { busy.remove("update-all") }
 
-    var updatedCount = 0
+    var outcomes: [MarketUpdateOutcome] = []
     for plugin in kettuPlugins.installed {
       guard plugin.held == nil, case .kettu(let listingId) = plugin.source,
         communityInstalled?.standings[listingId]?.update(from: plugin.contents.version) != nil
       else { continue }
-      await checkPluginUpdate(plugin)
-      updatedCount += 1
+      outcomes.append(await checkPluginUpdate(plugin, announce: false))
     }
     for skill in kept?.skills ?? [] {
       if update(forKept: skill.id, version: skill.version) != nil {
-        await updateCommunitySkill(skill)
-        updatedCount += 1
+        outcomes.append(await updateCommunitySkill(skill, announce: false))
       } else if skillUpdates[skill.id]?.hasUpdate == true {
-        if let reloaded = try? await host.client.reloadSkill(skill.id) {
-          do {
-            try await editSkillsByID { skills in
-              guard skills.contains(where: { $0.id == reloaded.id }) else { return [] }
-              return [reloaded]
-            }
-            updatedCount += 1
-          } catch { continue }
+        do {
+          let reloaded = try await host.client.reloadSkill(skill.id)
+          try await editSkillsByID { skills in
+            guard skills.contains(where: { $0.id == reloaded.id }) else { return [] }
+            return [reloaded]
+          }
+          outcomes.append(.updated)
+        } catch {
+          outcomes.append(.failed)
         }
       }
     }
@@ -651,8 +650,14 @@ final class MarketplaceModel {
       if case .community(let listingId, let version, _, _)? = entry.origin,
         communityInstalled?.standings[listingId]?.update(from: version) != nil
       {
-        if await addCommunityWorkflow(listingId, name: entry.shownName, update: true, approve: true) != nil {
-          updatedCount += 1
+        if busy.contains("community:\(listingId)") {
+          outcomes.append(.noUpdate)
+        } else if let updated = await addCommunityWorkflow(
+          listingId, name: entry.shownName, update: true, approve: true, announce: false)
+        {
+          outcomes.append(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: version, after: updated))
+        } else {
+          outcomes.append(.failed)
         }
       }
     }
@@ -661,19 +666,35 @@ final class MarketplaceModel {
         communityInstalled?.standings[market.listingId]?.update(from: market.version) != nil
       {
         let wasActive = ThemeStore.shared.selectedId == theme.id
-        if let response = try? await ThemeStore.shared.installMarketplace(
-          listingId: market.listingId, on: host, update: true, use: wasActive),
-          response.status == "installed"
-        {
-          updatedCount += 1
+        do {
+          let response = try await ThemeStore.shared.installMarketplace(
+            listingId: market.listingId, on: host, update: true, use: wasActive)
+          outcomes.append(MarketUpdateOutcome.forThemeUpdate(status: response.status))
+        } catch {
+          outcomes.append(.failed)
         }
       }
     }
     await checkSkillUpdates()
     await loadCommunityInstalled(refresh: true)
-    if updatedCount > 0 {
-      show(String(counted: "Updated ^[\(updatedCount) item](inflect: true)."))
+    if let summary = MarketUpdateOutcome.batchSummary(outcomes) {
+      show(updateAllMessage(for: summary), ok: summary.ok)
     }
+  }
+
+  private func updateAllMessage(for summary: MarketUpdateBatchSummary) -> String {
+    func segment(_ text: String.LocalizationValue) -> String {
+      String(
+        localized: text, table: "Yuyu",
+        bundle: ShownLanguage.resources(of: .main), locale: ShownLanguage.locale
+      ).cjkSpaced
+    }
+    var parts: [String] = []
+    if summary.updated > 0 { parts.append(segment("\(summary.updated) updated")) }
+    if summary.needsConfirmation > 0 { parts.append(segment("\(summary.needsConfirmation) need your approval")) }
+    if summary.failed > 0 { parts.append(segment("\(summary.failed) failed")) }
+    let separator = ShownLanguage.locale.language.languageCode == .chinese ? "，" : ", "
+    return parts.joined(separator: separator)
   }
 
   /// Imports an external agent skill into Kettu's managed library via `market.importExternalSkill`,

@@ -303,7 +303,7 @@ type PopoverView =
   'slash' | { kind: 'mention'; view: MentionView } | { kind: 'hash'; view: GitHubRefPickerState }
 
 /** Why there are no commands to list yet: none reported so far, or no project chosen. */
-export type SlashNote = 'loading' | 'chooseProject'
+export type SlashNote = 'loading' | 'chooseProject' | 'failed'
 
 const isBotRow = (item: PopoverItem): item is BotMentionRow => 'kind' in item && item.kind === 'bot'
 const isAssignModelEntryRow = (item: PopoverItem): item is AssignModelEntryRow =>
@@ -2755,6 +2755,21 @@ export const PromptBox = memo(function PromptBox({
                       <span className="flex items-center gap-2">
                         <Spinner className="size-3.5" />
                         {t('slash.loading')}
+                      </span>
+                    ) : noteShown === 'failed' ? (
+                      <span className="flex items-center justify-between gap-2">
+                        <span>{t('slash.loadFailed')}</span>
+                        {onSlashTyped && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => onSlashTyped()}
+                            className="shrink-0 cursor-pointer font-medium text-primary hover:underline"
+                          >
+                            {t('slash.retry')}
+                          </button>
+                        )}
                       </span>
                     ) : (
                       t('slash.chooseProject')

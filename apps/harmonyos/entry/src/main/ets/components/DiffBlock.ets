@@ -222,6 +222,12 @@ export struct DiffBlock {
     return words.diffRevealBatch.replace('{n}', String(DIFF_BATCH_LINES)).replace('{left}', String(count));
   }
 
+  private showMoreLabel(remaining: number): string {
+    const words = yuyuUiCopy(this.language);
+    if (remaining === 1) return words.diffShowMoreOneLine;
+    return words.diffShowMoreLines.replace('{n}', String(remaining));
+  }
+
   @Builder
   private CodeLine($$: CodeLineArgs) {
     Column({ space: 0 }) {
@@ -354,12 +360,7 @@ export struct DiffBlock {
 
         if (this.cachedBatch.remaining > 0) {
           Row() {
-            Text(
-              yuyuUiCopy(this.language).diffShowMoreLines.replace(
-                '{n}',
-                String(this.cachedBatch.remaining),
-              ),
-            )
+            Text(this.showMoreLabel(this.cachedBatch.remaining))
               .fontSize(scaledFont(12, this.textSizeIndex))
               .fontColor(this.palette.control)
               .fontWeight(FontWeight.Medium);

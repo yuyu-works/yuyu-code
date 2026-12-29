@@ -15,7 +15,7 @@ import { useAccountStore } from '@renderer/stores/account'
 import { useHostScope, useSettingsHostStore } from '@renderer/stores/host-scope'
 import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useLiveLoad, useLoadWatch } from '@renderer/stores/host-load'
-import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
+import { loadHosts, nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSettings, openSettingsItem } from '@renderer/stores/view'
@@ -513,6 +513,32 @@ export function OtherAccountHosts({ count }: { count: number }) {
 /** In place of the hosts while the remote host has not reported them. */
 export function HostsLoading() {
   return <PendingItemRow nameWidth={148} detailWidth={96} />
+}
+
+/** Shown when reading the saved hosts file from disk failed while remote access is off. */
+export function HostsReadFailed() {
+  const { t } = useTranslation('settings')
+  const [busy, setBusy] = useState(false)
+  const retry = async () => {
+    if (busy) return
+    setBusy(true)
+    try {
+      await window.kettu.hosts.retry()
+      await loadHosts()
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="ui-sg-row" role="alert">
+      <div className="flex flex-1 flex-wrap items-center justify-between gap-2">
+        <span className="k-danger text-small">{t('hosts.readFailed')}</span>
+        <SetButton loading={busy} disabled={busy} onClick={() => void retry()}>
+          {t('hosts.recovery.retry')}
+        </SetButton>
+      </div>
+    </div>
+  )
 }
 
 /** Desktop toggle under Settings › Computers to automatically sync connected SSH host daemons. */

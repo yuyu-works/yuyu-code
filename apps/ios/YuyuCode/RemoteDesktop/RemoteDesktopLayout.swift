@@ -82,11 +82,11 @@ struct RemoteDesktopLayout: Equatable {
       let black = (size.width - Self.picture(of: video, in: size).width) / 2 - clear
       let width = min(76, max(64, black))
       toolbar = CGRect(x: size.width - clear - width, y: 0, width: width + clear, height: size.height)
-      // The delay goes above the buttons, low enough to clear the screen's round corner. The room left
-      // below them keeps the last one as high as it is without the delay, where the other corner clears
-      // its name.
+      // The delay goes above the buttons, low enough to clear the screen's round corner. When the
+      // toolbar hugs the round right edge, reserve the full bottom safe inset so the bottom label
+      // clears the corner curve under display zoom and large text.
       let top = showsLatency ? max(8, safe.right / 2) + Self.latencyHeight + 4 : 0
-      let bottom = showsLatency ? safe.bottom / 2 : 0
+      let bottom = cutoutOnRight ? (showsLatency ? safe.bottom / 2 : 0) : safe.bottom
       toolbarContent = CGRect(x: toolbar.minX, y: top, width: width, height: size.height - top - bottom)
     case .roomy:
       let width = min(480, size.width - safe.left - safe.right - 32)
