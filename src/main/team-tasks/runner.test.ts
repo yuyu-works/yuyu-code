@@ -1359,6 +1359,54 @@ describe('after the app was gone', () => {
     expect(failed(await ann.runner.openWorktree({ runId: unread })).code).toBe('service')
   })
 
+  it('keeps copies and notifications with their member across account changes', async () => {
+    let member = 'ann'
+    const ann = desk('ann', undefined, { listAccounts: () => [world.account(member)] })
+    const { runner, host, state, shown } = ann
+    const { attemptId: runId } = await begun(ann, await given())
+    const other = desk('bo').dir
+    const count = shown.length
+    const reading = runner.runs()
+    member = 'bo'
+    // Even before the team list catches up, a notification belongs to the original member.
+    host.want('other')
+    expect(shown).toHaveLength(count)
+    expect(done(await reading)).toEqual([])
+    state.folders = [other]
+    expect(done(await runner.runs())).toEqual([])
+    expect(failed(await runner.inspectWorktree({ runId })).code).toBe('not_found')
+    expect(failed(await runner.openWorktree({ runId })).code).toBe('not_found')
+    expect(host.did('inspectWorktree')).toEqual([])
+    expect(host.did('openWorktree')).toEqual([])
+
+    member = 'ann'
+    state.folders = [ann.dir]
+    expect(done(await runner.runs())).toMatchObject([
+      { attemptId: runId, run: { pendingConfirmations: [{ requestId: 'other' }] } },
+    ])
+    done(await runner.openWorktree({ runId }))
+    expect(host.did('openWorktree')).toEqual([{ runId }])
+  })
+
+  it('rechecks the member after loading a copy and after inspecting it', async () => {
+    const ann = desk()
+    const { runner, host, state } = ann
+    const { attemptId: runId } = await begun(ann, await given())
+    const other = desk('bo').dir
+    const opening = runner.openWorktree({ runId })
+    state.folders = [other]
+    expect(failed(await opening).code).toBe('not_found')
+    expect(host.did('openWorktree')).toEqual([])
+
+    state.folders = [ann.dir]
+    host.before = async (method) => {
+      if (method === 'teamIsolation.inspectWorktree') state.folders = [other]
+    }
+    expect(failed(await runner.inspectWorktree({ runId })).code).toBe('not_found')
+    state.folders = [ann.dir]
+    expect(done(await runner.runs())).toMatchObject([{ attemptId: runId }])
+  })
+
   it('lists only runs of the departing project and account, and reports an unreadable folder', async () => {
     const ann = desk()
     const { attemptId } = await begun(ann, await given())
