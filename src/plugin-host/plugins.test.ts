@@ -1688,6 +1688,48 @@ describe('botChannel.send QuickJS hook contract (#7500)', () => {
 })
 
 describe('load failure backoff', () => {
+  it.each([
+    ['page:home', 'EBUSY'],
+    ['view:details', 'EINTR'],
+    ['action:run', 'EBUSY'],
+  ])('retries %s after %s but keeps background backoff', async (trigger, errno) => {
+    let now = 0
+    const readScript = vi
+      .fn<() => Promise<string>>()
+      .mockRejectedValueOnce(Object.assign(new Error('Busy'), { code: errno }))
+      .mockResolvedValue("exports.ok = () => 'ready'")
+    const manager = new PluginManager({
+      engine,
+      functions: HOST_FUNCTIONS,
+      forward: async () => null,
+      readScript,
+      statScript: async () => ({ mtimeMs: 42, size: 26 }),
+      log: () => {},
+      now: () => now,
+    })
+    const plugin = { id: 'busy', scriptPath: '/busy.js', activation: [trigger, 'background'] }
+    try {
+      await expect(manager.activate(plugin, trigger)).rejects.toThrow('Busy')
+      now += 1_000
+      await expect(manager.activate(plugin, 'background')).rejects.toThrow('Busy')
+      expect(readScript).toHaveBeenCalledTimes(1)
+      await manager.activate(plugin, trigger)
+      expect(readScript).toHaveBeenCalledTimes(2)
+      expect(await manager.call(plugin.id, 'ok', [], 'call')).toBe('ready')
+      expect(state(manager, plugin.id)?.crashes).toBe(0)
+    } finally {
+      manager.clear()
+    }
+  })
+
+  it('keeps the load backoff when a user reopens a page with a syntax error', async () => {
+    const { manager, wake, clock } = setup()
+    await expect(wake('broken', 'exports.bad = ;', 'page:home')).rejects.toThrow()
+    clock.now += 1_000
+    await expect(wake('broken', '', 'page:home')).rejects.toThrow()
+    expect(state(manager, 'broken')?.crashes).toBe(1)
+  })
+
   it('backs off repeated read errors from 5s up to 60s without disabling, and clears on enable, deactivate, or script change', async () => {
     let source: string | null = null
     let reads = 0
