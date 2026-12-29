@@ -950,6 +950,30 @@ describe('adding servers by address and sharing logins', () => {
     expect(usage.get('c2')).toEqual([])
   })
 
+  it('bundles a type change into the server edit only when the host supports it', async () => {
+    const current = { id: 'original', authType: 'ssh_agent' as const }
+    const input = { authType: 'managed_password' as const, password: 'synthetic' }
+    const change = { kind: 'own' as const, input, name: 'Local' }
+    const api = {
+      upsertCredential: vi.fn(async () => ({
+        id: 'created',
+        name: change.name,
+        authType: input.authType,
+        updatedAt: 1,
+      })),
+      deleteCredential: vi.fn(),
+    }
+    const edit = await applySshLoginChange(api, change, current)
+    expect(api.upsertCredential).not.toHaveBeenCalled()
+    expect(edit.replaceLogin).toEqual({ credentialId: current.id, name: change.name, input })
+    expect(edit.created).toBeUndefined()
+    expect(await applySshLoginChange(api, change)).toEqual({
+      credentialId: 'created',
+      created: 'created',
+    })
+    expect(api.upsertCredential).toHaveBeenCalledExactlyOnceWith({ name: change.name, ...input })
+  })
+
   it('changes a shared login for every server, or forks one for this server alone', async () => {
     const calls: Array<{ op: string; input?: unknown; id?: string }> = []
     const api = {
