@@ -1120,7 +1120,12 @@ describe('WorkflowLibrary removing a broken displayed workflow file', () => {
       writeFileSync(casedYaml, VALID_WORKFLOW('Draft'), 'utf8')
       const listed = await library.list()
       await library.approve('draft', listed[0]!.hash)
-      const origin = { kind: 'plugin', pluginId: 'p0123456789ab', name: 'plug', plugin: 'P' } as const
+      const origin = {
+        kind: 'plugin',
+        pluginId: 'p0123456789ab',
+        name: 'plug',
+        plugin: 'P',
+      } as const
       const plugId = await library.installPlugin(VALID_WORKFLOW('Plug'), origin)
 
       chmodSync(dir, 0o300)

@@ -12,6 +12,10 @@ import * as place from '../main/ets/theme/PopPlace.ts';
 import { workflowParts } from './workflow-parts.mjs';
 import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import { HostCallError } from '../main/ets/state/HostSessions.ts';
+import {
+  parseMcpDiscoveryResult,
+  parseMcpLibraryServersFromSettings,
+} from '../main/ets/state/McpProtocol.ts';
 import { openApp } from './app-store.mjs';
 
 const parts = workflowParts();
@@ -810,7 +814,12 @@ function openMarketplaceBrokenWorkflow(options = {}) {
   const instance = { initialized: true, policy: { allowPublicMarketplace: true } };
   const marketStrings = load('theme/MarketplaceStrings.ets', parts);
   const { SearchMarketplace } = load('pages/SearchMarketplace.ets', {
-    ...kit, ...marketStrings, emptyInstanceSnapshot: () => instance, themeStore: { initialize() {} },
+    ...kit,
+    ...marketStrings,
+    parseMcpDiscoveryResult,
+    parseMcpLibraryServersFromSettings,
+    emptyInstanceSnapshot: () => instance,
+    themeStore: { initialize() {} },
   });
   const market = Object.assign(new SearchMarketplace.struct(), {
     store,
