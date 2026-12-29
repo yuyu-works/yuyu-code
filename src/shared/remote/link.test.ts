@@ -1,25 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { Channel } from './channel'
-import type { DeviceChannel } from './device-channel'
+import { AsideConnection } from './standby'
+import { RelayPace } from './relay-pace'
+import { BYTES_PER_FRAME, Channel } from './channel'
+import { makeFakeOpened, makeWelcome } from './testing-link'
 import { generateKeyPair, Handshake } from './noise'
 import { hello, HostLink, type LinkRoute, type LinkState, type Opened } from './link'
-import type { Welcome } from './protocol'
 import type { Transport } from './transport'
 
 const tick = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
-
-function makeWelcome(): Welcome {
-  return {
-    type: 'welcome',
-    protocol: 2,
-    host: { name: 'Remote', platform: 'linux', version: '1.0.0-test' },
-    features: [],
-    role: 'owner',
-    device: { id: 'a'.repeat(32), name: 'Browser' },
-    terminal: false,
-    addresses: [],
-  }
-}
 
 describe('HostLink stop lifecycle (#5987)', () => {
   it('closes and rejects a late Noise handshake completion after stop()', async () => {
@@ -373,76 +361,6 @@ describe('HostLink typing in a terminal while the host is away', () => {
     link.stop()
   })
 })
-
-function makeFakeOpened(options?: {
-  onSend?: (value: unknown, controls: { close: () => void }) => Promise<void> | void
-  buffered?: () => number
-  drained?: () => Promise<void>
-}): {
-  opened: Opened
-  sent: unknown[]
-  sentBytes: { stream: number; data: Uint8Array }[]
-  deliver: (value: unknown) => void
-  deliverBytes: (stream: number, data: Uint8Array) => void
-  close: () => void
-  closedCount: () => number
-} {
-  const sent: unknown[] = []
-  const sentBytes: { stream: number; data: Uint8Array }[] = []
-  let onMessage: ((value: unknown) => void) | null = null
-  let onBytes: ((stream: number, data: Uint8Array) => void) | null = null
-  let resolveClosed!: () => void
-  const closed = new Promise<void>((resolve) => {
-    resolveClosed = resolve
-  })
-  let closes = 0
-  const close = (): void => {
-    closes++
-    resolveClosed()
-  }
-  const channel: DeviceChannel = {
-    received: 0,
-    onPart: () => {},
-    handshakeHash: new Uint8Array(32),
-    handshakeMs: 1,
-    onMessage: (listener) => {
-      onMessage = listener
-    },
-    onBytes: (listener) => {
-      onBytes = listener
-    },
-    closed,
-    send: async (value) => {
-      sent.push(value)
-      await options?.onSend?.(value, { close })
-    },
-    sendBytes: async (stream, data) => {
-      sentBytes.push({ stream, data: data.slice() })
-    },
-    buffered: () => options?.buffered?.() ?? 0,
-    drained: () => options?.drained?.() ?? Promise.resolve(),
-    close,
-  }
-  const transport: Transport = {
-    send: () => {},
-    onMessage: () => {},
-    onClose: () => {},
-    close,
-    buffered: () => options?.buffered?.() ?? 0,
-    drained: () => options?.drained?.() ?? Promise.resolve(),
-    pause: () => {},
-    resume: () => {},
-  }
-  return {
-    opened: { channel, transport },
-    sent,
-    sentBytes,
-    deliver: (value) => onMessage?.(value),
-    deliverBytes: (stream, data) => onBytes?.(stream, data),
-    close,
-    closedCount: () => closes,
-  }
-}
 
 describe('HostLink stop settles pending work and cleans up (#11852)', () => {
   it('immediately rejects in-flight requests, downloads, uploads, and post-stop requests', async () => {
@@ -1136,5 +1054,247 @@ describe('HostLink onMessage listener isolation (#11916)', () => {
     } finally {
       link.stop()
     }
+  })
+})
+
+describe('main connection uploads', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
+    })
+  })
+  afterEach(() => void vi.useRealTimers())
+
+  async function connect(routeKind: LinkRoute['routeKind'], protocol = 3, fake = makeFakeOpened()) {
+    const key = await generateKeyPair()
+    const dial = async () => fake.opened.transport
+    const route = { key: 'test', relay: routeKind?.endsWith('-relay') ?? false, routeKind, dial }
+    const link = new HostLink({
+      dial,
+      hostKey: key.publicKey,
+      key,
+      hello: hello({ kind: 'web', version: '1', platform: 'linux' }),
+      adopt: {
+        opened: fake.opened,
+        welcome: { ...makeWelcome(), protocol, resume: 'token' },
+        later: [],
+        route,
+      },
+    })
+    link.start()
+    return { ...fake, link }
+  }
+
+  it.each(['main-relay', 'own-relay', undefined] as const)(
+    'uses paired route %s or falls back to the first ranked route',
+    async (kind) => {
+      const fake = makeFakeOpened()
+      const key = await generateKeyPair()
+      const dial = async () => fake.opened.transport
+      const link = new HostLink({
+        key,
+        hostKey: key.publicKey,
+        dial,
+        hello: hello({ kind: 'web', version: '1', platform: 'linux' }),
+        routes: () => [{ key: 'first', relay: true, routeKind: 'community-relay', dial }],
+        pairedRoute: (transport) =>
+          transport === fake.opened.transport && kind
+            ? { key: 'paired', relay: true, routeKind: kind, dial }
+            : undefined,
+        adopt: { opened: fake.opened, welcome: { ...makeWelcome(), protocol: 3 }, later: [] },
+      })
+      link.start()
+      const answer = link.request('attachments.add', new Uint8Array(50000)).catch(() => {})
+      await tick()
+      expect(link.currentRoute?.routeKind).toBe(kind ?? 'community-relay')
+      expect(fake.sentBytes[0]!.data.length).toBe(kind === 'main-relay' ? 50000 : 8185)
+      link.stop()
+      await answer
+    },
+  )
+
+  it('gives taps and short messages a turn before stream.end on a community relay', async () => {
+    const { link, sent, sentBytes, deliver } = await connect('community-relay')
+    const file = link.request('files.write', new Uint8Array(100_000))
+    await tick()
+    const tap = link.request('sessions.list', {})
+    const chat = link.request('sessions.send', { text: 'Hi' })
+    deliver({ type: 'response', id: 1, result: 1 })
+    deliver({ type: 'response', id: 2, result: 2 })
+    const before = [...sent]
+    const pieces = sentBytes.map(({ data }) => data.length)
+    link.stop()
+    await Promise.allSettled([file, tap, chat])
+    expect(before).not.toContainEqual(expect.objectContaining({ type: 'stream.end' }))
+    expect(pieces).toEqual([8185])
+    await expect(tap).resolves.toBe(1)
+    await expect(chat).resolves.toBe(2)
+  })
+
+  it.each(['direct', 'p2p', 'main-relay', 'official-relay', 'community-relay'] as const)(
+    'leaves frames unchanged on %s without pacing',
+    async (kind) => {
+      const { link, sentBytes, sent, deliver } = await connect(
+        kind,
+        kind === 'community-relay' ? 2 : 3,
+      )
+      const data = new Uint8Array(BYTES_PER_FRAME + 10).map((_, i) => i % 251)
+      const result = link.request('files.write', [
+        new Uint8Array(),
+        data.subarray(0, BYTES_PER_FRAME),
+        data,
+      ])
+      await tick()
+      expect(sentBytes.map(({ stream, data }) => [stream, data.length])).toEqual([
+        [3, BYTES_PER_FRAME],
+        [5, BYTES_PER_FRAME],
+        [5, 10],
+      ])
+      expect(Buffer.concat(sentBytes.slice(1).map((c) => c.data)).equals(data)).toBe(true)
+      expect(sent.at(-1)).toMatchObject({
+        type: 'request',
+        params: [{ $stream: 1 }, { $stream: 3 }, { $stream: 5 }],
+      })
+      deliver({ type: 'response', id: 1, result: 'done' })
+      await expect(result).resolves.toBe('done')
+      link.stop()
+    },
+  )
+
+  it('stops a refused upload, reports the host error and admits the next file', async () => {
+    const { link, sent, sentBytes, deliver } = await connect('own-relay')
+    const files = Array.from({ length: 7 }, (_, i) =>
+      link.request('attachments.add', new Uint8Array(100000 + i)).catch((e) => e),
+    )
+    await tick()
+    expect(sentBytes.map((c) => c.stream)).toEqual([1])
+    const error = { code: 'unavailable', message: 'No space left' }
+    deliver({ type: 'stream.cancel', stream: 1, error })
+    await tick()
+    expect(sent).toContainEqual({ type: 'stream.open', stream: 13, size: 100006 })
+    await expect(files[0]).resolves.toMatchObject(error)
+    for (let i = 0; i < 100; i++) {
+      vi.advanceTimersByTime(50)
+      await tick()
+    }
+    expect(sentBytes.filter((c) => c.stream === 1)).toHaveLength(1)
+    expect(sent).not.toContainEqual(expect.objectContaining({ params: { $stream: 1 } }))
+    link.stop()
+    await Promise.all(files)
+  })
+
+  it('drops a queued request and releases a cancelled upload without another byte', async () => {
+    const { link, sent, sentBytes } = await connect('own-relay')
+    const controllers = Array.from({ length: 8 }, () => new AbortController())
+    const files = controllers.map(({ signal }, i) =>
+      link.request('files.write', new Uint8Array(30000 + i), signal).catch((e) => e.name),
+    )
+    await tick()
+    expect(sentBytes.map((c) => c.stream)).toEqual([1])
+    controllers[6]!.abort()
+    controllers[0]!.abort()
+    await tick()
+    vi.advanceTimersByTime(40)
+    await tick()
+    expect(sentBytes.map((c) => c.stream)).toEqual([1, 3])
+    expect(sent).toContainEqual({ type: 'stream.cancel', stream: 1 })
+    expect(sent).toContainEqual({ type: 'stream.open', stream: 13, size: 30007 })
+    expect(sent).not.toContainEqual(expect.objectContaining({ size: 30006 }))
+    link.stop()
+    expect((await Promise.all(files))[6]).toBe('AbortError')
+  })
+
+  it('keeps standby, padded and earlier keepalive replies out of the upload pace', async () => {
+    const fake = makeFakeOpened()
+    const aside = new AsideConnection(
+      fake.opened.channel,
+      {},
+      { timings: { quietMs: 100, answerMs: 500 } },
+    )
+    vi.advanceTimersByTime(101)
+    expect(fake.sent).toEqual([{ type: 'ping' }])
+    aside.promote(0)
+    const { link, sent, deliver } = await connect('community-relay', 3, fake)
+    link.wake()
+    const count = () => sent.filter((v) => (v as { type: string }).type === 'ping').length
+    const earlier = count()
+    expect(earlier).toBeGreaterThan(1)
+    const answers = vi.spyOn(RelayPace.prototype, 'answered')
+    try {
+      const result = link.request('files.write', new Uint8Array(100000)).catch(() => {})
+      await tick()
+      expect(count()).toBe(earlier + 1)
+      deliver({ type: 'pong', pad: 'trial' })
+      for (let i = 0; i < earlier; i++) deliver({ type: 'pong' })
+      expect(answers).not.toHaveBeenCalled()
+      deliver({ type: 'pong' })
+      expect(answers).toHaveBeenCalledTimes(1)
+      link.stop()
+      await result
+    } finally {
+      answers.mockRestore()
+      link.stop()
+    }
+  })
+
+  it('restarts six interrupted files after a move and unblocks the seventh on a reply', async () => {
+    const old = await connect('own-relay')
+    const next = makeFakeOpened()
+    const results = Array.from({ length: 7 }, (_, i) =>
+      old.link.request('attachments.add', new Uint8Array(10000 + i)),
+    )
+    await tick()
+    const moved = old.link['move'](next.opened, {
+      key: 'peer',
+      relay: false,
+      routeKind: 'p2p',
+      dial: async () => next.opened.transport,
+    })
+    next.deliver({ ...makeWelcome(), protocol: 3, resumed: { request: 0 } })
+    await moved
+    await tick()
+    expect(old.sentBytes).toHaveLength(1)
+    expect(next.sentBytes.map((c) => c.data.length)).toEqual([
+      10000, 10001, 10002, 10003, 10004, 10005,
+    ])
+    next.deliver({ type: 'response.stream', id: 1, stream: 2, size: 1 })
+    await tick()
+    expect(next.sentBytes.map((c) => c.data.length)).toEqual([
+      10000, 10001, 10002, 10003, 10004, 10005, 10006,
+    ])
+    next.deliverBytes(2, new TextEncoder().encode('1'))
+    next.deliver({ type: 'stream.end', stream: 2 })
+    for (let id = 2; id <= 7; id++) next.deliver({ type: 'response', id, result: id })
+    await expect(Promise.all(results)).resolves.toEqual([1, 2, 3, 4, 5, 6, 7])
+    old.link.stop()
+  })
+
+  it('replays the whole upload once when P2P takes over during a wait', async () => {
+    const old = await connect('own-relay')
+    const next = makeFakeOpened()
+    const data = new Uint8Array(90000).map((_, i) => i % 251)
+    const result = old.link.request('files.write', data)
+    await tick()
+    expect(old.sentBytes).toHaveLength(1)
+    const moved = old.link['move'](next.opened, {
+      key: 'peer',
+      relay: false,
+      routeKind: 'p2p',
+      dial: async () => next.opened.transport,
+    })
+    next.deliver({ ...makeWelcome(), protocol: 3, resumed: { request: 0 } })
+    await moved
+    old.deliver({ type: 'pong' })
+    vi.advanceTimersByTime(200)
+    await tick()
+    expect(old.sentBytes).toHaveLength(1)
+    expect(next.sentBytes.map((c) => c.stream)).toEqual([3, 3])
+    expect(Buffer.concat(next.sentBytes.map((c) => c.data)).equals(data)).toBe(true)
+    expect(next.sent.filter((v) => (v as { type: string }).type === 'request')).toEqual([
+      { type: 'request', method: 'files.write', id: 1, params: { $stream: 3 } },
+    ])
+    next.deliver({ type: 'response', id: 1, result: true })
+    await expect(result).resolves.toBe(true)
+    old.link.stop()
   })
 })

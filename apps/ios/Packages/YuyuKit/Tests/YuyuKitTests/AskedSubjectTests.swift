@@ -531,22 +531,23 @@ struct AskedSubjectTests {
   @Test(arguments: ["en", "zh-Hans"])
   func approvalTitlesKeepTheToolAndTheOriginalRequest(language: String) async throws {
     try await ShownLanguageTestGate.withLanguage(language) {
+      let expected = language == "zh-Hans" ? "鱼鱼 Code：terminal_run" : "Yuyu Code: terminal_run"
       for title in [
         "kettu: terminal_run", "kettu：terminal_run", "mcp__kettu__terminal_run",
       ] {
         let entry = json(title: title, kind: "other", raw: nil)
         let call = try tool(entry)
         let subject = AskedSubject(call)
-        #expect(call.approvalTitle == "yuyu: terminal_run")
-        #expect(subject.line == "yuyu: terminal_run")
+        #expect(call.approvalTitle == expected)
+        #expect(subject.line == expected)
         #expect(subject.agentTitle == title && subject.text == nil)
         #expect(call.isBatchSafePermission && subject.isWholeInLine)
         #expect(call.title == title && call.id == "t" && call.permission?.requestId == "req")
       }
       var templated = try tool(json(title: "mcp_kettu_terminal_run", kind: "other", raw: nil))
       templated.titleTemplate = HostMessage("codex.approval.mcpToolTitle", ["server": "kettu", "tool": "terminal_run"])
-      #expect(templated.approvalTitle == "yuyu: terminal_run")
-      #expect(AskedSubject(templated).line == "yuyu: terminal_run")
+      #expect(templated.approvalTitle == expected)
+      #expect(AskedSubject(templated).line == expected)
 
       for title in [
         "yuyu: terminal_run", "github: terminal_run", "mcp__github__terminal_run", "mcp__kettu_extra__terminal_run",
@@ -586,15 +587,37 @@ struct AskedSubjectTests {
     }
   }
 
-  @Test func batchShowsBothToolAndInputEvenWhenTheyOverlap() throws {
-    let name = "mcp__kettu__terminal_run"
-    for input in ["yuyu", "terminal_run", "yuyu: terminal_run", name] {
-      let call = try tool(json(title: name, kind: "other", raw: input))
-      #expect(call.isBatchSafePermission)
-      #expect(AskedSubject(call).batchLine(title: call.approvalTitle) == "yuyu: terminal_run: \(input)")
+  @Test(arguments: ["en", "zh-Hans"])
+  func batchShowsBothToolAndInputEvenWhenTheyOverlap(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let name = "mcp__kettu__terminal_run"
+      let expected = YuyuBrand.builtinToolTitle("terminal_run")
+      for input in [
+        "yuyu", "terminal_run", "yuyu: terminal_run", "Yuyu Code: terminal_run", "鱼鱼 Code：terminal_run", name,
+      ] {
+        let call = try tool(json(title: name, kind: "other", raw: input))
+        #expect(call.isBatchSafePermission)
+        #expect(AskedSubject(call).batchLine(title: call.approvalTitle) == "\(expected): \(input)")
+      }
+      let bare = try tool(json(title: name, kind: "other", raw: nil))
+      #expect(AskedSubject(bare).batchLine(title: bare.approvalTitle) == expected)
     }
-    let bare = try tool(json(title: name, kind: "other", raw: nil))
-    #expect(AskedSubject(bare).batchLine(title: bare.approvalTitle) == "yuyu: terminal_run")
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func oneLineApprovalMeasuresTheAppName(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      for count in [49, 50] {
+        let name = String(repeating: "a", count: count)
+        let call = try tool(json(title: "kettu: \(name)", kind: "other", raw: nil))
+        let subject = AskedSubject(call)
+        let fits = count == 49
+        #expect(AskedSubject.fitsLine(subject.line) == fits)
+        #expect(subject.isWholeInLine == fits)
+        #expect(subject.allowsInOneStep(lineFits: true, cardShown: false) == fits)
+        #expect(call.isBatchSafePermission)
+      }
+    }
   }
 
   @Test func approvalSubjectDoesNotRequireAllowOnce() throws {
@@ -603,7 +626,7 @@ struct AskedSubjectTests {
       .init(id: "always", name: "Always allow", kind: .allowAlways),
       .init(id: "deny", name: "Deny", kind: .rejectOnce),
     ]
-    #expect(call.showsApprovalSubject && call.approvalTitle == "yuyu: terminal_run")
+    #expect(call.showsApprovalSubject && call.approvalTitle == YuyuBrand.builtinToolTitle("terminal_run"))
     call.permission?.questions = []
     #expect(call.showsApprovalSubject)
     #expect(!call.isBatchSafePermission && call.permission?.options.map(\.id) == ["always", "deny"])
@@ -618,13 +641,13 @@ struct AskedSubjectTests {
   }
 
   @Test func shorterApprovalTitleDoesNotGrantBatchApproval() throws {
-    let name = String(repeating: "a", count: 50)
+    let name = String(repeating: "a", count: 49)
     let title = "mcp__kettu__\(name)"
     let call = try tool(json(title: title, kind: "other", raw: nil))
     let key = call.permissionReviewKey
     let options = call.permission?.options
     let subject = AskedSubject(call)
-    #expect(subject.line == "yuyu: \(name)" && AskedSubject.fitsLine(subject.line))
+    #expect(subject.line == YuyuBrand.builtinToolTitle(name) && AskedSubject.fitsLine(subject.line))
     #expect(subject.agentTitle == title && !AskedSubject.fitsLine(title))
     let encoded = try JSONEncoder().encode(subject)
     let decoded = try JSONDecoder().decode(AskedSubject.self, from: encoded)
@@ -633,7 +656,7 @@ struct AskedSubjectTests {
     #expect(!subject.isWholeInLine && !call.isBatchSafePermission)
     #expect(call.title == title && call.permission?.options == options && call.permissionReviewKey == key)
     var renamed = call
-    renamed.title = "yuyu: \(name)"
+    renamed.title = YuyuBrand.builtinToolTitle(name)
     #expect(renamed.permissionReviewKey != key)
   }
 
@@ -643,7 +666,7 @@ struct AskedSubjectTests {
       for input in [title, "mcp__kettu__terminal_run", "echo /tmp/kettu/log", #"{"command":"echo kettu"}"#] {
         let call = try tool(json(title: title, kind: kind, raw: input, description: title, reason: "Keep kettu"))
         let subject = AskedSubject(call)
-        #expect(call.approvalTitle == "yuyu: terminal_read")
+        #expect(call.approvalTitle == YuyuBrand.builtinToolTitle("terminal_read"))
         #expect(subject.text == input && subject.line == input && call.rawInput == input)
         #expect(subject.agentWords == [title] && subject.reason == "Keep kettu")
         #expect(call.permission?.options.map(\.id) == ["once", "deny"])
@@ -655,7 +678,7 @@ struct AskedSubjectTests {
     let call = try tool(json(title: "mcp__kettu__terminal_run", raw: nil, description: "Check kettu", risk: "risky"))
     let subject = AskedSubject(call)
     #expect(subject.isMissing && subject.line == subject.missingWords)
-    #expect(subject.agentWords == ["yuyu: terminal_run", "Check kettu"])
+    #expect(subject.agentWords == [YuyuBrand.builtinToolTitle("terminal_run"), "Check kettu"])
     #expect(call.effectivePermissionRisk == .risky && !call.isBatchSafePermission)
   }
 
@@ -667,7 +690,7 @@ struct AskedSubjectTests {
       for (name, alias) in [
         ("read_kettu_guide", "read_guide"), ("call_kettu_tool", "call_tool"), ("terminal_run", "terminal_run"),
       ] {
-        let expected = "yuyu: \(alias)"
+        let expected = brand + alias
         for title in ["mcp__kettu__\(name)", "kettu: \(name)", "kettu：\(name)"] {
           let entry = json(title: title, kind: "other", raw: nil)
           let call = try tool(entry)

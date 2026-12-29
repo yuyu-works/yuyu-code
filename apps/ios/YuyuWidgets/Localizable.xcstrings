@@ -4390,6 +4390,22 @@
           }
         }
       }
+    },
+    "Kettu": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Yuyu Code"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "鱼鱼 Code"
+          }
+        }
+      }
     }
   },
   "version": "1.0"

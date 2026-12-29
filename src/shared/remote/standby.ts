@@ -2,6 +2,7 @@
 // says it is the session's standby, and the standby itself. It carries no session messages, only
 // the connection's pings, whose round trips it times, and it can take the session over at once.
 
+import { pinged, takePong } from './connection-pings'
 import type { DeviceChannel } from './device-channel'
 import {
   DEVICE_KEEPALIVE,
@@ -44,6 +45,7 @@ export class AsideConnection<V = unknown> {
     this.keepalive = new Keepalive({
       ...(options.timings ?? DEVICE_KEEPALIVE),
       ping: () => {
+        pinged(this.channel)
         this.pinged.push({ at: Date.now(), from: this.channel.received })
         this.send({ type: 'ping' } satisfies Ping)
       },
@@ -91,7 +93,7 @@ export class AsideConnection<V = unknown> {
     const own = keepaliveMessage(value)
     if (own === 'ping') return this.send({ type: 'pong' } satisfies Pong)
     if (own === 'pong') {
-      if (this.pings.receive(value)) return
+      if (this.pings.receive(value) || !takePong(this.channel, value)) return
       const ping = this.pinged.shift()
       // Behind a trial, or what the session a move took away had left on the way, it says nothing.
       if (ping && this.channel.received - ping.from < LOAD_BYTES) {

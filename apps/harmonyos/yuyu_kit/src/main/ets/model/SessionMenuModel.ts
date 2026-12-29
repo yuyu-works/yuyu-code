@@ -869,69 +869,148 @@ function humanizeSnakeCase(raw: string): string {
   return cleaned.charAt(0).toUpperCase() + cleaned.substring(1);
 }
 
+const STRICT_KETTU_TOOL_RE: RegExp = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-9_]+)$/;
+const AMBIGUOUS_KETTU_TOOL_RE: RegExp = /^kettu[_./]([a-z0-9_]+)$/;
+const EXTERNAL_CLAUDE_MCP_RE: RegExp = /^mcp__(\S+?)__(\S+)$/;
+const EXTERNAL_DOTTED_CALL_RE: RegExp = /^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/;
+
+function isNonCommandJsonInput(rawInput?: string): boolean {
+  if (rawInput === undefined) return false;
+  const trimmed = rawInput.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const obj = parsed as Record<string, unknown>;
+    return !('command' in obj) && !('cmd' in obj);
+  } catch {
+    return false;
+  }
+}
+
+function allowsAmbiguousShortTool(toolKind?: string, rawInput?: string): boolean {
+  if (toolKind === undefined || toolKind.length === 0 || toolKind === 'other' || toolKind === 'switch_mode') {
+    return true;
+  }
+  if (toolKind === 'execute') {
+    return isNonCommandJsonInput(rawInput);
+  }
+  return false;
+}
+
+function matchOwnShortTool(part: string, allowAmbiguous: boolean): string | undefined {
+  const strict = STRICT_KETTU_TOOL_RE.exec(part);
+  if (strict !== null) return strict[1];
+  if (allowAmbiguous) {
+    const amb = AMBIGUOUS_KETTU_TOOL_RE.exec(part);
+    if (amb !== null) return amb[1];
+  }
+  return undefined;
+}
+
+function builtinFallbackToolName(tool: string): string {
+  if (tool === 'read_kettu_guide') return 'read_guide';
+  if (tool === 'call_kettu_tool') return 'call_tool';
+  return tool;
+}
+
+function formatKettuToolDisplay(tool: string, language: SessionMenuLanguage): ToolShortDisplay {
+  const zh = language === 'zh-CN';
+  const spec = lookupKettuTool(tool);
+  if (spec !== undefined) {
+    return { name: zh ? spec.zh : spec.en, icon: spec.icon };
+  }
+  const approval = approvalToolLabel(tool);
+  if (approval !== undefined) {
+    return { name: zh ? approval.zh : approval.en, icon: 'tool' };
+  }
+  const brand = zh ? '鱼鱼 Code' : 'Yuyu Code';
+  const sep = zh ? '：' : ': ';
+  return { name: `${brand}${sep}${builtinFallbackToolName(tool)}`, icon: 'tool' };
+}
+
 /**
- * Formats raw tool names (Kettu built-ins, `mcp__<server>__<tool>`, `<server>: <tool>`) into clean
- * human-readable short names matching iOS `ToolName.of` & `g4-thread` hi-fi.
+ * Formats raw tool names (built-ins, `mcp__<server>__<tool>`, `<server>: <tool>`, script lists)
+ * into clean human-readable short names matching iOS `ToolName.of` & `g4-thread` hi-fi.
  */
-export function formatToolShortName(rawTitle: string, language: SessionMenuLanguage): ToolShortDisplay {
+export function formatToolShortName(
+  rawTitle: string,
+  language: SessionMenuLanguage,
+  toolKind?: string,
+  rawInput?: string,
+): ToolShortDisplay {
   const trimmed = rawTitle.trim();
   if (trimmed.length === 0) return { name: '', icon: 'tool' };
+  const allowAmbiguous = allowsAmbiguousShortTool(toolKind, rawInput);
 
-  // Pattern 1: mcp__<server>__<tool>
+  // Pattern 0: comma-separated script call list containing built-in calls
+  if (trimmed.includes(',')) {
+    const parts = trimmed.split(',').map((part: string): string => part.trim());
+    let hasOwn = false;
+    let allValid = parts.length > 0;
+    const names: string[] = [];
+    for (let i = 0; i < parts.length; i++) {
+      const part = parts[i];
+      const own = matchOwnShortTool(part, allowAmbiguous);
+      if (own !== undefined) {
+        hasOwn = true;
+        names.push(formatKettuToolDisplay(own, language).name);
+        continue;
+      }
+      const extClaude = EXTERNAL_CLAUDE_MCP_RE.exec(part);
+      if (extClaude !== null && extClaude[1] !== 'kettu') {
+        names.push(`${extClaude[1]}: ${extClaude[2]}`);
+        continue;
+      }
+      const extDotted = allowAmbiguous ? EXTERNAL_DOTTED_CALL_RE.exec(part) : null;
+      if (extDotted !== null && extDotted[1] !== 'kettu') {
+        names.push(`${extDotted[1]}: ${extDotted[2]}`);
+        continue;
+      }
+      allValid = false;
+      break;
+    }
+    if (hasOwn && allValid) {
+      return { name: names.join(', '), icon: 'tool' };
+    }
+  }
+
+  // Pattern 1: built-in calls (unambiguous always; kettu.x / kettu_x / kettu/x only when toolKind permits)
+  const ownTool = matchOwnShortTool(trimmed, allowAmbiguous);
+  if (ownTool !== undefined) {
+    return formatKettuToolDisplay(ownTool, language);
+  }
+
+  // Pattern 2: external mcp__<server>__<tool>
   if (trimmed.startsWith('mcp__')) {
     const rest = trimmed.substring('mcp__'.length);
     const sep = rest.indexOf('__');
     if (sep > 0) {
       const server = rest.substring(0, sep);
       const tool = rest.substring(sep + 2);
-      if (server === 'kettu') {
-        const spec = lookupKettuTool(tool);
-        if (spec !== undefined) {
-          return { name: language === 'zh-CN' ? spec.zh : spec.en, icon: spec.icon };
-        }
-        return { name: humanizeSnakeCase(tool), icon: 'tool' };
+      if (server !== 'kettu') {
+        return { name: humanizeSnakeCase(tool), server, icon: 'mcp' };
       }
-      return { name: humanizeSnakeCase(tool), server, icon: 'mcp' };
     }
   }
 
-  // Pattern 2: kettu: <tool> / kettu_<tool>
-  if (trimmed.startsWith('kettu:') || trimmed.startsWith('kettu：')) {
-    const tool = trimmed.substring(6).trim();
-    const spec = lookupKettuTool(tool);
-    if (spec !== undefined) {
-      return { name: language === 'zh-CN' ? spec.zh : spec.en, icon: spec.icon };
-    }
-    return { name: humanizeSnakeCase(tool), icon: 'tool' };
-  }
-  if (trimmed.startsWith('kettu_')) {
-    const tool = trimmed.substring(6);
-    const spec = lookupKettuTool(tool);
-    if (spec !== undefined) {
-      return { name: language === 'zh-CN' ? spec.zh : spec.en, icon: spec.icon };
+  // Pattern 3: direct bare built-in tool name (ambiguous; only when toolKind permits)
+  if (allowAmbiguous) {
+    const direct = lookupKettuTool(trimmed);
+    if (direct !== undefined) {
+      return { name: language === 'zh-CN' ? direct.zh : direct.en, icon: direct.icon };
     }
   }
 
-  // Pattern 3: direct Kettu tool name
-  const direct = lookupKettuTool(trimmed);
-  if (direct !== undefined) {
-    return { name: language === 'zh-CN' ? direct.zh : direct.en, icon: direct.icon };
-  }
-
-  // Pattern 4: `<server>: <tool>` (e.g., Codex MCP naming)
+  // Pattern 4: external `<server>: <tool>` (e.g., Codex MCP naming)
   const colon = trimmed.indexOf(':');
   if (colon > 0 && colon < trimmed.length - 1 && !trimmed.includes('://') && !trimmed.substring(0, colon).includes(' ')) {
     const server = trimmed.substring(0, colon).trim();
     const tool = trimmed.substring(colon + 1).trim();
-    if (server.toLowerCase() === 'kettu') {
-      const spec = lookupKettuTool(tool);
-      if (spec !== undefined) {
-        return { name: language === 'zh-CN' ? spec.zh : spec.en, icon: spec.icon };
-      }
-      return { name: humanizeSnakeCase(tool), icon: 'tool' };
+    if (server.toLowerCase() !== 'kettu') {
+      const displayTool = !tool.includes(' ') && tool.includes('_') ? humanizeSnakeCase(tool) : tool;
+      return { name: displayTool, server, icon: 'mcp' };
     }
-    const displayTool = !tool.includes(' ') && tool.includes('_') ? humanizeSnakeCase(tool) : tool;
-    return { name: displayTool, server, icon: 'mcp' };
   }
 
   return { name: trimmed, icon: 'tool' };

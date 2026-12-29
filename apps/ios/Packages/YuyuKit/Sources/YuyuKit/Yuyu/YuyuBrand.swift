@@ -26,19 +26,76 @@ public enum YuyuBrand {
     }
   }
 
+  public static func builtinToolTitle(_ tool: String) -> String {
+    shownName + (showsChinese ? "：" : ": ") + builtinToolName(tool)
+  }
+
+  public static func serverName(_ server: String) -> String {
+    server == "kettu" ? shownName : server
+  }
+
+  /// True for the built-in MCP server in context/usage lists, including Codex's numbered duplicates.
+  public static func isBuiltinContextServer(_ server: String) -> Bool {
+    if server == "kettu" || server == "kettu-kettu" { return true }
+    guard server.hasPrefix("kettu-kettu-") else { return false }
+    let suffix = server.dropFirst("kettu-kettu-".count)
+    return !suffix.isEmpty && suffix.allSatisfy { $0.isASCII && $0.isNumber }
+  }
+
+  /// Whether a tool call of `kind` with `rawInput` may safely brand ambiguous `kettu_*` / `kettu.*`
+  /// / `kettu/*` / bare built-in tool spellings without risking commands, paths, URLs, or queries.
+  public static func allowsAmbiguousToolTitle(kind: ToolEntry.Kind, rawInput: String?) -> Bool {
+    switch kind {
+    case .other, .switchMode:
+      return true
+    case .execute:
+      return isNonCommandJSONObject(rawInput)
+    case .read, .edit, .delete, .move, .search, .fetch, .think:
+      return false
+    }
+  }
+
+  private static func isNonCommandJSONObject(_ rawInput: String?) -> Bool {
+    guard let trimmed = rawInput?.trimmingCharacters(in: .whitespacesAndNewlines),
+      trimmed.hasPrefix("{"),
+      let data = trimmed.data(using: .utf8),
+      let object = try? JSONValue.object(parsing: data) as? [String: Any]
+    else { return false }
+    return object["command"] == nil && object["cmd"] == nil
+  }
+
+  static func isExplicitBuiltinPrefix(_ name: String) -> Bool {
+    if name.hasPrefix("mcp__kettu__") { return true }
+    guard name.hasPrefix("kettu") else { return false }
+    var cursor = name.index(name.startIndex, offsetBy: 5)
+    while cursor < name.endIndex, name[cursor].isWhitespace {
+      cursor = name.index(after: cursor)
+    }
+    return cursor < name.endIndex && (name[cursor] == ":" || name[cursor] == "：")
+  }
+
   /// Format only tool titles, preserving the original for routing and permissions.
   public static func toolTitle(_ title: String) -> String {
     guard title.contains("kettu") else { return title }
+    let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    if parts.count > 1,
+      parts.contains(where: { $0.hasPrefix("kettu.") }),
+      parts.allSatisfy({ $0.wholeMatch(of: #/[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*/#) != nil })
+    {
+      return parts.map { part in
+        guard part.hasPrefix("kettu.") else { return part.replacingOccurrences(of: ".", with: ": ") }
+        return builtinToolTitle(String(part.dropFirst("kettu.".count)))
+      }.joined(separator: ", ")
+    }
     var names: [String] = []
-    for part in title.components(separatedBy: ",") {
-      let name = part.trimmingCharacters(in: .whitespaces)
+    for name in parts {
       let parsed =
         SafeTextParsers.parseMcpToolTitle(name)
         ?? ["mcp_kettu_", "mcp__kettu_"]
         .first(where: { name.hasPrefix($0) })
         .flatMap { SafeTextParsers.parseMcpToolTitle("kettu: " + name.dropFirst($0.count)) }
       if parsed?.server == "kettu", let tool = parsed?.tool {
-        names.append(shownName + (showsChinese ? "：" : ": ") + builtinToolName(tool))
+        names.append(builtinToolTitle(tool))
       } else if parsed != nil || builtinToolName(name) != name {
         names.append(builtinToolName(name))
       } else {
@@ -48,12 +105,58 @@ public enum YuyuBrand {
     return names.joined(separator: ", ")
   }
 
+  /// Formats only unambiguous built-in tool titles (`mcp__kettu__<tool>`, `kettu: <tool>`,
+  /// `kettu：<tool>`), leaving ambiguous forms (`kettu_*`, `kettu.*`, `kettu/*`, bare names) intact.
+  public static func explicitToolTitle(_ title: String) -> String {
+    guard title.contains("kettu") else { return title }
+    let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
+    var names: [String] = []
+    for name in parts {
+      let parsed = SafeTextParsers.parseMcpToolTitle(name)
+      if parsed?.server == "kettu", let tool = parsed?.tool, isExplicitBuiltinPrefix(name) {
+        names.append(builtinToolTitle(tool))
+      } else if let parsed, parsed.server != "kettu" {
+        names.append(name)
+      } else {
+        return title
+      }
+    }
+    return names.joined(separator: ", ")
+  }
+
+  /// Replaces only backtick-wrapped `mcp__kettu__<tool>` (with optional `(...)` rule content) in
+  /// approval option labels, leaving commands, directories, other prefixes, and plain text intact.
+  public static func brandRuleCodeSnippets(_ text: String) -> String {
+    guard text.contains("`mcp__kettu__") else { return text }
+    var out = ""
+    var rest = text[...]
+    while let open = rest.range(of: "`mcp__kettu__") {
+      out.append(contentsOf: rest[..<open.lowerBound])
+      let toolStart = open.upperBound
+      guard let close = rest[toolStart...].firstIndex(of: "`") else {
+        out.append(contentsOf: rest[open.lowerBound...])
+        return out
+      }
+      let inner = rest[toolStart..<close]
+      let toolEnd = inner.firstIndex(of: "(") ?? inner.endIndex
+      let tool = inner[..<toolEnd]
+      if !tool.isEmpty, tool.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }) {
+        out += "`\(builtinToolTitle(String(tool)))\(inner[toolEnd...])`"
+      } else {
+        out.append(contentsOf: rest[open.lowerBound...close])
+      }
+      rest = rest[rest.index(after: close)...]
+    }
+    out.append(contentsOf: rest)
+    return out
+  }
+
   /// A notification from an older host already has its localized lead-in.
   static func permissionBody(_ text: String) -> String {
     for prefix in ["Wants to use ", "想使用 "] where text.hasPrefix(prefix) {
       return prefix + toolTitle(String(text.dropFirst(prefix.count)))
     }
-    return toolTitle(text)
+    return explicitToolTitle(text)
   }
 
   /// The app's bundle id; the extensions' ids add `.widgets`, `.share` and `.notifications`.

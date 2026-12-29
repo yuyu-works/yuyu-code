@@ -46,7 +46,6 @@ import {
 } from '@shared/remote/discovery'
 import type { AccountAttachResult } from '@shared/remote/host-admin'
 import {
-  behindOf,
   DEVICE_KEEPALIVE,
   DEVICE_RELAY_KEEPALIVE,
   Keepalive,
@@ -235,7 +234,8 @@ import {
 import { publicKeyBytes } from './devices'
 import { connectTransport } from './direct'
 import type { HostStore } from './hosts'
-import { LinkRequests, type RequestWire } from './link-requests'
+import { pinged, takePong } from '@shared/remote/connection-pings'
+import { desktopUploads, LinkRequests, type RequestWire } from './link-requests'
 import { PathLog, wayOf } from './path-log'
 import { SshIdleMonitor } from './ssh-idle'
 import { SSH_FAILURES, SshManaging, sshManageFailure } from './ssh-manage'
@@ -679,6 +679,7 @@ class HostSession {
   private keepalive: Keepalive | null = null
   /** Times the path by this connection's pings, once a link has the session. */
   private pings: PathPings | null = null
+  private uploads?: RequestWire['uploads']
   /** Called after each answered ping of `pings`. */
   private timed: (() => void) | null = null
   private waitingRequests = false
@@ -830,9 +831,12 @@ class HostSession {
   }
 
   /** What main's requests go on while this session is the link's. */
-  wire(): RequestWire {
-    const { channel } = this
+  wire(kind: DataLaneRouteKind | null, id: string): RequestWire {
+    const { channel, via } = this
+    const ping = (): void => (this.pings ? this.pings.untimed() : this.ping())
+    this.uploads = desktopUploads(kind, this.welcome!.protocol, ping, via, id)
     return {
+      uploads: this.uploads,
       send: (value) => this.send(value),
       sendBytes: (stream, data) => channel.sendBytes(stream, data),
       buffered: () => channel.buffered(),
@@ -848,6 +852,7 @@ class HostSession {
   }
 
   ping(): void {
+    pinged(this.channel, this.pings, this.uploads)
     this.send({ type: 'ping' } satisfies Ping)
   }
 
@@ -902,7 +907,7 @@ class HostSession {
         this.pings?.hold()
       }
       if (own === 'pong') {
-        this.pings?.pong(behindOf(value))
+        if (!takePong(this.channel, value, this.pings)) return
         this.timed?.()
         this.answered(true)
       }
@@ -919,7 +924,7 @@ class HostSession {
       const welcome = parseWelcome(value)
       if (!welcome) {
         // Before it may come what a trial of this path asked for and waited for no longer.
-        if (this.takenOver || isPadded(value)) return
+        if (this.takenOver || isPadded(value)) return void takePong(this.channel, value)
         this.log('warn', 'A host answered the hello with something that is no welcome')
         return this.channel.close()
       }
@@ -2898,7 +2903,8 @@ class HostLink {
     this.set(this.online(session.via, welcome.terminal, welcome.features))
     if (this.host?.ssh) this.sshIdle.onConnected(resumed)
     // The host read main's requests up to the one it names; the rest go again.
-    this.requests.attach(session.wire(), resumed ? welcome.resumed!.request : 0)
+    const wire = session.wire(this.routeInfo().routeKind, this.id)
+    this.requests.attach(wire, resumed ? welcome.resumed!.request : 0)
     for (const message of this.unsent.splice(0)) session.send(message)
     for (const done of [...this.awaiting]) done()
     if (!resumed) this.mainPort.open()
@@ -3073,6 +3079,7 @@ class HostLink {
   /** A request from main goes now, or once the host is back; it is kept until answered. */
   private fromMain(data: unknown): void {
     const { type, id } = (data ?? {}) as { type?: unknown; id?: unknown }
+    if (type === 'cancel' && typeof id === 'number') return this.requests.cancel(id)
     if (type === 'request' && typeof id === 'number' && Number.isSafeInteger(id)) {
       if (this.host?.ssh) this.sshIdle.observeRequest(data as Record<string, unknown>)
       return this.requests.request(data as Record<string, unknown>)

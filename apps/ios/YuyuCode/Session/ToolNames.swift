@@ -165,6 +165,11 @@ struct ToolName: Equatable {
       return ToolName(
         name: "\(call.server):", target: call.tool, mono: true, icon: call.server == "github" ? .github : .mcp)
     }
+    if !YuyuBrand.allowsAmbiguousToolTitle(kind: tool.toolKind, rawInput: tool.rawInput),
+      YuyuBrand.explicitToolTitle(tool.title) == tool.title
+    {
+      return nil
+    }
     let icon = icon(call.tool)
     guard let (_, targets) = tools[call.tool] else {
       // A plugin's tool: its own name in bold and the plugin after it.
@@ -300,8 +305,9 @@ extension ToolEntry {
     case .read, .edit, .delete, .move:
       if let path { return (verb, Self.relative(path, to: projectPath), true) }
       // A title such as "Read File" says no more than the verb.
-      let same = title.lowercased().hasPrefix(String(verb.lowercased().prefix(4)))
-      return (verb, same ? nil : title, false)
+      let shown = displayTitle
+      let same = shown.lowercased().hasPrefix(String(verb.lowercased().prefix(4)))
+      return (verb, same ? nil : shown, false)
     case .execute:
       return (verb, target.isEmpty ? nil : target, true)
     default:

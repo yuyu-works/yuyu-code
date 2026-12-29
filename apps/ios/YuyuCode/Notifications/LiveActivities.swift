@@ -254,6 +254,9 @@ final class LiveActivities {
     if let bodyText = feedback.bodyText {
       payload["body"] = .string(bodyText)
     }
+    if let actionKind = previousShown.facts.actionKind {
+      payload["actionKind"] = .string(actionKind)
+    }
     if let agentId {
       payload["agentId"] = .string(agentId)
     }

@@ -5,6 +5,7 @@ import {
   botWorkRequestTitle,
   decisionEntryOf,
   describeFileAccessPath,
+  displayYuyuServerName,
   extractPermissionCommand,
   extractPlanSteps,
   extractPlanTitle,
@@ -73,7 +74,11 @@ export function openRequestHeadline(
       return firstQ.length > 0 ? firstQ : (lang === 'zh-CN' ? '有个问题需要你回答' : 'Has a question for you');
     }
     case 'mcp_ask': {
-      const srv = req.entry?.permission?.elicitation?.server ?? req.entry?.permission?.title ?? 'MCP';
+      const perm = req.entry?.permission;
+      const rawServer = perm?.elicitation?.server ?? perm?.askedElicitation?.server;
+      const srv = rawServer !== undefined
+        ? displayYuyuServerName(rawServer, lang === 'zh-CN')
+        : (perm !== undefined ? permissionTitle(perm, lang) : 'MCP');
       return s.asksForInput.replace('{server}', srv);
     }
     case 'settings': {

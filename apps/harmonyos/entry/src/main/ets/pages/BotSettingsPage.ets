@@ -41,6 +41,8 @@ import {
   botSpaceTotalFileCount,
   buildRoutingProfileForAutoRouteToggle,
   buildRoutingProfileForSpecialtiesSave,
+  displayYuyuMcpToolName,
+  displayYuyuServerName,
   effectiveAcceptAutoRoute,
   defaultBotAvatar,
   effectiveBotGrants,
@@ -2572,14 +2574,14 @@ export struct BotSettingsPage {
                 .backgroundColor(this.palette.subtle);
 
                 Column({ space: 1 }) {
-                  Text(grant.tool)
+                  Text(displayYuyuMcpToolName(grant.server, grant.tool))
                     .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                     .fontFamily(MONO_FONT_FAMILY)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.ink)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis });
-                  Text(grant.server)
+                  Text(displayYuyuServerName(grant.server, this.lang() === 'zh-CN'))
                     .fontSize(scaledFont(11.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink3)
                     .maxLines(1);
