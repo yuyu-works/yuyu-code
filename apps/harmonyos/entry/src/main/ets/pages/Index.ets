@@ -3808,6 +3808,18 @@ struct Index {
     }
     const host = sessionId.split('/')[0];
     const scope = this.store.overviewResolutionScope(host);
+    const answering = press.action === 'allow' || press.action === 'deny' || press.action === 'reply';
+    const connection = answering ? this.store.hostConnectionGeneration(host) : 0;
+    const locks = securityLock.lockCount;
+    // Reconnecting often starts a read just before a notification action reaches the page.
+    // A failed read may retain the exact request from the notice. A timeout leaves the read in flight.
+    const waitError = answering && this.store.readingPendingAsks(sessionId)
+      ? await this.store.waitForPendingAsks(sessionId) : undefined;
+    if (this.security.locked || securityLock.isLocked || scope !== this.store.overviewResolutionScope(host)) return;
+    if (waitError) this.store.showToast(waitError, '', undefined, 'alert');
+    const ready = (): boolean => answering && !waitError && locks === securityLock.lockCount &&
+      connection === this.store.hostConnectionGeneration(host) && this.store.isHostConnected(host) &&
+      !this.store.readingPendingAsks(sessionId);
     const contentOf = (item: NeedItem): string => item.hostId === host ?
       NoticeSubjects.content(item, this.store.workflowOwner(), id => this.store.hostPairingKey(id)) : '';
     const before = noticedRequest(this.store.globalNeedItems(), sessionId, press.requestId);
@@ -3819,11 +3831,6 @@ struct Index {
     if (target === undefined && (press.action === 'allow' || press.action === 'deny' || press.action === 'reply')) {
       this.tellIfGone(sessionId, press.requestId);
     }
-    // A refresh retains the preceding round for display until the new requests arrive.
-    const ready = (): boolean => {
-      const pending = this.store.pendingAsksBySession[sessionId];
-      return !this.store.readingPendingAsks(sessionId) && !pending?.failure && pending?.readKey !== '';
-    };
     const matches = verified && ready() && target?.hostOnline === true && contentOf(target) === content;
     const check = (id: string): void => {
       const current = noticedRequest(this.store.globalNeedItems(), sessionId, id);
@@ -3854,7 +3861,7 @@ struct Index {
         }
       }
     }
-    if (press.action === 'reply' && press.optionIndex !== undefined && target?.hostOnline === true &&
+    if (!waitError && press.action === 'reply' && press.optionIndex !== undefined && target?.hostOnline === true &&
       (asked?.kind !== 'questions' || entry?.question === undefined)) {
       this.store.showToast(systemTabletStrings(this.strings().language).notifChoiceChanged, '', undefined, 'alert');
     }
