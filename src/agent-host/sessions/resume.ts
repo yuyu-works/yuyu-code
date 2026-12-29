@@ -23,6 +23,21 @@ import {
 import type { SessionRecord } from '../storage'
 import type { RunningSessionsFile } from './running-file'
 
+/** Each startup read has its own lifetime. A later result must respect intervening user actions. */
+export class StartupChanges {
+  private readonly readers = new Set<Set<string>>()
+
+  watch(): { changed: Set<string>; stop: () => void } {
+    const changed = new Set<string>()
+    this.readers.add(changed)
+    return { changed, stop: () => this.readers.delete(changed) }
+  }
+
+  record(sessionId: string): void {
+    for (const changed of this.readers) changed.add(sessionId)
+  }
+}
+
 /** Combine the original shutdown snapshot with the update marker, even if it arrived later. */
 export function startupInterruptions(
   previous: RunningSessionsFile | null,
@@ -66,8 +81,7 @@ export function startupInterruptions(
       const existing = candidates.get(item.sessionId)
       const waitingForUser = item.waitingForUser || existing?.waitingForUser === true
       const waitingBackground =
-        !waitingForUser &&
-        (item.waitingBackground === true || existing?.waitingBackground === true)
+        !waitingForUser && (item.waitingBackground === true || existing?.waitingBackground === true)
       candidates.set(item.sessionId, {
         at: updateAt,
         reason: 'update',

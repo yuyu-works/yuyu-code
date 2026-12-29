@@ -441,7 +441,9 @@ import {
 } from './manager-state'
 import {
   type TrackedWorkPermission,
+  escalatedForWork,
   HeldWorkAnswers,
+  restoreReleasedApprovals,
   SETTLED_WORK_PERMISSIONS_KEPT,
   workPermissionKey,
   workRequestInput,
@@ -4792,13 +4794,7 @@ export class BotManager {
   private async resumeReleased(bot: Bot, request: BotRequest): Promise<void> {
     delete request.releasedAt
     const held = this.heldAnswers.get(request.id)
-    const escalated = [...this.workPermissions.values()].filter(
-      (item) =>
-        item.botRequestId === request.id &&
-        item.workSessionId === request.sessionId &&
-        item.targetHostId === request.targetHostId &&
-        item.state === 'escalated',
-    )
+    const escalated = escalatedForWork(request, this.workPermissions.values())
     const wokeAt = this.now()
     this.touchRequest(request, wokeAt)
     if (escalated.length) {
@@ -4816,27 +4812,33 @@ export class BotManager {
         held,
         this.workPermissions,
         current,
-        async (id, { tracked, answer, device }) => {
-          const guardInserted = !this.answeringWorkPermissions.has(id)
-          if (guardInserted) this.answeringWorkPermissions.set(id, device ?? null)
-          try {
-            await this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device)
-          } finally {
-            if (guardInserted) await this.finishAnsweringWorkPermission(id)
-          }
-        },
+        this.answeringWorkPermissions,
+        ({ tracked, answer, device }) =>
+          this.forwardAndSettleWorkPermissionAnswer(tracked, answer, device),
+        (id) => this.finishAnsweringWorkPermission(id),
         async (tracked) => {
           tracked.escalatedEntryId = null
           await this.escalateTrackedPermission(tracked, tracked.waiting ?? {}).catch((error) => {
             this.deps.log('warn', `Could not reopen a held approval: ${String(error)}`)
           })
-          if (tracked.targetHostId !== null && current()) void this.syncRemoteWorkPermissions(request)
+          if (tracked.targetHostId !== null && current()) {
+            void this.syncRemoteWorkPermissions(request)
+          }
         },
       )
       return
     }
     this.heldAnswers.delete(request.id)
     request.status = 'running'
+    if (!held && hasCard(request)) {
+      const waiting = await restoreReleasedApprovals(request, this.workTurnGuard(request), {
+        pending: this.deps.sessions.pendingWorkPermissions,
+        ask: (card) => this.onWorkPermissionRequested(card),
+        probe: () => this.readWorkStateProbe(request),
+        sync: () => this.syncRemoteWorkPermissions(request),
+      })
+      if (waiting) return
+    }
     const priorTurnEndedAt = this.priorTurnEnd(request)
     this.wakeBoundaries.set(request.id, { wokeAt, priorTurnEndedAt })
     try {
@@ -11543,7 +11545,10 @@ export class BotManager {
     return this.remoteHandoffs.acceptInbound(input)
   }
 
-  async readRemoteAgentHandoffResult(id: string, botId?: string): Promise<RemoteAgentHandoffResult> {
+  async readRemoteAgentHandoffResult(
+    id: string,
+    botId?: string,
+  ): Promise<RemoteAgentHandoffResult> {
     await this.load()
     return this.remoteHandoffs.readInboundResult(id, botId)
   }
@@ -14785,8 +14790,10 @@ export class BotManager {
     }
     // Work that is over is handed in again: a computer that is away is waited for, as at first.
     if (request.targetHostId && BOT_TERMINAL_STATUSES.has(request.status)) {
+      const generation = this.requestGenerationOf(request.id)
       await retrySshWake(request.targetHostId, (call) => this.callRemote(call))
       assertNotReplaced(request)
+      if (this.disposed || this.requestGenerationOf(request.id) !== generation) return request
     }
     return this.restartPending(bot, request, {
       keepWaiting: BOT_TERMINAL_STATUSES.has(request.status),
@@ -14952,6 +14959,7 @@ export class BotManager {
       return this.launchRequest(bot, request)
     }
     const endedAt = request.endedAt
+    const generation = this.requestGenerationOf(request.id)
     const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus({
       skipWaitingTrigger: true,
     })
@@ -14964,6 +14972,7 @@ export class BotManager {
       allTargets,
       temporary,
     )
+    if (this.requestGenerationOf(request.id) !== generation) return request
     if (request.status === 'cancelled' && request.endedAt !== endedAt) return request
     this.moves.dispatchBot(bot.id, request.source)
     if (options.keepWaiting && this.requests.get(request.id) !== request) return request
@@ -20313,6 +20322,10 @@ export class BotManager {
         update.permissionCount > 0 ||
         (turnFailure === null && update.workPending === true)
       if (stillWaiting) {
+        const asks = update.permissionCount > 0 || update.status === 'awaiting_permission'
+        if (request.targetHostId && asks) {
+          void this.syncRemoteWorkPermissions(request)
+        }
         if (request.branch !== prevBranch || request.archivedAt !== prevArchivedAt) {
           this.touchRequest(request)
           await this.persistRequests()

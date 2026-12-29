@@ -258,7 +258,9 @@ function CardSection({
   const place = usePlace(memoryKey, sessionId, entryId, box, large, page)
   const { memory, remember } = place
   const said = useSaidAfter(!plain && WAITS.has(card.type) ? sessionId : null, entryId)
-  const answer = plain ? null : (memory.pending ?? memory.sent ?? answerOf(card, said, t, draftName))
+  const answer = plain
+    ? null
+    : (memory.pending ?? memory.sent ?? answerOf(card, said, t, draftName))
   const folded = answer !== null && !memory.open && !large && !plain && card.done
   const [enlarged, setEnlarged] = useState(false)
   if (card.text) {

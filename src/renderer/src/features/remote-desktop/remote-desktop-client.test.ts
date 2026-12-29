@@ -56,6 +56,7 @@ import { watchSystemKeys } from './use-system-keys'
 import type {
   ScreenHandover,
   ScreenWindowError,
+  ScreenWindowFailure,
   ScreenWindowLastFrame,
   ScreenWindowState,
 } from '@shared/screen-window'
@@ -5145,6 +5146,7 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
   async function windowHandover() {
     const hooks: {
       changed?: (windows: ScreenWindowState[]) => void
+      failed?: (failure: ScreenWindowFailure) => void
       frame?: (frame: ScreenWindowLastFrame) => void
     } = {}
     const open = vi.fn<(target: ScreenHandover) => void>()
@@ -5159,7 +5161,10 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
         hooks.frame = listener
         return () => {}
       },
-      onOpenFailed: () => () => {},
+      onOpenFailed: (listener: (failure: ScreenWindowFailure) => void) => {
+        hooks.failed = listener
+        return () => {}
+      },
       focus: vi.fn(),
       open,
       close,
@@ -5194,6 +5199,63 @@ describe('last-frame memory lifecycle, hub connect, and card-to-window handover'
       },
     }
   }
+
+  it('keeps a new move when the failed window closes late', async () => {
+    const w = await windowHandover()
+    const id = 'host-retry-failure'
+    try {
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink)
+      w.live()
+      w.screens.moveScreenOut(id)
+      const [target] = w.open.mock.calls[0]!
+      w.hooks.changed?.([{ ...target, taken: false }])
+      w.hooks.failed?.({ ...target, error: { code: 'failed', message: 'Could not connect' } })
+      w.screens.moveScreenOut(id)
+      w.hooks.changed?.([])
+      expect(w.state().opening[id]).toBe(true)
+      const [next] = w.open.mock.calls[1]!
+      w.hooks.changed?.([{ ...next, taken: true }])
+      expect(w.lanes[0]!.isClosed()).toBe(true)
+    } finally {
+      w.restore()
+    }
+  })
+
+  it('leaves the moved screen page before pruning a removed computer', async () => {
+    const w = await windowHandover()
+    const id = 'host-pruned'
+    const { openRemoteDesktopHub } = await import('@renderer/stores/view')
+    vi.mocked(openRemoteDesktopHub).mockClear()
+    try {
+      setMockMainView({ kind: 'remote-desktop', hostId: id })
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink)
+      w.live()
+      w.screens.moveScreenOut(id)
+      const [target] = w.open.mock.calls[0]!
+      w.hooks.changed?.([{ ...target, taken: true }])
+      pruneRemoteDesktopSessions([])
+      expect(openRemoteDesktopHub).toHaveBeenCalledWith({ forceList: true })
+      w.hooks.changed?.([])
+      expect(openRemoteDesktopHub).toHaveBeenCalledOnce()
+    } finally {
+      setMockMainView({ kind: 'session', sessionId: 'session-1' })
+      w.restore()
+    }
+  })
+
+  it('moves a screen as read-only before the mode reply arrives', async () => {
+    const w = await windowHandover()
+    const id = 'host-view'
+    try {
+      attachRemoteDesktopViewer(id, 'Studio', noopCanvasSink, { initialMode: 'control' })
+      w.live()
+      await setRemoteDesktopMode(id, 'view')
+      w.screens.moveScreenOut(id)
+      expect(w.open.mock.calls[0]![0].mode).toBe('view')
+    } finally {
+      w.restore()
+    }
+  })
 
   it.each(['disconnect', 'cancel', 'read-only'] as const)(
     'cancels a pending window on %s and ignores its late takeover',

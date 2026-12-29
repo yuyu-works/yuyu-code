@@ -1432,8 +1432,39 @@ describe('archiving a session without its sub-sessions', () => {
     expect(queue).toHaveBeenCalledTimes(1)
   })
 
+  it('honors a dismissal while the file access marker is still loading', async () => {
+    const sessions = await loaded([
+      record('files', null, { interrupted: { at: 1, reason: 'restart', waitingForUser: true } }),
+    ])
+    await sessions.open('files')
+    const paths = ['/tmp/example']
+    const entryId = sessions.fileAccessAsked('files', 1, {
+      paths,
+      access: 'read',
+      reason: 'Read the example',
+      hasDirectory: false,
+    })!
+    sessions.fileAccessSettled(1, { outcome: 'declined' })
+    const queue = vi.spyOn(sessions, 'queue').mockResolvedValue({ itemId: 'one' })
+    const recovery = sessions.startupChanges.watch()
+    sessions.dismissInterrupted('files')
+    const resumed = await sessions.reconcileFileAccessReopenOnStartup(
+      {
+        version: 1,
+        createdAt: Date.now(),
+        items: [{ sessionId: 'files', entryId, paths, access: 'read', source: 'tool' }],
+      },
+      true,
+      recovery.changed,
+    )
+    recovery.stop()
+    expect(resumed).toEqual([])
+    expect(queue).not.toHaveBeenCalled()
+    expect(sessions.findFileAccessEntry('files', entryId)?.entry.outcome).toBe('declined')
+  })
+
   it('does not rearm stopped or dismissed sessions when the update file arrives late', async () => {
-    const ids = ['stopped', 'dismissed', 'waiting', 'resume']
+    const ids = ['stopped', 'dismissed', 'archived', 'waiting', 'resume']
     const sessions = await loaded(ids.map((id) => record(id, null)))
     const marker = {
       version: 1 as const,
@@ -1445,12 +1476,15 @@ describe('archiving a session without its sub-sessions', () => {
     const marking = sessions.reconcileInterruptedOnStartup(null, false, read.promise)
     await sessions.cancel('stopped')
     sessions.dismissInterrupted('dismissed')
+    await sessions.archive('archived', false)
+    await sessions.unarchive('archived')
     read.resolve(marker)
     expect(await marking).toEqual(['waiting', 'resume'])
     expect(sessions.summary('waiting').interrupted?.waitingForUser).toBe(true)
     expect(sessions.summary('resume').interrupted?.reason).toBe('update')
     expect(sessions.summary('stopped').interrupted).toBeUndefined()
     expect(sessions.summary('dismissed').interrupted).toBeUndefined()
+    expect(sessions.summary('archived').interrupted).toBeUndefined()
   })
 
   it('archives idle Bot work with only a provisional retry and cancels that retry', async () => {

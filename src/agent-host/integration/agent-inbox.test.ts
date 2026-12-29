@@ -219,12 +219,14 @@ it.each(['report', 'hand_off', 'failed'])(
     await window.open(id)
     await approve()
     const answers = () =>
-      window.entries(id).filter(
-        (entry) =>
-          entry.kind === 'user' &&
-          entry.from?.event?.kind === 'inbox_answer' &&
-          entry.from.event.inboxId === inboxId,
-      )
+      window
+        .entries(id)
+        .filter(
+          (entry) =>
+            entry.kind === 'user' &&
+            entry.from?.event?.kind === 'inbox_answer' &&
+            entry.from.event.inboxId === inboxId,
+        )
     await window.until(() => answers().length > 0)
     await window.untilStatus(id, 'ready')
     expect(answers()).toHaveLength(1)
@@ -259,7 +261,8 @@ it('restores an archived session for an explicit approval but not a plain Done',
   const summary = async () => (await window.request('sessions.summary', { sessionId: id })).summary
   expect((await summary())?.archivedAt).toEqual(expect.any(Number))
 
-  await window.request('agentInbox.answer', { id: inboxId, answer: 'approve' })
+  const approved = await window.request('agentInbox.answer', { id: inboxId, answer: 'approve' })
+  expect(approved.item).toMatchObject({ status: 'done', done: { answer: 'approve' } })
   expect((await summary())?.archivedAt).toBeNull()
   await window.open(id)
   await window.untilEntry(

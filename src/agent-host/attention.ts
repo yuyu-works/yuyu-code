@@ -531,6 +531,29 @@ export function workRequestNotice(
   }
 }
 
+export function workRequestAttention(
+  draft: BotWorkRequestEntry,
+  title: string,
+): [string, string, AttentionRequest, undefined, Parameters<SessionEvents['attention']>[6]] {
+  const permission = draft.permission!
+  const project = draft.workProjectPath || ''
+  const notice = workRequestNotice(draft, permission, project)
+  const localized =
+    !notice.parts && !permission.questions?.length && draft.toolTitle
+      ? displayToolTitle(draft.toolTitle, currentLocale(), draft) || draft.workSessionTitle
+      : notice.body
+  const meta =
+    notice.parts || (draft.toolTitleTemplate && !permission.questions?.length)
+      ? {
+          ...(notice.parts ? { parts: notice.parts } : {}),
+          ...(draft.toolTitleTemplate && !notice.parts && !permission.questions?.length
+            ? { bodyTemplate: draft.toolTitleTemplate }
+            : {}),
+        }
+      : undefined
+  return [workRequestTitle(draft, project, title), localized, notice.request, undefined, meta]
+}
+
 /** Computes added/removed line counts from a tool's diff content for mobile approval cards. */
 export function permissionDiffCounts(tool: ToolEntry | undefined): {
   diffAdded?: number

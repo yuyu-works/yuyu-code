@@ -3,20 +3,21 @@
 // - A historical PR number does not mean the pull request is still open
 // - No-rule deliveries (`rule: null`, no PR) keep all three actions
 
-import { cleanup, render, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { BotDelivery } from '@shared/bot-delivery'
 import type { BotRequest, BotView } from '@shared/bots'
 import type { BotDeliveryEntry as BotDeliveryThreadEntry } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { buildInboxSenders } from '@renderer/features/inbox/senders-model'
 import { BotDeliveryEntry } from '@renderer/features/session/entries/bot-delivery-entry'
+import * as host from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { queryProtectedEntryControl } from '@renderer/lib/protected-surface'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { seedStores } from './fixtures'
+import { seedStores, settle } from './fixtures'
 
 const BOT_ID = 'bot-issue'
 const CHAT_ID = 'bot-main-chat'
@@ -92,7 +93,7 @@ function makeRequest(id: string, status: BotRequest['status'], delivery: BotDeli
   } as unknown as BotRequest
 }
 
-function mountDeliveryCard(request: BotRequest, home: string | null = null) {
+function mountDeliveryCard(request: BotRequest, home: string | null = null, live = true) {
   const entryId = `entry-${request.id}`
   const entry: BotDeliveryThreadEntry = {
     id: entryId,
@@ -111,7 +112,7 @@ function mountDeliveryCard(request: BotRequest, home: string | null = null) {
   useBotsStore.setState({
     byId: { [BOT_ID]: makeBot() },
     homes: { [BOT_ID]: home },
-    requestsById: { [request.id]: request },
+    requestsById: live ? { [request.id]: request } : {},
   })
   useThreadsStore.setState({
     replicas: {
@@ -251,6 +252,31 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
       expect(card.getByRole('button', { name: /Discard/i })).toBeTruthy()
     },
   )
+
+  it('answers a two-field delivery before the older work record loads', async () => {
+    const home = 'studio'
+    const request = makeRequest('old-card', 'delivered', {
+      summary: 'Ready to deliver',
+      reportedAt: 1500,
+    } as BotDelivery)
+    host.learnBotRequestHost(request.id, home)
+    const send = vi.spyOn(host, 'hostAt').mockResolvedValue({ ...request, delivery: STUCK_WITH_PR })
+    try {
+      mountDeliveryCard(request, home, false)
+      const card = within(queryProtectedEntryControl('entry-old-card', '.ks-botcard')!)
+      expect(card.getByRole('button', { name: /Discard/i })).toBeTruthy()
+      expect(card.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
+      fireEvent.click(card.getByRole('button', { name: /Merge into the base branch/i }))
+      await settle()
+      expect(send).toHaveBeenCalledWith(home, 'bots.deliveryAction', {
+        requestId: request.id,
+        action: 'merge',
+      })
+    } finally {
+      send.mockRestore()
+      host.learnBotRequestHost(request.id, null)
+    }
+  })
 
   it('keeps viewing and cleanup on a delivery replaced by a new attempt', () => {
     const previous = makeRequest('previous', 'delivered', { ...STUCK_WITH_PR, passedInChat: true })

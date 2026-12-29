@@ -1,5 +1,5 @@
 import type { ExpiryItem } from '@shared/subscription-expiry'
-import { requestMessage, requestParts, requestText } from '../agent-host/attention'
+import { requestMessage, requestParts, requestText, workRequestAttention } from '../agent-host/attention'
 import { expiryMessage } from '../agent-host/subscription-notices'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { HostActivitySnapshot } from '@shared/host-control'
@@ -100,6 +100,60 @@ describe('Side chat notifications', () => {
 describe('Notifier reminders', () => {
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('keeps the destination and both command actions in a legacy phone alert', () => {
+    vi.useFakeTimers()
+    const jobs: PushJob[] = []
+    const phone = makeDevice({
+      target: {
+        apns: { token: TOKEN, environment: 'sandbox' },
+        activity: { start: START_TOKEN, version: LIVE_ACTIVITY_V1 },
+      },
+    })
+    const notifier = new Notifier({
+      devices: () => [phone],
+      showing: () => false,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+    const [title, body, request, , meta] = workRequestAttention({
+      id: 'card',
+      kind: 'bot_work_request',
+      workSessionId: 'work',
+      workSessionTitle: 'Check',
+      workAgentId: 'codex',
+      workHostId: 'studio',
+      workHostName: 'Studio',
+      workProjectPath: '/app',
+      toolTitle: 'Run',
+      toolKind: 'execute',
+      locations: [],
+      rawInput: 'pwd',
+      commandInput: JSON.stringify({ command: 'pwd', cwd: '/app/sub' }),
+      permission: {
+        requestId: 'forwarded',
+        options: [
+          { id: 'once', name: 'Allow', kind: 'allow_once' },
+          { id: 'no', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+      permissionResult: null,
+      after: null,
+    }, 'Main')
+    notifier.attention(parseAttention({ kind: 'permission', sessionId: 'chat', title, body, request, ...meta })!)
+    notifier.setWaiting({ chat: ['forwarded'] })
+    vi.advanceTimersByTime(100)
+    expect(jobs.find((job) => job.type === 'alert')).toMatchObject({
+      title: 'Studio · /app/sub · Main',
+      body: expect.stringContaining('pwd'),
+      event: {
+        sessionId: 'chat',
+        requestId: 'forwarded',
+        actions: { allow: { optionId: 'once' }, deny: { optionId: 'no' } },
+      },
+    })
+    notifier.stop()
   })
 
   it('only pushes protected command text to notifications and live activities', () => {

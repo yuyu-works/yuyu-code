@@ -3910,6 +3910,26 @@ describe('remote computer-use stop state reset across turns (#13485)', () => {
     return { router, replies, controls, views }
   }
 
+  it('stops a second computer still resolving when the first is stopped', async () => {
+    const { router, replies, controls } = delayedRouter()
+    const read = (host: string) => router.call('s', 'computer_get_window_state', { host, ...READ })
+    const first = read('a')
+    await vi.waitFor(() => expect(replies.has('a')).toBe(true))
+    replies.get('a')!()
+    await first
+    const second = read('b')
+    await router.control('s', 'stop')
+    replies.get('b')?.()
+    expect(controls).toEqual(['a:stop'])
+    expect(replies.has('b')).toBe(false)
+    expect(code(await second)).toBe('stopped')
+    router.turnEnded('s')
+    const next = read('b')
+    await vi.waitFor(() => expect(replies.has('b')).toBe(true))
+    replies.get('b')!()
+    expect((await next).isError).not.toBe(true)
+  })
+
   it.each([
     { order: 'ab', stop: true },
     { order: 'ba', stop: true },

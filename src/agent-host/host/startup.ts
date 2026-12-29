@@ -533,6 +533,7 @@ export interface PostReadyBackfillsParams {
   claimArtifactOwners(owners: readonly { id: string; accountId: string }[]): Promise<number>
   probeFileAccess(): Promise<FileAccessStatus>
   reconcileFileAccessReopen(pending: FileAccessReopenFile): Promise<unknown>
+  fileAccessFinished?(): void
 }
 
 /** Schedules non-blocking backfills, reopen checks, and snapshot cleanups after `host:ready`. */
@@ -558,7 +559,7 @@ export function startPostReadyBackfills(params: PostReadyBackfillsParams): PostR
     })
   if (params.platform === 'darwin') {
     void params.pendingFileAccessReopen.then((pending) => {
-      if (!pending) return
+      if (!pending) return params.fileAccessFinished?.()
       setTimeout(() => {
         void params
           .probeFileAccess()
@@ -568,6 +569,7 @@ export function startPostReadyBackfills(params: PostReadyBackfillsParams): PostR
           .catch((error: unknown) => {
             params.log('warn', `Could not resume reopened file access session: ${String(error)}`)
           })
+          .finally(params.fileAccessFinished)
       }, 150).unref?.()
     })
   }
