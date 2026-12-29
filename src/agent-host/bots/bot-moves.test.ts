@@ -951,10 +951,13 @@ describe('moving a Bot to another computer', () => {
   })
 
   it('accepts a legacy transfer with plain files and no move id', async () => {
+    // The old format cannot represent empty folders. Start with just a regular file.
+    await studio.bots.cleanWorkspace(BOT)
     const send = deliver
     deliver = async (bundle) => {
       const bot = { ...bundle.bot }
       Reflect.deleteProperty(bot, 'moveId')
+      expect(bundle.workspace).toMatchObject([{ path: 'legacy.txt', kind: 'file' }])
       const workspace = bundle.workspace.map(({ path, data }) => ({ path, data }))
       return send(botMoveBundle({ ...bundle, bot, workspace }))
     }
