@@ -11,7 +11,7 @@ import type { HostToMain } from '@shared/host-control'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { hostSettings } from '../../main/settings-schema'
 import { startOnRun } from '../acp/driver'
-import { flagSettingsFolder, writeFlagSettings } from '../claude/flag-settings'
+import { clearFlagSettings, flagSettingsFolder, writeFlagSettings } from '../claude/flag-settings'
 import { AgentHost } from '../host'
 import { stopLeftoverGateways } from '../providers/hermes-gateway'
 import { createPrivateRun, privateRunsFolder, sweepPrivateRuns } from '../providers/private-run'
@@ -337,15 +337,10 @@ describe('AgentHost startup non-blocking ready', () => {
     const oldFlagFile = path.join(flagDir, 'old-flag.json')
     await writeFile(oldFlagFile, '{"stale":true}')
 
-    let releaseGatewayStop!: () => void
-    const gatewayGate = new Promise<void>((resolve) => {
-      releaseGatewayStop = resolve
-    })
-    let gatewayStopStarted = false
-    let cleanupDone!: () => void
-    const cleanupFinished = new Promise<void>((resolve) => {
-      cleanupDone = resolve
-    })
+    const gatewayGate = Promise.withResolvers<void>()
+    const readyAtGatewayStop = Promise.withResolvers<boolean>()
+    const runsSwept = Promise.withResolvers<void>()
+    const flagsCleared = Promise.withResolvers<void>()
     let ready = false
 
     const startPromise = AgentHost.start({
@@ -359,8 +354,8 @@ describe('AgentHost startup non-blocking ready', () => {
       baseEnv: { PATH: '', HOME: dir, USERPROFILE: dir },
       startup: {
         stopLeftoverGateways: async (root, opts) => {
-          gatewayStopStarted = true
-          await gatewayGate
+          readyAtGatewayStop.resolve(ready)
+          await gatewayGate.promise
           return stopLeftoverGateways(root, {
             ...opts,
             deps: { alive: () => false },
@@ -368,7 +363,11 @@ describe('AgentHost startup non-blocking ready', () => {
         },
         sweepPrivateRuns: async (root, opts) => {
           await sweepPrivateRuns(root, opts)
-          cleanupDone()
+          runsSwept.resolve()
+        },
+        clearFlagSettings: async (root, entries) => {
+          await clearFlagSettings(root, entries)
+          flagsCleared.resolve()
         },
       },
       send: (message) => {
@@ -376,12 +375,10 @@ describe('AgentHost startup non-blocking ready', () => {
       },
     })
 
-    const outcome = await raceTimeout(startPromise, 1_500)
-    expect(outcome).not.toBe('timeout')
+    // Startup must finish with the gateway still blocked, even on a slow machine.
+    hosts.push(await startPromise)
     expect(ready).toBe(true)
-    hosts.push(outcome as AgentHost)
-
-    await vi.waitFor(() => expect(gatewayStopStarted).toBe(true))
+    expect(await readyAtGatewayStop.promise).toBe(true)
 
     // Create a brand-new provider run and flag settings file while leftover cleanup is still running.
     const freshRun = await createPrivateRun(runsRoot, {
@@ -391,8 +388,8 @@ describe('AgentHost startup non-blocking ready', () => {
     })
     const freshFlagFile = await writeFlagSettings(flagDir, { model: 'claude-sonnet-4-5' })
 
-    releaseGatewayStop()
-    await cleanupFinished
+    gatewayGate.resolve()
+    await Promise.all([runsSwept.promise, flagsCleared.promise])
 
     // Leftover entries are gone; newly created run and flag file remain intact.
     expect(await exists(leftoverRun)).toBe(false)

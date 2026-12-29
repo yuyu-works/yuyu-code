@@ -1,10 +1,14 @@
 // Only the list_sessions tool may stop reading early. Dispatch reconciliation needs every session.
-import type { SessionSummary } from '@shared/agent-host'
+import { MAX_ARCHIVED_LIST_LIMIT, type SessionSummary } from '@shared/agent-host'
 import { isExternalAgent } from '@shared/agents'
 import type { HostBridgeCall } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { HostError } from '../errors'
 import { samePath } from '../paths'
+
+// Each page scans the peer's archive. For a sparse search, switch to the complete
+// list used by older hosts instead of sending one request per remaining page.
+const MAX_ARCHIVE_PAGES = 3
 
 export interface RemoteSessionFilter {
   platform: Platform
@@ -33,15 +37,16 @@ export async function listRemoteSessionPages(
   const matches: number[] = []
   let cursor: string | undefined
   for (;;) {
+    const paged = filter && cursors.size < MAX_ARCHIVE_PAGES
     const result = await read({
       kind: 'list_sessions',
       hostId,
       ...(projectPath ? { projectPath } : {}),
-      ...(filter
+      ...(paged
         ? {
             page: {
               includeArchived: filter.includeArchived,
-              limit: filter.limit,
+              limit: cursor ? MAX_ARCHIVED_LIST_LIMIT : filter.limit,
               ...(cursor ? { cursor } : {}),
             },
           }
@@ -49,7 +54,7 @@ export async function listRemoteSessionPages(
     })
     // Older hosts return a complete list, already filtered by the requested path.
     if (Array.isArray(result)) return result.filter(({ agentId }) => !isExternalAgent(agentId))
-    if (!filter) throw new HostError('unavailable', 'Expected a complete remote session list.')
+    if (!paged) throw new HostError('unavailable', 'Expected a complete remote session list.')
     for (const summary of result.sessions) {
       if (isExternalAgent(summary.agentId) || sessions.has(summary.id)) continue
       // Archived project facets group extra folders by their owner. sessions.list matches

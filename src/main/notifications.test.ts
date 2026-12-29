@@ -926,6 +926,45 @@ const stoppedItem = (generation: number) => {
   return { group, agentId: 'codex' as const, key: expiryKey(group, 'stopped', generation) }
 }
 
+it('sounds each remote expiry tier once across away and reconnect replays', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'expiry-replay-'))
+  try {
+    const settings = () => settingsWith({ sound: true })
+    const group = expiryKey('profile', 'codex\n#workspace')
+    const date = { day: '2026-12-29', source: 'exact' as const }
+    const weekKey = expiryKey(group, date.day, 7)
+    const reminder = (days: 7 | 1) => {
+      const key = expiryKey(group, date.day, days)
+      const soon = { date, days, weekKey }
+      return expiryMessage([{ group, key, agentId: 'codex', soon }], 'en')
+    }
+    const first = new DesktopExpiry(dir, settings, () => 'en')
+    first.receive({ ...reminder(7), away: false }, remoteHost)
+    await first.flush()
+    expect(mockNotificationOptions).toMatchObject([{ silent: false }])
+    first.receive({ ...reminder(7), away: true }, remoteHost)
+    await first.flush()
+    first.ended(remoteHost.id)
+    await first.flush()
+    first.receive({ ...reminder(7), away: true }, remoteHost)
+    await first.flush()
+    expect(mockNotificationShow).toHaveBeenCalledOnce()
+
+    const next = new DesktopExpiry(dir, settings, () => 'en')
+    next.receive({ ...reminder(7), away: true }, remoteHost)
+    await next.flush()
+    expect(mockNotificationShow).toHaveBeenCalledOnce()
+    next.receive({ ...reminder(1), away: true }, remoteHost)
+    await next.flush()
+    expect(mockNotificationOptions[1]).toMatchObject({ silent: false })
+    next.receive(reminder(1), remoteHost)
+    await next.flush()
+    expect(mockNotificationShow).toHaveBeenCalledTimes(2)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 it('rearms a recovered stop even when the next host reuses the first key', async () => {
   const desktop = new DesktopExpiry('', settingsWith, () => 'en')
   const first = expiryMessage([stoppedItem(1)], 'en')

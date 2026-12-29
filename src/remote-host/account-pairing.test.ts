@@ -5,6 +5,8 @@ import { copyFileSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { expiryKey } from '@shared/subscription-expiry'
+import { expiryMessage } from '../agent-host/subscription-notices'
 import { Channel } from '@shared/remote/channel'
 import {
   DISCOVER_PROLOGUE,
@@ -1218,6 +1220,18 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
   it('withholds owner events until the return session commits', async () => {
     const t = await pairedDesktops()
     const sent = vi.spyOn(Outbox.prototype, 'push')
+    const expiry = expiryMessage(
+      [{ group: expiryKey('group'), key: expiryKey('stop'), agentId: 'codex' }],
+      'en',
+    )
+    t.laptop.adminEvent({ type: 'attention', attention: expiry }, null)
+    const replays = () =>
+      sent.mock.calls.filter(
+        ([m]) =>
+          m.kind === 'json' &&
+          (m.value as { event?: { attention?: { key?: string } } })?.event?.attention?.key ===
+            expiry.key,
+      ).length
     const event = {
       type: 'remote.deviceJoined',
       device: { id: t.device.id, name: 'Marker' },
@@ -1230,6 +1244,7 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     const add = t.studioHosts.add.bind(t.studioHosts)
     vi.spyOn(t.studioHosts, 'add').mockImplementation(async (...args) => {
       t.laptop.adminEvent(event, null)
+      expect(replays()).toBe(0)
       return add(...args)
     })
     const result = t.b.request(t.device)
@@ -1237,6 +1252,9 @@ describe('two-way desktop authorization', { timeout: 60_000 }, () => {
     t.a.answer(t.prompts[0]!.requestId, true)
     expect(await result).toBe('added')
     expect(seen()).toBe(0)
+    expect(replays()).toBe(0)
+    t.laptop.adminEvent({ type: 'attention', attention: expiry }, null)
+    expect(replays()).toBe(1)
     t.laptop.adminEvent(event, null)
     expect(seen()).toBe(1)
   })

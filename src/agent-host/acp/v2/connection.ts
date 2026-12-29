@@ -1684,7 +1684,9 @@ export class AcpV2Connection implements AgentConnection {
           SessionUpdate.isAgentMessageChunk(update) ||
           SessionUpdate.isAgentThoughtChunk(update)
         ) {
-          this.acpMetrics.onOutput(sessionId, SessionUpdate.isAgentThoughtChunk(update))
+          const thought = SessionUpdate.isAgentThoughtChunk(update)
+          const text = ContentBlock.isText(update.content) ? update.content.text : ''
+          this.acpMetrics.onOutput(sessionId, thought, text)
           this.agyStreamRetry?.onActivity(sessionId)
         } else if (SessionUpdate.isToolCallUpdate(update)) {
           const done =

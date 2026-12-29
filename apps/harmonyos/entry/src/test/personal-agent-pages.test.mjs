@@ -1,6 +1,7 @@
 import { friendlyErrorWords } from '../main/ets/state/ErrorWords.ts';
 import * as choiceMenu from '../main/ets/state/ChoiceMenuModel.ts';
 import { PublishedNotices } from '../main/ets/state/PublishedNotices.ts';
+import * as subscriptionAlerts from '../main/ets/state/SubscriptionNotices.ts';
 import { formatBotCount } from '../main/ets/state/BotCountText.ts';
 import * as botFeedback from '../main/ets/state/BotActionFeedback.ts';
 // The share sheet, the notification of a finished job and a Bot's settings (#408), pressed through on the
@@ -415,7 +416,8 @@ test('a share that takes the place of another is the one on screen', () => {
 function phone(mac) {
   const published = [];
   const system = {
-    ...parts, ...noticeAnswers, PublishedNotices, notificationPermissionOption, canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
+    ...parts, ...noticeAnswers, ...subscriptionAlerts, PublishedNotices, notificationPermissionOption,
+    canIUse: () => true, hilog: { warn() {} }, AppStorage: { setOrCreate() {}, get() {} },
     NOTIFICATION_STATE_KEY: 'n', NOTIFICATION_INLINE_REPLY_KEY: 'r',
     preferences: { getPreferencesSync: () => ({ getSync: (_, or) => or, putSync() {}, flush: async () => {} }) },
     util: { generateRandomUUID: () => `button-${published.length}` },

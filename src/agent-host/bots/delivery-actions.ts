@@ -52,6 +52,14 @@ import {
 } from './delivery-cleanup'
 import { plannedLimitContinueAt } from './work-state'
 
+export interface RemoveWorkOptions {
+  explain?: boolean
+  fresh?: boolean
+  turnEndedAt?: number
+  onUnread?: () => void
+  expected?: WorktreeInspection
+}
+
 /** What it needs of the Bot manager. */
 export interface DeliveryActionsHost {
   readonly deps: BotManagerDeps
@@ -97,12 +105,7 @@ export interface DeliveryActionsHost {
   removeWorkWorktree(
     request: BotRequest,
     why: 'merged' | 'discarded',
-    options?: {
-      explain?: boolean
-      turnEndedAt?: number
-      onUnread?: () => void
-      expected?: WorktreeInspection
-    },
+    options?: RemoveWorkOptions,
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'>
   readWorkStateProbe?(
     request: BotRequest,
@@ -337,7 +340,9 @@ export class DeliveryActions {
             ? (await this.inspectWorkWorktreeMerged(request))
               ? 'merged_kept'
               : 'kept'
-            : await this.host.removeWorkWorktree(request, 'merged').catch(() => 'kept' as const)
+            : await this.host
+                .removeWorkWorktree(request, 'merged', { fresh: true })
+                .catch(() => 'kept' as const)
         if (precheck === 'removed' || precheck === 'merged_kept' || precheck === 'gone') {
           await this.convergeDeliveryMerged(request.id, precheck)
           if (request.projectPath) {
