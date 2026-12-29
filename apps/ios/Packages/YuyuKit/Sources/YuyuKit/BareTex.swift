@@ -620,6 +620,7 @@ public enum BareTex {
   private struct ScriptFrame {
     var hasSup: Bool = false
     var hasSub: Bool = false
+    var primeRun: Bool = false
     var pendingScriptArgs: Int = 0
     var inBareScriptCmd: Bool = false
     let isScriptGroup: Bool
@@ -628,6 +629,7 @@ public enum BareTex {
   private static func resetScript(_ frame: inout ScriptFrame) {
     frame.hasSup = false
     frame.hasSub = false
+    frame.primeRun = false
     frame.inBareScriptCmd = false
   }
 
@@ -662,10 +664,12 @@ public enum BareTex {
       let ch = scalars[i]
       let topIdx = scriptStack.count - 1
       if ch == " " || ch == "\t" || ch == "\n" || ch == "\r" {
+        scriptStack[topIdx].primeRun = false
         i += 1
         continue
       }
       if ch == "%" {
+        scriptStack[topIdx].primeRun = false
         i = skipPercentComment(scalars, start: i, end: scalars.count)
         continue
       }
@@ -704,18 +708,25 @@ public enum BareTex {
       if ch == "^" || ch == "_" {
         if scriptStack[topIdx].pendingScriptArgs > 0 { return false }
         if ch == "^" {
-          if scriptStack[topIdx].hasSup { return false }
+          if scriptStack[topIdx].hasSup && !scriptStack[topIdx].primeRun { return false }
           scriptStack[topIdx].hasSup = true
         } else {
           if scriptStack[topIdx].hasSub { return false }
           scriptStack[topIdx].hasSub = true
         }
+        scriptStack[topIdx].primeRun = false
         scriptStack[topIdx].pendingScriptArgs = 1
         i += 1
         continue
       }
       if ch == "'" {
-        if scriptStack[topIdx].pendingScriptArgs > 0 || scriptStack[topIdx].hasSup { return false }
+        if scriptStack[topIdx].pendingScriptArgs > 0
+          || (scriptStack[topIdx].hasSup && !scriptStack[topIdx].primeRun)
+        {
+          return false
+        }
+        scriptStack[topIdx].hasSup = true
+        scriptStack[topIdx].primeRun = true
         i += 1
         continue
       }
@@ -736,6 +747,7 @@ public enum BareTex {
 
         if cmd == "limits" || cmd == "nolimits" {
           if wasScriptArg { return false }
+          scriptStack[topIdx].primeRun = false
           continue
         }
         if cmd == "left" {

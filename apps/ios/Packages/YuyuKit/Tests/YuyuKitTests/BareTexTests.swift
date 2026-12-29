@@ -537,4 +537,34 @@ struct BareTexTests {
       #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == input)
     }
   }
+
+  @Test func tracksPrimeRunsForDoubleSuperscripts() {
+    let accepted = [
+      #"x'^2 = \frac{1}{2}"#,
+      #"x''^2 = \frac{1}{2}"#,
+      #"x_1'^2 = \frac{1}{2}"#,
+      #"x'^2_1 = \frac{1}{2}"#,
+      #"x'_1 = \frac{1}{2}"#,
+      #"x_1' = \frac{1}{2}"#,
+      #"x' _1 = \frac{1}{2}"#,
+      #"x_1 ' = \frac{1}{2}"#,
+      #"{x^a}'^b = \frac{1}{2}"#,
+      #"y^{'} = \frac{1}{2}"#,
+    ]
+    for input in accepted {
+      #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == "$$\n\(input)\n$$")
+    }
+    let rejected = [
+      #"x'_1^2 = \frac{1}{2}"#,
+      #"x'_1' = \frac{1}{2}"#,
+      #"x''_1' = \frac{1}{2}"#,
+      #"x' ^2 = \frac{1}{2}"#,
+      #"x_1' ^2 = \frac{1}{2}"#,
+      #"x' ' = \frac{1}{2}"#,
+      "x' % c\n^2 = \\frac{1}{2}",
+    ]
+    for input in rejected {
+      #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == input)
+    }
+  }
 }

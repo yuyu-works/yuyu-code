@@ -520,3 +520,33 @@ test('skips TeX percent comments without treating escaped percent as a comment',
     assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input, `broken commented TeX must stay plain text: ${input}`);
   }
 });
+
+test('tracks prime runs to reject double superscripts while keeping valid prime forms', () => {
+  const accepted = [
+    "x'^2 = \\frac{1}{2}",
+    "x''^2 = \\frac{1}{2}",
+    "x_1'^2 = \\frac{1}{2}",
+    "x'^2_1 = \\frac{1}{2}",
+    "x'_1 = \\frac{1}{2}",
+    "x_1' = \\frac{1}{2}",
+    "x' _1 = \\frac{1}{2}",
+    "x_1 ' = \\frac{1}{2}",
+    "{x^a}'^b = \\frac{1}{2}",
+    "y^{'} = \\frac{1}{2}",
+  ];
+  for (const input of accepted) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), `$$\n${input}\n$$`, `valid prime TeX must stay wrapped: ${input}`);
+  }
+  const rejected = [
+    "x'_1^2 = \\frac{1}{2}",
+    "x'_1' = \\frac{1}{2}",
+    "x''_1' = \\frac{1}{2}",
+    "x' ^2 = \\frac{1}{2}",
+    "x_1' ^2 = \\frac{1}{2}",
+    "x' ' = \\frac{1}{2}",
+    "x' % c\n^2 = \\frac{1}{2}",
+  ];
+  for (const input of rejected) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input, `double superscript with prime must stay plain text: ${input}`);
+  }
+});

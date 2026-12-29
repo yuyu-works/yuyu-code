@@ -616,4 +616,43 @@ class BareTexFencerTest {
             )
         }
     }
+
+    @Test
+    fun `tracks prime runs to reject double superscripts while keeping valid prime forms`() {
+        val accepted = listOf(
+            """x'^2 = \frac{1}{2}""",
+            """x''^2 = \frac{1}{2}""",
+            """x_1'^2 = \frac{1}{2}""",
+            """x'^2_1 = \frac{1}{2}""",
+            """x'_1 = \frac{1}{2}""",
+            """x_1' = \frac{1}{2}""",
+            """x' _1 = \frac{1}{2}""",
+            """x_1 ' = \frac{1}{2}""",
+            """{x^a}'^b = \frac{1}{2}""",
+            """y^{'} = \frac{1}{2}""",
+        )
+        for (input in accepted) {
+            assertEquals(
+                "$$\n$input\n$$",
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "valid prime TeX must stay wrapped: $input",
+            )
+        }
+        val rejected = listOf(
+            """x'_1^2 = \frac{1}{2}""",
+            """x'_1' = \frac{1}{2}""",
+            """x''_1' = \frac{1}{2}""",
+            """x' ^2 = \frac{1}{2}""",
+            """x_1' ^2 = \frac{1}{2}""",
+            """x' ' = \frac{1}{2}""",
+            "x' % c\n^2 = \\frac{1}{2}",
+        )
+        for (input in rejected) {
+            assertEquals(
+                input,
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "double superscript with prime must stay plain text: $input",
+            )
+        }
+    }
 }

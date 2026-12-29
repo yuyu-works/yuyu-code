@@ -597,6 +597,7 @@ internal object BareTexFencer {
     private class ScriptFrame(
         var hasSup: Boolean = false,
         var hasSub: Boolean = false,
+        var primeRun: Boolean = false,
         var pendingScriptArgs: Int = 0,
         var inBareScriptCmd: Boolean = false,
         val isScriptGroup: Boolean = false,
@@ -605,6 +606,7 @@ internal object BareTexFencer {
     private fun resetScript(frame: ScriptFrame) {
         frame.hasSup = false
         frame.hasSub = false
+        frame.primeRun = false
         frame.inBareScriptCmd = false
     }
 
@@ -640,10 +642,12 @@ internal object BareTexFencer {
             val ch = trimmed[i]
             val frame = scriptStack[scriptStack.lastIndex]
             if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r') {
+                frame.primeRun = false
                 i += 1
                 continue
             }
             if (ch == '%') {
+                frame.primeRun = false
                 i = skipPercentComment(trimmed, i, trimmed.length)
                 continue
             }
@@ -683,18 +687,21 @@ internal object BareTexFencer {
             if (ch == '^' || ch == '_') {
                 if (frame.pendingScriptArgs > 0) return false
                 if (ch == '^') {
-                    if (frame.hasSup) return false
+                    if (frame.hasSup && !frame.primeRun) return false
                     frame.hasSup = true
                 } else {
                     if (frame.hasSub) return false
                     frame.hasSub = true
                 }
+                frame.primeRun = false
                 frame.pendingScriptArgs = 1
                 i += 1
                 continue
             }
             if (ch == '\'') {
-                if (frame.pendingScriptArgs > 0 || frame.hasSup) return false
+                if (frame.pendingScriptArgs > 0 || (frame.hasSup && !frame.primeRun)) return false
+                frame.hasSup = true
+                frame.primeRun = true
                 i += 1
                 continue
             }
@@ -715,6 +722,7 @@ internal object BareTexFencer {
 
                 if (cmd == "limits" || cmd == "nolimits") {
                     if (wasScriptArg) return false
+                    frame.primeRun = false
                     continue
                 }
                 if (cmd == "left") {

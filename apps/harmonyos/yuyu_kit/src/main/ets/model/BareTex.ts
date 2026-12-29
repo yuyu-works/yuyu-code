@@ -571,6 +571,7 @@ interface EnvFrame {
 interface ScriptFrame {
   hasSup: boolean;
   hasSub: boolean;
+  primeRun: boolean;
   pendingScriptArgs: number;
   inBareScriptCmd: boolean;
   isScriptGroup: boolean;
@@ -579,6 +580,7 @@ interface ScriptFrame {
 function resetScript(frame: ScriptFrame): void {
   frame.hasSup = false;
   frame.hasSub = false;
+  frame.primeRun = false;
   frame.inBareScriptCmd = false;
 }
 
@@ -618,24 +620,26 @@ export function validateBareDisplayTex(tex: string): boolean {
   const leftRightBraceDepths: number[] = [];
   const envStack: EnvFrame[] = [];
   const scriptStack: ScriptFrame[] = [
-    { hasSup: false, hasSub: false, pendingScriptArgs: 0, inBareScriptCmd: false, isScriptGroup: false },
+    { hasSup: false, hasSub: false, primeRun: false, pendingScriptArgs: 0, inBareScriptCmd: false, isScriptGroup: false },
   ];
   let i = 0;
   while (i < trimmed.length) {
     const ch = trimmed[i];
     const frame = scriptStack[scriptStack.length - 1];
     if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+      frame.primeRun = false;
       i += 1;
       continue;
     }
     if (ch === '%') {
+      frame.primeRun = false;
       i = skipPercentComment(trimmed, i, trimmed.length);
       continue;
     }
     if (ch === '{') {
       const isScriptGroup = frame.pendingScriptArgs > 0;
       finishAtom(frame);
-      scriptStack.push({ hasSup: false, hasSub: false, pendingScriptArgs: 0, inBareScriptCmd: false, isScriptGroup });
+      scriptStack.push({ hasSup: false, hasSub: false, primeRun: false, pendingScriptArgs: 0, inBareScriptCmd: false, isScriptGroup });
       braceDepth += 1;
       i += 1;
       continue;
@@ -668,18 +672,21 @@ export function validateBareDisplayTex(tex: string): boolean {
     if (ch === '^' || ch === '_') {
       if (frame.pendingScriptArgs > 0) return false;
       if (ch === '^') {
-        if (frame.hasSup) return false;
+        if (frame.hasSup && !frame.primeRun) return false;
         frame.hasSup = true;
       } else {
         if (frame.hasSub) return false;
         frame.hasSub = true;
       }
+      frame.primeRun = false;
       frame.pendingScriptArgs = 1;
       i += 1;
       continue;
     }
     if (ch === '\'') {
-      if (frame.pendingScriptArgs > 0 || frame.hasSup) return false;
+      if (frame.pendingScriptArgs > 0 || (frame.hasSup && !frame.primeRun)) return false;
+      frame.hasSup = true;
+      frame.primeRun = true;
       i += 1;
       continue;
     }
@@ -700,6 +707,7 @@ export function validateBareDisplayTex(tex: string): boolean {
 
       if (cmd === 'limits' || cmd === 'nolimits') {
         if (wasScriptArg) return false;
+        frame.primeRun = false;
         continue;
       }
       if (cmd === 'left') {
