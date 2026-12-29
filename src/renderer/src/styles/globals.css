@@ -15,6 +15,7 @@
 @import './session.css';
 @import './plan-steps.css'; /* yuyu */
 @import './asking.css'; /* yuyu */
+@import './yuyu-desktop.css'; /* yuyu */
 @import './control.css';
 @import './composer-tray.css';
 @import './git.css';
@@ -977,7 +978,6 @@ span[data-slot='spinner'] {
   & .ui-as-mic[aria-pressed='true'],
   & .ui-gt__fill,
   & .ui-ts__spin,
-  & .ksw-board-toggle__pulse,
   & .kettu-host-mark__dot[data-state='connecting'],
   & .kettu-wave__front,
   & .kettu-wave__back,
@@ -985,8 +985,6 @@ span[data-slot='spinner'] {
   & .k-ef-glow[data-rank='3'] .k-ef-glow__orb,
   & .ctl-light__spin,
   & .kp-load::after,
-  & .kp-device-state > span[data-live],
-  & .kp-cph__live i,
   & .kb-trail-btn--autofix.is-fixing,
   & .kb-proj__name-track,
   & .fa-tag__dots i,
@@ -1034,7 +1032,6 @@ span[data-slot='spinner'] {
   & .ui-atrc__spin,
   & .ui-crsc__mark[data-busy] i,
   & .ui-crsc__logo[data-busy],
-  & .ksw-board-toggle__pulse,
   & .command-run-state__dot::before,
   & .ks-thread .ui-tcc-group__list > .ui-tcc[data-status='running'] > .ui-tcc__top::before {
     animation-play-state: paused !important;

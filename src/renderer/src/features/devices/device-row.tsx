@@ -1,7 +1,6 @@
 import { useTranslation } from 'react-i18next'
 import type { DeviceInfo } from '@shared/device-host'
 import { isExternalStarter } from '@shared/external-mcp'
-import { isWorkingSessionStatus } from '@shared/bots'
 import { Badge } from '@renderer/components/ui/badge'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { cn } from '@renderer/lib/utils'
@@ -17,15 +16,13 @@ const DOT_COLOR = {
   error: 'text-danger',
 } as const
 
-/** A state as a badge, with a dot for one that is happening now. */
+/** A state as a badge, or just a mark for a compact tab. */
 function State({
   variant,
-  dot,
   compact,
   children,
 }: {
   variant: 'neutral' | 'info' | 'warning' | 'attention' | 'error'
-  dot?: 'still' | 'live'
   /** Only a dot in the state's color, where a tab has no room for the words. */
   compact?: boolean
   children: string
@@ -41,7 +38,6 @@ function State({
   }
   return (
     <Badge variant={variant} className="kp-device-state">
-      {dot && <span aria-hidden data-live={dot === 'live' || undefined} />}
       {children}
     </Badge>
   )
@@ -99,7 +95,6 @@ export function DeviceRow({ device }: { device: DeviceInfo }) {
         : (pluginNameOf(holderId, null) ?? t('row.holderUnknown'))
     const statusLabel = t(`row.holderStatus.${statusKey}`)
     const tooltip = `${holderTitle} · ${statusLabel} · ${holderId}`
-    const live = isWorkingSessionStatus(statusKey)
     return (
       <>
         <PaneIcon icon={markOf(device)} size={16} className="mt-0.5 shrink-0" />
@@ -108,9 +103,7 @@ export function DeviceRow({ device }: { device: DeviceInfo }) {
             <span className="min-w-0 flex-1 truncate" title={device.name}>
               {device.name}
             </span>
-            <State variant={holderVariant(statusKey)} dot={live ? 'live' : undefined}>
-              {statusLabel}
-            </State>
+            <State variant={holderVariant(statusKey)}>{statusLabel}</State>
             <span className="kp-device-move shrink-0">{t('row.move')}</span>
           </span>
           <span className="kp-devrow__holder" title={tooltip}>
