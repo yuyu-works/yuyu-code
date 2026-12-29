@@ -124,6 +124,8 @@ import Testing
 
   private final class Intermittent: SecretStore {
     let storage = MemorySecrets()
+    let suite = "relay-tests-" + UUID().uuidString
+    deinit { UserDefaults.standard.removePersistentDomain(forName: suite) }
     let locked = Mutex(false)
     let reads = Mutex(0)
     let instant = Mutex(ContinuousClock.now)
@@ -147,7 +149,7 @@ import Testing
     }
 
     func cache(_ f: Fixture) -> RelayCredentials {
-      RelayCredentials(vault: .init(secrets: self, item: "test"),
+      RelayCredentials(vault: .init(secrets: self, item: "test", defaults: { [suite] in UserDefaults(suiteName: suite)! }),
         binding: .init(instance: f.login.service.instance, account: "a", refresh: "fixture"),
         readClock: { [self] in instant.withLock { $0 } })
     }
@@ -273,6 +275,68 @@ import Testing
     #expect(f.calls.withLock { $0 } == 2)
     f.clock.withLock { $0 += 60_000 }
     #expect(await next.token(refused: nil) == nil)
+  }
+
+  @Test func declinedGrantCannotReturnAfterAKeychainWriteFailure() async throws {
+    for node in [false, true] {
+      let store = Intermittent()
+      let f = Fixture()
+      let cache = store.cache(f)
+      let value = try await f.answer("kr1.unique-\(UUID())")
+      cache.accept(value, main: f.main, now: f.now, revision: cache.revision)
+      store.locked.withLock { $0 = true }
+      let refused = node ? value.nodeTokens["hk-1"]!.token : value.token
+      #expect(cache.refuse(refused, main: f.main, now: f.now))
+      #expect(try store.storage.read(account: "test") != nil)
+      let markers = try #require(UserDefaults(suiteName: store.suite)?.persistentDomain(forName: store.suite))
+      let data = try PropertyListSerialization.data(fromPropertyList: markers, format: .xml, options: 0)
+      #expect(data.range(of: Data(refused.utf8)) == nil)
+      store.locked.withLock { $0 = false }
+      let again = store.cache(f)
+      try await waitFor { !again.restoring }
+      try await waitFor(within: .seconds(1)) { again.current(main: f.main, now: f.now)?.nodeTokens["sh-1"] != nil }
+      let kept = try #require(again.current(main: f.main, now: f.now))
+      #expect(kept.token == (node ? value.token : ""))
+      #expect((kept.nodeTokens["hk-1"] == nil) == node)
+      let saved = try #require(try store.storage.read(account: "test"))
+      #expect(!String(decoding: saved, as: UTF8.self).contains("\"\(refused)\""))
+      #expect(UserDefaults(suiteName: store.suite)?.persistentDomain(forName: store.suite)?.isEmpty != false)
+    }
+  }
+
+  @Test func lateRejectionCannotInvalidateTheReplacementOrAllowAReplay() async throws {
+    let f = Fixture()
+    for node in [false, true] {
+      let cache = RelayCredentials()
+      let old = try await f.answer("kr1.old")
+      let fresh = try await f.answer("kr1.fresh")
+      cache.accept(old, main: f.main, now: f.now, revision: cache.revision)
+      cache.accept(fresh, main: f.main, now: f.now, revision: cache.revision)
+      let refused = node ? old.nodeTokens["hk-1"]!.token : old.token
+      #expect(!cache.refuse(refused, main: f.main, now: f.now))
+      #expect(cache.current(main: f.main, now: f.now) == fresh)
+      cache.accept(old, main: f.main, now: f.now, revision: cache.revision)
+      let kept = try #require(cache.current(main: f.main, now: f.now))
+      #expect(kept.token != refused)
+      #expect(kept.nodeTokens["hk-1"]?.token != refused)
+    }
+  }
+
+  @Test func declinedGrantWithNoOtherRouteStaysGoneWhenDeletionFails() async throws {
+    let store = Intermittent()
+    let f = Fixture()
+    let cache = store.cache(f)
+    var grant = try await f.answer("kr1.last")
+    grant.nodeTokens = [:]
+    cache.accept(grant, main: f.main, now: f.now, revision: cache.revision)
+    store.locked.withLock { $0 = true }
+    #expect(cache.refuse(grant.token, main: f.main, now: f.now))
+    #expect(try store.storage.read(account: "test") != nil)
+    store.locked.withLock { $0 = false }
+    let reopened = store.cache(f)
+    try await waitFor { !reopened.restoring }
+    #expect(reopened.current(main: f.main, now: f.now) == nil)
+    #expect(try store.storage.read(account: "test") == nil)
   }
 
   @Test func aSlowRenewalDoesNotBlockANearbyNodeAfterTheFirstHour() async throws {
@@ -478,10 +542,15 @@ import Testing
     try await waitFor { f.blocked.held == 1 }
     f.available.withLock { $0 = false }
     #expect(await service.token(refused: "kr1.1") == nil)
+    try await waitFor { f.blocked.held == 2 }
     let restored = try await f.restored()
+    let kept = try #require(restored.pairingAccount.grants.current(main: f.main, now: f.now))
+    #expect(kept.token.isEmpty)
+    #expect(kept.nodeTokens["hk-1"] != nil)
     #expect(await f.service(restored).token(refused: nil) == nil)
     f.available.withLock { $0 = true }
     f.blocked.open()
+    try await waitFor { await service.token(refused: nil) == "kr1.3" }
     #expect(await service.token(refused: nil) == "kr1.3")
   }
 
@@ -491,7 +560,7 @@ import Testing
     let service = f.service(account)
     #expect(await service.token(refused: nil) == "kr1.1")
     f.available.withLock { $0 = false }
-    let other = f.service(f.account(f.restart()), main: "https://other.example")
+    let other = f.service(try await f.restored(), main: "https://other.example")
     #expect(await other.token(refused: nil) == nil)
     let copy = f.restart()
     let newLogin = Fixture()
@@ -502,7 +571,8 @@ import Testing
     #expect(await f.service(restored).token(refused: nil) == nil)
     let damaged = f.restart()
     try damaged.write(Data([1]), account: "kettu-account.relay-v1")
-    #expect(await f.service(f.account(damaged)).token(refused: nil) == nil)
+    let invalid = try await f.restored(damaged)
+    #expect(await f.service(invalid).token(refused: nil) == nil)
   }
 
   @Test func eachCredentialUsesOnlyItsOwnBoundedDeadline() async throws {

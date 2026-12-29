@@ -13,8 +13,31 @@ final class RelayCredentials: Sendable {
     let secrets: any SecretStore
     let item: String
 
-    func remove() {
-      do { try secrets.delete(account: item) } catch { try? secrets.write(Data(), account: item) }
+    let defaults: @Sendable () -> UserDefaults
+
+    init(secrets: any SecretStore, item: String, defaults: @escaping @Sendable () -> UserDefaults = { .standard }) {
+      self.secrets = secrets
+      self.item = item
+      self.defaults = defaults
+    }
+
+    @discardableResult
+    func remove() -> Bool {
+      do { try secrets.delete(account: item) }
+      catch {
+        do { try secrets.write(Data(), account: item) } catch { return false }
+      }
+      return true
+    }
+
+    /// Empty means this sign-in discarded the complete item. No bearer or account ID leaves the Keychain.
+    func pending(_ binding: Binding) -> Set<Data>? {
+      (defaults().array(forKey: binding.marker) as? [Data]).map { Set($0) }
+    }
+
+    func mark(_ pending: Set<Data>?, for binding: Binding) {
+      if let pending { defaults().set(Array(pending), forKey: binding.marker) }
+      else { defaults().removeObject(forKey: binding.marker) }
     }
   }
 
@@ -23,6 +46,12 @@ final class RelayCredentials: Sendable {
     let instance: String?
     let account: String
     var login: Data
+
+    var marker: String {
+      let parts = [origin, instance ?? "", account, login.base64EncodedString()]
+      let encoded = parts.map { String($0.utf8.count) + ":" + $0 }.joined()
+      return "relay-cleanup-v1." + fingerprint(encoded).base64EncodedString()
+    }
 
     init(instance: ServerInstance, account: String, refresh: String) {
       origin = instance.origin
@@ -41,7 +70,7 @@ final class RelayCredentials: Sendable {
     var lostMain = false
 
     /// The signed catalog still supplies the destination and pin at dial time.
-    mutating func prune(at date: Date, refused: [Data: Date]) -> Bool {
+    mutating func prune(at date: Date, refused: [Data: TimeInterval]) -> Bool {
       guard grant.deadline.timeIntervalSince(receipt?.server ?? received) <= RelayToken.maximumLife,
         grant.deadline >= grant.expiresAt, !grant.token.hasPrefix("kr2."),
         grant.token.isEmpty == lostMain,
@@ -70,33 +99,58 @@ final class RelayCredentials: Sendable {
     var retryReadAt: ContinuousClock.Instant?
     var ended = false
     var revision = UUID()
-    var rejected: [Data: Date] = [:]
+    var rejected: [Data: TimeInterval] = [:]
+    var pending: Set<Data>?
+    var retryCleanupAt: TimeInterval = 0
     var revalidatedBoot = false
+
+    mutating func mark(_ value: Set<Data>?) {
+      guard let vault, let binding else { return }
+      if pending != value { vault.mark(value, for: binding) }
+      pending = value
+    }
 
     mutating func restore(_ data: Data?, from original: Binding) {
       loaded = true
       readBinding = nil
-      guard let data else { return }
-      guard var decoded = try? JSONDecoder().decode(Record.self, from: data),
+      guard let data else { mark(nil); return }
+      guard pending?.isEmpty != true, var decoded = try? JSONDecoder().decode(Record.self, from: data),
         decoded.binding == original, decoded.lostMain || decoded.grant.token.hasPrefix(Relay.relayTokenPrefix),
         decoded.grant.nodeTokens.count <= RelayRegions.maxListed
-      else { vault?.remove(); return }
+      else { remove(); return }
       let count = decoded.grant.nodeTokens.count
-      guard decoded.prune(at: decoded.receipt?.server ?? decoded.received, refused: rejected) else { vault?.remove(); return }
+      if rejected[fingerprint(decoded.grant.token)] != nil {
+        decoded.lostMain = true
+        decoded.grant.token = ""
+      }
+      guard decoded.prune(at: decoded.receipt?.server ?? decoded.received, refused: rejected) else {
+        remove()
+        return
+      }
       decoded.binding = binding
       record = decoded
-      if original != binding || count != decoded.grant.nodeTokens.count { save() }
+      if original != binding || count != decoded.grant.nodeTokens.count || pending != nil { save() }
+    }
+
+    mutating func remove() {
+      guard let vault else { return }
+      if vault.remove() { mark(nil) }
+      else {
+        if pending == nil { mark([]) }
+        retryCleanupAt = uptime().seconds + 5
+      }
     }
 
     mutating func save() {
       guard let vault else { return }
-      guard let record, record.lostMain || record.grant.token.hasPrefix(Relay.relayTokenPrefix) else {
-        return vault.remove()
-      }
+      guard let record else { remove(); return }
+      guard record.lostMain || record.grant.token.hasPrefix(Relay.relayTokenPrefix) else { return }
       do {
         try vault.secrets.write(try JSONEncoder().encode(record), account: vault.item)
+        mark(nil)
       } catch {
-        vault.remove()
+        // Never discard a still usable copy just because its replacement could not be written.
+        retryCleanupAt = uptime().seconds + 5
       }
     }
 
@@ -105,10 +159,12 @@ final class RelayCredentials: Sendable {
       loaded = true
       record = nil
       revalidatedBoot = false
-      vault?.remove()
+      mark([])
+      remove()
     }
 
     mutating func current(main: String, now: Date) -> RelayToken? {
+      if pending != nil, loaded, !ended, uptime().seconds >= retryCleanupAt { save() }
       guard var held = record, held.main == main else { return nil }
       let date = held.receipt?.date(at: now, tick: uptime()) ?? now
       let expired = !held.lostMain && date >= held.grant.deadline
@@ -134,7 +190,13 @@ final class RelayCredentials: Sendable {
   init(vault: Vault? = nil, binding: Binding? = nil, uptime: @escaping RelayUptime.Read = RelayUptime.read,
        readClock: @escaping @Sendable () -> ContinuousClock.Instant = { .now }) {
     self.readClock = readClock
-    state = Mutex(State(vault: vault, uptime: uptime, binding: binding))
+    var initial = State(vault: vault, uptime: uptime, binding: binding)
+    if let binding, let pending = vault?.pending(binding) {
+      initial.pending = pending
+      let until = uptime().seconds + RelayToken.maximumLife
+      for key in pending { initial.rejected[key] = until }
+    }
+    state = Mutex(initial)
     restoreIfNeeded()
   }
 
@@ -199,7 +261,8 @@ final class RelayCredentials: Sendable {
       guard !state.ended, revision == state.revision else { return }
       let issued = grant.serverDate ?? now
       let receipt = grant.hasValidity ? RelayReceipt(server: issued, wall: now, tick: state.uptime()) : nil
-      state.rejected = state.rejected.filter { $0.value > issued }
+      let tick = state.uptime().seconds
+      state.rejected = state.rejected.filter { $0.value > tick || state.pending?.contains($0.key) == true }
       var record = Record(binding: state.binding, main: main, received: now, receipt: receipt, grant: grant)
       guard record.prune(at: issued, refused: state.rejected) else { return }
       state.revision = UUID()
@@ -213,18 +276,24 @@ final class RelayCredentials: Sendable {
   @discardableResult
   func refuse(_ token: String, main: String, now: Date) -> Bool {
     state.withLock { state in
+      guard !state.ended, !token.isEmpty else { return false }
+      let key = Self.fingerprint(token)
+      let tick = state.uptime().seconds
+      state.rejected = state.rejected.filter { $0.value > tick }
+      // Even if a newer value won the race, a later exchange cannot bring this one back.
+      state.rejected[key] = tick + RelayToken.maximumLife
       guard let held = state.current(main: main, now: now) else { return false }
-      if !token.isEmpty, held.token == token {
-        state.rejected[Self.fingerprint(token)] = held.deadline
-        state.reset()
-        return true
+      if held.token == token {
+        state.record?.lostMain = true
+        state.record?.grant.token = ""
+      } else if let id = Relay.nodeOfToken(token), held.nodeTokens[id]?.token == token {
+        state.record?.grant.nodeTokens[id] = nil
+      } else {
+        return false
       }
-      guard let id = Relay.nodeOfToken(token), let node = held.nodeTokens[id], node.token == token else { return false }
-      state.rejected[Self.fingerprint(token)] = node.deadline
-      state.record?.grant.nodeTokens[id] = nil
+      state.mark((state.pending ?? []).union([key]))
       if state.record?.lostMain == true, state.record?.grant.nodeTokens.isEmpty == true {
-        state.reset()
-        return true
+        state.record = nil
       }
       state.revision = UUID()
       state.save()
@@ -235,7 +304,12 @@ final class RelayCredentials: Sendable {
   func rotate(to refresh: String) {
     state.withLock { state in
       guard !state.ended else { return }
+      let previous = state.binding
       state.binding?.login = Self.fingerprint(refresh)
+      if let pending = state.pending, let previous, let binding = state.binding, previous != binding {
+        state.vault?.mark(pending, for: binding)
+        state.vault?.mark(nil, for: previous)
+      }
       if state.record != nil {
         let binding = state.binding
         state.record?.binding = binding

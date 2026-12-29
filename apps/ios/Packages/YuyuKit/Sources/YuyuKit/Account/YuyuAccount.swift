@@ -120,7 +120,7 @@ public final class AccountStore: Sendable {
   }
 
   fileprivate var relayVault: RelayCredentials.Vault {
-    .init(secrets: store, item: item + ".relay-v1")
+    .init(secrets: store, item: item + ".relay-v1", defaults: defaults)
   }
 
   fileprivate func owner(_ record: Stored?, instance: ServerInstance, generation: UUID) -> PairingAccount {
