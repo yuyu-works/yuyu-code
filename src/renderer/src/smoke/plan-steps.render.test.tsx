@@ -2,8 +2,9 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { PlanItem } from '@shared/thread'
-import { PlanPopoverBody } from '@renderer/features/session/plan-chip'
+import { PlanPopoverBody, PlanRing } from '@renderer/features/session/plan-chip'
 import { applyLanguage } from '@renderer/lib/i18n'
+import planStyles from '@renderer/styles/plan-steps.css?raw'
 
 // happy-dom rejects an animation's promise when Motion cancels it.
 MotionGlobalConfig.skipAnimations = true
@@ -55,4 +56,26 @@ describe('The plan steps', () => {
       fireEvent(el, new PointerEvent('pointerleave'))
     expect(highlighted()).toEqual([])
   })
+})
+
+it('draws the pending, finished and current arcs of the plan ring', () => {
+  const steps: PlanItem[] = [
+    { content: 'Start', priority: 'medium', status: 'completed' },
+    ...items,
+  ]
+  const { container } = render(
+    <div>
+      <style>{`:root { --shell-line-strong: gray; --thread-fox: orange; } ${planStyles}`}</style>
+      <PlanRing items={steps} tone="running" />
+    </div>,
+  )
+  const arc = (status: PlanItem['status']) =>
+    getComputedStyle(container.querySelector(`path[data-status="${status}"]`)!)
+  const pending = arc('pending')
+  expect(pending.getPropertyValue('fill')).toBe('none')
+  expect(pending.getPropertyValue('stroke-linecap')).toBe('round')
+  expect(pending.getPropertyValue('stroke-width')).toBe('1.8')
+  expect(pending.getPropertyValue('stroke')).toBe('gray')
+  expect(arc('completed').getPropertyValue('stroke')).toBe('orange')
+  expect(arc('in_progress').getPropertyValue('stroke')).toBe('orange')
 })

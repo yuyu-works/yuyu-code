@@ -177,13 +177,20 @@
   font-weight: var(--weight-medium);
 }
 .ks-plan-ring {
+  flex: none;
   --ks-steps-now: var(--thread-fox);
 }
 .ks-plan-ring[data-tone='waiting'] {
   --ks-steps-now: var(--attention-dot);
 }
 .ks-plan-ring :is(path, circle) {
+  fill: none;
+  stroke: var(--shell-line-strong);
   stroke-width: 1.8;
+  stroke-linecap: round;
+}
+.ks-plan-ring [data-status='completed'] {
+  stroke: var(--thread-fox);
 }
 .ks-plan-ring [data-status='in_progress'] {
   stroke: var(--ks-steps-now);
