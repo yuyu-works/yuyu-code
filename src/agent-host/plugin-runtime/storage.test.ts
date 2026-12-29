@@ -31,7 +31,12 @@ describe('PluginStorage', () => {
       const folder = path.join(root, 'demo')
       const name = 'background.json'
       await writeFile(path.join(folder, name), damaged)
-      const open = () => new PluginStorage(() => folder, () => {}, name)
+      const open = () =>
+        new PluginStorage(
+          () => folder,
+          () => {},
+          name,
+        )
       const storage = open()
       expect(await storage.get('demo', 'background')).toBeNull()
       const next = { schedules: { once: { every: null, nextAt: 60_000, own: true } } }
