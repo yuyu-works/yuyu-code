@@ -157,6 +157,11 @@ export interface StoredTeamSecrets {
   teamKeys: Record<string, string>
   /** Map of projectId -> (epoch -> base64 32-byte PK_e). */
   projectKeys: Record<string, Record<string, string>>
+  /** Per project, the team sequence inspected and inclusive epoch ranges still owed by device. */
+  projectBackfills?: Record<
+    string,
+    { through: number; pending: Record<string, Array<[number, number]>> }
+  >
   /** OS-keyring-encrypted read-only cache for offline viewing; wiped atomically on revocation. */
   offlineCache?: StoredOfflineTeamCache
   /**

@@ -32,7 +32,7 @@ import {
   type State,
 } from '@shared/team-crypto/chain'
 import { parseCommit } from '@shared/team-crypto/commit'
-import { openEnvelope, sealEnvelope } from '@shared/team-crypto/envelope'
+import { openEnvelope } from '@shared/team-crypto/envelope'
 import {
   confirmCode,
   decodeCode,
@@ -58,14 +58,7 @@ import {
   type Verified,
 } from '@shared/team-crypto/local'
 import { decryptObject, objectDigest, sealObject, verifyObject } from '@shared/team-crypto/object'
-import {
-  deviceID,
-  digest,
-  generateDevice,
-  keyCheck,
-  type Head,
-  type Keys,
-} from '@shared/team-crypto/suite'
+import { deviceID, digest, generateDevice, type Head, type Keys } from '@shared/team-crypto/suite'
 import {
   buildProjectAutoRekeyCommit,
   buildProjectEmptyRecoveryBatchCommit,
@@ -152,6 +145,11 @@ import type { InstanceFetch } from '../instances/tls'
 import type { IdentityCipher } from '../remote-identity'
 import { canProtectSecrets } from '../secret-storage'
 import { reportAlarm, type RaisedAlarm } from './alarm'
+import {
+  BACKFILL_BATCH_MAX,
+  backfillProjectKeys,
+  buildBackfillEnvelopesForDevice,
+} from './project-backfill'
 import { approvalError, readEnrollment } from './enrollment'
 import {
   TeamHttpClient,
@@ -408,7 +406,6 @@ const REPLAY_BATCH_MAX_BYTES = 1_800_000
 const RESTORE_MS = 7 * 24 * 60 * 60_000
 /** The longest that the server asks to wait when there were too many requests. */
 const REPLAY_WAIT_MAX_S = 60
-const BACKFILL_BATCH_MAX = 500
 /** How long a safety code check may take, by the server's rule. */
 const CHECK_MS = 10 * 60_000
 /** How long to wait before a server that could not be reached is asked again. */
@@ -614,6 +611,7 @@ interface PublishedRecords {
 /** A team or project whose shared content is read: its chain, and the keys that open the content. */
 interface ContentScope extends PublishedRecords {
   wraps: PublishedWraps
+  heldEpochs?: Set<number>
   listsVerified?: boolean
   projectId?: string
   projectStates?: Map<number, State>
@@ -817,10 +815,12 @@ async function openEnvelopes(
   chain: { state: State; keyCheckByEpoch: Map<number, Uint8Array> },
   envelopes: readonly WireEnvelopeRecord[],
   keys: Record<string, string>,
+  heldEpochs?: Set<number>,
 ): Promise<number[]> {
   const { instance, team, project } = chain.state
   const damaged: number[] = []
   for (const { epoch, envelope } of envelopes) {
+    heldEpochs?.add(epoch)
     const check = chain.keyCheckByEpoch.get(epoch)
     if (!check || keys[String(epoch)]) continue
     try {
@@ -2534,7 +2534,8 @@ export class TeamManager {
       }
     }
 
-    let tasks = itemsOf(await http.getRekeyTasks(teamId), (data) => data.tasks, missing)
+    const rekeys = await http.getRekeyTasks(teamId)
+    let tasks = itemsOf(rekeys, (data) => data.tasks, missing)
     if (secrets && maySign() && !restoring && tasks?.some((t) => !t.projectId)) {
       const { state } = replay
       if (await this.processTeamRekeyTasks(ctx, http, teamId, state, secrets, localState, tasks)) {
@@ -2689,6 +2690,7 @@ export class TeamManager {
           continue
         }
         leftProject?.(teamId, projectId, dir)
+        delete secrets?.projectBackfills?.[projectId]
         const { activations, withdrawals } = pass.lists
         const kept = [secrets?.projectKeys ?? {}, activations, withdrawals]
         if (!kept.some((byProject) => projectId in byProject)) continue
@@ -2818,6 +2820,27 @@ export class TeamManager {
       !pass.checking.size
     ) {
       const account = bytesToHex(uuidToBytes(ctx.accountId))
+      // Ordinary members can help too, but a cached roster or an unread task list cannot authorize it.
+      if (projectsRes.ok && membersRes.ok && rekeys.ok && !pass.behind) {
+        await backfillProjectKeys({
+          http,
+          teamId,
+          account,
+          sender: pass.secrets.device.deviceId,
+          team: replay.state,
+          commits: replay.verified,
+          members: membersRes.data.members,
+          secrets: pass.secrets,
+          scopes: pass.scopes.filter(
+            (s) =>
+              s.projectId &&
+              !s.state.recovering &&
+              !isLocked(localState, s.projectId) &&
+              !localState.unconfirmedProjectLeaves?.includes(s.projectId),
+          ),
+          save: () => this.saveSecrets(ctx, teamId, pass.secrets!),
+        })
+      }
       // A cached list can still be displayed when this pass could not verify it.
       const ready = new Set(
         pass.scopes
@@ -3192,12 +3215,21 @@ export class TeamManager {
     keys: Record<string, string>,
     missing: TeamHttpError[],
     readPage: EnvelopePageReader,
+    heldEpochs?: Set<number>,
   ): Promise<number[]> {
     const { envelopes, failed } = await this.fetchAllEnvelopes(readPage)
     if (failed && !isServerRefusal(failed)) missing.push(failed)
     const secret = fromBase64(device.secretB64)
     try {
-      return await openEnvelopes(uuidToBytes(device.deviceId), secret, chain, envelopes, keys)
+      // A restored computer can still have keys whose envelopes belong to its previous device.
+      return await openEnvelopes(
+        uuidToBytes(device.deviceId),
+        secret,
+        chain,
+        envelopes,
+        keys,
+        failed ? undefined : heldEpochs,
+      )
     } finally {
       secret.fill(0)
     }
@@ -3938,13 +3970,20 @@ export class TeamManager {
     let repo = before?.repo ?? null
     if (secrets && device) {
       const keys = (secrets.projectKeys[projectId] ??= {})
-      await this.readKeys(device, project, keys, pass.missing, (fromEpoch) =>
-        http.getProjectEnvelopes(teamId, projectId, device.deviceId, fromEpoch),
+      const heldEpochs = new Set<number>()
+      await this.readKeys(
+        device,
+        project,
+        keys,
+        pass.missing,
+        (fromEpoch) => http.getProjectEnvelopes(teamId, projectId, device.deviceId, fromEpoch),
+        heldEpochs,
       )
       await this.dropAccepted(pass, projectId)
       const { effective: counted } = project
       const scope: ContentScope = {
         ...recordsOf(project, localState, { team, effective: counted }),
+        heldEpochs,
         wraps: new PublishedWraps(),
         projectId,
         projectStates: project.statesBySeq,
@@ -5388,9 +5427,8 @@ export class TeamManager {
           method: params.method === 'own-qr' ? 1 : 2,
           requestId: params.requestId,
         })
-        const teamBackfill = await this.buildBackfillEnvelopesForDevice(
+        const teamBackfill = await buildBackfillEnvelopesForDevice(
           teamState,
-          undefined,
           reqDeviceId,
           parsedReq.kem,
           secrets.teamKeys,
@@ -5416,38 +5454,7 @@ export class TeamManager {
           })
         }
 
-        // Backfill PK envelopes for every project the member belongs to.
-        for (const [projId, projChain] of Object.entries(localState.projectChains)) {
-          const projKeys = secrets.projectKeys[projId]
-          if (!projKeys || Object.keys(projKeys).length === 0 || projChain.length === 0) continue
-          try {
-            const projReplay = await this.checkProjectChain(
-              ctx,
-              params.teamId,
-              projId,
-              projChain,
-              teamReplay,
-            )
-            if (!active(projReplay.state, built.nextState, targetHex)) continue
-            const minEpoch = projReplay.state.members.get(targetHex)?.epoch ?? 1
-            const projBackfill = await this.buildBackfillEnvelopesForDevice(
-              projReplay.state,
-              built.nextState,
-              reqDeviceId,
-              parsedReq.kem,
-              projKeys,
-              minEpoch,
-            )
-            for (let i = 0; i < projBackfill.length; i += BACKFILL_BATCH_MAX) {
-              await http.postProjectEnvelopes(params.teamId, projId, {
-                senderDeviceId: secrets.device.deviceId,
-                envelopes: projBackfill.slice(i, i + BACKFILL_BATCH_MAX),
-              })
-            }
-          } catch {
-            // Skip locked or uninitialized project during own-device backfill.
-          }
-        }
+        // The following sync handles project keys for both own and peer approvals.
       } else {
         // New member or all-devices-lost reset (method 3 or 4): rotate TK!
         const invitesRes = await http.listInvites(params.teamId)
@@ -5579,46 +5586,6 @@ export class TeamManager {
       signing.seed.fill(0)
       signing.secret.fill(0)
     }
-  }
-
-  private async buildBackfillEnvelopesForDevice(
-    scopeState: State,
-    teamState: State | undefined,
-    recipientDeviceId: string,
-    recipientKemPk: Uint8Array,
-    keysByEpoch: Record<string, string>,
-    minEpoch: number,
-  ): Promise<Array<{ epoch: number; deviceId: string; envelope: string }>> {
-    const scope = scopeState.project
-      ? { instance: scopeState.instance, team: scopeState.team, project: scopeState.project }
-      : { instance: scopeState.instance, team: scopeState.team }
-    const recipientBytes = uuidToBytes(recipientDeviceId)
-    // Newest epoch first so the new device unlocks immediately (lazy backfill order).
-    const epochs = Object.keys(keysByEpoch)
-      .map(Number)
-      .filter((e) => Number.isFinite(e) && e >= minEpoch && e <= scopeState.epoch)
-      .sort((a, b) => b - a)
-    const out: Array<{ epoch: number; deviceId: string; envelope: string }> = []
-    for (const epoch of epochs) {
-      const rawKey = fromBase64(keysByEpoch[String(epoch)]!)
-      try {
-        const env = await sealEnvelope(
-          {
-            ...scope,
-            epoch,
-            recipient: recipientBytes,
-            check: keyCheck(scope, epoch, rawKey),
-          },
-          recipientKemPk,
-          rawKey,
-        )
-        out.push({ epoch, deviceId: recipientDeviceId, envelope: toBase64(env) })
-      } finally {
-        rawKey.fill(0)
-      }
-    }
-    void teamState
-    return out
   }
 
   /** Completes the method-4 secondary confirmation after the team chain is anchored. */
@@ -6058,17 +6025,15 @@ export class TeamManager {
       const newKind3Id = bytesToUuid(deviceID(newKind3))
       const newDevId = bytesToUuid(deviceID(newDevice))
       const backfill = [
-        ...(await this.buildBackfillEnvelopesForDevice(
+        ...(await buildBackfillEnvelopesForDevice(
           teamState,
-          undefined,
           newKind3Id,
           newKind3.kem,
           historicalTks,
           1,
         )),
-        ...(await this.buildBackfillEnvelopesForDevice(
+        ...(await buildBackfillEnvelopesForDevice(
           teamState,
-          undefined,
           newDevId,
           newDevice.kem,
           historicalTks,
@@ -6141,9 +6106,8 @@ export class TeamManager {
         signer: signing,
         newRecoverySeed: draft.seed,
       })
-      const backfill = await this.buildBackfillEnvelopesForDevice(
+      const backfill = await buildBackfillEnvelopesForDevice(
         teamState,
-        undefined,
         bytesToUuid(deviceID(newKind3)),
         newKind3.kem,
         secrets.teamKeys,
@@ -6267,9 +6231,8 @@ export class TeamManager {
           backfillEnvelopes = []
           for (const [devHex, dev] of newLeadDevices) {
             const devUuid = bytesToUuid(hexToBytes(devHex))
-            const sealed = await this.buildBackfillEnvelopesForDevice(
+            const sealed = await buildBackfillEnvelopesForDevice(
               projState,
-              teamReplay.state,
               devUuid,
               dev.kem,
               historicalPks,
@@ -6472,9 +6435,8 @@ export class TeamManager {
       })
 
       const newKind3Id = bytesToUuid(deviceID(newRecoveryKeys))
-      const backfill = await this.buildBackfillEnvelopesForDevice(
+      const backfill = await buildBackfillEnvelopesForDevice(
         teamState,
-        undefined,
         newKind3Id,
         newRecoveryKeys.kem,
         backfillKeys,
@@ -6861,9 +6823,8 @@ export class TeamManager {
         custodianAccountId: ctx.accountId,
         newProjectRecoverySeed: draft.seed,
       })
-      const backfill = await this.buildBackfillEnvelopesForDevice(
+      const backfill = await buildBackfillEnvelopesForDevice(
         projState,
-        teamReplay.state,
         bytesToUuid(deviceID(newKind4)),
         newKind4.kem,
         secrets.projectKeys[params.projectId] ?? {},

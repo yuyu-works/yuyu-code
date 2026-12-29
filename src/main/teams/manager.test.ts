@@ -107,6 +107,7 @@ class FakeTeamServer {
     receiptVerifyKeys: [],
   }
   readonly users = new Map<string, { id: string; name: string }>()
+  readonly disabledAccounts = new Set<string>()
   now: () => number = Date.now
   envelopePageSize = 500
   inviteChainPageSize = 500
@@ -682,6 +683,7 @@ class FakeTeamServer {
               displayName: this.users.get(m.accountId)?.name ?? m.accountId.slice(0, 8),
               role: m.role,
               status: m.status,
+              ...(this.disabledAccounts.has(m.accountId) ? { accountStatus: 'disabled' } : {}),
               generation: 1,
               joinedAt: '2026-12-01T08:00:00Z',
             })),
@@ -4073,6 +4075,99 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     const confirmed = await asking.answerSafetyCode(teamId, requestId, true)
     if (!confirmed.ok) throw new Error(`answer failed: ${confirmed.code}`)
   }
+
+  it('backfills a replacement device from a project peer when its approver is outside the project', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId } = await bootstrapTeam(owner)
+    const leadId = generateUuidV4()
+    const leadDir = join(ownerDir, 'lead')
+    const lead = await addMember(owner, teamId, leadDir, leadId)
+    expect((await owner.changeMemberRole(teamId, leadId, 'admin')).ok).toBe(true)
+    const peerId = generateUuidV4()
+    const peerDir = join(ownerDir, 'peer')
+    const peer = await addMember(owner, teamId, peerDir, peerId)
+    await addMember(owner, teamId, memberDir, memberId)
+    await lead.syncTeam(server.instanceId, teamId)
+    const created = await lead.createProject({ teamId, name: 'Web', enableProjectRecovery: false })
+    if (!created.ok) throw new Error(`create failed: ${created.code}`)
+    const { projectId } = created.data
+    const grant = { teamId, projectId, accountId: memberId, role: 'member' as const }
+    expect((await lead.setProjectMemberRole({ ...grant, accountId: peerId })).ok).toBe(true)
+    expect((await lead.setProjectMemberRole(grant)).ok).toBe(true)
+    const team = server.teams.get(teamId)!
+    const project = team.projects.get(projectId)!
+    expect(project.members.has(ownerId)).toBe(false)
+    expect(project.state.epoch).toBe(3)
+    expect(project.members.get(peerId)?.role).toBe('member')
+    lead.stop()
+
+    // The old device is gone. The project has already rotated before the new one arrives.
+    const old = (await secretsOf(memberDir, memberId, teamId))!.device!
+    expect((await owner.revokeDevice(teamId, old.deviceId)).ok).toBe(true)
+    await peer.syncTeam(server.instanceId, teamId)
+    expect((await peer.rotateScopeKeys(teamId, projectId)).ok).toBe(true)
+    expect(project.state.epoch).toBe(4)
+    const replacement = makeManager(secondDevDir, memberId)
+    expect((await replacement.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+    await owner.syncTeam(server.instanceId, teamId)
+    const { requestId, approve } = await showCode(owner, teamId, replacement, 'admin-sas')
+    await approve()
+    expect((await replacement.answerSafetyCode(teamId, requestId, true)).ok).toBe(true)
+    expect((await replacement.confirmMethod4Join(teamId, true)).ok).toBe(true)
+    const { deviceId } = (await secretsOf(secondDevDir, memberId, teamId))!.device!
+    const delivered = () =>
+      team.envelopes
+        .filter((e) => e.scopeProjectId === projectId && e.deviceId === deviceId)
+        .map((e) => e.epoch)
+    expect(delivered()).toEqual([])
+
+    const writes = () => requestsTo(`/projects/${projectId}/envelopes`)
+    sent.length = 0
+    // Both records still name this member when the directory first reports a suspension.
+    server.disabledAccounts.add(memberId)
+    await peer.syncTeam(server.instanceId, teamId)
+    expect(writes()).toEqual([])
+    server.disabledAccounts.delete(memberId)
+    team.members.get(memberId)!.status = 'suspended'
+    await peer.syncTeam(server.instanceId, teamId)
+    expect(writes()).toEqual([])
+    team.members.get(memberId)!.status = 'active'
+
+    const envelopes = /\/projects\/[^/]+\/envelopes$/
+    drop = { path: envelopes, how: 'network' }
+    await peer.syncTeam(server.instanceId, teamId)
+    expect(writes()).toHaveLength(1)
+    expect(delivered()).toEqual([])
+    expect(summaryOf(peer, teamId)?.lockState.level).toBe('none')
+
+    // The rotation covers the new epoch. Its follow-up sync still owes the earlier ones.
+    sent.length = 0
+    drop = {
+      path: envelopes,
+      how: { status: 429, body: '{"error":"rate_limited","retryAfter":1}' },
+    }
+    expect((await peer.rotateScopeKeys(teamId, projectId)).ok).toBe(true)
+    expect(writes()).toHaveLength(1)
+    expect(delivered()).toEqual([5])
+    expect(summaryOf(peer, teamId)?.lockState.level).toBe('none')
+    drop = null
+    clock += 1_000
+    sent.length = 0
+    await peer.syncTeam(server.instanceId, teamId)
+    expect(delivered()).toEqual([5, 4, 3])
+    // The server only lets the recipient's account read that device's envelopes.
+    expect(sent.some((path) => path.includes(`/devices/${deviceId}/envelopes/`))).toBe(false)
+    await replacement.syncTeam(server.instanceId, teamId)
+    expect(replacement.snapshot().byTeamId[teamId]!.projects[0]?.name).toBe('Web')
+    const saved = (await secretsOf(secondDevDir, memberId, teamId))!
+    expect(Object.keys(saved.projectKeys[projectId]!)).toEqual(['3', '4', '5'])
+
+    peer.stop()
+    const restarted = makeManager(peerDir, peerId)
+    await restarted.syncTeam(server.instanceId, teamId)
+    expect(writes()).toHaveLength(1)
+    expect(delivered()).toEqual([5, 4, 3])
+  })
 
   const NEW_COMPUTERS = ['my other one', 'from an open invite', 'from a complete invite'] as const
 
