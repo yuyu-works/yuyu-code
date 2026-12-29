@@ -455,36 +455,46 @@ export function nativeModeOption(config: readonly ConfigOption[]): ConfigOption 
   return options.length === 1 ? options[0] : undefined
 }
 
-// yuyu: A mode change can succeed without applying the requested value. Check the
-// live report before releasing the first prompt, including the disconnected path.
+// A Kimi step or Bot grant may require a confirmed limit before the first prompt.
+// Other native Bot picks are preferences, including picks from another agent.
 export function verifyNativeStartMode(
   live: Live,
   initial: readonly ConfigOption[],
   workMode: string | null,
   disconnected = false,
 ): ReturnType<typeof lostValuesNotice> {
-  const { agentId, origin, startedBy } = live.record
-  const kimi = harnessOf(agentId) === 'kimi'
-  const wanted = workMode ?? (kimi && startedBy ? live.startedMode?.wanted : null)
+  const { agentId, origin } = live.record
   const cap =
-    kimi && (origin === 'bot_work' || (origin === 'task' && live.taskPermission))
+    harnessOf(agentId) === 'kimi' &&
+    (origin === 'bot_work' || (origin === 'task' && live.taskPermission))
       ? live.startedMode?.ceiling
       : null
   const capped = cap != null && cap < FULL_ACCESS_RANK
-  if (!wanted && !capped) return null
+  if (!workMode && !capped) return null
+  const before = nativeModeOption(initial)
   const current = live.thread.session.config
   const option = nativeModeOption(current)
   if (
-    disconnected ||
-    !option ||
-    option.pending ||
-    typeof option.value !== 'string' ||
-    (wanted && option.value !== wanted) ||
-    (capped && !unrankedModeAllowed(option.value, cap, agentId))
+    capped &&
+    (disconnected ||
+      !option ||
+      option.pending ||
+      typeof option.value !== 'string' ||
+      !unrankedModeAllowed(option.value, cap, agentId) ||
+      (workMode && before && isValueOf(before, workMode) && option.value !== workMode))
   ) {
     throw new HostError('restricted', t('session.startedModeFailed', { agent: agentId }))
   }
-  const before = nativeModeOption(initial)
+  if (workMode && option?.value !== workMode) {
+    // The generic missing-option check would otherwise hold the first message.
+    if (before && live.startValues[before.id] === workMode) delete live.startValues[before.id]
+    return lostValuesNotice(
+      before
+        ? lostValues([{ ...before, value: workMode }], current)
+        : [{ type: 'select', option: 'Mode', wanted: workMode, actual: null }],
+      { subject: 'start' },
+    )
+  }
   if (
     !capped ||
     typeof before?.value !== 'string' ||

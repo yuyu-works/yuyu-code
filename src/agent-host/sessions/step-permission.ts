@@ -1,26 +1,14 @@
-import type { HarnessId } from '@shared/agents'
 import {
   applyStepDefaultPermissionFallback,
-  FULL_ACCESS_RANK,
   needsStepDefaultPermissionFallback,
   resolveWorkflowStepPermission,
+  unrankedStepCap,
   workflowPermissionRank,
-  type ModeRank,
   type TaskPermissionPolicy,
 } from '@shared/permission-modes'
 import { harnessOf } from '@shared/thread'
 import { isRanked, modeRank } from '../started-mode'
 import type { Live } from './live'
-
-function unrankedStepCap(harness: HarnessId, policy: TaskPermissionPolicy): ModeRank | null {
-  if (policy.readOnly || policy.ceiling === 'ask') return 1
-  if (harness !== 'kimi') return null
-  // A workflow's Auto tier is narrower than Kimi's native auto and yolo modes.
-  const level = workflowPermissionRank(policy.level ?? 'full-access')
-  const limit = workflowPermissionRank(policy.ceiling ?? 'full-access')
-  const cap = level < limit ? level : limit
-  return cap < FULL_ACCESS_RANK ? cap : null
-}
 
 /** Apply a step cap even when the harness has no matching mode at startup. */
 export function setStepStartMode(
@@ -71,7 +59,7 @@ export function setStepStartMode(
         live.record.sessionAlwaysAllow = true
       }
     } else {
-      const unrankedCapRank = unrankedStepCap(harness, effectivePermission)
+      const unrankedCapRank = unrankedStepCap(effectivePermission)
       live.startedMode =
         unrankedCapRank !== null
           ? {

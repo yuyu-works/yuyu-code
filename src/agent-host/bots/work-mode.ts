@@ -2,7 +2,7 @@ import { harnessOf, type AgentId } from '@shared/agents'
 import { grantLevelRank } from '@shared/bot-grants'
 import type { BotGrantLevel, BotSessionRef } from '@shared/bots'
 import { botModeAllowedByCeiling, isRankedHarness, type ModeRank } from '@shared/permission-modes'
-import type { ConfigOption } from '@shared/thread'
+import { isConfigValue, type ConfigOption } from '@shared/thread'
 import { nativeModeOption } from '../sessions/config-values'
 import type { Live } from '../sessions/live'
 
@@ -35,7 +35,8 @@ export function bindWorkMode(live: Live, config: readonly ConfigOption[]): strin
   if (live.routineMode !== null || (live.routineScope && harness !== 'kimi')) return null
   const mode = grantedWorkMode(agentId, bot?.sourceKind, grant.level, grant.requestedMode)
   if (!mode || !botModeAllowedByCeiling(agentId, mode, grant.level)) return null
-  if (option) {
+  // Keep an unavailable pick for the notice, never as a required start value.
+  if (option && isConfigValue(option, mode)) {
     live.startValues[option.id] = mode
     ;(live.explicitStartCategories ??= new Set()).add('mode')
   }

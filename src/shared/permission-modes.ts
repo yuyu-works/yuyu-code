@@ -264,7 +264,7 @@ export function starterRank(
   planning: boolean,
 ): ModeRank | null {
   if (planning) return 1
-  if (harness === 'kimi') return isFullAccessMode(mode, harness) ? FULL_ACCESS_RANK : 1
+  if (harness === 'kimi' && isFullAccessMode(mode, harness)) return FULL_ACCESS_RANK
   if (!isRankedHarness(harness)) return null
   return mode === undefined ? 1 : (permissionModeRank(harness, mode) ?? 1)
 }
@@ -793,6 +793,11 @@ export function explicitTaskPermission(input: {
   }
 }
 
+/** Unranked agents have no native equivalent for the Auto or Accept edits tiers. */
+export function unrankedStepCap(policy: TaskPermissionPolicy): ModeRank | null {
+  return policy.readOnly || policy.ceiling === 'ask' ? 1 : null
+}
+
 /**
  * Resolves a task-level permission policy into the concrete mode option (or Pi full-access gate
  * flag) for a workflow step running on `targetAgentId`. Never returns `'plan'` and never widens
@@ -855,12 +860,13 @@ export function resolveWorkflowStepPermission(input: {
   if (sourceHarness !== targetHarness || policy.mode === undefined) {
     return { mode: null, fullAccess: false }
   }
-  // yuyu: Respect the host's Full access limit for Kimi without remapping other unranked modes.
+  // Use the same cap when resolving a native Kimi pick and when starting the step.
   const disallowsFull =
-    (targetHarness === 'kimi' && !allowFullAccess) ||
-    policy.readOnly === true ||
-    (policy.ceiling !== undefined && policy.ceiling !== 'full-access') ||
-    (policy.level !== null && policy.level !== 'full-access')
+    targetHarness === 'kimi'
+      ? !allowFullAccess || unrankedStepCap(policy) !== null
+      : policy.readOnly === true ||
+        (policy.ceiling !== undefined && policy.ceiling !== 'full-access') ||
+        (policy.level !== null && policy.level !== 'full-access')
   if (
     disallowsFull &&
     (isFullAccessMode(policy.mode, targetAgentId) || isUnrestrictedSandboxMode(policy.mode))

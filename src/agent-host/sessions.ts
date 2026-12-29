@@ -16610,12 +16610,6 @@ export class SessionManager {
             for (const id of modeIds) {
               const raw = live.startValues[id]
               if (typeof raw === 'string' && !unrankedModeAllowed(raw, ceiling, params.agentId)) {
-                if (harness === 'kimi' && params.startedBy && options[id] === raw) {
-                  throw new HostError(
-                    'restricted',
-                    t('session.startedModeFailed', { agent: agents.name(params.agentId) }),
-                  )
-                }
                 delete live.startValues[id]
               }
             }

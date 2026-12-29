@@ -566,10 +566,16 @@ describe('Kimi workflow step permissions at the first prompt', () => {
   ] as const)(
     'keeps the 0.2.17 start under %s with native default %s and inherited %s',
     async (ceiling, initial, mode, expected) => {
-      const { sessions, prompted } = await setup([initial, ...['default', 'auto', 'yolo'].filter((m) => m !== initial)])
-      const { id } = await start(sessions, mode
-        ? { source: 'inherited', level: null, agentId: 'kimi', mode, ceiling }
-        : { source: 'explicit', level: ceiling })
+      const { sessions, prompted } = await setup([
+        initial,
+        ...['default', 'auto', 'yolo'].filter((m) => m !== initial),
+      ])
+      const { id } = await start(
+        sessions,
+        mode
+          ? { source: 'inherited', level: null, agentId: 'kimi', mode, ceiling }
+          : { source: 'explicit', level: ceiling },
+      )
       expect(await sessions.toolMode(id)).toMatchObject({ id: expected })
       expect(sessions.accessTier(id)).toBe('ask')
       await vi.waitFor(() => expect(prompted).toEqual([expected]))
@@ -602,7 +608,9 @@ describe('Kimi workflow step permissions at the first prompt', () => {
       connection.isClosed = true
       return apply(...args)
     }
-    await expect(start(sessions, { source: 'explicit', level: 'ask', readOnly: true })).rejects.toMatchObject({
+    await expect(
+      start(sessions, { source: 'explicit', level: 'ask', readOnly: true }),
+    ).rejects.toMatchObject({
       code: 'restricted',
     })
     expect(prompted).toEqual([])
@@ -610,7 +618,9 @@ describe('Kimi workflow step permissions at the first prompt', () => {
 
   it('fails before sending when Kimi reports a refused switch under read-only', async () => {
     const { sessions, prompted } = await setup(['yolo', 'default'], true)
-    await expect(start(sessions, { source: 'explicit', level: 'ask', readOnly: true })).rejects.toMatchObject({
+    await expect(
+      start(sessions, { source: 'explicit', level: 'ask', readOnly: true }),
+    ).rejects.toMatchObject({
       code: 'restricted',
       message: expect.any(String),
     })
