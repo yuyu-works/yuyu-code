@@ -183,9 +183,8 @@ import {
   type CustomShortcutOverrides,
 } from '@shared/shortcuts'
 import { isLimitRule } from '@shared/at-limit'
-import { IDLE_SESSIONS_FIELDS } from './settings-schema-idle'
+import { IDLE_SESSIONS_FIELDS, isIdleArchiveChoice } from './settings-schema-idle'
 import { NOTIFICATIONS_FIELDS } from './settings-schema-notifications'
-import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import { LANGUAGE_SETTINGS, resolveLocale, type Locale } from '@shared/locale'
 import {
   catalogSkillId,
@@ -976,12 +975,6 @@ function isRoutinePausePercent(value: unknown, path: string): string | null {
     value <= ROUTINE_PAUSE_PERCENT_MAX
     ? null
     : `"${path}" must be an integer between ${ROUTINE_PAUSE_PERCENT_MIN} and ${ROUTINE_PAUSE_PERCENT_MAX}`
-}
-
-function isIdleArchiveChoice(value: unknown, path: string): string | null {
-  return value === null || isIdleArchiveDays(value)
-    ? null
-    : `"${path}" must be null or one of ${IDLE_ARCHIVE_DAYS.join(', ')}`
 }
 
 const SECTION_FIELDS = {

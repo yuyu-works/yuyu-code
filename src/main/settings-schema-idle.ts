@@ -1,5 +1,6 @@
-// Field validators for the `idleSessions` settings section.
+// Field validators for idle session release, compaction and automatic archiving.
 
+import { IDLE_ARCHIVE_DAYS, isIdleArchiveDays } from '@shared/idle-archive'
 import {
   IDLE_COMPACT_LEAD_MINUTES,
   IDLE_COMPACT_MIN_PERCENTS,
@@ -20,6 +21,12 @@ const oneOf =
 
 const isBoolean: Check = (value, path) =>
   typeof value === 'boolean' ? null : `"${path}" must be a boolean`
+
+export function isIdleArchiveChoice(value: unknown, path: string): string | null {
+  return value === null || isIdleArchiveDays(value)
+    ? null
+    : `"${path}" must be null or one of ${IDLE_ARCHIVE_DAYS.join(', ')}`
+}
 
 export const IDLE_SESSIONS_FIELDS: Record<string, Check> = {
   release: oneOf(...IDLE_RELEASE_MODES),
