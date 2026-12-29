@@ -169,7 +169,7 @@ class YuyuAccount(
     private val log: (String) -> Unit = {},
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val companyAllowsCloudVoice: () -> Boolean = { false },
-    private val onSignInDiscovery: suspend (InstanceDiscoveryResult.Success) -> InstanceDiscovery = { it.discovery },
+    private val onSignInDiscovery: suspend (InstanceDiscoveryResult.Success) -> InstanceDiscovery? = { it.discovery },
 ) {
     /** 兼容静态 [AccountClientInfo] 构造入口。 */
     constructor(
@@ -523,7 +523,7 @@ class YuyuAccount(
         if (verified.discovery.instanceId != service.expectedInstanceId) return SignInFailure.SERVER_ERROR
         // A browser callback can outlive this process. Keep the verified policy before opening it.
         if (mutex.withLock { attempt !== trying }) return null
-        val server = onSignInDiscovery(verified)
+        val server = onSignInDiscovery(verified) ?: return SignInFailure.SERVER_ERROR
         if (!canSignIn()) return SignInFailure.POLICY_BLOCKED
         if (server.renewsSignIns && service.proofInstanceId != null) {
             // Without a safe place for a key there is none, and the server gives access for a few minutes only.

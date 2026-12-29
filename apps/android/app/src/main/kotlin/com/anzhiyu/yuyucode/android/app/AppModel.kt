@@ -1675,9 +1675,7 @@ class AppModel(val context: Context) {
     private fun applyCurrentPolicy() {
         val target = instanceManager.registry.activeInstance
         val inUse = activeScope.instance
-        val sameWays = target.endpoints == inUse.endpoints &&
-            target.discovery?.oidcProvider?.start == inUse.discovery?.oidcProvider?.start
-        if (target.key != inUse.key || !sameWays) {
+        if (target.key != inUse.key || !target.hasSameAccountRoutesAs(inUse)) {
             if (target.key != inUse.key) cancelCompanySignIn()
             activateInstance(target)
             return

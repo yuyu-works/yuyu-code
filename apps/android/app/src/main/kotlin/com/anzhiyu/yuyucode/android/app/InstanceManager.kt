@@ -85,6 +85,10 @@ data class PendingCertificateChange(
     val current: CertificateInfo,
 )
 
+/** A scope's account service keeps the addresses it started with, even when the policy changes. */
+internal fun ServerInstance.hasSameAccountRoutesAs(other: ServerInstance): Boolean =
+    endpoints == other.endpoints && discovery?.oidcProvider?.start == other.discovery?.oidcProvider?.start
+
 /**
  * Isolated runtime container for one server instance (official hosted or a company server).
  * Owns its own hardware-backed Keystore vault, account state, paired hosts, offline cache,
@@ -478,7 +482,8 @@ class InstanceManager(
                     checkNotNull(registry.recordAnswer(immutableInstance.key, answer, nowMs()))
                 }
                 onSignInPolicy(saved.key)
-                checkNotNull(saved.discovery)
+                // The policy update may itself have replaced this scope. Retry with the new service.
+                registry.findByKey(saved.key)?.takeIf { it.hasSameAccountRoutesAs(immutableInstance) }?.discovery
             },
             company = stores.companySession,
             log = log,

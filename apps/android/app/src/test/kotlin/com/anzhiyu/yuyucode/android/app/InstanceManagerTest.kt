@@ -583,6 +583,14 @@ class InstanceManagerTest {
             val (outcome, none) = signInAfter(503, """{"error":"server_error"}""")
             assertEquals(AccountStatus.SignedOut(failure = SignInFailure.SERVER_ERROR), outcome)
             assertNull(none)
+
+            val fresh = "/api/auth/oidc/new-start"
+            val (changed, stale) = signInAfter(
+                200, discovery(origin, session = null).replace("/api/auth/oidc/start", fresh),
+            )
+            assertNull(stale)
+            assertEquals(AccountStatus.SignedOut(failure = SignInFailure.SERVER_ERROR), changed)
+            assertEquals(fresh, manager.registry.findByOrigin(origin)?.discovery?.oidcProvider?.start)
         }
     }
 
