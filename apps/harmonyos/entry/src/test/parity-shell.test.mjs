@@ -221,14 +221,15 @@ function render(route, events, props = {}) {
 
 test('usage on this account keeps the linked agent and opens statistics, not the quota list', () => {
   const events = recorder();
-  const origin = { kind: 'usage', hostId: 'b', agentId: 'deveco~work' };
+  const origin = { kind: 'usage', hostId: 'b', agentId: 'deveco~work', providerCardId: 'work' };
   render(origin, events).args.onShowUsage(origin.hostId);
   const [[action, route]] = events.calls;
   assert.equal(action, 'openPage');
   const target = render(route, events);
   assert.equal(target.name, 'YuyuUsageRoute');
   assert.equal(target.args.hostId, origin.hostId);
-  assert.equal(target.args.statsAgentId, origin.agentId);
+  assert.equal(target.args.usageAgentId, origin.agentId);
+  assert.equal(target.args.providerCardId, origin.providerCardId);
 });
 
 test('each pushed route uses the expected page, including existing detail screens', () => {

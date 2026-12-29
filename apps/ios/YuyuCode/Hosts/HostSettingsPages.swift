@@ -147,6 +147,8 @@ struct UsageSettingsPage: View {
     Task {
       do {
         try await host.client.clearUsageRecord()
+        host.deviceCache?.removeUsage(on: host.id)
+        host.forgetUsage()
         status = try? await host.client.usageStatus()
       } catch {
         failure = error.localizedDescription

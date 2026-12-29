@@ -95,6 +95,9 @@ struct UsageBoard {
   var activeDays: Int
   var dayCount: Int
   var hourly: Bool
+  var needsHours: Bool
+  var readingHours: Bool
+  var isPreview: Bool
   /// The range ends with today.
   var current: Bool
   var trend: Trend
@@ -136,6 +139,9 @@ struct UsageBoard {
     self.ask = ask
     self.calendar = calendar
     self.hourly = hourly
+    needsHours = page.needsHourlySummary
+    readingHours = page.readingHours
+    isPreview = page.isPreview
     self.current = current
     today = page.today
     range = page.range
@@ -235,7 +241,7 @@ struct UsageBoard {
     let rawAgents: [DayUsage] = rawWideSource.hours.map(\.summary.days) ?? Self.days(rawWideSource)
     let chosen = focus.map { Set($0.places.values.flatMap(\.self)) }
     rows[.agent] = Self.rows(
-      agents.map { ($0.agentId, nil, $0.parts) },
+      agents.filter { !$0.agentId.isEmpty }.map { ($0.agentId, nil, $0.parts) },
       raw: rawAgents.map { ($0.agentId, $0.parts) },
       metric, scope, on: nil
     ).map { row in
@@ -258,7 +264,7 @@ struct UsageBoard {
           sums[index] += metric.value(hour.parts, scope) ?? 0
         }
       } else {
-        UsageCalendar.hourValues(page.summary.clock, agent: nil, metric: metric, scope: scope)
+        UsageCalendar.hourValues(page.chartClock, agent: nil, metric: metric, scope: scope)
       }
     if let peak = clock.indices.max(by: { clock[$0] < clock[$1] }), clock[peak] > 0 {
       let lowest = clock.indices.filter { clock[$0] > 0 }.min { clock[$0] < clock[$1] } ?? peak

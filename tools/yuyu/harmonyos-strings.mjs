@@ -449,6 +449,31 @@ for (const [table, lang, key, value] of [
     'routeOverrideFollowDesc',
     'Follows the computer’s relay priority order and failover rules.',
   ],
+  [
+    'HostAdminStrings',
+    'zh',
+    'generalIdleCompactDesc',
+    '会话空闲、提示词缓存快要过期且上下文达到设定占用时，自动压缩一次。压缩会用掉一些额度，早期细节会变成摘要；完整记录仍可查看。',
+  ],
+  [
+    'HostAdminStrings',
+    'zh',
+    'generalIdleCompactShortCacheDesc',
+    '同时对 5 分钟提示词缓存的会话生效（过期前 1 分钟触发）。默认关闭，避免短暂停顿触发压缩。',
+  ],
+  [
+    'HostAdminStrings',
+    'zh',
+    'generalIdleCompactSupport',
+    '支持 Claude Code（默认仅对 1 小时等长缓存生效，5 分钟短缓存需在下方开启）。其他智能体不提供缓存时长，暂不支持。Google Antigravity 的阈值自动压缩在其智能体页单独配置，不受这个开关影响。',
+  ],
+  [
+    'HostAdminStrings',
+    'zh',
+    'agentAgyCompactDesc',
+    '一轮结束后，上下文占用达到该比例时，由鱼鱼 Code 自动发送 /compact（默认 85%）；选「关闭」可停用。这是鱼鱼 Code 按阈值发起的压缩，与 agy 自身的压缩及「空闲会话」开关无关。',
+  ],
+  ['SessionStrings', 'zh', 'compactionCancelledThreshold', '已取消阈值触发的自动压缩'],
 ]) {
   OWN_BY_KEY.set(`entry/src/main/ets/theme/${table}.ets:${lang}:${key}`, value)
 }

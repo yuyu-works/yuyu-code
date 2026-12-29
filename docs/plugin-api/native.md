@@ -116,7 +116,7 @@ It rejects when the plugin has no program for this computer, when the files are 
 
 ### `native.stop()`
 
-Ends the program with all it started, and resolves once it is gone. Kettu closes its input first, asks it to end a second later, and makes it end two seconds after that. With `start: "auto"` it stays stopped until the script starts it or the plugin is turned on again.
+Ends the program with all it started. Kettu closes its input and waits up to a second, then starts stopping its process tree (asking it to end, and forcing it two seconds later) and resolves once the program exits or after up to five more seconds (immediately if it is already `down` or `failed`, or after up to a second if it is still starting). With `start: "auto"` it stays stopped until the script starts it or the plugin is turned on again.
 
 ### `native.send(message)`
 

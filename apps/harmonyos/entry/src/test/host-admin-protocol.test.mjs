@@ -1035,6 +1035,26 @@ test('the computer switch restores expiry separately and never writes hidden or 
   assert.equal(kit.notificationPatchMatches(hosts.mac, { subscriptionExpiry: false }), false);
 });
 
+test('the master switch leaves the dormant expiry choice alone until that computer upgrades', async () => {
+  const computers = {
+    old: { permission: true, subscriptionExpiry: true },
+    current: { permission: false, subscriptionExpiry: true },
+  };
+  const { store, read, sent } = notifications(new Map(), computers, 'a', true);
+  store.hostById('old').version = '0.2.17';
+  store.hostById('current').version = '0.2.18';
+  await read();
+  await store.setHostNotificationsEnabled('old', false);
+  assert.deepEqual(sent, [{ hostId: 'old', params: { choices: { permission: false } } }]);
+  assert.equal(store.hostNotificationsEnabled('old'), false);
+  assert.equal(store.hostNotificationsEnabled('current'), true);
+  store.hostById('old').version = '0.2.18';
+  await read();
+  assert.equal(store.hostNotificationsEnabled('old'), true);
+  await store.setHostNotificationsEnabled('old', false);
+  assert.deepEqual(sent[1].params.choices, { permission: false, subscriptionExpiry: false });
+});
+
 test('a failed flush, unread or offline host never issues a notification write', async () => {
   const disk = new Map();
   disk.fail = true;
@@ -2017,7 +2037,7 @@ test('LiveSessions parses compaction entry status & trigger and SessionStrings f
   assert.equal(compactionLabel('in_progress', 'threshold', 'en'), 'Context reached threshold, compacting automatically…');
   assert.equal(compactionLabel('completed', 'threshold', 'zh-CN'), '上下文已达阈值，已自动压缩');
   assert.equal(compactionLabel('failed', 'threshold', 'en'), "Couldn't compact the context automatically at threshold");
-  assert.equal(compactionLabel('cancelled', 'threshold', 'zh-CN'), '已取消达阈值自动压缩');
+  assert.equal(compactionLabel('cancelled', 'threshold', 'zh-CN'), '已取消阈值触发的自动压缩');
   assert.equal(compactionLabel('completed', 'user', 'en'), 'Context compacted at your request');
   assert.equal(compactionLabel('completed', 'user', 'zh-CN'), '已按你的要求压缩上下文');
   assert.equal(compactionLabel('completed', undefined, 'en'), 'Context compacted');

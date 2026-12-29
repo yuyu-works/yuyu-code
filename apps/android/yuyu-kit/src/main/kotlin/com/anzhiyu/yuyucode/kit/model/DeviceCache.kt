@@ -1226,6 +1226,9 @@ class DeviceCache(
     private val generations = hashMapOf<String, Int>()
     private val readAheadEpochs = hashMapOf<String, Int>()
     private var cleared = 0
+    private var usageGeneration = 0L
+    private var usageCleared = 0L
+    private val usageRemoved = mutableMapOf<String, Long>()
     private val changes = hashMapOf<File, Int>()
     private val notesCache = hashMapOf<String, Map<String, CachedThreadNote>>()
     private val expectedThreads = hashMapOf<String, Set<String>>()
@@ -1286,6 +1289,115 @@ class DeviceCache(
             val len = target.length()
             if (len <= 0L || len > MAX_AVATAR_FILE_BYTES) null else target.readBytes()
         }.getOrNull()
+    }
+
+    @Serializable
+    private data class UsageNumbers(
+        val version: Int,
+        val readAt: Double,
+        val from: Double,
+        val to: Double,
+        val all: Boolean,
+        val days: Map<Int, TokenParts>,
+    )
+
+    fun usageFiles(accountId: String?): UsageFiles = synchronized(lock) {
+        UsageFiles(hashId(accountId.orEmpty()), usageGeneration)
+    }
+
+    // Only the serial disk executor touches these fences. Advancing the file name first
+    // keeps a failed deletion from becoming a valid preview again, even after a restart.
+    private val blockedUsage = mutableSetOf<File>()
+    private fun usageFence(dir: File): File = File(dir, ".usage-generation")
+    private fun usageEpoch(dir: File): Long {
+        val marker = usageFence(dir)
+        return if (marker.exists()) marker.readText().toLong() else 0L
+    }
+
+    private fun invalidateUsage(dir: File) {
+        if (!dir.exists()) return
+        runCatching { writeAtomic(usageFence(dir), (usageEpoch(dir) + 1).toString()) }
+            .onSuccess { blockedUsage.remove(dir) }
+            .onFailure { blockedUsage.add(dir) }
+        val targets = if (dir == folder) dir.listFiles()?.filter { it.isDirectory }.orEmpty() else listOf(dir)
+        for (host in targets) {
+            host.listFiles()?.filter { it.name.startsWith("usage-") }?.forEach { it.delete() }
+        }
+    }
+
+    private fun expireUsageLocked(hostId: String?) {
+        usageGeneration++
+        if (hostId == null) {
+            usageCleared = usageGeneration
+            usageRemoved.clear()
+        } else usageRemoved[hostId] = usageGeneration
+    }
+
+    fun clearUsage(hostId: String? = null) {
+        synchronized(lock) {
+            expireUsageLocked(hostId)
+            executor.submit { invalidateUsage(if (hostId == null) folder else hostFolder(hostId)) }
+        }
+    }
+
+    /** The same serial queue, host folder and atomic writes as the session cache. */
+    inner class UsageFiles internal constructor(private val owner: String, private val generation: Long) {
+        private fun current(hostId: String) = synchronized(lock) {
+            !isStopped && generation >= usageCleared && generation >= (usageRemoved[hostId] ?: 0L)
+        }
+
+        private fun file(hostId: String): File? {
+            val dir = hostFolder(hostId)
+            if (!current(hostId) || dir in blockedUsage || folder in blockedUsage) return null
+            return File(dir, "usage-$owner-" + usageEpoch(folder) + "-" + usageEpoch(dir) + ".json")
+        }
+
+        fun save(hostId: String, page: UsagePageSnapshot, readAt: Double, range: UsageRange? = null) {
+            runCatching {
+                executor.submit {
+                    val target = file(hostId) ?: return@submit
+                    val first = page.starts.indexOf(page.range.from)
+                    val end = page.starts.indexOf(page.range.to)
+                    if (first < 0 || end <= first) return@submit
+                    val days = mutableMapOf<Int, TokenParts>()
+                    for (row in page.summary.days) {
+                        if (row.day !in first until end) continue
+                        val parts = row.parts.let {
+                            if (it.currencies == null) it else it.copy(currencies = null, cost = null, cacheSaved = 0.0)
+                        }
+                        val offset = row.day - first
+                        days[offset] = (days[offset] ?: TokenParts()) + parts
+                    }
+                    val data = UsageNumbers(2, readAt, page.range.from, page.range.to, range == UsageRange.All, days)
+                    writeAtomic(target, ModelJson.encodeToString(data))
+                }
+            }
+        }
+
+        suspend fun load(hostId: String, cal: UsageCalendar, today: Double, range: UsageRange):
+            Pair<UsagePageSnapshot, Double>? = suspendCancellableCoroutine { continuation ->
+            val task = runCatching {
+                executor.submit {
+                    val result = runCatching decode@{
+                        val saved = file(hostId) ?: return@decode null
+                        if (!saved.isFile || saved.length() > 8 * 1024 * 1024) return@decode null
+                        val data = ModelJson.decodeFromString<UsageNumbers>(saved.readText())
+                        if (data.version != 2 || data.all != (range == UsageRange.All) || data.readAt <= 0) return@decode null
+                        val dayRange = cal.range(range, today, data.from)
+                        if (data.from != dayRange.from || data.to != dayRange.to) return@decode null
+                        require(cal.days(data.from, data.to) in 1..100_000)
+                        val starts = cal.dayStarts(dayRange)
+                        val days = data.days.map { (offset, parts) ->
+                            require(offset in 0 until starts.lastIndex && parts.currencies == null)
+                            DayUsage(offset, "", parts)
+                        }
+                        UsagePageSnapshot(cal, today, starts, dayRange, UsageSummary(days = days)) to data.readAt
+                    }.getOrNull()
+                    if (continuation.isActive) continuation.resume(result.takeIf { current(hostId) })
+                }
+            }.getOrNull()
+            if (task == null) continuation.resume(null) else continuation.invokeOnCancellation { task.cancel(false) }
+        }
     }
 
     private inline fun <reified T> readFile(file: File): T? {
@@ -1635,6 +1747,7 @@ class DeviceCache(
     /** 删除指定主机的所有磁盘缓存与待写队列项。 */
     fun remove(hostId: String) {
         synchronized(lock) {
+            expireUsageLocked(hostId)
             generations[hostId] = (generations[hostId] ?: 0) + 1
             readAheadEpochs[hostId] = (readAheadEpochs[hostId] ?: 0) + 1
             pending.entries.removeAll { it.value.hostId == hostId }
@@ -1649,7 +1762,7 @@ class DeviceCache(
         synchronized(sizeCacheLock) { entryByteSizes.clear() }
         val target = hostFolder(hostId)
         executor.submit {
-            if (target.exists()) target.deleteRecursively()
+            if (target.exists() && !target.deleteRecursively()) invalidateUsage(target)
             synchronized(lock) { notesCache.remove(hostId) }
         }.get()
     }
@@ -1657,6 +1770,7 @@ class DeviceCache(
     /** 清空全部主机的缓存文件与待写队列。 */
     fun removeAll() {
         synchronized(lock) {
+            expireUsageLocked(null)
             cleared += 1
             pending.clear()
             notesCache.clear()
@@ -1667,7 +1781,7 @@ class DeviceCache(
         }
         synchronized(sizeCacheLock) { entryByteSizes.clear() }
         executor.submit {
-            if (folder.exists()) folder.deleteRecursively()
+            if (folder.exists() && !folder.deleteRecursively()) invalidateUsage(folder)
             synchronized(lock) { notesCache.clear() }
         }.get()
     }

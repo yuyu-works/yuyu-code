@@ -958,7 +958,8 @@ struct Index {
           a.parity?.project === b.parity?.project && a.parity?.setting === b.parity?.setting &&
           a.parity?.chatTab === b.parity?.chatTab && a.parity?.workHostId === b.parity?.workHostId &&
           a.parity?.workPath === b.parity?.workPath && a.parity?.targetId === b.parity?.targetId &&
-          a.parity?.providerCardId === b.parity?.providerCardId;
+          a.parity?.providerCardId === b.parity?.providerCardId &&
+          a.parity?.usageAgentId === b.parity?.usageAgentId;
       case 'overview': return true;
       case 'project':
       case 'noProject':
@@ -2523,9 +2524,9 @@ struct Index {
     });
   }
 
-  private switchToUsageForHost(hostId: string, statsAgentId?: string): void {
+  private switchToUsageForHost(hostId: string, usageAgentId?: string): void {
     if (IOS_PARITY_UI) {
-      this.pushShell(statsAgentId ? { kind: 'usage', hostId, targetId: statsAgentId } : { kind: 'usage', hostId });
+      this.pushShell(usageAgentId ? { kind: 'usage', hostId, usageAgentId } : { kind: 'usage', hostId });
       return;
     }
     this.clearRoutes();
@@ -2616,6 +2617,9 @@ struct Index {
     this.themeEventUnsub = this.store.onHostEvent((hostId: string, ev: HostWireEvent): void => {
       themeStore.handleHostWireEvent(this.store, hostId, ev.type, ev.raw);
       if (this.store.allowsHostSound(hostId, ev)) {
+        if (SUBSCRIPTION_DATES && ev.type === 'host:attention') {
+          notificationController.syncSubscriptionOwner(this.store.workflowOwner());
+        }
         notificationController.handleHostSoundEvent(ev.type, ev.raw, SUBSCRIPTION_DATES && ev.type === 'host:attention' ? {
           hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: this.store.hostRichAgents(hostId),
           choices: this.store.hostNotificationsByHost[hostId]?.choices,
@@ -2633,6 +2637,7 @@ struct Index {
       activeSessionId: string | null,
     ): void => {
       const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
+      if (SUBSCRIPTION_DATES) notificationController.syncSubscriptionOwner(this.store.workflowOwner());
       void notificationController.syncWaitingItems(items, pendingPairingCount, foreground, lang, activeSessionId,
         (notice: PublishedNotice): boolean => this.store.waitsKnown(notice, items),
         (item: NeedItem): string => NoticeSubjects.content(item, this.store.workflowOwner(), id => this.store.hostPairingKey(id)));
@@ -3663,7 +3668,7 @@ struct Index {
         (this.store.hosts.length === 0 && this.store.pairing.active))) return;
       if (IOS_PARITY_UI && link.kind === 'usage' && top?.parity?.kind === 'usage' &&
         top.parity.hostId === (link.hostId ?? this.store.selectedHostId ?? '') &&
-        top.parity.agentId === link.agentId) return;
+        !top.parity.usageAgentId && top.parity.agentId === link.agentId) return;
       // Show the empty page without persisting a server choice on behalf of an external caller.
       if ((link.kind === 'overview' || link.kind === 'usage') && this.store.showsOnboarding) {
         this.store.onboardingFinished = true;
@@ -4506,10 +4511,7 @@ struct Index {
         store: this.store, palette: this.palette(), strings: this.strings(),
         originHost: route.hostId ?? '', originAgent: route.agentId ?? '',
         onBack: (): void => { this.popRoute(); },
-        onOpenAgent: (hostId: string, agentId: string): void => {
-          if (route.hostId === hostId && route.agentId === agentId) this.popRoute();
-          else this.openHostAgentDetail(hostId, agentId);
-        },
+        onOpenAgent: (hostId: string, agentId: string): void => this.openHostAgentDetail(hostId, agentId),
         onShowUsage: (hostId: string): void => this.switchToUsageForHost(hostId, route.agentId),
       });
     } else if (route.kind === 'host_harnesses') {

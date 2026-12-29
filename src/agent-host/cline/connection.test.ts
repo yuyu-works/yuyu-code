@@ -4,9 +4,10 @@
 import { EventEmitter } from 'node:events'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
+import { setImmediate as nextTurn } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import type { ChildProcess } from 'node:child_process'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import {
   applyPatches,
   threadEntries,
@@ -325,6 +326,28 @@ describe('Cline connection', () => {
     ])
     expect(logs).toContain('auth authenticated')
     expect(logs).toContain('account api_key OpenAI Compatible')
+  })
+
+  it('reads a hello reply queued at the Cline startup deadline', async () => {
+    const host = fakeHost()
+    const { ctx } = context(host)
+    const connection = new ClineConnection(ctx)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+    try {
+      const starting = connection.initialize().catch((error: unknown) => error)
+      const output = host.child.stdout!
+      output.pause()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(output.readableLength).toBeGreaterThan(0)
+      const input = nextTurn().then(() => output.resume())
+      vi.advanceTimersByTime(20_000)
+      await input
+      expect(await starting).toMatchObject({ capabilities: { authStatus: true } })
+      expect(host.child.exitCode).toBeNull()
+    } finally {
+      connection.close()
+      vi.useRealTimers()
+    }
   })
 
   it('says the SDK is unavailable when its process ends before answering', async () => {
