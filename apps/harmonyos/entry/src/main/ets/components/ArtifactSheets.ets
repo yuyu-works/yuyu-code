@@ -31,10 +31,14 @@ import { TurnDots } from './TurnDots';
 
 // MARK: - 1. Comments & Replies Sheet
 
+interface CommentEdit {
+  text: string;
+}
+
 @Component
 export struct ArtifactCommentsSheet {
   @ObjectLink store: AppStore;
-  @Prop art: ArtifactSummary;
+  @Prop @Watch('selectDocument') art: ArtifactSummary;
   @Prop headVersion: number = 1;
   @Prop currentPath: string = 'index.html';
   @Prop palette: ThemePalette;
@@ -47,13 +51,40 @@ export struct ArtifactCommentsSheet {
   @State private replyBody: string = '';
   @State private selectedSessionId: string = '';
   @State private busy: boolean = false;
+  private document: string = '';
+  private drafts: Map<string, CommentEdit> = new Map();
   onClose: () => void = () => {};
   onCommentsUpdated?: (openCount: number) => void;
 
   aboutToAppear(): void {
-    const targets = this.sendTargets();
-    if (targets.length > 0) this.selectedSessionId = targets[0].id;
+    this.selectDocument();
+  }
+
+  private documentKey(): string {
+    return JSON.stringify([taskDocumentOwner(this.store, this.art.hostId), this.art.hostId, this.art.id]);
+  }
+
+  private selectDocument(): void {
+    const key = this.documentKey();
+    if (key === this.document) return;
+    this.document = key;
+    this.threads = [];
+    this.loading = true;
+    this.selectedSessionId = this.sendTargets()[0]?.id ?? '';
+    this.newBody = this.drafts.get(key)?.text ?? '';
+    this.replyingThreadId = '';
+    this.replyBody = '';
     void this.reload();
+  }
+
+  private edit(threadId: string, text: string): void {
+    if (this.document !== this.documentKey() || (threadId && threadId !== this.replyingThreadId)) return;
+    const key = this.document + threadId;
+    // Each edit has its own identity, even when the user types the same words again.
+    if (text) this.drafts.set(key, { text });
+    else this.drafts.delete(key);
+    if (threadId) this.replyBody = text;
+    else this.newBody = text;
   }
 
   private copy() {
@@ -87,52 +118,46 @@ export struct ArtifactCommentsSheet {
   }
 
   async reload(): Promise<void> {
-    this.loading = true;
+    const document = this.document;
     try {
-      this.threads = await this.store.readArtifactCommentsFull(this.art.hostId, this.art.id);
+      const rows = await this.store.readArtifactCommentsFull(this.art.hostId, this.art.id);
+      if (document !== this.document) return;
+      this.threads = rows;
       this.onCommentsUpdated?.(this.openThreads().length);
     } catch {
-      this.threads = [];
+      if (document === this.document && !this.replyingThreadId) this.threads = [];
     } finally {
-      this.loading = false;
+      if (document === this.document) this.loading = false;
     }
   }
 
-  private async submitComment(): Promise<void> {
-    const body = this.newBody.trim();
-    if (body.length === 0 || this.busy) return;
+  private async submitComment(threadId: string = ''): Promise<void> {
+    const document = this.document;
+    if (document !== this.documentKey() || (threadId && threadId !== this.replyingThreadId)) return;
+    const key = document + threadId;
+    const submitted = this.drafts.get(key);
+    if (this.busy || !submitted || !submitted.text.trim()) return;
+    const body = submitted.text.trim();
     this.busy = true;
     try {
-      const anchor: ArtifactCommentAnchor = {
-        version: this.headVersion,
-        path: this.currentPath,
-        page: null,
-        offset: null,
-        tag: null,
-        text: '',
-        missing: false,
-      };
-      await this.store.createArtifactComment(this.art.hostId, this.art.id, anchor, body);
-      this.newBody = '';
-      await this.reload();
+      if (threadId) {
+        await this.store.replyArtifactComment(this.art.hostId, this.art.id, threadId, body);
+      } else {
+        const anchor: ArtifactCommentAnchor = { version: this.headVersion, path: this.currentPath,
+          page: null, offset: null, tag: null, text: '', missing: false };
+        await this.store.createArtifactComment(this.art.hostId, this.art.id, anchor, body);
+      }
+      if (this.drafts.get(key) === submitted) {
+        this.drafts.delete(key);
+        if (document === this.document && !threadId) this.newBody = '';
+        if (document === this.document && threadId && this.replyingThreadId === threadId) {
+          this.replyingThreadId = '';
+          this.replyBody = '';
+        }
+      }
+      if (document === this.document) await this.reload();
     } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
-    } finally {
-      this.busy = false;
-    }
-  }
-
-  private async submitReply(threadId: string): Promise<void> {
-    const body = this.replyBody.trim();
-    if (body.length === 0 || this.busy) return;
-    this.busy = true;
-    try {
-      await this.store.replyArtifactComment(this.art.hostId, this.art.id, threadId, body);
-      this.replyingThreadId = '';
-      this.replyBody = '';
-      await this.reload();
-    } catch (err) {
-      this.store.showToast(err instanceof Error ? err.message : String(err));
+      if (document === this.document) this.store.showToast(err instanceof Error ? err.message : String(err));
     } finally {
       this.busy = false;
     }
@@ -275,7 +300,7 @@ export struct ArtifactCommentsSheet {
                     Text(this.copy().reply).fontSize(12.5).fontColor(this.palette.control)
                       .onClick((): void => {
                         this.replyingThreadId = this.replyingThreadId === thread.id ? '' : thread.id;
-                        this.replyBody = '';
+                        this.replyBody = this.replyingThreadId ? this.drafts.get(this.document + thread.id)?.text ?? '' : '';
                       });
                   }
                   Text(thread.resolvedAt === null ? this.copy().markResolved : this.copy().reopen)
@@ -289,11 +314,11 @@ export struct ArtifactCommentsSheet {
                       .placeholderColor(this.palette.faint)
                       .fontSize(13.5).fontColor(this.palette.ink).backgroundColor(this.palette.card)
                       .borderRadius(10).padding(8).layoutWeight(1)
-                      .onChange((v: string): void => { this.replyBody = v; });
+                      .onChange((v: string): void => this.edit(thread.id, v));
                     Button(this.copy().send)
                       .height(34).fontSize(12.5).fontColor(this.palette.onFill).backgroundColor(this.palette.control).borderRadius(10)
                       .enabled(!this.busy && this.replyBody.trim().length > 0)
-                      .onClick((): void => { void this.submitReply(thread.id); });
+                      .onClick((): void => { void this.submitComment(thread.id); });
                   }.width('100%');
                 }
               }
@@ -308,7 +333,7 @@ export struct ArtifactCommentsSheet {
                 .placeholderColor(this.palette.faint)
                 .fontSize(14).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
                 .borderRadius(12).padding(10).layoutWeight(1)
-                .onChange((v: string): void => { this.newBody = v; });
+                .onChange((v: string): void => this.edit('', v));
               Row() { YuyuIcon({ icon: 'send-up', iconSize: 16, tint: this.palette.onFill }); }
                 .width(36).height(36).borderRadius(18)
                 .backgroundColor(this.newBody.trim().length > 0 ? this.palette.control : this.palette.disabled)

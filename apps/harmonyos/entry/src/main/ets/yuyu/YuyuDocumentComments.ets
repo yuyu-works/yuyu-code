@@ -299,6 +299,14 @@ async function snapshot(thread: ArtifactCommentThreadFull): Promise<SavedThread>
     legacyCount: thread.comments.length };
 }
 
+// Only a full reread can retire a deleted reply. Its number can be reused by a later comment.
+function outstandingRefs(row: ArtifactCommentThreadFull, saved: SavedThread): SentRef[] | undefined {
+  if (!row.comments.length || row.comments.some(c => c.authorSession === null &&
+    (c.n === undefined || !Number.isSafeInteger(c.createdAt) || c.createdAt <= 0))) return undefined;
+  return saved.comments.filter(ref => row.comments.some(c => c.authorSession === null &&
+    c.sentAt == null && c.n === ref.n && c.createdAt === ref.createdAt));
+}
+
 async function markScope(row: ArtifactCommentThreadFull, saved: SavedThread): Promise<SentRef[] | undefined> {
   if (saved.legacy !== undefined) {
     // After an upgrade only the original prefix can supply numbers for an unnumbered receipt.
@@ -307,9 +315,7 @@ async function markScope(row: ArtifactCommentThreadFull, saved: SavedThread): Pr
     if (!refs || !refs.length || await legacyFingerprint(original) !== saved.legacy) return undefined;
     return refs;
   }
-  if (!saved.comments.every(ref => row.comments.some(c =>
-    c.authorSession === null && c.n === ref.n && c.createdAt === ref.createdAt))) return undefined;
-  return saved.comments;
+  return outstandingRefs(row, saved);
 }
 
 interface CommentText {
@@ -410,7 +416,7 @@ async function queueComments(store: AppStore, write: DocumentWrite, book: Docume
       const saved = repair.get(thread.id);
       if (!saved) return thread;
       const row = rows.find(t => t.id === thread.id);
-      if (!row || !alreadyMarked(row, saved) || row.sentAt !== null || row.resolvedAt !== null ||
+      if (!row || outstandingRefs(row, saved)?.length !== 0 || row.sentAt !== null || row.resolvedAt !== null ||
         row.comments.length !== thread.comments.length || JSON.stringify(row.anchor) !== JSON.stringify(thread.anchor) ||
         row.comments.some((c, i) => c.n !== thread.comments[i].n || c.createdAt !== thread.comments[i].createdAt ||
           c.authorSession !== thread.comments[i].authorSession || c.body !== thread.comments[i].body) ||
@@ -493,6 +499,10 @@ async function markComments(store: AppStore, write: DocumentWrite, book: Documen
         const comments = await markScope(row, saved);
         if (!comments) {
           changed = true;
+          continue;
+        }
+        if (!comments.length && saved.comments.length) {
+          done.add(saved);
           continue;
         }
         const batch = book.delivery(saved.threadId);
