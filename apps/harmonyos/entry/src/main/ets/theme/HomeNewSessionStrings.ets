@@ -397,7 +397,7 @@ const ZH_STRINGS: HomeNewSessionStrings = {
   sortCustom: '自定义',
   hideEmptyProjects: '隐藏空项目',
   showEmptyProjects: '显示空项目',
-  showBots: '显示 Bots',
+  showBots: '显示 Bot',
   collapseAll: '全部收起',
   expandAll: '全部展开',
   viewList: '项目列表',

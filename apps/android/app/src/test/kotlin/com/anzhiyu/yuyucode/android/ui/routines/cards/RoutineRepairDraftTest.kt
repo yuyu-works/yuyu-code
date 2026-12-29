@@ -1,6 +1,11 @@
 package com.anzhiyu.yuyucode.android.ui.routines.cards
 
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.model.RoutineRun
+import com.anzhiyu.yuyucode.kit.model.RunStatus
+import com.anzhiyu.yuyucode.kit.model.RunTrigger
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -23,5 +28,18 @@ class RoutineRepairDraftTest {
         } finally {
             YuyuStrings.currentLocale = previous
         }
+    }
+
+    @Test
+    fun failureDetailUsesErrorDetailThenOutputAndSkipsDuplicatesOfReason() {
+        val base = RoutineRun(id = "run", routineId = "r", trigger = RunTrigger.Manual, status = RunStatus.Failed)
+        val withDetail = base.copy(error = RoutineRun.RunError("Exit 1", "stack trace"), output = "stdout")
+        assertEquals("stack trace", withDetail.failureDetail())
+        val withOutput = base.copy(error = RoutineRun.RunError("Exit 1", "   "), output = "stdout")
+        assertEquals("stdout", withOutput.failureDetail())
+        val duplicate = base.copy(error = RoutineRun.RunError("Exit 1", "Exit 1"), output = "Exit 1")
+        assertNull(duplicate.failureDetail())
+        val empty = base.copy(error = RoutineRun.RunError("Exit 1"), output = " ")
+        assertNull(empty.failureDetail())
     }
 }

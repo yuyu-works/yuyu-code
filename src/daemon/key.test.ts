@@ -3,6 +3,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  readdir,
   readFile,
   rm,
   stat,
@@ -288,6 +289,44 @@ describeUnix('loadRelayHostKey', () => {
 })
 
 describeUnix('loadDeviceHostKey', () => {
+  it.each(['', '{', '{}'])(
+    'quarantines a damaged daemon device key on startup (%j)',
+    async (text) => {
+      const remote = path.join(dir, 'remote')
+      await mkdir(remote)
+      const file = path.join(remote, 'device-key.json')
+      await writeFile(file, text)
+      const key = await loadDeviceHostKey(dir, () => {})
+      expect(key.plainText).toBe(true)
+      expect(Buffer.from(key.privateKey, 'base64')).toHaveLength(32)
+      expect(await mode(file)).toBe(0o600)
+      expect(await loadDeviceHostKey(dir, () => {})).toEqual(key)
+      const copy = (await readdir(remote)).find((name) =>
+        /^device-key\.corrupt-\d+\.json$/.test(name),
+      )
+      expect(copy).toBeDefined()
+      expect(await readFile(path.join(remote, copy!), 'utf8')).toBe(text)
+    },
+  )
+
+  it('preserves a directory, read failure or future daemon device key on startup', async () => {
+    const file = path.join(dir, 'remote', 'device-key.json')
+    const load = () => loadDeviceHostKey(dir, () => {})
+    await mkdir(file, { recursive: true })
+    await expect(load()).rejects.toThrow('Could not read')
+    expect(await readdir(file)).toEqual([])
+    await rm(file, { recursive: true })
+    await symlink(file, file)
+    await expect(load()).rejects.toThrow('Could not read')
+    expect((await lstat(file)).isSymbolicLink()).toBe(true)
+    await rm(file)
+    const text = JSON.stringify({ version: 2 })
+    await writeFile(file, text)
+    await expect(load()).rejects.toThrow('newer version')
+    expect(await readFile(file, 'utf8')).toBe(text)
+    expect(await readdir(path.dirname(file))).toEqual(['device-key.json'])
+  })
+
   it('生成独立的 0600 出向设备私钥，重置入向主机身份时保持不变，并自动收紧过宽权限', async () => {
     const hostFirst = await loadHostKey(dir, () => {})
     const deviceFirst = await loadDeviceHostKey(dir, () => {})

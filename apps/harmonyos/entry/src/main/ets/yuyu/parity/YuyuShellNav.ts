@@ -14,7 +14,7 @@ export type ShellSetting = YouDestination | 'certVerify' | 'hostNotifications' |
 // can also stand at a tab root, where they have no entry on that stack.
 export interface ParityRoute {
   kind: 'search' | 'usage' | 'you' | 'youDetail' | 'need' | 'library' | 'tasks' | 'artifacts' |
-    'routines' | 'botChats' | 'botAbout' | 'computers' | 'addComputer';
+    'routines' | 'botChats' | 'botAbout' | 'botRoutines' | 'computers' | 'addComputer';
   hostId?: string;
   agentId?: string;
   botId?: string;

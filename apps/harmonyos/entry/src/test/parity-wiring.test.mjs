@@ -15,6 +15,7 @@ import { noticedRequest } from '../main/ets/state/NotificationAnswers.ts';
 import { libraryWords } from '../main/ets/yuyu/parity/YuyuLibraryText.ts';
 import * as model from '../main/ets/yuyu/parity/YuyuShellModel.ts';
 import { ShellNav } from '../main/ets/yuyu/parity/YuyuShellNav.ts';
+import { routineCardsEnabled } from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
 import { ownAnswers } from '../main/ets/state/HostSessions.ts';
 import * as feedback from '../main/ets/state/RequestAnswerFeedback.ts';
 import * as routineProtocol from '../main/ets/state/RoutineProtocol.ts';
@@ -27,7 +28,7 @@ const { LIGHT_PALETTE, DARK_PALETTE, resolveProtectedPalette } = load('theme/Pal
 const glass = load('components/GlassParts.ets', load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }));
 const dock = load('components/BottomNavDock.ets');
 const path = 'yuyu/parity/Yuyu';
-const parts = { ...kit, ...load('theme/PullColors.ets'), supportedFleetStrategy, ...glass, ...dock, ...model, ShellNav, libraryWords,
+const parts = { ...kit, ...load('theme/PullColors.ets'), supportedFleetStrategy, routineCardsEnabled, ...glass, ...dock, ...model, ShellNav, libraryWords,
   ...load('theme/SystemTabletStrings.ets'), ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
   scaledFont: size => size, loadStoredNumberPref: (key, fallback) => fallback, writeAppearancePref() {} };
 const KeyType = { Down: 0, Up: 1 };
@@ -236,7 +237,7 @@ test('every route and settings page names its status bar ground in both palettes
   const shell = {
     app: ['artifacts'],
     desk: ['search', 'usage', 'you', 'youDetail', 'need', 'library', 'tasks', 'routines', 'botChats', 'botAbout',
-      'computers', 'addComputer'],
+      'botRoutines', 'computers', 'addComputer'],
   };
   const settings = {
     app: ['themeLibrary'],
@@ -620,7 +621,7 @@ test('a routine detail run returns to the originating route only while it is cur
   for (const change of ['tab', 'covered', 'lock', 'owner', 'pairing', 'connection', 'other computer', 'none', 'legacy']) {
     const parity = change !== 'legacy';
     let props;
-    const { page, store, accountSession, securityLock } = phone(parity, { RoutinePage(p) { props = p; } });
+    const { page, store, accountSession, securityLock } = phone(parity, { routineCardsEnabled: () => false, RoutinePage(p) { props = p; } });
     const { RoutinePage } = load('pages/RoutinePage.ets', { ...kit, IOS_PARITY_UI: parity, securityLock });
     const gate = Promise.withResolvers();
     let paired = 'original';
@@ -1600,7 +1601,7 @@ test('the same overview, shortcut and usage card occupy one route per destinatio
 function waitingRoutine(width = 1366) {
   let bar;
   const { page, store, accountSession, securityLock } = phone(true, {
-    noticedRequest,
+    noticedRequest, routineCardsEnabled: () => false,
     RequestBar(props) { bar = props; },
     RoutinePage: props => RoutinePage({ ...props, loadRuns: async () => {} }),
   });
@@ -1759,7 +1760,7 @@ test('a routine plan uses the existing artifact opener only while the detail is 
   for (const enabled of [true, false]) {
     let detail;
     const opened = [];
-    const { page, store } = phone(enabled, { RoutinePage(props) { detail = props; } });
+    const { page, store } = phone(enabled, { routineCardsEnabled: () => false, RoutinePage(props) { detail = props; } });
     store.openArtifactLink = (link, host) => opened.push([link, host]);
     page.openRoutine('b', 'daily');
     page.build = () => page.ActiveNavRoute(page.topRoute());
