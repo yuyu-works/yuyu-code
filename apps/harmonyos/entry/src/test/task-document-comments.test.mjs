@@ -281,6 +281,22 @@ async function artifactSheet(f, target = 'unrelated') {
   return sheet;
 }
 
+test('the artifact sheet keeps comments visible and ready to retry after an offline send', async () => {
+  const f = await fixture();
+  const sheet = await artifactSheet(f);
+  const client = f.store.clients.get('h1');
+  f.store.clients.delete('h1');
+  await press(sheet, 'Send (2)');
+  assert.deepEqual(f.writes, []);
+  assert.match(textOn(sheet), /First note/);
+  assert.match(textOn(sheet), /Second note/);
+
+  f.store.clients.set('h1', client);
+  await press(sheet, 'Send (2)');
+  assert.deepEqual(f.writes.map(w => w.method), ['sessions.queue', 'artifacts.markSent']);
+  assert.deepEqual(f.writes[1].p.threadIds, ['first', 'second']);
+});
+
 test('the artifact sheet clears only the submitted edit of a comment, even after typing the same words again', async () => {
   const f = await fixture();
   const sheet = await artifactSheet(f);

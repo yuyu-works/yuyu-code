@@ -125,7 +125,7 @@ export struct ArtifactCommentsSheet {
       this.threads = rows;
       this.onCommentsUpdated?.(this.openThreads().length);
     } catch {
-      if (document === this.document && !this.replyingThreadId) this.threads = [];
+      // Keep the last successful read for a retry. Changing documents clears the list.
     } finally {
       if (document === this.document) this.loading = false;
     }
