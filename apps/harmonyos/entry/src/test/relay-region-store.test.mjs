@@ -3474,6 +3474,28 @@ function relayTransports(extra) {
     '\nreturn { HarmonyTransportDialer, PinnedSocket, PinnedRelayTransport };')(...Object.values(deps));
 }
 
+test('legacy joins preserve the thirty-second margin when renewal fails during open', async () => {
+  for (const left of [30001, 30000, -1]) {
+    const f = await coldStore();
+    const held = await f.store.token();
+    const hooks = {};
+    const writes = [];
+    const ws = { on(name, hook) { hooks[name] = hook; }, off() {}, async connect() { return true; },
+      async send(value) { writes.push(JSON.parse(value).token); return false; }, close() {} };
+    const wire = relayTransports({ webSocket: { createWebSocket: () => ws } });
+    const check = f.store.relayCredentialCheck(held);
+    const opening = new wire.HarmonyTransportDialer().dialRelay(main, 'a'.repeat(26), held, undefined, undefined,
+      { canSend: () => check.canSend(main), credential: () => check.credential(main) }).catch(error => error);
+    f.renewal.resolve({ status: 503, body: '{}' });
+    await turn();
+    assert.equal(f.exchanges, 1);
+    f.wall += 300000 - left;
+    hooks.open(null);
+    await opening;
+    assert.deepEqual(writes, left > 30000 ? [held] : [], String(left));
+  }
+});
+
 test('a main relay opening during renewal writes the replacement and retires only that value', async () => {
   const f = await coldStore();
   const hooks = {};
