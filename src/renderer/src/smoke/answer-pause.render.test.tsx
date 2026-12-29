@@ -13,6 +13,8 @@ import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { RequestCard } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
+import OverviewPage from '@renderer/features/overview/overview-page'
+import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { SessionView } from '@renderer/features/session/session-view'
 import { useWaitingPause } from '@renderer/features/session/use-waiting-pause'
 import { pressWaitingCard } from '@renderer/features/session/waiting-card'
@@ -25,7 +27,7 @@ import {
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { useViewStore } from '@renderer/stores/view'
+import { openOverview, useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
 
 const SESSION = 'waiting'
@@ -182,7 +184,95 @@ describe('Inbox automatic advance', () => {
   afterEach(() => {
     delete document.documentElement.dataset.reduceMotion
     resetInboxRequestsStore()
+    useOverviewUiStore.getState().resetForTests()
     useInboxUiStore.setState({ requestCardOpen: false, requestCardHasUndo: false })
+  })
+
+  async function openDetail() {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    useSessionsStore.getState().setAll([useSessionsStore.getState().byId[SESSION]!])
+    useOverviewUiStore.getState().resetForTests()
+    openOverview()
+    const { container } = render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    fireEvent.click(container.querySelector(`[data-overview-row="session:${SESSION}"]`)!)
+    await settle()
+    later(650)
+    return container
+  }
+
+  it.each([true, false])(
+    'pauses clicks and held keys when the overview detail changes remotely (reduce motion=%s)',
+    async (reduced) => {
+      if (reduced) document.documentElement.dataset.reduceMotion = 'always'
+      waitFor('a')
+      await openDetail()
+      const command = () =>
+        [document.body, ...getProtectedOverlayRoots()]
+          .flatMap((root) => [...root.querySelectorAll('.k-ib-ask__code')])
+          .map((node) => node.textContent)
+          .join('')
+      expect(command()).toContain('run a')
+      elsewhere('b')
+      await settle()
+      expect(command()).toContain('run b')
+      const allow = button('Allow once')
+      allow.focus()
+      fireEvent.keyDown(allow, { key: 'Enter', composed: true })
+      click(button('Deny'))
+      click(allow)
+      later(400)
+      fireEvent.pointerDown(allow)
+      later(250)
+      fireEvent.click(allow, { detail: 1 })
+      fireEvent.keyDown(allow, { key: 'Enter', composed: true, repeat: true })
+      await settle()
+      expect(asked()).toEqual([])
+      click(allow)
+      await settle()
+      expect(asked()).toEqual(['ask-b'])
+    },
+  )
+
+  it('keeps a changed project MCP list in the session with no overview shortcut', async () => {
+    const show = (name: string) => {
+      const entry: ThreadEntry = {
+        kind: 'project_mcp',
+        id: 'pmcp-live',
+        servers: [{ name, target: name }],
+        files: ['.mcp.json'],
+        decision: null,
+        after: null,
+      }
+      const replica = useThreadsStore.getState().replicas[SESSION]!
+      useThreadsStore.setState({
+        replicas: {
+          [SESSION]: {
+            ...replica,
+            state: { ...replica.state!, order: [entry.id], byId: { [entry.id]: entry } },
+          },
+        },
+      })
+    }
+    waitFor('a')
+    show('first-server')
+    const container = await openDetail()
+    expect(container.textContent).toContain('first-server')
+    act(() => show('second-server'))
+    await settle()
+    expect(container.textContent).toContain('second-server')
+    expect(button('Allow once')).toBeUndefined()
+    expect(button('Open session')).toBeDefined()
+    press('Enter')
+    later(650)
+    press('Enter', { repeat: true })
+    await settle()
+    expect(projectMcpAnswers).toEqual([])
+    expect(asked()).toEqual([])
   })
 
   it.each([true, false])(

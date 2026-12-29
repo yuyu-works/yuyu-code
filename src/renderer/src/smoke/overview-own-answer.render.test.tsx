@@ -7,6 +7,7 @@ import type {
   BotChangeEntry,
   BotChannelReplyEntry,
   BotSshAccessEntry,
+  BotWorkRequestEntry,
   DecisionEntry,
   ProjectHooksEntry,
   ProjectMcpEntry,
@@ -15,17 +16,23 @@ import type {
   ThreadEntry,
   ToolEntry,
 } from '@shared/thread'
+import type { WorkflowSuggestion } from '@shared/workflow'
 import * as notifications from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import DecisionEnlargeOverlay from '@renderer/features/inbox/decision-enlarge-overlay'
 import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { RequestCard, RequestCardBody } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
-import { resetInboxRequestsStore, useInboxRequests } from '@renderer/features/inbox/use-requests'
+import {
+  resetInboxRequestsStore,
+  useInboxRequests,
+  useInboxRequestsStore,
+} from '@renderer/features/inbox/use-requests'
 import OverviewPage from '@renderer/features/overview/overview-page'
 import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
 import { respondToPermission } from '@renderer/features/session/entries/helpers'
-import { openOverview } from '@renderer/stores/view'
+import { SuggestionCard } from '@renderer/features/session/entries/suggestion-card'
+import { firstWaiting, pressWaitingCard } from '@renderer/features/session/waiting-card'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
 import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import {
@@ -33,10 +40,13 @@ import {
   queryProtectedControlInContainer,
 } from '@renderer/lib/protected-surface'
 import { PROTECTED_SUPPRESSED_ATTR } from '@renderer/lib/protected-surface-core'
+import { useAnswerSubmissions } from '@renderer/lib/use-answer-submissions'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRevealStore } from '@renderer/stores/reveal'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { openOverview, useViewStore } from '@renderer/stores/view'
+import { resetSuggestionsStore, useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { seedStores, settle } from './fixtures'
 
 const SESSION_ID = 'waiting'
@@ -145,6 +155,35 @@ function makeProjectHooksEntry(id = 'phooks-1'): ProjectHooksEntry {
 }
 
 function fullSessionRequests(): ThreadEntry[] {
+  const plan: ToolEntry = {
+    ...makePermissionEntry('plan-1'),
+    toolKind: 'other',
+    permission: {
+      requestId: 'req-plan-1',
+      plan: { markdown: '# Ship v2\n\n- Update tests', previous: null },
+      options: [
+        { id: 'exit-plan-default', name: 'Approve plan', kind: 'allow_once', preferred: true },
+        { id: 'keep-planning', name: 'Request changes', kind: 'reject_once', note: true },
+      ],
+    },
+  }
+  const form: ToolEntry = {
+    ...makePermissionEntry('form-1'),
+    toolKind: 'other',
+    permission: {
+      requestId: 'req-form-1',
+      elicitation: {
+        kind: 'form',
+        server: 'docs',
+        message: 'Confirm release tag',
+        fields: [{ key: 'tag', title: 'Tag', type: 'text', required: false, default: 'v1.0.0' }],
+      },
+      options: [
+        { id: 'accept', name: 'Submit', kind: 'allow_once' },
+        { id: 'decline', name: 'Decline', kind: 'reject_once' },
+      ],
+    },
+  }
   const prodSshAccess: SshAccessEntry = {
     kind: 'ssh_access',
     id: 'ov-ssh-access-prod',
@@ -306,14 +345,31 @@ function fullSessionRequests(): ThreadEntry[] {
     })),
   }
   return [
+    plan,
+    form,
     makeProjectMcpEntry(),
     makeProjectHooksEntry(),
     prodSshAccess,
+    {
+      ...prodSshAccess,
+      id: 'ov-ssh-access-dev',
+      targets: [
+        { id: 'srv-dev-1', alias: 'dev-1', endpoint: 'deploy@dev-1.example.com', tier: 'standard' },
+      ],
+    },
     riskySshExec,
     canaryRollout,
     deleteBot,
+    {
+      ...deleteBot,
+      id: 'ov-bot-update',
+      action: 'update',
+      bot: { ...botFields, description: 'Updated ops' },
+      before: botFields,
+    },
     replyEntry,
     prodExec,
+    { ...prodExec, id: 'ov-bot-ssh-prod-read', level: 'read' },
     assignments,
   ]
 }
@@ -345,6 +401,32 @@ function makeQuestion(): ToolEntry {
   }
 }
 
+function makeSuggestion(): WorkflowSuggestion {
+  return {
+    id: 'wfs-abcdefghijkl',
+    sessionId: SESSION_ID,
+    purpose: 'start',
+    source: { kind: 'library', workflowId: 'wf-1' },
+    workflow: {
+      format: 1,
+      name: 'Release check',
+      description: 'Run release checks',
+      locales: {},
+      sendBackLimit: 2,
+      steps: [],
+    },
+    hash: 'hash-1',
+    approves: false,
+    task: 'Verify release build',
+    title: 'Release check',
+    agentId: 'claude-code',
+    tools: [],
+    facts: { pastMs: null, runs: 0, worktree: false },
+    answer: { kind: 'waiting' },
+    createdAt: NOW - 2_000,
+  }
+}
+
 beforeEach(async () => {
   await applyLanguage('en')
   pendingRpcs = []
@@ -366,9 +448,15 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   resetInboxRequestsStore()
+  useAnswerSubmissions.setState(new Set<string>(), true)
+  useBotsStore.setState({ requestsById: {} })
   useRevealStore.setState({ target: null })
   useThreadsStore.setState({ replicas: {} })
+  resetSuggestionsStore()
   useInboxUiStore.setState({
+    selectedInboxItemKey: null,
+    selectedSenderKey: null,
+    narrowOpened: false,
     requestCardOpen: false,
     requestCardHasUndo: false,
     enlargedDecision: null,
@@ -432,7 +520,333 @@ function showLiveEntry(entry: ThreadEntry, ...others: ThreadEntry[]) {
   })
 }
 
+async function renderInbox(entry?: ThreadEntry) {
+  const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+  useSessionsStore.getState().setAll([useSessionsStore.getState().byId[SESSION_ID]!])
+  await settle()
+  openOverview()
+  if (entry) showLiveEntry(entry)
+  const reopen = () => {
+    useOverviewUiStore.getState().setTab('inbox')
+    useInboxUiStore.getState().selectInboxItem('session:' + SESSION_ID, { showAllClear: false })
+  }
+  reopen()
+  render(
+    <TooltipProvider>
+      <OverviewPage />
+    </TooltipProvider>,
+  )
+  await settle()
+  now.mockReturnValue(1800)
+  return { now, reopen }
+}
+
+describe('Workflow suggestions', () => {
+  it.each([
+    ['macOS', '⌘↵'],
+    ['Windows', 'Ctrl ↵'],
+  ])(
+    'matches the session suggestion shortcut to the empty composer on %s',
+    async (platform, cap) => {
+      const original = Object.getOwnPropertyDescriptor(navigator, 'userAgentData')
+      Object.defineProperty(navigator, 'userAgentData', { configurable: true, value: { platform } })
+      try {
+        const suggestion = makeSuggestion()
+        const entry: ToolEntry = {
+          ...makePermissionEntry('e123'),
+          permission: null,
+          status: 'completed',
+          title: 'mcp__kettu__suggest_workflow',
+          structured: { suggestion: { id: suggestion.id } },
+        }
+        showLiveEntry(entry)
+        useSuggestionsStore.getState().receive(suggestion)
+        useViewStore.setState({ main: { kind: 'session', sessionId: SESSION_ID } })
+        render(
+          <TooltipProvider>
+            <div data-entry-id={entry.id}>
+              <SuggestionCard sessionId={SESSION_ID} entry={entry} agent="Test" />
+            </div>
+          </TooltipProvider>,
+        )
+        await settle()
+        const approve = control<HTMLButtonElement>('.ui-apc__approve')!
+        expect(firstWaiting(SESSION_ID)).toBe(entry.id)
+        expect(approve.querySelector('kbd')?.textContent).toBe(cap)
+        expect(approve.getAttribute('aria-keyshortcuts')).toBe('Meta+Enter Control+Enter')
+        act(() => {
+          pressWaitingCard(SESSION_ID, 'enter', false)
+          pressWaitingCard(SESSION_ID, 'confirm', true)
+        })
+        expect(rpcsOf('workflows.answerSuggestion')).toHaveLength(0)
+        act(() => {
+          pressWaitingCard(SESSION_ID, 'confirm', false)
+        })
+        await settle()
+        const calls = rpcsOf('workflows.answerSuggestion')
+        expect(calls).toHaveLength(1)
+        expect(calls[0]?.params).toMatchObject({ id: suggestion.id, answer: 'start' })
+        await act(async () => calls[0]!.resolve({ ...suggestion, answer: { kind: 'starting', items: [] } }))
+      } finally {
+        if (original) Object.defineProperty(navigator, 'userAgentData', original)
+        else Reflect.deleteProperty(navigator, 'userAgentData')
+      }
+    },
+  )
+
+  it.each([
+    { label: 'Enter', key: 'Enter', answer: 'start' },
+    { label: 'Mod+Enter', key: 'Enter', answer: 'start' },
+    { label: 'Escape', key: 'Escape', answer: 'decline' },
+    { label: 'conflict', key: 'Escape', answer: 'decline' },
+  ])('answers a workflow suggestion once across tab changes ($label)', async ({ label, key, answer }) => {
+    const suggestion = makeSuggestion()
+    useSuggestionsStore.getState().receive(suggestion)
+    useInboxRequestsStore.getState().setBucket(SESSION_ID, {
+      entries: [],
+      suggestions: [suggestion],
+      askedAt: {},
+      loaded: true,
+      error: null,
+      signature: '',
+    })
+    const { reopen } = await renderInbox()
+    const approve = control<HTMLButtonElement>('.ui-apc__approve')!
+    expect(approve.getAttribute('aria-keyshortcuts')).toBe('Enter')
+    expect(approve.hasAttribute('data-confirm-key')).toBe(false)
+    expect(approve.querySelector('kbd')?.textContent).toBe('↵')
+    expect(control('.ui-apc__deny')?.getAttribute('aria-keyshortcuts')).toBe('Escape')
+    act(() => approve.focus())
+    const native = fireEvent.keyDown(approve, { key, ctrlKey: label === 'Mod+Enter', composed: true })
+    // happy-dom does not fire the native click of an Enter-activated button.
+    if (label === 'Enter' && native) fireEvent.click(approve, { detail: 0 })
+    await settle()
+    const calls = rpcsOf('workflows.answerSuggestion')
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.params).toMatchObject({ id: suggestion.id, answer })
+    act(() => useOverviewUiStore.getState().setTab('overview'))
+    await settle()
+    act(reopen)
+    await settle()
+    expect(control('.ui-apc__approve, .ui-apc__deny')).toBeUndefined()
+    const resolved: WorkflowSuggestion = {
+      ...suggestion,
+      answer: answer === 'start' ? { kind: 'starting', items: [] } : { kind: 'declined' },
+      device: { id: 'mac', name: 'MacBook Pro' },
+    }
+    await act(async () => {
+      if (label === 'conflict') {
+        useSuggestionsStore.getState().receive(resolved)
+        calls[0]!.reject(new PortRequestError({ code: 'conflict', message: 'Already answered' }))
+      } else calls[0]!.resolve(resolved)
+    })
+    await settle()
+    expect(control('.ui-apc__approve, .ui-apc__deny')).toBeUndefined()
+    expect(button('Undo')).toBeUndefined()
+    expect(notifications.toast).not.toHaveBeenCalled()
+    expect(rpcsOf('workflows.answerSuggestion')).toHaveLength(1)
+  })
+})
+
 describe('Overview request receipts', () => {
+  it('opens the Bot for a pending delivery without merging or discarding from the inbox', async () => {
+    const bot = useBotsStore.getState().byId['release-bot']!
+    const session = useSessionsStore.getState().byId[bot.mainSessionId!]!
+    useSessionsStore.getState().setAll([session])
+    useBotsStore.setState({
+      requestsById: {
+        remote: {
+          id: 'remote',
+          botId: bot.id,
+          targetHostId: 'studio',
+          targetHostName: 'Studio',
+          targetPlatform: 'darwin',
+          title: 'Review remote work',
+          prompt: 'Update the app',
+          source: { kind: 'main' },
+          projectName: 'app',
+          projectPath: '/work/app',
+          agentId: bot.agentId,
+          model: null,
+          scope: bot.scope,
+          worktree: true,
+          branch: 'feat/remote',
+          sessionId: 'remote-work',
+          status: 'delivered',
+          summary: null,
+          error: null,
+          dedupKey: null,
+          createdAt: NOW - 1000,
+          updatedAt: NOW,
+          startedAt: NOW - 1000,
+          endedAt: NOW,
+          archivedAt: null,
+          delivery: {
+            summary: 'Ready to merge',
+            steps: [],
+            checks: [],
+            checksMs: null,
+            rule: null,
+            base: 'dev',
+            files: 1,
+            added: 1,
+            removed: 0,
+            reportedAt: NOW,
+          },
+        },
+      },
+    })
+    const action = vi.spyOn(useBotsStore.getState(), 'deliveryAction')
+    openOverview()
+    useOverviewUiStore.getState().setTab('inbox')
+    useInboxUiStore.getState().selectInboxItem('session:' + session.id, {
+      senderKey: 'local:bot:' + bot.id,
+      showAllClear: false,
+      narrowOpen: true,
+    })
+    render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    const review = button(i18n.getFixedT('en', 'overview')('inbox.bot.reviewWork', { count: 1 }))!
+    expect(review).toBeDefined()
+    for (const key of [{ key: 'Enter' }, { key: 'Enter', ctrlKey: true }, { key: 'Escape' }]) {
+      fireEvent.keyDown(review, key)
+    }
+    fireEvent.click(review)
+    await settle()
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'bot', botId: bot.id })
+    expect(action).not.toHaveBeenCalled()
+    expect(rpcsOf('bots.deliveryAction')).toHaveLength(0)
+  })
+
+  it.each([
+    { entry: makePermissionEntry(), label: 'Allow once', method: 'permissions.respond' },
+    { entry: makePermissionEntry(), label: 'Deny', method: 'permissions.respond' },
+    { entry: makeQuestion(), label: 'Staging', method: 'permissions.respond' },
+    { entry: makeDecisionEntry(), label: 'Binary', method: 'decisions.answer' },
+  ])('never reoffers $label across tab changes before or after receipt', async ({
+    entry,
+    label,
+    method,
+  }) => {
+    const { now, reopen } = await renderInbox(entry)
+    fireEvent.click(button(label)!)
+    if (entry.kind === 'decision') fireEvent.click(button('Pick Binary and go')!)
+    expect(rpcsOf(method)).toHaveLength(1)
+    act(() => useOverviewUiStore.getState().setTab('overview'))
+    await settle()
+    act(reopen)
+    await settle()
+    now.mockReturnValue(2600)
+    expect(button(label)).toBeUndefined()
+    fireEvent.keyDown(window, { key: 'Enter' })
+    fireEvent.keyDown(window, { key: '1' })
+    expect(rpcsOf(method)).toHaveLength(1)
+
+    act(() => useOverviewUiStore.getState().setTab('overview'))
+    await act(async () => rpcsOf(method)[0]!.resolve({ answeredAt: NOW, undoUntil: NOW + 10_000 }))
+    // The host snapshot may still contain the same request after it acknowledged our answer.
+    act(() => {
+      useInboxRequestsStore.getState().setBucket(SESSION_ID, {
+        entries: [entry],
+        suggestions: [],
+        askedAt: {},
+        signature: '',
+        loaded: true,
+        error: null,
+      })
+      reopen()
+    })
+    await settle()
+    expect(button(label)).toBeUndefined()
+    expect(rpcsOf(method)).toHaveLength(1)
+    expect(notifications.toast).not.toHaveBeenCalled()
+  })
+
+  it('restores the answer controls after a failed submission across tab changes', async () => {
+    const { now, reopen } = await renderInbox(makePermissionEntry())
+    fireEvent.click(button('Allow once')!)
+    act(() => useOverviewUiStore.getState().setTab('overview'))
+    await settle()
+    act(reopen)
+    await settle()
+    expect(button('Allow once')).toBeUndefined()
+    await act(async () => rpcsOf('permissions.respond')[0]!.reject(new Error('Network down')))
+    await settle()
+    expect(notifications.toast).toHaveBeenCalledWith('Network down', undefined, { tone: 'warning' })
+    now.mockReturnValue(2600)
+    fireEvent.click(button('Allow once')!)
+    expect(rpcsOf('permissions.respond')).toHaveLength(2)
+    await act(async () => rpcsOf('permissions.respond')[1]!.resolve({}))
+  })
+
+  it('keeps a forwarded Bot approval quiet when the host echoes our device', async () => {
+    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
+    const main = {
+      ...useSessionsStore.getState().byId[SESSION_ID]!,
+      bot: { botId: 'release-bot', role: 'main' as const, sourceKind: 'main' as const },
+    }
+    const work = {
+      ...main,
+      id: 'work-sess-1',
+      bot: { ...main.bot, role: 'work' as const },
+    }
+    useSessionsStore.getState().upsertMany([main, work])
+    const entry: BotWorkRequestEntry = {
+      kind: 'bot_work_request',
+      id: 'bwr-1',
+      workSessionId: work.id,
+      workSessionTitle: 'Release job',
+      workAgentId: work.agentId,
+      workHostId: null,
+      workHostName: null,
+      toolTitle: 'Run deploy script',
+      toolKind: 'execute',
+      locations: [],
+      rawInput: 'npm run deploy',
+      permission: { ...makePermissionEntry().permission!, requestId: 'req-bwr-1', risk: 'risky' },
+      permissionResult: null,
+      after: null,
+    }
+    showLiveEntry(entry)
+    const request = entryToInboxItem(entry, main, 1, work)!
+    const { rerender } = render(
+      <TooltipProvider>
+        <RequestCard requests={[request]} anchorRef={createRef()} />
+      </TooltipProvider>,
+    )
+    await settle()
+    now.mockReturnValue(1800)
+    fireEvent.click(button('Show full request')!)
+    now.mockReturnValue(2600)
+    fireEvent.click(button('Allow once')!)
+    const rpc = rpcsOf('permissions.respond')[0]!
+    expect(rpc.params).toMatchObject({
+      sessionId: main.id,
+      requestId: 'req-bwr-1',
+      optionId: 'allow-once',
+    })
+    await act(async () => rpc.resolve({}))
+    act(() => {
+      showLiveEntry({
+        ...entry,
+        permission: null,
+        permissionResult: {
+          optionId: 'allow-once',
+          kind: 'allow_once',
+          device: { id: 'mac', name: 'MacBook Pro' },
+        },
+      })
+      rerender(card())
+    })
+    await settle()
+    expect(button('Ask to pause')).toBeDefined()
+    expect(notifications.toast).not.toHaveBeenCalled()
+  })
+
   it.each([true, false])(
     'distinguishes a local answer from another device after the request disappears (own=%s)',
     async (own) => {
@@ -448,18 +862,27 @@ describe('Overview request receipts', () => {
         optionId: 'allow-once',
       })
       const device = { id: 'mac', name: 'MacBook Pro' }
-      act(() => {
-        showLiveEntry({
-          ...entry,
-          status: 'completed',
-          permission: null,
-          permissionResult: { optionId: 'allow-once', kind: 'allow_once', device },
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        act(() => {
+          showLiveEntry({
+            ...entry,
+            status: 'completed',
+            permission: null,
+            permissionResult: { optionId: 'allow-once', kind: 'allow_once', device },
+          })
+          rerender(card())
         })
-        rerender(card())
-      })
-      await settle()
-      expect(button('Undo')).toBeUndefined()
-      expect(button('Ask to pause')).toBeUndefined()
+        expect(button('Undo')).toBeUndefined()
+        expect(button('Ask to pause')).toBeUndefined()
+        act(() => {
+          vi.advanceTimersByTime(8000)
+        })
+        expect(button('Ask to pause')).toBeUndefined()
+        expect(notifications.toast).not.toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
       await act(async () => {
         if (own) rpc.resolve({})
         else rpc.reject(alreadyAnsweredError(device))
@@ -467,6 +890,7 @@ describe('Overview request receipts', () => {
       await settle()
       expect(button('Undo')).toBeUndefined()
       expect(Boolean(button('Ask to pause'))).toBe(own)
+      if (own) expect(notifications.toast).not.toHaveBeenCalled()
     },
   )
 
@@ -704,21 +1128,8 @@ describe('Overview request receipts', () => {
   })
 
   it('keeps Undo on a late decision receipt without leaving the next question', async () => {
-    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
     const first = makeDecisionEntry('dec-receipt')
-    useSessionsStore.getState().setAll([useSessionsStore.getState().byId[SESSION_ID]!])
-    await settle()
-    openOverview()
-    useOverviewUiStore.getState().setTab('inbox')
-    useInboxUiStore.getState().selectInboxItem('session:' + SESSION_ID, { showAllClear: false })
-    showLiveEntry(first)
-    render(
-      <TooltipProvider>
-        <OverviewPage />
-      </TooltipProvider>,
-    )
-    await settle()
-    now.mockReturnValue(1800)
+    const { now } = await renderInbox(first)
     fireEvent.click(button('Binary')!)
     fireEvent.click(button('Pick Binary and go')!)
     const rpc = rpcsOf('decisions.answer')[0]!
@@ -727,7 +1138,13 @@ describe('Overview request receipts', () => {
         {
           ...first,
           status: 'answered',
-          answer: { kind: 'pick', optionId: 'opt-bin', optionLabel: 'Binary', answeredAt: NOW },
+          answer: {
+            kind: 'pick',
+            optionId: 'opt-bin',
+            optionLabel: 'Binary',
+            answeredAt: NOW,
+            device: { id: 'mac', name: 'MacBook Pro' },
+          },
         },
         makeQuestion(),
       )
@@ -738,6 +1155,7 @@ describe('Overview request receipts', () => {
     await act(async () => rpc.resolve({ answeredAt: NOW, undoUntil: NOW + 10_000 }))
     expect(button('Staging')).toBeDefined()
     expect(button('Undo')).toBeDefined()
+    expect(notifications.toast).not.toHaveBeenCalled()
     now.mockReturnValue(2600)
     fireEvent.click(button('Undo')!)
     await settle()
@@ -750,22 +1168,8 @@ describe('Overview request receipts', () => {
   })
 
   it('keeps a new question in the same inbox row when an earlier approval settles', async () => {
-    const now = vi.spyOn(performance, 'now').mockReturnValue(1000)
     const first = makePermissionEntry()
-    const waiting = useSessionsStore.getState().byId[SESSION_ID]!
-    useSessionsStore.getState().setAll([waiting])
-    await settle()
-    openOverview()
-    useOverviewUiStore.getState().setTab('inbox')
-    useInboxUiStore.getState().selectInboxItem('session:' + SESSION_ID, { showAllClear: false })
-    showLiveEntry(first)
-    render(
-      <TooltipProvider>
-        <OverviewPage />
-      </TooltipProvider>,
-    )
-    await settle()
-    now.mockReturnValue(1800)
+    await renderInbox(first)
     fireEvent.click(button('Allow once')!)
     const rpc = rpcsOf('permissions.respond')[0]!
     act(() => showLiveEntry(makeQuestion()))
@@ -774,6 +1178,41 @@ describe('Overview request receipts', () => {
     await act(async () => rpc.resolve({}))
     expect(useInboxUiStore.getState().allClearShown).toBe(false)
     expect(button('Staging')).toBeDefined()
+  })
+
+  it('keeps the newer Undo when two receipts arrive in reverse order', async () => {
+    const { now } = await renderInbox(makePermissionEntry())
+    fireEvent.click(button('Allow once')!)
+    const first = rpcsOf('permissions.respond')[0]!
+    const next = makeDecisionEntry('dec-second')
+    act(() => showLiveEntry(next))
+    await settle()
+    now.mockReturnValue(2600)
+    const binary = button('Binary')!
+    binary.focus()
+    fireEvent.keyDown(binary, { key: 'Enter', repeat: true })
+    fireEvent.keyDown(binary, { key: '2', repeat: true })
+    expect(button('Pick Binary and go')).toBeUndefined()
+    expect(rpcsOf('decisions.answer')).toHaveLength(0)
+    fireEvent.click(binary)
+    fireEvent.click(button('Pick Binary and go')!)
+    const second = rpcsOf('decisions.answer')[0]!
+    act(() => showLiveEntry(makeQuestion()))
+    await settle()
+    await act(async () => second.resolve({ answeredAt: NOW, undoUntil: NOW + 10_000 }))
+    expect(button('Undo')).toBeDefined()
+    await act(async () => first.resolve({}))
+    expect(button('Staging')).toBeDefined()
+    expect(button('Ask to pause')).toBeUndefined()
+    expect(notifications.toast).not.toHaveBeenCalled()
+    now.mockReturnValue(3400)
+    fireEvent.click(button('Undo')!)
+    await settle()
+    expect(rpcsOf('decisions.undo')[0]?.params).toMatchObject({
+      entryId: next.id,
+      version: next.version,
+      answeredAt: NOW,
+    })
   })
 
   it('separates typed answers after a question changes in place', async () => {
