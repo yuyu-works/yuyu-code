@@ -19,6 +19,7 @@ import {
   type TeamTaskRepository,
   type TeamTaskSummary,
 } from '@shared/teams'
+import { toast } from '@renderer/components/ui/toast'
 import { Segmented } from '@renderer/features/settings/controls'
 import { openTeamProject, openTeamResources, openTeamTasks } from '@renderer/stores/view'
 import {
@@ -57,6 +58,7 @@ import {
   useTaskStore,
   type TaskDraft,
 } from './store'
+import { watchSubmission } from './submission'
 import { useTaskText } from './text'
 
 const NOBODY = ''
@@ -102,7 +104,8 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
     : null
   const draftId = editing ? editing.task.taskId : projectId
   const saved = draftOf(editing)
-  const draft = useTaskStore((s) => s.taskDrafts[draftId]) ?? saved
+  const stored = useTaskStore((s) => s.taskDrafts[draftId])
+  const draft = stored ?? saved
   const set = (change: Partial<TaskDraft>) => keepTaskDraft(draftId, { ...draft, ...change })
   const presence = usePresence(teamId, projectId)
   // What there is no task to tell of yet: whether the project can be changed now.
@@ -174,25 +177,47 @@ export function TaskForm({ scope, detail }: { scope: TaskScope; detail: TeamTask
       resourcesVersion: editing?.content.resourcesVersion ?? null,
       relatedTaskId: editing?.content.relatedTaskId ?? null,
     }
-    const result = await send('save', () =>
-      editing
-        ? command(editing.task, 'updateContent', { content, priority: draft.priority })
-        : createTask({
-            teamId,
-            projectId,
-            content,
-            priority: draft.priority,
-            ...(lead
-              ? {
-                  assigneeId: assignee?.accountId ?? null,
-                  reviewerId: reviewer?.accountId ?? null,
-                }
-              : {}),
-          }),
-    )
-    if (!result.ok) return
-    keepTaskDraft(draftId, null)
-    openTeamTasks(teamId, { projectId, taskId: result.data.task.taskId })
+    const pending = watchSubmission(team.summary, {
+      page: editing ? 'edit' : 'new',
+      projectId,
+      taskId: editing?.task.taskId,
+      draft: stored,
+    })
+    try {
+      if (!pending.isMine()) return
+      const result = await send('save', () =>
+        editing
+          ? command(editing.task, 'updateContent', { content, priority: draft.priority })
+          : createTask({
+              teamId,
+              projectId,
+              content,
+              priority: draft.priority,
+              ...(lead
+                ? {
+                    assigneeId: assignee?.accountId ?? null,
+                    reviewerId: reviewer?.accountId ?? null,
+                  }
+                : {}),
+            }),
+      )
+      if (!result.ok || !pending.isMine()) return
+      const taskId = result.data.task.taskId
+      const open = () => {
+        if (pending.isMine()) openTeamTasks(teamId, { projectId, taskId })
+      }
+      if (pending.stayed && pending.unchanged) {
+        keepTaskDraft(draftId, null)
+        open()
+      } else {
+        toast(t(editing ? 'make.updated' : 'make.created'), {
+          label: t('make.viewTask'),
+          onClick: open,
+        })
+      }
+    } finally {
+      pending.stop()
+    }
   }
 
   const resources = team.resources.filter(

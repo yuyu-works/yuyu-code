@@ -44,6 +44,7 @@ vi.mock(import('react'), async (original) => {
 })
 
 import * as controls from '@renderer/components/affect/button'
+import * as notices from '@renderer/components/ui/toast'
 import { ProtectedPortalContext } from '@renderer/components/ui/protected-surface-context'
 import { useTeamsStore } from '@renderer/stores/teams'
 import * as view from '@renderer/stores/view'
@@ -55,6 +56,7 @@ import {
   command,
   createTask,
   keepResultDraft,
+  keepTaskDraft,
   offerRunDetails,
   putRun,
   questionOf,
@@ -65,6 +67,7 @@ import {
   useTaskStore,
   useLinkedFolder,
   type ResultDraft,
+  type TaskDraft,
 } from './store'
 import { TaskForm } from './task-form'
 import { TaskPage } from './task-page'
@@ -568,6 +571,125 @@ describe('the commit that a new task starts from', () => {
     sees(true)
     await new Promise((resolve) => setTimeout(resolve, 0))
     expect(sees(true)).toContain('aaaaaaa')
+  })
+})
+
+describe.each(['new', 'edit'] as const)('a late receipt for the %s task form', (form) => {
+  it.each([
+    'unchanged',
+    'edited',
+    'left',
+    'reopened',
+    'another draft',
+    'another account',
+    'signed out and back',
+    'changed account before clicking',
+  ])('only clears the submitted draft on the original page: %s', async (change) => {
+    const editing = form === 'edit'
+    const page = {
+      kind: 'team-tasks',
+      ...ids,
+      page: form,
+      ...(editing ? { taskId: 'task' } : {}),
+    } as const
+    const previous = view.useViewStore.getState().main
+    const open = vi.spyOn(view, 'openTeamTasks').mockImplementation(() => {})
+    const notice = vi.spyOn(notices, 'toast').mockImplementation(() => {})
+    const button = vi.spyOn(controls, 'Button')
+    try {
+      showsTeam({ myAccountId: 'me' })
+      view.useViewStore.setState({ main: page })
+      tasks.task = detailOf({ allowed: ['update_content'] })
+      await readOpenTasks(ids.teamId, ids.projectId)
+      const id = editing ? tasks.task.task.taskId : ids.projectId
+      const draft: TaskDraft = {
+        title: 'Sent',
+        description: 'Fix the form',
+        acceptance: '',
+        priority: 3,
+        permission: 'commands',
+        assigneeId: null,
+        reviewerId: null,
+        base: editing ? tasks.task.task.contentVersion : null,
+      }
+      keepTaskDraft(id, draft)
+      const later = { ...draft, title: 'Still writing' }
+      const pending = Promise.withResolvers<TeamTaskResult<TeamTaskDetail>>()
+      const save = vi.fn(() => pending.promise)
+      if (editing) tasks.api.updateContent = save
+      else tasks.api.create = save
+      const formPage = () =>
+        draw(
+          createElement(TaskForm, {
+            scope: { team, project, lead: true, names },
+            detail: editing ? tasks.task : null,
+          }),
+        )
+      formPage()
+      const label = editing ? 'teamTasks.make.save' : 'teamTasks.make.addUnclaimed'
+      const submit = button.mock.calls.find(([p]) => p.children === label)?.[0]
+        .onClick as () => void
+      submit()
+      expect(save).toHaveBeenCalledWith(
+        expect.objectContaining({
+          ...ids,
+          myAccountId: 'me',
+          content: expect.objectContaining({ title: draft.title }),
+        }),
+      )
+      if (change === 'edited') keepTaskDraft(id, later)
+      if (
+        ['left', 'reopened', 'another draft', 'changed account before clicking'].includes(change)
+      ) {
+        view.useViewStore.setState({ main: { kind: 'team-tasks', ...ids } })
+        // History can restore the exact object, while opening the form afresh makes a new one.
+        if (change === 'reopened') view.useViewStore.setState({ main: page })
+        if (change === 'another draft') {
+          view.useViewStore.setState({ main: { ...page } })
+          keepTaskDraft(id, later)
+          formPage()
+        }
+      }
+      const switched = change === 'another account' || change === 'signed out and back'
+      if (switched) {
+        showsTeam({ myAccountId: 'other' })
+        if (change === 'signed out and back') showsTeam({ myAccountId: 'me' })
+        keepTaskDraft(id, later)
+      }
+      pending.resolve({ ok: true, data: tasks.task })
+      await new Promise<void>((done) => setImmediate(done))
+      const saved = () => useTaskStore.getState().taskDrafts[id]
+      const destination = { projectId: ids.projectId, taskId: tasks.task.task.taskId }
+      if (change === 'unchanged') {
+        expect(saved()).toBeUndefined()
+        expect(open).toHaveBeenCalledWith(ids.teamId, destination)
+        expect(notice).not.toHaveBeenCalled()
+        return
+      }
+      const wanted = switched || change === 'edited' || change === 'another draft' ? later : draft
+      expect(saved()).toBe(wanted)
+      expect(open).not.toHaveBeenCalled()
+      if (switched) {
+        expect(notice).not.toHaveBeenCalled()
+        return
+      }
+      expect(notice).toHaveBeenCalledTimes(1)
+      const [title, action] = notice.mock.calls[0]!
+      expect(title).toBe(editing ? 'teamTasks.make.updated' : 'teamTasks.make.created')
+      if (change === 'changed account before clicking') showsTeam({ myAccountId: 'other' })
+      action!.onClick({} as HTMLElement)
+      if (change === 'changed account before clicking') expect(open).not.toHaveBeenCalled()
+      else {
+        expect(open).toHaveBeenCalledWith(ids.teamId, destination)
+        expect(saved()).toBe(wanted)
+      }
+    } finally {
+      button.mockRestore()
+      notice.mockRestore()
+      open.mockRestore()
+      view.useViewStore.setState({ main: previous })
+      showsTeam({ myAccountId: 'me' })
+    }
   })
 })
 
