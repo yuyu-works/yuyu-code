@@ -3,6 +3,8 @@ import type {
   ArtifactSummary, HostSummary, InboxSenderThread, OverviewBatchFailure, OverviewKind, SessionSummary, TeamDeskState,
 } from '@yuyu/kit';
 import { GlassButton } from '../../components/GlassParts';
+// yuyu: Use the same loading dots as the other phone pages in place of the upstream spinner.
+import { TurnDots } from '../../components/TurnDots';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { ACCOUNT_STATE_KEY, accountScopeKey, accountSession } from '../../state/AccountState';
 import { showAppAlert } from '../../state/AppAlert';
@@ -360,7 +362,9 @@ export struct YuyuOverviewView {
           this.Chip(() => this.w().archive + ' ' + this.targets('archive').length, () => this.confirm(this.targets('archive'), 'archive'));
         }
         if (this.busy) {
-          LoadingProgress().width(24).height(24).color(this.palette.ink);
+          Row() {
+            TurnDots({ color: this.palette.ink, dotGridSize: 24, reduceMotion: this.reduceMotion });
+          }.accessibilityGroup(true).accessibilityText(this.w().loading);
         }
       }
     }.width('100%').scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).padding(12)
@@ -498,7 +502,7 @@ export struct YuyuOverviewView {
   private Empty() {
     Column({ space: 14 }) {
       if (this.view.loading) {
-        LoadingProgress().width(26).height(26).color(this.palette.ink2);
+        TurnDots({ phase: 'read', color: this.palette.ink2, dotGridSize: 26, reduceMotion: this.reduceMotion });
         Text(this.w().loading).fontSize(this.font(15)).fontColor(this.palette.ink2);
       } else if (this.store.hosts.length === 0 && !this.view.failed) {
         Text(this.w().connect).fontSize(this.font(16)).fontColor(this.palette.ink).textAlign(TextAlign.Center);
