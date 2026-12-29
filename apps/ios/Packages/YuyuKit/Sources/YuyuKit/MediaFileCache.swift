@@ -1,6 +1,12 @@
 import Foundation
 import Synchronization
 
+#if canImport(Darwin)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
 /// Content/metadata fingerprint derived from a host's `MediaFile` descriptor.
 public struct MediaFileFingerprint: Hashable, Sendable {
   public var kind: MediaKind
@@ -1241,5 +1247,274 @@ public enum MediaThreadMutation {
       }
     }
     return false
+  }
+}
+
+// MARK: - Media Attachment Filename & Temporary Storage Safety
+
+/// Sanitizes untrusted media attachment names so they can never traverse directories, inject path
+/// separators, or resolve to empty/dot path segments.
+public enum MediaFileSafety {
+  /// Maximum UTF-8 byte length accepted for a single filename component on APFS/POSIX.
+  public static let maxFileNameBytes = 255
+
+  /// Returns `raw` trimmed when it is a safe single filename component, or `nil` when it is empty,
+  /// overly long, a dot segment, contains path separators (`/` or `\`), `..`, control characters,
+  /// or percent-encoded equivalents of any of those.
+  public static func sanitizeAttachmentName(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard isSafeSingleComponent(trimmed) else { return nil }
+    if trimmed.contains("%"), let decoded = trimmed.removingPercentEncoding {
+      let decodedTrimmed = decoded.trimmingCharacters(in: .whitespacesAndNewlines)
+      guard isSafeSingleComponent(decodedTrimmed) else { return nil }
+    }
+    return trimmed
+  }
+
+  /// Returns a guaranteed-safe single filename component, falling back to `fallback` (or `"file"`
+  /// when `fallback` itself is unsafe).
+  public static func safeFileName(_ raw: String?, fallback: String = "file") -> String {
+    if let valid = sanitizeAttachmentName(raw) { return valid }
+    if let safeFallback = sanitizeAttachmentName(fallback) { return safeFallback }
+    return "file"
+  }
+
+  private static func isSafeSingleComponent(_ value: String) -> Bool {
+    guard !value.isEmpty,
+      value.utf8.count <= maxFileNameBytes,
+      value != ".",
+      value != "..",
+      !value.contains(".."),
+      !value.contains("/"),
+      !value.contains("\\")
+    else { return false }
+    return !value.unicodeScalars.contains { scalar in
+      scalar.value < 0x20 || scalar.value == 0x7F
+    }
+  }
+}
+
+/// A staged temporary media file paired with the dedicated UUID directory created to hold it.
+public struct StagedTempMediaFile: Hashable, Sendable {
+  /// The dedicated per-entry UUID directory directly under the media temporary cache root.
+  public let directory: URL
+  /// The staged file strictly inside `directory`.
+  public let file: URL
+
+  public init(directory: URL, file: URL) {
+    self.directory = directory
+    self.file = file
+  }
+}
+
+/// Errors thrown when staging a temporary media file fails containment validation.
+public enum MediaTempStorageError: Error, Equatable, Sendable {
+  case pathEscapesContainer
+  case fileCreationFailed(Int32)
+}
+
+/// Stages and evicts temporary media files strictly inside a dedicated cache directory without ever
+/// traversing outside that directory or recursively deleting parent directories.
+public enum MediaTempStorage {
+  /// Dedicated subdirectory under `URL.temporaryDirectory` reserved for staged media files.
+  public static var defaultRootDirectory: URL {
+    URL.temporaryDirectory.appending(component: "kettu-media-temp", directoryHint: .isDirectory)
+  }
+
+  /// Resolves symlinks and standardizes `url` into a canonical POSIX path.
+  public static func canonicalPath(for url: URL) -> String {
+    normalizedDirectoryPath(url.resolvingSymlinksInPath().standardizedFileURL.path(percentEncoded: false))
+  }
+
+  /// Returns true iff `candidate` resolves strictly inside `container` (never equal to `container`
+  /// and immune to sibling prefix collisions such as `/tmp/cache` vs `/tmp/cache2`).
+  public static func isStrictlyInside(_ candidate: URL, container: URL) -> Bool {
+    isStrictlyInside(canonicalPath: canonicalPath(for: candidate), containerPath: canonicalPath(for: container))
+  }
+
+  /// Stages `data` in a newly created UUID directory strictly inside `rootDirectory`.
+  public static func write(
+    _ data: Data,
+    name: String?,
+    fallback: String = "file",
+    in rootDirectory: URL = defaultRootDirectory
+  ) throws -> StagedTempMediaFile {
+    let staged = try allocateDestination(name: name, fallback: fallback, in: rootDirectory)
+    do {
+      try data.write(to: staged.file, options: [.withoutOverwriting])
+      guard isVerifiedStagedFile(staged, in: rootDirectory) else {
+        throw MediaTempStorageError.pathEscapesContainer
+      }
+      return staged
+    } catch {
+      _ = remove(staged, in: rootDirectory)
+      throw error
+    }
+  }
+
+  /// Creates an empty regular file strictly inside a fresh UUID directory under `rootDirectory`
+  /// using `O_CREAT | O_EXCL | O_NOFOLLOW` for streaming writes.
+  public static func createEmptyFile(
+    name: String?,
+    fallback: String = "file",
+    in rootDirectory: URL = defaultRootDirectory
+  ) throws -> StagedTempMediaFile {
+    let staged = try allocateDestination(name: name, fallback: fallback, in: rootDirectory)
+    let filePath = staged.file.path(percentEncoded: false)
+    let fd = open(filePath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+    guard fd >= 0 else {
+      let err = errno
+      _ = remove(staged, in: rootDirectory)
+      throw MediaTempStorageError.fileCreationFailed(err)
+    }
+    close(fd)
+    guard isVerifiedStagedFile(staged, in: rootDirectory) else {
+      _ = remove(staged, in: rootDirectory)
+      throw MediaTempStorageError.pathEscapesContainer
+    }
+    return staged
+  }
+
+  /// Removes ONLY the verified staged regular file and its empty UUID directory inside
+  /// `rootDirectory`. Never follows symlinks and never recursively deletes directories.
+  @discardableResult
+  public static func remove(
+    _ staged: StagedTempMediaFile,
+    in rootDirectory: URL = defaultRootDirectory
+  ) -> Bool {
+    guard UUID(uuidString: staged.directory.lastPathComponent) != nil else { return false }
+    return removeValidatedEntry(
+      file: staged.file,
+      directory: staged.directory,
+      in: rootDirectory)
+  }
+
+  /// Safely removes a single regular file and its empty direct-child directory (matching
+  /// `expectedDirectoryPrefix`) inside `rootDirectory` without recursive deletion.
+  @discardableResult
+  public static func removeVerifiedTempFile(
+    _ file: URL,
+    expectedDirectoryPrefix: String,
+    in rootDirectory: URL = URL.temporaryDirectory
+  ) -> Bool {
+    guard !expectedDirectoryPrefix.isEmpty else { return false }
+    let directory = file.deletingLastPathComponent()
+    // yuyu: Each downloader names its own folder with a fixed prefix and a fresh UUID.
+    let name = directory.lastPathComponent
+    guard name.hasPrefix(expectedDirectoryPrefix),
+      UUID(uuidString: String(name.dropFirst(expectedDirectoryPrefix.count))) != nil
+    else { return false }
+    return removeValidatedEntry(file: file, directory: directory, in: rootDirectory)
+  }
+
+  private static func allocateDestination(
+    name: String?,
+    fallback: String,
+    in rootDirectory: URL
+  ) throws -> StagedTempMediaFile {
+    try FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+    // yuyu: A system temp path can contain aliases, but the media root itself must be a directory.
+    guard isNonSymlinkDirectory(at: rootDirectory) else { throw MediaTempStorageError.pathEscapesContainer }
+    let canonicalRoot = canonicalPath(for: rootDirectory)
+    let safeName = MediaFileSafety.safeFileName(name, fallback: fallback)
+    let folder = URL(filePath: canonicalRoot, directoryHint: .isDirectory)
+      .appending(component: UUID().uuidString, directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    let file = folder.appending(component: safeName, directoryHint: .notDirectory)
+
+    let canonicalFolder = canonicalPath(for: folder)
+    let canonicalFolderParent = canonicalPath(for: folder.deletingLastPathComponent())
+    let canonicalFile = canonicalPath(for: file)
+    let canonicalFileParent = canonicalPath(for: file.deletingLastPathComponent())
+
+    guard isNonSymlinkDirectory(at: folder),
+      canonicalFolderParent == canonicalRoot,
+      isStrictlyInside(canonicalPath: canonicalFolder, containerPath: canonicalRoot),
+      canonicalFileParent == canonicalFolder,
+      isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalFolder),
+      isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalRoot)
+    else {
+      _ = rmdir(normalizedDirectoryPath(folder.path(percentEncoded: false)))
+      throw MediaTempStorageError.pathEscapesContainer
+    }
+    return StagedTempMediaFile(directory: folder, file: file)
+  }
+
+  private static func isVerifiedStagedFile(_ staged: StagedTempMediaFile, in rootDirectory: URL) -> Bool {
+    guard UUID(uuidString: staged.directory.lastPathComponent) != nil,
+      MediaFileSafety.sanitizeAttachmentName(staged.file.lastPathComponent) != nil,
+      isNonSymlinkDirectory(at: rootDirectory),
+      isNonSymlinkDirectory(at: staged.directory),
+      isNonSymlinkRegularFile(at: staged.file)
+    else { return false }
+    let canonicalRoot = canonicalPath(for: rootDirectory)
+    let canonicalDir = canonicalPath(for: staged.directory)
+    let canonicalDirParent = canonicalPath(for: staged.directory.deletingLastPathComponent())
+    let canonicalFile = canonicalPath(for: staged.file)
+    let canonicalFileParent = canonicalPath(for: staged.file.deletingLastPathComponent())
+    return canonicalDirParent == canonicalRoot
+      && isStrictlyInside(canonicalPath: canonicalDir, containerPath: canonicalRoot)
+      && canonicalFileParent == canonicalDir
+      && isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalDir)
+  }
+
+  private static func removeValidatedEntry(
+    file: URL,
+    directory: URL,
+    in rootDirectory: URL
+  ) -> Bool {
+    guard MediaFileSafety.sanitizeAttachmentName(directory.lastPathComponent) != nil,
+      MediaFileSafety.sanitizeAttachmentName(file.lastPathComponent) != nil,
+      isNonSymlinkDirectory(at: rootDirectory),
+      isNonSymlinkDirectory(at: directory)
+    else { return false }
+
+    let canonicalRoot = canonicalPath(for: rootDirectory)
+    let canonicalDir = canonicalPath(for: directory)
+    let canonicalDirParent = canonicalPath(for: directory.deletingLastPathComponent())
+    let canonicalFile = canonicalPath(for: file)
+    let canonicalFileParent = canonicalPath(for: file.deletingLastPathComponent())
+
+    guard canonicalDirParent == canonicalRoot,
+      isStrictlyInside(canonicalPath: canonicalDir, containerPath: canonicalRoot),
+      canonicalFileParent == canonicalDir,
+      isStrictlyInside(canonicalPath: canonicalFile, containerPath: canonicalDir)
+    else { return false }
+
+    let rawFilePath = file.path(percentEncoded: false)
+    if let attrs = try? FileManager.default.attributesOfItem(atPath: rawFilePath) {
+      guard (attrs[.type] as? FileAttributeType) == .typeRegular else { return false }
+      if unlink(rawFilePath) != 0 && errno != ENOENT {
+        return false
+      }
+    }
+    return rmdir(normalizedDirectoryPath(directory.path(percentEncoded: false))) == 0 || errno == ENOENT
+  }
+
+  private static func isNonSymlinkDirectory(at url: URL) -> Bool {
+    let raw = normalizedDirectoryPath(url.path(percentEncoded: false))
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: raw) else { return false }
+    return (attrs[.type] as? FileAttributeType) == .typeDirectory
+  }
+
+  private static func isNonSymlinkRegularFile(at url: URL) -> Bool {
+    let raw = url.path(percentEncoded: false)
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: raw) else { return false }
+    return (attrs[.type] as? FileAttributeType) == .typeRegular
+  }
+
+  private static func normalizedDirectoryPath(_ path: String) -> String {
+    var result = path
+    while result.count > 1, result.hasSuffix("/") {
+      result.removeLast()
+    }
+    return result
+  }
+
+  private static func isStrictlyInside(canonicalPath candidate: String, containerPath container: String) -> Bool {
+    guard !container.isEmpty, candidate.count > container.count else { return false }
+    let prefix = container == "/" ? "/" : container + "/"
+    return candidate.hasPrefix(prefix)
   }
 }

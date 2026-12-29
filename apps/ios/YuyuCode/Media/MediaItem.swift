@@ -77,7 +77,8 @@ struct MediaItem: Identifiable, Hashable {
   }
 
   var name: String {
-    MediaReferences.displayName(for: label)
+    let fallback = kind == .video ? "video" : "image"
+    return MediaFileSafety.safeFileName(MediaReferences.displayName(for: label), fallback: fallback)
   }
 
   /// The project's file the Files screen can show, when it is one.
@@ -718,19 +719,25 @@ enum MediaLoading {
 
   /// A file named as the picture's own name, to share it as the file itself.
   nonisolated static func shareable(_ data: Data, name: String) throws -> URL {
-    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let file = folder.appending(path: name.isEmpty ? "picture" : name)
-    try data.write(to: file)
-    return file
+    try shareableStaged(data, name: name).file
   }
 
-  /// 后台写入用于分享的临时图片文件，避免主线程同步写最大 32MB 大文件。
-  static func shareableAsync(_ picture: LoadedPicture, name: String) async throws -> URL {
+  /// Stages a shareable picture file strictly inside the dedicated media temp directory.
+  nonisolated static func shareableStaged(_ data: Data, name: String) throws -> StagedTempMediaFile {
+    try TemporaryFiles.writeStaged(data, name: name, fallback: "picture")
+  }
+
+  /// Writes a shareable picture file off the main thread so large images never stall UI.
+  static func shareableStagedAsync(_ picture: LoadedPicture, name: String) async throws -> StagedTempMediaFile {
     let data = picture.data
     return try await Task.detached(priority: .utility) {
-      try shareable(data, name: name)
+      try shareableStaged(data, name: name)
     }.value
+  }
+
+  /// Writes a shareable picture file off the main thread, returning its URL.
+  static func shareableAsync(_ picture: LoadedPicture, name: String) async throws -> URL {
+    try await shareableStagedAsync(picture, name: name).file
   }
 }
 

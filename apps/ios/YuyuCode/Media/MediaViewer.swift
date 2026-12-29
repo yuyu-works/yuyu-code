@@ -61,8 +61,10 @@ struct MediaViewer: View {
   @State private var videos: [MediaItem.Source: VideoModel] = [:]
   /// Playback positions remembered when swiping away from a video and restored on return.
   @State private var videoTimes: [MediaItem.Source: CMTime] = [:]
-  /// Temporary folders written for sharing, removed when the viewer closes.
-  @State private var tempFolders: [URL] = []
+  /// Staged temporary files written for sharing, removed when the viewer closes.
+  @State private var stagedFiles: [StagedTempMediaFile] = []
+  // yuyu: Both file.read and the legacy media.read downloader own their temporary directories.
+  @State private var downloadedVideoFiles: [(file: URL, prefix: String)] = []
   /// The screen's safe area and the bars' heights, so media sits between the bars and controls stay clear.
   @State private var safeArea = EdgeInsets()
   @State private var topBarHeight: CGFloat = 0
@@ -224,11 +226,16 @@ struct MediaViewer: View {
       videos.values.forEach { $0.stop() }
       videos = [:]
       videoTimes = [:]
-      let folders = tempFolders
-      tempFolders = []
-      if !folders.isEmpty {
+      let staged = stagedFiles
+      stagedFiles = []
+      let downloaded = downloadedVideoFiles
+      downloadedVideoFiles = []
+      if !staged.isEmpty || !downloaded.isEmpty {
         Task.detached(priority: .utility) {
-          for folder in folders { try? FileManager.default.removeItem(at: folder) }
+          for entry in staged { TemporaryFiles.remove(entry) }
+          for (file, prefix) in downloaded {
+            MediaTempStorage.removeVerifiedTempFile(file, expectedDirectoryPrefix: prefix)
+          }
         }
       }
     }
@@ -473,27 +480,32 @@ struct MediaViewer: View {
           path: path, projectPath: projectPath, onProgress: progress)
         {
           fileURL = url
+          downloadedVideoFiles.append((fileURL, "kettu-dl-"))
         } else {
           try Task.checkCancellation()
           do {
             fileURL = try await host.client.downloadMediaToTemp(
               name: media.name, projectPath: projectPath, path: path, sessionId: sessionId, onProgress: progress)
+            downloadedVideoFiles.append((fileURL, "kettu-vid-"))
           } catch let error as HostRequestError where error.code == "incomplete_download" {
             throw HostRequestError(code: "unavailable", message: String(localized: "Couldn't download this video."))
           }
         }
       case .blob(let sessionId, let hash):
         let blob = try await host.client.blob(sessionId, hash: hash)
-        fileURL = try TemporaryFiles.write(blob.bytes, name: media.name)
+        let staged = try TemporaryFiles.writeStaged(blob.bytes, name: media.name, fallback: "video.mp4")
+        stagedFiles.append(staged)
+        fileURL = staged.file
       case .carried(let key):
         guard let bytes = await CarriedBytes.dataAsync(key) else {
           throw MediaFailure.unreadable
         }
-        fileURL = try TemporaryFiles.write(bytes, name: media.name)
+        let staged = try TemporaryFiles.writeStaged(bytes, name: media.name, fallback: "video.mp4")
+        stagedFiles.append(staged)
+        fileURL = staged.file
       case .draft:
         throw MediaFailure.notMedia(.video)
       }
-      tempFolders.append(fileURL.deletingLastPathComponent())
       sharedVideo = SharedFileItem(url: fileURL, name: media.name)
     } catch is CancellationError {
     } catch {
@@ -741,14 +753,13 @@ struct MediaViewer: View {
   /// Writes the picture's temporary file off the main thread, so that a large one never stalls the
   /// screen. It goes when the viewer closes.
   private func shareableFile(_ picture: LoadedPicture, name: String) async throws -> URL {
-    let file = try await MediaLoading.shareableAsync(picture, name: name)
-    let folder = file.deletingLastPathComponent()
+    let staged = try await MediaLoading.shareableStagedAsync(picture, name: name)
     guard !Task.isCancelled else {
-      Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: folder) }
+      Task.detached(priority: .utility) { TemporaryFiles.remove(staged) }
       throw CancellationError()
     }
-    tempFolders.append(folder)
-    return file
+    stagedFiles.append(staged)
+    return staged.file
   }
 }
 
