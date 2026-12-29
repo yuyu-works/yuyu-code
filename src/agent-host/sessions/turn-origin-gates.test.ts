@@ -2372,7 +2372,11 @@ describe("the user's own turns in a Routine's session (#10232)", () => {
         userDataPath: dir,
         file: routinesFile(dir, () => {}),
         threads: null,
-        sessions: routineSessions(h.sessions, async () => {}, () => waiting),
+        sessions: routineSessions(
+          h.sessions,
+          async () => {},
+          () => waiting,
+        ),
         agents: {
           limits: () => [],
           modelOption: () => undefined,

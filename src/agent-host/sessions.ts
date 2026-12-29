@@ -45713,7 +45713,8 @@ export class SessionManager {
     }
     if (live.pendingInterSession.length === 0) {
       if (outcome === 'injected' && !live.turn && this.isLiveCurrent(live.id, live)) {
-        if (live.record.origin === 'routine') this.deps.routine?.current?.childWorkSettled?.(live.id)
+        if (live.record.origin === 'routine')
+          this.deps.routine?.current?.childWorkSettled?.(live.id)
       }
       return
     }
