@@ -2179,6 +2179,42 @@ describe('SessionDispatcher work still open', () => {
     expect(rechecks).toEqual(['routine'])
   })
 
+  it('keeps the final idle update received while inspecting a busy completion', async () => {
+    const inspecting = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<HostBridgeAnswer>()
+    const busy = makeSummary('ready', 100, 'end_turn', {
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+    })
+    const idle = makeSummary('ready', 200)
+    let reads = 0
+    const env = await createDispatcher({
+      bridge: async (call) => {
+        if (call.kind === 'create_session') return { ok: true, data: makeSummary('running', 0) }
+        if (call.kind === 'inspect_session') {
+          if (++reads > 1) return { ok: true, data: { summary: idle } }
+          inspecting.resolve()
+          return reply.promise
+        }
+        throw new Error(`Unexpected bridge call ${call.kind}`)
+      },
+    })
+    await env.dispatcher.startRemoteFromTool(task)
+    const notifying = env.dispatcher.onHostBridgeEvent({
+      kind: 'session_update',
+      hostId: 'remote',
+      summary: busy,
+    })
+    await inspecting.promise
+    env.emitSummary(idle)
+    reply.resolve({ ok: true, data: { summary: busy } })
+    await notifying
+    expect(env.reports).toHaveLength(2)
+    expect(env.reports[0]?.pendingWork?.commands).toBe(1)
+    expect(env.reports[1]?.pendingWork).toBeUndefined()
+    expect(env.dispatcher.hasOpenDispatchFrom('routine', 'reporting')).toBe(false)
+    expect(env.watching).toBe(false)
+  })
+
   it.each([false, true])('waits through remote inspection (report: %s)', async (report) => {
     const inspecting = Promise.withResolvers<void>()
     const reply = Promise.withResolvers<HostBridgeAnswer>()

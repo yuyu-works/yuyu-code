@@ -375,6 +375,10 @@ export class PendingRemoteReports {
 
   constructor(private readonly released: (originSessionId: string) => void) {}
 
+  get size(): number {
+    return this.counts.size
+  }
+
   hasOrigin(id: string): boolean {
     for (const item of this.counts.keys()) {
       if (item.originSessionId === id) return true

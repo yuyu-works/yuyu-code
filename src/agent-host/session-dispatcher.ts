@@ -231,9 +231,10 @@ export class SessionDispatcher {
   private readonly ledgerOriginal: DamagedOriginal
   private readonly dispatches = new Map<string, PersistedRemoteDispatch>()
   /** Reports being prepared after settlement, before the local queue can account for them. */
-  private readonly pendingReports = new PendingRemoteReports((id) =>
-    this.deps.childWorkSettled?.(id),
-  )
+  private readonly pendingReports = new PendingRemoteReports((id) => {
+    this.syncEventsNeeded()
+    this.deps.childWorkSettled?.(id)
+  })
   /** Short-lived cache of recent remote summaries to avoid create/send vs session_update races. */
   private readonly recentSummaries = new Map<
     string,
@@ -2061,7 +2062,12 @@ export class SessionDispatcher {
           { failure: settled.failure, summary },
         )
       }
-      await this.idleWatch.processSummary(hostId, summary)
+      // Inspection may have rearmed the idle watch after the last update already arrived.
+      const latest = this.recentSummaries.get(this.summaryCacheKey(hostId, summary.id))
+      await this.idleWatch.processSummary(
+        hostId,
+        latest && latest.seq > summarySeq ? latest.summary : summary,
+      )
       return
     }
 
@@ -2248,6 +2254,7 @@ export class SessionDispatcher {
   private syncEventsNeeded(): void {
     const needed =
       this.pendingDispatches > 0 ||
+      this.pendingReports.size > 0 ||
       this.sessionEventListeners.size > 0 ||
       [...this.dispatches.values()].some((item) => !item.settled)
     if (needed === this.eventsNeeded) return
