@@ -613,6 +613,7 @@ class InstanceManager(
     /** Saves a company server, or what has changed about a saved one. */
     @Synchronized
     fun save(server: ServerInstance): ServerInstance {
+        registry.recoverForRegistration()
         // A delayed sign-out can also be clearing this scope. Never let it race the new registration.
         if (server.key in registry.currentState.removedKeys) {
             if (!destroyCompanyInstanceStorage(server.key)) throw IOException("Company storage cleanup is pending")

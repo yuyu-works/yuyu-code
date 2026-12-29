@@ -6,6 +6,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.nio.file.attribute.PosixFilePermissions
@@ -206,12 +207,14 @@ class InstanceRegistryStore(
 ) {
     private val lock = Any()
     private val _state: MutableStateFlow<InstanceRegistryState>
+    private var unreadable: Boolean
 
     val state: StateFlow<InstanceRegistryState>
         get() = _state.asStateFlow()
 
     init {
         val loaded = loadFromDisk()
+        unreadable = loaded.corrupt
         _state = MutableStateFlow(normalizeState(loaded.state, diskCorrupt = loaded.corrupt))
     }
 
@@ -246,9 +249,21 @@ class InstanceRegistryStore(
         if (!isAllowedOnThisDevice(target)) return@synchronized null
         if (current.activeKey == target.key && !current.recoveryBlocked) return@synchronized target
         val next = current.copy(activeKey = target.key, recoveryBlocked = false)
-        persist(next)
+        // An explicit personal choice is usable now, but cannot overwrite unknown removals.
+        if (!unreadable) persist(next)
         _state.value = next
         target
+    }
+
+    /** Retry a failed read before deciding whether a registration needs fresh storage. */
+    fun recoverForRegistration() = synchronized(lock) {
+        if (!unreadable) return@synchronized
+        val loaded = loadFromDisk().state ?: throw IOException("Cannot read the server registry")
+        val restored = if (_state.value.recoveryBlocked) loaded else {
+            loaded.copy(activeKey = _state.value.activeKey, recoveryBlocked = false)
+        }
+        _state.value = normalizeState(restored, diskCorrupt = false)
+        unreadable = false
     }
 
     /**
@@ -484,7 +499,7 @@ class InstanceRegistryStore(
 
     private fun loadFromDisk(): DiskLoad {
         val target = file ?: return DiskLoad(null, corrupt = false)
-        if (!target.exists()) return DiskLoad(null, corrupt = false)
+        if (Files.notExists(target.toPath())) return DiskLoad(null, corrupt = false)
         if (!target.isFile) return DiskLoad(null, corrupt = true)
         val decoded = runCatching {
             YuyuJson.decodeFromString(InstanceRegistryState.serializer(), target.readText(Charsets.UTF_8))
@@ -498,6 +513,7 @@ class InstanceRegistryStore(
 
     private fun persist(state: InstanceRegistryState) {
         val target = file ?: return
+        if (unreadable) throw IOException("Cannot replace an unreadable server registry")
         val parent = target.parentFile
         if (parent != null && !parent.exists()) parent.mkdirs()
         val encoded = YuyuJson.encodeToString(InstanceRegistryState.serializer(), state)

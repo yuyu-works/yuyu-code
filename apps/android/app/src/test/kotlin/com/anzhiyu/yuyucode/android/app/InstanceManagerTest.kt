@@ -712,6 +712,35 @@ class InstanceManagerTest {
     }
 
     @Test
+    fun `an unreadable removal list survives personal selection and a failed add`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val manager = startApp(context, vaults)
+        val old = manager.save(company(InstancePolicyDocument()))
+        val layout = manager.layoutFor(old.key)
+        manager.createScope(old).knownHostStore.save(computer("Removed"))
+        manager.registry.remove(old.key)
+        val file = File(context.filesDir, InstanceManager.REGISTRY_FILENAME)
+        val intact = file.readText()
+        val truncated = intact.dropLast(2)
+        file.writeText(truncated)
+        val restarted = startApp(context, vaults)
+        assertTrue(restarted.registry.currentState.recoveryBlocked)
+        assertTrue(restarted.registry.select(ServerInstance.OFFICIAL_KEY)!!.isOfficial)
+        assertThrows(IOException::class.java) { restarted.save(old) }
+        assertEquals(truncated, file.readText())
+        assertTrue(layout.knownHostsFile.exists())
+
+        file.writeText(intact)
+        context.deletePrefs = { false }
+        assertThrows(IOException::class.java) { restarted.save(old) }
+        assertTrue(old.key in restarted.registry.currentState.removedKeys)
+        context.deletePrefs = { true }
+        assertTrue(restarted.createScope(restarted.save(old)).knownHostStore.hosts.isEmpty())
+        assertTrue(restarted.registry.activeInstance.isOfficial)
+    }
+
+    @Test
     fun `a server added again starts empty and keeps what it saves`(@TempDir root: File) {
         val context = DeviceContext(root)
         val vaults = Vaults(context)
