@@ -134,6 +134,7 @@ export interface RemoteRegionsOptions {
   /** Whether this process connects to hosts as a device, which times its own leg. */
   device: boolean
   /** The account's access token now; null while the relay may not be used at all. */
+  login?(): number
   suspended?(): boolean
   accessToken(): string | null
   /** The relay token now; null where the relays take the access token. */
@@ -276,6 +277,7 @@ export class RemoteRegions {
       fetchList: async (url, etag, pin) => {
         // The main relay alone hears who asks, to order the list for the account's plan.
         const account = this.poolAccount
+        const login = options.login?.()
         const token =
           !options.suspended?.() && url === `${options.main}${regionsPath()}`
             ? options.relayToken()
@@ -292,12 +294,14 @@ export class RemoteRegions {
           if (token) throw new Error('The authenticated relay request failed')
           throw error
         })
-        if (token && response.status === 401) options.unauthorized?.(token)
+        if (token && response.status === 401 && login === options.login?.())
+          options.unauthorized?.(token)
         return {
           status: response.status,
           personalized: () =>
             this.running &&
             !!token &&
+            login === options.login?.() &&
             token === options.relayToken() &&
             account === this.poolAccount,
           etag: response.header('etag'),
@@ -482,7 +486,8 @@ export class RemoteRegions {
 
   peer(url: string, login: number) {
     const region = this.source.regionByUrl(url)
-    return { login, id: url === this.options.main ? 'main' : region?.id, pin: region?.pin ?? undefined }
+    const id = region?.id ?? (url === this.options.main ? 'main' : undefined)
+    return { login, id, pin: region?.pin ?? undefined }
   }
 
   tokenFor(url: string, expected?: RelayRegion): string | null {
@@ -522,9 +527,13 @@ export class RemoteRegions {
     return rdRelaySession(token, options.rdAccount?.() ?? null, this.now())
   }
 
+  private rdNodes(): NodeTokens {
+    return this.options.rdCredentials?.().nodes ?? this.options.nodeTokens?.() ?? {}
+  }
+
   private rdChanged(): void {
     // Token rotation alone cannot renew an unconfirmed route.
-    if (this.source.rdSuspended) this.heldRdTokens ??= this.options.rdCredentials?.().nodes ?? this.options.nodeTokens?.() ?? {}
+    if (this.source.rdSuspended) this.heldRdTokens ??= this.rdNodes()
     else this.heldRdTokens = null
     this.options.rdChanged?.()
     this.options.statusChanged?.()
@@ -580,7 +589,7 @@ export class RemoteRegions {
     const region = session && this.source.rdRegions(session).find((entry) => entry.id === regionId)
     if (!region || !region.rd || !region.pin) return null
     const { generation, maxStreams, port } = region.rd
-    const current = (this.options.rdCredentials?.().nodes ?? this.options.nodeTokens?.())?.[region.id]
+    const current = this.rdNodes()[region.id]
     const entry = this.heldRdTokens ? this.heldRdTokens[region.id] : current
     const now = this.now()
     const claims = rdNodeToken(entry, region.id, generation, now)
@@ -1649,6 +1658,7 @@ export class RemoteRegions {
     if (this.suspended()) return
     const token = this.options.relayToken()
     if (!token || !this.options.relayOn() || !this.features?.includes(REPORTS_FEATURE)) return
+    const login = this.options.login?.()
     const body = this.stats.due(this.options.app)
     if (!body) return
     try {
@@ -1658,7 +1668,8 @@ export class RemoteRegions {
         body: JSON.stringify(body),
         timeoutMs: REQUEST_TIMEOUT_MS,
       })
-      if (response.status === 401) this.options.unauthorized?.(token)
+      if (response.status === 401 && login === this.options.login?.())
+        this.options.unauthorized?.(token)
       // A report the relay will never take is not sent again; it tries again tomorrow.
       if (response.status < 500 && response.status !== 401 && response.status !== 429) {
         this.stats.sent(body.day)

@@ -114,7 +114,7 @@ describe("the Kettu account with Kettu's services off", () => {
     expect(account.status().state).toBe('signed-in')
   })
 
-  it.each([401, 408, 429, 503])('applies final /me refusals to relay access (%s)', async (status) => {
+  it.each([401, 408, 429, 503])('applies final /me refusals to relays (%s)', async (status) => {
     const account = await signedIn()
     rejected.mockClear()
     fetch.mockResolvedValueOnce(Response.json({ error: 'signed_out' }, { status }))

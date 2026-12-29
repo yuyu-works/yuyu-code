@@ -506,7 +506,10 @@ export interface RelayClient {
 /** 经 `GET /v1/hosts` 列出主机的中继端点；`own: true` 表示来自自建中继。 */
 type DiscoveredRelay = { id?: string; url: string; pin?: string; own?: true }
 
-function cloudEndpoint(region: Partial<RelayRegion> & { url: string }, token: string | null): RelayEndpoint {
+function cloudEndpoint(
+  region: Partial<RelayRegion> & { url: string },
+  token: string | null,
+): RelayEndpoint {
   return { id: region.id, url: region.url, pin: region.pin, token, own: false }
 }
 
@@ -6231,8 +6234,9 @@ export class HostClient {
     const login = client.peer?.(client.main).login
     const current = () => this.account() === account && login === client.peer?.(client.main).login
     const guard = new Map(relays.map((entry) => [entry.url, relayGuard(entry, client.peer)]))
-    const tokenFor = client.tokenFor &&
-      ((url: string) => current() && guard.get(url)?.() ? client.tokenFor!(url) : null)
+    const tokenFor =
+      client.tokenFor &&
+      ((url: string) => (current() && guard.get(url)?.() ? client.tokenFor!(url) : null))
     const isOwnEndpoint = (endpoint: RelayEndpoint): boolean =>
       endpoint.own === true || (endpoint.token !== undefined ? endpoint.token : token) === null
     const isOwnUrl = (url: string): boolean => {
@@ -6733,7 +6737,11 @@ export class HostClient {
         }
       }),
     )
-    if (!current() && initialToken) return { state: 'unavailable' }
+    if (!current()) {
+      targets.forEach(({ target }, i) => {
+        if (!target.own) answers[i] = null
+      })
+    }
     if (!answers.some(Array.isArray)) {
       if (!hasOwn && answers.includes('unauthorized')) return { state: 'signed_out' }
       return { state: 'unavailable' }

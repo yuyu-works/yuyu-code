@@ -271,9 +271,9 @@ export class Account {
   private generation = 0
   private readonly relayAccess = new RelayAccess(() => this.access?.token)
 
-  /** Distinguish replacing a login from rotating access for the same login. */
   relayLogin(): string | null {
-    return this.stored ? `${this.stored.profile.id}:${this.generation}` : null
+    const login = this.generation + this.daemonInvalidations
+    return this.stored ? `${this.stored.profile.id}:${login}` : null
   }
   private daemonInvalidations = 0
   /** Sign-ins ended here; a request sent before the last one gets no token of a later sign-in. */
@@ -1504,6 +1504,7 @@ export class Account {
         this.lastPersistedToken = disk.token
         // A different process may have logged in again as the same user.
         this.daemonInvalidations++
+        this.relayAccess.blocked = undefined
         this.options.daemonLoginChanged?.()
         this.clearPendingPersist()
       } else if (

@@ -202,14 +202,57 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     expect(dial.tokenFor(MAIN)).toBe('main')
     expect(dial.tokenFor(HK)).toBeNull()
     at(1)
-    const renewing = relay.token()
+    expect(await relay.token()).toBe('main')
     await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(2))
     account.accountId = null
     invalidate()
     pending.resolve(Response.json({ token: 'late', expiresAt: Date.now() + 3_600_000 }))
-    expect(await renewing).toBeNull()
+    await pending.promise
     expect(dial.tokenFor(MAIN)).toBeNull()
     expect(await relay.token()).toBeNull()
+  })
+
+  it('uses a valid grant while one background renewal waits for access', async () => {
+    const at = exchangeClock()
+    const pending = Promise.withResolvers<string | null>()
+    const accessToken = vi.fn().mockResolvedValueOnce('access').mockReturnValue(pending.promise)
+    mockNetwork({
+      exchange: async () =>
+        Response.json({
+          token: 'ready',
+          expiresAt: Date.now() + 600_000,
+          validUntil: Date.now() + 7_200_000,
+        }),
+    })
+    const relay = new HostedRelay(
+      { accountId: 'a', accessToken } as unknown as HostedAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await relay.token()).toBe('ready')
+    at(1)
+    const fast = Promise.all([relay.token(), relay.token()])
+    await expect(fast).resolves.toEqual(['ready', 'ready'])
+    expect(accessToken).toHaveBeenCalledTimes(2)
+    pending.resolve(null)
+  })
+
+  it('clears a legacy grant immediately when access cannot be obtained', async () => {
+    const accessToken = vi.fn().mockResolvedValueOnce('access').mockResolvedValue(null)
+    mockNetwork()
+    const relay = new HostedRelay(
+      { accountId: 'a', accessToken } as unknown as HostedAccount,
+      MAIN,
+      'https://account.test',
+      KEYS,
+      memoryStorage(),
+    )
+    expect(await relay.token()).toBe('relay-token')
+    const dial = relay.credentials(() => 'relay-token')
+    expect(await relay.token()).toBeNull()
+    expect(dial.tokenFor(MAIN)).toBeNull()
   })
 
   it('restores trusted legacy regions after the main relay stops taking relay grants', async () => {
@@ -268,6 +311,8 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     expect(exchange).toHaveBeenCalledTimes(1)
     at(hour - 599_999)
     expect(await relay.token()).toBe('relay')
+    await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(2))
+    await relay['exchanging']
     at(hour + 1)
     expect(await relay.token()).toBe('relay')
     account.accessToken.mockResolvedValue(null)
@@ -303,8 +348,11 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     mockNetwork({ exchange })
     const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
     expect(await relay.token()).toBe('initial')
+    const original = relay.credentials(() => 'initial')
     at(1)
-    expect(await relay.token()).toBeNull()
+    expect(await relay.token()).toBe('initial')
+    await vi.waitFor(() => expect(original.current()).toBe(false))
+    expect(original.tokenFor(MAIN)).toBeNull()
     expect(relay.allowed([MAIN, HK])).toEqual([MAIN])
   })
 
@@ -335,8 +383,11 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     relay.refused(HK, previous)
     expect(await relay.token()).toBe('main-1')
     expect(endpoints().map(({ url }) => url)).toEqual([MAIN])
+    await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(2))
+    await relay['exchanging']
     at(15_000)
-    expect(await relay.token()).toBe('main-2')
+    expect(await relay.token()).toBe('main-1')
+    await vi.waitFor(() => expect(relay.credentials(() => null).tokenFor(MAIN)).toBe('main-2'))
     relay.refused(HK, previous)
     relay.refused(MAIN, 'main-1')
     expect(endpoints()).toContainEqual({
@@ -346,6 +397,12 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     })
     expect(await relay.token()).toBe('main-2')
     expect(exchange).toHaveBeenCalledTimes(3)
+    exchange.mockResolvedValueOnce(Response.json(grant(1)))
+    at(3_100_000)
+    expect(await relay.token()).toBe('main-2')
+    await relay['exchanging']
+    expect(relay.credentials(() => null).tokenFor(MAIN)).toBe('main-2')
+    expect(relay.credentials(() => null).tokenFor(HK)).toBe(grant(2).nodeTokens['hk-1'].token)
   })
 
   it('remembers rests across page loads while leaving manual and last-resort routes usable', async () => {

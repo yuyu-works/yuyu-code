@@ -272,6 +272,10 @@ export class HostedAccount {
     if (this.access?.token === token) this.access = null
   }
 
+  replacedAccess(token: string): boolean {
+    return this.access !== null && this.access.token !== token
+  }
+
   hasAccess(token: string): boolean {
     return this.access?.token === token && this.access.expiresAt > this.now()
   }

@@ -2029,6 +2029,7 @@ export function startRemoteHost(
         keys: regionKeys(main, process.env[REGION_KEYS_ENV]),
         app: message.sshPort === undefined ? 'desktop' : 'daemon',
         device: message.device !== undefined,
+        login: () => credentials.login,
         suspended: () => credentials.suspended,
         accessToken: () => credentials.access,
         relayToken: () => credentials.relay,

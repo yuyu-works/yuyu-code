@@ -170,7 +170,10 @@ export class RelayFeatures {
   }
 
   exchanges(account: {
-    relayToken(invalidate: (recovering?: boolean, access?: string) => void, rd: boolean): Promise<Expiring>
+    relayToken(
+      invalidate: (recovering?: boolean, access?: string) => void,
+      rd: boolean,
+    ): Promise<Expiring>
   }): Pick<RelayTokenOptions, 'exchange' | 'ordinary'> {
     const request = (rd: boolean): NonNullable<RelayTokenOptions['exchange']> =>
       async (_, isCurrent, invalidate) =>
@@ -232,26 +235,29 @@ export class RelayToken {
     if (this.stopped) return
     const account = this.options.signedIn()
     const active = account && this.options.needed()
-    if (!active || (this.account && account !== this.account)) this.reset()
+    if (!active || (this.account && account !== this.account))
+      this.reset(Boolean(account && account === this.account))
     if (!active) return
     this.account = account
     if (!this.timer && !this.reading) void this.read()
   }
 
-  private reset(): void {
+  private reset(sameLogin = false): void {
     this.clear()
     this.epoch++
     this.reading = null
-    this.account = null
+    if (!sameLogin) {
+      this.account = null
+      this.refused.clear()
+      this.unsupported = false
+    }
     this.suspended = false
-    this.ordinaryDue = null
-    this.unsupported = false
+    if (!this.unsupported) this.ordinaryDue = null
     this.ordinary = null
     this.relay = null
     this.access = null
     this.refusedAccess = undefined
     this.deniedAccess = undefined
-    this.refused.clear()
     this.cooldownUntil = 0
     this.lastUnauthorizedAt = -Infinity
     this.unauthorizedStreak = 0
@@ -379,7 +385,12 @@ export class RelayToken {
     const now = performance.now()
     if (now < this.rateLimitedUntil) return
     const elapsed = now - this.lastUnauthorizedAt
-    if (elapsed >= 0 && elapsed < UNAUTHORIZED_COOLDOWN_MS) return
+    if (elapsed >= 0 && elapsed < UNAUTHORIZED_COOLDOWN_MS) {
+      const wait = UNAUTHORIZED_COOLDOWN_MS - elapsed
+      if (!renewShort && (!this.renewAt || this.renewAt.monotonicUntil > now + wait))
+        this.schedule(wait)
+      return
+    }
     this.lastUnauthorizedAt = now
     void this.read(false, renewShort)
   }
@@ -504,13 +515,27 @@ export class RelayToken {
             }
             if (!fetched) {
               this.relay = this.ordinary = null
-              this.ordinaryDue = null
+              if (!this.unsupported) this.ordinaryDue = null
             } else {
               const now = this.now()
               const fresh = timedRelay(fetched, now)
               const tick = relayTick()
               const expired = relayValidRemaining(fresh.deadline, now, tick) <= 0
-              failed = expired || this.refused.rejected('', fetched.token)
+              const replay = this.refused.rejected('', fetched.token)
+              failed = expired || replay
+              if (replay && this.relay?.token) {
+                fresh.token = this.relay.token
+                fresh.deadline = this.relay.deadline
+              }
+              if (fresh.nodeTokens && Object.keys(fresh.nodeTokens).length) {
+                fresh.nodeTokens = ordinaryNodes(
+                  this.relay?.nodeTokens,
+                  fresh.nodeTokens,
+                  now,
+                  tick,
+                  (id, token) => this.refused.rejected(id, token),
+                )
+              }
               if (
                 !expired ||
                 Object.values(fresh.nodeTokens ?? {}).some(
@@ -535,17 +560,17 @@ export class RelayToken {
           }
         }
       }
-      const missing = !existingFresh && Object.keys(this.relay?.nodeTokens ?? {}).some(
-        (id) => !this.ordinary?.nodeTokens?.[id],
-      )
+      const missing =
+        !existingFresh &&
+        Object.keys(this.relay?.nodeTokens ?? {}).some((id) => !this.ordinary?.nodeTokens?.[id])
       const due = this.ordinaryDue ? relayRemaining(this.ordinaryDue, this.now()) : 0
       if (
         access &&
         this.options.ordinary &&
         !rejected &&
-        !failed &&
+        !this.suspended &&
         performance.now() >= this.rateLimitedUntil &&
-        this.relay &&
+        (this.relay || failed) &&
         (due <= 0 || ((renew || missing) && !this.unsupported))
       ) {
         // Give a short grant to Remote Desktop without waiting for the ordinary exchange.
@@ -568,11 +593,31 @@ export class RelayToken {
           if (grant && extended) {
             const fresh = timedRelay(grant, now)
             const tick = relayTick()
-            fresh.nodeTokens = ordinaryNodes(this.ordinary?.nodeTokens, fresh.nodeTokens ?? {}, now, tick)
+            const replay = this.refused.rejected('', grant.token)
+            if (replay && this.ordinary?.token) {
+              fresh.token = this.ordinary.token
+              fresh.deadline = this.ordinary.deadline
+            }
+            fresh.nodeTokens = ordinaryNodes(
+              this.ordinary?.nodeTokens,
+              fresh.nodeTokens ?? {},
+              now,
+              tick,
+              (id, token) => this.refused.rejected(id, token),
+            )
             this.ordinary = fresh
-            const remaining = Math.min(...[this.ordinary.deadline, ...Object.values(this.ordinary.nodeTokens ?? {})]
-              .map((entry) => relayValidRemaining(entry, now, tick)))
-            wait = Math.min(ORDINARY_REFRESH, remaining > PROBE_INTERVAL ? remaining - PROBE_INTERVAL + 1 : RETRY_MS)
+            const extendedNodes = Object.values(fresh.nodeTokens).filter(
+              (entry) => (entry.validUntil ?? 0) > entry.expiresAt,
+            )
+            const remaining = Math.min(
+              ...[fresh.deadline, ...extendedNodes].map((entry) =>
+                relayValidRemaining(entry, now, tick),
+              ),
+            )
+            wait =
+              replay || remaining <= PROBE_INTERVAL
+                ? RETRY_MS
+                : Math.min(ORDINARY_REFRESH, remaining - PROBE_INTERVAL + 1)
           }
           this.ordinaryDue = relayDeadline(now + wait, now)
         } catch (error) {
@@ -615,9 +660,10 @@ export class RelayToken {
         rateWait > 0 ? Math.min(rateWait, Math.max(MIN_WAIT_MS, access.expiresAt - now)) : RETRY_MS
       const usable = deadline ? relayValidRemaining(deadline, now, tick) : Infinity
       const retryWait = Math.min(baseRetryWait, Math.max(1, usable))
-      const ordinaryWait = !failed && this.relay && this.ordinaryDue
-        ? Math.max(MIN_WAIT_MS, relayRemaining(this.ordinaryDue, now))
-        : Infinity
+      const ordinaryWait =
+        !failed && this.relay && this.ordinaryDue
+          ? Math.max(MIN_WAIT_MS, relayRemaining(this.ordinaryDue, now))
+          : Infinity
       this.schedule(Math.min(ordinaryWait, failed ? retryWait : Math.max(MIN_WAIT_MS, wait)))
     })()
     return this.reading
@@ -627,7 +673,8 @@ export class RelayToken {
     if (this.suspended || (access && access === this.deniedAccess)) return
     const relay = this.relay
     // A refused access token still identifies the account for other nodes and push.
-    const standalone = !this.ordinary && !relay?.token && !Object.keys(relay?.nodeTokens ?? {}).length
+    const standalone =
+      !this.ordinary && !relay?.token && !Object.keys(relay?.nodeTokens ?? {}).length
     if (access && this.refused.rejected('', access)) this.refusedAccess = access
     this.access = standalone && access === this.refusedAccess ? null : access
     if (!this.access) return this.options.send(null, null)

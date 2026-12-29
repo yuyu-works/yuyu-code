@@ -40,14 +40,22 @@ export class RelayCredentials {
   }
 
   init() {
-    const { token, relay, nodes, relayDeadline, accessRefused, ordinary } = structuredClone(this.current)
+    const { token, relay, nodes, relayDeadline, accessRefused, ordinary } = structuredClone(
+      this.current,
+    )
     // A restart can outlast a token while renewal is pending. Older hosts ignore relayDeadline.
     const now = Date.now()
     const tick = Number(process.hrtime.bigint()) / 1e6
     const valid = !relayDeadline || relayValidRemaining(relayDeadline, now, tick) > 0
-    const nodeTokens = Object.fromEntries(
-      Object.entries(nodes ?? {}).filter(([, node]) => relayValidRemaining(node, now, tick) > 0),
-    )
+    const live = (entries: NodeTokens = {}) =>
+      Object.fromEntries(
+        Object.entries(entries).filter(([, node]) => relayValidRemaining(node, now, tick) > 0),
+      )
+    const nodeTokens = live(nodes)
+    if (ordinary) {
+      if (relayValidRemaining(ordinary.deadline, now, tick) <= 0) ordinary.token = null
+      ordinary.nodeTokens = live(ordinary.nodeTokens)
+    }
     return {
       token,
       relayToken: valid ? relay : null,

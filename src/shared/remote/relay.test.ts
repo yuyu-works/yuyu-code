@@ -104,7 +104,9 @@ describe('the relay protocol', () => {
   it('does not report an authorization that failed to write', async () => {
     const socket = new FakeSocket('https://relay.example.com')
     const refused: string[] = []
-    socket.send = () => { throw new Error('closed') }
+    socket.send = () => {
+      throw new Error('closed')
+    }
     const result = dialRelay({
       id: vectors.key.id,
       relays: [socket.url],

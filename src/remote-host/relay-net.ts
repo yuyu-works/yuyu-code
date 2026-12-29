@@ -144,12 +144,6 @@ export async function relayRequest(url: string, request: RelayRequest): Promise<
         timeout: timeoutMs,
       },
       (res) => {
-        if (res.statusCode === 401) {
-          resolve({ status: 401, header: (name) => res.headersDistinct[name.toLowerCase()]?.[0] ?? null, text: '' })
-          res.on('error', () => {})
-          res.resume()
-          return
-        }
         const chunks: Buffer[] = []
         let size = 0
         res.on('data', (chunk: Buffer) => {
@@ -158,7 +152,7 @@ export async function relayRequest(url: string, request: RelayRequest): Promise<
           if (size > MAX_RELAY_MESSAGE) return req.destroy(new Error('The answer is too long'))
           chunks.push(chunk)
         })
-        res.on('end', () =>
+        const finish = () =>
           resolve({
             status: res.statusCode ?? 0,
             header: (name) => {
@@ -166,9 +160,13 @@ export async function relayRequest(url: string, request: RelayRequest): Promise<
               return Array.isArray(value) ? (value[0] ?? null) : (value ?? null)
             },
             text: Buffer.concat(chunks).toString('utf8'),
-          }),
-        )
-        res.on('error', reject)
+          })
+        res.on('end', finish)
+        res.on('error', (error) => {
+          if (res.statusCode !== 401) return reject(error)
+          chunks.length = 0
+          finish()
+        })
       },
     )
     req.on('timeout', () => req.destroy(new Error('The relay did not answer in time')))
@@ -289,12 +287,6 @@ export function createPinnedRelayFetch(pin: string | null): typeof fetch {
         parsed,
         { method, headers, agent: agentFor(parsed, pin) },
         (res) => {
-          if (res.statusCode === 401) {
-            settleResolve(new Response(null, { status: 401 }))
-            res.on('error', () => {})
-            res.resume()
-            return
-          }
           const chunks: Buffer[] = []
           res.on('data', (chunk: Buffer) => chunks.push(chunk))
           res.on('end', () => {

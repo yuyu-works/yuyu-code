@@ -928,8 +928,22 @@ export class AccountApi {
       text = await response.text()
     } catch (error) {
       if (relay) {
-        if (!response.ok)
-          throw new AccountServiceError('server_error', 'Relay exchange failed', response.status)
+        if (!response.ok) {
+          const retryAfter = parseRetryAfterSeconds(
+            undefined,
+            response.headers.get('retry-after'),
+            true,
+          )
+          throw new AccountServiceError(
+            'server_error',
+            'Relay exchange failed',
+            response.status,
+            null,
+            null,
+            null,
+            retryAfter,
+          )
+        }
         throw new AccountNetworkError('Could not read the relay token response')
       }
       // A truncated conflict or old endpoint is still a definite HTTP rejection.

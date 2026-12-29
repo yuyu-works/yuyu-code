@@ -207,6 +207,13 @@ describe('AccountApi relay tokens', () => {
     expect(await api.relayToken('access')).toEqual(grant)
   })
 
+  it('keeps Retry-After on a 429 with an interrupted response body', async () => {
+    const response = new Response(null, { status: 429, headers: { 'retry-after': '1800' } })
+    vi.spyOn(response, 'text').mockRejectedValue(new Error('disconnected'))
+    const api = new AccountApi('https://accounts.example.test', async () => response)
+    await expect(api.relayToken('access')).rejects.toMatchObject({ status: 429, retryAfter: 1800 })
+  })
+
   it('reads retryAfter from a 429 body or Retry-After from a plain text refusal', async () => {
     const fetchMock = vi
       .fn<AccountFetch>()

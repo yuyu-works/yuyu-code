@@ -462,7 +462,10 @@ describe('startRemoteHost relay switch cold start and token transitions', () => 
     const paused = Promise.withResolvers<void>()
     let renewing = false
     const tokens = new RelayToken({
-      current: async () => ({ token: renewing ? 'tok-4' : 'tok-1', expiresAt: Date.now() + 3_600_000 }),
+      current: async () => ({
+        token: renewing ? 'tok-4' : 'tok-1',
+        expiresAt: Date.now() + 3_600_000,
+      }),
       exchange: async (_, _current, invalidate) => {
         if (renewing) {
           invalidate(true, 'tok-1')

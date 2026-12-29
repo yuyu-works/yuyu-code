@@ -49,7 +49,7 @@ describe('the tokens the remote host holds', () => {
     return { token, sent, current, exchange }
   }
 
-  it.each([undefined, 1, 12])('requests independent grants on the supported schedule (%s)', async (hours) => {
+  it.each([undefined, 1, 12])('counts short renewals and ordinary probes (%s)', async (hours) => {
     const paths: string[] = []
     const api = new AccountApi('https://accounts.example.test', async (url) => {
       const rd = String(url).includes('?rd=1')
@@ -82,6 +82,41 @@ describe('the tokens the remote host holds', () => {
     expect(paths.filter((p) => p === 'rd')).toHaveLength(8)
     expect(paths.filter((p) => p === 'ordinary')).toHaveLength(2)
     tokens.stop()
+  })
+
+  it('can fetch ordinary credentials while the short exchange is unavailable', async () => {
+    const send = vi.fn()
+    const token = new RelayToken({
+      current: async () => ({ token: 'access', expiresAt: HOUR }),
+      exchange: async () => {
+        throw new AccountServiceError('unavailable', 'Offline', 503)
+      },
+      ordinary: async () => ({ token: 'ordinary', expiresAt: HOUR, validUntil: 12 * HOUR }),
+      signedIn: () => true,
+      needed: () => true,
+      send,
+    })
+    await token.ready()
+    expect(send.mock.lastCall?.[1]).toBeNull()
+    expect(send.mock.lastCall?.[5]?.token).toBe('ordinary')
+    token.stop()
+  })
+
+  it('keeps B if A is refused late and the service sends A again', async () => {
+    const t = tokens({ relayTokens: true })
+    t.exchange
+      .mockResolvedValueOnce({ token: 'A', expiresAt: HOUR })
+      .mockResolvedValueOnce({ token: 'B', expiresAt: 2 * HOUR })
+      .mockResolvedValueOnce({ token: 'A', expiresAt: 2 * HOUR })
+    await t.token.ready()
+    t.token.nodeTokensMissing()
+    await t.token.ready()
+    t.token.unauthorized('A')
+    await vi.advanceTimersByTimeAsync(60_000)
+    t.token.nodeTokensMissing()
+    await t.token.ready()
+    expect(t.sent.at(-1)?.[1]).toBe('B')
+    t.token.stop()
   })
 
   it('preserves ordinary node deadlines only for an entirely empty table', async () => {

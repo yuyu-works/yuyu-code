@@ -151,7 +151,7 @@ export class HostedRelay {
   private poolAccountId: string | null | undefined = undefined
   private relayOnly = false
   private relayEpoch = 0
-  private exchanging: Promise<void> | null = null
+  private exchanging: Promise<string | null> | null = null
   private exchangeRetryAt = 0
   private exchangeRateLimitStreak = 0
   private readonly api: AccountApi
@@ -421,7 +421,7 @@ export class HostedRelay {
     return this.source.regionByUrl(url)?.operator === 'sponsor'
   }
 
-  private resetAccountRelay(nextAccountId: string | null | undefined): void {
+  private resetAccountRelay(nextAccountId: string | null | undefined, keepRefusals = false): void {
     // yuyu: a late exchange must not affect a new sign-in, even to the same account.
     this.relayEpoch++
     this.exchanging = null
@@ -433,7 +433,7 @@ export class HostedRelay {
     this.relay = null
     this.nodes = undefined
     this.bindings.update({}, [])
-    this.refusals.clear()
+    if (!keepRefusals) this.refusals.clear()
     this.needsRenewal = false
     this.relayAccountId = undefined
     this.relayOnly = false
@@ -446,7 +446,11 @@ export class HostedRelay {
   }
 
   private cachedRelayToken(): string | null {
-    if (this.relay && relayValidRemaining(this.relay) <= 0) this.relay = null
+    if (this.relay) {
+      const left = relayValidRemaining(this.relay)
+      const legacy = (this.relay.validUntil ?? 0) <= this.relay.expiresAt
+      if (left <= 0 || (legacy && this.exchangeRetryAt > 0 && left < 30_000)) this.relay = null
+    }
     return this.relayOnly ? (this.relay?.token ?? null) : null
   }
 
@@ -472,7 +476,9 @@ export class HostedRelay {
     const epoch = this.relayEpoch
     const access = () => {
       const token = read()
-      return token && this.account.hasAccess?.(token) ? token : null
+      return token && !this.refusals.rejected('', token) && this.account.hasAccess?.(token)
+        ? token
+        : null
     }
     const current = () => epoch === this.relayEpoch && this.account.accountId === this.poolAccountId
     return {
@@ -496,9 +502,8 @@ export class HostedRelay {
   }
 
   refused(url: string, token: string): void {
-    if (url !== this.main && nodeOfToken(token)) {
-      const id = nodeOfToken(token)
-      if (!id) return
+    const id = url !== this.main ? nodeOfToken(token) : null
+    if (id) {
       this.refusals.add(id, token)
       if (this.nodes?.[id]?.token !== token) return
       const nodes = { ...this.nodes }
@@ -522,12 +527,49 @@ export class HostedRelay {
     if (accountId !== this.poolAccountId || (this.relay && this.relayAccountId !== accountId)) {
       this.resetAccountRelay(accountId)
     }
+    const cached = this.cachedRelayToken()
+    const extended = this.hasExtendedGrant()
+    if (extended && !this.due()) return cached
+    if (!this.exchanging) {
+      const pending = this.renew(accountId).finally(() => {
+        if (this.exchanging === pending) this.exchanging = null
+      })
+      this.exchanging = pending
+    }
+    if (!extended) return this.exchanging
+    // A slow access refresh, feature probe or exchange must not hold up the socket.
+    void this.exchanging.catch(() => {})
+    return cached
+  }
+
+  private hasExtendedGrant(): boolean {
+    if (!this.relayOnly) return false
+    if (
+      this.relay &&
+      (this.relay.validUntil ?? 0) > this.relay.expiresAt &&
+      relayValidRemaining(this.relay) > 0
+    )
+      return true
+    return Object.values(this.nodes ?? {}).some(
+      (node) => (node.validUntil ?? 0) > node.expiresAt && relayValidRemaining(node) > 0,
+    )
+  }
+
+  private due(): boolean {
+    return (
+      performance.now() >= this.exchangeRetryAt &&
+      (!this.relay || this.needsRenewal || relayRemaining(this.relay) < RENEW_MS)
+    )
+  }
+
+  private async renew(accountId: string | null | undefined): Promise<string | null> {
     const epoch = this.relayEpoch
     const current = () => this.relayEpoch === epoch && this.account.accountId === accountId
     const access = await this.account.accessToken()
     if (!current()) return null
-    if (!access) {
-      if (accountId === null) this.resetAccountRelay(accountId)
+    if (!access || this.refusals.rejected('', access)) {
+      if (accountId === null || !this.hasExtendedGrant())
+        this.resetAccountRelay(accountId, accountId !== null)
       return this.cachedRelayToken()
     }
     await this.readFeatures()
@@ -537,88 +579,77 @@ export class HostedRelay {
       return access
     }
     const hadRelay = this.relay !== null
-    if (!this.relay || this.needsRenewal || relayRemaining(this.relay) < RENEW_MS) {
-      if (this.exchanging) {
-        await this.exchanging
-      } else if (performance.now() >= this.exchangeRetryAt) {
-        const pending = (async () => {
-          try {
-            const fetched = await this.api.relayToken(access)
-            if (!current()) return
-            const now = Date.now()
-            const tick = performance.now()
-            this.relay = this.refusals.rejected('', fetched.token)
-              ? null
-              : {
-                  token: fetched.token,
-                  ...relayDeadline(fetched.expiresAt, now, fetched.validUntil, tick),
-                }
-            // Only legacy grants without a node map can be used on other trusted domains.
-            const nodes = timedNodeTokens(fetched.nodeTokens ?? {}, now, tick)
-            this.nodes =
-              fetched.nodeTokens === undefined && fetched.validUntil === undefined
-                ? undefined
-                : ordinaryNodes(this.nodes, nodes, now, tick)
-            this.needsRenewal = !this.relay
-            if (this.nodes && this.refusals.size) {
-              const entries = Object.entries(this.nodes)
-              const usable = entries.filter(([id, node]) => !this.refusals.rejected(id, node.token))
-              if (usable.length !== entries.length) this.needsRenewal = true
-              this.nodes = Object.fromEntries(usable)
-            }
-            this.bindNodes()
-            this.relayAccountId = accountId
-            this.poolAccountId = accountId
-            this.exchangeRetryAt = this.needsRenewal ? tick + EXCHANGE_RETRY_MS : 0
-            this.exchangeRateLimitStreak = 0
-            if (!hadRelay && this.sponsors) this.sponsors.needsPoolRefresh = true
-            const groups =
-              parseAccountRelayGroups(fetched.relayGroups) ?? relayTokenGroups(fetched.token)
-            if (groups) {
-              await this.account.updateRelayGroups?.(groups).catch(() => undefined)
-            }
-          } catch (error) {
-            if (!current()) return
-            const failNow = performance.now()
-            if (isRelaySignInError(error)) {
-              this.resetAccountRelay(accountId)
-              this.account.refuseAccess?.(access)
-              this.exchangeRetryAt = failNow + EXCHANGE_RETRY_MS
-              return
-            }
-            if (
-              error instanceof AccountServiceError &&
-              (error.status === 429 || error.code === 'rate_limited' || error.retryAfter !== null)
-            ) {
-              this.exchangeRateLimitStreak++
-              const backoff = Math.min(
-                EXCHANGE_MAX_BACKOFF_MS,
-                60_000 * 2 ** Math.min(this.exchangeRateLimitStreak - 1, 4),
-              )
-              const retryAfterMs =
-                error.retryAfter !== null ? Math.ceil(error.retryAfter * 1000) : 0
-              this.exchangeRetryAt = failNow + Math.max(backoff, retryAfterMs)
-            } else {
-              this.exchangeRetryAt = failNow + EXCHANGE_RETRY_MS
-            }
+    if (this.due()) {
+      try {
+        const fetched = await this.api.relayToken(access)
+        if (!current()) return null
+        const now = Date.now()
+        const tick = performance.now()
+        const replay = this.refusals.rejected('', fetched.token)
+        if (!replay) {
+          this.relay = {
+            token: fetched.token,
+            ...relayDeadline(fetched.expiresAt, now, fetched.validUntil, tick),
           }
-        })().finally(() => {
-          if (this.exchanging === pending) this.exchanging = null
-        })
-        this.exchanging = pending
-        await pending
+        }
+        // Only legacy grants without a node map can be used on other trusted domains.
+        const nodes = timedNodeTokens(fetched.nodeTokens ?? {}, now, tick)
+        this.nodes =
+          fetched.nodeTokens === undefined && fetched.validUntil === undefined
+            ? undefined
+            : ordinaryNodes(this.nodes, nodes, now, tick, (id, token) =>
+                this.refusals.rejected(id, token),
+              )
+        this.needsRenewal = replay || !this.relay
+        if (this.nodes && this.refusals.size) {
+          const entries = Object.entries(this.nodes)
+          const usable = entries.filter(([id, node]) => !this.refusals.rejected(id, node.token))
+          if (usable.length !== entries.length) this.needsRenewal = true
+          this.nodes = Object.fromEntries(usable)
+        }
+        this.bindNodes()
+        this.relayAccountId = accountId
+        this.poolAccountId = accountId
+        this.exchangeRetryAt = this.needsRenewal ? tick + EXCHANGE_RETRY_MS : 0
+        this.exchangeRateLimitStreak = 0
+        if (!hadRelay && this.sponsors) this.sponsors.needsPoolRefresh = true
+        const groups =
+          parseAccountRelayGroups(fetched.relayGroups) ?? relayTokenGroups(fetched.token)
+        if (groups) {
+          await this.account.updateRelayGroups?.(groups).catch(() => undefined)
+        }
+      } catch (error) {
+        if (!current()) return null
+        const failNow = performance.now()
+        if (isRelaySignInError(error)) {
+          if (this.account.replacedAccess?.(access)) {
+            this.needsRenewal = true
+            return this.cachedRelayToken()
+          }
+          this.resetAccountRelay(accountId)
+          this.account.refuseAccess?.(access)
+          this.exchangeRetryAt = failNow + EXCHANGE_RETRY_MS
+          return null
+        }
+        if (
+          error instanceof AccountServiceError &&
+          (error.status === 429 || error.code === 'rate_limited' || error.retryAfter !== null)
+        ) {
+          this.exchangeRateLimitStreak++
+          const backoff = Math.min(
+            EXCHANGE_MAX_BACKOFF_MS,
+            60_000 * 2 ** Math.min(this.exchangeRateLimitStreak - 1, 4),
+          )
+          const retryAfterMs =
+            error.retryAfter !== null ? Math.ceil(error.retryAfter * 1000) : 0
+          this.exchangeRetryAt = failNow + Math.max(backoff, retryAfterMs)
+        } else {
+          this.exchangeRetryAt = failNow + EXCHANGE_RETRY_MS
+        }
       }
     }
     if (!current()) return null
-    // Preserve the old connection margin for services without a separate cutoff.
-    if (this.relay) {
-      const left = relayValidRemaining(this.relay)
-      if (
-        left <= 0 ||
-        (this.relay.validUntil === undefined && this.exchangeRetryAt > 0 && left < 30_000)
-      )
-        this.relay = null
-    }
+    this.cachedRelayToken()
     this.relayOnly = Boolean(this.relay || Object.keys(this.nodes ?? {}).length)
     return this.relay?.token ?? access
   }

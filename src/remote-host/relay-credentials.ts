@@ -5,7 +5,12 @@ import {
   type NodeTokens,
   type RelayGroup,
 } from '@shared/remote/relay'
-import { relayValidity, relayValidRemaining, type RelayGrant, type RelayDeadline } from '@shared/remote/relay-time'
+import {
+  relayValidity,
+  relayValidRemaining,
+  type RelayGrant,
+  type RelayDeadline,
+} from '@shared/remote/relay-time'
 import { RelayRefusals } from '@shared/remote/relay-refusals'
 
 /** The parent renews these. Check them again here when a connection actually needs one. */
@@ -41,10 +46,14 @@ export class RelayCredentials {
     this.main = this.access && typeof relay === 'string' && relay.length > 0 ? relay : null
     if (this.main && this.refused.rejected('', this.main)) this.main = null
     this.deadline = undefined
-    this.ordinary = this.access && ordinary && Number.isSafeInteger(ordinary.deadline?.expiresAt) &&
-        Number.isFinite(ordinary.deadline?.monotonicUntil)
-      ? { ...ordinary, nodeTokens: parseNodeTokens(ordinary.nodeTokens, 'ipc') }
-      : undefined
+    this.ordinary =
+      this.access &&
+      ordinary &&
+      (ordinary.token === null || typeof ordinary.token === 'string') &&
+      Number.isSafeInteger(ordinary.deadline?.expiresAt) &&
+      Number.isFinite(ordinary.deadline?.monotonicUntil)
+        ? { ...ordinary, nodeTokens: parseNodeTokens(ordinary.nodeTokens, 'ipc') }
+        : undefined
     this.rdNodes = this.access ? parseNodeTokens(nodes, 'ipc') : {}
     if (this.refused.size) {
       this.rdNodes = Object.fromEntries(
@@ -86,7 +95,10 @@ export class RelayCredentials {
     const grant = this.ordinary
     if (grant?.token) {
       const tick = Number(process.hrtime.bigint()) / 1e6
-      if (!this.refused.rejected('', grant.token) && relayValidRemaining(grant.deadline, Date.now(), tick) > 0)
+      if (
+        !this.refused.rejected('', grant.token) &&
+        relayValidRemaining(grant.deadline, Date.now(), tick) > 0
+      )
         return grant.token
       grant.token = null
     }
