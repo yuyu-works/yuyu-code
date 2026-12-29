@@ -392,7 +392,12 @@ class TeamDirectory internal constructor(
             calling("Keys were not handed over") {
                 val row = api.teams().firstOrNull { it.id == team } ?: return@calling
                 readTeam(session, row.isRestoring, TeamSync.Depth.RECORDS)
-                if (session.trouble == null) guarded(session) { tend(session, syncOf(session, row.isRestoring)) }
+                if (session.trouble == null) guarded(session) {
+                    pendingUpkeep(session, syncOf(session, row.isRestoring), api)?.let {
+                        it.handOverPending()
+                        it.wrapAgain()
+                    }
+                }
             }
         } finally {
             publish()
@@ -861,15 +866,20 @@ class TeamDirectory internal constructor(
         }
         publish()
         untilEnough {
-            // Those that had no turn the last time come first.
+            // A team at the tail may only get as far as its first page. Give it priority
+            // until it has had a full budget of its own or finished its reading.
+            var first = true
             for (row in rows.sortedBy { sessions.getValue(it.id).lastReading }) {
                 val session = sessions.getValue(row.id)
                 if (waiting(session)) continue
-                session.lastReading = number
+                if (first) session.lastReading = number
+                first = false
                 try {
                     readTeam(session, row.isRestoring, through = once)
+                    if (session.saved.nextProject == null) session.lastReading = number
                 } catch (e: TeamCallException.Refused) {
                     if (!e.isTooOften) throw e
+                    session.lastReading = number
                 }
                 publish()
             }
@@ -1047,17 +1057,17 @@ class TeamDirectory internal constructor(
         } finally {
             for (e in sync.stopped) stop(session, e)
         }
-        if (depth != TeamSync.Depth.RECORDS) tend(session, sync, through)
+        if (depth != TeamSync.Depth.RECORDS) pendingUpkeep(session, sync, through)?.wrapAgain()
     }
 
     private fun syncOf(session: TeamSession, isRestoring: Boolean, through: TeamApi = api) =
         TeamSync(account, session, through, store, server, nowMs, isRestoring, asking = asking(session, through))
 
-    private suspend fun tend(session: TeamSession, sync: TeamSync, through: TeamApi = api) {
+    private fun pendingUpkeep(session: TeamSession, sync: TeamSync, through: TeamApi): TeamUpkeep? {
         val isReady = session.device != null && !session.isBehind && !session.saved.view.isRestoring
-        if (!isReady || session.saved.leavingTeam || session.saved.clearingProject != null) return
-        if (session.saved.stops.any { it.project == null }) return
-        upkeep(session, sync, through).run()
+        if (!isReady || session.saved.leavingTeam || session.saved.clearingProject != null) return null
+        if (session.saved.stops.any { it.project == null }) return null
+        return upkeep(session, sync, through)
     }
 
     private fun upkeep(session: TeamSession, sync: TeamSync, through: TeamApi = api) =

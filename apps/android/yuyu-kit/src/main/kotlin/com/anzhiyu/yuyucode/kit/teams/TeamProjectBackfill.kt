@@ -38,12 +38,13 @@ internal class TeamProjectBackfill(
     private val members = team.state!!
     private val ownId = session.deviceId!!
 
-    suspend fun run(wasRead: (String) -> Boolean) {
+    suspend fun run(projects: Collection<String>, writesPaused: (String) -> Boolean) {
         val sender = members.devices[TeamSuite.hexEncode(ownId)] ?: return
         if (sender.account != me || !sender.personal() || session.saved.view.rekeyingSinceMs != null) return
-        for (view in session.saved.view.projects) {
-            val id = view.id
-            if (!wasRead(id) || view.rekeyingSinceMs != null || id in session.saved.leavingProjects ||
+        val views = session.saved.view.projects.associateBy { it.id }
+        for (id in projects) {
+            val view = views[id] ?: continue
+            if (writesPaused(id) || view.rekeyingSinceMs != null || id in session.saved.leavingProjects ||
                 session.saved.stops.any { it.project == id }) continue
             val project = session.projects[id] ?: continue
             val state = project.state ?: continue

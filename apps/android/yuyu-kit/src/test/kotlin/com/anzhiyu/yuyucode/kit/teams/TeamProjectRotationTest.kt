@@ -1,0 +1,157 @@
+package com.anzhiyu.yuyucode.kit.teams
+
+import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.Assertions.assertArrayEquals
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.io.File
+import java.util.UUID
+
+class TeamProjectRotationTest {
+    @TempDir
+    lateinit var folder: File
+
+    private val world = TeamWorld()
+    private val team = world.team("Payments", Gear(Person("Owner")))
+    private val old = Gear(Person("Member"))
+    private val lead by lazy { WorldPhone(world, Person("Lead"), File(folder, "lead")) }
+    private val replacement by lazy { WorldPhone(world, old.person, File(folder, "replacement")) }
+
+    private fun projects(count: Int, approvedHere: Boolean = false, team: WorldTeam = this.team): List<WorldProject> {
+        lead.identify(team)
+        replacement.identify(team)
+        team.admit(lead.gear)
+        team.promote(lead.person)
+        team.admit(old)
+        val projects = List(count) { team.project("Project $it", lead.gear) }
+        for (project in setOf(projects.first(), projects.last())) project.place(old.person)
+        team.revoke(old)
+        team.admit(replacement.gear, by = if (approvedHere) lead.gear else team.owner)
+        return projects
+    }
+
+    @Test
+    fun aHundredProjectsTakeTurnsAcrossRestartsWithoutLosingEarlierWork() = runTest {
+        val all = projects(100)
+        val first = all.first()
+        val last = all.last()
+        first.records.resource(lead.gear, UUID.randomUUID().toString(), "Guide", "Keep this text.")
+        val shared = listOf(first, last)
+        val expected = shared.map { Triple(it.id, 2L, replacement.gear.hex) }
+
+        suspend fun refresh(): String {
+            world.asked.clear()
+            lead.app.refresh()
+            assertTrue(world.asked.size <= 100)
+            assertEquals(all.map { it.id }, lead.view(team).projects.map { it.id })
+            return world.asked.first { "/projects/" in it && "/chain/from/" in it }.substringBefore("/chain/")
+        }
+        val start = refresh()
+        assertEquals(expected.take(1), team.handedOver)
+        assertFalse(lead.view(team).areResourcesRead)
+        val guide = lead.view(team).resources.single()
+        lead.restart()
+        world.now += 61_000
+        assertNotEquals(start, refresh())
+        assertEquals("Keep this text.", lead.text(team, guide))
+        for (pass in 1..20) {
+            if (team.handedOver == expected && lead.view(team).projects.all { it.name != null }) break
+            world.now += 61_000
+            refresh()
+        }
+        assertEquals(expected, team.handedOver)
+        assertEquals(List(100) { "Project $it" }, lead.view(team).projects.map { it.name })
+        assertTrue(lead.view(team).areResourcesRead)
+        assertEquals("Keep this text.", lead.text(team, guide))
+        replacement.app.refresh()
+        for (project in shared) {
+            val keys = replacement.keys(team)!!.of(project.id)
+            assertEquals(setOf(2L), keys.keys)
+            assertArrayEquals(project.records.keys.getValue(2L), keys.getValue(2L))
+        }
+        assertTrue(world.alarms.isEmpty())
+    }
+
+    @Test
+    fun aSecondLargeTeamGetsTheNextFullTurnEvenIfItsReadAlreadyStarted() = runTest {
+        val other = world.team("Support", team.owner)
+        val first = projects(20)
+        val second = projects(20, team = other)
+        // Leave just one request for the other team. It starts reading but cannot reach its grants.
+        val prefix = "/teams/${team.id}/projects/"
+        world.waits = { _, path ->
+            if (path.startsWith(prefix) && path.endsWith("/resources")) {
+                val last = world.asked.last { it.startsWith(prefix) && it.endsWith("/chain/from/0") }
+                if (path == last.substringBefore("/chain/") + "/resources") {
+                    val project = team.projects.getValue(path.removePrefix(prefix).substringBefore('/'))
+                    repeat(99 - world.asked.size) {
+                        project.records.resource(lead.gear, UUID.randomUUID().toString(), "Guide $it", "Notes.")
+                    }
+                }
+            }
+        }
+        lead.app.refresh()
+        assertEquals(100, world.asked.size)
+        assertTrue(world.asked.last().startsWith("/teams/${other.id}/chain/"))
+        assertTrue(other.handedOver.isEmpty())
+        world.waits = { _, _ -> }
+        repeat(5) { pass ->
+            world.now += 61_000
+            world.asked.clear()
+            lead.app.refresh()
+            assertTrue(world.asked.size <= 100)
+            if (pass == 0) assertTrue(world.asked[1].startsWith("/teams/${other.id}/chain/"))
+        }
+        for ((group, projects) in listOf(team to first, other to second)) {
+            val shared = listOf(projects.first(), projects.last())
+            assertEquals(shared.map { Triple(it.id, 2L, replacement.gear.hex) }, group.handedOver)
+        }
+    }
+
+    @Test
+    fun aLongProjectLeavesRoomToCheckAndSubmitForTheOneBeforeIt() = runTest {
+        // Another team's texts leave enough for the first grant and part of the second chain.
+        lead.identify(team)
+        team.admit(lead.gear)
+        repeat(56) { team.records.resource(team.owner, UUID.randomUUID().toString(), "Guide $it", "Notes.") }
+        val other = world.team("Support", team.owner)
+        val (first, last) = projects(2, team = other)
+        repeat(40) { last.rename("Revision $it") }
+        lead.app.refresh()
+        val history = "/projects/${last.id}/chain/from/"
+        assertTrue(world.asked.any { it.endsWith(history + "0") })
+        assertTrue(world.asked.size <= 100)
+        val firstBatch = Triple(first.id, 2L, replacement.gear.hex)
+        assertEquals(listOf(firstBatch), other.handedOver)
+
+        lead.restart()
+        world.asked.clear()
+        world.now += 61_000
+        lead.app.refresh()
+        assertTrue(world.asked.size <= 100)
+        assertNotEquals("0", world.asked.first { history in it }.substringAfter(history))
+        assertEquals(listOf(firstBatch, Triple(last.id, 2L, replacement.gear.hex)), other.handedOver)
+    }
+
+    @Test
+    fun anActivatedTextWaitsUntilAfterTheGrantAndDelivery() = runTest { activatedText(approvedHere = false) }
+
+    @Test
+    fun anApproverAlsoDeliversBeforeReadingActivatedTexts() = runTest { activatedText(approvedHere = true) }
+
+    private suspend fun activatedText(approvedHere: Boolean) {
+        val project = projects(1, approvedHere).single()
+        val id = UUID.randomUUID().toString()
+        project.activate(Triple(id, false, project.records.resource(lead.gear, id, "Guide", "A copy.")))
+        lead.app.refresh()
+        val delivered = world.asked.indexOfFirst { it.endsWith("/projects/${project.id}/envelopes") }
+        val opened = world.asked.indexOfFirst { "/resources/$id/versions/" in it }
+        assertTrue(delivered in 0 until opened)
+        assertEquals(listOf(Triple(project.id, 2L, replacement.gear.hex)), team.handedOver.filter { it.first == project.id })
+        assertEquals("A copy.", lead.text(team, lead.view(team).projects.single().resources.single()))
+    }
+}

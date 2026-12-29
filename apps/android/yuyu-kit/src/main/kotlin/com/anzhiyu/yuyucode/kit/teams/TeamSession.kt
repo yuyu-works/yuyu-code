@@ -141,6 +141,10 @@ internal data class SavedTeam(
     val clearingProject: String? = null,
     /** When the server last had no such team for this account while it was being put back from a backup. */
     val missingAtMs: Long? = null,
+    /** Where the next ordinary refresh starts in the server's list. Never a grant of access. */
+    val nextProject: String? = null,
+    /** While the resource lists are incomplete, the projects whose lists have already come in. */
+    val readResourceLists: Set<String> = emptySet(),
 ) {
     fun encoded(): ByteArray = json.encodeToString(serializer(), this).toByteArray(Charsets.UTF_8)
 
@@ -263,6 +267,7 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
             handed = saved.handed.ofOthers(),
             conflicts = saved.conflicts.ofOthers(),
             backfill = saved.backfill - project,
+            readResourceLists = saved.readResourceLists - project,
             unwrapped = saved.unwrapped - project,
             // A sync has already set the count from its fresh list, including any new projects.
             view = saved.view.withoutProjects(setOf(project), recount = saved.clearingProject == project),

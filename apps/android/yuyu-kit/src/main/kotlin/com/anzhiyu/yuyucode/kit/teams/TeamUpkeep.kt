@@ -31,17 +31,19 @@ internal class TeamUpkeep(
             !it.revoked && it.kind <= TeamLedger.MAX_PERSONAL_KIND && isByThisPhone(it.added)
         }
 
-    suspend fun run() {
-        handOver { project, id, device -> if (!isStopped(project)) orLater { handOver(project, id, device) } }
-        wrapAgain()
+    /** On refresh only the projects checked in this pass can enter the handoff. */
+    suspend fun handOverPending(projects: Collection<String> = session.projects.keys) {
+        handOver(projects) { project, id, device ->
+            if (!isStopped(project) && !sync.leftAsItWas(project)) orLater { handOver(project, id, device) }
+        }
     }
 
     /** Hands over all there is before this phone leaves the team. What keeps it from that is thrown. */
-    suspend fun finish() = handOver { project, id, device -> handOver(project, id, device) }
+    suspend fun finish() = handOver(session.projects.keys) { project, id, device -> handOver(project, id, device) }
 
-    private suspend fun handOver(toEach: suspend (project: String?, id: String, device: ChainDevice) -> Unit) {
+    private suspend fun handOver(projects: Collection<String>, toEach: suspend (project: String?, id: String, device: ChainDevice) -> Unit) {
         for ((id, device) in letIn) {
-            for (project in listOf(null) + session.projects.keys) {
+            for (project in listOf(null) + projects) {
                 if (project !in session.saved.leavingProjects) toEach(project, TeamIds.textOfHex(id), device)
             }
         }
@@ -68,12 +70,12 @@ internal class TeamUpkeep(
         if (!complete) throw TeamCallException.Refused(409, TeamCallException.CONFLICT)
     }
 
-    private suspend fun wrapAgain() {
+    suspend fun wrapAgain() {
         val me = TeamIds.hex(account)
         val teamState = session.ledger!!.state!!
         for (place in session.saved.unwrapped) {
             val project = place.takeIf { it != WHOLE_TEAM }
-            if (isStopped(project) || project in session.saved.leavingProjects) continue
+            if (isStopped(project) || sync.leftAsItWas(project) || project in session.saved.leavingProjects) continue
             val state = session.ledgerOf(project)?.state ?: continue
             // Only who may write there can do this.
             val isAllowed = if (project == null) TeamChain.manager(state, me) else TeamChain.lead(state, teamState, me)
