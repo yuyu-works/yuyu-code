@@ -38,9 +38,15 @@ extension CompanyRelayDialTests {
     try await checkHandoff(standby: true, slowWelcome: true, action: .cancel)
   }
 
+  @Test func withdrawnAutomaticPromotionProtectsTheFirstRedialAfterADirectDrop() async throws {
+    try await checkHandoff(standby: true, slowWelcome: true, automatic: true)
+  }
+
   private enum Action { case keep, signOut, switchAccount, cancel }
 
-  private func checkHandoff(standby: Bool, slowWelcome: Bool, action: Action = .keep) async throws {
+  private func checkHandoff(
+    standby: Bool, slowWelcome: Bool, action: Action = .keep, automatic: Bool = false
+  ) async throws {
     let host = TestHost()
     let address = try #require(await host.addresses.first)
     let key = NoiseKeyPair()
@@ -85,8 +91,10 @@ extension CompanyRelayDialTests {
     try await control.until { $0.reaches.last == .direct(address) }
     if standby { try await waitFor { await channel.hasStandby } }
     await host.withholdNextMoveWelcome()
-    let comparison = Task { await channel.comparePaths() }
-    defer { comparison.cancel() }
+    let takeover = Task {
+      if automatic { await host.drop() } else { await channel.comparePaths() }
+    }
+    defer { takeover.cancel() }
     try await waitFor { await host.withheldMoveWelcome }
     #expect(await host.promotes.count == (standby ? 1 : 0))
     let calls = Task { await channel.requests([("echo", "first"), ("echo", "second")]) }
@@ -112,7 +120,7 @@ extension CompanyRelayDialTests {
       welcome.open()
     }
     try await waitFor { await host.hellos.count >= 3 && control.reaches.count >= 2 }
-    await comparison.value
+    await takeover.value
     let answers = await calls.value
     #expect(control.reaches.last == .direct(address))
     #expect(relays.sockets.first?.isClosed == true)

@@ -1575,6 +1575,7 @@ public actor RemoteChannel: HostChannel {
         if !stopped, case .dropped = ending, let session = self.session, !session.awaitingRedial {
           await failed(session.reach, since: session.answeredAt, unexpectedDrop: !session.intentionalClose)
         }
+        var withdrawnHandoff = self.session?.awaitingRedial == true
         // A path that went while another connection is kept beside it: that one takes the
         // session over at once, with nothing to show.
         if case .dropped = ending, resumeToken != nil, let kept = takeAside() {
@@ -1583,19 +1584,21 @@ public actor RemoteChannel: HostChannel {
           promoting = true
           promotingAside = kept
           Logger.remote.info("The connection went; the standby takes the session over")
-          let move = await promote(kept)
+          let promotion = await promote(kept)
           promoting = false
           promotingAside = nil
           if stopped { return }
-          if let move {
+          if let move = promotion.move {
             moved = move
             continue
           }
+          // The old session is already gone, so it cannot carry the redial flag.
+          withdrawnHandoff = withdrawnHandoff || promotion.withdrawnAfterSend
         }
         var reason: ClosingReason?
         if case .closing(let said) = ending { reason = said }
         // A host that says why ends the session; one that just went keeps it for a while.
-        redialingHandoff = self.session?.awaitingRedial == true
+        redialingHandoff = withdrawnHandoff
         drop(keepingSession: resumeToken != nil && !ending.isClosing)
         if stopped { return }
         if discardingPairing {
@@ -3175,7 +3178,7 @@ public actor RemoteChannel: HostChannel {
     standby = nil
     stopTiming()
     moving = (kept.transport, kept.reach, kept.account, false)
-    guard let move = await promote(kept), !stopped, self.connection == connection, session != nil else {
+    guard let move = await promote(kept).move, !stopped, self.connection == connection, session != nil else {
       Logger.remote.info("The standby could not take the session over")
       endMoving()
       return false
@@ -3260,20 +3263,20 @@ public actor RemoteChannel: HostChannel {
   }
 
   /// Takes the session over on a connection kept aside: the host answers with a welcome naming what
-  /// it read, as for a resuming hello. Nil when it does not within `timing.promote`.
-  private func promote(_ kept: AsideConnection) async -> Move? {
+  /// it read, as for a resuming hello. Only a withdrawal after sending can require a protected redial.
+  private func promote(_ kept: AsideConnection) async -> (move: Move?, withdrawnAfterSend: Bool) {
     guard await Self.mayMove(to: kept.reach, via: relay), !kept.transport.relayWithdrawn,
       kept.transport.relay?.isDraining != true,
       permitsHandoff(to: kept.reach, owner: kept.account),
       !stopped, let token = resumeToken
     else {
       kept.close()
-      return nil
+      return (nil, false)
     }
     let resume = ResumeRequest(token: token, received: received)
     guard let (transport, channel) = await kept.promote(received: received) else {
       await failed(kept.reach, since: kept.heardAt)
-      return nil
+      return (nil, false)
     }
     // The automatic promotion after a drop has no old connection or pending move.
     if (moving?.transport as? HandoffTransport) === transport { moving?.sent = true }
@@ -3281,13 +3284,15 @@ public actor RemoteChannel: HostChannel {
       await Self.mayMove(to: kept.reach, via: relay), !transport.relayWithdrawn, transport.relay?.isDraining != true,
       permitsHandoff(to: kept.reach, owner: kept.account)
     else {
+      let withdrawn = transport.relayWithdrawn || !permitsHandoff(to: kept.reach, owner: kept.account)
       transport.close()
       if !transport.relayWithdrawn { await failed(kept.reach, since: kept.heardAt) }
-      return nil
+      return (nil, withdrawn)
     }
-    return Move(
+    let move = Move(
       session: Session(transport: transport, channel: channel, account: kept.account, reach: kept.reach),
       welcome: welcome, resume: resume)
+    return (move, false)
   }
 
   /// The connection kept aside that takes the session over when its path fails: the one a move
