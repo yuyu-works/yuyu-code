@@ -289,6 +289,7 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
       ...(module ? ['--reflog'] : []),
       '--not',
       ...known,
+      '--', // The loose refs are also files in this working directory.
     )
     if (review) review.record([gitDir, commits])
     return commits.trim() !== (review ? '' : '0')
