@@ -653,6 +653,7 @@ export class ReplyCard {
     for (let i = fences.length - 1; i >= 0; i--) {
       const fence = fences[i];
       const card = ReplyCard.parse(ReplyCard.nameOf(fence.meta), fence.source, true).markdown();
+      if (card.trim().length === 0 && fence.source.trim().length > 0) continue;
       lines.splice(fence.start, fence.end - fence.start, card);
     }
     return lines.join('\n');

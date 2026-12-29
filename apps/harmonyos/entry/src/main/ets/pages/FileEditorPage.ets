@@ -1298,7 +1298,7 @@ export struct FilePreviewPage {
     const text = this.fileText();
     if (text !== this.cachedMarkdownSource || this.cachedMarkdownBlocks.length === 0) {
       this.cachedMarkdownSource = text;
-      this.cachedMarkdownBlocks = parseMarkdown(text);
+      this.cachedMarkdownBlocks = parseMarkdown(text, { allowReplyCards: false });
     }
     return this.cachedMarkdownBlocks;
   }

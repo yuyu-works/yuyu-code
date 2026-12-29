@@ -1228,7 +1228,7 @@ export struct LocalFilePreviewSheet {
         if (this.isMarkdownFile() && this.showMarkdownRendered) {
           Scroll(this.scroller) {
             Column({ space: 8 }) {
-              ForEach(parseMarkdown(this.content.text), (blk: MarkdownBlock, _idx: number) => {
+              ForEach(parseMarkdown(this.content.text, { allowReplyCards: false }), (blk: MarkdownBlock, _idx: number) => {
                 Text(blk.code ?? blk.spans.map((s: MarkdownSpan): string => s.text).join(''))
                   .fontSize(blk.kind === 'heading' ? (blk.level === 1 ? 20 : 17) : 14.5)
                   .fontWeight(blk.kind === 'heading' ? 600 : FontWeight.Normal)

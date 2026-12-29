@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { load } from './ets-page.mjs';
 import { ReplyCard } from '../main/ets/model/ReplyCard.ts';
 import { parseCodeFence } from '../main/ets/model/MarkdownLinks.ts';
 import { parseMarkdown } from '../main/ets/model/Markdown.ts';
@@ -224,7 +225,46 @@ test('streaming hides partial settings and rows, and ConversationRows settles wh
   assert.equal(settledRows[0].markdown?.[1].rows?.length, 3); // header + Search + Cart
 });
 
-test('copy, export, find, and previews strip ui fences and settings', () => {
+test('file and task documents keep ui examples as code, including valid card syntax', async () => {
+  const { FilePreviewPage } = load('pages/FileEditorPage.ets', { parseMarkdown });
+  const { TaskDocumentScreen } = load('pages/TaskDocumentScreen.ets', { parseMarkdown });
+  const body = 'title: Demo\n<button>Save</button>';
+  const text = ['```ui app', body, '```'].join('\n');
+  const file = Object.assign(Object.create(FilePreviewPage.struct.prototype), { fileText: () => text });
+  const task = Object.assign(Object.create(TaskDocumentScreen.struct.prototype), {
+    store: { readArtifactDocumentMarkdown: async () => text }, version: 1,
+    sameDocument: () => true, checkOwner() {}, refreshComments() {},
+  });
+  await task.loadAll();
+  for (const blocks of [file.markdownBlocks(), task.blocks]) {
+    assert.deepEqual(blocks.map(block => block.kind), ['code']);
+    assert.equal(blocks[0].code, body);
+  }
+  assert.equal(task.blocks[0].sourceOffset, 0);
+  assert.deepEqual(parseMarkdown(text).map(block => block.kind), ['paragraph', 'card_on_computer']);
+});
+
+test('finished ui fences without a readable card retain their source throughout a thread', () => {
+  for (const [info, body] of [['ui', 'button: Save\nicon: floppy'], ['ui app', '<button>Save</button>']]) {
+    const partial = ['```' + info, body].join('\n');
+    const text = partial + '\n```';
+    const entries = [{ id: 'a', kind: 'assistant', createdAt: 1, text }];
+    assert.equal(parseMarkdown(partial, { streaming: true }).some(block => block.kind === 'code'), false);
+    for (const source of [text, partial]) {
+      const blocks = parseMarkdown(source);
+      assert.deepEqual(blocks.map(block => block.kind), ['code']);
+      assert.equal(blocks[0].code, body);
+    }
+    assert.equal(ReplyCard.plain('Before\n' + text + '\nAfter'), 'Before\n' + text + '\nAfter');
+    assert.deepEqual(findInLoadedEntries(entries, 'Save'), ['a']);
+    assert.ok(buildDelegateCarriedContext(entries).includes(body));
+    assert.ok(buildConversationExportMarkdown('T', 'A', 'H', 'P', entries, 'en').content.includes(text));
+    const json = buildConversationExportJson('s', 'T', 'A', 'H', 'P', entries, 1);
+    assert.equal(JSON.parse(json.content).messages[0].text, text);
+  }
+});
+
+test('copy, Markdown export, find, and previews strip ui fences and settings', () => {
   const replyText = [
     'Summary below.',
     '',
@@ -260,9 +300,8 @@ test('copy, export, find, and previews strip ui fences and settings', () => {
   assert.ok(!mdExport.content.includes('unit: k'));
 
   const jsonExport = buildConversationExportJson('s1', 'Traffic', 'Claude', 'Mac', 'App', entries, 100);
-  assert.ok(jsonExport.content.includes('Requests per day'));
-  assert.ok(!jsonExport.content.includes('```ui'));
-  assert.ok(!jsonExport.content.includes('unit: k'));
+  // yuyu: JSON exports keep the original message, including card settings, for lossless reuse.
+  assert.equal(JSON.parse(jsonExport.content).messages[1].text, replyText);
 
   // Carried context for delegation
   const carried = buildDelegateCarriedContext(entries);

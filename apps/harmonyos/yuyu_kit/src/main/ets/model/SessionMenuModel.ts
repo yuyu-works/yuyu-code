@@ -1135,8 +1135,8 @@ export function buildConversationExportJson(
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if ((entry.kind === 'user' && entry.approval !== true) || entry.kind === 'assistant') {
-      const body = (entry.kind === 'assistant' ? ReplyCard.plain(entry.text ?? '') : (entry.text ?? '')).trim();
-      if (body.length === 0) continue;
+      const body = entry.kind === 'assistant' ? (entry.text ?? '') : (entry.text ?? '').trim();
+      if (body.trim().length === 0) continue;
       messages.push({
         id: entry.id,
         role: entry.kind,

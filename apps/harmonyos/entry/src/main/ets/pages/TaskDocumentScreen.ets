@@ -211,7 +211,7 @@ export struct TaskDocumentScreen {
       const text = await this.store.readArtifactDocumentMarkdown(host, id, version);
       if (!this.sameDocument(page)) return;
       this.markdown = text ?? '';
-      this.blocks = parseMarkdown(this.markdown, { trackSource: true });
+      this.blocks = parseMarkdown(this.markdown, { trackSource: true, allowReplyCards: false });
       if (version > 1) {
         const prev = await this.store.readArtifactDocumentMarkdown(host, id, version - 1);
         if (!this.sameDocument(page)) return;

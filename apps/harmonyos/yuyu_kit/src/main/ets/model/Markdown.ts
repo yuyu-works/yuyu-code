@@ -1205,9 +1205,19 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
         }
         body.push(fenceIndent > 0 ? stripLeadingIndent(nextLine, fenceIndent) : nextLine);
       }
+      const source = body.join('\n');
+      const codeBlock: MarkdownBlock = {
+        kind: 'code',
+        spans: [],
+        code: source,
+        language: fenceInfo.language ?? '',
+      };
+      if (!fenceClosed) codeBlock.unclosed = true;
+      if (fenceInfo.title !== undefined) codeBlock.title = fenceInfo.title;
+      if (fenceInList && activeList !== undefined) codeBlock.listDepth = activeList.level + 1;
       if (allowReplyCards && fenceInfo.card !== undefined) {
         const done = fenceClosed || !streaming;
-        const card = ReplyCard.parse(fenceInfo.card, body.join('\n'), done);
+        const card = ReplyCard.parse(fenceInfo.card, source, done);
         const cardListDepth = fenceInList && activeList !== undefined ? activeList.level + 1 : undefined;
         if (card.type === 'gallery') {
           const items = card.galleryItems();
@@ -1233,6 +1243,11 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
           }
         }
         const cardMd = card.markdown(false);
+        // A completed example or legacy reply may have no readable card representation.
+        if (done && cardMd.trim().length === 0 && card.note === null && source.trim().length > 0) {
+          append(codeBlock, first);
+          continue;
+        }
         if (cardMd.length > 0) {
           const inner = parseMarkdown(cardMd, {
             streaming: !done,
@@ -1270,19 +1285,10 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
         continue;
       }
       const langLower = (fenceInfo.language ?? '').toLowerCase();
-      const codeBlock: MarkdownBlock = {
-        kind: 'code',
-        spans: [],
-        code: body.join('\n'),
-        language: fenceInfo.language ?? '',
-      };
-      if (!fenceClosed) codeBlock.unclosed = true;
-      if (langLower === 'math' && (codeBlock.code ?? '').trim().length > 0) {
+      if (langLower === 'math' && source.trim().length > 0) {
         formulaCounter++;
         codeBlock.equationNumber = formulaCounter;
       }
-      if (fenceInfo.title !== undefined) codeBlock.title = fenceInfo.title;
-      if (fenceInList && activeList !== undefined) codeBlock.listDepth = activeList.level + 1;
       append(codeBlock, first);
       continue;
     }
