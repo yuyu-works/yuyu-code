@@ -50,6 +50,26 @@ export class DeliveryTriage {
     return this.pending.has(requestId)
   }
 
+  /** The queued report may have finished while a work message was being sent. */
+  restoreAfterRework(
+    request: BotRequest,
+    hadPendingReport: boolean,
+    reschedule: (bot: Bot) => boolean,
+  ): boolean {
+    if (hadPendingReport) {
+      const bot = this.host.bots.get(request.botId)
+      const eligible = bot && request.archivedAt === null && request.status !== 'cancelled'
+      if (!eligible || !reschedule(bot)) this.clear(request.id)
+    }
+    if (!request.delivery?.triaging || this.hasPending(request.id)) return false
+    for (const queue of this.queues.values()) {
+      if (queue.some((batch) => batch.ids.includes(request.id))) return false
+    }
+    request.delivery = deliveryEndTriage(request.delivery)
+    request.updatedAt = Math.max(request.updatedAt, this.host.now())
+    return true
+  }
+
   /** Drops tracking for a request whose delivery moved on (re-reported, merged, discarded, etc.). */
   clear(requestId: string): void {
     this.pending.delete(requestId)
@@ -107,13 +127,12 @@ export class DeliveryTriage {
     report: string,
   ): (options?: { requeue?: boolean }) => Promise<void> {
     const ids = requestIds.filter(
-      (id) => this.pending.has(id) && this.host.requests.get(id)?.delivery?.triaging === true,
+      (id) => this.pending.delete(id) && this.host.requests.get(id)?.delivery?.triaging === true,
     )
     const queue = this.queues.get(sessionId) ?? []
     // Only bridges without queue visibility need a placeholder for an earlier turn.
     const running = !this.host.awaitsTurn && this.host.isChatRunning(sessionId)
     if (!ids.length && (this.host.awaitsTurn || (!queue.length && !running))) return async () => {}
-    for (const id of ids) this.pending.delete(id)
     const addedPlaceholder = queue.length === 0 && running
     if (addedPlaceholder) queue.push({ ids: [] })
     const slot = { ids, report }
@@ -239,6 +258,7 @@ export class DeliveryTriage {
     if (this.host.disposed() || requestIds.length === 0) return
     const now = this.host.now()
     const settled: BotRequest[] = []
+    const withoutCard: string[] = []
     for (const id of requestIds) {
       this.pending.delete(id)
       const req = this.host.requests.get(id)
@@ -246,12 +266,19 @@ export class DeliveryTriage {
         continue
       }
       if (!req.delivery || req.delivery.triaging !== true) continue
+      // A summary can follow the default chat, but a card stays in its original chat.
+      const bot = this.host.bots.get(req.botId)
+      if (!bot || !this.host.chatSessionOfRequest(bot, req)) {
+        withoutCard.push(id)
+        continue
+      }
       const next = deliveryPassed(req.delivery, now, { inChat: true })
       if (next === req.delivery) continue
       req.delivery = next
       req.updatedAt = Math.max(req.updatedAt, now)
       settled.push(req)
     }
+    if (withoutCard.length) await this.escalateRequests(withoutCard)
     await this.commitSettled(settled)
   }
 

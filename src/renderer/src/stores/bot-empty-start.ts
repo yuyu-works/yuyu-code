@@ -63,6 +63,20 @@ export function botChatStartOverride(
   }
 }
 
+/** Strip incompatible options on the wire only. The same draft may be sent after an upgrade. */
+export async function botStartForHost<T extends { start?: BotChatStart | null }>(
+  hostId: string | null,
+  input: T,
+): Promise<T> {
+  if (input.start?.serviceTier === undefined) return input
+  // Keep the desktop platform and host stores out of Node-only store imports.
+  const { supportsBotChatSpeed } = await import('./bot-chat-speed')
+  if (supportsBotChatSpeed(hostId)) return input
+  const start = { ...input.start }
+  delete start.serviceTier
+  return { ...input, start }
+}
+
 /** Prunes cached start overrides for chats that have started, been archived, or been deleted. */
 export function pruneBotEmptyStarts(
   emptyStart: Record<string, BotEmptyComposerStart>,

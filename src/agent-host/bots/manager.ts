@@ -1156,6 +1156,7 @@ export class BotManager {
       isStoppingSession: (hostId, sessionId) => this.isStoppingSession(hostId, sessionId),
       sendDeliveryAction: async (requestId, text, undoDelivery) => {
         await this.deliverToWorkSession(requestId, text, {
+          checkSender: () => assertNotReplaced(this.requests.get(requestId)!),
           undoSend: (_, snapshot) => undoDelivery(snapshot),
         })
       },
@@ -15583,7 +15584,7 @@ export class BotManager {
     return true
   }
 
-  /** Restore the result and tell the caller whether clients saw the temporary running state. */
+  /** Restore the result and tell the caller whether clients need the corrected state. */
   private restoreReworkRearm(request: BotRequest, snapshot: BotRequestReworkSnapshot): boolean {
     const published = this.reworkRearmTokens.get(request)?.published === true
     this.reworkRearmTokens.delete(request)
@@ -15631,13 +15632,11 @@ export class BotManager {
     if (snapshot.previousRework === undefined) this.pendingRework.delete(request.id)
     else this.pendingRework.set(request.id, snapshot.previousRework)
     if (snapshot.heldAnswer !== undefined) this.heldAnswers.set(request.id, snapshot.heldAnswer)
-    if (snapshot.hadPendingReport) {
-      const bot = this.bots.get(request.botId)
-      if (bot && !bot.paused && request.archivedAt === null && request.status !== 'cancelled') {
-        this.scheduleMainReport(bot, request)
-      }
-    }
-    return published
+    const { hadPendingReport } = snapshot
+    const changed = this.deliveryTriage.restoreAfterRework(request, hadPendingReport, (bot) =>
+      this.scheduleMainReport(bot, request),
+    )
+    return changed || published
   }
 
   /**
@@ -18109,6 +18108,10 @@ export class BotManager {
     if (this.awayWorkOf(update.sessionId)) await this.recallWorkOf(update.sessionId)
     const mainBotId = this.botIdOfMainSession(update.sessionId)
     const chatBotId = mainBotId ? null : this.botIdOfChat(update.sessionId)
+    // Sign-in interrupts delivery reports without ending other work owned by the chat.
+    if ((mainBotId || chatBotId) && update.status === 'auth_required') {
+      await this.deliveryTriage.onChatTurnEnded(update.sessionId, false)
+    }
     if (chatBotId) {
       await this.onChatSessionUpdate(chatBotId, update)
       return

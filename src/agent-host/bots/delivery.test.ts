@@ -952,6 +952,40 @@ describe('Bot-chat triage and PR-preserving merge recovery for stuck deliveries'
     expect(deliveryStartTriage(noRule)).toBe(noRule)
   })
 
+  it.each([false, true])('retries into the chosen base after a different target (PR: %s)', (pr) => {
+    const previous = deliveryFromReport(
+      undefined,
+      {
+        ...BASE_REPORT,
+        steps: [
+          { kind: 'push', state: 'done' },
+          ...(pr ? [{ kind: 'pr', state: 'done', pr: 42 } as const] : []),
+          { kind: 'ci', state: 'done' },
+          { kind: 'merge', state: 'failed', into: 'release' },
+        ],
+      },
+      { base: 'origin/dev', added: 3, removed: 1, files: 1 },
+      1000,
+    )
+    const merge = deliveryAfterAction(previous, 'merge')
+    expect(merge.steps).toEqual([
+      { kind: 'push', state: 'done' },
+      { kind: 'ci', state: 'todo' },
+      { kind: 'merge', state: 'todo', into: 'dev' },
+      { kind: 'cleanup', state: 'todo' },
+    ])
+    expect(deliveryActionText('merge', merge)).toContain('merge this change into dev')
+    expect(deliveryActionText('merge', merge)).toContain('CI')
+    const push = deliveryAfterAction(previous, 'push_pr')
+    expect(deliveryActionText('push_pr', push)).not.toContain('#42')
+    for (const retry of [merge, push]) {
+      expect(deliverySynced(previous, retry).steps).toEqual(retry.steps)
+      expect(deliverySynced(retry, previous).steps).toEqual(previous.steps)
+      const newer = { ...previous, reportedAt: 2000 }
+      expect(deliverySynced(newer, retry).steps).toEqual(newer.steps)
+    }
+  })
+
   it('preserves completed push, PR number, and CI steps when merging a stuck PR delivery', () => {
     const stuckWithPr: BotDelivery = {
       summary: 'Fix sync dotfiles',

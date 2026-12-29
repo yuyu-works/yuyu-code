@@ -224,6 +224,16 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
     expect(triaging.queryByRole('button', { name: /Discard/i })).toBeNull()
   })
 
+  it('keeps viewing and cleanup on a delivery replaced by a new attempt', () => {
+    const previous = makeRequest('previous', 'delivered', { ...STUCK_WITH_PR, passedInChat: true })
+    const card = cardActions({ ...previous, supersededBy: 'retry' })
+    expect(card.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    expect(card.queryByRole('button', { name: /Merge into dev/i })).toBeNull()
+    expect(card.getByRole('button', { name: /Discard/i })).toBeTruthy()
+    expect(card.getByRole('button', { name: /Open session/i })).toBeTruthy()
+    expect(card.getByRole('button', { name: /View changes/i })).toBeTruthy()
+  })
+
   it('offers Push & open PR for both a historical PR and a rule-less card', () => {
     const stuck = cardActions(makeRequest('r-pr-stuck', 'delivered', STUCK_WITH_PR), true)
     // yuyu: the worker checks for an open PR before retrying a delivery with an old number.
