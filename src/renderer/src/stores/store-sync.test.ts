@@ -30630,6 +30630,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           }))
         }
 
+        // yuyu: The host checks the displayed revision so a pick cannot confirm a newer card.
         const answerCalls: unknown[] = []
         hostMock.mockImplementation((method: string, params?: unknown) => {
           if (method === 'decisions.answer') {
@@ -30716,7 +30717,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           await Promise.resolve()
           await Promise.resolve()
           expect(answerCalls).toEqual([
-            { sessionId: 'sess-1', entryId: 'dec-layout', kind: 'pick', optionId: 'B' },
+            { sessionId: 'sess-1', entryId: 'dec-layout', version: 1, kind: 'pick', optionId: 'B' },
           ])
         } finally {
           enlargedCard.unmount()
@@ -30859,7 +30860,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
           await Promise.resolve()
           await Promise.resolve()
           expect(answerCalls).toEqual([
-            { sessionId: 'sess-2', entryId: 'dec-norec', kind: 'pick', optionId: 'B' },
+            { sessionId: 'sess-2', entryId: 'dec-norec', version: 1, kind: 'pick', optionId: 'B' },
           ])
         } finally {
           enlargedNoRecPicked.unmount()
