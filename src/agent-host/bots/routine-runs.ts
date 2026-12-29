@@ -73,6 +73,7 @@ export interface BotRoutineRunsHost {
   scheduleDrainForBots(botIds: Iterable<string>): void
   syncMainDispatchCard(bot: Bot, request: BotRequest): void
   hasOpenOutgoingHandoff(request: BotRequest): boolean
+  handoffErrorOf(request: BotRequest): string | null
 }
 
 /** Runs of a Routine that a Bot carries out. */
@@ -612,6 +613,7 @@ export class BotRoutineRuns {
       parent.id,
       this.host.requests.values(),
       this.host.requestChildHandoffs.get(parent.id),
+      (request) => this.host.handoffErrorOf(request),
     )
   }
 
@@ -635,35 +637,8 @@ export class BotRoutineRuns {
     let preserveFailed = false
     if (req) {
       const prevStatus = req.status
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       // What the Bot asks of this session from here on is work of its own, not the run.
       req.dedupKey = null
-      if (run.status === 'succeeded') {
-        req.status = 'delivered'
-        req.summary = run.output ?? null
-        setWorkErrorTemplate(req, null)
-      } else if (run.status === 'cancelled') {
-        req.status = 'cancelled'
-      } else {
-        req.status = 'failed'
-        setWorkErrorTemplate(
-          req,
-          run.error?.message ?? `Routine ${run.status}`,
-          run.status === 'interrupted' ? 'bot_routine_interrupted' : undefined,
-        )
-        req.summary = run.output ?? null
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      if (run.status === 'succeeded') {
-        req.status = 'delivered'
-        req.summary = run.output ?? null
-        req.error = null
-      } else if (run.status === 'cancelled') {
-        req.status = 'cancelled'
-      } else {
-        req.status = 'failed'
-        req.error = run.error?.message ?? `Routine ${run.status}`
-        req.summary = run.output ?? null
-=======
       preserveFailed =
         run.status === 'succeeded' &&
         (req.status === 'failed' || req.status === 'expired' || req.status === 'approval_timeout')
@@ -671,15 +646,21 @@ export class BotRoutineRuns {
         if (run.status === 'succeeded') {
           req.status = 'delivered'
           req.summary = run.output ?? null
-          req.error = null
+          setWorkErrorTemplate(req, null)
         } else if (run.status === 'cancelled') {
           req.status = 'cancelled'
         } else {
           req.status = 'failed'
-          req.error = run.error?.message ?? req.error ?? `Routine ${run.status}`
+          const message = run.error?.message ?? req.error ?? `Routine ${run.status}`
+          if (run.status === 'interrupted' || message !== req.error) {
+            setWorkErrorTemplate(
+              req,
+              message,
+              run.status === 'interrupted' ? 'bot_routine_interrupted' : undefined,
+            )
+          }
           req.summary = run.output ?? null
         }
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       }
       req.endedAt = run.endedAt ?? this.host.now()
       req.updatedAt = Math.max(req.updatedAt, this.host.now())
@@ -715,13 +696,7 @@ export class BotRoutineRuns {
       await this.host.channels.notifyOwnerAlert(
         botId,
         `Routine failed: ${routine.name}`,
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-        `Scheduled routine "${routine.name}" ended with ${run.status}: ${reason}\n\nOpen ${PRODUCT_NAME} to inspect the session.`,
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-        `Scheduled routine "${routine.name}" ended with ${run.status}: ${reason}\n\nOpen Kettu to inspect the session.`,
-=======
-        `Scheduled routine "${routine.name}" ended with ${preserveFailed ? 'failed' : run.status}: ${reason}\n\nOpen Kettu to inspect the session.`,
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+        `Scheduled routine "${routine.name}" ended with ${preserveFailed ? 'failed' : run.status}: ${reason}\n\nOpen ${PRODUCT_NAME} to inspect the session.`,
       )
     }
   }
