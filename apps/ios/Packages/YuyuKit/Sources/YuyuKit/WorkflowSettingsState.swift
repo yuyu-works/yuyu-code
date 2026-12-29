@@ -21,6 +21,13 @@ public struct WorkflowSettingsState: Equatable, Sendable {
 
   public var savingAgents: Bool { !agentChanges.isEmpty }
 
+  /// Returning from the agent picker can restart the parent page's load task before its
+  /// writes settle. Those replies already carry the full settings for this computer.
+  public mutating func beginPageLoad(for hostId: String) -> RequestToken? {
+    guard activeHostId != hostId || !savingAgents else { return nil }
+    return beginRequest(for: hostId, clearExisting: true)
+  }
+
   /// Separate switches may be changed before the first response arrives.
   public mutating func beginAgentChange(for hostId: String) -> RequestToken? {
     guard activeHostId == hostId else { return nil }

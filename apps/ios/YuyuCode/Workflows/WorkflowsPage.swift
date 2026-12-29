@@ -60,8 +60,8 @@ struct WorkflowsPage: View {
         settingsState.clear(for: targetHostId)
         return
       }
-      let token = settingsState.beginRequest(for: targetHostId, clearExisting: true)
       host.admin.start()
+      guard let token = settingsState.beginPageLoad(for: targetHostId) else { return }
       do {
         let loaded = try await host.client.workflowSettings()
         settingsState.apply(loaded, for: token, isCancelled: Task.isCancelled)

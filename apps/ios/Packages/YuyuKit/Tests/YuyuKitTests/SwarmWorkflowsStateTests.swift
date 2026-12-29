@@ -443,6 +443,8 @@ private final class DummySwarmModel {
       state.selectHost("host")
       let first = state.beginAgentChange(for: "host")!
       let second = state.beginAgentChange(for: "host")!
+      let returning = state.beginPageLoad(for: "host")
+      #expect(returning == nil && state.savingAgents)
       if failFirst { state.finishAgentChange(second, updated: nil) }
       state.finishAgentChange(first, updated: a)
       if !failFirst { state.finishAgentChange(second, updated: nil) }
@@ -460,6 +462,8 @@ private final class DummySwarmModel {
       state.finishAgentChange(late, updated: a)
       #expect(state.settings(for: "host") == nil)
       #expect(!state.savingAgents)
+      let reloaded = state.beginPageLoad(for: "host")
+      #expect(reloaded != nil)
     }
   }
 
