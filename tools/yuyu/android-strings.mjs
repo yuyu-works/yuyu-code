@@ -1516,6 +1516,30 @@ function brandTable(source) {
       '你有 1 次重置额度，或者换一个智能体在此会话继续。',
     ],
     ['Your Bots', '你的 Bot'],
+    [
+      'These projects will still have members. Counts include you.',
+      '以下项目在你退出后仍有其他成员。当前人数包含你本人。',
+    ],
+    [
+      'Membership changed or the preview expired. Tap Leave team to review the projects again.',
+      '成员已变化或预览已过期。请再点一次“退出团队”，重新核对项目。',
+    ],
+    [
+      'The server can’t verify which projects you’d leave. You’re still in the team.',
+      '服务器无法核实你将退出哪些项目。你仍在团队中。',
+    ],
+    [
+      'Too many requests. Wait before reviewing the projects again.',
+      '请求过于频繁，请稍后重新核对项目。',
+    ],
+    [
+      'Sign in again or use another approved device to leave.',
+      '请重新登录或换一台已核准的设备退出。',
+    ],
+    [
+      'Couldn’t confirm whether you left. Saved content is hidden until membership is verified.',
+      '暂时无法确认是否已退出。已隐藏缓存内容，核实成员身份后再显示。',
+    ],
   ]
   for (const [key, value] of overrides) {
     if (chinese.get(key) !== value) {

@@ -325,6 +325,24 @@ class TeamLeaveTest {
         assertEquals(listOf(previewPath, confirmPath, previewPath), world.asked)
     }
 
+    @Test
+    fun `a gateway 403 during leave needs the same membership check as a 404`() = runTest {
+        join()
+        app.refresh()
+        val before = phone.keys(team)!!.encoded()
+        for (failed in listOf(previewPath, confirmPath)) {
+            world.asked.clear()
+            world.instead = { path -> if (path == failed) TeamWorld.answer(403) {} else null }
+            val result = if (failed == previewPath) app.checkLeave(team.id) else app.confirmLeave(preview())
+            assertEquals(TeamLeave.Blocked(TeamTrouble.UNREACHABLE), result)
+            assertEquals(if (failed == previewPath) emptyList<String>() else listOf(confirmPath), posts)
+            assertEquals(failed == confirmPath, app.state.value.teams.isEmpty())
+            app.refresh()
+            assertEquals(TeamStanding.APPROVED, view.standing)
+            assertArrayEquals(before, phone.keys(team)!!.encoded())
+        }
+    }
+
     @ParameterizedTest
     @ValueSource(ints = [404, 503])
     fun `an unsupported or unavailable leave never falls back or clears saved data`(status: Int) = runTest {
@@ -346,6 +364,22 @@ class TeamLeaveTest {
     }
 
     @Test
+    fun `an unavailable leave scope is distinct from a paused team`() = runTest {
+        join()
+        app.refresh()
+        val before = phone.keys(team)!!.encoded()
+        for (refused in listOf(previewPath, confirmPath)) {
+            world.asked.clear()
+            world.instead = { path -> if (path == refused) TeamWorld.refusal(409, "leave_scope_unavailable") else null }
+            val result = if (refused == previewPath) app.checkLeave(team.id) else app.confirmLeave(preview())
+            assertEquals(TeamLeave.Blocked(TeamTrouble.STOPPED, scopeUnavailable = true), result)
+            assertEquals(if (refused == previewPath) emptyList<String>() else listOf(confirmPath), posts)
+            assertEquals(TeamStanding.APPROVED, view.standing)
+            assertArrayEquals(before, phone.keys(team)!!.encoded())
+        }
+    }
+
+    @Test
     fun `a refusal stops the team leave and consumes the preview`() = runTest {
         join()
         app.refresh()
@@ -358,7 +392,7 @@ class TeamLeaveTest {
         )) {
             val question = preview()
             world.instead = { path -> if (path == confirmPath) TeamWorld.refusal(409, code) else null }
-            assertEquals(TeamLeave.Blocked(reason), app.confirmLeave(question))
+            assertEquals(TeamLeave.Blocked(reason, scopeUnavailable = code == "leave_scope_unavailable"), app.confirmLeave(question))
             assertEquals(changed, app.confirmLeave(question))
             assertNotNull(phone.keys(team))
             assertEquals(TeamStanding.APPROVED, view.standing)
@@ -463,6 +497,37 @@ class TeamLeaveTest {
     private fun lastLead(vararg ids: String) = TeamWorld.answer(409) {
         put("error", "last_lead")
         putJsonArray("projectIds") { ids.forEach { add(it) } }
+    }
+
+    @Test
+    fun `a last lead refusal can use a reviewed project code before its name arrives`() = runTest {
+        join()
+        app.refresh()
+        val id = UUID.randomUUID().toString()
+        world.asked.clear()
+        world.instead = { path ->
+            when (path) {
+                previewPath -> TeamWorld.answer {
+                    put("scopeToken", "synthetic")
+                    putJsonArray("projects") {
+                        addJsonObject {
+                            put("id", id)
+                            put("code", "MAPS-2")
+                            put("role", "lead")
+                            put("memberCount", 2)
+                            put("willEmpty", false)
+                        }
+                    }
+                }
+                confirmPath -> lastLead(id)
+                else -> error("Unexpected leave request")
+            }
+        }
+        val question = preview()
+        assertEquals(TeamLeave.Blocked(TeamTrouble.LAST_LEAD, listOf("MAPS-2")), app.confirmLeave(question))
+        assertEquals(changed, app.confirmLeave(question))
+        assertEquals(listOf(previewPath, confirmPath), world.asked)
+        assertEquals(TeamStanding.APPROVED, view.standing)
     }
 
     @ParameterizedTest

@@ -558,14 +558,21 @@ class TeamDirectory internal constructor(
                 currentCoroutineContext().ensureActive()
                 session.sendLeave(api, store, account, confirmation)
             } catch (e: TeamCallException.Refused) {
+                if (project == null && e.status == 409 && e.code == LEAVE_SCOPE_UNAVAILABLE) {
+                    answer = TeamLeave.Blocked(TeamTrouble.STOPPED, scopeUnavailable = true)
+                    return@act null
+                }
                 if (e.code != "last_lead" || e.projectIds.isEmpty()) throw e
-                val reviewed = confirmation?.projects?.mapTo(HashSet()) { it.id }
+                val reviewed = confirmation?.projects?.associateBy { it.id }
                 val visible = session.shown().projects.associateBy { it.id }
                 val names = e.projectIds.map { id ->
                     if (reviewed != null && id !in reviewed) throw e
-                    val row = visible[id] ?: throw e
-                    if (row.stop != null || row.members.none { it.isMe }) throw e
-                    row.name?.takeIf { it.isNotBlank() && it != id } ?: throw e
+                    val row = visible[id]
+                    if (row != null && (row.stop != null || row.members.none { it.isMe })) throw e
+                    // A project shown in the preview may not have a local name yet.
+                    row?.name?.takeIf { it.isNotBlank() && it != id }
+                        ?: reviewed?.get(id)?.code?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{1,100}")) }
+                        ?: throw e
                 }
                 answer = TeamLeave.Blocked(TeamTrouble.LAST_LEAD, names)
                 return@act null

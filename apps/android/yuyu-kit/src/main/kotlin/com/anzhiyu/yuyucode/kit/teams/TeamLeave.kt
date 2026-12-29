@@ -28,10 +28,17 @@ sealed interface TeamLeave {
         }
     }
 
-    data class Blocked(val reason: TeamTrouble, val projects: List<String> = emptyList()) : TeamLeave
+    data class Blocked(
+        val reason: TeamTrouble,
+        val projects: List<String> = emptyList(),
+        /** The server stopped just this exit, not all actions on the team. */
+        val scopeUnavailable: Boolean = false,
+    ) : TeamLeave
 
     data class Left(val cleanupPending: Boolean) : TeamLeave
 }
+
+internal const val LEAVE_SCOPE_UNAVAILABLE = "leave_scope_unavailable"
 
 /** Only the dialog's lifetime and the original login can keep a team preview usable. */
 internal class LeaveScope(
