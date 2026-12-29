@@ -68,7 +68,13 @@ function useDecisionAnswer(sessionId: string, entry?: DecisionEntry) {
     revision.current = { version, until }
   }, [version])
   const answer = useAnswering(sessionId, undefined, identity)
-  return { ...answer, revision, identity }
+  const send: typeof answer.send = (action, request) => {
+    if (action !== 'undo' && performance.now() < revision.current.until) {
+      return Promise.resolve(false)
+    }
+    return answer.send(action, request)
+  }
+  return { ...answer, send, identity }
 }
 
 function primaryPickLabel(
@@ -139,10 +145,7 @@ export function DecisionFullCard({
 }: DecisionFullCardProps) {
   const { t } = useTranslation('session')
   const kept = useKeptPage(sessionId)
-  const { answering, error, away, send, revision, identity: editorKey } = useDecisionAnswer(
-    sessionId,
-    entry,
-  )
+  const { answering, error, away, send, identity: editorKey } = useDecisionAnswer(sessionId, entry)
 
   const versions = useMemo<DecisionSnapshot[]>(() => {
     const current: DecisionSnapshot = {
@@ -222,7 +225,6 @@ export function DecisionFullCard({
   const submitAnswer = useCallback(
     async (kind: 'pick' | 'revise' | 'none') => {
       if (pageIsKept(sessionId) || !interactive || away || answering !== null) return
-      if (performance.now() < revision.current.until) return
       const trimmed = note.trim()
       if (kind === 'pick' && !selectedOption) return
       if (kind === 'revise' && trimmed === '') {
@@ -255,7 +257,6 @@ export function DecisionFullCard({
       interactive,
       note,
       noteDraftKey,
-      revision,
       selectedOption,
       send,
       sessionId,
@@ -657,7 +658,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
     const raw = s.replicas[sessionId]?.state?.byId[entryId]
     return raw?.kind === 'decision' ? raw : undefined
   })
-  const { answering, error, away, send, revision } = useDecisionAnswer(sessionId, entry)
+  const { answering, error, away, send } = useDecisionAnswer(sessionId, entry)
 
   const storedSelection = useStoredDecisionSelection(sessionId, entryId)
   const [expandedSettled, setExpandedSettled] = useState(false)
@@ -684,7 +685,6 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
       !selectedOption ||
       away ||
       answering !== null ||
-      performance.now() < revision.current.until ||
       entry.status !== 'waiting'
     ) {
       return
