@@ -152,4 +152,60 @@ import Testing
     let other = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-b" })
     #expect(other.draft("thread", on: "host")?.text == "")
   }
+
+  enum Editor: CaseIterable, Sendable { case session, newSession, bot }
+
+  @Test(arguments: Editor.allCases)
+  func editingFailedSpeechKeepsTheWholeDraftPrivate(editor: Editor) async throws {
+    let account = await AccountSetup().signedIn()
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let blocked = Mutex(true)
+    let current = Mutex<String?>("account-a")
+    let store = DraftStore(
+      folder: folder,
+      beforeWrite: { _ in
+        if blocked.withLock({ $0 }) { try? Data("busy".utf8).write(to: folder) }
+      }, schedule: { _, _ in }, voiceAccount: { current.withLock { $0 } })
+    let bot = BotFirstMessageTarget(hostId: "host", botId: "bot", chatId: "chat")
+    let thread = editor == .bot ? bot.draftKey : "thread"
+    let target: DraftStore.VoiceTarget = editor == .newSession ? .newSession : .session(thread, on: "host")
+    let draft = try #require(store.voiceDraft(target, owner: account.pairingAccount, text: "", caret: 0))
+    let receipt = try #require(draft.keep("partial", editing: true))
+    #expect(await !receipt.value)
+    #expect(store.reopenVoice(target, for: "account-a") == nil)
+    blocked.withLock { $0 = false }
+    try FileManager.default.removeItem(at: folder)
+
+    // The rejected insertion cannot be saved by an automatic echo or another draft's flush.
+    let inserted = SessionDraft(text: "partial")
+    if editor == .newSession {
+      store.saveNewSession(inserted, on: nil)
+    } else {
+      store.save(inserted, for: thread, on: "host")
+    }
+    store.save(SessionDraft(text: "other"), for: "other", on: "host")
+    #expect(await store.flushAndWait())
+    #expect(store.draft(thread, on: "host") == nil)
+    #expect(store.newSessionDraft() == nil)
+
+    let continued = SessionDraft(text: "partial continued")
+    switch editor {
+    case .session: store.save(continued, for: thread, on: "host")
+    case .newSession: store.saveNewSession(continued, on: nil)
+    case .bot: #expect(store.saveFirstDraft(continued, for: bot, replacing: inserted))
+    }
+    #expect(await store.flushAndWait())
+    current.withLock { $0 = "account-b" }
+    #expect(store.reopenVoice(target, for: "account-b")?.draft.text == "")
+    let next = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-b" })
+    let speaker = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
+    if editor == .newSession {
+      #expect(next.newSessionDraft(opening: true)?.draft.text == "")
+      #expect(speaker.newSessionDraft(opening: true)?.draft.text == continued.text)
+    } else {
+      #expect(next.draft(thread, on: "host", opening: true)?.text == "")
+      #expect(speaker.draft(thread, on: "host", opening: true)?.text == continued.text)
+    }
+  }
 }

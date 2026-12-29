@@ -702,7 +702,8 @@ public final class DraftStore: Sendable {
   /// words private as well, until the speaker sends or empties the box.
   private func editVoice(_ edit: inout SessionDraft?, in file: URL, host: String?, state: inout State) -> Bool {
     guard let voiceAccount, state.voiceEditors[file] != .ordinary else { return true }
-    if let failed = state.rejectedSpeech[file], edit?.text == failed.text { return false }
+    let failed = state.rejectedSpeech[file]
+    if let failed, edit?.text == failed.text { return false }
     // The first operation after a restart may be a save, with no reader in this process yet.
     let original = latestStored(file, state: state)
     if original == nil, state.pending[file] == nil, state.writing[file] == nil,
@@ -710,12 +711,16 @@ public final class DraftStore: Sendable {
     {
       return false
     }
-    guard var voices = original?.interruptedVoice else {
+    // Rolling back the failed bytes didn't remove the words from the speaker's editor.
+    // A subsequent edit must start a private copy even if the old file was empty or ordinary.
+    let continuing = failed.map { state.voiceEditors[file] == .opened($0.speaker) } ?? false
+    if original?.interruptedVoice == nil && !continuing {
       state.voiceEditors[file] = .ordinary
       return true
     }
     let key = Self.voiceKey(voiceAccount())
     guard state.voiceEditors[file] == .opened(key) else { return false }
+    var voices = original?.interruptedVoice ?? [:]
     // Inserting the preview triggers an automatic save. Don't queue a second copy that
     // could outlive a failed write. A real edit can supersede the staged text immediately.
     if let item = state.pending[file] ?? state.writing[file],
@@ -987,8 +992,17 @@ public final class DraftStore: Sendable {
           guard latest(file, state: state)?.isEmpty == true else { return .refused }
         } else if original.isEmpty, state.pending[file] == nil, state.writing[file] == nil {
           guard Self.canReceive(file, state: state) else { return .refused }
-        } else if latest(file, state: state) != (original.isEmpty ? nil : original) {
-          return .refused
+        } else {
+          var current = latest(file, state: state)
+          // A live Bot writer compares against the preview it displayed before the rollback.
+          // Only that speaker can advance it, and the rest of the snapshot must still match.
+          if let failed = state.rejectedSpeech[file], failed.text == original.text,
+            state.voiceEditors[file] == .opened(failed.speaker), failed.speaker == Self.voiceKey(voiceAccount?())
+          {
+            if current == nil { current = SessionDraft(text: "") }
+            current?.text = failed.text
+          }
+          guard current == (original.isEmpty ? nil : original) else { return .refused }
         }
       }
       var kept = draft
