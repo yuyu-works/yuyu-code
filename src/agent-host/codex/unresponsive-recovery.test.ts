@@ -186,6 +186,20 @@ describe('Codex liveness when the host falls behind', () => {
     expect(await probe).toBe(true)
   })
 
+  it('counts a legacy server reply first read at the probe deadline', async () => {
+    const config = Promise.withResolvers<unknown>()
+    server.on('config/read', () => config.promise)
+    server.on('account/read', () => new Promise(() => {}))
+    const probe = connection.probeLiveness()
+    await vi.advanceTimersByTimeAsync(0)
+    const input = nextTurn().then(() =>
+      config.reject(new FakeRpcError(-32601, 'method not found: config/read')),
+    )
+    vi.advanceTimersByTime(10_000)
+    await input
+    expect(await probe).toBe(true)
+  })
+
   it('retries late probes with a full window until one runs on time', async () => {
     server.on('config/read', () => new Promise(() => {}))
     const finished = vi.fn()
