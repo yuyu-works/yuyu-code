@@ -152,8 +152,10 @@ export class NoticeSubjects {
     const target = targetId ? pairing(targetId) : '';
     if (!owner || !worker || (homeId && !home) || (targetId && !target)) return '';
     const req = item.request?.asks ?? item.request;
+    const job = item.botWork?.request;
     return JSON.stringify([owner, worker, home, target, item.id, item.hostId, item.sessionId, item.session?.createdAt,
-      item.kind, homeId, item.botId, item.session?.bot, item.botWork?.id, item.botWork?.request?.id,
+      item.kind, homeId, item.botId, item.session?.bot, item.botWork?.id, job?.id,
+      job?.createdAt, job?.escalatedSessionId, job?.escalatedEntryId,
       item.askedAt, item.folder, item.title, item.request?.id, item.request?.entryId, forwarded,
       req?.kind, req?.entryId, req?.entry?.permission, req?.entry?.question]);
   }
