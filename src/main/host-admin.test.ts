@@ -2504,30 +2504,6 @@ describe('host-admin-remote', () => {
         },
       })
       expect(res).toMatchObject({ error: { code: 'unavailable' } })
-
-      const agent = await sshVault.upsertCredential({ name: 'Local', authType: 'ssh_agent' })
-      const server = await sshVault.upsertServer({
-        host: '192.0.2.1',
-        username: 'ops',
-        tier: 'standard',
-        credentialId: agent.id,
-      })
-      const edit = await admin.answer(CALLER_ID, 'sshVault.upsertServer', {
-        input: {
-          id: server.id,
-          host: server.host,
-          username: server.username,
-          tier: server.tier,
-          signIn: 'credential',
-          replaceLogin: {
-            credentialId: agent.id,
-            name: agent.name,
-            input: { authType: 'managed_password', password: 'synthetic' },
-          },
-        },
-      })
-      expect(edit).toMatchObject({ error: { code: 'unavailable' } })
-      expect(sshVault.snapshot().servers).toEqual([server])
     })
 
     it('returns invalid_params instead of internal error for invalid marketplace.setAgentEnv params', async () => {

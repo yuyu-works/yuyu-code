@@ -32,7 +32,6 @@ import {
   type SshBatchImportOptions,
   type SshBulkUpdatePatch,
   type SshCredentialMeta,
-  type SshCredentialSecret,
   type SshCredentialUpsertInput,
   type SshHostKey,
   type SshConfigDiscoveryResult,
@@ -279,7 +278,6 @@ export class SshVault {
   private credentials: SshCredentialMeta[]
   private writeQueue: Promise<void> = Promise.resolve()
   private landed = true
-  private publishingLogin = false
   /** The file is there but could not be read, so nothing is saved to it. */
   private unread = false
   private readonly knownHostsFile: string
@@ -290,7 +288,7 @@ export class SshVault {
     knownHostsFile: string,
     private readonly secrets: SshSecretsStore,
     private readonly onChanged: (snapshot: SshVaultSnapshot) => void,
-    private readonly log: Logger,
+    _log: Logger,
     state: VaultFile,
     sshConfigOptions?: SshConfigLocationOptions,
   ) {
@@ -478,7 +476,7 @@ export class SshVault {
 
   /** A secret can arrive independently of the bookmark and its metadata. */
   secretsChanged(): void {
-    if (!this.publishingLogin) this.onChanged(this.snapshot())
+    this.onChanged(this.snapshot())
   }
 
   private previousLogin(server: ManagedSshServer): SshSyncCredentialHint | undefined {
@@ -522,7 +520,6 @@ export class SshVault {
     }
     return {
       enabled: this.enabled,
-      supportsLoginSwap: true,
       servers: this.servers
         .filter((s) => !s.deletedAt)
         .map((s) => ({
@@ -745,25 +742,8 @@ export class SshVault {
             input.credentialId !== ''
           ? 'credential'
           : (existing?.signIn ?? 'credential')
-    const replacement = input.replaceLogin
-    const currentId = signIn === 'ssh_config' ? undefined : requestedCredentialId
-    const selected = this.credentials.find((c) => c.id === currentId && !c.deletedAt)
-    if (
-      replacement !== undefined &&
-      (!existing ||
-        !selected ||
-        !replacement ||
-        !replacement.input ||
-        options?.preserveId ||
-        input.credentialId !== undefined ||
-        signIn !== 'credential' ||
-        serverSignInMode(existing) !== 'credential' ||
-        selected.id !== replacement.credentialId ||
-        selected.authType === replacement.input.authType)
-    ) {
-      throw new Error('The SSH login changed. Reopen this server and try again.')
-    }
-    const credentialId = replacement ? randomUUID() : currentId
+    const credentialId = signIn === 'ssh_config' ? undefined : requestedCredentialId
+    const selected = this.credentials.find((c) => c.id === credentialId && !c.deletedAt)
     if (credentialId && !selected) {
       throw new Error('Selected credential does not exist.')
     }
@@ -848,8 +828,7 @@ export class SshVault {
         : authChanged
           ? this.previousLogin(existing)
           : existing?.syncCredentialHint
-    const adopted =
-      selected && credentialId === hint?.id && isPortableSshAuthType(selected.authType)
+    const adopted = selected && selected.id === hint?.id && isPortableSshAuthType(selected.authType)
     const record: ManagedSshServer = {
       id: targetId,
       alias,
@@ -877,14 +856,6 @@ export class SshVault {
         ? { lastCheck: { ...existing.lastCheck } }
         : {}),
       updatedAt: now,
-    }
-
-    if (replacement && existing && credentialId) {
-      await this.saveCredential(
-        { ...replacement.input, name: replacement.name, id: replacement.credentialId },
-        { previous: existing, record, id: credentialId },
-      )
-      return structuredClone(record)
     }
 
     // yuyu: A deferred bookmark can be replayed in both sync domains on every pull.
@@ -1229,13 +1200,6 @@ export class SshVault {
   }
 
   async upsertCredential(input: SshCredentialUpsertInput): Promise<SshCredentialMeta> {
-    return this.saveCredential(input)
-  }
-
-  private async saveCredential(
-    input: SshCredentialUpsertInput,
-    swap?: { previous: ManagedSshServer; record: ManagedSshServer; id: string },
-  ): Promise<SshCredentialMeta> {
     this.assertRead()
     const name = input.name.trim().slice(0, MAX_CRED_NAME_CHARS)
     if (!name) throw new Error('Credential name is required.')
@@ -1253,27 +1217,23 @@ export class SshVault {
     // Changing a credential's authType allocates a new ID so two synced devices never associate
     // the same ID with conflicting types (e.g. managed_key vs host-local key_file).
     const authTypeChanged = existing !== undefined && existing.authType !== input.authType
-    const originalQueue = this.writeQueue
-    const checkSecret = swap && existing && this.secrets.checkLogin(existing.id)
     const usedByServer = (id: string): boolean =>
       this.servers.some(
         (s) => !s.deletedAt && s.credentialId === id && serverSignInMode(s) !== 'ssh_config',
       )
     // Converting a secret-backed credential requires a writable secrets store so old secret
     // material cannot be left orphaned when retiring or replacing it.
-    if (!swap && authTypeChanged && credentialMayStoreSecret(existing)) {
+    if (authTypeChanged && credentialMayStoreSecret(existing) && this.secrets.isReadOnly()) {
       this.secrets.assertWritable()
     }
     if (
-      !swap &&
       (!existing || (authTypeChanged && usedByServer(existing.id))) &&
       this.activeCredentialCount() >= MAX_SSH_CREDENTIALS
     ) {
       throw new Error(`Maximum of ${MAX_SSH_CREDENTIALS} credentials reached.`)
     }
 
-    const id = swap?.id ?? (authTypeChanged ? randomUUID() : (existing?.id ?? randomUUID()))
-    let secret: SshCredentialSecret | undefined
+    const id = authTypeChanged ? randomUUID() : (existing?.id ?? randomUUID())
     const now = Date.now()
     let keyAlgorithm = authTypeChanged ? undefined : existing?.keyAlgorithm
     let keyFingerprint = authTypeChanged ? undefined : existing?.keyFingerprint
@@ -1290,10 +1250,10 @@ export class SshVault {
         keyAlgorithm = info.algorithm
         keyFingerprint = info.fingerprint
         hasPassphrase = Boolean(input.passphrase)
-        secret = {
+        await this.secrets.set(id, {
           privateKey: keyPem,
           ...(input.passphrase ? { passphrase: input.passphrase } : {}),
-        }
+        })
       } else if (existing?.authType !== input.authType || !this.secrets.has(id)) {
         if (existing?.authType === input.authType && this.secrets.isReadOnly()) {
           this.secrets.assertWritable()
@@ -1303,7 +1263,7 @@ export class SshVault {
       keyFilePath = undefined
     } else if (input.authType === 'managed_password') {
       if (input.password) {
-        secret = { password: input.password }
+        await this.secrets.set(id, { password: input.password })
       } else if (existing?.authType !== input.authType || !this.secrets.has(id)) {
         if (existing?.authType === input.authType && this.secrets.isReadOnly()) {
           this.secrets.assertWritable()
@@ -1331,7 +1291,7 @@ export class SshVault {
       keyAlgorithm = inspection.algorithm
       keyFingerprint = undefined
       if (nextPassphrase) {
-        secret = { passphrase: nextPassphrase }
+        await this.secrets.set(id, { passphrase: nextPassphrase })
         hasPassphrase = true
       } else if (clearPassphrase || !editingExistingKeyFile) {
         if (
@@ -1410,13 +1370,6 @@ export class SshVault {
       updatedAt: now,
     }
 
-    if (swap && existing && checkSecret) {
-      if (this.writeQueue !== originalQueue) throw new Error('SSH servers changed during the edit.')
-      await this.swapLogin(swap.previous, swap.record, existing, meta, checkSecret, secret)
-      return { ...meta }
-    }
-    if (secret) await this.secrets.set(id, secret)
-
     // yuyu: A bookmark may have picked the old login while the new key file was being checked.
     const retireExisting =
       authTypeChanged &&
@@ -1464,80 +1417,6 @@ export class SshVault {
       await retireSecret?.()
     }
     return { ...meta }
-  }
-
-  /** Serialize both stores, keeping the live snapshot unchanged until both files are durable. */
-  private async swapLogin(
-    previous: ManagedSshServer,
-    record: ManagedSshServer,
-    old: SshCredentialMeta,
-    login: SshCredentialMeta,
-    checkSecret: () => void,
-    secret?: SshCredentialSecret,
-  ): Promise<void> {
-    const write = this.writeQueue.then(async () => {
-      this.assertRead()
-      const check = () => {
-        checkSecret()
-        if (
-          this.writeQueue !== settled ||
-          !this.servers.includes(previous) ||
-          previous.deletedAt ||
-          previous.credentialId !== old.id ||
-          !this.credentials.includes(old) ||
-          old.deletedAt
-        ) {
-          throw new Error('The SSH login changed. Reopen this server and try again.')
-        }
-      }
-      check()
-      // A pending remote login is still in use on its source computer.
-      const shared =
-        record.syncCredentialHint?.id === old.id ||
-        this.servers.some(
-          (s) =>
-            s !== previous &&
-            !s.deletedAt &&
-            (s.credentialId === old.id || s.syncCredentialHint?.id === old.id),
-        )
-      if (!shared && credentialMayStoreSecret(old)) this.secrets.assertWritable()
-      if (shared && this.activeCredentialCount() >= MAX_SSH_CREDENTIALS) {
-        throw new Error(`Maximum of ${MAX_SSH_CREDENTIALS} credentials reached.`)
-      }
-      const servers = this.servers.map((s) => (s === previous ? record : s))
-      const credentials = this.credentials.map((c) =>
-        c === old && !shared ? { ...c, deletedAt: login.updatedAt, updatedAt: login.updatedAt } : c,
-      )
-      credentials.push(login)
-      await this.secrets.replaceLogin({
-        id: login.id,
-        secret,
-        retireId: shared ? undefined : old.id,
-        check,
-        save: () => this.writeVault(servers, credentials),
-        restore: () => this.writeVault(this.servers, this.credentials),
-        commit: (notify) => {
-          this.servers = servers
-          this.credentials = credentials
-          this.publishingLogin = true
-          try {
-            notify()
-          } catch {
-            this.log.warn('Could not notify the host of a saved SSH login change.')
-          } finally {
-            this.publishingLogin = false
-          }
-        },
-      })
-    })
-    const settled = write.catch(() => {})
-    this.writeQueue = settled
-    await write
-    try {
-      this.onChanged(this.snapshot())
-    } catch {
-      this.log.warn('Could not publish the saved SSH server update.')
-    }
   }
 
   /** Look up the current source just before applying a separately synced secret. */
@@ -1921,25 +1800,20 @@ export class SshVault {
     )
   }
 
-  private async writeVault(
-    servers: ManagedSshServer[],
-    credentials: SshCredentialMeta[],
-  ): Promise<void> {
-    this.assertRead()
-    const fileData: VaultFile = {
-      version: 1,
-      enabled: this.enabled,
-      ...(this.configSignInMigrated ? { configSignInMigrated: true } : {}),
-      servers,
-      credentials,
-    }
-    this.landed = false
-    await writeFileAtomic(this.file, `${JSON.stringify(stamped(this.file, fileData), null, 2)}\n`)
-    this.landed = true
-  }
-
   private async persistAndEmit(): Promise<void> {
-    const write = this.writeQueue.then(() => this.writeVault(this.servers, this.credentials))
+    const write = this.writeQueue.then(async () => {
+      this.assertRead()
+      const fileData: VaultFile = {
+        version: 1,
+        enabled: this.enabled,
+        ...(this.configSignInMigrated ? { configSignInMigrated: true } : {}),
+        servers: this.servers,
+        credentials: this.credentials,
+      }
+      this.landed = false
+      await writeFileAtomic(this.file, `${JSON.stringify(stamped(this.file, fileData), null, 2)}\n`)
+      this.landed = true
+    })
     // A failed write must not stop the next one, which holds its change too.
     this.writeQueue = write.catch(() => {})
     await write

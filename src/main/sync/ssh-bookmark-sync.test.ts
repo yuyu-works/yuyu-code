@@ -5,7 +5,6 @@ import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DEFAULT_SYNC_OPTIONAL_DOMAINS } from '@shared/config-sync'
 import { SettingsStore } from '../settings'
 import { SshSecretsStore } from '../ssh-secrets'
 import { SshVault, sshVaultFile } from '../ssh-vault'
@@ -506,39 +505,6 @@ describe('a synced SSH bookmark and its named credential', () => {
     expect(a.server()?.credentialId).toBe(managed.id)
   })
 
-  it('keeps the remote login when choosing an agent before the password arrives', async () => {
-    const [a, b] = await createPair()
-    const managed = await a.ssh.upsertCredential({
-      name: 'Build login',
-      authType: 'managed_password',
-      password: 'synthetic',
-    })
-    const { id } = await a.ssh.upsertServer({ ...BOOKMARK, credentialId: managed.id })
-    await settle(a, b, 2)
-    expect(b.server()?.missingCredentialSecret).toBe('managed_password')
-
-    const local = await b.ssh.upsertServer({
-      ...BOOKMARK,
-      id,
-      signIn: 'credential',
-      replaceLogin: {
-        credentialId: managed.id,
-        name: managed.name,
-        input: { authType: 'ssh_agent', agentProvider: 'system' },
-      },
-    })
-    expect(local.credentialId).toBeTypeOf('string')
-    expect(local.credentialId).not.toBe(managed.id)
-    await settle(b, a, 2)
-    expect(a.server()?.credentialId).toBe(managed.id)
-    expect(a.secrets.has(managed.id)).toBe(true)
-    expect(b.ssh.credentialAuthType(managed.id)).toBe('managed_password')
-    await b.secrets.set(managed.id, { password: 'synthetic' })
-    await expectQuiet(a, b)
-    expect(b.server()?.credentialId).toBe(local.credentialId)
-    expect(b.server()?.syncCredentialHint).toMatchObject({ id: managed.id, name: managed.name })
-  })
-
   it('retries a first bookmark write that did not reach the local vault', async () => {
     const [a, b] = await createPair()
     const { id } = await a.ssh.upsertServer(BOOKMARK)
@@ -715,50 +681,6 @@ describe('a synced SSH bookmark and its named credential', () => {
     expect(replacement.id).not.toBe(old.id)
     expect(a.server()?.credentialId).toBe(old.id)
     expect(a.ssh.snapshot().credentials).toContainEqual(old)
-  })
-
-  it('syncs only the replacement when a bookmark changes its own login type', async () => {
-    const [a, b] = await createPair()
-    for (const device of [a, b]) {
-      device.manager.updateDomainConfig(['optional', 'hosts-network', 'secrets'], {
-        ...DEFAULT_SYNC_OPTIONAL_DOMAINS,
-        sshBookmarks: true,
-      })
-    }
-    const old = await a.ssh.upsertCredential({
-      name: 'Build login',
-      authType: 'managed_password',
-      password: 'synthetic',
-    })
-    const server = await a.ssh.upsertServer({ ...BOOKMARK, credentialId: old.id })
-    await settle(a, b, 2)
-    expect(b.server()?.credentialId).toBe(old.id)
-    expect(b.secrets.has(old.id)).toBe(true)
-
-    const { privateKey } = await localKeyFile(a)
-    const { credentialId } = await a.ssh.upsertServer({
-      ...BOOKMARK,
-      id: server.id,
-      signIn: 'credential',
-      replaceLogin: {
-        credentialId: old.id,
-        name: old.name,
-        input: { authType: 'managed_key', privateKey },
-      },
-    })
-    expect(credentialId).toBeTypeOf('string')
-    expect(credentialId).not.toBe(old.id)
-    await settle(a, b, 2)
-    for (const device of [a, b]) {
-      expect(device.ssh.snapshot()).toMatchObject({
-        servers: [{ id: server.id, credentialId }],
-        credentials: [{ id: credentialId, name: old.name, authType: 'managed_key' }],
-      })
-      expect(device.secrets.has(old.id)).toBe(false)
-      expect(device.server()?.missingCredentialSecret).toBeUndefined()
-      expect(await device.manager.listConflicts()).toEqual([])
-    }
-    await expectQuiet(a, b)
   })
 
   it('allocates a new ID when switching from a managed key to a local file', async () => {
