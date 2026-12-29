@@ -236,6 +236,38 @@ describe('SshIdleMonitor', () => {
     monitor.stop()
   })
 
+  it.each(['missing', 'sessions', 'terminals', 'exception', 'timeout'])(
+    'waits another idle interval after an inconclusive probe (%s)',
+    async (failure) => {
+      vi.useFakeTimers()
+      const disconnected = vi.fn()
+      let attempts = 0
+      const monitor = new SshIdleMonitor({
+        timeoutMs: () => 5_000,
+        isOnline: () => true,
+        hasExternalWork: () => false,
+        probeTimeoutMs: 9,
+        probeRemoteBusy: async () => {
+          if (++attempts > 1) return { sessions: [], terminals: [] }
+          if (failure === 'sessions') return { terminals: [] }
+          if (failure === 'terminals') return { sessions: [], terminals: null }
+          if (failure === 'exception') throw new Error('unavailable')
+          if (failure === 'timeout') return new Promise<null>(() => {})
+          return null
+        },
+        onIdleDisconnect: disconnected,
+      })
+      monitor.onConnected(false)
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(disconnected).not.toHaveBeenCalled()
+      expect(attempts).toBe(1)
+      await vi.advanceTimersByTimeAsync(10)
+      expect(attempts).toBe(2)
+      expect(disconnected).toHaveBeenCalledOnce()
+      monitor.stop()
+    },
+  )
+
   it('classifies active sessions and busy terminals accurately', () => {
     expect(isActiveRemoteSession({ status: 'running' })).toBe(true)
     expect(isActiveRemoteSession({ status: 'awaiting_permission' })).toBe(true)

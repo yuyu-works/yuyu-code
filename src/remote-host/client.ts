@@ -238,7 +238,7 @@ import type { HostStore } from './hosts'
 import { pinged, takePong } from '@shared/remote/connection-pings'
 import { desktopUploads, LinkRequests, type RequestWire } from './link-requests'
 import { PathLog, wayOf } from './path-log'
-import { SshIdleMonitor } from './ssh-idle'
+import { probeSshRemoteBusy, SshIdleMonitor } from './ssh-idle'
 import { SSH_FAILURES, SshManaging, sshManageFailure } from './ssh-manage'
 import { WSL_FAILURES, WslManaging, wslManageFailure, wslRunFailure } from './wsl-manage'
 import {
@@ -1187,7 +1187,12 @@ class HostLink {
         this.requests.externalWaiting > 0 ||
         this.forwards.hasActive() ||
         this.client.hasActiveDataWork(this.id),
-      probeRemoteBusy: () => this.probeSshRemoteBusy(),
+      probeRemoteBusy: (signal) =>
+        probeSshRemoteBusy(
+          this.requests,
+          () => this.connection.state === 'online' && this.connection.terminal === true,
+          signal,
+        ),
       onIdleDisconnect: () => this.idleDisconnectSsh(),
       probeTimeoutMs: client.options.sshIdleProbeTimeoutMs,
       now: client.options.now,
@@ -1234,26 +1239,6 @@ class HostLink {
     if (!ssh) return 0
     if (this.client.options.sshIdleTimeoutMs) return this.client.options.sshIdleTimeoutMs(ssh)
     return sshIdleTimeoutMinutes(ssh) * 60_000
-  }
-
-  private async probeSshRemoteBusy(): Promise<{
-    sessions?: readonly unknown[] | null
-    terminals?: readonly unknown[] | null
-  } | null> {
-    if (!this.session?.open) return null
-    const sessionsReply = await this.requests.call('sessions.list', {})
-    const sessions =
-      sessionsReply.type === 'response' && Array.isArray(sessionsReply.result)
-        ? sessionsReply.result
-        : null
-    let terminals: readonly unknown[] | null = null
-    if (this.connection.state === 'online' && this.connection.terminal) {
-      const terminalsReply = await this.requests.call('terminals.list', {})
-      if (terminalsReply.type === 'response' && Array.isArray(terminalsReply.result)) {
-        terminals = terminalsReply.result
-      }
-    }
-    return { sessions, terminals }
   }
 
   private idleDisconnectSsh(): void {

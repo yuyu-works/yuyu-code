@@ -3,6 +3,8 @@
 // telemetry like `host.load`), defers auto-disconnect while any local or remote work is active,
 // and runs a final live session/terminal verification before closing `ssh -W` into standby.
 
+import type { LinkRequests } from './link-requests'
+
 /** RPC methods that are passive background telemetry/sync and must not reset the idle clock. */
 const PASSIVE_RPC_METHODS: ReadonlySet<string> = new Set([
   'host.load',
@@ -79,6 +81,27 @@ interface ActiveSession {
   pending: boolean
 }
 
+interface IdleProbe {
+  sessions?: readonly unknown[] | null
+  terminals?: readonly unknown[] | null
+}
+
+/** A running session settles the check even if a terminal query would stall. */
+export async function probeSshRemoteBusy(
+  requests: LinkRequests,
+  terminalEnabled: () => boolean,
+  signal: AbortSignal,
+): Promise<IdleProbe | null> {
+  const list = async (method: string): Promise<readonly unknown[] | null> => {
+    const reply = await requests.call(method, {}, signal)
+    return reply.type === 'response' && Array.isArray(reply.result) ? reply.result : null
+  }
+  const sessions = await list('sessions.list')
+  if (!sessions || signal.aborted) return null
+  if (sessions.some(isActiveRemoteSession)) return { sessions }
+  return { sessions, terminals: terminalEnabled() ? await list('terminals.list') : [] }
+}
+
 export interface SshIdleMonitorOptions {
   /** Current effective idle timeout in ms (`0` disables idle auto-disconnect). */
   timeoutMs(): number
@@ -87,13 +110,10 @@ export interface SshIdleMonitorOptions {
   /** External live activity outside tracked sessions/terminals (in-flight RPCs, forwards, data lanes). */
   hasExternalWork(): boolean
   /** Optional live check against the connected host before dropping `ssh -W`. */
-  probeRemoteBusy?: () => Promise<{
-    sessions?: readonly unknown[] | null
-    terminals?: readonly unknown[] | null
-  } | null>
+  probeRemoteBusy?: (signal: AbortSignal) => Promise<IdleProbe | null>
   /** Called once the host is verified idle past `timeoutMs()`. */
   onIdleDisconnect(): void
-  /** Timeout for `probeRemoteBusy` before falling back to tracked state. */
+  /** Timeout for a live check before deferring to the next idle interval. */
   probeTimeoutMs?: number
   now?: () => number
 }
@@ -109,8 +129,7 @@ export class SshIdleMonitor {
   private readonly trackedRequests = new Map<number, TrackedRequest>()
   private lastActivityAt: number
   private timer: ReturnType<typeof setTimeout> | null = null
-  private probing = false
-  private generation = 0
+  private probe: AbortController | null = null
   private readonly now: () => number
 
   constructor(private readonly options: SshIdleMonitorOptions) {
@@ -130,8 +149,7 @@ export class SshIdleMonitor {
 
   /** Resets per-connection tracking when a fresh session opens (or resumes) and arms the timer. */
   onConnected(resumed: boolean): void {
-    this.generation++
-    this.probing = false
+    this.cancelProbe()
     if (!resumed) {
       this.activeSessions.clear()
       this.busyTerminals.clear()
@@ -143,8 +161,7 @@ export class SshIdleMonitor {
 
   /** Cancels timers and clears tracked state when the session ends or link closes. */
   onDisconnected(preserveTrackedWork = false): void {
-    this.generation++
-    this.probing = false
+    this.cancelProbe()
     this.clearTimer()
     if (!preserveTrackedWork) {
       this.trackedRequests.clear()
@@ -304,7 +321,7 @@ export class SshIdleMonitor {
   /** Re-evaluates the idle timer after policy or external work changes. */
   reschedule(): void {
     this.clearTimer()
-    if (!this.options.isOnline() || this.probing) return
+    if (!this.options.isOnline() || this.probe) return
     const timeoutMs = this.options.timeoutMs()
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return
     const remaining = Math.max(0, this.lastActivityAt + timeoutMs - this.now())
@@ -318,12 +335,16 @@ export class SshIdleMonitor {
 
   /** Stops all timers immediately. */
   stop(): void {
-    this.generation++
-    this.probing = false
+    this.cancelProbe()
     this.clearTimer()
     this.trackedRequests.clear()
     this.activeSessions.clear()
     this.busyTerminals.clear()
+  }
+
+  private cancelProbe(): void {
+    this.probe?.abort()
+    this.probe = null
   }
 
   private clearTimer(): void {
@@ -408,7 +429,7 @@ export class SshIdleMonitor {
   }
 
   private async checkIdle(): Promise<void> {
-    if (!this.options.isOnline() || this.probing) return
+    if (!this.options.isOnline() || this.probe) return
     const timeoutMs = this.options.timeoutMs()
     if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return
     if (this.hasActiveWork()) {
@@ -421,24 +442,28 @@ export class SshIdleMonitor {
       return
     }
 
-    const gen = this.generation
     const activityBeforeProbe = this.lastActivityAt
     if (this.options.probeRemoteBusy) {
-      this.probing = true
+      const probe = (this.probe = new AbortController())
+      let result: IdleProbe | null
       try {
         const probeTimeout = this.options.probeTimeoutMs ?? DEFAULT_PROBE_TIMEOUT_MS
-        const result = await raceTimeout(this.options.probeRemoteBusy(), probeTimeout)
-        if (gen !== this.generation || !this.options.isOnline()) return
-        if (result?.sessions) this.reconcileSessions(result.sessions)
-        if (result?.terminals) this.reconcileTerminals(result.terminals)
+        result = await raceTimeout(this.options.probeRemoteBusy(probe.signal), probeTimeout)
       } catch {
-        if (gen !== this.generation || !this.options.isOnline()) return
-      } finally {
-        if (gen === this.generation) this.probing = false
+        result = null
       }
+      if (this.probe !== probe) return
+      this.cancelProbe()
+      if (!this.options.isOnline()) return
+      // A newer event takes precedence over the snapshot the host was preparing.
+      if (this.lastActivityAt !== activityBeforeProbe || this.hasTrackedWork) {
+        return this.reschedule()
+      }
+      if (result?.sessions) this.reconcileSessions(result.sessions)
+      if (result?.terminals) this.reconcileTerminals(result.terminals)
+      if (!result?.sessions || !result.terminals) return this.touchActivity()
     }
 
-    if (gen !== this.generation || !this.options.isOnline()) return
     const currentTimeoutMs = this.options.timeoutMs()
     if (!Number.isFinite(currentTimeoutMs) || currentTimeoutMs <= 0) return
     if (

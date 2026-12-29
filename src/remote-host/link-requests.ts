@@ -147,10 +147,23 @@ export class LinkRequests {
   }
 
   /** A request of the link's own, as main's go: its `response` or `error` message. */
-  call(method: string, params: unknown): Promise<Record<string, unknown>> {
+  call(method: string, params: unknown, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const id = this.nextOwn--
     return new Promise((resolve) => {
-      this.own.set(id, resolve)
+      const abort = (): void => {
+        // A timed-out probe may never get a reply. Drop its wire mapping too.
+        const wire = this.outgoing.get(id)?.wire
+        if (wire != null) this.byWire.delete(wire)
+        this.own.delete(id)
+        this.cancel(id)
+        resolve({ type: 'error', id, error: internal('Request cancelled') })
+      }
+      if (signal?.aborted) return abort()
+      signal?.addEventListener('abort', abort, { once: true })
+      this.own.set(id, (answer) => {
+        signal?.removeEventListener('abort', abort)
+        resolve(answer)
+      })
       this.request({ type: 'request', id, method, params })
     })
   }
