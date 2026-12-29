@@ -635,6 +635,28 @@ export class ComposerDrafts {
     this.replace(id, withOtherDrafts(draft, kept.concat(restored)));
   }
 
+  /** Edit the original draft even after its page closes. Return true only for a visible text change. */
+  keepVoice(id: string, before: string, text: string, host?: string): boolean {
+    const draft = this.drafts.get(id);
+    if (!draft || this.removing(id) || this.moves.has(id)) return false;
+    // New-session drafts share a key across computers. A host switch can park the original
+    // underneath the new one, or leave no entry there if the editor was empty at the time.
+    if (host && draftHost(draft) && draftHost(draft) !== host) {
+      const others = draft.otherDrafts ?? [];
+      const target: SessionDraft = others.find((item: SessionDraft): boolean => draftHost(item) === host) ??
+        { text: '', held: [], attachmentHost: host };
+      if (target.text !== before || target.pending) return false;
+      const kept = others.filter((item: SessionDraft): boolean => item !== target);
+      this.replace(id, withOtherDrafts(draft, kept.concat(withSessionChanges(target, { text }))));
+      this.autoSave(id);
+      return false;
+    }
+    if (draft.text !== before || draft.pending) return false;
+    this.change(id, { text });
+    this.flush(id);
+    return true;
+  }
+
   /** The session whose draft the shared composer state now shows. */
   open(id: string): SessionDraft {
     this.openId = id;

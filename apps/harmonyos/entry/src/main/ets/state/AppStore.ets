@@ -825,6 +825,7 @@ import { botV2Strings } from '../theme/BotV2Strings';
 import { sessionStrings } from '../theme/SessionStrings';
 import type { AppLanguage } from '../theme/Strings';
 import { PreferencesDraftStorage } from './DraftStore';
+import type { VoiceDraft } from './VoiceInputController';
 import type { SessionTrial } from './SessionRoles';
 import type {
   SessionDraft as CoordSessionDraft,
@@ -12527,6 +12528,17 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   removeAttachment(id: string, key: string): void { this.attachmentDrafts.get(id)?.remove(key); }
+
+  /** Use the key captured when recording began, including when another page is already open. */
+  readonly keepVoice = (original: VoiceDraft, text: string): void => {
+    const id = original.id;
+    // A removal leaves an empty placeholder in the cache. Never revive it, even for an empty recording base.
+    if (!id || !this.knownDraftIds.has(id)) return;
+    const host = id.startsWith(NEW_SESSION_DRAFT_PREFIX) ? original.target : undefined;
+    if (!this.drafts.keepVoice(id, original.storedText ?? original.text, text, host)) return;
+    this.syncActiveDraftState(id);
+    this.tileWatchers.get(id)?.(text);
+  };
 
   setDraft(id: string, text: string): void {
     if (this.loadDraft(id).text !== text) this.changeDraft(id, { text });

@@ -213,7 +213,7 @@ export struct BotChatPage {
   onOpenUsage: (hostId: string) => void = () => {};
 
   private voiceDraft(systemOnce: boolean = false): VoiceDraft {
-    return { target: this.chatInView(), text: this.firstDraft, caret: this.firstCaret, systemOnce };
+    return { id: this.firstDraftId, target: this.chatInView(), text: this.firstDraft, caret: this.firstCaret, systemOnce };
   }
 
   aboutToAppear(): void {
@@ -1884,6 +1884,7 @@ export struct BotChatPage {
               original: this.voice, target: this.chatInView(),
               palette: this.palette, language: this.strings.language, editor: this.firstEditor,
               draft: (): VoiceDraft => this.voiceDraft(),
+              keepVoice: this.store.keepVoice, connected: this.hostConnected(),
               canSendDirectly: this.canSendFirst(true),
               guardSend: (): () => boolean => this.store.hostWriteGuard(this.hostId),
               onFailure: (issue: VoiceIssue): void => { this.voiceIssue = issue; },
