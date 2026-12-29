@@ -22,6 +22,7 @@ import com.anzhiyu.yuyucode.kit.model.Attachment
 import com.anzhiyu.yuyucode.kit.model.BotChat
 import com.anzhiyu.yuyucode.kit.model.BotChatKind
 import com.anzhiyu.yuyucode.kit.model.BotList
+import com.anzhiyu.yuyucode.kit.model.BotSendMainResult
 import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
 import com.anzhiyu.yuyucode.kit.model.DraftStore
@@ -63,8 +64,12 @@ class BotChatDraftTest {
     }
 
     /** One run of the app: a host with its drafts on disk. */
-    private fun run(folder: File, channel: FixtureChannel = channel(), body: suspend (HostModel) -> Unit) = runBlocking {
-        val drafts = DraftStore(folder = folder, delayMillis = 0L)
+    private fun run(
+        folder: File,
+        channel: FixtureChannel = channel(),
+        drafts: DraftStore = DraftStore(folder = folder, delayMillis = 0L),
+        body: suspend (HostModel) -> Unit,
+    ) = runBlocking {
         val host = HostModel(
             knownHost = KnownHost(name = "Studio", publicKey = ByteArray(32) { 7 }),
             channel = channel,
@@ -158,6 +163,39 @@ class BotChatDraftTest {
             val sent = channel.recorded.single { it.method == "bots.sendChat" }.params
             assertEquals("main", sent.str("chatId"))
             assertEquals("codex", sent.obj("start")?.str("agentId"))
+        }
+    }
+
+    @Test
+    fun `speech after a first send survives a restart and only the send clears on success`(@TempDir folder: File) {
+        val gate = CompletableDeferred<Unit>()
+        val sent = bot.copy(chats = listOf(bot.allChats.single().copy(sessionId = "thread")))
+        val channel = channel().handle("bots.sendChat") {
+            gate.await()
+            YuyuJson.encodeToJsonElement(BotSendMainResult("thread", sent))
+        }
+        val store = DraftStore(folder = folder, delayMillis = 0L)
+        run(folder, channel, store) { host ->
+            val composer = host.botComposer(bot.id, "main")
+            composer.updateDraft("First")
+            composer.sendFirstChatMessage(bot = bot, chatId = "main", agentOptions = emptyList())
+            val key = "bot-chat:${bot.id}:main"
+            val request = requireNotNull(host.readDraft(key)?.pending).requestId
+            composer.updateDraft("half a sentence")
+            store.flushNow()
+            val cold = requireNotNull(DraftStore(folder = folder).read(host.id, key))
+            assertEquals("half a sentence", cold.text)
+            assertEquals("First", cold.unsent.single().text)
+            assertEquals(request, cold.unsent.single().send?.requestId)
+            assertTrue(cold.unsent.single().send?.unsure == true)
+            assertEquals("main", cold.botStart?.unsent?.get(cold.unsent.single().id)?.chatId)
+
+            gate.complete(Unit)
+            store.flushNow()
+            val reopened = DraftStore(folder = folder)
+            assertNull(reopened.read(host.id, key))
+            assertEquals("half a sentence", reopened.read(host.id, "thread")?.text)
+            assertTrue(host.sessionModel("thread").state.value.unsent.isEmpty())
         }
     }
 

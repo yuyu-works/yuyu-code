@@ -366,6 +366,7 @@ class BotComposerController(
     private val _state = MutableStateFlow(BotPreSessionState.of(draftKey?.let(host::readDraft), host.unsureWords))
     val state: StateFlow<BotPreSessionState> = _state.asStateFlow()
     private val uploadHandoffLock = Any()
+    private var inFlight: Pair<UnsentMessage, BotUnsentStart>? = null
     private var uploadHandoffSessionId: String? = null
     private val completedUploads = LinkedHashMap<String, Attachment>()
 
@@ -467,8 +468,20 @@ class BotComposerController(
     }
 
     fun updateDraft(text: String) {
-        _state.update {
-            it.copy(draft = text, pendingSend = it.pendingSend.takeIf { _ -> text.isNotBlank() || it.attachments.isNotEmpty() })
+        synchronized(uploadHandoffLock) {
+            _state.update {
+                it.copy(draft = text, pendingSend = it.pendingSend.takeIf { _ -> text.isNotBlank() || it.attachments.isNotEmpty() })
+            }
+            // A background interruption can be the last edit before the store is flushed.
+            // Keep the pending request in the existing retry list, separate from the new text.
+            val (message, start) = inFlight ?: return
+            val current = _state.value
+            saveOnItsWay(
+                current.copy(
+                    unsent = current.unsent + message,
+                    unsentStarts = current.unsentStarts + (message.id to start),
+                ),
+            )
         }
     }
 
@@ -1123,6 +1136,9 @@ class BotComposerController(
         onSuccess: (sessionId: String) -> Unit,
         onFailure: (String) -> Unit,
     ) {
+        synchronized(uploadHandoffLock) {
+            inFlight = unsentMessage.copy(send = unsentMessage.send?.copy(unsure = true)) to pendingRequest
+        }
         scope.launch {
             val result = if (chatId != null) {
                 host.sendBotChat(
@@ -1144,14 +1160,19 @@ class BotComposerController(
             result
                 .onSuccess { sentResult ->
                     val sessionModel = host.sessionModel(sentResult.sessionId)
-                    migrateDraftTo(sessionModel, armUploadHandoff = true)
-                    _state.update {
-                        it.copy(
-                            sending = false,
-                            agentId = null,
-                            preSessionPicks = emptyMap(),
-                            provider = null,
-                        )
+                    synchronized(uploadHandoffLock) {
+                        inFlight = null
+                        migrateDraftTo(sessionModel, armUploadHandoff = true)
+                        _state.update {
+                            it.copy(
+                                sending = false,
+                                agentId = null,
+                                preSessionPicks = emptyMap(),
+                                provider = null,
+                            )
+                        }
+                        // The empty state may equal the last one observed before the send.
+                        saveOnItsWay(_state.value)
                     }
                     if (startPlan.extraPostPicks.isNotEmpty()) {
                         startPlan.extraPostPicks.forEach { (optId, value) ->
@@ -1165,6 +1186,7 @@ class BotComposerController(
                     val pending = unsentMessage.send?.failed(err)
                     val failureText = if (pending != null) host.unsureWords else formatFirstSendFailure(err)
                     synchronized(uploadHandoffLock) {
+                        inFlight = null
                         _state.update { latest ->
                             if (restoreDraftIfEmpty != null && !latest.hasPayload && latest.uploading == 0) {
                                 latest.copy(
