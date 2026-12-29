@@ -984,18 +984,18 @@ class AppModel(val context: Context) {
             if (attention.kind == HostAttention.Kind.PERMISSION) {
                 val waitingReqs = requests.state.value
                     .waitingRequestsFor(host.id, attention.sessionId, host.answers.of(attention.sessionId))
-                val isQuestionNotice = NotificationReplySupport.isQuestionAttention(attention)
+                val canMatchQuestion = NotificationReplySupport.canMatchQuestion(attention)
+                val cachedQuestionReq = NotificationReplySupport.matchAttentionQuestion(attention, waitingReqs)
+                val isQuestionNotice = cachedQuestionReq != null || NotificationReplySupport.isQuestionAttention(attention)
                 val cachedDestructiveReq = if (isQuestionNotice) {
                     null
                 } else {
                     waitingReqs
                         .filterIsInstance<ThreadRequest.Permission>()
-                        .firstOrNull { resolvePermissionRisk(it.permission, it.tool.toolKind) == PermissionRisk.DESTRUCTIVE }
-                }
-                val cachedQuestionReq = if (isQuestionNotice) {
-                    NotificationReplySupport.matchAttentionQuestion(attention, waitingReqs)
-                } else {
-                    null
+                        .firstOrNull {
+                            (!canMatchQuestion || it.permission.requestId == attention.denyRequestId) &&
+                                resolvePermissionRisk(it.permission, it.tool.toolKind) == PermissionRisk.DESTRUCTIVE
+                        }
                 }
                 val questionSpec = cachedQuestionReq?.let {
                     NotificationReplySupport.fromPendingQuestions(it.permission.requestId, it.questions)
@@ -1025,7 +1025,9 @@ class AppModel(val context: Context) {
                     livePendingApprovalsByKey[approvalKey] = rawApproval
                     syncWidgetsAndLiveNotifications()
                 }
-                val pendingQuestion = if (isQuestionNotice && questionSpec == null) {
+                val pendingQuestion = if (questionSpec == null && canMatchQuestion &&
+                    (attention.denyRequestId == null || !requestLoaded)
+                ) {
                     YuyuNotificationManager.PendingQuestionNotice(
                         attention = attention,
                         hostName = hostName,
@@ -1282,17 +1284,23 @@ class AppModel(val context: Context) {
         val pendingQuestion = notifications.pendingQuestionNotice(hostId, sessionId)
         if (pendingQuestion != null) {
             val matched = NotificationReplySupport.matchAttentionQuestion(pendingQuestion.attention, waiting)
-            if (matched != null) {
-                val questionSpec = NotificationReplySupport.fromPendingQuestions(
-                    matched.permission.requestId,
-                    matched.questions,
-                )
+            // A notice without structured parts may instead be a permission. Restore its own
+            // actions once the matching request arrives, without guessing from another row.
+            val permission = pendingQuestion.attention.denyRequestId?.let { id ->
+                loadedPermissions(waiting).singleOrNull { it.permission.requestId == id }
+            }
+            val requestId = matched?.permission?.requestId ?: permission?.permission?.requestId
+            if (requestId != null) {
+                val questionSpec = matched?.let { NotificationReplySupport.fromPendingQuestions(requestId, it.questions) }
+                val destructive = permission?.let {
+                    resolvePermissionRisk(it.permission, it.tool.toolKind) == PermissionRisk.DESTRUCTIVE
+                } == true
                 val cleanSummary = pendingQuestion.summary.trim().takeIf { it.isNotEmpty() }
                 val approval = LivePendingApproval(
                     allowOnce = null,
                     summary = cleanSummary,
-                    isDestructive = false,
-                    denyRequestId = matched.permission.requestId,
+                    isDestructive = destructive,
+                    denyRequestId = requestId,
                 ).heldTo(waiting)
                 livePendingApprovalsByKey[key] = approval
                 notifications.showApprovalNotification(
@@ -1305,8 +1313,9 @@ class AppModel(val context: Context) {
                     allowOnce = null,
                     details = pendingQuestion.details,
                     requireBiometricForAllow = lock.requiresUnlockToAllowExternally,
-                    isDestructive = false,
-                    denyRequestId = matched.permission.requestId,
+                    isDestructive = destructive,
+                    denyRequestId = requestId,
+                    requestLoaded = permission != null,
                     agentName = pendingQuestion.agentName,
                     questionSpec = questionSpec,
                     soundScenario = pendingQuestion.soundScenario,
@@ -1317,7 +1326,8 @@ class AppModel(val context: Context) {
                 host.sessionSummary(sessionId)?.let { notifications.sessionChanged(hostId, it) }
             }
         }
-        if (isRequestGone(notifications.shownRequestId(hostId, sessionId), waiting)) {
+        // Until the first match, an unrelated request in an earlier read is not a replacement.
+        if (pendingQuestion == null && isRequestGone(notifications.shownRequestId(hostId, sessionId), waiting)) {
             val summary = host.sessionSummary(sessionId)
             val next = waiting.last()
             val nextQuestion = next as? ThreadRequest.Questions

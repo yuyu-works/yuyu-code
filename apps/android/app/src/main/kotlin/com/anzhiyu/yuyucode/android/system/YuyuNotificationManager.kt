@@ -67,6 +67,9 @@ internal enum class NotificationActionDisposition {
     NOTIFY_OPEN_IN_APP,
 }
 
+private fun Context.questionReplyLocked(): Boolean =
+    getSystemService(KeyguardManager::class.java)?.let { it.isDeviceLocked || it.isKeyguardLocked } == true
+
 /**
  * Receiver-side gate re-checked when the user taps an action on an already-posted notification
  * or widget: turning on App Lock (or approval verification for Allow once) blocks stale external
@@ -647,9 +650,7 @@ class YuyuNotificationManager(
      * - For permission approvals, buttons follow Android system order: **Deny** first, then
      *   **Allow once** (requiring unlock). Destructive or biometric-gated approvals withhold Allow
      *   once and offer **Deny** + **Open**.
-     * - For single non-multi-select questions (either via [questionSpec] or inferred from an
-     *   `Asks:` summary when no permission allow-once is present), exposes concise option names as
-     *   action buttons plus an inline `RemoteInput` text reply that works without unlocking.
+     * - For a confirmed single choice question, shows concise options and inline reply when unlocked.
      */
     fun showApprovalNotification(
         hostId: String,
@@ -731,7 +732,7 @@ class YuyuNotificationManager(
             .setOnlyAlertOnce(alertConfig.onlyAlertOnce)
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
 
-        val effectiveQuestion = questionSpec ?: if (!isDestructive && allowOnce == null) {
+        val effectiveQuestion = questionSpec ?: if (pendingQuestion == null && !requestLoaded && !isDestructive && allowOnce == null) {
             NotificationReplySupport.inferQuestionFromAttentionBody(resolvedDenyId, sentText)
         } else {
             null
@@ -749,6 +750,9 @@ class YuyuNotificationManager(
                 notifId = notifId,
                 contentPi = contentPi,
             )
+        } else if (pendingQuestion != null && !requestLoaded && !isDestructive) {
+            // The prompt alone cannot tell us if this is a secret or multi-select question.
+            builder.addAction(0, YuyuStrings.t("Open"), contentPi)
         } else {
             val permSpec = content.actions
             for (actionKind in permSpec.orderedActions) {
@@ -801,7 +805,7 @@ class YuyuNotificationManager(
 
     /**
      * Posts a question notification with concise option-name buttons and an inline `RemoteInput`
-     * text reply action so the user can answer directly from the lock screen or shade without unlocking.
+     * text reply action so the user can answer directly from the unlocked notification shade.
      */
     fun showQuestionNotification(
         hostId: String,
@@ -846,7 +850,7 @@ class YuyuNotificationManager(
             spec = spec,
             showsDetails = showsDetails,
             isDestructive = isDestructive,
-            appLockEnabled = appLockEnabled,
+            appLockEnabled = appLockEnabled || context.questionReplyLocked(),
         )
         actionsSpec.optionActions.forEachIndexed { idx, option ->
             val choicePi = questionChoicePendingIntent(
@@ -1728,7 +1732,10 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val app = (appContext as? YuyuApplication)?.appModel
         val appLockOn = app?.lock?.lockApp?.value ?: AppLockController.isAppLockEnabled(appContext)
         val confirmApprovalsOn = app?.lock?.confirmApprovals?.value ?: AppLockController.isConfirmApprovalsEnabled(appContext)
-        when (resolveNotificationActionDisposition(intent.action, appLockOn, confirmApprovalsOn)) {
+        val question = intent.action == YuyuNotificationManager.ACTION_QUESTION_REPLY ||
+            intent.action == YuyuNotificationManager.ACTION_QUESTION_CHOICE
+        val blockedByLock = appLockOn || (question && context.questionReplyLocked())
+        when (resolveNotificationActionDisposition(intent.action, blockedByLock, confirmApprovalsOn)) {
             NotificationActionDisposition.OPEN_APP -> {
                 context.startActivity(
                     InternalIntentAuth.sign(
