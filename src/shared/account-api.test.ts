@@ -52,19 +52,19 @@ it('requests Remote Desktop grants only when supported and keeps them in the nod
   expect(result.nodeTokens?.[regionId]?.token).toBe(token)
 })
 
+function issuedGrant(minutes: number, serverNow = rdVector.now) {
+  const expiresAt = serverNow + minutes * 60_000
+  const claims = { k: 'k1', a: 'account', f: 'login', i: serverNow, e: expiresAt }
+  const payload = encodeRelayBytes(new TextEncoder().encode(JSON.stringify(claims)))
+  return { token: `kr1.${payload}.sig`, expiresAt }
+}
+
 describe('AccountApi relay tokens', () => {
   const serverNow = rdVector.now
   const minute = 60_000
   const hour = 3_600_000
   const skewedLocalNow = serverNow + 2 * hour
   const grant = { token: 'kr1.a.b', expiresAt: serverNow + hour }
-
-  function issuedGrant(minutes: number) {
-    const expiresAt = serverNow + minutes * minute
-    const claims = { k: 'k1', a: 'account', f: 'login', i: serverNow, e: expiresAt }
-    const payload = encodeRelayBytes(new TextEncoder().encode(JSON.stringify(claims)))
-    return { token: `kr1.${payload}.sig`, expiresAt }
-  }
 
   describe.each([
     { skew: 10, unhinted: 50 },
@@ -693,27 +693,22 @@ describe('AccountApi client metadata and installation deviceId', () => {
     const serverNow = Date.UTC(2026, 11, 28, 12, 0, 0)
     const skewedLocalNow = serverNow + 15 * 3_600_000 // +15h ahead of real time
     const twelveHoursMs = 12 * 3_600_000
+    // An unreadable token has a one-hour cap. Use a grant issued for the full twelve hours.
+    const longGrant = issuedGrant(12 * 60, serverNow)
 
     let mode: 'expiresIn' | 'dateHeader' | 'rateLimitBody' | 'rateLimitHeader' = 'expiresIn'
     const fetchMock = vi.fn<AccountFetch>(async () => {
       if (mode === 'expiresIn') {
-        return json({
-          token: 'kr1.a.b',
-          expiresAt: serverNow + twelveHoursMs,
-          expiresIn: 43_200,
-        })
+        return json({ ...longGrant, expiresIn: 43_200 })
       }
       if (mode === 'dateHeader') {
-        return new Response(
-          JSON.stringify({ token: 'kr1.c.d', expiresAt: serverNow + twelveHoursMs }),
-          {
-            status: 200,
-            headers: {
-              'content-type': 'application/json',
-              date: new Date(serverNow).toUTCString(),
-            },
+        return new Response(JSON.stringify(longGrant), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            date: new Date(serverNow).toUTCString(),
           },
-        )
+        })
       }
       if (mode === 'rateLimitBody') {
         return new Response(
