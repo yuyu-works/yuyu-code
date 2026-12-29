@@ -182,7 +182,7 @@ export interface IslandBridgeDeps {
 }
 
 export type IslandTarget =
-  | { kind: 'session'; hostKey: string; sessionId: string; entryId?: string }
+  | { kind: 'session'; hostKey: string; sessionId: string; entryId?: string; sideSessionId?: string }
   | { kind: 'overview-request'; hostKey: string; sessionId: string; entryId: string }
   | { kind: 'task'; hostKey: string; taskId: string }
   | { kind: 'new-session' }
@@ -602,12 +602,22 @@ export class IslandBridge {
       })
       return
     }
-    const row = message.kind === 'routine-paused' ? null : this.rowKeyOf(hostKey, message.sessionId)
+    const sideSessionId =
+      target.command.kind === 'open-session' ? target.command.sideSessionId : undefined
+    const row =
+      message.kind === 'routine-paused' || sideSessionId
+        ? null
+        : this.rowKeyOf(hostKey, message.sessionId)
     const fallbackAction =
       row === null && message.kind !== 'routine-paused'
         ? this.popAction({
             kind: 'open',
-            target: { kind: 'session', hostKey, sessionId: message.sessionId },
+            target: {
+              kind: 'session',
+              hostKey,
+              sessionId: message.sessionId,
+              ...(sideSessionId ? { sideSessionId } : {}),
+            },
           })
         : null
     const background = attentionBackgroundTasks(message)
@@ -1187,7 +1197,8 @@ export class IslandBridge {
         }
         current = fresh
       }
-      if (!mayStillAnswer(sent, optionId, current, seen)) {
+      const targets = sent.work && granting ? this.hostStates() : undefined
+      if (!mayStillAnswer(sent, optionId, current, seen, targets)) {
         this.deps.log.warn('The island allowed a request that it did not show all of')
         reply({ result: 'failed', message: t('island.openToAllow') })
         return

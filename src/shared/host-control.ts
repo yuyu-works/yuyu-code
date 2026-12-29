@@ -920,7 +920,7 @@ export type HostToMain =
       /** What the title and body are made of, for a device that writes them in its own language. */
       parts?: AttentionParts
       // A request the notification may allow once itself, without opening the session.
-      allowOnce?: { requestId: string; optionId: string }
+      allowOnce?: { requestId: string; optionId: string; targetInTitle?: true }
       request?: AttentionRequest
       front?: AttentionFront
     }

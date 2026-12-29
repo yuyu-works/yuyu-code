@@ -3145,6 +3145,7 @@ export class AgentHost {
       turnCeiling: (sessionId) => this.sessions.turnCeiling(sessionId),
       recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
       deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
+      childWorkSettled: (sessionId) => this.routines.settleWaitingRun(sessionId),
       createLocalSession: (params) => this.sessions.create({ ...params, source: 'session' }),
       log,
     })
@@ -4083,6 +4084,9 @@ export class AgentHost {
     })
     this.sessions = new SessionManager({
       runsHeld: () => this.runsHeld(),
+      canFinishRoutine: (id) =>
+        this.routines.waitingForChildren(id) &&
+        this.folderChange.state().current?.phase === 'waiting',
       platform,
       appVersion: options.appVersion,
       userDataPath: options.userDataPath,
@@ -4961,7 +4965,13 @@ export class AgentHost {
               title,
               body,
               ...(request?.allow && !main
-                ? { allowOnce: { requestId: request.id, optionId: request.allow.optionId } }
+                ? {
+                    allowOnce: {
+                      requestId: request.id,
+                      optionId: request.allow.optionId,
+                      ...(meta?.parts?.kind === 'run' ? { targetInTitle: true as const } : {}),
+                    },
+                  }
                 : {}),
               ...(request && !main ? { request } : {}),
               front: this.front(sessionId),
@@ -11674,6 +11684,7 @@ export class AgentHost {
     }
     this.housekeeping.dispose()
     this.folderChange.dispose()
+    this.dispatcher.stopReconciliation()
     this.stopping ??= (async () => {
       for (const controller of this.activeWorkflowPlans.values()) controller.abort()
       this.activeWorkflowPlans.clear()

@@ -484,6 +484,7 @@ export function parseAttention(value: unknown): Attention | null {
   const {
     kind,
     sessionId,
+    sideSessionId,
     agentId,
     changedFiles,
     botId,
@@ -529,6 +530,10 @@ export function parseAttention(value: unknown): Attention | null {
   } else {
     if (!isId(sessionId)) return null
     attention.sessionId = sessionId
+    if (sideSessionId !== undefined) {
+      if (!isId(sideSessionId) || sideSessionId === sessionId) return null
+      attention.sideSessionId = sideSessionId
+    }
     if (kind === 'turn-ended' && typeof reminder === 'object' && reminder !== null) {
       attention.reminder = true
     }
@@ -568,7 +573,12 @@ export function parseAttention(value: unknown): Attention | null {
       attention.parts = made
     }
   }
-  if (kind === 'permission' && typeof request === 'object' && request !== null) {
+  if (
+    kind === 'permission' &&
+    !attention.sideSessionId &&
+    typeof request === 'object' &&
+    request !== null
+  ) {
     const { id, allow, deny, actionKind, quickOptions, diffAdded, diffRemoved } = request as Record<
       string,
       unknown

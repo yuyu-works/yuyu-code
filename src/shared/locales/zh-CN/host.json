@@ -547,6 +547,7 @@
     }
   },
   "attention": {
+    "projectUnknown": "未提供项目路径",
     "expiry": {
       "generic": "这个智能体",
       "days": "{{agent}} {{count}} 天后到期",

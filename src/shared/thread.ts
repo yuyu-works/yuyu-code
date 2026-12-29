@@ -2661,6 +2661,7 @@ export interface BotWorkRequestEntry {
   workAgentId: AgentId
   workHostId: string | null
   workHostName: string | null
+  workProjectPath?: string
   toolTitle: string
   /** For a title Kettu wrote, for a viewer in another language. */
   toolTitleTemplate?: MessageTemplate
@@ -5031,6 +5032,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         isAgentId(value.workAgentId) &&
         (value.workHostId === null || typeof value.workHostId === 'string') &&
         (value.workHostName === null || typeof value.workHostName === 'string') &&
+        (value.workProjectPath === undefined || typeof value.workProjectPath === 'string') &&
         typeof value.toolTitle === 'string' &&
         typeof value.toolKind === 'string' &&
         isListOf(value.locations, isRecord) &&

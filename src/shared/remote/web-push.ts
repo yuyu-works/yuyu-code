@@ -206,6 +206,11 @@ function parseContent(value: unknown): WebPushContent | null {
     case 'turn-ended':
     case 'error':
     case 'routine-ended':
+      if (
+        content.sideSessionId !== undefined &&
+        (!isId(content.sideSessionId) || content.sideSessionId === content.sessionId)
+      )
+        return null
       return isId(content.sessionId) ? (content as WebPushContent) : null
     case 'subscription-expiry':
       return validExpiryEvent(value as ExpiryEvent) ? (content as WebPushContent) : null

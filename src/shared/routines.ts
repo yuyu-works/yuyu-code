@@ -423,6 +423,11 @@ export interface RoutineView extends Routine {
   recent?: RunDigest[]
 }
 
+/** A run waiting only for child reports has given up its execution slot. */
+export function canRunRoutineNow({ activeRun }: RoutineView): boolean {
+  return !activeRun || activeRun.waitingForChildren === true
+}
+
 export interface RunView extends RoutineRun {
   session: SessionSummary | null
 }

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
-import { attentionSoundScenario, attentionText } from '@shared/attention'
+import { attentionSoundScenario, attentionText, MAX_TITLE } from '@shared/attention'
 import { DEFAULT_NOTIFICATION_SOUNDS } from '@shared/notification-sounds'
 import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type {
@@ -15,6 +15,7 @@ import {
   endStaysQuiet,
   hasEditChanges,
   liveQuickOptions,
+  commandRequestTitle,
   permissionNotice,
   replySummary,
   requestMessage,
@@ -23,7 +24,9 @@ import {
   shouldSuppressBotWorkAttention,
   turnEndedSoundScenario,
   workRequestNotice,
+  workRequestTitle,
 } from './attention'
+import { workRequestInput } from './bots/work-permissions'
 
 describe('bot_work notification filtering and sound routing (#5503)', () => {
   it('routes bot_work finished-turn sound scenario to subtask (default muted) instead of bot', () => {
@@ -445,6 +448,8 @@ describe('a request in a notification', () => {
     )
     expect(notice.request).toEqual({ id: 'r' })
     expect(notice.body).not.toContain('/demo/sub')
+    expect(commandRequestTitle(tool, FOLDER, 'Build')).toContain('/demo/sub')
+    expect(commandRequestTitle(run('pwd'), FOLDER, 'Build')).toBe(FOLDER + ' · Build')
   })
 
   it('blocks Allow once and quickOptions on destructive or full-access prompts', () => {
@@ -602,6 +607,45 @@ describe('a request in a notification', () => {
       request: { id: 'r' },
       parts: { kind: 'run', agentWords: 'Clean up old files' },
     })
+  })
+
+  it('names the work computer and project before a long Bot chat title', () => {
+    const permission: PendingPermission = { requestId: 'r', options }
+    const remote: Parameters<typeof workRequestNotice>[0] = {
+      kind: 'bot_work_request',
+      workSessionId: 'w',
+      workSessionTitle: 'Test',
+      workAgentId: 'codex',
+      workHostId: 'host-b',
+      workHostName: 'Builder',
+      toolTitle: 'Run tests',
+      toolKind: 'execute',
+      locations: [],
+      rawInput: 'pnpm test',
+      permission,
+      permissionResult: null,
+    }
+    const input = workRequestInput({ ...run('pnpm test'), projectPath: '/other/app' })
+    expect(input.workProjectPath).toBe('/other/app')
+    const target = { ...remote, ...input }
+    const chat = 'Bot chat '.repeat(30)
+    const title = workRequestTitle(target, FOLDER, chat).slice(0, MAX_TITLE)
+    expect(title).toContain('Builder')
+    expect(title).toContain('/other/app')
+    expect(title).not.toContain(FOLDER)
+    expect(workRequestTitle(remote, FOLDER, chat)).not.toContain(FOLDER)
+    const local = { ...remote, workHostId: null, workHostName: 'Laptop' }
+    expect(workRequestTitle(local, FOLDER, chat)).toContain(FOLDER)
+    for (const draft of [remote, target, local]) {
+      expect(workRequestNotice(draft, permission, FOLDER).request.allow?.optionId).toBe('once')
+      const edit = {
+        ...draft,
+        toolKind: 'edit' as const,
+        locations: [{ path: '/other/app/a' }],
+        rawInput: JSON.stringify({ file_path: '/other/app/a', content: 'test' }),
+      }
+      expect(workRequestNotice(edit, permission, FOLDER).request.allow).toBeUndefined()
+    }
   })
 
   it('omits Allow once on all file-changing Bot work and regular session notifications', () => {

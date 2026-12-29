@@ -1200,8 +1200,9 @@ export class RoutinesManager {
     this.persist(run)
     this.emit(run)
     await live.botRecordPromise
-    if (routine.botId) {
-      await this.deps.bots?.notifyRunEnded(routine.botId, routine, run).catch(() => {})
+    const owner = live.startedRoutine ?? routine
+    if (owner.botId) {
+      await this.deps.bots?.notifyRunEnded(owner.botId, owner, run).catch(() => {})
     }
   }
 
@@ -1839,7 +1840,7 @@ export class RoutinesManager {
   private turnEnded(sessionId: string, result: RunTurnResult): void {
     const live = this.liveOfSession(sessionId)
     if (!live || this.deleting.has(live.run.routineId)) return
-    const routine = this.routines.get(live.run.routineId)
+    const routine = live.startedRoutine ?? this.routines.get(live.run.routineId)
     const decision = evaluateRoutineTurnEnd({
       routine,
       intent: live.intent,
@@ -1867,7 +1868,7 @@ export class RoutinesManager {
   settleWaitingRun(sessionId: string): void {
     const live = this.liveOfSession(sessionId)
     if (!live || this.deleting.has(live.run.routineId)) return
-    const routine = this.routines.get(live.run.routineId)
+    const routine = live.startedRoutine ?? this.routines.get(live.run.routineId)
     const summary = this.deps.sessions.has(sessionId) ? this.deps.sessions.summary(sessionId) : null
     const settled = settleWaitingRoutineRun({
       waitingChildren: live.waitingChildren,
@@ -1962,6 +1963,7 @@ export class RoutinesManager {
       return { routine: held, hold: nextHold }
     }
     const { routine: initialRoutine, hold: initialHold } = applyHold(own)
+    live.startedRoutine = initialRoutine
     // Run now starts outside a plan-limit pause, since the user asked for it.
     const scheduled = live.run.trigger !== 'manual'
     if (scheduled && this.held(initialRoutine)) {
@@ -1993,6 +1995,7 @@ export class RoutinesManager {
     }
     const startRun = async (routine: Routine, hold: RoutineHold | null): Promise<void> => {
       if (this.settleIfStoppedBeforeStart(live, routine.id)) return
+      live.startedRoutine = routine
       let summary: SessionSummary
       let effectiveScope = routine.scope
       let botFullAccess = false
@@ -2357,19 +2360,21 @@ export class RoutinesManager {
     void this.publish(run.routineId)
     this.setWorking()
     this.notify(run, result.output ?? null)
-    const finishedRoutine = this.routines.get(run.routineId)
+    const current = this.routines.get(run.routineId)
+    const finishedRoutine = live.startedRoutine ?? current
     const told =
       finishedRoutine?.botId && this.deps.bots
         ? this.deps.bots.notifyRunEnded(finishedRoutine.botId, finishedRoutine, run).catch(() => {})
         : Promise.resolve()
-    const delivered = finishedRoutine
+    const delivered = current
       ? (() => {
           const { bots, log } = this.deps
           return deliverRun(
             { bots, log, now: this.now, note: (params) => this.call('deliver', params) },
-            finishedRoutine,
+            current,
             run,
             fullResult(run, result.output ?? null),
+            live.startedRoutine,
           ).then((noted) => {
             if (noted) this.emit(noted)
           })

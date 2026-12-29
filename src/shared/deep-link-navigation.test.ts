@@ -370,6 +370,30 @@ describe('createDeepLinkNavigationCoordinator', () => {
     expect(resolutions).toEqual([{ kind: 'open-session', summary: remoteSummary, entryId: null }])
   })
 
+  it('keeps the side chat when a notification must hydrate the parent first', async () => {
+    const summary = makeSession('parent', onHost(HOST_A, '/srv/app'))
+    const { state, coordinator, resolutions } = createHarness(
+      {
+        sessionsLoaded: true,
+        remoteHosts: [{ id: HOST_A, connection: { state: 'online' } }],
+        lazyHosts: new Set([HOST_A]),
+      },
+      { hydrateSession: async () => ({ status: 'found', summary }) },
+    )
+    state.listedHosts.add(HOST_A)
+    coordinator.submit({
+      kind: 'open-session',
+      sessionId: 'parent',
+      hostId: HOST_A,
+      sideSessionId: 'side',
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(resolutions).toEqual([
+      { kind: 'open-session', summary, entryId: null, sideSessionId: 'side' },
+    ])
+  })
+
   it('hydrates an archived remote-host session after the target paired host finishes listing', async () => {
     const hydrateReq = deferred<DeepLinkSessionHydrationResult<DeepLinkSessionLike>>()
     const hydrateSession = vi.fn(() => hydrateReq.promise)

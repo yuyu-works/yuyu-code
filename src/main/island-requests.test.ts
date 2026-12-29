@@ -347,6 +347,66 @@ const ALL = ['deny', 'allow_once', 'allow_always']
 const run = (rawInput: string) => card({ rawInput })
 
 describe('a request on the island', () => {
+  it('binds a forwarded approval to the work computer, folder and agent', () => {
+    const entry = mappedCommand('remote Bot', { cwd: FOLDER })
+    if (entry.kind !== 'bot_work_request') throw new Error('Missing work request')
+    const work = { ...entry, workProjectPath: '/other/app' }
+    const request = pendingRequest(work)!
+    const { card, sent } = build(request, true)
+    expect(card.lines.join(' ')).toContain('Mac')
+    expect(card.lines.join(' ')).toContain('/other/app')
+    expect(card.lines.join(' ')).toContain('codex')
+    const once = card.options.find((o) => o.style === 'allow_once')!.id
+    expect(sent.answers.get(once)?.params).toMatchObject({ sessionId: session.id, requestId: 'r1' })
+    expect(mayStillAnswer(sent, once, request, card.whole)).toBe(true)
+    for (const change of [
+      { workHostId: 'new-host' },
+      { workSessionId: 'different' },
+      { workProjectPath: FOLDER },
+      { workAgentId: 'claude-code' as const },
+    ]) {
+      const changed = pendingRequest({ ...work, ...change })!
+      expect(mayStillAnswer(sent, once, changed, card.whole)).toBe(false)
+      expect(build(changed, true).sent.answers.has(once)).toBe(false)
+    }
+    const legacy = build(pendingRequest(entry)!)
+    expect(legacy.card.options.map((o) => o.style)).toContain('allow_once')
+    expect(legacy.sent.projectPath).toBe('')
+    const edit = {
+      ...entry,
+      toolKind: 'edit' as const,
+      rawInput: undefined,
+      locations: [{ path: '/other/app/a.ts' }],
+    }
+    expect(build(pendingRequest(edit)!).card.options.map((o) => o.style)).toEqual(['deny'])
+    const known = build(pendingRequest({ ...edit, workProjectPath: '/other/app' })!)
+    expect(known.card.options.map((o) => o.style)).toContain('allow_once')
+  })
+
+  it('shows the exact persistent prefix and binds it to the answer', () => {
+    const ask = (command: string) =>
+      pendingRequest(
+        mappedCommand('Codex', {
+          command: 'touch a',
+          availableDecisions: [
+            'accept',
+            { acceptWithExecpolicyAmendment: { execpolicy_amendment: command.split(' ') } },
+            'decline',
+          ],
+        }),
+      )!
+    const request = ask('touch')
+    const { card, sent } = build(request, true)
+    expect(card.lines).toEqual(['touch a', 'Always allow `touch`'])
+    const always = card.options.find((o) => o.style === 'allow_always')!.id
+    expect(mayStillAnswer(sent, always, request, card.whole)).toBe(true)
+    expect(mayStillAnswer(sent, always, ask('touch a'), card.whole)).toBe(false)
+    expect(build(request).card.lines).toEqual(card.lines)
+    const long = ask('touch ' + 'a'.repeat(300))
+    expect(build(long).card.options.map((o) => o.style)).toEqual(['deny', 'allow_once'])
+    expect(build(long, true).card.lines.join(' ')).toContain('a'.repeat(300))
+  })
+
   it('keeps its answers where the card shows the whole command', () => {
     expect(run('pnpm test')).toEqual({ title: 'Wants to run', lines: ['pnpm test'], answers: ALL })
     expect(run('cd app\n\nrm -r out\n  ls  -l').lines).toEqual(['cd app', 'rm -r out', '  ls  -l'])
@@ -716,6 +776,13 @@ describe('a request on the island', () => {
     expect(card({ rawInput: 'pnpm test' }, withBypassId).answers).toEqual(['deny', 'allow_once'])
   })
 
+  it('keeps globs and version numbers at the start of a plan line', () => {
+    const plan = { markdown: '*.log\n3.11\n1. Step\n* Next', previous: null }
+    const shown = card({ toolKind: 'switch_mode' }, { ...permission, plan })
+    expect(shown.lines).toEqual(['*.log', '3.11', 'Step', 'Next'])
+    expect(shown.answers).toContain('allow_once')
+  })
+
   it('blocks long plans from approval and checks plan versions in mayStillAnswer', () => {
     const planPerm = (markdown: string, previous: string | null = null): PendingPermission => ({
       requestId: 'plan-1',
@@ -801,6 +868,42 @@ describe('a request on the island', () => {
     }
   })
 
+  it('keeps choice descriptions and sends only distinguishable options', () => {
+    const ask = (label: string, second = 'Staging') =>
+      pending(
+        {},
+        {
+          requestId: 'choose',
+          options: [],
+          questions: [
+            {
+              header: 'Target',
+              question: 'Which project?\n请选择',
+              multiSelect: false,
+              allowsText: false,
+              secret: false,
+              options: [
+                { label, description: 'Production' },
+                { label, description: second },
+              ],
+            },
+          ],
+        },
+      )
+    const { card, sent } = build(ask('App'))
+    expect(card.lines.join(' ')).toContain('Production')
+    expect(card.lines.join(' ')).toContain('Staging')
+    expect(card.options[1]!.label).toContain('Staging')
+    expect(sent.answers.get(card.options[1]!.id)?.params).toMatchObject({
+      answers: [{ question: 0, choices: [1] }],
+    })
+    expect(mayStillAnswer(sent, card.options[1]!.id, ask('App', 'Test'))).toBe(false)
+    for (const request of [ask('App', 'Production'), ask('a'.repeat(301)), ask('项目'.repeat(60))]) {
+      expect(build(request).card.kind).toBe('kettu')
+      expect(build(request).sent.answers.size).toBe(0)
+    }
+  })
+
   it('keeps question choices available when island approvals are off', () => {
     const question = pending(
       {},
@@ -822,6 +925,31 @@ describe('a request on the island', () => {
     const { card, sent } = build(question, false, false)
     expect(card.options.map((o) => o.label)).toEqual(['Blue', 'Green'])
     expect(sent.answers.size).toBe(2)
+  })
+
+  it.each([undefined, 'work'])('checks app identity and path for session %s', (workSessionId) => {
+    const app = (appPath: string, appId = 'example') =>
+      pendingRequest({
+        kind: 'computer_app',
+        id: 'e1',
+        requestId: 1,
+        appName: 'Example',
+        appId,
+        appPath,
+        workSessionId,
+        decision: null,
+        after: null,
+      })!
+    const a = app('/work/Example')
+    const { card, sent } = build(a)
+    expect(card.lines).toContain('/work/Example')
+    expect(card.options).toHaveLength(3)
+    const always = card.options[1]!.id
+    expect(mayStillAnswer(sent, always, a)).toBe(true)
+    expect(mayStillAnswer(sent, always, app('/other/Example'))).toBe(false)
+    expect(mayStillAnswer(sent, always, app('/work/Example', 'other'))).toBe(false)
+    expect(build(app('/other/Example')).sent.answers.has(always)).toBe(false)
+    expect(build(app('/' + 'x'.repeat(300))).card.options.map((o) => o.style)).toEqual(['deny'])
   })
 
   it('checks origin and app cards for hidden characters and validates mayStillAnswer', () => {
@@ -1354,7 +1482,9 @@ describe('fresh re-verification before allowing on the island', () => {
       const island = await runningMutable(() => entry)
       try {
         const drawn = island.card()
-        expect(drawn.lines).toEqual(['pnpm test'])
+        // yuyu: the forwarded card also identifies the work computer above the command.
+        if (source === 'remote Bot') expect(drawn.lines[0]).toContain('Mac')
+        expect(drawn.lines.slice(source === 'remote Bot' ? 1 : 0)).toEqual(['pnpm test'])
         const once = drawn.options.find((o) => o.style === 'allow_once')!.id
         entry = mappedCommand(source, { cwd: '/other' })
         const response = await island.answerRaw('changed', once)
