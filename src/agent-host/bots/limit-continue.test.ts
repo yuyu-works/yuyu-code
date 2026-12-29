@@ -828,7 +828,7 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     { action: 'cancel', stop: true },
     { action: 'replace', stop: true },
     { action: 'restart', stop: true },
-    { action: 'delete', stop: true },
+    { action: 'delete with unavailable storage', stop: true },
     { action: 'stop and clean up', stop: true },
     { action: 'offline follow-up', stop: true },
     { action: 'tool follow-up', stop: true },
@@ -933,8 +933,13 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
       }
       await vi.waitFor(() => expect(attempts).toEqual([session.sessionId]))
       expect((await h.requestOf(bot.id, work.id)).status).toBe('cancelled')
-      if (action === 'delete') {
+      if (action === 'delete with unavailable storage') {
+        // Without a durable copy, removing the last record would lose the stop on restart.
+        const file = path.join(dir, 'state', 'bot-remote-stops.json')
+        await rm(file, { force: true })
+        await mkdir(file)
         await expect(h.bots.deleteRequests([work.id])).rejects.toMatchObject({ code: 'conflict' })
+        await rm(file, { recursive: true })
       }
       if (action === 'offline follow-up') {
         await expect(h.bots.sendToWorkSession(work.id, 'Follow up')).rejects.toThrow()

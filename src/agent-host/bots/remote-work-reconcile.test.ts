@@ -795,3 +795,138 @@ describe('cancelling remote work while the host reconnects', () => {
     },
   )
 })
+
+describe('remote stops outlive the cancelled attempt', () => {
+  const connected = { kind: 'host_online', hostId: 'remote-1', hostName: 'Remote PC' } as const
+
+  async function cancelOffline() {
+    const stopped: string[] = []
+    const state = {
+      status: 'running',
+      permissionCount: 0,
+      error: null,
+      lastTurnEndedAt: null,
+      workPending: false,
+    }
+    let seq = 0
+    const host = {
+      online: true,
+      paired: true,
+      dispatch: async (): Promise<BotRemoteAnswer> => ({
+        ok: true,
+        data: { sessionId: `remote-sess-${++seq}`, branch: null, worktree: false },
+      }),
+    }
+    const start = () =>
+      setupRemoteBot(async (call) => {
+        if (!host.paired) {
+          return { ok: false, code: 'offline', unpaired: true, message: 'No longer paired.' }
+        }
+        if (!host.online) return { ok: false, code: 'offline', message: 'Offline.' }
+        if (call.kind === 'session_state') return { ok: true, data: state }
+        if (call.kind === 'find_request_session') {
+          // An older peer may still return the original session during a retry.
+          return { ok: true, data: { sessionId: 'remote-sess-1', createdAt: clock, state } }
+        }
+        if (call.kind === 'stop_session') stopped.push(call.sessionId)
+        return { ok: true, data: null }
+      }, host).manager
+    const manager = start()
+    const { botId, request } = await createBotWithRunningRemoteWork(manager)
+    host.online = false
+    await manager.onRemoteEvent({ kind: 'host_offline', hostId: connected.hostId })
+    expect((await manager.cancelRequest(request.id)).status).toBe('cancelled')
+    return { manager, botId, id: request.id, host, start, stopped }
+  }
+
+  it('archives immediately on cleanup and still stops the session on reconnect', async () => {
+    const { manager, id, host, stopped } = await cancelOffline()
+    const { requests } = await manager.cleanupRequests([id])
+    expect(requests).toMatchObject([{ id, archivedAt: clock }])
+    host.online = true
+    await manager.onRemoteEvent(connected)
+    expect(stopped).toEqual(['remote-sess-1'])
+  })
+
+  it('deletes immediately and delivers the stop after a restart without restoring work', async () => {
+    const { manager, id, host, start, stopped, botId } = await cancelOffline()
+    expect((await manager.deleteRequests([id])).deletedRequestIds).toEqual([id])
+    expect(await manager.workOf(botId)).toEqual([])
+    await manager.dispose()
+    const restored = start()
+    await restored.load()
+    host.online = true
+    await restored.onRemoteEvent(connected)
+    await vi.waitFor(() => expect(stopped).toEqual(['remote-sess-1']))
+    await restored.onRemoteEvent(connected)
+    expect(stopped).toEqual(['remote-sess-1'])
+    expect(await restored.workOf(botId)).toEqual([])
+  })
+
+  it('queues a retry offline, rejects the old receipt and stops only the old session', async () => {
+    const { manager, id, host, stopped, botId } = await cancelOffline()
+    expect(await manager.retryPending(id)).toMatchObject({
+      status: 'waiting_host',
+      sessionId: null,
+      ignoredRemoteSessionIds: ['remote-sess-1'],
+    })
+    await manager.onLateRemoteDispatchResult({
+      hostId: connected.hostId,
+      botId,
+      requestId: id,
+      data: { sessionId: 'remote-sess-1' },
+    })
+    expect((await manager.workOf(botId, id))[0]?.status).toBe('waiting_host')
+    host.online = true
+    await manager.onRemoteEvent(connected)
+    await manager.onRemoteEvent(connected)
+    expect((await manager.workOf(botId, id))[0]).toMatchObject({
+      status: 'running',
+      sessionId: 'remote-sess-2',
+    })
+    expect(stopped).toEqual(['remote-sess-1'])
+  })
+
+  it('keeps a late dispatch receipt after deletion even without a session id at cancel', async () => {
+    const host = {
+      online: true,
+      dispatch: async (): Promise<BotRemoteAnswer> => ({
+        ok: false,
+        code: 'timeout',
+        message: 'Timed out.',
+      }),
+    }
+    const { manager, remoteCalls } = setupRemoteBot(async (call) => {
+      if (call.kind === 'session_state') return { ok: true, data: { status: 'running' } }
+      return { ok: true, data: null }
+    }, host)
+    const { botId, request } = await dispatchRemoteWork(manager)
+    expect(request.status).toBe('waiting_host')
+    await manager.cancelRequest(request.id)
+    await manager.deleteRequests([request.id])
+    await manager.onLateRemoteDispatchResult({
+      hostId: connected.hostId,
+      botId,
+      requestId: request.id,
+      data: { sessionId: 'late' },
+    })
+    expect(remoteCalls.filter((call) => call.kind === 'stop_session')).toMatchObject([
+      { sessionId: 'late' },
+    ])
+    expect(await manager.workOf(botId)).toEqual([])
+  })
+
+  it.each(['unpaired', 'expired'])('retires a stop when %s', async (reason) => {
+    const { manager, host, stopped } = await cancelOffline()
+    if (reason === 'unpaired') {
+      host.paired = false
+      await manager.onRemoteEvent(connected)
+      host.paired = true
+    } else {
+      clock += 31 * 24 * 60 * 60 * 1000
+    }
+    host.online = true
+    await manager.onRemoteEvent(connected)
+    expect(stopped).toEqual([])
+  })
+})
