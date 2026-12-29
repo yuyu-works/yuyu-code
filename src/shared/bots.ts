@@ -3,6 +3,8 @@
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
 export * from './bot-mentions'
+import type { SessionSummary } from './agent-host'
+import { isProvisionalLimitWait } from './at-limit'
 import type { MemoryAction } from './memory'
 import type { ErrorTemplate, MessageTemplate } from './message-templates'
 import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
@@ -3048,12 +3050,22 @@ export function isLeftBotChat<T extends { origin?: string; bot?: BotSessionRef |
 
 /**
  * Whether a linked Bot work request is still actively executing or awaiting approval, so its
- * work session must stay protected from user-initiated archiving.
+ * work session must stay protected from user-initiated archiving. Only an explicit archive of
+ * the matching session may cancel a provisional quota wait.
  */
 export function isActiveBotRequest(
-  request: Pick<BotRequest, 'status' | 'archivedAt'> | null | undefined,
+  request: Pick<BotRequest, 'status' | 'archivedAt' | 'continuesAt'> | null | undefined,
+  session?: Pick<SessionSummary, 'lastTurn' | 'permissionCount'>,
 ): boolean {
   if (!request || request.archivedAt !== null) return false
+  if (
+    session?.permissionCount === 0 &&
+    isBotRequestWaitingLimit(request) &&
+    request.continuesAt === session.lastTurn?.continuesAt &&
+    isProvisionalLimitWait(session.lastTurn)
+  ) {
+    return false
+  }
   return (
     request.status === 'received' ||
     request.status === 'running' ||

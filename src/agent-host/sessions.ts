@@ -189,7 +189,7 @@ import {
 } from '@shared/rewind'
 import { ROUTINE_PREFIX } from '@shared/bot-prompts'
 import { firstLine } from '@shared/outline'
-import { isQuotaLimitLastTurn } from '@shared/at-limit'
+import { isProvisionalLimitWait, isQuotaLimitLastTurn } from '@shared/at-limit'
 import {
   classifyTurnError,
   inferredAgentQuotaLimit,
@@ -9477,7 +9477,10 @@ export class SessionManager {
     if (
       this.isWorkSessionActive(sessionId) ||
       this.deps.botWorkHasActiveRequest?.(sessionId) ||
-      this.hasPlannedContinue(record)
+      (this.hasPlannedContinue(record) &&
+        (!isProvisionalLimitWait(record.lastTurn) ||
+          this.waitingRequestsOf(record, this.live.get(sessionId)) > 0 ||
+          this.deps.sessionHasOpenWork?.(sessionId)))
     ) {
       throw new HostError('restricted', t('session.botWork.archiveRunning'))
     }
