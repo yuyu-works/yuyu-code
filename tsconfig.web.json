@@ -32,6 +32,8 @@
     "src/shared/socket-port.ts",
     "src/shared/node-runtime.ts",
     "src/shared/node-runtime.test.ts",
+    // The registry test starts the host MCP service and is checked by tsconfig.node.json.
+    "src/shared/yuyu/own-tools.test.ts",
     "src/shared/log/**",
     "src/shared/runtime.d.ts",
     "src/shared/node_modules"
