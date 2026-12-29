@@ -350,8 +350,8 @@
       "stoppedAt": "Paused at step {{done}} of {{total}}"
     },
     "requests": {
-      "workTarget": "Working on {{computer}} in {{project}}",
-      "unknownWorkProject": "an unknown project",
+      "workTarget": "Working on {{computer}} · {{project}}",
+      "unknownWorkProject": "Unknown project",
       "needYou_one": "{{count}} needs you",
       "needYou_other": "{{count}} need you",
       "moreInInbox_one": "{{count}} more in Inbox",

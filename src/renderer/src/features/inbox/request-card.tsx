@@ -52,10 +52,7 @@ import {
   isHostClippedText,
   markHiddenLines,
 } from '@renderer/features/session/entries/approval-text'
-import {
-  answeredBy,
-  respondToQuestions,
-} from '@renderer/features/session/entries/helpers'
+import { answeredBy, respondToQuestions } from '@renderer/features/session/entries/helpers'
 import { isRealCommandInput } from '@renderer/features/session/entries/raw-params'
 import { hasOmittedWorkChanges } from '@renderer/features/session/entries/work-changes-state'
 import { hasAriaOverlay } from '@renderer/features/session/session-overlay'
@@ -174,7 +171,10 @@ function toolIconOf(kind: ToolKind): IconSvgElement {
   }
 }
 
-function useRequestProject(current: InboxRequestItem | null, requests: readonly InboxRequestItem[]) {
+function useRequestProject(
+  current: InboxRequestItem | null,
+  requests: readonly InboxRequestItem[],
+) {
   const projects = useProjectsStore((s) => s.projects)
   if (!current || (current.source !== 'task' && current.summary.scratch)) return ''
   const path = hostPath(current.projectPath)
@@ -810,11 +810,15 @@ export function EntryRequestBody(props: EntryRequestProps) {
 function WorkTarget({ item, entry }: { item: InboxEntryItem; entry: BotWorkRequestEntry }) {
   const { t } = useTranslation('overview')
   const hostName = useHostName()
-  const computer = item.workSummary ? hostName(item.hostId) : entry.workHostName || hostName(item.hostId)
+  const computer = item.workSummary
+    ? hostName(item.hostId)
+    : entry.workHostName || hostName(item.hostId)
   const path = item.workSummary?.projectPath ?? entry.workProjectPath
   const project = item.workSummary?.scratch
     ? t('overview.noProject')
-    : path ? markHiddenLines(hostPath(path)) : t('inbox.requests.unknownWorkProject')
+    : path
+      ? markHiddenLines(hostPath(path))
+      : t('inbox.requests.unknownWorkProject')
   const label = t('inbox.requests.workTarget', { computer: markHidden(computer), project })
   return (
     <p className="k-ib-note mb-2 wrap-anywhere" dir="auto" title={label}>
@@ -958,7 +962,11 @@ function AnswerBody({
   const instance = requestInstance(item)
   const submit = async (send: () => Promise<unknown>, label: string, optionId?: string) => {
     if (busy || settled || pendingAnswers.has(instance) || pageIsKept(item.sessionId)) return
-    if (decisionEntry && pendingAnswer(entryKey(item.sessionId, item.entryId), decisionEntry.version)) return
+    if (
+      decisionEntry &&
+      pendingAnswer(entryKey(item.sessionId, item.entryId), decisionEntry.version)
+    )
+      return
     if (!isCurrentRequest(item)) {
       toast(t('inbox.requests.expired'))
       refreshSessionRequests(item.sessionId)
@@ -1034,20 +1042,28 @@ function AnswerBody({
         ]),
       label,
     )
-  const submitDecisionPick = (optionId: string, label: string) =>
-    decisionEntry &&
-    submit(
-      () =>
-        host('decisions.answer', {
+  const submitDecisionPick = (optionId: string, label: string) => {
+    if (!decisionEntry) return
+    const ui = useInboxUiStore.getState()
+    const note = !ui.busyBySender[instance] && ui.drafts[instance]?.trim()
+    const edit = ui.draftEdits[instance]
+    return submit(
+      async () => {
+        const receipt = await host('decisions.answer', {
           sessionId: item.sessionId,
           entryId: item.entryId,
           version: decisionEntry.version,
           kind: 'pick',
           optionId,
-        }),
+          ...(note ? { note } : {}),
+        })
+        if (note) clearSentDraft(instance, edit)
+        return receipt
+      },
       label,
       optionId,
     )
+  }
   const choose = (option: { id: string; label: string; then: string }) => {
     if (option.then?.trim()) setPickedId(option.id)
     else void submitDecisionPick(option.id, option.label)

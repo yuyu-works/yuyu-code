@@ -935,6 +935,37 @@ describe('OverviewPage render smoke', () => {
     })
   })
 
+  it('honors a full-document click while the submitted file is still loading', async () => {
+    const view = reviewView()
+    const id = 'slow-review-doc'
+    view.rounds[0]!.document = { artifactId: id, version: 2, title: 'Report' }
+    const pending = Promise.withResolvers<never>()
+    const host = rpc.host
+    vi.spyOn(rpc, 'host').mockImplementation((method, params) => {
+      if (method === 'artifacts.read') {
+        const version = (params as { version?: number }).version ?? 3
+        return Promise.resolve({ version, files: [{ path: 'document.md' }] } as never)
+      }
+      if (method === 'artifacts.file') {
+        return (params as { version: number }).version === 2
+          ? pending.promise
+          : Promise.resolve({ bytes: new ArrayBuffer(0) } as never)
+      }
+      return host(method, params)
+    })
+    await showWorkflow(view, true)
+    mockAnswerClock()()
+    const full = [...reviews()[0]!.querySelectorAll('button')].find((button) =>
+      button.textContent?.includes('View full document'),
+    )
+    fireEvent.click(full!)
+    await act(async () => pending.reject(new Error('File is missing')))
+    await settle()
+    expect(useViewStore.getState().main).toMatchObject({ kind: 'artifact', id })
+    expect(viewerStateOf(id).version).toBe(3)
+    setViewerState(id, { version: null })
+  })
+
   // yuyu: the preview and the full document belong to the submitted round, even after a revisit.
   it.each([
     { source: 'detail', missing: false, exact: false },

@@ -90,7 +90,8 @@ import {
 } from '@renderer/stores/view'
 import { KeptWorktreesCard } from './kept-worktrees'
 import { Flowchart } from './flowchart'
-import { retriggerStepWithDraft, StepDraftAttachments } from './step-draft'
+import { retriggerStepWithDraft } from './retrigger-step'
+import { StepDraftAttachments } from './step-draft'
 import { latestRound, needKey, progressText, stepTitle, workflowTitle } from './model'
 import {
   readStepAttachments,

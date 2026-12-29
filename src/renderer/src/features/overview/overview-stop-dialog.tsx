@@ -89,7 +89,11 @@ export function OverviewStopDialog({
     onSettled?.(succeeded)
 
     if (changed.length) {
-      toast(t('overview.toast.roundChanged', { names: changed.join(t('overview.away.sep')) }), undefined, { tone: 'warning' })
+      toast(
+        t('overview.toast.roundChanged', { names: changed.join(t('overview.away.sep')) }),
+        undefined,
+        { tone: 'warning' },
+      )
     }
     if (failed.length > 0 && succeeded.length > 0) {
       toast(

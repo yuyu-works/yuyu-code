@@ -559,10 +559,12 @@ export function requestHostOnline(hostId: string | null): boolean {
 export function requestInstance(item: InboxRequestItem): string {
   if (item.source !== 'entry') return item.key
   const { entry, sessionId, entryId } = item
-  const permission = entry.kind === 'tool' || entry.kind === 'bot_work_request' ? entry.permission : null
-  const revision = entry.kind === 'decision'
-    ? [entry.version, decisionReopen(entry)]
-    : [permission?.requestId, permission?.version]
+  const permission =
+    entry.kind === 'tool' || entry.kind === 'bot_work_request' ? entry.permission : null
+  const revision =
+    entry.kind === 'decision'
+      ? [entry.version, decisionReopen(entry)]
+      : [permission?.requestId, permission?.version]
   return JSON.stringify(['req', item.hostId, sessionId, entryId, entry.kind, ...revision])
 }
 
@@ -571,9 +573,13 @@ function requestSnapshot({ sessionId, entryId, entry }: InboxEntryItem) {
   const live =
     useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId] ??
     bucket?.entries.find((candidate) => candidate.id === entryId)
-  const matches = live === entry || (live &&
-    (live.kind !== 'decision' || entry.kind !== 'decision' || decisionReopen(live) === decisionReopen(entry)) &&
-    JSON.stringify(live) === JSON.stringify(entry))
+  const matches =
+    live === entry ||
+    (live &&
+      (live.kind !== 'decision' ||
+        entry.kind !== 'decision' ||
+        decisionReopen(live) === decisionReopen(entry)) &&
+      JSON.stringify(live) === JSON.stringify(entry))
   return { live, matches, dismissed: bucket?.dismissed }
 }
 
