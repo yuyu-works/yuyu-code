@@ -3777,6 +3777,10 @@ struct Index {
       this.pushShell({ kind: 'need', targetId: press.itemId });
       return;
     }
+    if (press.action === 'open' && !press.itemId && !press.requestId) {
+      this.openSessionWithExternalPlan(sessionId, press.entryId);
+      return;
+    }
     if (press.action === 'mute') {
       if (this.store.isHostConnected(sessionId.split('/')[0]) &&
         await this.store.toggleSessionMutedAction(sessionId, true, this.strings().language)) {
