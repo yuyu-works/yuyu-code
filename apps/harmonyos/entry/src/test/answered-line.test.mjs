@@ -1,29 +1,31 @@
-// The line that takes the place of a request in its session once it was answered. ArkUI does not run
-// here, so the methods that word and colour it are taken from the card.
+// The line that takes the place of a request in its session once it was answered.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { stripTypeScriptTypes } from 'node:module';
 import test from 'node:test';
-import { requestVerdict } from '../../../yuyu_kit/src/main/ets/index.ts';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
+import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
 
-const card = readFileSync(new URL('../main/ets/components/ApprovalCard.ets', import.meta.url), 'utf8');
-const method = (name) => {
-  const from = card.indexOf(`  private ${name}(`);
-  return card.slice(from, card.indexOf('\n  }\n', from) + 4);
-};
-const words = {
-  allowed: 'Allowed', denied: 'Denied', cancelled: 'Cancelled', withdrawn: 'Withdrawn', answered: 'Answered',
-  failed: 'Failed', alwaysAllow: 'Always allow',
-};
+const { requestVerdict } = kit;
+const { ApprovalCard } = load('components/ApprovalCard.ets', {
+  ...kit, ...load('theme/RequestStrings.ets', kit),
+});
 
 /** What the card says of a request the computer has settled: the answer, and no options any more. */
-function line(request) {
-  const Card = new Function('requestVerdict', 'requestStrings', 'KETTU_ALLOW_BOT_MCP_OPTION_ID', 'KETTU_ALLOW_SESSION_OPTION_ID',
-    `${stripTypeScriptTypes(`class Card { ${['settledTone', 'settledIcon', 'settledText'].map(method).join('\n')} }`)}\nreturn Card;`)(
-    requestVerdict, () => words, 'bot', 'session');
-  const page = Object.assign(new Card(), { request: { options: [], ...request }, strings: {}, subjectText: () => 'rm -rf .cache' });
+function line(request, language = 'en') {
+  const page = Object.assign(Object.create(ApprovalCard.struct.prototype), {
+    request: { options: [], ...request }, strings: { language }, subjectText: () => request.command ?? 'rm -rf .cache',
+  });
   return [page.settledText(), page.settledIcon(), page.settledTone()];
 }
+
+test('a read-only answer names the step only when the computer granted it', () => {
+  const answer = { command: 'git status', resolvedOptionId: '__kettu_allow_read_only__', resultKind: 'allow_always' };
+  assert.equal(line(answer)[0], "Don't ask again for read-only actions in this step · git status");
+  assert.equal(line(answer, 'zh-CN')[0], '这一步里只看不改的不再问 · git status');
+  assert.equal(line({ ...answer, resolvedOptionId: 'always' })[0], 'Always allow · git status');
+  for (const resolvedOptionId of ['once', answer.resolvedOptionId]) {
+    assert.equal(line({ ...answer, resolvedOptionId, resultKind: 'allow_once' })[0], 'Allowed · git status');
+  }
+});
 
 test('a denied request says so, and not that it failed', () => {
   for (const [resolvedOptionId, resultKind] of [['reject-once', 'reject_once'], ['reject-always', 'reject_always']]) {

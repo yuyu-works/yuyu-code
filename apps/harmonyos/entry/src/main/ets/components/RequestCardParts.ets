@@ -1,7 +1,9 @@
 // Shared visual building blocks for in-session request cards and settled lines,
 // ported from Kettu for iOS CardParts.swift.
 
-import { formatCountdown, hostMessageText, permissionRuleText } from '@yuyu/kit';
+import {
+  formatCountdown, hostMessageText, KETTU_ALLOW_READ_ONLY_OPTION_ID, permissionRuleText, visibleText, wordedText,
+} from '@yuyu/kit';
 import type { PermissionOption } from '@yuyu/kit';
 import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
@@ -20,6 +22,41 @@ export function permissionOptionLabel(opt: PermissionOption, lang: AppLanguage):
 
 export function planOptionLabel(opt: PermissionOption, lang: AppLanguage): string {
   return hostMessageText(opt.labelMessage, lang) ?? resolvePlanOptionLabel(opt.optionId, opt.label, lang);
+}
+
+// Keep the whole scope next to the answers even when the button fits only one line.
+@Component
+export struct ReadOnlyStepScope {
+  @Prop options: PermissionOption[];
+  @Prop lang: AppLanguage;
+  @Prop palette: ThemePalette;
+  @Prop textSizeIndex: number;
+
+  private option(): PermissionOption | undefined {
+    return this.options.find((opt: PermissionOption): boolean =>
+      opt.kind === 'allow_always' && opt.optionId === KETTU_ALLOW_READ_ONLY_OPTION_ID);
+  }
+
+  private description(): string {
+    const opt = this.option();
+    return opt ? visibleText(wordedText(opt.descriptionMessage, opt.description ?? '', this.lang)) : '';
+  }
+
+  build() {
+    if (this.description().length > 0) {
+      Column({ space: 2 }) {
+        Text(permissionOptionLabel(this.option()!, this.lang))
+          .fontSize(scaledFont(13.5, this.textSizeIndex))
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.palette.ink);
+        Text(this.description())
+          .fontSize(scaledFont(12.5, this.textSizeIndex))
+          .fontColor(this.palette.ink2);
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start);
+    }
+  }
 }
 
 @Component
