@@ -312,9 +312,11 @@ function RefCard({
   return (
     <div className="grid gap-1.5">
       <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-        <span aria-hidden className="grid size-3.5 flex-none place-items-center">
-          <Mark mark={mark} />
-        </span>
+        {mark !== 'waiting' && mark !== 'queued' && mark !== 'idle' && (
+          <span aria-hidden className="grid size-3.5 flex-none place-items-center">
+            <Mark mark={mark} />
+          </span>
+        )}
         <span className="truncate">
           {[state, archived && t('threadRef.archived'), offline && t('threadRef.offline')]
             .filter(Boolean)

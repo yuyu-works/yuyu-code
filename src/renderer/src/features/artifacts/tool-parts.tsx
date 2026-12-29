@@ -107,7 +107,7 @@ export function SaveChip({
           exit={{ opacity: 0, filter: 'blur(6px)', transition: { duration: reduce ? 0 : 0.16 } }}
         >
           {save.state === 'pending' ? (
-            <span aria-hidden className="k-vt-save__dot" />
+            compact && <span aria-hidden className="k-vt-save__dot" />
           ) : (
             <Icon icon={save.state === 'undone' ? Undo02Icon : CheckmarkCircle02Icon} size={16} />
           )}

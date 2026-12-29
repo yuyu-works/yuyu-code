@@ -1703,11 +1703,12 @@ export class RemoteHost {
   }
 
   /**
-   * Runs an action of the page of a host added over SSH; an update downloads and installs a
-   * release there, so it may take minutes.
+   * Reconnect works for every known host. The other actions manage SSH installations,
+   * where an update can take minutes.
    */
   async manageSshHost(id: string, action: SshManageAction): Promise<SshManageResult> {
-    if (!this.hostList?.some((entry) => entry.id === id && entry.ssh)) {
+    const host = this.hostList?.find((entry) => entry.id === id)
+    if (!host || (!host.ssh && action.kind !== 'reconnect')) {
       return { ok: false, reason: 'unknown_host' }
     }
     const answer = await this.request(

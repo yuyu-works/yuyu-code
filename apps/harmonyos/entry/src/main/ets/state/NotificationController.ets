@@ -185,7 +185,9 @@ class NotificationController {
   private prefs: LocalNotificationPrefs = defaultLocalNotificationPrefs();
   private sounds: Map<NotificationSoundScenario, NotificationSoundChoice> = new Map();
   private expiryEvents: Set<string> = new Set();
+  private expiryOwner: string = '';
   private pendingExpiry: Set<SubscriptionNotice> = new Set();
+  private shownExpiry: Map<number, string[]> = new Map();
   private expirySync: Promise<void> = Promise.resolve();
   private soundedAt: Map<NotificationSoundScenario, number> = new Map();
   private loaded: boolean = false;
@@ -707,6 +709,19 @@ class NotificationController {
     return ok;
   }
 
+  syncSubscriptionOwner(owner: string): void {
+    if (owner === this.expiryOwner) return;
+    this.expiryOwner = owner;
+    this.expiryEvents.clear();
+    this.pendingExpiry.clear();
+    // A publish may already have reached the system. Withdraw it before the
+    // new login can post another alert under the same computer's id.
+    this.expirySync = this.expirySync.then(async (): Promise<void> => {
+      for (const id of this.shownExpiry.keys()) await this.cancelById(id);
+      this.shownExpiry.clear();
+    });
+  }
+
   /** Handles live `host:sound` and `host:attention` events across all 5 notification sound scenarios. */
   handleHostSoundEvent(eventType: string, raw: Object | null | undefined, source?: SubscriptionNoticeSource): boolean {
     if (eventType === 'host:attention' && raw && (raw as Record<string, Object>)['kind'] === 'subscription-expiry') {
@@ -719,11 +734,16 @@ class NotificationController {
             this.pendingExpiry.delete(pending);
           }
         }
-      }
-      if (active?.size === 0) {
-        // Cancel after any publish already handed to the system, before a replacement can post.
-        this.expirySync = this.expirySync.then((): Promise<void> => this.cancelById(id));
-        return false;
+        // Check after an in-flight publish. A smaller set may be entirely deduplicated,
+        // leaving no replacement for a notification that still lists a renewed account.
+        this.expirySync = this.expirySync.then(async (): Promise<void> => {
+          const shown = this.shownExpiry.get(id);
+          if (active.size === 0 || shown?.some((key: string): boolean => !active.has(key))) {
+            this.shownExpiry.delete(id);
+            await this.cancelById(id);
+          }
+        });
+        if (active.size === 0) return false;
       }
       if (!this.enabled) return false;
       const seen = new Set<string>(this.expiryEvents);
@@ -764,6 +784,7 @@ class NotificationController {
       if (!current()) return;
       // Keep the sound in the system slot. An additional theme playback could bypass Do Not Disturb.
       const sent = await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true, current);
+      if (sent) this.shownExpiry.set(id, notice.keys);
       if (!this.pendingExpiry.delete(notice) || !sent) return;
       for (const key of notice.keys) this.expiryEvents.add(key);
       if (this.expiryEvents.size > 256) this.expiryEvents = new Set(Array.from(this.expiryEvents).slice(-256));
