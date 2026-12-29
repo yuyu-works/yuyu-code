@@ -548,6 +548,75 @@ describe('Approval fold gate (see everything before allowing)', () => {
     })
   })
 
+  it.each([
+    ['create', undefined, undefined],
+    ['create', undefined, 'standalone'],
+    ['update', undefined, 'on_error'],
+    ['update', 'on_error', 'never'],
+    ['update', 'never', 'always'],
+    ['update', undefined, 'always'],
+    ['update', 'standalone', undefined],
+    ['update', 'never', 'standalone'],
+  ] as const)('shows Bot routine reports on %s from %s to %s', async (action, from, to) => {
+    const routine: RoutineChangeEntryModel['routine'] = {
+      name: 'Nightly audit',
+      prompt: 'Check status.',
+      botId: 'audit-bot',
+      projectPath: null,
+      agentId: 'codex',
+      schedule: { kind: 'every', minutes: 60, from: 0 },
+      model: null,
+      effort: null,
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 15,
+      enabled: true,
+    }
+    type Policy = typeof from | typeof to
+    const fields = (policy: Policy) => {
+      if (policy === 'standalone') return { ...routine, botId: null }
+      return policy ? { ...routine, reportPolicy: policy } : routine
+    }
+    const value = (policy: Policy) =>
+      policy === 'standalone'
+        ? i18n.t('session:routineChange.noBot')
+        : i18n.t(`yuyu:routineReportPolicy.${policy ?? 'always'}`)
+    const entry: RoutineChangeEntryModel = {
+      kind: 'routine_change',
+      id: 'routine-reports',
+      action,
+      routineId: action === 'create' ? null : 'routine-1',
+      routine: fields(to),
+      before: action === 'create' ? null : fields(from),
+      sessions: null,
+      expiresAt: 9_999_999_999_999,
+      outcome: null,
+      after: null,
+    }
+    seedEntry(entry)
+    render(
+      <TooltipProvider>
+        <RoutineChangeEntry sessionId={SESSION} entryId={entry.id} agentName="Claude" />
+      </TooltipProvider>,
+    )
+    await settle()
+
+    for (const locale of ['en', 'zh-CN'] as const) {
+      await act(() => applyLanguage(locale))
+      const rows = queryProtectedEntryControl(entry.id, '.ks-routine-rows')!
+      const label = within(rows).queryByText(i18n.t('yuyu:routineReportPolicy.label'))
+      if (action === 'create' ? to === 'standalone' : !from && to === 'always') {
+        expect(label).toBeNull()
+        continue
+      }
+      expect(label).not.toBeNull()
+      const row = label!.closest('li')!
+      expect(row.querySelector('del')?.textContent).toBe(
+        action === 'create' ? undefined : value(from),
+      )
+      expect(row.querySelector('ins')?.textContent).toBe(value(to))
+    }
+  })
+
   it('expands clipped bot role markdown before confirming', async () => {
     vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(400)
     vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(80)

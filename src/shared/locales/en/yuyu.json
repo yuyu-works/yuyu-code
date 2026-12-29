@@ -3,6 +3,12 @@
   "routineAccessRevoked": "Full access was revoked. This run has stopped.",
   "routineDispatchCancelled": "Full access was revoked. No work was sent to the other computer.",
   "routineChangedSinceShown": "This routine or its run sessions changed. Review the current details and confirm again.",
+  "routineReportPolicy": {
+    "label": "Report to Bot",
+    "always": "Always",
+    "on_error": "Only on failure or expiry",
+    "never": "Never"
+  },
   "remoteStopSaveFailed": "Could not save the stop request on this computer. Check available disk space and try again.",
   "botRemoteStopPending": "Cancelled here. Waiting for the other computer to confirm the work has stopped.",
   "botGrantLevelUnknown": "Access level unknown. Check on that computer.",
