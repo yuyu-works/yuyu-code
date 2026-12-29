@@ -64,6 +64,7 @@ private struct ToolNameSamples: Decodable, Sendable {
   let bodies: [BodySample]
   let context: [ContextSample]
   let builtinSkills: [String]
+  let flatOthers: [String]
 }
 
 @Suite(.serialized) struct ToolNameSamplesTests {
@@ -221,6 +222,50 @@ private struct ToolNameSamples: Decodable, Sendable {
           }
         }
       }
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
+  func joinedToolTitlesUseTheSharedList(language: String) async throws {
+    let samples = try Self.loadSamples()
+    #expect(!samples.flatOthers.isEmpty)
+    try await ShownLanguageTestGate.withLanguage(language) {
+      let lead = language == "zh-Hans" ? "想使用 " : "Wants to use "
+      let plugins = ["kettu_tidy__sort", "mcp_kettu_tidy__sort", "mcp__kettu_tidy__sort"]
+      for title in samples.flatOthers + plugins + ["  kettu_notes_add  "] {
+        let entry = try toolEntry(title: title)
+        let activity = SessionActivity(entryId: "a", toolKind: .other, title: title, startedAt: 0)
+        let context = ContextList.Item(name: title, detail: nil, tokens: "~1")
+        #expect(YuyuBrand.toolTitle(title) == title)
+        #expect(entry.displayTitle == title)
+        #expect(entry.approvalTitle == title)
+        #expect(activity.displayText(builtinName: { _ in "Localized" }) == title)
+        #expect(YuyuBrand.unlistedJoinedTool(in: title) != nil)
+        #expect(YuyuBrand.permissionBody(lead + title) == lead + title)
+        #expect(context.displayRow(listName: "MCP tools").name == title)
+      }
+      for title in plugins {
+        let joined = try #require(YuyuBrand.joinedToolName(title))
+        let plugin = try #require(PluginToolName(joined))
+        #expect(plugin.plugin == "Tidy" && plugin.tool == "Sort")
+      }
+      for prefix in ["kettu_", "mcp_kettu_", "mcp__kettu_"] {
+        let title = prefix + "list_sessions"
+        let expected = YuyuBrand.builtinToolTitle("list_sessions")
+        #expect(YuyuBrand.toolTitle(title) == expected)
+        #expect(SessionActivity.displayTitle(title) == expected)
+        #expect(YuyuBrand.permissionBody(lead + title) == lead + expected)
+        let context = ContextList.Item(name: prefix + "notes_add", detail: "kettu", tokens: "~1")
+        #expect(context.displayRow(listName: "MCP tools").name == YuyuBrand.builtinToolTitle("notes_add"))
+      }
+      for prefix in ["kettu: ", "kettu：", "mcp__kettu__", "kettu.", "kettu/"] {
+        let title = prefix + "notes_add"
+        let expected = YuyuBrand.builtinToolTitle("notes_add")
+        #expect(YuyuBrand.toolTitle(title) == expected)
+        #expect(SessionActivity.displayTitle(title) == expected)
+      }
+      let parsed = try #require(YuyuBrand.parseMcpCalls("kettu_notes_add")?.first)
+      #expect(parsed.server == "kettu" && parsed.tool == "notes_add")
     }
   }
 

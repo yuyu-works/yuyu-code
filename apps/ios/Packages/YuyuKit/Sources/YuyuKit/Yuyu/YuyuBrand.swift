@@ -156,26 +156,59 @@ public enum YuyuBrand {
     return cursor < name.endIndex && (name[cursor] == ":" || name[cursor] == "：")
   }
 
+  /// A joined spelling for display. Claude's double separator names the server explicitly.
+  static func joinedToolName(_ name: String) -> String? {
+    guard !name.hasPrefix("mcp__kettu__"),
+      let match = name.wholeMatch(of: #/(?:mcp__?)?kettu_([a-z0-9_]+)/#)
+    else { return nil }
+    return String(match.1)
+  }
+
+  /// Keep a whole list as written when one joined name has no built-in label.
+  public static func unlistedJoinedTool(in title: String) -> String? {
+    guard title.contains("kettu_") else { return nil }
+    for part in title.split(separator: ",") {
+      if let tool = joinedToolName(part.trimmingCharacters(in: .whitespacesAndNewlines)),
+        !yuyuOwnTools.contains(tool)
+      {
+        return tool
+      }
+    }
+    return nil
+  }
+
+  static func dottedToolTitle(
+    _ parts: [String], forApproval: Bool = false, builtinName: (String) -> String? = { _ in nil }
+  ) -> String? {
+    guard parts.contains(where: { $0.hasPrefix("kettu.") }),
+      parts.allSatisfy({ $0.wholeMatch(of: #/[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*/#) != nil })
+    else { return nil }
+    var branded = false
+    let names = parts.map { part in
+      guard part.hasPrefix("kettu.") else {
+        return forApproval ? part : part.replacingOccurrences(of: ".", with: ": ")
+      }
+      let tool = String(part.dropFirst("kettu.".count))
+      if forApproval && !yuyuOwnTools.contains(tool) { return part }
+      branded = true
+      return builtinName(tool) ?? builtinToolTitle(tool)
+    }
+    return branded ? names.joined(separator: ", ") : nil
+  }
+
   /// Format only tool titles, preserving the original for routing and permissions.
   public static func toolTitle(_ title: String) -> String {
     guard title.contains("kettu") else { return title }
     let parts = title.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }
-    if parts.count > 1,
-      parts.contains(where: { $0.hasPrefix("kettu.") }),
-      parts.allSatisfy({ $0.wholeMatch(of: #/[A-Za-z_$][A-Za-z0-9_$]*\.[A-Za-z_$][A-Za-z0-9_$]*/#) != nil })
-    {
-      return parts.map { part in
-        guard part.hasPrefix("kettu.") else { return part.replacingOccurrences(of: ".", with: ": ") }
-        return builtinToolTitle(String(part.dropFirst("kettu.".count)))
-      }.joined(separator: ", ")
-    }
+    if parts.count > 1, let dotted = dottedToolTitle(parts) { return dotted }
     var names: [String] = []
     for name in parts {
-      let parsed =
-        SafeTextParsers.parseMcpToolTitle(name)
-        ?? ["mcp_kettu_", "mcp__kettu_"]
-        .first(where: { name.hasPrefix($0) })
-        .flatMap { SafeTextParsers.parseMcpToolTitle("kettu: " + name.dropFirst($0.count)) }
+      if let tool = joinedToolName(name) {
+        guard yuyuOwnTools.contains(tool) else { return title }
+        names.append(builtinToolTitle(tool))
+        continue
+      }
+      let parsed = SafeTextParsers.parseMcpToolTitle(name)
       if parsed?.server == "kettu", let tool = parsed?.tool {
         names.append(builtinToolTitle(tool))
       } else if parsed != nil || builtinToolName(name) != name {
@@ -214,6 +247,7 @@ public enum YuyuBrand {
     var names: [String] = []
     var branded = false
     for name in parts {
+      if joinedToolName(name) != nil { return title }
       let parsed = SafeTextParsers.parseMcpToolTitle(name)
       if parsed?.server == "kettu", let tool = parsed?.tool, isExplicitBuiltinPrefix(name) {
         names.append(builtinToolTitle(tool))
