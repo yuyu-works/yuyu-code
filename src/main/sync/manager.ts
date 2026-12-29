@@ -3265,6 +3265,8 @@ export class ConfigSyncManager {
       if (!held) continue
       gaps.addScope(scope)
       gapScopes.push(scope)
+      // Backups must carry the same protection even when restored by an older client.
+      exported.unavailableScopes = gapScopes
     }
     return {
       exported,

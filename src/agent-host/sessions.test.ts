@@ -1405,6 +1405,54 @@ describe('archiving a session without its sub-sessions', () => {
     ).toBeUndefined()
   })
 
+  it('resumes only the original file card once, even when shutdown marked it declined', async () => {
+    const sessions = await loaded([record('files', null)])
+    await sessions.open('files')
+    const paths = ['/tmp/example']
+    const entryId = sessions.fileAccessAsked('files', 1, {
+      paths,
+      access: 'read',
+      reason: 'Read the example',
+      hasDirectory: false,
+    })!
+    sessions.fileAccessSettled(1, { outcome: 'declined' })
+    const queue = vi.spyOn(sessions, 'queue').mockResolvedValue({ itemId: 'one' })
+    const resume = (id: string) =>
+      sessions.reconcileFileAccessReopenOnStartup(
+        {
+          version: 1,
+          createdAt: Date.now(),
+          items: [{ sessionId: 'files', entryId: id, paths, access: 'read', source: 'tool' }],
+        },
+        true,
+      )
+    expect(await resume('different-card')).toEqual([])
+    expect(await resume(entryId)).toEqual(['files'])
+    expect(await resume(entryId)).toEqual([])
+    expect(queue).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not rearm stopped or dismissed sessions when the update file arrives late', async () => {
+    const ids = ['stopped', 'dismissed', 'waiting', 'resume']
+    const sessions = await loaded(ids.map((id) => record(id, null)))
+    const marker = {
+      version: 1 as const,
+      createdAt: Date.now(),
+      fromVersion: '0.2.17',
+      sessions: ids.map((sessionId) => ({ sessionId, waitingForUser: sessionId === 'waiting' })),
+    }
+    const read = Promise.withResolvers<typeof marker>()
+    const marking = sessions.reconcileInterruptedOnStartup(null, false, read.promise)
+    await sessions.cancel('stopped')
+    sessions.dismissInterrupted('dismissed')
+    read.resolve(marker)
+    expect(await marking).toEqual(['waiting', 'resume'])
+    expect(sessions.summary('waiting').interrupted?.waitingForUser).toBe(true)
+    expect(sessions.summary('resume').interrupted?.reason).toBe('update')
+    expect(sessions.summary('stopped').interrupted).toBeUndefined()
+    expect(sessions.summary('dismissed').interrupted).toBeUndefined()
+  })
+
   it('archives idle Bot work with only a provisional retry and cancels that retry', async () => {
     vi.useFakeTimers()
     try {
@@ -53295,6 +53343,47 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
       await sessions.shutdown()
     },
   )
+
+  it('keeps unread and snoozed inbox items until the agent accepts the archive', async () => {
+    let refuse = true
+    const harness = makeFakeLifecycleHarness({
+      agentId: 'codex',
+      agentName: 'Codex',
+      archiveSessionImpl: async () => {
+        if (refuse) throw new Error('The thread still has an active writer')
+      },
+    })
+    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log) })
+    cleanups.push(() => inbox.flush())
+    await inbox.load()
+    const { sessions } = manager({}, { agents: harness.agents, agentInbox: inbox })
+    await sessions.load()
+    const parent = await sessions.create({ agentId: 'codex', projectPath: dir })
+    const child = await sessions.create({ agentId: 'codex', projectPath: dir, parentId: parent.id })
+    const post = (sessionId: string, title: string) =>
+      inbox.add({ sessionId, kind: 'hand_off', title, taskTitle: 'Review' })
+    const unread = post(parent.id, 'Check the changes')
+    const later = inbox.later(post(parent.id, 'Review the docs').id)
+    const left = post(child.id, 'Review the tests')
+
+    await expect(sessions.archive(parent.id, false)).rejects.toBeInstanceOf(HostError)
+    expect(sessions.summary(parent.id).archivedAt).toBeNull()
+    await inbox.flush()
+    await inbox.load()
+    expect(inbox.get(unread.id)).toMatchObject({ status: 'open', unread: true })
+    expect(inbox.get(later.id)).toMatchObject({ status: 'open', laterAt: later.laterAt })
+
+    refuse = false
+    await sessions.archive(parent.id, false)
+    await inbox.flush()
+    await inbox.load()
+    for (const item of [unread, later]) {
+      expect(inbox.get(item.id)).toMatchObject({ status: 'done', done: { answer: 'archive' } })
+      expect(inbox.get(item.id)?.laterAt).toBeUndefined()
+    }
+    expect(inbox.get(left.id)).toMatchObject({ status: 'open', unread: true })
+    await sessions.shutdown()
+  })
 
   it('takes messages again after an archive the agent refused (#9258)', async () => {
     const gate = deferred()

@@ -170,6 +170,8 @@ export interface MarketplaceStore {
   discoveryError: boolean
   discoveryLoading: boolean
   mcpChecks: Record<string, McpCheck>
+  /** The session failure a successful, user-requested connection check followed. */
+  mcpCheckedAfter: Record<string, number | undefined>
   /** How each server's tools differ from those the user accepted, for those that do. */
   mcpToolChanges: Record<string, McpToolChanges>
   loadDiscovery(): Promise<void>
@@ -183,6 +185,7 @@ export interface MarketplaceStore {
   loadSkillTerminal(): Promise<void>
   setSkillTerminal(agentId: AgentId, on: boolean): Promise<SkillTerminalRow[]>
   loadMcpChecks(): Promise<void>
+  checkMcp(serverId: string, failedAt?: number): Promise<void>
   mcpCheckChanged(serverId: string, check: McpCheck): void
   loadMcpToolChanges(): Promise<void>
   mcpToolsChanged(serverId: string, changes: McpToolChanges | null): void
@@ -383,6 +386,7 @@ export function createMarketplaceStore(
   // never overwrites a newer market.mcpCheckChanged update, while fresh host snapshots still
   // overwrite stale cached entries and drop removed ones.
   const checkPushedAt = new Map<string, number>()
+  const mcpRetries = new Map<string, { failedAt: number }>()
   let toolChangesRead = 0
   let toolChangesPushVersion = 0
   // Tracks the latest push version per server so an in-flight loadMcpToolChanges() started
@@ -474,6 +478,7 @@ export function createMarketplaceStore(
     discoveryError: false,
     discoveryLoading: false,
     mcpChecks: {},
+    mcpCheckedAfter: {},
     mcpToolChanges: {},
     async loadDiscovery() {
       const read = ++discoveryRead
@@ -568,11 +573,29 @@ export function createMarketplaceStore(
         if (revision === checkRevision) auxInFlight.delete('mcpChecks')
       }
     },
+    async checkMcp(serverId, failedAt) {
+      const retry = failedAt === undefined ? null : { failedAt }
+      if (retry) mcpRetries.set(serverId, retry)
+      else mcpRetries.delete(serverId)
+      try {
+        // The reply only acknowledges the request. The result comes through mcpCheckChanged.
+        await request('market.checkMcp', { serverId })
+      } catch (error) {
+        if (mcpRetries.get(serverId) === retry) mcpRetries.delete(serverId)
+        throw error
+      }
+    },
     mcpCheckChanged(serverId, check) {
       checkPushVersion++
       checkPushedAt.set(serverId, checkPushVersion)
+      const retry = mcpRetries.get(serverId)
+      if (check.state !== 'checking') mcpRetries.delete(serverId)
       set((state) => ({
         mcpChecks: { ...state.mcpChecks, [serverId]: check },
+        mcpCheckedAfter:
+          check.state === 'connected' && retry
+            ? { ...state.mcpCheckedAfter, [serverId]: retry.failedAt }
+            : state.mcpCheckedAfter,
       }))
     },
     async loadMcpToolChanges() {

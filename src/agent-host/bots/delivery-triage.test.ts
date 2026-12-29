@@ -195,7 +195,91 @@ const STUCK_CI_REPORT = {
   ],
 }
 
+async function startPush() {
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-delivery-push-'))
+  cleanups.push(() => rm(tmp, { recursive: true, force: true }))
+  const h = makeHarness()
+  const mgr = await h.startManager(tmp)
+  const bot = await mgr.create({
+    name: 'Coder',
+    handle: 'coder',
+    agentId: 'codex',
+    grants: [{ kind: 'project', hostId: null, path: '/local/repo', level: 'full' }],
+  })
+  const main = await mgr.ensureMainSession(bot.id)
+  const work = await mgr.dispatch({
+    botId: bot.id,
+    targetHostId: null,
+    projectPath: '/local/repo',
+    title: 'Publish',
+    prompt: 'Push the branch',
+    source: { kind: 'main', sessionId: main, hostId: null },
+  })
+  const report = (state: 'running' | 'failed') =>
+    mgr.reportDelivery(work.sessionId!, {
+      ...STUCK_CI_REPORT,
+      steps: [{ kind: 'push', state }],
+    })
+  const finish = (sessionId: string) =>
+    mgr.onLocalSessionUpdate({
+      sessionId,
+      status: 'ready',
+      permissionCount: 0,
+      workPending: false,
+      lastTurnEndedAt: h.tick(),
+      lastTurnReason: 'end_turn',
+    })
+  const failPush = async (recipient = main) => {
+    h.tick()
+    await report('failed')
+    await finish(work.sessionId!)
+    await vi.waitFor(() =>
+      expect(h.sent.some((m) => m.kettu && m.sessionId === recipient)).toBe(true),
+    )
+  }
+  const otherChat = async () => {
+    const { chatId } = await mgr.newChat(bot.id)
+    const { sessionId } = await mgr.sendChat({ botId: bot.id, chatId, text: 'Another topic' })
+    await finish(sessionId)
+    return { chatId, sessionId }
+  }
+  await report('running')
+  const delivery = async () => (await mgr.workOf(bot.id, work.id))[0]!.delivery!
+  return { h, mgr, bot, work, main, finish, failPush, otherChat, delivery }
+}
+
 describe('Bot-first triage for stuck rule-based deliveries', () => {
+  it.each(['archive', 'delete'] as const)(
+    'keeps the task actionable after a redirected summary (%s the original chat)',
+    async (close) => {
+      const { mgr, bot, work, finish, failPush, otherChat, delivery } = await startPush()
+      const other = await otherChat()
+      if (close === 'archive') await mgr.archiveChat(bot.id, 'main')
+      else await mgr.deleteChat(bot.id, 'main')
+      await failPush(other.sessionId)
+      await finish(other.sessionId)
+
+      expect(botDeliveryWaits(await delivery())).toBe(true)
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+      const choice = close === 'archive' ? 'push_pr' : 'discard'
+      expect((await mgr.deliveryAction(work.id, choice)).delivery?.choice).toBe(choice)
+    },
+  )
+
+  it('keeps the card and summary in the original open chat when the default changes', async () => {
+    const { h, mgr, bot, main, finish, failPush, otherChat, delivery } = await startPush()
+    const other = await otherChat()
+    await mgr.setDefaultChat(bot.id, other.chatId)
+    await failPush()
+    await finish(main)
+
+    expect((await delivery()).passedInChat).toBe(true)
+    expect((await mgr.get(bot.id)).needsYouCount).toBe(0)
+    const cards = vi.mocked(h.bridge.upsertRequestCard!).mock.calls
+    expect(cards.map(([session]) => session)).toContain(main)
+    expect(cards.map(([session]) => session)).not.toContain(other.sessionId)
+  })
+
   it('settles only reports read together in the completed chat turn', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-reports-'))
     cleanups.push(() => rm(tmp, { recursive: true, force: true }))
@@ -327,6 +411,29 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     expect((await mgr.get(bot.id)).needsYouCount).toBe(0)
     expect(h.notices).toHaveLength(0)
   })
+
+  it.each(['main', 'sibling'])(
+    'returns the delivery once when the %s chat needs to sign in',
+    async (chat) => {
+      const { h, mgr, bot, work, main, failPush, otherChat, delivery } = await startPush()
+      if (chat === 'sibling') await mgr.setDefaultChat(bot.id, (await otherChat()).chatId)
+      await failPush()
+      await mgr.onLocalSessionUpdate({
+        sessionId: main,
+        status: 'awaiting_permission',
+        permissionCount: 1,
+      })
+      expect((await delivery()).triaging).toBe(true)
+
+      const expired = { sessionId: main, status: 'auth_required', permissionCount: 0 }
+      await mgr.onLocalSessionUpdate(expired)
+      await mgr.onLocalSessionUpdate(expired)
+      expect(botDeliveryWaits(await delivery())).toBe(true)
+      expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+      expect(h.notices).toHaveLength(1)
+      expect((await mgr.deliveryAction(work.id, 'discard')).delivery?.choice).toBe('discard')
+    },
+  )
 
   it('escalates stuck delivery to Waiting for you when the Bot chat turn fails, is cancelled, or Bot is paused', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-delivery-triage-fallback-'))
@@ -663,6 +770,42 @@ describe('Bot-first triage for stuck rule-based deliveries', () => {
     expect(botDeliveryStuck(recovered.delivery)).not.toBeNull()
     expect((await reloaded.get(bot.id)).needsYouCount).toBe(2)
   })
+
+  it('returns a delivery when its summary finishes during a rejected work message', async () => {
+    const { h, mgr, bot, work, main, finish, failPush, delivery } = await startPush()
+    await failPush()
+    vi.mocked(h.bridge.sendMessage).mockImplementationOnce(async () => {
+      await finish(main)
+      throw new Error('Cannot queue the follow-up')
+    })
+    await expect(mgr.sendToWorkSession(work.id, 'Try again')).rejects.toThrow('Cannot queue')
+    expect(botDeliveryWaits(await delivery())).toBe(true)
+    expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+  })
+
+  it.each([true, false])(
+    'restores only tracked triage when rework fails to queue (summary finished: %s)',
+    async (finished) => {
+      const { mgr, bot, work, main, finish, failPush, delivery } = await startPush()
+      await failPush()
+      expect((await delivery()).triaging).toBe(true)
+      const rework = await mgr.rearmForRework(null, work.sessionId!, { byUser: true })
+      expect(rework).not.toBeNull()
+      if (finished) await finish(main)
+      await rework!.rollback()
+
+      if (finished) {
+        expect(botDeliveryWaits(await delivery())).toBe(true)
+        expect((await mgr.get(bot.id)).needsYouCount).toBe(1)
+        expect((await mgr.deliveryAction(work.id, 'discard')).delivery?.choice).toBe('discard')
+      } else {
+        expect((await delivery()).triaging).toBe(true)
+        await finish(main)
+        expect((await delivery()).passedInChat).toBe(true)
+        expect((await mgr.get(bot.id)).needsYouCount).toBe(0)
+      }
+    },
+  )
 
   it('keeps merge and discard actions executable after a follow-up message in Bot chat, until the work session is reworked (#13184)', async () => {
     const tmp = await mkdtemp(path.join(os.tmpdir(), 'kettu-delivery-13184-'))

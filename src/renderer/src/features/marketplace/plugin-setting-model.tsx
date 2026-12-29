@@ -43,7 +43,7 @@ import {
 import { ModelRadioGroups } from '@renderer/features/settings/model-radio-groups'
 import { currentLocale } from '@renderer/lib/i18n'
 import { agentKey, optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { useHostModelProviders } from '@renderer/stores/agent-providers'
+import { loadHostModelProviders, useHostModelProviders } from '@renderer/stores/agent-providers'
 import { agentName, menuAgents } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 import type { FieldProps } from './plugin-setting-fields'
@@ -57,17 +57,21 @@ const keyOf = (choice: PluginModelChoice | null): string =>
       : `agent\0${choice.agent}\0${choice.model}`
 
 export function ModelSetting({ setting, value, onCommit, pluginPermissions }: FieldProps) {
-  const { t } = useTranslation(['marketplace', 'settings'])
+  const { t } = useTranslation(['marketplace', 'settings', 'common'])
   const { hostId, useAgentsStore } = useHostScope()
   const allowAgents = allowAgentModelsInPluginSetting(pluginPermissions)
   const ask = pluginPermissions?.includes('models.ask') === true
   const agents = useAgentsStore(useShallow((s) => (allowAgents ? menuAgents(s.order, s.byId) : [])))
   const options = useAgentOptionsStore((s) => optionsOn(s, hostId))
   const firstReads = useAgentOptionsStore((s) => s.firstReads)
-  const { providers, configs } = useHostModelProviders(hostId)
+  const sources = useHostModelProviders(hostId)
+  const { providers, configs, loaded } = sources
+  const readFailed = !sources.loading && sources.error != null
   const choice = modelChoice(value)
   const unsupported =
-    choice !== null && !isPluginModelChoiceSupported(choice, { providers, allowAgents, ask })
+    choice !== null &&
+    ('agent' in choice || loaded) &&
+    !isPluginModelChoiceSupported(choice, { providers, allowAgents, ask })
   const current = keyOf(
     choice && 'agent' in choice
       ? { ...choice, model: rowValue(options[choice.agent as AgentId], choice.model) }
@@ -214,7 +218,29 @@ export function ModelSetting({ setting, value, onCommit, pluginPermissions }: Fi
               </DropdownMenuGroup>
             </>
           )}
-          {!allowAgents && offered.length === 0 && (
+          {!loaded && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem disabled className="whitespace-normal text-hint text-tertiary">
+                {t(
+                  !readFailed
+                    ? 'settings:agents.modelProviders.reading'
+                    : sources.unsupported
+                      ? 'settings:agents.modelProviders.readFailed.tooOld'
+                      : 'settings:agents.modelProviders.readFailed.title',
+                )}
+              </DropdownMenuItem>
+              {readFailed && !sources.unsupported && (
+                <DropdownMenuItem
+                  closeOnClick={false}
+                  onClick={() => void loadHostModelProviders(hostId)}
+                >
+                  {t('common:actions.retry')}
+                </DropdownMenuItem>
+              )}
+            </>
+          )}
+          {loaded && !allowAgents && offered.length === 0 && (
             <>
               <DropdownMenuSeparator />
               <DropdownMenuItem disabled className="whitespace-normal text-hint text-tertiary">

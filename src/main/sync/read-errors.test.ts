@@ -1,4 +1,4 @@
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -19,6 +19,8 @@ import {
   type SyncDirFsOps,
 } from './local-adapter'
 import { ConfigSyncManager } from './manager'
+import { SyncBackupStore } from './merge'
+import type { ExportedSyncItems } from './provider'
 import { FakeSyncGateway } from './fake-gateway'
 import { device, manager, removeDevices, type TestDevice } from './test-devices'
 import { FakeVault } from './testing/fakes'
@@ -413,6 +415,67 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
     await writeFile(join(device.workflowsDir, 'ship.yaml'), 'name: ship\nsteps: []\n', 'utf8')
     await writeFile(join(device.workflowsDir, 'review.yaml'), 'name: review\nsteps: []\n', 'utf8')
   }
+
+  it.each(['commands', 'roles'] as const)(
+    'keeps the missing %s folder when rolling back the other folder',
+    async (missing) => {
+      const { a, b, settle } = await makePair()
+      await seedFiles(a)
+      await settle()
+      const commands = missing === 'commands'
+      const folder = commands ? a.commandsDir : a.rolesDir
+      const changed = (d: SyncDevice) =>
+        commands ? join(d.rolesDir, 'reviewer.md') : join(d.commandsDir, 'ship.md')
+      const original = await readFile(changed(a), 'utf8')
+      const moved = join(a.dataDir, 'offline')
+      await rename(folder, moved)
+      await writeFile(changed(b), 'updated on B')
+      expect((await b.manager.sync()).status).toBe('ok')
+      const { backupCreated } = await a.manager.sync()
+      expect(await readFile(changed(a), 'utf8')).toBe('updated on B')
+      await rename(moved, folder)
+
+      const store = new SyncBackupStore<ExportedSyncItems>(join(a.dataDir, 'sync', 'backups'))
+      const snapshot = (await store.readBackup(backupCreated!.id))!
+      const scope = commands ? 'commandsRoles.commands' : 'commandsRoles.roles'
+      expect(snapshot.state.unavailableScopes).toContain(scope)
+      const expectRestored = async () => {
+        expect(await readFile(changed(a), 'utf8')).toBe(original)
+        const names = commands ? ['Ship', 'Deploy'] : ['Reviewer', 'Writer']
+        for (const name of names) {
+          expect(await readFile(join(folder, `${name.toLowerCase()}.md`), 'utf8')).toBe(
+            `# ${name} v1\n`,
+          )
+        }
+      }
+      await a.manager.rollback(backupCreated!.id)
+      await expectRestored()
+
+      // Older snapshots only recorded that the directory was missing.
+      await writeFile(changed(a), 'another change')
+      await a.adapter.restoreBackupState(
+        { ...snapshot.state, unavailableScopes: [], missingScopes: [scope] },
+        { domains: ['commands-roles'] },
+      )
+      await expectRestored()
+    },
+  )
+
+  it('rolls back additions to a directory read as empty', async () => {
+    const { a, b, settle } = await makePair()
+    await seedFiles(a)
+    await settle()
+    await rm(join(a.commandsDir, 'ship.md'))
+    await rm(join(a.commandsDir, 'deploy.md'))
+    await writeFile(join(b.rolesDir, 'reviewer.md'), 'updated on B')
+    await b.manager.sync()
+    const { backupCreated } = await a.manager.sync()
+    const later = join(a.commandsDir, 'later.md')
+    await writeFile(later, 'new')
+    await a.manager.rollback(backupCreated!.id)
+    expect(await fileExists(later)).toBe(false)
+    expect(await readFile(join(a.rolesDir, 'reviewer.md'), 'utf8')).toBe('# Reviewer v1\n')
+  })
 
   it('keeps a conflict open if the file became unreadable before choosing local', async () => {
     const { a, b } = await makePair()

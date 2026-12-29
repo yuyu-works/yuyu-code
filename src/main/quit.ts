@@ -41,6 +41,7 @@ export type UpdateRestartPrepareResult = 'proceed' | 'launched' | 'aborted'
 export interface QuitRequestOptions {
   initiator?: UpdateInitiator
   requestId?: string
+  onRelaunch?: () => Promise<void>
 }
 
 export interface QuitDeps {
@@ -235,12 +236,16 @@ export class QuitFlow {
   }
 
   /** Quits and starts Kettu again with `relaunch`'s arguments, asking first as quitting does. */
-  restart(relaunch: () => Electron.RelaunchOptions, confirmed = false): boolean {
+  restart(
+    relaunch: () => Electron.RelaunchOptions,
+    confirmed = false,
+    onRelaunch?: () => Promise<void>,
+  ): boolean {
     if (this.phase !== 'idle' && (!this.askingClose || this.queuedAfterClose !== null)) {
       return false
     }
     this.relaunch = relaunch
-    return this.request('restart', confirmed)
+    return this.request('restart', confirmed, false, { onRelaunch })
   }
 
   /**
@@ -869,7 +874,14 @@ export class QuitFlow {
     } else {
       const relaunch = this.relaunch
       this.relaunch = null
-      if (effectiveReason === 'restart') app.relaunch(relaunch?.())
+      if (effectiveReason === 'restart') {
+        app.relaunch(relaunch?.())
+        if (options?.onRelaunch) {
+          await options.onRelaunch().catch((error: unknown) => {
+            log.warn(`Could not save restart state: ${String(error)}`)
+          })
+        }
+      }
       app.quit()
     }
   }

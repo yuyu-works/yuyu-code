@@ -2825,7 +2825,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     })
     // What the snapshot could not read then was on this computer all the same.
     const gapsNow = new SyncGaps(currentExported)
-    const gaps = [gapsNow, new SyncGaps(snapshotState)]
+    const gapsThen = new SyncGaps(snapshotState)
+    // Older snapshots do not say whether a missing folder had synced content.
+    for (const scope of snapshotState.missingScopes ?? []) gapsThen.addScope(scope)
+    const gaps = [gapsNow, gapsThen]
     const snapshotRanges = new SyncRanges(snapshotState.readRanges)
     const currentRanges = new SyncRanges(currentExported.readRanges)
 

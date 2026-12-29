@@ -6,12 +6,17 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentId, ConfigOption } from '@shared/thread'
+import { SINCE_KETTU_0_2_0 } from '@shared/yuyu/kettu-version'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { AgentModelPicker, type AgentChoice } from '@renderer/features/bots/agent-model-picker'
+import { prepareBotChat, resetBotPreparedForTests } from '@renderer/features/bots/bot-prepared'
+import { StartAgentPicker } from '@renderer/features/bots/start-agent-picker'
+import * as host from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentOptionsStore } from '@renderer/stores/agent-options'
-import { useAgentsStore } from '@renderer/stores/agents'
-import { botChatStartOverride, resolveBotEmptyStart } from '@renderer/stores/bots'
+import { forgetHostAgents, setHostAgents, useAgentsStore } from '@renderer/stores/agents'
+import { botChatStartOverride, resolveBotEmptyStart, useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { seedStores, settle } from './fixtures'
 
 MotionGlobalConfig.skipAnimations = true
@@ -86,6 +91,104 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   useAgentOptionsStore.setState({ loaded: false, byId: {}, hosts: {}, firstReads: {} })
+})
+
+describe('Bot chat speeds on paired computers', () => {
+  const home = 'studio'
+  const botId = host.botKey(home, 'paired-bot')
+  const choice = { agentId: CODEX, model: 'gpt-5.4', effort: 'high', mode: 'plan' }
+
+  function setVersion(version: string) {
+    const status = useHostsStore.getState().status!
+    useHostsStore.setState({
+      status: {
+        ...status,
+        hosts: status.hosts!.map((h) => (h.id === home ? { ...h, version } : h)),
+      },
+    })
+  }
+
+  beforeEach(() => {
+    setHostAgents(home, [useAgentsStore.getState().byId[CODEX]!])
+    useAgentOptionsStore.setState((s) => ({ hosts: { [home]: s.byId } }))
+    useBotsStore.setState({ homes: { [botId]: home } })
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+    resetBotPreparedForTests()
+    forgetHostAgents(home)
+    host.forgetBotHost(botId, home)
+    useBotsStore.setState({ homes: {}, emptyStart: {} })
+  })
+
+  it.each([
+    { version: '0.2.17', supported: false },
+    { version: SINCE_KETTU_0_2_0, supported: true },
+  ])('gates the channel speed picker on $version', async ({ version, supported }) => {
+    setVersion(version)
+    const bot = { ...useBotsStore.getState().byId['release-bot']!, id: botId, model: choice.model }
+    render(
+      <TooltipProvider>
+        <StartAgentPicker bot={bot} start={null} onChange={vi.fn()} />
+      </TooltipProvider>,
+    )
+    await settle()
+    fireEvent.click(screen.getByRole('button'))
+    await settle()
+    expect(Boolean(screen.queryByRole('switch', { name: /Fast mode/i }))).toBe(supported)
+  })
+
+  it.each([
+    { version: '0.2.17', serviceTier: 'fast', supported: false },
+    { version: '0.2.18', serviceTier: 'default', supported: false },
+    { version: '', serviceTier: 'fast', supported: false },
+    { version: SINCE_KETTU_0_2_0, serviceTier: 'fast', supported: true },
+    { version: SINCE_KETTU_0_2_0, serviceTier: 'default', supported: true },
+  ])('gates $serviceTier on $version', async ({ version, serviceTier, supported }) => {
+    setVersion(version)
+    const bot = { ...useBotsStore.getState().byId['release-bot']!, id: 'paired-bot' }
+    const request = vi
+      .spyOn(host, 'hostAt')
+      .mockResolvedValueOnce({ preparedId: null })
+      .mockResolvedValue({ bot, sessionId: 'started' })
+    const start = { ...choice, serviceTier }
+    const expected = supported ? { ...start } : choice
+    await prepareBotChat({ hostId: home, botId, chatId: 'main', ...start, level: 'read' })
+    await useBotsStore.getState().sendMain(botId, 'main', 'Hello', { start })
+    await useBotsStore.getState().sendChat(botId, 'side', 'Hi', { start })
+    expect(request.mock.calls).toStrictEqual([
+      [home, 'bots.prepareChat', { botId, chatId: 'main', start: expected }],
+      [home, 'bots.sendChat', { botId, chatId: 'main', text: 'Hello', start: expected }],
+      [home, 'bots.sendChat', { botId, chatId: 'side', text: 'Hi', start: expected }],
+    ])
+    expect(start.serviceTier).toBe(serviceTier)
+  })
+
+  it('omits a saved tier on old channel and webhook hosts without changing the draft', async () => {
+    setVersion('0.2.17')
+    const bot = { ...useBotsStore.getState().byId['release-bot']!, id: 'paired-bot' }
+    const request = vi.spyOn(host, 'hostAt').mockResolvedValue(bot)
+    const start = { ...choice, serviceTier: 'fast' }
+    const store = useBotsStore.getState()
+    await store.bindChannel(botId, 'plugin:demo:chat', { start })
+    await store.updateWebhook(botId, 'hook', { start })
+    expect(request.mock.calls[0]?.[2]).toMatchObject({ binding: { start: choice } })
+    expect(request.mock.calls[1]?.[2]).toMatchObject({ changes: { start: choice } })
+    expect(request.mock.calls[0]?.[2]).not.toHaveProperty('binding.start.serviceTier')
+    expect(request.mock.calls[1]?.[2]).not.toHaveProperty('changes.start.serviceTier')
+    expect(start.serviceTier).toBe('fast')
+  })
+
+  it('remembers a speed-only change to a draft after picking its model', () => {
+    setVersion(SINCE_KETTU_0_2_0)
+    const key = `${botId}:main`
+    const { setEmptyStart } = useBotsStore.getState()
+    setEmptyStart(key, { ...choice, serviceTier: 'fast' })
+    setEmptyStart(key, { ...choice, serviceTier: 'default' })
+    expect(useBotsStore.getState().emptyStart[key]).toEqual({ ...choice, serviceTier: 'default' })
+  })
 })
 
 describe('#12356 Bot new-chat AgentModelPicker Fast Mode toggle', () => {

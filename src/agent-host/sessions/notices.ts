@@ -747,6 +747,11 @@ export class AtLimitController {
       return
     }
     // Still used up with no reset to go by: fall back to another try in 30 minutes.
+    const turn = record.lastTurn
+    if (isQuotaLimitLastTurn(turn)) {
+      turn.limit = { ...limit, resetsAt: null }
+      if (turn.retryAt !== undefined && turn.retryAt <= this.host.now()) delete turn.retryAt
+    }
     this.replanOrDrop(record)
   }
 
