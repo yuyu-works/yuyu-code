@@ -289,7 +289,12 @@ test('the Overview pages draw from their state, not from values handed to the ro
   const page = (name) => readFileSync(new URL(`../../../entry/src/main/ets/yuyu/parity/${name}.ets`, import.meta.url), 'utf8');
   const detail = source('yuyu/parity/YuyuInboxDetailPage.ets');
   assert.match(detail, /ForEach\(\s*this\.stageItems\(\),\s*\(item: UnifiedReviewItem\) => \{ this\.Stage\(item\); \},\s*\(item: UnifiedReviewItem\): string => `\$\{this\.redraws\}\/\$\{reviewItemRevision\(/);
-  assert.equal(detail.match(/this\.(DetailStageScroll|StickyActionDock)\(/g).length, 2, 'text and buttons only inside the stage');
+  const stage = detail.slice(detail.indexOf('private Stage('), detail.indexOf('private ContextSheetBuilder('));
+  const scroll = detail.slice(detail.indexOf('private DetailStageScroll('), detail.indexOf('private StageHeader('));
+  assert.match(stage, /this\.DetailStageScroll\(item\);/);
+  assert.match(stage, /&& !this\.scrollActions\(\)\) {\s*this\.StickyActionDock\(item\);/);
+  assert.match(scroll, /&& this\.scrollActions\(\)\) {\s*this\.StickyActionDock\(item\);/);
+  assert.doesNotMatch(detail.replace(stage, '').replace(scroll, ''), /this\.(DetailStageScroll|StickyActionDock)\(/);
   for (const source of [detail, page('YuyuNeedPage')]) {
     const root = source.slice(source.indexOf('\n  build() {'), source.indexOf('\n  @Builder', source.indexOf('\n  build() {')));
     assert.doesNotMatch(root, /buildUnifiedReviewItems|queueItems/);

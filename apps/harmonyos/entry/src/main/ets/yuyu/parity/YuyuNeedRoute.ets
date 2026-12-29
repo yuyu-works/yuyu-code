@@ -174,14 +174,16 @@ export struct YuyuNeedRoute {
       let phase = source.phase;
       const missing = source.missing.slice();
       for (const item of items) {
-        if (item.hostId !== source.id || !item.sessionId || item.request) continue;
+        if (item.hostId !== source.id || !item.sessionId) continue;
         const ask = this.store.pendingAsksBySession[item.sessionId];
         const failure = ask?.failure ?? '';
-        if (failure.includes('sessions.requests') && (failure.includes('unknown_method') ||
+        if (item.request && !failure && ask?.readKey !== '') continue;
+        if (!item.request && failure.includes('sessions.requests') && (failure.includes('unknown_method') ||
           failure.includes('method_not_found') || isUnsupportedAgentInboxRpcError('', failure))) {
           if (!missing.includes('sessions.requests')) missing.push('sessions.requests');
-        } else if (failure) phase = 'failed';
-        else if (ask?.loading && phase === 'ready') phase = 'reading';
+        } else if (this.store.readingPendingAsks(item.sessionId)) {
+          if (phase === 'ready') phase = 'reading';
+        } else if (failure || ask?.readKey === '') phase = 'failed';
       }
       // Menus span computers. A card only needs a fresh guard when its own source or the lock changes.
       const cardVersion = JSON.stringify([source.generation, this.locks]);
@@ -242,9 +244,10 @@ export struct YuyuNeedRoute {
       if (source.request === 0 && !source.missing.includes('agentInbox.list') &&
         (!hostId || source.phase === 'failed')) void this.read(source);
       for (const item of items) {
-        if (item.hostId !== id || !item.sessionId || item.request || sessions.includes(item.sessionId)) continue;
+        if (item.hostId !== id || !item.sessionId || sessions.includes(item.sessionId)) continue;
         const ask = this.store.pendingAsksBySession[item.sessionId];
-        if (!ask?.loading && (!hostId || ask?.failure)) sessions.push(item.sessionId);
+        if (!ask?.failure && ask?.readKey !== '' && (hostId || item.request)) continue;
+        if (!this.store.readingPendingAsks(item.sessionId)) sessions.push(item.sessionId);
       }
     });
     if (sessions.length) this.store.refreshPendingAsks(sessions);
@@ -464,7 +467,8 @@ export struct YuyuNeedRoute {
       if (!thread || (thread.waitingHandOff ?? thread.latest).id !== row.messageId) {
         return this.store.showToast(needWords(this.language).gone);
       }
-      if (thread.sender.kind === 'bot' && this.store.bots.some(bot => bot.id === thread.sender.id && bot.hostId === row.hostId)) {
+      if (thread.sender.kind === 'bot' && !thread.allItems.some(msg => msg.kind === 'hand_off' && msg.status === 'open') &&
+        this.store.bots.some(bot => bot.id === thread.sender.id && bot.hostId === row.hostId)) {
         void this.store.markInboxThread(thread, false);
         this.onOpenBot(row.hostId, thread.sender.id);
         return;
@@ -477,6 +481,30 @@ export struct YuyuNeedRoute {
       }
     }
     this.onSelectTarget(row.hostId, row.key);
+  }
+
+  // A notification can outlive its request. Only offer the original, still known source.
+  private noticeSession(): string {
+    const host = this.targetHostId;
+    const end = this.targetId.indexOf('::');
+    if (!host || end <= host.length + 1 || !this.targetId.startsWith(host + '/')) return '';
+    const id = this.targetId.slice(0, end);
+    const session = this.store.findSession(id);
+    return session?.id === id && session.hostId === host ? id : '';
+  }
+
+  private noticeTask(): string {
+    const host = this.targetHostId;
+    if (!host || !this.targetId.startsWith(host + '/task/')) return '';
+    return this.store.tasks.find(task => task.hostId === host && host + '/task/' + task.id === this.targetId)?.id ?? '';
+  }
+
+  private openNoticeSource(): void {
+    if (!this.stop || !this.pageVisible || !this.foreground || this.selected.key || securityLock.snapshot().locked) return;
+    const session = this.noticeSession();
+    const task = this.noticeTask();
+    if (session && !task) this.onOpenSession(session);
+    else if (task && !session) this.onOpenTask(this.targetHostId, task);
   }
 
   private detailVersion(): string {
@@ -494,9 +522,9 @@ export struct YuyuNeedRoute {
         store: this.store, palette: this.palette, lang: this.language, isDark: this.isDark, embedded: this.isWide,
         topInset: this.topInset, bottomInset: this.bottomInset, hostScope: this.selected.hostId,
         hostId: this.selected.hostId, rowId: this.selected.key, pageVisible: this.pageVisible,
-        visitCurrent: (): boolean => !!this.stop && this.pageVisible && !this.security.locked &&
+        visitCurrent: (readOnly?: boolean): boolean => !!this.stop && this.pageVisible && !this.security.locked &&
           !securityLock.snapshot().locked && this.foreground && this.store.inForeground !== false &&
-          this.store.isHostConnected(this.selected.hostId) && version === this.detailVersion(),
+          (readOnly || this.store.isHostConnected(this.selected.hostId)) && version === this.detailVersion(),
         onBack: (): void => this.onSelectTarget('', ''),
         onThreadAction: (thread, action) => { void this.threadAction(thread, action); },
         onSelectKey: (key: string): void => this.onSelectTarget(key ? this.selected.hostId : '', key),
@@ -538,6 +566,11 @@ export struct YuyuNeedRoute {
             Text(this.targetId ? needWords(this.language).gone : needWords(this.language).pick)
               .fontColor(this.palette.ink2).fontSize(scaledFont(16, this.textSizeIndex)).textAlign(TextAlign.Center);
             if (this.targetId) {
+              if (this.noticeSession() && !this.noticeTask()) {
+                Button(overviewStrings(this.language).detailOpenSession).onClick(() => this.openNoticeSource());
+              } else if (this.noticeTask() && !this.noticeSession()) {
+                Button(overviewStrings(this.language).detailOpenTask).onClick(() => this.openNoticeSource());
+              }
               Button(needWords(this.language).inbox).onClick((): void => this.onSelectTarget('', ''));
             }
           }

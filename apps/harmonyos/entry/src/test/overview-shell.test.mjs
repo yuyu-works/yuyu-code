@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { inboxTabDot } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { inboxTabDot, parseExternalDeepLink } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { externalPage } from '../main/ets/yuyu/parity/YuyuShellModel.ts';
 import { needWords } from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { ShellNav } from '../main/ets/yuyu/parity/YuyuShellNav.ts';
@@ -42,6 +43,17 @@ test('an external visit selects a specific item, back clears just the detail and
   assert.equal(f.read().targetHostId, 'other');
   f.read().onSelectTarget('', '');
   assert.equal(f.backSteps.back(), false);
+});
+
+test('opening the source of a retired notification preserves the entry only for its own request', () => {
+  const raw = 'com.anzhiyu.yuyucode.harmonyos://overview?inbox=1&hostId=a&sessionId=a%2Fs&itemId=a%2Fs%3A%3Aq&entryId=e';
+  const f = fixture(externalPage(parseExternalDeepLink(raw), 'b'));
+  const opened = [];
+  f.page.nav.openSession = (...args) => opened.push(args);
+  f.read().onOpenSession('a/s');
+  f.read().onSelectTarget('a', 'a/s::other');
+  f.read().onOpenSession('a/s');
+  assert.deepEqual(opened, [['a', 'a/s', 'e'], ['a', 'a/s']]);
 });
 
 test('overview outputs use the link router for both artifacts and external links', () => {

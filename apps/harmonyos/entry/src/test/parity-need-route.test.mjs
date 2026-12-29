@@ -131,6 +131,35 @@ function mount(t, data = {}, props = {}) {
 }
 
 
+test('a cached sender can open links and older messages offline but cannot answer or mark read', t => {
+  const opened = [];
+  const old = { ...report('Earlier report'), id: 'old' };
+  const url = 'https://example.invalid/report';
+  const latest = { ...report('Current report'), createdAt: 3, link: { url, label: 'Report link' } };
+  const { page, store } = mount(t, {
+    hosts: [{ ...host('a'), online: false }],
+    agentInboxState: kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [old, latest]),
+    markInboxThread: () => assert.fail('must not mark read offline'),
+  }, {
+    targetHostId: 'a', targetId: 'msg:a/m',
+    onOpenLink: link => opened.push(link), onSelectTarget: (host, id) => opened.push([host, id]),
+  });
+  const card = mountedComponent(page, YuyuInboxDetailPage);
+  assert.equal(card.visitCurrent(), false);
+  card.answersWait = false;
+  const buttons = controls(page);
+  const link = buttons.find(c => c.label.includes('Report link'));
+  const earlier = buttons.find(c => c.label === old.title);
+  assert.ok(link && earlier, JSON.stringify(buttons.map(c => c.label)));
+  link.press();
+  earlier.press();
+  assert.deepEqual(opened, [url, ['a', 'msg:a/old']]);
+  store.hostPairingKey = () => 'replaced';
+  link.press();
+  earlier.press();
+  assert.equal(opened.length, 2);
+});
+
 test('phone and split layouts open a single exact request, ignore the second tap and reject stale rows', t => {
   for (const isWide of [false, true]) {
     const rows = [request('a'), request('b')];
@@ -166,6 +195,33 @@ function detailFor(t, page, need) {
   detail.drawn.id = detail.desk.idOf(detail.view.item);
   return detail;
 }
+
+test('a resolved notification still opens its own session or workflow without picking another approval', t => {
+  for (const task of [false, true]) {
+    const opened = [];
+    const item = { ...request('a'), id: 'a/s::another' };
+    const source = { id: 'a/s', hostId: 'a' };
+    const { page, store } = mount(t, {
+      hosts: [host('a'), host('b')],
+      tasks: ['a', 'b'].map(hostId => ({ hostId, id: 'one' })),
+      findSession: id => id === source.id ? source : undefined,
+      globalNeedItems: () => [item],
+    }, {
+      targetHostId: 'a', targetId: task ? 'a/task/one' : 'a/s::gone',
+      onOpenSession: id => opened.push(id), onOpenTask: (host, id) => opened.push([host, id]),
+    });
+    assert.equal(page.selected.key, '');
+    const button = controls(page).find(c => c.label === (task ? 'Open task' : 'Open session'));
+    assert.ok(button, textOn(page));
+    button.press();
+    assert.deepEqual(opened, [task ? ['a', 'one'] : 'a/s']);
+    store.tasks = store.tasks.filter(row => row.hostId !== 'a');
+    store.findSession = () => undefined;
+    button.press();
+    assert.equal(opened.length, 1);
+    assert.ok(!controls(page).some(c => c.label === 'Open task' || c.label === 'Open session'));
+  }
+});
 
 test('request links match the actual request on one computer and never fall back to the first result', t => {
   const rows = [request('a'), request('b')];
@@ -206,6 +262,22 @@ test('ambiguous legacy request and session links return to the list even after a
     page.sync();
     child.update();
     assert.equal(child.view.waiting.length, 2);
+  }
+});
+
+test('an open Bot hand-off stays accessible after a later report, even when muted', t => {
+  for (const muted of [false, true]) {
+    const ask = { ...report('Choose'), botId: 'bot', kind: 'hand_off', id: 'ask' };
+    const newer = { ...report('Progress'), botId: 'bot', createdAt: 2 };
+    const state = kit.applyAgentInboxList(kit.createEmptyAgentInboxState(), 'a', [ask, newer]);
+    if (muted) state.mutedByHost = new Map([['a', [{ kind: 'bot', id: 'bot' }]]]);
+    const opened = [];
+    const { child } = mount(t, {
+      hosts: [host('a')], bots: [{ id: 'bot', hostId: 'a' }], agentInboxState: state,
+      markInboxThread: async () => opened.push('read'),
+    }, { onOpenBot: () => opened.push('bot'), onSelectTarget: (...args) => opened.push(args) });
+    child.onOpen(child.view.messages[0]);
+    assert.deepEqual(opened, [['a', muted ? 'msg:a/m' : 'msg:a/ask']]);
   }
 });
 
@@ -1930,6 +2002,86 @@ function returnAsk({ client, call }, requestId) {
   assert.equal(call.method, 'sessions.requests');
   client.receive({ type: 'response', id: call.id,
     result: { entries: [permissionEntry(requestId)], askedAt: { entry: 100 } } });
+}
+
+async function failedInboxReread(t, prime = false) {
+  const { store, sent, finish, review } = overviewBatch(t, 2);
+  delete store.refreshPendingAsks;
+  store.isHostConnected = () => true;
+  store.requestHost = async () => ({ items: [] });
+  if (prime) {
+    // Start with the exact wire result, including entry timestamps and read metadata.
+    store.refreshPendingAsks(['h1/s'], true);
+    returnAsk(sent.at(-1), 'token1');
+    await tick();
+  }
+  const start = sent.length;
+  const page = open(YuyuNeedRoute, { store, palette: LIGHT_PALETTE });
+  t.after(() => page.aboutToDisappear());
+  const read = id => sent.findIndex((frame, i) => i >= start && frame.client === store.clients.get(id));
+  returnAsk(sent[read('h2')], 'other');
+  finish(read('h1'), { code: 'unknown_method', message: 'sessions.requests' });
+  await tick();
+  assert.equal(sent.at(-1).call.method, 'sessions.snapshot');
+  finish(sent.length - 1, { code: 'internal', message: 'snapshot failed' });
+  await tick();
+  page.sync();
+  const visible = () => review().map(row => row.needItem.request.entry.permission.requestId).sort();
+  assert.deepEqual(visible(), ['other', 'token1']);
+  return { store, sent, page, visible };
+}
+
+test('recovering the identical approval publishes that the visible card can answer again', async t => {
+  const { store, sent, page } = await failedInboxReread(t, true);
+  const failed = store.pendingAsksBySession;
+  assert.equal(failed['h1/s'].readKey, '');
+  const need = store.globalNeedItems().find(item => item.hostId === 'h1');
+  const detail = detailFor(t, page, need);
+  const item = detail.view.item;
+  const check = detail.checkFor(item);
+  assert.equal(detail.mayAnswer(item), false);
+  page.refresh('h1');
+  returnAsk(sent.at(-1), 'token1');
+  await tick();
+  assert.notEqual(store.pendingAsksBySession, failed);
+  assert.notEqual(store.pendingAsksBySession['h1/s'].readKey, '');
+  page.sync();
+  assert.equal(page.readings.find(row => row.hostId === 'h1').phase, 'ready');
+  assert.equal(detail.mayAnswer(item), true);
+  assert.doesNotThrow(() => check('token1'));
+});
+
+test('a failed snapshot leaves the previous approval visible but only the other computer can answer', async t => {
+  const { store, page } = await failedInboxReread(t);
+  for (const id of ['h1', 'h2']) {
+    const need = store.globalNeedItems().find(item => item.hostId === id);
+    const detail = detailFor(t, page, need);
+    const item = detail.view.item;
+    const check = detail.checkFor(item);
+    const send = () => check(need.request.entry.permission.requestId);
+    assert.equal(detail.mayAnswer(item), id === 'h2');
+    if (id === 'h1') assert.throws(send, kit.AnswerNotShown);
+    else assert.doesNotThrow(send);
+  }
+});
+
+for (const retry of ['toolbar', 'failed computer']) {
+  test('inbox refresh replaces a retained approval after a failed read via the ' + retry, async t => {
+    const { store, sent, page, visible } = await failedInboxReread(t);
+    const before = sent.length;
+    if (retry === 'toolbar') page.refresh();
+    else {
+      assert.equal(page.readings.find(row => row.hostId === 'h1').phase, 'failed');
+      page.refresh('h1');
+    }
+    assert.equal(sent.length, before + 1);
+    assert.equal(sent[before].client, store.clients.get('h1'));
+    returnAsk(sent[before], 'replacement');
+    await tick();
+    page.sync();
+    assert.deepEqual(visible(), ['other', 'replacement']);
+    assert.equal(page.readings.find(row => row.hostId === 'h1').phase, 'ready');
+  });
 }
 
 for (const change of ['account', 'server', 'pairing', 'pairing before the host list']) {

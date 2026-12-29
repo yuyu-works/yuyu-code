@@ -84,7 +84,12 @@ export struct YuyuOverviewShell {
 
   private session(id: string): void {
     const slash = id.indexOf('/');
-    if (slash > 0 && slash < id.length - 1) this.nav.openSession(id.substring(0, slash), id);
+    if (slash <= 0 || slash === id.length - 1) return;
+    const host = id.substring(0, slash);
+    if (this.inbox && this.route.entryId && this.route.hostId === host && this.route.targetId === this.detail &&
+      this.detail.startsWith(id + '::')) {
+      this.nav.openSession(host, id, this.route.entryId);
+    } else this.nav.openSession(host, id);
   }
 
   private inboxLabel(): string {

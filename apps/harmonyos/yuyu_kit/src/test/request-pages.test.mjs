@@ -83,6 +83,52 @@ test('the approval dock clears the bottom navigation in both narrow and split In
   }
 });
 
+test('Inbox scrolls the actions with the request when the dock would hide the command', async () => {
+  const store = waiting();
+  const page = open(YuyuInboxDetailPage, {
+    store, rowId: store.globalNeedItems()[1].id, palette: {}, lang: 'en', bottomInset: 92,
+  });
+  settled(page);
+  const resize = (width, height, dockHeight) => {
+    // The stage receives only the height left below the switcher and the request toolbar.
+    for (const stack of all(page, 'Stack')) stack.onAreaChange?.[0]({}, { width, height });
+    for (const column of all(page, 'Column')) {
+      if (column.padding?.[0]?.bottom >= page.bottomInset) column.onAreaChange?.[0]({}, { width, height: dockHeight });
+    }
+    assert.ok(textOn(page).includes(PUSH));
+    const approvals = () => controls(page).filter(button => button.label === 'Allow once');
+    assert.equal(approvals().length, 1);
+    // Suppress only the scroll content to distinguish a pinned action from one inside the scroll.
+    const scroll = page.DetailStageScroll;
+    page.DetailStageScroll = () => {};
+    try {
+      return approvals().length;
+    } finally {
+      page.DetailStageScroll = scroll;
+    }
+  };
+  assert.equal(resize(740, 320 - 66 - 62, 206), 0, 'a landscape phone has no space behind the dock');
+  store.textSizeIndex = 6;
+  page.embedded = true;
+  assert.equal(resize(410, 310, 272), 0, 'wrapped English actions leave only 38 vp in a short split pane');
+  store.textSizeIndex = 2;
+  page.embedded = false;
+  assert.equal(resize(360, 640, 206), 1, 'a tall phone keeps the actions pinned');
+  const input = all(page, 'TextInput')[0];
+  input.onFocus?.[0]();
+  assert.equal(resize(360, 260, 206), 1, 'opening the keyboard must not move the focused input out of its dock');
+  input.onBlur?.[0]();
+  assert.equal(resize(360, 260, 206), 0, 'after focus leaves, use the measured height again');
+  const scrollingInput = all(page, 'TextInput')[0];
+  scrollingInput.onFocus[0]();
+  assert.equal(resize(360, 640, 206), 0);
+  scrollingInput.onDisAppear[0]();
+  assert.equal(resize(360, 640, 206), 1, 'a removed input cannot pin the next request to the previous layout');
+  assert.equal(resize(740, 192, 206), 0);
+  await press(page, 'Allow once');
+  assert.deepEqual(store.allowed, ['r2']);
+});
+
 test('putting off a request does not let the same tap answer the next request', async t => {
   const store = waiting();
   store.deferOverviewItem = key => { store.overviewDeferredAt[key] = Date.now(); };

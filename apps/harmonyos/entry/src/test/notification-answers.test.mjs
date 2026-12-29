@@ -108,6 +108,7 @@ function phone(overrides = {}, beforeOpen = () => {}) {
       showToast: (text) => done.push(['toast', text]),
       globalNeedItems: () => items,
       pendingAsksBySession: {},
+      readingPendingAsks: id => store.pendingAsksBySession[id]?.loading === true,
       isHostConnected: () => store.online,
       owner: 'person-a',
       pairings: new Map(),
@@ -1466,6 +1467,21 @@ test('a late failed reply keeps its draft without covering the newer notificatio
   assert.deepEqual(app.done, [['need', 'mac', 'mac/s2::req-2']]);
   const key = await answers.NoticeSubjects.replyKey(app.items[0], app.store.workflowOwner(), app.store.hostPairingKey);
   assert.equal(app.store.inboxNotes.get(key)?.text, 'On dev');
+});
+
+test('a notification cannot answer a cached request during a background read or after it failed', async () => {
+  for (const state of ['failed', 'background', 'stale']) {
+    const on = phone();
+    const app = on.start([permission()]);
+    await app.post(app.items);
+    app.store.pendingAsksBySession['mac/s1'] = {
+      requests: [app.items[0].request], loading: false,
+      failure: state === 'failed' ? 'timeout' : undefined, readKey: state === 'stale' ? '' : 'known',
+    };
+    app.store.readingPendingAsks = id => id === 'mac/s1' && state === 'background';
+    await app.press(on.button('notifActionAllowOnce'));
+    assert.deepEqual(app.done, [['need', 'mac', 'mac/s1::req-1']]);
+  }
 });
 
 test('a notification cannot answer a previous round while the new requests are loading', async () => {

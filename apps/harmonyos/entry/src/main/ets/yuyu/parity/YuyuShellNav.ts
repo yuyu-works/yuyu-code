@@ -23,6 +23,7 @@ export interface ParityRoute {
     'routines' | 'botChats' | 'botAbout' | 'botRoutines' | 'computers' | 'addComputer';
   hostId?: string;
   targetId?: string;
+  entryId?: string;
   visit?: number;
   agentId?: string;
   providerCardId?: string;
