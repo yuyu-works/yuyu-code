@@ -1194,6 +1194,44 @@ describe('SshTools production servers below Full access (#8807)', () => {
     h.tools.disconnectAll()
   })
 
+  it('consumes a late forward approval once on an in-turn retry', async () => {
+    const h = createHarness({ waitMs: 10 })
+    const { tools } = h
+    const sessionId = 's-prod'
+    const acquire = vi.spyOn(tools.pool, 'acquireForForward').mockResolvedValue({
+      sessionId,
+      serverId: PROD_SERVER.id,
+      openForwardStream: vi.fn(),
+      isClosed: () => false,
+      onDisconnect: () => () => {},
+      release: vi.fn(),
+    })
+    const args = { server: PROD_SERVER.alias, remotePort: 6379 }
+    const open = () => tools.call(SSH_FORWARD_PORT, args, caller)
+    try {
+      tools.leases.grant({
+        sessionId,
+        agentName: 'agy',
+        servers: [PROD_SERVER],
+        level: 'exec',
+        durationMinutes: 30,
+        approvedByDevice: 'Test Host',
+      })
+      expect((await open()).structuredContent).toMatchObject({ status: 'pending' })
+      h.answerExec({ decision: 'run', canary: false })
+      await vi.waitFor(() => expect(tools.portForwards.list(sessionId)).toHaveLength(1))
+      const [forward] = tools.portForwards.list(sessionId)
+      expect((await open()).structuredContent).toMatchObject({ id: forward!.id })
+      expect(acquire).toHaveBeenCalledOnce()
+      expect(h.execAsks).toHaveLength(1)
+      tools.abortTurn(sessionId)
+      expect(h.told).toEqual([])
+      expect(tools.owesOutcome(sessionId)).toBe(false)
+    } finally {
+      tools.disconnectAll()
+    }
+  })
+
   it.each([
     ['ask', STANDARD_SERVER],
     ['auto', PROD_SERVER],
