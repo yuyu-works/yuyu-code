@@ -2416,6 +2416,7 @@
       "signedIn": "{{name}} is signed in.",
       "notSignedIn": "The command ended, but {{name}} is not signed in.",
       "unknown": "The command ended. {{name}} does not report whether it is signed in.",
+      "unverified": "Couldn’t confirm your sign-in status right now.",
       "stopped": "The terminal stopped before the sign-in ended.",
       "copied": "Couldn’t open a terminal, so the sign-in command was copied. {{reason}}",
       "copyFailed": "Couldn’t open a terminal or copy the sign-in command. {{reason}}",

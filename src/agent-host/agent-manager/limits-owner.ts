@@ -107,15 +107,16 @@ export function readForOther(slot: Slot, epoch: number): boolean {
 }
 
 /** Runs `read`, again when the account changed under it and voided its answer. */
-export async function readForCurrentAccount(
+export async function readForCurrentAccount<T>(
   slot: Slot,
-  read: () => Promise<void>,
+  read: () => Promise<T>,
   ended: () => boolean,
-): Promise<void> {
+): Promise<T | void> {
   for (let reads = 0; reads < SWITCH_READS; reads++) {
     slot.limitsReadVoid = false
-    await read()
-    if (!slot.limitsReadVoid || slot.signIn === 'required' || ended()) return
+    const result = await read()
+    if (!slot.limitsReadVoid) return result
+    if (slot.signIn === 'required' || ended()) return
   }
 }
 
