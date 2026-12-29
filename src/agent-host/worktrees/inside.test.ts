@@ -674,6 +674,22 @@ describe('Swift package cache', () => {
     expect(await isThere(mirror)).toBe(true)
   })
 
+  it('keeps a checkout when its mirror borrows objects from it', async () => {
+    const work = await makeWork(['app'])
+    const checkout = clone(work, 'checkout')
+    const mirror = path.join(work.inside, 'mirror.git')
+    git(work.inside, 'clone', '-q', '--mirror', '--shared', checkout, mirror)
+    expect(await isThere(path.join(mirror, 'objects', 'info', 'alternates'))).toBe(true)
+    git(checkout, 'remote', 'set-url', 'origin', mirror)
+    await commit(checkout, 'local.swift')
+    const oid = git(checkout, 'rev-parse', 'HEAD')
+    await expect(cleanUp(work)).rejects.toMatchObject({
+      found: { path: checkout, reason: 'unpushed' },
+    })
+    expect(commitAt(checkout)).toBe(oid)
+    expect(hasCommit(path.join(checkout, '.git'), oid)).toBe(true)
+  })
+
   it('finds the commit in the mirror even after its tag goes away', async () => {
     const { work, checkout, mirror } = await prepare()
     git(mirror, 'tag', '-d', 'v1')

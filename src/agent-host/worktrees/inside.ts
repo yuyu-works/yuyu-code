@@ -302,6 +302,10 @@ export async function findHiddenWork(at: WorktreeFolder): Promise<HiddenWork | n
     const names = await readdir(dir).catch(() => null)
     if (!names || names.includes('commondir')) return null
     if (!['HEAD', 'objects', 'refs', 'config'].every((name) => names.includes(name))) return null
+    for (const file of ['alternates', 'http-alternates']) {
+      const target = p.join(dir, 'objects', 'info', file)
+      if (await lstat(target).catch(({ code }) => code !== 'ENOENT')) return null
+    }
     return (await cacheConfig(dir, names)).mirror ? dir : null
   }
 
