@@ -364,18 +364,30 @@ export class HostFeed {
   }
 
   /**
-   * Fetches the latest pending requests for `sessionId` right before allowing an island card,
-   * updating the cached list and notifying the view so stale cards refresh immediately.
+   * Fetches the latest requests before a grant or after the host withdrew a permission.
    * Returns `null` on read failure, disconnect, or timeout.
    */
   async refreshRequests(
     sessionId: string,
     timeoutMs: number,
+    goneRequestId?: string,
   ): Promise<readonly PendingRequest[] | null> {
     const initial = this.sessions.get(sessionId)
     if (!initial) return null
     const count = userWaitingCount(initial)
     if (!count) return null
+    if (goneRequestId !== undefined) {
+      const cached = this.requests.get(sessionId)
+      if (!cached) return null
+      const remaining = cached.requests.filter(
+        (r) => r.kind !== 'tool' || r.permission.requestId !== goneRequestId,
+      )
+      // A late receipt must not interrupt a newer permission's refresh.
+      if (remaining.length === cached.requests.length) return null
+      this.requests.set(sessionId, { ...cached, requests: remaining })
+      this.readAt.delete(sessionId)
+      this.deps.changed()
+    }
     const requestGeneration = this.requestGeneration
     const token = ++this.readToken
     this.reading.set(sessionId, token)

@@ -825,6 +825,8 @@ export interface SessionManagerDeps {
   botWorkHasActiveRequest?(sessionId: string): boolean
   /** Whether `sessionId` is linked to any non-deletable unfinished `BotRequest`. */
   botWorkHasUnfinishedRequest?(sessionId: string): boolean
+  /** False waits for a slot, a callback releases one, and unrestricted work needs neither. */
+  reserveBotLimitSlot?(sessionId: string, wake: () => void): false | (() => void) | undefined
   /** Whether a local `bot_work` session is linked only to superseded `BotRequest` attempts. */
   botWorkSuperseded?(sessionId: string): boolean
   checkRemoteWorkRetry?(

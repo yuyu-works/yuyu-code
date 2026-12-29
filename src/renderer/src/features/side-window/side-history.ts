@@ -11,6 +11,8 @@ import { newSide, pickSide, sideName, tellSideError } from './side-actions'
 const UNDO_MS = 6_000
 
 export function nameSide(sideId: string, title: string): void {
+  const mainId = useSessionsStore.getState().byId[sideId]?.side?.of
+  if (pageIsKept(sideId) || (mainId !== undefined && pageIsKept(mainId))) return
   const name = title.trim()
   if (name) renameSession(sideId, name).catch(tellSideError)
 }

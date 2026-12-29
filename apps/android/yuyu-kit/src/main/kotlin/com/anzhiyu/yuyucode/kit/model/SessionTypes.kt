@@ -3989,7 +3989,7 @@ data class SessionFind(
 /** 会话中全部待用户回答的请求（供通知与待办栏聚合）。 */
 @Serializable
 data class OpenRequests(
-    val entries: List<JsonObject> = emptyList(),
+    @kotlinx.serialization.Required val entries: List<JsonObject> = emptyList(),
     val askedAt: Map<String, Double>? = null,
     val suggestions: List<WorkflowSuggestion>? = null,
 )

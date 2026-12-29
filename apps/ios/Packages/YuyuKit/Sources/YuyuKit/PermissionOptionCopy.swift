@@ -4,6 +4,8 @@ import Foundation
 /// Code, Codex, and Yuyu Code. Unknown or dynamic rule IDs return `nil` so callers fall back to
 /// the host-supplied `option.name` and `option.description`.
 public enum PermissionOptionCopy {
+  private static let stepReadOnlyOptionId = "__kettu_allow_read_only__"
+
   /// Truthful generic label derived solely from `kind`.
   private static func kindTitle(_ kind: PermissionKind, isEdit: Bool) -> String {
     switch kind {
@@ -111,6 +113,12 @@ public enum PermissionOptionCopy {
       return known
     }
     if fallback == nil, let resolved = option.resolvedLocalizedName {
+      if option.id == stepReadOnlyOptionId {
+        guard option.kind == .allowAlways else { return kindTitle(option.kind, isEdit: isEdit) }
+        if let scope = description(for: option), !scope.isEmpty {
+          return "\(VisibleText.marked(resolved))\n\(VisibleText.marked(scope))"
+        }
+      }
       return VisibleText.marked(resolved)
     }
     let rawCandidate = fallback ?? option.name
@@ -164,6 +172,8 @@ public enum PermissionOptionCopy {
   ) -> String? {
     guard let optionId else { return nil }
     switch optionId {
+    case stepReadOnlyOptionId where kind == .allowAlways:
+      return ty("Read-only for this step")
     case "allow_for_session", "allow_session", "allow_permissions_session",
       "allow_permissions_turn", "cancel", "dismiss",
       "exit-plan-auto", "exit-plan-accept-edits", "exit-plan-default":

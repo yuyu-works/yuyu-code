@@ -67,8 +67,8 @@ describe('hostKnownSince', () => {
   })
 })
 
-it('keeps published workflow requirements separate from Yuyu host capabilities', () => {
-  expect(workflowParallelMinKettuVersion({ parallel: 4 })).toBe('0.1.109')
+it('uses the Yuyu Code release version for workflow parallel requirements and host capabilities', () => {
+  expect(workflowParallelMinKettuVersion({ parallel: 4 })).toBe(SINCE_KETTU_0_1_109)
   expect(workflowParallelMinKettuVersion({})).toBeNull()
   expect(hostSupportsWorkflowParallel(null)).toBe(true)
   expect(hostKnownSince('1.0.0', null)).toBe(false)

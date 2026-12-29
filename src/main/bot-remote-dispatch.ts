@@ -60,7 +60,12 @@ import type { Platform } from '@shared/platform'
 import { isBotWorkRulesContext } from '@shared/prompt-headers'
 import { formatPortErrorMessage, isPortError } from '@shared/port-rpc'
 import type { PathCompletion } from '@shared/remote/host-admin'
-import { hostDisplayName, isHostOnDemandStandby, type HostStatus } from '@shared/remote/hosts'
+import {
+  canWaitForHostPort,
+  hostDisplayName,
+  isHostOnDemandStandby,
+  type HostStatus,
+} from '@shared/remote/hosts'
 import {
   ARCHIVED_SESSIONS_LAZY_FEATURE,
   SESSION_AUTHORIZED_ROOT_FEATURE,
@@ -1464,12 +1469,7 @@ export async function listRemoteHostBots(params: {
   return Promise.all(
     known.map(async (h): Promise<RemoteHostBots> => {
       let online = openHostIds.has(h.id)
-      if (
-        !online &&
-        hostId !== undefined &&
-        ensureHostOnline &&
-        (isHostOnDemandStandby(h) || h.connection.state === 'connecting')
-      ) {
+      if (!online && hostId !== undefined && ensureHostOnline && canWaitForHostPort(h)) {
         online = await ensureHostOnline(h.id)
       }
       if (!online) {
@@ -1572,14 +1572,10 @@ export async function handleBotRemoteCall(params: {
       const mayWake =
         call.kind !== 'session_state' &&
         call.kind !== 'find_request_session' &&
-        call.kind !== 'read_remote_handoff'
+        call.kind !== 'read_remote_handoff' &&
+        !(call.kind === 'work_delivery' && call.op === 'recheck_gone')
       let woke = false
-      if (
-        mayWake &&
-        known &&
-        ensureHostOnline &&
-        (isHostOnDemandStandby(known) || known.connection.state === 'connecting')
-      ) {
+      if (mayWake && known && ensureHostOnline && canWaitForHostPort(known)) {
         woke = await ensureHostOnline(call.hostId)
       }
       if (!woke) {

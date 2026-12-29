@@ -263,7 +263,6 @@ import { isUrlProxyRestricted } from './plugin-job-network'
 import { managedProxy, type PluginJobRunnerDeps } from './plugin-job-runner'
 import type { MarketKeys } from './market-keys'
 import { registerComputerIpc } from './computer-ipc'
-import { openAccessibilitySettings } from './computer-use'
 import { fullDiskAccessStatus, recoveryForFailedStart, startYuyuAppDrag } from './file-access'
 import { requestMacPermission } from './mac-permission-panel'
 import { framesSettled, hasPendingFrame, isRevoked } from './subframes'
@@ -3232,7 +3231,9 @@ export function registerIpcHandlers({
   handle('remote-desktop:system-keys', 2, ({ window }, id, enabled) =>
     keys.update(window, id, enabled),
   )
-  handle('remote-desktop:open-accessibility', 0, () => openAccessibilitySettings())
+  handle('remote-desktop:open-accessibility', 0, () =>
+    requestMacPermission({ permission: 'accessibility', both: false }),
+  )
   registerScreenWindowIpc(handle, on, screenWindows)
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)

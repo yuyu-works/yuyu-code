@@ -5,14 +5,25 @@ export interface FileCommand extends SessionCommand {
   pluginId?: string;
 }
 
+export function sideQuestion(text: string): string | undefined {
+  const match = /^\/btw(?:\s+([\s\S]*))?$/.exec(text.trim());
+  return match === null ? undefined : (match[1] ?? '').trim();
+}
+
 /** The host runs qualifier:name#pluginId when the qualifier itself is ambiguous. */
-export function mergeComposerCommands(agent: SessionCommand[], files: FileCommand[]): SessionCommand[] {
+export function mergeComposerCommands(agent: SessionCommand[], files: FileCommand[],
+  sideLabel?: string): SessionCommand[] {
   const seen = new Set<string>();
   const own = agent.filter((command: SessionCommand): boolean => {
     if (seen.has(command.name)) return false;
     seen.add(command.name);
     return true;
   });
+  const commands: SessionCommand[] = [];
+  if (sideLabel !== undefined && !seen.has('btw')) {
+    seen.add('btw');
+    commands.push({ name: 'btw', description: sideLabel });
+  }
   const sources = new Set<string>();
   const names = new Map<string, number>();
   const qualified = new Map<string, number>();
@@ -26,7 +37,6 @@ export function mergeComposerCommands(agent: SessionCommand[], files: FileComman
     const key = file.qualifier + ':' + file.name;
     qualified.set(key, (qualified.get(key) ?? 0) + 1);
   }
-  const commands: SessionCommand[] = [];
   for (const file of unique) {
     let name = file.name;
     if (seen.has(name) || (names.get(name) ?? 0) > 1) {

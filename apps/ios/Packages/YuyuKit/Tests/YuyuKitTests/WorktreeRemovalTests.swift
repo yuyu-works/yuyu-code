@@ -33,6 +33,13 @@ private final class ScriptedChannel: HostChannel {
 
 private let conflict = Result<JSONValue, HostRequestError>.failure(HostRequestError(code: "conflict", message: ""))
 
+private func appSource(_ path: String) throws -> String {
+  let root = URL(fileURLWithPath: #filePath)
+    .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    .deletingLastPathComponent().deletingLastPathComponent()
+  return try String(contentsOf: root.appending(path: "YuyuCode/" + path), encoding: .utf8)
+}
+
 private func state(_ more: JSONObject = [:]) -> JSONObject {
   let clean: JSONObject = [
     "exists": true, "branchExists": true, "head": "a1", "uncommitted": 0, "unpushed": 0, "merged": false,
@@ -247,6 +254,63 @@ private let removedSession: JSONObject = [
     await failed.answer()
     #expect(failed.failure != nil && failed.inspected != nil && failed.removed == nil)
   }
+
+  @Test(arguments: [false, true])
+  func closesTerminalsOnlyAfterTaskWorktreeRemovalSucceeds(partlyKept: Bool) async throws {
+    let taskJSON: JSONValue = [
+      "id": "t1", "projectPath": "/p", "title": "Fix", "workflowId": "w1", "workflowName": "Fix",
+      "status": "ended", "end": "done", "steps": [], "at": 0, "needsYou": false, "error": false,
+      "running": false, "branch": "main", "worktreePath": nil, "agents": [], "pinnedAt": nil,
+      "archivedAt": nil, "unread": false, "createdAt": 1, "updatedAt": 1, "text": "Fix it",
+      "workflow": [
+        "format": 1, "name": "Fix", "description": "", "locales": [:], "sendBackLimit": 3, "steps": [],
+      ],
+      "workflowHash": "h1", "pins": [:], "notes": [], "rounds": [], "waiting": [], "arrows": [], "needs": [],
+    ]
+    // yuyu: released hosts omit kept on success and list the repositories left on disk otherwise.
+    let reply: JSONValue =
+      partlyKept
+      ? ["task": taskJSON, "kept": [["repo": "/p/a", "path": "/w/a", "why": "failed"]]]
+      : ["task": taskJSON]
+    let channel = ScriptedChannel([
+      "tasks.inspectWorktree": [.success(.object(state())), .success(.object(state(["uncommitted": 1])))],
+      "tasks.removeWorktree": [
+        conflict,
+        .success(reply),
+      ],
+    ])
+    let client = HostClient(channel: channel)
+    var events: [String] = []
+    let removal = WorktreeRemoval {
+      try await client.inspectTaskWorktree(taskId: "t1", lane: "l1")
+    } remove: { shown in
+      let result = try await client.removeTaskWorktree(taskId: "t1", lane: "l1", inspected: shown)
+      events.append("answered")
+      let left = result.kept ?? []
+      if left.isEmpty { events.append("endedTerminals") }
+      return WorktreeRemoved(text: "Removed", kept: left.map(\.path))
+    }
+
+    await removal.read()
+    await removal.answer()
+    // Host refused with conflict: terminals must still be untouched.
+    #expect(removal.changed && removal.removed == nil)
+    #expect(events.isEmpty)
+
+    await removal.answer()
+    #expect(channel.requests.last?.params["expected"]?["uncommitted"] == 1)
+    #expect(removal.removed?.kept == (partlyKept ? ["/w/a"] : []))
+    #expect(events == (partlyKept ? ["answered"] : ["answered", "endedTerminals"]))
+  }
+
+  // The package cannot import the app. Check the actual call site as well as the scripted replies.
+  @Test func taskPageWaitsForRemovalBeforeEndingTerminals() throws {
+    let model = try appSource("Tasks/TaskModel.swift")
+    let end = try #require(model.range(of: "await host.endTerminals("))
+    let before = model[..<end.lowerBound]
+    #expect(before.contains("try await host.client.removeTaskWorktree("))
+    #expect(before.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("if left.isEmpty {"))
+  }
 }
 
 @Suite struct WorktreeRemovalRequests {
@@ -329,14 +393,7 @@ private let removedSession: JSONObject = [
 
     // Source-reading guard: WorktreeRemovalSheet must delegate to WorktreeSavedCommits.restoreCommand
     // instead of interpolating raw `entry.ref`.
-    let sheetURL = URL(fileURLWithPath: #filePath)
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .appendingPathComponent("YuyuCode/Session/WorktreeRemovalSheet.swift")
-    let sheet = try String(contentsOf: sheetURL, encoding: .utf8)
+    let sheet = try appSource("Session/WorktreeRemovalSheet.swift")
     #expect(sheet.contains("WorktreeSavedCommits.restoreCommand("))
     #expect(!sheet.contains("branch \\(name) \\(entry.ref)"))
   }

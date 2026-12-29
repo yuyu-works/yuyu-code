@@ -373,7 +373,7 @@ import {
 import { GithubPublish } from './marketplace/github-publish'
 import { PublishStaging } from './marketplace/publish-staging'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
-import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
+import { ROUTINE_WAIT_MS, routineActions, RoutineTools } from './routines/tools'
 import { BotLibrary } from './host/bot-library'
 import { BotAdds } from './marketplace/bot-adds'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
@@ -2113,15 +2113,10 @@ export class AgentHost {
       },
     })
     this.routineTools = new RoutineTools({
-      list: () => this.routines.list(),
-      create: (draft, by, check) => this.routines.create(draft, by, check),
-      update: (routineId, changes, by) => this.routines.update(routineId, changes, by),
-      delete: (routineId) => this.routines.delete(routineId),
-      runNow: async (routineId, by, sessionId) => {
-        const run = await this.routines.runNow(routineId, by)
-        this.sessions.followedBrowser.workStarted(run.id, { sessionId })
-        return run
-      },
+      ...routineActions(
+        () => this.routines,
+        (runId, sessionId) => this.sessions.followedBrowser.workStarted(runId, { sessionId }),
+      ),
       holdOf: (sessionId) => this.sessions.routineHold(sessionId),
       agents: () => this.agents.statuses(),
       agentOptions: (agentId) => this.toolAgentOptions(agentId),
@@ -2735,6 +2730,7 @@ export class AgentHost {
     this.marketCommunity = new MarketCommunityService({
       userDataPath: options.userDataPath,
       appVersion: options.appVersion,
+      kettuVersion: KETTU_VERSION, // yuyu: plugin.json extensions["sh.kettu"].kettu names Kettu's versions
       log,
       account: () => this.marketAccount,
       catalogEnabled: () => this.settings.marketplaceCatalog !== false,
@@ -4690,8 +4686,8 @@ export class AgentHost {
       botMainReportedWorkSessions: (sessionId) =>
         this.bots?.settledWorkSessionsForSession(sessionId) ?? [],
       botPaused: (botId) => this.bots?.isPaused(botId) ?? false,
-      botWorkHasActiveRequest: (sessionId) =>
-        this.bots?.hasActiveRequestForWorkSession(sessionId) ?? false,
+      botWorkHasActiveRequest: (id) => this.bots?.hasActiveRequestForWorkSession(id) ?? false,
+      reserveBotLimitSlot: (id, wake) => this.bots.reserveLimitSlot(id, wake),
       botWorkHasUnfinishedRequest: (sessionId) =>
         this.bots?.hasUnfinishedRequestForWorkSession(sessionId) ?? false,
       checkRemoteWorkRetry: async (hostId, sessionId, level, start) => {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { SINCE_KETTU_0_1_109 } from '@shared/yuyu/kettu-version'
 import {
   MAX_TASK_STEPS,
   WORKFLOW_DESCRIPTION_CHARS,
@@ -1077,7 +1078,7 @@ steps:
     expect(effectiveTaskParallelLimit(withParallel.workflow!, 12)).toBe(5)
     expect(effectiveTaskParallelLimit(withParallel.workflow!, 2)).toBe(2)
     expect(workflowParallelMinKettuVersion(withParallel.workflow)).toBe(WORKFLOW_PARALLEL_SINCE)
-    expect(WORKFLOW_PARALLEL_SINCE).toBe('0.1.109')
+    expect(WORKFLOW_PARALLEL_SINCE).toBe(SINCE_KETTU_0_1_109)
 
     // Invalid parallel values (0, 13, float, non-number) are rejected.
     for (const badVal of ['0', '13', '2.5', '"five"']) {
@@ -1103,7 +1104,7 @@ steps:
     const setToFive = patchWorkflowMeta(baseYaml, { parallel: 5 })
     expect(setToFive).toContain('parallel: 5')
     expect(inspectWorkflowYaml(setToFive).view!.parallel).toBe(5)
-    expect(workflowYamlMinKettuVersion(setToFive)).toBe('0.1.109')
+    expect(workflowYamlMinKettuVersion(setToFive)).toBe(SINCE_KETTU_0_1_109)
 
     const resetToDefault = patchWorkflowMeta(setToFive, { parallel: MAX_TASK_STEPS })
     expect(resetToDefault).not.toContain('parallel:')
@@ -1217,10 +1218,10 @@ steps:
     }
 
     // Pre-share version notices trigger when limits.parallel or listing minKettuVersion is present.
-    expect(workflowShareNotice(setToFive)).toEqual({ minKettuVersion: '0.1.109' })
+    expect(workflowShareNotice(setToFive)).toEqual({ minKettuVersion: SINCE_KETTU_0_1_109 })
     expect(workflowShareNotice(baseYaml)).toBeNull()
     expect(workflowShareNotice(baseYaml, '0.1.109')).toEqual({ minKettuVersion: '0.1.109' })
-    expect(workflowShareNotice(fiveParsed)).toEqual({ minKettuVersion: '0.1.109' })
+    expect(workflowShareNotice(fiveParsed)).toEqual({ minKettuVersion: SINCE_KETTU_0_1_109 })
     expect(workflowShareNotice(defaultParsed)).toBeNull()
   })
 })

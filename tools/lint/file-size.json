@@ -54,7 +54,7 @@
   "src/main/instances/manager.ts": 2600,
   "src/main/ipc.ts": 3450,
   "src/main/native-plugins/host.ts": 2800,
-  "src/main/remote-desktop/host-service.ts": 4600,
+  "src/main/remote-desktop/host-service.ts": 4550,
   "src/main/remote-host.ts": 2850,
   "src/main/settings-schema.ts": 4450,
   "src/main/sharing/index.ts": 2100,

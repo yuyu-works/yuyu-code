@@ -6157,8 +6157,7 @@ export class AcpConnection implements AgentConnection {
     prompt: readonly PromptBlock[],
   ): Promise<'injected' | 'promptRequired'> {
     if (this.agy && steersAgy(this.version)) {
-      // Wait for an in-flight pre-prompt setup on this session to hand off synchronously to
-      // `this.chains` instead of returning `promptRequired` during the config/metrics gap.
+      // Wait for setup to populate the chain before deciding whether a new prompt is needed.
       const pending = this.pendingPrompts.get(sessionId)
       if (!this.chains.has(sessionId) && pending && pending.size > 0) {
         await Promise.all([...pending].map((item) => item.done))
@@ -6169,6 +6168,7 @@ export class AcpConnection implements AgentConnection {
       this.flushAgySuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       const before = this.agyWait?.generationOf(sessionId)
       const outcome = await chain.steer(() => this.sendPrompt(sessionId, prompt))
+      this.flushAgySuggestionBoundary(sessionId, this.targets.get(sessionId), false)
       if (outcome === 'injected') {
         this.agyTurnNotice.delete(sessionId)
         this.agyNotFoundRetry.get(sessionId)?.noteProgress()

@@ -1162,6 +1162,9 @@ export class IslandBridge {
       } else {
         this.deps.log.warn(`Could not answer the island request: ${errorLog(error)}`)
         reply({ result: 'failed', message: errorText(error) })
+        if (data.code === 'not_found' && requestId !== null) {
+          await host.feed.refreshRequests(sent.sessionId, 3_000, requestId)
+        }
       }
     } finally {
       if (this.answering.get(answerKey) === attempt) this.answering.delete(answerKey)

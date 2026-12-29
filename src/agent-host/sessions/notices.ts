@@ -646,7 +646,7 @@ export class AtLimitController {
     }
   }
 
-  private scheduleContinue(sessionId: string, at: number): void {
+  scheduleContinue(sessionId: string, at: number): void {
     this.clearTimer(sessionId)
     if (this.stopped) return
     const record = this.host.records.get(sessionId)

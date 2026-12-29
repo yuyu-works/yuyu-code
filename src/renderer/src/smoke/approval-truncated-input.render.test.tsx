@@ -54,18 +54,22 @@ afterEach(() => {
 })
 
 describe('Truncated 64 KiB tool input handling', () => {
-  it('shows a warning, hides always-allow options, and still allows once', async () => {
-    const truncated = `${'x'.repeat(64 * 1024)}\n\u2026`
+  async function expectOnceOnly(
+    input: Pick<ToolEntry, 'title' | 'toolKind' | 'rawInput' | 'commandInput'>,
+  ) {
     const entry: ToolEntry = {
       kind: 'tool',
       id: 'tool-cut',
-      title: 'mcp__files__write',
-      toolKind: 'other',
+      ...input,
       status: 'pending',
       locations: [],
       content: [],
-      rawInput: truncated,
-      permission: { requestId: 'req-cut', options: OPTIONS, risk: 'safe' },
+      permission: {
+        requestId: 'req-cut',
+        options: OPTIONS,
+        risk: 'safe',
+        ...(input.commandInput ? { clippedDetails: [] } : {}),
+      },
       permissionResult: null,
     }
     render(
@@ -93,6 +97,27 @@ describe('Truncated 64 KiB tool input handling', () => {
     expect(calls).toContainEqual({
       method: 'permissions.respond',
       params: { sessionId: SESSION, requestId: 'req-cut', optionId: 'once' },
+    })
+  }
+
+  it('shows a warning, hides always-allow options, and still allows once', async () => {
+    await expectOnceOnly({
+      title: 'mcp__files__write',
+      toolKind: 'other',
+      rawInput: `${'x'.repeat(64 * 1024)}\n\u2026`,
+    })
+  })
+
+  it('warns and allows only once for a short command with clipped arguments', async () => {
+    const { commandInputOf } = await vi.importActual<{
+      commandInputOf(raw: unknown, cwd: string): string | null
+    }>('../../../agent-host/session-updates')
+    const input = { command: 'pwd', env: { DATA: 'x'.repeat(70000) } }
+    await expectOnceOnly({
+      title: input.command,
+      toolKind: 'execute',
+      rawInput: input.command,
+      commandInput: commandInputOf(input, '/Users/me/code/app'),
     })
   })
 

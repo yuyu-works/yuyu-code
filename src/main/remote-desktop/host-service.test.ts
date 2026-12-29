@@ -8052,6 +8052,85 @@ describe('media controls on the video port', () => {
     }
   })
 
+  it.each([false, true])(
+    'waits for drain before asking capture to restart (rate %s)',
+    async (capable) => {
+      const { service, video, handle } = await start(false, capable, 'p2p')
+      try {
+        handle.emitVideo(picture('config', 1))
+        handle.emitVideo(picture('key', 2))
+        const backlog = { type: 'lane.backpressure', bufferedBytes: 4096, stalled: true }
+        video.receive(backlog)
+        handle.emitVideo(picture('key', 3))
+        handle.emitVideo(picture('delta', 4))
+        const requests = () => handle.sentControls.filter((m) => m.type === 'video.requestKeyframe')
+        expect(requests()).toHaveLength(0)
+        video.receive({ ...backlog, bufferedBytes: 0, stalled: false })
+        await vi.waitFor(() => expect(requests()).toHaveLength(1))
+        handle.emitVideo(picture('delta', 5))
+        handle.emitVideo(picture('key', 6))
+        const data = video.sent.flatMap((m) => (m.type === 'lane.data' ? [m.data] : []))
+        expect(data).toEqual([
+          picture('config', 1),
+          picture('key', 2),
+          picture('config', 1),
+          picture('key', 6),
+        ])
+        expect(handle.sentControls.some((m) => m.type === 'video.rate')).toBe(capable)
+      } finally {
+        await service.dispose()
+      }
+    },
+  )
+
+  it('keeps reliable video bounded even when the socket accepts a full window', async () => {
+    const { service, video, handle, send } = await start(false, true, 'p2p')
+    vi.useFakeTimers()
+    try {
+      handle.emitVideo(picture('key', 1))
+      send({ type: 'video.ack', seq: 1 })
+      handle.emitVideo(picture('delta', 2))
+      await vi.advanceTimersByTimeAsync(9600)
+      handle.emitVideo(picture('delta', 3))
+      const frames = () => video.sent.flatMap((m) => (m.type === 'lane.data' ? [m.data] : []))
+      expect(frames()).toEqual([picture('key', 1), picture('delta', 2)])
+      send({ type: 'video.ack', seq: 2 })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(handle.sentControls.at(-1)).toEqual({ type: 'video.requestKeyframe' })
+      handle.emitVideo(picture('key', 5))
+      expect(frames().at(-1)).toEqual(picture('key', 5))
+    } finally {
+      vi.useRealTimers()
+      await service.dispose()
+    }
+  })
+
+  it('paces reliable capture only until acknowledgements stay current', async () => {
+    const { service, video, handle, send } = await start(false, true, 'p2p')
+    vi.useFakeTimers()
+    try {
+      const pressure = { type: 'lane.backpressure', bufferedBytes: 0 }
+      video.receive({ ...pressure, stalled: true })
+      video.receive({ ...pressure, stalled: true })
+      video.receive({ ...pressure, stalled: false })
+      for (let seq = 1; seq <= 25; seq++) {
+        handle.emitVideo(picture(seq === 1 ? 'key' : 'delta', seq))
+        await vi.advanceTimersByTimeAsync(100)
+        send({ type: 'video.ack', seq })
+      }
+      await vi.advanceTimersByTimeAsync(0)
+      expect(handle.sentControls.filter((m) => m.type === 'video.requestKeyframe')).toHaveLength(1)
+      expect(handle.sentControls.filter((m) => m.type === 'video.rate')).toEqual([
+        { type: 'video.rate', bitrateBps: 250_000, fps: 10 },
+        reset,
+      ])
+      expect(video.sent.filter((m) => m.type === 'lane.data')).toHaveLength(25)
+    } finally {
+      vi.useRealTimers()
+      await service.dispose()
+    }
+  })
+
   it('forwards every media delta until the video port reports a real backlog again', async () => {
     const { service, video, handle } = await start()
     try {

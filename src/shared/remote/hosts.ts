@@ -219,6 +219,15 @@ export function isHostOnDemandWakeable(
   )
 }
 
+/** A targeted call can wait through dialing and the gap between welcome and port delivery. */
+export function canWaitForHostPort(host: HostStatus): boolean {
+  return (
+    host.connection.state === 'connecting' ||
+    host.connection.state === 'online' ||
+    isHostOnDemandStandby(host)
+  )
+}
+
 /** The most machines Add host lists from the user's SSH config. */
 export const MAX_SSH_CONFIG_HOSTS = 200
 
