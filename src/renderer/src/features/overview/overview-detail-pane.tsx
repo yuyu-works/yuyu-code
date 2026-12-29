@@ -274,7 +274,8 @@ export function OverviewDetailPane({
   }, [item.kind, item.id, item.subsessions, item.routine, requests])
 
   const primary = matchingRequests[0]
-  const noteRequest = primary?.source === 'entry' && primary.requestKind === 'permission' ? primary : undefined
+  const noteRequest =
+    primary?.source === 'entry' && primary.requestKind === 'permission' ? primary : undefined
   const {
     draft: replyText,
     setDraft: setReplyText,
@@ -507,7 +508,9 @@ export function OverviewDetailPane({
                 if (sending) lastSubmitted.current = instance
               }}
               onAnswered={recordAnswered}
-              onAnswerFailed={(key) => setLastAnswered((prev) => (prev?.instance === key ? null : prev))}
+              onAnswerFailed={(key) =>
+                setLastAnswered((prev) => (prev?.instance === key ? null : prev))
+              }
               onEnlargeDecision={(sessionId, entryId) => openDecisionCompare(sessionId, entryId)}
               onClose={onClose}
             />
@@ -1262,7 +1265,10 @@ function WorkflowStepComposer({
       targetStepId,
     )
     if (!canSubmitTaskStepDraft(targetSendMode, liveDraft)) return
-    if (targetSendMode === 'retrigger' && (queueDrafts.current.delete(targetStepId) || sendMode === 'queue')) {
+    if (
+      targetSendMode === 'retrigger' &&
+      (queueDrafts.current.delete(targetStepId) || sendMode === 'queue')
+    ) {
       toast(t('overview.detail.confirmRerun'), undefined, { tone: 'warning' })
       return
     }
@@ -1315,7 +1321,11 @@ function WorkflowStepComposer({
 
   return (
     <div className="flex min-w-0 flex-col gap-1.5" data-testid="overview-flow-composer">
-      {draft.error && <p role="alert" className="text-xs text-danger">{draft.error}</p>}
+      {draft.error && (
+        <p role="alert" className="text-xs text-danger">
+          {draft.error}
+        </p>
+      )}
       {sendMode === 'retrigger' && activeStepId && (
         <StepDraftAttachments
           attachments={draft.attachments}
@@ -1357,9 +1367,11 @@ function WorkflowStepComposer({
           type="button"
           className="k-ov-send-btn k-ov-send-btn--step"
           disabled={!canSend}
-          title={sendMode === 'queue'
-            ? t('tasks:workbench.sendToStepHint', { step: stepLabel })
-            : t('tasks:workbench.retriggerHint', { step: stepLabel })}
+          title={
+            sendMode === 'queue'
+              ? t('tasks:workbench.sendToStepHint', { step: stepLabel })
+              : t('tasks:workbench.retriggerHint', { step: stepLabel })
+          }
           onClick={() => void handleSend()}
         >
           {sendMode === 'queue' ? t('tasks:workbench.sendToStep') : t('overview.detail.rerunStep')}

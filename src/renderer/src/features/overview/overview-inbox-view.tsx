@@ -61,7 +61,11 @@ import {
   formatInboxTime,
   formatLaterTime,
 } from '@renderer/features/inbox/time-format'
-import { openRequestSession, refreshSessionRequests, requestInstance } from '@renderer/features/inbox/use-requests'
+import {
+  openRequestSession,
+  refreshSessionRequests,
+  requestInstance,
+} from '@renderer/features/inbox/use-requests'
 import { WorkflowSuggestionCard } from '@renderer/features/session/entries/suggestion-card'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { SessionView } from '@renderer/features/session/session-view'
@@ -495,13 +499,16 @@ export function OverviewInboxView({
       if (
         selectionChanged() ||
         visible?.key !== item.key ||
-        !visible.primaryRequest || requestInstance(visible.primaryRequest) !== record.instance
+        !visible.primaryRequest ||
+        requestInstance(visible.primaryRequest) !== record.instance
       )
         return
 
       // Stay on the same target if it still has another blocking request or open hand-off;
       // otherwise advance to the next waiting item automatically.
-      const remainingReqs = visible.allRequests.filter((r) => requestInstance(r) !== record.instance)
+      const remainingReqs = visible.allRequests.filter(
+        (r) => requestInstance(r) !== record.instance,
+      )
       const hasOpenSenderTodo = Boolean(visible.sender?.hasHandOff && !visible.sender.isMuted)
       if (remainingReqs.length === 0 && !hasOpenSenderTodo) {
         advanceWaitingFrom(item.key)

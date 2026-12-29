@@ -3831,7 +3831,12 @@ export const MAIN_ARTIFACT_PANEL = 'main'
  */
 export function openArtifact(
   id: string,
-  { history = false, page, slide, version }: {
+  {
+    history = false,
+    page,
+    slide,
+    version,
+  }: {
     history?: boolean
     page?: string
     slide?: number

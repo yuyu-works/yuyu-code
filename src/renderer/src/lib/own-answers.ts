@@ -84,8 +84,13 @@ export function noteHostRequest<T>(
   request: Promise<T>,
 ): Promise<T> {
   const key = answeredKey(method, params)
-  if (method === 'decisions.answer' && params && typeof params === 'object' && 'version' in params &&
-    typeof params.version === 'number') {
+  if (
+    method === 'decisions.answer' &&
+    params &&
+    typeof params === 'object' &&
+    'version' in params &&
+    typeof params.version === 'number'
+  ) {
     decisionVersions.set(request, params.version)
   }
   return key === null ? request : noteOwnAnswer(key, request)
