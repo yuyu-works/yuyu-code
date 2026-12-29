@@ -277,14 +277,14 @@ internal class DeviceRequestAnswer(
 /** Reads and writes share the login's limit. Sensitive writes must be prepared again after a wait. */
 internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMillis) {
     private val recent = ArrayDeque<Long>()
-    private var retryAt = 0L
+    private val retryAt = mutableMapOf<String, Long>()
 
     fun record() = synchronized(recent) {
         if (recent.size == REQUESTS_PER_MINUTE) recent.removeFirst()
         recent.addLast(nowMs())
     }
 
-    fun retryAfter(header: String?, fallbackMs: Long?) = synchronized(recent) {
+    fun retryAfter(operation: String, header: String?, fallbackMs: Long?) = synchronized(recent) {
         val now = nowMs()
         val seconds = header?.toLongOrNull()
         val until = when {
@@ -294,12 +294,21 @@ internal class TeamRequestWindow(val nowMs: () -> Long = System::currentTimeMill
             }.getOrNull()
             else -> null
         }
-        retryAt = maxOf(retryAt, until ?: (now + (fallbackMs ?: 60_000L)))
+        val deadline = until ?: fallbackMs?.let { now + it } ?: return@synchronized
+        retryAt.entries.removeAll { it.value <= now }
+        if (deadline > now) retryAt[operation] = maxOf(retryAt[operation] ?: 0L, deadline)
+    }
+
+    fun checkLimit(operation: String) = synchronized(recent) {
+        val remaining = (retryAt[operation] ?: return@synchronized) - nowMs()
+        if (remaining > 0) throw TeamCallException.Refused(429, "rate_limited", remaining)
+        retryAt.remove(operation)
+        Unit
     }
 
     fun beforeWrite() = synchronized(recent) {
         val now = nowMs()
-        if (now < retryAt || recent.size == REQUESTS_PER_MINUTE && now - recent.first() < 60_000L) {
+        if (recent.size == REQUESTS_PER_MINUTE && now - recent.first() < 60_000L) {
             throw TeamCallException.Spent()
         }
     }
@@ -325,6 +334,7 @@ internal class TeamApi(
     private val base = origin.trimEnd('/') + "/api/v1"
 
     val currentLogin get() = signIn.session
+    val requestsLeft: Int? get() = left?.get()
 
     fun beforeDelivery(login: YuyuAccount.Session) {
         window.beforeWrite()
@@ -448,6 +458,12 @@ internal class TeamApi(
     ): T {
         checkLogin(login)
         window.beforeWrite()
+        val operation = "${TeamPlace(team).path}/leave"
+        try {
+            window.checkLimit(operation)
+        } catch (_: TeamCallException.Refused) {
+            throw TeamCallException.Spent()
+        }
         val access = signIn.token() ?: throw noToken()
         currentCoroutineContext().ensureActive()
         checkLogin(login)
@@ -489,7 +505,7 @@ internal class TeamApi(
                 },
             )
             429 -> {
-                window.retryAfter(response.retryAfterHeader, retryAfterMs(response, answer))
+                window.retryAfter(operation, response.retryAfterHeader, retryAfterMs(response, answer) ?: 60_000L)
                 throw TeamCallException.Spent()
             }
             else -> throw TeamCallException.Unreachable(response.statusCode)
@@ -584,7 +600,11 @@ internal class TeamApi(
     // For who was invited. The token is as good as the invitation, so it goes to the server it is for and nowhere else.
 
     /** What the invitation with [token] is to, which leaves it as it is. */
-    suspend fun invitation(token: String): InviteDetails = call("$INVITES/preview", "POST", tokenBody(token)) { answer ->
+    // The preview has no team ID yet. Isolate it without keeping the invitation itself.
+    private fun inviteScope(token: String) =
+        TeamBytes.encode(java.security.MessageDigest.getInstance("SHA-256").digest(token.toByteArray()))
+
+    suspend fun invitation(token: String): InviteDetails = call("$INVITES/preview", "POST", tokenBody(token), scope = inviteScope(token)) { answer ->
         InviteDetails(
             instance = answer.text("instanceId"),
             team = answer.id("teamId"),
@@ -598,16 +618,16 @@ internal class TeamApi(
     }
 
     /** The records of the team that the invitation with [token] is to, as [chain] gives them to its members. */
-    suspend fun invitedChain(token: String, from: Long): ChainPage {
+    suspend fun invitedChain(token: String, from: Long, team: String = inviteScope(token)): ChainPage {
         val body = buildJsonObject {
             put("token", JsonPrimitive(token))
             put("fromSeq", JsonPrimitive(from))
         }
-        return call("$INVITES/chain", "POST", body) { it.chainPage() }
+        return call("$INVITES/chain", "POST", body, scope = team) { it.chainPage() }
     }
 
     /** Takes up the invitation with [token], which works once. */
-    suspend fun claim(token: String): ClaimAnswer = call("$INVITES/claim", "POST", tokenBody(token)) { answer ->
+    suspend fun claim(token: String, team: String = inviteScope(token)): ClaimAnswer = call("$INVITES/claim", "POST", tokenBody(token), scope = team) { answer ->
         val isIn = when (answer.text("status")) {
             "active" -> true
             "pending" -> false
@@ -617,7 +637,8 @@ internal class TeamApi(
     }
 
     /** Turns down the invitation with [token], which nobody can take up after that. */
-    suspend fun declineInvite(token: String) = call("$INVITES/decline", "POST", tokenBody(token)) { }
+    suspend fun declineInvite(token: String, team: String = inviteScope(token)) =
+        call("$INVITES/decline", "POST", tokenBody(token), scope = team) { }
 
     private fun tokenBody(token: String) = buildJsonObject { put("token", JsonPrimitive(token)) }
 
@@ -838,25 +859,37 @@ internal class TeamApi(
 
     private suspend fun <T> get(path: String, read: (JsonObject) -> T): T = call(path, "GET", null, read = read)
 
+    // Retain the team, but not the project, request, device, or page within an operation.
+    private fun operationOf(path: String, method: String, scope: String): String {
+        val parts = path.split('/')
+        val route = parts.mapIndexed { index, part ->
+            if (index > 2 && (TeamIds.isCanonical(part) || part.toLongOrNull() != null)) "_" else part
+        }
+        return "$scope $method ${route.joinToString("/")}"
+    }
+
     private suspend fun <T> call(
         path: String,
         method: String,
         body: JsonObject?,
         headers: Map<String, String> = emptyMap(),
         login: YuyuAccount.Session? = null,
+        scope: String = "",
         read: (JsonObject) -> T,
     ): T {
+        val operation = operationOf(path, method, scope)
+        window.checkLimit(operation)
         val token = signIn.token() ?: throw noToken()
         if (login != null) beforeDelivery(login)
         var response = send(path, method, body, headers, token)
         if (response.statusCode == 401) {
             val renewed = signIn.token(refused = token) ?: throw noToken()
+            window.checkLimit(operation)
             if (login != null) beforeDelivery(login)
             response = send(path, method, body, headers, renewed)
         }
         val answer = response.answer()
-        // A limit on the last membership read also applies to a write on the next refresh.
-        if (response.statusCode == 429) window.retryAfter(response.retryAfterHeader, retryAfterMs(response, answer))
+        if (response.statusCode == 429) window.retryAfter(operation, response.retryAfterHeader, retryAfterMs(response, answer))
         if (response.statusCode in 200..299) return readAnswer(response, answer, read)
         val code = answer?.textOrNull("error")?.takeIf { ERROR_CODE.matches(it) }
         throw when {

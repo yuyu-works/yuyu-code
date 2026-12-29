@@ -254,7 +254,7 @@ class TeamDirectory internal constructor(
                 return@doing TeamTrouble.ALREADY
             }
         }
-        joining.decline(invitation)
+        joining.decline(invitation, preview.team)
         tried?.let(::drop)
         null
     }
@@ -866,7 +866,11 @@ class TeamDirectory internal constructor(
                 val session = sessions.getValue(row.id)
                 if (waiting(session)) continue
                 session.lastReading = number
-                readTeam(session, row.isRestoring, through = once)
+                try {
+                    readTeam(session, row.isRestoring, through = once)
+                } catch (e: TeamCallException.Refused) {
+                    if (!e.isTooOften) throw e
+                }
                 publish()
             }
         }

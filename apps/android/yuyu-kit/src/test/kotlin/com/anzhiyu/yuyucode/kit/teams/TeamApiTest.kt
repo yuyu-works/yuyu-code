@@ -170,6 +170,38 @@ class TeamApiTest {
     }
 
     @Test
+    fun `a device request limit follows the team and operation across manual readings`() = runTest {
+        val other = TEAM.dropLast(1) + "3"
+        val signIn = SignIn(listOf("first"))
+        var now = 100_000L
+        val api = TeamApi("https://yuyu.example", AccountHttpFetcher { request ->
+            asked.add(request)
+            when {
+                asked.size == 1 -> TeamWorld.tooMany(90)
+                request.url.endsWith("/leave/preview") -> answer(200, """{"projects":[],"scopeToken":"scope"}""")
+                request.url.endsWith("/envelopes") -> answer(200, """{"stored":0}""")
+                request.method == "GET" -> answer(200, """{"requests":[]}""")
+                else -> answer(200, """{"expiresAt":"2026-01-04T03:04:05.12Z"}""")
+            }
+        }, signIn, window = TeamRequestWindow { now })
+        val record = SignedRecord(byteArrayOf(1), ByteArray(64))
+        assertEquals(429, refusal { api.ask(TEAM, record, null) }.status)
+        val manual = api.forOneReading()
+        for (id in listOf(TEAM, other)) {
+            manual.previewLeave(id).discard()
+            manual.handOver(TeamPlace(id), TEAM, emptyList(), signIn.session)
+            assertTrue(manual.deviceRequests(id).isEmpty())
+        }
+        manual.ask(other, record, null)
+        now += 89_000
+        assertEquals(1_000L, refusal { manual.ask(TEAM, record, null) }.retryAfterMs)
+        assertEquals(8, asked.size)
+        now += 1_000
+        manual.ask(TEAM, record, null)
+        assertEquals(9, asked.size)
+    }
+
+    @Test
     fun `a request to be let in is filed and taken back as the service expects it`() = runTest {
         val filed = samples().getValue("request_create")
         val sent = filed.getValue("body").jsonObject

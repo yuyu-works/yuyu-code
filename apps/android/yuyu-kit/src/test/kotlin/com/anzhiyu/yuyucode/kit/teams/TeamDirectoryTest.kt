@@ -195,6 +195,20 @@ class TeamDirectoryTest {
     }
 
     @Test
+    fun `a team waiting to read its members does not defer other teams`() = runTest {
+        settle()
+        val other = world.team("Design", desk)
+        phone.identify(other)
+        other.admit(phone.gear)
+        val limited = "/teams/${team.id}/members"
+        val available = "/teams/${other.id}/members"
+        world.instead = { if (it.endsWith(limited)) TeamWorld.tooMany(90) else null }
+        repeat(2) { phone.app.refresh() }
+        assertEquals(1, world.asked.count { it.endsWith(limited) })
+        assertEquals(2, world.asked.count { it.endsWith(available) })
+    }
+
+    @Test
     fun `a service that was asked enough for now is not out of reach`() = runTest {
         val project = settle()
         val limited = TeamWorld.refusal(429, "rate_limited")
