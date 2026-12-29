@@ -57,6 +57,17 @@ const STALE_ROUTINE_KEYS = [
   ...OLD_ROUTINE_LIMIT_KEYS,
   'Anything else needs your approval. Runs stop at the time limit, excluding time waiting for you.',
 ]
+const STALE_OVERVIEW_COUNTS = [
+  '%lld active jobs',
+  '%lld agents need you to sign in again',
+  '%lld decisions recorded',
+  '%lld jobs keep running in the background',
+  '%lld jobs running',
+  '%lld paired computers are offline with work waiting',
+  'Allowed %lld permissions',
+  'Archived %lld notices',
+  'Denied %lld permissions',
+]
 const COUNT_FORMS = 'app/src/main/kotlin/com/anzhiyu/yuyucode/android/app/CountForms.kt'
 const RESOURCES = [
   ['app/src/main/res/values/strings.xml', false],
@@ -227,6 +238,35 @@ function brandTable(source) {
     [...table.english].map(([key, value]) => [key, ours(value, brand(value))]),
   )
   const overrides = [
+    ['Archived · %lld', '已归档 · %lld'],
+    ['Could not update item', '未能更新此项'],
+    ['Failed to send', '发送失败'],
+    ['Latest reply', '最近回复'],
+    ['Open routine', '打开定时任务'],
+    ['More from this sender', '同一来源的其他消息'],
+    ['No matching work', '没有符合条件的工作'],
+    ['Nothing in progress', '没有正在进行的工作'],
+    ['Open session to resume', '打开会话继续'],
+    ['Quiet projects · %lld', '空闲项目 · %lld'],
+    ['Quiet sessions', '空闲会话'],
+    ['Refresh overview', '刷新总览'],
+    ['Remove from inbox', '从收件箱移除'],
+    ['Removed from inbox', '已从收件箱移除'],
+    ['Reopened in inbox', '已在收件箱重新打开'],
+    ['Restore and send', '恢复并发送'],
+    ['Select a message', '选择一条消息'],
+    ['Sending in 5 seconds', '5 秒后发送'],
+    ['Some items could not be updated', '部分工作未能更新'],
+    ['Stop %lld items?', '停止这 %lld 项工作？'],
+    [
+      'Stopped workflows cannot be resumed. Sessions, worktrees and branches are kept.',
+      '停止的工作流无法恢复。会话、工作树和分支会保留。',
+    ],
+    ['Stopped · %lld', '已停止 · %lld'],
+    ['Sub-sessions · %lld', '子会话 · %lld'],
+    ['While you were away', '你不在时'],
+    ['Write a reply…', '写回复…'],
+    ['Your inbox is empty', '收件箱是空的'],
     [
       'The computer hasn’t confirmed these comments. Check the original session before trying again.',
       '电脑还没确认收到这些批注，请先查看原会话再重试。',
@@ -1532,6 +1572,11 @@ function brandTable(source) {
     if (chinese.delete(key)) changed++
   }
   for (const [key, en, zh] of [
+    ['Read (Inbox)', 'Read', '已读'],
+    ['Needs you (Inbox)', 'Needs you', '等你'],
+    ['%lld waiting (Overview)', '%lld waiting', '%lld 件等你'],
+    ['%lld running (Overview)', '%lld running', '%lld 件进行中'],
+    ['Quiet (Overview)', 'Quiet', '空闲'],
     ['Release to archive', 'Release to archive', '松手归档'],
     ['Active only (Home)', 'Active only', '只看有动静的'],
     ['Waiting for approval (Home)', 'Waiting for approval', '等你批准'],
@@ -1703,6 +1748,78 @@ function brandTable(source) {
   for (const key of chinese.keys()) {
     if (!english.has(key) && brand(key) !== key) english.set(key, ours(key, brand(key)))
   }
+  // Discard labels specific to the former three-tab workbench on every upstream import.
+  for (const key of [
+    ...STALE_OVERVIEW_COUNTS,
+    '%@ is offline with work waiting',
+    '%@ needs you to sign in again',
+    '%@ plan limit at %lld%%',
+    '%@ plan limit at %lld%% (resets in %@)',
+    '%@ unavailable: %@',
+    '%lld active (overview)',
+    '%lld blocking · %lld review · %lld failed',
+    '%lld done today',
+    '%lld job running',
+    '%lld offline',
+    '%lld running (overview)',
+    '%lld safe selected',
+    '%lld to review',
+    '%lld to review · %lld running',
+    'All agents are idle',
+    'All caught up (overview)',
+    'All clear and quiet',
+    'All review items are cleared. Switch to Panorama to inspect active jobs and recent deliveries.',
+    'Allow all once',
+    'Archive notices',
+    'CPU %lld%%',
+    'Computers (overview)',
+    'Delivery & review',
+    'Deny all',
+    'Failure decisions',
+    'Go to panorama',
+    'Host load',
+    'Last 24 hours · read-only timeline',
+    'Live work',
+    'Mark all read (overview)',
+    'Mem %lld%%',
+    'Must be answered one by one',
+    'Needs review (overview)',
+    'No active plan windows',
+    'No jobs running right now',
+    'No pull requests, completed tasks, or artifacts in the last 24 hours',
+    'No review items match this filter',
+    'No running jobs in this category',
+    'Nothing resolved yet',
+    'Overview refreshed',
+    'Panorama',
+    'Permissions (inbox)',
+    'Permissions, decisions, and deliveries you resolve appear here with what you chose.',
+    'Plan quota',
+    'Plans & decisions',
+    'Recent deliveries (overview)',
+    'Reopened in Needs review',
+    'Resolved',
+    'Resolved history',
+    'Running (overview)',
+    'Select all safe permissions',
+    'Select an item to inspect',
+    'Select an item to review',
+    'Select safe',
+    'Session or task no longer exists',
+    'Session overview',
+    'Some answers failed',
+    'Task overview',
+    'Upcoming routines',
+    'View panorama & recent deliveries',
+    'in %@ (overview)',
+    'job (overview)',
+    'jobs (overview)',
+    'online (overview)',
+    'to decide',
+  ]) {
+    if (chinese.delete(key)) changed++
+    if (english.delete(key)) changed++
+  }
   const generated = closeHanGaps(generate({ english, chinese }))
   const written = readTable(generated)
   if (!same(written.english, english) || !same(written.chinese, chinese)) {
@@ -1774,6 +1891,11 @@ const COUNT_FORM_ENTRY = /^(\s*"(?:[^"\\]|\\.)*"\s+to\s+)"((?:[^"\\]|\\.)*)"(,\s
 /** Brands the right-hand English templates of CountForms.kt while keeping lookup keys intact. */
 function brandCountForms(text) {
   let changed = 0
+  text = text.replace(/^    "([^"]+)" to "[^\n]+\n/gm, (line, key) => {
+    if (!STALE_OVERVIEW_COUNTS.includes(key)) return line
+    changed++
+    return ''
+  })
   let branded = text.replace(COUNT_FORM_ENTRY, (whole, prefix, value, suffix) => {
     const ours =
       value === 'Skipped %lld {time|times} · Paused near plan limit'
@@ -1789,6 +1911,7 @@ function brandCountForms(text) {
     ['%lld routines', '%lld {routine|routines}'],
     ['Ends in %lld days', 'Ends in %lld {day|days}'],
     ['Plan: %lld days left', '%lld {day|days} left'],
+    ['Stop %lld items?', 'Stop %lld {item|items}?'],
     [
       'is still running, with no activity for %lld minutes',
       'is still running, with no activity for %lld {minute|minutes}',

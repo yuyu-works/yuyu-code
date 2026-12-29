@@ -34,7 +34,7 @@ import com.anzhiyu.yuyucode.kit.remote.ClosingReason
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 
 @OptIn(ExperimentalCoroutinesApi::class)
-class PanoramaWorkflowCancelTest {
+class OverviewWorkflowCancelTest {
 
     private lateinit var prevLocale: String
 
@@ -57,7 +57,7 @@ class PanoramaWorkflowCancelTest {
         canStop: Boolean = state == OverviewLiveJobState.Running,
         hasBranch: Boolean = false,
         kind: OverviewLiveJobKind = OverviewLiveJobKind.Workflow,
-    ) = PanoramaWorkflowCancelCandidate(
+    ) = OverviewWorkflowCancelCandidate(
         jobId = "task:$hostId/$taskId",
         hostId = hostId,
         taskId = taskId,
@@ -80,18 +80,18 @@ class PanoramaWorkflowCancelTest {
     )
 
     @Test
-    fun `resolvePanoramaLiveJobRowAction assigns CancelWorkflow only to running workflows`() {
+    fun `resolveOverviewLiveJobRowAction assigns CancelWorkflow only to running workflows`() {
         assertEquals(
-            PanoramaLiveJobRowAction.CancelWorkflow,
-            resolvePanoramaLiveJobRowAction(
+            OverviewLiveJobRowAction.CancelWorkflow,
+            resolveOverviewLiveJobRowAction(
                 kind = OverviewLiveJobKind.Workflow,
                 canResume = false,
                 canStop = true,
             ),
         )
         assertEquals(
-            PanoramaLiveJobRowAction.None,
-            resolvePanoramaLiveJobRowAction(
+            OverviewLiveJobRowAction.None,
+            resolveOverviewLiveJobRowAction(
                 kind = OverviewLiveJobKind.Workflow,
                 canResume = false,
                 canStop = false,
@@ -99,13 +99,13 @@ class PanoramaWorkflowCancelTest {
         )
         for (kind in listOf(OverviewLiveJobKind.Session, OverviewLiveJobKind.Bot, OverviewLiveJobKind.Routine)) {
             assertEquals(
-                PanoramaLiveJobRowAction.Stop,
-                resolvePanoramaLiveJobRowAction(kind = kind, canResume = false, canStop = true),
+                OverviewLiveJobRowAction.Stop,
+                resolveOverviewLiveJobRowAction(kind = kind, canResume = false, canStop = true),
             )
         }
         assertEquals(
-            PanoramaLiveJobRowAction.Resume,
-            resolvePanoramaLiveJobRowAction(
+            OverviewLiveJobRowAction.Resume,
+            resolveOverviewLiveJobRowAction(
                 kind = OverviewLiveJobKind.Session,
                 canResume = true,
                 canStop = false,
@@ -117,7 +117,7 @@ class PanoramaWorkflowCancelTest {
     fun `requesting cancel opens confirmation without invoking cancelTask`() = runTest {
         val cancelCalls = mutableListOf<Pair<String, String>>()
         val wf = workflowCandidate(taskId = "task-1", hostId = "host-a", title = "Release train", hasBranch = true)
-        val coordinator = PanoramaWorkflowCancelCoordinator(
+        val coordinator = OverviewWorkflowCancelCoordinator(
             cancelTask = { hostId, taskId -> cancelCalls.add(hostId to taskId) },
         )
 
@@ -147,7 +147,7 @@ class PanoramaWorkflowCancelTest {
         val runningWf = workflowCandidate()
 
         var externallyBusy = false
-        val coordinator = PanoramaWorkflowCancelCoordinator(
+        val coordinator = OverviewWorkflowCancelCoordinator(
             cancelTask = { _, _ -> },
             isBusyExternally = { externallyBusy },
         )
@@ -169,7 +169,7 @@ class PanoramaWorkflowCancelTest {
     fun `dismissing confirmation keeps workflow running and allows requesting again`() = runTest {
         val cancelCalls = mutableListOf<Pair<String, String>>()
         val wf = workflowCandidate(taskId = "task-keep", hostId = "host-a")
-        val coordinator = PanoramaWorkflowCancelCoordinator(
+        val coordinator = OverviewWorkflowCancelCoordinator(
             cancelTask = { hostId, taskId -> cancelCalls.add(hostId to taskId) },
         )
 
@@ -198,7 +198,7 @@ class PanoramaWorkflowCancelTest {
         val wfB = workflowCandidate(taskId = "task-b", hostId = "host-b", title = "Task B")
         val liveJobs = listOf(wfA, wfB)
 
-        val coordinator = PanoramaWorkflowCancelCoordinator(
+        val coordinator = OverviewWorkflowCancelCoordinator(
             cancelTask = { hostId, taskId ->
                 cancelCalls.add(hostId to taskId)
                 gate.await()
@@ -239,7 +239,7 @@ class PanoramaWorkflowCancelTest {
         val wf1 = workflowCandidate(taskId = "task-1", hostId = "host-a", title = "Initial title", hasBranch = false)
         val wf2 = workflowCandidate(taskId = "task-2", hostId = "host-a", title = "Other workflow")
 
-        val coordinator = PanoramaWorkflowCancelCoordinator(
+        val coordinator = OverviewWorkflowCancelCoordinator(
             cancelTask = { hostId, taskId -> cancelCalls.add(hostId to taskId) },
         )
 
@@ -278,7 +278,7 @@ class PanoramaWorkflowCancelTest {
         val wf1 = workflowCandidate(taskId = "task-1", hostId = "host-a")
         val wf2 = workflowCandidate(taskId = "task-2", hostId = "host-a")
 
-        val coordinator = PanoramaWorkflowCancelCoordinator(
+        val coordinator = OverviewWorkflowCancelCoordinator(
             cancelTask = { hostId, taskId -> cancelCalls.add(hostId to taskId) },
         )
 
@@ -296,7 +296,7 @@ class PanoramaWorkflowCancelTest {
         var throwCancellation = false
         val wf = workflowCandidate(taskId = "task-fail", hostId = "host-a")
 
-        val coordinator = PanoramaWorkflowCancelCoordinator(
+        val coordinator = OverviewWorkflowCancelCoordinator(
             cancelTask = { _, _ ->
                 if (throwCancellation) {
                     throw CancellationException("scope disposed")
@@ -366,7 +366,11 @@ class PanoramaWorkflowCancelTest {
             assertTrue(branchCandidate.hasBranch)
             assertTrue(plainCandidate.isCancellableWorkflow)
             assertFalse(plainCandidate.hasBranch)
-            assertEquals(PanoramaLiveJobRowAction.CancelWorkflow, resolvePanoramaLiveJobRowAction(jobs.first { it.taskId == "task-branch" }))
+            val job = jobs.first { it.taskId == "task-branch" }
+            assertEquals(
+                OverviewLiveJobRowAction.CancelWorkflow,
+                resolveOverviewLiveJobRowAction(job.kind, job.canResume, job.canStop),
+            )
         } finally {
             host.stop()
         }
@@ -375,16 +379,11 @@ class PanoramaWorkflowCancelTest {
     @Test
     fun `workflow cancel confirmation strings have bilingual English and Simplified Chinese translations`() {
         val keys = listOf(
-            "Cancel",
-            "Cancel %@",
-            "Cancel “%@”?",
-            "Cancelling permanently ends this workflow task and can't be resumed.",
-            "The steps at work stop. Their sessions stay, so you can read what was done.",
-            "The steps at work stop. Their sessions, the task's worktree and its branch stay.",
-            "Cancel task",
+            "Stop",
+            "Stop %lld items?",
+            "Stopped workflows cannot be resumed. Sessions, worktrees and branches are kept.",
             "Keep running",
-            "Cancelled \"%@\"",
-            "Failed to cancel",
+            "Stopped · %lld",
         )
 
         YuyuStrings.currentLocale = "en"

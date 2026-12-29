@@ -1,5 +1,6 @@
 package com.anzhiyu.yuyucode.kit.model
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -9,11 +10,15 @@ import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonDecoder
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonEncoder
+import kotlinx.serialization.json.JsonNames
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonTransformingSerializer
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import com.anzhiyu.yuyucode.kit.core.str
@@ -117,19 +122,23 @@ enum class AgentInboxListStatus(val rawValue: String) {
     ALL("all"),
 }
 
+@OptIn(ExperimentalSerializationApi::class)
 @Serializable
 data class AgentInboxOptionPreview(
-    val kind: String,
+    val kind: String = "unknown",
     val artifactId: String? = null,
-    val artifactVersion: Int? = null,
+    @JsonNames("version") val artifactVersion: Int? = null,
     val frame: String? = null,
-    val blob: String? = null,
-    val mimeType: String? = null,
+    @JsonNames("blobId") val blob: String? = null,
+    @JsonNames("mime") val mimeType: String? = null,
     val htmlBlob: String? = null,
     val pngBlob: String? = null,
     val width: Int? = null,
     val height: Int? = null,
-)
+    val html: String? = null,
+) {
+    val preferredImageBlob: String? get() = pngBlob?.takeIf { it.isNotEmpty() } ?: blob?.takeIf { it.isNotEmpty() }
+}
 
 @Serializable
 data class AgentInboxOption(
@@ -145,8 +154,9 @@ data class AgentInboxOption(
 @Serializable
 data class AgentInboxFact(
     val label: String,
-    val value: String,
+    val value: String = "",
     val mono: Boolean? = null,
+    val url: String? = null,
 )
 
 @Serializable
@@ -225,7 +235,66 @@ data class AgentInboxDone(
     val artifacts: List<AgentInboxArtifact>? = null,
 ) {
     val atMs: Long get() = at.toLong()
+    val outcomeText: String? get() = outcome?.lineSequence()?.map { it.trim() }
+        ?.filter { it.isNotEmpty() }?.joinToString("\n")?.ifEmpty { null }
 }
+
+/** Some desktop versions send multiple outcome lines and bare artifact ids. */
+private object InboxDoneSerializer : JsonTransformingSerializer<AgentInboxDone>(AgentInboxDone.serializer()) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        if (element !is JsonObject) return element
+        val normalized = element.toMutableMap()
+        (element["outcome"] as? JsonArray)?.let { lines ->
+            normalized["outcome"] = JsonPrimitive(lines.mapNotNull { (it as? JsonPrimitive)?.content }.joinToString("\n"))
+        }
+        (element["artifacts"] as? JsonArray)?.let { artifacts ->
+            normalized["artifacts"] = JsonArray(artifacts.map { ref ->
+                if (ref is JsonPrimitive && ref.isString) {
+                    buildJsonObject { put("id", ref.content); put("title", ref.content) }
+                } else ref
+            })
+        }
+        return JsonObject(normalized)
+    }
+}
+
+@Serializable(with = InboxSenderKindSerializer::class)
+enum class AgentInboxSenderKind(val rawValue: String) {
+    SESSION("session"), ROUTINE("routine"), BOT("bot"), TASK("task"),
+}
+
+private object InboxSenderKindSerializer : KSerializer<AgentInboxSenderKind> {
+    override val descriptor = PrimitiveSerialDescriptor("AgentInboxSenderKind", PrimitiveKind.STRING)
+    override fun serialize(encoder: Encoder, value: AgentInboxSenderKind) = encoder.encodeString(value.rawValue)
+    override fun deserialize(decoder: Decoder): AgentInboxSenderKind {
+        val kind = decoder.decodeString()
+        return AgentInboxSenderKind.entries.firstOrNull { it.rawValue == kind } ?: AgentInboxSenderKind.SESSION
+    }
+}
+
+@Serializable
+data class AgentInboxSender(val kind: AgentInboxSenderKind, val id: String)
+
+@Serializable
+data class AgentInboxPullRequest(
+    val url: String,
+    val repo: String,
+    val number: Int,
+    val state: String? = null,
+)
+
+@Serializable
+data class AgentInboxFinished(
+    val steps: Int,
+    val durationMs: Double,
+    val pullRequests: List<AgentInboxPullRequest>? = null,
+)
+
+/** A null mute list, unlike an empty list, indicates a legacy host without sender actions. */
+data class AgentInboxListResponse(val items: List<AgentInboxItem>, val muted: List<AgentInboxSender>? = null)
+
+@Serializable
+data class AgentInboxRemoveSenderResult(val removedIds: List<String>, val undoUntil: Long)
 
 @Serializable
 data class AgentInboxItem(
@@ -252,10 +321,31 @@ data class AgentInboxItem(
     val suggestions: List<String>? = null,
     val link: AgentInboxLink? = null,
     val artifacts: List<AgentInboxArtifact>? = null,
+    @Serializable(with = InboxDoneSerializer::class)
     val done: AgentInboxDone? = null,
     val autoGenerated: Boolean? = null,
     val turnId: String? = null,
+    val routineId: String? = null,
+    val sender: AgentInboxSender? = null,
+    val finished: AgentInboxFinished? = null,
+    val autoArchiveSummary: Boolean? = null,
+    val notDone: String? = null,
+    val sessionArchived: Boolean? = null,
+    val wasArchived: Boolean? = null,
 ) {
+    val resolvedSender: AgentInboxSender get() = when {
+        sender != null && sender.id.isNotEmpty() -> sender
+        !botId.isNullOrEmpty() -> AgentInboxSender(AgentInboxSenderKind.BOT, botId)
+        !routineId.isNullOrEmpty() -> AgentInboxSender(AgentInboxSenderKind.ROUTINE, routineId)
+        !taskId.isNullOrEmpty() -> AgentInboxSender(AgentInboxSenderKind.TASK, taskId)
+        else -> AgentInboxSender(AgentInboxSenderKind.SESSION, sessionId)
+    }
+    val effectiveSender: AgentInboxSender get() = resolvedSender
+    val isArchivedInInbox: Boolean get() = status == AgentInboxStatus.DONE &&
+        done != null && done.answer == AgentInboxAnswer.Archive &&
+        (done.label?.trim() == "Archived" || done.outcomeText?.lines()?.contains("Archived") == true)
+    val recommendedOption: AgentInboxOption? get() = options?.firstOrNull { it.recommended == true } ?: options?.firstOrNull()
+    val hasVisualPreviews: Boolean get() = options?.any { it.preview != null } == true
     val createdAtMs: Long get() = createdAt.toLong()
     val updatedAtMs: Long get() = updatedAt.toLong()
     val laterAtMs: Long? get() = laterAt?.toLong()
@@ -267,6 +357,7 @@ data class AgentInboxChangedPayload(
     val item: AgentInboxItem? = null,
     val removedId: String? = null,
     val allRead: Boolean? = null,
+    val muted: List<AgentInboxSender>? = null,
 )
 
 // ============================================================================

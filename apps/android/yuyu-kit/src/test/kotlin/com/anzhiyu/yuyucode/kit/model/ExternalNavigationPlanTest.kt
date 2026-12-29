@@ -148,7 +148,7 @@ class ExternalNavigationPlanTest {
             ),
         )
 
-        // 6. Routine run -> ROUTINES tab [Routine, RoutineRun]
+        // 6. Routine run -> Library tab [Routine, RoutineRun]
         val routineCtx = ExternalSessionContext(
             hostId = "h1",
             sessionId = "s-run",
@@ -157,7 +157,7 @@ class ExternalNavigationPlanTest {
         )
         assertEquals(
             ExternalNavigationAction.Replace(
-                tab = ExternalNavTab.ROUTINES,
+                tab = ExternalNavTab.LIBRARY,
                 stack = listOf(
                     ExternalNavRoute.Routine("h1", "r-nightly"),
                     ExternalNavRoute.RoutineRun("h1", "s-run"),
@@ -210,14 +210,14 @@ class ExternalNavigationPlanTest {
         )
         assertEquals(
             ExternalShortcutPlan(
-                tab = ExternalNavTab.SESSIONS,
+                tab = ExternalNavTab.OVERVIEW,
                 destination = ExternalShortcutDestination.Requests,
             ),
             ExternalNavigationPlanner.planShortcutUri("kettu://requests"),
         )
         assertEquals(
             ExternalShortcutPlan(
-                tab = ExternalNavTab.SESSIONS,
+                tab = ExternalNavTab.OVERVIEW,
                 destination = ExternalShortcutDestination.Requests,
             ),
             ExternalNavigationPlanner.planShortcutUri(ExternalNavigationPlanner.SHORTCUT_REQUESTS),
@@ -374,6 +374,44 @@ class ExternalNavigationPlanTest {
                 currentStack = listOf(ExternalNavRoute.Session("h1", "s-bot-chat-2")),
                 context = secondaryChatCtx,
             ),
+        )
+    }
+
+    @Test
+    fun coldRoutineBackfillsItsParentInLibrary() {
+        val leaf = ExternalNavRoute.RoutineRun("h", "s")
+        val context = ExternalSessionContext("h", "s", SessionOrigin.ROUTINE, routineId = "r")
+        assertEquals(
+            listOf(ExternalNavRoute.Routine("h", "r"), leaf),
+            ExternalNavigationPlanner.backfillSession(ExternalNavTab.LIBRARY, listOf(leaf), context),
+        )
+    }
+
+    @Test
+    fun overviewLinksPreserveTheHostAndExactItem() {
+        assertEquals(
+            ExternalShortcutPlan(ExternalNavTab.OVERVIEW, ExternalShortcutDestination.Overview),
+            ExternalNavigationPlanner.planShortcutUri("yuyu://overview"),
+        )
+        for (scheme in listOf("kettu", "yuyu")) {
+            assertEquals(
+                ExternalShortcutDestination.Inbox("a", "request:r/1", "s"),
+                ExternalNavigationPlanner.parseShortcutDestination(
+                    "$scheme://requests?host=a&sessionId=s&requestId=r%2F1",
+                ),
+            )
+            assertEquals(
+                ExternalShortcutDestination.Inbox("a", "inbox:m1"),
+                ExternalNavigationPlanner.parseShortcutDestination("$scheme://inbox/m1?hostId=a"),
+            )
+        }
+        assertEquals(
+            ExternalShortcutDestination.Requests,
+            ExternalNavigationPlanner.parseShortcutDestination("yuyu://waiting?requestId=r"),
+        )
+        assertEquals(
+            ExternalShortcutDestination.Requests,
+            ExternalNavigationPlanner.parseShortcutDestination("kettu://overview"),
         )
     }
 }

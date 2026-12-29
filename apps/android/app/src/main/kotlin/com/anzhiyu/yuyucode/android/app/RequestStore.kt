@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.decodeFromJsonElement
+import com.anzhiyu.yuyucode.android.ui.bots.isBotWorkHostRestricted
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
 import com.anzhiyu.yuyucode.android.ui.home.buildHostHomeTree
 import com.anzhiyu.yuyucode.android.ui.home.displayTitle
@@ -300,7 +301,14 @@ internal fun unpassedBotWorkRequests(
     sessionId: String,
     requests: List<ThreadRequest>,
     passedOn: Set<String>,
-): List<ThreadRequest> = requests.filterNot { passedOnBotWorkToken(hostId, sessionId, it) in passedOn }
+): List<ThreadRequest> {
+    if (passedOn.isEmpty()) return requests
+    return requests.filterNot { request ->
+        passedOnBotWorkToken(hostId, sessionId, request) in passedOn ||
+            request.isBotWorkHostRestricted &&
+            "$hostId/$sessionId/${forwardedBotWorkRequestId(hostId, sessionId, request.answerKey)}" in passedOn
+    }
+}
 
 /** The same request can appear under a Bot or routine before its session summary loads. */
 internal val ThreadRequest.hasSharedNote: Boolean

@@ -41,6 +41,17 @@ import com.anzhiyu.yuyucode.android.ui.requests.saysRequestWhole
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestLine
 import com.anzhiyu.yuyucode.android.ui.requests.visibleRequestText
 
+// Android reuses PendingIntents without comparing extras. Keep a visible button bound to
+// its original request even if another notification takes the same slot before delivery.
+internal fun Intent.identifyWaitingRequest(
+    hostId: String,
+    sessionId: String,
+    requestId: String?,
+    optionId: String? = null,
+) {
+    addCategory(listOf(hostId, sessionId, requestId, optionId).joinToString("/", "request/") { Uri.encode(it.orEmpty()) })
+}
+
 /** Resolved body text and permission actions for a standard approval notification. */
 internal data class ApprovalNotificationContent(
     val shownSummary: String,
@@ -257,6 +268,13 @@ class YuyuNotificationManager(
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
                 putExtra(EXTRA_HOST_ID, hostId)
                 putExtra(EXTRA_SESSION_ID, sessionId)
+            }
+
+        fun requestIntent(context: Context, hostId: String, sessionId: String, requestId: String?): Intent =
+            sessionIntent(context, hostId, sessionId).apply {
+                identifyWaitingRequest(hostId, sessionId, requestId)
+                putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
+                if (requestId != null) putExtra(EXTRA_REQUEST_ID, requestId)
             }
 
         /** Opens a Personal Agent delivery card (or directly its primary artifact when requested). */
@@ -711,7 +729,7 @@ class YuyuNotificationManager(
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val contentPi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
+        val contentPi = openAppPendingIntent(context, notifId, requestIntent(context, hostId, sessionId, resolvedDenyId))
 
         val waiting = YuyuStrings.t("Waiting for your answer")
         val title = if (showsDetails) sessionTitle.ifBlank { hostName } else hostName
@@ -905,7 +923,7 @@ class YuyuNotificationManager(
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val contentPi = openAppPendingIntent(context, notifId, sessionIntent(context, hostId, sessionId))
+        val contentPi = openAppPendingIntent(context, notifId, requestIntent(context, hostId, sessionId, requestId))
         val display = resolveAnswerNoticeDisplay(
             title = YuyuStrings.t("Your answer wasn't sent"),
             detailBody = text,
@@ -1455,16 +1473,17 @@ class YuyuNotificationManager(
         ensureChannels()
         // The timer counts from when requests started waiting, not from each update.
         if (waitingSince == 0L) waitingSince = System.currentTimeMillis()
-        val openIntent = if (waitingCount > 1) {
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
-            }
+        val cached = if (latestHostId != null && latestSessionId != null) {
+            PendingWidgetApprovalCache.get(latestHostId, latestSessionId)
+        } else {
+            null
+        }
+        val openIntent = if (waitingCount == 1 && latestHostId != null && latestSessionId != null) {
+            requestIntent(context, latestHostId, latestSessionId, cached?.requestId)
         } else {
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                if (latestHostId != null) putExtra(EXTRA_HOST_ID, latestHostId)
-                if (latestSessionId != null) putExtra(EXTRA_SESSION_ID, latestSessionId)
+                putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
             }
         }
         val pi = openAppPendingIntent(context, LIVE_NOTIFICATION_ID, openIntent)
@@ -1475,11 +1494,6 @@ class YuyuNotificationManager(
         )
         val tapToAnswer = YuyuStrings.t("Tap to answer in Kettu")
         val showsDetails = details && showLockScreenDetails
-        val cached = if (latestHostId != null && latestSessionId != null) {
-            PendingWidgetApprovalCache.get(latestHostId, latestSessionId)
-        } else {
-            null
-        }
         val detailSummary = cached?.summary?.takeIf { it.isNotBlank() } ?: latestSummary?.takeIf { it.isNotBlank() }
         val body = if (showsDetails && detailSummary != null) {
             listOfNotNull(latestSessionTitle?.takeIf { it.isNotBlank() }, visibleRequestLine(detailSummary))
@@ -1777,7 +1791,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 context.startActivity(
                     InternalIntentAuth.sign(
                         context,
-                        YuyuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        YuyuNotificationManager.requestIntent(context, hostId, sessionId, requestId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     ),
                 )
                 return
@@ -1824,7 +1838,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             context.startActivity(
                 InternalIntentAuth.sign(
                     context,
-                    YuyuNotificationManager.sessionIntent(context, hostId, sessionId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    YuyuNotificationManager.requestIntent(context, hostId, sessionId, requestId).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 ),
             )
             return
