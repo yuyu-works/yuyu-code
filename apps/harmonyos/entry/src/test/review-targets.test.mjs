@@ -127,3 +127,98 @@ test('inbox notes follow their message across decline, failure and late receipts
   assert.equal(show('h1'), '');
   assert.equal(show('h2'), 'another');
 });
+
+import { PendingActionTracker } from '../main/ets/yuyu/YuyuPendingActions.ts';
+import { applyAgentInboxEvent, removeAgentInboxHost } from '../../../yuyu_kit/src/main/ets/index.ts';
+
+for (const success of [true, false]) {
+  for (const change of ['removed', 'account', 'connection', 'pairing', 'newer item', 'same']) {
+    test('inbox answer stays with its original temporary item: ' + change + ', success=' + success, async () => {
+      const accountSession = { state: { status: 'signedOut' }, sessionGeneration: 1 };
+      let pairing = 1;
+      const { store } = openApp(new Map(), { accountSession, LiveHost: { pairingKey: () => String(pairing) } });
+      const original = { id: 'm', status: 'open', title: 'First', kind: 'hand_off', createdAt: 1 };
+      const put = item => { store.agentInboxState = applyAgentInboxEvent(store.agentInboxState, 'h1', { item }); };
+      const current = () => store.agentInboxState.byKey['h1/m']?.item;
+      const done = Promise.withResolvers();
+      store.clients.get('h1').call = () => done.promise;
+      put(original);
+      const sending = store.answerAgentInbox('h1', 'm', 'decline');
+      assert.notEqual(current(), original);
+      if (change === 'removed') {
+        store.agentInboxState = removeAgentInboxHost(store.agentInboxState, 'h1');
+        store.clients.delete('h1');
+      }
+      if (change === 'account') accountSession.sessionGeneration++;
+      if (change === 'connection') store.connections.get('h1').connectionGeneration = 2;
+      if (change === 'pairing') pairing++;
+      if (change === 'newer item') put({ ...original, title: 'Updated' });
+      const before = current();
+      const final = { ...original, status: 'answered', title: 'Receipt' };
+      if (success) {
+        done.resolve({ agentInboxItem: final });
+        await sending;
+      } else {
+        done.reject(new Error('offline'));
+        await assert.rejects(sending, /offline/);
+      }
+      assert.equal(current(), change === 'same' ? success ? final : original : before);
+    });
+  }
+}
+
+for (const change of ['timeout', 'background', 'request', 'url', 'closed']) {
+  test('an allow receipt only opens the page still on screen: ' + change, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const opened = [];
+    const alerts = [];
+    const receipt = Promise.withResolvers();
+    const card = component('components/ElicitationCards', ['openUrlAndAllow'], {
+      showAppToast: msg => alerts.push(msg), pendingErrorMessage: () => 'timeout',
+      evaluateAnswerOutcome, requestStrings: () => ({ allowed: 'Allowed' }),
+    });
+    const pending = new PendingActionTracker(() => {});
+    Object.assign(card, {
+      request: { requestId: 'p', elicitation: { url: 'https://example.org/' } },
+      online: true, hostForeground: true, pending, isBusy: () => pending.isGroupPending('elicitation'),
+      allowOption: () => ({ optionId: 'yes' }), openExternalUrl: url => opened.push(url),
+      onRespondOption: async (id, option, accept) => { await receipt.promise; accept?.(); },
+      onAllowLink: () => receipt.promise,
+    });
+    card.openUrlAndAllow();
+    if (change === 'timeout') {
+      t.mock.timers.tick(15001);
+      assert.equal(card.isBusy(), false);
+      assert.ok(alerts.length);
+    }
+    if (change === 'background') card.hostForeground = false;
+    if (change === 'closed') pending.dispose();
+    if (change === 'url') card.request.elicitation.url += 'next';
+    if (change === 'request') card.request.requestId = 'q';
+    receipt.resolve({});
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, []);
+  });
+}
+
+test('an uncertain link answer rechecks the computer on the next tap without sending again', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { store } = openApp(new Map(), { requestStrings: () => ({ allowed: 'Allowed' }) });
+  const result = Promise.withResolvers();
+  const calls = [];
+  store.showToast = text => calls.push(text);
+  store.sendPermissionChoice = () => { calls.push('send'); return result.promise; };
+  store.clients.get('h1').call = async request => {
+    calls.push(request.method);
+    return { sessionRequests: { entries: [], suggestions: [], askedAt: {} } };
+  };
+  const invoke = () => store.resolveLink('h1/s', 'p', 'yes', 'https://example.org/', () => {});
+  const answer = invoke();
+  t.mock.timers.tick(15001);
+  assert.equal((await answer).failureCode, 'timeout');
+  await invoke();
+  assert.deepEqual(calls, ['send', 'sessions.requests']);
+  result.resolve({ status: 'answered' });
+  await new Promise(setImmediate);
+  assert.equal(calls.filter(x => x === 'send').length, 1);
+});
