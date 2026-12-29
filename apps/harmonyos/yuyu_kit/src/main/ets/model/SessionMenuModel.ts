@@ -869,9 +869,44 @@ function humanizeSnakeCase(raw: string): string {
   return cleaned.charAt(0).toUpperCase() + cleaned.substring(1);
 }
 
-const KETTU_TOOL_PART_RE: RegExp = /^(?:kettu[:：][ \t]*|mcp__kettu__|kettu[_./])([a-z0-9_]+)$/;
+const STRICT_KETTU_TOOL_RE: RegExp = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-9_]+)$/;
+const AMBIGUOUS_KETTU_TOOL_RE: RegExp = /^kettu[_./]([a-z0-9_]+)$/;
 const EXTERNAL_CLAUDE_MCP_RE: RegExp = /^mcp__(\S+?)__(\S+)$/;
 const EXTERNAL_DOTTED_CALL_RE: RegExp = /^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/;
+
+function isNonCommandJsonInput(rawInput?: string): boolean {
+  if (rawInput === undefined) return false;
+  const trimmed = rawInput.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const obj = parsed as Record<string, unknown>;
+    return !('command' in obj) && !('cmd' in obj);
+  } catch {
+    return false;
+  }
+}
+
+function allowsAmbiguousShortTool(toolKind?: string, rawInput?: string): boolean {
+  if (toolKind === undefined || toolKind.length === 0 || toolKind === 'other' || toolKind === 'switch_mode') {
+    return true;
+  }
+  if (toolKind === 'execute') {
+    return isNonCommandJsonInput(rawInput);
+  }
+  return false;
+}
+
+function matchOwnShortTool(part: string, allowAmbiguous: boolean): string | undefined {
+  const strict = STRICT_KETTU_TOOL_RE.exec(part);
+  if (strict !== null) return strict[1];
+  if (allowAmbiguous) {
+    const amb = AMBIGUOUS_KETTU_TOOL_RE.exec(part);
+    if (amb !== null) return amb[1];
+  }
+  return undefined;
+}
 
 function builtinFallbackToolName(tool: string): string {
   if (tool === 'read_kettu_guide') return 'read_guide';
@@ -898,9 +933,15 @@ function formatKettuToolDisplay(tool: string, language: SessionMenuLanguage): To
  * Formats raw tool names (built-ins, `mcp__<server>__<tool>`, `<server>: <tool>`, script lists)
  * into clean human-readable short names matching iOS `ToolName.of` & `g4-thread` hi-fi.
  */
-export function formatToolShortName(rawTitle: string, language: SessionMenuLanguage): ToolShortDisplay {
+export function formatToolShortName(
+  rawTitle: string,
+  language: SessionMenuLanguage,
+  toolKind?: string,
+  rawInput?: string,
+): ToolShortDisplay {
   const trimmed = rawTitle.trim();
   if (trimmed.length === 0) return { name: '', icon: 'tool' };
+  const allowAmbiguous = allowsAmbiguousShortTool(toolKind, rawInput);
 
   // Pattern 0: comma-separated script call list containing built-in calls
   if (trimmed.includes(',')) {
@@ -910,10 +951,10 @@ export function formatToolShortName(rawTitle: string, language: SessionMenuLangu
     const names: string[] = [];
     for (let i = 0; i < parts.length; i++) {
       const part = parts[i];
-      const own = KETTU_TOOL_PART_RE.exec(part);
-      if (own !== null) {
+      const own = matchOwnShortTool(part, allowAmbiguous);
+      if (own !== undefined) {
         hasOwn = true;
-        names.push(formatKettuToolDisplay(own[1], language).name);
+        names.push(formatKettuToolDisplay(own, language).name);
         continue;
       }
       const extClaude = EXTERNAL_CLAUDE_MCP_RE.exec(part);
@@ -921,7 +962,7 @@ export function formatToolShortName(rawTitle: string, language: SessionMenuLangu
         names.push(`${extClaude[1]}: ${extClaude[2]}`);
         continue;
       }
-      const extDotted = EXTERNAL_DOTTED_CALL_RE.exec(part);
+      const extDotted = allowAmbiguous ? EXTERNAL_DOTTED_CALL_RE.exec(part) : null;
       if (extDotted !== null && extDotted[1] !== 'kettu') {
         names.push(`${extDotted[1]}: ${extDotted[2]}`);
         continue;
@@ -934,10 +975,10 @@ export function formatToolShortName(rawTitle: string, language: SessionMenuLangu
     }
   }
 
-  // Pattern 1: built-in calls (kettu: x, kettu：x, mcp__kettu__x, kettu.x, kettu_x, kettu/x)
-  const ownMatch = KETTU_TOOL_PART_RE.exec(trimmed);
-  if (ownMatch !== null) {
-    return formatKettuToolDisplay(ownMatch[1], language);
+  // Pattern 1: built-in calls (unambiguous always; kettu.x / kettu_x / kettu/x only when toolKind permits)
+  const ownTool = matchOwnShortTool(trimmed, allowAmbiguous);
+  if (ownTool !== undefined) {
+    return formatKettuToolDisplay(ownTool, language);
   }
 
   // Pattern 2: external mcp__<server>__<tool>
@@ -953,10 +994,12 @@ export function formatToolShortName(rawTitle: string, language: SessionMenuLangu
     }
   }
 
-  // Pattern 3: direct built-in tool name
-  const direct = lookupKettuTool(trimmed);
-  if (direct !== undefined) {
-    return { name: language === 'zh-CN' ? direct.zh : direct.en, icon: direct.icon };
+  // Pattern 3: direct bare built-in tool name (ambiguous; only when toolKind permits)
+  if (allowAmbiguous) {
+    const direct = lookupKettuTool(trimmed);
+    if (direct !== undefined) {
+      return { name: language === 'zh-CN' ? direct.zh : direct.en, icon: direct.icon };
+    }
   }
 
   // Pattern 4: external `<server>: <tool>` (e.g., Codex MCP naming)

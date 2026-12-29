@@ -127,7 +127,7 @@ function valueOf(message: HostMessage, name: string, shown: string): string | un
     return hostMessageText({ key: `claude.mode.${value}.name`, params: {} }, shown);
   }
   if (typeof value === 'string') {
-    if (message.key !== 'attention.botSshAccess') {
+    if (isMcpServerMessageKey(message.key)) {
       if (name === 'server' && value === 'kettu') {
         return yuyuShownName(isChinese(shown));
       }
@@ -145,7 +145,20 @@ function valueOf(message: HostMessage, name: string, shown: string): string | un
   return name === 'count' ? value.toLocaleString(isChinese(shown) ? 'zh-CN' : 'en-US') : `${value}`;
 }
 
-const RULE_KETTU_TOOL_RE: RegExp = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-9_]+)$/;
+const MCP_SERVER_MESSAGE_KEYS: string[] = [
+  'codex.approval.mcpToolTitle',
+  'codex.approval.mcp',
+  'codex.approval.elicitationTitle',
+  'permission.allowBotMcpDescription',
+  'elicitation.formTitle',
+  'elicitation.urlTitle',
+];
+
+function isMcpServerMessageKey(key: string): boolean {
+  return MCP_SERVER_MESSAGE_KEYS.includes(key) || key.startsWith('notice.mcp.');
+}
+
+const RULE_KETTU_TOOL_RE: RegExp = /^mcp__kettu__([a-z0-9_]+)$/;
 
 function displayRuleItem(item: string, shown: string): string {
   if (item.length < 3 || !item.startsWith('`') || !item.endsWith('`')) return item;

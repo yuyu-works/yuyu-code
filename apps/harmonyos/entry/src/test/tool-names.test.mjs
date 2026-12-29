@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
+
+const samples = JSON.parse(
+  readFileSync(new URL('../../../../../src/shared/yuyu/tool-name-samples.json', import.meta.url), 'utf8'),
+);
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { extractPendingAsk } from '../main/ets/state/BotHelpers.ts';
 import { deviceProblemLines } from '../main/ets/state/MobileDeviceProblems.ts';
@@ -195,6 +200,23 @@ test('SubagentReads renames built-in kettu pending ask titles and keeps ambiguou
       permission: { requestId: 'r6', options: [] },
     }, lang);
     assert.equal(external.title, 'github: kettu_search');
+
+    // Rule 1: execute/read ambiguous titles stay verbatim while unambiguous execute renames.
+    const execCmd = await readPending({
+      kind: 'tool', title: 'kettu_sync', toolKind: 'execute',
+      permission: { requestId: 'r7', options: [] },
+    }, lang);
+    assert.equal(execCmd.title, 'kettu_sync');
+    const readFile = await readPending({
+      kind: 'tool', title: 'kettu.log', toolKind: 'read',
+      permission: { requestId: 'r8', options: [] },
+    }, lang);
+    assert.equal(readFile.title, 'kettu.log');
+    const execBuiltin = await readPending({
+      kind: 'tool', title: 'mcp__kettu__browser_tabs', toolKind: 'execute',
+      permission: { requestId: 'r9', options: [] },
+    }, lang);
+    assert.equal(execBuiltin.title, tabsLabel);
   }
 });
 
@@ -309,14 +331,14 @@ test('BotSettingsPage displays renamed built-in MCP grants while revoke sends ra
     assert.ok(!text.includes('read_kettu_guide'), `raw read_kettu_guide leaked: ${text}`);
     assert.ok(!/\bkettu\b(?!-fork|_search)/.test(text), `raw kettu server leaked: ${text}`);
 
-    // Press the first Revoke button (for kettu / read_kettu_guide) and verify raw removal.
+    // Press Revoke on kettu / browser_click (same tool name as kettu-fork / browser_click) and verify only kettu is removed.
     const revokeBtns = controls(page).filter((c) => c.label === revokeLabel);
     assert.equal(revokeBtns.length, 4);
-    revokeBtns[0].press();
+    revokeBtns[1].press();
     await new Promise((r) => setImmediate(r));
     assert.equal(patches.length, 1);
-    assert.deepEqual(patches[0].grants, [
-      { kind: 'mcp_tool', server: 'kettu', tool: 'browser_click' },
+    assert.deepEqual(JSON.parse(JSON.stringify(patches[0].grants)), [
+      { kind: 'mcp_tool', server: 'kettu', tool: 'read_kettu_guide' },
       { kind: 'mcp_tool', server: 'github', tool: 'kettu_search' },
       { kind: 'mcp_tool', server: 'kettu-fork', tool: 'browser_click' },
     ]);
@@ -379,7 +401,7 @@ test('ElicitationCards, RequestCopy, and RequestDock rename kettu server and kee
   }
 });
 
-test('ContextSheet renames kettu MCP server for display and accessibility while preserving raw serverId', async () => {
+test('ContextSheet keeps user-added session MCP server named kettu verbatim without branding', async () => {
   const parts = {
     ...kit, ...sessionInfo, ...promptCache, ...usageFormat, ...usageModel,
     friendlyErrorWords, friendlyServiceErrorWords, yuyuUiCopy,
@@ -429,12 +451,12 @@ test('ContextSheet renames kettu MCP server for display and accessibility while 
       { serverId: 'kettu-fork', name: 'kettu-fork', title: 'kettu-fork', state: { kind: 'running', instances: 1, reason: '' }, off: false, routed: true, project: false, heldChangeCount: 0 },
     ];
     const shown = textOn(sheet);
-    assert.ok(shown.includes(appName), `ContextSheet(${lang}) missing ${appName}: ${shown}`);
+    assert.ok(/\bkettu\b/.test(shown), `ContextSheet(${lang}) must keep user-added kettu verbatim: ${shown}`);
     assert.ok(shown.includes('kettu-fork'), `ContextSheet(${lang}) lost kettu-fork: ${shown}`);
-    assert.ok(!/\bkettu\b(?!-fork)/.test(shown), `ContextSheet(${lang}) leaked kettu: ${shown}`);
+    assert.doesNotMatch(shown, /Yuyu Code|鱼鱼 Code/, `ContextSheet(${lang}) must not brand session MCP list: ${shown}`);
     const btns = all(sheet, 'Button').map((b) => b.accessibilityText?.[0]).filter(Boolean);
-    assert.ok(btns.some((t) => t.includes(appName)), `accessibilityText missing ${appName}: ${JSON.stringify(btns)}`);
-    assert.ok(!btns.some((t) => /\bkettu\b(?!-fork)/.test(t)), `accessibilityText leaked kettu: ${JSON.stringify(btns)}`);
+    assert.ok(btns.some((t) => /\bkettu\b/.test(t)), `accessibilityText must keep user-added kettu: ${JSON.stringify(btns)}`);
+    assert.ok(!btns.some((t) => /Yuyu Code|鱼鱼 Code/.test(t)), `accessibilityText must not brand session MCP list: ${JSON.stringify(btns)}`);
     const calls = [];
     store.requestHost = async (_h, method, params) => { calls.push([method, params]); return null; };
     await sheet.actMcp(sheet.mcpServers[0], 'reconnect');
@@ -500,7 +522,7 @@ test('WorkLine displays renamed tool rows and sanitizes tool screenshot filename
       tool: {
         name: 'kettu: a_tool_added_later',
         status: 'completed',
-        kind: 'other',
+        category: 'other',
         images: ['data:image/png;base64,AAAA'],
       },
     };
@@ -531,6 +553,12 @@ test('WorkLine displays renamed tool rows and sanitizes tool screenshot filename
     assert.equal(opened.length, 1);
     assert.doesNotMatch(opened[0].name, /kettu/i);
     assert.ok(opened[0].name.includes(appName) && opened[0].name.includes('a_tool_added_later'), opened[0].name);
+
+    // Rule 1 on WorkLine: execute/read ambiguous titles stay verbatim; execute with non-command JSON object renames.
+    assert.equal(line.shortDisplay({ ...entry, tool: { ...entry.tool, name: 'kettu_sync', category: 'execute', rawInput: '' } }), null);
+    assert.equal(line.shortDisplay({ ...entry, tool: { ...entry.tool, name: 'kettu.log', category: 'read', rawInput: '' } }), null);
+    const jsonExec = line.shortDisplay({ ...entry, tool: { ...entry.tool, name: 'kettu_browser_tabs', category: 'execute', rawInput: '{"tab":1}' } });
+    assert.ok(jsonExec !== null && !/kettu/i.test(jsonExec.name));
   }
 });
 
@@ -574,6 +602,126 @@ test('SessionPanelSheets WaitingSubagentRow formats pending ask and spokenInfo i
     for (const text of [wants, spoken, shown]) {
       assert.ok(text.includes(appName) && text.includes('a_tool_added_later'), `WaitingSubagentRow(${lang}): ${text}`);
       assert.doesNotMatch(text, /kettu/i);
+    }
+  }
+});
+
+test('shared samples: context breakdown rows follow Rule 3 in formatContextListItem (en & zh-CN)', () => {
+  for (const [lang, appName] of [['en', 'Yuyu Code'], ['zh-CN', '鱼鱼 Code']]) {
+    for (const sample of samples.context) {
+      const row = sessionInfo.formatContextListItem(
+        { name: sample.name, detail: sample.server ?? undefined, tokens: '~10' },
+        'MCP Tools',
+        lang,
+      );
+      if (sample.shows) {
+        assert.equal(row.detail, undefined, `built-in context row must hide server detail: ${JSON.stringify(row)}`);
+        assert.doesNotMatch(row.name, /kettu/i, `formatContextListItem(${sample.name}, ${sample.server}, ${lang}) -> ${row.name}`);
+        assert.ok(row.name.includes(appName), `formatContextListItem missing ${appName}: ${row.name}`);
+        for (const word of sample.shows) {
+          assert.ok(row.name.includes(word), `formatContextListItem missing ${word}: ${row.name}`);
+        }
+      } else {
+        assert.equal(row.name, sample.name, `external context row name must stay verbatim: ${JSON.stringify(row)}`);
+        assert.equal(row.detail, sample.server, `external context row server must stay verbatim: ${JSON.stringify(row)}`);
+        const combined = `${row.name} ${row.detail ?? ''}`;
+        assert.doesNotMatch(combined, /Yuyu Code|鱼鱼 Code/);
+        for (const keep of sample.keeps) {
+          assert.ok(combined.includes(keep), `formatContextListItem lost ${keep}: ${combined}`);
+        }
+      }
+    }
+
+    // Codex built-in server names kettu-kettu / kettu-kettu-2 also count as built-in in MCP Tools.
+    for (const srv of ['kettu-kettu', 'kettu-kettu-2']) {
+      const codexRow = sessionInfo.formatContextListItem({ name: 'browser_tabs', detail: srv, tokens: '~10' }, 'MCP Tools', lang);
+      assert.equal(codexRow.detail, undefined);
+      assert.ok(codexRow.name.includes(appName) && codexRow.name.includes('browser_tabs'), codexRow.name);
+      assert.doesNotMatch(codexRow.name, /kettu/i);
+    }
+
+    // Non-MCP lists (Memory Files, Skills) never treat detail as an MCP server or rename kettu_* names.
+    const memRow = sessionInfo.formatContextListItem({ name: 'kettu_notes', detail: 'project', tokens: '~10' }, 'Memory Files', lang);
+    assert.deepEqual(memRow, { name: 'kettu_notes', detail: 'project' });
+  }
+});
+
+test('PersonalAgentCards applies Rule 2 (yuyuPermissionBody) to waitingTitle fallback without branding commands', () => {
+  const parts = {
+    ...kit,
+    LengthMetrics: { vp: (n) => n },
+    scaledFont: (n) => n,
+    personalAgentCopy,
+    botJobStateText: () => '',
+    revisionPrompt: () => '',
+    botActionErrorWords: () => '',
+    botJobFailureWords: () => '',
+    botResultWords: () => '',
+    copyArtifactText: () => {},
+    workChatId: () => '',
+  };
+  Object.assign(parts, load('theme/BotV2Strings.ets', parts));
+  const { PersonalAgentReceiptRow } = load('components/PersonalAgentCards.ets', parts);
+  for (const [lang, appName] of [['en', 'Yuyu Code'], ['zh-CN', '鱼鱼 Code']]) {
+    const mkCard = (waitingTitle, waitingTitleMessage) => open(PersonalAgentReceiptRow, {
+      store: { textSizeIndex: 2, reduceMotion: true, hostById: () => ({ id: 'h1', name: 'Mac' }) },
+      job: {
+        id: 'j1', botId: 'b1', hostId: 'h1', targetHostId: 'h1', targetHostName: 'Mac',
+        status: 'waiting_user', cutOff: false, answerChatId: '',
+        waitingTitle, waitingTitleMessage,
+      },
+      palette: PALETTE,
+      lang,
+    });
+    const wants = mkCard('Wants to use kettu_browser_tabs', undefined).holdUpText();
+    assert.doesNotMatch(wants, /kettu/i);
+    assert.ok(wants.includes(appName) && wants.includes('browser_tabs'), wants);
+
+    const strict = mkCard('kettu: browser_tabs', undefined).holdUpText();
+    assert.doesNotMatch(strict, /kettu/i);
+    assert.ok(strict.includes(appName) && strict.includes('browser_tabs'), strict);
+
+    const cmd = mkCard('kettu_sync', undefined).holdUpText();
+    assert.equal(cmd, 'kettu_sync');
+    assert.doesNotMatch(cmd, /Yuyu Code|鱼鱼 Code/);
+  }
+});
+
+test('ThreadParityCards YuyuEventLine brands work_asks permission labels and preserves elicitation/question labels', () => {
+  const parts = {
+    ...kit,
+    MONO_FONT_FAMILY: 'monospace',
+    scaledFont: (n) => n,
+    showAppToast: () => {},
+    agentMarkMedia: () => null,
+    formatRoutineDateTime: () => '',
+  };
+  Object.assign(parts, load('theme/SessionStrings.ets', parts));
+  const { YuyuEventLine } = load('components/ThreadParityCards.ets', parts);
+
+  for (const [lang, appName] of [['en', 'Yuyu Code'], ['zh-CN', '鱼鱼 Code']]) {
+    for (const rawLabel of ['kettu: browser_click', 'mcp__kettu__a_tool_added_later', 'kettu.browser_click']) {
+      const line = open(YuyuEventLine, {
+        event: { kind: 'work_asks', ask: 'permission', title: 'Job', label: rawLabel },
+        palette: PALETTE,
+        lang,
+      });
+      const shown = textOn(line);
+      assert.doesNotMatch(shown, /kettu/i, `work_asks permission(${rawLabel}, ${lang}) -> ${shown}`);
+      assert.ok(shown.includes(appName), `work_asks permission missing ${appName}: ${shown}`);
+    }
+
+    for (const ask of ['elicitation', 'question']) {
+      for (const rawLabel of ['kettu', 'kettu.log']) {
+        const line = open(YuyuEventLine, {
+          event: { kind: 'work_asks', ask, title: 'Job', label: rawLabel },
+          palette: PALETTE,
+          lang,
+        });
+        const shown = textOn(line);
+        assert.ok(shown.includes(rawLabel), `work_asks ${ask}(${rawLabel}, ${lang}) must stay verbatim: ${shown}`);
+        assert.doesNotMatch(shown, /Yuyu Code|鱼鱼 Code/, `work_asks ${ask} must not brand: ${shown}`);
+      }
     }
   }
 });

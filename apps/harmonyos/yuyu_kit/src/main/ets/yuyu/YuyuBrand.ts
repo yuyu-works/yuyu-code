@@ -126,8 +126,9 @@ export function isForbiddenOwnRelayHost(hostname: string): boolean {
 }
 
 const KETTU_SERVER: string = 'kettu';
+const BUILTIN_CONTEXT_SERVER_RE: RegExp = /^kettu(?:-kettu(?:-\d+)?)?$/;
 const CLAUDE_MCP_RE: RegExp = /^mcp__(\S+?)__(\S+)$/;
-const COLON_KETTU_RE: RegExp = /^kettu\s*[:：]\s*([a-z0-9_]+)$/;
+const COLON_KETTU_RE: RegExp = /^kettu[ \t]*[:：][ \t]*([a-z0-9_]+)$/;
 const JOINED_KETTU_RE: RegExp = /^kettu([_./])([a-z0-9_]+)$/;
 const DOTTED_CALL_RE: RegExp = /^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/;
 const WRAPPED_KETTU_RE: RegExp = /^mcp__?kettu_/;
@@ -140,7 +141,7 @@ export function approvalDisplayTool(permission: PermissionRequest): McpToolRef |
 /** Only an unambiguous server/tool pair may replace an approval title. A flat name alone
  * can belong to another server, and the title of a thinking step is a task description. */
 export function yuyuApprovalLabel(permission: PermissionRequest): ApprovalToolLabel | undefined {
-  if (permission.toolKind !== 'other' && permission.toolKind !== 'execute') return undefined;
+  if (permission.toolKind === 'think') return undefined;
   const title = permission.title.replace(/^[ \t]+|[ \t]+$/g, '');
   const explicit = APPROVAL_TOOL_RE.exec(title);
   const message = permission.titleMessage;
@@ -187,13 +188,14 @@ export function yuyuActivityTitle(activity: SessionActivity | undefined, zh: boo
   if (detail.length > 0) return detail;
   const title = activity.title;
   if ((activity.toolKind !== 'other' && activity.toolKind !== 'execute') || /[\r\n\u2028\u2029]/.test(title)) return title;
+  const allowAmbiguous = allowsAmbiguousYuyuToolTitle(activity.toolKind);
   const parts = title.split(',').map((part: string): string => part.trim());
-  const script = parts.some((part: string): boolean => part.startsWith('kettu.')) &&
+  const script = allowAmbiguous && parts.some((part: string): boolean => part.startsWith('kettu.')) &&
     parts.every((part: string): boolean => /^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$/.test(part));
   const names: string[] = [];
   for (const part of parts) {
     const call = script ? part.replace('.', ': ') : part;
-    const tool = APPROVAL_TOOL_RE.exec(call)?.[1] ?? (!script ? JOINED_KETTU_RE.exec(call)?.[2] : undefined);
+    const tool = APPROVAL_TOOL_RE.exec(call)?.[1] ?? (allowAmbiguous && !script ? JOINED_KETTU_RE.exec(call)?.[2] : undefined);
     if (tool !== undefined) {
       const label = approvalToolLabel(tool);
       names.push(label !== undefined ? (zh ? label.zh : label.en) : builtinYuyuToolTitle(tool, zh));
@@ -223,6 +225,10 @@ export function builtinYuyuToolTitle(tool: string, chinese: boolean): string {
   return `${yuyuShownName(chinese)}${chinese ? '：' : ': '}${builtinYuyuToolName(tool)}`;
 }
 
+export function isBuiltinYuyuContextServer(server: string): boolean {
+  return BUILTIN_CONTEXT_SERVER_RE.test(server);
+}
+
 export function displayYuyuServerName(server: string, chinese: boolean): string {
   return server === KETTU_SERVER ? yuyuShownName(chinese) : server;
 }
@@ -231,12 +237,42 @@ export function displayYuyuMcpToolName(server: string, tool: string): string {
   return server === KETTU_SERVER ? builtinYuyuToolName(tool) : tool;
 }
 
-export function displayYuyuToolMediaName(toolName: string, chinese: boolean): string {
-  const shown = displayYuyuToolTitle(toolName, chinese);
+function isNonCommandJsonObject(rawInput?: string): boolean {
+  if (rawInput === undefined) return false;
+  const trimmed = rawInput.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return false;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return false;
+    const obj = parsed as Record<string, unknown>;
+    return !('command' in obj) && !('cmd' in obj);
+  } catch {
+    return false;
+  }
+}
+
+/** Whether ambiguous built-in tool spellings (`kettu_x`, `kettu.x`, `kettu/x`, bare names) may be renamed for `toolKind`. */
+export function allowsAmbiguousYuyuToolTitle(toolKind?: string, rawInput?: string): boolean {
+  if (toolKind === undefined || toolKind.length === 0 || toolKind === 'other' || toolKind === 'switch_mode') {
+    return true;
+  }
+  if (toolKind === 'execute') {
+    return isNonCommandJsonObject(rawInput);
+  }
+  return false;
+}
+
+export function displayYuyuToolMediaName(
+  toolName: string,
+  chinese: boolean,
+  toolKind?: string,
+  rawInput?: string,
+): string {
+  const shown = displayYuyuToolTitle(toolName, chinese, toolKind, rawInput);
   return shown === toolName ? toolName : shown.replace(/[：:]\s*/g, '-');
 }
 
-function parseMcpCall(raw: string): ParsedMcpCall | null {
+function parseMcpCall(raw: string, allowAmbiguous: boolean = true): ParsedMcpCall | null {
   const name = raw.trim();
   if (name.length === 0) return null;
   const claude = CLAUDE_MCP_RE.exec(name);
@@ -247,31 +283,52 @@ function parseMcpCall(raw: string): ParsedMcpCall | null {
   if (colon !== null) {
     return { server: KETTU_SERVER, tool: colon[1] };
   }
-  const joined = JOINED_KETTU_RE.exec(name);
-  if (joined !== null) {
-    return { server: KETTU_SERVER, tool: joined[2] };
+  if (allowAmbiguous) {
+    const joined = JOINED_KETTU_RE.exec(name);
+    if (joined !== null) {
+      return { server: KETTU_SERVER, tool: joined[2] };
+    }
   }
   return null;
 }
 
 /** Display-only title for built-in Yuyu Code tools; other MCP tools stay unchanged. */
-export function displayYuyuToolTitle(title: string, chinese: boolean): string {
+export function displayYuyuToolTitle(
+  title: string,
+  chinese: boolean,
+  toolKind?: string,
+  rawInput?: string,
+): string {
   if (!title.includes(KETTU_SERVER)) return title;
+  const allowAmbiguous = allowsAmbiguousYuyuToolTitle(toolKind, rawInput);
   const parts = title.split(',');
   const names: string[] = [];
   for (let i = 0; i < parts.length; i++) {
     const name = parts[i].trim();
-    const direct = parseMcpCall(name);
-    const call = direct ?? (WRAPPED_KETTU_RE.test(name) ? parseMcpCall(name.replace(WRAPPED_KETTU_RE, 'kettu: ')) : null);
+    const direct = parseMcpCall(name, allowAmbiguous);
+    const call = direct ?? (allowAmbiguous && WRAPPED_KETTU_RE.test(name)
+      ? parseMcpCall(name.replace(WRAPPED_KETTU_RE, 'kettu: '), true)
+      : null);
     if (call !== null && call.server === KETTU_SERVER) {
       names.push(builtinYuyuToolTitle(call.tool, chinese));
-    } else if (call !== null || builtinYuyuToolName(name) !== name) {
-      names.push(builtinYuyuToolName(name));
-    } else if (parts.length > 1 && DOTTED_CALL_RE.test(name)) {
+    } else if (call !== null || (allowAmbiguous && builtinYuyuToolName(name) !== name)) {
+      names.push(allowAmbiguous ? builtinYuyuToolName(name) : name);
+    } else if (allowAmbiguous && parts.length > 1 && DOTTED_CALL_RE.test(name)) {
       names.push(name);
     } else {
       return title;
     }
   }
   return names.join(', ');
+}
+
+/** Display-only branding for notification body / waiting sentence text (Rule 2). */
+export function yuyuPermissionBody(body: string, chinese?: boolean): string {
+  if (body.startsWith('Wants to use ')) {
+    return 'Wants to use ' + displayYuyuToolTitle(body.substring('Wants to use '.length), chinese ?? false);
+  }
+  if (body.startsWith('想使用 ')) {
+    return '想使用 ' + displayYuyuToolTitle(body.substring('想使用 '.length), chinese ?? true);
+  }
+  return displayYuyuToolTitle(body, chinese ?? body.includes('：'), 'execute');
 }

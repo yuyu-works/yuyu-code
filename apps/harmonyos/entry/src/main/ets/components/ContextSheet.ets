@@ -2,7 +2,7 @@
 // session MCP servers with actions, live prompt cache countdown, output speed sparkline & stats,
 // account plan limits, and session token totals/cost. Parts unsupported by older hosts stay out.
 
-import { displayYuyuServerName, firstTokenAverageMs, generationSpeed, isBooleanOption, modelLine, shownEffortName } from '@yuyu/kit';
+import { firstTokenAverageMs, generationSpeed, isBooleanOption, modelLine, shownEffortName } from '@yuyu/kit';
 import type {
   ConfigChoice, McpLibraryServer, ModelWords, OutputSpeed, OutputSpeedReading, OutputSpeedTotals, PromptCacheDrop, SessionConfig,
   SessionTokenTotals, SessionUsage,
@@ -275,14 +275,9 @@ export struct ContextSheet {
       return;
     }
     this.connectServerId = server.serverId;
-    this.connectServerName = this.mcpDisplayName(server, true);
+    this.connectServerName = server.title || server.name;
     this.connectFlow = saved.spec.oauthFlow;
     this.connectSheetOpen = true;
-  }
-
-  private mcpDisplayName(server: SessionMcpServer, preferTitle: boolean = false): string {
-    const raw = preferTitle ? (server.title || server.name) : server.name;
-    return displayYuyuServerName(raw, this.strings.language === 'zh-CN');
   }
 
   private async loadMcpServers(): Promise<void> {
@@ -311,7 +306,7 @@ export struct ContextSheet {
     } catch (error) {
       if (this.alive) {
         const msg = friendlyServiceErrorWords(error, this.strings.language, 'mcp');
-        this.mcpFailure = `${this.mcpDisplayName(server)}: ${msg}`;
+        this.mcpFailure = `${server.name}: ${msg}`;
       }
     }
     await this.loadMcpServers();
@@ -1002,7 +997,7 @@ export struct ContextSheet {
 
                       Column({ space: 2 }) {
                         Row({ space: 6 }) {
-                          Text(this.mcpDisplayName(server))
+                          Text(server.name)
                             .fontSize(this.font(14.5))
                             .fontWeight(FontWeight.Medium)
                             .fontColor(this.palette.ink)
@@ -1086,7 +1081,7 @@ export struct ContextSheet {
                         .enabled(this.connected())
                         .onClick((): void => {
                           this.reviewServerId = server.serverId;
-                          this.reviewServerName = this.mcpDisplayName(server, true);
+                          this.reviewServerName = server.title || server.name;
                           this.reviewSheetOpen = true;
                         });
                     } else if (server.state.kind === 'needs-sign-in') {
@@ -1109,7 +1104,7 @@ export struct ContextSheet {
                       .height(30)
                       .backgroundColor(Color.Transparent)
                       .enabled(this.connected())
-                      .accessibilityText(this.t(`More for ${this.mcpDisplayName(server)}`, `${this.mcpDisplayName(server)} 更多操作`))
+                      .accessibilityText(this.t(`More for ${server.name}`, `${server.name} 更多操作`))
                       .bindMenu([
                         {
                           value: this.t('Open server page', '打开服务器详情'),

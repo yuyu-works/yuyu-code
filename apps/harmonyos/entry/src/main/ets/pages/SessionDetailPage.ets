@@ -2729,7 +2729,7 @@ export struct SessionDetailPage {
             canonicalKey: canonicalMediaFileKey(key),
             sourceKind: 'carried',
             mediaKind: 'image',
-            name: `${displayYuyuToolMediaName(e.tool.name, this.strings.language === 'zh-CN')}-${j + 1}.png`,
+            name: `${displayYuyuToolMediaName(e.tool.name, this.strings.language === 'zh-CN', e.tool.category, e.tool.rawInput)}-${j + 1}.png`,
             sessionId: this.sessionId,
             dataUrl: tImgs[j],
             carriedKey: key,

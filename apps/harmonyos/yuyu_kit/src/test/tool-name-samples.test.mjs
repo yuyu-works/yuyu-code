@@ -222,6 +222,10 @@ test('shared samples: Bot MCP grants rename kettu server/tool and preserve exter
   const extGrant = { kind: 'mcp_tool', server: 'github', tool: 'kettu_search' };
   assert.equal(kit.botGrantId(ownGrant), 'mcp_tool:kettu\0read_kettu_guide');
   assert.ok(kit.botGrantKey(ownGrant, 0).startsWith('mcp_tool:kettu\0read_kettu_guide'));
+  const ownClick = { kind: 'mcp_tool', server: 'kettu', tool: 'browser_click' };
+  const forkClick = { kind: 'mcp_tool', server: 'kettu-fork', tool: 'browser_click' };
+  const afterRevokeOwn = kit.removeBotMcpToolGrant([ownClick, forkClick], 'kettu', 'browser_click');
+  assert.deepEqual(JSON.parse(JSON.stringify(afterRevokeOwn)), [forkClick]);
   assert.deepEqual(kit.removeBotMcpToolGrant([ownGrant, extGrant], 'kettu', 'read_kettu_guide'), [extGrant]);
   assert.deepEqual(kit.removeBotMcpToolGrant([ownGrant, extGrant], 'Yuyu Code', 'read_guide'), [ownGrant, extGrant]);
 });
@@ -260,19 +264,35 @@ test('shared samples: host templates replace kettu server/tool without mutating 
     assert.ok(wantsExt.includes('github: kettu_search'), wantsExt);
     assert.doesNotMatch(wantsExt, /Yuyu Code|鱼鱼 Code/);
 
-    // permissionRuleText renames backticked kettu MCP rules only in permission.addRules.
+    // permissionRuleText (Rule 4) renames ONLY backticked mcp__kettu__ rules in permission.addRules.
     const ruleOwn = kit.permissionRuleText({
       label: { key: 'permission.allowAlways', params: {} },
       changes: [{
         label: { key: 'permission.addRules', params: {} },
         place: { key: 'permission.place.project', params: {} },
-        items: ['`mcp__kettu__browser_click`', '`mcp__kettu__read_kettu_guide(artifacts)`', '`cat ~/kettu/notes.md`'],
+        items: [
+          '`mcp__kettu__browser_click`',
+          '`mcp__kettu__read_kettu_guide(artifacts)`',
+          '`kettu: browser_click`',
+          '`kettu_sync`',
+          '`cat ~/kettu/notes.md`',
+        ],
       }],
     }, lang);
     assert.ok(ruleOwn.includes(appName), ruleOwn);
     assert.ok(ruleOwn.includes('browser_click') && ruleOwn.includes('read_guide(artifacts)'), ruleOwn);
+    assert.ok(ruleOwn.includes('`kettu: browser_click`'), ruleOwn);
+    assert.ok(ruleOwn.includes('`kettu_sync`'), ruleOwn);
     assert.ok(ruleOwn.includes('`cat ~/kettu/notes.md`'), ruleOwn);
     assert.doesNotMatch(ruleOwn, /mcp__kettu__/);
+
+    // Command prefix approval option keeps raw command text.
+    const prefixCmd = kit.hostMessageText({
+      key: 'codex.approval.allowPrefix',
+      params: { command: 'kettu_sync' },
+    }, lang);
+    assert.ok(prefixCmd.includes('kettu_sync'), prefixCmd);
+    assert.doesNotMatch(prefixCmd, /Yuyu Code|鱼鱼 Code/);
 
     const dirRule = kit.permissionRuleText({
       label: { key: 'permission.allowAlways', params: {} },
@@ -326,4 +346,92 @@ test('displayYuyuToolMediaName sanitizes built-in tool media names without touch
   assert.equal(kit.displayYuyuToolMediaName('mcp__kettu__read_kettu_guide', true), '鱼鱼 Code-read_guide');
   assert.equal(kit.displayYuyuToolMediaName('mcp__github__kettu_search', false), 'mcp__github__kettu_search');
   assert.equal(kit.displayYuyuToolMediaName('kettu-fork: shot', false), 'kettu-fork: shot');
+});
+
+test('shared samples: kinds follow Rule 1 across displayYuyuToolTitle, formatToolShortName, permissionTitle, and yuyuActivityTitle (en & zh-CN)', () => {
+  for (const { lang, zh, appName } of LANGS) {
+    for (const sample of samples.kinds) {
+      const display = kit.displayYuyuToolTitle(sample.title, zh, sample.kind, sample.rawInput);
+      const short = kit.formatToolShortName(sample.title, lang, sample.kind, sample.rawInput);
+      const perm = makePerm({ title: sample.title, toolKind: sample.kind, rawInput: sample.rawInput });
+      const permShown = kit.permissionTitle(perm, lang);
+      const actShown = kit.yuyuActivityTitle({ title: sample.title, toolKind: sample.kind, detail: '' }, zh);
+
+      if (sample.shows) {
+        assert.doesNotMatch(display, /kettu/i, `displayYuyuToolTitle(${sample.kind}, ${sample.title}, ${lang}) -> ${display}`);
+        assert.ok(display.includes(appName), `displayYuyuToolTitle missing ${appName}: ${display}`);
+        for (const word of sample.shows) {
+          assert.ok(display.includes(word), `displayYuyuToolTitle missing ${word}: ${display}`);
+        }
+        assert.doesNotMatch(short.name, /kettu/i, `formatToolShortName(${sample.kind}, ${sample.title}, ${lang}) -> ${short.name}`);
+        assert.equal(short.server, undefined);
+        // Unambiguous titles rename on approval cards & activities regardless of execute/other;
+        // ambiguous approval titles without host server id intentionally stay verbatim (stricter existing rule).
+        if (!AMBIGUOUS_LEGACY_RE.test(sample.title)) {
+          assert.doesNotMatch(permShown, /kettu/i, `permissionTitle(${sample.kind}, ${sample.title}, ${lang}) -> ${permShown}`);
+          assert.doesNotMatch(actShown, /kettu/i, `yuyuActivityTitle(${sample.kind}, ${sample.title}, ${lang}) -> ${actShown}`);
+        } else {
+          assert.equal(permShown, sample.title);
+        }
+      } else {
+        assert.equal(display, sample.title, `displayYuyuToolTitle(${sample.kind}, ${sample.title}, ${lang}) must stay verbatim`);
+        assert.doesNotMatch(display, /Yuyu Code|鱼鱼 Code/);
+        assert.equal(short.name, sample.title, `formatToolShortName(${sample.kind}, ${sample.title}, ${lang}) must stay verbatim`);
+        assert.equal(short.server, undefined);
+        assert.equal(permShown, sample.title, `permissionTitle(${sample.kind}, ${sample.title}, ${lang}) must stay verbatim`);
+        assert.equal(actShown, sample.title, `yuyuActivityTitle(${sample.kind}, ${sample.title}, ${lang}) must stay verbatim`);
+        for (const keep of sample.keeps) {
+          assert.ok(display.includes(keep));
+        }
+      }
+    }
+
+    // Bare built-in names are ambiguous: unchanged under execute/read, renamed under other/switch_mode/unset.
+    assert.equal(kit.displayYuyuToolTitle('read_kettu_guide', zh, 'execute'), 'read_kettu_guide');
+    assert.equal(kit.displayYuyuToolTitle('call_kettu_tool', zh, 'read'), 'call_kettu_tool');
+    assert.equal(kit.formatToolShortName('read_kettu_guide', lang, 'execute').name, 'read_kettu_guide');
+    assert.doesNotMatch(kit.displayYuyuToolTitle('read_kettu_guide', zh, 'switch_mode'), /kettu/i);
+    assert.doesNotMatch(kit.formatToolShortName('read_kettu_guide', lang, 'switch_mode').name, /kettu/i);
+
+    // Unambiguous mcp__kettu__ under read renames on permissionTitle, while think stays untouched per existing tests.
+    const readPerm = makePerm({ title: 'mcp__kettu__read_artifact', toolKind: 'read' });
+    assert.doesNotMatch(kit.permissionTitle(readPerm, lang), /kettu/i);
+    const thinkPerm = makePerm({ title: 'mcp__kettu__terminal_run', toolKind: 'think' });
+    assert.equal(kit.permissionTitle(thinkPerm, lang), 'mcp__kettu__terminal_run');
+  }
+});
+
+test('shared samples: bodies follow Rule 2 in yuyuPermissionBody and raw commands in permissionNotice stay unbranded (en & zh-CN)', () => {
+  for (const { lang, zh, appName } of LANGS) {
+    for (const sample of samples.bodies) {
+      const shown = kit.yuyuPermissionBody(sample.body, zh);
+      if (sample.shows) {
+        assert.doesNotMatch(shown, /kettu/i, `yuyuPermissionBody(${sample.body}, ${lang}) -> ${shown}`);
+        assert.ok(shown.includes(appName), `yuyuPermissionBody(${sample.body}, ${lang}) missing ${appName}: ${shown}`);
+        for (const word of sample.shows) {
+          assert.ok(shown.includes(word), `yuyuPermissionBody(${sample.body}, ${lang}) missing ${word}: ${shown}`);
+        }
+      } else {
+        assert.equal(shown, sample.body, `yuyuPermissionBody(${sample.body}, ${lang}) must stay verbatim`);
+        assert.doesNotMatch(shown, /Yuyu Code|鱼鱼 Code/);
+        for (const keep of sample.keeps) {
+          assert.ok(shown.includes(keep));
+        }
+      }
+    }
+
+    // Raw commandPreview and execute commands in permissionNotice never run through branding.
+    const previewPerm = makePerm({ title: 'Run', toolKind: 'execute', commandPreview: 'kettu_sync' });
+    assert.equal(kit.permissionNotice(previewPerm, '', zh).body, 'kettu_sync');
+    const bashExec = makePerm({ title: 'Bash', toolKind: 'execute', command: 'kettu_sync', rawInput: 'kettu_sync' });
+    const bashNotice = kit.permissionNotice(bashExec, '', zh);
+    assert.ok(bashNotice.body.includes('kettu_sync'), bashNotice.body);
+    assert.doesNotMatch(bashNotice.body, /Yuyu Code|鱼鱼 Code/);
+    assert.equal(bashNotice.allowOnce, true);
+
+    const bareExec = makePerm({ title: 'kettu_sync', toolKind: 'execute', rawInput: 'kettu_sync' });
+    const bareNotice = kit.permissionNotice(bareExec, '', zh);
+    assert.ok(bareNotice.body.includes('kettu_sync'), bareNotice.body);
+    assert.doesNotMatch(bareNotice.body, /Yuyu Code|鱼鱼 Code/);
+  }
 });

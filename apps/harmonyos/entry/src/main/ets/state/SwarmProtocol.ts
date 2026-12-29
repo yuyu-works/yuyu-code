@@ -689,7 +689,7 @@ export function extractSwarmPendingApprovals(
         const target = permissionTarget(perm);
         const rawToolName = entry.tool?.name?.trim() ?? '';
         const title = (externalApprovalTitle(perm) ?? permissionTitle(perm, language)).trim() ||
-          (rawToolName.length > 0 ? displayYuyuToolTitle(rawToolName, zh) : '') ||
+          (rawToolName.length > 0 ? displayYuyuToolTitle(rawToolName, zh, entry.tool?.category, entry.tool?.rawInput) : '') ||
           (entry.tool?.summary?.trim() ?? '') ||
           fallbackTitle;
         const notes = permissionNotes(perm, target);
@@ -727,7 +727,7 @@ export function extractSwarmPendingApprovals(
         const rawFallbackTool = entry?.tool?.name?.trim() ?? '';
         const title = (entry?.permission !== undefined ? permissionTitle(entry.permission, language).trim() : '') ||
           (entry?.botWorkRequest !== undefined ? botWorkRequestTitle(entry.botWorkRequest, language).trim() : '') ||
-          (rawFallbackTool.length > 0 ? displayYuyuToolTitle(rawFallbackTool, zh) : '') ||
+          (rawFallbackTool.length > 0 ? displayYuyuToolTitle(rawFallbackTool, zh, entry?.tool?.category, entry?.tool?.rawInput) : '') ||
           entry?.tool?.summary?.trim() ||
           entry?.text?.trim() ||
           fallbackTitle;
