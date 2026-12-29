@@ -1375,10 +1375,7 @@ export class AgentManager {
     return this.redetect()
   }
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
   /** Recycles idle processes (and defers busy ones) following the OS system proxy after it changes. */
-=======
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   systemProxyChanged(): Promise<void> {
     return this.configWatch.reconcileSystemProxyChange()
   }
@@ -1566,16 +1563,10 @@ export class AgentManager {
       else if (slot.runtime?.connection.isClosed) await this.clearClosed(slot)
       else if (this.keepsRefusal(agentId) && this.hooks.leaveProcess?.(agentId)) {
         await this.stopProcess(slot)
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      } else if (slot.runtime) {
-        if (!(await this.configWatch.checkSystemProxyBeforeReuse(slot))) return slot.runtime
-      } else if (slot.starting) return slot.starting
-=======
       } else if (slot.runtime && this.configWatch.shouldRecycleProxyBeforeReuse(slot)) {
         await this.configWatch.reconcileProxyRuntime(slot)
       } else if (slot.runtime) return slot.runtime
       else if (slot.starting) return slot.starting
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       else if (detected || slot.state === 'failed') {
         return this.start(slot, startSpec(slot, this.stopped))
       } else {
@@ -5940,16 +5931,7 @@ export class AgentManager {
         if (!launched || !slot.runtime) return false
         return this.terminateUnresponsive(slot, launched, reason) !== null
       },
-      networkTrouble: () => {
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-        void this.deps.env.refreshSystemProxy({ force: true }).catch(() => {})
-=======
-        if (this.stopped || slot.runGeneration !== generation) return
-        if (this.deps.env.followsSystemProxy(agentId)) {
-          void this.deps.env.refreshSystemProxy({ force: true }).catch(() => {})
-        }
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
-      },
+      networkTrouble: () => this.configWatch.refreshProxyOnNetworkTrouble(slot, generation),
       log: (level, message, data) => diagnostics.log(level, `${slot.name}: ${message}`, data),
       threadHeld: (threadId, codexHome) => {
         const { trees } = this.deps

@@ -458,8 +458,6 @@ describe('the tokens the remote host holds', () => {
     token.stop()
   })
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
   it.each([-1, 1])('waits all 60 seconds across a clock correction (%i day)', async (sign) => {
     const now = Date.UTC(2026, 11, 28)
     vi.setSystemTime(now + sign * 24 * HOUR)
@@ -572,7 +570,6 @@ describe('the tokens the remote host holds', () => {
     t.token.stop()
   })
 
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   it('applies escalating cooldowns on consecutive 4401 refusals', async () => {
     const t = tokens({ relayTokens: true })
     await t.token.ready()
@@ -597,8 +594,6 @@ describe('the tokens the remote host holds', () => {
     expect(t.exchange).toHaveBeenCalledTimes(4)
     t.token.stop()
   })
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
 
   // yuyu: a missing node token forces renewal even when the main relay token is fresh.
   it('retries a forced node token exchange after the rate limit without dropping the relay', async () => {
@@ -662,7 +657,6 @@ describe('the tokens the remote host holds', () => {
     expect(send).toHaveBeenLastCalledWith('access', 'relay-b', undefined)
     token.stop()
   })
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
 })
 
 describe('watchClockJump', () => {

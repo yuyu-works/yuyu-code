@@ -12,10 +12,6 @@ import { getEnv, type Env } from './find-command'
 import {
   clearOsProxyCache,
   isLoopbackHost,
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-  matchesNoProxy,
-=======
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   parsePacProxyResult,
   type SystemProxyResolver,
 } from './proxy-resolve'
@@ -60,7 +56,7 @@ export interface SystemProxyDeps {
   resolve: SystemProxyResolver
   /** Read only when there is a proxy. */
   bypass?: SystemBypassReader
-  /** Whether the OS system proxy uses a PAC/WPAD script (cannot be flattened into global env vars). */
+  /** yuyu: HostNetwork may supply PAC metadata. Only the per-URL answers determine CLI routes. */
   isPac?: () => Promise<boolean>
   /** The environment without the system's proxy, for the registries npm is told to use. */
   env: () => Env
@@ -125,31 +121,14 @@ export class SystemProxyEnv {
   constructor(private readonly deps: SystemProxyDeps) {}
 
   /**
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-   * Reads the system's proxy unless it was just read. Never takes longer than the limit: past it
-   * there is no proxy until the read ends. While reads are that slow, such as with a PAC file
-   * that is far away, nobody waits for the next ones either and the last answer stays.
-=======
    * Reads the system's proxy unless it was just read. Keep the last answer while a slow PAC
    * lookup finishes. An initial start waits only up to the limit, and later starts need not wait.
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
    * Returns `true` when this refresh observed a change in the effective system proxy.
    */
   refresh(options?: { force?: boolean }): Promise<boolean> {
     const force = options?.force === true
     if (force) {
       clearOsProxyCache()
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      this.readAt = -Infinity
-      if (this.reading) {
-        return this.reading.then(() => this.refresh({ force: true }))
-      }
-    }
-    const now = this.deps.now ?? Date.now
-    if (!this.reading) {
-      if (!force && now() - this.readAt < FRESH_MS) return Promise.resolve(false)
-      this.reading = this.read()
-=======
       // yuyu: The previous network's PAC may never answer. Supersede it even on reload.
       this.reading = null
     }
@@ -159,24 +138,11 @@ export class SystemProxyEnv {
       if (!force && started - this.readAt < FRESH_MS) return Promise.resolve(false)
       const waitMs = this.deps.waitMs ?? SYSTEM_PROXY_WAIT_MS
       const reading: Promise<boolean> = this.read()
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         .catch(() => null)
         .then((found) => {
           if (this.reading !== reading) return false
           this.reading = null
           this.readAt = now()
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-          return this.set(found)
-        })
-      const { reading } = this
-      const known = this.slow && !force
-      const inTime = new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => {
-          this.slow = true
-          const changed = !known ? this.set(null) : false
-          resolve(changed)
-        }, this.deps.waitMs ?? SYSTEM_PROXY_WAIT_MS)
-=======
           this.slow = this.readAt - started > waitMs
           return this.set(found)
         })
@@ -187,19 +153,11 @@ export class SystemProxyEnv {
           if (this.reading === reading) this.slow = true
           resolve(false)
         }, waitMs)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
         void reading.then((changed) => {
           clearTimeout(timer)
           resolve(changed)
         })
       })
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      const started = now()
-      void reading.then(() => {
-        this.slow = now() - started > (this.deps.waitMs ?? SYSTEM_PROXY_WAIT_MS)
-      })
-=======
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       this.wait = known ? Promise.resolve(false) : inTime
     }
     return this.wait ?? Promise.resolve(false)
@@ -259,13 +217,6 @@ export class SystemProxyEnv {
 
   private async read(): Promise<SystemProxy | null> {
     const { platform, resolve } = this.deps
-    const guardsPac = platform === 'darwin' || platform === 'win32'
-    // On macOS and Windows, a PAC/WPAD system proxy (such as OpenVPN/corporate PAC) decides per
-    // domain; flattening one probe's answer into global HTTP_PROXY/HTTPS_PROXY breaks domain
-    // routing for CLI agents compared to native/terminal runs.
-    if (guardsPac && (await this.deps.isPac?.().catch(() => false))) {
-      return null
-    }
     const env = this.deps.env()
     const ask = async (address: string): Promise<{ host: string; proxy: string | null }> => ({
       host: new URL(address).hostname.replace(/^\[|\]$/g, ''),
@@ -280,23 +231,8 @@ export class SystemProxyEnv {
     const https = secure.find(({ proxy }) => proxy)?.proxy ?? null
     if (!http && !https) return null
     const bypass = await (this.deps.bypass?.().catch(() => []) ?? [])
-    const around = bypass.flatMap((entry) => noProxyEntry(entry) ?? [])
-    if (guardsPac) {
-      // Even when OS PAC metadata is unavailable, refuse to flatten split-horizon probe results
-      // (multiple proxies across hosts, or DIRECT hosts not in the static bypass list).
-      const coreSecure = secure.slice(asked.length)
-      const distinctHttps = new Set(coreSecure.map(({ proxy }) => proxy).filter((p) => p !== null))
-      if (distinctHttps.size > 1) return null
-      const bypassList = [...bypass, ...around].join(',')
-      const hasUnlistedDirect =
-        https !== null &&
-        coreSecure.some(
-          ({ host, proxy }) =>
-            proxy === null && !matchesNoProxy(new URL(`https://${host}/`), bypassList),
-        )
-      if (hasUnlistedDirect) return null
-    }
     const direct = https ? secure.filter(({ proxy }) => !proxy).map(({ host }) => host) : []
+    const around = bypass.flatMap((entry) => noProxyEntry(entry) ?? [])
     return { http, https, direct: [...direct, ...around, ...localHosts(named)] }
   }
 }
