@@ -104,9 +104,9 @@ internal fun InboxSenderMenu(
                         busy = true
                         app.launchPersistentAction {
                             try {
-                                app.agentInbox.removeSender(host, thread).onFailure(::failed).onSuccess {
+                                app.agentInbox.removeSender(host, thread).onFailure(::failed).onSuccess { saved ->
                                     toast(YuyuStrings.t("Removed from inbox"), YuyuStrings.t("Undo")) {
-                                        app.agentInbox.restoreSender(host, thread).onFailure(::failed)
+                                        app.agentInbox.restoreSender(host, thread, saved).onFailure(::failed)
                                     }
                                 }
                             } finally {

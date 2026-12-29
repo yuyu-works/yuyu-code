@@ -14,6 +14,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -140,6 +141,48 @@ class OverviewDecisionUndoTest {
             } finally {
                 host.stop()
             }
+        }
+    }
+
+    @Test
+    fun `sender removal undo restores only the original missing drafts`() = runTest {
+        val items = buildJsonArray {
+            add(inboxItemJson("one", "open"))
+            add(inboxItemJson("two", "open"))
+        }
+        val channel = FixtureChannel()
+            .handle("agentInbox.list") {
+                buildJsonObject {
+                    put("items", items)
+                    put("muted", buildJsonArray {})
+                }
+            }
+            .handle("agentInbox.removeSender") {
+                buildJsonObject {
+                    put("removedIds", buildJsonArray {
+                        add(JsonPrimitive("one"))
+                        add(JsonPrimitive("two"))
+                    })
+                    put("undoUntil", BASE_NOW_MS + 5_000)
+                }
+            }
+            .handle("agentInbox.restoreSender") { buildJsonObject { put("items", items) } }
+        val host = testHost(channel)
+        try {
+            val store = AgentInboxStore(this)
+            store.load(host)
+            val thread = store.state.value.senderThreads().single()
+            store.editDraft(host.id, "one") { it.copy(text = "First note") }
+            store.editDraft(host.id, "two") { it.copy(text = "Second note") }
+            val saved = store.removeSender(host, thread).getOrThrow()
+            assertTrue(store.state.value.senderThreads().isEmpty())
+            assertEquals("", store.draft(host.id, "one").text)
+            store.editDraft(host.id, "two") { it.copy(text = "Edited during undo") }
+            assertTrue(store.restoreSender(host, thread, saved).isSuccess)
+            assertEquals("First note", store.draft(host.id, "one").text)
+            assertEquals("Edited during undo", store.draft(host.id, "two").text)
+        } finally {
+            host.stop()
         }
     }
 

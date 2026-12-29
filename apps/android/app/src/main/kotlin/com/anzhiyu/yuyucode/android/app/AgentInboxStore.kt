@@ -97,7 +97,8 @@ class AgentInboxStore(
     // An optimistic answer can close the detail page before the host confirms it.
     private data class DraftKey(val hostId: String, val itemId: String, val blocking: Boolean = false)
     private val drafts = mutableStateMapOf<DraftKey, InboxReplyDraft>()
-    private val replies = mutableStateMapOf<DraftKey, List<String>>()
+    private data class SentReply(val requestId: String, val text: String)
+    private val replies = mutableStateMapOf<DraftKey, List<SentReply>>()
     private val replying = mutableStateMapOf<DraftKey, Boolean>()
 
     internal fun draft(hostId: String, itemId: String, blocking: Boolean = false): InboxReplyDraft =
@@ -231,7 +232,7 @@ class AgentInboxStore(
     }
 
     internal fun localReplies(hostId: String, itemId: String): List<String> =
-        replies[DraftKey(hostId, itemId)].orEmpty()
+        replies[DraftKey(hostId, itemId)].orEmpty().map { it.text }
 
     internal fun isReplying(hostId: String, itemId: String): Boolean = replying[DraftKey(hostId, itemId)] == true
 
@@ -245,10 +246,19 @@ class AgentInboxStore(
             return Result.failure(IllegalStateException(YuyuStrings.t("This request changed. Review it and confirm again.")))
         }
         replying[key] = true
+        var pendingId: String? = null
         fun arrived() {
             if (host.isDeviceForgotten || host.scopeJob?.isActive == false) return
-            replies[key] = (replies[key].orEmpty() + text).takeLast(40)
-            if (drafts[key] === submitted && submitted.suggestion == null) drafts.remove(key)
+            val requestId = pendingId ?: return
+            val history = replies[key].orEmpty()
+            // A delayed receipt and an explicit retry can confirm the same queue item.
+            if (history.none { it.requestId == requestId }) {
+                replies[key] = (history + SentReply(requestId, text)).takeLast(40)
+            }
+            if (drafts[key] === submitted) {
+                if (submitted.suggestion == null) drafts.remove(key)
+                else editDraft(host.id, item.id) { it.copy(suggestion = null) }
+            }
         }
         return try {
             host.sendOnce.send(
@@ -257,6 +267,7 @@ class AgentInboxStore(
                 sent = listOf(text),
                 arrived = { arrived() },
             ) { requestId ->
+                pendingId = requestId
                 host.withInboxRestore(item) { restore ->
                     host.client.queue(item.sessionId, listOf(UserContent.Text(text)), requestId = requestId, unarchive = restore)
                 }
@@ -288,28 +299,42 @@ class AgentInboxStore(
             if (!host.isDeviceForgotten) receive(host.id, AgentInboxChangedPayload(muted = muted))
         }
 
-    internal suspend fun removeSender(host: HostModel, thread: InboxSenderThread): Result<Unit> =
-        withSender(host, thread) {
-            val receipt = host.client.agentInboxRemoveSender(thread.sender)
-            for (id in receipt.removedIds) {
-                _state.update { current -> applyAgentInboxEvent(current, host.id, AgentInboxChangedPayload(removedId = id)) }
+    internal suspend fun removeSender(
+        host: HostModel,
+        thread: InboxSenderThread,
+    ): Result<Map<String, InboxReplyDraft>> = withSender(host, thread) {
+        // A host removal event can arrive before the RPC returns. Keep the drafts only
+        // in the undo callback, and only for messages the host actually removed.
+        val saved = thread.allItems.mapNotNull { item ->
+            drafts[DraftKey(host.id, item.id)]?.let { item.id to it }
+        }.toMap()
+        val receipt = host.client.agentInboxRemoveSender(thread.sender)
+        for (id in receipt.removedIds) receive(host.id, AgentInboxChangedPayload(removedId = id))
+        saved.filterKeys { it in receipt.removedIds }
+    }
+
+    internal suspend fun restoreSender(
+        host: HostModel,
+        thread: InboxSenderThread,
+        saved: Map<String, InboxReplyDraft>,
+    ): Result<Unit> = withSender(host, thread) {
+        val restored = host.client.agentInboxRestoreSender(thread.sender)
+        if (restored.isEmpty()) load(host)
+        else if (!host.isDeviceForgotten) {
+            for (item in restored) receive(host.id, AgentInboxChangedPayload(item = item))
+        }
+        for ((id, draft) in saved) {
+            val key = DraftKey(host.id, id)
+            if (key !in drafts && _state.value.itemFor(host.id, id)?.effectiveSender == thread.sender) {
+                drafts[key] = draft
             }
         }
+    }
 
-    internal suspend fun restoreSender(host: HostModel, thread: InboxSenderThread): Result<Unit> =
-        withSender(host, thread) {
-            val restored = host.client.agentInboxRestoreSender(thread.sender)
-            if (restored.isEmpty()) load(host)
-            else if (!host.isDeviceForgotten) {
-                for (item in restored) receive(host.id, AgentInboxChangedPayload(item = item))
-            }
-        }
-
-    private suspend fun withSender(host: HostModel, thread: InboxSenderThread, action: suspend () -> Unit): Result<Unit> =
+    private suspend fun <T> withSender(host: HostModel, thread: InboxSenderThread, action: suspend () -> T): Result<T> =
         try {
             check(thread.supportsSenderActions && host.id == thread.hostId && !host.isDeviceForgotten)
-            action()
-            Result.success(Unit)
+            Result.success(action())
         } catch (error: Throwable) {
             if (error is CancellationException) throw error
             Result.failure(error)
