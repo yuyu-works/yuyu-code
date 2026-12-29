@@ -771,11 +771,12 @@ export class HostLink {
     const noReplay = isNonReplayable(message, mode);
     if ((!this.welcomed || this.connection === null || this.moving) && noReplay) throw new Error('offline');
     if (upload !== undefined && upload.length > MAX_UPLOAD_BYTES) throw new HostUploadError('An upload is at most 20 MiB');
-    return new Promise<void>((resolve, reject): void => {
+    const sent = new Promise<void>((resolve, reject): void => {
       this.requests.set(id, { message, upload: upload?.slice(), onRawResponse, canSend, mode, uploadGate, writeArchive,
         wire: 0, sentOn: null, resolve, reject });
       void this.flush();
     });
+    return noReplay && upload !== undefined ? sent.finally((): void => this.useEnded()) : sent;
   }
 
   cancelRequest(id: number): void {
@@ -1483,9 +1484,13 @@ export class HostLink {
     this.compareSoon(0);
   }
 
-  /** Whether a move would cut off something in use: a remote desktop, or the view of an agent's window. */
+  /** A voluntary move would also lose the receipt of a non-replayable upload. */
   private get inUse(): boolean {
-    return this.desktop !== undefined || this.computerLive !== undefined;
+    if (this.desktop !== undefined || this.computerLive !== undefined) return true;
+    for (const request of this.requests.values()) {
+      if (request.upload !== undefined && isNonReplayable(request.message, request.mode)) return true;
+    }
+    return false;
   }
 
   /**

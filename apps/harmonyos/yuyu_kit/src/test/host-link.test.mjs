@@ -3474,7 +3474,7 @@ async function uploadRoute(t, group, protocol = 4, features = ['bytes']) {
   let read = 0;
   const f = await fixture(t, round => ({
     protocol, features, ...(round > 1 ? { resumed: { request: read } } : {}),
-  }), { getRelayGroup: () => group === 'own' ? 'official' : group }, peers);
+  }), { uploadNow: Date.now.bind(Date), getRelayGroup: () => group === 'own' ? 'official' : group }, peers);
   if (!peers && group !== 'direct') {
     const target = f.link.makeConnection();
     const origin = group === 'main' ? RELAY_URL : 'https://relay.invalid';
@@ -3698,4 +3698,178 @@ test('old pongs cannot time a new upload when the same relay returns from standb
   assert.equal(path.mock.callCount(), 1);
   link.cancelRequest(2);
   await second;
+});
+
+async function slowerUploadRoute(t) {
+  const f = await uploadRoute(t, 'community');
+  const current = f.link.connection;
+  f.link.host.relay = { id: 'a'.repeat(26), urls: [current.origin] };
+  assert.ok(f.link.isRelayOriginAllowed(current.origin, f.link.host.relay));
+  await f.peer.send({ type: 'pong' });
+  await current.pathChecked();
+  for (let i = 0; i < 10; i++) f.link.times.sample(current.pathKey, 150);
+  return f;
+}
+
+function projectFile(link, id) {
+  return link.send(JSON.stringify({ type: 'request', id, method: 'files.upload',
+    params: { projectPath: '/p', path: 'notes', source: { bytes: null } },
+  }), new Uint8Array(9000), undefined, () => true, 'guarded');
+}
+
+for (const share of [false, true]) {
+  test('automatic comparison preserves a ' + (share ? 'share' : 'project file') + ' upload', async t => {
+    const { link, peer, chunks } = await slowerUploadRoute(t);
+    const current = link.connection;
+    const sent = share
+      ? link.send(attachment(42), new Uint8Array(9000), undefined, () => true, 'noReplay', shareUploadGate())
+      : projectFile(link, 42);
+    sent.catch(() => {});
+    await until(() => chunks().length === 1);
+    await link.comparePaths(false);
+    assert.equal(peer.closed, false);
+    assert.equal(link.requests.has(42), true);
+    t.mock.timers.tick(34);
+    await until(() => peer.requests.length === 1);
+    await peer.send({ type: 'response', id: peer.requests[0].id, result: {} });
+    await sent;
+    await until(() => {
+      t.mock.timers.tick(0);
+      return link.connection !== current;
+    });
+  });
+}
+
+test('an upload started during a path probe holds the move until cancellation', async t => {
+  const { link, peer, chunks, dialer } = await slowerUploadRoute(t);
+  const current = link.connection;
+  const dial = dialer.dialDirect;
+  const pause = Promise.withResolvers();
+  t.after(pause.resolve);
+  const probe = t.mock.method(dialer, 'dialDirect', async () => {
+    await pause.promise;
+    return dial();
+  });
+  const comparing = link.comparePaths(false);
+  await until(() => probe.mock.callCount() === 1);
+  const sent = assert.rejects(projectFile(link, 42), /offline|cancelled/);
+  await until(() => chunks().length === 1);
+  pause.resolve();
+  await comparing;
+  assert.equal(peer.closed, false);
+  assert.ok(link.requests.has(42));
+  link.cancelRequest(42);
+  await sent;
+  await until(() => {
+    t.mock.timers.tick(0);
+    return link.connection !== current;
+  });
+});
+
+test('a clock correction does not expire a live stream', async t => {
+  const { link, peer, chunks } = await uploadRoute(t, 'community');
+  await peer.send({ type: 'pong' });
+  await until(() => !link.connection.probes.pending.length);
+  const done = link.send(attachment(1), new Uint8Array(9000));
+  done.catch(() => {});
+  await until(() => chunks().length === 1 && !link.connection.probes.pending.length);
+  const now = Date.now.bind(Date);
+  t.mock.method(Date, 'now', () => now() - 90000);
+  t.mock.timers.tick(100);
+  await until(() => peer.requests.length === 1);
+  assert.deepEqual(chunks().map(m => m.data.length), [8185, 815]);
+  await peer.send({ type: 'response', id: peer.requests[0].id, result: {} });
+  await done;
+});
+
+test('a slow tail write cannot block the next upload', async t => {
+  const { link, peer, chunks } = await uploadRoute(t, 'community');
+  await peer.send({ type: 'pong' });
+  await until(() => !link.connection.probes.pending.length);
+  peer.onMessage = wire => {
+    if (wire.kind === 'bytes' && wire.data.length === 1) t.mock.timers.tick(500);
+  };
+  const first = link.send(attachment(1), new Uint8Array(8186));
+  await until(() => chunks().length && !link.connection.probes.pending.length);
+  t.mock.timers.tick(34);
+  await until(() => peer.requests.length === 1);
+  await peer.send({ type: 'response', id: peer.requests[0].id, result: {} });
+  await first;
+  link.setForeground(false);
+  const next = link.send(attachment(2), new Uint8Array(9000));
+  next.catch(() => {});
+  await until(() => chunks().length >= 3);
+  t.mock.timers.tick(100);
+  await until(() => peer.requests.length === 2);
+  await peer.send({ type: 'response', id: peer.requests[1].id, result: {} });
+  await next;
+});
+
+test('refusing a stream while sealing a byte frame leaves the other upload connected', async t => {
+  const { link, peer, chunks } = await uploadRoute(t, 'community');
+  const channel = link.connection.channel;
+  const write = channel.writeFrame.bind(channel);
+  const blocked = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  t.after(release.resolve);
+  t.mock.method(channel, 'writeFrame', async (flags, payload, canSend) => {
+    if ((flags & 3) === 2 && chunks().length === 1) {
+      blocked.resolve();
+      await release.promise;
+    }
+    return write(flags, payload, canSend);
+  });
+  const done = link.send(attachment(15), new Uint8Array(30000));
+  await until(() => chunks().length === 1);
+  const other = link.send(attachment(16), Uint8Array.of(7));
+  other.catch(() => {});
+  await until(() => peer.messages.some(m => m.type === 'stream.open' && m.stream === 3));
+  t.mock.timers.tick(34);
+  await blocked.promise;
+  await peer.send({ type: 'stream.cancel', stream: 1, error: { code: 'busy', message: 'busy' } });
+  await done;
+  release.resolve();
+  await until(() => peer.closed || chunks().length > 1);
+  assert.equal(peer.closed, false);
+  t.mock.timers.tick(100);
+  await until(() => peer.requests.length === 1);
+  assert.deepEqual(chunks().map(m => m.stream), [1, 1, 3]);
+  assert.equal(peer.requests[0].params.source.bytes.$stream, 3);
+  await peer.send({ type: 'response', id: peer.requests[0].id, result: {} });
+  await other;
+});
+
+test('a queued file defers an automatic move until the host refuses it', async t => {
+  const { link, peer } = await slowerUploadRoute(t);
+  const current = link.connection;
+  for (let id = 1; id <= 6; id++) {
+    void link.send(attachment(id), new Uint8Array()).catch(() => {});
+  }
+  await until(() => peer.requests.length === 6);
+  const file = projectFile(link, 42);
+  file.catch(() => {});
+  await link.comparePaths(false);
+  assert.equal(peer.closed, false);
+  assert.equal(link.requests.get(42).sentOn, null);
+  await peer.send({ type: 'response', id: peer.requests[0].id, result: {} });
+  await until(() => peer.messages.some(m => m.type === 'stream.open' && m.stream === 13));
+  await peer.send({ type: 'stream.cancel', stream: 13, error: { code: 'busy', message: 'busy' } });
+  await file;
+  await until(() => {
+    t.mock.timers.tick(0);
+    return link.connection !== current;
+  });
+});
+
+test('a replayable draft does not delay automatic path selection', async t => {
+  const { link, peer, chunks, rounds } = await slowerUploadRoute(t);
+  const sending = link.send(attachment(42), new Uint8Array(9000));
+  await until(() => chunks().length === 1);
+  await link.comparePaths(false);
+  assert.ok(peer.closed);
+  const next = rounds.at(-1);
+  await until(() => next.requests.length === 1);
+  assert.equal(next.requests[0].params.source.bytes.$stream, 3);
+  await next.send({ type: 'response', id: next.requests[0].id, result: {} });
+  await sending;
 });

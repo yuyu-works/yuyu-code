@@ -224,6 +224,8 @@ export interface LiveHostOptions {
   failbackCooldownMs?: number;
   /** Optional clock override (primarily for deterministic failback timing tests). */
   now?: () => number;
+  /** Monotonic milliseconds for upload pacing, independent of the wall clock. */
+  uploadNow?: () => number;
   /** Optional keepalive timing overrides; omitted fields default to DEFAULT_HOST_KEEPALIVE_TIMINGS. */
   keepaliveTimings?: HostKeepaliveOverrides;
   /** A relay region reports it drains: the session should move off it. `official` is false for own relays. */
@@ -2137,7 +2139,7 @@ export class HostConnection {
       this.welcome = parseHostWelcome(value, endpoint);
       this.offeredRelay = parseHostRelay(value.relay) !== null;
       this.protocol = value.protocol as number;
-      if (this.sharedRelay && this.protocol >= 3) this.uploads.enable((): void => { void this.sendProbe(); });
+      if (this.sharedRelay && this.protocol >= 3) this.uploads.enable((): void => { void this.sendProbe(); }, this.options.uploadNow);
       const featureList: string[] = [];
       if (Array.isArray(value.features)) {
         for (let i = 0; i < value.features.length; i++) {

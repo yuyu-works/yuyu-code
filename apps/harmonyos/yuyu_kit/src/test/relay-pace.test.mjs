@@ -74,7 +74,7 @@ for (const trace of vectors.cases) {
   });
 }
 
-test('a long native write reduces the next piece and closing releases all waiters', async () => {
+test('only sustained native writes reduce the next piece and closing releases all waiters', async () => {
   const clock = new Clock();
   let owner;
   const pace = new UploadPace(clock, () => { owner = pace.pinged(); });
@@ -83,8 +83,17 @@ test('a long native write reduces the next piece and closing releases all waiter
   assert.equal(first, 8185);
   clock.time = 40;
   owner.answered();
-  clock.time = 540;
-  pace.drained(first, 40);
+  const write = () => {
+    const since = clock.time;
+    clock.time += 1200;
+    pace.written(65512, since);
+  };
+  for (let i = 0; i < 4; i++) write();
+  clock.time += 1000;
+  for (let i = 0; i < 4; i++) write();
+  assert.equal(await pace.acquire(50000, cut.signal), 8185);
+  write();
+  owner.answered();
   assert.equal(await pace.acquire(50000, cut.signal), 2041);
   const a = pace.acquire(50000, cut.signal);
   const b = pace.acquire(50000, cut.signal);

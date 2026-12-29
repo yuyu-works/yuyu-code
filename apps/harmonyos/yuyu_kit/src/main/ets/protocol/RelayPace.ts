@@ -18,6 +18,7 @@ const MIN_PIECE = 2048;
 const MAX_PIECE = 65536;
 const MAX_GROWTH = 10;
 const IDLE_MS = 60000;
+const WRITE_SAMPLE_BYTES = 256 * 1024;
 
 interface Ping {
   at: number;
@@ -240,6 +241,9 @@ export class UploadPace {
   private current: RelayPace | null = null;
   private cancelIdle?: () => void;
   private waiting = 0;
+  private writeBytes = 0;
+  private writeStart = 0;
+  private writeEnd = 0;
 
   constructor(clock: PaceClock, ping: () => void) {
     this.clock = clock;
@@ -270,11 +274,25 @@ export class UploadPace {
     }
   }
 
-  drained(bytes: number, since: number): void {
-    this.current?.drained(bytes, since);
+  now(): number { return this.clock.now(); }
+
+  // Only a sustained run of native writes is comparable to draining a full buffer.
+  // A slow final byte or a pause between files says nothing about throughput.
+  written(bytes: number, since: number): void {
+    if (this.writeBytes === 0 || since - this.writeEnd > CATCH_UP_MS) {
+      this.writeStart = since;
+      this.writeBytes = 0;
+    }
+    this.writeEnd = this.clock.now();
+    this.writeBytes += bytes;
+    if (this.writeBytes >= WRITE_SAMPLE_BYTES) {
+      this.current?.drained(this.writeBytes, this.writeStart);
+      this.writeBytes = 0;
+    }
   }
 
   close(): void {
+    this.writeBytes = 0;
     this.cancelIdle?.();
     this.cancelIdle = undefined;
     this.current?.close();

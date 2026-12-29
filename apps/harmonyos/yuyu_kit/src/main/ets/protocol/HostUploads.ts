@@ -24,20 +24,13 @@ export interface UploadRequest {
 interface HostUpload {
   request: number;
   cut: CancelController;
+  refused?: boolean;
   stage?: 'open' | 'submitted';
   timer?: ReturnType<typeof setTimeout>;
   wake?: () => void;
 }
 
 export class HostUploadError extends Error {}
-
-const clock: PaceClock = {
-  now: (): number => Date.now(),
-  after: (ms: number, wake: () => void): (() => void) => {
-    const timer = setTimeout(wake, ms);
-    return (): void => clearTimeout(timer);
-  },
-};
 
 interface Probe {
   path: PathPings | null | undefined;
@@ -99,7 +92,14 @@ export class HostUploads {
     void Promise.resolve().then(this.ready);
   }
 
-  enable(ping: () => void): void {
+  enable(ping: () => void, now: () => number = (): number => Date.now()): void {
+    const clock: PaceClock = {
+      now,
+      after: (ms: number, wake: () => void): (() => void) => {
+        const timer = setTimeout(wake, ms);
+        return (): void => clearTimeout(timer);
+      },
+    };
     this.pace = new UploadPace(clock, ping);
   }
 
@@ -118,8 +118,9 @@ export class HostUploads {
     }
   }
 
-  refused(stream: number): number | undefined {
+  refused(stream: number, byHost: boolean = true): number | undefined {
     const pending = this.release(stream);
+    if (pending) pending.refused = byHost;
     pending?.cut.abort();
     pending?.wake?.();
     return pending?.request;
@@ -128,7 +129,7 @@ export class HostUploads {
   cancel(request: number): void {
     for (const [stream, pending] of this.streams) {
       if (pending.request !== request || pending.stage === 'submitted') continue;
-      this.refused(stream);
+      this.refused(stream, false);
       if (pending.stage === 'open') void this.discard(stream);
       return;
     }
@@ -189,7 +190,10 @@ export class HostUploads {
       let deferred = false;
       let since = 0;
       const canWrite = (writing: boolean): boolean => {
-        if (pending.cut.signal.aborted || (gate && !gate.current())) return false;
+        // A sealed byte frame has consumed its channel counter. The host ignores
+        // in-flight bytes after a refusal. Never waive access or submission checks.
+        const sealed = writing && part.kind === 'bytes' && pending.refused;
+        if ((pending.cut.signal.aborted && !sealed) || (gate && !gate.current())) return false;
         if ((!writing && this.held) || gate?.paused()) {
           deferred = !writing;
           return false;
@@ -198,13 +202,13 @@ export class HostUploads {
         if (!gate && canSend && !canSend(writing && (submit || request.draft))) return false;
         if (writing) {
           pending.stage = submit ? 'submitted' : 'open';
-          if (pace && part.kind === 'bytes') since = clock.now();
+          if (pace && part.kind === 'bytes') since = pace.now();
         }
         return true;
       };
       return channel.send(part, { canSend: canWrite }).then((): void => {
         // FrameTransport awaits the native write itself and exposes no separate buffered count.
-        if (pace && part.kind === 'bytes') pace.drained(part.data.length, since);
+        if (pace && part.kind === 'bytes') pace.written(part.data.length, since);
       }).catch((error: Error): Promise<void> => {
         if (!this.uploadActive(pending)) return Promise.resolve();
         if (gate && !gate.current()) throw new HostUploadError('Upload cancelled');
