@@ -214,10 +214,12 @@ internal class TeamSync(
         }
         view = view.copy(projectCount = projects.size)
         onProgress()
-        if (view.standing == TeamStanding.APPROVED) {
+        val taskLimit = if (view.standing == TeamStanding.APPROVED) {
             readContent(state, projects, skipped, roster, depth != Depth.BEFORE_REVOKE, onProgress)
-        }
+        } else null
         view = view.copy(savedAtMs = nowMs(), rejected = rejected, isFilling = isFilling)
+        // Publish the reading, but skip further writes until key tasks can be checked.
+        taskLimit?.let { throw it }
         return Outcome.Read
     }
 
@@ -260,7 +262,7 @@ internal class TeamSync(
         roster: DeliveryRoster,
         deliver: Boolean,
         onProgress: () -> Unit,
-    ) {
+    ): TeamCallException.Refused? {
         view = view.copy(access = takeKeys(null))
         untouched.addAll(skipped)
         untouched.addAll(saved.leavingProjects)
@@ -312,8 +314,7 @@ internal class TeamSync(
             readResourceLists = if (lacksResources.isEmpty()) emptySet() else listed.filterTo(HashSet()) { it !in lacksResources },
         )
         dropUnused()
-        // Do not proceed to any further writes until the task list has been checked.
-        taskLimit?.let { throw it }
+        return taskLimit
     }
 
     /**

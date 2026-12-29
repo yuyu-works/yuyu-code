@@ -322,6 +322,21 @@ class TeamProjectBackfillTest {
     }
 
     @Test
+    fun theApproverWaitsForKeyTasksBeforeHandingOverEarlierTeamKeys() = runTest {
+        replace(approvedHere = true)
+        world.instead = { if (it.endsWith("/rekey")) TeamWorld.tooMany(90) else null }
+        holder.app.refresh()
+        holder.app.tend(team.id)
+        assertEquals(1, world.asked.count { it.endsWith("/rekey") })
+        assertTrue(world.asked.none { it.endsWith("/envelopes") })
+        world.now += 90_000
+        world.instead = { null }
+        holder.app.tend(team.id)
+        assertTrue(team.handedOver.any { it.first == null && it.third == replacement.gear.hex })
+        assertEquals(expected, team.handedOver.filter { it.first == project.id })
+    }
+
+    @Test
     fun aRateLimitOnTheFinalReadDefersTheWriteForTheRequestedTime() = runTest {
         replace()
         var reads = 0

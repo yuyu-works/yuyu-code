@@ -20,7 +20,8 @@ internal class TeamKeyDelivery(
     /** False leaves the unacknowledged items pending. Only a successful receipt advances handed. */
     suspend fun send(batch: List<SealedKey>, split: Boolean = false): Boolean {
         val retry = split || batch.any { slot(it.deviceId, it.epoch!!) in session.saved.conflicts }
-        if (place.project != null || retry) verify(batch, refreshRoster = retry)
+        // Immediate approvals can run outside a refresh, even while key tasks are unavailable.
+        verify(batch, refreshRoster = retry)
         try {
             api.handOver(place, TeamIds.text(session.deviceId!!), batch, login)
         } catch (e: TeamCallException.Refused) {
