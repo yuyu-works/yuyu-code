@@ -83,6 +83,7 @@ class ReplyGalleryMedia(
     val isOnline: Boolean,
     val peekCached: (path: String) -> ByteArray?,
     val loadImage: suspend (path: String) -> ByteArray,
+    val onDecodeFailed: (path: String, bytes: ByteArray) -> Unit,
     val onOpenImage: (item: ReplyCard.GalleryItem, preloadedBytes: ByteArray?) -> Unit,
 )
 
@@ -496,7 +497,12 @@ private fun LocalGalleryImageStage(
                         contentDescription = actionLabel,
                         contentScale = ContentScale.Fit,
                         onSuccess = { decodeFailed = false },
-                        onError = { decodeFailed = true },
+                        onError = {
+                            if (loadedBytes != null && bytes === loadedBytes) {
+                                media.onDecodeFailed(item.path, loadedBytes)
+                                decodeFailed = true
+                            }
+                        },
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(6.dp),
