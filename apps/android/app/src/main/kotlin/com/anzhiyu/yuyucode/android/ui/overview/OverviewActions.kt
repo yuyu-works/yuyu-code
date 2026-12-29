@@ -163,7 +163,29 @@ internal class OverviewActionGuard {
     }
 }
 
-/** Keep a running action across tab or detail changes. Only confirmed archives enter the undo set. */
+/** The failure dialog can cover the toast. Both surfaces share a single undo for confirmed archives. */
+internal class OverviewFailure(val messages: List<String>, val undo: (() -> Unit)?, val archived: Int)
+
+internal class OverviewBatchResult(
+    action: OverviewAction,
+    results: List<Pair<OverviewWorkItem, String?>>,
+    restore: (OverviewWorkItem) -> Unit,
+) {
+    val done = results.mapNotNull { (item, error) -> item.takeIf { error == null } }
+    private var undone = false
+    val undo: (() -> Unit)? = if (action == OverviewAction.ARCHIVE && done.isNotEmpty()) {
+        {
+            if (!undone) {
+                undone = true
+                done.forEach(restore)
+            }
+        }
+    } else null
+    val failure = results.mapNotNull { (item, error) -> error?.let { "${item.title} — $it" } }
+        .takeIf { it.isNotEmpty() }?.let { OverviewFailure(it, undo, if (undo == null) 0 else done.size) }
+}
+
+/** Keep a running action across tab or detail changes. */
 internal object OverviewActions {
     var busy by mutableStateOf(false)
         private set
@@ -173,7 +195,7 @@ internal object OverviewActions {
         app: AppModel,
         action: OverviewAction,
         selected: List<OverviewWorkItem>,
-        onFailure: (List<String>) -> Unit,
+        onFailure: (OverviewFailure) -> Unit,
     ) {
         if (busy || selected.isEmpty()) return
         if (!guard.start(action, selected.mapTo(mutableSetOf()) { it.id }, SystemClock.elapsedRealtime())) return
@@ -206,27 +228,21 @@ internal object OverviewActions {
                     }.awaitAll()
                 }
                 if (account !== app.account || account.sessionGeneration != login) return@launchPersistentAction
-                val done = results.filter { it.second == null }.map { it.first }
-                val failures = results.mapNotNull { (item, error) -> error?.let { "${item.title} — $it" } }
+                val batch = OverviewBatchResult(action, results) { item ->
+                    if (!connected(item)) {
+                        app.showToast(YuyuStrings.t("Computer is offline"))
+                    } else {
+                        item.task?.let { item.host.unarchiveTask(it.id, it.effectivePinScope) }
+                        item.session?.let { item.host.unarchiveSession(it.id, it.effectivePinScope, it.scratch) }
+                    }
+                }
+                val done = batch.done
                 done.map { it.host }.distinct().forEach { it.scheduleRefresh() }
-                if (action == OverviewAction.ARCHIVE && done.isNotEmpty()) {
-                    var undone = false
+                if (batch.undo != null) {
                     app.showToast(
                         YuyuStrings.tf("Archived · %lld", done.size),
                         actionLabel = YuyuStrings.t("Undo"),
-                        onAction = {
-                            if (!undone) {
-                                undone = true
-                                for (item in done) {
-                                    if (!connected(item)) {
-                                        app.showToast(YuyuStrings.t("Computer is offline"))
-                                        continue
-                                    }
-                                    item.task?.let { item.host.unarchiveTask(it.id, it.effectivePinScope) }
-                                    item.session?.let { item.host.unarchiveSession(it.id, it.effectivePinScope, it.scratch) }
-                                }
-                            }
-                        },
+                        onAction = batch.undo,
                     )
                 } else if (done.isNotEmpty()) {
                     app.showToast(
@@ -234,7 +250,7 @@ internal object OverviewActions {
                         else YuyuStrings.t("Resumed"),
                     )
                 }
-                if (failures.isNotEmpty()) onFailure(failures)
+                batch.failure?.let(onFailure)
             } finally {
                 busy = false
             }

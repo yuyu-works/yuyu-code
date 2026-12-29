@@ -110,7 +110,7 @@ internal fun OverviewView(
     var expanded by rememberSaveable(filter) { mutableStateOf(listOf<String>()) }
     var selected by remember(filter) { mutableStateOf(setOf<String>()) }
     var stop by remember(filter) { mutableStateOf<List<OverviewWorkItem>>(emptyList()) }
-    var failures by remember { mutableStateOf<List<String>>(emptyList()) }
+    var failure by remember { mutableStateOf<OverviewFailure?>(null) }
     val groups = remember(projection, kind) { projection.groups(kind) }
     val visible = groups.filterNot { it.id in folded }.flatMap { it.items }
     val checked = visible.filter { it.id in selected }
@@ -137,7 +137,7 @@ internal fun OverviewView(
             stop = targets.filter { it.canStop }
             return
         }
-        OverviewActions.apply(app, action, targets) { failures = it }
+        OverviewActions.apply(app, action, targets) { failure = it }
         exitEdit()
         if (action == OverviewAction.ARCHIVE) closeDetail()
     }
@@ -279,7 +279,7 @@ internal fun OverviewView(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        OverviewActions.apply(app, OverviewAction.STOP, stop) { failures = it }
+                        OverviewActions.apply(app, OverviewAction.STOP, stop) { failure = it }
                         stop = emptyList()
                         exitEdit()
                     },
@@ -291,16 +291,26 @@ internal fun OverviewView(
             },
         )
     }
-    if (failures.isNotEmpty()) {
+    failure?.let { result ->
         AlertDialog(
             containerColor = colors.card,
-            onDismissRequest = { failures = emptyList() },
+            onDismissRequest = { failure = null },
             title = { Text(YuyuStrings.t("Some items could not be updated"), color = colors.ink) },
             text = {
-                Text(failures.joinToString("\n"), Modifier.verticalScroll(rememberScrollState()), color = colors.ink2)
+                val summary = if (result.archived > 0) YuyuStrings.tf("Archived · %lld", result.archived) + "\n\n" else ""
+                Text(summary + result.messages.joinToString("\n"), Modifier.verticalScroll(rememberScrollState()), color = colors.ink2)
             },
             confirmButton = {
-                TextButton(onClick = { failures = emptyList() }) { Text(YuyuStrings.t("OK"), color = colors.primaryInk) }
+                TextButton(onClick = { failure = null }) { Text(YuyuStrings.t("OK"), color = colors.primaryInk) }
+            },
+            dismissButton = {
+                result.undo?.let { undo ->
+                    TextButton(onClick = {
+                        failure = null
+                        if (app.state.value.toast?.onAction === undo) app.dismissToast()
+                        undo()
+                    }) { Text(YuyuStrings.t("Undo"), color = colors.primaryInk) }
+                }
             },
         )
     }

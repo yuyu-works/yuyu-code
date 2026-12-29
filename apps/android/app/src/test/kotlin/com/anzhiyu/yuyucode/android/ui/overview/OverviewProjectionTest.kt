@@ -222,6 +222,25 @@ class OverviewProjectionTest {
     }
 
     @Test
+    fun partialArchiveLetsTheFailureDialogUndoOnlySuccessesAndOnlyOnce() {
+        val session = SessionSummary(
+            id = "done", agentId = "codex", projectPath = "/work/app", status = SessionStatus.READY,
+        )
+        val done = project(state(task, listOf(session))).items.single { it.session != null }
+        val failed = done.copy(id = "other", title = "Offline")
+        val restored = mutableListOf<String>()
+        val results = listOf(done to null, failed to "Disconnected")
+        val batch = OverviewBatchResult(OverviewAction.ARCHIVE, results) { restored.add(it.id) }
+        assertEquals(listOf("Offline — Disconnected"), batch.failure?.messages)
+        val dialogUndo = requireNotNull(batch.failure?.undo)
+        dialogUndo()
+        batch.undo?.invoke()
+        assertEquals(listOf(done.id), restored)
+        assertNull(OverviewBatchResult(OverviewAction.STOP, results) {}.failure?.undo)
+        assertNull(OverviewBatchResult(OverviewAction.ARCHIVE, listOf(failed to "Disconnected")) {}.failure?.undo)
+    }
+
+    @Test
     fun aSecondActionOnDifferentWorkIsNotDroppedAsADoubleTap() {
         val guard = OverviewActionGuard()
         assertTrue(guard.start(OverviewAction.ARCHIVE, setOf("a", "b"), 1_000L))
