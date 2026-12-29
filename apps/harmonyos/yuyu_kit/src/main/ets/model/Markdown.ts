@@ -79,7 +79,7 @@ export interface ParseMarkdownOptions {
   streaming?: boolean;
   formulasBefore?: number;
   trackSource?: boolean;
-  allowReplyCards?: boolean;
+  allowReplyCards?: boolean | 'gallery';
 }
 
 const FENCE_RE = /^(\s*)(`{3,}|~{3,})\s*(.*)$/;
@@ -1215,7 +1215,8 @@ export function parseMarkdown(value: string, options?: ParseMarkdownOptions): Ma
       if (!fenceClosed) codeBlock.unclosed = true;
       if (fenceInfo.title !== undefined) codeBlock.title = fenceInfo.title;
       if (fenceInList && activeList !== undefined) codeBlock.listDepth = activeList.level + 1;
-      if (allowReplyCards && fenceInfo.card !== undefined) {
+      if (allowReplyCards && fenceInfo.card !== undefined &&
+        (options?.allowReplyCards !== 'gallery' || fenceInfo.card === 'gallery')) {
         const done = fenceClosed || !streaming;
         const card = ReplyCard.parse(fenceInfo.card, source, done);
         const cardListDepth = fenceInList && activeList !== undefined ? activeList.level + 1 : undefined;

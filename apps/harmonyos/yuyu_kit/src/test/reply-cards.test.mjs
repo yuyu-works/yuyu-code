@@ -225,6 +225,21 @@ test('streaming hides partial settings and rows, and ConversationRows settles wh
   assert.equal(settledRows[0].markdown?.[1].rows?.length, 3); // header + Search + Cart
 });
 
+test('a pasted UI example stays readable in the user bubble while the assistant renders its card', () => {
+  const body = 'title: Demo\n<button>Send</button>';
+  const text = ['```ui app', body, '```'].join('\n');
+  const rows = new ConversationRows().build([
+    { id: 'u', kind: 'user', createdAt: 1, text },
+    { id: 'a', kind: 'assistant', createdAt: 2, text },
+  ]);
+  assert.equal(rows[0].markdown[0].kind, 'code');
+  assert.equal(rows[0].markdown[0].code, body);
+  assert.deepEqual(rows[1].markdown.map(block => block.kind), ['paragraph', 'card_on_computer']);
+  const gallery = ['```ui gallery', '| File | Caption |', '|---|---|', '| cat.png | Cat |', '```'].join('\n');
+  const user = new ConversationRows().build([{ id: 'u2', kind: 'user', createdAt: 3, text: gallery }]);
+  assert.equal(user[0].markdown[0].kind, 'card_gallery');
+});
+
 test('file and task documents keep ui examples as code, including valid card syntax', async () => {
   const { FilePreviewPage } = load('pages/FileEditorPage.ets', { parseMarkdown });
   const { TaskDocumentScreen } = load('pages/TaskDocumentScreen.ets', { parseMarkdown });
