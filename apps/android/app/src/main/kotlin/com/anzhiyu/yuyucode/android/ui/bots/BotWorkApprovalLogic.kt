@@ -70,14 +70,19 @@ internal fun findBotWorkRequest(
     requests: List<BotRequest>,
     workSessionId: String,
     explicitRequestId: String? = null,
+    workHostId: String? = null,
+    botId: String? = null,
 ): BotRequest? {
-    if (!explicitRequestId.isNullOrBlank()) {
-        return requests.firstOrNull { it.id == explicitRequestId && it.sessionId == workSessionId }
-    }
     var best: BotRequest? = null
     var bestRank = -1
     for (req in requests) {
         if (req.sessionId != workSessionId) continue
+        if (workHostId != null && !req.targetHostId.isNullOrBlank() && req.targetHostId != workHostId) continue
+        if (botId != null && req.botId != botId) continue
+        if (!explicitRequestId.isNullOrBlank()) {
+            if (req.id == explicitRequestId) return req
+            continue
+        }
         val rank = when {
             req.archivedAt == null && req.supersededBy == null && isBotRequestAwaitingApproval(req) -> 4
             req.archivedAt == null && req.supersededBy == null && !req.status.isTerminal -> 3

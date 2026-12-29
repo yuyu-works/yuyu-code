@@ -1609,6 +1609,19 @@ class HostModel(
         },
         computerName = { _state.value.name },
         answered = { sessionId, requestId -> app?.notifications?.cancelAnswered(id, sessionId, requestId) },
+        linkOrigin = { sessionId ->
+            val owner = app
+            val place = owner?.currentNavigationPlace()
+            val epoch = owner?.linkForegroundEpoch
+            val shown = isShowing(sessionId)
+            val visible = {
+                owner != null && place != null && owner.hostById(id) === this &&
+                    owner.linkForegroundEpoch == epoch && isInForeground && !owner.lock.locked.value &&
+                    shouldApplyDeferredNavigation(place, owner.currentNavigationPlace(), !shown || isShowing(sessionId))
+            }
+            visible
+        },
+        refreshLinks = { sessionId -> app?.requests?.rereadSession(this, sessionId) },
         openLink = { url ->
             val owner = app
             if (owner != null && owner.hostById(id) === this && !owner.lock.locked.value) {

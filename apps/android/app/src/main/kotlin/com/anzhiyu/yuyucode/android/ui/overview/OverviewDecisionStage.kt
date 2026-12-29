@@ -52,6 +52,7 @@ import com.anzhiyu.yuyucode.android.ui.common.openExternalUrl
 import kotlinx.coroutines.launch
 import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
+import com.anzhiyu.yuyucode.android.app.botWorkReplyRoute
 import com.anzhiyu.yuyucode.android.app.DoneBlockingRecord
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -1345,6 +1346,8 @@ private fun BlockingStageBody(
                             requests = botHomeState?.botRequests.orEmpty(),
                             workSessionId = sid,
                             explicitRequestId = sessionSummary?.bot?.requestId,
+                            workHostId = item.host.id,
+                            botId = sessionSummary?.bot?.botId,
                         )
                     } else {
                         null
@@ -1406,6 +1409,10 @@ private fun BlockingStageBody(
                                     payload = payload,
                                     fallbackClient = fallbackHost?.client,
                                     fallbackSessionId = directRoute.fallbackSessionId,
+                                    botWork = botWorkReplyRoute(
+                                        item.host, sid, botHomeHost, req,
+                                        sessionSummary?.bot, matchingWorkReq, directRoute,
+                                    ),
                                     onRestrictedFailure = { directRestricted = true },
                                     onAnswered = {
                                         app.requests.invalidateSession(item.host.id, sid)

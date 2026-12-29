@@ -3831,7 +3831,11 @@ class AppModel(val context: Context) {
         externalPairing.clear()
     }
 
+    internal var linkForegroundEpoch = 0L
+        private set
+
     fun onActivityLeavingForeground() {
+        linkForegroundEpoch++
         pausePairing()
         foregroundState.onActivityLeavingForeground()
         updateReadAheadEligibility()
@@ -4402,6 +4406,7 @@ class AppModel(val context: Context) {
     }
 
     fun onEnterBackground() {
+        linkForegroundEpoch++
         foregroundState.onEnterBackground()
         account.setForeground(false)
         companyServerMonitor.setInFront(false)

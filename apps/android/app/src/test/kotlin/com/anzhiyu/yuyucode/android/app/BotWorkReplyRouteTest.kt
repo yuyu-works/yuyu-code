@@ -106,9 +106,10 @@ class BotWorkReplyRouteTest {
         cards: List<BotWorkRequestEntry> = listOf(forwarded),
         jobs: List<BotRequest> = listOf(job),
         task: String? = job.id,
+        entry: String? = job.escalatedEntryId,
     ) = matchingBotWorkReply(
         request = ask, cards = cards, jobs = jobs, workHostId = "work", workSessionId = "work-session",
-        homeHostId = "home", chatSessionId = "chat", botId = "bot", taskId = task, entryId = "card",
+        homeHostId = "home", chatSessionId = "chat", botId = "bot", taskId = task, entryId = entry,
     )
 
     @Test
@@ -150,6 +151,7 @@ class BotWorkReplyRouteTest {
             assertNull(match(jobs = listOf(other)))
         }
         assertNull(match(cards = listOf(forwarded, forwarded)))
+        assertNull(match(jobs = listOf(job.copy(escalatedEntryId = null)), entry = null))
         assertNull(match(jobs = listOf(job, job.copy(id = "second")), task = null))
     }
 
@@ -178,7 +180,8 @@ class BotWorkReplyRouteTest {
                 route.submit(home, "chat", request, "allow_once", mapOf("optionId" to "yes")) { current }
             }.exceptionOrNull()
             assertTrue(error is HostRpcException && error.code == "request_changed")
-            assertEquals(if (mode == "race" || mode == "late") 1 else 0, channel.recorded.count { it.method == "permissions.respond" })
+            val sent = channel.recorded.count { it.method == "permissions.respond" }
+            assertEquals(if (mode == "race" || mode == "late") 1 else 0, sent)
             assertEquals(if (mode in listOf("absent", "changed", "race")) 1 else 0, jumps)
         }
     }

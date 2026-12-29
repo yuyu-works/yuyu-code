@@ -126,7 +126,7 @@ private fun ToolEntry.approvalSubject() = copy(
     structured = null,
 )
 
-private fun ThreadRequest.approvalSubject(): ThreadRequest? = when (this) {
+internal fun ThreadRequest.approvalSubject(): ThreadRequest? = when (this) {
     is ThreadRequest.BotChange -> copy(entry = entry.copy(after = null))
     is ThreadRequest.BotTargetAccess -> takeIf { entry.handoff != null }
     is ThreadRequest.Permission -> copy(tool = tool.approvalSubject())
@@ -161,6 +161,8 @@ class RequestAnswerer(
     private val currentRequest: (sessionId: String, requestId: String) -> ThreadRequest? = { _, _ -> null },
     private val currentHost: () -> HostUiState? = { null },
     private val openLink: (String) -> Unit = {},
+    private val linkOrigin: (String) -> (() -> Boolean) = { { true } },
+    private val refreshLinks: (String) -> Unit = {},
 ) {
     constructor(
         client: HostClient,
@@ -202,6 +204,7 @@ class RequestAnswerer(
 
     /** Answers on their way, a verification included, so a second tap sends nothing. */
     private val sending = mutableSetOf<Pair<String, String>>()
+    private val links = LinkReplies(scope)
 
     /** Returns true while an answer for [requestId] in [sessionId] is already in flight. */
     fun isSending(sessionId: String, requestId: String): Boolean = (sessionId to requestId) in sending
@@ -316,6 +319,7 @@ class RequestAnswerer(
         payload: Map<String, Any?> = emptyMap(),
         fallbackClient: HostClient? = null,
         fallbackSessionId: String? = null,
+        botWork: BotWorkReplyRoute? = null,
         skipVerification: Boolean = false,
         onRestrictedFailure: (() -> Unit)? = null,
         onAccepted: () -> Unit = {},
@@ -340,6 +344,11 @@ class RequestAnswerer(
             allows = answerAllows(request, decision, payload),
             grantsFullAccess = answerGrantsFullAccess(request, decision, payload),
             call = { primaryCall(targetClient) },
+            linkDecision = decision,
+            linkTarget = LinkDestination(targetClient, targetSessionId, botWork),
+            linkFallback = if (fallbackClient != null && !fallbackSessionId.isNullOrBlank()) {
+                LinkDestination(fallbackClient, fallbackSessionId, botWork)
+            } else null,
             skipVerification = skipVerification,
             fallbackOnRestricted = fallbackCall,
             onRestrictedFailure = onRestrictedFailure,
@@ -392,11 +401,14 @@ class RequestAnswerer(
     )
 
     /** Sends [call] as the answer to the request [requestId] names, its [answerKey]. [onGone] takes the place of [gone]. */
-    fun send(
+    internal fun send(
         sessionId: String,
         requestId: String,
         allows: Boolean,
         call: suspend (HostClient) -> Any?,
+        linkDecision: String = "",
+        linkTarget: LinkDestination? = null,
+        linkFallback: LinkDestination? = null,
         grantsFullAccess: Boolean = false,
         request: ThreadRequest? = null,
         payload: Map<String, Any?> = emptyMap(),
@@ -418,17 +430,17 @@ class RequestAnswerer(
         if (!sending.add(key)) return false
         val checkAllow = allows && !skipVerification
         val batchAllow = skipVerification && request is ThreadRequest.Permission
-        val subject = if (checkAllow || grantsFullAccess || batchAllow) request?.approvalSubject() else null
-        val link = when (subject) {
-            is ThreadRequest.Elicitation -> subject.elicitation
-            is ThreadRequest.BotWorkRequest -> subject.entry.permission?.elicitation
+        val link = when (request) {
+            is ThreadRequest.Elicitation -> request.elicitation
+            is ThreadRequest.BotWorkRequest -> request.entry.permission?.elicitation
             else -> null
         } as? PendingElicitation.Url
+        val subject = if (checkAllow || grantsFullAccess || batchAllow || link != null) request?.approvalSubject() else null
+        val origin = if (link != null) linkOrigin(sessionId) else null
         onAccepted()
         scope.launch {
             fun completed(result: Any?) {
                 answered(sessionId, requestId)
-                if (isActive && link != null && payload["openUrl"] == link.url) openLink(link.url)
                 onAnswered(result)
             }
             try {
@@ -483,6 +495,41 @@ class RequestAnswerer(
                     return@launch
                 }
                 edit(sessionId) { it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId) }
+                if (link != null && request != null && origin != null) {
+                    val receipt = links.submit(
+                        key, request, linkTarget ?: LinkDestination(client, sessionId), linkFallback,
+                        linkDecision, payload, call = { call(client) }, retry = fallbackOnRestricted,
+                        stillCurrent = { isActive && origin() && !changedWhileWaiting() && beforeSend?.invoke() != false },
+                        refresh = { refreshLinks(sessionId) },
+                        lateReceipt = {
+                            edit(sessionId) {
+                                it.copy(hidden = it.hidden + requestId, failures = it.failures - requestId)
+                            }
+                            answered(sessionId, requestId)
+                        },
+                    )
+                    if (receipt?.isSuccess == true) {
+                        val result = receipt.getOrNull()
+                        answered(sessionId, requestId)
+                        if (checkAllow && payload["openUrl"] == link.url && isActive && origin()) openLink(link.url)
+                        onAnswered(result)
+                        onAnsweredSuspend(result)
+                    } else {
+                        val error = receipt?.exceptionOrNull()
+                        if (error is HostRpcException && error.code == "not_found") {
+                            onGone()
+                            return@launch
+                        }
+                        if (error is HostRpcException && error.code == "restricted") onRestrictedFailure?.invoke()
+                        val words = if (error == null) YuyuStrings.t("The computer hasn’t replied. The link didn’t open.")
+                            else failureWords(error, computerName())
+                        edit(sessionId) {
+                            it.copy(hidden = it.hidden - requestId, failures = it.failures + (requestId to words))
+                        }
+                        onFailed(words)
+                    }
+                    return@launch
+                }
                 val result = try {
                     call(client)
                 } catch (e: CancellationException) {
