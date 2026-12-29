@@ -1553,10 +1553,7 @@ class DeviceCache(
         val notes = linkedMapOf<String, CachedThreadNote>()
         for (file in files.filter { it.isFile && it.extension == "json" }) {
             val name = file.nameWithoutExtension
-            val note = saved[name] ?: run {
-                val cached = readFile<CachedThread>(file) ?: return null
-                CachedThreadNote.from(cached)
-            }
+            val note = saved[name] ?: readFile<CachedThread>(file)?.let(CachedThreadNote::from)
             if (note != null) notes[name] = note
         }
         return if (notes != saved) keepNotes(hostId, notes) else {

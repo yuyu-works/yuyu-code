@@ -497,4 +497,39 @@ class DeviceCacheReadAheadTest {
             callerPool.shutdownNow()
         }
     }
+
+    @Test
+    fun `rebuilding read-ahead index skips a damaged thread file and keeps read-ahead working`(@TempDir dir: File) {
+        val cache = DeviceCache(dir)
+        try {
+            cache.save(thread("healthy-1", updatedAt = 5.0), "host", 10_000L)
+            cache.save(thread("healthy-2", updatedAt = 7.0), "host", 11_000L)
+            cache.flushNow()
+            assertTrue(cache.notesFileForTest("host").delete())
+            val damaged = cache.threadFileForTest("damaged", "host")
+            damaged.writeText("{truncated")
+        } finally {
+            cache.close()
+        }
+
+        val rebuilt = DeviceCache(dir)
+        try {
+            val notes = rebuilt.notes("host")
+            assertNotNull(notes)
+            assertEquals(setOf("healthy-1", "healthy-2"), notes?.keys)
+            assertEquals(5.0, notes?.get("healthy-1")?.updatedAt)
+            assertEquals(7.0, notes?.get("healthy-2")?.updatedAt)
+
+            assertTrue(rebuilt.saveReadAhead(thread("ahead-new", updatedAt = 9.0), summary("ahead-new", updatedAt = 9.0), "host"))
+            assertTrue(rebuilt.notes("host")?.get("ahead-new")?.isReadAhead == true)
+            assertNotNull(rebuilt.thread("ahead-new", "host"))
+
+            // Damaged file is conservatively kept on disk rather than deleted.
+            val damaged = rebuilt.threadFileForTest("damaged", "host")
+            assertTrue(damaged.exists())
+            assertEquals("{truncated", damaged.readText())
+        } finally {
+            rebuilt.close()
+        }
+    }
 }
