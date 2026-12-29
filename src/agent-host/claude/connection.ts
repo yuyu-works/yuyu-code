@@ -2972,6 +2972,7 @@ export class ClaudeConnection implements AgentConnection {
     // The messages this result answers, or that were stopped with it: none of them runs on.
     const resultUuids = resultMessageUuids(result)
     for (const uuid of resultUuids) {
+      session.foregroundSteer.moving.delete(uuid)
       this.settleHeld(session, uuid, 'read')
       turn?.pendingSteers.delete(uuid)
     }
@@ -3363,6 +3364,11 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   register(sessionId: string, target: SessionTarget): void {
+    // A pending withdrawal belongs to the original session target.
+    const previous = this.targets.get(sessionId)
+    if (previous && previous !== target) {
+      this.sessions.get(sessionId)?.foregroundSteer.moving.clear()
+    }
     this.targets.set(sessionId, target)
     this.unregistered.delete(sessionId)
     const early = this.pending.get(sessionId)
@@ -3373,6 +3379,7 @@ export class ClaudeConnection implements AgentConnection {
 
   unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
     if (target && this.targets.get(sessionId) !== target) return
+    this.sessions.get(sessionId)?.foregroundSteer.moving.clear()
     this.targets.delete(sessionId)
     if (options?.unload) return
     this.pending.delete(sessionId)

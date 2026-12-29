@@ -71,9 +71,10 @@ export function canSteer(
 
 export function resetSteerState(
   session: Pick<QuickReplySession, 'quickReplies' | 'foregroundSteer'>,
+  keepWithdrawals = false,
 ): void {
   session.quickReplies.clear()
-  resetForegroundSteer(session.foregroundSteer)
+  resetForegroundSteer(session.foregroundSteer, keepWithdrawals)
 }
 
 /**
@@ -90,7 +91,7 @@ export function settleTurnSteers(
     promoting.add(uuid)
     if (!turn.cancelled) held.settledWhilePromoting = true
   }
-  resetSteerState(session)
+  resetSteerState(session, !turn.cancelled)
   turnSettled(session, turn, promoting)
 }
 
@@ -120,9 +121,9 @@ function trackForegroundSteer(
   session.foregroundSteer.moving.set(uuid, {
     queued: false,
     sendNow() {
-      if (!turn || session.turn !== turn || session.query !== query) return
-      if (!turn.pendingSteers.delete(uuid)) return
-      if (canSteer(false, session)) {
+      if (!turn || turn.cancelled || session.query !== query) return
+      // A normal finish can beat the withdrawal. Return the message to the paused queue.
+      if (session.turn === turn && turn.pendingSteers.delete(uuid) && canSteer(false, session)) {
         try {
           turn.pendingSteers.add(send())
           return
