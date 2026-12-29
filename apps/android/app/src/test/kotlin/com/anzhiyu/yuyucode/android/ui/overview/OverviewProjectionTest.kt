@@ -174,6 +174,17 @@ class OverviewProjectionTest {
     }
 
     @Test
+    fun stoppedWorkflowsRemainAvailableForArchiveButNeverResume() {
+        val stopped = task.copy(status = TaskStatus.CANCELLED, running = false, needsYou = false)
+        val row = project(state(stopped)).active.single()
+        assertEquals(Bucket.STOPPED, row.bucket)
+        assertFalse(row.canResume)
+        assertFalse(row.canStop)
+        assertTrue(row.canArchive)
+        assertTrue(project(state(stopped.copy(archivedAt = 3_000.0))).items.isEmpty())
+    }
+
+    @Test
     fun deferredAnswersRequireTheExactRoundAndDecisionStillOnScreen() {
         val need = TaskNeed.Review("build", "r")
         val round = RoundView("r", "build", 1)

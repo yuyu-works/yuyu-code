@@ -262,11 +262,28 @@ internal fun projectOverview(
     }
 
     val nodes = buildOverviewNodes(hosts)
+    val workflows = mutableMapOf<String, HomeNode>()
     for (node in nodes) {
         val hid = node.host.id
-        node.children.mapNotNullTo(represented) { it.session?.let { s -> "session:$hid/${s.id}" } }
+        node.children.mapNotNullTo(represented) { child ->
+            child.session?.let { "session:${child.hostId?.takeIf(String::isNotBlank) ?: hid}/${it.id}" }
+        }
+        node.task?.let { workflows["task:$hid/${it.id}"] = node }
+    }
+    // Home moves stopped and returned workflows into history. Overview keeps unarchived work for
+    // its stopped and unread groups, including workflows that were stopped from another device.
+    for ((host, state) in hosts) {
+        for (task in state.tasks) {
+            if (task.archivedAt != null) continue
+            val id = "task:${host.id}/${task.id}"
+            workflows.getOrPut(id) {
+                val source = task.from?.sessionId?.let(state::session)
+                HomeNode(host, state, task = task, taskScratch = source?.scratch == true)
+            }
+        }
+    }
+    for ((id, node) in workflows) {
         val task = node.task ?: continue
-        val id = "task:$hid/${task.id}"
         val activeStep = task.steps.firstOrNull { it.state == StepState.NEEDS_YOU }
             ?: task.steps.firstOrNull { it.state == StepState.RUNNING }
         val bucket = if (id in handoffs) Bucket.WAITING else task.bucket(node)
@@ -275,7 +292,12 @@ internal fun projectOverview(
             firstEntry[id]?.takeIf { it.request != null }?.let { resolveInboxRowTitle(it, requests).first }
                 ?: activeStep?.question?.takeIf(String::isNotBlank)
                 ?: YuyuStrings.tf("%@ is waiting for you", stepName)
-        } else stepName
+        } else when (task.status) {
+            TaskStatus.CANCELLED -> YuyuStrings.t("Stopped")
+            TaskStatus.DROPPED -> YuyuStrings.t("Dropped")
+            TaskStatus.DONE -> YuyuStrings.t("Done")
+            else -> stepName
+        }
         rows[id] = OverviewWorkItem(
             id, node.host, node.hostState, task.projectPath.takeUnless { node.scratch || it.isBlank() },
             OverviewKind.WORKFLOW, bucket, node.title, activity,
@@ -297,10 +319,12 @@ internal fun projectOverview(
             val failed = threads.firstOrNull {
                 it.hostId == host.id && it.latest.routineId == routine.id && it.latest.kind == AgentInboxKind.FAILED
             }?.latest
+            val waits = routine.rowStatus is Routine.RowStatus.Waiting ||
+                run?.sessionId?.let(state::session)?.isWaitingUser == true
             val bucket = when {
-                id in waiting || run?.status == RunStatus.Waiting -> Bucket.WAITING
+                id in waiting || waits -> Bucket.WAITING
                 run?.status?.isActive == true -> Bucket.RUNNING
-                failed != null || routine.lastRun?.status == RunStatus.Failed || routine.unseen.failed > 0 -> Bucket.STOPPED
+                failed != null || routine.lastRun?.status?.isFailed == true || routine.unseen.failed > 0 -> Bucket.STOPPED
                 routine.unseen.ended > 0 -> Bucket.DONE_UNREAD
                 else -> continue
             }
