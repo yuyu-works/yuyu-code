@@ -32,17 +32,43 @@ internal data class McpCall(
 
         /**
          * Returns the MCP tool(s) a title names: one, or a comma-separated list (OpenCode Code Mode);
-         * null unless every part names an MCP tool.
+         * null unless every part names an MCP tool. When [strict] is true, ambiguous `kettu[_./]*`
+         * forms are ignored so shell commands, paths, and hostnames stay intact.
          */
-        fun of(title: String): List<McpCall>? {
+        fun of(title: String, strict: Boolean = false): List<McpCall>? {
             val parts = title.split(',')
             if (parts.isEmpty()) return null
             val calls = ArrayList<McpCall>(parts.size)
             for (part in parts) {
-                val parsed = one(part) ?: return null
+                val parsed = one(part, strict) ?: return null
                 calls.add(parsed)
             }
             return calls
+        }
+
+        /**
+         * Rule 1: ambiguous `kettu_*`/`kettu.*`/`kettu/*` titles are treated as built-in tools
+         * only for `other`, `switch_mode`, unspecified kinds, or `execute` calls whose `rawInput`
+         * is a JSON object without `command`/`cmd`.
+         */
+        fun allowsAmbiguousToolTitle(kind: ToolEntry.Kind?, rawInput: String? = null): Boolean = when (kind) {
+            null, ToolEntry.Kind.OTHER, ToolEntry.Kind.SWITCH_MODE -> true
+            ToolEntry.Kind.EXECUTE -> isNonCommandJsonObject(rawInput)
+            ToolEntry.Kind.READ,
+            ToolEntry.Kind.EDIT,
+            ToolEntry.Kind.DELETE,
+            ToolEntry.Kind.MOVE,
+            ToolEntry.Kind.SEARCH,
+            ToolEntry.Kind.FETCH,
+            ToolEntry.Kind.THINK,
+            -> false
+        }
+
+        private fun isNonCommandJsonObject(rawInput: String?): Boolean {
+            val trimmed = rawInput?.trim() ?: return false
+            if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return false
+            val obj = runCatching { Json.parseToJsonElement(trimmed) as? JsonObject }.getOrNull() ?: return false
+            return "command" !in obj && "cmd" !in obj
         }
 
         fun builtinToolName(name: String): String = YuyuBrand.builtinToolName(name)
@@ -52,14 +78,32 @@ internal data class McpCall(
         fun displayServerName(server: String): String = YuyuBrand.displayServerName(server, YuyuStrings.isChinese())
 
         // Keep the original title for tool dispatch and permission matching.
-        fun displayTitle(title: String): String = YuyuBrand.displayToolTitle(title, YuyuStrings.isChinese())
+        fun displayTitle(
+            title: String,
+            toolKind: ToolEntry.Kind? = null,
+            rawInput: String? = null,
+        ): String = YuyuBrand.displayToolTitle(
+            title = title,
+            chinese = YuyuStrings.isChinese(),
+            strict = !allowsAmbiguousToolTitle(toolKind, rawInput),
+        )
 
+        /**
+         * Rule 2: bodies starting with `Wants to use ` or `想使用 ` name a tool (rename strict and
+         * ambiguous forms); bare bodies without that prefix rename only unambiguous tool titles so
+         * commands like `kettu_sync` or `kettu/log` stay verbatim.
+         */
         fun permissionBody(body: String): String {
-            val prefix = listOf("Wants to use ", "想使用 ").firstOrNull { body.startsWith(it) }.orEmpty()
-            return prefix + displayTitle(body.removePrefix(prefix))
+            val prefix = listOf("Wants to use ", "想使用 ").firstOrNull { body.startsWith(it) }
+            val zh = YuyuStrings.isChinese()
+            return if (prefix != null) {
+                prefix + YuyuBrand.displayToolTitle(body.removePrefix(prefix), zh, strict = false)
+            } else {
+                YuyuBrand.displayToolTitle(body, zh, strict = true)
+            }
         }
 
-        private fun one(raw: String): McpCall? {
+        private fun one(raw: String, strict: Boolean = false): McpCall? {
             val name = raw.trim()
             if (name.isEmpty()) return null
             CLAUDE_NAME.matchEntire(name)?.let { m ->
@@ -68,8 +112,10 @@ internal data class McpCall(
             COLON_NAME.matchEntire(name)?.let { m ->
                 return McpCall(server = KETTU, tool = m.groupValues[1], direct = true)
             }
-            JOINED_NAME.matchEntire(name)?.let { m ->
-                return McpCall(server = KETTU, tool = m.groupValues[2], direct = m.groupValues[1] != ".")
+            if (!strict) {
+                JOINED_NAME.matchEntire(name)?.let { m ->
+                    return McpCall(server = KETTU, tool = m.groupValues[2], direct = m.groupValues[1] != ".")
+                }
             }
             return null
         }
@@ -77,10 +123,11 @@ internal data class McpCall(
 }
 
 /** The title as the app shows it: in its own language where Kettu wrote it, else as the agent did. */
-internal val ToolEntry.displayTitle: String get() = titleTemplate?.text ?: McpCall.displayTitle(title)
+internal val ToolEntry.displayTitle: String
+    get() = titleTemplate?.text ?: McpCall.displayTitle(title, toolKind = toolKind, rawInput = rawInput)
 
 internal val BotWorkRequestEntry.displayTitle: String
-    get() = toolTitleTemplate?.text ?: McpCall.displayTitle(toolTitle)
+    get() = toolTitleTemplate?.text ?: McpCall.displayTitle(toolTitle, toolKind = toolKind, rawInput = rawInput)
 
 /** What the work waits on. The computer clears the title alone, so its message counts only beside one. */
 internal val BotRequest.shownWaitingTitle: String?
@@ -226,7 +273,10 @@ internal object ToolNames {
         sessionTitleLookup: (String) -> String? = { null },
         projectRoots: List<String> = emptyList(),
     ): ToolDisplayName? {
-        val calls = McpCall.of(tool.title) ?: return null
+        val calls = McpCall.of(
+            title = tool.title,
+            strict = !McpCall.allowsAmbiguousToolTitle(tool.toolKind, tool.rawInput),
+        ) ?: return null
         val first = calls.firstOrNull() ?: return null
         if (calls.size > 1) {
             val names = calls.map { call ->

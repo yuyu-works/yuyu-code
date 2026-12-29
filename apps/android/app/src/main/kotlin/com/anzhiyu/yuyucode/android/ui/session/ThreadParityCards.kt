@@ -87,7 +87,6 @@ import com.anzhiyu.yuyucode.kit.model.inferFileAccessHomeDir
 import com.anzhiyu.yuyucode.kit.model.plainText
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.yuyu.HostMessage
-import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.text.DateFormat
 import java.util.Calendar
 import java.util.Date
@@ -226,22 +225,13 @@ internal fun YuyuDividerRow(
     }
 }
 
-/** Formats display-only action text for `WorkAsks`, replacing built-in server and tool names with the app's own name. */
+/** Formats display-only action text for `WorkAsks`, keeping question/elicitation text verbatim and renaming approval tool labels. */
 internal fun formatWorkAsksAction(event: FromYuyuEvent.WorkAsks): String {
     val label = event.label.takeIf { it.isNotBlank() }
     return when (event.ask) {
         "question" -> if (label != null) YuyuStrings.tf("asks: %@", label) else YuyuStrings.t("has a question")
         "plan" -> YuyuStrings.t("sent its plan for review")
-        "elicitation" -> if (label != null) {
-            val shown = if (label == McpCall.KETTU) {
-                YuyuBrand.shownName(YuyuStrings.isChinese())
-            } else {
-                McpCall.displayTitle(label)
-            }
-            YuyuStrings.tf("waits for an answer: %@", shown)
-        } else {
-            YuyuStrings.t("waits for an answer")
-        }
+        "elicitation" -> if (label != null) YuyuStrings.tf("waits for an answer: %@", label) else YuyuStrings.t("waits for an answer")
         else -> if (label != null) YuyuStrings.tf("asks to approve: %@", McpCall.displayTitle(label)) else YuyuStrings.t("asks for approval")
     }
 }

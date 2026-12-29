@@ -30,7 +30,9 @@ internal data class NoticeWords(val title: String, val body: String) {
                 }
             }
             // Words that would be cut may lose what the request is about, or the counts at the end.
-            val fallback = if (attention.kind == HostAttention.Kind.PERMISSION) {
+            val isQuestion = attention.parts is AttentionParts.Ask ||
+                NotificationReplySupport.isQuestionAttention(attention)
+            val fallback = if (attention.kind == HostAttention.Kind.PERMISSION && !isQuestion) {
                 McpCall.permissionBody(attention.body)
             } else {
                 attention.body

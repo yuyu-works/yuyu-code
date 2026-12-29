@@ -56,5 +56,46 @@
       "params": { "server": "github", "tool": "kettu_search" },
       "keeps": ["github", "kettu_search"]
     }
+  ],
+  "kinds": [
+    { "kind": "other", "title": "kettu_browser_tabs", "shows": ["browser_tabs"] },
+    { "kind": "other", "title": "kettu.browser_tabs", "shows": ["browser_tabs"] },
+    { "kind": "execute", "title": "mcp__kettu__browser_tabs", "shows": ["browser_tabs"] },
+    { "kind": "execute", "title": "kettu: browser_tabs", "shows": ["browser_tabs"] },
+    {
+      "kind": "execute",
+      "title": "kettu_browser_tabs",
+      "rawInput": "{\"tab\":1}",
+      "shows": ["browser_tabs"]
+    },
+    { "kind": "execute", "title": "kettu_sync", "keeps": ["kettu_sync"] },
+    { "kind": "execute", "title": "kettu/log", "keeps": ["kettu/log"] },
+    {
+      "kind": "execute",
+      "title": "kettu/log",
+      "rawInput": "{\"command\":\"kettu/log\"}",
+      "keeps": ["kettu/log"]
+    },
+    { "kind": "read", "title": "kettu.log", "keeps": ["kettu.log"] },
+    { "kind": "edit", "title": "kettu/notes", "keeps": ["kettu/notes"] },
+    { "kind": "search", "title": "kettu_theme", "keeps": ["kettu_theme"] },
+    { "kind": "fetch", "title": "kettu.dev", "keeps": ["kettu.dev"] }
+  ],
+  "bodies": [
+    { "body": "Wants to use kettu_browser_tabs", "shows": ["browser_tabs"] },
+    { "body": "Wants to use kettu: browser_tabs", "shows": ["browser_tabs"] },
+    { "body": "想使用 mcp__kettu__browser_tabs", "shows": ["browser_tabs"] },
+    { "body": "kettu: browser_tabs", "shows": ["browser_tabs"] },
+    { "body": "kettu_sync", "keeps": ["kettu_sync"] },
+    { "body": "kettu/log", "keeps": ["kettu/log"] },
+    { "body": "Run kettu_sync", "keeps": ["Run kettu_sync"] }
+  ],
+  "context": [
+    { "name": "browser_tabs", "server": "kettu", "shows": ["browser_tabs"] },
+    { "name": "read_kettu_guide", "server": "kettu", "shows": ["read_guide"] },
+    { "name": "mcp__kettu__browser_click", "server": "kettu", "shows": ["browser_click"] },
+    { "name": "kettu_browser_click", "server": null, "shows": ["browser_click"] },
+    { "name": "kettu_search", "server": "github", "keeps": ["kettu_search", "github"] },
+    { "name": "browser_tabs", "server": "kettu-fork", "keeps": ["browser_tabs", "kettu-fork"] }
   ]
 }

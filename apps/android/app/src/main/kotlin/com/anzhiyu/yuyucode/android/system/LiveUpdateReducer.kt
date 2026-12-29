@@ -43,7 +43,22 @@ data class LivePendingApproval(
     val isDestructive: Boolean = false,
     val denyRequestId: String? = allowOnce?.requestId,
 ) {
-    val shownSummary: String? get() = (summaryTemplate?.text ?: summary)?.let(McpCall::permissionBody)
+    /**
+     * True once [heldTo] replaced [summary] with the loaded request's own command preview or
+     * already-formatted headline; kept out of the primary constructor so data-class equality stays
+     * compatible with existing callers and tests.
+     */
+    internal var fromLoadedRequest: Boolean = false
+        private set
+
+    internal fun markFromLoadedRequest(): LivePendingApproval = apply { fromLoadedRequest = true }
+
+    val shownSummary: String?
+        get() = if (fromLoadedRequest) {
+            summary
+        } else {
+            (summaryTemplate?.text ?: summary)?.let(McpCall::permissionBody)
+        }
 
     val requestId: String?
         get() = denyRequestId?.takeIf { it.isNotBlank() } ?: allowOnce?.requestId
@@ -69,7 +84,7 @@ data class LivePendingApproval(
             summary = request.permission.commandPreview ?: presentation.headline,
             summaryTemplate = null,
             denyRequestId = requestId,
-        )
+        ).markFromLoadedRequest()
     }
 }
 

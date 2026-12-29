@@ -4035,18 +4035,33 @@ internal fun requestHeader(
     (request as? ThreadRequest.BotWorkRequest)?.entry?.askedBy?.let { YuyuStrings.tf("%@ asks you", it.botName) }
         ?: requestHeadline(request, computerName, sessionAgentName)
 
-/** Keeps one button for options that would show the same label and mean the same answer. */
+private val BUILTIN_MCP_OPTION_CODE_SPAN = Regex("""`(mcp__kettu__[A-Za-z0-9_.-]+)`""")
+
+/** Rule 4: on approval button labels, rename only backtick code spans starting with `mcp__kettu__`. */
+private fun displayPermissionOptionCodeSpans(text: String): String =
+    if (!text.contains("`mcp__kettu__")) {
+        text
+    } else {
+        BUILTIN_MCP_OPTION_CODE_SPAN.replace(text) { m ->
+            "`${McpCall.displayTitle(m.groupValues[1], toolKind = ToolEntry.Kind.EXECUTE)}`"
+        }
+    }
+
+/** Keeps one button for options that would show the same raw label and mean the same answer. */
 internal fun distinctPermissionOptionsByLabel(
     options: List<OrderedPermissionOption>,
 ): List<OrderedPermissionOption> =
-    options.distinctBy { localizedPermissionOptionLabel(it.option) to it.option.kind.allows }
+    options.distinctBy { rawPermissionOptionLabel(it.option) to it.option.kind.allows }
 
 private fun localizedPermissionFallback(key: String, zhFallback: String): String {
     val translated = YuyuStrings.t(key)
     return if (YuyuStrings.isChinese() && translated == key) zhFallback else translated
 }
 
-internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String {
+internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String =
+    displayPermissionOptionCodeSpans(rawPermissionOptionLabel(option))
+
+private fun rawPermissionOptionLabel(option: PendingPermission.Option): String {
     option.wordedName?.let { return visibleRequestSingleLine(it) }
     // Trim only standard ASCII whitespace so control characters like U+0008 stay visible as marks.
     val trimmed = option.name.trim { it == ' ' || it == '\t' || it == '\n' || it == '\r' }

@@ -131,7 +131,6 @@ object YuyuBrand {
     private val MCP_JOINED_NAME = Regex("""^kettu([_./])([a-z0-9_]+)$""")
     private val MCP_WRAPPED_PREFIX = Regex("""^mcp__?kettu_""")
     private val MCP_DOTTED_CALL = Regex("""^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$""")
-    private val MCP_BUILTIN_SERVER = Regex("""^kettu(?:-kettu(?:-\d+)?)?$""")
 
     /** Display-only name of a built-in MCP tool; keep the original name for wire calls and matching. */
     fun builtinToolName(name: String): String = when (name) {
@@ -144,17 +143,20 @@ object YuyuBrand {
     fun builtinToolTitle(tool: String, chinese: Boolean): String =
         shownName(chinese) + (if (chinese) "：" else ": ") + builtinToolName(tool)
 
-    /** Display-only server name in MCP lists: own server (including Codex's longer id) uses app name. */
+    /** Display-only server name for grants and forms: recognizes only the exact built-in server id. */
     fun displayServerName(server: String, chinese: Boolean): String =
-        if (MCP_BUILTIN_SERVER.matches(server)) shownName(chinese) else server
+        if (server == MCP_SERVER) shownName(chinese) else server
 
     /**
-     * Display-only tool title: renames recognized built-in MCP spellings and mixed dotted script
-     * call lists (`kettu.a_tool, github.search_issues`) while leaving third-party names and free
-     * text intact. Never use for tool dispatch, permission matching, or ids.
+     * Display-only tool title: renames recognized built-in MCP spellings and (when [strict] is
+     * false) ambiguous spellings or mixed dotted script call lists while leaving third-party names
+     * and free text intact. Never use for tool dispatch, permission matching, or ids.
      */
-    fun displayToolTitle(title: String, chinese: Boolean): String {
+    fun displayToolTitle(title: String, chinese: Boolean, strict: Boolean = false): String {
         if (!title.contains(MCP_SERVER)) return title
+        if (strict) {
+            return parseStrictBuiltinTool(title)?.let { builtinToolTitle(it, chinese) } ?: title
+        }
         val rawParts = title.split(',')
         val directNames = ArrayList<String>(rawParts.size)
         var allDirect = true
@@ -185,6 +187,16 @@ object YuyuBrand {
             }
         }
         return title
+    }
+
+    private fun parseStrictBuiltinTool(raw: String): String? {
+        val name = raw.trim()
+        if (name.isEmpty()) return null
+        MCP_CLAUDE_NAME.matchEntire(name)?.let {
+            if (it.groupValues[1] == MCP_SERVER) return it.groupValues[2]
+        }
+        MCP_COLON_NAME.matchEntire(name)?.let { return it.groupValues[1] }
+        return null
     }
 
     private fun parseBuiltinOrClaudeCall(raw: String): Pair<String, String>? {

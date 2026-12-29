@@ -5,6 +5,8 @@ import com.anzhiyu.yuyucode.kit.model.ModelJson
 import com.anzhiyu.yuyucode.kit.model.PendingPermission
 import com.anzhiyu.yuyucode.kit.model.PermissionKind
 import java.io.File
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -113,7 +115,22 @@ class ToolNameSamplesKitTest {
     }
 
     @Test
-    fun `grant samples rename built-in displayName while keeping raw id and wire fields`() {
+    fun `strict displayToolTitle renames only unambiguous mcp__kettu__ and kettu colon forms`() {
+        inBothLanguages { chinese, appName ->
+            for (strictTitle in listOf("mcp__kettu__browser_tabs", "kettu: browser_tabs", "kettu：browser_tabs")) {
+                val shown = YuyuBrand.displayToolTitle(strictTitle, chinese, strict = true)
+                assertNoKettu(shown, "strict($strictTitle, zh=$chinese)")
+                assertTrue(shown.contains(appName))
+                assertTrue(shown.contains("browser_tabs"))
+            }
+            for (ambiguous in listOf("kettu_sync", "kettu/log", "kettu.log", "kettu.dev", "read_kettu_guide", "call_kettu_tool")) {
+                assertEquals(ambiguous, YuyuBrand.displayToolTitle(ambiguous, chinese, strict = true))
+            }
+        }
+    }
+
+    @Test
+    fun `grant samples rename built-in displayName while keeping raw id, revocation, and wire round-trip`() {
         val grants = loadSamples().getValue("grants").jsonArray
         assertTrue(grants.isNotEmpty())
         inBothLanguages { chinese, appName ->
@@ -147,6 +164,15 @@ class ToolNameSamplesKitTest {
                 assertEquals(server, wire["server"]?.jsonPrimitive?.content)
                 assertEquals(tool, wire["tool"]?.jsonPrimitive?.content)
             }
+
+            // Two grants with the same tool name on different servers revoke and round-trip independently.
+            val ownGrant = BotGrant.McpTool(server = "kettu", tool = "search")
+            val externalGrant = BotGrant.McpTool(server = "github", tool = "search")
+            val both = listOf<BotGrant>(ownGrant, externalGrant)
+            assertEquals(listOf<BotGrant>(externalGrant), BotGrant.removing(both, ownGrant.id))
+            assertEquals(listOf<BotGrant>(ownGrant), BotGrant.removing(both, externalGrant.id))
+            val encoded = ModelJson.encodeToString(both)
+            assertEquals(both, ModelJson.decodeFromString<List<BotGrant>>(encoded))
         }
     }
 
@@ -197,7 +223,7 @@ class ToolNameSamplesKitTest {
     }
 
     @Test
-    fun `HostMessage renames built-in tool ids and elicitation notices but leaves SSH server aliases intact`() {
+    fun `HostMessage renames only allowlisted MCP message keys and leaves SSH server aliases intact`() {
         val guideMsg = HostMessage(
             key = "codex.approval.mcpToolTitle",
             params = JsonObject(mapOf("server" to JsonPrimitive("kettu"), "tool" to JsonPrimitive("read_kettu_guide"))),
@@ -205,6 +231,10 @@ class ToolNameSamplesKitTest {
         val forkMsg = HostMessage(
             key = "codex.approval.mcpToolTitle",
             params = JsonObject(mapOf("server" to JsonPrimitive("kettu-fork"), "tool" to JsonPrimitive("read_kettu_guide"))),
+        )
+        val codexElicit = HostMessage(
+            key = "codex.approval.elicitationTitle",
+            params = JsonObject(mapOf("server" to JsonPrimitive("kettu"))),
         )
         val sshMsg = HostMessage(
             key = "attention.botSshAccess",
@@ -218,8 +248,12 @@ class ToolNameSamplesKitTest {
             key = "attention.wantsToUse",
             params = JsonObject(mapOf("tool" to JsonPrimitive("cat ~/kettu/notes.md"))),
         )
-        val elicitation = HostMessage(
+        val elicitationForm = HostMessage(
             key = "elicitation.formTitle",
+            params = JsonObject(mapOf("server" to JsonPrimitive("kettu"))),
+        )
+        val elicitationUrl = HostMessage(
+            key = "elicitation.urlTitle",
             params = JsonObject(mapOf("server" to JsonPrimitive("kettu"))),
         )
         val mcpNotice = HostMessage(
@@ -232,28 +266,32 @@ class ToolNameSamplesKitTest {
         assertEquals("kettu", guideMsg.params["server"]?.jsonPrimitive?.content)
         assertEquals("read_kettu_guide", guideMsg.params["tool"]?.jsonPrimitive?.content)
         assertEquals("kettu-fork: read_kettu_guide", forkMsg.text)
+        assertEquals("Yuyu Code asks to continue", codexElicit.text)
         assertEquals("Ops wants access to the server kettu", sshMsg.text)
         assertEquals("Wants to use Yuyu Code: a_tool_added_later, github: search_issues", wantsBuiltin.text)
         assertEquals("Wants to use cat ~/kettu/notes.md", wantsCmd.text)
-        assertEquals("Yuyu Code needs some details", elicitation.text)
+        assertEquals("Yuyu Code needs some details", elicitationForm.text)
+        assertEquals("Yuyu Code asks you to open a page", elicitationUrl.text)
         assertEquals("Yuyu Code did not connect", mcpNotice.text)
 
         HostMessage.showsChinese = { true }
         assertEquals("鱼鱼 Code：read_guide", guideMsg.text)
         assertEquals("kettu-fork：read_kettu_guide", forkMsg.text)
+        assertEquals("鱼鱼 Code 请求继续", codexElicit.text)
         assertEquals("「Ops」请求访问服务器「kettu」", sshMsg.text)
         assertEquals("想使用 鱼鱼 Code：a_tool_added_later, github: search_issues", wantsBuiltin.text)
         assertEquals("想使用 cat ~/kettu/notes.md", wantsCmd.text)
-        assertEquals("鱼鱼 Code 需要一些信息", elicitation.text)
+        assertEquals("鱼鱼 Code 需要一些信息", elicitationForm.text)
+        assertEquals("鱼鱼 Code 请求打开一个网页", elicitationUrl.text)
         assertEquals("鱼鱼 Code 没有连上", mcpNotice.text)
     }
 
     @Test
-    fun `displayServerName renames built-in server variants only`() {
+    fun `displayServerName recognizes exact built-in server id only`() {
         inBothLanguages { chinese, appName ->
             assertEquals(appName, YuyuBrand.displayServerName("kettu", chinese))
-            assertEquals(appName, YuyuBrand.displayServerName("kettu-kettu", chinese))
-            assertEquals(appName, YuyuBrand.displayServerName("kettu-kettu-2", chinese))
+            assertEquals("kettu-kettu", YuyuBrand.displayServerName("kettu-kettu", chinese))
+            assertEquals("kettu-kettu-2", YuyuBrand.displayServerName("kettu-kettu-2", chinese))
             assertEquals("kettu-fork", YuyuBrand.displayServerName("kettu-fork", chinese))
             assertEquals("mykettu", YuyuBrand.displayServerName("mykettu", chinese))
             assertEquals("github", YuyuBrand.displayServerName("github", chinese))
