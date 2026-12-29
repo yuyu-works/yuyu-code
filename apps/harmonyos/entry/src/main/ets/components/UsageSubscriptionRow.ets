@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit';
 import { openGuardedExternalLink } from '../state/ExternalLinkGuard';
-import { formattedPlanPercent, usageLimitsGroups, usageLimitsWindows } from '../state/UsageLimitsModel';
+import { formattedPlanPercent, usageLimitsGroups } from '../state/UsageLimitsModel';
 import type { PlanLimitDisplayMode, UsageLimitsBalance, UsageLimitsCard, UsageLimitsCardWindow, UsageLimitsGroup } from '../state/UsageLimitsModel';
 import { usageLimitsBalanceLabel, usageLimitsBalanceSummary, usageLimitsResetError, usageLimitsResetShort,
   usageLimitsShortName, usageLimitsText } from '../state/UsageLimitsFormat';
@@ -76,6 +76,11 @@ export struct UsageSubscriptionRow {
 
   private inactive(): boolean {
     return this.card.loginRequired === true || this.card.subscription?.stoppedAt !== undefined;
+  }
+
+  private ringWindows(): UsageLimitsCardWindow[] {
+    if (this.inactive()) return [];
+    return usageLimitsGroups(this.card.limits, this.now)[0]?.windows.slice(0, 2) ?? [];
   }
 
   private stacked(): boolean {
@@ -174,7 +179,7 @@ export struct UsageSubscriptionRow {
   build() {
     Column() {
       Row({ space: 12 }) {
-        UsageLimitsRings({ windows: this.inactive() ? [] : usageLimitsWindows(this.card.limits, this.now),
+        UsageLimitsRings({ windows: this.ringWindows(), subscriptionDates: true,
           palette: this.palette, ringSize: 44, showRemaining: this.displayMode === 'left',
           agentId: this.card.agentId, agentName: this.card.name, isDark: this.isDark })
           .grayscale(this.inactive() ? 1 : 0).opacity(this.inactive() ? 0.6 : this.card.state === 'failed' ? 0.45 : 1);

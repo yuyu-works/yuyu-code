@@ -669,6 +669,10 @@ export struct HostAgentDetailPage {
       formattedPlanPercent(item.percent, this.store.planLimitDisplayMode, item.reached);
   }
 
+  private refreshHeight(): number {
+    return Math.max(30, scaledFont(30, this.store.textSizeIndex));
+  }
+
   @Builder
   private PlanAccount() {
     Column() {
@@ -690,8 +694,8 @@ export struct HostAgentDetailPage {
             }
           }.alignItems(HorizontalAlign.Start).layoutWeight(1);
           Button(hostAdminStrings(this.strings.language).refresh)
-            .constraintSize({ minHeight: 30 }).padding({ left: 10, right: 10 }).borderRadius(15)
-            .responseRegion({ x: 0, y: -7, width: '100%', height: 44 })
+            .height(this.refreshHeight()).padding({ left: 10, right: 10 }).borderRadius(this.refreshHeight() / 2)
+            .responseRegion({ x: 0, y: (this.refreshHeight() - 44) / 2, width: '100%', height: 44 })
             .fontSize(scaledFont(12, this.store.textSizeIndex))
             .fontColor(this.palette.control).backgroundColor(this.palette.controlTint)
             .enabled(this.online() && !this.busy)

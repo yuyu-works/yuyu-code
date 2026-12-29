@@ -218,7 +218,9 @@ export struct UsageSubscriptionPanel {
 
   @Builder
   private SettingRow(manage: boolean) {
-    Divider().color(this.palette.lineSubtle);
+    if (this.settings()) {
+      Divider().color(this.palette.lineSubtle);
+    }
     Row({ space: 12 }) {
       Text(manage ? this.t('Manage subscription', '管理订阅') :
         this.card.subscription?.date ? this.t('Change date', '改日期') : this.t('Set expiry date', '填到期日'))
@@ -239,7 +241,9 @@ export struct UsageSubscriptionPanel {
   @Builder
   private Impact() {
     if (this.countLine() || this.embedded) {
-      Divider().color(this.palette.lineSubtle);
+      if (this.settings()) {
+        Divider().color(this.palette.lineSubtle);
+      }
       Row({ space: 5 }) {
         if (this.countLine()) {
           Column({ space: 2 }) {

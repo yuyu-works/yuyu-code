@@ -92,7 +92,7 @@ export struct UsageLimitsAccountPage {
   @Builder
   private RingCard() {
     Row({ space: 24 }) {
-      UsageLimitsRings({ windows: this.ringWindows(), palette: this.palette, ringSize: 128,
+      UsageLimitsRings({ windows: this.ringWindows(), subscriptionDates: true, palette: this.palette, ringSize: 128,
         showRemaining: this.displayMode === 'left', agentId: this.card!.agentId,
         agentName: this.card!.name, isDark: this.isDark }).opacity(this.card!.state === 'failed' ? 0.45 : 1);
       Column({ space: 10 }) {
@@ -132,9 +132,19 @@ export struct UsageLimitsAccountPage {
   }
 
   @Builder
+  private SectionTitle(label: string) {
+    Text(label).fontSize(scaledFont(this.subscriptionDates ? 13 : 14, this.textSizeIndex))
+      .fontWeight(FontWeight.Medium).fontColor(this.subscriptionDates ? this.palette.ink3 : this.palette.ink)
+      .margin({ left: this.subscriptionDates ? 16 : 0 });
+  }
+
+  @Builder
   private WindowRows(windows: UsageLimitsCardWindow[]) {
     Column() {
       ForEach(windows, (window: UsageLimitsCardWindow, index: number) => {
+        if (this.subscriptionDates && index > 0) {
+          Divider().width('calc(100% - 28vp)').strokeWidth(0.5).color(this.palette.lineSubtle);
+        }
         Column({ space: 7 }) {
           Row() {
             Text(usageLimitsWindowName(window.limit, this.language)).fontSize(scaledFont(15.5, this.textSizeIndex))
@@ -150,9 +160,11 @@ export struct UsageLimitsAccountPage {
         .width('100%').alignItems(HorizontalAlign.Start)
         .padding({ left: !this.subscriptionDates && usageLimitsScope(window.limit) !== null && this.windows.some(item => usageLimitsScope(item.limit) === null) ? 34 : 14,
           right: 14, top: 12, bottom: 12 })
-        .border({ width: { top: index > 0 ? 0.5 : 0 }, color: this.palette.line }).accessibilityGroup(true);
+        .border({ width: { top: !this.subscriptionDates && index > 0 ? 0.5 : 0 }, color: this.palette.line }).accessibilityGroup(true);
       }, (window: UsageLimitsCardWindow): string => `${window.limit.window}:${window.percent}:${window.reached}:${this.displayMode}:${this.now}`);
-    }.width('100%').backgroundColor(this.palette.card).borderRadius(this.subscriptionDates ? 18 : 16).clip(true);
+    }.width('100%').backgroundColor(this.palette.card)
+      .border({ width: this.subscriptionDates ? 1 : 0, color: this.palette.lineSubtle })
+      .borderRadius(this.subscriptionDates ? 18 : 16).clip(true);
   }
 
   build() {
@@ -200,8 +212,7 @@ export struct UsageLimitsAccountPage {
                 onSwitch: () => this.switchAccount(), onSave: this.onSaveSubscription });
             }
             if (this.stopped()) {
-              Text(usageLimitsText(this.language, 'Windows', '用量窗口')).fontSize(scaledFont(13, this.textSizeIndex))
-                .fontColor(this.palette.ink3).margin({ left: 4 });
+              this.SectionTitle(usageLimitsText(this.language, 'Windows', '用量窗口'));
               Column({ space: 2 }) {
                 Text(usageLimitsText(this.language, 'Usage unavailable while stopped', '停了以后读不到'))
                   .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink2);
@@ -233,10 +244,10 @@ export struct UsageLimitsAccountPage {
               }
               Row({ space: 8 }) {
                 Column({ space: 1 }) {
-                  Text(usageLimitsText(this.language, 'Windows', '用量窗口')).fontSize(scaledFont(14, this.textSizeIndex))
-                    .fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+                  this.SectionTitle(usageLimitsText(this.language, 'Windows', '用量窗口'));
                   if (this.readLine().length > 0) {
                     Text(this.readLine()).fontSize(scaledFont(11, this.textSizeIndex)).fontColor(this.palette.ink3)
+                      .margin({ left: this.subscriptionDates ? 16 : 0 })
                       .maxLines(this.subscriptionDates ? undefined : 1).textOverflow({ overflow: TextOverflow.Ellipsis });
                   }
                 }
@@ -270,8 +281,7 @@ export struct UsageLimitsAccountPage {
               if (this.subscriptionDates) {
                 ForEach(usageLimitsGroups(this.card.limits, this.now), (group: UsageLimitsGroup) => {
                   if (group.scope) {
-                    Text(usageLimitsText(this.language, `${group.scope} only`, `只算 ${group.scope} 的`))
-                      .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).margin({ left: 4 });
+                    this.SectionTitle(usageLimitsText(this.language, `${group.scope} only`, `只算 ${group.scope} 的`));
                   }
                   this.WindowRows(group.windows);
                 });
@@ -336,8 +346,7 @@ export struct UsageLimitsAccountPage {
                     '达到 100% 后，该账号的会话会等待窗口重置；你也可以切换到其他智能体继续。定时任务会在那之前先停着，额度恢复后接着跑。'))
                 .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).padding({ left: 4, right: 4 });
             }
-            Text(usageLimitsText(this.language, 'Used on', '用在'))
-              .fontSize(scaledFont(14, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+            this.SectionTitle(usageLimitsText(this.language, 'Used on', '用在'));
             Column() {
               ForEach(this.card.places, (place: UsageLimitsPlace, index: number) => {
                 Row({ space: 11 }) {
@@ -387,7 +396,9 @@ export struct UsageLimitsAccountPage {
                   }
                 });
               }, (place: UsageLimitsPlace): string => `${place.hostId}/${place.agentId}/${place.connected}/${place.agentName}/${place.harnessName}/${place.hostName}`);
-            }.width('100%').backgroundColor(this.palette.card).borderRadius(16).clip(true);
+            }.width('100%').backgroundColor(this.palette.card)
+              .border({ width: this.subscriptionDates ? 1 : 0, color: this.palette.lineSubtle })
+              .borderRadius(this.subscriptionDates ? 18 : 16).clip(true);
             Button({ type: ButtonType.Normal }) {
               Row({ space: 8 }) {
                 Text(usageLimitsText(this.language, 'Usage on this account', '此账号的用量')).layoutWeight(1)
@@ -406,7 +417,9 @@ export struct UsageLimitsAccountPage {
                   Text('›').fontSize(22).fontColor(this.palette.faint);
                 }
               }.width('100%').padding(14);
-            }.width('100%').backgroundColor(this.palette.card).borderRadius(16)
+            }.width('100%').backgroundColor(this.palette.card)
+              .border({ width: this.subscriptionDates ? 1 : 0, color: this.palette.lineSubtle })
+              .borderRadius(this.subscriptionDates ? 18 : 16)
               .onClick(() => { if (this.card) this.onOpenUsage(this.card.hostId, this.card.agentId); });
           }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 32 });
         }.align(Alignment.Top).width('100%').layoutWeight(1);

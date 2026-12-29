@@ -362,3 +362,54 @@ test('disabled subscription dates keep the original quota and account controls',
   assert.match(textOn(view), /34%.*用量窗口.*达到 100%/);
   assert.doesNotMatch(textOn(view), /停了|管理订阅|重新检查|改日期/);
 });
+
+function drawRings(item, detail, subscriptionDates = true, displayMode = 'used') {
+  const strokes = [];
+  const rings = load('components/UsageLimitsRings.ets', {
+    RenderingContextSettings: class {},
+    CanvasRenderingContext2D: class {
+      resetTransform() {}
+      clearRect() { strokes.length = 0; }
+      beginPath() {}
+      arc(x, y, radius, start, end) { this.share = (end - start) / (2 * Math.PI); }
+      stroke() { strokes.push({ track: this.strokeStyle === 'track', percent: Math.round(100 * this.share) }); }
+    },
+  });
+  const parts = pages(rings);
+  const view = open(detail ? parts.UsageLimitsAccountPage : parts.UsageLimitsSection, {
+    ...props, subscriptionDates, displayMode, cards: [item], card: item, palette: { ringTrack: 'track' },
+    getUIContext: () => ({ vp2px: value => value }),
+  });
+  all(view, 'Canvas')[0].onReady[0]();
+  return { tracks: strokes.filter(s => s.track).length, values: strokes.filter(s => !s.track).map(s => s.percent) };
+}
+
+function ringCard(windows) {
+  return card({ state: 'ready', limits: windows.map(([window, usedPercent]) => ({
+    window, label: window, usedPercent, state: 'ok', observedAt: now })) });
+}
+
+test('subscription list rings follow the first group in account details, including model-only plans', () => {
+  for (const item of [
+    ringCard([['seven_day', 61], ['seven_day_fable', 41], ['five_hour', 29]]),
+    ringCard([['seven_day_gemini', 61], ['five_hour_gemini', 29], ['seven_day_claude', 12], ['five_hour_claude', 4]]),
+  ]) {
+    assert.deepEqual(drawRings(item, true), { tracks: 2, values: [61, 29] });
+    assert.deepEqual(drawRings(item, false), drawRings(item, true));
+    assert.deepEqual(drawRings(item, false, true, 'left'), { tracks: 2, values: [39, 71] });
+  }
+});
+
+test('stopped and signed-out rows draw two empty tracks even in remaining mode', () => {
+  const item = ringCard([['seven_day', 34], ['five_hour', 0]]);
+  for (const extra of [{ subscription: { stoppedAt: now } }, { loginRequired: true, loginHosts: ['Laptop'] }]) {
+    for (const mode of ['used', 'left']) {
+      assert.deepEqual(drawRings({ ...item, ...extra }, false, true, mode), { tracks: 2, values: [] });
+    }
+  }
+});
+
+test('the original account ring still includes all model windows when subscription dates are off', () => {
+  const item = ringCard([['seven_day', 61], ['seven_day_fable', 41], ['five_hour', 29]]);
+  assert.deepEqual(drawRings(item, true, false), { tracks: 3, values: [61, 41, 29] });
+});

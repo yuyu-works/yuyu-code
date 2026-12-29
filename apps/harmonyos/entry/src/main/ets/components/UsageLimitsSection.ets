@@ -67,7 +67,7 @@ export struct UsageLimitsSection {
       Column() {
         ForEach(this.rows(attention), (card: UsageLimitsCard, index: number) => {
           if (index > 0) {
-            Divider().color(this.palette.lineSubtle);
+            Divider().width('calc(100% - 28vp)').strokeWidth(0.5).color(this.palette.lineSubtle);
           }
           UsageSubscriptionRow({ card: card, heading: usageLimitsHeading(card, this.cards), now: this.now,
             palette: this.palette, language: this.language, textSizeIndex: this.textSizeIndex, isDark: this.isDark,
@@ -102,7 +102,7 @@ export struct UsageLimitsSection {
       Text(usageLimitsText(this.language,
         'Approximate dates are based on the start date. Check the provider’s website. Tap an account to edit.',
         '写「约」的日期是按开通日推算的，实际以官网为准。点开账号可以改。'))
-        .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3);
+        .fontSize(scaledFont(13, this.textSizeIndex)).fontColor(this.palette.ink3).margin({ left: 4 });
     }
   }
 
