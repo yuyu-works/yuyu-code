@@ -204,6 +204,10 @@ test('UsageLimitsSection Use one capsule button can grow vertically for large te
 function hitDim(attrs, dim) {
   const base = minDim(attrs, dim);
   const rr = attrs.get('responseRegion') ?? '';
+  if (dim === 'height' && /\bminTouchRegion\(/.test(rr)) {
+    const floorMatch = /minTouchRegion\([^,]+,\s*(\d+(?:\.\d+)?)\)/.exec(rr);
+    return Math.max(base, floorMatch ? Number(floorMatch[1]) : 48);
+  }
   const m = new RegExp(`\\b${dim}\\s*:\\s*(\\d+(?:\\.\\d+)?)`).exec(rr);
   return Math.max(base, m ? Number(m[1]) : 0);
 }

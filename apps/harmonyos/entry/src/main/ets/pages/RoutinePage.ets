@@ -59,6 +59,7 @@ import { ScheduleEditor } from '../components/ScheduleEditor';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
 import { Scrim } from '../components/Scrim';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 /** Liquid-glass banner shown at the top of SessionDetailPage when viewing a routine run. */
 @Component
@@ -897,7 +898,7 @@ export struct RoutinePage {
                   }
                   .constraintSize({ minHeight: 38 })
                   .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                  .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
+                  .responseRegion(minTouchRegion(38))
                   .borderRadius(11)
                   .backgroundColor(this.palette.attTint)
                   .onClick((): void => {

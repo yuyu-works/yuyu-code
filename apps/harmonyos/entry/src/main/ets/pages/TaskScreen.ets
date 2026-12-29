@@ -70,6 +70,7 @@ import {
 } from '../yuyu/YuyuWorkflowSource';
 import type { WorkflowLack, WorkflowSource, WorkflowSourceAnswer } from '../yuyu/YuyuWorkflowSource';
 import { workflowPlace, workflowRingStates, workflowTabSpoken, workflowTabText } from '../yuyu/YuyuWorkflowWords';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 type TaskViewTab = 'flowchart' | 'timeline';
 
@@ -1282,7 +1283,7 @@ export struct TaskScreen {
           }
           .constraintSize({ minHeight: 44 })
           .padding({ top: 8, bottom: 8 })
-          .responseRegion({ x: 0, y: -2, width: '100%', height: 48 })
+          .responseRegion(minTouchRegion(44))
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)
@@ -1293,7 +1294,7 @@ export struct TaskScreen {
           }
           .constraintSize({ minHeight: 44 })
           .padding({ top: 8, bottom: 8 })
-          .responseRegion({ x: 0, y: -2, width: '100%', height: 48 })
+          .responseRegion(minTouchRegion(44))
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.control)
@@ -1337,7 +1338,7 @@ export struct TaskScreen {
           }
           .constraintSize({ minHeight: 44 })
           .padding({ top: 8, bottom: 8 })
-          .responseRegion({ x: 0, y: -2, width: '100%', height: 48 })
+          .responseRegion(minTouchRegion(44))
           .layoutWeight(1)
           .borderRadius(10)
           .backgroundColor(this.palette.subtle)

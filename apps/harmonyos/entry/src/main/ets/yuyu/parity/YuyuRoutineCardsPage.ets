@@ -55,6 +55,7 @@ import type { RoutineReading } from './YuyuRoutinesPage';
 import { youProfile } from './YuyuYouModel';
 import type { YouProfile } from './YuyuYouModel';
 import { routinesWords } from './YuyuRoutinesText';
+import { minTouchRegion } from '../../theme/TouchRegion';
 
 @Component
 export struct RoutineChecklist {
@@ -767,7 +768,7 @@ export struct RoutineChecklist {
           }.id('routine-filter').constraintSize({ minHeight: 34, maxWidth: '100%' }).borderRadius(20)
           .padding({ left: 12, right: 10 }).backgroundColor(this.onlyHostId ? this.palette.desk : this.palette.card)
           .border({ width: this.onlyHostId ? 0 : 0.5, color: this.palette.line }).accessibilityGroup(true)
-          .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
+          .responseRegion(minTouchRegion(34))
           .onClick((): void => { if (!this.onlyHostId) this.showMenu(); });
         }
       }.width('100%');

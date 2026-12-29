@@ -48,6 +48,7 @@ import { askLinkConfirmation } from './LinkConfirmationSheet';
 import { TurnDots } from './TurnDots';
 import { formatFileCount, gitFileDiffNoticeText, yuyuUiCopy } from '../yuyu/YuyuUiCopy';
 import { BackArrow } from './BackStep';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 interface BranchRow {
   kind: 'commit' | 'incoming' | 'moreLocal' | 'morePushed' | 'push' | 'base';
@@ -1186,7 +1187,7 @@ export struct ChangesPage {
 
                 Button(this.copy().fetch)
                   .constraintSize({ minHeight: 34 }).padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                  .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
+                  .responseRegion(minTouchRegion(34))
                   .fontSize(12.5).fontColor(this.palette.control)
                   .backgroundColor(this.palette.controlTint).borderRadius(10)
                   .enabled(!this.busy && this.status.remote !== null)
@@ -1247,7 +1248,7 @@ export struct ChangesPage {
 
                   Button(this.copy().discardEllipsis)
                     .constraintSize({ minHeight: 34 }).padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                    .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
+                    .responseRegion(minTouchRegion(34))
                     .fontSize(12).fontColor(this.palette.danger)
                     .backgroundColor(this.palette.dangerTint).borderRadius(8)
                     .enabled(!this.busy && this.tickedPaths().length > 0 && this.status.operation === null)

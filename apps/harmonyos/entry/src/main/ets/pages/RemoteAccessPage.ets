@@ -94,6 +94,7 @@ import { PageTitleBar } from '../components/PageTitleBar';
 import { TurnDots } from '../components/TurnDots';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { Scrim } from '../components/Scrim';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 function friendlyDeviceOs(platform: string, kind: string): string {
   const clean = platformDisplayName(platform);
@@ -1905,7 +1906,7 @@ export struct RemoteAccessPage {
                       Button(providersThemesStrings(this.strings.language).save)
                         .constraintSize({ minHeight: 40 })
                         .padding({ left: 14, right: 14, top: 8, bottom: 8 })
-                        .responseRegion({ x: 0, y: -4, width: '100%', height: 48 })
+                        .responseRegion(minTouchRegion(40))
                         .borderRadius(10)
                         .fontSize(scaledFont(13.5, this.store.textSizeIndex))
                         .fontColor(this.palette.onFill)
@@ -2060,7 +2061,7 @@ export struct RemoteAccessPage {
                   .padding({ left: 12, right: 12, top: 6, bottom: 6 })
                   .borderRadius(999)
                   .backgroundColor(this.palette.primaryBg)
-                  .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+                  .responseRegion(minTouchRegion(36))
                   .enabled(!this.scanningPorts && this.isForwardsEnabled())
                   .onClick(() => { void this.scanLoopbackPorts(); });
 
@@ -2068,7 +2069,7 @@ export struct RemoteAccessPage {
                     Button(providersThemesStrings(this.strings.language).remoteDisconnectAll)
                       .constraintSize({ minHeight: 36 })
                       .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                      .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+                      .responseRegion(minTouchRegion(36))
                       .borderRadius(999)
                       .fontSize(scaledFont(13, this.store.textSizeIndex))
                       .fontColor(this.palette.danger)

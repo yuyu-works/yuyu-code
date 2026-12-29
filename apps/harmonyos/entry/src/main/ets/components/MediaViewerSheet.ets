@@ -44,6 +44,7 @@ import { YuyuIcon } from './YuyuIcon';
 import { saveMediaBytesToDeviceResult } from './ThreadMediaCards';
 import { showAppToast, ToastOverlay } from './ToastOverlay';
 import { TurnDots } from './TurnDots';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 const VIEWER_BG: string = '#000000';
 const VIEWER_INK: string = '#EAEAEA';
@@ -1039,7 +1040,7 @@ export struct MediaViewerSheet {
           Button(this.zh ? '在文件中查看' : 'Show in Files')
             .constraintSize({ minHeight: 36 })
             .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-            .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+            .responseRegion(minTouchRegion(36))
             .fontSize(13)
             .fontColor(VIEWER_INK)
             .backgroundColor('#33FFFFFF')
@@ -1223,7 +1224,7 @@ export struct LocalFilePreviewSheet {
           Button(this.showMarkdownRendered ? (this.zh ? '源码' : 'Source') : (this.zh ? '阅读' : 'Read'))
             .constraintSize({ minHeight: 34 })
             .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
+            .responseRegion(minTouchRegion(34))
             .fontSize(12)
             .fontColor(this.palette.control)
             .backgroundColor(this.palette.controlTint)

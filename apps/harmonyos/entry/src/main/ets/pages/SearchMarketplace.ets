@@ -140,6 +140,7 @@ import {
 import type { YuyuStrings } from '../theme/Strings';
 import { scaledFont } from '../theme/Typography';
 import { BackArrow } from '../components/BackStep';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 interface MarketplaceRefreshParams {
   refresh?: boolean;
@@ -1988,7 +1989,7 @@ export struct SearchMarketplace {
         .type(ButtonType.Capsule)
         .constraintSize({ minHeight: 36 })
         .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-        .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+        .responseRegion(minTouchRegion(36))
         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.isDiscoverItemInstalled(item) ? this.palette.ink2 : this.palette.control)
@@ -2031,7 +2032,7 @@ export struct SearchMarketplace {
           .borderRadius(18)
           .backgroundColor(this.discoverCategory === cat ? this.palette.control : this.palette.card)
           .opacity(this.isSearchActive() && cat !== 'all' && this.countForCategory(this.searchCounts(), cat) === 0 ? 0.55 : 1)
-          .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+          .responseRegion(minTouchRegion(36))
           .accessibilityGroup(true)
           .accessibilityRole(AccessibilityRoleType.BUTTON)
           .accessibilitySelected(this.discoverCategory === cat)
@@ -2276,7 +2277,7 @@ export struct SearchMarketplace {
                   .type(ButtonType.Capsule)
                   .constraintSize({ minHeight: 36 })
                   .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-                  .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+                  .responseRegion(minTouchRegion(36))
                   .fontSize(scaledFont(13, this.store.textSizeIndex))
                   .fontWeight(FontWeight.Medium)
                   .fontColor(this.palette.control)
@@ -2438,7 +2439,7 @@ export struct SearchMarketplace {
         .type(ButtonType.Capsule)
         .constraintSize({ minHeight: 36 })
         .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-        .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+        .responseRegion(minTouchRegion(36))
         .fontSize(scaledFont(12.5, this.store.textSizeIndex))
         .fontWeight(FontWeight.Medium)
         .fontColor(this.palette.onFill)
@@ -2592,7 +2593,7 @@ export struct SearchMarketplace {
             .padding({ left: 14, right: 14, top: 6, bottom: 6 })
             .borderRadius(18)
             .backgroundColor(this.installedCategory === cat ? this.palette.control : this.palette.card)
-            .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+            .responseRegion(minTouchRegion(36))
             .accessibilityGroup(true)
             .accessibilityRole(AccessibilityRoleType.BUTTON)
             .accessibilitySelected(this.installedCategory === cat)
@@ -2749,7 +2750,7 @@ export struct SearchMarketplace {
                       .type(ButtonType.Capsule)
                       .constraintSize({ minHeight: 36 })
                       .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-                      .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+                      .responseRegion(minTouchRegion(36))
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.control)
@@ -2799,7 +2800,7 @@ export struct SearchMarketplace {
                       .type(ButtonType.Capsule)
                       .constraintSize({ minHeight: 36 })
                       .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-                      .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+                      .responseRegion(minTouchRegion(36))
                       .fontSize(scaledFont(12.5, this.store.textSizeIndex))
                       .fontWeight(FontWeight.Medium)
                       .fontColor(this.palette.control)

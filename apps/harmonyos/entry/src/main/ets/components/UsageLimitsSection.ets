@@ -15,6 +15,7 @@ import { UsageLimitsRings } from './UsageLimitsRings';
 import { UsageSubscriptionRow } from './UsageSubscriptionRow';
 import type { UsageLimitsPhase } from '../state/UsageLimitsFeed';
 import { subscriptionRisk } from '../state/UsageSubscriptions';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 @Component
 export struct UsageLimitsSection {
@@ -438,7 +439,7 @@ struct UsageLimitsCardView {
               }
               .constraintSize({ minHeight: 34, minWidth: 48 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
               .backgroundColor(this.palette.primaryBg).flexShrink(0)
-              .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
+              .responseRegion(minTouchRegion(34))
               .onClick(() => this.onSpendReset(this.card));
             }
           }

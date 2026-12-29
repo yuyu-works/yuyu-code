@@ -33,6 +33,7 @@ import type { RoutineLevel } from './YuyuRoutineLevelSheet';
 import { YuyuRoutineResults } from './YuyuRoutineResults';
 import { DetailSwitch, projectTitle, YuyuRoutineSettings } from './YuyuRoutineSettings';
 import { RoutineSheetHeader, scheduleLine, YuyuRoutineTimeSheet, zoneClock, zoneDay, zoneOffset } from './YuyuRoutineTimeSheet';
+import { minTouchRegion } from '../../theme/TouchRegion';
 
 const CLOCK_RUN = /(?:(?:上午|下午|凌晨|中午|傍晚|晚上)[ \u00A0]*)?\d{1,2}:\d{2}(?:[ \u00A0]*(?:AM|PM|am|pm))?/g;
 
@@ -984,7 +985,7 @@ export struct YuyuRoutineCardPage {
         .backgroundColor(this.settings === settings ? (this.isDark ? this.palette.selected : this.palette.card) : Color.Transparent)
         .borderRadius(20)
         .accessibilityGroup(true).accessibilitySelected(this.settings === settings)
-        .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
+        .responseRegion(minTouchRegion(34))
         .onClick((): void => { this.settings = settings; });
       });
     }.width('100%').padding(3).margin({ top: 18 }).borderRadius(20).backgroundColor(this.palette.selected);

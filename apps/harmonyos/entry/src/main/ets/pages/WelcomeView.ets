@@ -58,6 +58,7 @@ import { BackArrow } from '../components/BackStep';
 import { YuyuWelcomePage } from '../yuyu/parity/YuyuWelcomePage';
 import { welcomeWay } from '../yuyu/parity/YuyuWelcomeSteps';
 import type { WelcomeStageStep, WelcomeWay } from '../yuyu/parity/YuyuWelcomeSteps';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 interface AgentTileSpec {
   media: Resource;
@@ -527,7 +528,7 @@ export struct WelcomeView {
     })
     .border({ width: 0.5, color: this.glassBorder() })
     .shadow({ radius: 10, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 })
-    .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
+    .responseRegion(minTouchRegion(38))
     .accessibilityRole(AccessibilityRoleType.BUTTON)
     .bindMenu(this.LanguageMenu);
   }

@@ -49,6 +49,7 @@ import {
   yuyuPluginNativeHeading,
   yuyuPluginNativeNote,
 } from '../yuyu/YuyuMarketText';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 @Component
 export struct HostPluginsSettingsPage {
@@ -230,7 +231,7 @@ export struct HostPluginsSettingsPage {
               });
             Button(hostAdminStrings(this.strings.language).save)
               .constraintSize({ minHeight: 38 }).padding({ left: 10, right: 10, top: 8, bottom: 8 })
-              .responseRegion({ x: 0, y: -5, width: '100%', height: 48 }).borderRadius(10)
+              .responseRegion(minTouchRegion(38)).borderRadius(10)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
               .onClick((): void => {
@@ -263,7 +264,7 @@ export struct HostPluginsSettingsPage {
               });
             Button(hostAdminStrings(this.strings.language).save)
               .constraintSize({ minHeight: 38 }).padding({ left: 10, right: 10, top: 8, bottom: 8 })
-              .responseRegion({ x: 0, y: -5, width: '100%', height: 48 }).borderRadius(10)
+              .responseRegion(minTouchRegion(38)).borderRadius(10)
               .fontSize(scaledFont(12.5, this.store.textSizeIndex))
               .fontColor(this.palette.onFill).backgroundColor(this.palette.control)
               .onClick((): void => {

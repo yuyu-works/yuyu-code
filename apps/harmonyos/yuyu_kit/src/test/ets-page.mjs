@@ -4,6 +4,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
 import { blankComments, closing } from './host-contract.mjs';
+import { minTouchRegion } from '../../../entry/src/main/ets/theme/TouchRegion.ts';
 
 const ets = new URL('../../../entry/src/main/ets/', import.meta.url);
 
@@ -175,7 +176,7 @@ function prepare(source) {
 export function load(path, parts = {}, stored = {}) {
   const { code, declared, names } = prepare(readFileSync(new URL(path, ets), 'utf8'));
   const missing = names.filter((name) => !(name in parts) && !(name in globalThis));
-  const scope = { ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
+  const scope = { minTouchRegion, ...parts, component: component(stored), builder, forEach, ...Object.fromEntries(missing.map((name) => [name, builtIn(name)])) };
   if (code.includes('showAppAlert(') && !declared.includes('showAppAlert') && !scope.showAppAlert) {
     const securityLock = parts.securityLock?.snapshot ? parts.securityLock : { snapshot: () => ({ locked: false }) };
     const backSteps = parts.backSteps ?? { notifyCover() {} };

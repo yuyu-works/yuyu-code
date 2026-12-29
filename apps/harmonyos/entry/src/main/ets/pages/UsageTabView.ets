@@ -42,6 +42,7 @@ import type { UsageLimitsPlace } from '../state/UsageLimitsModel';
 import { keepUsageFilterSelection, loadUsageFilterSelection, sameUsageRange } from '../components/UsageFilterState';
 import type { UsageFilterSelection, UsageFilterOption } from '../components/UsageFilterState';
 import { usageKind, usageValue } from '../components/UsageStats';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 @Component
 export struct UsageTabView {
@@ -567,7 +568,7 @@ export struct UsageTabView {
                           .borderRadius(10)
                           .constraintSize({ minHeight: 36 })
                           .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-                          .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+                          .responseRegion(minTouchRegion(36))
                           .enabled(!this.recordsBusy && host.status?.scanning === null)
                           .onClick((): void => {
                             this.confirmReimportHostId = host.id;
@@ -597,11 +598,11 @@ export struct UsageTabView {
                   Row({ space: 8 }) {
                     Button(this.t('Cancel', '取消'), { type: ButtonType.Normal })
                       .fontSize(this.font(13.5)).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-                      .borderRadius(10).constraintSize({ minHeight: 40 }).padding({ top: 8, bottom: 8 }).responseRegion({ x: 0, y: -4, width: '100%', height: 48 }).layoutWeight(1)
+                      .borderRadius(10).constraintSize({ minHeight: 40 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(40)).layoutWeight(1)
                       .onClick((): void => { this.confirmReimportHostId = ''; this.confirmReimportAgentId = ''; });
                     Button(this.t('Re-import', '重新导入'), { type: ButtonType.Normal })
                       .fontSize(this.font(13.5)).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
-                      .borderRadius(10).constraintSize({ minHeight: 40 }).padding({ top: 8, bottom: 8 }).responseRegion({ x: 0, y: -4, width: '100%', height: 48 }).layoutWeight(1)
+                      .borderRadius(10).constraintSize({ minHeight: 40 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(40)).layoutWeight(1)
                       .enabled(!this.recordsBusy)
                       .onClick((): void => { void this.runReimport(host.id, this.confirmReimportAgentId); });
                   }.width('100%');
@@ -621,11 +622,11 @@ export struct UsageTabView {
                   Row({ space: 8 }) {
                     Button(this.t('Cancel', '取消'), { type: ButtonType.Normal })
                       .fontSize(this.font(13.5)).fontColor(this.palette.ink).backgroundColor(this.palette.subtle)
-                      .borderRadius(10).constraintSize({ minHeight: 40 }).padding({ top: 8, bottom: 8 }).responseRegion({ x: 0, y: -4, width: '100%', height: 48 }).layoutWeight(1)
+                      .borderRadius(10).constraintSize({ minHeight: 40 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(40)).layoutWeight(1)
                       .onClick((): void => { this.confirmClearHostId = ''; });
                     Button(this.t('Clear record', '清除记录'), { type: ButtonType.Normal })
                       .fontSize(this.font(13.5)).fontColor('#FFFFFF').backgroundColor(this.palette.dangerStrong)
-                      .borderRadius(10).constraintSize({ minHeight: 40 }).padding({ top: 8, bottom: 8 }).responseRegion({ x: 0, y: -4, width: '100%', height: 48 }).layoutWeight(1)
+                      .borderRadius(10).constraintSize({ minHeight: 40 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(40)).layoutWeight(1)
                       .enabled(!this.recordsBusy)
                       .onClick((): void => { void this.runClearRecord(host.id); });
                   }.width('100%');

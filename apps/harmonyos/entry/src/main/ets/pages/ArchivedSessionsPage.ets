@@ -39,6 +39,7 @@ import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackArrow } from '../components/BackStep';
 import { YuyuArchiveBar } from '../yuyu/parity/YuyuArchiveBar';
 import { Scrim } from '../components/Scrim';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 interface DeleteConfirmTarget {
   sessions: SessionSummary[];
@@ -683,7 +684,7 @@ export struct ArchivedSessionsPage {
                     .borderRadius(999)
                     .constraintSize({ minHeight: 38 })
                     .padding({ left: 14, right: 14, top: 7, bottom: 7 })
-                    .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
+                    .responseRegion(minTouchRegion(38))
                     .onClick((): void => this.clearFilters());
                 }
               }

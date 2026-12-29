@@ -29,6 +29,7 @@ import { ConnectionMark } from './ConnectionMark';
 import { HostMarkTile, platformDisplayName } from './HostIcon';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 @Component
 export struct AccountComputersSection {
@@ -301,7 +302,7 @@ export struct AccountComputersSection {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.primaryInk)
                     .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-                    .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+                    .responseRegion(minTouchRegion(36))
                     .backgroundColor(this.palette.primaryBg)
                     .borderRadius(999)
                     .onClick(() => {
@@ -490,7 +491,7 @@ export struct AccountComputersSection {
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.palette.primaryInk)
                     .padding({ left: 14, right: 14, top: 6, bottom: 6 })
-                    .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+                    .responseRegion(minTouchRegion(36))
                     .backgroundColor(this.palette.primaryBg)
                     .borderRadius(999)
                     .onClick(() => {

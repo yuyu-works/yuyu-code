@@ -5,6 +5,7 @@ import { TurnDots } from '../../components/TurnDots';
 import { YuyuIcon } from '../../components/YuyuIcon';
 import { accessIcon, atLevel } from './ShareLayout';
 import { levelHint, levelName } from './SharePageText';
+import { minTouchRegion } from '../../theme/TouchRegion';
 
 @Component
 export struct ShareLevels {
@@ -66,7 +67,7 @@ export struct ShareLevels {
     .accessibilitySelected(this.selected === level)
     .accessibilityText(levelName(level, this.zh) + (this.pending === level ? (this.zh ? '，正在换' : ', changing') : ''))
     .accessibilityDescription(levelHint(level, this.zh))
-    .responseRegion({ x: 0, y: -3, width: '100%', height: 48 })
+    .responseRegion(minTouchRegion(42))
     .onClick((): void => this.pick(level));
   }
 

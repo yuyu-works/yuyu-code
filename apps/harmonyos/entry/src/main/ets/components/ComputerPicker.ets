@@ -41,6 +41,7 @@ import {
 import { teamInFront } from '../yuyu/YuyuTeamPageText';
 import { TeamPickerRow, teamPickerRows, teamServerLook, teamTitle, yuyuTeamCopy } from '../yuyu/YuyuTeamViewText';
 import { Scrim } from './Scrim';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 export function hostNeedsKettuUpdate(host: HostSummary): boolean {
   return host.connectionReason === 'update_host';
@@ -305,7 +306,7 @@ export struct ComputerScopeCapsule {
     })
     .border({ width: 0.5, color: this.isDark ? '#30FFFFFF' : this.palette.line })
     .shadow({ radius: 8, color: this.isDark ? '#38000000' : '#14000000', offsetY: 2 })
-    .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+    .responseRegion(minTouchRegion(36))
     .accessibilityGroup(true)
     .accessibilityRole(AccessibilityRoleType.BUTTON)
     .onClick((): void => this.onOpenSheet())

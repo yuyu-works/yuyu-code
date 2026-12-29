@@ -146,6 +146,7 @@ import { movedNotice, RECORD_SINCE_KEY, WorkflowRecords } from '../yuyu/YuyuWork
 import type { RecordedWorkflow } from '../yuyu/YuyuWorkflowRecord';
 import { workflowLineText, workflowRingStates } from '../yuyu/YuyuWorkflowWords';
 import type { WorkflowLine } from '../yuyu/YuyuWorkflowWords';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 PersistentStorage.persistProp(HOME_BOTS_COLLAPSED_KEY, false);
 PersistentStorage.persistProp(HOME_PINNED_COLLAPSED_KEY, false);
@@ -3068,7 +3069,7 @@ export struct HomeSessionsTab {
     .width('100%')
     .constraintSize({ minHeight: 44 })
     .padding({ left: 10, right: 10, top: 8, bottom: 8 })
-    .responseRegion({ x: 0, y: -2, width: '100%', height: 48 })
+    .responseRegion(minTouchRegion(44))
     .borderRadius(10)
     .backgroundColor(this.sidebarSectionIndex === index ? this.palette.selected : Color.Transparent)
     .onClick((): void => this.onSelectSidebarSection(index));
@@ -3246,7 +3247,7 @@ export struct HomeSessionsTab {
                   .borderRadius(10)
                   .constraintSize({ minHeight: 36 })
                   .padding({ left: 12, right: 12, top: 6, bottom: 6 })
-                  .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+                  .responseRegion(minTouchRegion(36))
                   .onClick((): void => {
                     const host = this.scopedHost();
                     if (host !== undefined) void this.store.reconnect(host.id);

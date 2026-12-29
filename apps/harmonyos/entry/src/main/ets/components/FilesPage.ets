@@ -46,6 +46,7 @@ import type { FileDraftItem } from '../state/FileDrafts';
 import { fileDrafts } from '../state/FileDrafts';
 import { YuyuIcon } from './YuyuIcon';
 import { TurnDots } from './TurnDots';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 interface FileTreeView {
   rows: FileTreeRow[];
@@ -1163,7 +1164,7 @@ export struct FilesPage {
           Text(hostFilesCopy(this.language).hostPacking + ' ' + formatDiskBytes(this.archiveBytes))
             .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
           Button(this.copy().cancel).constraintSize({ minHeight: 36 }).padding({ left: 12, right: 12, top: 6, bottom: 6 })
-            .responseRegion({ x: 0, y: -6, width: '100%', height: 48 }).fontSize(14).fontColor(this.palette.control)
+            .responseRegion(minTouchRegion(36)).fontSize(14).fontColor(this.palette.control)
             .backgroundColor(this.palette.controlTint).onClick((): void => this.archive?.cancel());
         }.width('100%').padding({ left: 14, right: 14, top: 8 });
       } else if (this.archiveError) {
@@ -1224,7 +1225,7 @@ export struct FilesPage {
         Row({ space: 12 }) {
           Text(hostFilesCopy(this.language).hostDownloading + ' ' + this.exportPercent + '%')
             .fontSize(14).fontColor(this.palette.ink).layoutWeight(1);
-          Button(this.copy().cancel).constraintSize({ minHeight: 36 }).padding({ left: 12, right: 12, top: 6, bottom: 6 }).responseRegion({ x: 0, y: -6, width: '100%', height: 48 }).fontSize(14).fontColor(this.palette.control)
+          Button(this.copy().cancel).constraintSize({ minHeight: 36 }).padding({ left: 12, right: 12, top: 6, bottom: 6 }).responseRegion(minTouchRegion(36)).fontSize(14).fontColor(this.palette.control)
             .backgroundColor(this.palette.controlTint).onClick((): void => this.exporter?.cancel());
         }.width('100%').padding({ left: 14, right: 14, top: 8, bottom: 8 });
       } else if (this.exportError) {

@@ -47,6 +47,7 @@ import { ProjectIconMark } from '../components/ProjectIconMark';
 import { TurnDots } from '../components/TurnDots';
 import { agentMarkMedia } from '../components/AgentMark';
 import { Scrim } from '../components/Scrim';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 const KINDS: string[] = ['all', 'document', 'slides', 'sheet', 'page', 'canvas'];
 const ZH_KINDS: string[] = ['全部', '文档', '幻灯片', '表格', '页面', '画布'];
@@ -769,13 +770,13 @@ export struct ArtifactsTabView {
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion({ x: 0, y: -2, width: '100%', height: 48 }).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
+          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(44)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
           .onClick((): void => { this.renaming = false; });
 
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().save).fontSize(14).fontWeight(600).fontColor(this.newTitle.trim().length > 0 ? this.palette.onFill : '#FFFFFF');
           }
-          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion({ x: 0, y: -2, width: '100%', height: 48 }).layoutWeight(1).borderRadius(10)
+          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(44)).layoutWeight(1).borderRadius(10)
           .backgroundColor(this.newTitle.trim().length > 0 ? this.palette.control : this.palette.disabled)
           .enabled(this.newTitle.trim().length > 0)
           .onClick((): void => { void this.submitRename(); });
@@ -805,7 +806,7 @@ export struct ArtifactsTabView {
           Button({ type: ButtonType.Normal }) {
             Text(this.copy().cancel).fontSize(14).fontColor(this.palette.ink);
           }
-          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion({ x: 0, y: -2, width: '100%', height: 48 }).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
+          .constraintSize({ minHeight: 44 }).padding({ top: 8, bottom: 8 }).responseRegion(minTouchRegion(44)).layoutWeight(1).borderRadius(10).backgroundColor(this.palette.subtle)
           .onClick((): void => { this.confirmingBatchDelete = false; });
 
           Button({ type: ButtonType.Normal }) {
@@ -847,7 +848,7 @@ export struct ArtifactsTabView {
         }
       }
       .constraintSize({ minHeight: 38 }).padding({ left: 14, right: 14, top: 7, bottom: 7 }).borderRadius(19)
-      .responseRegion({ x: 0, y: -5, width: '100%', height: 48 })
+      .responseRegion(minTouchRegion(38))
       .backgroundColor(this.activeSelectedItems().length > 0 ? this.palette.danger : this.palette.disabled)
       .enabled(this.activeSelectedItems().length > 0 && !this.deletingBatch)
       .onClick((): void => { this.confirmingBatchDelete = true; });

@@ -25,6 +25,7 @@ import {
 import { ChoiceMenu } from './ChoiceMenu';
 import type { ChoiceMenuItem } from './ChoiceMenu';
 import { YuyuIcon } from './YuyuIcon';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 type EditorMode = 'once' | 'daily' | 'weekly' | 'every' | 'cron';
 
@@ -268,7 +269,7 @@ export struct ScheduleEditor {
               .borderRadius(9)
               .backgroundColor(this.mode === tab.mode ? this.palette.card : Color.Transparent)
               .layoutWeight(1)
-              .responseRegion({ x: 0, y: -10, width: '100%', height: 48 })
+              .responseRegion(minTouchRegion(28))
               .accessibilityRole(AccessibilityRoleType.BUTTON)
               .onClick((): void => this.switchMode(tab.mode));
           },

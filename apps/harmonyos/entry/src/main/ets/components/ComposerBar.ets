@@ -119,6 +119,7 @@ import { UsageFormat } from './UsageFormat';
 import { PendingActionTracker } from '../yuyu/YuyuPendingActions';
 import { pendingErrorMessage, slowConnectionShortText } from '../yuyu/YuyuPendingText';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 const TRAY_PADDING_VP: number = 8;
 const KEYCODE_TAB = 2049;
@@ -1931,7 +1932,7 @@ export struct ComposerBar {
       .borderRadius(10)
       .backgroundColor(this.openCard === 'mode' ? this.palette.subtle : Color.Transparent)
       .opacity(this.draft.switchTaken ? 0.45 : 1)
-      .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
+      .responseRegion(minTouchRegion(34))
       .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick((): void => {
         if (!this.draft.switchTaken) this.onCardToggle('mode');

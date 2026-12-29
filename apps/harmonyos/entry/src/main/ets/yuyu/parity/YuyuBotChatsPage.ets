@@ -16,6 +16,7 @@ import { botListWords, listSearch, sessionListWords } from './YuyuHomeListText';
 import { listArchiveCount, listCan, listRowAnchor } from './YuyuProjectListModel';
 import type { ListAction, ListRow } from './YuyuProjectListModel';
 import { listActionLabel, YuyuListCreate, YuyuSessionList } from './YuyuProjectListPage';
+import { minTouchRegion } from '../../theme/TouchRegion';
 
 @Component
 export struct YuyuBotChatsPage {
@@ -277,7 +278,7 @@ export struct YuyuBotChatsPage {
                 .fontColor(this.palette.ink3).fontWeight(FontWeight.Regular);
             }
           }.justifyContent(FlexAlign.Center).layoutWeight(1).constraintSize({ minHeight: 36 })
-            .padding({ left: 6, right: 6, top: 6, bottom: 6 }).responseRegion({ x: 0, y: -6, width: '100%', height: 48 }).borderRadius(10).backgroundColor(this.view.tab === item.tab ? this.palette.raised : Color.Transparent)
+            .padding({ left: 6, right: 6, top: 6, bottom: 6 }).responseRegion(minTouchRegion(36)).borderRadius(10).backgroundColor(this.view.tab === item.tab ? this.palette.raised : Color.Transparent)
             .accessibilityText(this.tabName(item.tab) + (item.count === undefined ? '' : ' ' + item.count))
             .accessibilitySelected(this.view.tab === item.tab).accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick((): void => {

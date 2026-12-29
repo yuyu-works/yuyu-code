@@ -32,6 +32,7 @@ import {
   yuyuInstanceCopy,
 } from '../yuyu/YuyuInstanceText';
 import type { YuyuInstanceCopy } from '../yuyu/YuyuInstanceText';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 /** Where the user stands with the company server in use, in the same words on every page. */
 export function companyAccountView(
@@ -343,7 +344,7 @@ export struct AccountPage {
         Button(providersThemesStrings(this.strings.language).accountSignOutDevice)
           .constraintSize({ minHeight: 36 })
           .padding({ left: 10, right: 10, top: 6, bottom: 6 })
-          .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+          .responseRegion(minTouchRegion(36))
           .borderRadius(999)
           .fontSize(scaledFont(12.5, this.store.textSizeIndex))
           .fontWeight(FontWeight.Medium)
@@ -616,7 +617,7 @@ export struct AccountPage {
               .border({ width: 0.5, color: this.palette.line })
               .shadow({ radius: 6, color: this.isDark ? '#24000000' : '#0E000000', offsetY: 1 })
               .margin({ top: 12 })
-              .responseRegion({ x: 0, y: -6, width: '100%', height: 48 })
+              .responseRegion(minTouchRegion(36))
               .stateStyles({
                 pressed: {
                   .backgroundColor(this.palette.hover)

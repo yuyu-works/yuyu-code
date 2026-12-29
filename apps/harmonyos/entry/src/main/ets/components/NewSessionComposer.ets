@@ -64,6 +64,7 @@ import { CarriedDocuments } from './CarriedDocuments';
 import { attachmentsReady } from '../state/AttachmentDraft';
 import { BOTTOM_INSET_KEY } from '../entryability/EntryAbility';
 import { BackStep } from './BackStep';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 /** The icons of the tray's row and the gaps around them. */
 const TRAY_MARKS = 99;
@@ -360,7 +361,7 @@ export struct NewSessionComposer {
             .borderRadius(15)
             .backgroundColor(this.palette.controlTint)
             .alignItems(VerticalAlign.Center)
-            .responseRegion({ x: 0, y: -9, width: '100%', height: 48 })
+            .responseRegion(minTouchRegion(30))
             .accessibilityGroup(true)
             .accessibilityRole(AccessibilityRoleType.BUTTON)
             .onClick((): void => this.onTapWorkflow());
@@ -632,7 +633,7 @@ export struct NewSessionComposer {
       .padding({ left: 4, right: 4 })
       .borderRadius(10)
       .backgroundColor(this.openCard === 'mode' ? this.palette.subtle : Color.Transparent)
-      .responseRegion({ x: 0, y: -7, width: '100%', height: 48 })
+      .responseRegion(minTouchRegion(34))
       .accessibilityRole(AccessibilityRoleType.BUTTON)
       .onClick(() => this.onCardToggle('mode'))
       .accessibilityText(this.strings.nsPermissionMode);

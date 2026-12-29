@@ -40,6 +40,7 @@ import { YuyuIcon } from '../components/YuyuIcon';
 import { MarkdownText } from '../components/MarkdownText';
 import { TurnDots } from '../components/TurnDots';
 import { BackArrow } from '../components/BackStep';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 interface CommentChange {
   id: string;
@@ -738,7 +739,7 @@ export struct TaskDocumentScreen {
                   });
                 Button(documentWords(this.lang).sendReply)
                   .constraintSize({ minHeight: 40 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
-                  .responseRegion({ x: 0, y: -4, width: '100%', height: 48 }).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+                  .responseRegion(minTouchRegion(40)).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
                   .enabled(this.canComment() && this.replyText.trim().length > 0)
                   .onClick((): void => { void this.threadAction([thr], 'reply'); });
               }.width('100%');
@@ -811,7 +812,7 @@ export struct TaskDocumentScreen {
           .onChange((value: string): void => { this.commentText = value; });
         Button(documentWords(this.lang).add)
           .constraintSize({ minHeight: 40 }).padding({ left: 12, right: 12, top: 8, bottom: 8 })
-          .responseRegion({ x: 0, y: -4, width: '100%', height: 48 }).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
+          .responseRegion(minTouchRegion(40)).fontSize(13).fontColor(this.palette.onFill).backgroundColor(this.palette.control)
           .enabled(this.canComment() && this.commentText.trim().length > 0)
           .onClick((): void => { void this.postComment(); });
       }.width('100%');

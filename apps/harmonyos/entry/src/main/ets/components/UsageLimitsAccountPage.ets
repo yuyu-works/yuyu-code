@@ -14,6 +14,7 @@ import type { SaveSubscription } from '../state/UsageSubscriptions';
 import { PageTitleBar } from './PageTitleBar';
 import { YuyuButton } from './YuyuControls';
 import { UsageLimitsRings, usageLimitsColor } from './UsageLimitsRings';
+import { minTouchRegion } from '../theme/TouchRegion';
 
 @Component
 export struct UsageLimitsAccountPage {
@@ -264,7 +265,7 @@ export struct UsageLimitsAccountPage {
                     .height(this.subscriptionDates ? scaledFont(26, this.textSizeIndex) : 26)
                     .padding({ left: 10, right: 10 })
                     .constraintSize({ minWidth: 48 })
-                    .responseRegion({ x: 0, y: -11, width: '100%', height: 48 })
+                    .responseRegion(minTouchRegion(26))
                     .onClick((): void => this.onDisplayModeChange('used'));
                   Button(usageLimitsText(this.language, 'Left', '剩余'), { type: ButtonType.Normal })
                     .fontSize(scaledFont(12, this.textSizeIndex))
@@ -275,7 +276,7 @@ export struct UsageLimitsAccountPage {
                     .height(this.subscriptionDates ? scaledFont(26, this.textSizeIndex) : 26)
                     .padding({ left: 10, right: 10 })
                     .constraintSize({ minWidth: 48 })
-                    .responseRegion({ x: 0, y: -11, width: '100%', height: 48 })
+                    .responseRegion(minTouchRegion(26))
                     .onClick((): void => this.onDisplayModeChange('left'));
                 }
                 .padding(2)
