@@ -1,6 +1,6 @@
 // Renderer smoke tests for Bot delivery card & Inbox pending-delivery guards:
 // - Active (`running`) or triaging (`triaging: true`) deliveries never flash Waiting-for-you buttons or Inbox hand-offs
-// - Stuck deliveries that already opened a PR hide "Push & open PR" while keeping Merge/Discard
+// - A historical PR number does not mean the pull request is still open
 // - No-rule deliveries (`rule: null`, no PR) keep all three actions
 
 import { cleanup, render, within } from '@testing-library/react'
@@ -224,9 +224,10 @@ describe('Bot delivery card and Inbox pending-delivery guards', () => {
     expect(triaging.queryByRole('button', { name: /Discard/i })).toBeNull()
   })
 
-  it('hides Push & open PR on stuck cards that already opened a PR, while keeping all three actions for rule-less cards', () => {
+  it('offers Push & open PR for both a historical PR and a rule-less card', () => {
     const stuck = cardActions(makeRequest('r-pr-stuck', 'delivered', STUCK_WITH_PR), true)
-    expect(stuck.queryByRole('button', { name: /Push and open PR/i })).toBeNull()
+    // yuyu: the worker checks for an open PR before retrying a delivery with an old number.
+    expect(stuck.getByRole('button', { name: /Push and open PR/i })).toBeTruthy()
     expect(stuck.getByRole('button', { name: /Merge into dev/i })).toBeTruthy()
     expect(stuck.getByRole('button', { name: /Discard/i })).toBeTruthy()
     cleanup()

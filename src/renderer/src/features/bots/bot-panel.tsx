@@ -1977,17 +1977,15 @@ export function TaskRow({
                   }
                 />
               )}
-              {!botDeliveryHasPr(request.delivery) && (
-                <Button
-                  type="button"
-                  variant={request.delivery?.base ? 'outline' : 'default'}
-                  size="xs"
-                  disabled={busy}
-                  onClick={() => actions.deliver(request, 'push_pr')}
-                >
-                  {t('delivery.pushPr')}
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant={request.delivery?.base ? 'outline' : 'default'}
+                size="xs"
+                disabled={busy}
+                onClick={() => actions.deliver(request, 'push_pr')}
+              >
+                {t('delivery.pushPr')}
+              </Button>
               <Button
                 type="button"
                 variant="ghost"

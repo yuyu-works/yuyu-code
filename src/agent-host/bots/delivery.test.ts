@@ -647,6 +647,22 @@ describe('report_delivery misfilled rule fallback (#6822)', () => {
 })
 
 describe('Source base branch persistence, normalization, and merge target (#7492)', () => {
+  it.each(['done', 'failed'] as const)('rechecks a historical PR on push retry (%s)', (state) => {
+    const delivery = deliveryFromReport(
+      undefined,
+      { ...BASE_REPORT, steps: [{ kind: 'pr', state, pr: 12 }] },
+      { base: 'dev', added: 3, removed: 1, files: 1, uncommitted: 0 },
+      1000,
+    )
+    const retry = deliveryAfterAction(delivery, 'push_pr')
+    const prompt = deliveryActionText('push_pr', retry)
+    expect(prompt).toContain('#12')
+    expect(prompt).toMatch(/reuse.*open/i)
+    expect(prompt).toMatch(/closed.*unmerged/i)
+    expect(prompt).toContain('do not merge')
+    expect(retry.steps).toContainEqual(expect.objectContaining({ kind: 'pr', state: 'todo' }))
+  })
+
   it('validates base refs safely and normalizes worktree base refs to clean branch names', () => {
     expect(isValidBaseRef('dev')).toBe(true)
     expect(isValidBaseRef('release/v1.0')).toBe(true)

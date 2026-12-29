@@ -341,12 +341,13 @@ export function deliveryAfterAction(current: BotDelivery, action: BotDeliveryAct
     }
     case 'push_pr': {
       const existingPush = delivery.steps.find((step) => step.kind === 'push')
+      const pr = botDeliveryPr(delivery)
       return {
         ...delivery,
         choice: 'push_pr',
         steps: [
           existingPush?.state === 'done' ? existingPush : { kind: 'push', state: 'todo' },
-          { kind: 'pr', state: 'todo' },
+          { kind: 'pr', state: 'todo', ...(pr !== null ? { pr } : {}) },
         ],
       }
     }
@@ -452,12 +453,21 @@ export function deliveryActionText(
 function baseDeliveryActionText(action: BotDeliveryAction, delivery: BotDelivery): string | null {
   const base = delivery.base ?? 'the base branch'
   switch (action) {
-    case 'push_pr':
+    case 'push_pr': {
+      const pr = botDeliveryPr(delivery)
+      const check =
+        pr === null
+          ? ''
+          : `Check PR #${pr} with gh first. If it was merged, stop and report that. ` +
+            'If it was closed unmerged, check for a replacement before opening another. '
       return (
         `[${PRODUCT_NAME}] The user chose to push this change and open a pull request into ${base}. ` +
-        'Push the branch and open the pull request with git and gh, report each step with ' +
+        check +
+        'Push the branch with git. Reuse any matching open PR from this branch into the target ' +
+        'branch, or open one with gh if none exists. Report each step with ' +
         'report_delivery (push, then pr with its number), and do not merge it.'
       )
+    }
     case 'merge': {
       const pr = botDeliveryPr(delivery)
       return pr !== null

@@ -25,7 +25,6 @@ import type { TFunction } from 'i18next'
 import type { BotDelivery, BotDeliveryAction, BotDeliveryStep } from '@shared/bot-delivery'
 import {
   botDeliveryCanAct,
-  botDeliveryHasPr,
   botDeliveryMerged,
   botDeliveryStuck,
   botDeliveryWaits,
@@ -102,7 +101,6 @@ function DeliveryCard({
   const merged = botDeliveryMerged(delivery)
   const settled = discarded || delivery.cleanedAt !== undefined
   const passed = (delivery.passedAt !== undefined || delivery.passedInChat) && !settled && !merged
-  const hasPr = botDeliveryHasPr(delivery)
   const mergeStep = delivery.steps.find((step) => step.kind === 'merge')
   const stepTarget = mergeTarget(mergeStep, delivery)
   const hasRetryTarget = canAct && !!stepTarget && !!delivery.base && stepTarget !== delivery.base
@@ -304,17 +302,15 @@ function DeliveryCard({
                   <Glyph icon={Delete02Icon} size={14} />
                   {t('delivery.discard')}
                 </Button>
-                {!hasPr && (
-                  <Button
-                    variant="outline"
-                    size="dialog"
-                    disabled={kept || busy}
-                    onClick={() => run('push_pr')}
-                  >
-                    <Glyph icon={GitPullRequestIcon} size={14} />
-                    {t('delivery.pushPr')}
-                  </Button>
-                )}
+                <Button
+                  variant="outline"
+                  size="dialog"
+                  disabled={kept || busy}
+                  onClick={() => run('push_pr')}
+                >
+                  <Glyph icon={GitPullRequestIcon} size={14} />
+                  {t('delivery.pushPr')}
+                </Button>
                 <span className="inline-flex min-w-0 max-w-full items-center gap-1">
                   {delivery.base !== stepTarget && (
                     <MergeTargetDetails
