@@ -15,7 +15,10 @@ import com.anzhiyu.yuyucode.kit.client.agentInboxAnswer
 import com.anzhiyu.yuyucode.kit.client.agentInboxArchive
 import com.anzhiyu.yuyucode.kit.client.agentInboxArchiveReports
 import com.anzhiyu.yuyucode.kit.client.agentInboxLater
-import com.anzhiyu.yuyucode.kit.client.agentInboxList
+import com.anzhiyu.yuyucode.kit.client.agentInboxListResponse
+import com.anzhiyu.yuyucode.kit.client.agentInboxMute
+import com.anzhiyu.yuyucode.kit.client.agentInboxRemoveSender
+import com.anzhiyu.yuyucode.kit.client.agentInboxRestoreSender
 import com.anzhiyu.yuyucode.kit.client.agentInboxMarkAllRead
 import com.anzhiyu.yuyucode.kit.client.agentInboxMarkRead
 import com.anzhiyu.yuyucode.kit.client.agentInboxReopen
@@ -25,6 +28,10 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxConstants
 import com.anzhiyu.yuyucode.kit.model.AgentInboxDone
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxListStatus
+import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
+import com.anzhiyu.yuyucode.kit.model.InboxArchiveState
+import com.anzhiyu.yuyucode.kit.model.LegacyUnarchiveFallback
+import com.anzhiyu.yuyucode.kit.model.UserContent
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStoreState
 import com.anzhiyu.yuyucode.kit.model.applyAgentInboxArchiveReports
@@ -60,6 +67,41 @@ data class InboxReplyDraft(
     val editingNote: Boolean? = null,
 ) {
     val reply: String get() = suggestion ?: text
+
+    companion object {
+        fun reconcileAfterFailedSend(currentText: String, sentText: String, sameTarget: Boolean): String =
+            if (sameTarget && currentText.isBlank()) sentText else currentText
+    }
+}
+
+internal fun AgentInboxItem.matchesInboxReview(reviewed: AgentInboxItem): Boolean =
+    copy(unread = reviewed.unread, updatedAt = reviewed.updatedAt) == reviewed
+
+/** Use the very same visibility rules on the tab, in the list and when opening old links. */
+internal fun AgentInboxStoreState.visibleInboxThreads(
+    states: Map<String, HostUiState>,
+    hostFilter: String? = null,
+): List<InboxSenderThread> = senderThreads { scoped ->
+    scoped.hostId in states && (hostFilter == null || hostFilter == scoped.hostId) &&
+        InboxArchiveState.isVisibleInInbox(
+            scoped,
+            { hostId, id -> states[hostId]?.isSessionArchived(id) == true },
+            { hostId, id -> states[hostId]?.tasks?.any { it.id == id && it.archivedAt != null } == true },
+            { hostId, id -> states[hostId]?.session(id)?.task?.taskId },
+        )
+}
+
+private suspend fun <T> HostModel.withInboxRestore(item: AgentInboxItem, action: suspend (Boolean) -> T): T {
+    val session = item.sessionId
+    val archived = state.value.isSessionArchived(session) ||
+        InboxArchiveState.isSessionArchived(state.value.session(session), item)
+    return try {
+        action(archived)
+    } catch (error: Throwable) {
+        if (!archived || !LegacyUnarchiveFallback.shouldFallback(error)) throw error
+        client.unarchive(session)
+        action(false)
+    }
 }
 
 /**
@@ -85,6 +127,8 @@ class AgentInboxStore(
     // An optimistic answer can close the detail page before the host confirms it.
     private data class DraftKey(val hostId: String, val itemId: String, val blocking: Boolean = false)
     private val drafts = mutableStateMapOf<DraftKey, InboxReplyDraft>()
+    private val replies = mutableStateMapOf<DraftKey, List<String>>()
+    private val replying = mutableStateMapOf<DraftKey, Boolean>()
 
     internal fun draft(hostId: String, itemId: String, blocking: Boolean = false): InboxReplyDraft =
         drafts[DraftKey(hostId, itemId, blocking)] ?: InboxReplyDraft()
@@ -109,7 +153,7 @@ class AgentInboxStore(
     suspend fun load(host: HostModel) {
         if (!host.isOnline && host.remote != null) return
         val items = try {
-            host.client.agentInboxList(status = AgentInboxListStatus.ALL)
+            host.client.agentInboxListResponse(status = AgentInboxListStatus.ALL, finished = true)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Throwable) {
@@ -117,7 +161,7 @@ class AgentInboxStore(
         }
         _state.update { cur ->
             if (host.scopeJob?.isActive == false || host.isDeviceForgotten) cur
-            else applyAgentInboxList(cur, host.id, items)
+            else applyAgentInboxList(cur, host.id, items.items, items.muted)
         }
     }
 
@@ -142,6 +186,8 @@ class AgentInboxStore(
     /** Drops cached inbox items and ephemeral state belonging to a removed host. */
     fun removeHost(hostId: String) {
         drafts.keys.filter { it.hostId == hostId }.forEach { drafts.remove(it) }
+        replies.keys.filter { it.hostId == hostId }.forEach { replies.remove(it) }
+        replying.keys.filter { it.hostId == hostId }.forEach { replying.remove(it) }
         _state.update { cur -> removeAgentInboxHost(cur, hostId) }
         _recentDoneBlocking.update { list -> list.filterNot { it.hostId == hostId } }
     }
@@ -166,7 +212,7 @@ class AgentInboxStore(
     ): Result<AgentInboxItem> {
         fun changed() = IllegalStateException(YuyuStrings.t("This request changed. Review it and confirm again."))
         val prev = _state.value.itemFor(host.id, itemId)
-        if (prev?.status != AgentInboxStatus.OPEN || (reviewed != null && prev.options != reviewed.options)) {
+        if (prev?.status != AgentInboxStatus.OPEN || (reviewed != null && !prev.matchesInboxReview(reviewed))) {
             return Result.failure(changed())
         }
         val at = nowMs().toDouble()
@@ -186,7 +232,9 @@ class AgentInboxStore(
         replaceIfCurrent(host.id, prev, optimistic)
         if (_state.value.itemFor(host.id, itemId) !== optimistic) return Result.failure(changed())
         return try {
-            val updated = host.client.agentInboxAnswer(itemId, answer, label)
+            val updated = host.withInboxRestore(prev) {
+                host.client.agentInboxAnswer(itemId, answer, label)
+            }
             if (updated.id != itemId || updated.status != AgentInboxStatus.DONE) throw changed()
             replaceIfCurrent(host.id, optimistic, updated)
             if (_state.value.itemFor(host.id, itemId) != updated) return Result.failure(changed())
@@ -203,6 +251,90 @@ class AgentInboxStore(
             Result.failure(t)
         }
     }
+
+    internal fun localReplies(hostId: String, itemId: String): List<String> =
+        replies[DraftKey(hostId, itemId)].orEmpty()
+
+    internal fun isReplying(hostId: String, itemId: String): Boolean = replying[DraftKey(hostId, itemId)] == true
+
+    /** Closed messages accept follow-ups through the session, keyed by the actual item and text. */
+    internal suspend fun sendFollowUp(host: HostModel, item: AgentInboxItem, submitted: InboxReplyDraft): Result<Unit> {
+        val key = DraftKey(host.id, item.id)
+        val text = submitted.reply.trim()
+        if (text.isEmpty() || item.sessionId.isBlank() || isReplying(host.id, item.id) ||
+            item.status != AgentInboxStatus.DONE || _state.value.itemFor(host.id, item.id)?.matchesInboxReview(item) != true
+        ) {
+            return Result.failure(IllegalStateException(YuyuStrings.t("This request changed. Review it and confirm again.")))
+        }
+        replying[key] = true
+        fun arrived() {
+            if (host.isDeviceForgotten || host.scopeJob?.isActive == false) return
+            replies[key] = (replies[key].orEmpty() + text).takeLast(40)
+            if (drafts[key] === submitted && submitted.suggestion == null) drafts.remove(key)
+        }
+        return try {
+            host.sendOnce.send(
+                place = "inbox:" + item.id,
+                to = item.sessionId,
+                sent = listOf(text),
+                arrived = { arrived() },
+            ) { requestId ->
+                host.withInboxRestore(item) { restore ->
+                    host.client.queue(item.sessionId, listOf(UserContent.Text(text)), requestId = requestId, unarchive = restore)
+                }
+            }
+            arrived()
+            Result.success(Unit)
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            val current = drafts[key]
+            if (current != null && submitted.suggestion == null) {
+                val keep = InboxReplyDraft.reconcileAfterFailedSend(current.text, submitted.text, current === submitted)
+                if (keep != current.text) drafts[key] = current.copy(text = keep)
+            }
+            Result.failure(error)
+        } finally {
+            replying.remove(key)
+        }
+    }
+
+    internal fun markSenderRead(host: HostModel, thread: InboxSenderThread, unread: Boolean = false) {
+        if (host.id != thread.hostId) return
+        for (item in thread.allItems) if (item.unread != unread) markRead(host, item.id, unread)
+    }
+
+    internal suspend fun setMuted(host: HostModel, thread: InboxSenderThread): Result<Unit> =
+        withSender(host, thread) {
+            val muted = host.client.agentInboxMute(thread.sender, !thread.isMuted)
+            if (!host.isDeviceForgotten) receive(host.id, AgentInboxChangedPayload(muted = muted))
+        }
+
+    internal suspend fun removeSender(host: HostModel, thread: InboxSenderThread): Result<Unit> =
+        withSender(host, thread) {
+            val receipt = host.client.agentInboxRemoveSender(thread.sender)
+            for (id in receipt.removedIds) {
+                _state.update { current -> applyAgentInboxEvent(current, host.id, AgentInboxChangedPayload(removedId = id)) }
+            }
+        }
+
+    internal suspend fun restoreSender(host: HostModel, thread: InboxSenderThread): Result<Unit> =
+        withSender(host, thread) {
+            val restored = host.client.agentInboxRestoreSender(thread.sender)
+            if (restored.isEmpty()) load(host)
+            else if (!host.isDeviceForgotten) {
+                for (item in restored) receive(host.id, AgentInboxChangedPayload(item = item))
+            }
+        }
+
+    private suspend fun withSender(host: HostModel, thread: InboxSenderThread, action: suspend () -> Unit): Result<Unit> =
+        try {
+            check(thread.supportsSenderActions && host.id == thread.hostId && !host.isDeviceForgotten)
+            action()
+            Result.success(Unit)
+        } catch (error: Throwable) {
+            if (error is CancellationException) throw error
+            Result.failure(error)
+        }
 
     /** Marks a single item read/unread with optimistic update and rollback on failure. */
     fun markRead(host: HostModel, itemId: String, unread: Boolean = false) {
@@ -252,8 +384,10 @@ class AgentInboxStore(
         host: HostModel,
         itemId: String,
         untilMs: Long? = null,
+        reviewed: AgentInboxItem? = null,
     ): Result<AgentInboxItem> {
         val prev = _state.value.itemFor(host.id, itemId)
+        if (reviewed != null && prev?.matchesInboxReview(reviewed) != true) return changedReview()
         val now = nowMs()
         val targetUntil = (untilMs ?: (now + AgentInboxConstants.DEFAULT_LATER_MS)).toDouble()
         val optimistic = prev?.copy(
@@ -294,9 +428,13 @@ class AgentInboxStore(
         }
     }
 
+    private fun changedReview(): Result<AgentInboxItem> =
+        Result.failure(IllegalStateException(YuyuStrings.t("This request changed. Review it and confirm again.")))
+
     /** Silently archives a single open inbox item (`agentInbox.archive`). */
-    suspend fun archive(host: HostModel, itemId: String): Result<AgentInboxItem> {
+    suspend fun archive(host: HostModel, itemId: String, reviewed: AgentInboxItem? = null): Result<AgentInboxItem> {
         val prev = _state.value.itemFor(host.id, itemId)
+        if (reviewed != null && prev?.matchesInboxReview(reviewed) != true) return changedReview()
         val at = nowMs().toDouble()
         val optimistic = prev?.copy(
             status = AgentInboxStatus.DONE,
