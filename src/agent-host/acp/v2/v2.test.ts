@@ -6196,6 +6196,9 @@ describe('DualAcpConnection protocol negotiation', () => {
     'pending downgrade',
     'restore refused',
     'restore timeout',
+    'cancel then retry',
+    'cancel with late reply',
+    'cancel during restore',
     'mode omitted',
     'lowered during restore',
     'owner lost during restore',
@@ -6237,11 +6240,23 @@ describe('DualAcpConnection protocol negotiation', () => {
     const finishRestore = Promise.withResolvers<void>()
     let direct = true
     let flagged = false
+    let resumes = 0
     let turns = 0
     const writes: string[] = []
     let ask!: () => Promise<unknown>
+    let restart!: () => Promise<unknown>
     const app = v2Agent({ name: 'agy-restart' })
       .onConnect(({ client }) => {
+        restart = () =>
+          client.notify(v2Methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'notice',
+              severity: 'warning',
+              title:
+                'All your subagents and background tasks have been stopped due to server restart.',
+            },
+          })
         ask = () =>
           client.request(v2Methods.client.session.requestPermission, {
             sessionId,
@@ -6272,8 +6287,15 @@ describe('DualAcpConnection protocol negotiation', () => {
       .onRequest(v2Methods.agent.session.resume, async ({ params }) => {
         const meta = params._meta as Record<string, unknown> | undefined
         flagged = meta?.['sh.kettu/session-flag'] === true
+        if (++resumes > 1) {
+          return {
+            configOptions: [mode('default', false)],
+            availableCommands: [{ name: 'current', description: 'Active', type: 'command' }],
+          }
+        }
         entered.resolve()
         await release.promise
+        if (kind === 'cancel then retry') return { configOptions: [mode('default', false)] }
         if (kind === 'mode omitted' || kind === 'lowered during omitted mode') return {}
         if (kind === 'stale full value') return { configOptions: [mode(full, false)] }
         if (kind === 'server insists') return { configOptions: [mode(full)] }
@@ -6304,17 +6326,7 @@ describe('DualAcpConnection protocol negotiation', () => {
               sessionId,
               update: { sessionUpdate: 'state_update', state: 'running' },
             })
-            if (turn === 1) {
-              await client.notify(v2Methods.client.session.update, {
-                sessionId,
-                update: {
-                  sessionUpdate: 'notice',
-                  severity: 'warning',
-                  title:
-                    'All your subagents and background tasks have been stopped due to server restart.',
-                },
-              })
-            }
+            if (turn === 1) await restart()
             await client.notify(v2Methods.client.session.update, {
               sessionId,
               update: { sessionUpdate: 'state_update', state: 'idle', stopReason: 'end_turn' },
@@ -6346,6 +6358,34 @@ describe('DualAcpConnection protocol negotiation', () => {
       writes.length = 0
       const next = conn.prompt(sessionId, [{ type: 'text', text: 'Next' }])
       await entered.promise
+      if (kind.startsWith('cancel ')) {
+        if (kind === 'cancel during restore') {
+          release.resolve()
+          await restoring.promise
+        }
+        await conn.cancel(sessionId)
+        expect((await next).stopReason).toBe('cancelled')
+        if (kind === 'cancel then retry') {
+          release.resolve()
+          await new Promise<void>((resolve) => setImmediate(resolve))
+        }
+        await conn.prompt(sessionId, [{ type: 'text', text: 'Retry' }])
+        expect(resumes).toBe(2)
+        if (kind === 'cancel with late reply') await restart()
+        release.resolve()
+        finishRestore.resolve()
+        await new Promise<void>((resolve) => setImmediate(resolve))
+        const session = target.context().thread.session
+        expect(session.config.find((option) => option.id === 'mode')?.value).toBe('default')
+        expect(session.commands.map((command) => command.name)).toEqual(['current'])
+        if (kind === 'cancel with late reply') {
+          await conn.prompt(sessionId, [{ type: 'text', text: 'After another restart' }])
+          expect(resumes).toBe(3)
+        }
+        await ask()
+        expect(permissions).toHaveLength(1)
+        return
+      }
       if (kind === 'owner changed') direct = false
       if (kind === 'lowered during resume' || kind === 'lowered during omitted mode') {
         update(await conn.setConfigOption(sessionId, 'mode', 'plan'))

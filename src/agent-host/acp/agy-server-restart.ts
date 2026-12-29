@@ -246,7 +246,7 @@ export async function runAgyV2RestartReattach<Response>(params: {
   canResume: boolean
   isClosed: () => boolean
   isUnregistered: () => boolean
-  isAborted?: () => boolean
+  signal: AbortSignal
   previousConfig: readonly ConfigOption[]
   buildBaseMeta: (opened: OpenedAgySession) => Promise<Record<string, unknown>>
   wantsFullAccess: (opened: OpenedAgySession) => boolean
@@ -263,7 +263,7 @@ export async function runAgyV2RestartReattach<Response>(params: {
   applyOption: (
     optionId: string,
     value: string | boolean,
-    signal?: AbortSignal,
+    signal: AbortSignal,
   ) => Promise<ConfigOption[]>
   ensureModel: (config: ConfigOption[], preferredModel: unknown) => Promise<ConfigOption[]>
   applyReattached: (
@@ -273,8 +273,8 @@ export async function runAgyV2RestartReattach<Response>(params: {
   ) => Promise<void>
   log: (level: 'warn', message: string) => void
 }): Promise<void> {
-  const { sessionId, restart } = params
-  if (!restart.needsReattach(sessionId) || params.isClosed() || params.isAborted?.()) return
+  const { sessionId, restart, signal } = params
+  if (!restart.needsReattach(sessionId) || params.isClosed() || signal.aborted) return
   const opened = restart.openedOf(sessionId)
   if (!opened || !params.canResume) {
     restart.clearReattach(sessionId)
@@ -285,13 +285,14 @@ export async function runAgyV2RestartReattach<Response>(params: {
     `agy session ${sessionId}: server restarted; re-attaching session before next turn to remount MCP servers`,
   )
   const baseMeta = await params.buildBaseMeta(opened)
+  signal.throwIfAborted()
   const wantsFull = () => {
     const mode = params.latestMode()
     return (
       !!mode &&
       isConfigValue(mode, mode.value) &&
       !params.isClosed() &&
-      !params.isAborted?.() &&
+      !signal.aborted &&
       !params.isUnregistered() &&
       !opened.options.hidden &&
       params.wantsFullAccess(opened)
@@ -301,6 +302,7 @@ export async function runAgyV2RestartReattach<Response>(params: {
     let flagged = false
     const req = (tryFull: boolean) =>
       params.requestResume(opened, replay, () => {
+        signal.throwIfAborted()
         flagged = tryFull && wantsFull()
         if (flagged) return { ...baseMeta, [SESSION_FLAG_META]: true }
         return Object.keys(baseMeta).length > 0 ? baseMeta : undefined
@@ -308,6 +310,7 @@ export async function runAgyV2RestartReattach<Response>(params: {
     if (replay) params.setReplaying(true)
     try {
       return await req(true).catch((error: unknown) => {
+        signal.throwIfAborted()
         if (!flagged) throw error
         return req(false)
       })
@@ -331,10 +334,10 @@ export async function runAgyV2RestartReattach<Response>(params: {
       onLoadFinally: params.onReplayFinally,
     })
   } catch (error) {
-    restart.clearCleanResume(sessionId)
+    if (!signal.aborted) restart.clearCleanResume(sessionId)
     throw error
   }
-  restart.clearReattach(sessionId)
+  signal.throwIfAborted()
   if (params.isUnregistered() || params.isClosed()) {
     restart.clearCleanResume(sessionId)
     params.closeOrphan()
@@ -347,9 +350,10 @@ export async function runAgyV2RestartReattach<Response>(params: {
       sessionId,
       previous,
       initial,
-      applyOption: params.applyOption,
+      applyOption: (id, value) => params.applyOption(id, value, signal),
       log: params.log,
     })
+    signal.throwIfAborted()
     const ensured = await params.ensureModel(
       restored,
       agyModelOptionOf(params.previousConfig)?.value,
@@ -372,13 +376,12 @@ export async function runAgyV2RestartReattach<Response>(params: {
     ) {
       // An unconfirmed upgrade must not block the turn or replace the resumed mode.
       const controller = new AbortController()
+      const write = AbortSignal.any([signal, controller.signal])
       const timer = setTimeout(() => controller.abort(), AGY_MODE_RESTORE_TIMEOUT_MS)
       timer.unref?.()
       try {
-        const updated = await raceAbort(
-          params.applyOption(offered.id, selected.value, controller.signal),
-          controller.signal,
-        )
+        const request = params.applyOption(offered.id, selected.value, write)
+        const updated = await raceAbort(request, write)
         const confirmed = agyRestartMode(updated)
         if (
           confirmed?.id === offered.id &&
@@ -423,4 +426,7 @@ export async function runAgyV2RestartReattach<Response>(params: {
     return config
   }
   await params.applyReattached(opened, response, restoreConfig)
+  // A cancelled prompt must leave re-attachment to its successor, even if its reply arrives last.
+  signal.throwIfAborted()
+  restart.clearReattach(sessionId)
 }
