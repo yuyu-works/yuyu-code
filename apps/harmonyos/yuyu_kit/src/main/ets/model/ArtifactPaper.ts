@@ -26,7 +26,7 @@ function paper(body: string, dark: boolean): string {
 }
 
 export function documentPaper(source: string, dark: boolean): string {
-  return paper(parseMarkdown(source).map(block => {
+  return paper(parseMarkdown(source, { allowReplyCards: false }).map(block => {
     if (block.kind === 'table') return '<table>' + (block.rows ?? []).map(row =>
       '<tr>' + row.map(cell => '<td>' + spans(cell) + '</td>').join('') + '</tr>').join('') + '</table>';
     if (block.kind === 'code') return '<pre>' + escape(block.code ?? '') + '</pre>';

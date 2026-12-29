@@ -251,6 +251,22 @@ test('a pasted UI example stays readable in the user bubble while the assistant 
   assert.equal(user[0].markdown[0].kind, 'card_gallery');
 });
 
+test('the artifact reader and its preview keep UI examples as source', async () => {
+  const { documentPaper } = await import('../main/ets/model/ArtifactPaper.ts');
+  const { ArtifactDocumentViewer } = load('components/ArtifactNativeViewers.ets', {
+    parseMarkdown, utf8Decode: bytes => new TextDecoder().decode(bytes),
+  });
+  const body = 'title: Demo\n<button>Send</button>';
+  const text = ['```ui app', body, '```'].join('\n');
+  const doc = Object.assign(Object.create(ArtifactDocumentViewer.struct.prototype), {
+    art: { id: 'a', title: 'Demo' }, version: 1, initialPlace: '',
+    store: { readArtifactFile: async () => new TextEncoder().encode(text) },
+  });
+  await doc.loadDoc();
+  assert.equal(doc.blocks[0].code, body);
+  assert.ok(documentPaper(text, false).includes('&lt;button&gt;Send&lt;/button&gt;'));
+});
+
 test('file and task documents keep ui examples as code, including valid card syntax', async () => {
   const { FilePreviewPage } = load('pages/FileEditorPage.ets', { parseMarkdown });
   const { TaskDocumentScreen } = load('pages/TaskDocumentScreen.ets', { parseMarkdown });
