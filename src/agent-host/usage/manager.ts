@@ -1033,29 +1033,22 @@ export class UsageManager {
     const base = harnessOf(agentId)
     if (base === agentId) return false
     if (this.disabledLogAgents.has(base)) return false
-    const baseReader = this.readerById.get(base)
-    if (!baseReader) return false
-    // Removed dynamic instances keep counting previously imported logs regardless of default logs.
-    if (baseReader.forAgent) return this.hasLogRows(agentId)
-    // Shared-reader added accounts (e.g. antigravity~*) count from logs while the base reader is active.
-    const baseState = this.logs.get(base)
-    if (!baseState || baseState.found === false) return false
+    if (!this.readerById.has(base)) return false
+    // Active accounts follow their shared reader so the same turn cannot count twice.
+    // A removed account has only its own history, even if the reader now finds no folder.
+    if (this.accountsByReader.get(base)?.includes(agentId)) return this.countsLogs(base)
     return this.hasLogRows(agentId)
   }
 
-  private hasLogRows(agentId: AgentId): boolean {
-    const harness = harnessOf(agentId)
-    const reader = this.readerById.get(agentId) ?? this.readerById.get(harness)
-    // A reader shared by a harness's accounts files each row under the account it belongs to, so
-    // any account's rows show the logs are read, and a turn Kettu ran under another account
-    // already has its row there.
-    const shared = reader !== undefined && !reader.forAgent
-    return this.stats.some(
-      (s) =>
-        s.source === 'log' &&
-        s.rows > 0 &&
-        (s.agentId === agentId || (shared && harnessOf(s.agentId) === harness)),
+  private logStats(agentId: AgentId): SourceStats[] {
+    const accounts = this.accountsByReader.get(agentId)
+    return this.stats.filter(
+      (s) => s.source === 'log' && (s.agentId === agentId || accounts?.includes(s.agentId)),
     )
+  }
+
+  private hasLogRows(agentId: AgentId): boolean {
+    return this.logStats(agentId).some((s) => s.rows > 0)
   }
 
   async summary(
@@ -1208,18 +1201,16 @@ export class UsageManager {
       const sharedWith = this.sharedWith.get(reader.agentId)
       const disabled = this.disabledLogAgents.has(reader.agentId)
       const state = sharedWith ? undefined : this.logs.get(reader.agentId)
-      const stats = sharedWith
-        ? undefined
-        : this.stats.find((s) => s.agentId === reader.agentId && s.source === 'log')
+      const stats = sharedWith ? [] : this.logStats(reader.agentId)
       const hasEnv = reader.agentId in this.envs
       const locations = !hasEnv && reader.agentId.includes('~') ? [] : this.locationsFor(reader)
       return {
         agentId: reader.agentId,
         locations,
         found: state?.found ?? null,
-        rows: stats?.rows ?? 0,
-        first: stats?.first ?? null,
-        last: stats?.last ?? null,
+        rows: stats.reduce((sum, s) => sum + s.rows, 0),
+        first: stats.length ? Math.min(...stats.map((s) => s.first)) : null,
+        last: stats.length ? Math.max(...stats.map((s) => s.last)) : null,
         syncedAt: state?.syncedAt ?? null,
         error: state?.error ?? null,
         ...(sharedWith ? { sharedWith } : {}),

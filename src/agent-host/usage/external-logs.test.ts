@@ -7,7 +7,13 @@ import type { AgentId } from '@shared/thread'
 import { inUsageWorker } from '../testing/usage-worker'
 import { UsageDb } from './db'
 import { UsageManager } from './manager'
-import { estimateRowCost, type FileCursor, type ScanContext, type UsageRow } from './model'
+import {
+  estimateRowCost,
+  QUARTER_MS,
+  type FileCursor,
+  type ScanContext,
+  type UsageRow,
+} from './model'
 import { AGY_EXTRA_HOMES_ENV, antigravityReader } from './readers/antigravity'
 import { claudeReader } from './readers/claude'
 import { grokReader } from './readers/grok'
@@ -381,26 +387,28 @@ describe('multi-instance forAgent readers (opencode, pi, grok)', () => {
 })
 
 describe('Antigravity fallback & custom/third-party paths', () => {
-  it('reimports current Antigravity accounts and keeps a removed account intact', async () => {
+  function antigravityAccounts() {
     const home = tempDir()
     const work = { agentId: 'antigravity~work', home: path.join(home, 'work') } as const
     const old = { agentId: 'antigravity~old', home: path.join(home, 'old') } as const
     let added = [work, old]
     const at = '2026-12-18T11:00:00.000Z'
-    const write = (dir: string, index: number, input: number) => {
+    const write = (dir: string, index: number, input: number, created = at) => {
       const sid = `11111111-2222-3333-4444-55555555555${index}`
       const brain = path.join(dir, '.gemini', 'antigravity-cli', 'brain')
       const logs = path.join(brain, sid, '.system_generated', 'logs')
       mkdirSync(logs, { recursive: true })
       const file = path.join(logs, 'transcript.jsonl')
-      const step = { created_at: at, model: 'gemini-3-pro', input_tokens: input, output_tokens: 10 }
+      const step = {
+        created_at: created,
+        model: 'gemini-3-pro',
+        input_tokens: input,
+        output_tokens: 0,
+      }
       writeFileSync(file, JSON.stringify(step) + '\n')
       // An incremental scan would skip the same-size replacement.
       utimesSync(file, new Date(at), new Date(at))
     }
-    write(home, 1, 100)
-    write(work.home, 2, 200)
-    write(old.home, 3, 300)
     const readers = [antigravityReader]
     const store = new UsageStore({
       file: path.join(home, 'usage.db'),
@@ -428,17 +436,91 @@ describe('Antigravity fallback & custom/third-party paths', () => {
       const totals = await store.totals(0, Date.parse(at) + 86_400_000, manager.sources('computer'))
       return Object.fromEntries(totals.map((row) => [row.agentId, row.input]))
     }
+    const removeOld = async () => {
+      added = [work]
+      await manager.syncAddedAgents([work.agentId], ['antigravity'])
+    }
+    return { home, work, old, at: Date.parse(at), write, store, manager, inputs, removeOld }
+  }
+
+  it('reimports current Antigravity accounts and keeps a removed account intact', async () => {
+    const { home, work, old, write, store, manager, inputs, removeOld } = antigravityAccounts()
+    write(home, 1, 100)
+    write(work.home, 2, 200)
+    write(old.home, 3, 300)
     try {
       await store.ready
       await manager.sync()
-      added = [work]
-      await manager.syncAddedAgents([work.agentId], ['antigravity'])
+      await removeOld()
       expect(await inputs()).toEqual({ antigravity: 100, [work.agentId]: 200, [old.agentId]: 300 })
       write(home, 1, 110)
       write(work.home, 2, 220)
       write(old.home, 3, 330)
       await manager.reimport('antigravity')
       expect(await inputs()).toEqual({ antigravity: 110, [work.agentId]: 220, [old.agentId]: 300 })
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it.each([0, 100])(
+    'counts removed Antigravity logs alongside %i tokens recorded for the default account',
+    async (input) => {
+      const { home, old, at, write, store, manager, inputs, removeOld } = antigravityAccounts()
+      write(old.home, 3, 300)
+      try {
+        await store.ready
+        if (input) {
+          mkdirSync(path.join(home, '.gemini', 'antigravity-cli', 'brain'), { recursive: true })
+          await store.write([
+            {
+              key: 'ob:main:turn-1:gemini-3-pro',
+              source: 'kettu',
+              agentId: 'antigravity',
+              sessionId: 'main',
+              project: null,
+              model: 'gemini-3-pro',
+              at,
+              input,
+              output: 0,
+              reasoning: null,
+              cacheRead: 0,
+              cacheWrite: 0,
+              cacheWrite1h: 0,
+              turn: 1,
+            },
+          ])
+        }
+        await manager.sync()
+        await removeOld()
+        await manager.reimport('antigravity')
+        expect(await inputs()).toEqual({
+          ...(input ? { antigravity: input } : {}),
+          [old.agentId]: 300,
+        })
+        const end = at + QUARTER_MS
+        expect((await manager.total(at, end)).total).toBe(300 + input)
+        const summary = await manager.summary([at, end], at, end, 'computer')
+        expect(summary.agents).toContain(old.agentId)
+      } finally {
+        await manager.close()
+      }
+    },
+  )
+
+  it('reports added Antigravity logs in the shared reader status', async () => {
+    const { work, old, at, write, store, manager, removeOld } = antigravityAccounts()
+    write(work.home, 2, 200)
+    const first = at - QUARTER_MS
+    const last = at + QUARTER_MS
+    write(old.home, 3, 300, new Date(first).toISOString())
+    try {
+      await store.ready
+      await manager.sync()
+      expect(manager.status().logs).toMatchObject([{ rows: 2, first, last }])
+      await removeOld()
+      await manager.reimport('antigravity')
+      expect(manager.status().logs).toMatchObject([{ rows: 1, first: at, last }])
     } finally {
       await manager.close()
     }
