@@ -170,7 +170,7 @@ class ToolNameSamplesAppTest {
             assertEquals(McpCall("kettu", "notes_add", direct = true), McpCall.of("kettu_notes_add")?.single())
             assertNull(McpCall.of("mcp_kettu_notes_add"))
             assertNull(McpCall.of("mcp__kettu_notes_add"))
-            for (joined in listOf("kettu_", "mcp_kettu_", "mcp__kettu_")) {
+            for (joined in listOf("kettu_", "mcp_kettu_")) {
                 val title = joined + "tidy__sort"
                 val entry = ToolEntry(id = "p", title = title)
                 assertEquals("Sort", ToolNames.ofMcp(entry)?.name)
@@ -184,6 +184,45 @@ class ToolNameSamplesAppTest {
             assertEquals(McpCall.builtinTitle("notes_add"), formatContextListItem(item).name)
             assertEquals(item.name, formatContextListItem(item.copy(detail = null)).name)
         }
+    }
+
+    @Test
+    fun `explicit server names keep their tool row targets`() {
+        val others = loadSamples().getValue("others").jsonArray.map { it.jsonObject.getValue("title").jsonPrimitive.content }
+        assertTrue("mcp__kettu_notes__add" in others)
+        assertTrue("mcp__kettu_notes__list_sessions" in others)
+        inBothLanguages { _, _ ->
+            for ((server, tool) in listOf("kettu_notes" to "add", "kettu_notes" to "list_sessions", "kettu_tidy" to "sort")) {
+                val title = "mcp__${server}__$tool"
+                val entry = ToolEntry(id = "t", title = title)
+                assertEquals(McpCall(server, tool, direct = true), McpCall.of(title)?.single())
+                assertEquals(title, entry.displayTitle)
+                assertEquals(title, buildPermissionRequestPresentation(entry).headline)
+                val row = requireNotNull(ToolNames.ofMcp(entry))
+                assertEquals("$server:", row.name)
+                assertEquals(tool, row.target)
+                assertTrue(row.mono)
+                val mixed = entry.copy(title = "$title, mcp__github__search")
+                assertEquals("$server: $tool, github: search", ToolNames.ofMcp(mixed)?.name)
+            }
+        }
+    }
+
+    @Test
+    fun `a short Chinese label cannot shorten the request shown for approval`() {
+        YuyuStrings.currentLocale = "zh-CN"
+        val suffix = "x".repeat(90)
+        val title = "mcp__kettu_$suffix"
+        val shown = buildPermissionRequestPresentation(ToolEntry(id = "t", title = title))
+        assertEquals(title, shown.line)
+        assertEquals(101, shown.line.length)
+        assertEquals("鱼鱼 Code：$suffix", shown.toolLineForLayout)
+        assertEquals(98, shown.toolLineForLayout?.length)
+        assertFalse(shown.fitsOneLine)
+        assertFalse(shown.offersAllowOnce)
+        assertTrue(shown.copy(toolName = title.dropLast(1)).fitsOneLine)
+        assertFalse(shown.copy(toolName = "Tool…").fitsOneLine)
+        assertFalse(shown.copy(toolName = "Tool", toolLineForLayout = "Tool…").fitsOneLine)
     }
 
     @Test

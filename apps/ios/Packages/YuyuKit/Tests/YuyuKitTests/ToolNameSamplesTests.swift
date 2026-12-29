@@ -203,8 +203,17 @@ private struct ToolNameSamples: Decodable, Sendable {
   @Test(arguments: ["en", "zh-Hans"])
   func otherSamplesStayUnbranded(language: String) async throws {
     let samples = try Self.loadSamples()
-    #expect(!samples.others.isEmpty)
+    let titles = samples.others.map(\.title)
+    #expect(titles.contains("mcp__kettu_notes__add"))
+    #expect(titles.contains("mcp__kettu_notes__list_sessions"))
     try await ShownLanguageTestGate.withLanguage(language) {
+      for title in titles + ["mcp__kettu_tidy__sort"] where title.hasPrefix("mcp__") {
+        let call = try #require(YuyuBrand.parseMcpCalls(title, strict: true)?.first)
+        #expect(YuyuBrand.joinedToolName(title) == nil)
+        #expect(YuyuBrand.unlistedJoinedTool(in: title) == nil)
+        #expect(YuyuBrand.toolTitle(title) == title)
+        #expect(SessionActivity.displayTitle(title) == "\(call.server): \(call.tool)")
+      }
       for sample in samples.others {
         let entry = try toolEntry(title: sample.title)
         let searchEntry = try toolEntry(title: sample.title, toolKind: "search")
@@ -231,7 +240,7 @@ private struct ToolNameSamples: Decodable, Sendable {
     #expect(!samples.flatOthers.isEmpty)
     try await ShownLanguageTestGate.withLanguage(language) {
       let lead = language == "zh-Hans" ? "想使用 " : "Wants to use "
-      let plugins = ["kettu_tidy__sort", "mcp_kettu_tidy__sort", "mcp__kettu_tidy__sort"]
+      let plugins = ["kettu_tidy__sort", "mcp_kettu_tidy__sort"]
       for title in samples.flatOthers + plugins + ["  kettu_notes_add  "] {
         let entry = try toolEntry(title: title)
         let activity = SessionActivity(entryId: "a", toolKind: .other, title: title, startedAt: 0)

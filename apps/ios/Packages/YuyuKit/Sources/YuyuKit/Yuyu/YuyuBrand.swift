@@ -161,6 +161,7 @@ public enum YuyuBrand {
     guard !name.hasPrefix("mcp__kettu__"),
       let match = name.wholeMatch(of: #/(?:mcp__?)?kettu_([a-z0-9_]+)/#)
     else { return nil }
+    if name.hasPrefix("mcp__"), SafeTextParsers.parseMcpToolTitle(name) != nil { return nil }
     return String(match.1)
   }
 

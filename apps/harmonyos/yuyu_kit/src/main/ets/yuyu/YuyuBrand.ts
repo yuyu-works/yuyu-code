@@ -189,10 +189,8 @@ export function approvalToolTitle(permission: PermissionRequest, shown: string):
 /** Swarm also names external MCP calls from older hosts that sent only the title. */
 export function externalApprovalTitle(permission: PermissionRequest): string | undefined {
   if (permission.toolKind !== 'other' || approvalDisplayTool(permission) !== undefined) return undefined;
-  const title = permission.title;
-  const match = CLAUDE_MCP_RE.exec(title);
+  const match = CLAUDE_MCP_RE.exec(permission.title);
   if (match === null || match[1] === KETTU_SERVER) return undefined;
-  if (unlistedJoinedTool(title) !== undefined) return title;
   return `${match[1]}: ${match[2]}`;
 }
 

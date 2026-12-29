@@ -79,8 +79,8 @@ internal data class PermissionRequestPresentation(
             if (hasContext || inputCut || textMissing) return false
             val text = targetText?.trim()
             if (text == null) {
-                val measured = toolLineForLayout ?: line
-                return measured.length <= ONE_LINE_PATH_MAX && saysRequestWhole(measured)
+                fun fits(value: String) = value.length <= ONE_LINE_PATH_MAX && saysRequestWhole(value)
+                return fits(line) && (toolLineForLayout == null || fits(toolLineForLayout))
             }
             if (toolName != null || !saysRequestWhole(text)) return false
             return when (toolKind) {

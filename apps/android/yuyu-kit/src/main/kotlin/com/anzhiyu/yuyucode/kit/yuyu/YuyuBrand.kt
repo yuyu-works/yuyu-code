@@ -147,7 +147,7 @@ object YuyuBrand {
 
     /** The suffix to look up for display when the server and tool share a single underscore. */
     fun joinedToolName(name: String): String? =
-        if (name.startsWith("mcp__kettu__")) null else MCP_FLAT_NAME.matchEntire(name)?.groupValues?.get(1)
+        if (MCP_CLAUDE_NAME.matches(name)) null else MCP_FLAT_NAME.matchEntire(name)?.groupValues?.get(1)
 
     /** Display-only server name for grants and forms: recognizes only the exact built-in server id. */
     fun displayServerName(server: String, chinese: Boolean): String =

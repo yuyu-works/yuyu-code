@@ -75,7 +75,7 @@ test('shared samples: preserve unlisted joined names throughout a title', () => 
 
 test('show joined plugin names as a pair only in the tool row', () => {
   for (const { lang, zh } of LANGS) {
-    for (const prefix of ['kettu_', 'mcp_kettu_', 'mcp__kettu_']) {
+    for (const prefix of ['kettu_', 'mcp_kettu_']) {
       const title = prefix + 'tidy__sort';
       assert.equal(kit.formatToolShortName(title, lang).name, 'tidy: sort');
       assert.equal(kit.displayYuyuToolTitle(title, zh), title);
@@ -88,6 +88,11 @@ test('show joined plugin names as a pair only in the tool row', () => {
       assert.equal(kit.formatToolShortName(list, lang).name, list);
     }
     assert.equal(kit.formatToolShortName('kettu_tidy__1', lang).name, 'kettu_tidy__1');
+    const title = 'mcp__kettu_tidy__sort';
+    assert.deepEqual(kit.formatToolShortName(title, lang), { server: 'kettu_tidy', name: 'Sort', icon: 'mcp' });
+    assert.equal(kit.yuyuActivityTitle({ title, toolKind: 'other' }, zh), 'kettu_tidy: sort');
+    assert.equal(kit.externalApprovalTitle(makePerm({ title })), 'kettu_tidy: sort');
+    assert.equal(kit.displayYuyuToolTitle(title, zh), title);
   }
 });
 
@@ -284,6 +289,14 @@ test('shared samples: external tools, user text, commands, and paths stay unchan
       assert.doesNotMatch(rowShown, /Yuyu Code|鱼鱼 Code/, `formatToolShortName(${sample.title}, ${lang}) -> ${rowShown}`);
 
       const perm = makePerm({ title: sample.title, toolKind: 'other' });
+      if (sample.title.startsWith('mcp__')) {
+        const [server, tool] = sample.keeps;
+        assert.equal(display, sample.title);
+        assert.equal(activity, `${server}: ${tool}`);
+        assert.equal(kit.externalApprovalTitle(perm), `${server}: ${tool}`);
+        assert.equal(row.server, server);
+        assert.equal(row.name, tool[0].toUpperCase() + tool.slice(1).replaceAll('_', ' '));
+      }
       const title = kit.permissionTitle(perm, lang);
       const headline = kit.permissionHeadline(perm, '', zh);
       const notice = kit.permissionNotice(perm, '', zh);

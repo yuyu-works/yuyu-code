@@ -588,6 +588,19 @@ struct AskedSubjectTests {
   }
 
   @Test(arguments: ["en", "zh-Hans"])
+  func approvalHeadingsKeepExplicitServerNames(language: String) async throws {
+    try await ShownLanguageTestGate.withLanguage(language) {
+      for (server, name) in [("kettu_notes", "add"), ("kettu_notes", "list_sessions"), ("kettu_tidy", "sort")] {
+        let title = "mcp__\(server)__\(name)"
+        let entry = json(title: title, kind: "other", raw: nil)
+        let call = try tool(entry)
+        #expect(call.approvalTitle == title && AskedSubject(call).shownAgentTitle == title)
+        #expect(approval(entry)?.title == "\(server): \(name)")
+      }
+    }
+  }
+
+  @Test(arguments: ["en", "zh-Hans"])
   func joinedApprovalTitlesUseMatchingHostNames(language: String) async throws {
     try await ShownLanguageTestGate.withLanguage(language) {
       let expected = YuyuBrand.builtinToolTitle("list_sessions")
@@ -609,13 +622,14 @@ struct AskedSubjectTests {
           #expect(subject.line == expected && approval(entry)?.title == expected)
           #expect(subject.agentTitle == title && call.title == title)
           #expect(subject == prior && Set([subject, prior]).count == 1)
-          #expect(subject.isWholeInLine == prior.isWholeInLine)
+          let whole = AskedSubject.fitsLine(title) && AskedSubject.fitsLine(expected)
+          #expect(subject.isWholeInLine == whole)
           #expect(call.isBatchSafePermission == plain.isBatchSafePermission)
           #expect(approval(entry)?.approveOptionId == approval(original)?.approveOptionId)
           for fits in [false, true] {
-            let previous = prior.allowsInOneStep(lineFits: fits, cardShown: false)
-            #expect(subject.allowsInOneStep(lineFits: fits, cardShown: false) == previous)
+            #expect(subject.allowsInOneStep(lineFits: fits, cardShown: false) == (fits && whole))
           }
+          #expect(subject.allowsInOneStep(lineFits: false, cardShown: true))
           let decoded = try JSONDecoder().decode(AskedSubject.self, from: JSONEncoder().encode(subject))
           #expect(decoded == subject && decoded.shownAgentTitle == title)
 
@@ -655,11 +669,12 @@ struct AskedSubjectTests {
     try await ShownLanguageTestGate.withLanguage(language) {
       let expected = YuyuBrand.builtinToolTitle("list_sessions")
       let wide = "github." + String(repeating: "a", count: 32)
+      let boundary = "kettu.list_sessions, \(wide)"
       for (title, shown) in [
         ("kettu.list_sessions", expected),
         ("kettu.list_sessions, github.search", "\(expected), github.search"),
         ("kettu.json, kettu.list_sessions", "kettu.json, \(expected)"),
-        ("kettu.list_sessions, \(wide)", "\(expected), \(wide)"),
+        (boundary, "\(expected), \(wide)"),
         ("kettu.json", "kettu.json"),
         ("kettu.notes_add", "kettu.notes_add"),
         ("kettu.list_sessions, github/search", "kettu.list_sessions, github/search"),
@@ -670,9 +685,16 @@ struct AskedSubjectTests {
         #expect(call.approvalTitle == shown && subject.shownAgentTitle == shown)
         #expect(call.approvalTitleForLayout == title)
         #expect(approval(entry)?.title == shown && subject.agentTitle == title)
-        #expect(subject.isWholeInLine == AskedSubject.fitsLine(title))
+        let whole = AskedSubject.fitsLine(title) && AskedSubject.fitsLine(shown)
+        #expect(subject.isWholeInLine == whole)
         #expect(call.isBatchSafePermission == AskedSubject.fitsLine(title))
-        #expect(subject.allowsInOneStep(lineFits: false, cardShown: false))
+        #expect(subject.allowsInOneStep(lineFits: false, cardShown: false) == (shown == title))
+        #expect(subject.allowsInOneStep(lineFits: true, cardShown: false) == whole)
+        if title == boundary {
+          #expect(AskedSubject.fitsLine(title) && !AskedSubject.fitsLine(shown))
+          #expect(!subject.isWholeInLine)
+          #expect(approval(entry)?.approveOptionId == nil)
+        }
         #expect(try tool(json(title: title, kind: "execute", raw: nil)).approvalTitle == title)
       }
     }

@@ -78,10 +78,13 @@ struct RequestDock: View {
                 headline().frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).contentShape(Rectangle())
                   .onGeometryChange(for: CGFloat.self, of: \.size.width) { lineRoom = $0 }
                   .background {
-                    headline(forApprovalLayout: true).lineLimit(1).fixedSize()
-                      .onGeometryChange(for: CGFloat.self, of: \.size.width) { lineWidth = $0 }
-                      .hidden()
-                      .accessibilityHidden(true)
+                    ZStack {
+                      headline(forApprovalLayout: true).lineLimit(1).fixedSize()
+                      headline().lineLimit(1).fixedSize()
+                    }
+                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { lineWidth = $0 }
+                    .hidden()
+                    .accessibilityHidden(true)
                   }
               }
               .buttonStyle(.plain)

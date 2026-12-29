@@ -455,10 +455,12 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
     }
   }
 
+  private var hasFormattedTitle: Bool { builtinName != nil || titleHint?.shown != nil }
+
   /// Whether one line shows all of it, so a place with no more room may offer to allow it. The rule
   /// is the desktop's for its notifications: a command of one step, no longer than the line.
   public var isWholeInLine: Bool {
-    originalFitsLine && (text != nil || builtinName == nil || Self.fitsLine(line))
+    originalFitsLine && (text != nil || !hasFormattedTitle || Self.fitsLine(line))
   }
 
   /// Batch membership follows the original request in every language.
@@ -482,12 +484,12 @@ public struct AskedSubject: Codable, Hashable, Sendable, Identifiable {
   /// Whether Allow on the line above the composer allows at once, rather than first opening all of
   /// it: when the user can see what it allows, on the line or on the request's card. The line shows a
   /// command by its name, and `lineFits` says that its width cuts none of that. `cardShown` is nil
-  /// when nobody can tell, which counts as not shown. A tool that takes no input has no more to show.
+  /// when nobody can tell, which counts as not shown. A tool with no input can show a formatted title.
   public func allowsInOneStep(lineFits: Bool, cardShown: Bool?) -> Bool {
     guard contextKey == nil, !isCut else { return false }
     guard let text else {
       if cardShown == true { return true }
-      if builtinName != nil && kind == .input { return lineFits && isWholeInLine }
+      if hasFormattedTitle && kind == .input { return lineFits && isWholeInLine }
       return !isMissing
     }
     if cardShown == true { return true }
@@ -1034,7 +1036,7 @@ extension SwarmPendingApproval {
     func heading(_ title: String) -> String {
       if let name = tool.builtinApprovalTool { return builtinName(name) ?? tool.approvalTitle }
       if let shown = tool.approvalTitleHint?.shown { return shown }
-      if tool.toolKind == .other, title.hasPrefix("mcp__"), YuyuBrand.joinedToolName(title) == nil,
+      if tool.toolKind == .other, title.hasPrefix("mcp__"),
         let call = SafeTextParsers.parseMcpToolTitle(title),
         call.server != "kettu"
       {

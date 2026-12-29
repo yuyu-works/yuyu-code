@@ -16,6 +16,7 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -90,8 +91,15 @@ class ToolNameSamplesKitTest {
                 for (tool in listOf("list_sessions", "find_tools", "read_kettu_guide")) {
                     assertEquals(YuyuBrand.builtinToolTitle(tool, chinese), YuyuBrand.displayToolTitle(prefix + tool, chinese))
                 }
+            }
+            for (prefix in listOf("kettu_", "mcp_kettu_")) {
                 val plugin = prefix + "tidy__sort"
+                assertEquals("tidy__sort", YuyuBrand.joinedToolName(plugin))
                 assertEquals(plugin, YuyuBrand.displayToolTitle(plugin, chinese))
+            }
+            for (title in listOf("mcp__kettu_tidy__sort", "mcp__kettu_notes__add", "mcp__kettu_notes__list_sessions")) {
+                assertNull(YuyuBrand.joinedToolName(title))
+                assertEquals(title, YuyuBrand.displayToolTitle(title, chinese))
             }
             for (prefix in listOf("kettu: ", "kettu：", "mcp__kettu__", "kettu.", "kettu/")) {
                 assertEquals(

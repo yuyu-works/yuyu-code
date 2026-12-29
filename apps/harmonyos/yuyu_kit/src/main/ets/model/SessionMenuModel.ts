@@ -876,12 +876,13 @@ const STRICT_KETTU_TOOL_RE: RegExp = /^(?:kettu[:：][ \t]*|mcp__kettu__)([a-z0-
 const AMBIGUOUS_KETTU_TOOL_RE: RegExp = /^kettu[_./]([a-z0-9_]+)$/;
 const EXTERNAL_CLAUDE_MCP_RE: RegExp = /^mcp__(\S+?)__(\S+)$/;
 const EXTERNAL_DOTTED_CALL_RE: RegExp = /^([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)$/;
-const JOINED_TOOL_RE: RegExp = /^(?:kettu_|mcp_kettu_|mcp__kettu_(?!_))([\w-]+)$/;
+const JOINED_TOOL_RE: RegExp = /^(?:mcp__?)?kettu_([\w-]+)$/;
 // Match isPluginToolName in src/shared/plugins.ts.
 const PLUGIN_TOOL_RE: RegExp = /^([a-z0-9_]{1,24})__([a-z][a-z0-9_]{0,23})$/;
 
 /** Only the display of joined names needs the list. Explicit server names stand on their own. */
 export function unlistedJoinedTool(name: string): string | undefined {
+  if (EXTERNAL_CLAUDE_MCP_RE.test(name)) return undefined;
   const tool = JOINED_TOOL_RE.exec(name)?.[1];
   return tool !== undefined && !YUYU_OWN_TOOLS.has(tool) ? tool : undefined;
 }

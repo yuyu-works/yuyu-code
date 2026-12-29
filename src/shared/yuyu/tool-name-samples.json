@@ -24,6 +24,8 @@
   ],
   "others": [
     { "title": "mcp__github__create_issue", "keeps": ["github", "create_issue"] },
+    { "title": "mcp__kettu_notes__add", "keeps": ["kettu_notes", "add"] },
+    { "title": "mcp__kettu_notes__list_sessions", "keeps": ["kettu_notes", "list_sessions"] },
     { "title": "mcp__github__kettu_search", "keeps": ["github", "kettu_search"] },
     { "title": "mcp__kettu-fork__browser_tabs", "keeps": ["kettu-fork", "browser_tabs"] },
     { "title": "mykettu: browser_tabs", "keeps": ["mykettu: browser_tabs"] },
