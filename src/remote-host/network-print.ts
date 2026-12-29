@@ -47,3 +47,24 @@ export function observeNetwork(interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>)
   if (current.print !== print) current = { print }
   return current
 }
+
+/** Check more often while somebody is watching a desktop. Keep a single timer across windows. */
+export function pollNetwork(
+  every: number | undefined,
+  watching: () => boolean,
+  check: () => void,
+): () => void {
+  const schedule = (): ReturnType<typeof setTimeout> => {
+    const timer = setTimeout(
+      () => {
+        next = schedule()
+        check()
+      },
+      every ?? (watching() ? 2_000 : 5_000),
+    )
+    timer.unref?.()
+    return timer
+  }
+  let next = schedule()
+  return () => clearTimeout(next)
+}
