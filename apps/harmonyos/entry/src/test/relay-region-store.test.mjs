@@ -3550,6 +3550,32 @@ test('a denied pinned upgrade never refuses an unsent relay credential', async (
   assert.equal(writes, 2, 'only the two upgrade requests were sent');
 });
 
+test('owner-only pinned upgrades preserve the unauthorized verdict without account credentials', async () => {
+  const requests = [];
+  const wire = relayTransports({
+    util: { Base64Helper: class { encodeToStringSync() { return 'key'; } } },
+    cryptoFramework: { createMd: () => ({ async update() {}, async digest() { return { data: [] }; } }) },
+    socket: { constructTLSSocketInstance: () => ({
+      async send(data) { requests.push(Buffer.from(data).toString()); }, close() {},
+    }) },
+  });
+  wire.PinnedSocket.prototype.connect = async () => {};
+  const origin = 'https://own.example:7443';
+  for (const status of [401, 403]) {
+    wire.PinnedSocket.prototype.read = async () =>
+      kit.utf8Encode('HTTP/1.1 ' + status + ' Denied\r\nContent-Length: 0\r\n\r\n');
+    const dialer = new wire.HarmonyTransportDialer();
+    const result = await kit.dialRelays({
+      endpoints: [{ origin, pin: 'owner-pin', own: true, sendsToken: false }], timeoutMs: 1000,
+      open: () => dialer.dialRelay(origin, 'a'.repeat(26), null, undefined, 'owner-pin'),
+      credentialRefused() { assert.fail('owner refusal must not touch an account'); },
+    });
+    assert.deepEqual(result, { kind: 'refused', reason: 'unauthorized' });
+  }
+  assert.equal(requests.length, 2);
+  for (const request of requests) assert.doesNotMatch(request, /authorization:|bearer /i);
+});
+
 test('a WebSocket denial retires the credential only after connect was written', async () => {
   for (const sent of [false, true]) {
     for (const code of [4401, 4403]) {

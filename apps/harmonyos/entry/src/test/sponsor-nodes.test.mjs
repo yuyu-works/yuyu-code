@@ -362,6 +362,26 @@ test('keeping to official nodes, a company policy or signing out leaves every sp
   }
 });
 
+test('company policy and sign-out still dial the owner without requesting account credentials', async () => {
+  for (const mode of ['company policy', 'signed out']) {
+    const f = await setup();
+    if (mode === 'company policy') {
+      f.store.setOfficialRelayAllowed(() => false);
+      f.options.isOfficialRelayAllowed = () => false;
+    } else {
+      await f.account.signOut();
+    }
+    let lookups = 0;
+    f.options.prepareRelayToken = async () => { lookups++; return null; };
+    f.options.relayCredentialCheck = () => { lookups++; return null; };
+    const own = { url: 'https://own.example:7443', pin: pinOf(91) };
+    f.relay = { ...f.relay, own };
+    await f.dial();
+    assert.deepEqual(f.dials, [{ origin: own.url, pin: own.pin, token: null }], mode);
+    assert.equal(lookups, 0, mode);
+  }
+});
+
 test('a sponsor node that its list drops or stops is no longer dialed, and official nodes are', async () => {
   for (const list of [[nodeB], [{ ...nodeA, state: 'probe' }, nodeB]]) {
     const f = await setup();

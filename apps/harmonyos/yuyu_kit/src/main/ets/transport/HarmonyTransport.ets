@@ -850,7 +850,8 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
         transport.origin = relayOrigin;
         transport.desktop = desktop;
         transport.drainHandler = onDrain !== undefined ? onDrain : null;
-        await transport.handshake(desktop ? '/v1/rd/hosts/' + hostId + '/connect' : connectSocketPath(hostId));
+        const path = desktop ? '/v1/rd/hosts/' + hostId + '/connect' : connectSocketPath(hostId);
+        await transport.handshake(path, token !== null);
         transport.upgraded = true;
         if (options?.canSend?.() === false) throw new Error('Relay credential no longer valid');
         await transport.awaitJoin(token, options);
@@ -871,7 +872,7 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
     }
   }
 
-  private async handshake(path: string): Promise<void> {
+  private async handshake(path: string, hasRelayCredential: boolean): Promise<void> {
     const base64 = new util.Base64Helper();
     const key = base64.encodeToStringSync(currentCryptoPrimitives().randomBytes(16));
     const digest = cryptoFramework.createMd('SHA1');
@@ -889,8 +890,9 @@ class PinnedRelayTransport extends BufferedTransport implements RdTransport {
       const head = parsePinnedHttpHead(buffer);
       if (head !== null) {
         if (head.status !== 101) {
-          // The upgrade request does not carry the ordinary relay credential.
-          if (this.desktop && (head.status === 401 || head.status === 403)) throw new HostClosedError('forbidden');
+          // Only owner and desktop routes keep the old verdict. A pending account or
+          // node credential hasn't been sent yet and the upgrade cannot reject it.
+          if (!hasRelayCredential && (head.status === 401 || head.status === 403)) throw new HostClosedError('forbidden');
           if (head.status === 404) throw new HostClosedError('offline');
           if (head.status === 429) throw new HostClosedError('too_many');
           throw new Error(`pinned relay upgrade failed (${head.status})`);
