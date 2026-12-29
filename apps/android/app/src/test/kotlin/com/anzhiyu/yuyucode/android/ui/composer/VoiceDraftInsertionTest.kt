@@ -8,6 +8,7 @@ import com.anzhiyu.yuyucode.kit.model.DraftStore
 import com.anzhiyu.yuyucode.kit.model.SessionDraft
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
@@ -18,7 +19,42 @@ import java.io.File
 
 class VoiceDraftInsertionTest {
     @Test
-    fun interruptedSpeechStaysInTheOriginalBoundDraftAfterSwitchingServers(@TempDir dir: File) {
+    fun interruptedSpeechReportsAnUnwritableDirectory(@TempDir dir: File) = runBlocking {
+        val file = File(dir, "not-a-directory")
+        file.writeText("keep")
+        expectWriteFailure(DraftStore(file))
+        assertEquals("keep", file.readText())
+    }
+
+    @Test
+    fun interruptedSpeechReportsAStoppedStore(@TempDir dir: File) = runBlocking {
+        val store = DraftStore(dir)
+        store.stopWriting()
+        expectWriteFailure(store)
+        assertTrue(dir.listFiles().orEmpty().isEmpty())
+    }
+
+    private suspend fun expectWriteFailure(store: DraftStore) {
+        val computer = KnownHost("Work", ByteArray(32) { 1 }, accountId = "first")
+        val old = HostModel(
+            knownHost = computer, channel = FixtureChannel(), dispatcher = Dispatchers.Unconfined, drafts = store,
+        )
+        try {
+            val session = old.sessionModel("thread")
+            val bot = old.botComposer("bot", "chat")
+            val draft = VoiceDraft(old, { session.state.value.draft }, session::saveInterruptedVoice)
+            val chat = VoiceDraft(old, { bot.state.value.draft }, bot::saveInterruptedVoice)
+            old.stop()
+            assertFalse(draft.keep("first", computer, "words"))
+            assertFalse(chat.keep("first", computer, "words"))
+        } finally {
+            old.stop()
+            store.stopWriting()
+        }
+    }
+
+    @Test
+    fun interruptedSpeechStaysInTheOriginalBoundDraftAfterSwitchingServers(@TempDir dir: File) = runBlocking {
         val computer = KnownHost("Work", ByteArray(32) { 1 }, accountId = "first")
         val original = DraftStore(File(dir, "old"))
         val other = DraftStore(File(dir, "new"))
@@ -45,15 +81,17 @@ class VoiceDraftInsertionTest {
             assertFalse(unavailable.keep("first", computer, "words"))
             assertTrue(draft.keep("first", computer, "words"))
             assertTrue(chat.keep("first", computer, "words"))
-            original.flushNow()
             assertEquals("other server", new.sessionModel("thread").state.value.draft)
-            assertEquals("edited words", original.read(old.id, "thread")?.text)
-            assertEquals(listOf("local.txt"), original.read(old.id, "thread")?.files)
-            val reopened = model(original)
+            // Reopen without flushing the old store. A pending edit is not yet a successful save.
+            val fresh = DraftStore(original.folder)
+            val reopened = model(fresh)
             try {
+                assertEquals("edited words", fresh.read(old.id, "thread")?.text)
+                assertEquals(listOf("local.txt"), fresh.read(old.id, "thread")?.files)
                 assertEquals("unsent words", reopened.botComposer("bot", "chat").state.value.draft)
             } finally {
                 reopened.stop()
+                fresh.stopWriting()
             }
             old.stopSavingDrafts()
             assertFalse(draft.keep("first", computer, "removed"))

@@ -4532,7 +4532,7 @@ private fun BotComposerBar(
     text: String,
     btwCommand: SlashCommand?,
     latestModelDraft: () -> String,
-    saveInterruptedVoice: (String) -> Boolean,
+    saveInterruptedVoice: suspend (String) -> Boolean,
     onTextChange: (String) -> Unit,
     activeSuggestion: String?,
     suggestionHoldingSend: Boolean,

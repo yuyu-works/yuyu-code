@@ -474,13 +474,12 @@ class BotComposerController(
     }
 
     /** The usual draft collector can already have stopped along with the previous server. */
-    internal fun saveInterruptedVoice(text: String): Boolean {
+    internal suspend fun saveInterruptedVoice(text: String): Boolean {
         val key = draftKey ?: return false
         if (_state.value.sending || (!scope.isActive && host.scopeJob?.isActive == true)) return false
         host.saveDraft(key, _state.value.copy(draft = text).toDraft())
-        if (host.readDraft(key)?.text != text) return false
         if (scope.isActive) updateDraft(text)
-        return true
+        return host.confirmInterruptedVoice(key, text)
     }
 
     /** Appends [text] after any existing unsent pre-session draft without erasing what the user typed. */

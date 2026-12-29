@@ -8,9 +8,9 @@ import com.anzhiyu.yuyucode.kit.remote.KnownHost
 internal class VoiceDraft(
     val host: HostModel,
     private val read: () -> String,
-    val save: (String) -> Boolean,
+    val save: suspend (String) -> Boolean,
 ) {
-    fun keep(owner: String?, binding: KnownHost?, words: String): Boolean {
+    suspend fun keep(owner: String?, binding: KnownHost?, words: String): Boolean {
         if (owner.isNullOrBlank() || binding == null || binding.wasRemoved || binding.id != host.id ||
             binding.accountId != owner || host.currentKnownHost.accountId != owner
         ) return false

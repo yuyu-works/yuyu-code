@@ -11,6 +11,8 @@ import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
+import kotlin.coroutines.suspendCoroutine
 
 /** A passage of a reply the user commented on; it goes quoted above the next message. */
 @Serializable
@@ -265,6 +267,29 @@ class DraftStore(
         }
         if (schedule) {
             executor.schedule({ writePending() }, delayMillis, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    /** Confirm a single draft on the writer thread, even if its editor has already gone away. */
+    suspend fun confirmWrite(hostId: String, sessionId: String, text: String): Boolean = suspendCoroutine { result ->
+        val file = draftFile(hostId, sessionId)
+        executor.execute {
+            val draft = synchronized(lock) { pending[file]?.takeIf { !isStopped && it.text == text } }
+            val written = runCatching {
+                if (draft != null) {
+                    write(file, draft)
+                    true
+                } else {
+                    // The regular delayed write may have run first.
+                    readFromDisk(file)?.text == text
+                }
+            }.getOrDefault(false)
+            val kept = synchronized(lock) {
+                // Never discard a newer edit, or an unsuccessful write still due for retry.
+                if (written && draft != null && pending[file] === draft) pending.remove(file)
+                written && !isStopped && cache[file]?.text == text
+            }
+            result.resume(kept)
         }
     }
 

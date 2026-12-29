@@ -1652,12 +1652,11 @@ class SessionModel(
     }
 
     /** Keep the words in the original store even after a server switch, without contacting the host. */
-    internal fun saveInterruptedVoice(text: String): Boolean {
+    internal suspend fun saveInterruptedVoice(text: String): Boolean {
         if (!scope.isActive && host.scopeJob?.isActive == true) return false
         persistDraft(_state.value.copy(draft = text))
-        if (host.readDraft(ref.sessionId)?.text != text) return false
         if (scope.isActive) _state.update { it.copy(draft = text) }
-        return true
+        return host.confirmInterruptedVoice(ref.sessionId, text)
     }
 
     /** Puts [text] into a composer that holds nothing. False when it holds something, which stays as it is. */

@@ -206,8 +206,11 @@ internal fun rememberVoiceInput(
                 val binding = if (owner != null && draft != null && hosts != null &&
                     !hosts.readout.value.bindingPending && app?.serverBeingRemoved?.value != server
                 ) hosts.find(draft.host.id) else null
-                if (draft?.keep(owner, binding, text) != true) {
-                    app?.showToast(YuyuStrings.t("Voice input was interrupted, and the recognized text wasn’t kept."))
+                // The screen's own scope can end before the draft writer answers.
+                if (app != null) app.launchPersistentAction {
+                    if (draft?.keep(owner, binding, text) != true) {
+                        app.showToast(YuyuStrings.t("Voice input was interrupted, and the recognized text wasn’t kept."))
+                    }
                 }
             }
         }
