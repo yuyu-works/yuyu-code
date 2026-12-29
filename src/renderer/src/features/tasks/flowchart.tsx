@@ -192,11 +192,11 @@ function factsOf(view: TaskView, stepId: string, away: boolean, locale?: string)
   const round = latestRound(view, stepId)
   const waiting = view.waiting.find((w) => w.stepId === stepId)
   const live = round && round.state !== 'stopped' ? round : undefined
-  // yuyu: stepLook also needs the start time to tell an interrupted step from a future one.
+  // yuyu: stepLook uses the first round's start time, as the host does even on a retry.
   const summary = view.steps.find((s) => s.id === stepId) ?? {
     id: stepId,
     state: fallbackStepState(view, round, waiting),
-    startedAt: round?.startedAt ?? null,
+    startedAt: view.rounds.find((r) => r.stepId === stepId)?.startedAt ?? null,
   }
   return {
     id: stepId,
