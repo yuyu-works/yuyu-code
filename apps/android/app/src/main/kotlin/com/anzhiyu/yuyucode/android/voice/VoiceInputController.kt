@@ -84,7 +84,7 @@ class VoiceInputController(
         var recognizer: SpeechRecognizer? = null
         var job: Job? = null
         var timer: Job? = null
-        var cloudObserver: DisposableHandle? = null
+        var observer: DisposableHandle? = null
         var focus: AudioFocusRequest? = null
         val stop = CompletableDeferred<Unit>()
         var send = false
@@ -176,11 +176,11 @@ class VoiceInputController(
         phase = VoicePhase.PREPARING
         val session = Session()
         current = session
-        if (backend != VoiceBackend.DEVICE) {
-            session.cloudObserver = account?.onCloudVoiceEnd {
-                scope.launch(Dispatchers.Main.immediate) { if (current === session) cancel() }
-            }
+        val stop: () -> Unit = {
+            scope.launch(Dispatchers.Main.immediate) { if (current === session) cancel() }
         }
+        // A policy change can stop network speech without interrupting the installed recognizer.
+        session.observer = if (backend == VoiceBackend.DEVICE) account?.onEnd(stop) else account?.onCloudVoiceEnd(stop)
         return session
     }
 
@@ -238,7 +238,7 @@ class VoiceInputController(
     private fun release() {
         val session = current ?: return
         current = null
-        session.cloudObserver?.dispose()
+        session.observer?.dispose()
         session.timer?.cancel()
         session.job?.cancel()
         session.recognizer?.let {

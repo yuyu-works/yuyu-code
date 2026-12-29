@@ -22,6 +22,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -139,7 +140,7 @@ class VolcengineAsrProtocolTest {
         assertTrue(account.status.value is AccountStatus.SignedIn)
         val server = FakeServer()
         fun client() = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
-        val owner = account.sessions.value
+        val owner = account.voiceSessions.value
         assertFalse(owner.allowsCloudVoice)
         val blocked = runCatching { client().start(onPartial = {}, account = owner) }
         val checked = runCatching { client().test(owner) }
@@ -151,7 +152,7 @@ class VolcengineAsrProtocolTest {
         account.signOut()
         assertTrue(account.status.value is AccountStatus.SignedOut)
         val local = client()
-        local.start(onPartial = {}, account = account.sessions.value)
+        local.start(onPartial = {}, account = account.voiceSessions.value)
         assertEquals(1, server.connections)
         local.cancel()
     }
@@ -173,6 +174,47 @@ class VolcengineAsrProtocolTest {
     }
 
     @Test
+    fun aProfileChangeStopsSpeechAndTestingEvenWhenTheFirstAccountReturns() = runTest {
+        val auth = FakeAccountServer()
+        val account = YuyuAccount(
+            service = auth.service(),
+            store = AccountStore(MemorySecretStore()),
+            client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
+            dispatcher = StandardTestDispatcher(testScheduler),
+        )
+        assertTrue(account.signIn { auth.approve(it) } is AccountStatus.SignedIn)
+        val login = account.sessions.value
+        val first = account.voiceSessions.value
+        for (next in listOf("account-b", "account-a")) {
+            val owner = account.voiceSessions.value
+            var stopped = false
+            owner.onEnd { stopped = true }
+            val stream = FakeServer()
+            val check = FakeServer()
+            val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), stream)
+            client.start(onPartial = {}, account = owner)
+            val test = async(start = CoroutineStart.UNDISPATCHED) {
+                VolcengineAsrClient(credentials, VolcenginePolishOptions(), check).test(owner)
+            }
+            account.check()
+            assertFalse(stream.cancelled || check.cancelled)
+            assertFalse(stopped)
+            auth.accountId = next
+            account.check()
+            assertEquals(next, account.status.value.accountOrNull?.profile?.id)
+            assertTrue(stream.cancelled && check.cancelled)
+            assertTrue(stopped)
+            assertTrue(runCatching { test.await() }.exceptionOrNull() is CancellationException)
+            assertFalse(owner.allowsCloudVoice)
+            assertNull(account.commitVoiceIfCurrent(owner) { true })
+            assertTrue(account.sessions.value === login && login.isCurrent)
+        }
+        assertFalse(first.allowsCloudVoice)
+        assertTrue(account.voiceSessions.value.allowsCloudVoice)
+        assertEquals(true, account.commitVoiceIfCurrent(account.voiceSessions.value) { true })
+    }
+
+    @Test
     fun switchingServersStopsSpeechAndTestWithoutSigningOut() = runBlocking {
         val auth = FakeAccountServer()
         val account = YuyuAccount(
@@ -181,7 +223,7 @@ class VolcengineAsrProtocolTest {
             client = AccountClientInfo("Pixel", "Android", "arm64", "0.1.0"),
         )
         assertTrue(account.signIn { auth.approve(it) } is AccountStatus.SignedIn)
-        val owner = account.sessions.value
+        val owner = account.voiceSessions.value
         val stream = FakeServer()
         val check = FakeServer()
         val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), stream)
@@ -191,10 +233,11 @@ class VolcengineAsrProtocolTest {
             VolcengineAsrClient(credentials, VolcenginePolishOptions(), check).test(owner)
         }
         assertEquals(listOf(1, 2), check.frames.map { it.sequence })
-        owner.endCloudVoice()
+        account.endVoice()
         assertTrue(stream.cancelled)
         assertTrue(check.cancelled)
-        assertTrue(owner.isCurrent)
+        assertFalse(owner.isCurrent)
+        assertTrue(account.sessions.value.isCurrent)
         assertFalse(owner.allowsCloudVoice)
         assertTrue(account.status.value is AccountStatus.SignedIn)
         client.append(ByteArray(6400))
@@ -221,7 +264,7 @@ class VolcengineAsrProtocolTest {
         val server = FakeServer()
         val client = VolcengineAsrClient(credentials, VolcenginePolishOptions(), server)
         val partials = mutableListOf<String>()
-        client.start(onPartial = { partials.add(it) }, account = account.sessions.value)
+        client.start(onPartial = { partials.add(it) }, account = account.voiceSessions.value)
         client.append(ByteArray(6400))
         assertEquals(listOf(1, 2), server.frames.map { it.sequence })
         if (revoked) {

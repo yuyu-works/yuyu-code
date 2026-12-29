@@ -124,7 +124,7 @@ internal class VoiceInput(
             controller.start(language, false)
             return
         }
-        val owner = app.account.sessions.value
+        val owner = app.account.voiceSessions.value
         if (!owner.allowsCloudVoice) {
             controller.start(language, true)
             return
@@ -141,14 +141,14 @@ internal class VoiceInput(
                 return@launch
             }
             loading = null
-            if (app.account.sessions.value !== owner) return@launch
+            if (app.account.voiceSessions.value !== owner) return@launch
             controller.start(language, true, credentials, app.voicePolish())
         }
     }
 
     /** Starts listening, after asking for the microphone where that is still needed. */
     fun startOrAsk(context: Context, systemOnce: Boolean = false) {
-        if ((!systemOnce && !sample && app?.voiceInputUsesVolcengine() == true && !app.account.sessions.value.allowsCloudVoice) ||
+        if ((!systemOnce && !sample && app?.voiceInputUsesVolcengine() == true && !app.account.voiceSessions.value.allowsCloudVoice) ||
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         ) {
             start(systemOnce)
@@ -185,10 +185,10 @@ internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (St
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(onResult)
     val account = app?.account
-    val session = key(account) { account?.sessions?.collectAsState()?.value }
+    val session = key(account) { account?.voiceSessions?.collectAsState()?.value }
     val voice = remember(app, isSample, session) {
         val controller = VoiceInputController(context, scope, session) { text, send ->
-            if (session?.isCurrent != false && app?.account?.sessions?.value === session) current(text, send)
+            if (session?.isCurrent != false && app?.account?.voiceSessions?.value === session) current(text, send)
         }
         VoiceInput(app, isSample, scope, controller)
     }

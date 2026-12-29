@@ -104,8 +104,8 @@ private enum class CredentialAction { Save, Test, Clear }
 internal fun VoiceSettingsScreen(model: AppModel, preview: Boolean = false, onBack: () -> Unit = {}) {
     val ui by model.state.collectAsState()
     val account = model.account
-    val session = key(ui.activeInstance.key, account) { account.sessions.collectAsState().value }
-    // Different servers may have sessions with the same generation.
+    val session = key(ui.activeInstance.key, account) { account.voiceSessions.collectAsState().value }
+    // A different profile can use the same login generation. Do not carry over its editor.
     key(session) { VoiceSettingsContent(model, preview, session, session.allowsCloudVoice, onBack) }
 }
 
@@ -136,6 +136,8 @@ private fun VoiceSettingsContent(
         "无法访问加密凭据，请解锁设备后重试。",
     )
 
+    fun isCurrent() = session.isCurrent && model.account.voiceSessions.value === session
+
     LaunchedEffect(demo, volcengine) {
         if (!volcengine) return@LaunchedEffect
         try {
@@ -144,22 +146,22 @@ private fun VoiceSettingsContent(
                 demo -> null
                 else -> withContext(Dispatchers.IO) { secrets.load() }
             }
-            editor = VoiceEditor(saved)
+            if (isCurrent()) editor = VoiceEditor(saved)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            readFailed = true
+            if (isCurrent()) readFailed = true
         }
     }
 
     fun updatePolish(value: VolcenginePolishOptions) {
-        if (demo || action != null) return
+        if (demo || action != null || !isCurrent()) return
         polish = value
         model.setVoicePolish(value)
     }
 
     fun perform(next: CredentialAction) {
-        if (demo || action != null || pending == null || model.account.sessions.value !== session) return
+        if (demo || action != null || pending == null || !isCurrent()) return
         if (next == CredentialAction.Test && !session.allowsCloudVoice) return
         if (next != CredentialAction.Clear && !pending.isConfigured) return
         action = next
@@ -170,16 +172,16 @@ private fun VoiceSettingsContent(
             try {
                 withContext(Dispatchers.IO) {
                     when (next) {
-                        CredentialAction.Save -> account.commitIfCurrent(session.generation) {
+                        CredentialAction.Save -> account.commitVoiceIfCurrent(session) {
                             secrets.save(pending)
                         } ?: throw CancellationException()
                         CredentialAction.Test -> VolcengineAsrClient(pending, options).test(session)
-                        CredentialAction.Clear -> account.commitIfCurrent(session.generation) {
+                        CredentialAction.Clear -> account.commitVoiceIfCurrent(session) {
                             secrets.clear()
                         } ?: throw CancellationException()
                     }
                 }
-                if (model.account.sessions.value !== session) return@launch
+                if (!isCurrent()) return@launch
                 when (next) {
                     CredentialAction.Save -> {
                         editor = VoiceEditor(pending)
@@ -191,9 +193,9 @@ private fun VoiceSettingsContent(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: VolcengineAsrException) {
-                failure = testFailure(e.kind)
+                if (isCurrent()) failure = testFailure(e.kind)
             } catch (_: Exception) {
-                failure = if (next == CredentialAction.Test) testFailure(VolcengineErrorKind.NETWORK) else storageError
+                if (isCurrent()) failure = if (next == CredentialAction.Test) testFailure(VolcengineErrorKind.NETWORK) else storageError
             } finally {
                 action = null
             }
@@ -226,7 +228,7 @@ private fun VoiceSettingsContent(
                     ),
                     selected = volcengine,
                     onSelect = { selected ->
-                        if (editable) {
+                        if (editable && isCurrent()) {
                             volcengine = selected
                             model.setVoiceInputUsesVolcengine(selected)
                         }

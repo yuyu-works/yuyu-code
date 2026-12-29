@@ -290,6 +290,7 @@ class YuyuAccount(
     ) {
         internal val ended = CompletableDeferred<Unit>()
         val isCurrent: Boolean get() = !ended.isCompleted
+        fun onEnd(stop: () -> Unit): DisposableHandle = ended.invokeOnCompletion { stop() }
 
         @Volatile private var cloudVoiceEnded = CompletableDeferred<Unit>()
         val allowsCloudVoice: Boolean
@@ -318,6 +319,22 @@ class YuyuAccount(
     private val activeSession = MutableStateFlow(newSession(0L, _status.value is AccountStatus.SignedIn))
     val sessions = activeSession.asStateFlow()
 
+    // A profile refresh can change the speaker without ending the login used by other features.
+    private val activeVoiceSession = MutableStateFlow(newSession(0L, _status.value is AccountStatus.SignedIn))
+    val voiceSessions = activeVoiceSession.asStateFlow()
+
+    /** A server switch also ends on-device recognition, even when the sign-in is kept. */
+    fun endVoice() {
+        val owner = activeVoiceSession.value
+        owner.ended.complete(Unit)
+        owner.endCloudVoice()
+    }
+
+    /** A generation alone cannot distinguish two profiles on the same login. */
+    suspend fun <T : Any> commitVoiceIfCurrent(owner: Session, commit: () -> T): T? = mutex.withLock {
+        if (owner === activeVoiceSession.value && owner.isCurrent) commit() else null
+    }
+
     // A profile refresh can replace the account without a new sign-in.
     class ReportOwner internal constructor(internal val session: Session) {
         @Volatile internal var supportsSubmissions = false
@@ -331,8 +348,10 @@ class YuyuAccount(
         val old = activeSession.value
         old.ended.complete(Unit)
         old.endCloudVoice()
+        endVoice()
         if (signingOut) runCatching { store.clearVoiceInput() }
         activeSession.value = newSession(old.generation + 1L, signedIn)
+        activeVoiceSession.value = newSession(old.generation + 1L, signedIn)
     }
 
     /** Identity of the login, including sign-out followed by a return to the same account. */
@@ -1586,9 +1605,13 @@ class YuyuAccount(
     }
 
     private fun setStatusLocked(next: AccountStatus): AccountStatus {
-        if (activeReportOwner.value.session !== sessions.value ||
-            _status.value.accountOrNull?.profile?.id != next.accountOrNull?.profile?.id
-        ) {
+        val newLogin = activeReportOwner.value.session !== sessions.value
+        val newProfile = _status.value.accountOrNull?.profile?.id != next.accountOrNull?.profile?.id
+        if (!newLogin && newProfile) {
+            endVoice()
+            activeVoiceSession.value = newSession(generation, next is AccountStatus.SignedIn)
+        }
+        if (newLogin || newProfile) {
             activeReportOwner.value = ReportOwner(sessions.value)
         }
         if (_status.value != next) {
