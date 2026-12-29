@@ -2684,6 +2684,35 @@ public struct BotList: Codable, Hashable, Sendable {
   }
 }
 
+extension PendingShare {
+  public enum BotSendTarget: Equatable, Sendable {
+    case chat(String)
+    case main
+
+    public var chatId: String? {
+      if case .chat(let id) = self { return id }
+      return nil
+    }
+
+    // An earlier queued share can open the first chat. An existing chat stays pinned.
+    public func accepts(_ current: Self) -> Bool { self == .main || current == self }
+  }
+
+  public func botSendTarget(hostId: String, accountId: String?, liveBot: BotView?) -> BotSendTarget? {
+    guard effectiveAction == .sendNow, belongs(to: accountId), let liveBot,
+      case .bot(hostId, liveBot.id, _) = destination
+    else { return nil }
+    if let chat = liveBot.defaultChat {
+      return chat.channel == nil ? .chat(chat.id) : nil
+    }
+    // With only channels open, sendMain creates a personal chat. Never borrow a channel's ID.
+    guard liveBot.mainSessionId?.isEmpty != false,
+      liveBot.chats?.contains(where: { !$0.archived && $0.kind == .channel }) == true
+    else { return nil }
+    return .main
+  }
+}
+
 /// Result returned by `bots.sendMain`.
 public struct BotSendMainResult: Codable, Hashable, Sendable {
   public var sessionId: String
