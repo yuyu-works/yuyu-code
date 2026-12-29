@@ -3,7 +3,14 @@
 // and enlarged Decision comparison modal rendered over the session.
 
 import { create } from 'zustand'
-import type { AgentInboxAnswer, AgentInboxKind, AgentInboxSubItemAnswer } from '@shared/agent-inbox'
+import {
+  agentInboxSenderKey,
+  type AgentInboxAnswer,
+  type AgentInboxItem,
+  type AgentInboxKind,
+  type AgentInboxSender,
+  type AgentInboxSubItemAnswer,
+} from '@shared/agent-inbox'
 import { INBOX_UNDO_MS, InboxUndoQueue } from '@shared/inbox-undo'
 import type { AgentId } from '@shared/thread'
 import { openOverview, openSession, useViewStore } from '@renderer/stores/view'
@@ -573,6 +580,20 @@ export function openInboxSender(senderKey: string, pendingMessage?: InboxMessage
   openOverview()
 }
 
+/** Host-scoped sender key for renderer-side Inbox state (`<hostKey>:<kind>:<rawId>`). */
+export function inboxSenderHostKey(hostId: string | null, sender: AgentInboxSender): string {
+  return `${agentInboxHostKey(hostId)}:${agentInboxSenderKey(sender)}`
+}
+
+/** Resolves the raw host-local sender identity of an `AgentInboxItem`. */
+export function resolveItemSender(item: AgentInboxItem): AgentInboxSender {
+  if (item.sender) return item.sender
+  if (item.botId) return { kind: 'bot', id: rawBotId(item.botId) }
+  if (item.routineId) return { kind: 'routine', id: rawRoutineId(item.routineId) }
+  if (item.taskId) return { kind: 'task', id: item.taskId }
+  return { kind: 'session', id: rawSessionId(item.sessionId) }
+}
+
 /** Opens Inbox directly to a specific Inbox item (e.g. clicking an auto-archive notification). */
 export function openInboxItem(
   itemId: string,
@@ -595,16 +616,7 @@ export function openInboxItem(
     tasksById: useTasksStore.getState().summaries,
   })
   if (!visible.length) return false
-  const sender =
-    item.sender ??
-    (item.botId
-      ? { kind: 'bot', id: rawBotId(item.botId) }
-      : item.routineId
-        ? { kind: 'routine', id: rawRoutineId(item.routineId) }
-        : item.taskId
-          ? { kind: 'task', id: item.taskId }
-          : { kind: 'session', id: rawSessionId(item.sessionId) })
-  openInboxSender(`${agentInboxHostKey(targetHost)}:${sender.kind}:${sender.id}`, {
+  openInboxSender(inboxSenderHostKey(targetHost, resolveItemSender(item)), {
     itemId,
     hostId: targetHost,
     sessionId: item.sessionId,
