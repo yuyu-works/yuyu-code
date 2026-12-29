@@ -10,6 +10,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxRenderKind
 import com.anzhiyu.yuyucode.kit.model.AgentInboxStatus
 import com.anzhiyu.yuyucode.kit.model.CachedLists
+import com.anzhiyu.yuyucode.kit.model.InboxDetailReadTracker
 import com.anzhiyu.yuyucode.kit.remote.KnownHost
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -141,6 +142,40 @@ class AgentInboxStoreListTest {
             assertEquals(done, store.state.value.itemFor(host.id, original.id))
         } finally {
             gate.complete(Unit)
+            host.stop()
+        }
+    }
+
+    @Test
+    fun aFailedAutomaticReadWaitsForTheNextVisitInsteadOfRetryingItsRollback() = runTest {
+        val channel = FixtureChannel().fail("agentInbox.markRead", "offline")
+        val host = host(channel)
+        try {
+            val store = AgentInboxStore(this)
+            val tracker = InboxDetailReadTracker()
+            store.receive(host.id, AgentInboxChangedPayload(item = message("q")))
+            fun visible(foreground: Boolean = true) {
+                store.markVisibleSenderRead(host, store.state.value.senderThreads().single(), tracker, foreground)
+            }
+            visible()
+            // A frame showing the optimistic change can arrive well before the failure.
+            assertFalse(store.state.value.senderThreads().single().latest.unread)
+            visible()
+            testScheduler.runCurrent()
+            assertTrue(store.state.value.senderThreads().single().latest.unread)
+            visible()
+            testScheduler.runCurrent()
+            assertEquals(1, channel.recorded.count { it.method == "agentInbox.markRead" })
+            visible(false)
+            visible()
+            testScheduler.runCurrent()
+            assertEquals(2, channel.recorded.count { it.method == "agentInbox.markRead" })
+            host.loadOfflineDemoLists(CachedLists(savedAt = 0L), lastOnlineAtMs = 0L)
+            tracker.reset()
+            visible()
+            testScheduler.runCurrent()
+            assertEquals(2, channel.recorded.count { it.method == "agentInbox.markRead" })
+        } finally {
             host.stop()
         }
     }

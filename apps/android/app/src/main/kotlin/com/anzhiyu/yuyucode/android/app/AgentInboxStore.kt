@@ -27,6 +27,7 @@ import com.anzhiyu.yuyucode.kit.model.AgentInboxDone
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxListStatus
 import com.anzhiyu.yuyucode.kit.model.InboxSenderThread
+import com.anzhiyu.yuyucode.kit.model.InboxDetailReadTracker
 import com.anzhiyu.yuyucode.kit.model.InboxArchiveState
 import com.anzhiyu.yuyucode.kit.model.LegacyUnarchiveFallback
 import com.anzhiyu.yuyucode.kit.model.UserContent
@@ -348,6 +349,20 @@ class AgentInboxStore(
         } finally {
             replying.remove(key)
         }
+    }
+
+    @Synchronized
+    internal fun markVisibleSenderRead(
+        host: HostModel,
+        thread: InboxSenderThread,
+        tracker: InboxDetailReadTracker,
+        foreground: Boolean,
+    ) {
+        val active = foreground && host.isOnline
+        // An optimistic read is not proof that the computer accepted it. Let the tracker
+        // remember the attempt so rolling it back cannot immediately send the same write.
+        if (active && thread.allItems.any { pending[DraftKey(host.id, it.id)]?.item === it }) return
+        if (tracker.shouldAutoMarkSenderRead(thread, true, active)) markSenderRead(host, thread)
     }
 
     internal fun markSenderRead(host: HostModel, thread: InboxSenderThread, unread: Boolean = false) {

@@ -345,7 +345,7 @@ internal fun InboxView(
     val (unread, read) = notices.partition(::isUnread)
     val visible = needsYou + unread + read
     val tracker = remember { InboxDetailReadTracker() }
-    LaunchedEffect(foreground, selectedThread, selectedKey) {
+    LaunchedEffect(foreground, selectedThread, selectedKey, selected?.hostState?.onlineEpoch) {
         if (selectedThread == null || selected !is OverviewReviewItem.InboxMessage) {
             tracker.reset()
             return@LaunchedEffect
@@ -353,9 +353,7 @@ internal fun InboxView(
         // Reading an earlier notification does not expose the latest message's contents.
         val current = if (selectedThread.latest.id == selected.item.id) selectedThread
             else selectedThread.copy(latest = selected.item, earlier = emptyList())
-        if (tracker.shouldAutoMarkSenderRead(current, true, foreground)) {
-            app.agentInbox.markSenderRead(selected.host, current)
-        }
+        app.agentInbox.markVisibleSenderRead(selected.host, current, tracker, foreground)
     }
 
     val snackbar = remember { SnackbarHostState() }
