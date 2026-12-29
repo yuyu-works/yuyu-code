@@ -17,6 +17,7 @@ import { AttachmentDraft, restoredTile } from '../main/ets/state/AttachmentDraft
 import { withSessionChanges, withThread } from '../main/ets/state/SessionUpdates.ts';
 import { buildGlobalNeedItems, isSessionPending, pendingAskReadKey } from '../main/ets/state/RequestStore.ts';
 import { PublishedNotices } from '../main/ets/state/PublishedNotices.ts';
+import * as subscriptionAlerts from '../main/ets/state/SubscriptionNotices.ts';
 import { noticeActionOf, noticedRequest, NoticeSubjects, typedReply } from '../main/ets/state/NotificationAnswers.ts';
 
 const read = (path) => readFileSync(new URL(`../main/ets/${path}`, import.meta.url), 'utf8');
@@ -47,7 +48,8 @@ function phone() {
   };
   const start = () => {
     const names = {
-      ...kit, personalAgentCopy, notificationPermissionOption, shouldRepublishNotificationForLanguage, preferences, notificationManager: manager, PublishedNotices,
+      ...kit, personalAgentCopy, notificationPermissionOption, shouldRepublishNotificationForLanguage, preferences, notificationManager: manager,
+      ...subscriptionAlerts, PublishedNotices,
       noticeActionOf, NoticeSubjects, typedReply, util: { generateRandomUUID: () => randomUUID() },
       hilog: { info() {}, warn() {} },
       wantAgent: { getWantAgent: async (info) => info, OperationType: {}, WantAgentFlags: {} },

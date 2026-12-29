@@ -2,6 +2,8 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { expiryKey } from '@shared/subscription-expiry'
+import { expiryMessage } from '../agent-host/subscription-notices'
 import { HostStore } from '../remote-host/hosts'
 import { DeviceStore } from '../remote-host/devices'
 import { loadStoredDevices } from './remote-devices'
@@ -218,6 +220,38 @@ function createRemoteHost(options?: {
 async function flushChanges(host: InstanceType<typeof RemoteHost>): Promise<void> {
   await (host as unknown as { changes: Promise<void> }).changes
 }
+
+describe('online expiry snapshots', () => {
+  it('seeds a newly started server once with the latest withdrawal and no push', async () => {
+    const { host } = createRemoteHost()
+    const item = { group: expiryKey('profile'), key: expiryKey('stop'), agentId: 'codex' as const }
+    host.adminEvent({ type: 'attention', attention: expiryMessage([item], 'en') }, null)
+    const event = { type: 'attention', attention: expiryMessage([], 'en') } as const
+    host.adminEvent(event, null)
+    await host.setEnabled(true)
+    const child = fakeHosts.instances[0]!
+    const status = {
+      type: 'remote-host:status',
+      status: {
+        publicKey: Buffer.alloc(32, 5).toString('base64'),
+        plainTextKey: false,
+        devices: [],
+        online: [],
+        refused: 0,
+        direct: { state: 'off' },
+        relays: [],
+      },
+    } satisfies RemoteHostToMain
+    child.emit(status)
+    child.emit(status)
+    expect(
+      child.posted.filter(
+        (m) => m.type === 'remote-host:admin-event' || m.type === 'remote-host:attention',
+      ),
+    ).toEqual([{ type: 'remote-host:admin-event', deviceId: null, event }])
+    await host.stop()
+  })
+})
 
 describe('private window ports', () => {
   it('returns an explicit denial, transfers only an authorized live window port and closes failed transfers', async () => {

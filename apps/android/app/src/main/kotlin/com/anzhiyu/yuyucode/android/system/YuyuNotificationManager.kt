@@ -1382,7 +1382,17 @@ class YuyuNotificationManager(
         val manager = NotificationManagerCompat.from(context)
         if (alert == null) return runCatching { manager.cancel(tag, 0) }.isSuccess
         if (!enabled || !hasPermission() || !manager.areNotificationsEnabled()) return false
-        ensureChannels()
+        val channel = if (alert.immediate) CHANNEL_ATTENTION else CHANNEL_UPDATES
+        // notify() can succeed even when Android discards the notification.
+        val canPost = runCatching {
+            ensureChannels()
+            val settings = manager.getNotificationChannel(channel) ?: return false
+            val group = settings.group
+            settings.importance != NotificationManager.IMPORTANCE_NONE &&
+                (group == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.P ||
+                    manager.getNotificationChannelGroup(group)?.isBlocked != true)
+        }.getOrDefault(false)
+        if (!canPost) return false
         val intent = Intent(context, MainActivity::class.java).apply {
             // PendingIntent ignores extras when matching. Never update an old tap to a new login.
             action = alert.notice.tag
@@ -1390,7 +1400,6 @@ class YuyuNotificationManager(
             alert.notice.toUserInfo().forEach { (key, value) -> putExtra(key, value) }
         }
         val tap = openAppPendingIntent(context, 0, intent)
-        val channel = if (alert.immediate) CHANNEL_ATTENTION else CHANNEL_UPDATES
         val title = YuyuStrings.t("Subscription expiry")
         val body = YuyuStrings.t("A subscription needs your attention.")
         val details = showLockScreenDetails

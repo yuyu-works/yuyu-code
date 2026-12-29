@@ -2611,15 +2611,13 @@ struct Index {
     this.store.deviceCache = deviceCache() ?? null;
     this.store.attachBotAvatarImages(botAvatarImageStore);
     this.store.attachArtifactTitles(artifactTitles);
+    this.store.subscriptionInbox = notificationController.subscriptionInbox;
     this.store.onHostConnected = (hostId: string): void => {
       void themeStore.refresh(this.store, hostId);
     };
     this.themeEventUnsub = this.store.onHostEvent((hostId: string, ev: HostWireEvent): void => {
       themeStore.handleHostWireEvent(this.store, hostId, ev.type, ev.raw);
       if (this.store.allowsHostSound(hostId, ev)) {
-        if (SUBSCRIPTION_DATES && ev.type === 'host:attention') {
-          notificationController.syncSubscriptionOwner(this.store.workflowOwner());
-        }
         notificationController.handleHostSoundEvent(ev.type, ev.raw, SUBSCRIPTION_DATES && ev.type === 'host:attention' ? {
           hostId, hostName: this.store.hostById(hostId)?.name ?? '', agents: this.store.hostRichAgents(hostId),
           choices: this.store.hostNotificationsByHost[hostId]?.choices,
@@ -2637,7 +2635,6 @@ struct Index {
       activeSessionId: string | null,
     ): void => {
       const lang = resolveLanguage(this.store.languagePreference, this.systemLanguage);
-      if (SUBSCRIPTION_DATES) notificationController.syncSubscriptionOwner(this.store.workflowOwner());
       void notificationController.syncWaitingItems(items, pendingPairingCount, foreground, lang, activeSessionId,
         (notice: PublishedNotice): boolean => this.store.waitsKnown(notice, items),
         (item: NeedItem): string => NoticeSubjects.content(item, this.store.workflowOwner(), id => this.store.hostPairingKey(id)));
