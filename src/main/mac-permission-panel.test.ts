@@ -154,7 +154,7 @@ function sentStates(win: FakeBrowserWindow): PermissionPanelState[] {
 
 function makeFakeBridge(initial: RemoteDesktopPluginState) {
   let state = structuredClone(initial)
-  let runState: NativePluginRunState = { state: 'running', pid: 1001 }
+  let runState: NativePluginRunState = { state: 'running' }
   const stateListeners = new Set<(next: RemoteDesktopPluginState) => void>()
   const runListeners = new Set<(next: NativePluginRunState) => void>()
   const probe = vi.fn(async () => state)
@@ -163,7 +163,7 @@ function makeFakeBridge(initial: RemoteDesktopPluginState) {
     for (const fn of runListeners) fn(runState)
   })
   const ensureStarted = vi.fn(async () => {
-    runState = { state: 'running', pid: 1002 }
+    runState = { state: 'running' }
     for (const fn of runListeners) fn(runState)
     return state
   })
@@ -265,7 +265,17 @@ describe('mac permission panel remoteDesktop readiness', () => {
       version: '1.1.6',
       hardwareEncoder: true,
       permissions: { screenRecording: false, accessibility: true },
-      displays: [{ index: 0, name: 'Built-in', width: 1440, height: 900, primary: true }],
+      displays: [
+        {
+          id: 1,
+          index: 0,
+          name: 'Built-in',
+          width: 1440,
+          height: 900,
+          scaleFactor: 2,
+          primary: true,
+        },
+      ],
       capabilities: [],
     })
     fake.probe.mockImplementation(() => probeDeferred.promise)
@@ -292,7 +302,17 @@ describe('mac permission panel remoteDesktop readiness', () => {
       version: '1.1.6',
       hardwareEncoder: true,
       permissions: { screenRecording: true, accessibility: true },
-      displays: [{ index: 0, name: 'Built-in', width: 1440, height: 900, primary: true }],
+      displays: [
+        {
+          id: 1,
+          index: 0,
+          name: 'Built-in',
+          width: 1440,
+          height: 900,
+          scaleFactor: 2,
+          primary: true,
+        },
+      ],
       capabilities: [],
     }
     probeDeferred.resolve(readyState)
@@ -309,7 +329,17 @@ describe('mac permission panel remoteDesktop readiness', () => {
       version: '1.1.6',
       hardwareEncoder: true,
       permissions: { screenRecording: false, accessibility: true },
-      displays: [{ index: 0, name: 'Built-in', width: 1440, height: 900, primary: true }],
+      displays: [
+        {
+          id: 1,
+          index: 0,
+          name: 'Built-in',
+          width: 1440,
+          height: 900,
+          scaleFactor: 2,
+          primary: true,
+        },
+      ],
       capabilities: [],
     })
     fake.probe.mockRejectedValue(new Error('helper probe failed'))
@@ -337,7 +367,17 @@ describe('mac permission panel remoteDesktop readiness', () => {
       version: '1.1.6',
       hardwareEncoder: true,
       permissions: { screenRecording: true, accessibility: false },
-      displays: [{ index: 0, name: 'Built-in', width: 1440, height: 900, primary: true }],
+      displays: [
+        {
+          id: 1,
+          index: 0,
+          name: 'Built-in',
+          width: 1440,
+          height: 900,
+          scaleFactor: 2,
+          primary: true,
+        },
+      ],
       capabilities: [],
     })
     desktop = createService(fake.bridge)
@@ -365,7 +405,17 @@ describe('mac permission panel remoteDesktop readiness', () => {
       version: '1.1.6',
       hardwareEncoder: true,
       permissions: { screenRecording: true, accessibility: true },
-      displays: [{ index: 0, name: 'Built-in', width: 1440, height: 900, primary: true }],
+      displays: [
+        {
+          id: 1,
+          index: 0,
+          name: 'Built-in',
+          width: 1440,
+          height: 900,
+          scaleFactor: 2,
+          primary: true,
+        },
+      ],
       capabilities: [],
     })
     await vi.advanceTimersByTimeAsync(300)
