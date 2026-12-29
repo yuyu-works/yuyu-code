@@ -188,7 +188,7 @@ jobs:
       # The phone apps word what a host sends by key from the desktop's own text.
       - name: Check the phones' host messages
         run: node tools/yuyu/host-messages.mjs --check
-      # Check startup size here because the required CI check does not wait for GUI smoke.
+      # Check startup size here even when the change does not need GUI smoke.
       - name: Build the app
         if: needs.quick.outputs.build == 'true' || needs.quick.outputs.startup == 'true'
         run: pnpm build:only
@@ -326,8 +326,7 @@ jobs:
         env:
           YUYU_OLD_RELAY_BIN: ${{ github.workspace }}/out/old-relay/0.2.2/yuyu-relay
 
-  # Opens the built app and clicks through every page. CI below does not wait for it yet, so a red
-  # one shows on the pull request without blocking it.
+  # Opens the built app and clicks through every page. When selected, this job must pass for CI.
   gui-smoke:
     name: GUI smoke
     needs: quick
@@ -393,7 +392,7 @@ jobs:
   # A release PR can share its commit with a push or manual run. Only the PR may report CI.
   check:
     name: ${{ github.event_name == 'pull_request' && 'CI' || github.event_name == 'push' && 'CI (push)' || 'CI (manual)' }}
-    needs: [quick, typecheck, lint, test, go, old-node, ios, android]
+    needs: [quick, typecheck, lint, test, go, old-node, gui-smoke, ios, android]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -418,6 +417,7 @@ jobs:
                 test: ($o.test == "true"),
                 go: ($o.go_tests == "true"),
                 "old-node": ($o.old_node == "true"),
+                "gui-smoke": ($o.gui == "true"),
                 ios: $manual,
                 android: $manual
               } as $needed

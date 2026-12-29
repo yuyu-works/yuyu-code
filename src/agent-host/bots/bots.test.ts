@@ -505,6 +505,115 @@ describe('BotManager & BotTools', () => {
     await rm(tmpDir, { recursive: true, force: true })
   })
 
+  it('asks only for projects for Bot preambles and grants, keeping full lists fresh (#2323)', async () => {
+    const grants = [
+      { kind: 'project', hostId: 'host-linux', path: '/srv/api', level: 'read' },
+    ] as const
+    const bot = await manager.create({
+      name: 'Builder',
+      handle: 'builder',
+      agentId: 'codex',
+      grants: [...grants],
+    })
+    const target = remoteTargets[0]!
+    target.online = true
+    target.load = { cpuPct: null, memPct: null, workingSessions: 3 }
+    remoteHook = (call) => {
+      if (call.kind === 'list_targets' && call.detail === 'projects') {
+        return { ok: true, data: [{ ...target, agents: [], load: null }] }
+      }
+      return undefined
+    }
+    const lists = () => remoteCalls.filter((call) => call.kind === 'list_targets')
+    const projects = { kind: 'list_targets', detail: 'projects' }
+    expect(await manager.mainContextPreamble(bot.id)).toContain('/srv/api')
+    expect(await manager.resolveGrantNames({ grants })).toMatchObject([
+      { hostName: target.name, name: 'api' },
+    ])
+    expect(lists()).toEqual([projects])
+    const complete = await manager.listTargets(undefined, undefined, { allowCached: true })
+    expect(complete).toContainEqual(target)
+    expect(lists()).toEqual([projects, { kind: 'list_targets' }])
+    await manager.mainContextPreamble(bot.id)
+    expect(lists()).toHaveLength(2)
+
+    target.name = 'Renamed build server'
+    await manager.onRemoteEvent({
+      kind: 'host_renamed',
+      hostId: 'host-linux',
+      hostName: target.name,
+    })
+    const proposal = await manager.enrichCreateProposal({ grants, sessionId: 'proposer' })
+    expect(proposal.grants).toMatchObject([{ hostName: target.name }])
+    expect(lists()).toEqual([projects, { kind: 'list_targets' }, projects])
+
+    const check = (targetHostId: string | null) =>
+      manager.checkDispatchTarget({ botId: bot.id, targetHostId, projectPath: '/srv/api' })
+    await check(null)
+    expect(lists()).toHaveLength(3)
+    expect((await check('host-linux')).verdict.ok).toBe(true)
+    expect(lists().slice(3)).toEqual([projects])
+  })
+
+  it('shares project probes without a late reply replacing a complete target list (#2323)', async () => {
+    const grants = [{ kind: 'computer', hostId: 'host-linux', level: 'read' }] as const
+    const pending = Promise.withResolvers<BotRemoteAnswer>()
+    const target = remoteTargets[0]!
+    target.online = true
+    target.load = { cpuPct: null, memPct: null, workingSessions: 2 }
+    remoteHook = (call) => {
+      if (call.kind === 'list_targets' && call.detail === 'projects') return pending.promise
+      return undefined
+    }
+    const first = manager.resolveGrantNames({ grants })
+    const second = manager.enrichCreateProposal({ sessionId: 'creator', grants })
+    const lists = () => remoteCalls.filter((call) => call.kind === 'list_targets')
+    await vi.waitFor(() => expect(lists()).toHaveLength(1))
+    try {
+      expect(lists()).toEqual([{ kind: 'list_targets', detail: 'projects' }])
+      expect(await manager.listTargets()).toContainEqual(target)
+    } finally {
+      pending.resolve({ ok: true, data: [{ ...target, name: 'Old', agents: [], load: null }] })
+      await Promise.all([first, second])
+    }
+    const cached = await manager.listTargets(undefined, undefined, { allowCached: true })
+    expect(cached).toContainEqual(target)
+    expect(lists()).toHaveLength(2)
+  })
+
+  it('keeps a newer empty target list when a project query returns late (#2323)', async () => {
+    const pending = Promise.withResolvers<BotRemoteAnswer>()
+    remoteHook = (call) => {
+      if (call.kind !== 'list_targets') return undefined
+      return call.detail === 'projects' ? pending.promise : { ok: true, data: [] }
+    }
+    const waiting = manager.resolveGrantNames({
+      grants: [{ kind: 'computer', hostId: 'host-linux', level: 'read' }],
+    })
+    await vi.waitFor(() =>
+      expect(remoteCalls.some((call) => call.kind === 'list_targets')).toBe(true),
+    )
+    await manager.listTargets()
+    pending.resolve({ ok: true, data: [{ ...remoteTargets[0]!, name: 'Unpaired' }] })
+    expect(await waiting).not.toMatchObject([{ hostName: 'Unpaired' }])
+  })
+
+  it('uses the local computer name for a project registration card without probing peers (#2323)', async () => {
+    const bot = await manager.create({ name: 'Builder', handle: 'builder', agentId: 'codex' })
+    const folder = await mkdtemp(path.join(os.tmpdir(), 'bot-local-project-'))
+    try {
+      const result = await manager.inspectRegisterProject({
+        botId: bot.id,
+        path: folder,
+        reason: 'Register a local project',
+      })
+      expect(result).toMatchObject({ kind: 'ask', card: { hostName: 'MacBook Pro' } })
+      expect(remoteCalls.filter((call) => call.kind === 'list_targets')).toEqual([])
+    } finally {
+      await rm(folder, { recursive: true, force: true })
+    }
+  })
+
   it('creates a Bot on any enabled harness with MCP, refusing a taken handle or a harness without MCP', async () => {
     const bot = await manager.create({
       name: '研发管家',
@@ -6808,6 +6917,30 @@ describe('Bot work waits for offline computers and resumes cut-off work (#3695)'
       title,
       prompt: title,
     })
+
+  it('polls only host reachability while waiting, without refreshing the full list (#2323)', async () => {
+    const manager = makeManager()
+    const bot = await makeBot(manager)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const waiting = await dispatchRemote(manager, bot.id)
+      expect(waiting.status).toBe('waiting_host')
+      remoteCalls.length = 0
+      for (let i = 0; i < 2; i++) {
+        clock += 15_000
+        await vi.advanceTimersByTimeAsync(15_000)
+      }
+      const lists = () => remoteCalls.filter((call) => call.kind === 'list_targets')
+      expect(lists()).toEqual([
+        { kind: 'list_targets', detail: 'hosts' },
+        { kind: 'list_targets', detail: 'hosts' },
+      ])
+      await manager.listTargets(undefined, undefined, { allowCached: true })
+      expect(lists().at(-1)).toEqual({ kind: 'list_targets' })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 
   async function beginRemoteRetry(
     reason: 'limit' | 'failed',

@@ -60,6 +60,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -76,6 +77,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -149,6 +152,8 @@ import com.anzhiyu.yuyucode.kit.model.UsagePreset
 import com.anzhiyu.yuyucode.kit.model.UsageRange
 import com.anzhiyu.yuyucode.kit.model.UsageScope
 import com.anzhiyu.yuyucode.kit.model.UsageSource
+import com.anzhiyu.yuyucode.kit.core.YuyuJson
+import com.anzhiyu.yuyucode.kit.model.UsageStatus
 import com.anzhiyu.yuyucode.kit.model.UsageSummary
 import com.anzhiyu.yuyucode.kit.model.UsageTotal
 import com.anzhiyu.yuyucode.kit.model.currencyTotals
@@ -299,45 +304,43 @@ fun UsageTabScreen(
     val colors = Palette.colors
     val appState by app.state.collectAsState()
     val scope = rememberCoroutineScope()
-    val cal = remember { UsageCalendar() }
+    var zone by remember { mutableStateOf(ZoneId.systemDefault()) }
+    val cal = remember(zone) { UsageCalendar(zoneId = zone) }
 
     // Filter state: computer, agent, scope, time range, metric (persisted across visits)
     var localHostFilter by remember(hostIdFilter) { mutableStateOf(hostIdFilter) }
     val effectiveHostId = hostIdFilter ?: localHostFilter ?: appState.hostFilter
     // An earlier login can have cached usage for the same host ID.
-    val usageCache = remember(fromSubscription) { if (fromSubscription) UsageSessionCacheStore() else UsageSessionCache }
+    val usageCache = if (fromSubscription) remember(app.usageCache) { UsageSessionCacheStore() } else app.usageCache
     val allHosts = if (fromSubscription) appState.hosts.filter { it.id == hostIdFilter } else appState.hosts
     val targetHosts = remember(allHosts, effectiveHostId) {
         if (effectiveHostId == null) allHosts else allHosts.filter { it.id == effectiveHostId }
     }
 
     val pinnedAgent = accountAgentId.takeIf { subscriptionPlansEnabled }
-    var selectedAgentFilter by remember(pinnedAgent) { mutableStateOf(pinnedAgent ?: usageCache.keptAgent) }
-    var usageScope by remember { mutableStateOf(usageCache.keptScope) }
-    var usageRange by remember { mutableStateOf(usageCache.keptRange) }
-    var metric by remember { mutableStateOf(usageCache.keptMetric) }
+    var selectedAgentFilter by remember(usageCache, pinnedAgent) { mutableStateOf(pinnedAgent ?: usageCache.keptAgent) }
+    var selectedScope by remember(usageCache) { mutableStateOf(usageCache.keptScope) }
+    var usageRange by remember(usageCache) { mutableStateOf(usageCache.keptRange) }
+    var metric by remember(usageCache) { mutableStateOf(usageCache.keptMetric) }
 
     // Sync filter state back into session cache so returning to Usage preserves selections
     SideEffect {
         usageCache.keptRange = usageRange
         if (pinnedAgent == null) usageCache.keptAgent = selectedAgentFilter
-        usageCache.keptScope = usageScope
+        usageCache.keptScope = selectedScope
         usageCache.keptMetric = metric
     }
 
     // Generation-tracked usage loader (atomic snapshot, cancellation-safe, timeout-bounded)
-    val coordinator = remember(scope, cal, pinnedAgent, accountPlanKey) {
+    val coordinator = remember(scope, cal, usageCache, pinnedAgent, accountPlanKey) {
         UsagePageCoordinator(
             scope = scope,
             calendar = cal,
             cache = usageCache,
         )
     }
-    DisposableEffect(coordinator) {
-        onDispose { coordinator.cancel() }
-    }
-    val pageState by coordinator.state.collectAsState()
-    val pageSnapshot = pageState.pageSnapshot
+    val pageState by key(coordinator) { coordinator.state.collectAsState() }
+    SideEffect { coordinator.selectAgent(selectedAgentFilter) }
     val statuses = pageState.statuses
     val todayByHost = pageState.todayByHost
     val loading = pageState.loading
@@ -356,7 +359,6 @@ fun UsageTabScreen(
     var hiddenAgents by remember { mutableStateOf<Set<String>>(emptySet()) }
     var selectedTrendIndex by remember { mutableStateOf<Int?>(null) }
     var selectedHour by remember { mutableStateOf<Int?>(null) }
-    var selectedHeatDay by remember { mutableStateOf<DayTotal?>(null) }
     var expandModels by remember { mutableStateOf(false) }
     var expandProjects by remember { mutableStateOf(false) }
 
@@ -365,16 +367,20 @@ fun UsageTabScreen(
     var showFilterSheet by remember { mutableStateOf(false) }
     var activeResetCard by remember { mutableStateOf<PlanCardItem?>(null) }
 
-    // Live clock ticking every 60s for countdowns and day rollover
+    // Refresh countdowns every minute, but expire yesterday's figures at local midnight.
     var nowMs by remember { mutableStateOf(System.currentTimeMillis().toDouble()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(cal) {
         while (true) {
-            delay(60_000L)
+            val untilMidnight = cal.addDays(1, nowMs) - System.currentTimeMillis()
+            delay(untilMidnight.toLong().coerceIn(1L, 60_000L))
             nowMs = System.currentTimeMillis().toDouble()
         }
     }
 
-    val todayMs = remember(nowMs) { cal.day(nowMs) }
+    val todayMs = remember(cal, nowMs) { cal.day(nowMs) }
+    var selectedHeatDay by remember(coordinator, targetHosts, usageRange, selectedScope, selectedAgentFilter, todayMs) {
+        mutableStateOf<DayTotal?>(null)
+    }
 
     // Observe each target host's state stream for live plan limits and connectivity changes
     val hostStatesKey = targetHosts.map { host ->
@@ -387,15 +393,18 @@ fun UsageTabScreen(
         buildPlanCards(targetHosts).filter { pinnedAgent == null || it.cardKey == accountPlanKey }
     }
     val anyOnline = targetHosts.any { it.isOnline }
-    val offlineHosts = remember(targetHosts, hostStatesKey) { targetHosts.filter { !it.isOnline } }
 
     // Subscribe to usage.changed / usage.status events without starving active range switches
     targetHosts.forEach { host ->
         key(host.id) {
-            LaunchedEffect(host.id, coordinator) {
+            LaunchedEffect(host, coordinator) {
                 host.channel.events.collect { ev ->
-                    if (ev.name == "usage.changed" || ev.name == "usage.status") {
-                        coordinator.notifyHostEvent(ev.name)
+                    when (ev.name) {
+                        "usage.changed" -> coordinator.notifyHostEvent(ev.name, host.id)
+                        "usage.status" -> (ev.payload as? JsonObject)?.get("status")?.let { raw ->
+                            val status = runCatching { YuyuJson.decodeFromJsonElement(UsageStatus.serializer(), raw) }
+                            coordinator.notifyHostEvent(ev.name, host.id, status.getOrNull())
+                        }
                     }
                 }
             }
@@ -404,19 +413,36 @@ fun UsageTabScreen(
 
     // Fetch online hosts with generation tracking, bounded timeouts, and offline fallback
     val onlineKey = targetHosts.joinToString(",") { "${it.id}:${it.isOnline}" }
-    LaunchedEffect(coordinator, onlineKey, usageRange, usageScope, todayMs, reloadNonce) {
+    LifecycleResumeEffect(coordinator, targetHosts, onlineKey, usageRange, selectedScope, todayMs, reloadNonce) {
         selectedTrendIndex = null
         selectedHour = null
-        coordinator.load(
+        val currentZone = ZoneId.systemDefault()
+        val now = System.currentTimeMillis().toDouble()
+        if (currentZone != zone || cal.day(now) != todayMs) {
+            zone = currentZone
+            nowMs = now
+        } else coordinator.load(
             hosts = targetHosts.map { it.toUsageHostTarget() },
             range = usageRange,
-            usageScope = usageScope,
+            usageScope = selectedScope,
             todayMs = todayMs,
+            agent = selectedAgentFilter,
         )
+        onPauseOrDispose { coordinator.cancel() }
     }
 
-    // Derived chart data computed strictly from the atomic pageSnapshot
-    val activeSnapshot = pageSnapshot
+    // A selection can change one composition before the new load starts. Keep the old
+    // charts in their own range and scope, but let the picker follow the selection.
+    val offlineRange = pageState.effectiveRangeOverride?.takeIf { !anyOnline && usageRange == UsageRange.Days(1) }
+    val targetKey = UsageLoadKey(targetHosts.map { it.id }, offlineRange ?: usageRange, selectedScope, todayMs)
+    val currentSnapshot = pageState.pageSnapshot?.takeIf {
+        pageState.snapshotMatches(targetKey) && (!pageState.includesDisk || selectedAgentFilter == null)
+    }
+    val behind = anyOnline && pageState.canKeepPrevious(targetKey, selectedAgentFilter)
+    val activeSnapshot = if (behind) pageState.pageSnapshot else currentSnapshot
+    val usageScope = pageState.snapshotKey?.scope ?: selectedScope
+    val figuresModifier = if (behind) Modifier.alpha(0.5f) else Modifier
+    val cardModifier = figuresModifier.padding(horizontal = 16.dp)
     val allSummary = activeSnapshot?.summary ?: UsageSummary()
     var chosenCurrency by remember { mutableStateOf<String?>(null) }
     val currencies = remember(allSummary, selectedAgentFilter) {
@@ -464,8 +490,9 @@ fun UsageTabScreen(
     val seriesAgents = remember(trendSeries, agentOrder) {
         UsageCalendar.series(trendSeries.bars, agentOrder)
     }
-    val agentNameMap = remember(hostStatesKey) {
+    val agentNameMap = remember(hostStatesKey, langVersion) {
         buildMap {
+            put("", YuyuStrings.t("All agents"))
             for (h in targetHosts) {
                 for (a in h.state.value.agents) put(a.id, a.name)
             }
@@ -480,8 +507,16 @@ fun UsageTabScreen(
     val projectRows = remember(summary, selectedAgentFilter, metric, usageScope) {
         UsageCalendar.projectRows(summary, selectedAgentFilter, metric, usageScope)
     }
-    val hourValues = remember(summary.clock, selectedAgentFilter, metric, usageScope) {
-        UsageCalendar.hourValues(summary.clock, selectedAgentFilter, metric, usageScope)
+    // The summary clock spans 30 days on a one-day query. Only use the actual hourly response there.
+    val hourValues = remember(summary.clock, isOneDay, hourlyTotals, zone, selectedAgentFilter, metric, usageScope) {
+        if (isOneDay) {
+            val values = DoubleArray(24)
+            for (row in hourlyTotals.orEmpty()) {
+                val hour = Instant.ofEpochMilli(row.day.toLong()).atZone(zone).hour
+                values[hour] += metric.value(row.parts, usageScope) ?: 0.0
+            }
+            values.toList()
+        } else UsageCalendar.hourValues(summary.clock, selectedAgentFilter, metric, usageScope)
     }
     val busiestHours = remember(hourValues) { UsageCalendar.busiestHours(hourValues, 9) }
 
@@ -501,13 +536,13 @@ fun UsageTabScreen(
     val busiestWeekday = remember(heatDayTotals, heatRange, metric, usageScope) {
         cal.busiestWeekday(heatDayTotals, heatRange, metric, usageScope)
     }
-    val usedDaysSet = remember(activeSnapshot, pinnedAgent) {
-        activeSnapshot?.dayTotals(pinnedAgent)?.filter { it.total > 0L }?.map { it.day }?.toSet().orEmpty()
+    val usedDaysSet = remember(currentSnapshot, pinnedAgent) {
+        currentSnapshot?.dayTotals(pinnedAgent)?.filter { it.total > 0L }?.map { it.day }?.toSet().orEmpty()
     }
 
     val fromComputer = statuses.any { it.fromComputer }
     val activeFilterCount = (if (selectedAgentFilter != null) 1 else 0) +
-        (if (usageScope == UsageScope.KETTU && fromComputer) 1 else 0) +
+        (if (selectedScope == UsageScope.KETTU && fromComputer) 1 else 0) +
         (if (metric != UsageMetric.TOKENS) 1 else 0) +
         (if (hostIdFilter == null && effectiveHostId != null) 1 else 0)
 
@@ -529,7 +564,7 @@ fun UsageTabScreen(
                 coroutineScope {
                     online.map { h ->
                         async {
-                            runSuspendCatching { h.client.syncUsage() }
+                            coordinator.syncNow(h.id) { runSuspendCatching { h.client.syncUsage() } }
                             h.state.value.agents.listedAgents().forEach { ag ->
                                 if (pinnedAgent != null && ag.id != pinnedAgent) return@forEach
                                 if (ag.limits.isNotEmpty() || ag.account?.kind == "account" ||
@@ -542,7 +577,6 @@ fun UsageTabScreen(
                         }
                     }.awaitAll()
                 }
-                reloadNonce++
                 app.showToast(trU(isZh, "Usage synced", "已同步最新用量与限额"))
             } finally {
                 syncing = false
@@ -585,7 +619,7 @@ fun UsageTabScreen(
         hosts = targetHosts,
         effectiveHostId = effectiveHostId,
         agentName = selectedAgentFilter?.let { agentNameMap[it] ?: it },
-        scope = usageScope,
+        scope = selectedScope,
         isZh = isZh,
     )
 
@@ -745,8 +779,8 @@ fun UsageTabScreen(
                         planCards = planCards,
                         nowMs = nowMs,
                         displayMode = appState.planLimitDisplayMode,
-                        offlineHosts = offlineHosts,
-                        usageCache = usageCache,
+                        hosts = targetHosts,
+                        pageState = pageState,
                         isZh = isZh,
                     )
                 }
@@ -794,7 +828,7 @@ fun UsageTabScreen(
                 }
 
                 // 2. Full-width 6-segment range bar (Today · 7d · 30d · 90d · 1y · All) + calendar + filter
-                if (activeSnapshot != null || anyOnline) {
+                if (targetHosts.isNotEmpty()) {
                     item(key = "range_controls") {
                         Column(
                             modifier = Modifier
@@ -805,7 +839,9 @@ fun UsageTabScreen(
                             UsageSixSegmentRangeRow(
                                 selectedRange = usageRange,
                                 activeFilterCount = activeFilterCount,
-                                onSelectRange = { picked -> usageRange = picked },
+                                onSelectRange = { picked ->
+                                    if (picked == usageRange && !loading) reloadNonce++ else usageRange = picked
+                                },
                                 onOpenRangeSheet = { showCustomRangeSheet = true },
                                 onOpenFilterSheet = { showFilterSheet = true },
                             )
@@ -819,6 +855,8 @@ fun UsageTabScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 val filterLine = remember(
+                                    behind,
+                                    selectedScope,
                                     selectedAgentFilter,
                                     agentNameMap,
                                     usageScope,
@@ -828,20 +866,19 @@ fun UsageTabScreen(
                                     activeDayRange,
                                     isZh,
                                 ) {
+                                    val source = if (usageScope == UsageScope.COMPUTER) {
+                                        YuyuStrings.t("This computer")
+                                    } else YuyuStrings.t("Only Kettu")
+                                    if (behind) {
+                                        val dates = formatDayRangeLabel(activeDayRange, isZh)
+                                        return@remember if (selectedScope == usageScope) dates else "$dates · $source"
+                                    }
                                     val parts = mutableListOf<String>()
                                     parts.add(
                                         selectedAgentFilter?.let { agentNameMap[it] ?: it }
                                             ?: YuyuStrings.t("All agents"),
                                     )
-                                    if (fromComputer) {
-                                        parts.add(
-                                            if (usageScope == UsageScope.COMPUTER) {
-                                                YuyuStrings.t("This computer")
-                                            } else {
-                                                YuyuStrings.t("Only Kettu")
-                                            },
-                                        )
-                                    }
+                                    if (fromComputer) parts.add(source)
                                     parts.add(formatUsageMetricName(metric, usageScope))
                                     if (usageRange !in UsageRange.segments) {
                                         parts.add(formatDayRangeLabel(activeDayRange, isZh))
@@ -852,7 +889,7 @@ fun UsageTabScreen(
                                     text = filterLine,
                                     style = YuyuType.facts.tabular,
                                     color = colors.ink3,
-                                    maxLines = usageLineLimit,
+                                    maxLines = if (behind) Int.MAX_VALUE else usageLineLimit,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -868,7 +905,9 @@ fun UsageTabScreen(
                                         style = YuyuType.facts.tabular,
                                         color = colors.ink3,
                                     )
-                                } else if (loading) {
+                                } else if (behind || loading ||
+                                    (selectedAgentFilter != null && activeSnapshot == null && loadError == null)
+                                ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
@@ -899,7 +938,7 @@ fun UsageTabScreen(
                 }
 
                 // Error banner
-                if (loadError != null) {
+                if (loadError != null && !behind) {
                     item(key = "usage_error") {
                         YuyuCard(
                             modifier = Modifier
@@ -931,20 +970,24 @@ fun UsageTabScreen(
                     }
                 }
 
-                if (activeSnapshot != null || anyOnline) {
+                if (activeSnapshot != null) {
                     // 3. Overview metrics card and token composition bar
                     item(key = "overview_figures") {
                         OverviewMetricsCard(
                             figures = overviewFigures,
                             scope = usageScope,
-                            loading = loading,
                             isZh = isZh,
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                            modifier = cardModifier,
                         )
                     }
 
                     // 4. Interactive stacked trend chart
                     item(key = "trend_chart") {
+                        if (isOneDay && hourlyTotals == null) {
+                            Text(YuyuStrings.t("Loading…"), figuresModifier.padding(horizontal = 20.dp),
+                                style = YuyuType.facts, color = colors.ink3)
+                            return@item
+                        }
                         InteractiveTrendChartCard(
                             bars = trendSeries.bars,
                             unit = trendSeries.unit,
@@ -961,10 +1004,10 @@ fun UsageTabScreen(
                             onSelectCurrency = { chosenCurrency = it },
                             scope = usageScope,
                             selectedIndex = selectedTrendIndex,
-                            onSelectIndex = { selectedTrendIndex = it },
+                            onSelectIndex = { if (!behind) selectedTrendIndex = it },
                             figures = figures,
                             isZh = isZh,
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                            modifier = cardModifier,
                         )
                     }
 
@@ -979,7 +1022,7 @@ fun UsageTabScreen(
                                 scope = usageScope,
                                 hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
                                 isZh = isZh,
-                                modifier = Modifier.padding(horizontal = 16.dp),
+                                modifier = cardModifier,
                             )
                         }
                     }
@@ -998,7 +1041,7 @@ fun UsageTabScreen(
                                 hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
                                 isZh = isZh,
                                 emptyName = YuyuStrings.t("Unknown model"),
-                                modifier = Modifier.padding(horizontal = 16.dp),
+                                modifier = cardModifier,
                             )
                         }
                     }
@@ -1017,42 +1060,42 @@ fun UsageTabScreen(
                                 hasUnpricedTokens = figures.parts.unpricedTokens > 0L,
                                 isZh = isZh,
                                 emptyName = YuyuStrings.t("No project"),
-                                modifier = Modifier.padding(horizontal = 16.dp),
+                                modifier = cardModifier,
                             )
                         }
                     }
 
                     // 8. Time-of-day distribution chart
-                    item(key = "time_of_day") {
+                    if (if (isOneDay) hourlyTotals != null else summary.clock.isNotEmpty()) item(key = "time_of_day") {
                         TimeOfDayChartCard(
                             values = hourValues,
                             busiest = busiestHours,
                             selectedHour = selectedHour,
-                            onSelectHour = { selectedHour = it },
+                            onSelectHour = { if (!behind) selectedHour = it },
                             metric = metric,
                             currency = currency,
                             scope = usageScope,
                             hasUsageTokens = figures.tokens > 0L,
                             isZh = isZh,
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                            modifier = cardModifier,
                         )
                     }
 
                     // 9. Year activity heatmap
-                    item(key = "heatmap") {
+                    if (!pageState.includesDisk) item(key = "heatmap") {
                         YearActivityHeatmapCard(
                             days = heatDayTotals,
                             levels = heatLevels,
                             streaks = streaks,
                             busiestWeekday = busiestWeekday,
                             selectedDay = selectedHeatDay,
-                            onSelectDay = { selectedHeatDay = it },
+                            onSelectDay = { if (!behind) selectedHeatDay = it },
                             agentNameMap = agentNameMap,
                             metric = metric,
                             currency = currency,
                             scope = usageScope,
                             isZh = isZh,
-                            modifier = Modifier.padding(horizontal = 16.dp),
+                            modifier = cardModifier,
                         )
                     }
 
@@ -1071,7 +1114,7 @@ fun UsageTabScreen(
                                 text = note,
                                 style = YuyuType.tag,
                                 color = colors.ink3,
-                                modifier = Modifier
+                                modifier = figuresModifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 20.dp),
                             )
@@ -1087,9 +1130,9 @@ fun UsageTabScreen(
         CustomDateRangeSheet(
             cal = cal,
             todayMs = todayMs,
-            currentRange = activeDayRange,
+            currentRange = currentSnapshot?.range ?: cal.range(usageRange, todayMs, null),
             activeUsageRange = usageRange,
-            firstUsageMs = summary.first,
+            firstUsageMs = currentSnapshot?.summary?.first,
             usedDays = usedDaysSet,
             isZh = isZh,
             onApply = { chosen ->
@@ -1114,8 +1157,8 @@ fun UsageTabScreen(
             agentNameMap = agentNameMap,
             selectedAgentId = selectedAgentFilter,
             onSelectAgent = { selectedAgentFilter = it },
-            scope = usageScope,
-            onSelectScope = { usageScope = it },
+            scope = selectedScope,
+            onSelectScope = { selectedScope = it },
             metric = metric,
             onSelectMetric = { metric = it },
             isZh = isZh,
@@ -1155,8 +1198,8 @@ private fun UsageHelloHeader(
     planCards: List<PlanCardItem>,
     nowMs: Double,
     displayMode: PlanLimitDisplayMode,
-    offlineHosts: List<HostModel>,
-    usageCache: UsageSessionCacheStore,
+    hosts: List<HostModel>,
+    pageState: UsagePageUiState,
     isZh: Boolean,
 ) {
     val colors = Palette.colors
@@ -1252,17 +1295,22 @@ private fun UsageHelloHeader(
                 }
             }
         }
-        offlineHosts.forEach { host ->
+        hosts.forEach { host ->
+            val pending = host.id in pageState.readingHosts
+            val error = pageState.hostErrors[host.id]
+            if (host.isOnline && !pending && error == null) return@forEach
             val hState by host.state.collectAsState()
-            val savedReadAt = usageCache.lastReadAtMs(host.id)
-            val note = if (savedReadAt != null) {
-                trU(
-                    isZh,
-                    "is offline · as read ${formatUsageClockShort(savedReadAt)}",
-                    "已离线 · 缓存于 ${formatUsageClockShort(savedReadAt)}",
-                )
-            } else {
-                YuyuStrings.t("is offline · its usage shows once it is back")
+            val read = pageState.cachedAt[host.id]?.let { at ->
+                val zone = ZoneId.systemDefault()
+                val sameDay = Instant.ofEpochMilli(at.toLong()).atZone(zone).toLocalDate() ==
+                    Instant.ofEpochMilli(nowMs.toLong()).atZone(zone).toLocalDate()
+                val stamp = if (sameDay) formatUsageClockShort(at) else formatExactDateTime(at, isZh)
+                YuyuStrings.tf("Last read %@", stamp)
+            }
+            val note = when {
+                host.isOnline -> listOfNotNull(error ?: YuyuStrings.t("Loading…"), read).joinToString(" · ")
+                read != null -> YuyuStrings.tf("Offline · %@", read)
+                else -> YuyuStrings.t("is offline · its usage shows once it is back")
             }
             UsageRow(
                 largeItemsPerRow = 2,
@@ -2113,7 +2161,6 @@ private fun CompactWindowLine(
 private fun OverviewMetricsCard(
     figures: com.anzhiyu.yuyucode.kit.model.UsageFigures,
     scope: UsageScope,
-    loading: Boolean,
     isZh: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -2135,21 +2182,6 @@ private fun OverviewMetricsCard(
 
     YuyuCard(modifier = modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (loading) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DotMatrix(size = 14.dp, color = colors.ink3, animated = true)
-                    Text(
-                        text = trU(isZh, "Loading usage metrics…", "正在统计用量数据…"),
-                        style = YuyuType.facts,
-                        color = colors.ink3,
-                    )
-                }
-            }
-
             // 2 x 2 metrics grid
             UsageRow(
                 modifier = Modifier.fillMaxWidth(),
