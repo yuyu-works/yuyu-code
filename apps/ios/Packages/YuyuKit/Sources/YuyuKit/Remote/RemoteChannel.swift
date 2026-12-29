@@ -227,6 +227,8 @@ public actor RemoteChannel: HostChannel {
     /// When the host last answered on it: its welcome, then each pong.
     var answeredAt = ContinuousClock.now
     var intentionalClose = false
+    /// A handoff went out, so even a permitted old path may no longer own the session.
+    var awaitingRedial = false
     var watchingRelaySince: ContinuousClock.Instant?
 
     /// The address this connection reached the host at, when it is a direct one.
@@ -551,7 +553,7 @@ public actor RemoteChannel: HostChannel {
   private var lastOnline: Date?
   /// From the hello of a connection taking the session over until it is welcomed or not; meanwhile
   /// what the session's connection brings waits unread, in `serve()` until `moveWaiter` lets it go.
-  private var moving: (transport: any Transport, reach: HostReach, account: String?)?
+  private var moving: (transport: any Transport, reach: HostReach, account: String?, sent: Bool)?
   private var moveWaiter: CheckedContinuation<Void, Never>?
   /// The connection the session moved to, for the run loop to go on on.
   private var moved: Move?
@@ -935,6 +937,8 @@ public actor RemoteChannel: HostChannel {
   /// Whether a connection beside the session's is its standby now.
   var hasStandby: Bool { standby?.isStanding == true }
 
+  var queuedRequestCount: Int { queued.count }
+
   /// Urgent comparisons waiting for the current one, or nil between rounds.
   var comparisonWaiters: Int? { comparison?.waiters.count }
 
@@ -1198,7 +1202,9 @@ public actor RemoteChannel: HostChannel {
     for (id, path) in relayLanes {
       if path.transport == nil || path.lane?.isClosed == true {
         relayLanes[id] = nil
-      } else if path.transport?.withdrawn == true || signedIn != path.owner || relay?.barsOwnRelay(at: path.origin) == true {
+      } else if path.transport?.withdrawn == true || signedIn != path.owner
+        || relay?.barsOwnRelay(at: path.origin) == true
+      {
         relayLanes[id] = nil
         path.close()
       }
@@ -1233,6 +1239,7 @@ public actor RemoteChannel: HostChannel {
       next.transport.close()
       moved = nil
       keepAside = false
+      if next.transport.relayWithdrawn { redialAfterHandoff() }
     }
     if let kept = promotingAside, mustDrop(kept.reach, kept.account) {
       // Promotion has already transferred ownership of the transport to the caller.
@@ -1517,7 +1524,7 @@ public actor RemoteChannel: HostChannel {
           if case .closing(let reason?) = ending { hostClosed(reason, account: session.account) }
           return end()
         }
-        if !stopped, case .dropped = ending, let session = self.session {
+        if !stopped, case .dropped = ending, let session = self.session, !session.awaitingRedial {
           await failed(session.reach, since: session.answeredAt, unexpectedDrop: !session.intentionalClose)
         }
         // A path that went while another connection is kept beside it: that one takes the
@@ -3014,7 +3021,7 @@ public actor RemoteChannel: HostChannel {
     let keep = standbys && current.reach.isRelay && !target.reach.isRelay && current.transport is HandoffTransport
     stopTiming()
     let client = helloClient()
-    moving = (target.transport, target.reach, client.account)
+    moving = (target.transport, target.reach, client.account, false)
     let transport: any Transport
     let readyChannel: NoiseChannel
     if let trial = target.trial {
@@ -3037,7 +3044,7 @@ public actor RemoteChannel: HostChannel {
       endMoving()
       return false
     }
-    let greeted = await Self.greet(
+    let greeted = await greet(
       transport, readyChannel, client: client, resume: resume, regions: relay?.regions != nil,
       standby: keep ? .keep : nil, p2p: peers != nil, limit: timing.attempt)
     guard let (channel, welcome) = greeted, await Self.mayMove(to: target.reach, via: relay),
@@ -3045,6 +3052,10 @@ public actor RemoteChannel: HostChannel {
       !target.unavailable, !stopped, self.connection == connection, session != nil
     else {
       target.transport.close()
+      if handoffWithdrawn {
+        endMoving()
+        return false
+      }
       await failed(target.reach, since: target.openedAt)
       if !stopped, self.connection == connection, session != nil, standbys {
         Logger.remote.info("The new path got no welcome; taking the session back")
@@ -3086,7 +3097,7 @@ public actor RemoteChannel: HostChannel {
     }
     standby = nil
     stopTiming()
-    moving = (kept.transport, kept.reach, kept.account)
+    moving = (kept.transport, kept.reach, kept.account, false)
     guard let move = await promote(kept), !stopped, self.connection == connection, session != nil else {
       Logger.remote.info("The standby could not take the session over")
       endMoving()
@@ -3110,20 +3121,37 @@ public actor RemoteChannel: HostChannel {
     return true
   }
 
+  private var handoffWithdrawn: Bool {
+    guard let moving, moving.sent else { return false }
+    return moving.transport.relayWithdrawn || !permitsHandoff(to: moving.reach, owner: moving.account)
+  }
+
+  /// Once the host has read a promotion or resuming hello, it may already have closed the old
+  /// connection and rotated the resume token. Leave unsent calls queued for the next welcome.
+  private func redialAfterHandoff() {
+    session?.awaitingRedial = true
+    session?.intentionalClose = true
+    session?.transport.close()
+  }
+
   private func endMoving() {
+    if moved == nil && handoffWithdrawn { redialAfterHandoff() }
     moving = nil
     moveWaiter?.resume()
     moveWaiter = nil
     // What was asked meanwhile goes on the connection the session stayed on; after a move, on the
     // new one once the run loop is on it.
-    if moved == nil {
+    if moved == nil && session?.awaitingRedial != true {
       admitUploads()
       flushQueued()
     }
   }
 
   /// Requests wait instead of going out, while the session's connection may be about to change.
-  private var holdsRequests: Bool { moving != nil || reclaiming || promoting }
+  private var holdsRequests: Bool {
+    moving != nil || session?.awaitingRedial == true || reclaiming || promoting
+      || (moved != nil && relay?.recheckOwnRelay != nil)
+  }
 
   private func flushQueued() {
     tellRDEnded()
@@ -3170,12 +3198,14 @@ public actor RemoteChannel: HostChannel {
       await failed(kept.reach, since: kept.heardAt)
       return nil
     }
+    // The automatic promotion after a drop has no old connection or pending move.
+    if (moving?.transport as? HandoffTransport) === transport { moving?.sent = true }
     guard let (channel, welcome) = await Self.welcome(on: transport, channel, limit: timing.promote),
       await Self.mayMove(to: kept.reach, via: relay), !transport.relayWithdrawn, transport.relay?.isDraining != true,
       permitsHandoff(to: kept.reach, owner: kept.account)
     else {
       transport.close()
-      await failed(kept.reach, since: kept.heardAt)
+      if !transport.relayWithdrawn { await failed(kept.reach, since: kept.heardAt) }
       return nil
     }
     return Move(
@@ -3406,7 +3436,7 @@ public actor RemoteChannel: HostChannel {
 
   /// The hello on a connection whose handshake finished, and the host's welcome; nil when the
   /// connection ends, the host answers with anything else, or `limit` passes.
-  private static func greet(
+  private func greet(
     _ transport: any Transport, _ channel: NoiseChannel, client: ClientInfo, resume: ResumeRequest?,
     regions: Bool, standby: StandbyRequest? = nil, p2p: Bool = false, limit: Duration
   ) async -> (NoiseChannel, Welcome)? {
@@ -3418,7 +3448,8 @@ public actor RemoteChannel: HostChannel {
     } catch {
       return nil
     }
-    return await welcome(on: transport, channel, limit: limit)
+    moving?.sent = true
+    return await Self.welcome(on: transport, channel, limit: limit)
   }
 
   /// The host's welcome on a connection, past its pings; nil when the connection ends, the host
@@ -3457,7 +3488,7 @@ public actor RemoteChannel: HostChannel {
       // that goes.
       if moving != nil { await withCheckedContinuation { moveWaiter = $0 } }
       if moved != nil { return .moved(held: frame) }
-      guard let frame, session != nil else { return .dropped }
+      guard let frame, session?.awaitingRedial == false else { return .dropped }
       pings?.received(frame.count)
       heardAt = .now
       steadyPings.heard(at: heardAt)

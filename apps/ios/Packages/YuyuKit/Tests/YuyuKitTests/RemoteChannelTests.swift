@@ -174,6 +174,11 @@ actor TestHost {
   /// The next welcome is not sent, and its connection ends, as when it was lost on the way.
   private var losingWelcome = false
 
+  // The desktop has taken over and rotated the resume token but its reply has not arrived.
+  private var withholdMoveWelcome = false
+  private(set) var withheldMoveWelcome = false
+  func withholdNextMoveWelcome() { withholdMoveWelcome = true }
+
   /// A device's session, which outlives its connection.
   struct DeviceSession: Sendable {
     var version: Int
@@ -416,6 +421,11 @@ actor TestHost {
     if let daemon { welcome["daemon"] = daemon }
     if version >= 2 { welcome["resume"] = .string(sessions[device]!.token) }
     if let resumed { welcome["resumed"] = ["request": .int(resumed)] }
+    if withholdMoveWelcome, promoted != nil || hello["resume"] != nil {
+      withholdMoveWelcome = false
+      withheldMoveWelcome = true
+      return resumed != nil
+    }
     if losingWelcome {
       losingWelcome = false
       transport.close()
@@ -577,11 +587,12 @@ actor TestHost {
       if standbyConnection === transport { standbyConnection = nil }
       let previous = current
       current = transport
+      // The old connection is gone before the new one gets its welcome.
+      if let previous, previous !== transport { previous.close() }
       guard try welcome(peer.device, on: transport, promoted: received) else {
         sessions[peer.device] = nil
         return transport.close()
       }
-      if let previous, previous !== transport { previous.close() }
       return
     case "request":
       if let id = value["id"]?.intValue, let last = sessions[peer.device]?.lastRequest {
@@ -606,6 +617,7 @@ actor TestHost {
         try send(late, on: previous)
       }
       current = transport
+      if withholdMoveWelcome, value["resume"] != nil, let previous, previous !== transport { previous.close() }
       if case .closing(let reason) = greeting { return try close(reason) }
       if let account, let named = value["account"]?.stringValue, named != account {
         return try close(.otherAccount)

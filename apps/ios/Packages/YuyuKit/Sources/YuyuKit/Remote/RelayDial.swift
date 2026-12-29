@@ -335,7 +335,8 @@ extension Relay {
       } catch {
         socket.close()
         return .settled(
-          nil, outcome: Task.isCancelled || company?.withdrawn == true ? nil : .unreachable, tierIndex: tierIndex, attemptId: attemptId)
+          nil, outcome: Task.isCancelled || company?.withdrawn == true ? nil : .unreachable,
+          tierIndex: tierIndex, attemptId: attemptId)
       }
       if endpoint.sendsToken, let regions, await regions.excludes(relay, comparing: comparing) {
         socket.close()
