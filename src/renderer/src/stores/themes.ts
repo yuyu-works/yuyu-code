@@ -64,7 +64,7 @@ const latestSync = { css: 0, components: 0, code: 0, prune: 0 }
 let runtimeWatchersInstalled = false
 let lastMixKey = ''
 let lastActiveTweakAssetKey = ''
-let lastActiveTweakHasCss = false
+let lastActiveTweakCss: string | boolean = false
 let lastActivePackageKey = ''
 let lastComponentsKey = ''
 let lastCodeKey = ''
@@ -235,7 +235,7 @@ export function receiveThemes(
   // Only asset/file additions or removals invalidate cached media URLs; pure tweak values
   // (colors, options, blur, opacity, reading font) never bump `revision`.
   const activeTweakAssetKey = JSON.stringify(activeTweakRecord?.assets ?? null)
-  const activeTweakHasCss = activeTweakRecord?.hasCss === true
+  const activeTweakCss = activeTweakRecord?.cssHash ?? activeTweakRecord?.hasCss === true
   const activePackageKey = JSON.stringify([
     activeInstalled && {
       id: activeInstalled.id,
@@ -253,8 +253,10 @@ export function receiveThemes(
   const sameState = previous.loaded && JSON.stringify(state) === JSON.stringify(previous.state)
   const packageMetaChanged = activePackageKey !== lastActivePackageKey
   const tweakAssetsChanged = activeTweakAssetKey !== lastActiveTweakAssetKey
+  // An older host has no digest, so a local save is the only signal for a CSS replacement.
   const tweakCssChanged =
-    activeTweakHasCss !== lastActiveTweakHasCss || options.forceCssResync === true
+    activeTweakCss !== lastActiveTweakCss ||
+    (activeTweakCss === true && options.forceCssResync === true)
   const safeChanged = Boolean(state.safeMode?.active) !== Boolean(previous.state.safeMode?.active)
   const shownIdChanged = nextId !== previous.shownId
   const filesOrIdentityChanged =
@@ -300,7 +302,7 @@ export function receiveThemes(
     JSON.stringify(previous.shown?.fonts) !== JSON.stringify(next?.fonts)
   lastMixKey = mixKey
   lastActiveTweakAssetKey = activeTweakAssetKey
-  lastActiveTweakHasCss = activeTweakHasCss
+  lastActiveTweakCss = activeTweakCss
   lastActivePackageKey = activePackageKey
   lastComponentsKey = componentsKey
   lastCodeKey = codeKey

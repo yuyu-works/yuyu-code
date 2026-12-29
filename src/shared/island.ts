@@ -4,7 +4,7 @@ export type IslandState =
   /** Turned off, or not on this system. */
   | { state: 'off' }
   | { state: 'starting' }
-  | { state: 'running' }
+  | { state: 'running'; supportsDisplay?: true }
   /**
    * Stopped: it crashed three times within a minute, it and Kettu speak different protocol
    * versions, or this build has no helper. Notifications show as before.

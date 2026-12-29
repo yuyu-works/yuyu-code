@@ -513,6 +513,35 @@ describe('ThemeStore per-theme tweaks', () => {
 })
 
 describe('per-theme tweaks config sync', () => {
+  it('reports changes to existing tweak CSS independently of color and asset changes', async () => {
+    const env = await createStoreEnv(makeTempDir())
+    const id = BUILTIN_THEME_ID
+    const sync = async (color: string, cssText: string) => {
+      const result = await env.store.applySyncedThemeTweak({
+        kind: 'tweak',
+        themeId: id,
+        tweak: { version: 1, light: { colors: { 'code-inline': color } } },
+        cssText,
+      })
+      expect(result.applied).toBe(true)
+      return env.store.state().tweaks?.[id]?.cssHash
+    }
+    const first = await sync('#123456', '.synced { opacity: 0.5; }')
+    expect(first).toBeTruthy()
+    expect(await sync('#654321', '.synced { opacity: 0.5; }')).toBe(first)
+    const second = await sync('#123456', '.synced { opacity: 0.6; }')
+    expect(second).not.toBe(first)
+    expect(env.store.hostThemes().tweaks?.[id]?.cssHash).toBe(second)
+
+    const calls = env.getChangedCalls()
+    await writeFile(join(env.tweaksDir, id, 'theme.css'), '.synced { opacity: 0.7; }')
+    await env.store.reloadSyncedFolder('theme-tweaks')
+    expect(env.getChangedCalls()).toBe(calls + 1)
+    expect(env.store.state().tweaks?.[id]?.cssHash).not.toBe(second)
+    await env.store.reloadSyncedFolder('theme-tweaks')
+    expect(env.getChangedCalls()).toBe(calls + 1)
+  })
+
   it('syncs per-theme tweaks (with assets and CSS) and tweak clears between two devices', async () => {
     const dirA = makeTempDir()
     const dirB = makeTempDir()

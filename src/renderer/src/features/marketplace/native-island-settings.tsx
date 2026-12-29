@@ -19,6 +19,7 @@ import { DropdownMenuSeparator } from '@renderer/components/ui/dropdown-menu'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { toast } from '@renderer/components/ui/toast'
 import { SettingSwitch } from '@renderer/features/settings/controls'
+import { useIslandState } from '@renderer/features/settings/island-state'
 import { errorMessage } from '@renderer/lib/host'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { MarketChoice, MarketPick, MarketStatus } from './market-ui'
@@ -29,11 +30,15 @@ type Field = 'islandDisplay' | 'islandStyle' | 'islandAllow' | 'updates' | 'plan
 export function IslandSettings({ installed }: { installed: boolean }) {
   const { t } = useTranslation('marketplace')
   const notifications = useSettingsStore((s) => s.settings.notifications)
+  const island = useIslandState()
+  const canChooseDisplay =
+    installed && island.state === 'running' && island.supportsDisplay === true
   const display = notifications.islandDisplay
   const [saving, setSaving] = useState<Field | null>(null)
   const [displays, setDisplays] = useState<IslandDisplayInfo[]>([])
 
   useEffect(() => {
+    if (canChooseDisplay === false) return
     let alive = true
     const api = window.kettu?.island
     if (typeof api?.displays !== 'function') return
@@ -53,7 +58,7 @@ export function IslandSettings({ installed }: { installed: boolean }) {
       alive = false
       stop()
     }
-  }, [])
+  }, [canChooseDisplay])
 
   const change = async (
     field: Field,
@@ -113,8 +118,9 @@ export function IslandSettings({ installed }: { installed: boolean }) {
       onChange={(next) => void change(field, next)}
     />
   )
-  return (
-    <LinesShelf title={t('nativePlugins.sections.settings')}>
+  let displayRow = null
+  if (canChooseDisplay) {
+    displayRow = (
       <Line
         icon={ComputerIcon}
         title={t('nativePlugins.islandSettings.display')}
@@ -213,6 +219,11 @@ export function IslandSettings({ installed }: { installed: boolean }) {
           </MarketPick>
         }
       />
+    )
+  }
+  return (
+    <LinesShelf title={t('nativePlugins.sections.settings')}>
+      {displayRow}
       <Line
         icon={LaptopIcon}
         title={t('nativePlugins.islandSettings.cutoutStyle')}

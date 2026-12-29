@@ -30,6 +30,7 @@ import {
   resolveReviewNoteKey,
   shouldBlurFieldOnEscape,
 } from '@shared/ime-guard'
+import { formatCjkBoundaries } from '@shared/overview-flow'
 import {
   EMPTY_TASK_NEED_DRAFT,
   getTaskNeedDraft,
@@ -242,7 +243,7 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
           {[t('timeline.round', { step, n: round.n }), agent].join(t('separator'))}
         </p>
         <ApprovalCard
-          title={t('review.title', { step })}
+          title={formatCjkBoundaries((slot) => t('review.title', { step: slot(step) }))}
           description={t('review.reported', { agent, outcome })}
           icon={<Glyph icon={FileEditIcon} size={15} />}
           approveLabel={next ? t('review.approveNext', { next }) : t('review.approve')}

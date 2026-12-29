@@ -384,6 +384,7 @@ export class IslandBridge {
       case 'handshake':
         return { state: 'starting' }
       case 'running':
+        if (this.supportsDisplay) return { state: 'running', supportsDisplay: true }
         return { state: 'running' }
       case 'failed':
         return { state: 'failed', reason: this.failure ?? 'crashed' }

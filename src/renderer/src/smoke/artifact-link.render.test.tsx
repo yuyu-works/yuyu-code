@@ -5,6 +5,7 @@ import type { AppCommand } from '@shared/ipc'
 import { useAppCommands } from '@renderer/app/commands'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import ArtifactViewer from '@renderer/features/artifacts/artifact-viewer'
+import { BotArtifactDrawer } from '@renderer/features/bots/bot-artifact-drawer'
 import { Markdown } from '@renderer/features/session/markdown'
 import { hintArtifactHost } from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -182,6 +183,31 @@ it('names the computers that may still have an artifact found on none of the oth
   expect(container.textContent).not.toContain('Studio')
   act(() => useArtifactsStore.setState({ hostsRead: ['studio', 'build'] }))
   expect(container.textContent).toContain('It is no longer in Yuyu Code.')
+})
+
+it('keeps the docked Bot artifact resize handle out of the window drag region', () => {
+  const sheet = document.createElement('div')
+  Object.defineProperty(sheet, 'clientWidth', { value: 1400 })
+  const { getByRole, container } = render(
+    <TooltipProvider>
+      <BotArtifactDrawer
+        target={{ botId: 'release-bot', artifactId: REPORT }}
+        panel="preview"
+        containerRef={{ current: sheet }}
+        onClose={vi.fn()}
+      />
+    </TooltipProvider>,
+    guard.rootOptions,
+  )
+  const handle = getByRole('separator')
+  const width = Number(handle.getAttribute('aria-valuenow'))
+  fireEvent.keyDown(handle, { key: 'ArrowRight' })
+  expect(Number(handle.getAttribute('aria-valuenow'))).toBeLessThan(width)
+  fireEvent.doubleClick(handle)
+  expect(Number(handle.getAttribute('aria-valuenow'))).toBe(width)
+  // Electron applies the overlapping regions in order, so the resize hit area must come last.
+  expect(handle.classList.contains('app-region-no-drag')).toBe(true)
+  expect(container.querySelector('.kbp-browser__head ~ [role="separator"]')).toBe(handle)
 })
 
 it('opens an artifact from outside the app at the place its link names', async () => {
