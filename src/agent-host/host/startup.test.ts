@@ -253,13 +253,16 @@ describe('one-shot startup recovery', () => {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
 
+  // yuyu: Release each read explicitly after the fake clock passes its startup deadline.
   class SlowMarkerReader extends StartupRunner {
+    readonly marker = Promise.withResolvers<void>()
+
     override bounded<T>(step: string, read: () => Promise<T>, options: { fallback: T }) {
       return super.bounded<T>(
         step,
         async () => {
           if (step === 'store.update-resume' || step === 'file-access-reopen') {
-            await new Promise<void>((resolve) => setTimeout(resolve, 3_001))
+            await this.marker.promise
           }
           return read()
         },
@@ -301,6 +304,7 @@ describe('one-shot startup recovery', () => {
     })
     expect(probe).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
+    runner.marker.resolve()
     await pending.settled
     await vi.advanceTimersByTimeAsync(1_000)
     expect(probe).toHaveBeenCalledTimes(1)
@@ -355,15 +359,15 @@ describe('one-shot startup recovery', () => {
     expect(pendingUpdateResume.timedOut).toBe(true)
     expect(pendingUpdateResume.value).toBeNull()
     await vi.advanceTimersByTimeAsync(1)
+    runner.marker.resolve()
     expect(await pendingUpdateResume.completion).toEqual(marker)
     expect(await exists(file)).toBe(false)
   })
 
   it('keeps the original interrupted ids when marking finishes after ready', async () => {
     const runner = new StartupRunner({ send: () => {}, log: () => {} })
-    const mark = vi.fn(
-      () => new Promise<string[]>((resolve) => setTimeout(() => resolve(['original']), 10_001)),
-    )
+    const ids = Promise.withResolvers<string[]>()
+    const mark = vi.fn(() => ids.promise)
     const marking = runner.bounded('interrupted-sessions', mark, { fallback: [] as string[] })
     await vi.advanceTimersByTimeAsync(10_000)
     const pending = await marking
@@ -372,6 +376,7 @@ describe('one-shot startup recovery', () => {
     const resumed = pending.completion.then(resume)
     expect(resume).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
+    ids.resolve(['original'])
     await resumed
     expect(mark).toHaveBeenCalledTimes(1)
     expect(resume).toHaveBeenCalledExactlyOnceWith(['original'])
