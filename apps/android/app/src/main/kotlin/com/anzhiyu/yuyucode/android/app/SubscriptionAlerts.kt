@@ -73,8 +73,8 @@ internal class SubscriptionAlerts(
         if (migrated || entries.size != seen.size) persistReceipts()
     }
 
-    // Two computers may reuse a stop key. Only a gap in sightings lets it alert again.
-    private fun expireReceipts(today: Long) = seen.values.removeAll { it.day <= today - 14 }
+    // Computers can reuse stop keys. A future sighting is invalid after a clock correction.
+    private fun expireReceipts(today: Long) = seen.values.removeAll { it.day > today || it.day <= today - 14 }
 
     private fun trimReceipts() {
         while (seen.size > 512) seen.remove(seen.keys.first())
@@ -178,7 +178,10 @@ internal class SubscriptionAlerts(
         }
         if (items.isEmpty()) {
             pending.remove(hostId)
-            if (currentHost() != null) withdraw(hostId)
+            if (currentHost() != null) {
+                if (expireReceipts(epochDay())) persistReceipts()
+                withdraw(hostId)
+            }
             return
         }
         val ticket = Any()

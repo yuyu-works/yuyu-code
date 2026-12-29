@@ -710,6 +710,29 @@ test('a disabled category still refreshes a delivered item but never claims a ne
   assert.equal(again.handleHostSoundEvent('host:attention', reminder(1), expiryHost), true);
 });
 
+test('correcting a future clock allows the first new stop and suppresses its repeat', async t => {
+  let now = Date.UTC(2028, 0, 2);
+  t.mock.method(Date, 'now', () => now);
+  for (const restart of [false, true]) {
+    now = Date.UTC(2028, 0, 2);
+    const phone = controller({ dates: true });
+    const { app } = livePhone(phone);
+    const key = 'f'.repeat(32);
+    const stop = { ...expired, key, items: [{ ...expired.items[0], key }] };
+    assert.equal(app.handleHostSoundEvent('host:attention', stop, expiryHost), true);
+    await tick();
+    app.handleHostSoundEvent('host:attention', withdrawn, expiryHost);
+    await tick();
+    now = Date.UTC(2027, 0, 2) + dayMs * 15;
+    const corrected = restart ? livePhone(phone).app : app;
+    const send = () => corrected.handleHostSoundEvent('host:attention', stop, { ...expiryHost, hostId: 'other' });
+    assert.equal(send(), true);
+    await tick();
+    assert.equal(send(), false);
+    assert.equal(phone.notices.length, 2);
+  }
+});
+
 test('signing out drops receipts and snapshots that were still waiting for choices or a tap', async () => {
   const phone = controller({ dates: true });
   const { app, store, logout } = livePhone(phone);

@@ -186,7 +186,7 @@ export class SubscriptionReceipts {
     const today = utcDay();
     let changed = false;
     this.delivered.forEach((receipt: SubscriptionReceipt, key: string): void => {
-      if (today - receipt.day >= RECEIPT_DAYS) {
+      if (receipt.day > today || today - receipt.day >= RECEIPT_DAYS) {
         this.delivered.delete(key);
         changed = true;
       } else if (receipt.day < today && keys?.has(key)) {

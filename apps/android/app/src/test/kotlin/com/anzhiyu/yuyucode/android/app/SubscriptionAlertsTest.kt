@@ -146,6 +146,39 @@ class SubscriptionAlertsTest {
     }
 
     @Test
+    fun `future receipts cannot suppress the first stop after clock correction or a restart`() = runBlocking {
+        for (coldStart in listOf(false, true)) {
+            receipts = null
+            val original = restart()
+            today += 365
+            original.receive(first.id, stopped, { choices }) { paired }
+            original.receive(first.id, empty, { choices }) { paired }
+            actions.clear()
+            today -= 365
+            today += 15
+            val corrected = if (coldStart) restart() else original
+            if (coldStart) assertNull(receipts)
+            corrected.receive(second.id, stopped, { choices }) { paired }
+            assertEquals(second.id, actions.single().first)
+            corrected.receive(second.id, stopped, { choices }) { paired }
+            restart().receive(first.id, stopped, { choices }) { paired }
+            assertEquals(1, actions.size)
+        }
+    }
+
+    @Test
+    fun `a withdrawal after clock correction also removes future receipts`() = runBlocking {
+        val receiver = restart()
+        receiver.receive(first.id, stopped, { choices }) { paired }
+        today--
+        receiver.receive(first.id, empty, { error("Withdrawal does not need preferences") }) { paired }
+        assertNull(receipts)
+        today++
+        repeat(2) { receiver.receive(second.id, stopped, { choices }) { paired } }
+        assertEquals(listOf(first.id, first.id, second.id), actions.map { it.first })
+    }
+
+    @Test
     fun `a quiet sighting renews only that item once a day and keeps its original computer`() = runBlocking {
         val original = restart()
         original.receive(first.id, stopped, { choices }) { paired }
