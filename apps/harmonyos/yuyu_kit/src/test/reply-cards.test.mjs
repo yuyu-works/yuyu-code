@@ -251,6 +251,39 @@ test('a pasted UI example stays readable in the user bubble while the assistant 
   assert.equal(user[0].markdown[0].kind, 'card_gallery');
 });
 
+test('memory, workspace files and role previews show the source of a stored UI example', () => {
+  const body = 'title: Demo\n<button>Save</button>';
+  const text = ['```ui app', body, '```'].join('\n');
+  const empty = () => '';
+  const off = () => false;
+  const rendered = [];
+  const parts = {
+    parseMarkdown, scaledFont: size => size, relativeTimeText: empty, byteSizeText: empty,
+    botV2Strings: () => ({}), hostAdminStrings: () => ({}), isMemoryLayerExternal: off,
+    MarkdownText: ({ blocks }) => rendered.push(blocks[0].code),
+    HostMarkdownText: ({ blocks }) => rendered.push(blocks[0].code),
+  };
+  function preview(name, values) {
+    const path = (name.endsWith('Page') ? 'pages/' : 'components/') + name + '.ets';
+    const { struct } = load(path, parts)[name];
+    return Object.assign(Object.create(struct.prototype), { store: {}, palette: {}, strings: {} }, values);
+  }
+  const memory = preview('BotMemoryView', {
+    bot: {}, readingEntry: { description: '', body: text }, botLayerStatus: off, canEditEntry: off,
+    canDeleteEntry: off, canMoveEntryToGlobal: off, validReadingExternalUrl: empty, hostOnline: off,
+    editorOpen: true, editorPreview: true, draftTitle: 'Demo', draftDescription: '', draftBody: text, saveError: '',
+  });
+  memory.MemoryReaderOverlay();
+  memory.MemoryEditorModal();
+  preview('BotSpaceView', { previewEntry: {}, previewError: '', previewContent: { content: text } }).PreviewOverlay();
+  preview('BotSettingsPage', { roleEditorOpen: true, lang: empty, online: off,
+    currentRolePreviewMarkdown: () => text }).RoleEditorOverlay();
+  preview('MemoryEntryPage', { pageTitle: empty, activeEntry: () => ({}), isReadOnlyView: () => true,
+    bodyDraft: text, descDraft: '', errorText: '', validExternalUrl: empty, canDeleteCurrent: off,
+    canMoveCurrentToGlobal: off }).build();
+  assert.deepEqual(rendered, Array(5).fill(body));
+});
+
 test('the artifact reader and its preview keep UI examples as source', async () => {
   const { documentPaper } = await import('../main/ets/model/ArtifactPaper.ts');
   const { ArtifactDocumentViewer } = load('components/ArtifactNativeViewers.ets', {
