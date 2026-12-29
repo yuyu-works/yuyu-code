@@ -993,6 +993,7 @@ data class BotDelivery(
     /** When the user moved on in chat, or its session went back to work, so the delivery stops waiting. */
     val passedAt: Double? = null,
     val reportedAt: Double = 0.0,
+    val passedInChat: Boolean? = null,
 ) {
     /** True once the `merge` step has completed, even if worktree cleanup is still deferred. */
     val isMerged: Boolean
@@ -1013,10 +1014,10 @@ data class BotDelivery(
     /** After a failed merge the recorded PR may have been closed without merging. */
     val canPushPr: Boolean
         get() {
-            if (!hasPr) return isPendingDecision
-            val stopped = stuck ?: return false
-            return choice == BotDeliveryChoice.MERGE && !isHeld &&
-                stopped.step.kind == BotDeliveryStepKind.MERGE && stopped.failed &&
+            if (!hasPr) return isPendingDecision || (canActAfterChat && !hasSteps)
+            if (!isOpen && !canActAfterChat) return false
+            return choice == BotDeliveryChoice.MERGE && held != true &&
+                steps.any { it.kind == BotDeliveryStepKind.MERGE && it.state == BotDeliveryStepState.FAILED } &&
                 steps.none { it.state == BotDeliveryStepState.RUNNING }
         }
 
@@ -1024,9 +1025,14 @@ data class BotDelivery(
     private val isOpen: Boolean
         get() = empty != true && choice != BotDeliveryChoice.DISCARD && cleanedAt == null && passedAt == null && triaging != true && !isMerged
 
-    /** The user went on in chat, or its session is back at work, so nothing is answered on it any more. */
+    /** The delivery is no longer waiting for the user. */
     val isPassed: Boolean
         get() = passedAt != null && choice != BotDeliveryChoice.DISCARD && cleanedAt == null && !isMerged
+
+    /** Only an explicit chat handoff leaves the card actionable without restoring the reminder. */
+    val canActAfterChat: Boolean
+        get() = isPassed && passedInChat == true && empty != true && triaging != true &&
+            steps.none { it.state == BotDeliveryStepState.RUNNING }
 
     /**
      * First non-cleanup step that failed, or (once `stoppedAt` is set) remains unfinished while

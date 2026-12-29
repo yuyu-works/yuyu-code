@@ -1024,6 +1024,7 @@ struct BotTaskDetailView: View {
                 branch: req.branch,
                 busy: busyAction || answer.busy,
                 disabled: !online,
+                workActive: !req.status.isTerminal,
                 onAction: { action in performDeliveryAction(req, action: action) }
               )
             }
@@ -1065,7 +1066,7 @@ struct BotTaskDetailView: View {
       }
     }
     .failureAlert($failure)
-    .deliveryAnswer(answer, delivery: request?.delivery)
+    .deliveryAnswer(answer, delivery: request?.delivery, workActive: request?.status.isTerminal == false)
   }
 
   @ViewBuilder
@@ -1490,9 +1491,11 @@ struct BotDeliveryDetailBlock: View {
   var branch: String? = nil
   var busy: Bool = false
   var disabled: Bool = false
+  let workActive: Bool
   let onAction: (BotDeliveryAction) -> Void
 
   var body: some View {
+    let afterChat = delivery.canActAfterChat && !workActive
     VStack(alignment: .leading, spacing: 10) {
       if !delivery.summary.isEmpty {
         Text(verbatim: delivery.summary)
@@ -1556,11 +1559,11 @@ struct BotDeliveryDetailBlock: View {
         Text("Worktree cleaned up.")
           .font(Typography.scaled(12.5, relativeTo: .caption))
           .foregroundStyle(Palette.ink3)
-      } else if delivery.isPassed {
+      } else if delivery.isPassed && !afterChat {
         Text("Continued in chat")
           .font(Typography.scaled(12.5, relativeTo: .caption))
           .foregroundStyle(Palette.ink3)
-      } else if delivery.isUnfinished {
+      } else if delivery.isUnfinished || (afterChat && delivery.hasSteps) {
         VStack(alignment: .leading, spacing: 8) {
           Text("Turn ended with delivery steps left unfinished.")
             .font(Typography.scaled(12.5, .medium, relativeTo: .caption))
@@ -1574,7 +1577,7 @@ struct BotDeliveryDetailBlock: View {
               .disabled(busy || disabled)
           }
         }
-      } else if delivery.awaitsChoice {
+      } else if delivery.awaitsChoice || afterChat {
         HStack(spacing: 8) {
           if !delivery.hasPr {
             Button("Push & PR") { onAction(.pushPr) }

@@ -769,6 +769,7 @@ export interface BotDelivery {
    * sends it.
    */
   passedAt?: number;
+  passedInChat?: boolean;
   reportedAt: number;
 }
 
@@ -877,16 +878,26 @@ export function botDeliveryAwaitsAction(delivery: BotDelivery | undefined): bool
   return botDeliveryAwaitsChoice(delivery) || botDeliveryIsUnfinished(delivery);
 }
 
+/** Only an explicit chat handoff leaves the card actionable without restoring the reminder. */
+export function botDeliveryCanActAfterChat(delivery: BotDelivery): boolean {
+  return delivery.passedAt !== undefined && delivery.passedInChat === true &&
+    delivery.empty !== true && delivery.triaging !== true && delivery.choice !== 'discard' &&
+    delivery.cleanedAt === undefined && !isBotDeliveryMerged(delivery) &&
+    !delivery.steps.some((step: BotDeliveryStep): boolean => step.state === 'running');
+}
+
 export function botDeliveryAvailableActions(delivery: BotDelivery): BotDeliveryAction[] {
   const hasPr = botDeliveryHasPr(delivery);
-  if (botDeliveryAwaitsChoice(delivery)) {
+  const afterChat = botDeliveryCanActAfterChat(delivery);
+  if (botDeliveryAwaitsChoice(delivery) ||
+    (afterChat && !delivery.steps.some((step: BotDeliveryStep): boolean => step.kind !== 'cleanup'))) {
     return hasPr ? ['merge', 'discard'] : ['push_pr', 'merge', 'discard'];
   }
   const stuck = findBotDeliveryStuck(delivery);
-  if (stuck !== null) {
+  if (stuck !== null || afterChat) {
     // The recorded PR may have been closed without merging.
     const mergeFailed = delivery.choice === 'merge' && delivery.held !== true &&
-      stuck.step.kind === 'merge' && stuck.failed &&
+      delivery.steps.some((step: BotDeliveryStep): boolean => step.kind === 'merge' && step.state === 'failed') &&
       !delivery.steps.some((step: BotDeliveryStep): boolean => step.state === 'running');
     // Without a rule there is nothing to continue: the user chooses again.
     const base: BotDeliveryAction[] = hasPr && !mergeFailed ? ['merge', 'discard'] : ['push_pr', 'merge', 'discard'];

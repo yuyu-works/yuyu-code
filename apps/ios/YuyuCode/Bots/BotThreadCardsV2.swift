@@ -68,17 +68,15 @@ struct BotDeliveryCard: View {
   @Environment(\.splitCanDockColumns) private var splitCanDockColumns
   @State private var answer = BotDeliveryAnswer()
 
-  private var liveDelivery: BotDelivery {
-    model.host.botRequest(entry.requestId)?.delivery ?? entry.delivery
-  }
-
   /// The computer it was worked on; nil when this device has not paired it.
   private var targetHost: HostModel? {
     entry.targetHostId.flatMap { app.host($0) } ?? (entry.targetHostId == nil ? model.host : nil)
   }
 
   var body: some View {
-    let delivery = liveDelivery
+    let request = model.host.botRequest(entry.requestId)
+    let delivery = request?.delivery ?? entry.delivery
+    let workActive = request?.status.isTerminal == false
     VStack(alignment: .leading, spacing: 10) {
       HStack(spacing: 8) {
         Image(icon: .pr)
@@ -111,6 +109,7 @@ struct BotDeliveryCard: View {
         branch: entry.branch,
         busy: answer.busy,
         disabled: !model.host.state.isConnected,
+        workActive: workActive,
         onAction: { action in
           answer.send(
             action,
@@ -127,7 +126,7 @@ struct BotDeliveryCard: View {
       RoundedRectangle(cornerRadius: 16, style: .continuous)
         .strokeBorder(delivery.waitsForUser ? Palette.attRing : Palette.line, lineWidth: 0.7)
     }
-    .deliveryAnswer(answer, delivery: delivery)
+    .deliveryAnswer(answer, delivery: delivery, workActive: workActive)
   }
 }
 

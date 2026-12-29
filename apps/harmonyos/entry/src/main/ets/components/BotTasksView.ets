@@ -22,6 +22,7 @@ import {
   groupDoneBotRequestsByDay,
   interruptedRoutineId,
   isBotRequestInterrupted,
+  isBotRequestTerminal,
   parseMarkdown,
 } from '@yuyu/kit';
 import type {
@@ -529,6 +530,7 @@ export struct BotTaskDetailSheet {
             if (this.liveReq().delivery !== undefined) {
               BotDeliveryDetailBlock({
                 delivery: this.liveReq().delivery!,
+                workActive: !isBotRequestTerminal(this.liveReq().status),
                 branch: this.liveReq().branch ?? '',
                 busy: this.isBusy(),
                 spinnerAction: this.spinningDeliveryAction(),

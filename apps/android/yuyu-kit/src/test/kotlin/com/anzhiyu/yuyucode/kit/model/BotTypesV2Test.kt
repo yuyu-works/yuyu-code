@@ -404,6 +404,12 @@ class BotTypesV2Test {
         assertFalse(failed.copy(passedAt = 950.0).canPushPr)
         assertFalse(failed.copy(cleanedAt = 950.0).canPushPr)
         assertFalse(failed.copy(choice = BotDeliveryChoice.DISCARD).canPushPr)
+
+        val quiet = failed.copy(passedAt = 950.0, passedInChat = true)
+        assertTrue(quiet.canPushPr)
+        assertFalse(quiet.isPendingDecision)
+        assertFalse(quiet.copy(steps = quiet.steps + running).canPushPr)
+        assertFalse(quiet.copy(held = true).canPushPr)
     }
 
     /** The cases every phone shares. The HarmonyOS kit's tests check them against the computer's rule. */
@@ -415,6 +421,17 @@ class BotTypesV2Test {
             val name = case.str("name")
             val waits = case.bool("waits")!!
             val delivery = YuyuJson.decodeFromJsonElement(BotDelivery.serializer(), case.obj("delivery")!!)
+            assertEquals(case.bool("canActAfterChat") == true, delivery.canActAfterChat, name)
+            if (delivery.canActAfterChat) {
+                assertFalse(delivery.copy(passedAt = null).canActAfterChat)
+                assertFalse(delivery.copy(passedInChat = false).canActAfterChat)
+                assertFalse(delivery.copy(empty = true).canActAfterChat)
+                assertFalse(delivery.copy(choice = BotDeliveryChoice.DISCARD).canActAfterChat)
+                assertFalse(delivery.copy(cleanedAt = 1100.0).canActAfterChat)
+                assertFalse(delivery.copy(triaging = true).canActAfterChat)
+                val merged = BotDeliveryStep(kind = BotDeliveryStepKind.MERGE, state = BotDeliveryStepState.DONE)
+                assertFalse(delivery.copy(steps = delivery.steps + merged).canActAfterChat)
+            }
             val request = BotRequest(
                 id = "req-1",
                 botId = "b1",

@@ -287,9 +287,10 @@ fun BotDeliveryCard(
     modifier: Modifier = Modifier,
 ) {
     val colors = Palette.colors
-    val liveDelivery = remember(hostState.botRequests, entry.requestId, entry.delivery) {
-        hostState.botRequests.firstOrNull { it.id == entry.requestId }?.delivery ?: entry.delivery
+    val liveRequest = remember(hostState.botRequests, entry.requestId) {
+        hostState.botRequests.firstOrNull { it.id == entry.requestId }
     }
+    val liveDelivery = liveRequest?.delivery ?: entry.delivery
     val needsAction = liveDelivery.waits
     val shape = RoundedCornerShape(14.dp)
 
@@ -371,6 +372,7 @@ fun BotDeliveryCard(
             BotDeliveryDetailBlock(
                 delivery = liveDelivery,
                 work = entry.work(host),
+                workActive = liveRequest?.status?.isTerminal == false,
             )
         }
     }
@@ -382,6 +384,7 @@ fun BotDeliveryCard(
 fun BotDeliveryDetailBlock(
     delivery: BotDelivery,
     work: DeliveryWork,
+    workActive: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val host = work.host
@@ -392,7 +395,8 @@ fun BotDeliveryDetailBlock(
     val haptic = LocalHapticFeedback.current
     var busyAction by remember(requestId) { mutableStateOf<BotDeliveryAction?>(null) }
     var actionError by remember(requestId, delivery.reportedAt) { mutableStateOf<String?>(null) }
-    var confirmDiscard by remember(requestId) { mutableStateOf(false) }
+    val afterChat = delivery.canActAfterChat && !workActive
+    var confirmDiscard by remember(requestId, afterChat) { mutableStateOf(false) }
 
     fun trigger(action: BotDeliveryAction) {
         if (busyAction != null || requestId.isBlank()) return
@@ -555,9 +559,9 @@ fun BotDeliveryDetailBlock(
         // Interactive action controls
         val online = host.isOnline
         when {
-            delivery.awaitsChoice -> {
+            delivery.awaitsChoice || (afterChat && !delivery.hasSteps) -> {
                 AnswerRow {
-                    if (!delivery.hasPr) {
+                    if (delivery.canPushPr) {
                         YuyuButton(
                             text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.PUSH_PR),
                             style = YuyuButtonStyle.Primary,
@@ -585,8 +589,18 @@ fun BotDeliveryDetailBlock(
                 }
             }
 
-            delivery.isUnfinished -> {
+            delivery.isUnfinished || afterChat -> {
                 AnswerRow {
+                    if (afterChat && delivery.canPushPr) {
+                        YuyuButton(
+                            text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.PUSH_PR),
+                            style = YuyuButtonStyle.Subtle,
+                            compact = true,
+                            enabled = online && busyAction == null,
+                            modifier = Modifier.weight(1.2f),
+                            onClick = { trigger(BotDeliveryAction.PUSH_PR) },
+                        )
+                    }
                     YuyuButton(
                         text = BotV2Labels.deliveryActionLabel(BotDeliveryAction.CONTINUE),
                         style = YuyuButtonStyle.Primary,

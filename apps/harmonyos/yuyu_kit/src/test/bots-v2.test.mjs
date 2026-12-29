@@ -25,6 +25,7 @@ import {
   botDeliveryAvailableActions,
   botDeliveryAwaitsAction,
   botDeliveryAwaitsChoice,
+  botDeliveryCanActAfterChat,
   botDeliveryCanHold,
   botDeliveryHasPr,
   botDeliveryIsUnfinished,
@@ -340,12 +341,13 @@ test('waits for the user on the deliveries the computer counts', () => {
     '../../../../ios/Packages/YuyuKit/Tests/YuyuKitTests/Resources/bot-delivery-waits.json', import.meta.url,
   ), 'utf8'));
   assert.ok(samples.length > 0);
-  for (const { name, waits, pendingDecision, delivery: raw } of samples) {
+  for (const { name, waits, pendingDecision, delivery: raw, canActAfterChat } of samples) {
     const computer = parseOnComputer(raw);
     assert.equal(waitsOnComputer(computer), waits, `the computer: ${name}`);
     assert.equal(decidesOnComputer(computer), pendingDecision, `the computer: ${name}`);
 
     const delivery = parseBotDelivery(raw);
+    assert.equal(botDeliveryCanActAfterChat(delivery), canActAfterChat === true, name);
     assert.equal(botDeliveryAwaitsAction(delivery), waits, name);
     assert.equal(isBotDeliveryPendingDecision(delivery), pendingDecision, name);
     const request = { id: 'req-1', botId: 'b1', title: '', status: 'delivered', updatedAt: 1000, delivery };
@@ -353,6 +355,27 @@ test('waits for the user on the deliveries the computer counts', () => {
     const sections = buildBotTaskSections([request], 1000);
     assert.equal(sections.needsYou.length, waits ? 1 : 0, name);
     assert.equal(sections.todayDone.length, waits ? 0 : 1, name);
+  }
+});
+
+test('a report handled in chat leaves the card actionable without asking again', () => {
+  const failed = {
+    summary: 'Push failed', rule: 'Push the branch', reportedAt: 900,
+    steps: [{ kind: 'push', state: 'failed' }],
+  };
+  const quiet = { ...failed, passedAt: 1000, passedInChat: true };
+  const actions = (raw) => botDeliveryAvailableActions(parseBotDelivery(raw));
+  assert.deepEqual(actions({ ...failed, triaging: true }), []);
+  assert.ok(actions(failed).includes('continue'));
+  assert.deepEqual(actions(quiet), actions(failed));
+  assert.deepEqual(actions({ ...quiet, steps: [] }), ['push_pr', 'merge', 'discard']);
+  assert.deepEqual(actions({ ...quiet, choice: 'merge' }), ['push_pr', 'merge', 'discard']);
+  for (const overrides of [
+    { passedInChat: undefined }, { passedInChat: false }, { empty: true }, { choice: 'discard' },
+    { triaging: true }, { cleanedAt: 1100 }, { steps: [{ kind: 'merge', state: 'done' }] },
+    { steps: [...failed.steps, { kind: 'cleanup', state: 'running' }] },
+  ]) {
+    assert.deepEqual(actions({ ...quiet, ...overrides }), []);
   }
 });
 
@@ -365,6 +388,7 @@ test('a recorded PR does not prevent choosing push without merge after a failed 
   const failed = { summary: 'Merge failed', choice: 'merge', steps, reportedAt: 900 };
   const actions = (changes) => botDeliveryAvailableActions(parseBotDelivery({ ...failed, ...changes }));
   assert.deepEqual(actions({}), ['push_pr', 'merge', 'discard']);
+  assert.deepEqual(actions({ passedAt: 950, passedInChat: true }), ['push_pr', 'merge', 'discard']);
   assert.ok(!actions({ choice: undefined }).includes('push_pr'));
   assert.ok(!actions({ held: true }).includes('push_pr'));
   assert.ok(!actions({ steps: [...steps, { kind: 'ci', state: 'running' }] }).includes('push_pr'));

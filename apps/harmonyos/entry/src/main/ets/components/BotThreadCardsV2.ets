@@ -17,6 +17,7 @@ import {
   AnswerPause,
   botChatForSessionId,
   botDeliveryAwaitsAction,
+  botDeliveryCanActAfterChat,
   botGrantLevelsUpTo,
   botJobEnding,
   botTargetAccessRequestedLevel,
@@ -28,6 +29,7 @@ import {
   defaultBotChat,
   findBotWorkRequest,
   isBotDeliveryPendingDecision,
+  isBotRequestTerminal,
   isDestructivePermission,
   KETTU_ALLOW_BOT_MCP_OPTION_ID,
   KETTU_ALLOW_SESSION_OPTION_ID,
@@ -353,7 +355,14 @@ export struct BotDeliveryCard {
   }
 
   private cardPalette(): ThemePalette {
-    return isBotDeliveryPendingDecision(this.liveDelivery()) ? resolveProtectedPalette(this.isDark) : this.palette;
+    const delivery = this.liveDelivery();
+    return isBotDeliveryPendingDecision(delivery) || botDeliveryCanActAfterChat(delivery)
+      ? resolveProtectedPalette(this.isDark) : this.palette;
+  }
+
+  private workActive(): boolean {
+    const request = this.liveReq();
+    return request !== undefined && !isBotRequestTerminal(request.status);
   }
 
   private async runAction(action: BotDeliveryAction): Promise<void> {
@@ -471,6 +480,7 @@ export struct BotDeliveryCard {
 
       BotDeliveryDetailBlock({
         delivery: this.liveDelivery(),
+        workActive: this.workActive(),
         branch: this.entry.branch ?? '',
         busy: this.isBusy(),
         spinnerAction: this.spinningAction(),

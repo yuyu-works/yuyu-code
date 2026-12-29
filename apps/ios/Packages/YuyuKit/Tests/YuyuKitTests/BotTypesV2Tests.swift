@@ -313,11 +313,36 @@ struct BotTypesV2Tests {
     struct Sample: Decodable {
       let name: String
       let waits: Bool
+      let canActAfterChat: Bool?
       let delivery: BotDelivery
     }
     let samples = try JSONDecoder().decode([Sample].self, from: resource("bot-delivery-waits"))
     #expect(!samples.isEmpty)
     for sample in samples {
+      #expect(sample.delivery.canActAfterChat == (sample.canActAfterChat == true), "\(sample.name)")
+      if sample.delivery.canActAfterChat {
+        var delivery = sample.delivery
+        delivery.passedAt = nil
+        #expect(!delivery.canActAfterChat)
+        delivery = sample.delivery
+        delivery.passedInChat = false
+        #expect(!delivery.canActAfterChat)
+        delivery = sample.delivery
+        delivery.empty = true
+        #expect(!delivery.canActAfterChat)
+        delivery = sample.delivery
+        delivery.triaging = true
+        #expect(!delivery.canActAfterChat)
+        delivery = sample.delivery
+        delivery.choice = .discard
+        #expect(!delivery.canActAfterChat)
+        delivery = sample.delivery
+        delivery.cleanedAt = 1100
+        #expect(!delivery.canActAfterChat)
+        delivery = sample.delivery
+        delivery.steps.append(BotDeliveryStep(kind: .merge, state: .done))
+        #expect(!delivery.canActAfterChat)
+      }
       let request = BotRequest(
         id: "req-1", botId: "b1", title: "Fix the export", status: .delivered, updatedAt: 1000,
         delivery: sample.delivery)

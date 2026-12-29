@@ -9,6 +9,7 @@ import { fileIo, picker } from '@kit.CoreFileKit';
 import {
   botDeliveryAvailableActions,
   botDeliveryAwaitsChoice,
+  botDeliveryCanActAfterChat,
   botDeliveryCanHold,
   botDeliveryIsUnfinished,
   decodeBase64Url,
@@ -256,6 +257,7 @@ export struct BotDetailEmptyStage {
 export struct BotDeliveryDetailBlock {
   private closed: boolean = false;
   @Prop delivery: BotDelivery;
+  @Prop workActive: boolean = false;
   @Prop branch: string = '';
   @Prop busy: boolean = false;
   @Prop spinnerAction: string = '';
@@ -285,6 +287,15 @@ export struct BotDeliveryDetailBlock {
 
   private s() {
     return botV2Strings(this.lang);
+  }
+
+  private canActAfterChat(): boolean {
+    return !this.workActive && botDeliveryCanActAfterChat(this.delivery);
+  }
+
+  private canResume(): boolean {
+    return botDeliveryIsUnfinished(this.delivery) || (this.canActAfterChat() &&
+      this.delivery.steps.some((step: BotDeliveryStep): boolean => step.kind !== 'cleanup'));
   }
 
   private stepColor(state: BotDeliveryStepState): string {
@@ -421,7 +432,7 @@ export struct BotDeliveryDetailBlock {
           .fontSize(scaledFont(12.5, this.textSizeIndex))
           .fontColor(this.palette.ink3)
           .width('100%');
-      } else if (botDeliveryIsUnfinished(this.delivery) && this.delivery.choice === undefined) {
+      } else if (this.canResume() && this.delivery.choice === undefined) {
         Column({ space: 8 }) {
           Text(this.s().deliveryUnfinishedNotice)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
@@ -466,8 +477,8 @@ export struct BotDeliveryDetailBlock {
           .width('100%');
         }
         .width('100%');
-      } else if (botDeliveryAwaitsChoice(this.delivery) || botDeliveryIsUnfinished(this.delivery)) {
-        if (botDeliveryIsUnfinished(this.delivery)) {
+      } else if (botDeliveryAwaitsChoice(this.delivery) || botDeliveryIsUnfinished(this.delivery) || this.canActAfterChat()) {
+        if (this.canResume()) {
           Text(this.s().deliveryUnfinishedNotice)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
             .fontWeight(FontWeight.Medium)
