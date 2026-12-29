@@ -786,13 +786,21 @@ export class RemoteDesktopHostService {
     }
     this.agentTurns.set(key, turn)
     const turnChanged = () => this.agentTurns.get(key) !== turn
+    const disconnectsBefore = this.ownerDisconnects
+    const beforeOpen = () => {
+      // Until the viewer starts opening, disconnectAll cannot find this call.
+      if (!turnChanged() && this.ownerDisconnects !== disconnectsBefore) {
+        this.handleAgentControl(deviceId, caller.sourceSessionId, 'stop')
+      }
+      return this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+    }
     const wasAlreadyRunning = this.bridge.runState.state === 'running'
     let pluginState: RemoteDesktopPluginState
     try {
       pluginState = await this.permissions.start(program)
       this.pluginState = pluginState
     } catch (error) {
-      const disallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+      const disallowed = beforeOpen()
       if (disallowed) return disallowed
       return agentFailure(
         'failed',
@@ -802,7 +810,7 @@ export class RemoteDesktopHostService {
       )
     }
 
-    const postStartDisallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+    const postStartDisallowed = beforeOpen()
     if (postStartDisallowed) return postStartDisallowed
     if (turnChanged()) return sessionEnded()
 
@@ -831,7 +839,7 @@ export class RemoteDesktopHostService {
       const needsFreshProbe =
         wasAlreadyRunning && (!existingViewer || existingViewer.closing || existingViewer.paused)
       const wake = await this.ensureMacDisplaysAwake({ forceProbe: needsFreshProbe })
-      const postWakeDisallowed = this.checkAgentCallAllowed(key, isCrossHost, hostLabel)
+      const postWakeDisallowed = beforeOpen()
       if (postWakeDisallowed) return postWakeDisallowed
       if (turnChanged()) return sessionEnded()
       const freshPerms = this.effectivePermissions()
