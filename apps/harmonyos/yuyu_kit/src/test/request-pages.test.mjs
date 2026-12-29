@@ -598,8 +598,59 @@ test('the task dock keeps its place while needs come, go and change', () => {
   assert.equal(asks(), 'Build,3/3,No disk space');
 });
 
-test('YuyuInboxDetailPage localizes disconnect codes and preserves host error messages on approval failure', async () => {
-  const planEntry = {
+for (const change of ['identical', 'different command', 'failed again']) {
+  test('an Inbox approval waits for the current read before sending: ' + change, async () => {
+    const store = waiting();
+    const id = 'mac/Publish';
+    const original = store.pendingAsksBySession[id];
+    const notices = [], refreshes = [], waits = [];
+    const reading = Promise.withResolvers();
+    // A background read keeps the previous card visible without a loading placeholder.
+    let active = change !== 'failed again';
+    if (!active) Object.assign(original, { failure: 'transport', readKey: 'old' });
+    store.readingPendingAsks = sid => sid === id && active;
+    store.refreshPendingAsks = (ids, force) => {
+      refreshes.push([ids, force]);
+      active = true;
+    };
+    store.waitForPendingAsks = sid => {
+      waits.push(sid);
+      return reading.promise;
+    };
+    store.showToast = text => notices.push(text);
+    const page = open(YuyuInboxDetailPage, {
+      store, rowId: store.globalNeedItems().find(need => need.sessionId === id).id, palette: {}, lang: 'en',
+    });
+    settled(page);
+    const allow = controls(page).find(control => control.label === 'Allow once');
+    assert.ok(allow);
+    allow.press();
+    allow.press();
+    await new Promise(setImmediate);
+    assert.deepEqual(waits, [id]);
+    assert.deepEqual(refreshes, change === 'failed again' ? [[[id], true]] : []);
+    assert.equal(page.submitting, true);
+    assert.deepEqual(store.allowed, []);
+    assert.deepEqual(notices, []);
+    const next = structuredClone(original);
+    if (change === 'different command') next.requests[0].entry.permission.command = 'git status';
+    if (change === 'failed again') next.readKey = '';
+    store.pendingAsksBySession = { ...store.pendingAsksBySession, [id]: next };
+    active = false;
+    reading.resolve();
+    await new Promise(setImmediate);
+    assert.equal(page.submitting, false);
+    assert.deepEqual(store.allowed, change === 'identical' ? ['r2'] : []);
+    if (change === 'failed again') {
+      assert.equal(notices.length, 1);
+      assert.ok(notices[0]);
+      assert.notEqual(notices[0], parts.overviewStrings('en').detailItemChanged);
+    }
+  });
+}
+
+function releasePlan() {
+  return {
     kind: 'permission',
     permission: {
       title: 'Ship release',
@@ -611,6 +662,41 @@ test('YuyuInboxDetailPage localizes disconnect codes and preserves host error me
       ],
     },
   };
+}
+
+for (const kind of ['plan', 'question']) {
+  test('an Inbox ' + kind + ' keeps one tap while a background read finishes', async () => {
+    const store = waiting();
+    if (kind === 'plan') store.ask('ReleasePlan', 'r-plan', 10, releasePlan());
+    const target = store.globalNeedItems().find(n => n.request?.kind === (kind === 'plan' ? 'plan' : 'questions'));
+    const read = Promise.withResolvers();
+    let active = true;
+    store.readingPendingAsks = id => id === target.sessionId && active;
+    store.waitForPendingAsks = () => read.promise;
+    store.submitQuestion = async (_, id, answers, check) => {
+      check(id);
+      store.allowed.push(id);
+      return {};
+    };
+    const page = open(YuyuInboxDetailPage, { store, rowId: target.id, palette: {}, lang: 'en' });
+    settled(page);
+    if (kind === 'plan') await press(page, 'Approve plan');
+    else {
+      assert.equal(shows(page, [QUESTION]), QUESTION);
+      void card.onSubmit('r1', []);
+    }
+    assert.equal(page.submitting, true);
+    assert.deepEqual(store.allowed, []);
+    active = false;
+    read.resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(store.allowed, [kind === 'plan' ? 'r-plan' : 'r1']);
+    assert.equal(page.submitting, false);
+  });
+}
+
+test('YuyuInboxDetailPage localizes disconnect codes and preserves host error messages on approval failure', async () => {
+  const planEntry = releasePlan();
 
   const cases = [
     { lang: 'zh-CN', button: '允许一次', planButton: '批准并执行计划', returned: 'host_restarted', expected: '连接已断开，恢复后再试。' },

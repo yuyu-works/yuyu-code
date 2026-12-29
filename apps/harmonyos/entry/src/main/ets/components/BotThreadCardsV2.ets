@@ -1504,6 +1504,7 @@ export struct BotChannelReplyCard {
   });
   /** Asked right before an answer is sent; throws to stop it. */
   check: AnswerCheck | undefined = undefined;
+  pendingRead?: () => Promise<boolean> | undefined;
   onAnswered: () => void = () => {};
 
   private approvalPalette(): ThemePalette {
@@ -1564,6 +1565,8 @@ export struct BotChannelReplyCard {
     await this.pendingActions.run(
       sendToChannel ? 'reply:send' : 'reply:keep',
       async (): Promise<void> => {
+        const reading = this.pendingRead?.();
+        if (reading && !await reading) return;
         if (this.entry.replyId !== replyId) return;
         await this.store.answerBotChannelReply(
           this.hostId,
@@ -1880,6 +1883,7 @@ export struct BotWorkRequestCard {
   onOpenSession: (fullSessionId: string) => void = () => {};
   /** Asked right before an answer is sent; throws to stop it. */
   check: AnswerCheck | undefined = undefined;
+  pendingRead?: () => Promise<boolean> | undefined;
   onAnswered: () => void = () => {};
 
   private isPending(): boolean {
@@ -2120,6 +2124,8 @@ export struct BotWorkRequestCard {
     const sessionId = this.sessionId;
     const draft = this.questionDraft;
     const submitted = answers.find(answer => answer.question === 0)?.text?.trim();
+    const reading = this.pendingRead?.();
+    if (reading && !await reading) return;
     const outcome = await this.store.submitQuestion(sessionId, requestId, answers, this.check);
     if (sessionId !== this.sessionId || this.entry.step?.question?.requestId !== requestId) return;
     this.finishReply(outcome, (): void => {
@@ -2143,6 +2149,8 @@ export struct BotWorkRequestCard {
       }
       check?.(sentTo);
     };
+    const reading = this.pendingRead?.();
+    if (reading && !await reading) return;
     const outcome = await this.store.resolvePermissionOutcome(sessionId, requestId, optionId, note, stillShown);
     if (this.closed || this.hostId !== hostId || this.sessionId !== sessionId ||
       (this.planOrForm() ?? this.entry.permission)?.requestId !== requestId) return;
@@ -2347,6 +2355,8 @@ export struct BotWorkRequestCard {
           onSubmitForm: async (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> => {
             if (this.closed || !this.hostForeground || this.answersWait || this.planOrForm()?.requestId !== requestId) return;
             const sessionId = this.sessionId;
+            const reading = this.pendingRead?.();
+            if (reading && !await reading) return;
             const outcome = await this.store.submitElicitationForm(sessionId, requestId, values, this.check);
             if (sessionId === this.sessionId && this.planOrForm()?.requestId === requestId) this.finishReply(outcome);
           },
@@ -2361,6 +2371,7 @@ export struct BotWorkRequestCard {
               this.hostId === hostId && this.sessionId === sessionId && botWorkRequestWaits(this.entry) &&
               JSON.stringify(this.planOrForm()) === permission;
             return { store: this.store, sessionId, current, visible: this.linkVisible, finish: (): void => this.onAnswered(),
+              pendingRead: this.pendingRead,
               check: (id: string): void => {
                 if (!current() || id !== requestId) throw new AnswerNotShown('');
                 this.check?.(id);

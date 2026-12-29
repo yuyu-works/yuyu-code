@@ -240,6 +240,7 @@ export struct YuyuInboxDetailPage {
   @State compareHostId: string = '';
   @State compareSessionId: string = '';
   private compareCheck: AnswerCheck | undefined = undefined;
+  private compareRead?: () => Promise<boolean> | undefined;
 
   private desk: ReviewDesk<UnifiedReviewItem> = new ReviewDesk<UnifiedReviewItem>(
     (item: UnifiedReviewItem): string => item.key,
@@ -392,7 +393,11 @@ export struct YuyuInboxDetailPage {
    */
   private mayAnswer(item: UnifiedReviewItem): boolean {
     if (this.closed || !this.hostForeground || !this.pageVisible || !this.visitCurrent() || this.answersWait) return false;
-    if (this.readyForAnswer(item) && this.desk.mayAnswer(item, this.drawn.id, this.queueItems())) return true;
+    if (item.needItem?.sessionId && !item.needItem.hostOnline) {
+      this.store.showToast(requestStrings(this.lang).batchOfflineError, '', undefined, 'alert');
+      return false;
+    }
+    if (this.desk.mayAnswer(item, this.drawn.id, this.queueItems())) return true;
     this.reloadItem();
     return false;
   }
@@ -405,16 +410,47 @@ export struct YuyuInboxDetailPage {
       !this.store.readingPendingAsks(need.sessionId);
   }
 
+  // Embedded cards reserve their own buttons. The ordinary, up-to-date path stays synchronous.
+  private pendingRead(item: UnifiedReviewItem): Promise<boolean> | undefined {
+    return this.readyForAnswer(item) ? undefined : this.waitForAnswerRead(item);
+  }
+
+  /** Keep the tapped action reserved while a retained card catches up with its computer. */
+  private async waitForAnswerRead(item: UnifiedReviewItem): Promise<boolean> {
+    const sessionId = item.needItem?.sessionId;
+    if (!sessionId) return true;
+    const visit = this.linkVisit;
+    const shown = this.desk.idOf(item);
+    const connected = this.store.overviewBatchGuard(item.hostId);
+    if (!this.store.readingPendingAsks(sessionId)) this.store.refreshPendingAsks([sessionId], true);
+    const error = await this.store.waitForPendingAsks(sessionId);
+    if (this.closed || !this.hostForeground || !this.pageVisible || !this.visitCurrent() ||
+      visit !== this.linkVisit || !this.store.isCurrentOverviewResolution(item)) return false;
+    if (error || !connected() || !this.readyForAnswer(item)) {
+      this.store.showToast(error || needWords(this.lang).failed, '', undefined, 'alert', 4.5);
+      return false;
+    }
+    if (shown !== this.desk.idOf(item)) {
+      this.reloadItem();
+      return false;
+    }
+    return this.mayAnswer(item);
+  }
+
   /** Goes along with an answer of `item` to where it is sent, and stops it there. */
   private checkFor(item: UnifiedReviewItem): AnswerCheck {
     const shown = this.desk.idOf(item);
     const visit = this.linkVisit;
     return (sentTo: string): void => {
       if (!this.closed && this.hostForeground && this.pageVisible && this.visitCurrent() && !this.answersWait &&
-        visit === this.linkVisit && shown === this.desk.idOf(item) && this.readyForAnswer(item) &&
+        visit === this.linkVisit && shown === this.desk.idOf(item) &&
         (item.kind === 'message' || this.desk.mayAnswer(item, this.drawn.id, this.queueItems())) &&
         this.desk.maySend(item, this.drawn.id, sentTo) && this.store.isCurrentOverviewResolution(item) &&
-        (!item.needItem || !overviewAlreadyAnswered(this.store, item.needItem))) return;
+        (!item.needItem || !overviewAlreadyAnswered(this.store, item.needItem))) {
+        if (this.readyForAnswer(item)) return;
+        this.store.showToast(needWords(this.lang).failed, '', undefined, 'alert');
+        throw new AnswerNotShown(sentTo);
+      }
       this.reloadItem();
       throw new AnswerNotShown(overviewStrings(this.lang).detailItemChanged);
     };
@@ -453,6 +489,7 @@ export struct YuyuInboxDetailPage {
   private async answerOnCard(item: UnifiedReviewItem, send: (check: AnswerCheck) => Promise<boolean>): Promise<void> {
     if (this.submitting || !this.mayAnswer(item) || !this.beginAnswer(item)) return;
     try {
+      if (!this.readyForAnswer(item) && !await this.waitForAnswerRead(item)) return;
       if (!await send(this.checkFor(item))) return;
       // A new form can occupy the same row before the previous receipt arrives.
       if (item.needItem?.request?.kind === 'mcp_ask' && this.queueItems().some(row => row.key === item.key)) return;
@@ -931,9 +968,10 @@ export struct YuyuInboxDetailPage {
     const active = this.store.overviewBatchGuard(item.hostId);
     const current = (): boolean => active() && this.store.isCurrentOverviewResolution(item);
     const turn = this.decisionTurn(need.sessionId, current);
-    const original = this.store.pendingAsksBySession[need.sessionId];
     const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
+      if (!this.readyForAnswer(item) && !await this.waitForAnswerRead(item)) return;
+      const original = this.store.pendingAsksBySession[need.sessionId];
       const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
         perm.requestId,
@@ -1049,9 +1087,10 @@ export struct YuyuInboxDetailPage {
     const active = this.store.overviewBatchGuard(item.hostId);
     const current = (): boolean => active() && this.store.isCurrentOverviewResolution(item);
     const turn = this.decisionTurn(need.sessionId, current);
-    const original = this.store.pendingAsksBySession[need.sessionId];
     const answerKey = permissionAnswerKey(need.sessionId, need.request) ?? item.key;
     try {
+      if (!this.readyForAnswer(item) && !await this.waitForAnswerRead(item)) return;
+      const original = this.store.pendingAsksBySession[need.sessionId];
       const res: PermissionResolveResult = await this.store.resolvePermissionOutcome(
         need.sessionId,
         perm.requestId,
@@ -1449,6 +1488,7 @@ export struct YuyuInboxDetailPage {
           textSizeIndex: this.textStep(),
           isDark: this.isDark,
           check: this.compareCheck,
+          pendingRead: this.compareRead,
           onDismiss: (): void => { this.compareDecision = null; },
         });
       }
@@ -1978,6 +2018,7 @@ export struct YuyuInboxDetailPage {
         hideReplyInstead: true,
         inSheet: true,
         onOpenRequest: (): void => { if (need.sessionId !== undefined) this.onOpenSession(need.sessionId); },
+        pendingRead: () => this.pendingRead(item),
         check: this.checkFor(item),
         onAnswered: (): void => {
           if (!this.store.isCurrentOverviewResolution(item)) return;
@@ -2001,6 +2042,7 @@ export struct YuyuInboxDetailPage {
         },
         onOpenDecisionCompare: (decEntry: DecisionEntry, selectedOptionId: string): void => {
           this.compareCheck = this.checkFor(item);
+          this.compareRead = () => this.pendingRead(item);
           this.compareDecision = decEntry;
           this.compareInitialOptionId = selectedOptionId;
           this.compareHostId = need.hostId;
@@ -2064,6 +2106,7 @@ export struct YuyuInboxDetailPage {
         linkApproval: (): LinkApproval => {
           const original = this.store.pendingAsksBySession[need.sessionId!];
           return { store: this.store, sessionId: need.sessionId!, visible: this.linkPage(), check: this.checkFor(item),
+            pendingRead: () => this.pendingRead(item),
             current: (): boolean => !this.closed && this.hostForeground && !this.answersWait && !this.submitting &&
               this.desk.maySend(item, this.drawn.id, req.entry!.permission!.requestId) &&
               this.store.isCurrentOverviewResolution(item),
@@ -2089,6 +2132,7 @@ export struct YuyuInboxDetailPage {
         store: this.store,
         hostId: need.hostId,
         entry: req.entry.botChannelReply,
+        pendingRead: () => this.pendingRead(item),
         online: need.hostOnline,
         palette: this.approvalPalette(),
         lang: this.lang,
@@ -2107,6 +2151,7 @@ export struct YuyuInboxDetailPage {
           hostId: need.hostId,
           sessionId: need.sessionId,
           entry: req.entry.botWorkRequest,
+          pendingRead: () => this.pendingRead(item),
           palette: this.approvalPalette(),
           lang: this.lang,
           isDark: this.isDark,
