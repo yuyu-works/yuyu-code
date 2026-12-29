@@ -1183,6 +1183,7 @@ export class BotManager {
       requests: this.requests,
       localState: (sessionId) => this.deps.sessions.workState?.(sessionId) ?? null,
       remoteState: async (request) => {
+        if (this.remoteReconciler.cutRetry(request)) return null
         const probe = await this.readWorkStateProbe(request)
         if (probe.kind === 'found') return probe.state
         return probe.kind === 'missing' ? 'gone' : null
@@ -1202,10 +1203,8 @@ export class BotManager {
       disposed: () => this.disposed,
       now: () => this.now(),
       hasRemote: () => Boolean(this.deps.remote),
-      localWorkState: (sessionId) =>
-        typeof this.deps.sessions.workState === 'function'
-          ? this.deps.sessions.workState(sessionId)
-          : undefined,
+      workTurnGuard: (request) => this.workTurnGuard(request),
+      localWorkState: (sessionId) => this.deps.sessions.workState?.(sessionId),
       callRemote: (call) => this.callRemote(call),
       isProtectedFromMissing: (req) =>
         req.cutAt !== undefined ||
@@ -18478,13 +18477,10 @@ export class BotManager {
     for (const request of cut) this.emitRequest(request)
   }
 
-  /**
-   * 恢复或结算因重启/断连中断的任务：覆盖本机与远端会话丢失、建会话前崩溃遗留的半成品请求，以及等待中的本机任务。
-   * 启动阶段（options.startup）对本机可自动恢复任务施加并发上限与按最近活跃优先的有序排队节流。
-   */
+  /** Recover interrupted work in priority order, or retry one inconclusive remote check. */
   private async settleCutWork(
     hostId?: string | null,
-    options?: { startup?: boolean },
+    options?: { startup?: boolean; only?: BotRequest },
   ): Promise<void> {
     if (this.disposed) return
     const startupThrottle = options?.startup === true
@@ -18492,10 +18488,8 @@ export class BotManager {
     const inFlightReserved: string[] = []
     try {
       // 启动时若存在卡在 received 或无 sessionId 的 running 僵尸请求（建会话中途进程崩溃），直接结算为失败。
-      if (hostId === undefined) {
-        await this.reconcileStaleUnstartedWork()
-      }
-      const cut = [...this.requests.values()].filter(
+      if (hostId === undefined) await this.reconcileStaleUnstartedWork()
+      const cut = (options?.only ? [options.only] : [...this.requests.values()]).filter(
         (r) =>
           r.cutAt !== undefined &&
           !r.supersededBy &&
@@ -18518,16 +18512,26 @@ export class BotManager {
           this.releaseStartupAutoResumeSlot(request.id)
           continue
         }
-        const probe = await this.readWorkStateProbe(request)
-        if (this.disposed) return
-        if (request.cutAt === undefined) continue
-        if (probe.kind === 'missing' || probe.kind === 'damaged') {
-          if (!this.hasOpenChildWork(request)) {
-            await this.failMissingWork(request, probe.kind)
-          }
+        const { cutAt } = request
+        if (cutAt === undefined) continue
+        const retry = !options?.only && this.remoteReconciler.cutRetry(request)
+        if (retry) {
+          await retry()
           continue
         }
+        const probe = await this.readWorkStateProbe(request)
+        if (this.disposed) return
+        if (request.cutAt !== cutAt || request.supersededBy) continue
+        if (probe.kind === 'missing' || probe.kind === 'damaged') {
+          if (!this.hasOpenChildWork(request)) await this.failMissingWork(request, probe.kind)
+          continue
+        }
+        const retryLater = () =>
+          this.remoteReconciler.retryCutLater(request, () =>
+            this.settleCutWork(request.targetHostId, { only: request }),
+          )
         if (probe.kind !== 'found') {
+          retryLater()
           if (probe.kind === 'failed') {
             this.deps.log(
               'warn',
@@ -18539,6 +18543,7 @@ export class BotManager {
         const verdict = this.classifyCutProbe(request, probe.state)
         if (verdict.kind === 'settle') {
           await this.applySessionState(request, probe.state)
+          if (request.cutAt === cutAt) retryLater()
           continue
         }
         if (verdict.kind === 'wait_user') {
@@ -18551,12 +18556,7 @@ export class BotManager {
           })
           continue
         }
-        autoResumable.push({
-          request,
-          waitingBackground: verdict.waitingBackground,
-          interruptedReason: verdict.interruptedReason,
-          wasQueued: isQueuedResume(request),
-        })
+        autoResumable.push({ request, ...verdict, wasQueued: isQueuedResume(request) })
       }
 
       // 阶段 2：按最近活跃优先排序可自动恢复任务，在单 Bot/全局/启动并发上限（取更严者）下同步分组并执行。
@@ -18731,7 +18731,7 @@ export class BotManager {
         }
       }
 
-      await this.takeBackUnreadWork(hostId)
+      if (!options?.only) await this.takeBackUnreadWork(hostId)
       if (hostId === undefined || hostId === null) {
         await this.reconcileLocalActiveWork({ treatMissingAsFailed: true })
       }

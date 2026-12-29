@@ -187,6 +187,50 @@ async function createBotWithRunningRemoteWork(
   return { botId: bot.id, request }
 }
 
+describe('remote work turns', () => {
+  it.each(['during', 'before'])('ignores stale results on resume %s a probe', async (when) => {
+    const started = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<BotRemoteAnswer>()
+    const { manager, remoteCalls } = setupRemoteBot(async (call) => {
+      if (call.kind === 'session_state') {
+        started.resolve()
+        return reply.promise
+      }
+      return { ok: true, data: call.kind === 'read_session_reply' ? 'Previous result' : null }
+    })
+    const { botId, request } = await createBotWithRunningRemoteWork(manager)
+    clock += 30_000
+    const resume = () =>
+      manager.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'remote-1',
+        sessionId: request.sessionId!,
+        status: 'running',
+        permissionCount: 0,
+        lastTurnEndedAt: null,
+        resumedAt: clock,
+      })
+    if (when === 'before') await resume()
+    const reading = manager.workOf(botId)
+    await started.promise
+    if (when === 'during') await resume()
+    reply.resolve({
+      ok: true,
+      data: {
+        status: 'ready',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: clock - 10,
+        lastTurnReason: 'end_turn',
+        workPending: false,
+        ...(when === 'before' ? { resumedAt: clock - 100 } : {}),
+      },
+    })
+    expect(await reading).toMatchObject([{ status: 'running', remoteResumedAt: clock }])
+    expect(remoteCalls.some((call) => call.kind === 'read_session_reply')).toBe(false)
+  })
+})
+
 describe('remote missing work session reconciliation', () => {
   it('marks a running remote work request failed when the online host confirms not_found, frees its slot, and fails after-dependents', async () => {
     const { manager } = setupRemoteBot(async (call) => {
@@ -307,6 +351,128 @@ describe('remote missing work session reconciliation', () => {
     const list = await manager.workOf(botId)
     expect(list.find((r) => r.id === request.id)?.status).toBe('running')
     expect(list.find((r) => r.id === request.id)?.sessionId).toBe('remote-sess-1')
+  })
+
+  it.each(['read', 'timer', 'idle'])('recovers from a reconnect timeout (%s)', async (via) => {
+    let probes = 0
+    const { manager, remoteCalls } = setupRemoteBot(async (call) => {
+      if (call.kind === 'session_state') {
+        if (++probes === 1) return { ok: false, code: 'timeout', message: 'Timed out' }
+        const idle = via === 'idle' && probes === 2
+        return {
+          ok: true,
+          data: {
+            status: 'ready',
+            permissionCount: 0,
+            error: null,
+            lastTurnEndedAt: idle ? null : clock - 1,
+            lastTurnReason: idle ? null : 'end_turn',
+            workPending: false,
+          },
+        }
+      }
+      return { ok: true, data: call.kind === 'read_session_reply' ? 'Done' : null }
+    })
+    const { botId, request } = await createBotWithRunningRemoteWork(manager)
+    clock += 30_000
+    await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'remote-1' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await manager.onRemoteEvent({ kind: 'host_online', hostId: 'remote-1', hostName: 'PC' })
+      expect(probes).toBe(1)
+      clock += 90_000
+      if (via === 'timer') {
+        await vi.advanceTimersByTimeAsync(90_000)
+        expect(probes).toBe(2)
+      } else if (via === 'idle') {
+        expect((await manager.workOf(botId, request.id))[0].status).toBe('running')
+        clock += 90_000
+      }
+      const [work] = await manager.workOf(botId, request.id)
+      expect(work.status).toBe('delivered')
+      expect(work.cutAt).toBeUndefined()
+      expect(remoteCalls.filter((call) => call.kind === 'dispatch_session')).toHaveLength(1)
+      expect(remoteCalls.some((call) => call.kind === 'send_session')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ignores a delayed reconnect reply after another disconnect', async () => {
+    const started = Promise.withResolvers<void>()
+    const reply = Promise.withResolvers<BotRemoteAnswer>()
+    let probes = 0
+    const { manager } = setupRemoteBot(async (call) => {
+      if (call.kind !== 'session_state') return { ok: true, data: null }
+      if (++probes === 1) return { ok: false, code: 'timeout', message: 'Timed out' }
+      started.resolve()
+      return reply.promise
+    })
+    const { botId, request } = await createBotWithRunningRemoteWork(manager)
+    await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'remote-1' })
+    await manager.onRemoteEvent({ kind: 'host_online', hostId: 'remote-1', hostName: 'PC' })
+    clock += 90_000
+    const reading = manager.workOf(botId, request.id)
+    await started.promise
+    await manager.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'remote-1',
+      sessionId: request.sessionId!,
+      status: 'running',
+      permissionCount: 0,
+    })
+    await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'remote-1' })
+    reply.resolve({
+      ok: true,
+      data: {
+        status: 'ready',
+        permissionCount: 0,
+        error: null,
+        lastTurnEndedAt: clock - 1,
+        lastTurnReason: 'end_turn',
+        workPending: false,
+      },
+    })
+    expect(await reading).toMatchObject([{ status: 'running', cutAt: clock }])
+  })
+
+  it('backs off after repeated timeouts and stops probing once a live update arrives', async () => {
+    const { manager, remoteCalls } = setupRemoteBot(async () => ({
+      ok: false,
+      code: 'timeout',
+      message: 'Timed out',
+    }))
+    const { botId, request } = await createBotWithRunningRemoteWork(manager)
+    const probes = () => remoteCalls.filter((call) => call.kind === 'session_state')
+    const advance = async (ms: number) => {
+      clock += ms
+      await vi.advanceTimersByTimeAsync(ms)
+    }
+    clock += 30_000
+    await manager.onRemoteEvent({ kind: 'host_offline', hostId: 'remote-1' })
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      await manager.onRemoteEvent({ kind: 'host_online', hostId: 'remote-1', hostName: 'PC' })
+      await manager.workOf(botId, request.id)
+      expect(probes()).toHaveLength(1)
+      await advance(15_000)
+      expect(probes()).toHaveLength(2)
+      await advance(15_000)
+      expect(probes()).toHaveLength(2)
+      await advance(15_000)
+      expect(probes()).toHaveLength(3)
+      await manager.onRemoteEvent({
+        kind: 'session_update',
+        hostId: 'remote-1',
+        sessionId: request.sessionId!,
+        status: 'running',
+        permissionCount: 0,
+      })
+      await advance(90_000)
+      expect(probes()).toHaveLength(3)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('fails an active remote work request on remote session_removed event', async () => {
@@ -487,6 +653,7 @@ describe('remote missing work session reconciliation', () => {
       disposed: () => false,
       now: () => clock,
       hasRemote: () => false,
+      workTurnGuard: () => () => true,
       localWorkState: () => undefined,
       callRemote: async () => ({ ok: false, code: 'offline', message: 'offline' }),
       isProtectedFromMissing: () => false,
