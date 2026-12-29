@@ -20,7 +20,7 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
-import { documentFailure, readDocumentHead, taskDocumentOwner, writeDocumentThreads } from '../yuyu/YuyuDocumentComments';
+import { documentFailure, documentHead, readDocumentHead, taskDocumentOwner, writeDocumentThreads } from '../yuyu/YuyuDocumentComments';
 import type { DocumentWrite } from '../yuyu/YuyuDocumentComments';
 import { documentWords } from '../yuyu/YuyuDocumentText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
@@ -196,7 +196,11 @@ export struct ArtifactCommentsSheet {
       const current = (): boolean => allowed() && this.art.hostId === hostId && this.art.id === id &&
         this.headVersion === version && taskDocumentOwner(this.store, hostId) === owner &&
         this.sendTargets().some(s => s.id === targetFullId);
-      const head = await readDocumentHead(this.store, hostId, id);
+      // writeDocumentThreads rechecks the live document after reading the comments.
+      // Scratch summaries omit the original project path needed for the receipt key.
+      const head = this.art.scratch ? await readDocumentHead(this.store, hostId, id) :
+        await documentHead(owner, hostId, { id, version, project: this.art.project,
+          sessionId: this.art.sessionId, title: this.art.title });
       if (!head || head.version !== version) throw new Error(words.version);
       if (head.sessionId !== this.art.sessionId || (!this.art.scratch && head.project !== this.art.project)) {
         throw new Error(words.session);

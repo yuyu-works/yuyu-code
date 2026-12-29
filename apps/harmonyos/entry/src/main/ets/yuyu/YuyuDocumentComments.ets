@@ -48,6 +48,11 @@ export async function readDocumentHead(store: AppStore, hostId: string, id: stri
   if (!Array.isArray(rows)) return null;
   const row = rows.find((item: DocumentSummary): boolean => item.id === id && item.deletedAt == null);
   if (!row) return null;
+  return documentHead(owner, hostId, row);
+}
+
+export async function documentHead(owner: string, hostId: string, row: DocumentSummary): Promise<DocumentHead> {
+  const id = row.id;
   // A new version can move a thread to a new anchor without changing its messages.
   const key = await fingerprint(JSON.stringify([owner, hostId, row.project, id, row.sessionId]));
   return { id, project: row.project, sessionId: row.sessionId, title: row.title, version: row.version,

@@ -281,6 +281,21 @@ async function artifactSheet(f, target = 'unrelated') {
   return sheet;
 }
 
+test('the artifact sheet checks the live version once before queueing comments', async () => {
+  for (const change of [null, { version: 3 }, { sessionId: 'moved' }, { project: '/another' }]) {
+    const f = await fixture();
+    const sheet = await artifactSheet(f);
+    f.calls.length = 0;
+    f.readComments = () => {
+      Object.assign(f.doc, change);
+      return f.threads;
+    };
+    await sheet.sendPendingToAgent();
+    assert.equal(queues(f).length, change ? 0 : 1);
+    if (!change) assert.deepEqual(f.calls.slice(0, f.calls.indexOf('sessions.queue')), ['artifacts.comments', 'artifacts.list']);
+  }
+});
+
 test('the artifact sheet keeps comments visible and ready to retry after an offline send', async () => {
   const f = await fixture();
   const sheet = await artifactSheet(f);
