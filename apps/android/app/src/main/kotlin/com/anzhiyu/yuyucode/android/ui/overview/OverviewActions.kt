@@ -2,6 +2,7 @@ package com.anzhiyu.yuyucode.android.ui.overview
 
 import android.os.SystemClock
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.anzhiyu.yuyucode.android.app.AppModel
@@ -42,6 +43,12 @@ internal fun isCurrentWorkflowAnswer(seen: TaskView, live: TaskView, need: TaskN
 }
 
 // The same round can be opened in two views. Reserve it before opening the verification UI.
+internal enum class OverviewAnswerPhase { WAITING, SENDING }
+
+private val answerPhases = mutableStateMapOf<String, OverviewAnswerPhase>()
+
+internal fun overviewAnswerPhase(key: String): OverviewAnswerPhase? = answerPhases[key]
+
 private val verifying = mutableSetOf<String>()
 private var lastAnswerKey: String? = null
 private var lastAnswerAt = 0L
@@ -58,7 +65,10 @@ internal fun scheduleOverviewAnswer(
     onSuccess: () -> Unit = {},
 ) {
     val roundId = when (need) {
-        is TaskNeed.Review -> if (approve != null) need.roundId else return
+        is TaskNeed.Review -> {
+            if (approve == null || (!approve && note.isNullOrBlank())) return
+            need.roundId
+        }
         is TaskNeed.Person -> {
             val step = view.workflow.steps.firstOrNull { it.id == need.stepId } ?: return
             if (approve != null || step.outcomes.none { it.name == outcome }) return
@@ -93,6 +103,7 @@ internal fun scheduleOverviewAnswer(
             val scheduled = coordinator.schedule(
                 key = key,
                 send = {
+                    answerPhases[key] = OverviewAnswerPhase.SENDING
                     clearUndo()
                     check(sameOwner() && host.isOnline) { staleRequest() }
                     val fresh = host.client.task(view.id)
@@ -105,12 +116,16 @@ internal fun scheduleOverviewAnswer(
                     }.getOrThrow()
                 },
                 onSuccess = {
+                    answerPhases.remove(key)
                     if (sameOwner()) {
                         host.scheduleRefresh()
                         onSuccess()
                     }
                 },
-                onUndo = ::clearUndo,
+                onUndo = {
+                    answerPhases.remove(key)
+                    clearUndo()
+                },
                 onFailure = { error ->
                     if (sameOwner()) {
                         host.scheduleRefresh()
@@ -118,7 +133,8 @@ internal fun scheduleOverviewAnswer(
                     }
                 },
             )
-            if (scheduled && coordinator.isPending(key)) {
+            if (scheduled && coordinator.isPending(key) && key !in answerPhases) {
+                answerPhases[key] = OverviewAnswerPhase.WAITING
                 toastId = app.showOverviewUndo(YuyuStrings.t("Sending in 5 seconds")) { coordinator.undo(key) }
             }
         } finally {

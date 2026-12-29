@@ -39,9 +39,9 @@ import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
 import com.anzhiyu.yuyucode.android.ui.workflow.NoteBar
 import com.anzhiyu.yuyucode.android.ui.workflow.StepFacts
 import com.anzhiyu.yuyucode.android.ui.workflow.stepRows
-import com.anzhiyu.yuyucode.android.ui.workflow.tellsSession
 import com.anzhiyu.yuyucode.kit.client.addTaskNote
 import com.anzhiyu.yuyucode.kit.client.artifactFile
+import com.anzhiyu.yuyucode.kit.client.readArtifact
 import com.anzhiyu.yuyucode.kit.client.task
 import com.anzhiyu.yuyucode.kit.model.ArtifactTypeName
 import com.anzhiyu.yuyucode.kit.model.HandedDocument
@@ -226,6 +226,10 @@ private fun DocumentPreview(host: HostModel, document: HandedDocument, online: B
     LaunchedEffect(host, document, online) {
         if (!online) return@LaunchedEffect
         excerpt = try {
+            val content = host.client.readArtifact(document.artifactId, version = document.version)
+            if (content.version != document.version || content.type?.name != ArtifactTypeName.DOCUMENT.rawValue) {
+                return@LaunchedEffect
+            }
             val bytes = host.client.artifactFile(document.artifactId, document.version, ArtifactTypeName.DOCUMENT.entry)
             OverviewDocumentExcerpt.extract(bytes.decodeToString(endIndex = minOf(16_384, bytes.size)), document.title)
         } catch (error: CancellationException) {
@@ -249,13 +253,28 @@ private fun WorkflowAnswer(
     entryId: String?,
 ) {
     val colors = Palette.colors
+    val key = "${host.id}/${view.id}/$roundId"
+    val phase = overviewAnswerPhase(key)
+    if (phase != null) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val label = if (phase == OverviewAnswerPhase.WAITING) YuyuStrings.t("Sending in 5 seconds")
+                else YuyuStrings.t("Sending…")
+            Text(label, Modifier.weight(1f), color = colors.ink, style = YuyuType.facts)
+            if (phase == OverviewAnswerPhase.WAITING) TextButton(onClick = { app.overviewWorkflowAnswers.undo(key) }) {
+                Text(YuyuStrings.t("Undo"), color = colors.primaryInk)
+            }
+        }
+        return
+    }
+    var reasonRequired by remember(key) { mutableStateOf(false) }
     val draftId = "overview-workflow/${view.id}/$roundId"
     val draft = app.agentInbox.draft(host.id, draftId, blocking = true)
     OutlinedTextField(
         value = draft.text,
         onValueChange = { value -> app.agentInbox.editDraft(host.id, draftId, true) { it.copy(text = value) } },
         modifier = Modifier.fillMaxWidth(),
-        label = { Text(YuyuStrings.t("Your note")) },
+        isError = reasonRequired && draft.text.isBlank(),
+        label = { Text(if (reasonRequired) YuyuStrings.t("What should change?") else YuyuStrings.t("Your note")) },
     )
     fun submit(approve: Boolean? = null, outcome: String? = null) {
         scheduleOverviewAnswer(
@@ -266,7 +285,9 @@ private fun WorkflowAnswer(
     }
     if (need is TaskNeed.Review) {
         Row(Modifier.horizontalScroll(rememberScrollState())) {
-            TextButton(onClick = { submit(approve = false) }) { Text(YuyuStrings.t("Send back"), color = colors.ink) }
+            TextButton(onClick = {
+                if (draft.text.isBlank()) reasonRequired = true else submit(approve = false)
+            }) { Text(YuyuStrings.t("Send back"), color = colors.ink) }
             TextButton(onClick = { submit(approve = true) }) { Text(YuyuStrings.t("Approve"), color = colors.primaryInk) }
         }
     } else if (need is TaskNeed.Person) {
@@ -280,7 +301,6 @@ private fun WorkflowAnswer(
 private fun WorkflowNoteField(app: AppModel, host: HostModel, view: TaskView) {
     val note = remember(host, view.id) { host.workflowNote(view.id) }
     val typed by note.state.collectAsState()
-    val target = tellsSession(view)
     LaunchedEffect(note, typed.unsure?.requestId, typed.sending) { note.check(host.client) }
     val label = YuyuStrings.t("Your note")
     NoteBar(
@@ -289,15 +309,21 @@ private fun WorkflowNoteField(app: AppModel, host: HostModel, view: TaskView) {
         send = {
             if (note.state.value.ready) app.launchPersistentAction {
                 try {
+                    // Notes from Overview belong to the workflow. A remote step can share a local session ID.
+                    val account = app.account
+                    val login = account.sessionGeneration
+                    val owner = host.state.value.accountId
+                    fun connected() = host.isOnline && app.hostById(host.id) === host && app.account === account &&
+                        account.sessionGeneration == login && host.state.value.accountId == owner
                     note.send(host.client, find = {
                         val current = host.client.task(view.id)
-                        check(current.summary.isActiveWorkflowTask && tellsSession(current) == target &&
-                            host === app.hostById(host.id)
+                        check(connected() && current.summary.isActiveWorkflowTask && current.id == view.id &&
+                            current.workflowHash == view.workflowHash && current.summary.createdAt == view.summary.createdAt
                         ) { YuyuStrings.t("That step is over, so this was not sent.") }
-                        target ?: view.id
+                        view.id
                     }) { text, id ->
-                        if (target == null) host.client.addTaskNote(view.id, text, id)
-                        else host.client.queue(target, listOf(UserContent.Text(text)), requestId = id)
+                        check(connected()) { YuyuStrings.t("Computer is offline") }
+                        host.client.addTaskNote(view.id, text, id)
                     }
                 } catch (error: CancellationException) {
                     throw error
