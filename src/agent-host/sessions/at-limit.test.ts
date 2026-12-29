@@ -6,6 +6,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus, PlanLimit } from '@shared/agent-host'
 import { AT_LIMIT_FALLBACK_WAIT_MS } from '@shared/at-limit'
+import { isActiveBotRequest } from '@shared/bots'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import type { AgentId, ConfigOption, StopReason, ThreadEntry } from '@shared/thread'
 import { agentOptionsFile, AgentOptionsStore } from '../agent-options'
@@ -924,6 +925,43 @@ describe('per-agent atLimit host behavior', () => {
     h.updateSettings({ atLimit: {} })
     h.sessions.atLimitSettingChanged()
     expect(h.sessions.summary(waiting.id).lastTurn?.continuesAt).toBe(planned)
+  })
+
+  it('replaces a passed reset with a provisional wait for the remaining window', async () => {
+    vi.useFakeTimers()
+    const h = await createHarness({ limits: { [AGY_ID]: [reachedLimit(BASE_NOW + MIN)] } })
+    const s = await h.sessions.create({ agentId: AGY_ID, projectPath: h.repoDir })
+    h.failNext(AGY_ID, new AgentRequestError('agent_error', "You've hit your usage limit."))
+    await h.sessions.prompt(s.id, [{ type: 'text', text: 'Check both windows' }])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(BASE_NOW + MIN)
+
+    h.advanceClock(7 * MIN)
+    const remaining = { ...reachedLimit(null), window: 'seven_day', observedAt: h.now() }
+    h.setLimits(AGY_ID, [remaining])
+    await vi.advanceTimersByTimeAsync(7 * MIN)
+    const summary = h.sessions.summary(s.id)
+    const continuesAt = h.now() + AT_LIMIT_FALLBACK_WAIT_MS
+    expect(summary.lastTurn).toMatchObject({
+      limit: { window: 'seven_day', resetsAt: null },
+      continuesAt,
+    })
+    const request = { status: 'running' as const, archivedAt: null, continuesAt }
+    expect(isActiveBotRequest(request, summary)).toBe(false)
+    expect(isActiveBotRequest(request, { ...summary, permissionCount: 1 })).toBe(true)
+
+    const reset = h.now() + 5 * MIN
+    h.setLimits(AGY_ID, [{ ...remaining, resetsAt: reset }])
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    h.sessions.updateLimitResets(h.statusFor(AGY_ID))
+    expect(h.sessions.summary(s.id).lastTurn?.continuesAt).toBe(reset)
+    h.setLimits(AGY_ID, [])
+    h.advanceClock(6 * MIN)
+    await vi.advanceTimersByTimeAsync(6 * MIN)
+    expect(h.prompts).toHaveLength(2)
+    h.advanceClock(AT_LIMIT_FALLBACK_WAIT_MS)
+    await vi.advanceTimersByTimeAsync(AT_LIMIT_FALLBACK_WAIT_MS)
+    expect(h.prompts).toHaveLength(2)
   })
 
   it('keeps trying while no reset is known, and says so once', async () => {

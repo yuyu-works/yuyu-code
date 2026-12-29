@@ -22,7 +22,7 @@ import {
   sessionAttachmentsDir,
 } from './copy'
 import { PRIMARY_FDA_PROBE_PATH, probeFullDiskAccess } from './probe'
-import { consumeFileAccessReopen, saveFileAccessReopen } from './reopen'
+import { addFileAccessReopen, consumeFileAccessReopen, saveFileAccessReopen } from './reopen'
 import { FileAccessTools } from './service'
 import { startAccessRecovery } from './start-recovery'
 
@@ -1122,6 +1122,28 @@ describe('Full Disk Access probe and reopen manifest', () => {
     expect(denied).toBe('denied')
     expect(fallbackCalls.some((p) => p.includes('/Containers'))).toBe(false)
     expect(fallbackCalls).toContain(`${HOME}/Library/Mail`)
+  })
+
+  it('keeps the requested fallback alongside the other session waiting at shutdown', async () => {
+    const tool = {
+      sessionId: 'waiting',
+      entryId: 'tool',
+      paths: [`${HOME}/Library/Mail/b.eml`],
+      access: 'read' as const,
+      source: 'tool' as const,
+    }
+    const fallback = {
+      ...tool,
+      sessionId: 'requested',
+      entryId: 'fallback',
+      paths: [`${HOME}/Library/Mail/a.eml`],
+      source: 'fallback' as const,
+    }
+    const since = Date.now()
+    await saveFileAccessReopen(tmpRoot, [tool])
+    await addFileAccessReopen(tmpRoot, fallback, since)
+    expect((await consumeFileAccessReopen(tmpRoot))?.items).toEqual([tool, fallback])
+    expect(await consumeFileAccessReopen(tmpRoot)).toBeNull()
   })
 
   it('atomically saves, consumes once, and rejects expired reopen records', async () => {

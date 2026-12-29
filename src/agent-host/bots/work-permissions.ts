@@ -2,12 +2,14 @@
 
 import { ALREADY_ANSWERED } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
+import { BOT_TERMINAL_STATUSES, type BotRequest, type BotWorkPermissionAnswer } from '@shared/bots'
 import { resolveBotMcpToolTarget } from '@shared/bot-mcp-grants'
 import { KETTU_SERVER } from '@shared/mcp-call'
 import { template } from '@shared/message-templates'
 import { cutText } from '@shared/whole-text'
 import {
   askedAccessOf,
+  type FromDevice,
   type FromYuyuEvent,
   type FromWorkAsk,
   type ToolContent,
@@ -39,6 +41,66 @@ export interface TrackedWorkPermission {
   escalatedEntryId: string | null
   waiting: WaitingTitle | null
   wakeDispatched: boolean
+}
+
+export interface HeldWorkAnswer {
+  tracked: TrackedWorkPermission
+  answer: BotWorkPermissionAnswer
+  device?: FromDevice
+}
+
+export class HeldWorkAnswers extends Map<string, Map<string, HeldWorkAnswer>> {
+  hold(tracked: TrackedWorkPermission, answer: BotWorkPermissionAnswer, device?: FromDevice): void {
+    const answers = this.get(tracked.botRequestId) ?? new Map<string, HeldWorkAnswer>()
+    answers.set(tracked.snapshot.requestId, { tracked, answer, device })
+    this.set(tracked.botRequestId, answers)
+  }
+
+  find(requestId: string): HeldWorkAnswer | undefined {
+    for (const answers of this.values()) {
+      const held = answers.get(requestId)
+      if (held) return held
+    }
+    return undefined
+  }
+
+  forget(tracked: TrackedWorkPermission): void {
+    const held = this.get(tracked.botRequestId)
+    const { requestId } = tracked.snapshot
+    if (held?.get(requestId)?.tracked !== tracked) return
+    held.delete(requestId)
+    if (!held.size) this.delete(tracked.botRequestId)
+  }
+
+  /** A previous answer can settle other cards or replace the job while forwarding. */
+  async deliver(
+    request: BotRequest,
+    held: Map<string, HeldWorkAnswer>,
+    permissions: ReadonlyMap<string, TrackedWorkPermission>,
+    current: () => boolean,
+    forward: (id: string, held: HeldWorkAnswer) => Promise<void>,
+  ): Promise<void> {
+    for (const [id, entry] of held) {
+      if (this.get(request.id) !== held || !current()) return
+      const { tracked } = entry
+      if (
+        request.archivedAt !== null ||
+        BOT_TERMINAL_STATUSES.has(request.status) ||
+        request.sessionId !== tracked.workSessionId ||
+        request.targetHostId !== tracked.targetHostId ||
+        permissions.get(workPermissionKey(tracked.workSessionId, id)) !== tracked ||
+        tracked.state !== 'escalated'
+      ) {
+        continue
+      }
+      try {
+        await forward(id, entry)
+      } catch (error) {
+        if (!isWorkPermissionAlreadySettledError(error)) throw error
+      }
+    }
+    if (this.get(request.id) === held) this.delete(request.id)
+  }
 }
 
 export const SETTLED_WORK_PERMISSIONS_KEPT = 512

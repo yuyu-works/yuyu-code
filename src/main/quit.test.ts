@@ -344,6 +344,50 @@ describe('QuitFlow unresponsive page fallback and shutdown handling', () => {
     expect(mockState.quit).toHaveBeenCalledTimes(1)
   })
 
+  it('forgets a cancelled file access restart before the next ordinary restart', async () => {
+    const win = new FakeWindow(7)
+    mockState.windows = [win]
+    mockState.currentWindow = win
+    const { quit } = makeQuitFlow()
+    const save = vi.fn(async () => {})
+    quit.setUnsavedGuards(win.webContents as never, ['Editor'])
+    expect(quit.restart(() => ({}), true, save)).toBe(true)
+    await flushMicrotasks()
+    const prompt = mockState.sendEvent.mock.calls.find(
+      ([, channel]) => channel === 'app:confirm-quit',
+    )?.[2] as { id: number }
+    quit.respond(prompt.id, false)
+    await flushMicrotasks()
+    quit.setUnsavedGuards(win.webContents as never, [])
+    expect(quit.restart(() => ({}), true)).toBe(true)
+    await flushMicrotasks()
+    expect(mockState.relaunch).toHaveBeenCalledTimes(1)
+    expect(save).not.toHaveBeenCalled()
+  })
+
+  it('records the requested file access card after shutdown only if relaunch succeeds', async () => {
+    const { quit, shutDown } = makeQuitFlow()
+    const save = vi.fn(async () => {})
+    expect(quit.restart(() => ({}), true, save)).toBe(true)
+    await flushMicrotasks()
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(shutDown).toHaveBeenCalledBefore(save)
+    expect(mockState.relaunch).toHaveBeenCalledBefore(save)
+    expect(save).toHaveBeenCalledBefore(mockState.quit)
+  })
+
+  it('leaves no requested card to resume if relaunch fails', async () => {
+    const { quit } = makeQuitFlow()
+    const save = vi.fn(async () => {})
+    mockState.relaunch.mockImplementationOnce(() => {
+      throw new Error('Relaunch failed')
+    })
+    expect(quit.restart(() => ({}), true, save)).toBe(true)
+    await flushMicrotasks()
+    expect(mockState.quit).toHaveBeenCalledTimes(1)
+    expect(save).not.toHaveBeenCalled()
+  })
+
   it('settles a pending restart or update confirmation as a clean quit on system shutdown', async () => {
     const win = new FakeWindow(7)
     mockState.windows = [win]

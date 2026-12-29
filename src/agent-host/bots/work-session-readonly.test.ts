@@ -3476,6 +3476,57 @@ describe('BotManager work-request routing, escalation, and copyAsMySession (#390
     expect(h.forwardedAnswers).toEqual([])
   })
 
+  it('holds separate answers from chat and work while a released job is paused', async () => {
+    const h = createManagerHarness({}, { approvalReleaseMs: 0 })
+    await h.manager.load()
+    const bot = await h.manager.create({
+      name: 'Dev',
+      handle: 'dev',
+      agentId: 'claude-code',
+      grants: [{ kind: 'project', hostId: null, path: '/Users/dev/app', level: 'commands' }],
+    })
+    const work = await h.manager.dispatch({
+      botId: bot.id,
+      targetHostId: null,
+      projectPath: '/Users/dev/app',
+      title: 'Parallel checks',
+      prompt: 'Check both',
+    })
+    const sessionId = work.sessionId!
+    for (const requestId of ['one', 'two']) {
+      await h.manager.onWorkPermissionRequested(
+        makePermissionSnapshot({
+          workSessionId: sessionId,
+          botId: bot.id,
+          requestId,
+          toolEntryId: 'tool-' + requestId,
+          permission: { requestId, options: ALLOW_AND_DENY, risky: true },
+        }),
+      )
+    }
+    const stored = async () => (await h.manager.workOf(bot.id)).find((r) => r.id === work.id)!
+    await vi.waitFor(async () => expect((await stored()).status).toBe('approval_timeout'))
+    await h.manager.setPaused(bot.id, true)
+    const chat = h.addedCards[0]!.mainSessionId
+    const phone = { id: 'phone', name: 'Phone' }
+    const allow = { optionId: 'allow-once' }
+    const deny = { optionId: 'reject-once' }
+    await h.manager.answerEscalatedWorkRequest(chat, 'one', allow, phone)
+    await expect(
+      h.manager.answerWorkPermissionFromUser(sessionId, 'one', deny),
+    ).rejects.toMatchObject({ data: { reason: ALREADY_ANSWERED, device: phone } })
+    await h.manager.answerWorkPermissionFromUser(sessionId, 'two', deny)
+    expect(h.forwardedAnswers).toEqual([])
+    await h.manager.setPaused(bot.id, false)
+    await vi.waitFor(() =>
+      expect(h.forwardedAnswers).toEqual([
+        { sessionId, requestId: 'one', answer: allow },
+        { sessionId, requestId: 'two', answer: deny },
+      ]),
+    )
+    expect((await stored()).status).toBe('running')
+  })
+
   it.each(['card', 'session'])(
     "hands a late answer on the %s to a routine's run at once, its slot gone and its Bot paused",
     async (place) => {

@@ -1965,7 +1965,7 @@ async function start(): Promise<void> {
       island.localHostDown()
       // No turn of this computer's host runs now; another host's turns go on with their pages.
       browserTools?.endTurns(
-        browserTools.controls.keys().filter((sessionId) => !remoteBrowser.isRemote(sessionId)),
+        browserTools.activeSessions().filter((sessionId) => !remoteBrowser.isRemote(sessionId)),
       )
       deviceHost.turnEnded(null)
       terminalHost.turnEnded(null)
@@ -2062,9 +2062,9 @@ async function start(): Promise<void> {
       }
       return renderArtifactFrame?.(target.artifactId, target.version, target.frame) ?? null
     },
-    reopenForFileAccess: () => {
+    reopenForFileAccess: (save) => {
       if (!quit) throw new Error('Restart controller is not ready')
-      return quit.restart(() => ({}), true)
+      return quit.restart(() => ({}), true, save)
     },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
