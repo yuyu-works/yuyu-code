@@ -5,11 +5,12 @@ import { readFile, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { PluginCallError } from '@shared/plugin-host'
 import { PLUGIN_STORAGE_KEY_CHARS } from '@shared/plugins'
-import { notifyStorageWrite, renameWithRetry, type LogFn } from '../storage'
+import { corruptName, notifyStorageWrite, renameWithRetry, type LogFn } from '../storage'
 
 type Entries = Record<string, unknown>
 
 export const STORAGE_FILE = 'storage.json'
+export const BACKGROUND_FILE = 'background.json'
 
 function isRecord(value: unknown): value is Entries {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -92,15 +93,24 @@ export class PluginStorage {
       parsed = JSON.parse(text)
     } catch (error) {
       this.log('warn', `The storage ${this.name} of ${pluginId} is not valid JSON`)
+      if (this.name === BACKGROUND_FILE) return this.retireScheduleFile(pluginId)
       throw new Error(`Storage "${this.name}" of ${pluginId} is corrupt and cannot be read`, {
         cause: error,
       })
     }
     if (!isRecord(parsed)) {
       this.log('warn', `The storage ${this.name} of ${pluginId} is not a JSON object`)
+      if (this.name === BACKGROUND_FILE) return this.retireScheduleFile(pluginId)
       throw new Error(`Storage "${this.name}" of ${pluginId} is corrupt and cannot be read`)
     }
     return parsed
+  }
+
+  /** Only the scheduler can rebuild its list from declarations and new requests. */
+  private async retireScheduleFile(pluginId: string): Promise<Entries> {
+    const file = this.file(pluginId)
+    await renameWithRetry(file, corruptName(file, Date.now()))
+    return {}
   }
 
   /** Changes run one at a time per plugin, so none is lost to another. */
