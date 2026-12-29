@@ -23,6 +23,22 @@ function fakeSlot(): Slot {
 }
 
 describe('prepareSlotForRemoval (#12892)', () => {
+  it('leaves a restarted process alone when a released preparation settles late', async () => {
+    const slot = fakeSlot()
+    const stopped = Promise.withResolvers<void>()
+    const stopProcess = vi.fn(() => stopped.promise)
+    const preparing = prepareSlotForRemoval(
+      { cancelAgyLogin: vi.fn(), stopProcess, cancelAntigravityUsage: async () => {} },
+      slot,
+    )
+    releaseSlotRemoval(slot)
+    slot.starting = new Promise<never>(() => {})
+    stopped.resolve()
+    await preparing
+    expect(slot.removing).toBe(false)
+    expect(stopProcess).toHaveBeenCalledTimes(1)
+  })
+
   it('marks slot removing, stops process, cancels refreshes, awaits in-flight account/limits reads, and releases on failure', async () => {
     const slot = fakeSlot()
     const order: string[] = []

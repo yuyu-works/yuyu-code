@@ -5011,7 +5011,7 @@ export class AgentHost {
         ...routineSessions(
           this.sessions,
           () => this.env.ready(),
-          (sessionId) => this.dispatcher.hasOpenDispatchFrom(sessionId),
+          (sessionId) => this.dispatcher.hasOpenDispatchFrom(sessionId, 'reporting'),
         ),
         recheckContinuations: (botId, id) => this.sessions.recheckRoutineTurns(botId, id),
         cancel: async (sessionId, routineAccessRevoked) => {
@@ -5470,6 +5470,8 @@ export class AgentHost {
       toolsGiven: (items) => botLibrary.given(items),
       releaseTools: (items, others) => botLibrary.released(items, others),
       routineReportPolicy: (routineId) => this.routines.reportPolicyOf(routineId),
+      routineWaitingForChildren: (id) => this.routines.waitingForChildren(id),
+      onRoutineSlotAvailable: () => this.routines.wakeReports(),
       onRoutineChildWorkSettled: (sessionId) => this.routines.settleWaitingRun(sessionId),
       notify: ({
         botId,
@@ -6698,6 +6700,7 @@ export class AgentHost {
   private limitsNoticed(status: AgentStatus): void {
     const notices = this.limitNotices
     const limitAccount = this.accountId
+    this.sessions.updateLimitResets(status)
     for (const notice of notices.observe(status, Date.now())) {
       // A used-up window waits a moment for the turn it stopped to fail, so the two say it once.
       if (notice.level === 'reached') {
@@ -7211,7 +7214,7 @@ export class AgentHost {
       this.tasks.recheck()
     }
     if (atLimitSettingsChanged(previous, next)) {
-      this.sessions.atLimitSettingChanged()
+      this.sessions.atLimitSettingChanged(previous)
     }
     if (previous.routinePausePercent !== next.routinePausePercent) {
       this.routines.pausePercentChanged()

@@ -649,7 +649,7 @@ export const SessionRow = memo(function SessionRow({
   // The Archive tool shows where the menu's Archive acts: not on a Bot's running work, which it greys.
   const botWorkActive = useBotsStore((s) =>
     summary.origin === 'bot_work'
-      ? isActiveBotRequest(findBotWorkRequest(s.requestsById, summary))
+      ? isActiveBotRequest(findBotWorkRequest(s.requestsById, summary), summary)
       : false,
   )
   const canQuickArchive = canArchiveSession(

@@ -62,6 +62,7 @@ export interface BotRoutineRunsHost {
   readonly targets: BotTargets
   now(): number
   globalSettings(): BotGlobalSettings
+  running(request: BotRequest): boolean
   load(): Promise<void>
   isBotInFront(bot: Bot): boolean
   refreshRole(botId: string, options?: { forceRead?: boolean }): Promise<BotRoleSnapshot>
@@ -302,7 +303,7 @@ export class BotRoutineRuns {
       let globalRunning = 0
       for (const req of this.host.requests.values()) {
         if (req.archivedAt !== null || req.supersededBy) continue
-        if (holdsBotSlot(req)) {
+        if (this.host.running(req)) {
           globalRunning++
           if (req.botId === bot.id) botRunning++
         }

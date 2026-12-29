@@ -324,10 +324,11 @@ export class SessionDispatcher {
     void this.handleRemoteSessionSummary(hostId, cached.summary, cached.seq)
   }
 
-  /** Whether work the session started on another computer has not ended yet. */
-  hasOpenDispatchFrom(originSessionId: string): boolean {
+  /** Routines only wait for dispatches that can wake the parent with a report. */
+  hasOpenDispatchFrom(originSessionId: string, scope: 'all' | 'reporting' = 'all'): boolean {
     for (const item of this.dispatches.values()) {
-      if (!item.settled && item.originSessionId === originSessionId) return true
+      if (item.settled || item.originSessionId !== originSessionId) continue
+      if (scope === 'all' || (item.kind === 'agent' && item.report)) return true
     }
     return false
   }

@@ -973,6 +973,7 @@ export class BotManager {
     launching: this.launching,
     reserved: this.webhookSessions.reserved,
     globalLimit: () => this.globalSettings().maxConcurrent,
+    routineWaitingForChildren: (id) => this.deps.routineWaitingForChildren?.(id) ?? false,
     runsHeld: () => this.deps.runsHeld?.() ?? false,
     released: (req) => this.drainAfter(req, 'slot'),
   })
@@ -1451,6 +1452,7 @@ export class BotManager {
       callRemote: (call) => this.callRemote(call),
     })
     this.routineRuns = new BotRoutineRuns({
+      running: (request) => this.slots.holds(request),
       deps: this.deps,
       storage: this.storage,
       channels: this.channels,
@@ -13751,6 +13753,7 @@ export class BotManager {
   /** 统一调度跨 Bot 待恢复中断任务与目标 Bot 的普通排队任务，确保待恢复队列严格按全局优先级补位。 */
   private scheduleDrainForBots(botIds: Iterable<string>): void {
     this.slots.wake()
+    this.deps.onRoutineSlotAvailable?.()
     const ids = [...new Set(botIds)]
     if (ids.length === 0) return
     const run = () => {
@@ -14080,6 +14083,11 @@ export class BotManager {
   /** Work may start again: every Bot's line goes on. */
   runsReleased(): void {
     this.scheduleDrainForBots(this.bots.keys())
+  }
+
+  hasRoutineSlot(botId: string): boolean {
+    const bot = this.bots.get(botId)
+    return !!bot && this.slots.available(bot)
   }
 
   private limited(bot: Bot): boolean {
@@ -15091,13 +15099,16 @@ export class BotManager {
   }
 
   /** Check the persisted ledger before recovery too. The routine manager stops its own live turn. */
-  async stopRevokedRoutineWork(routineId?: string, directSessionId?: string): Promise<void> {
+  async stopRevokedRoutineWork(
+    routineId?: string,
+    directSessionIds?: ReadonlySet<string>,
+  ): Promise<void> {
     if (this.disposed) return
     const stops: Promise<unknown>[] = []
     for (const request of this.requests.values()) {
       if (request.source.kind !== 'routine' || !request.sessionId) continue
       if (routineId && request.source.routineId !== routineId) continue
-      if (request.targetHostId === null && request.sessionId === directSessionId) continue
+      if (request.targetHostId === null && directSessionIds?.has(request.sessionId)) continue
       if (
         !request.pendingRoutineStop &&
         (BOT_TERMINAL_STATUSES.has(request.status) ||

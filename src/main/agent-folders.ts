@@ -104,6 +104,8 @@ export class AgentFolders {
    * existing ones an agent may be given.
    */
   private readonly picked = new Set<string>()
+  /** Concurrent removals of the same agent share one hold in the agent host. */
+  private readonly removals = new Map<AgentId, number>()
 
   constructor(
     private readonly settings: SettingsStore,
@@ -320,25 +322,23 @@ export class AgentFolders {
     }
     const agent = this.settings.get().addedAgents.find((candidate) => candidate.id === agentId)
     if (!agent && !isHarnessId(agentId)) throw new SettingsError(`No added agent "${agentId}"`)
-    if (trash && agent?.created && this.inRoot(agent.configDir)) {
-      let prepared = false
+    if (!trash || !agent?.created || !this.inRoot(agent.configDir)) {
+      this.settings.removeAgent(agentId)
+      return
+    }
+    const registered = (): boolean =>
+      this.settings.get().addedAgents.some((candidate) => candidate.id === agentId)
+    try {
+      // A timeout can mean the host took the hold but is still stopping the agent.
       if (this.options.beforeRemove) {
+        this.removals.set(agentId, (this.removals.get(agentId) ?? 0) + 1)
         try {
           await this.options.beforeRemove(agent.id)
-          prepared = true
         } catch (error) {
           this.log(
             `Could not stop active processes or refreshes for ${agent.id} before deleting ${agent.configDir}: ${describeDeleteError(error)}`,
           )
         }
-      }
-      const releaseHold = async (): Promise<void> => {
-        if (!prepared || !this.options.onRemoveFailed) return
-        await this.options.onRemoveFailed(agent.id).catch((releaseError) => {
-          this.log(
-            `Could not release removal hold for ${agent.id}: ${describeDeleteError(releaseError)}`,
-          )
-        })
       }
       if (!(await isMissing(agent.configDir))) {
         let detachedSharedAgyConfig = false
@@ -347,10 +347,7 @@ export class AgentFolders {
           try {
             detachedSharedAgyConfig = await detachSharedAgyConfig(agent.configDir)
           } catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-              await releaseHold()
-              throw error
-            }
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
           }
         }
         try {
@@ -365,13 +362,23 @@ export class AgentFolders {
               },
             )
           }
-          await releaseHold()
           throw error
         }
       }
-      if (!this.settings.get().addedAgents.some((candidate) => candidate.id === agentId)) return
+      if (registered()) this.settings.removeAgent(agentId)
+    } finally {
+      const pending = this.removals.get(agentId)
+      if (pending === 1) {
+        this.removals.delete(agentId)
+        if (this.options.onRemoveFailed && registered()) {
+          await this.options.onRemoveFailed(agentId).catch((error) => {
+            this.log(`Could not release removal hold for ${agentId}: ${describeDeleteError(error)}`)
+          })
+        }
+      } else if (pending) {
+        this.removals.set(agentId, pending - 1)
+      }
     }
-    this.settings.removeAgent(agentId)
   }
 
   private inRoot(folder: string): boolean {

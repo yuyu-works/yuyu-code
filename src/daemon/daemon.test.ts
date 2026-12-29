@@ -1953,7 +1953,9 @@ describeUnix('startDaemon unread settings.json recovery (#12383)', () => {
         'utf8',
       )
 
-      // On-demand recovery through status clears the warning, re-applies env overrides, and broadcasts.
+      // yuyu: Status starts recovery in the background so local logs never wait for settings.
+      await callControl(fixture.controlSocket, 'status', undefined, 5000)
+      await vi.waitFor(() => expect(settingsChangedSpy).toHaveBeenCalledTimes(1), { timeout: 5000 })
       const recoveredStatus = await callControl(fixture.controlSocket, 'status', undefined, 5000)
       expect(recoveredStatus.settingsWarning).toBeUndefined()
       expect(recoveredStatus.webRemoteAdmin).toBe(true)

@@ -721,6 +721,8 @@ export interface BotManagerDeps {
   releaseTools?(items: readonly BotToolItem[], others: readonly BotToolFields[]): Promise<void>
   /** Resolves a Routine's current completion report policy, or null when it does not exist. */
   routineReportPolicy?(routineId: string): RoutineReportPolicy | null
+  routineWaitingForChildren?(sessionId: string): boolean
+  onRoutineSlotAvailable?(): void
   /** Notifies RoutinesManager when a routine's child work settled without waking a summary turn. */
   onRoutineChildWorkSettled?(sessionId: string): void
   /** Shows a system notification about a Bot's work, opening its main conversation. */

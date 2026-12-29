@@ -189,7 +189,7 @@ import {
 } from '@shared/rewind'
 import { ROUTINE_PREFIX } from '@shared/bot-prompts'
 import { firstLine } from '@shared/outline'
-import { isQuotaLimitLastTurn } from '@shared/at-limit'
+import { isProvisionalLimitWait, isQuotaLimitLastTurn } from '@shared/at-limit'
 import {
   classifyTurnError,
   inferredAgentQuotaLimit,
@@ -287,6 +287,7 @@ import type { PermissionScope, RoutineHold } from '@shared/routines'
 import {
   antigravityAutoCompactThreshold,
   DEFAULT_SETTINGS,
+  type HostSettings,
   piPermissionModesEnabled,
 } from '@shared/settings'
 import {
@@ -9476,7 +9477,10 @@ export class SessionManager {
     if (
       this.isWorkSessionActive(sessionId) ||
       this.deps.botWorkHasActiveRequest?.(sessionId) ||
-      this.hasPlannedContinue(record)
+      (this.hasPlannedContinue(record) &&
+        (!isProvisionalLimitWait(record.lastTurn) ||
+          this.waitingRequestsOf(record, this.live.get(sessionId)) > 0 ||
+          this.deps.sessionHasOpenWork?.(sessionId)))
     ) {
       throw new HostError('restricted', t('session.botWork.archiveRunning'))
     }
@@ -35483,6 +35487,10 @@ export class SessionManager {
     return this.atLimit.turnLimited(sessionId, status, limit)
   }
 
+  updateLimitResets(status: AgentStatus): void {
+    this.atLimit.updateLimitResets(status)
+  }
+
   private readonly nonLimitFailedTurns = new Set<string>()
 
   /**
@@ -35612,8 +35620,8 @@ export class SessionManager {
   }
 
   /** Reconciles waiting and stopped sessions after per-agent atLimit settings change. */
-  atLimitSettingChanged(): void {
-    this.atLimit.settingChanged()
+  atLimitSettingChanged(previous?: HostSettings): void {
+    this.atLimit.settingChanged(previous)
   }
 
   /** A session's workflow suggestions changed, which its count of what waits includes. */
@@ -36695,6 +36703,10 @@ export class SessionManager {
     live.record.lastTurn = nextLastTurn
     if (!allowLimit) this.nonLimitFailedTurns.add(live.id)
     const atLimitOutcome = this.atLimit.planContinue(live.record, { notify: true })
+    // A structured quota code can schedule a retry without a window in the error text.
+    if (nextLastTurn.reason === 'failed' && isProvisionalLimitWait(nextLastTurn)) {
+      markPause(live.record, this.deps.limitAccount?.(), nextLastTurn.endedAt)
+    }
     const existingNoticeId =
       (error instanceof AgentRequestError ? error.noticeId : null) ?? autoCompact?.noticeId ?? null
     const reuseNotice =
@@ -45266,6 +45278,12 @@ export class SessionManager {
     this.refreshRelease(live)
   }
 
+  private canResumeRoutine(live: Live): boolean {
+    if (live.record.origin !== 'routine') return true
+    const wake = () => this.scheduleInterSessionDelivery(live, true)
+    return this.deps.routine?.current?.canResume?.(live.id, wake) !== false
+  }
+
   /**
    * Starts a new turn from the next pending inter-session batch when the session is idle,
    * independent of `queuePaused` or user-queued prompts. Returns true if a turn was started.
@@ -45295,6 +45313,7 @@ export class SessionManager {
     }
     const batch = this.takeInterSessionBatch(live)
     if (batch.length === 0 || this.outsideTurns.waitsForHelpers(live, batch[0]!)) return false
+    if (!this.canResumeRoutine(live)) return false
     if (isContextWindowFull(live.thread.session.usage) && this.canAutoCompact(live)) {
       this.startAutoCompact(live, { chosenInterSession: true })
       return true
@@ -45347,7 +45366,10 @@ export class SessionManager {
         log: (message) => this.deps.diagnostics.log('warn', message),
         current: () => !this.stopped && this.live.get(live.id) === live,
         changing: () => this.changing(live) !== null,
-        busy: () => this.hasActiveTransition(live) || this.isTeardownPending(live.id),
+        busy: () =>
+          this.hasActiveTransition(live) ||
+          this.isTeardownPending(live.id) ||
+          !this.canResumeRoutine(live),
         restore: () => void this.outsideTurns.restoreBotMode(live),
         retry: () => this.retryBotTurn(live, item),
         resume: () => this.maybeResumeInterSessionDelivery(live),

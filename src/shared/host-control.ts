@@ -984,7 +984,7 @@ export type HostToMain =
   | { type: 'host:bot-work-working'; working: boolean }
   | { type: 'host:busy'; requestId: number; sessions: BusySession[] }
   // It ends itself and wants to be started again at once, which is no crash.
-  | { type: 'host:renewing' }
+  | { type: 'host:renewing'; folderMoveId?: string }
   // It moves stored files before it can be ready, which may take longer than a start does.
   | { type: 'host:slow-start' }
   // Names the startup phase advancing before host:ready, so the parent keeps waiting up to its

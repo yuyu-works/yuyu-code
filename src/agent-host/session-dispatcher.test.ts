@@ -2026,6 +2026,28 @@ describe('SessionDispatcher.dispatchRemoteManual target host routing (#7686)', (
 
 // yuyu: Archiving on its own asks this first, and archives nothing while it is not known.
 describe('SessionDispatcher work still open', () => {
+  it.each([false, true])('waits only for remote routine reports (report: %s)', async (report) => {
+    const env = await createDispatcher({
+      bridge: async () => ({ ok: true, data: makeSummary('running', 0) }),
+    })
+    await env.dispatcher.startRemoteFromTool({
+      originSessionId: 'routine',
+      targetHost: REMOTE_TARGET,
+      targetProjectPath: null,
+      targetProjectName: null,
+      agentId: 'pi',
+      agentName: 'Pi',
+      prompt: 'Build',
+      report,
+    })
+    expect(env.dispatcher.hasOpenDispatchFrom('routine')).toBe(true)
+    expect(env.dispatcher.hasOpenDispatchFrom('routine', 'reporting')).toBe(report)
+    env.emitSummary(makeSummary('ready', 100))
+    await vi.waitFor(() => expect(env.dispatcher.hasOpenDispatchFrom('routine')).toBe(false))
+    expect(env.dispatcher.hasOpenDispatchFrom('routine', 'reporting')).toBe(false)
+    expect(env.reports).toHaveLength(report ? 1 : 0)
+  })
+
   const entry = (settled: boolean) =>
     `{ "id": "a", "originSessionId": "origin", "targetHostId": "remote", "targetSessionId": "child", "settled": ${settled} }`
 
