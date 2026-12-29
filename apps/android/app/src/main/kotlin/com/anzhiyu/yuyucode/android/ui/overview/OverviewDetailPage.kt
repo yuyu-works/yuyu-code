@@ -36,7 +36,11 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.Palette
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuType
+import com.anzhiyu.yuyucode.android.ui.common.AnswerPause
+import com.anzhiyu.yuyucode.android.ui.common.AnswerableItem
 import com.anzhiyu.yuyucode.android.ui.common.YuyuGlassIconButton
+import com.anzhiyu.yuyucode.android.ui.common.dropsPausedTaps
+import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
 import com.anzhiyu.yuyucode.android.ui.workflow.NoteBar
 import com.anzhiyu.yuyucode.android.ui.workflow.StepFacts
@@ -256,6 +260,13 @@ private fun WorkflowAnswer(
 ) {
     val colors = Palette.colors
     val key = "${host.id}/${view.id}/$roundId"
+    val step = view.workflow.steps.firstOrNull { it.id == stepId }
+    val pause = remember(host) { AnswerPause() }
+    pause.show(
+        AnswerableItem(key, group = view.id, mayFollowAnswer = false), listOf(key),
+        subject = Triple(need, step, view.rounds.firstOrNull { it.id == roundId }),
+    )
+    val ready = !pause.view().paused
     val phase = overviewAnswerPhase(key)
     if (phase != null) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -286,15 +297,19 @@ private fun WorkflowAnswer(
         )
     }
     if (need is TaskNeed.Review) {
-        Row(Modifier.horizontalScroll(rememberScrollState())) {
-            TextButton(onClick = {
+        Row(Modifier.dropsPausedTaps(pause).horizontalScroll(rememberScrollState())) {
+            TextButton(enabled = ready, onClick = {
                 if (draft.text.isBlank()) reasonRequired = true else submit(approve = false)
-            }) { Text(YuyuStrings.t("Send back"), color = colors.ink) }
-            TextButton(onClick = { submit(approve = true) }) { Text(YuyuStrings.t("Approve"), color = colors.primaryInk) }
+            }) { Text(YuyuStrings.t("Send back"), color = if (ready) colors.ink else colors.ink3) }
+            TextButton(enabled = ready, onClick = { submit(approve = true) }) {
+                Text(YuyuStrings.t("Approve"), color = if (ready) colors.primaryInk else colors.ink3)
+            }
         }
     } else if (need is TaskNeed.Person) {
-        for (option in view.workflow.steps.firstOrNull { it.id == stepId }?.outcomes.orEmpty()) {
-            TextButton(onClick = { submit(outcome = option.name) }) { Text(option.name, color = colors.primaryInk) }
+        for (option in step?.outcomes.orEmpty()) {
+            TextButton(
+                enabled = ready, modifier = Modifier.dropsPausedTaps(pause), onClick = { submit(outcome = option.name) },
+            ) { Text(option.name, color = if (ready) colors.primaryInk else colors.ink3) }
         }
     }
 }
