@@ -400,6 +400,11 @@ test('Open Bot chat from a work session returns to the requesting chat on the ow
   tap(mountedComponent(page, parts.SessionBarMenuLayer), parts.sessionStrings('en').openBotChat);
   assert.deepEqual(opened, [['chat', 'h2', 'helper', 'side']]);
   assert.equal(page.barMenu, 'none');
+  store.bots[0].defaultChatId = 'side';
+  store.botRequests[0].source.sessionId = 'primary';
+  tap(page, 'Build report');
+  tap(mountedComponent(page, parts.SessionBarMenuLayer), parts.sessionStrings('en').openBotChat);
+  assert.deepEqual(opened.at(-1), ['chat', 'h2', 'helper', 'main']);
 });
 
 test('the old Bot header still opens the switcher with the flag off or no profile route', () => {

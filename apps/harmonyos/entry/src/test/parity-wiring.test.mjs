@@ -1941,10 +1941,16 @@ test('a session notice for a known Bot main conversation visits its profile abov
   store.resolveBotHomeHost = () => 'b';
   store.hasPairedHost = () => true;
   store.botById = () => ({ id: 'helper' });
-  await page.handleNoticePress(incomingNotice);
+  await page.handleNoticePress({ ...incomingNotice, entryId: '' });
   const home = page.topRoute();
   assert.deepEqual(home.parity, { kind: 'botAbout', hostId: 'b', botId: 'helper' });
   assert.equal(store.activeSessionId, null);
+  page.onBackPress();
+  assert.equal(page.topRoute(), source);
+  // While the chat list is still loading, keep the exact message in the session.
+  await page.handleNoticePress(incomingNotice);
+  assert.equal(page.topRoute().sessionId, incomingNotice.sessionId);
+  assert.equal(page.topRoute().entryId, incomingNotice.entryId);
   page.onBackPress();
   assert.equal(page.topRoute(), source);
 });

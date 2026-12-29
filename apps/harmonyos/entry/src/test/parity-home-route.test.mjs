@@ -186,6 +186,36 @@ test('Home imports only matching classic folds once, after the paired computers 
   for (const key of Object.keys(expected)) assert.equal(reopened.read(key), undefined, key);
 });
 
+test('waiting for the account cannot erase newer modes or claim classic folds', () => {
+  const { parts, store, scope, disk, render } = fixture('Home', { demoOnly: true,
+    homeFolds: { 'host:a': false, 'project:a//code': true } });
+  const saved = JSON.stringify({ owner: 'recovered', modes: { 'project:a//code': 'short' } });
+  disk.set('homeListModes', saved);
+  store.demoOnly = false;
+  for (const [status, error] of [['loading', ''], ['signingIn', ''], ['signedOut', 'storage']]) {
+    parts.accountSession.state = { status, error };
+    store.hosts = [host('a')];
+    assert.equal(render().onReadMode('host:a'), undefined);
+    assert.equal(disk.get('homeListModes'), saved);
+  }
+  scope.server = 'recovered';
+  parts.accountSession.state = { status: 'signedIn' };
+  store.hosts = [host('a')];
+  assert.equal(render().onReadMode('host:a'), 'closed');
+  assert.equal(render().onReadMode('project:a//code'), 'short');
+});
+
+test('expand all reaches projects inside a migrated closed computer', () => {
+  const { page, render, calls } = fixture('Home', {
+    homeFolds: { 'host:a': false, 'project:a//code': true }, sessions: [summary('a', 'work')],
+  });
+  render().onDisplayOptions();
+  assert.deepEqual(calls, [['display', 'expand']]);
+  page.toggleAll();
+  assert.equal(render().onReadMode('host:a'), 'full');
+  assert.equal(render().onReadMode('project:a//code'), 'full');
+});
+
 test('the demo does not consume the import and newer modes win over old folds', () => {
   const { parts, disk, render, store } = fixture('Home', { demoOnly: true,
     homeFolds: { 'project:a//code': false, 'host:a': false } });
