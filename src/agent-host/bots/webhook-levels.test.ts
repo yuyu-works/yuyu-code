@@ -22,7 +22,6 @@ import {
 import type { RemoteSessionInspect } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { PortRequestError } from '@shared/port-rpc'
-import type { HostStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { SINCE_KETTU_0_1_107 } from '@shared/yuyu/kettu-version'
@@ -1205,12 +1204,21 @@ describe('a call that is not run', { timeout: 30_000 }, () => {
       h.far.transport = (call) =>
         handleBotRemoteCall({
           call,
+          // yuyu: The dispatcher checks the connection before attempting an offline send.
           hosts: [
             {
               id: 'far',
+              name: 'Far',
+              platform: 'linux',
               version,
+              publicKey: 'AAAA',
+              addresses: [],
+              deviceName: 'Here',
+              addedAt: 1,
+              lastOnlineAt: 2,
+              removed: false,
               connection: disconnected ? { state: 'offline' } : { state: 'online', peer: true },
-            } as HostStatus,
+            },
           ],
           openHostIds: new Set(disconnected ? [] : ['far']),
           getAccountContext: async () => {
