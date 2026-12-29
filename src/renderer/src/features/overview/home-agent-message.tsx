@@ -14,11 +14,14 @@ import {
   RotateLeft01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type {
-  AgentInboxArtifact,
-  AgentInboxItem,
-  AgentInboxOption,
-  AgentInboxOptionPreview,
+import {
+  isSafeAgentInboxUrl,
+  type AgentInboxArtifact,
+  type AgentInboxFact,
+  type AgentInboxItem,
+  type AgentInboxLink,
+  type AgentInboxOption,
+  type AgentInboxOptionPreview,
 } from '@shared/agent-inbox'
 import type { DecisionOption } from '@shared/decision'
 import { markHidden } from '@shared/hidden-text'
@@ -64,6 +67,44 @@ function linkHostOf(url: string): string {
   } catch {
     return url
   }
+}
+
+function safeInboxUrl(url?: string): string | null {
+  return typeof url === 'string' && isSafeAgentInboxUrl(url) ? url.trim() : null
+}
+
+function useMessageDetails(item: AgentInboxItem) {
+  const { t } = useTranslation('overview')
+  const sessionPrs = useSessionsStore((s) =>
+    item.autoArchiveSummary ? s.byId[item.sessionId]?.prs : undefined,
+  )
+  const links = new Map<string, AgentInboxLink>()
+  const primary = safeInboxUrl(item.link?.url)
+  if (primary && item.link) links.set(primary, { ...item.link, url: primary })
+  if (!item.autoArchiveSummary) return { links, facts: item.facts ?? [] }
+
+  // The same pull request can appear in the finished turn, the main link and the facts.
+  for (const pr of item.finished?.pullRequests ?? []) {
+    const url = safeInboxUrl(pr.url)
+    if (!url) continue
+    const state = sessionPrs?.find((entry) => entry.url === url)?.state ?? pr.state
+    links.set(url, {
+      url,
+      label: t('inbox.attachments.pullRequest', { number: pr.number }),
+      subtitle:
+        state === 'merged'
+          ? [pr.repo, t('inbox.attachments.merged')].join(t('inbox.meta.sep'))
+          : pr.repo,
+    })
+  }
+  const facts: AgentInboxFact[] = []
+  for (const fact of item.facts ?? []) {
+    const url = safeInboxUrl(fact.url)
+    if (!url || links.has(url)) facts.push(fact)
+    else links.set(url, { url, label: fact.label, subtitle: fact.value })
+  }
+  if (item.notDone) facts.push({ label: t('inbox.summary.notDone'), value: item.notDone })
+  return { links, facts }
 }
 
 export function HomeContextMarkdown({
@@ -416,6 +457,7 @@ export function HomeAgentMessageBody({
 }: HomeAgentMessageBodyProps) {
   const { t, i18n } = useTranslation(['overview', 'yuyu'])
   const displayItem = localizeAutoFailedInboxItem(item, i18n.language)
+  const { links, facts } = useMessageDetails(displayItem)
   const hasVisualPreviews = Boolean(displayItem.options?.some((o) => Boolean(o.preview)))
   const mode = homeMessageViewModeOf(displayItem)
   const isQuestion = mode === 'question'
@@ -452,24 +494,28 @@ export function HomeAgentMessageBody({
             <p className="k-ov-nonblocking-hint">{t('home.defaultChosenHint')}</p>
           )}
 
-          {item.link && (
-            <a className="k-ov-link-card" {...sessionLinkProps(item.link.url, item.sessionId)}>
+          {Array.from(links.values(), (link) => (
+            <a
+              key={link.url}
+              className="k-ov-link-card"
+              {...sessionLinkProps(link.url, item.sessionId)}
+            >
               <span className="k-ov-link-card__icon" aria-hidden="true">
                 <Icon icon={Link01Icon} size={15} />
               </span>
               <span className="k-ov-link-card__body">
                 <span className="k-ov-link-card__label" dir="auto">
-                  {item.link.label}
+                  {link.label}
                 </span>
                 <span className="k-ov-link-card__sub" dir="auto">
-                  {item.link.subtitle || linkHostOf(item.link.url)}
+                  {link.subtitle || linkHostOf(link.url)}
                 </span>
               </span>
               <span className="k-ov-link-card__arrow" aria-hidden="true">
                 <Icon icon={ArrowUpRight01Icon} size={14} />
               </span>
             </a>
-          )}
+          ))}
 
           {isPick && displayItem.options && hasVisualPreviews && (
             <MessageVisualVariants
@@ -500,9 +546,7 @@ export function HomeAgentMessageBody({
             />
           )}
 
-          {displayItem.facts && displayItem.facts.length > 0 && (
-            <HomeFacts facts={displayItem.facts} />
-          )}
+          <HomeFacts facts={facts} />
 
           {isQuestion && (
             <div className="k-ov-free">

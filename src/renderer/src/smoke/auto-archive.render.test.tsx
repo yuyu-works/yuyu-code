@@ -17,10 +17,13 @@ import * as toastMod from '@renderer/components/ui/toast'
 import { inboxUndoQueue, openInboxItem, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { followShownSession } from '@renderer/app/actions'
+import { dismissAllAttentionNotices, noticeOf } from '@renderer/app/attention-notices'
 import { InboxMessageView } from '@renderer/features/inbox/inbox-message-view'
 import { useInboxSenders } from '@renderer/features/inbox/senders-model'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
+import OverviewPage from '@renderer/features/overview/overview-page'
 import { useOverviewUiStore } from '@renderer/features/overview/use-overview'
+import * as sessionLinks from '@renderer/features/session/open-link'
 import { SessionView } from '@renderer/features/session/session-view'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -143,6 +146,106 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     }
     useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
     expect(openInboxItem(item.id, null, item.sessionId)).toBe(false)
+  })
+
+  it('opens a remote archive notice in Review with the remaining work and scoped links', async () => {
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200)
+    const toast = vi.spyOn(toastMod, 'eventToast').mockReturnValue('archive-notice')
+    const links = vi.spyOn(sessionLinks, 'sessionLinkProps')
+    const previous = useOverviewUiStore.getState()
+    const preview = 'https://preview.example.org/build'
+    const pull = 'https://github.com/acme/web/pull/218'
+    const item: AgentInboxItem = {
+      id: 'remote-archive',
+      sessionId: 'kettu-host:studio:finished',
+      kind: 'report',
+      renderKind: 'report',
+      title: 'Remote build ready',
+      taskTitle: 'Build preview',
+      createdAt: 1,
+      updatedAt: 1,
+      unread: false,
+      status: 'open',
+      autoArchiveSummary: true,
+      sessionArchived: true,
+      notDone: 'Check the first frame on mobile.',
+      facts: [
+        { label: 'Preview', value: 'Build 12', url: preview },
+        { label: 'Pull request', value: 'Ready for release', url: pull },
+        { label: 'Local path', value: 'Keep as text', url: 'file:///tmp/build' },
+      ],
+      finished: {
+        steps: 4,
+        durationMs: 30_000,
+        pullRequests: [
+          { url: pull, repo: 'acme/web', number: 218, state: 'merged' },
+          { url: 'javascript:alert(1)', repo: 'acme/web', number: 219 },
+        ],
+      },
+    }
+    const local = useSessionsStore.getState().byId.finished
+    if (!local) throw new Error('Missing local session')
+    useSessionsStore.getState().upsert({
+      ...local,
+      prs: [{ url: pull, repo: 'web', owner: 'acme', number: 218, state: 'open', failing: false }],
+    })
+    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: 'studio' } })
+    const answer = vi.spyOn(useAgentInboxStore.getState(), 'answer').mockResolvedValue({
+      ...item,
+      status: 'done',
+      done: { answer: { text: 'Check mobile' }, at: Date.now() },
+    })
+    try {
+      expect(openInboxItem(item.id, null, 'finished')).toBe(false)
+      noticeOf({
+        kind: 'turn-ended',
+        hostId: 'studio',
+        sessionId: 'finished',
+        inboxItemId: item.id,
+        title: item.title,
+        body: 'Done',
+      })
+      const action = toast.mock.calls[0]?.[1]
+      if (!action) throw new Error('Missing archive notice action')
+      action.onClick(document.createElement('button'))
+      expect(useOverviewUiStore.getState()).toMatchObject({
+        tab: 'review',
+        hostFilter: 'studio',
+        pickedOpen: `msg:${item.id}`,
+      })
+      const { container } = render(
+        <TooltipProvider>
+          <OverviewPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      const detail = container.querySelector('.k-ov-stage-inner')
+      if (!detail) throw new Error('Missing Overview detail')
+      expect(detail.textContent).toContain(item.title)
+      expect(detail.textContent).toContain('没做的')
+      expect(detail.textContent).toContain(item.notDone)
+      expect(detail.textContent).toContain('Keep as text')
+      expect(detail.textContent).toContain('Ready for release')
+      expect(detail.querySelector(`a[href="${preview}"]`)?.textContent).toContain('Build 12')
+      const prs = detail.querySelectorAll(`a[href="${pull}"]`)
+      expect(prs).toHaveLength(1)
+      expect(prs[0]?.textContent).toContain('合并请求 #218')
+      expect(prs[0]?.textContent).toContain('已合并')
+      expect(detail.querySelector('a[href^="file:"], a[href^="javascript:"]')).toBeNull()
+      expect(links).toHaveBeenCalledWith(preview, item.sessionId)
+      expect(links).toHaveBeenCalledWith(pull, item.sessionId)
+      const note = container.querySelector('.k-ov-note-input')
+      const send = container.querySelector('[data-ov-primary]')
+      if (!note || !send) throw new Error('Missing Review reply controls')
+      fireEvent.change(note, { target: { value: 'Check mobile' } })
+      fireEvent.click(send)
+      await settle()
+      expect(answer).toHaveBeenCalledExactlyOnceWith(item.id, { text: 'Check mobile' })
+    } finally {
+      cleanup()
+      dismissAllAttentionNotices()
+      useOverviewUiStore.setState(previous)
+    }
   })
 
   it('renders auto-archive summary in New (not Waiting), replies to restore with double-click guard, and keeps draft on failure', async () => {
