@@ -1433,3 +1433,36 @@ test('a retired notification format without posting identity cannot answer the c
   await later.press(button);
   assert.deepEqual(later.done, [['need', 'mac', 'mac/s1::req-1']]);
 });
+
+test('a late failed reply keeps its draft without covering the newer notification the user opened', async () => {
+  const on = phone();
+  const app = on.start([question(), permission('req-2', 's2')]);
+  await app.post(app.items);
+  const second = [...on.shade.values()].find(row => row.wantAgent?.parameters.kettuSessionId === 'mac/s2');
+  assert.ok(second);
+  const entered = Promise.withResolvers();
+  const receipt = Promise.withResolvers();
+  app.store.submitTypedReply = (...args) => {
+    entered.resolve(args.slice(0, 3));
+    return receipt.promise;
+  };
+  const { page } = app;
+  page.currentTab = 1;
+  page.overviewRoute = { kind: 'overview', visit: 1 };
+  const open = page.pushShell;
+  page.pushShell = target => {
+    page.overviewRoute = { ...target, visit: page.overviewRoute.visit + 1 };
+    open(target);
+  };
+  const pending = app.press(on.button('notifActionReply'), 'On dev');
+  assert.deepEqual(await entered.promise, ['mac/s1', 'ask-1', 'On dev']);
+  app.ability.captureIncomingWant(second.wantAgent);
+  page.pendingDeepLink = app.pending.get('page');
+  page.consumeDeepLink();
+  assert.deepEqual(app.done, [['need', 'mac', 'mac/s2::req-2']]);
+  receipt.resolve(false);
+  await pending;
+  assert.deepEqual(app.done, [['need', 'mac', 'mac/s2::req-2']]);
+  const key = await answers.NoticeSubjects.replyKey(app.items[0], app.store.workflowOwner(), app.store.hostPairingKey);
+  assert.equal(app.store.inboxNotes.get(key)?.text, 'On dev');
+});

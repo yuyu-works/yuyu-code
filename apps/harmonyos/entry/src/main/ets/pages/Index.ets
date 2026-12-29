@@ -3778,6 +3778,11 @@ struct Index {
   /** Does what a button of a notification says to the request it shows; otherwise its inbox item opens. */
   private async handleNoticePress(press: NoticePress): Promise<void> {
     if (this.security.locked) return;
+    const visit = this.overviewRoute?.visit;
+    const tab = this.currentTab;
+    const route = this.navStack?.[this.navStack.length - 1]?.id;
+    const stillHere = (): boolean => visit === this.overviewRoute?.visit && tab === this.currentTab &&
+      route === this.navStack?.[this.navStack.length - 1]?.id;
     const sessionId = press.sessionId;
     if (sessionId.length === 0) {
       this.pushShell({ kind: 'need', targetId: press.itemId });
@@ -3792,7 +3797,7 @@ struct Index {
         await this.store.toggleSessionMutedAction(sessionId, true, this.strings().language)) {
         return;
       }
-      this.openSessionWithExternalPlan(sessionId, press.entryId);
+      if (stillHere()) this.openSessionWithExternalPlan(sessionId, press.entryId);
       return;
     }
     const host = sessionId.split('/')[0];
@@ -3866,6 +3871,7 @@ struct Index {
     }
     if (scope !== this.store.overviewResolutionScope(host) || this.security.locked || securityLock.isLocked) return;
     if (press.action === 'reply' && press.replyText) NoticeSubjects.rememberReply(this.store.inboxNotes, host, press);
+    if (!stillHere()) return;
     this.pushShell({ kind: 'need', hostId: host,
       targetId: press.itemId || press.requestId || press.entryId || sessionId });
   }
