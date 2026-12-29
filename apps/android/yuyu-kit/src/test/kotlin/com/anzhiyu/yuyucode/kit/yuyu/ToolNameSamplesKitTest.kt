@@ -74,6 +74,30 @@ class ToolNameSamplesKitTest {
     }
 
     @Test
+    fun `joined titles use listed names and keep other names and lists intact`() {
+        val others = loadSamples().stringList("flatOthers")
+        assertTrue(others.isNotEmpty())
+        inBothLanguages { chinese, _ ->
+            for (title in others + "kettu_list_sessions,  kettu_notes_add") {
+                assertEquals(title, YuyuBrand.displayToolTitle(title, chinese))
+            }
+            for (prefix in listOf("kettu_", "mcp_kettu_", "mcp__kettu_")) {
+                for (tool in listOf("list_sessions", "find_tools", "read_kettu_guide")) {
+                    assertEquals(YuyuBrand.builtinToolTitle(tool, chinese), YuyuBrand.displayToolTitle(prefix + tool, chinese))
+                }
+                val plugin = prefix + "tidy__sort"
+                assertEquals(plugin, YuyuBrand.displayToolTitle(plugin, chinese))
+            }
+            for (prefix in listOf("kettu: ", "kettu：", "mcp__kettu__", "kettu.", "kettu/")) {
+                assertEquals(
+                    YuyuBrand.builtinToolTitle("a_tool_added_later", chinese),
+                    YuyuBrand.displayToolTitle(prefix + "a_tool_added_later", chinese),
+                )
+            }
+        }
+    }
+
+    @Test
     fun `list samples rename built-in entries and preserve third-party entries`() {
         val lists = loadSamples().getValue("lists").jsonArray
         assertTrue(lists.isNotEmpty())

@@ -145,6 +145,88 @@ class ToolNameSamplesAppTest {
     }
 
     @Test
+    fun `joined names retain their full titles in rows and permission text`() {
+        val titles = loadSamples().stringList("flatOthers")
+        assertTrue(titles.isNotEmpty())
+        inBothLanguages { chinese, _ ->
+            val prefix = if (chinese) "想使用 " else "Wants to use "
+            for (title in titles) {
+                val entry = ToolEntry(id = "t", title = title)
+                val session = SessionSummary(
+                    id = "s",
+                    agentId = "opencode",
+                    projectPath = "/work",
+                    status = SessionStatus.RUNNING,
+                    activity = SessionActivity(entryId = "t", toolKind = entry.toolKind, title = title, startedAt = 0.0),
+                )
+                assertEquals(title, entry.displayTitle)
+                assertEquals(title, session.currentWorkText())
+                assertEquals(title, ToolNames.ofMcp(entry)?.name)
+                assertEquals(title, humanizeToolTitle(entry))
+                assertEquals(title, buildPermissionRequestPresentation(entry).headline)
+                assertEquals(prefix + title, McpCall.permissionBody(prefix + title))
+            }
+            assertEquals(McpCall("kettu", "notes_add", direct = true), McpCall.of("kettu_notes_add")?.single())
+            assertNull(McpCall.of("mcp_kettu_notes_add"))
+            assertNull(McpCall.of("mcp__kettu_notes_add"))
+            for (joined in listOf("kettu_", "mcp_kettu_", "mcp__kettu_")) {
+                val title = joined + "tidy__sort"
+                val entry = ToolEntry(id = "p", title = title)
+                assertEquals("Sort", ToolNames.ofMcp(entry)?.name)
+                assertEquals("Tidy", ToolNames.ofMcp(entry)?.target)
+                assertEquals(title, entry.displayTitle)
+                assertEquals(title, buildPermissionRequestPresentation(entry).headline)
+                val mixed = entry.copy(title = "$title, mcp__github__search")
+                assertEquals("Tidy: Sort, github: search", ToolNames.ofMcp(mixed)?.name)
+            }
+            val item = ContextList.Item(name = "mcp_kettu_notes_add", detail = "kettu", tokens = "~200")
+            assertEquals(McpCall.builtinTitle("notes_add"), formatContextListItem(item).name)
+            assertEquals(item.name, formatContextListItem(item.copy(detail = null)).name)
+        }
+    }
+
+    @Test
+    fun `approval titles name listed script calls and retain their line measurements`() {
+        inBothLanguages { _, _ ->
+            val listed = McpCall.builtinTitle("list_sessions")
+            for ((title, expected) in listOf(
+                "kettu.list_sessions, github.search" to "$listed, github.search",
+                "kettu.json, kettu.list_sessions" to "kettu.json, $listed",
+                "kettu.json" to "kettu.json",
+                "kettu.notes_add" to "kettu.notes_add",
+                "kettu.list_sessions, search" to "kettu.list_sessions, search",
+                "kettu_list_sessions" to listed,
+                "kettu_notes_add" to "kettu_notes_add",
+            )) {
+                val shown = buildPermissionRequestPresentation(ToolEntry(id = "t", title = title, label = title))
+                assertEquals(expected, shown.headline)
+                assertTrue(shown.agentWords.isEmpty())
+                assertTrue(shown.fitsOneLine)
+                assertTrue(shown.offersAllowOnce)
+            }
+            val long = ToolEntry(id = "long", title = "kettu_" + "x".repeat(93))
+            val shown = buildPermissionRequestPresentation(long)
+            assertEquals(long.title, shown.headline)
+            assertFalse(shown.fitsOneLine)
+            assertFalse(shown.offersAllowOnce)
+
+            val widgetTitle = "kettu_" + "x".repeat(32)
+            val request = ThreadRequest.Permission(
+                tool = ToolEntry(id = "widget", title = widgetTitle),
+                permission = PendingPermission(
+                    requestId = "r",
+                    options = listOf(PendingPermission.Option("allow", "Allow once", PermissionKind.ALLOW_ONCE)),
+                ),
+            )
+            val widget = resolveWidgetRequest(null, listOf(request), null, "fallback")
+            assertEquals(widgetTitle, widget.summary)
+            assertNull(widget.allowOptionId)
+            val short = request.copy(tool = request.tool.copy(title = "kettu_notes_add"))
+            assertEquals("allow", resolveWidgetRequest(null, listOf(short), null, "fallback").allowOptionId)
+        }
+    }
+
+    @Test
     fun `list samples rename mixed dotted script calls in tool rows and running work text`() {
         val lists = loadSamples().getValue("lists").jsonArray
         assertTrue(lists.isNotEmpty())
@@ -798,10 +880,12 @@ class ToolNameSamplesAppTest {
             assertTrue(mixed.contains("a_tool_added_later"))
             assertTrue(mixed.contains("github: search_issues"))
 
-            val wrapped = humanizeToolTitle(ToolEntry(id = "t2", title = "mcp_kettu_a_tool_added_later"))
+            val wrapped = humanizeToolTitle(ToolEntry(id = "t2", title = "mcp_kettu_list_sessions"))
             assertNoKettu(wrapped, "humanizeToolTitle.wrapped(zh=$chinese)")
             assertTrue(wrapped.contains(appName))
-            assertTrue(wrapped.contains("a_tool_added_later"))
+            assertTrue(wrapped.contains("list_sessions"))
+            val other = "mcp_kettu_a_tool_added_later"
+            assertEquals(other, humanizeToolTitle(ToolEntry(id = "other", title = other)))
 
             val labeled = humanizeToolTitle(ToolEntry(id = "t3", title = "Run", label = "kettu: a_tool_added_later"))
             assertNoKettu(labeled, "humanizeToolTitle.labeled(zh=$chinese)")

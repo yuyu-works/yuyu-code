@@ -129,6 +129,7 @@ object YuyuBrand {
     private val MCP_CLAUDE_NAME = Regex("""^mcp__(\S+?)__(\S+)$""")
     private val MCP_COLON_NAME = Regex("""^kettu\s*[:：]\s*([a-z0-9_]+)$""")
     private val MCP_JOINED_NAME = Regex("""^kettu([_./])([a-z0-9_]+)$""")
+    private val MCP_FLAT_NAME = Regex("""^(?:mcp__?)?kettu_([A-Za-z0-9_-]+)$""")
     private val MCP_WRAPPED_PREFIX = Regex("""^mcp__?kettu_""")
     private val MCP_DOTTED_CALL = Regex("""^[A-Za-z_$][\w$]*\.[A-Za-z_$][\w$]*$""")
     private val SIDE_CHAT_KETTU_STEP = Regex("""^kettu ([a-z0-9_]+)$""")
@@ -143,6 +144,10 @@ object YuyuBrand {
     /** Display-only title for a built-in MCP tool in the current UI language. */
     fun builtinToolTitle(tool: String, chinese: Boolean): String =
         shownName(chinese) + (if (chinese) "：" else ": ") + builtinToolName(tool)
+
+    /** The suffix to look up for display when the server and tool share a single underscore. */
+    fun joinedToolName(name: String): String? =
+        if (name.startsWith("mcp__kettu__")) null else MCP_FLAT_NAME.matchEntire(name)?.groupValues?.get(1)
 
     /** Display-only server name for grants and forms: recognizes only the exact built-in server id. */
     fun displayServerName(server: String, chinese: Boolean): String =
@@ -260,6 +265,33 @@ object YuyuBrand {
             return displayExplicitToolTitle(title, chinese)
         }
         val rawParts = title.split(',')
+        for (part in rawParts) {
+            val joined = joinedToolName(part.trim()) ?: continue
+            if (joined !in YUYU_OWN_TOOLS) return title
+        }
+        return formatToolList(title, rawParts, chinese)
+    }
+
+    /** Dotted names on approval cards also occur as file names. Only label listed calls. */
+    fun displayApprovalScript(title: String, chinese: Boolean): String {
+        val parts = title.split(',').map { it.trim() }
+        if (!parts.all { MCP_DOTTED_CALL.matches(it) }) return title
+        var changed = false
+        val shown = parts.joinToString(", ") { part ->
+            val tool = part.removePrefix("$MCP_SERVER.")
+            if (tool != part && tool in YUYU_OWN_TOOLS) {
+                changed = true
+                builtinToolTitle(tool, chinese)
+            } else part
+        }
+        return if (changed) shown else title
+    }
+
+    /** Keep the original one-line measurements independent of the labels chosen for display. */
+    fun toolTitleForLayout(title: String, chinese: Boolean): String =
+        formatToolList(title, title.split(','), chinese)
+
+    private fun formatToolList(title: String, rawParts: List<String>, chinese: Boolean): String {
         val directNames = ArrayList<String>(rawParts.size)
         var allDirect = true
         for (part in rawParts) {
