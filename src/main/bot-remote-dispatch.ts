@@ -975,10 +975,17 @@ function receivedOf(value: unknown): { received?: TurnOrigin } {
 
 const MAX_ARCHIVED_REQUEST_SCAN_PAGES = 100
 
+// A moved Bot keeps its request IDs. Only the sending device can claim a late dispatch
+// by request ID. Updates for an already identified session still travel by session ID.
+function sentFromHere(summary: SessionSummary, deviceId?: string | null): boolean {
+  return deviceId === undefined || (deviceId !== null && summary.bot?.homeHostId === deviceId)
+}
+
 function pickBestBotRequestSession(
   summaries: readonly (SessionSummary | null | undefined)[],
   call: BotFindRequestSessionRemoteCall,
   excluded: ReadonlySet<string> | null,
+  deviceId?: string | null,
 ): SessionSummary | undefined {
   let best: SessionSummary | undefined
   for (const summary of summaries) {
@@ -987,7 +994,8 @@ function pickBestBotRequestSession(
     if (
       summary.bot?.role !== 'work' ||
       summary.bot.requestId !== call.requestId ||
-      summary.bot.botId !== call.botId
+      summary.bot.botId !== call.botId ||
+      !sentFromHere(summary, deviceId)
     ) {
       continue
     }
@@ -1079,6 +1087,7 @@ export async function readRemoteBotSessionState(params: {
  */
 export async function findRemoteBotRequestSession(params: {
   call: BotFindRequestSessionRemoteCall
+  deviceId?: string | null
   host?: HostStatus
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
 }): Promise<BotRemoteAnswer> {
@@ -1099,7 +1108,7 @@ export async function findRemoteBotRequestSession(params: {
         message: 'Invalid sessions.list response from remote host.',
       }
     }
-    const activeMatch = pickBestBotRequestSession(activeList, call, excluded)
+    const activeMatch = pickBestBotRequestSession(activeList, call, excluded, params.deviceId)
     if (activeMatch) {
       return { ok: true, data: toRemoteRequestSessionMatch(activeMatch) }
     }
@@ -1154,6 +1163,7 @@ export async function findRemoteBotRequestSession(params: {
         page.items.map((item) => item?.summary),
         call,
         excluded,
+        params.deviceId,
       )
       if (match) {
         return { ok: true, data: toRemoteRequestSessionMatch(match) }
@@ -1190,7 +1200,7 @@ export async function findRemoteBotRequestSession(params: {
       message: 'Invalid sessions.list response from remote host.',
     }
   }
-  const best = pickBestBotRequestSession(list, call, excluded)
+  const best = pickBestBotRequestSession(list, call, excluded, params.deviceId)
   if (!best) return { ok: true, data: null }
   return { ok: true, data: toRemoteRequestSessionMatch(best) }
 }
@@ -1385,6 +1395,7 @@ export async function readRemoteBotArtifact(params: {
 export function botRemoteSessionUpdateEvent(
   hostId: string,
   summary: SessionSummary,
+  deviceId?: string | null,
 ): Extract<BotRemoteEvent, { kind: 'session_update' }> {
   const wt = summary.worktree
   const worktree =
@@ -1420,7 +1431,7 @@ export function botRemoteSessionUpdateEvent(
       : {}),
     ...(summary.botSeen ? { seen: true as const } : {}),
     ...(summary.botDroppedCalls ? { droppedCalls: summary.botDroppedCalls } : {}),
-    ...(summary.bot?.role === 'work' && summary.bot.requestId
+    ...(summary.bot?.role === 'work' && summary.bot.requestId && sentFromHere(summary, deviceId)
       ? { botId: summary.bot.botId, botRequestId: summary.bot.requestId }
       : {}),
     ...(typeof summary.createdAt === 'number' ? { createdAt: summary.createdAt } : {}),
@@ -1444,6 +1455,8 @@ export async function handleBotRemoteCall(params: {
   hosts: readonly HostStatus[]
   /** Includes hosts hidden by an account switch. Null until a complete snapshot is available. */
   knownHosts?: readonly HostStatus[] | null
+  /** The device ID this computer connects with, as stored on the runner. */
+  deviceId?: string | null
   openHostIds: ReadonlySet<string>
   getAccountContext(): Promise<BotAccountContextData>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
@@ -1590,7 +1603,12 @@ export async function handleBotRemoteCall(params: {
       }
       case 'find_request_session': {
         const targetHost = hosts.find((host) => host.id === call.hostId)
-        return await findRemoteBotRequestSession({ call, host: targetHost, callHost })
+        return await findRemoteBotRequestSession({
+          call,
+          host: targetHost,
+          deviceId: params.deviceId,
+          callHost,
+        })
       }
       case 'read_work_requests':
         return await readRemoteBotWorkRequests({ call, callHost })

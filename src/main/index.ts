@@ -2479,7 +2479,7 @@ async function start(): Promise<void> {
       if (typed?.type === 'session.summary') {
         const s = typed.summary
         if (wantsBot) {
-          agentHost.pushBotRemoteEvent(botRemoteSessionUpdateEvent(hostId, s))
+          agentHost.pushBotRemoteEvent(botRemoteSessionUpdateEvent(hostId, s, remoteHost.deviceId))
         }
         if (wantsBridge) {
           agentHost.pushHostBridgeEvent({
@@ -2538,6 +2538,7 @@ async function start(): Promise<void> {
   botRemoteHandler = (call) =>
     handleBotRemoteCall({
       call,
+      deviceId: remoteHost.deviceId,
       ...remoteHost.bridgeHosts,
       openHostIds: new Set(hostSessions.openHosts()),
       getAccountContext: async () => {

@@ -2449,6 +2449,45 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     expect(callHost.mock.calls.filter(([, m]) => m === 'projects.worktreeSettings')).toHaveLength(1)
   })
 
+  it('keeps late dispatches with their original home after a Bot moves', async () => {
+    const call = {
+      kind: 'find_request_session',
+      hostId: HOST_ID,
+      botId: 'bot-1',
+      requestId: 'req-1',
+    } as const
+    const session = (id: string, createdAt: number, homeHostId: string | null) =>
+      ({
+        id,
+        createdAt,
+        origin: 'bot_work',
+        status: 'running',
+        permissionCount: 0,
+        archivedAt: null,
+        bot: { botId: call.botId, role: 'work', requestId: call.requestId, homeHostId },
+      }) as SessionSummary
+    const old = session('old', 1, 'sender')
+    const next = session('next', 2, 'new-home')
+    const local = session('local', 3, null)
+    const lookup = (...rows: SessionSummary[]) =>
+      handleBotRemoteCall({
+        call,
+        deviceId: 'sender',
+        hosts: [makeHost()],
+        openHostIds: new Set([HOST_ID]),
+        getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+        callHost: async () => rows,
+      })
+    await expect(lookup(old, next, local)).resolves.toMatchObject({ data: { sessionId: 'old' } })
+    await expect(lookup(next, local)).resolves.toEqual({ ok: true, data: null })
+    expect(botRemoteSessionUpdateEvent(HOST_ID, old, 'sender').botRequestId).toBe(call.requestId)
+    for (const row of [next, local]) {
+      const event = botRemoteSessionUpdateEvent(HOST_ID, row, 'sender')
+      expect(event.sessionId).toBe(row.id)
+      expect(event.botRequestId).toBeUndefined()
+    }
+  })
+
   it('finds existing remote Bot work sessions by (botId, requestId), excludes prior attempts, and preserves bot metadata on session_update (#7705)', async () => {
     const onlineHost = makeHost([SESSION_SCOPE_FEATURE])
     const callHost = vi.fn(async (_hostId: string, method: string) => {
