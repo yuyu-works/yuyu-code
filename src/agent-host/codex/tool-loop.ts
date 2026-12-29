@@ -13,8 +13,9 @@ import type { ThreadItem } from './protocol'
 /**
  * Extracts a tool label and canonical call+result signature from a completed Codex `ThreadItem`,
  * or null for non-tool items (such as reasoning or assistant text) that must not reset a streak.
+ * A tool without a comparable result returns undefined to break the streak.
  */
-export function codexToolCallFingerprint(item: ThreadItem): ToolLoopObservation | null {
+export function codexToolCallFingerprint(item: ThreadItem): ToolLoopObservation | null | undefined {
   switch (item.type) {
     case 'collabAgentToolCall': {
       const label = item.tool?.trim() || 'collaboration'
@@ -50,6 +51,7 @@ export function codexToolCallFingerprint(item: ThreadItem): ToolLoopObservation 
         }),
       }
     case 'commandExecution':
+      if (item.aggregatedOutput == null) return undefined
       return {
         toolLabel: 'commandExecution',
         signature: stableToolFingerprint({
@@ -71,19 +73,9 @@ export function codexToolCallFingerprint(item: ThreadItem): ToolLoopObservation 
         }),
       }
     case 'webSearch':
-      return {
-        toolLabel: 'webSearch',
-        signature: stableToolFingerprint({
-          type: item.type,
-          query: item.query,
-          action: item.action,
-        }),
-      }
     case 'imageView':
-      return {
-        toolLabel: 'imageView',
-        signature: stableToolFingerprint({ type: item.type, path: item.path }),
-      }
+      // A query or file path identifies the input, but the contents can change between calls.
+      return undefined
     case 'imageGeneration':
       return {
         toolLabel: 'imageGeneration',
@@ -147,7 +139,11 @@ export class CodexToolLoopController {
     actions: CodexToolLoopActions,
   ): void {
     const observation = codexToolCallFingerprint(item)
-    if (!observation) return
+    if (observation === null) return
+    if (observation === undefined) {
+      this.guards.get(threadId)?.breakStreak()
+      return
+    }
     let guard = this.guards.get(threadId)
     if (!guard) {
       guard = new ToolCallLoopGuard(this.nudgeThreshold)

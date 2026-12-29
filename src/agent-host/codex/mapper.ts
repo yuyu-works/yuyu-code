@@ -15,6 +15,7 @@ import { resetTimeText } from '@shared/plan-limits'
 import {
   cutToolOutput,
   fenceToolOutput,
+  TOOL_OUTPUT_LIMIT,
   trimToolOutputDelta,
   type ContentRef,
   type EntryChanges,
@@ -1518,6 +1519,12 @@ export class ThreadMapper {
     state.announced = false
     addEntry(ctx, out, { kind: 'thought', id, markdown: delta, streaming: !ctx.replaying })
     if (!ctx.replaying) ctx.scope.thoughts.set(id, ctx.now)
+  }
+
+  /** A clipped tail can hide earlier differences, so only compare intact streams. */
+  completeCommandOutput(itemId: string): string | undefined {
+    const output = this.outputs.get(itemId)
+    return output !== undefined && output.length <= TOOL_OUTPUT_LIMIT ? output : undefined
   }
 
   private command(

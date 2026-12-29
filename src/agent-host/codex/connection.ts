@@ -3798,6 +3798,7 @@ export class CodexConnection implements AgentConnection {
       return
     }
     let learnedChildren: string[] = []
+    let completed: ThreadItem | undefined
     switch (method) {
       case 'turn/started':
         this.turnStarted(threadId, p.turn as Turn)
@@ -3863,8 +3864,15 @@ export class CodexConnection implements AgentConnection {
       case 'item/completed': {
         const item = p.item as ThreadItem
         learnedChildren = this.learnItemChildren(item, threadId)
-        if (method === 'item/completed' && item.type === 'plan')
-          this.thread(threadId).plan = item.id
+        if (method === 'item/completed') {
+          if (item.type === 'plan') this.thread(threadId).plan = item.id
+          completed = item
+          // Delivery consumes the stream. Use it for comparison without changing the notification.
+          if (item.type === 'commandExecution' && item.aggregatedOutput == null) {
+            const output = this.threads.get(threadId)?.mapper.completeCommandOutput(item.id)
+            if (output !== undefined) completed = { ...item, aggregatedOutput: output }
+          }
+        }
         break
       }
     }
@@ -3909,9 +3917,7 @@ export class CodexConnection implements AgentConnection {
         if (record) record.retries = 0 // yuyu: the request that asked for it is done
         this.scheduleContextSync(threadId)
       }
-      if (method === 'item/completed') {
-        this.observeToolLoop(threadId, item)
-      }
+      if (completed) this.observeToolLoop(threadId, completed)
     }
     if (method === 'thread/tokenUsage/updated') {
       const usage = p.tokenUsage as ThreadTokenUsage | undefined
