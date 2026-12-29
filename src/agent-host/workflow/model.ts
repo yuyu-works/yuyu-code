@@ -191,6 +191,8 @@ export interface RoundRecord extends ReviewReason {
   pathsRecorded?: boolean
   /** Native tier granted to this paired session when starting the step. */
   remoteGrant?: WorkflowPermissionMode
+  /** The lowest known choice on the same agent while replacing this session. */
+  replacementLimit?: WorkflowPermissionMode
   /** Ordered follow-ups held until the paired computer can take them safely. */
   remoteMessages?: RemoteStepMessage[]
   /** Its start on the paired computer, until that is answered. */
@@ -557,6 +559,7 @@ function isRound(value: unknown): value is RoundRecord {
         isNullableString(merge.error))) &&
     (value.pathBase === undefined || isPathBases(value.pathBase)) &&
     (value.remoteGrant === undefined || isWorkflowPermissionMode(value.remoteGrant)) &&
+    (value.replacementLimit === undefined || isWorkflowPermissionMode(value.replacementLimit)) &&
     (value.remoteMessages === undefined ||
       (Array.isArray(value.remoteMessages) && value.remoteMessages.every(isRemoteStepMessage))) &&
     (value.pathsRecorded === undefined || typeof value.pathsRecorded === 'boolean') &&

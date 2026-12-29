@@ -12519,6 +12519,46 @@ steps:
       h.close()
     })
 
+    it.each(['return', 'note'])(
+      'keeps the lower mode picked on the old computer during replacement (%s)',
+      async (arrival) => {
+        const h = await remoteReview()
+        try {
+          h.peer.supportsCeiling = false
+          h.peer.mode = 'read-only'
+          if (arrival === 'return') {
+            await h.finish()
+            let reads = 0
+            h.peer.beforeInspect = async () => {
+              // The stop readback may no longer report the user's old selection.
+              if (++reads > 1) h.peer.mode = undefined
+            }
+          }
+          await h.update('auto')
+          if (arrival === 'return') await h.again()
+          else await h.note()
+          await settle()
+
+          const kinds = h.calls.map((call) => call.kind)
+          const stop = kinds.indexOf('stop_session')
+          const readback = kinds.indexOf('inspect_session', stop + 1)
+          expect(stop).toBeGreaterThanOrEqual(0)
+          expect(readback).toBeGreaterThan(stop)
+          expect(kinds.indexOf('create_session')).toBeGreaterThan(readback)
+          expect(h.sentModes).toEqual([])
+          const launches = h.calls.filter((call) => call.kind === 'create_session')
+          expect(launches).toHaveLength(1)
+          expect(launches[0]!.params).toMatchObject({
+            agentId: 'codex',
+            permissionMode: 'ask',
+            options: { mode: 'read-only' },
+          })
+        } finally {
+          h.close()
+        }
+      },
+    )
+
     it('stops scheduled work even when the session appears idle', async () => {
       const h = await remoteReview()
       await h.finish()

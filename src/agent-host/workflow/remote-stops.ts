@@ -2,6 +2,7 @@
 // offline or transiently unreachable, verifying local task state, remote session ownership, and
 // remote-clock turn identity before re-sending stop.
 
+import { harnessOf } from '@shared/agents'
 import {
   ACTIVE_DISPATCH_STATUSES,
   type HostBridgeAnswer,
@@ -10,6 +11,12 @@ import {
   type RemoteSessionSummary,
   type RemoteToolStopResult,
 } from '@shared/host-dispatch'
+import {
+  isRankedHarness,
+  permissionModeRank,
+  workflowPermissionForRank,
+  workflowPermissionRank,
+} from '@shared/permission-modes'
 import type { PendingRemoteStop, PendingRemoteStopReason } from '@shared/workflow'
 import type { RoundRecord, TaskRecord } from './model'
 import type { StopOwner, WorkflowStopsFile } from './remote-stop-store'
@@ -168,6 +175,17 @@ export function verifyRemoteStopOwnership(
     inspect.remoteStartedBy.hostId === selfHostId &&
     inspect.remoteStartedBy.sessionId === expectedSessionId
   )
+}
+
+/** A displayed choice can restrict the replacement, never authorize skipping the stop. */
+export function rememberReplacementLimit(round: RoundRecord, inspect: RemoteSessionInspect): void {
+  const agentId = round.by?.agentId
+  if (!agentId || inspect.summary.agentId !== agentId || !inspect.mode?.id) return
+  const harness = harnessOf(agentId)
+  if (!isRankedHarness(harness)) return
+  const rank = permissionModeRank(harness, inspect.mode.id)
+  if (rank === null || rank >= workflowPermissionRank(round.replacementLimit ?? 'full-access')) return
+  round.replacementLimit = workflowPermissionForRank(rank)
 }
 
 /** An archived report must close this round, using only the executing computer's clock. */
@@ -568,8 +586,9 @@ export class RemoteStopManager {
       )
         return null
       const decision = verifyRemoteStopInspect(task, entry, this.deps.selfHostId(), data)
+      if (decision.action === 'drop' && decision.reason !== 'idle') return null
+      rememberReplacementLimit(round, data)
       if (decision.action === 'stop') return 'stop'
-      if (decision.reason !== 'idle') return null
       return data.held ||
         data.summary.permissionCount ||
         data.summary.turnStartedAt != null ||

@@ -10,7 +10,11 @@ import type {
 } from '@shared/host-dispatch'
 import type { RemoteStepMessage, RoundRecord, TaskRecord } from './model'
 import { launchUnanswered } from './remote-launch'
-import { verifyRemoteStopOwnership, type RemoteStopManager } from './remote-stops'
+import {
+  rememberReplacementLimit,
+  verifyRemoteStopOwnership,
+  type RemoteStopManager,
+} from './remote-stops'
 import type { StepPermissions } from './step-permissions'
 
 type Send = Extract<HostBridgeCall, { kind: 'send_session' }>
@@ -91,15 +95,19 @@ export class RemoteMessages {
     const stepCeiling = this.deps.permissions.ceiling(task, round)
     if (!stepCeiling) return this.deps.call(call, launch)
     if (
-      !inspected.stepCeiling ||
       inspected.summary.agentId !== stepCeiling.agentId ||
       !verifyRemoteStopOwnership(task, call, this.deps.self(), inspected)
     )
       return 'replace'
+    const replace = () => {
+      rememberReplacementLimit(round, inspected)
+      return 'replace' as const
+    }
+    if (!inspected.stepCeiling) return replace()
     const answer = await this.deps.call({ ...call, stepCeiling }, launch)
     if (!answer.ok) return answer
     const result = (answer.data as { delivered?: string } | null)?.delivered
-    if (result === 'step_rejected') return 'replace'
+    if (result === 'step_rejected') return replace()
     if (result === 'step_busy') return 'busy'
     return result === 'sent' ? answer : 'wait'
   }

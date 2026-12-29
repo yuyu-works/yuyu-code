@@ -786,9 +786,12 @@ describe('a step on a paired computer whose start got no answer (#10431)', () =>
       const taskId = await h.start()
       const roundId = await h.asks(taskId)
       const sessionId = (await h.sessions())[0]!.id
+      // Only a ceiling-aware send can leave a busy or rejected receipt.
+      await h.request().request('tasks.update', { taskId, permissionMode: 'ask' })
       h.fates.push('dropped')
       await h.request().request('tasks.answer', { taskId, roundId, outcome: 'Again' })
       await h.waits(taskId)
+      expect(h.launches[1]).toMatchObject({ stepCeiling: { level: 'ask' } })
       const requestId = h.launches[1]!.requestId
       const text = 'Include the field validation case'
       await h.request().request('tasks.pin', {

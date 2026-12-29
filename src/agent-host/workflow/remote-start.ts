@@ -1,4 +1,5 @@
 import { isRecordDamaged } from '@shared/agent-host'
+import { narrowTaskPermissionPolicy } from '@shared/permission-modes'
 import type { FromSession } from '@shared/thread'
 import {
   ACTIVE_DISPATCH_STATUSES,
@@ -192,7 +193,10 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
       step,
       pick: round.by!,
       projectPath: round.projectPath ?? null,
-      permission: permissions.remote(task, round.stepId),
+      permission: narrowTaskPermissionPolicy(
+        permissions.remote(task, round.stepId),
+        round.replacementLimit ? { level: round.replacementLimit } : null,
+      ),
       catalog,
       promptText: remoteStepPrompt({ ...task, notes: start.notes }, round, where, options),
       title: input.title() ?? `${task.title} · ${step.name}`,
