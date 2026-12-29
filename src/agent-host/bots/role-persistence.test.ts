@@ -14,6 +14,7 @@ import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import { HostError } from '../errors'
 import { BotManager } from './manager'
 import type { BotSessionBridge } from './manager-deps'
+import { BotSettingsFiles } from './settings-files'
 import { BotRoleConflictError, BotStorage, hashRoleMarkdown } from './storage'
 import { BotTools, UPDATE_BOT, type BotAnswer, type BotAsk } from './tools'
 
@@ -445,6 +446,35 @@ describe('Bot ROLE.md 解耦落盘与外部编辑冲突保护 (#4639)', () => {
       description: 'from settings',
       grants: value.grants,
     })
+  })
+
+  it.each([2, 3])('retries snapshot recovery after %i failed writes', async (failures) => {
+    const log = vi.fn()
+    const settings = () => new BotSettingsFiles(dir, log)
+    const file = path.join(dir, 'state', 'routines.json')
+    await settings().write('routines', 'approved')
+    await settings().begin('outside', [])
+    await writeFile(file, 'edited')
+    const replace = atomicWrite.replaceFile
+    let attempts = 0
+    const writes = vi.spyOn(atomicWrite, 'replaceFile').mockImplementation(async (...args) => {
+      if (args[0] === file && ++attempts <= failures) throw new Error('Disk full')
+      await replace(...args)
+    })
+    try {
+      await settings().recover()
+    } finally {
+      writes.mockRestore()
+    }
+    expect(attempts).toBe(3)
+    expect(await readFile(file, 'utf8')).toBe(failures === 2 ? 'approved' : 'edited')
+    expect(log).toHaveBeenCalledTimes(failures === 2 ? 0 : 1)
+    const names = await readdir(settings().folder)
+    expect(names).not.toContain('routines.saved')
+    expect(names.filter((n) => n.endsWith('.damaged'))).toHaveLength(failures === 2 ? 0 : 1)
+    await settings().write('routines', 'newer')
+    await settings().recover()
+    expect(await readFile(file, 'utf8')).toBe('newer')
   })
 
   it('preserves a routine saved in the app across an interrupted outside turn', async () => {

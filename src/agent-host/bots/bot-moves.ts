@@ -646,7 +646,6 @@ export class BotMoves {
         const now = this.host.now()
         await saveBotPatch(this.host.bots, this.host.storage, current, {
           ...current,
-          paused: false,
           updatedAt: now,
           homeClaimedAt: Math.max(now, (current.homeClaimedAt ?? 0) + 1),
         })

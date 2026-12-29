@@ -2,7 +2,7 @@
 // session takes the key over, at which permission each call runs, and what never crosses between
 // keys, webhooks and the owner's own permissions.
 
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -741,9 +741,8 @@ describe('webhook calls with a key', () => {
     return (manager as unknown as { webhookSessions: WebhookSessions }).webhookSessions
   }
 
-  async function pairForMove(receive: () => Promise<void>) {
-    await manager.dispose()
-    manager = makeManager({
+  function withLaptop(receive: () => Promise<void>) {
+    return makeManager({
       remote: async (call) => {
         if (call.kind === 'move_bot') {
           await receive()
@@ -762,9 +761,33 @@ describe('webhook calls with a key', () => {
         return { ok: true, data: call.kind === 'list_targets' ? [laptop] : null }
       },
     })
+  }
+
+  async function pairForMove(receive: () => Promise<void>) {
+    await manager.dispose()
+    manager = withLaptop(receive)
     await manager.load()
     return botWith()
   }
+
+  it('blocks a move for a waiting call even with a damaged runtime snapshot', async () => {
+    const { botId, hookId } = await botWith()
+    expect(await send(hookId, { sessionKey: 'a', n: 1 })).toEqual(ACCEPTED)
+    expect(await send(hookId, { sessionKey: 'a', n: 2 })).toEqual(ACCEPTED)
+    await manager.setPaused(botId, true)
+    await finish(created[0]!.sessionId)
+    expect(waitingKeys().pendingCount(botId)).toBe(1)
+    await manager.dispose()
+
+    const review = path.join(dir, 'state', 'bot-settings-review')
+    await mkdir(review, { recursive: true })
+    await writeFile(path.join(review, 'bots-runtime.saved'), '{')
+    const receive = vi.fn(async () => {})
+    manager = withLaptop(receive)
+    await manager.load()
+    await expect(manager.moveHome(botId, 'laptop')).rejects.toThrow(/webhook calls \(1\)/)
+    expect(receive).not.toHaveBeenCalled()
+  })
 
   it('keeps a pending call on a paused Bot until it can run once before moving', async () => {
     const receive = vi.fn(async () => {})

@@ -1696,16 +1696,17 @@ export class RoutineTools {
       enabled,
     }
     const after = this.cardOf(afterRoutine, bots)
-    // A display name never enters the run prompt. Disabling alone grants no new access.
+    // A display name never enters the run prompt, and disabling grants no new access.
     const callerBotId = this.deps.sessionBot?.(caller.sessionId) ?? null
+    const keys = Object.keys(changes)
+    const onlyRename = keys.length === 1 && changes.name !== undefined
     const ownerEdit =
       !caller.external &&
       (view.botId ?? null) === callerBotId &&
-      Object.keys(changes).length === 1 &&
-      ((changes.name !== undefined && callerBotId !== null && view.projectPath === null) ||
+      ((onlyRename && callerBotId !== null && view.projectPath === null) ||
         (!caller.subagent &&
           by === null &&
-          (changes.name !== undefined || changes.enabled === false) &&
+          keys.every((key) => key === 'name' || (key === 'enabled' && enabled === false)) &&
           sameProjectPath(view.projectPath, this.deps.sessionProject(caller.sessionId))))
     return {
       ask: {
@@ -1719,7 +1720,7 @@ export class RoutineTools {
       targets: ownerEdit ? [] : [privilegeTargetOf(view), privilegeTargetOf(afterRoutine)],
       apply: async () => {
         const next = await this.deps.update(view.id, changes, by, view)
-        const changed = Object.keys(changes)
+        const changed = keys
           .filter((key) => key !== 'botFullAccess')
           .map((key) => (key === 'trigger' ? 'schedule' : key === 'botId' ? 'bot' : key))
         const when =
