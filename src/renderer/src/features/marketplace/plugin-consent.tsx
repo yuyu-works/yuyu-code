@@ -83,12 +83,10 @@ export function Group({
   return (
     <section className="mx-sheet-sec">
       {heading && (
-        <div className="mx-sheet-lbl">
-          <span>
-            {icon && <Icon icon={icon} size={13} />}
-            {heading}
-          </span>
-        </div>
+        <h3 className="mx-sheet-heading">
+          {icon && <Icon icon={icon} size={13} />}
+          {heading}
+        </h3>
       )}
       <div className="mx-sheet-list">{children}</div>
     </section>

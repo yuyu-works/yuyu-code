@@ -110,7 +110,9 @@ function page(id: string, side = id) {
         <button type="button">row</button>
       </aside>
       <Composer key={id} sessionId={id} agentName="Codex" trayAgentId={AGENT} trayHostId={null} />
-      <LegacySideChat key={`side-${side}`} sessionId={side} />
+      <section data-side-window="">
+        <LegacySideChat key={`side-${side}`} sessionId={side} />
+      </section>
     </TooltipProvider>
   )
 }
@@ -156,6 +158,18 @@ it('gives a side chat the focus once, and the composer each time a session is sw
   act(() => openSideChat('pinned', 'a passage'))
   expect(sideDraft('pinned').quote).toBe('a passage')
   expect(document.activeElement).toBe(sideInput())
+})
+
+it('takes focus from a button in the previous session side window', async () => {
+  const { getByRole, rerender } = render(page('pinned'))
+  await settle()
+  const clear = getByRole('button', { name: 'Clear' })
+  act(() => clear.focus())
+  expect(document.activeElement).toBe(clear)
+  rerender(page('finished', 'pinned'))
+  await settle()
+  expect(clear.isConnected).toBe(true)
+  expect(inComposer()).toBe(true)
 })
 
 it('takes the focus from the row a session was opened with, and not again later', async () => {

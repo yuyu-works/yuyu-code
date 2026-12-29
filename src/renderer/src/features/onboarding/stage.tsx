@@ -370,10 +370,7 @@ export function CloudDiagram({ signedIn }: { signedIn: string }) {
         <BrandIcon size={30} />
         <span>
           <b>{t('stage.cloud')}</b>
-          <small>
-            <i className="kob-live" />
-            {t('stage.connected')}
-          </small>
+          <small>{t('stage.connected')}</small>
         </span>
       </div>
       <span className="kob-tag" style={at(374, 434)}>
