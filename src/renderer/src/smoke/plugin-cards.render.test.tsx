@@ -157,7 +157,7 @@ describe('overview.card plugin slot', () => {
       })
     })
     expect(document.querySelector('.k-slot-cards')).toBeNull()
-    expect(document.querySelector(empty)!.nextElementSibling).toBeNull()
+    expect(document.querySelector(`${empty} ~ :not([aria-hidden="true"])`)).toBeNull()
   })
 
   it('loads cleanly with Inbox without crashing or rendering a slot card', async () => {

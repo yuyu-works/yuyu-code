@@ -169,7 +169,9 @@ export function OverviewDetailPane({
 
   useEffect(() => () => clearUndo(), [clearUndo])
 
+  const lastSubmitted = useRef<string | null>(null)
   const recordAnswered = useCallback((record: RequestUndoRecord) => {
+    if (lastSubmitted.current !== record.instance) return
     if (undoTimerRef.current !== null) clearTimeout(undoTimerRef.current)
     setLastAnswered(record)
     undoTimerRef.current = setTimeout(() => {
@@ -237,12 +239,6 @@ export function OverviewDetailPane({
     item.kind === 'chat' || item.kind === 'bot'
       ? (item.activitySession?.node.summary ?? item.idleNode?.summary ?? null)
       : null
-  const {
-    draft: replyText,
-    setDraft: setReplyText,
-    sending,
-    send: handleSendNote,
-  } = useInboxNote(sessionSummary)
   const outputs = useOutputs(sessionSummary)
   const replica = useThreadsStore((s) =>
     sessionSummary ? s.replicas[sessionSummary.id] : undefined,
@@ -276,6 +272,15 @@ export function OverviewDetailPane({
     if (item.routine?.activeRun?.sessionId) ids.add(item.routine.activeRun.sessionId)
     return requests.filter((req) => req.source !== 'task' && ids.has(req.sessionId))
   }, [item.kind, item.id, item.subsessions, item.routine, requests])
+
+  const primary = matchingRequests[0]
+  const noteRequest = primary?.source === 'entry' && primary.requestKind === 'permission' ? primary : undefined
+  const {
+    draft: replyText,
+    setDraft: setReplyText,
+    sending,
+    send: handleSendNote,
+  } = useInboxNote(noteRequest?.summary ?? sessionSummary, noteRequest)
 
   const {
     ref: requestRef,
@@ -498,8 +503,11 @@ export function OverviewDetailPane({
               key={matchingRequests[0]!.key}
               item={matchingRequests[0]!}
               ts={ts}
+              onSending={(sending, instance) => {
+                if (sending) lastSubmitted.current = instance
+              }}
               onAnswered={recordAnswered}
-              onAnswerFailed={(key) => setLastAnswered((prev) => (prev?.key === key ? null : prev))}
+              onAnswerFailed={(key) => setLastAnswered((prev) => (prev?.instance === key ? null : prev))}
               onEnlargeDecision={(sessionId, entryId) => openDecisionCompare(sessionId, entryId)}
               onClose={onClose}
             />

@@ -161,6 +161,7 @@ interface InboxUiStore {
   sentReplies: Record<string, { itemId: string; entries: OptimisticReplyEntry[] }>
   /** Unsent replies keyed by the question as displayed, including its owner and run. */
   drafts: Record<string, string>
+  draftEdits: Record<string, number>
   /** Unsent sub-item selections isolated per message key (`item.id`). */
   itemPicks: Record<string, Record<string, InboxSubItemPick>>
   /** Active pending / in-flight 6-second optimistic commits applied in sender projection. */
@@ -232,6 +233,8 @@ interface InboxUiStore {
   dismissInboxToast(itemId?: string): void
 }
 
+let nextDraftEdit = 0
+
 export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
   pendingMessage: null,
   visibleMessage: null,
@@ -246,6 +249,7 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
   seenCollapsed: false,
   sentReplies: {},
   drafts: {},
+  draftEdits: {},
   itemPicks: {},
   optimisticCommits: [],
   undoBanner: null,
@@ -373,17 +377,25 @@ export const useInboxUiStore = create<InboxUiStore>()((set, get) => ({
       if (text === '') {
         if (!(messageKey in s.drafts)) return s
         const next = { ...s.drafts }
+        const draftEdits = { ...s.draftEdits }
         delete next[messageKey]
-        return { drafts: next }
+        delete draftEdits[messageKey]
+        return { drafts: next, draftEdits }
       }
       if (s.drafts[messageKey] === text) return s
-      return { drafts: { ...s.drafts, [messageKey]: text } }
+      return {
+        drafts: { ...s.drafts, [messageKey]: text },
+        draftEdits: { ...s.draftEdits, [messageKey]: ++nextDraftEdit },
+      }
     }),
 
   restoreDraftIfEmpty: (messageKey, text) =>
     set((s) => {
       if (!text || (s.drafts[messageKey] && s.drafts[messageKey]!.length > 0)) return s
-      return { drafts: { ...s.drafts, [messageKey]: text } }
+      return {
+        drafts: { ...s.drafts, [messageKey]: text },
+        draftEdits: { ...s.draftEdits, [messageKey]: ++nextDraftEdit },
+      }
     }),
 
   setItemPick: (messageKey, subItemId, pick) =>

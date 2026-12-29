@@ -352,6 +352,7 @@
       "openTask": "打开工作流",
       "openRoutine": "打开定时任务",
       "retryLoad": "重试",
+      "noteFailed": "已作答，备注没送到。可以单独重试。",
       "loadFailed": "暂时无法读取请求详情",
       "toolKind": {
         "execute": "运行命令",

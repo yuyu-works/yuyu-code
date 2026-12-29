@@ -382,6 +382,7 @@
       "openTask": "Open task",
       "openRoutine": "Open routine",
       "retryLoad": "Retry",
+      "noteFailed": "Your answer went through, but the note could not be delivered.",
       "loadFailed": "Could not load request details",
       "toolKind": {
         "execute": "Run command",

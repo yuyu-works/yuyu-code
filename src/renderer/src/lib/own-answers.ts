@@ -6,6 +6,7 @@ const LANDS_WITHIN_MS = 10_000
 
 const answered = new Map<string, number>()
 const pending = new Map<string, Promise<unknown>>()
+const decisionVersions = new WeakMap<Promise<unknown>, number>()
 
 export const requestKey = (requestId: string) => `request:${requestId}`
 export const entryKey = (sessionId: string, entryId: string) => `entry:${sessionId}:${entryId}`
@@ -83,6 +84,10 @@ export function noteHostRequest<T>(
   request: Promise<T>,
 ): Promise<T> {
   const key = answeredKey(method, params)
+  if (method === 'decisions.answer' && params && typeof params === 'object' && 'version' in params &&
+    typeof params.version === 'number') {
+    decisionVersions.set(request, params.version)
+  }
   return key === null ? request : noteOwnAnswer(key, request)
 }
 
@@ -94,8 +99,12 @@ export function acceptedAnswer(key: string): boolean {
   return (answered.get(key) ?? -1) >= performance.now()
 }
 
-export function pendingAnswer(key: string): Promise<unknown> | undefined {
-  return pending.get(key)
+export function pendingAnswer(key: string, version?: number): Promise<unknown> | undefined {
+  const request = pending.get(key)
+  const sentVersion = request && decisionVersions.get(request)
+  return version !== undefined && sentVersion !== undefined && version !== sentVersion
+    ? undefined
+    : request
 }
 
 /** A decision can reopen under its old entry id before the previous receipt lands. */

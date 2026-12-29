@@ -9,6 +9,7 @@ import type { ThreadEntry, ThreadState } from '@shared/thread'
 import type { WorkflowSuggestion } from '@shared/workflow'
 import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
+import { decisionReopen } from '@renderer/features/session/composer/card-draft-sync'
 import { errorMessage, host, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -554,12 +555,25 @@ export function requestHostOnline(hostId: string | null): boolean {
   return isHostOnline(host?.connection)
 }
 
+/** Row selection survives a replacement, but a submission and its note belong to one card. */
+export function requestInstance(item: InboxRequestItem): string {
+  if (item.source !== 'entry') return item.key
+  const { entry, sessionId, entryId } = item
+  const permission = entry.kind === 'tool' || entry.kind === 'bot_work_request' ? entry.permission : null
+  const revision = entry.kind === 'decision'
+    ? [entry.version, decisionReopen(entry)]
+    : [permission?.requestId, permission?.version]
+  return JSON.stringify(['req', item.hostId, sessionId, entryId, entry.kind, ...revision])
+}
+
 function requestSnapshot({ sessionId, entryId, entry }: InboxEntryItem) {
   const bucket = useInboxRequestsStore.getState().bySession[sessionId]
   const live =
     useThreadsStore.getState().replicas[sessionId]?.state?.byId[entryId] ??
     bucket?.entries.find((candidate) => candidate.id === entryId)
-  const matches = live === entry || (live && JSON.stringify(live) === JSON.stringify(entry))
+  const matches = live === entry || (live &&
+    (live.kind !== 'decision' || entry.kind !== 'decision' || decisionReopen(live) === decisionReopen(entry)) &&
+    JSON.stringify(live) === JSON.stringify(entry))
   return { live, matches, dismissed: bucket?.dismissed }
 }
 

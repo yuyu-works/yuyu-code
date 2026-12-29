@@ -226,7 +226,7 @@ it('lets a wrapped command and its final directory scroll with the whole request
   await show(item({}, { rawInput: command }))
   fireEvent.click(button('Show full request')!)
   expect(text()).toContain('last-directory')
-  const inboxCss = readFileSync(new URL('../features/inbox/inbox.css', import.meta.url), 'utf8')
+  const inboxCss = readFileSync('src/renderer/src/features/inbox/inbox.css', 'utf8')
   const rule = inboxCss.match(/\.k-ib-ask__code\s*\{([^}]+)\}/)?.[1]
   expect(rule).toContain('pre-wrap')
   expect(rule).not.toMatch(/max-height|overflow(?:-y)?:\s*(auto|scroll)/)
