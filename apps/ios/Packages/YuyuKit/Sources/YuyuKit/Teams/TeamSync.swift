@@ -148,6 +148,8 @@ public actor TeamSync {
     /// A delivery can need another full pass even when all the reads succeeded.
     var retryBackfill = false
     var receiptWriteFailed = false
+    /// A newer project head can restart this visit. Leave rejected uploads for the next refresh.
+    var deferredUploads: [String: Set<String>] = [:]
     /// The display may fill gaps using the cache. Only a current list can confirm an active account.
     var members: [TeamWire.Member]?
     var devices: [TeamWire.Device]?
@@ -443,9 +445,13 @@ public actor TeamSync {
   ) async -> Look {
     let row = listed.first { $0.id == id }
     var turn = 1
+    var deferred: [String: Set<String>] = [:]
     while true {
       let look = Look(api: api, listed: row, isRecheck: isRecheck, isLast: turn == 3, isBrief: isBrief)
+      look.deferredUploads = deferred
+      look.retryBackfill = !deferred.isEmpty
       await visit(id, look)
+      deferred = look.deferredUploads
       if Task.isCancelled { return look }
       if !look.isBehind {
         if let held = teams[id], held.saved[nil].departure == nil, !held.saved.detail.isRestoring {

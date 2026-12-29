@@ -146,6 +146,7 @@ extension TeamSync {
     do {
       try await api.handOver(batch, from: sender, in: held.place.team, project: project)
     } catch {
+      look.deferredUploads[project ?? "", default: []].insert(group)
       guard case .refused(let reason) = error, reason.status == 409, reason.code == "team_conflict" else {
         throw error
       }
@@ -188,7 +189,8 @@ extension TeamSync {
     let name = held.place.team
     let count = TeamServer.deliveryRequests - (id == nil ? 1 : 0)
     let keep = id == nil ? TeamServer.deliveryRequests + 3 : 0
-    guard look.api.canDeliver(name, project: id), look.api.requestsLeft >= count + keep,
+    guard look.deferredUploads[id ?? ""]?.contains(group) != true,
+      look.api.canDeliver(name, project: id), look.api.requestsLeft >= count + keep,
       saveDelivery(held, look), let reservation = await requests.reserve(count, forSync: true)
     else {
       look.retryBackfill = true

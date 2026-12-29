@@ -88,6 +88,32 @@ struct TeamDeliveryOrderTests {
     #expect(world.chain().envelopes[s.approved]?[3] != nil)
   }
 
+  @Test func rereadingANewerProjectDoesNotRetryARefusedTeamDelivery() async throws {
+    let s = try await Setting()
+    let (world, path, project) = (s.world, s.teamPath, s.project)
+    world.change { $0.once[path] = .refusal(403, "forbidden") }
+    let api = TeamServer(base: TeamWorld.url) { request in
+      let reply = try await world.fetch(request)
+      if reply.1.statusCode == 403, request.url!.path().hasSuffix(path) {
+        // The next project commit refers to a team head that the phone has yet to read.
+        world.add(TeamSuite.generateDevice(), of: world.owner)
+        world.publish(.project, TeamCBOR.fields([.text("Renamed")]), in: project)
+      }
+      return reply
+    } access: { _ in .token(world.owner.id) }
+    let sync = s.phone.start(api)
+    let team = try await s.phone.look(sync)
+    #expect(world.now.asked.count { $0 == "GET /\(world.id)/projects" } == 2)
+    #expect(team.projects.first?.name == "Renamed" && team.projects.first?.pause == nil)
+    #expect(s.posts.count { $0 == "POST \(path)" } == 1)
+    #expect(world.chain().envelopes[s.approved]?[3] == nil)
+
+    world.pass(60)
+    await sync.refresh()
+    #expect(s.posts.count { $0 == "POST \(path)" } == 2)
+    #expect(world.chain().envelopes[s.approved]?[3] != nil)
+  }
+
   @Test func onlyACheckedTeamReceiptSettlesTheDebt() async throws {
     let refusals: [TeamWorld.Answer] = [
       .refusal(404, "not_found"), .json(200, [:]), .json(200, ["stored": -1]),
