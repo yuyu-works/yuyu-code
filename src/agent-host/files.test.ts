@@ -8,6 +8,7 @@ import {
   readFile,
   readlink,
   realpath,
+  rename,
   rm,
   stat,
   symlink,
@@ -18,6 +19,7 @@ import {
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
+import { DISK_FILE_BYTES } from '@shared/artifact-files'
 import {
   FILE_LIST_LIMIT,
   FILE_MATCH_CHARS,
@@ -262,8 +264,103 @@ describe('FilesService export checks', () => {
     await writeFile(file, bytes)
     const touched = new Date(time.getTime() + 10_000)
     await utimes(file, touched, touched)
-    expect(await save()).toEqual(await files.fileStamp(root, 'plan.md'))
+    expect(await save()).toMatchObject((await files.fileStamp(root, 'plan.md'))!)
     expect(await readFile(file, 'utf8')).toBe('next')
+  })
+
+  it.each(['replace', 'remove'])('waits for the file lock before export %s', async (action) => {
+    const { root, files } = await setup()
+    const relative = 'images/chart.png'
+    const file = path.join(root, relative)
+    await mkdir(path.dirname(file))
+    await writeFile(file, bytes)
+    await utimes(file, time, time)
+    const queued = Promise.withResolvers<void>()
+    const exclusive = files.exclusive.bind(files)
+    files.exclusive = (top, paths, run) => {
+      const result = exclusive(top, paths, run)
+      queued.resolve()
+      return result
+    }
+    let pending!: Promise<unknown>
+    const locked = action === 'replace' ? file : path.dirname(file)
+    await exclusive(root, [locked], async () => {
+      pending =
+        action === 'replace'
+          ? files.save(root, relative, Buffer.from('next'), true, expected)
+          : files.removeIfUnchanged(root, relative, expected)
+      await Promise.race([queued.promise, pending])
+      expect(await readFile(file, 'utf8')).toBe('ours')
+      await writeFile(file, 'mine')
+    })
+    if (action === 'replace') await rejectsWith(pending, 'conflict')
+    else await pending
+    expect(await readFile(file, 'utf8')).toBe('mine')
+  })
+
+  it.each(['replace', 'remove'])('protects an external edit after the last %s check', async (action) => {
+    const { root, files } = await setup()
+    const file = path.join(root, 'chart.png')
+    await writeFile(file, bytes)
+    await utimes(file, time, time)
+    const check = files['matchesExport'].bind(files)
+    let raced = false
+    files['matchesExport'] = async (...args) => {
+      const matches = await check(...args)
+      if (!raced && matches && (action === 'remove' || (await readdir(root)).length > 1)) {
+        raced = true
+        const editor = path.join(root, 'editor.png')
+        await writeFile(editor, 'mine')
+        await utimes(editor, time, time)
+        await rename(editor, file)
+      }
+      return matches
+    }
+    if (action === 'replace') {
+      await rejectsWith(files.save(root, 'chart.png', Buffer.from('next'), true, expected), 'conflict')
+    } else {
+      await files.removeIfUnchanged(root, 'chart.png', expected)
+    }
+    expect(raced).toBe(true)
+    expect(await readFile(file, 'utf8')).toBe('mine')
+  })
+
+  it('allows a stable linked parent but protects another folder behind a changed link', async () => {
+    const { root, files } = await setup()
+    const relative = 'images/chart.png'
+    const folder = path.join(root, 'images')
+    const mine = path.join(root, 'mine')
+    const shared = path.join(root, 'shared')
+    await mkdir(mine)
+    await mkdir(shared)
+    await symlink(mine, folder, 'dir')
+    const stamp = await files.save(root, relative, bytes, false)
+    const written = await files.save(root, relative, bytes, true, { ...stamp, hash: expected.hash })
+    await unlink(folder)
+    await symlink(shared, folder, 'dir')
+    const other = path.join(shared, 'chart.png')
+    await writeFile(other, bytes)
+    await utimes(other, time, time)
+    const old = { ...written, ...expected }
+    await rejectsWith(files.save(root, relative, Buffer.from('next'), true, old), 'conflict')
+    await files.removeIfUnchanged(root, relative, old)
+    expect(await readFile(other, 'utf8')).toBe('ours')
+  })
+
+  it('checks a rewritten export up to its recorded size beyond the import limit', async () => {
+    const { root, files } = await setup()
+    const content = Buffer.alloc(DISK_FILE_BYTES + 5, 'x')
+    const written = await files.save(root, 'large.md', content, false)
+    const stamp = { ...written, hash: versionOf(content) }
+    expect(await files.exportStamp(root, 'large.md', DISK_FILE_BYTES)).toEqual({
+      ...written,
+      hash: '',
+    })
+    expect(await files.exportStamp(root, 'large.md', written.size)).toEqual(stamp)
+    expect(await files.exportStamp(root, 'large.md')).toEqual(stamp)
+    await files.save(root, 'large.md', bytes, true, stamp)
+    expect(await readFile(path.join(root, 'large.md'), 'utf8')).toBe('ours')
+    expect(await files.exportStamp(root, 'missing.md')).toBeNull()
   })
 
   it('removes only the unchanged file when rolling back a picture', async () => {

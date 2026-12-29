@@ -123,6 +123,20 @@ describe('createValidators', () => {
     rejects(() => posix['agents.clearCredentials']({ agentId: 'unknown-agent' }))
   })
 
+  it('accepts a confirmed document hash only for a replacement', () => {
+    const save = posix['artifacts.saveToProject']
+    const id = 'art_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    const params = { id, version: 2, path: 'plan.md', sync: true, replace: true }
+    expect(save(params)).toEqual(params)
+    for (const confirmedHash of ['a'.repeat(64), 'missing']) {
+      expect(save({ ...params, confirmedHash })).toEqual({ ...params, confirmedHash })
+      rejects(() => save({ ...params, replace: false, confirmedHash }))
+    }
+    for (const confirmedHash of ['A'.repeat(64), 'a'.repeat(63), 'a'.repeat(65), '', 1, null]) {
+      rejects(() => save({ ...params, confirmedHash }))
+    }
+  })
+
   it('opens only an Office file inside the project, and saves back by id and version', () => {
     const open = posix['artifacts.openOfficeFile']
     expect(open({ projectPath: '/p', path: 'finance/budget.xlsx', sync: false })).toEqual({
