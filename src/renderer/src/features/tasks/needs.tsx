@@ -72,7 +72,7 @@ import { runningFor } from '@renderer/lib/format'
 import { errorMessage, host, hostAt, taskHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { hostWords } from '@renderer/lib/host-words'
-import { isOwnAnswer, noteOwnAnswer } from '@renderer/lib/own-answers'
+import { isOwnAnswer, noteOwnAnswer, pendingAnswer } from '@renderer/lib/own-answers'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -108,9 +108,11 @@ function useTaskRequest(taskId: string) {
   const [error, setError] = useState<string | null>(null)
   const answerKey = use(AnswerKeyContext)
   const run = async (request: () => Promise<TaskView>): Promise<boolean> => {
+    if (pendingAnswer(answerKey)) return false
     setBusy(true)
     setError(null)
     try {
+      // The store prunes resolved needs. A late receipt must not clear a still-active draft.
       await noteOwnAnswer(answerKey, useTasksStore.getState().request(taskHost(taskId), request))
       return true
     } catch (reason) {
@@ -126,11 +128,13 @@ function useTaskRequest(taskId: string) {
 /** What waits for you on the task, a card each, in the order it came. */
 export function NeedCards({
   view,
+  pauseOnShow = false,
   inlineDocumentPreview = false,
   compactReviewHeader = false,
   onOpenArtifact,
 }: {
   view: TaskView
+  pauseOnShow?: boolean
   inlineDocumentPreview?: boolean
   compactReviewHeader?: boolean
   onOpenArtifact?: (artifactId: string) => void
@@ -140,6 +144,7 @@ export function NeedCards({
       key={view.id}
       view={view}
       needs={view.needs}
+      pauseOnShow={pauseOnShow}
       className="mt-2 flex flex-col gap-3"
       inlineDocumentPreview={inlineDocumentPreview}
       compactReviewHeader={compactReviewHeader}
@@ -152,6 +157,7 @@ export function NeedCards({
 function Needs({
   view,
   needs,
+  pauseOnShow,
   className,
   inlineDocumentPreview = false,
   compactReviewHeader = false,
@@ -159,6 +165,7 @@ function Needs({
 }: {
   view: TaskView
   needs: TaskNeed[]
+  pauseOnShow: boolean
   className: string
   inlineDocumentPreview?: boolean
   compactReviewHeader?: boolean
@@ -170,12 +177,16 @@ function Needs({
   const shown = view.status === 'running' ? needs : []
   const keys = shown.map((need) => `need:${view.id}:${needKey(need)}`)
   const before = useRef(keys)
+  const identity = pauseOnShow ? JSON.stringify([view.id, shown]) : null
+  useLayoutEffect(() => {
+    if (identity !== null) pause.start(root.current)
+    return () => pause.end()
+  }, [identity, pause])
   useLayoutEffect(() => {
     const moved = movedElsewhere(before.current, keys, isOwnAnswer)
     before.current = keys
-    if (moved.clicks) pause.start(root.current)
+    if (!pauseOnShow && moved.clicks) pause.start(root.current)
   })
-  useLayoutEffect(() => () => pause.end(), [pause])
   if (shown.length === 0) return null
   return (
     <div ref={root} className={className} {...handlers}>
@@ -200,11 +211,13 @@ function Needs({
 export function StepNeedCards({
   view,
   stepId,
+  pauseOnShow = false,
   inlineDocumentPreview = false,
   onOpenArtifact,
 }: {
   view: TaskView
   stepId: string
+  pauseOnShow?: boolean
   inlineDocumentPreview?: boolean
   onOpenArtifact?: (artifactId: string) => void
 }) {
@@ -216,6 +229,7 @@ export function StepNeedCards({
       key={`${view.id}:${stepId}`}
       view={view}
       needs={matching}
+      pauseOnShow={pauseOnShow}
       className="flex flex-col gap-2.5"
       inlineDocumentPreview={inlineDocumentPreview}
       onOpenArtifact={onOpenArtifact}
@@ -478,8 +492,8 @@ function ReviewCard({
   const showReportedNote =
     Boolean(reportedNote) &&
     !(docExcerpt && reportedNote && isNoteRedundantWithExcerpt(reportedNote, docExcerpt))
-  const answer = async (approve: boolean) => {
-    const ok = await run(() =>
+  const answer = (approve: boolean) =>
+    run(() =>
       host('tasks.review', {
         taskId: view.id,
         roundId,
@@ -487,9 +501,6 @@ function ReviewCard({
         ...(!approve && note.trim() ? { note: note.trim() } : {}),
       }),
     )
-    if (ok) useTasksStore.getState().clearNeedDraft(view.id, draftKey)
-    return ok
-  }
   return (
     <ProtectedSurface surface="permission" elevated>
       <div
@@ -730,8 +741,6 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
         triggerInput: (params) => hostAt(targetHostId, 'tasks.triggerInput', params),
         answer: (params) => hostAt(targetHostId, 'tasks.answer', params),
       })
-    }).then((ok) => {
-      if (ok) useTasksStore.getState().clearNeedDraft(view.id, draftKey)
     })
   }
 
@@ -1537,9 +1546,7 @@ function useRetry(view: TaskView, stepId: string, draftKey: string, externalBusy
               stepId,
               ...(note.trim() ? { note: note.trim() } : {}),
             }),
-          ).then((ok) => {
-            if (ok) useTasksStore.getState().clearNeedDraft(view.id, draftKey)
-          })
+          )
         }
       >
         {t('retry.button')}

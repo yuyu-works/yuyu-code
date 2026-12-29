@@ -28,6 +28,7 @@ import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import {
   inboxSenderHostKey,
   inboxUndoQueue,
+  openInboxSender,
   useInboxUiStore,
 } from '@renderer/features/inbox/inbox-store'
 import {
@@ -38,6 +39,7 @@ import {
   useInboxSenders,
 } from '@renderer/features/inbox/senders-model'
 import { useTimeAsk } from '@renderer/features/reminders/model'
+import OverviewPage from '@renderer/features/overview/overview-page'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { botKey, routineKey } from '@renderer/lib/host'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -1140,6 +1142,39 @@ describe('Inbox review fixes (items 2–13)', () => {
     expect(firstRow?.textContent).toContain('Weekly grid finished')
     expect(firstRow?.textContent).not.toContain('Handled in session')
   })
+
+  it.each([false, true])(
+    'offers removal for a completed sender only with sender controls (supported=%s)',
+    async (supported) => {
+      const item = makeItem({
+        id: 'handled',
+        sessionId: `kettu-host:${REMOTE_HOST}:brief`,
+        title: 'Finished on the computer',
+        unread: false,
+        status: 'done',
+        done: { answer: 'archive', at: 4000, label: 'Handled in session' },
+      })
+      useSessionsStore.getState().setAll([])
+      useAgentInboxStore.setState({
+        byId: { [item.id]: item },
+        hosts: { [item.id]: REMOTE_HOST },
+        loadedHosts: { local: true, [REMOTE_HOST]: true },
+        supportsV2ByHost: { [REMOTE_HOST]: supported },
+      })
+      openInboxSender(`${REMOTE_HOST}:session:brief`)
+      const { container } = render(
+        <TooltipProvider>
+          <OverviewPage />
+        </TooltipProvider>,
+      )
+      await settle()
+      expect(container.querySelector('.k-ib-read__title')?.textContent).toContain(item.title)
+      fireEvent.click(container.querySelector('.k-oi-from button[aria-label="More"]')!)
+      await settle()
+      expect(screen.getByText('Mark as unread')).toBeTruthy()
+      expect(Boolean(screen.queryByText('Remove from Inbox'))).toBe(supported)
+    },
+  )
 
   it('legacy host (no muted field): hides Mute option, remove falls back to archive, rest works', async () => {
     const LEGACY_HOST = 'legacy-box'

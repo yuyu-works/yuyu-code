@@ -12,6 +12,7 @@ import {
   ArrowDown01Icon,
   CheckmarkCircle02Icon,
   Folder01Icon,
+  InboxIcon,
   StopCircleIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
@@ -150,13 +151,16 @@ export default function OverviewPage() {
     return out
   }, [model.groups, foldedProjects, kind, idleExpanded, model.idleSessions])
 
-  const pickedItems = useMemo(
-    () =>
-      pickedKeys
-        .map((key) => model.byKey.get(key))
-        .filter((item): item is OverviewWorkItem => item !== undefined),
-    [pickedKeys, model.byKey],
-  )
+  // Filtering or folding after Select all must not leave hidden targets in the batch.
+  const pickedItems = useMemo(() => {
+    const picked = new Set(pickedKeys)
+    return selectableItems.filter((item) => picked.has(item.key))
+  }, [pickedKeys, selectableItems])
+  useEffect(() => {
+    if (!archivingBatch && pickedItems.length !== pickedKeys.length) {
+      setPicked(pickedItems.map((item) => item.key))
+    }
+  }, [archivingBatch, pickedItems, pickedKeys.length, setPicked])
   const pickedStoppable = useMemo(() => pickedItems.filter((item) => item.canStop), [pickedItems])
   const pickedArchivable = useMemo(
     () => pickedItems.filter((item) => item.canArchive),
@@ -243,7 +247,8 @@ export default function OverviewPage() {
         .filter((item) => item.kind !== 'flow')
         .map((item) => item.id)
       const taskIds = pickedArchivable.filter((item) => item.kind === 'flow').map((item) => item.id)
-      const allOk = await archivePickedWithUndo(sessionIds, taskIds)
+      // Child sessions in the detail list are not selectable rows.
+      const allOk = await archivePickedWithUndo(sessionIds, taskIds, false)
       if (allOk) exitPickMode()
     } catch (caught) {
       toast(errorMessage(caught), undefined, { tone: 'warning' })
@@ -298,6 +303,14 @@ export default function OverviewPage() {
 
   const showQuietEmpty =
     model.groups.length === 0 && !(kind === 'chat' && model.idleSessions.length > 0)
+  const unread = Math.max(inboxModel.totalUnreadNewsCount, inboxBadge.unread)
+  const waiting = inboxModel.totalWaitingCount
+  const inboxHint =
+    waiting > 0
+      ? t('badge.waiting', { count: waiting })
+      : unread > 0
+        ? t('badge.unread', { count: unread })
+        : null
 
   return (
     <div className="k-ov-page" data-kettu-region="overview" data-narrow={narrow ? '' : undefined}>
@@ -319,7 +332,7 @@ export default function OverviewPage() {
                   <span>{t('overview.tabs.inbox')}</span>
                   {inboxModel.totalWaitingCount > 0 ? (
                     <span className="k-ov-seg__pill">{inboxModel.totalWaitingCount}</span>
-                  ) : inboxModel.totalUnreadNewsCount > 0 || inboxBadge.unread > 0 ? (
+                  ) : unread > 0 ? (
                     <i className="k-ov-dot" aria-label={t('inbox.status.unread')} />
                   ) : null}
                 </span>
@@ -474,10 +487,14 @@ export default function OverviewPage() {
                 {showQuietEmpty ? (
                   <div className="k-ov-empty" data-kettu-region="overview-empty">
                     <span className="k-ov-empty__icon" aria-hidden="true">
-                      <Icon icon={CheckmarkCircle02Icon} size={20} stroke={1.8} />
+                      <Icon
+                        icon={inboxHint ? InboxIcon : CheckmarkCircle02Icon}
+                        size={20}
+                        stroke={1.8}
+                      />
                     </span>
-                    <b>{t('overview.empty.title')}</b>
-                    <p>{t('overview.empty.body')}</p>
+                    <b>{inboxHint ? t('overview.tabs.inbox') : t('overview.empty.title')}</b>
+                    <p>{inboxHint ?? t('overview.empty.body')}</p>
                     {model.quietProjectsCount > 0 && (
                       <small>
                         {t('overview.quietProjects', { count: model.quietProjectsCount })}

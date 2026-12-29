@@ -13,7 +13,14 @@ import { isCurrentRequest, requestHostOnline } from './use-requests'
 export function useInboxNote(session: SessionSummary | null, request?: InboxEntryItem) {
   const { t } = useTranslation('overview')
   const hostName = useHostName()
-  const key = request ? `req:${request.key}` : `overview-note:${session?.id}`
+  const entry = request?.entry
+  const requestId =
+    entry?.kind === 'tool' || entry?.kind === 'bot_work_request'
+      ? entry.permission?.requestId
+      : undefined
+  const key = request
+    ? JSON.stringify(['req', request.hostId, request.sessionId, request.entryId, requestId])
+    : `overview-note:${session?.id}`
   const draft = useInboxUiStore((s) => s.drafts[key] ?? '')
   const sending = useInboxUiStore((s) => Boolean(s.busyBySender[key]))
   const setDraft = (text: string) => useInboxUiStore.getState().setDraft(key, text)

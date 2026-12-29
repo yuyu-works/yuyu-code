@@ -60,7 +60,7 @@ import {
 import { isRealCommandInput } from '@renderer/features/session/entries/raw-params'
 import { hasOmittedWorkChanges } from '@renderer/features/session/entries/work-changes-state'
 import { hasAriaOverlay } from '@renderer/features/session/session-overlay'
-import { isOwnAnswer, requestKey } from '@renderer/lib/own-answers'
+import { entryKey, isOwnAnswer, pendingAnswer, requestKey } from '@renderer/lib/own-answers'
 import { AnswerPause, pauseHandlers } from '@renderer/lib/answer-pause'
 import {
   descriptionWords,
@@ -95,6 +95,7 @@ import {
   markRequestAnsweredOptimistic,
   openRequestSession,
   isCurrentRequest,
+  requestWasReplaced,
   useInboxRequestsStore,
   refreshSessionRequests,
 } from './use-requests'
@@ -684,7 +685,7 @@ function SessionLink({
 type Tool = ToolEntry | BotWorkRequestEntry
 
 // Use plain, marked text. Diffs, references and access lists require the full session renderer.
-function permissionDetails(entry: Tool) {
+function permissionDetails(entry: Tool, includeTitle = false) {
   const title = entry.kind === 'tool' ? entry.title : entry.toolTitle
   const reason = entry.kind === 'tool' ? entry.description : entry.reason
   const input = approvalInputOf(entry)
@@ -722,6 +723,8 @@ function permissionDetails(entry: Tool) {
   const tooLong = full.length > 64 * 1024
   const hidden =
     !tooLong && (hasMarkedHiddenLines(full) || entry.locations.some(({ path }) => hidesText(path)))
+  // The inbox heading names the tool kind, but only the original title may name the target.
+  if (includeTitle) lines.unshift(title)
   return {
     title,
     body: tooLong ? '' : markHiddenLines([...new Set(lines)].join('\n')),
@@ -845,7 +848,13 @@ function AnswerBody({
   const [busy, setBusy] = useState(false)
   const permission = tool?.permission
   const decisionEntry = item.entry.kind === 'decision' ? item.entry : null
-  const draftKey = JSON.stringify(['question', item.key, permission?.requestId])
+  const draftKey = JSON.stringify([
+    'question',
+    item.sessionId,
+    item.entryId,
+    permission?.requestId,
+    permission?.questions,
+  ])
   const ownText = useInboxUiStore((s) => s.drafts[draftKey] ?? '')
   const setOwnText = (value: string) => useInboxUiStore.getState().setDraft(draftKey, value)
   const [settled, setSettled] = useState<string | null>(null)
@@ -854,7 +863,10 @@ function AnswerBody({
   const [allowPause] = useState(() => new AnswerPause())
   const [reviewed, setReviewed] = useState<Tool | null>(null)
   useEffect(() => () => allowPause.end(), [allowPause])
-  const details = useMemo(() => tool && permissionDetails(tool), [tool])
+  const details = useMemo(
+    () => tool && permissionDetails(tool, preferToolNameHeading),
+    [tool, preferToolNameHeading],
+  )
   const q = permission?.questions?.length === 1 ? permission.questions[0] : null
   const single =
     q &&
@@ -891,6 +903,7 @@ function AnswerBody({
 
   const submit = async (send: () => Promise<unknown>, label: string, optionId?: string) => {
     if (busy || settled || pendingAnswers.has(item.key) || pageIsKept(item.sessionId)) return
+    if (decisionEntry && pendingAnswer(entryKey(item.sessionId, item.entryId))) return
     if (!isCurrentRequest(item)) {
       toast(t('inbox.requests.expired'))
       refreshSessionRequests(item.sessionId)
@@ -901,6 +914,7 @@ function AnswerBody({
     setBusy(true)
     try {
       const result = await send()
+      if (requestWasReplaced(item)) return
       const decided =
         decisionEntry &&
         optionId &&
@@ -924,10 +938,16 @@ function AnswerBody({
       })
       if (permission) dismissStaleRequest(item.sessionId, item.entryId, permission.requestId)
       else {
-        markRequestAnsweredOptimistic(item.sessionId, item.key, item.entryId)
+        markRequestAnsweredOptimistic(
+          item.sessionId,
+          item.key,
+          item.entryId,
+          decisionEntry?.version,
+        )
         refreshSessionRequests(item.sessionId)
       }
     } catch (caught) {
+      if (requestWasReplaced(item)) return
       onAnswerFailed?.(item.key)
       if (errorCode(caught) === 'not_found' || answeredBy(caught) !== undefined) {
         const message =
@@ -959,11 +979,13 @@ function AnswerBody({
       label,
     )
   const submitDecisionPick = (optionId: string, label: string) =>
+    decisionEntry &&
     submit(
       () =>
         host('decisions.answer', {
           sessionId: item.sessionId,
           entryId: item.entryId,
+          version: decisionEntry.version,
           kind: 'pick',
           optionId,
         }),
@@ -1142,7 +1164,12 @@ function AnswerBody({
           <button
             type="button"
             className="k-ib-quiet"
-            onClick={() => onEnlargeDecision(item.sessionId, decisionEntry.id)}
+            onClick={() => {
+              const replica = useThreadsStore.getState().replicas[item.sessionId]
+              // A waiting decision can be older than the page available to the comparison.
+              if (replica?.state?.byId[decisionEntry.id]?.kind !== 'decision') return onClose()
+              onEnlargeDecision(item.sessionId, decisionEntry.id)
+            }}
           >
             <Icon icon={ArrowExpand01Icon} size={14} stroke={1.8} />
             <span>{t('inbox.requests.enlargeCompare')}</span>

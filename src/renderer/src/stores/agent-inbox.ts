@@ -89,32 +89,46 @@ async function changeItem(
   hostId: string | null,
   previous: AgentInboxItem | undefined,
   optimistic: AgentInboxItem | undefined,
-  send: () => Promise<{ item: AgentInboxItem }>,
+  send: (
+    current: () => boolean,
+    followRefresh: (item: AgentInboxItem) => void,
+  ) => Promise<{ item: AgentInboxItem }>,
 ): Promise<AgentInboxItem> {
   const store = useAgentInboxStore
   if (optimistic) {
     store.setState((state) => applyAgentInboxEvent(state, hostId, { item: optimistic }))
   }
+  let expected = optimistic
+  function current() {
+    const { hosts, byId } = store.getState()
+    return !!expected && hosts[expected.id] === hostId && byId[expected.id] === expected
+  }
   function settle(item: AgentInboxItem) {
-    const state = store.getState()
-    if (
-      item.id !== optimistic?.id ||
-      state.hosts[item.id] !== hostId ||
-      state.byId[item.id] !== optimistic
-    ) {
-      return
-    }
+    if (item.id !== expected?.id || !current()) return
     learnAgentInboxHost(item.id, hostId)
-    store.setState(applyAgentInboxEvent(state, hostId, { item }))
+    store.setState(applyAgentInboxEvent(store.getState(), hostId, { item }))
   }
   try {
-    const { item } = await send()
+    const { item } = await send(current, (refreshed) => {
+      expected = refreshed
+    })
     settle(item)
     return item
   } catch (error) {
-    if (previous) settle(previous)
+    if (previous && expected === optimistic) settle(previous)
     throw error
   }
+}
+
+// Restoring a session can refresh the archive and read flags, but must not switch questions.
+function restoredMessage(item: AgentInboxItem) {
+  return JSON.stringify({
+    ...item,
+    sessionArchived: undefined,
+    wasArchived: undefined,
+    updatedAt: undefined,
+    unread: undefined,
+  })
 }
 
 export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
@@ -300,13 +314,20 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
         }
       }
     }
-    const callAnswer = () =>
-      hostAt(hostId, 'agentInbox.answer', {
-        id,
-        answer,
-        ...(wireLabel ? { label: wireLabel } : {}),
-      })
-    return changeItem(hostId, prev, optimistic, async () => {
+    return changeItem(hostId, prev, optimistic, async (current, followRefresh) => {
+      const callAnswer = async () => {
+        try {
+          return await hostAt(hostId, 'agentInbox.answer', {
+            id,
+            answer,
+            ...(wireLabel ? { label: wireLabel } : {}),
+          })
+        } catch (error) {
+          // The winning answer may have arrived without a corresponding event.
+          if (errorCode(error) === 'conflict' && current()) await get().load(hostId)
+          throw error
+        }
+      }
       try {
         return await callAnswer()
       } catch (firstErr) {
@@ -320,13 +341,25 @@ export const useAgentInboxStore = create<AgentInboxStore>()((set, get) => ({
           prev !== undefined &&
           code === 'unavailable' &&
           /no longer available/i.test(msg)
-        if (!legacyArchivedRefusal) throw firstErr
+        if (!legacyArchivedRefusal || !current()) throw firstErr
         // Older host without auto-unarchive in `agentInbox.answer`: restore first, then retry.
         // If unarchive fails (e.g. session was genuinely deleted), surface the original error.
         try {
           await hostAt(hostId, 'sessions.unarchive', { sessionId: prev.sessionId })
         } catch {
           throw firstErr
+        }
+        if (!current()) {
+          const { byId, hosts } = get()
+          const latest = byId[id]
+          if (
+            hosts[id] !== hostId ||
+            latest?.status !== 'open' ||
+            restoredMessage(latest) !== restoredMessage(prev)
+          ) {
+            throw firstErr
+          }
+          followRefresh(latest)
         }
         return callAnswer()
       }
