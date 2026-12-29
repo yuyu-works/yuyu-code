@@ -284,6 +284,7 @@ describe('one-shot startup recovery', () => {
     expect(pending.timedOut).toBe(true)
     const probe = vi.fn(async () => 'granted' as const)
     const resume = vi.fn(async () => ['original'])
+    const finished = vi.fn()
     startPostReadyBackfills({
       platform: 'darwin',
       userDataPath: dir,
@@ -296,6 +297,7 @@ describe('one-shot startup recovery', () => {
       claimArtifactOwners: async () => 0,
       probeFileAccess: probe,
       reconcileFileAccessReopen: resume,
+      fileAccessFinished: finished,
     })
     expect(probe).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1)
@@ -303,6 +305,7 @@ describe('one-shot startup recovery', () => {
     await vi.advanceTimersByTimeAsync(1_000)
     expect(probe).toHaveBeenCalledTimes(1)
     expect(resume).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ items: [item] }))
+    expect(finished).toHaveBeenCalledTimes(1)
   })
 
   it('retains the update marker after the store deadline without consuming it twice', async () => {

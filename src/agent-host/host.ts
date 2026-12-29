@@ -6229,6 +6229,7 @@ export class AgentHost {
         `Flagged ${interrupted.value.length} interrupted session(s) on startup`,
       )
     }
+    const fileRecovery = platform === 'darwin' ? host.sessions.startupChanges.watch() : null
     const pendingFileAccessReopen = await readPendingFileAccessReopen(
       startup,
       options.userDataPath,
@@ -6408,7 +6409,8 @@ export class AgentHost {
       claimArtifactOwners: (owners) => host.artifacts.claimOwners(owners),
       probeFileAccess: () => (host.stopping ? Promise.resolve('unknown') : host.probeFileAccess()),
       reconcileFileAccessReopen: (pending) =>
-        host.sessions.reconcileFileAccessReopenOnStartup(pending, true),
+        host.sessions.reconcileFileAccessReopenOnStartup(pending, true, fileRecovery?.changed),
+      fileAccessFinished: fileRecovery?.stop,
     })
     void host.mcpTerminal.sync()
     void host.skillTerminal.sync()

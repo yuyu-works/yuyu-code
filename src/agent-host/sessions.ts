@@ -1180,6 +1180,7 @@ import {
   fileAccessAllowedFrom,
   fileAccessReopenedFrom,
   matchesReopenCard,
+  StartupChanges,
   startupInterruptions,
   resentOnResume,
   RETRY_CONTINUE_PROMPT,
@@ -1753,7 +1754,7 @@ export class SessionManager {
   })
   /** Running-session snapshot loaded from the prior host launch, consumed once at startup. */
   private previousRunning: RunningSessionsFile | null = null
-  private changedDuringRecovery?: Set<string>
+  readonly startupChanges = new StartupChanges()
   readonly runningTurns: RunningTurns
   /** Guards against double-click duplicate prompts while an interrupted session is resuming. */
   private readonly resumingInterrupted = new Set<string>()
@@ -11294,6 +11295,7 @@ export class SessionManager {
   async reconcileFileAccessReopenOnStartup(
     reopen: FileAccessReopenFile | null,
     granted: boolean,
+    changed?: ReadonlySet<string>,
   ): Promise<string[]> {
     if (!reopen || reopen.items.length === 0 || !granted || this.stopped) return []
     const resumed: string[] = []
@@ -11304,6 +11306,7 @@ export class SessionManager {
         const live = await this.revive(item.sessionId)
         const existing = live.thread.byId[item.entryId]
         if (
+          changed?.has(item.sessionId) ||
           this.stopped ||
           live.closing ||
           live.removing ||
@@ -38305,7 +38308,7 @@ export class SessionManager {
 
   /** Stops the running turn, for the user or, with `forMessage`, to send a message at once. */
   async cancel(sessionId: string, forMessage = false): Promise<void> {
-    this.changedDuringRecovery?.add(sessionId)
+    this.startupChanges.record(sessionId)
     const live = this.live.get(sessionId)
     // Nothing runs in a session that is not live.
     if (!live) return void this.recordOf(sessionId)
@@ -49835,12 +49838,11 @@ export class SessionManager {
     lateUpdate?: Promise<UpdateResumeFile | null>,
   ): Promise<string[]> {
     if (this.stopped) return []
-    const changed = new Set<string>()
-    this.changedDuringRecovery = changed
+    const { changed, stop } = this.startupChanges.watch()
     try {
       return await this.markInterrupted(changed, pendingUpdate, replacesSilent, lateUpdate)
     } finally {
-      this.changedDuringRecovery = undefined
+      stop()
     }
   }
 
@@ -49919,7 +49921,6 @@ export class SessionManager {
     sessionId: string,
     options: { save?: boolean; touch?: boolean } = {},
   ): boolean {
-    this.changedDuringRecovery?.add(sessionId)
     this.dropFromUpdateAutoResumeQueue(sessionId)
     const live = this.live.get(sessionId)
     const record = live?.record ?? this.records.get(sessionId)
@@ -50037,6 +50038,7 @@ export class SessionManager {
 
   /** Removes a session from the pending post-update auto-resume queue if present. */
   private dropFromUpdateAutoResumeQueue(sessionId: string): void {
+    this.startupChanges.record(sessionId)
     const at = this.updateAutoResumeQueue.indexOf(sessionId)
     if (at >= 0) this.updateAutoResumeQueue.splice(at, 1)
   }
