@@ -207,6 +207,32 @@ describe('an item posted again', () => {
     expect(store.answerMadeAt(first.id)).toBe(first.createdAt)
   })
 
+  it('moves a snoozed retry summary to a new id and withdraws the old one', async () => {
+    const options = [{ id: 'retry', title: 'Retry' }]
+    const first = store.add(failure(1, { options }))
+    const { laterAt } = store.later(first.id, now + 10_000)
+    events = []
+    const next = store.add(failure(2, { options }))
+    expect(next.id).not.toBe(first.id)
+    expect(store.answerMadeAt(next.id)).toBe(next.updatedAt)
+    expect(next).toMatchObject({
+      sender: first.sender,
+      createdAt: first.createdAt,
+      laterAt,
+      unread: false,
+      times: 2,
+    })
+    expect(events).toEqual([
+      { type: 'agentInbox.changed', removedId: first.id },
+      { type: 'agentInbox.changed', item: next },
+    ])
+    await store.flush()
+    store = await open()
+    expect(store.get(first.id)).toBeNull()
+    expect(store.get(next.id)).toEqual(next)
+    expect(store.answerMadeAt(next.id)).toBeUndefined()
+  })
+
   it('stays put off until the time the user chose without jumping ahead', () => {
     const first = store.add(failure(1))
     const newer = store.add({ ...post, title: 'Newer hand-off' })

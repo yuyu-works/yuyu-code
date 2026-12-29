@@ -746,7 +746,16 @@ export class AgentInboxStore {
     const match =
       sameTurnSummary ?? findRepeatedItem(this.items.values(), { ...input, renderKind, sender })
     const repeated = match?.autoArchiveSummary && !sameTurnSummary ? null : match
-    const id = repeated?.id ?? `ibx-${this.random()}`
+    // An automatic summary can follow another run, but a cached Retry button must never do so.
+    const sameRun = repeated && mergeScope !== null && sameFailureRun(repeated, input)
+    const withdrawn =
+      repeated &&
+      mergeScope !== null &&
+      !sameRun &&
+      (repeated.options?.length || input.options?.length)
+        ? repeated
+        : null
+    const id = repeated && !withdrawn ? repeated.id : `ibx-${this.random()}`
     // One put off until later stays put off, and is not bumped back to the top ahead of time.
     const laterAt = (repeated?.laterAt ?? 0) > at ? repeated?.laterAt : undefined
     const createdAt =
@@ -755,12 +764,12 @@ export class AgentInboxStore {
     // (sessionId, turnId) refreshes the content without incrementing `times`.
     const times =
       repeated && mergeScope !== null
-        ? sameFailureRun(repeated, input)
+        ? sameRun
           ? repeated.times
           : (repeated.times ?? 1) + 1
         : undefined
     const muted = this.isMuted(sender)
-    const first = repeated && this.firstPostedAt(id)
+    const first = withdrawn ? at : repeated && this.firstPostedAt(id)
     const preservedAutoSummary =
       input.autoArchiveSummary === true || sameTurnSummary?.autoArchiveSummary === true
     const resolvedNotDone = input.notDone ?? sameTurnSummary?.notDone
@@ -825,8 +834,15 @@ export class AgentInboxStore {
         if (answer) sub.answered = answer
       }
     }
+    if (withdrawn) {
+      this.items.delete(withdrawn.id)
+      this.restored.delete(withdrawn.id)
+    }
     this.items.set(id, item)
     const evicted = this.trim(new Set([id]))
+    if (withdrawn) {
+      evicted.push({ id: withdrawn.id, hiddenFromLegacy: isHiddenFromLegacyInbox(withdrawn) })
+    }
     this.persist()
     for (const entry of evicted) {
       this.emit(
@@ -836,7 +852,8 @@ export class AgentInboxStore {
     }
     const view = cloneItem(item)
     const hiddenFromLegacy =
-      isHiddenFromLegacyInbox(item) && (!repeated || isHiddenFromLegacyInbox(repeated))
+      isHiddenFromLegacyInbox(item) &&
+      (!repeated || withdrawn !== null || isHiddenFromLegacyInbox(repeated))
     this.emit({ type: 'agentInbox.changed', item: view }, { hiddenFromLegacy })
     return cloneItem(item)
   }
