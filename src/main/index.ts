@@ -1965,7 +1965,7 @@ async function start(): Promise<void> {
       island.localHostDown()
       // No turn of this computer's host runs now; another host's turns go on with their pages.
       browserTools?.endTurns(
-        browserTools.controls.keys().filter((sessionId) => !remoteBrowser.isRemote(sessionId)),
+        browserTools.activeSessions().filter((sessionId) => !remoteBrowser.isRemote(sessionId)),
       )
       deviceHost.turnEnded(null)
       terminalHost.turnEnded(null)
