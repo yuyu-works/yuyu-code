@@ -20,7 +20,7 @@ import {
 } from './local-adapter'
 import { ConfigSyncManager } from './manager'
 import { SyncBackupStore } from './merge'
-import type { ExportedSyncItems } from './provider'
+import { exportPortableWorkspace, MAX_SKILL_FILE_BYTES, type ExportedSyncItems } from './provider'
 import { FakeSyncGateway } from './fake-gateway'
 import { device, manager, removeDevices, type TestDevice } from './test-devices'
 import { FakeVault } from './testing/fakes'
@@ -322,6 +322,26 @@ describe('custom skills sync read error isolation (#12438)', () => {
     return added
   }
 
+  it('keeps oversized local notes out of both a pull and a snapshot replacement', async () => {
+    const { a, b, settle } = await makePair()
+    const skill = await seedCustomSkill(a)
+    await settle()
+    const original = exportPortableWorkspace(await a.adapter.readLocalInput())
+    const notes = join(a.skills.managedSkillDir(skill), 'notes.md')
+    const mine = 'x'.repeat(MAX_SKILL_FILE_BYTES + 1)
+    await writeFile(notes, mine)
+    const peer = b.settings.get().marketplace.skills[0]!
+    await writeFile(join(b.skills.managedSkillDir(peer), 'notes.md'), 'peer')
+    await b.manager.sync()
+    await a.manager.sync()
+    expect(await readFile(notes, 'utf8')).toBe(mine)
+    const restore = a.adapter.restoreBackupState(original, { domains: ['skills'] })
+    await expect(restore).rejects.toMatchObject({
+      failed: [{ operation: 'upsert', domain: 'skills', itemId: `custom:${skill.id}` }],
+    })
+    expect(await readFile(notes, 'utf8')).toBe(mine)
+  })
+
   it.skipIf(!CAN_TEST_CHMOD)(
     'marks one custom skill unreadable on EACCES (chmod 000) so peer notes.md is never deleted, while ENOENT deletion still syncs',
     async () => {
@@ -460,6 +480,35 @@ describe('commands-roles and workflows sync read error isolation (#12421)', () =
       await expectRestored()
     },
   )
+
+  it('restores readable siblings and retries a busy file only when readable', async () => {
+    const { a } = await makePair()
+    await seedFiles(a)
+    const snapshot = exportPortableWorkspace(await a.adapter.readLocalInput())
+    const command = join(a.commandsDir, 'ship.md')
+    const role = join(a.rolesDir, 'writer.md')
+    await writeFile(command, 'local command')
+    await writeFile(role, 'local role')
+    a.setDirFsOps({
+      readFile: async (path, encoding) => {
+        if (path === command) throw errnoError('EBUSY')
+        return readFile(path, encoding)
+      },
+    })
+    const domains = ['commands-roles'] as const
+    const item = { operation: 'upsert', domain: 'commands-roles', itemId: 'command:ship' } as const
+    const retryItems = [item]
+    await expect(a.adapter.restoreBackupState(snapshot, { domains })).rejects.toMatchObject({
+      failed: retryItems,
+    })
+    expect(await readFile(command, 'utf8')).toBe('local command')
+    expect(await readFile(role, 'utf8')).toBe('# Writer v1\n')
+    a.setDirFsOps(undefined)
+    await writeFile(role, 'another edit')
+    await a.adapter.restoreBackupState(snapshot, { domains, retryItems })
+    expect(await readFile(command, 'utf8')).toBe('# Ship v1\n')
+    expect(await readFile(role, 'utf8')).toBe('another edit')
+  })
 
   it('rolls back additions to a directory read as empty', async () => {
     const { a, b, settle } = await makePair()
