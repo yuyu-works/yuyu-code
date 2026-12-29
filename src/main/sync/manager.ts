@@ -4351,10 +4351,7 @@ export class ConfigSyncManager {
     return stored && computeSyncChecksum(stored.state) === computeSyncChecksum(state) ? last : null
   }
 
-  /**
-   * Re-read after the slow backup to protect concurrent edits, then again after applying the
-   * batch to see what landed. A joining mode can change even on a pull with no writes.
-   */
+  // Read again after the slow snapshot to catch edits, then after the write to see what landed.
   private async applyIncoming(
     round: SyncRound,
     first: LocalRead,
@@ -4485,6 +4482,14 @@ export class ConfigSyncManager {
     }
 
     const after = await this.readLocal(state)
+    const outcomes = [...(result?.upserts ?? []), ...(result?.deletes ?? [])]
+    for (const { domain, itemId, reason } of outcomes) {
+      if (domain !== 'skills' && domain !== 'mcp') continue
+      if (reason !== 'local_change' || after.gaps.has(domain, itemId)) continue
+      const entry = state.items[itemKey(domain, itemId)]
+      const here = exportedItem(after.exported, domain, itemId)
+      if (entry) this.keepConcurrentChange(round, entry, here)
+    }
     this.checkLanded(round, before, after, incoming, applied)
     return after
   }

@@ -849,6 +849,8 @@ export interface LocalSyncInput {
   skills?: {
     disabledBuiltinSkills?: string[]
     refs?: MarketSkill[]
+    /** Device-only metadata for restoring a custom skill from a local snapshot. */
+    customRefs?: MarketSkill[]
     custom?: LocalCustomSkillInput[]
   }
   mcp?: {
@@ -976,7 +978,7 @@ export interface LocalOriginals {
 export function localOriginals(input: LocalSyncInput): LocalOriginals {
   return structuredClone({
     servers: input.mcp?.servers ?? [],
-    skills: input.skills?.refs ?? [],
+    skills: [...(input.skills?.refs ?? []), ...(input.skills?.customRefs ?? [])],
     modelProviders: (input.optional?.modelProviders ?? []).map(({ id, endpoints, headers }) => ({
       id,
       endpoints,
