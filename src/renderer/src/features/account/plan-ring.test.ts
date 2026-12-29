@@ -28,7 +28,8 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { apiCard } from './model'
-import { PlanPopover, PlanRing } from './plan-ring'
+import { PlanPopover } from './plan-limit-card'
+import { PlanRing } from './plan-ring'
 
 vi.mock('@renderer/lib/platform', () => ({
   isMac: false,
