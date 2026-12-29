@@ -4,7 +4,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { decisionCardDraftKey } from '@shared/card-drafts'
 import type { DecisionEntry } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
-import { readCardDraft, writeCardDraft } from '@renderer/features/session/composer/drafts'
+import {
+  clearCardDraft,
+  readCardDraft,
+  writeCardDraft,
+} from '@renderer/features/session/composer/drafts'
 import {
   DecisionFullCard,
   DecisionThreadCard,
@@ -109,6 +113,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup()
+  clearCardDraft(sessionId, decisionCardDraftKey(entryId, 1))
   vi.restoreAllMocks()
   resetDecisionSelection(sessionId, entryId)
   useThreadsStore.setState({ replicas: {} })
@@ -179,6 +184,34 @@ describe('Decision revisions', () => {
 })
 
 describe('Decision answer locks', () => {
+  it('keeps a new note when the old card unmounts before its receipt', async () => {
+    const old = Promise.withResolvers<void>()
+    open(true, () => old.promise)
+    const key = decisionCardDraftKey(entryId, 1)
+    const edit = () =>
+      fireEvent.change(document.querySelector('.ks-dec__note')!, { target: { value: 'Note' } })
+    edit()
+    pick()
+    cleanup()
+    clearCardDraft(sessionId, key)
+    open(true)
+    edit()
+    await act(async () => old.resolve())
+    expect(readCardDraft(sessionId, key)).toEqual({ kind: 'decision', note: 'Note' })
+  })
+
+  it('does not resubmit a settled note when the same card reopens', async () => {
+    const request = open(true)
+    fireEvent.change(document.querySelector('.ks-dec__note')!, { target: { value: 'Old' } })
+    pick()
+    show(decision(1, 1234))
+    clearCardDraft(sessionId, decisionCardDraftKey(entryId, 1))
+    show(decision(1))
+    await act(async () => pick())
+    expect(request.mock.calls).toHaveLength(2)
+    expect(request.mock.calls[1]![1]).not.toHaveProperty('note')
+  })
+
   it.each([false, true])('allows undo and a second pick after patches (full=%s)', async (full) => {
     const answer = Promise.withResolvers<void>()
     const revert = Promise.withResolvers<void>()
