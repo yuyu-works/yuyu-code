@@ -326,6 +326,9 @@ function draftOnServer(key: string, scope: string, shareIds: string[], firstOwne
   const id = key.endsWith('.unreadable') ? key.slice(0, -'.unreadable'.length) : key;
   if (draftOwnerOnServer(id, scope) || workflowNoteOnServer(id, scope)) return true;
   if (id.startsWith('new-session:') && shareIds.includes(id.slice('new-session:'.length))) return true;
+  // An unclaimed Bot share keeps its owner in the key, even if its backup is unreadable.
+  const share = /^(?:[^/]+\/|\/[^/]+\/[0-9]+\/)bot-share\/[^/]+\/(new-session@.*)$/.exec(id);
+  if (share) return draftOwnerOnServer(share[1], scope);
   // Original and rotated pairing keys. Only the first Bot owner uses the unsuffixed form.
   const bot = /^(?:[^/]+\/|\/[^/]+\/[0-9]+\/)bot-chat\/[^/]+\/[^/]+(?:\/(new-session@.*))?$/.exec(id);
   if (!bot) return false;

@@ -237,3 +237,67 @@ test('a company share draft still belongs to its sender after its inbox item has
   assert.deepEqual(disk, keep);
   assert.equal(cache.load(id).text, '');
 });
+
+function firstBotShare(storage, server, account) {
+  const { store } = openApp(new Map(), {
+    PreferencesDraftStorage: storage.PreferencesDraftStorage, currentHostStorageScope: () => server,
+    accountSession: { state: account ? { status: 'signedIn', reading: { account: { id: account } } } :
+      { status: 'signedOut' } },
+    pendingShares: () => [],
+  });
+  store.signedInAccount = account;
+  store.draftStorage.watchRemoval((scope, ids) => store.forgetCompanyDrafts(scope, ids));
+  return store;
+}
+
+test('removing a company retires a system share before its first Bot chat takes over', async () => {
+  const disk = new Map();
+  const storage = device(disk);
+  const store = firstBotShare(storage, scope, 'alice');
+  await store.saveSharedToDraft('h1', 'bot-pa', '', 'company', ['file:///staged/a.pdf'], ['a.pdf'], ['file'], 'share-one');
+  assert.equal(store.botFirstDraft('h1', 'bot-pa').text, 'company');
+  assert.equal(store.botFirstDraft('h1', 'bot-pa').attachments[0].name, 'a.pdf');
+  assert.deepEqual(JSON.parse([...disk.values()][0]).importedShares, [{ id: 'share-one', fileIds: ['up-1'] }]);
+  // The inbox entry has already gone. A restart can happen before the chat claims the draft.
+  const cold = device(disk);
+  const resumed = firstBotShare(cold, scope, 'alice');
+  assert.equal(resumed.botFirstDraft('h1', 'bot-pa').text, 'company');
+  await cold.purgeInstanceDrafts(scope);
+  assert.deepEqual(disk, new Map());
+  assert.equal(resumed.botFirstDraft('h1', 'bot-pa'), null);
+});
+
+test('first Bot shares stay separate by company and account, leaving the personal draft intact', async () => {
+  const personalKey = '/h1/3/bot:bot-pa';
+  const personalDraft = record('mine', { attachments: [{ id: 'p', name: 'mine.txt', type: 'text/plain' }] });
+  const disk = new Map([['/h1/', JSON.stringify({ current: 3, pending: false })], [personalKey, personalDraft]]);
+  const storage = device(disk);
+  const another = 'inst_1123456789abcdef01234567';
+  for (const [server, account, text] of [[another, 'alice', 'other'], [scope, 'alice', 'first'], [scope, 'bob', 'second']]) {
+    const store = firstBotShare(storage, server, account);
+    assert.equal(store.botFirstDraft('h1', 'bot-pa'), null);
+    await store.saveSharedToDraft('h1', 'bot-pa', '', text, [], [], [], 'share-' + text);
+    assert.equal(store.botFirstDraft('h1', 'bot-pa').text, text);
+  }
+  const key = [...disk.keys()].find(id => disk.get(id).includes('"first"'));
+  const cold = device(new Map([...disk, [key + '.unreadable', '{']]));
+  await cold.purgeInstanceDrafts(scope, ['share-first']);
+  assert.equal(cold.prefs.hasSync(key + '.unreadable'), false);
+  assert.equal(cold.prefs.getSync(personalKey), personalDraft);
+  assert.equal(firstBotShare(cold, another, 'alice').botFirstDraft('h1', 'bot-pa').text, 'other');
+  assert.equal(firstBotShare(cold, scope, 'alice').botFirstDraft('h1', 'bot-pa'), null);
+  assert.equal(firstBotShare(cold, scope, 'bob').botFirstDraft('h1', 'bot-pa'), null);
+});
+
+test('personal and signed-out first Bot shares still use the original key and record', async () => {
+  for (const account of ['alice', undefined]) {
+    const disk = new Map();
+    const store = firstBotShare(device(disk), 'official', account);
+    await store.saveSharedToDraft('h1', 'bot-pa', '', 'mine', [], [], [], 'share-personal');
+    assert.deepEqual([...disk.keys()], ['h1/bot:bot-pa']);
+    const { botDraftVersion, ...saved } = JSON.parse(disk.get('h1/bot:bot-pa'));
+    assert.ok(botDraftVersion);
+    assert.deepEqual(saved, { text: 'mine', held: [], attachments: [], attachmentHost: 'h1',
+      importedShares: [{ id: 'share-personal', fileIds: [] }] });
+  }
+});

@@ -7670,7 +7670,12 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   /** Where the draft of a Bot without a chat is stored, beside the drafts of the sessions. */
   private botFirstDraftId(hostId: string, botId: string): string {
-    return `${hostId}/bot:${botId}`;
+    const scope = currentHostStorageScope();
+    if (!scope.startsWith('inst_')) return `${hostId}/bot:${botId}`;
+    // The share can leave the inbox before a chat picks it up. Never append company text
+    // to the personal draft of the same computer and Bot.
+    const owner = newSessionDraftKey(scope, shareAccountOf(accountSession.state).id);
+    return `${hostId}/bot-share/${encodeURIComponent(botId)}/${owner}`;
   }
 
   /** What was put into the draft of a Bot without a chat, which stays stored until it is sent. */
