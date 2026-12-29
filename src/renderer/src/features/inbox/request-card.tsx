@@ -536,6 +536,7 @@ export function RequestCard({
       ) : (
         <RequestCardBody
           key={current.key}
+          inPopover
           item={current}
           ts={ts}
           onSending={onSending}
@@ -567,6 +568,7 @@ export function RequestCard({
 
 export function RequestCardBody({
   item,
+  inPopover,
   ts,
   onAnswered,
   onAnswerFailed,
@@ -575,6 +577,7 @@ export function RequestCardBody({
   onClose,
 }: {
   item: InboxRequestItem
+  inPopover?: boolean
   ts: ReturnType<typeof useTranslation<'session'>>['t']
   onAnswered: (record: UndoRecord) => void
   onAnswerFailed?: (requestKey: string) => void
@@ -655,6 +658,7 @@ export function RequestCardBody({
   return (
     <EntryRequestBody
       item={item}
+      inPopover={inPopover}
       ts={ts}
       onAnswered={onAnswered}
       onAnswerFailed={onAnswerFailed}
@@ -777,6 +781,7 @@ function useNeedsSession(item: InboxEntryItem, forwarded: boolean) {
 
 interface EntryRequestProps {
   item: InboxEntryItem
+  inPopover?: boolean
   ts: ReturnType<typeof useTranslation<'session'>>['t']
   omitQuestionHeading?: boolean
   preferToolNameHeading?: boolean
@@ -788,6 +793,33 @@ interface EntryRequestProps {
 }
 
 export function EntryRequestBody(props: EntryRequestProps) {
+  const { item, inPopover } = props
+  if (inPopover || item.entry.kind !== 'bot_work_request') return <RequestContent {...props} />
+  return (
+    <>
+      <WorkTarget item={item} entry={item.entry} />
+      <RequestContent {...props} />
+    </>
+  )
+}
+
+function WorkTarget({ item, entry }: { item: InboxEntryItem; entry: BotWorkRequestEntry }) {
+  const { t } = useTranslation('overview')
+  const hostName = useHostName()
+  const computer = item.workSummary ? hostName(item.hostId) : entry.workHostName || hostName(item.hostId)
+  const path = item.workSummary?.projectPath ?? entry.workProjectPath
+  const project = item.workSummary?.scratch
+    ? t('overview.noProject')
+    : path ? markHiddenLines(hostPath(path)) : t('inbox.requests.unknownWorkProject')
+  const label = t('inbox.requests.workTarget', { computer: markHidden(computer), project })
+  return (
+    <p className="k-ib-note mb-2 wrap-anywhere" dir="auto" title={label}>
+      {label}
+    </p>
+  )
+}
+
+function RequestContent(props: EntryRequestProps) {
   const { item, onClose } = props
   const { t } = useTranslation('overview')
   const entry =

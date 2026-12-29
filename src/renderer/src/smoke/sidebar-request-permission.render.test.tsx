@@ -17,14 +17,14 @@ import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { useOverviewNavBadge } from '@renderer/features/overview/overview-model'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { RequestCard } from '@renderer/features/inbox/request-card'
+import { EntryRequestBody, RequestCard, RequestCardBody } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem } from '@renderer/features/inbox/requests-model'
 import {
   resetInboxRequestsStore,
   useInboxRequestsStore,
 } from '@renderer/features/inbox/use-requests'
 import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
-import { applyLanguage } from '@renderer/lib/i18n'
+import { applyLanguage, i18n } from '@renderer/lib/i18n'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { isMac } from '@renderer/lib/platform'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -729,6 +729,46 @@ it.each(['channel', 'webhook'] as const)('bar with source %s', async (sourceKind
   expect(text()).toContain('Job')
   expect(button('Allow once')).toBeUndefined()
   expect(button('Open session')).toBeDefined()
+})
+
+it.each(['overview', 'inbox'])('identifies the working computer inside %s', async (place) => {
+  const ask = item()
+  const entry = { ...forwardedEntry(ask), workHostId: 'studio', workHostName: 'Studio' }
+  const main = {
+    ...ask.summary,
+    projectPath: '/main/app',
+    bot: { botId: 'release-bot', role: 'main' as const, sourceKind: 'main' as const },
+  }
+  const work = {
+    ...main,
+    id: sessionKey('studio', 'work'),
+    projectPath: '/remote/app',
+    bot: { ...main.bot, role: 'work' as const },
+  }
+  useSessionsStore.getState().upsertMany([main, work])
+  const requestItem = entryToInboxItem(entry, main, 1, work)!
+  useInboxRequestsStore.getState().setBucket(main.id, {
+    signature: 'fixture', entries: [entry], askedAt: {}, suggestions: [], loaded: true, error: null,
+  })
+  const Body = place === 'inbox' ? EntryRequestBody : RequestCardBody
+  render(
+    <TooltipProvider>
+      <Body
+        item={requestItem}
+        ts={i18n.getFixedT('en', 'session')}
+        onAnswered={vi.fn()}
+        onEnlargeDecision={vi.fn()}
+        onClose={vi.fn()}
+      />
+    </TooltipProvider>,
+  )
+  await settle()
+  expect(text()).toContain('Studio')
+  expect(text()).toContain('/remote/app')
+  expect(text()).not.toContain('/main/app')
+  fireEvent.click(button('Allow once')!)
+  await settle()
+  expect(answer.mock.calls[0]).toMatchObject([null, { sessionId: main.id, requestId: 'req' }])
 })
 
 it('marks LF in a file name', async () => {

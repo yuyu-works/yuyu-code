@@ -319,6 +319,8 @@
       "stoppedAt": "停在第 {{done}} 步，共 {{total}} 步"
     },
     "requests": {
+      "workTarget": "工作电脑 {{computer}}，项目 {{project}}",
+      "unknownWorkProject": "项目未知",
       "needYou_other": "{{count}} 件等你",
       "moreInInbox_other": "另外 {{count}} 件在收件箱",
       "dialogLabel": "等你处理",
