@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { AgentPicture } from '@shared/agent-icon'
 import { closeBehavior, closeBehaviorPatch } from '@shared/close-behavior'
 import { resolveLocale, type Locale } from '@shared/locale'
+import type { MarketServer } from '@shared/marketplace'
 import { mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { toggleServerForProject } from '@shared/project-mcp-view'
 import { withMaskedMcpServers } from '@shared/yuyu/mcp-server-mask'
@@ -61,6 +62,7 @@ import {
 import { setLocale } from './i18n'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { SettingsStore } from './settings'
+import { forgetUnread } from './unread-files'
 import { applySettingsChange } from './settings-call'
 import { inWriteTurn } from './atomic-write'
 import { pathIssue, prepareInstallLocation } from './agent-install-location'
@@ -8089,6 +8091,91 @@ describe('where direct connections listen, on load', () => {
     expect(patch(null)).not.toThrow()
     expect(patch([{ address: '0.0.0.0' }])).toThrow()
     expect(patch('all')).toThrow()
+  })
+})
+
+describe('MCP uninstall Undo across settings snapshots', () => {
+  const server: MarketServer = {
+    id: 'io.github.example/notes',
+    name: 'kettu_notes',
+    title: 'Notes',
+    source: 'registry',
+    version: '1.0.0',
+    spec: {
+      type: 'http',
+      transport: 'streamable-http',
+      url: 'https://notes.example/mcp',
+      headers: [],
+    },
+    agents: 'all',
+    on: true,
+  }
+  const put = { marketplace: { mcpEdit: { put: [server] } } }
+  const remove = { marketplace: { mcpEdit: { remove: [server.id] } } }
+
+  async function applyExternalEdit(store: SettingsStore, mode: string) {
+    await store.flush()
+    const disk = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf8'))
+    disk.appearance.textSize = 16
+    disk.marketplace.mcp = []
+    await save(disk)
+    if (mode === 'syncFromDisk') {
+      expect(await store.syncFromDisk({ strict: true })).toBe(true)
+    } else {
+      store.update({ diagnostics: { verboseUntil: Date.now() + 60_000 } })
+      expect(await store.flushWritten()).toBe(true)
+    }
+    expect(store.get().appearance.textSize).toBe(16)
+    expect(store.get().marketplace.mcp).toEqual([])
+  }
+
+  describe.each(['syncFromDisk', 'write merge'])('%s', (mode) => {
+    it('keeps Undo for a local uninstall across an external edit', async () => {
+      const store = await SettingsStore.load(dir)
+      store.update({ ...put, appearance: { textSize: 13 } }, { synced: true })
+      store.update(remove)
+      await applyExternalEdit(store, mode)
+      expect(mergeSettings(store.get(), put).marketplace.mcp).toMatchObject([server])
+      expect(store.update(put).marketplace.mcp).toMatchObject([server])
+      await store.flush()
+    })
+
+    it('reserves the name of a server removed on disk', async () => {
+      const store = await SettingsStore.load(dir)
+      store.update({ ...put, appearance: { textSize: 13 } }, { synced: true })
+      await applyExternalEdit(store, mode)
+      expect(() => mergeSettings(store.get(), put)).toThrow(/reserved/)
+      expect(() => store.update(put)).toThrow(/reserved/)
+    })
+  })
+
+  it('keeps Undo when recording a project move outside the server list', async () => {
+    const store = await SettingsStore.load(dir)
+    store.update(put, { synced: true })
+    store.update(remove)
+    store.followMoves([{ id: 'move', from: '/a', to: '/b', at: 1 }], 'linux')
+    expect(store.get().projectMoves).toEqual(['move'])
+    expect(store.update(put).marketplace.mcp).toMatchObject([server])
+    await store.flush()
+  })
+
+  it('keeps Undo when retry reads the settings file', async () => {
+    const path = join(dir, 'settings.json')
+    await mkdir(path)
+    const store = await SettingsStore.load(dir)
+    try {
+      expect(store.unread).toBe(true)
+      store.update(put, { synced: true })
+      store.update(remove)
+      await rm(path, { recursive: true })
+      await save({ version: 1, marketplace: { mcp: [] } })
+      expect(await store.retry()).toBe(true)
+      expect(store.unread).toBe(false)
+      expect(store.update(put).marketplace.mcp).toMatchObject([server])
+      await store.flush()
+    } finally {
+      forgetUnread(path)
+    }
   })
 })
 

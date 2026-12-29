@@ -16132,12 +16132,14 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       },
     })
 
-    it('restores a reserved server and its Bot tool from the uninstall notice', async () => {
+    async function restoreReservedServer(editProjects: boolean) {
       const { applyListEdit } = await import('@shared/settings')
       const { botToolOf, editBotTools } = await import('@shared/bot-tools')
+      const { mcpProjectRevision } = await import('@shared/mcp-server-edit')
+      const { withParts } = await import('@shared/mcp-switch')
       const { LOCAL_SCOPE } = await import('./host-scope')
       const { useBotsStore } = await import('./bots')
-      const { uninstallServer } = await import('@renderer/features/marketplace/actions')
+      const actions = await import('@renderer/features/marketplace/actions')
       const server: import('@shared/marketplace').MarketServer = {
         id: 'example/notes',
         name: 'kettu_notes',
@@ -16153,15 +16155,27 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         agents: 'all',
         on: true,
       }
+      const other = { ...server, id: 'example/tasks', name: 'tasks', title: 'Tasks' }
+      const projects = { mode: 'only' as const, paths: ['/work/tasks'] }
       const { useSettingsStore } = LOCAL_SCOPE
       const settings = useSettingsStore.getState().settings
-      const marketplace = { ...settings.marketplace, mcp: [server] }
+      const servers = () => useSettingsStore.getState().settings.marketplace.mcp
+      const marketplace = {
+        ...settings.marketplace,
+        mcp: editProjects ? [server, other] : [server],
+      }
       useSettingsStore.setState({
         settings: { ...settings, marketplace },
         async update(patch) {
-          const edit = patch.marketplace?.mcpEdit
-          if (!edit) throw new Error('Expected an MCP edit')
           const current = useSettingsStore.getState().settings.marketplace
+          let edit = patch.marketplace?.mcpEdit
+          const scope = patch.marketplace?.mcpProjects
+          if (scope && !Array.isArray(scope)) {
+            const kept = current.mcp.find((item) => item.id === scope.id)!
+            expect(scope.expected).toBe(mcpProjectRevision(kept))
+            edit = { put: [withParts(kept, scope)] }
+          }
+          if (!edit) throw new Error('Expected an MCP edit')
           const mcp = applyListEdit(current.mcp, edit)
           useSettingsStore.setState({ settings: { ...settings, marketplace: { ...current, mcp } } })
         },
@@ -16179,14 +16193,27 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       })
 
-      await uninstallServer(LOCAL_SCOPE, server.id)
-      expect(useSettingsStore.getState().settings.marketplace.mcp).toEqual([])
+      await actions.uninstallServer(LOCAL_SCOPE, server.id)
+      expect(servers()).toEqual(editProjects ? [other] : [])
       expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([])
       const undo = toastMock.mock.calls[0]![1] as { onClick: () => void }
+      const scoped = { ...other, projects }
+      if (editProjects) {
+        expect(await actions.setServerProjects(LOCAL_SCOPE, other, projects)).toBe(true)
+        expect(servers()).toEqual([scoped])
+      }
       undo.onClick()
       await vi.advanceTimersByTimeAsync(0)
-      expect(useSettingsStore.getState().settings.marketplace.mcp).toEqual([server])
+      expect(servers()).toEqual(editProjects ? [scoped, server] : [server])
       expect(useBotsStore.getState().byId[bot.id]?.ownTools).toEqual([item])
+    }
+
+    it('restores a reserved server and its Bot tool from the uninstall notice', async () => {
+      await restoreReservedServer(false)
+    })
+
+    it('restores a reserved server and its Bot tool after a project scope change', async () => {
+      await restoreReservedServer(true)
     })
 
     it('initializes connections on marketConnectionChanged when null without marking connectionsLoaded and keeps visitAuxiliary eligible', async () => {

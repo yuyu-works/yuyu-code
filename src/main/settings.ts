@@ -38,7 +38,7 @@ import {
 import { createLogger } from './log'
 import { t } from './i18n'
 import { UNINSTALL_HOLD_MS } from './market-keys'
-import { rememberRemovedMcpNames } from './yuyu/mcp-undo'
+import { transferMcpUndo } from './yuyu/mcp-undo'
 import { noteUnread } from './unread-files'
 import {
   directListenFile,
@@ -500,6 +500,8 @@ function without(settings: SettingsFile, keys: ReadonlySet<string>): Record<stri
   }
   return rest
 }
+
+type SettingsChange = 'edit' | 'refresh'
 
 /** Owns settings.json: read once at startup, validated on every change, written atomically. */
 export class SettingsStore {
@@ -1036,7 +1038,7 @@ export class SettingsStore {
       .then((read) => {
         if (read.unread) return false
         const before = this.current
-        this.current = read.current
+        this.setCurrent(read.current, 'refresh')
         this.remoteDesktopNotice = read.remoteDesktopNotice
         this.unset = read.unset
         this.diskFingerprint = read.diskFingerprint
@@ -1135,7 +1137,7 @@ export class SettingsStore {
         if (revision !== this.saveRevision) continue
         if (changed.size > 0) {
           publish(() => {
-            this.current = next
+            this.setCurrent(next, 'edit')
             this.tell(next, changed)
           })
         }
@@ -1279,10 +1281,10 @@ export class SettingsStore {
       marketplace: marketplaceAfter(this.current.marketplace, fresh, platform),
     }
     if (changedSections(this.current, next).size > 0) {
-      this.replace(next)
+      this.replace(next, 'refresh')
       return
     }
-    this.current = next
+    this.setCurrent(next, 'refresh')
     this.save()
   }
 
@@ -1337,7 +1339,7 @@ export class SettingsStore {
       this.diskFingerprint = read.kind === 'ok' ? read.fingerprint : MISSING_DISK_FINGERPRINT
       this.diskSnapshot = structuredClone(external)
       this.unset = unsetIn(read.kind === 'ok' && isRecord(read.value) ? read.value : {}, external)
-      this.current = external
+      this.setCurrent(external, 'refresh')
       this.saveListen()
       const changed = changedSections(previous, external)
       if (changed.size > 0) this.tell(external, changed)
@@ -1401,14 +1403,20 @@ export class SettingsStore {
       if (!isDeepStrictEqual(valueAt(merged, key), valueAt(combined, key))) unset.delete(key)
     }
     this.unset = unset
-    this.current = combined
+    this.setCurrent(combined, 'refresh')
     this.saveListen()
     if (!isDeepStrictEqual(combined, merged)) this.save()
     const changed = changedSections(previous, combined)
     if (changed.size > 0) this.tell(combined, changed)
   }
 
-  private replace(next: SettingsFile): SettingsFile {
+  /** Use the snapshot current at publication, including edits made while a write was pending. */
+  private setCurrent(next: SettingsFile, change: SettingsChange): void {
+    transferMcpUndo(this.current, next, change === 'edit' ? UNINSTALL_HOLD_MS : null)
+    this.current = next
+  }
+
+  private replace(next: SettingsFile, change: SettingsChange = 'edit'): SettingsFile {
     const changed = changedSections(this.current, next)
     if (changed.size === 0) return this.current
     for (const key of this.unset) {
@@ -1425,8 +1433,7 @@ export class SettingsStore {
           delete this.recovery[key]
       }
     }
-    rememberRemovedMcpNames(this.current, next, UNINSTALL_HOLD_MS)
-    this.current = next
+    this.setCurrent(next, change)
     this.save()
     this.tell(next, changed)
     return next

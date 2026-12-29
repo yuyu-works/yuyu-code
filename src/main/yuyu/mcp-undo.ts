@@ -17,16 +17,16 @@ export function reservedMcpEdit(
   return !held || held.name !== server.name || held.expiresAt <= Date.now()
 }
 
-/** Move the window only when the store commits a replacement. */
-export function rememberRemovedMcpNames(
+/** Carry pending Undo entries across snapshots. Only local edits start an uninstall hold. */
+export function transferMcpUndo(
   current: SettingsFile,
   next: SettingsFile,
-  holdMs: number,
+  holdMs: number | null,
 ): void {
   let held = removedNames.get(current)
   const before = current.marketplace.mcp
   const after = next.marketplace.mcp
-  if (!held && before === after) return
+  if (!held && (holdMs === null || before === after)) return
   const now = Date.now()
   const installed = new Set(after.map(({ id }) => id))
   if (held) {
@@ -35,10 +35,12 @@ export function rememberRemovedMcpNames(
       if (installed.has(id) || expiresAt <= now) held.delete(id)
     }
   }
-  for (const { id, name } of before) {
-    if (installed.has(id) || !isAppMcpName(name)) continue
-    held ??= new Map()
-    held.set(id, { name, expiresAt: now + holdMs })
+  if (holdMs !== null) {
+    for (const { id, name } of before) {
+      if (installed.has(id) || !isAppMcpName(name)) continue
+      held ??= new Map()
+      held.set(id, { name, expiresAt: now + holdMs })
+    }
   }
   if (held?.size) removedNames.set(next, held)
 }
