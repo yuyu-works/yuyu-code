@@ -40040,7 +40040,9 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       const repo = path.join(dir, 'repo-failure-notice')
       await mkdir(repo, { recursive: true })
       const h = createMultiAccountHarness(1_800_000_000_000)
-      h.setRegisteredAgents([agentId])
+      h.setRegisteredAgents(
+        reason === 'limit' ? [agentId, 'antigravity~2', 'claude-code'] : [agentId],
+      )
       h.setPromptHandler(async () => {
         throw new AgentRequestError('agent_error', message)
       })
@@ -40061,19 +40063,35 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
         expect(turn.switchAgentNoticeId).toBe(offerSwitch ? notice!.id : undefined)
         if (reason === 'limit') {
           expect(turn.limit).toMatchObject({ window: 'quota', resetsAt: null })
-          expect(turn.continuesAt).toBe(1_800_000_000_000 + 30 * 60_000)
+          const retry = 1_800_000_000_000 + 30 * 60_000
+          expect(turn.continuesAt).toBe(retry)
+          const model = sessions.summary(id).model
+          h.setClock(retry)
+          await sessions.continueSession(id)
+          await vi.waitFor(() =>
+            expect(sessions.summary(id).lastTurn?.continuesAt).toBe(retry + 30 * 60_000),
+          )
+          expect(h.promptCalls.map((call) => call.agentId)).toEqual([agentId, agentId])
+          expect(sessions.summary(id)).toMatchObject({ agentId, model })
+          const failures = (await sessions.open(id)).entries.filter(
+            (entry) => entry.kind === 'notice' && entry.cause === 'turn_failed',
+          )
+          expect(failures.map((entry) => entry.id)).toEqual([notice!.id])
           await sessions.cancelContinue(id)
-          const resetsAt = 1_800_000_000_000 + 3_600_000
+          const resetsAt = retry + 3_600_000
           sessions.turnLimited(id, h.statusOf(agentId) as never, {
             window: 'five_hour',
             label: '5-hour',
             usedPercent: 100,
             state: 'reached',
-            observedAt: 1_800_000_000_000,
+            observedAt: retry,
             resetsAt,
           })
           expect(sessions.summary(id).lastTurn?.limit?.resetsAt).toBe(resetsAt)
           expect(sessions.summary(id).lastTurn?.continuesAt).toBeNull()
+          h.setClock(resetsAt)
+          await sessions.continueSession(id)
+          expect(h.promptCalls).toHaveLength(2)
         }
       } finally {
         sessions.shutdown()
@@ -40156,6 +40174,9 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       )
       expect(enrichMgr.sessions.summary(created.id).lastTurn?.limit?.resetsAt).toBe(realReset)
       expect(enrichMgr.sessions.summary(created.id).lastTurn?.continuesAt).toBe(realReset)
+      const due = enrichMgr.sessions['atLimit']['continueDue']
+      expect(due.get(created.id)).toBe(realReset + 30_000)
+      expect(hEnrich.promptCalls.map((call) => call.agentId)).toEqual(['antigravity'])
     } finally {
       enrichMgr.sessions.shutdown()
     }

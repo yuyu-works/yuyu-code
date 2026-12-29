@@ -656,9 +656,9 @@ export class AtLimitController {
     const known = wait.source === 'limit' || wait.source === 'retry_at'
     turn.continuesAt = at
     this.scheduleContinue(record.id, known ? at + CONTINUE_AFTER_RESET_MS : at)
-    if (known) this.retryTold.delete(record.id)
     if (options?.notify && !this.retryTold.has(record.id)) this.notifyWaiting(record, at)
-    if (!known) this.retryTold.add(record.id)
+    if (known) this.retryTold.delete(record.id)
+    else this.retryTold.add(record.id)
     return 'waiting'
   }
 
@@ -675,13 +675,11 @@ export class AtLimitController {
         this.dropContinue(record.id)
         continue
       }
-      this.scheduleContinue(
-        record.id,
-        Math.max(
-          turn.continuesAt + CONTINUE_AFTER_RESET_MS,
-          this.host.now() + CONTINUE_AFTER_START_MS,
-        ),
-      )
+      // A provisional retry is already due at the saved time. It has no reset grace period.
+      const provisional = isProvisionalLimitWait(turn)
+      if (provisional) this.retryTold.add(record.id)
+      const at = turn.continuesAt + (provisional ? 0 : CONTINUE_AFTER_RESET_MS)
+      this.scheduleContinue(record.id, Math.max(at, this.host.now() + CONTINUE_AFTER_START_MS))
     }
   }
 
@@ -741,7 +739,7 @@ export class AtLimitController {
       return
     }
     const tried = (this.continueRetries.get(sessionId) ?? 0) + 1
-    if (tried <= CONTINUE_RETRIES) {
+    if (!isProvisionalLimitWait(record.lastTurn) && tried <= CONTINUE_RETRIES) {
       this.continueRetries.set(sessionId, tried)
       this.scheduleContinue(sessionId, this.host.now() + CONTINUE_RETRY_MS)
       return
@@ -789,6 +787,7 @@ export class AtLimitController {
     else this.host.saveIndex(sessionId)
     this.host.touch(sessionId)
     this.continueRetries.delete(sessionId)
+    this.retryTold.delete(sessionId)
     this.scheduleContinue(sessionId, resetsAt + CONTINUE_AFTER_RESET_MS)
     this.host.tellStepLimit(record)
   }

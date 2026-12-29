@@ -28048,6 +28048,13 @@ export class SessionManager {
       }
     }
     const now = this.now()
+    // yuyu: An automatic quota check is a retry, not another message from the user.
+    if (kettu && source === 'resume' && isProvisionalLimitWait(live.record.lastTurn)) {
+      const last = lastVisibleEntry(live.thread)
+      const retry = last?.kind === 'notice' && last.cause === 'turn_failed' ? last.id : null
+      this.startTurn(live, [prompt], content, now, null, portId, false, undefined, retry)
+      return
+    }
     const entryId = this.addPrompt(
       live,
       content,
@@ -36686,6 +36693,10 @@ export class SessionManager {
             : {}),
         }
       : rawLastTurn
+    if (turn.cancelRequested && !turn.stoppedForMessage && isQuotaLimitLastTurn(nextLastTurn)) {
+      this.endTurn(live, turn, 'cancelled', null)
+      return
+    }
     // yuyu: Keep manual account choice; omit upstream automatic backup account switching.
     const compactionError =
       harnessOf(live.record.agentId) === 'codex' &&
