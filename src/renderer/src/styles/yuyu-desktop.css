@@ -1,0 +1,174 @@
+/* Yuyu still uses these controls after the upstream pages moved on. Keep their rules here
+   so syncing the Marketplace, side window and sharing styles cannot remove them again. */
+
+.mx-errbox {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: var(--radius-card);
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 24%, transparent);
+}
+.mx-errbox__ic {
+  flex: none;
+  margin-top: 1px;
+  color: var(--danger);
+}
+.mx-errbox__body {
+  min-width: 0;
+  flex: 1;
+}
+.mx-errbox__body b {
+  display: block;
+  font-size: var(--ui-size);
+  line-height: calc(18px * var(--ui-scale));
+  font-weight: var(--weight-semibold);
+  color: var(--fill-ink);
+}
+.mx-errbox__body p {
+  margin: 2px 0 0;
+  font-size: var(--text-small);
+  line-height: calc(17px * var(--ui-scale));
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+
+.k-plug-group {
+  display: grid;
+  gap: var(--space-2);
+}
+/* The heading of the unchanged permissions is now the button that expands them. */
+.k-plug-group > .k-plug-fold {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  width: 100%;
+  margin: 0;
+  padding: 2px 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--text-small);
+  font-weight: var(--weight-medium);
+  color: var(--shell-faint);
+  cursor: default;
+}
+.k-plug-fold:hover {
+  color: var(--muted);
+}
+.k-plug-fold:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius);
+}
+.k-plug-fold__count {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-weight: var(--weight-normal);
+}
+.k-plug-line__end {
+  display: inline-flex;
+  align-items: center;
+  gap: calc(6px * var(--spacing-scale));
+  flex: none;
+  margin-left: auto;
+}
+:is(.k-plug-quiet, .mx-sheet-foot__note, .mx-sheet-li__s, .mx-sheet-li__t):not(
+  button *,
+  label *,
+  [role='button'] *
+) {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.k-mcp-project-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+.k-mcp-project-list > .ui-segc {
+  align-self: flex-start;
+}
+.k-mcp-project-list .mkt-line {
+  align-items: center;
+  min-height: var(--control-height);
+}
+/* A path now sits inside the row's small text and needs its own box to ellipsize. */
+.k-mcp-project-list code {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.k-mcp-project-list small code {
+  color: var(--text-secondary);
+  font-size: var(--text-small);
+}
+.mx-mono {
+  font-family: var(--font-mono);
+  font-size: var(--text-small);
+  overflow-wrap: anywhere;
+}
+.mk5-status svg {
+  flex: none;
+}
+
+.k-mkt-stale__main {
+  min-width: 0;
+  flex: 1;
+  overflow-wrap: anywhere;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: 2px;
+}
+
+.kc-stop {
+  height: var(--control-height-sm);
+  margin-left: auto;
+  padding: 0 8px;
+  gap: calc(5px * var(--spacing-scale));
+  font-size: var(--text-small);
+}
+
+/* Only the taken-down notice uses the popover itself for layout. SharePanel has its own. */
+.k-share__pop.ui-as-menu:has(> .k-share__title) {
+  display: grid;
+  gap: calc(10px * var(--spacing-scale));
+  padding: 14px;
+}
+.k-share__title {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0;
+  font-size: calc(14px * var(--ui-scale));
+  font-weight: var(--weight-medium);
+  color: var(--strong);
+}
+.k-share__title svg {
+  color: var(--muted);
+}
+.k-share__meta {
+  margin: 0;
+  font-size: var(--text-small);
+  line-height: calc(18px * var(--ui-scale));
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.k-share__foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--control-height);
+  margin: 2px -4px -4px;
+  padding: 8px 0 0 4px;
+  box-shadow: inset 0 0.5px 0 var(--line);
+}
+.k-share__foot > button {
+  align-self: center;
+}
