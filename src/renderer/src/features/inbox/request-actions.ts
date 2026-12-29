@@ -18,6 +18,7 @@ import {
 
 export interface RequestUndoRecord {
   key: string
+  instance: string
   sessionId: string
   entryId: string | null
   isDecision: boolean

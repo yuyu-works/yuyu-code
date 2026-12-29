@@ -11,7 +11,9 @@ import type {
   PermissionOption,
   ToolEntry,
 } from '@shared/thread'
+import * as notifications from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { EntryRequestBody, RequestCardBody } from '@renderer/features/inbox/request-card'
 import { entryToInboxItem, type InboxEntryItem } from '@renderer/features/inbox/requests-model'
 import * as notes from '@renderer/features/inbox/send-note'
@@ -61,6 +63,7 @@ interface RespondParams {
 }
 
 let answers: { requestId: string; optionId: string }[]
+const approvalRpc = vi.fn<(method: string, params: unknown) => Promise<unknown>>()
 let decisions: unknown[]
 let answerTargets: { hostId: string | null; sessionId: string | undefined }[]
 let skipped = 0
@@ -92,6 +95,7 @@ function queryOne<T extends Element>(container: HTMLElement, selector: string): 
 
 function makeToolItem(overrides: {
   id?: string
+  requestId?: string
   toolKind?: ToolEntry['toolKind']
   title?: string
   rawInput?: string
@@ -114,7 +118,7 @@ function makeToolItem(overrides: {
     ...(overrides.rawInput !== undefined ? { rawInput: overrides.rawInput } : {}),
     ...(overrides.commandInput ? { commandInput: overrides.commandInput } : {}),
     permission: {
-      requestId: `req-${id}`,
+      requestId: overrides.requestId ?? `req-${id}`,
       options: overrides.options,
       ...(overrides.risk ? { risk: overrides.risk } : {}),
       ...(overrides.reason ? { reason: overrides.reason } : {}),
@@ -207,6 +211,10 @@ function expectSessionOnly(container: HTMLElement) {
 beforeEach(async () => {
   await applyLanguage('en')
   answers = []
+  approvalRpc.mockReset().mockImplementation(async (method) => {
+    if (method === 'decisions.answer') return { answeredAt: Date.now() }
+    return undefined
+  })
   decisions = []
   skipped = 0
   const realNow = performance.now.bind(performance)
@@ -215,12 +223,15 @@ beforeEach(async () => {
   const request = (method: string, params: RespondParams, hostId: string | null = null) => {
     if (method === 'decisions.answer') {
       decisions.push(params)
-      return Promise.resolve({ answeredAt: Date.now() })
+      return approvalRpc(method, params)
+    }
+    if (['sessions.queue', 'sessions.steer', 'sessions.sendNow'].includes(method)) {
+      return approvalRpc(method, params)
     }
     if (method !== 'permissions.respond') return new Promise(() => {})
     answerTargets.push({ hostId, sessionId: params.sessionId })
     answers.push({ requestId: params.requestId, optionId: params.optionId })
-    return Promise.resolve(undefined)
+    return approvalRpc(method, params)
   }
   Object.defineProperty(window, 'kettu', {
     configurable: true,
@@ -254,6 +265,33 @@ afterEach(() => {
   Object.defineProperty(window, 'kettu', { value: kettu, configurable: true })
 })
 
+function formatReplica(session: SessionSummary, version = 1) {
+  const entry: DecisionEntry = {
+    kind: 'decision',
+    id: 'format',
+    format: 1,
+    version,
+    title: 'Pick a format for ' + session.id,
+    context: 'Storage format',
+    options: ['Text', 'Binary'].map((id) => ({
+      id,
+      label: id,
+      summary: id,
+      // yuyu: Exercise the direct pick, without a next step to confirm.
+      then: '',
+      preview: { kind: 'html' as const, htmlBlob: id },
+    })),
+    compare: 'side',
+    blocking: true,
+    status: 'waiting',
+    answer: null,
+    fallbackMarkdown: 'Pick a format',
+    after: null,
+    at: Date.now(),
+  }
+  return { status: 'ready', state: { order: [entry.id], byId: { [entry.id]: entry }, session } }
+}
+
 it('pauses an already loaded decision when switching overview sessions', async () => {
   const now = vi.mocked(performance.now).mockReturnValue(1000)
   vi.spyOn(document, 'hasFocus').mockReturnValue(true)
@@ -261,34 +299,7 @@ it('pauses an already loaded decision when switching overview sessions', async (
   const sessions = [waiting, { ...waiting, id: 'second', title: 'Second session' }]
   useSessionsStore.getState().setAll(sessions)
   useThreadsStore.setState({
-    replicas: Object.fromEntries(
-      sessions.map((session) => {
-        const entry: DecisionEntry = {
-          kind: 'decision',
-          id: 'format',
-          format: 1,
-          version: 1,
-          title: 'Pick a format for ' + session.id,
-          context: 'Storage format',
-          options: ['Text', 'Binary'].map((id) => ({
-            id,
-            label: id,
-            summary: id,
-            then: 'Use ' + id,
-            preview: { kind: 'html' as const, htmlBlob: id },
-          })),
-          compare: 'side',
-          blocking: true,
-          status: 'waiting',
-          answer: null,
-          fallbackMarkdown: 'Pick a format',
-          after: null,
-          at: Date.now(),
-        }
-        const state = { order: [entry.id], byId: { [entry.id]: entry }, session }
-        return [session.id, { status: 'ready', state }]
-      }),
-    ) as never,
+    replicas: Object.fromEntries(sessions.map((s) => [s.id, formatReplica(s)])) as never,
   })
   useOverviewUiStore.getState().resetForTests()
   onTestFinished(() => useOverviewUiStore.getState().resetForTests())
@@ -320,6 +331,170 @@ it('pauses an already loaded decision when switching overview sessions', async (
   expect(decisions).toEqual([
     { sessionId: 'second', entryId: 'format', version: 1, optionId: 'Text', kind: 'pick' },
   ])
+})
+
+describe('Inbox answers and notes', () => {
+  const options: PermissionOption[] = [
+    { id: 'once', name: 'Allow once', kind: 'allow_once' },
+    { id: 'deny', name: 'Deny', kind: 'reject_once' },
+  ]
+
+  function showApproval(requestId: string, choices = options) {
+    return makeToolItem({
+      id: 'read-export',
+      requestId,
+      toolKind: 'read',
+      title: 'Read /shared/accounts.csv',
+      options: choices,
+      risk: 'safe',
+    })
+  }
+
+  async function openWaitingInbox() {
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    useSessionsStore.getState().setAll([useSessionsStore.getState().byId[SESSION]!])
+    useOverviewUiStore.getState().resetForTests()
+    onTestFinished(() => {
+      useOverviewUiStore.getState().resetForTests()
+      useInboxUiStore.setState(useInboxUiStore.getInitialState())
+    })
+    openOverview()
+    useOverviewUiStore.getState().setTab('inbox')
+    useInboxUiStore.getState().selectInboxItem('session:' + SESSION, {
+      showAllClear: false,
+      narrowOpen: true,
+    })
+    const { container } = render(
+      <TooltipProvider>
+        <OverviewPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    later(ANSWER_PAUSE_MS + 50)
+    return {
+      note: () => container.querySelector<HTMLInputElement>('.k-ib-reply__input')!,
+      answer: (label: string) => fireEvent.click(button(container, label)!),
+      pick: () => fireEvent.click(queryOne<HTMLButtonElement>(container, '.k-ib-opt')!),
+    }
+  }
+
+  it('allows a revised decision while the earlier version is still sending', async () => {
+    const first = Promise.withResolvers<{ answeredAt: number }>()
+    approvalRpc.mockReturnValueOnce(first.promise)
+    const show = (version: number) => {
+      const replica = formatReplica(useSessionsStore.getState().byId[SESSION]!, version)
+      useThreadsStore.setState({ replicas: { [SESSION]: replica } as never })
+    }
+    show(1)
+    const { pick } = await openWaitingInbox()
+    pick()
+    expect(decisions).toMatchObject([{ version: 1 }])
+    act(() => show(2))
+    await settle()
+    later(ANSWER_PAUSE_MS + 50)
+    pick()
+    await act(async () => first.resolve({ answeredAt: Date.now() }))
+    expect(decisions).toMatchObject([{ version: 1 }, { version: 2 }])
+  })
+
+  it('accepts a replacement approval and preserves the next note across late receipts', async () => {
+    const first = Promise.withResolvers<void>()
+    const second = Promise.withResolvers<void>()
+    approvalRpc.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    showApproval('first')
+    const { answer, note } = await openWaitingInbox()
+    answer('Allow once')
+    expect(answers).toEqual([{ requestId: 'first', optionId: 'once' }])
+    act(() => {
+      showApproval('second')
+    })
+    await settle()
+    later(ANSWER_PAUSE_MS + 50)
+    answer('Deny')
+    expect.soft(answers).toEqual([
+      { requestId: 'first', optionId: 'once' },
+      { requestId: 'second', optionId: 'deny' },
+    ])
+    act(() => {
+      showApproval('third')
+    })
+    await settle()
+    fireEvent.change(note(), { target: { value: 'Keep this note' } })
+    await act(async () => second.resolve())
+    await act(async () => first.resolve())
+    expect(note().value).toBe('Keep this note')
+    expect(useInboxUiStore.getState().allClearShown).toBe(false)
+  })
+
+  it.each([
+    ['Allow once', 'once', 'sessions.steer'],
+    ['Deny', 'deny', 'sessions.sendNow'],
+  ])('retries only the queued note after %s succeeds', async (label, optionId, method) => {
+    const toast = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+    approvalRpc
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce({ itemId: 'queued' })
+      .mockRejectedValueOnce(new Error('Disconnected'))
+    showApproval('with-note')
+    const { answer, note } = await openWaitingInbox()
+    fireEvent.change(note(), { target: { value: '  Try another folder  ' } })
+    answer(label)
+    await settle()
+    const queued = { sessionId: SESSION, itemId: 'queued' }
+    const content = [{ type: 'text', text: 'Try another folder' }]
+    expect(approvalRpc.mock.calls).toMatchObject([
+      ['permissions.respond', { requestId: 'with-note', optionId }],
+      ['sessions.queue', { sessionId: SESSION, content }],
+      [method, queued],
+    ])
+    const retry = toast.mock.calls.find(([, , opts]) => opts?.duration === Infinity)?.[1]
+    expect(retry).toBeDefined()
+    retry!.onClick(document.createElement('button'))
+    await settle()
+    expect(approvalRpc.mock.calls.slice(3)).toEqual([[method, queued]])
+  })
+
+  it('retains a native rejection note until the answer succeeds', async () => {
+    vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+    approvalRpc.mockRejectedValueOnce(new Error('Disconnected'))
+    const item = showApproval('reject-note', [options[0]!, { ...options[1]!, note: true }])
+    const { answer, note } = await openWaitingInbox()
+    const { result } = renderHook(() => useInboxNote(item.summary, item))
+    fireEvent.change(note(), { target: { value: '  Use the local copy  ' } })
+    answer('Deny')
+    await settle()
+    expect(note().value).toBe('  Use the local copy  ')
+    answer('Deny')
+    await settle()
+    const params = { requestId: 'reject-note', optionId: 'deny', note: 'Use the local copy' }
+    expect(approvalRpc.mock.calls).toMatchObject([
+      ['permissions.respond', params],
+      ['permissions.respond', params],
+    ])
+    expect(result.current.draft).toBe('')
+  })
+
+  it('preserves a new edit with identical text when a note receipt arrives', async () => {
+    const item = showApproval('rewrite')
+    const receipt = Promise.withResolvers<void>()
+    vi.spyOn(notes, 'sendInboxNote').mockReturnValue(receipt.promise)
+    const { result } = renderHook(() => useInboxNote(item.summary, item))
+    act(() => result.current.setDraft('Use the local copy'))
+    let pending!: Promise<void>
+    act(() => {
+      pending = result.current.send()
+    })
+    act(() => {
+      result.current.setDraft('')
+      result.current.setDraft('Use the local copy')
+    })
+    await act(async () => {
+      receipt.resolve()
+      await pending
+    })
+    expect(result.current.draft).toBe('Use the local copy')
+    act(() => result.current.setDraft(''))
+  })
 })
 
 describe('Overview and session permission cards expose unshown rawInput before Allow', () => {
