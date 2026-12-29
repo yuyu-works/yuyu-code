@@ -101,6 +101,22 @@ it.each(['expired', 'changed', 'refused', 'removed'])(
   },
 )
 
+it('stays silent when removal results are unsupported at startup', async () => {
+  const toast = vi.spyOn(notices, 'toast').mockImplementation(() => {})
+  const logs = (['log', 'info', 'warn', 'error'] as const).map((level) => vi.spyOn(console, level))
+  const removalResults = vi.fn(async () => ({ ok: false, code: 'unsupported' }))
+  const ackRemoval = vi.fn()
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: { ...kettu, teamTasks: { removalResults, ackRemoval } },
+  })
+  await showRemovalResults()
+  expect(removalResults).toHaveBeenCalledExactlyOnceWith()
+  expect(ackRemoval).not.toHaveBeenCalled()
+  expect(toast).not.toHaveBeenCalled()
+  for (const log of logs) expect(log).not.toHaveBeenCalled()
+})
+
 it('shows the saved result in a new window without submitting the removal again', async () => {
   await applyLanguage('en')
   const toast = vi.spyOn(notices, 'toast').mockImplementation(() => {})
