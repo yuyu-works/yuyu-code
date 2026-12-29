@@ -1,4 +1,3 @@
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 // Regression tests for pausing rAF loops, beat timers, and frame flushes while hidden.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -82,35 +81,6 @@ describe('hidden window renderer rAF and DOMTimer pause', () => {
     } finally {
       stop()
     }
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
-// Regression tests for #13470: pausing rAF loops, beat timers, and frame flushes while hidden.
-
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { BEAT_MS, clearBeat, holdBeat, nextLoopFrame, setBeatInterval } from '@renderer/lib/beat'
-import {
-  followPageVisibility,
-  isPageHidden,
-  setHostWindowHidden,
-} from '@renderer/lib/page-visibility'
-import {
-  flushFrame,
-  registerThreadFrameFlush,
-  scheduleFrameFlush,
-} from '@renderer/stores/frame-batch'
-
-describe('hidden window renderer rAF and DOMTimer pause (#13470)', () => {
-  beforeEach(() => {
-    vi.useFakeTimers()
-    setHostWindowHidden(false)
-  })
-
-  afterEach(() => {
-    setHostWindowHidden(false)
-    flushFrame('all')
-    vi.restoreAllMocks()
-    vi.useRealTimers()
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   })
 
   it('mirrors window-hidden onto data-page-hidden and pauses beat intervals and nextLoopFrame even when document.hidden stays false', () => {

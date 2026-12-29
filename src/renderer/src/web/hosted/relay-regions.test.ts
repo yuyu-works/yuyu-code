@@ -767,6 +767,53 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     ).toEqual([])
   })
 
+  it.each([200, 429])(
+    'isolates a late %s exchange from the next account and its retry window',
+    async (status) => {
+      mockNetwork()
+      const network = globalThis.fetch
+      const started = Promise.withResolvers<void>()
+      const delayed = Promise.withResolvers<Response>()
+      let accountId = 'first'
+      let exchanges = 0
+      const account = {
+        get accountId() {
+          return accountId
+        },
+        accessToken: async () => `access-${accountId}`,
+      } as unknown as HostedAccount
+      globalThis.fetch = async (input, init) => {
+        if (new URL(String(input)).pathname !== '/api/v1/relay/token') return network(input, init)
+        if (accountId === 'first') {
+          started.resolve()
+          return delayed.promise
+        }
+        exchanges++
+        return Response.json({
+          token: `second-${exchanges}`,
+          expiresAt: Date.now() + 120_000,
+          relayGroups: ['community'],
+        })
+      }
+      const relay = new HostedRelay(account, MAIN, 'https://account.test', KEYS, memoryStorage())
+      const previous = relay.token()
+      await started.promise
+      accountId = 'second'
+      expect(await relay.token()).toBe('second-1')
+      delayed.resolve(
+        Response.json(
+          status === 429
+            ? { error: 'rate_limited', retryAfter: 120 }
+            : { token: 'first', expiresAt: Date.now() + 3_600_000 },
+          { status },
+        ),
+      )
+      expect(await previous).toBeNull()
+      expect(relay.entitledGroups()).toEqual(['community'])
+      expect(await relay.token()).toBe('second-2')
+    },
+  )
+
   it('deduplicates concurrent token() exchanges and honors 429 retryAfter backoff', async () => {
     let exchangeCalls = 0
     let respond429 = false
