@@ -151,7 +151,25 @@ export function ToolPop({
 /** A file comment can arrive after the first attempt returned to the editor for retry. */
 export interface CommentReceipt {
   revision: string
+  onRequest: (sessionId: string, requestId: string) => void
   onArrived: () => void
+}
+
+interface CommentAttempt {
+  submission: CommentDraftSubmission
+  request?: { sessionId: string; requestId: string }
+}
+
+// The same editor and draft can follow a Bot into a different chat. Only a retry of
+// the very same request can take the first attempt's receipt.
+function sameAttempt(a: CommentAttempt, b: CommentAttempt): boolean {
+  if (a === b) return true
+  if (!a.request || !b.request) return false
+  return (
+    a.submission.revision === b.submission.revision &&
+    a.request.sessionId === b.request.sessionId &&
+    a.request.requestId === b.request.requestId
+  )
 }
 
 /**
@@ -199,7 +217,7 @@ export function CommentDraft({
   })
   const draftRef = useRef(draft)
   const draftId = useId()
-  const latest = useRef<CommentDraftSubmission | null>(null)
+  const latest = useRef<CommentAttempt | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const submitSeq = useRef(0)
   const aliveRef = useRef(true)
@@ -229,13 +247,13 @@ export function CommentDraft({
     )
     if (!submission) return
     if (artifactId) clearStashedDraft(artifactId)
-    latest.current = submission
+    const attempt: CommentAttempt = { submission }
+    latest.current = attempt
     updateDraft(started)
     const saved = () => {
-      // A retry of the same revision shares the first attempt's receipt. A changed draft
-      // gets a new request even if the user typed the original words again.
-      const sent = latest.current
-      if (!aliveRef.current || !sent || sent.revision !== submission.revision) return
+      const current = latest.current
+      if (!aliveRef.current || !current || !sameAttempt(attempt, current)) return
+      const sent = current.submission
       latest.current = null
       const { state, unchanged } = succeedCommentDraftSubmit(
         { ...draftRef.current, inFlight: sent },
@@ -244,9 +262,15 @@ export function CommentDraft({
       updateDraft(state)
       if (unchanged) onSaved?.()
     }
-    const receipt = { revision: `${draftId}:${submission.revision}`, onArrived: saved }
+    const receipt: CommentReceipt = {
+      revision: `${draftId}:${submission.revision}`,
+      onRequest: (sessionId, requestId) => {
+        attempt.request = { sessionId, requestId }
+      },
+      onArrived: saved,
+    }
     onSave(submission.body, receipt).then(saved, (reason: unknown) => {
-      if (!aliveRef.current || latest.current !== submission) return
+      if (!aliveRef.current || latest.current !== attempt) return
       updateDraft(failCommentDraftSubmit(draftRef.current, submission, sendErrorMessage(reason)))
     })
   }

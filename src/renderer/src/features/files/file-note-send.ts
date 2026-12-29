@@ -86,6 +86,7 @@ export async function sendFileSelectionNote({
   note,
   optimistic = false,
   revision,
+  onRequest,
   onArrived,
 }: {
   sessionId: string
@@ -94,6 +95,7 @@ export async function sendFileSelectionNote({
   note: string
   optimistic?: boolean
   revision?: string | number
+  onRequest?: (sessionId: string, requestId: string) => void
   /** The note had arrived after all, though the send failed for want of an answer. */
   onArrived?: () => void
 }): Promise<SendFileNoteResult> {
@@ -108,6 +110,7 @@ export async function sendFileSelectionNote({
     content: [{ type: 'text', text }],
     optimistic,
     revision,
+    onRequest,
     onArrived,
   })
   return { outcome: itemId ? 'queued' : 'sent', itemId, text }

@@ -19,6 +19,7 @@ export function sendMessage({
   content,
   optimistic,
   revision,
+  onRequest,
   onArrived,
 }: {
   place: 'preview-chat' | 'file-note'
@@ -27,6 +28,7 @@ export function sendMessage({
   optimistic: boolean
   /** Distinguishes an edit back to the same words from retrying the original request. */
   revision?: string | number
+  onRequest?: (sessionId: string, requestId: string) => void
   onArrived?: () => void
 }): Promise<{ itemId: string | null }> {
   return sendOnce({
@@ -36,6 +38,7 @@ export function sendMessage({
     sent: [content, revision],
     onArrived,
     send: async (requestId, again) => {
+      onRequest?.(sessionId, requestId)
       emitAppEvent({ kind: 'message-sent', sessionId, content })
       // An unanswered send being retried might already be in the thread.
       const placeholder = optimistic && !again ? showSending(sessionId, content) : null
