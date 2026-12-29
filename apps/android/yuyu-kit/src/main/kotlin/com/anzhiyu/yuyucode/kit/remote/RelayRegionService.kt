@@ -766,6 +766,12 @@ class RelayRegionService(
         val generation = activeGeneration
         val revision = grantRevision
         scope.launch {
+            // Repair can erase the marker before this coroutine gets the region lock again.
+            val refused = login.refusedRelays(owner, account)
+            if (!refused.isNullOrEmpty()) mutex.withLock {
+                if (generation != activeGeneration) return@launch
+                if (currentLoginLocked()) rememberRefusalsLocked(refused)
+            }
             val read = login.restoreRelay(owner, account, nowMs(), elapsedMs(), bootId())
             mutex.withLock {
                 if (generation != activeGeneration) return@launch
@@ -773,8 +779,7 @@ class RelayRegionService(
                 if (read == null || !currentLoginLocked()) return@launch
                 needsRestore = false
                 if (features?.contains(Relay.RELAY_TOKENS_FEATURE) == false || grant != null || revision != grantRevision) return@launch
-                val until = elapsedMs() + RelayToken.MAX_LIFETIME_MS
-                read.refused.forEach { refusedGrants[it] = until }
+                rememberRefusalsLocked(read.refused)
                 val kept = read.grant?.without(refusedGrants.keys) ?: return@launch
                 val elapsed = elapsedMs()
                 val boot = bootId()
@@ -2971,10 +2976,12 @@ class RelayRegionService(
         saveGrantLocked(discard = matched)
     }
 
-    private fun rememberRefusalLocked(sent: String) {
-        val now = elapsedMs()
+    private fun rememberRefusalLocked(sent: String) = rememberRefusalsLocked(setOf(fingerprint(sent)))
+
+    private fun rememberRefusalsLocked(refused: Set<String>, now: Long = elapsedMs()) {
         refusedGrants.entries.removeAll { it.value <= now }
-        refusedGrants[fingerprint(sent)] = now + RelayToken.MAX_LIFETIME_MS
+        val until = now + RelayToken.MAX_LIFETIME_MS
+        refused.forEach { refusedGrants[it] = until }
     }
 
     /** Re-check the login after opening a socket. A normal renewal may have replaced the token. */
@@ -3254,8 +3261,7 @@ class RelayRegionService(
                                 val wall = nowMs()
                                 val now = fresh?.serverTimeMs ?: wall
                                 val elapsed = elapsedMs()
-                                refusedGrants.entries.removeAll { it.value <= elapsed }
-                                refused?.forEach { refusedGrants[it] = elapsed + RelayToken.MAX_LIFETIME_MS }
+                                rememberRefusalsLocked(refused.orEmpty(), elapsed)
                                 val latest = if (relayAccount != null) now + RelayToken.MAX_LIFETIME_MS else Long.MAX_VALUE
                                 val next = fresh?.takeIf { refused != null }?.let { RelayGrant(it, wall, elapsed, bootId()) }
                                     ?.forExchange(grant, activeAccount.takeIf { relayAccount != null })

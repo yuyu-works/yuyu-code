@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.CoroutineContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class RelayVaultRecoveryTest {
@@ -594,5 +595,68 @@ class RelayVaultRecoveryTest {
         } finally {
             active.close()
         }
+    }
+
+    private suspend fun TestScope.refusedCopy(dispatcher: CoroutineDispatcher) {
+        seed()
+        val active = regions(dispatcher)
+        active.setActive(true)
+        runCurrent()
+        readOnly = true
+        active.refusedMainToken("kr1.old")
+        active.close()
+        readOnly = false
+        assertNotNull(marker)
+    }
+
+    @Test
+    fun aBrokenCopyCannotEraseTheCurrentLoginsRefusal() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        refusedCopy(dispatcher)
+        disk.write("broken".encodeToByteArray(), item)
+        readOnly = true
+        val owner = account(dispatcher)
+        val read = checkNotNull(owner.restoreRelay(owner.reportOwners.value, "reader", wall, elapsed))
+        assertTrue(read.refused.isNotEmpty())
+        readOnly = false
+        val active = regions(dispatcher) { grant("old") }
+        active.setActive(true)
+        runCurrent()
+        assertNull(marker)
+        assertNull(disk.read(item))
+        assertNull(active.token())
+        active.close()
+    }
+
+    @Test
+    fun aRenewalBetweenRemovingTheMarkerAndFinishingRestoreCannotReissueTheSameToken() = runTest {
+        val io = StandardTestDispatcher(testScheduler)
+        refusedCopy(io)
+        val ready = ArrayDeque<Runnable>()
+        val dispatcher = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { ready.addLast(block) }
+        }
+        var exchanges = 0
+        val active = regions(dispatcher, account(io)) { exchanges++; grant("old") }
+        active.setActive(true)
+        while (marker != null && ready.isNotEmpty()) {
+            ready.removeFirst().run()
+            runCurrent()
+        }
+        assertNull(marker)
+        assertNull(disk.read(item))
+        assertTrue(ready.isNotEmpty())
+        // Let the exchange settle first. The region service has not resumed the old read yet.
+        val renewal = async { active.token() }
+        runCurrent()
+        while (ready.isNotEmpty()) {
+            ready.removeLast().run()
+            runCurrent()
+        }
+        assertEquals(1, exchanges)
+        assertNull(renewal.await())
+        assertNull(active.mainRelayFallback())
+        assertNull(disk.read(item))
+        active.close()
     }
 }

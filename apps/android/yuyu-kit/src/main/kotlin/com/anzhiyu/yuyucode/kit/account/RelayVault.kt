@@ -164,7 +164,9 @@ internal class RelayVault(private val store: SecretStore) {
         val record = if (bytes.size > 256 * 1024) null else runCatching {
             YuyuJson.decodeFromString(Record.serializer(), bytes.decodeToString(throwOnInvalidSequence = true))
         }.getOrNull()
-        if (record == null || record.binding != binding || marked?.all == true) return Read(repair = true)
+        if (record == null || record.binding != binding || marked?.all == true) {
+            return Read(refused = refused, repair = true)
+        }
         return Read(record.grant.without(refused), refused, repair = invalid != null)
     }
 
