@@ -150,12 +150,7 @@ describe('what started a chat turn', () => {
     })
   })
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   it('captures turn_end stopReason and post-steer reply metadata in chatTurnOf', () => {
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
-  it('captures turn_end stopReason and post-steer reply metadata in chatTurnOf (#13477)', () => {
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     const agent = (id: string, markdown: string): ThreadEntry => ({
       kind: 'agent',
       id,
@@ -2075,7 +2070,6 @@ describe('channel chats of a Bot', () => {
     expect(group).toBeTypeOf('function')
   })
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   it('refuses the 21st queued channel work, notifies the owner why, and leaves no ledger row', async () => {
     const alerts: { title: string; body: string }[] = []
     await manager.dispose()
@@ -2595,130 +2589,6 @@ describe('channel chats of a Bot', () => {
         })
         expect(delivered).toHaveLength(0)
       }
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
-  describe('steered fallback cancel channel reply delivery (#13477)', () => {
-    it('stays armed and keeps attached files across an intermediate cancelled update while the steered follow-up runs', async () => {
-      sendsFiles = true
-      const { botId, say } = await botWithTelegram()
-      await say('first ask')
-      const chat = (await chatsOf(botId)).find((item) => item.kind === 'channel')!
-      const sessionId = chat.sessionId!
-      const channel = sent.at(-1)!.channel!
-      const folder = path.join(tmpDir, 'bots', botId, 'workspace')
-      await mkdir(folder, { recursive: true })
-      await writeFile(path.join(folder, 'report.txt'), 'steered artifact')
-
-      // Arm the channel turn and attach a file.
-      turns.set(sessionId, {
-        origin: { kind: 'channel', channel, text: 'first ask', at: now },
-        reply: 'partial',
-        stopReason: 'cancelled',
-      })
-      running.add(sessionId)
-      await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
-      await manager.attachReplyFiles(sessionId, ['report.txt'])
-
-      // Intermediate cancel from promptRequired fallback arrives while the follow-up turn is already running.
-      delivered = []
-      await manager.onLocalSessionUpdate({
-        sessionId,
-        status: 'ready',
-        permissionCount: 0,
-        lastTurnReason: 'cancelled',
-      })
-      expect(delivered).toHaveLength(0)
-
-      // Follow-up turn completes normally without re-emitting running: chat is still armed and files remain intact.
-      running.delete(sessionId)
-      turns.set(sessionId, {
-        origin: { kind: 'channel', channel, text: 'steered ask', at: now },
-        reply: 'Final steered answer.',
-        stopReason: 'end_turn',
-      })
-      await manager.onLocalSessionUpdate({
-        sessionId,
-        status: 'ready',
-        permissionCount: 0,
-        lastTurnReason: 'end_turn',
-      })
-      expect(delivered).toHaveLength(1)
-      expect(delivered[0]).toMatchObject({
-        chatId: 'dm-1',
-        payload: {
-          body: 'Final steered answer.',
-          files: [expect.objectContaining({ name: 'report.txt' })],
-        },
-      })
-    })
-
-    it('delivers a completed channel reply when a stale cancelled update arrives after the follow-up ended with end_turn', async () => {
-      const { botId, say } = await botWithTelegram()
-      await say('first ask')
-      const chat = (await chatsOf(botId)).find((item) => item.kind === 'channel')!
-      const sessionId = chat.sessionId!
-      const channel = sent.at(-1)!.channel!
-
-      await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
-      turns.set(sessionId, {
-        origin: { kind: 'channel', channel, text: 'steered ask', at: now },
-        reply: 'Completed after fallback.',
-        stopReason: 'end_turn',
-      })
-      delivered = []
-      await manager.onLocalSessionUpdate({
-        sessionId,
-        status: 'ready',
-        permissionCount: 0,
-        lastTurnReason: 'cancelled',
-      })
-      expect(delivered).toHaveLength(1)
-      expect(delivered[0]).toMatchObject({
-        chatId: 'dm-1',
-        payload: { body: 'Completed after fallback.' },
-      })
-    })
-
-    it('delivers a steered turn reply despite an intermediate cancelled reason, while genuine stops stay silent', async () => {
-      const { botId, say } = await botWithTelegram()
-      await say('first ask')
-      const chat = (await chatsOf(botId)).find((item) => item.kind === 'channel')!
-      const sessionId = chat.sessionId!
-      const channel = sent.at(-1)!.channel!
-
-      // 1. Genuine user cancel (not steered, stopReason cancelled) stays silent.
-      await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
-      turns.set(sessionId, {
-        origin: { kind: 'channel', channel, text: 'first ask', at: now },
-        reply: 'Cut-off partial.',
-        stopReason: 'cancelled',
-      })
-      delivered = []
-      await manager.onLocalSessionUpdate({
-        sessionId,
-        status: 'ready',
-        permissionCount: 0,
-        lastTurnReason: 'cancelled',
-      })
-      expect(delivered).toHaveLength(0)
-
-      // 2. Steered turn stopped before any post-steer reply stays silent.
-      await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
-      turns.set(sessionId, {
-        origin: { kind: 'channel', channel, text: 'first ask', at: now },
-        reply: 'Pre-steer partial.',
-        stopReason: 'cancelled',
-        steered: true,
-        repliedAfterSteer: false,
-      })
-      await manager.onLocalSessionUpdate({
-        sessionId,
-        status: 'ready',
-        permissionCount: 0,
-        lastTurnReason: 'cancelled',
-      })
-      expect(delivered).toHaveLength(0)
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 
       // 3. Steered turn that already answered after the steer delivers even if lastTurnReason is cancelled.
       await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })

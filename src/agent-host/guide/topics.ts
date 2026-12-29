@@ -1111,19 +1111,9 @@ export const SKILL_SPECS: readonly SkillSpec[] = [
     name: 'kettu-genui',
     topic: 'genui',
     description: () =>
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-      'Render an interactive UI card inline in the conversation (configurator, live calculator, ' +
-      'filterable table, chart, multi-field form) using render_ui.',
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      'Render an interactive UI card inline in the conversation (configurator, live calculator, ' +
-      'filterable table, chart, multi-field form) using render_ui, or make a card replies can ' +
-      'draw again with save_card.',
-=======
       'Use render_ui only when a turn genuinely needs a blocking interactive control or an ' +
-      'in-place updating widget (live configurator, calculator, filterable table), or save_card ' +
-      'when the user asks to save a reply card. Prefer plain Markdown or built-in ui blocks for ' +
-      'ordinary replies.',
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+      'in-place updating widget (live configurator, calculator, filterable table). Prefer plain ' +
+      'Markdown or built-in ui blocks for ordinary replies.',
     body: (flags) => {
       const artifactsOn = groupOn(flags, 'artifacts')
       const canArtifact = toolOn(flags, 'artifacts', 'create_artifact')
