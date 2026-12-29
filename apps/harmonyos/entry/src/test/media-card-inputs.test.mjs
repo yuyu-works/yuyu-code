@@ -39,6 +39,30 @@ test('a failed picture waits for a manual retry across item refreshes and neighb
   assert.equal(page.slotStateOf(item.sourceKey).dataUrl, next.dataUrl);
 });
 
+test('paging to a failed preload or reconnecting on it retries the visible picture', async () => {
+  const first = { mediaKind: 'image', sourceKey: 'carried:first', dataUrl: 'data:image/png;base64,AA==' };
+  const next = { mediaKind: 'image', sourceKey: 'blob:next', sourceKind: 'blob', sessionId: 's', blobHash: 'img' };
+  let reads = 0;
+  const page = new viewer.MediaViewerSheet.struct();
+  Object.assign(page, {
+    items: [first, next], alive: true, online: true, currentSourceKey: first.sourceKey,
+    store: { sessionBlobUrl: () => '', fetchSessionBlobUrl: async () => ++reads < 3 ? '' : first.dataUrl },
+  });
+  await page.loadActiveAndNeighbors();
+  assert.equal(page.slotStateOf(next.sourceKey).status, 'error');
+  page.step(1);
+  await Promise.resolve();
+  assert.equal(reads, 2);
+  assert.equal(page.slotStateOf(next.sourceKey).retryable, true);
+  page.onConnectionChanged();
+  await Promise.resolve();
+  assert.equal(reads, 3);
+  assert.equal(page.slotStateOf(next.sourceKey).dataUrl, first.dataUrl);
+  page.step(-1);
+  page.step(1);
+  assert.equal(reads, 3);
+});
+
 function interactiveCard() {
   const webview = { WebviewController: class {} };
   // The loader also collects function names declared in the embedded web script.
