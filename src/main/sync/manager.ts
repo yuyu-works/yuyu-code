@@ -644,9 +644,7 @@ function isEmptyNoticeGroup(groupId: string, payload: SyncedSettingsGroupPayload
   return (
     payload.kind === 'settings_group' &&
     payload.groupId === groupId &&
-    !!payload.fields &&
-    typeof payload.fields === 'object' &&
-    !Array.isArray(payload.fields) &&
+    isFields(payload.fields) &&
     Object.keys(payload.fields).length === 0
   )
 }
@@ -3655,6 +3653,14 @@ export class ConfigSyncManager {
         else this.clearRemoteIssue(state, meta.domain, meta.itemId)
       }
     }
+    // Older versions saved these errors and advanced the cursor past the notices.
+    for (const { domain, remoteItemId, reason } of state.remoteIssues) {
+      if (!state.keyConfirmed || reason !== 'undecryptable') continue
+      if (!isConflictNoticeGroup(domain, remoteItemId)) continue
+      // A retry beyond the cursor must not stall unrelated transfers.
+      const result = await this.pullConflictNotice(round, remoteItemId).catch(() => 'skipped')
+      if (result === 'merged') this.clearRemoteIssue(state, domain, remoteItemId)
+    }
     // One broken item is an issue; a key that never opened anything is the wrong key.
     incoming.wrongKey = undecryptable > 0 && !state.keyConfirmed
     return incoming
@@ -3662,40 +3668,34 @@ export class ConfigSyncManager {
 
   private async pullConflictNotice(
     round: SyncRound,
-    meta: SyncRemoteItemMeta,
+    groupId: string,
+    meta?: SyncRemoteItemMeta,
   ): Promise<PullOutcome> {
     const { state } = round
-    const groupId = meta.itemId
     const known = state.noticeGroups[groupId]
-    if (!meta.deleted && known && isSameRevision(known, meta)) return 'skipped'
-    const fetched = meta.deleted ? null : await round.reads.get('settings', groupId, meta.revision)
-    if (fetched === 'blob_pending') return 'skipped'
-    if (!fetched || (fetched !== 'blob_missing' && fetched.deleted)) {
+    if (meta && !meta.deleted && known && isSameRevision(known, meta)) return 'skipped'
+    const item = meta?.deleted ? null : await round.reads.get('settings', groupId, meta?.revision)
+    if (item === 'blob_pending') return 'skipped'
+    if (!item || (item !== 'blob_missing' && item.deleted)) {
       delete state.noticeGroups[groupId]
       return 'merged'
     }
 
-    const { etag, revision } = fetched === 'blob_missing' ? meta : fetched
-    if (fetched !== 'blob_missing') {
-      const payload = this.decryptRemote<SyncedSettingsGroupPayload>(
-        round,
-        'settings',
-        groupId,
-        fetched,
-      )
-      if (!payload) return 'undecryptable'
-      const notice = readConflictNotice(groupId, payload)
+    const { etag, revision } =
+      item === 'blob_missing' ? (meta ?? known ?? { etag: null, revision: 0 }) : item
+    if (item !== 'blob_missing') {
+      const data = this.decryptRemote<SyncedSettingsGroupPayload>(round, 'settings', groupId, item)
+      // Storage plugins can represent a missing blob with unreadable ciphertext.
+      if (!data && !state.keyConfirmed) return 'undecryptable'
+      const notice = data && readConflictNotice(groupId, data)
       if (notice) {
-        if (
-          notice.sourceDeviceId === this.options.deviceId ||
-          notice.targetDeviceId === this.options.deviceId
-        ) {
+        if ([notice.sourceDeviceId, notice.targetDeviceId].includes(this.options.deviceId)) {
           state.noticeGroups[groupId] = { etag, revision, notice }
         }
         return 'merged'
       }
       // A reserved ID alone never authorizes overwriting actual settings or an unknown format.
-      if (!isEmptyNoticeGroup(groupId, payload)) {
+      if (data && !isEmptyNoticeGroup(groupId, data)) {
         return known?.notice.sourceDeviceId === this.options.deviceId ||
           this.openConflictNotices(state).has(groupId)
           ? 'invalid'
@@ -3733,7 +3733,8 @@ export class ConfigSyncManager {
     knownLogical: string | null,
   ): Promise<PullOutcome> {
     const { state } = round
-    if (isConflictNoticeGroup('settings', meta.itemId)) return this.pullConflictNotice(round, meta)
+    if (isConflictNoticeGroup('settings', meta.itemId))
+      return this.pullConflictNotice(round, meta.itemId, meta)
     if (meta.deleted) return 'skipped'
     const known = state.settingsGroups[knownLogical ?? meta.itemId]
     if (known && isSameRevision(known, meta)) return 'skipped'
