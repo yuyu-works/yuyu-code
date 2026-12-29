@@ -620,7 +620,7 @@ export class HostLink {
     this.p2pBackoff.reset()
     if (this.stopped || this.taking) return
     if (this.connecting) {
-      if (this.isConnectingStale()) this.supersedeConnect()
+      if (networkChanged && this.isConnectingStale()) this.supersedeConnect()
       return
     }
     const session = this.session

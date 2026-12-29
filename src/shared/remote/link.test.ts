@@ -1230,7 +1230,7 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
     link.stop()
   })
 
-  it('allows wake() and recheckRoutes() to supersede stale connecting attempts without thrashing fresh ones', async () => {
+  it('keeps a foreground dial but supersedes stale attempts on network or route changes', async () => {
     vi.useFakeTimers({ toFake: ['Date'] })
     const hostKey = await generateKeyPair()
     const key = await generateKeyPair()
@@ -1255,14 +1255,17 @@ describe('dialWebSocket and HostLink bounded dial timeouts and stale connect sup
         retryDelay: () => 60_000,
       })
 
-    // 1. wake() ignores a fresh attempt (< staleConnectMs) and supersedes once stale.
+    // yuyu: Returning to a tab does not mean the network changed.
     const link1 = makeLink()
     link1.start()
     expect(dials).toBe(1)
     link1.wake()
     expect(dials).toBe(1)
-    vi.advanceTimersByTime(45)
+    vi.advanceTimersByTime(3_000)
     link1.wake()
+    expect(dials).toBe(1)
+    expect(abortedSignals).toEqual([])
+    link1.wake(true)
     await expect.poll(() => link1.state.kind, { timeout: 5_000 }).toBe('connected')
     expect(dials).toBe(2)
     expect(abortedSignals).toEqual([true])
