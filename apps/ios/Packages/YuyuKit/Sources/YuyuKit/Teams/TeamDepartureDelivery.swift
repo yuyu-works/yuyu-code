@@ -17,6 +17,11 @@ struct TeamDepartureProgress: Codable, Equatable, Sendable {
 }
 
 extension SavedTeam {
+  func resumingDeparture(in project: String? = nil, revoking devices: Set<String> = []) -> Bool {
+    guard let prior = departureProgress else { return false }
+    return prior.leavingProject == project && Set(prior.revoking.map(TeamIDs.text)) == devices
+  }
+
   func parkedDeliveries(in project: String? = nil) -> [TeamDepartureSlot] {
     var slots: [TeamDepartureSlot] = []
     for (scope, state) in scopes where project == nil || project == scope {
@@ -38,25 +43,33 @@ extension SavedTeam {
   }
 }
 
-extension TeamSync.Held {
-  func needsDeliveryPass(besides slots: [TeamDepartureSlot]) -> Bool {
-    if slots.isEmpty { return !saved.owed.isEmpty }
+extension TeamSync {
+  /// Ordinary delivery can still require a full visit. Check the actual grant first, so
+  /// epochs that predate the recipient's membership never trigger another full pass.
+  func needsDeliveryPass(
+    _ held: Held, _ team: TeamRecord, besides slots: [TeamDepartureSlot], excluding devices: Set<String>
+  ) async throws(TeamObstacle) -> Bool {
     let parked = Set(slots)
-    for (device, debt) in saved.owed {
-      for project in [nil] + saved.detail.projects.map({ Optional($0.id) }) {
+    for (id, debt) in held.saved.owed where !devices.contains(id) {
+      guard let bytes = TeamIDs.bytes(id), let device = team.state.devices[bytes], !device.revoked else { continue }
+      for project in [nil] + held.saved.detail.projects.map({ Optional($0.id) }) {
         let scope = project ?? ""
-        guard !debt.done.contains(scope) else { continue }
+        guard !debt.done.contains(scope), !held.keys[project].isEmpty else { continue }
+        if let project, held.projects[project] == nil {
+          try await restoreGrant(project, held, team)
+        }
+        let state = project.flatMap { held.projects[$0]?.state } ?? team.state
+        guard let first = state.firstKey(for: device, team: team.state) else { continue }
         let delivered = debt.delivered?[scope] ?? []
-        for epoch in keys[project].keys where !delivered.contains(Int(epoch)) {
-          if !parked.contains(TeamDepartureSlot(project: project, device: device, epoch: epoch)) { return true }
+        for epoch in held.keys[project].keys
+        where epoch >= first && epoch <= state.epoch && !delivered.contains(Int(epoch)) {
+          if !parked.contains(TeamDepartureSlot(project: project, device: id, epoch: epoch)) { return true }
         }
       }
     }
     return false
   }
-}
 
-extension TeamSync {
   /// Reserve the actual departure before discarding progress. Even if the last upload
   /// used the last request, the next confirmation can then reach the server.
   func retryParked(

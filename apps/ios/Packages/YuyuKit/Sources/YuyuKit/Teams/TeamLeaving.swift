@@ -173,7 +173,8 @@ extension TeamSync {
       let expires = time.now() + .seconds(300)
       let preview: LeavePreview
       do {
-        let api = held.saved.parkedDeliveries().isEmpty ? account.api : account.api.forOneSync(waitForBudget: false)
+        let retrying = held.saved.resumingDeparture() || !held.saved.parkedDeliveries().isEmpty
+        let api = retrying ? account.api.forOneSync(waitForBudget: false) : account.api
         preview = try await api.send(
           "POST", "/api/v1/teams/\(team)/leave/preview", body: .object([:]), teamLeave: .preview(id))
       } catch {
@@ -216,8 +217,9 @@ extension TeamSync {
         }
         // A preview never uploads keys. Only the user's confirmation retries parked slots.
         let slots = held.saved.parkedDeliveries(in: review.project)
+        let retrying = !slots.isEmpty || held.saved.resumingDeparture(in: review.project)
         let batch: TeamRequestBudget.Batch
-        if !slots.isEmpty {
+        if retrying {
           var covered = Set<TeamDepartureSlot>()
           do throws(TeamObstacle) {
             let (_, record) = try await current(review.team, account.api.forOneSync(waitForBudget: false))
@@ -242,7 +244,7 @@ extension TeamSync {
           batch = pass
         }
         defer { requests.window.release(batch.id) }
-        if !slots.isEmpty { _ = try canLeave(review.team, review.project) }
+        if retrying { _ = try canLeave(review.team, review.project) }
         guard canSendLeave else { throw .changed }
         var api = account.api
         api.finalPass = batch

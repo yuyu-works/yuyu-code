@@ -94,6 +94,62 @@ struct TeamDepartureDeliveryTests {
     Issue.record("The next request window must reach the departure")
   }
 
+  @Test func anEpochFromBeforeMembershipDoesNotRequireAFullVisit() async throws {
+    let world = TeamWorld()
+    let person = world.join("Returning")
+    let project = world.project("Shared", with: [person])
+    let phone = try TestPhone(world, world.owner)
+    world.disown(person.device)
+    world.renew()
+    let next = try TestPhone(world, person, isApproved: false)
+    let applicant = next.start()
+    await applicant.refresh(open: world.id)
+    try await applicant.ask(world.id)
+    let sync = phone.start()
+    let device = try #require(try await phone.look(sync).waiting.first)
+    try await sync.startCheck(of: device, in: world.id)
+    await applicant.checkRequest(in: world.id)
+    try await applicant.reveal(to: phone.id, in: world.id)
+    let digits = try #require(try world.digits(device.id, on: phone.device))
+    try await sync.approve(device, by: .digits(digits), in: world.id)
+    world.change { $0.instead["\(project)/envelopes"] = .refusal(409, "team_conflict") }
+    for _ in 0..<9 {
+      world.pass(60)
+      await sync.refresh(open: world.id)
+    }
+    // The sender has epoch 1. Only epochs 2 and 3 were ever owed to this account.
+    try #require(try phone.keys?[project][1] != nil)
+    let fresh = phone.start()
+    _ = await fresh.load()
+    world.change { $0.asked = [] }
+    try await fresh.revoke([phone.id], in: world.id)
+    #expect(world.now.asked.count { $0.hasSuffix("\(project)/envelopes") } == 2)
+    #expect(!world.now.asked.contains { $0.hasSuffix("/resources") })
+    #expect(await fresh.team?.ending?.why == .revoked)
+  }
+
+  @Test func theLastReceiptCanUseTheLastRequest() async throws {
+    let s = try await parked()
+    let sync = s.phone.start()
+    _ = await sync.load()
+    s.world.change { $0.instead["\(s.project)/envelopes"] = nil }
+    // Preview, five brief team reads and eight calls for the parked project.
+    let count = TeamServer.requestsPerSync - 14
+    let batch = try #require(await sync.requests.reserve(count))
+    for _ in 0..<count { try #require(sync.requests.send(batch)) }
+    sync.requests.window.release(batch.id)
+    let before = s.world.now.elapsed
+    let review = try await sync.reviewLeave(s.world.id)
+    await #expect(throws: TeamLeaveError.rateLimited) { try await sync.leave(review) }
+    #expect(posts(s) == 1)
+    await #expect(throws: TeamLeaveError.rateLimited) { try await sync.reviewLeave(s.world.id) }
+    #expect(s.world.now.elapsed == before)
+    s.world.pass(60)
+    let next = try await sync.reviewLeave(s.world.id)
+    #expect(try await sync.leave(next) == .cleared)
+    #expect(posts(s) == 1)
+  }
+
   @Test func anotherTapInTheSameWindowDoesNotWaitOrUpload() async throws {
     let s = try await parked()
     let sync = s.phone.start()

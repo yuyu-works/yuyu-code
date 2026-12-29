@@ -39,15 +39,27 @@ extension TeamSync {
   ) async throws(TeamObstacle) {
     let isThis = teams[team]?.device.map { devices.contains(TeamIDs.text($0.id)) } ?? false
     let parked = isThis ? teams[team]?.saved.parkedDeliveries() ?? [] : []
-    var api = account.api.forOneSync(waitForBudget: parked.isEmpty)
-    if isThis, let held = teams[team], held.needsDeliveryPass(besides: parked) {
-      // A full visit pays ordinary debts. Do not spend the whole minute reading resources
-      // when the only work left is the explicit retry of parked slots.
-      held.readInFullAt = nil
-      await look(at: team, account.api.forOneSync(waitForBudget: parked.isEmpty))
-    }
+    let retrying = !parked.isEmpty || teams[team]?.saved.resumingDeparture(revoking: devices) == true
+    var api = account.api.forOneSync(waitForBudget: !retrying)
     let (held, record): (Held, TeamRecord)
-    do { (held, record) = try await current(team, api) } catch {
+    do {
+      var verified: (held: Held, record: TeamRecord)?
+      if isThis, let known = teams[team], !known.saved.owed.isEmpty {
+        if retrying {
+          let fresh = try await current(team, api)
+          let owes = try await needsDeliveryPass(fresh.held, fresh.record, besides: parked, excluding: devices)
+          if !owes {
+            verified = fresh
+          }
+        }
+        // Only ordinary debts require a full visit. Leave the minute available for parked slots.
+        if verified == nil {
+          known.readInFullAt = nil
+          await look(at: team, account.api.forOneSync(waitForBudget: !retrying))
+        }
+      }
+      if let verified { (held, record) = verified } else { (held, record) = try await current(team, api) }
+    } catch {
       // It went through the last time, and only the answer got lost.
       if isThis, teams[team]?.saved.detail.ending?.why == .revoked { return }
       throw error
@@ -60,7 +72,7 @@ extension TeamSync {
     defer { if let batch = api.finalPass { requests.window.release(batch.id) } }
     if out.contains(own.id) {
       let slots = held.saved.parkedDeliveries()
-      if !slots.isEmpty {
+      if retrying || !slots.isEmpty {
         api.finalPass = try await retryParked(slots, held: held, team: record, excluding: out, covered: &covered)
       }
       if let debt = debt(held, record, besides: out, covered: covered) { throw debt }
