@@ -310,3 +310,52 @@ export async function stoppedMidway(worktreePath: string, platform: Platform): P
   }
   return false
 }
+
+/**
+ * True when `git worktree add -b <branch>` stderr reports that this exact branch name already
+ * exists, ignoring collisions on unrelated branch names printed by a failing hook.
+ */
+export function isBranchMadeMeanwhileError(
+  stderr: string,
+  branch: string,
+  platform: Platform,
+): boolean {
+  const norm = (value: string): string =>
+    platform === 'darwin' || platform === 'win32' ? value.toLowerCase() : value
+  const wanted = norm(branch)
+  for (const match of stderr.matchAll(/a branch named '([^'\r\n]+)' already exists/gi)) {
+    if (norm(match[1]!) === wanted) return true
+  }
+  for (const match of stderr.matchAll(
+    /cannot lock ref 'refs\/heads\/([^'\r\n]+)':[^\r\n]*(?:File exists|reference already exists)/gi,
+  )) {
+    if (norm(match[1]!) === wanted) return true
+  }
+  return false
+}
+
+/**
+ * True when `git worktree add` already printed its C-locale `HEAD is now at <oid>` checkout line,
+ * meaning Git created the branch and checked out files before a post-checkout hook failed.
+ */
+export function hasWorktreeCheckedOut(stdout: string): boolean {
+  return /^HEAD is now at [0-9a-f]+\b/m.test(stdout)
+}
+
+/**
+ * Distinguishes a pre-add branch collision (branch existed before `git worktree add -b` ran)
+ * from a post-checkout hook failure that happened to emit a branch-exists error after checkout.
+ */
+export async function isPreAddBranchCollision(input: {
+  branch: string
+  stdout: string
+  stderr: string
+  platform: Platform
+  branchExistedBefore: boolean
+  branchExistsNow(): Promise<boolean>
+}): Promise<boolean> {
+  if (!isBranchMadeMeanwhileError(input.stderr, input.branch, input.platform)) return false
+  if (hasWorktreeCheckedOut(input.stdout)) return false
+  if (input.branchExistedBefore) return true
+  return input.branchExistsNow()
+}

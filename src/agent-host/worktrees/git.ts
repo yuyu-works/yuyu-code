@@ -53,6 +53,7 @@ import {
   defaultCheckoutWorkers,
   exists,
   groupEntriesByKey,
+  isPreAddBranchCollision,
   isWorktreeGitdirPointer,
   normalizeRelativeRepoPath,
   parallelCheckoutEnv,
@@ -104,7 +105,7 @@ import {
 } from './task-folder'
 import { countUncommitted, fileNotIn } from './unlisted'
 import { YUYU_HOME_FOLDER } from '@shared/storage'
-import { worktreeTurns } from './turns'
+import { activeTurnKey, worktreeTurns } from './turns'
 import { upstreamRef } from './upstream'
 import { matchRegisteredLinkedWorktree } from './mutual-links'
 
@@ -116,9 +117,6 @@ const MAX_SUFFIX = 100
 const RANDOM_SUFFIXES = 5
 /** How often a create goes on with another name after Git found the one it chose taken. */
 const MAX_LOST_NAMES = 20
-/** What `git worktree add -b` says, in the C locale, when the branch was made meanwhile. */
-const BRANCH_MADE_MEANWHILE_RE =
-  /a branch named .* already exists|cannot lock ref .*(?:File exists|reference already exists)/i
 /**
  * What Git says, in the C locale every command runs in, when it finds the record of a worktree
  * that another program is just adding: the file is there and still empty.
@@ -876,8 +874,10 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       const oid = await resolveCommit(repo, checked)
       return oid !== null ? { base: checked, baseOid: oid } : null
     }
-    const localPromise = resolveCommit(repo, `refs/heads/${checked}`)
-    const remoteDirectPromise = resolveCommit(repo, `refs/remotes/${checked}`).then(
+    const localPromise = preCheckGate(() => resolveCommit(repo, `refs/heads/${checked}`))
+    const remoteDirectPromise = preCheckGate(() =>
+      resolveCommit(repo, `refs/remotes/${checked}`),
+    ).then(
       (oid) => ({ ok: true as const, oid }),
       (error: unknown) => ({ ok: false as const, error }),
     )
@@ -1246,6 +1246,16 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     })
   }
 
+  const isCollision = (repo: string, branch: string, result: ExecResult, existed: boolean) =>
+    isPreAddBranchCollision({
+      branch,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      platform,
+      branchExistedBefore: existed,
+      branchExistsNow: async () => (await branchHead(repo, branch).catch(() => null)) !== null,
+    })
+
   async function createSingle(request: WorktreeRequest): Promise<WorktreeRecord> {
     const project = request.projectPath
     const {
@@ -1310,7 +1320,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
           pre.workersConfigured,
         )
         if (!ok(result)) {
-          const collided = BRANCH_MADE_MEANWHILE_RE.test(result.stderr)
+          const collided = await isCollision(repoRoot, branch, result, attempt.branchExistedBefore)
           if (collided) {
             attempt.branchExistedBefore = true
             attempt.worktreeRegisteredBefore = true
@@ -1484,24 +1494,31 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         )
       }
 
-      const canonicalContainer = await canonical(container)
-      const layout = computeTaskFolderLayout({
-        containerRoot: canonicalContainer,
-        projectRoot: ownerRoot,
-        sessionCwd: request.projectPath,
-        repositories: selected,
-        platform,
-      })
+      let canonicalContainer: string
+      let layout: ReturnType<typeof computeTaskFolderLayout>
+      try {
+        canonicalContainer = await canonical(container)
+        layout = computeTaskFolderLayout({
+          containerRoot: canonicalContainer,
+          projectRoot: ownerRoot,
+          sessionCwd: request.projectPath,
+          repositories: selected,
+          platform,
+        })
+      } catch (error) {
+        await rmdir(container).catch(() => {})
+        throw error
+      }
 
       const created: WorktreeRepositoryRecord[] = []
       const attempted: RollbackWorktreeTarget[] = []
       const layers = groupByNestingLayers(layout.repositories, (entry) => entry.path, platform)
-      const commonKeyByRepo = new Map<string, string>()
-      if (layers.some((layer) => layer.length > 1)) {
-        await mapLimit(selected, 2, async (repo) => {
-          commonKeyByRepo.set(pathKey(repo, platform), await repoTurnKey(repo))
-        })
-      }
+      const commonKeyByRepo = new Map(
+        selected.map((repo) => [
+          pathKey(repo, platform),
+          activeTurnKey(repo) ?? pathKey(repo, platform),
+        ]),
+      )
       let firstError: unknown = null
       let madeMeanwhile = false
       try {
@@ -1568,7 +1585,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
                   snap.workersConfigured,
                 )
                 if (!ok(result)) {
-                  if (BRANCH_MADE_MEANWHILE_RE.test(result.stderr)) {
+                  if (
+                    await isCollision(entry.repo, chosenBranch, result, attempt.branchExistedBefore)
+                  ) {
                     madeMeanwhile = true
                     attempt.branchExistedBefore = true
                     attempt.worktreeRegisteredBefore = true

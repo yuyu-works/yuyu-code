@@ -44,7 +44,7 @@ async function createTimingHarness(delays: {
   }
 
   const logs: Array<{ level: string; message: string }> = []
-  const diagnostics = new Diagnostics(() => clock)
+  const diagnostics = new Diagnostics({ now: () => clock })
   diagnostics.onLog((entry) => logs.push({ level: entry.level, message: entry.message }))
 
   const makeConfig = (): ConfigOption[] => [
@@ -160,8 +160,9 @@ async function createTimingHarness(delays: {
   const events = new Proxy({}, { get: () => () => {} }) as SessionEvents
 
   const manager = new SessionManager({
-    file: sessionsFile(path.join(dir, 'sessions.json')),
-    returned: returnedFile(path.join(dir, 'returned.json')),
+    file: sessionsFile(dir, () => {}),
+    returned: returnedFile(dir, () => {}),
+    threads: null,
     platform: process.platform as never,
     projects: projects as Projects,
     scratch: scratch as ScratchFolders,
