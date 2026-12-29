@@ -669,13 +669,13 @@ function pruned(
   for (const server of servers) {
     const before = { keys: keys.get(server.id), targets: targets.get(server.id) }
     const declared = inputsOf(server.spec)
-    // Older vaults gave inputs ahead of their command no destination. On a cold
-    // start we have no previous declaration that would prove they were removed.
+    // An older synced key ahead of its command has only the key marker.
+    // An empty list can also come from migrating an obsolete local input.
     const pending = [...(before.keys?.keys() ?? [])].filter((name) => {
       if (declared.has(name)) return false
       if (waiting?.get(server.id)?.includes(name)) return true
       const list = before.targets?.get(name)
-      return !known && list && list.length === withoutTargets(list).length
+      return !known && list?.length === 1 && isListOfKey(list)
     })
     if (pending.length) (next.waiting ??= new Map()).set(server.id, pending)
     const kept = new Map(
