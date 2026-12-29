@@ -1,1312 +1,859 @@
-import CryptoKit
+import AVFAudio
 import Foundation
-import Synchronization
-import os
+import Speech
+import SwiftUI
+import UIKit
+import YuyuKit
 
-/// What a session's composer holds and has not sent: its text and the attachments the host keeps
-/// for it, by reference, and the messages the computer has not answered yet. The bytes stay on the
-/// host.
-public struct SessionDraft: Codable, Hashable, Sendable {
-  /// An attachment the host holds for the draft, and the word an `@` mention wrote for it in the
-  /// text.
-  public struct Item: Codable, Hashable, Sendable {
-    public var attachment: Attachment
-    public var mention: String?
-    /// Set for an attachment created from a pending share, to prevent duplicate uploads across restarts.
-    public var sharedFile: SharedFile?
-    public var shareKey: String?
-    /// Stops an old composer from consuming a share since redirected to another draft.
-    public var shareDestination: PendingShare.Destination?
+/// Actionable voice input error surfaced in the composer or Remote Desktop bar.
+enum VoiceInputIssue: Equatable {
+  case microphonePermissionDenied
+  case speechPermissionDenied
+  case systemUnavailable
+  case volcengineNotConfigured
+  case volcengine(VolcengineAsrError)
+  case sampleModeBlocked
+  case cloudVoiceBlocked
+  case audioSessionFailed(String)
 
-    public init(
-      attachment: Attachment, mention: String? = nil, shareKey: String? = nil,
-      shareDestination: PendingShare.Destination? = nil, sharedFile: SharedFile? = nil
-    ) {
-      self.attachment = attachment
-      self.mention = mention
-      self.shareKey = shareKey
-      self.sharedFile = sharedFile
-      self.shareDestination = shareDestination
+  /// Whether the UI should offer a one-tap "Use system recognition this time" fallback.
+  var canFallbackToSystem: Bool {
+    switch self {
+    case .volcengine, .volcengineNotConfigured: true
+    default: false
     }
   }
 
-  /// A terminal, tab or device of the session the text mentions, by the word it holds for it.
-  public struct Surface: Codable, Hashable, Sendable {
-    public var token: String
-    public var ref: ContentRef
-
-    public init(token: String, ref: ContentRef) {
-      self.token = token
-      self.ref = ref
+  /// Whether the UI should offer an "Open Settings" button to grant iOS permissions.
+  var opensSystemSettings: Bool {
+    switch self {
+    case .microphonePermissionDenied, .speechPermissionDenied: true
+    default: false
     }
   }
 
-  public typealias Switch = Held.Switch
-
-  /// A message the computer has not answered: one written while it was being reached again, which
-  /// goes once it is back, or one on its way.
-  public struct Held: Codable, Hashable, Sendable {
-    /// A passage of a reply the message comments on, and the note on it.
-    public struct Comment: Codable, Hashable, Sendable {
-      public var passage: String
-      public var note: String
-
-      public init(passage: String, note: String) {
-        self.passage = passage
-        self.note = note
-      }
+  /// Whether the UI should offer a shortcut to Yuyu Code's Voice input settings page.
+  var opensVoiceSettings: Bool {
+    switch self {
+    case .volcengineNotConfigured, .volcengine, .systemUnavailable: true
+    default: false
     }
-
-    public var text: String
-    public var comments: [Comment]
-    public var items: [Item]
-    public var surfaces: [Surface]
-    public var switchTo: Switch?
-    /// Where the thread was when it went, which tells later whether it arrived; nil while it never did.
-    public var sent: SentMark?
-    /// Its send, so one the app closed on while it was on its way runs once. Messages held before
-    /// sends had ids have none.
-    public var pending: PendingSend?
-
-    public init(
-      text: String, comments: [Comment] = [], items: [Item] = [], surfaces: [Surface] = [], switchTo: Switch? = nil,
-      sent: SentMark? = nil, pending: PendingSend? = nil
-    ) {
-      self.text = text
-      self.comments = comments
-      self.items = items
-      self.surfaces = surfaces
-      self.switchTo = switchTo
-      self.sent = sent
-      self.pending = pending
-    }
-  }
-
-  /// Only the share identity and file index name a local file. No absolute container path is persisted.
-  public struct SharedFile: Codable, Hashable, Sendable {
-    public let shareId: UUID
-    public let index: Int
-    public let file: PendingShare.File
-
-    /// A local share has an owner with no account. Older copies with no owner cannot be attributed.
-    struct Owner: Codable, Hashable, Sendable {
-      let accountId: String?
-    }
-    let owner: Owner?
-
-    public func belongs(to accountId: String?) -> Bool {
-      owner == Owner(accountId: accountId)
-    }
-  }
-
-  public var text: String
-  public var items: [Item]
-  public var sharedFiles: [SharedFile]
-  public var surfaces: [Surface]
-  /// Oldest first.
-  public var held: [Held]
-  /// Messages already sent, kept apart from the offline queue until the host confirms them.
-  public var sending: [Held]
-  public var newSessionAgent: String?
-  /// The host's opaque workspace hash. Never store the account profile with the text.
-  public var newSessionAccountID: String?
-  public var newSessionProvider: SessionProviderArg?
-  /// The send of this draft that got no answer, kept as long as the draft holds something.
-  public var pending: PendingSend?
-  /// The shares whose text is already in the draft.
-  public var appliedShares: [UUID]?
-
-  /// A first send and the next edit share one atomic file, never the same editable fields.
-  /// An explicit send after a lost reply can leave more than one request to check.
-  private struct FirstSend: Codable, Hashable, Sendable {
-    let send: PendingSend
-    let text: String
-    let items: [Item]
-    let surfaces: [Surface]
-    let appliedShares: [UUID]?
-
-    var draft: SessionDraft {
-      SessionDraft(text: text, items: items, surfaces: surfaces, appliedShares: appliedShares)
-    }
-  }
-
-  private var firstSends: [FirstSend]?
-
-  /// A recovered draft stays with its account, including the host of its attachments.
-  /// The unscoped editor stays empty, including when an older app opens this file.
-  fileprivate struct VoiceCopy: Codable, Hashable, Sendable {
-    let hostId: String?
-    var draft: SessionDraft
-  }
-  fileprivate var interruptedVoice: [String: VoiceCopy]?
-
-  fileprivate func copies(on host: String?) -> [VoiceCopy] {
-    if let interruptedVoice { return Array(interruptedVoice.values) }
-    return [.init(hostId: host, draft: self)]
-  }
-
-  public init(
-    text: String, items: [Item] = [], surfaces: [Surface] = [], held: [Held] = [], pending: PendingSend? = nil,
-    appliedShares: [UUID]? = nil, sending: [Held] = [], sharedFiles: [SharedFile] = []
-  ) {
-    self.text = text
-    self.items = items
-    self.surfaces = surfaces
-    self.held = held
-    self.sending = sending
-    self.sharedFiles = sharedFiles
-    self.pending = pending
-    self.appliedShares = appliedShares?.isEmpty == true ? nil : appliedShares
-  }
-
-  /// Drafts saved before messages were held, or sends had ids, have none.
-  public init(from decoder: any Decoder) throws {
-    let container = try decoder.container(keyedBy: CodingKeys.self)
-    text = try container.decode(String.self, forKey: .text)
-    items = try container.decode([Item].self, forKey: .items)
-    surfaces = try container.decode([Surface].self, forKey: .surfaces)
-    newSessionAgent = try container.decodeIfPresent(String.self, forKey: .newSessionAgent)
-    newSessionAccountID = try? container.decode(String.self, forKey: .newSessionAccountID)
-    newSessionProvider = try container.decodeIfPresent(SessionProviderArg.self, forKey: .newSessionProvider)
-    held = try container.decodeIfPresent([Held].self, forKey: .held) ?? []
-    pending = try container.decodeIfPresent(PendingSend.self, forKey: .pending)
-    appliedShares = try container.decodeIfPresent([UUID].self, forKey: .appliedShares)
-    sharedFiles = try container.decodeIfPresent([SharedFile].self, forKey: .sharedFiles) ?? []
-    sending = try container.decodeIfPresent([Held].self, forKey: .sending) ?? []
-    firstSends = try container.decodeIfPresent([FirstSend].self, forKey: .firstSends)
-    interruptedVoice = try container.decodeIfPresent([String: VoiceCopy].self, forKey: .interruptedVoice)
-    if let firstSends, firstSends.isEmpty || firstSends.last?.send != pending {
-      throw DecodingError.dataCorruptedError(
-        forKey: .firstSends, in: container, debugDescription: "Missing or inconsistent first send")
-    }
-  }
-
-  public var hasSharedFiles: Bool { !localFiles.isEmpty }
-
-  /// Older shares have a local file but no placement record or share key.
-  public static func keepOnHostSwitch(hasAppliedShares: Bool, hasShareKeys: Bool, hasSharedFile: Bool) -> Bool {
-    hasAppliedShares || hasShareKeys || hasSharedFile
-  }
-
-  /// A held message must never be replayed with only part of its original content.
-  public func restoring(for accountId: String?) -> SessionDraft {
-    var draft = self
-    draft.sharedFiles.removeAll { !$0.belongs(to: accountId) }
-    draft.items.removeAll { $0.sharedFile?.belongs(to: accountId) == false }
-    if firstSends == nil, draft.items.count != items.count || draft.sharedFiles.count != sharedFiles.count {
-      draft.pending = nil
-    }
-    draft.held.removeAll { message in
-      message.items.contains { $0.sharedFile?.belongs(to: accountId) == false }
-    }
-    draft.sending.removeAll { $0.items.contains { $0.sharedFile?.belongs(to: accountId) == false } }
-    if let sends = draft.firstSends,
-      sends.contains(where: {
-        $0.items.contains { $0.sharedFile?.belongs(to: accountId) == false }
-      })
-    {
-      draft.firstSends = nil
-      draft.pending = nil
-    }
-    return draft
-  }
-
-  /// Keep an unowned upload or record out of every composer, including local-only mode.
-  /// A queued message must stay intact together with its receipt and any other attachments.
-  fileprivate var unattributedShares: SessionDraft? {
-    func unowned(_ item: Item) -> Bool {
-      guard let file = item.sharedFile else { return false }
-      return file.owner == nil
-    }
-    let files = sharedFiles.filter { $0.owner == nil }
-    let records = items.filter(unowned)
-    let messages = held.filter { $0.items.contains(where: unowned) }
-    let hasDraft = !files.isEmpty || !records.isEmpty
-    guard hasDraft || !messages.isEmpty else { return nil }
-    return SessionDraft(
-      text: hasDraft ? text : "", items: records, surfaces: hasDraft ? surfaces : [], held: messages,
-      pending: hasDraft ? pending : nil, sharedFiles: files)
-  }
-
-  var localFiles: [SharedFile] {
-    // Files with an inbox key are retained by the share until delivery.
-    func staged(_ item: Item) -> SharedFile? { item.shareKey == nil ? item.sharedFile : nil }
-    let messages = (held + sending).flatMap { $0.items.compactMap(staged) }
-    let first = (firstSends ?? []).flatMap { $0.items.compactMap(staged) }
-    return sharedFiles + items.compactMap(staged) + messages + first
-  }
-
-  public var isEmpty: Bool {
-    text.isEmpty && items.isEmpty && sharedFiles.isEmpty && surfaces.isEmpty && held.isEmpty && sending.isEmpty
-      && firstSends == nil && interruptedVoice == nil
-  }
-
-  var message: String {
-    PendingSend.message(text: text, attachments: items.map(\.attachment.id), surfaces: surfaces.map(\.token))
-  }
-
-  /// The pending send stays visible to the existing archive and adoption guards.
-  public var firstMessage: SessionDraft? { firstSends?.last?.draft }
-
-  fileprivate func keepsFirstSends(of original: SessionDraft) -> Bool {
-    guard let waiting = original.firstSends else { return true }
-    return firstSends?.starts(with: waiting) == true
-  }
-
-  public func sendingFirst(_ send: PendingSend) -> SessionDraft {
-    let waiting = send.awaitingReply
-    var next = SessionDraft(text: "", held: held, pending: waiting, sending: sending)
-    var sends = firstSends ?? []
-    if sends.last?.send != waiting {
-      sends.append(FirstSend(send: waiting, text: text, items: items, surfaces: surfaces, appliedShares: appliedShares))
-    }
-    next.firstSends = sends
-    return next
-  }
-
-  /// A version-one draft without a separate snapshot may still hold the original message.
-  public func editingFirst(_ edit: SessionDraft) -> SessionDraft {
-    var next = edit
-    next.held = held
-    next.sending = sending
-    next.pending = pending
-    next.firstSends = firstSends
-    if firstSends == nil, let pending, pending.unsure, pending.message == message {
-      next.firstSends = sendingFirst(pending).firstSends
-    }
-    return next
-  }
-
-  fileprivate mutating func finishFirst(_ send: PendingSend, rejected: Bool) -> Bool {
-    guard pending?.awaitingReply == send.awaitingReply else { return false }
-    guard var sends = firstSends, let first = sends.popLast() else {
-      // Older files kept the original directly in the editor. Keep any independent edit.
-      pending = nil
-      if !rejected, sharedFiles.isEmpty, held.isEmpty, sending.isEmpty, message == send.message {
-        self = SessionDraft(text: "")
-      }
-      return true
-    }
-    guard first.send == send.awaitingReply, first.draft.message == send.message else { return false }
-    firstSends = sends.isEmpty ? nil : sends
-    pending = sends.last?.send
-    if rejected {
-      putBack(text: first.text, items: first.items, pending: nil)
-      surfaces = first.surfaces + surfaces.filter { next in !first.surfaces.contains { $0.token == next.token } }
-      if let shares = first.appliedShares {
-        appliedShares = shares + (appliedShares ?? []).filter { !shares.contains($0) }
-      }
-    }
-    return true
-  }
-
-  /// A box's text once one that did not go is back: ahead of anything written since.
-  public static func text(_ unsent: String, aheadOf written: String) -> String {
-    if unsent.isEmpty { return written }
-    return written.isEmpty ? unsent : "\(unsent)\n\(written)"
-  }
-
-  /// Puts a message that did not go back in the draft, ahead of what was written since, with its
-  /// send. A draft that is no longer what was sent goes as a new message.
-  public mutating func putBack(text unsent: String, items taken: [Item], pending: PendingSend?) {
-    text = Self.text(unsent, aheadOf: text)
-    items = taken + items.filter { item in !taken.contains { $0.attachment.id == item.attachment.id } }
-    self.pending = pending ?? self.pending
   }
 }
 
-/// Each session's draft on this device, and New session's, kept on disk until it is sent or
-/// emptied so it outlives the app. Saves are written together a moment later, off the caller's
-/// thread; the files are left out of backups and unreadable while the phone is locked.
-public final class DraftStore: Sendable {
-  /// If the speaker reopens the editor before this write starts, the next edit can
-  /// coalesce with it. A normal send receipt, in contrast, covers one exact revision.
-  private final class VoiceReceipt: Sendable {
-    let account: String
-    let saved = Mutex(false)
+/// Lifecycle phase of an in-flight voice dictation session.
+enum VoiceInputPhase: Equatable {
+  case idle
+  case preparing
+  case recording
+  case finalizing
+  case error(VoiceInputIssue)
 
-    let previous: Pending?
-    let original: SessionDraft.VoiceCopy?
-
-    init(account: String, previous: Pending?, original: SessionDraft.VoiceCopy?) {
-      self.account = account
-      self.previous = previous
-      self.original = original
+  var isActive: Bool {
+    switch self {
+    case .preparing, .recording, .finalizing: true
+    case .idle, .error: false
     }
   }
+}
 
-  private struct Pending: Sendable {
-    var receipt: UUID? = nil
-    /// The host whose folder holds the file; for New session's, the host its attachments are on.
-    var hostId: String?
-    /// The host's generation when it was saved; a removal since makes it void.
-    var generation: Int
-    /// Nil removes the file.
-    var draft: SessionDraft?
-    var moving = false
-    var consuming: UUID?
-    var voiceReceipts: [VoiceReceipt] = []
+/// Active backend badge shown inside the live recording bar.
+enum VoiceActiveBackend: Equatable {
+  case onDeviceSystem
+  case appleServerSystem
+  case volcengine
+}
+
+/// Each attempt owns its microphone, backend and callbacks until completion or cancellation.
+@MainActor
+@Observable
+final class VoiceInputController {
+  private(set) var phase: VoiceInputPhase = .idle
+  private(set) var backend: VoiceActiveBackend = .onDeviceSystem
+  private(set) var transcript = ""
+  private(set) var elapsedSeconds = 0
+  private(set) var levels: [CGFloat] = Array(repeating: 0.12, count: VoiceInputController.barCount)
+  private(set) var statusNote: LocalizedStringResource?
+  struct AppleConsent {
+    let locale: Locale
+    let owner: PairingAccount
+    let draft: DraftStore.VoiceDraft?
+  }
+  private(set) var pendingAppleServerConsent: AppleConsent?
+
+  static let barCount = 22
+  static let maxDurationSeconds = VoiceInputPreferences.maxRecordingDurationSeconds
+
+  @ObservationIgnored var onAutoFinish: ((String) -> Void)?
+  @ObservationIgnored var isCoveredByModal: (() -> Bool)?
+  @ObservationIgnored private weak var app: AppModel?
+  @ObservationIgnored private weak var account: AccountModel?
+  @ObservationIgnored private var owner: PairingAccount?
+  @ObservationIgnored private var draft: DraftStore.VoiceDraft?
+  private let accountObserver = UUID()
+  @ObservationIgnored private var generation = 0
+  @ObservationIgnored private var pendingLanguage: AppLanguage = .system
+  @ObservationIgnored private var preparation: Task<Void, Never>?
+  @ObservationIgnored private var timer: Task<Void, Never>?
+  @ObservationIgnored private var audioEngine: AVAudioEngine?
+  @ObservationIgnored private var sessionActive = false {
+    didSet { Self.holdsAudioSession = sessionActive }
+  }
+  /// True while a recording holds the app's audio session, which alert sounds must leave alone.
+  private(set) static var holdsAudioSession = false
+  @ObservationIgnored private var finishRecognition: (@MainActor () async throws -> String)?
+  @ObservationIgnored private var cancelRecognition: (@MainActor () -> Void)?
+  @ObservationIgnored private var observers: [NSObjectProtocol] = []
+
+  isolated deinit {
+    leavePage()
   }
 
-  private enum VoiceEditor: Equatable {
-    case ordinary, interrupted, opened(String)
-    // Only the open editor keeps an unsaved insertion. Ignore its automatic save callbacks.
-    case unsaved(account: String, text: String)
-
-    var scoped: Bool { self != .ordinary }
+  private var canContinue: Bool {
+    guard let owner, account === app?.account, owner === account?.pairingAccount else { return false }
+    return backend == .onDeviceSystem ? owner.isCurrent : owner.allowsCloudVoice
   }
 
-  private struct State {
-    var pending: [URL: Pending] = [:]
-    mutating func stage(_ item: Pending, at file: URL) {
-      var next = item
-      if let voices = item.draft?.interruptedVoice, let prior = pending[file] {
-        next.voiceReceipts += prior.voiceReceipts.filter { voices[$0.account] != nil }
+  func bind(to app: AppModel) {
+    if phase.isActive && !canContinue { interrupt() }
+    if let pendingAppleServerConsent, pendingAppleServerConsent.owner !== app.account.pairingAccount {
+      dismissAppleServerConsent()
+    }
+    self.app = app
+    account = app.account
+  }
+
+  private func observe(_ owner: PairingAccount, cloudVoice: Bool, id: Int) -> Bool {
+    owner.observeEnd(accountObserver, cloudVoice: cloudVoice) { [weak self] in
+      Task { @MainActor [weak self] in
+        guard let self, self.generation == id else { return }
+        self.interrupt()
       }
-      pending[file] = next
-      written[file] = nil
     }
-    var written: [URL: UUID] = [:]
-    /// A reader must not fall back to the older file while the writer has the latest draft.
-    var writing: [URL: Pending] = [:]
-    var scheduled = false
-    var generations: [String: Int] = [:]
-    var cleared = 0
-    var newSessionRevision = 0
-    /// A callback from an old page must not overwrite words that no editor has opened yet.
-    var voiceEditors: [URL: VoiceEditor] = [:]
-    var resumedBy: UUID?
-    /// Once discarded (as when its server is removed), nothing is scheduled or written again.
-    var discarded = false
   }
 
-  private struct File: Codable {
-    var version = 1
-    var content: SessionDraft
-  }
-
-  /// A Bot chat can acquire its final id while its draft still needs the same local files.
-  public func removeMovedDraft(_ sessionId: String, on hostId: String) {
-    put(nil, in: draftFile(sessionId, on: hostId), hostId: hostId, moving: true)
-  }
-
-  /// New session's draft, which no host's folder holds since its text belongs to none.
-  private struct NewSessionFile: Codable {
-    var version = 1
-    var hostId: String?
-    var content: SessionDraft
-  }
-
-  public let folder: URL
-  private let voiceAccount: (@Sendable () -> String?)?
-  private let inbox: PendingShareStore?
-  private let delay: TimeInterval
-  private let beforeWrite: (@Sendable (URL) -> Void)?
-  private let schedule: (@Sendable (DispatchTime, @escaping @Sendable () -> Void) -> Void)?
-  private final class Writer: Sendable {
-    let queue = DispatchQueue(label: "sh.kettu.draft-store", qos: .utility)
-    let state = Mutex(State())
-  }
-  private let writer: Writer
-  private let identity = UUID()
-  private var queue: DispatchQueue { writer.queue }
-
-  private func active(_ state: State) -> Bool {
-    !state.discarded && (state.resumedBy == nil || state.resumedBy == identity)
-  }
-
-  /// `drafts` in the app's Application Support folder.
-  public static var defaultFolder: URL {
-    URL.applicationSupportDirectory.appending(path: "drafts", directoryHint: .isDirectory)
-  }
-
-  /// `delay` gathers the saves of a burst of typing into one write.
-  public init(
-    folder: URL = DraftStore.defaultFolder, delay: TimeInterval = 1, inbox: PendingShareStore? = .appGroup,
-    voiceAccount: (@Sendable () -> String?)? = nil, resumingVoiceFrom previous: DraftStore? = nil
+  func start(
+    appLanguage: AppLanguage,
+    engineOverride: VoiceInputEngine? = nil,
+    isSample: Bool = false,
+    draft: DraftStore.VoiceDraft? = nil
   ) {
-    self.voiceAccount = voiceAccount
-    self.inbox = inbox
-    self.folder = folder
-    self.delay = delay
-    self.beforeWrite = nil
-    self.schedule = nil
-    // Re-entering a server before the previous write finishes needs the queued draft now.
-    // Only share its serial writer, never the old store's sign-in or editing rights.
-    let next = identity
-    if voiceAccount != nil, let previous, previous.folder == folder,
-      previous.writer.state.withLock({ state in
-        guard previous.active(state),
-          state.pending.values.contains(where: { $0.draft?.interruptedVoice != nil })
-            || state.writing.values.contains(where: { $0.draft?.interruptedVoice != nil })
-        else { return false }
-        state.resumedBy = next
-        state.voiceEditors.removeAll()
-        return true
-      })
-    {
-      writer = previous.writer
-    } else {
-      writer = Writer()
-    }
-  }
-
-  init(
-    folder: URL, delay: TimeInterval = 1,
-    beforeWrite: (@Sendable (URL) -> Void)?,
-    schedule: (@Sendable (DispatchTime, @escaping @Sendable () -> Void) -> Void)?,
-    voiceAccount: (@Sendable () -> String?)? = nil
-  ) {
-    self.folder = folder
-    self.delay = delay
-    self.inbox = nil
-    self.voiceAccount = voiceAccount
-    self.beforeWrite = beforeWrite
-    self.schedule = schedule
-    self.writer = Writer()
-  }
-
-  /// Whether `discard()` has permanently retired this store, for tests.
-  var isDiscarded: Bool { writer.state.withLock { $0.discarded } }
-
-  /// A missing draft is safe to fill. A protected, corrupt or in-flight file is not.
-  public func canReceiveDraft(_ sessionId: String, on hostId: String) -> Bool {
-    canReceive(draftFile(sessionId, on: hostId))
-  }
-
-  public func canReceiveNewSessionDraft() -> Bool { canReceive(newSessionFile) }
-
-  private func canReceive(_ file: URL) -> Bool {
-    writer.state.withLock { Self.canReceive(file, state: $0) }
-  }
-
-  private static func canReceive(_ file: URL, state: State) -> Bool {
-    guard !state.discarded, state.pending[file] == nil, state.writing[file] == nil else { return false }
-    do {
-      _ = try FileManager.default.attributesOfItem(atPath: file.path)
-      return false
-    } catch CocoaError.fileReadNoSuchFile {
-      return true
-    } catch {
-      return false
-    }
-  }
-
-  /// The session's draft as last saved, nil when it has none.
-  public func draft(_ sessionId: String, on hostId: String, opening: Bool = false) -> SessionDraft? {
-    let file = draftFile(sessionId, on: hostId)
-    let pending = writer.state.withLock { $0.pending[file] ?? $0.writing[file] }
-    let saved = pending == nil ? readDraft(file) : pending?.draft
-    return saved.map { editor($0, host: hostId, in: file, opening: opening).draft }
-  }
-
-  /// The isolated copy is never used for restoration or automatic delivery.
-  func unattributedDraft(_ sessionId: String, on hostId: String) -> SessionDraft? {
-    readDraft(unattributedFile(for: draftFile(sessionId, on: hostId), on: hostId))
-  }
-
-  private func readDraft(_ file: URL) -> SessionDraft? {
-    // Missing, or unreadable while the phone is locked.
-    guard let data = try? Data(contentsOf: file) else { return nil }
-    do {
-      let saved = try JSONValue(parsing: data).decode(as: File.self)
-      return saved.version == 1 ? saved.content : nil
-    } catch {
-      Logger.drafts.error("A saved draft is invalid: \(error.localizedDescription)")
-      return nil
-    }
-  }
-
-  /// Keeps the draft in place of the one saved; an empty one removes it right away. With
-  /// `immediate`, dispatches the write right away instead of coalescing behind `delay`.
-  public func save(_ draft: SessionDraft, for sessionId: String, on hostId: String, immediate: Bool = false) {
-    put(draft.isEmpty ? nil : draft, in: draftFile(sessionId, on: hostId), hostId: hostId, immediate: immediate)
-  }
-
-  /// Keeps the draft in place of the one saved and waits until the write pass finishes on disk.
-  @discardableResult
-  public func saveAndFlush(_ draft: SessionDraft, for sessionId: String, on hostId: String) async -> Bool {
-    await saveAndFlush(draft, in: draftFile(sessionId, on: hostId), hostId: hostId)
-  }
-
-  /// Removes the session's draft, as once its message went or the session was deleted.
-  public func remove(_ sessionId: String, on hostId: String) {
-    put(nil, in: draftFile(sessionId, on: hostId), hostId: hostId, removing: true)
-  }
-
-  /// A first message can acquire a session while the phone is away. Never replay an uncertain send.
-  public func adoptFirstDraft(from target: BotFirstMessageTarget, into sessionId: String) -> SessionDraft? {
-    moveSavedDraft(from: target.draftKey, to: sessionId, on: target.hostId, matching: nil)
-  }
-
-  /// Reserve an unused chat's draft for Undo, or return it only to a new, empty slot.
-  public func moveDraft(from key: String, to next: String, on hostId: String, matching draft: SessionDraft) -> Bool {
-    moveSavedDraft(from: key, to: next, on: hostId, matching: draft) != nil
-  }
-
-  private func moveSavedDraft(from key: String, to next: String, on hostId: String, matching expected: SessionDraft?)
-    -> SessionDraft?
-  {
-    guard !hostId.isEmpty, !key.isEmpty, !next.isEmpty, key != next else { return nil }
-    let source = draftFile(key, on: hostId)
-    let destination = draftFile(next, on: hostId)
-    return writer.state.withLock { state in
-      guard active(state), Self.canReceive(destination, state: state),
-        state.pending[source] == nil, state.writing[source] == nil,
-        let stored = readDraft(source), (stored.interruptedVoice?.count ?? 0) <= 1
-      else { return nil }
-      let saved = visible(stored)
-      guard !saved.isEmpty, saved.pending == nil, saved.held.isEmpty, saved.sending.isEmpty,
-        expected == nil || saved == expected
-      else { return nil }
-      do {
-        // Both keys are in the same host folder. Keep the bytes and the share references intact.
-        try FileManager.default.moveItem(at: source, to: destination)
-        state.written[source] = nil
-        state.written[destination] = nil
-        state.voiceEditors[source] = nil
-        if stored.interruptedVoice != nil, let voiceAccount {
-          state.voiceEditors[destination] = .opened(Self.voiceKey(voiceAccount()))
-        }
-        return saved
-      } catch {
-        return nil
-      }
-    }
-  }
-
-  /// Compare with the writer's last value under the same lock that stages its replacement.
-  /// A protected or damaged file must not look like an empty composer.
-  public func saveFirstDraft(_ value: SessionDraft, for target: BotFirstMessageTarget, replacing original: SessionDraft)
-    -> Bool
-  {
-    guard value.keepsFirstSends(of: original) else { return false }
-    if let pending = value.pending {
-      guard pending.scope == target.botId else { return false }
-      if pending != original.pending, value.firstMessage?.message != pending.message { return false }
-    }
-    let cleared =
-      original.pending == value.pending && value.text.isEmpty && value.items.isEmpty && value.surfaces.isEmpty
-    return put(
-      value.isEmpty ? nil : value, in: draftFile(target.draftKey, on: target.hostId), hostId: target.hostId,
-      immediate: cleared, replacing: original)
-  }
-
-  /// A late reply can settle only its request, including when the editor changed during a write.
-  @discardableResult
-  public func finishFirstSend(_ send: PendingSend, for target: BotFirstMessageTarget, rejected: Bool = false)
-    -> SessionDraft?
-  {
-    guard send.scope == target.botId else { return nil }
-    let file = draftFile(target.draftKey, on: target.hostId)
-    let result = writer.state.withLock { state -> SessionDraft? in
-      guard active(state), var saved = latest(file, state: state), saved.finishFirst(send, rejected: rejected)
-      else { return nil }
-      var kept = saved.isEmpty ? nil : saved
-      guard editVoice(&kept, in: file, host: target.hostId, state: &state) else { return nil }
-      let consuming = state.pending[file]?.consuming
-      let item = Pending(
-        hostId: target.hostId, generation: state.generations[target.hostId, default: 0],
-        draft: kept, consuming: consuming)
-      state.stage(item, at: file)
-      return saved
-    }
-    if result != nil { flush() }
-    return result
-  }
-
-  private func latest(_ file: URL, state: State) -> SessionDraft? {
-    latestStored(file, state: state).map(visible)
-  }
-
-  private func latestStored(_ file: URL, state: State) -> SessionDraft? {
-    if let item = state.pending[file] ?? state.writing[file] { return item.draft }
-    return file == newSessionFile ? readNewSession()?.draft : readDraft(file)
-  }
-
-  /// The server's drafts folder is shared by its sign-ins. Only present a private edit to
-  /// the speaker. Never return the other edits to a composer, an outgoing queue or the host.
-  private func visible(_ saved: SessionDraft) -> SessionDraft {
-    guard let voices = saved.interruptedVoice else { return saved }
-    guard let voiceAccount else { return SessionDraft(text: "") }
-    return voices[Self.voiceKey(voiceAccount())]?.draft ?? SessionDraft(text: "")
-  }
-
-  /// Inbox probes must not give a disappearing page permission to replace an interrupted draft.
-  private func editor(_ saved: SessionDraft, host: String?, in file: URL, opening: Bool) -> SessionDraft.VoiceCopy {
-    guard let voices = saved.interruptedVoice else { return .init(hostId: host, draft: saved) }
-    let empty = SessionDraft.VoiceCopy(hostId: nil, draft: SessionDraft(text: ""))
-    guard let voiceAccount else { return empty }
-    let key = Self.voiceKey(voiceAccount())
-    if opening {
-      writer.state.withLock { state in
-        guard active(state), latestStored(file, state: state) == saved else { return }
-        state.voiceEditors[file] = .opened(key)
-      }
-    }
-    return voices[key] ?? empty
-  }
-
-  /// A composer can stay in memory while another account is using the same server.
-  public func reopenVoice(_ target: VoiceTarget, for account: String?) -> (draft: SessionDraft, hostId: String?)? {
-    guard let voiceAccount else { return nil }
-    let file = url(for: target)
-    return writer.state.withLock { state in
-      guard active(state), state.voiceEditors[file]?.scoped == true else { return nil }
-      if case .unsaved(let speaker, _) = state.voiceEditors[file], speaker == Self.voiceKey(account) {
-        return nil
-      }
-      guard voiceAccount() == account, let voices = latestStored(file, state: state)?.interruptedVoice else {
-        state.voiceEditors[file] = .interrupted
-        return (SessionDraft(text: ""), nil)
-      }
-      let key = Self.voiceKey(account)
-      state.voiceEditors[file] = .opened(key)
-      return (voices[key]?.draft ?? SessionDraft(text: ""), voices[key]?.hostId)
-    }
-  }
-
-  /// Edits from another sign-in retain the interrupted draft. Keep edits to the recovered
-  /// words private as well, until the speaker sends or empties the box.
-  private func editVoice(_ edit: inout SessionDraft?, in file: URL, host: String?, state: inout State) -> Bool {
-    guard let voiceAccount, state.voiceEditors[file] != .ordinary else { return true }
-    if case .unsaved(let speaker, let text) = state.voiceEditors[file] {
-      guard edit?.text != text, speaker == Self.voiceKey(voiceAccount()) else { return false }
-      state.voiceEditors[file] = .opened(speaker)
-    }
-    // The first operation after a restart may be a save, with no reader in this process yet.
-    let original = latestStored(file, state: state)
-    if original == nil, state.pending[file] == nil, state.writing[file] == nil,
-      !Self.canReceive(file, state: state)
-    {
-      return false
-    }
-    guard var voices = original?.interruptedVoice else {
-      state.voiceEditors[file] = .ordinary
-      return true
-    }
-    let key = Self.voiceKey(voiceAccount())
-    guard state.voiceEditors[file] == .opened(key) else { return false }
-    voices[key] = edit.map { .init(hostId: host, draft: $0) }
-    if voices.isEmpty {
-      state.voiceEditors[file] = .ordinary
-      edit = nil
-    } else {
-      edit = SessionDraft(text: "")
-      edit?.interruptedVoice = voices
-    }
-    return true
-  }
-
-  private static func voiceKey(_ account: String?) -> String {
-    account.map(fileName) ?? "local"
-  }
-
-  public enum VoiceTarget: Sendable {
-    case session(String, on: String)
-    case newSession
-  }
-
-  private func url(for target: VoiceTarget) -> URL {
-    switch target {
-    case .session(let id, let host): draftFile(id, on: host)
-    case .newSession: newSessionFile
-    }
-  }
-
-  /// Captured before starting the microphone, not by asking the newly active composer at the end.
-  public struct VoiceDraft: Sendable {
-    fileprivate let store: DraftStore
-    fileprivate let file: URL
-    fileprivate let hostId: String?
-    fileprivate let generation: Int
-    fileprivate let revision: Int?
-    fileprivate let owner: PairingAccount
-    fileprivate let original: SessionDraft?
-    fileprivate let text: String
-    fileprivate let caret: Int
-
-    public func belongs(to account: PairingAccount) -> Bool { owner === account }
-
-    /// Stage synchronously in the outgoing store before its final flush. The receipt follows
-    /// the protected file write and can outlive both the old composer and the microphone.
-    public func keep(_ transcript: String) -> Task<Bool, Never>? {
-      store.keep(transcript, in: self)
-    }
-  }
-
-  public func voiceDraft(_ target: VoiceTarget, owner: PairingAccount, text: String, caret: Int) -> VoiceDraft? {
-    guard let voiceAccount, owner.isCurrent, owner.id == voiceAccount() else { return nil }
-    return writer.state.withLock { state in
-      guard active(state) else { return nil }
-      let file = url(for: target)
-      let original = latestStored(file, state: state)
-      let host: String?
-      switch target {
-      case .session(_, let id): host = id
-      case .newSession:
-        if let voices = original?.interruptedVoice {
-          host = voices[Self.voiceKey(owner.id)]?.hostId
-        } else if let item = state.pending[file] ?? state.writing[file] {
-          host = item.hostId
-        } else {
-          host = readNewSession()?.hostId
-        }
-      }
-      guard original != nil || Self.canReceive(file, state: state),
-        (original.map(visible)?.text ?? "") == text
-      else { return nil }
-      return VoiceDraft(
-        store: self, file: file, hostId: host, generation: host.map { state.generations[$0, default: 0] } ?? 0,
-        revision: file == newSessionFile ? state.newSessionRevision : nil,
-        owner: owner, original: original, text: text, caret: caret)
-    }
-  }
-
-  private func keep(_ transcript: String, in target: VoiceDraft) -> Task<Bool, Never>? {
-    let file = target.file
-    let inserted = VoiceTranscriptInsertion.insert(transcript, into: target.text, caretUTF16Offset: target.caret)
-    guard inserted.text != target.text else { return nil }
-    let receipt = writer.state.withLock { state -> VoiceReceipt? in
-      guard active(state), target.revision == nil || target.revision == state.newSessionRevision,
-        target.hostId.map({ state.generations[$0, default: 0] == target.generation }) ?? true,
-        target.original != nil || Self.canReceive(file, state: state),
-        latestStored(file, state: state) == target.original
-      else { return nil }
-      let key = Self.voiceKey(target.owner.id)
-      var voices = target.original?.interruptedVoice ?? [:]
-      let prior = state.pending[file] ?? state.writing[file]
-      let previous = prior?.voiceReceipts.isEmpty == false ? prior?.voiceReceipts.last?.previous : prior
-      let receipt = VoiceReceipt(
-        account: key, previous: previous,
-        original: voices[key] ?? (voices.isEmpty ? target.original.map { .init(hostId: target.hostId, draft: $0) } : nil))
-      var copy = voices[key]?.draft ?? (voices.isEmpty ? target.original : nil) ?? SessionDraft(text: "")
-      copy.text = inserted.text
-      voices[key] = .init(hostId: target.hostId, draft: copy)
-      var draft = SessionDraft(text: "")
-      draft.interruptedVoice = voices
-      if file == newSessionFile { state.newSessionRevision += 1 }
-      state.voiceEditors[file] = .interrupted
-      let consuming = state.pending[file]?.consuming
-      let item = Pending(
-        hostId: target.hostId, generation: target.generation, draft: draft, consuming: consuming,
-        voiceReceipts: [receipt])
-      state.stage(item, at: file)
-      return receipt
-    }
-    guard let receipt else { return nil }
-    return Task {
-      await self.flushAndWait()
-      return self.writer.state.withLock { state in
-        !state.discarded && (target.hostId.map { state.generations[$0, default: 0] == target.generation } ?? true)
-          && receipt.saved.withLock { $0 }
-      }
-    }
-  }
-
-  /// A late share upload can acknowledge only the draft that still owns it.
-  public func flushFirstDraft(_ value: SessionDraft, for target: BotFirstMessageTarget) async -> Bool {
-    await saveAndFlush(
-      value, in: draftFile(target.draftKey, on: target.hostId), hostId: target.hostId, matching: value)
-  }
-
-  /// Retry a superseded receipt only for a different edit of the same outgoing message.
-  public func flushFirstSend(_ send: PendingSend, for target: BotFirstMessageTarget) async -> Bool {
-    guard send.scope == target.botId else { return false }
-    var attempted: SessionDraft?
-    while let value = draft(target.draftKey, on: target.hostId), value != attempted,
-      value.pending == send.awaitingReply, value.firstMessage?.message == send.message, !Task.isCancelled
-    {
-      if await flushFirstDraft(value, for: target) { return true }
-      attempted = value
-    }
-    return false
-  }
-
-  /// New session's draft as last saved, with the host its attachments were added on; nil when it
-  /// has none.
-  public func newSessionDraft(opening: Bool = false) -> (draft: SessionDraft, hostId: String?)? {
-    let saved: (draft: SessionDraft, hostId: String?)
-    if let pending = writer.state.withLock({ $0.pending[newSessionFile] ?? $0.writing[newSessionFile] }) {
-      guard let draft = pending.draft else { return nil }
-      saved = (draft, pending.hostId)
-    } else {
-      guard let stored = readNewSession() else { return nil }
-      saved = stored
-    }
-    let opened = editor(saved.draft, host: saved.hostId, in: newSessionFile, opening: opening)
-    return (opened.draft, opened.hostId)
-  }
-
-  /// Claim the one New session slot before navigation. A second share stays in the inbox,
-  /// including during a failed write or while a protected draft cannot be decoded.
-  public func acceptNewSessionShare(_ share: PendingShare) -> Bool {
-    guard case .newSession(let hostId, _, let agent) = share.destination, inbox?.contains(share.id) == true else {
-      return false
-    }
-    let file = newSessionFile
-    var draft = SessionDraft(text: share.text, sharedFiles: share.draftFiles)
-    draft.newSessionAgent = agent
-    draft.newSessionAccountID = agent == nil ? nil : share.agentAccountID
-    guard !draft.isEmpty else { return false }
-    let accepted = writer.state.withLock { state -> Bool in
-      guard active(state), state.pending[file] == nil, state.writing[file] == nil,
-        !FileManager.default.fileExists(atPath: file.path)
-      else { return false }
-      state.newSessionRevision += 1
-      state.pending[file] = Pending(
-        hostId: hostId, generation: state.generations[hostId, default: 0], draft: draft, consuming: share.id)
-      return true
-    }
-    if accepted { flush() }
-    return accepted
-  }
-
-  public var newSessionRevision: Int { writer.state.withLock { $0.newSessionRevision } }
-
-  /// A delayed receipt only owns the revision captured before the request.
-  public func clearNewSession(ifUnchanged revision: Int) -> Bool {
-    put(nil, in: newSessionFile, hostId: nil, expectedRevision: revision)
-  }
-
-  /// Keeps New session's draft, its attachments added on the chosen host. An empty one removes it.
-  public func saveNewSession(_ draft: SessionDraft, on hostId: String?) {
-    put(draft.isEmpty ? nil : draft, in: newSessionFile, hostId: hostId)
-  }
-
-  @discardableResult
-  public func saveNewSessionAndFlush(
-    _ draft: SessionDraft, on hostId: String, ifUnchanged revision: Int? = nil
-  ) async -> Bool {
-    await saveAndFlush(draft, in: newSessionFile, hostId: hostId, expectedRevision: revision)
-  }
-
-  /// A later write or host removal can empty the queue too. Only acknowledge our own write.
-  private func saveAndFlush(
-    _ draft: SessionDraft, in file: URL, hostId: String, matching expected: SessionDraft? = nil,
-    expectedRevision: Int? = nil
-  )
-    async -> Bool
-  {
-    guard
-      let item = writer.state.withLock({ state -> Pending? in
-        guard active(state), expectedRevision == nil || expectedRevision == state.newSessionRevision,
-          expected == nil || latest(file, state: state) == expected
-        else { return nil }
-        var kept = draft.isEmpty ? nil : draft
-        guard editVoice(&kept, in: file, host: hostId, state: &state) else { return nil }
-        if file == newSessionFile { state.newSessionRevision += 1 }
-        let item = Pending(
-          receipt: UUID(), hostId: hostId, generation: state.generations[hostId, default: 0],
-          draft: kept)
-        state.stage(item, at: file)
-        return item
-      })
-    else { return false }
-    return await writeAndCheck(file, hostId, item.generation, item.receipt)
-  }
-
-  private func writeAndCheck(
-    _ file: URL, _ hostId: String?, _ generation: Int, _ receipt: UUID?
-  ) async -> Bool {
-    await withCheckedContinuation { continuation in
-      queue.async {
-        self.write()
-        let saved = self.writer.state.withLock { state in
-          guard !state.discarded, hostId.map({ state.generations[$0, default: 0] == generation }) ?? true,
-            state.pending[file] == nil, state.written[file] == receipt
-          else { return false }
-          state.written[file] = nil
-          return true
-        }
-        continuation.resume(returning: saved)
-      }
-    }
-  }
-
-  @discardableResult
-  private func put(
-    _ draft: SessionDraft?, in file: URL, hostId: String?, immediate: Bool = false,
-    replacing original: SessionDraft? = nil, moving: Bool = false, expectedRevision: Int? = nil,
-    removing: Bool = false
-  ) -> Bool {
-    // A draft that went must not wait: an app closed before the write would open with it again.
-    let immediate = immediate || draft == nil || draft?.localFiles.isEmpty == false
-    enum Action { case refused, none, immediate, delayed }
-    let action = writer.state.withLock { state -> Action in
-      guard active(state), expectedRevision == nil || expectedRevision == state.newSessionRevision else {
-        return .refused
-      }
-      if let original {
-        if original.isEmpty, state.voiceEditors[file]?.scoped == true {
-          guard latest(file, state: state)?.isEmpty == true else { return .refused }
-        } else if original.isEmpty, state.pending[file] == nil, state.writing[file] == nil {
-          guard Self.canReceive(file, state: state) else { return .refused }
-        } else if latest(file, state: state) != (original.isEmpty ? nil : original) {
-          return .refused
-        }
-      }
-      var kept = draft
-      if moving || removing {
-        state.voiceEditors[file] = nil
-      } else if !editVoice(&kept, in: file, host: hostId, state: &state) {
-        return .refused
-      }
-      if file == newSessionFile { state.newSessionRevision += 1 }
-      let consuming = state.pending[file]?.consuming
-      let item = Pending(
-        hostId: hostId, generation: hostId.map { state.generations[$0, default: 0] } ?? 0, draft: kept, moving: moving,
-        consuming: consuming)
-      state.stage(item, at: file)
-      if immediate { return .immediate }
-      guard !state.scheduled else { return .none }
-      state.scheduled = true
-      return .delayed
-    }
-    switch action {
-    case .refused: return false
-    case .none: break
-    case .immediate: queue.async { self.write() }
-    case .delayed: scheduleWrite(at: .now() + delay) { self.write() }
-    }
-    return true
-  }
-
-  private func scheduleWrite(at deadline: DispatchTime, _ work: @escaping @Sendable () -> Void) {
-    if let schedule {
-      schedule(deadline) { self.queue.async(execute: work) }
-    } else {
-      queue.asyncAfter(deadline: deadline, execute: work)
-    }
-  }
-
-  /// Writes what is waiting now, as before the app is suspended, and tries again what could not be
-  /// written while the phone was locked.
-  public func flush() {
-    guard !writer.state.withLock({ $0.discarded }) else { return }
-    queue.async { self.write() }
-  }
-
-  /// A failed write remains pending. The share inbox must keep its only copy in that case.
-  @discardableResult
-  public func flushAndWait() async -> Bool {
-    guard !writer.state.withLock({ $0.discarded }) else { return false }
-    return await withCheckedContinuation { continuation in
-      queue.async {
-        self.write()
-        let saved = self.writer.state.withLock { state in
-          !state.discarded && state.pending.isEmpty
-        }
-        continuation.resume(returning: saved)
-      }
-    }
-  }
-
-  /// Deletes every draft of the host, and what was still waiting to be written. New session's
-  /// keeps its text without the host's attachments.
-  public func remove(host hostId: String) {
-    let newSession = newSessionFile
-    let active = writer.state.withLock { state -> Bool in
-      guard self.active(state) else { return false }
-      state.generations[hostId, default: 0] += 1
-      // Keep the slots occupied until the writer exits, but hide the retired host's contents.
-      for (file, item) in state.writing where item.hostId == hostId || file == newSession {
-        state.writing[file] =
-          file == newSession ? Self.leaving(item, host: hostId) : Pending(hostId: hostId, generation: 0, draft: nil)
-      }
-      state.pending = state.pending.filter { $0.key == newSession || $0.value.hostId != hostId }
-      if let pending = state.pending[newSession] {
-        state.pending[newSession] = Self.leaving(pending, host: hostId)
-      }
-      return true
-    }
-    guard active else { return }
-    // On the queue, so a write already under way cannot leave a file behind.
-    let target = hostFolder(hostId)
-    queue.sync {
-      guard !writer.state.withLock({ $0.discarded }) else { return }
-      if FileManager.default.fileExists(atPath: target.path) {
-        do {
-          try FileManager.default.removeItem(at: target)
-        } catch {
-          Logger.drafts.error("Could not delete a host's drafts: \(error.localizedDescription)")
-        }
-      }
-      // A save still waiting writes over the file anyway.
-      guard writer.state.withLock({ !$0.discarded && $0.pending[newSession] == nil }),
-        let saved = readNewSession(), saved.draft.copies(on: saved.hostId).contains(where: { $0.hostId == hostId })
-      else { return }
-      do {
-        let pending = Pending(hostId: saved.hostId, generation: 0, draft: saved.draft)
-        try write(Self.leaving(pending, host: hostId), to: newSession)
-      } catch {
-        Logger.drafts.error(
-          "Could not take a host's attachments out of New session's draft: \(error.localizedDescription)")
-      }
-    }
-  }
-
-  /// Server removal retires the shared queue even if the original editor has handed it on.
-  /// An individual editor may only discard its own drafts.
-  @discardableResult
-  func stopWriting(in group: DispatchGroup? = nil) -> Bool {
-    let retiringServer = group != nil
-    let stopped = writer.state.withLock { state in
-      guard retiringServer || self.active(state) else { return false }
-      state.discarded = true
-      state.cleared += 1
-      state.written.removeAll()
-      state.writing.removeAll()
-      state.pending = [:]
-      state.scheduled = false
-      return true
-    }
-    if let group { queue.async(group: group) {} }
-    return stopped
-  }
-
-  /// Stops every scheduled, running, or future write and deletes everything this store kept on disk.
-  public func discard() {
-    guard stopWriting() else { return }
-    let target = folder
-    queue.sync {
-      guard FileManager.default.fileExists(atPath: target.path) else { return }
-      do {
-        try FileManager.default.removeItem(at: target)
-      } catch {
-        Logger.drafts.error("Could not delete the drafts: \(error.localizedDescription)")
-      }
-    }
-  }
-
-  /// New session's draft without what it held on its host: the text alone, or nothing.
-  private static func leaving(_ pending: Pending, host: String) -> Pending {
-    if var voices = pending.draft?.interruptedVoice {
-      for (key, copy) in voices where copy.hostId == host {
-        let text = copy.draft.text
-        voices[key] = text.isEmpty ? nil : .init(hostId: nil, draft: SessionDraft(text: text))
-      }
-      var kept = pending
-      if kept.hostId == host { kept.hostId = nil }
-      if voices.isEmpty { kept.draft = nil } else { kept.draft?.interruptedVoice = voices }
-      return kept
-    }
-    guard pending.hostId == host else { return pending }
-    let text = pending.draft?.text ?? ""
-    return Pending(hostId: nil, generation: 0, draft: text.isEmpty ? nil : SessionDraft(text: text))
-  }
-
-  /// Writes what is waiting and returns once it is written, for tests.
-  func flushNow() {
-    queue.sync { write() }
-  }
-
-  /// Waits until work already on the draft queue has finished, for tests.
-  func waitForQueue() {
-    queue.sync {}
-  }
-
-  private func write() {
-    let (work, cleared) = writer.state.withLock { state -> ([URL: Pending], Int) in
-      state.scheduled = false
-      guard !state.discarded else {
-        state.pending = [:]
-        return ([:], state.cleared)
-      }
-      state.writing = state.pending
-      defer { state.pending = [:] }
-      return (state.pending, state.cleared)
-    }
-    defer { writer.state.withLock { $0.writing.removeAll() } }
-    for (file, item) in work {
-      guard writer.state.withLock({ !$0.discarded && $0.cleared == cleared }) else { break }
-      do {
-        try write(item, to: file)
-        writer.state.withLock { state in
-          guard !state.discarded else { return }
-          for receipt in item.voiceReceipts { receipt.saved.withLock { $0 = true } }
-          guard state.pending[file] == nil else { return }
-          state.written[file] = item.receipt
-        }
-      } catch {
-        Logger.drafts.error("Could not write a draft: \(error.localizedDescription)")
-        writer.state.withLock { state in
-          guard !state.discarded, state.cleared == cleared else { return }
-          let current = item.hostId.map { state.generations[$0, default: 0] == item.generation } ?? true
-          if let receipt = item.voiceReceipts.last {
-            // A negative receipt is final. Another user's next flush must not retry these words.
-            state.writing[file] = nil
-            guard current else { return }
-            if var later = state.pending[file] {
-              // Another account can have opened the same file during the failed write.
-              for failed in item.voiceReceipts {
-                let key = failed.account
-                if let copy = item.draft?.interruptedVoice?[key], later.draft?.interruptedVoice?[key] == copy {
-                  later.draft?.interruptedVoice?[key] = failed.original
-                }
-              }
-              state.pending[file] = later
-            } else {
-              state.pending[file] = receipt.previous
-              if let text = item.draft?.interruptedVoice?[receipt.account]?.draft.text {
-                state.voiceEditors[file] = .unsaved(account: receipt.account, text: text)
-              }
-            }
-            return
-          }
-          // Ordinary drafts still retry after the phone unlocks.
-          guard state.pending[file] == nil else { return }
-          if current {
-            state.pending[file] = item
-          } else if file == newSessionFile, let host = item.hostId {
-            state.pending[file] = Self.leaving(item, host: host)
-          }
-        }
-      }
-    }
-  }
-
-  private func sharedFolder(_ hostId: String) -> URL {
-    hostFolder(hostId).appending(path: "shared")
-  }
-
-  public func sharedURL(_ ref: SessionDraft.SharedFile, on hostId: String) -> URL {
-    sharedFolder(hostId).appending(path: ref.shareId.uuidString).appending(path: String(ref.index))
-  }
-
-  /// Keep the inbox intact until both the local files and the draft that names them are durable.
-  private func stageFiles(_ files: [SessionDraft.SharedFile], on hostId: String) throws {
-    let manager = FileManager.default
-    for ref in files {
-      let target = sharedURL(ref, on: hostId)
-      if manager.fileExists(atPath: target.path) { continue }
-      guard let inbox, ref.index >= 0, PendingShare.File(name: ref.file.name, kind: ref.file.kind) == ref.file
-      else { throw CocoaError(.fileReadCorruptFile) }
-      let source = inbox.folder.appending(path: ref.shareId.uuidString).appending(path: String(ref.index))
-        .appending(path: ref.file.name)
-      let folder = target.deletingLastPathComponent()
-      try manager.createDirectory(at: folder, withIntermediateDirectories: true)
-      let staging = folder.appending(path: UUID().uuidString)
-      defer { try? manager.removeItem(at: staging) }
-      try manager.copyItem(at: source, to: staging)
-      #if os(iOS)
-        try manager.setAttributes([.protectionKey: FileProtectionType.completeUnlessOpen], ofItemAtPath: staging.path)
-      #endif
-      try manager.moveItem(at: staging, to: target)
-    }
-  }
-
-  private func write(_ item: Pending, to file: URL) throws {
-    let manager = FileManager.default
-    let incoming = item.draft?.copies(on: item.hostId) ?? []
-    for copy in incoming {
-      if let host = copy.hostId { try stageFiles(copy.draft.localFiles, on: host) }
-    }
-    let previous: (draft: SessionDraft, hostId: String?)?
-    if !manager.fileExists(atPath: file.path) {
-      previous = nil
-    } else if file == newSessionFile {
-      guard let saved = readNewSession() else { throw CocoaError(.fileReadCorruptFile) }
-      previous = saved
-    } else if let hostId = item.hostId {
-      guard let draft = readDraft(file) else { throw CocoaError(.fileReadCorruptFile) }
-      previous = (draft, hostId)
-    } else {
-      previous = nil
-    }
-    // Save the protected copy first. If it fails, leave the original draft and its files in place.
-    let prior = previous.map { $0.draft.copies(on: $0.hostId) } ?? []
-    for old in prior {
-      guard let isolated = old.draft.unattributedShares, let hostId = old.hostId else { continue }
-      let copy = Pending(hostId: hostId, generation: item.generation, draft: isolated)
-      try writeContent(copy, to: unattributedFile(for: file, on: hostId))
-    }
-    try writeContent(item, to: file)
-    if item.moving { return }
-    if let inbox {
-      var consumed = Set(incoming.flatMap { $0.draft.localFiles.map(\.shareId) })
-      if let id = item.consuming { consumed.insert(id) }
-      for id in consumed where inbox.contains(id) {
-        try? manager.removeItem(at: inbox.folder.appending(path: id.uuidString))
-      }
-    }
-    for old in prior {
-      guard let hostId = old.hostId else { continue }
-      let current = incoming.filter { $0.hostId == hostId }.flatMap { $0.draft.localFiles }
-      let kept = current + (old.draft.unattributedShares?.localFiles ?? [])
-      for ref in old.draft.localFiles where !kept.contains(ref) {
-        let url = sharedURL(ref, on: hostId)
-        try? manager.removeItem(at: url)
-        let directory = url.deletingLastPathComponent()
-        if (try? manager.contentsOfDirectory(atPath: directory.path).isEmpty) == true {
-          try? manager.removeItem(at: directory)
-          let folder = sharedFolder(hostId)
-          if (try? manager.contentsOfDirectory(atPath: folder.path).isEmpty) == true {
-            try? manager.removeItem(at: folder)
-          }
-        }
-      }
-    }
-  }
-
-  private func writeContent(_ item: Pending, to file: URL) throws {
-    let fileManager = FileManager.default
-    guard let draft = item.draft else {
-      if fileManager.fileExists(atPath: file.path) { try fileManager.removeItem(at: file) }
+    guard !phase.isActive else { return }
+    let engine = engineOverride ?? VoiceInputPreferences.engine()
+    guard !isSample || engine != .volcengine else {
+      phase = .error(.sampleModeBlocked)
       return
     }
-    beforeWrite?(file)
-    let data =
-      try file == newSessionFile
-      ? JSONEncoder().encode(NewSessionFile(hostId: item.hostId, content: draft))
-      : JSONEncoder().encode(File(content: draft))
-    try fileManager.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
-    var root = folder
-    var values = URLResourceValues()
-    values.isExcludedFromBackup = true
-    try root.setResourceValues(values)
-    // Unless open, so a write in the background after the phone locks still lands.
-    // macOS (used only to run `swift test` on the host) rejects `completeFileProtectionUnlessOpen`.
-    #if os(iOS)
-      let options: Data.WritingOptions = [.atomic, .completeFileProtectionUnlessOpen]
-    #else
-      let options: Data.WritingOptions = [.atomic]
-    #endif
-    try data.write(to: file, options: options)
-  }
-
-  private func hostFolder(_ hostId: String) -> URL {
-    folder.appending(path: Self.fileName(hostId), directoryHint: .isDirectory)
-  }
-
-  private func draftFile(_ sessionId: String, on hostId: String) -> URL {
-    hostFolder(hostId).appending(path: "\(Self.fileName(sessionId)).json")
-  }
-
-  private func unattributedFile(for file: URL, on hostId: String) -> URL {
-    hostFolder(hostId).appending(path: "unattributed").appending(path: file.lastPathComponent)
-  }
-
-  private var newSessionFile: URL { folder.appending(path: "new-session.json") }
-
-  private func readNewSession() -> (draft: SessionDraft, hostId: String?)? {
-    // Missing, or unreadable while the phone is locked.
-    guard let data = try? Data(contentsOf: newSessionFile) else { return nil }
-    do {
-      let saved = try JSONValue(parsing: data).decode(as: NewSessionFile.self)
-      return saved.version == 1 ? (saved.content, saved.hostId) : nil
-    } catch {
-      Logger.drafts.error("New session's saved draft is invalid: \(error.localizedDescription)")
-      return nil
+    generation += 1
+    let id = generation
+    guard let app, account === app.account, let owner = account?.pairingAccount, owner.isCurrent,
+      draft?.belongs(to: owner) != false
+    else { return cancel() }
+    if engine == .volcengine && !owner.allowsCloudVoice { return fail(.cloudVoiceBlocked) }
+    guard observe(owner, cloudVoice: engine == .volcengine, id: id) else { return cancel() }
+    self.owner = owner
+    self.draft = draft
+    if app.teamInstancesEnabled { app.voiceInputs.add(self) }
+    pendingLanguage = appLanguage
+    pendingAppleServerConsent = nil
+    statusNote = nil
+    transcript = ""
+    elapsedSeconds = 0
+    levels = Array(repeating: 0.12, count: Self.barCount)
+    backend = engine == .volcengine ? .volcengine : .onDeviceSystem
+    phase = .preparing
+    observeInterruptions(id: id)
+    preparation = Task { [weak self] in
+      guard let self, self.generation == id else { return }
+      await self.prepareAndStart(engine: engine, appLanguage: appLanguage, id: id)
     }
   }
 
-  /// Ids come from the host, so they name no file directly.
-  private static func fileName(_ id: String) -> String {
-    SHA256.hash(data: Data(id.utf8)).prefix(16).map { String(format: "%02x", $0) }.joined()
+  func confirmAppleServerConsentAndStart(for request: AppleConsent) {
+    guard request.owner === app?.account.pairingAccount else { return dismissAppleServerConsent() }
+    guard request.owner.allowsCloudVoice else { return fail(.cloudVoiceBlocked) }
+    VoiceInputPreferences.grantAppleServerConsent(for: request.locale.identifier)
+    start(appLanguage: pendingLanguage, engineOverride: .system, draft: request.draft)
   }
-}
 
-extension Logger {
-  static let drafts = Logger(subsystem: "com.anzhiyu.yuyucode.ios", category: "drafts")
+  func dismissAppleServerConsent() {
+    pendingAppleServerConsent = nil
+  }
+
+  func dismissError() {
+    if case .error = phase { phase = .idle }
+  }
+
+  /// Only the first caller can consume the final text. A cancelled attempt never returns a draft.
+  func finish(keepingPartial: Bool = false) async -> String {
+    guard phase == .recording, let finishRecognition else { return "" }
+    guard canContinue else {
+      interrupt()
+      return ""
+    }
+    let id = generation
+    phase = .finalizing
+    stopCapture()
+    timer = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(12)) } catch { return }
+      guard let self, self.generation == id, self.phase == .finalizing else { return }
+      if keepingPartial, !self.transcript.isEmpty { return self.interrupt() }
+      self.failRecognition(URLError(.timedOut))
+    }
+    do {
+      let result = try await finishRecognition()
+      guard generation == id else { return "" }
+      guard canContinue else {
+        interrupt()
+        return ""
+      }
+      if isCoveredByModal?() == true {
+        cancel()
+        return ""
+      }
+      generation += 1
+      stopObservingAccount()
+      timer?.cancel()
+      timer = nil
+      self.finishRecognition = nil
+      cancelRecognition = nil
+      let final = result.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !keepingPartial || !final.isEmpty { transcript = final }
+      phase = .idle
+      return transcript
+    } catch {
+      if generation == id {
+        if keepingPartial, !transcript.isEmpty { interrupt() } else { failRecognition(error) }
+      }
+      return ""
+    }
+  }
+
+  // Keep watching through finalization, even after the microphone stops.
+  private func stopObservingAccount() {
+    owner?.removeObserver(accountObserver)
+    app?.voiceInputs.remove(self)
+    owner = nil
+    draft = nil
+  }
+
+  /// Disappearance can beat the account observer to the main actor. A Cancel button, in
+  /// contrast, always discards the words even when that observer is already queued.
+  func leavePage() {
+    if phase.isActive && !canContinue { interrupt() } else { cancel() }
+  }
+
+  func interrupt(switching: Bool = false, discarding: Bool = false) {
+    let words = transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+    let destination = draft
+    let interrupted = phase.isActive && !words.isEmpty
+    cancel()
+    guard interrupted, let app, destination != nil || app.teamInstancesEnabled else { return }
+    keepInterrupted(words, in: discarding ? nil : destination, switching: switching)
+  }
+
+  private func keepInterrupted(_ words: String, in destination: DraftStore.VoiceDraft?, switching: Bool) {
+    guard let app else { return }
+    let receipt = destination?.keep(words)
+    // The original screen can still show the insertion if storage fails. Never fill another
+    // account's editor. Until the write completes the store rejects automatic editor callbacks.
+    if receipt != nil, !switching, let destination, destination.belongs(to: app.account.pairingAccount),
+      app.account.pairingAccount.isCurrent
+    {
+      onAutoFinish?(words)
+    }
+    Task { [weak app] in
+      if let receipt, await receipt.value {
+        if !switching { app?.interruptedVoiceRevision += 1 }
+      } else if let app {
+        Self.reportInterruptedText(in: app)
+      }
+    }
+  }
+
+  static func reportInterruptedText(in app: AppModel) {
+    app.toast = Toast(
+      message: String(localized: "Voice input was interrupted, and the recognized text wasn’t kept."),
+      action: String(localized: "Close")
+    ) {}
+  }
+
+  func cancel() {
+    generation += 1
+    stopObservingAccount()
+    stopCapture()
+    cancelRecognition?()
+    cancelRecognition = nil
+    finishRecognition = nil
+    transcript = ""
+    elapsedSeconds = 0
+    statusNote = nil
+    pendingAppleServerConsent = nil
+    phase = .idle
+  }
+
+  private func stopCapture() {
+    timer?.cancel()
+    timer = nil
+    preparation?.cancel()
+    preparation = nil
+    for observer in observers { NotificationCenter.default.removeObserver(observer) }
+    observers.removeAll()
+    if let audioEngine {
+      audioEngine.inputNode.removeTap(onBus: 0)
+      audioEngine.stop()
+      self.audioEngine = nil
+    }
+    deactivateAudioSession()
+  }
+
+  private func failRecognition(_ error: Error) {
+    guard canContinue else { return interrupt() }
+    if backend == .volcengine {
+      let failure = error as? VolcengineAsrError ?? VolcengineAsrError(kind: .network, message: "Voice stream failed")
+      fail(.volcengine(failure))
+    } else {
+      fail(.systemUnavailable)
+    }
+  }
+
+  private func fail(_ issue: VoiceInputIssue) {
+    cancel()
+    phase = .error(issue)
+  }
+
+  private func autoFinish(id: Int, pausing: Bool = false) async {
+    guard id == generation else { return }
+    if phase == .preparing {
+      cancel()
+      return
+    }
+    guard phase == .recording else { return }
+    // The app can go to the background before it learns that the speaker has changed.
+    let destination = pausing ? draft : nil
+    let text = await finish(keepingPartial: destination != nil)
+    guard !text.isEmpty else { return }
+    if let destination {
+      keepInterrupted(text, in: destination, switching: false)
+    } else {
+      onAutoFinish?(text)
+    }
+  }
+
+  #if DEBUG
+    /// Populates a deterministic preview state for simulator screenshots without live mic hardware.
+    func showPreviewRecording(
+      transcript: String,
+      elapsedSeconds: Int = 14,
+      backend: VoiceActiveBackend = .volcengine
+    ) {
+      self.backend = backend
+      self.transcript = transcript
+      self.elapsedSeconds = elapsedSeconds
+      self.levels = [
+        0.20, 0.36, 0.54, 0.78, 0.42, 0.90, 0.65, 0.30, 0.58, 0.85, 0.96,
+        0.72, 0.44, 0.82, 0.60, 0.35, 0.74, 0.88, 0.50, 0.38, 0.26, 0.18,
+      ]
+      finishRecognition = { transcript }
+      self.phase = .recording
+    }
+  #endif
+
+  // MARK: - Startup & permissions
+
+  private func prepareAndStart(engine: VoiceInputEngine, appLanguage: AppLanguage, id: Int) async {
+    let micAllowed = await requestMicrophonePermission()
+    guard generation == id else { return }
+    guard micAllowed else { return fail(.microphonePermissionDenied) }
+
+    if engine == .system {
+      let speechAllowed = await requestSpeechPermission()
+      guard generation == id else { return }
+      guard speechAllowed else { return fail(.speechPermissionDenied) }
+    }
+
+    // A permission alert can leave the app inactive briefly after its completion handler fires.
+    while UIApplication.shared.applicationState == .inactive {
+      do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+      guard generation == id else { return }
+    }
+    guard canContinue, UIApplication.shared.applicationState == .active,
+      isCoveredByModal?() != true
+    else { return cancel() }
+    observeResignActive(id: id)
+    switch engine {
+    case .volcengine:
+      await startVolcengine(id: id)
+    case .system:
+      let locale = VoiceLanguageResolver.recognitionLocale(appLanguage: appLanguage)
+      if #available(iOS 26.0, *), await tryStartSpeechAnalyzer(locale: locale, id: id) { return }
+      guard generation == id else { return }
+      startLegacySpeechRecognizer(locale: locale, id: id)
+    }
+  }
+
+  private func requestMicrophonePermission() async -> Bool {
+    switch AVAudioApplication.shared.recordPermission {
+    case .granted:
+      return true
+    case .denied:
+      return false
+    case .undetermined:
+      return await withCheckedContinuation { continuation in
+        AVAudioApplication.requestRecordPermission { @Sendable granted in
+          continuation.resume(returning: granted)
+        }
+      }
+    @unknown default:
+      return false
+    }
+  }
+
+  private func requestSpeechPermission() async -> Bool {
+    switch SFSpeechRecognizer.authorizationStatus() {
+    case .authorized:
+      return true
+    case .denied, .restricted:
+      return false
+    case .notDetermined:
+      return await withCheckedContinuation { continuation in
+        SFSpeechRecognizer.requestAuthorization { @Sendable status in
+          continuation.resume(returning: status == .authorized)
+        }
+      }
+    @unknown default:
+      return false
+    }
+  }
+
+  // MARK: - System recognition
+
+  @available(iOS 26.0, *)
+  private func tryStartSpeechAnalyzer(locale: Locale, id: Int) async -> Bool {
+    guard SpeechTranscriber.isAvailable,
+      let resolved = await SpeechTranscriber.supportedLocale(equivalentTo: locale),
+      generation == id
+    else { return false }
+    let transcriber = SpeechTranscriber(locale: resolved, preset: .progressiveTranscription)
+    let status = await AssetInventory.status(forModules: [transcriber])
+    guard generation == id else { return false }
+    switch status {
+    case .installed:
+      break
+    case .supported, .downloading:
+      // Under an internal-only policy use an installed recognizer or try the local fallback.
+      guard owner?.allowsCloudVoice == true else { return false }
+      statusNote = LocalizedStringResource("Downloading on-device speech model…", table: "Yuyu")
+      do {
+        _ = try await AssetInventory.reserve(locale: resolved)
+        guard generation == id, owner?.allowsCloudVoice == true else { return false }
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+          guard generation == id, owner?.allowsCloudVoice == true else { return false }
+          try await request.downloadAndInstall()
+        }
+      } catch {
+        if generation == id { statusNote = nil }
+        return false
+      }
+      guard generation == id else { return false }
+      statusNote = nil
+    default:
+      return false
+    }
+
+    guard let engine = prepareEngine() else { return true }
+    let format = engine.inputNode.outputFormat(forBus: 0)
+    let targetFormat = await SpeechAnalyzer.bestAvailableAudioFormat(
+      compatibleWith: [transcriber], considering: format
+    )
+    guard generation == id else { return false }
+    guard let targetFormat else {
+      deactivateAudioSession()
+      return false
+    }
+
+    let analyzer = SpeechAnalyzer(modules: [transcriber])
+    let (input, continuation) = AsyncStream<AnalyzerInput>.makeStream()
+    do {
+      try await analyzer.prepareToAnalyze(in: targetFormat)
+      guard generation == id else { return false }
+      try await analyzer.start(inputSequence: input)
+    } catch {
+      if generation == id { deactivateAudioSession() }
+      return false
+    }
+    guard generation == id else {
+      continuation.finish()
+      await analyzer.cancelAndFinishNow()
+      return false
+    }
+
+    let results = Task { @MainActor [weak self] in
+      var committed = ""
+      do {
+        for try await result in transcriber.results {
+          guard let self, self.generation == id else { break }
+          guard self.canContinue else {
+            self.interrupt()
+            break
+          }
+          let segment = String(result.text.characters)
+          self.transcript = committed + segment
+          if result.isFinal { committed += segment }
+        }
+      } catch {
+        if let self, self.generation == id { self.failRecognition(error) }
+      }
+      return committed
+    }
+    finishRecognition = {
+      continuation.finish()
+      try await analyzer.finalizeAndFinishThroughEndOfInput()
+      return await results.value
+    }
+    cancelRecognition = {
+      continuation.finish()
+      results.cancel()
+      Task { await analyzer.cancelAndFinishNow() }
+    }
+    startCapture(engine, id: id, target: targetFormat) { buffer in
+      continuation.yield(AnalyzerInput(buffer: buffer))
+    }
+    return true
+  }
+
+  private func startLegacySpeechRecognizer(locale: Locale, id: Int) {
+    guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
+      return fail(.systemUnavailable)
+    }
+    let local = recognizer.supportsOnDeviceRecognition
+    // Even a previously granted consent cannot authorize a cloud fallback for another server.
+    if !local {
+      guard let owner, owner.isCurrent else { return cancel() }
+      guard observe(owner, cloudVoice: true, id: id) else { return fail(.cloudVoiceBlocked) }
+    }
+    if !local && !VoiceInputPreferences.hasAppleServerConsent(for: locale.identifier) {
+      guard let owner else { return cancel() }
+      let request = AppleConsent(locale: locale, owner: owner, draft: draft)
+      cancel()
+      pendingAppleServerConsent = request
+      return
+    }
+
+    guard let engine = prepareEngine() else { return }
+    backend = local ? .onDeviceSystem : .appleServerSystem
+    let request = SFSpeechAudioBufferRecognitionRequest()
+    request.shouldReportPartialResults = true
+    request.addsPunctuation = true
+    request.requiresOnDeviceRecognition = local
+
+    // Buffer one final value in case the recognizer ends before the user taps Done.
+    let (finalResult, continuation) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    let task = recognizer.recognitionTask(with: request) { @Sendable [weak self] result, error in
+      let text = result?.bestTranscription.formattedString
+      let final = result?.isFinal == true
+      let failed = error != nil
+      Task { @MainActor [weak self] in
+        guard let self, self.generation == id, self.canContinue else { return }
+        if let text { self.transcript = text }
+        if final {
+          continuation.yield(text ?? "")
+          continuation.finish()
+          await self.autoFinish(id: id)
+        } else if failed {
+          self.fail(.systemUnavailable)
+        }
+      }
+    }
+    finishRecognition = {
+      request.endAudio()
+      for await value in finalResult { return value }
+      return ""
+    }
+    cancelRecognition = {
+      task.cancel()
+      continuation.finish()
+    }
+    startCapture(engine, id: id, speechRequest: request)
+  }
+
+  // MARK: - Volcengine
+
+  private func startVolcengine(id: Int) async {
+    guard owner?.allowsCloudVoice == true else { return fail(.cloudVoiceBlocked) }
+    guard let credentials = try? VoiceInputSecretStore().load(), credentials.isConfigured else {
+      return fail(.volcengineNotConfigured)
+    }
+    let client = VolcengineAsrClient(credentials: credentials, polish: VoiceInputPreferences.polishOptions())
+    cancelRecognition = { Task { await client.cancel() } }
+    do {
+      try await client.start(account: owner) { [weak self] event in
+        Task { @MainActor [weak self] in
+          guard let self, self.generation == id, self.canContinue else { return }
+          switch event {
+          case .connected: break
+          case .transcript(let text, _): self.transcript = text
+          case .failed(let error): self.fail(.volcengine(error))
+          }
+        }
+      }
+    } catch {
+      if generation == id { failRecognition(error) }
+      return
+    }
+
+    guard generation == id, canContinue, let engine = prepareEngine() else { return }
+    guard
+      let format = AVAudioFormat(
+        commonFormat: .pcmFormatInt16, sampleRate: Double(VolcengineAsrProtocol.sampleRate),
+        channels: AVAudioChannelCount(VolcengineAsrProtocol.channels), interleaved: true
+      )
+    else {
+      return fail(.audioSessionFailed("No PCM format"))
+    }
+
+    // A single sender preserves tap order. Drain queued buffers before sending the final packet.
+    let (audio, continuation) = AsyncStream<Data>.makeStream()
+    let sender = Task { @MainActor [weak self] in
+      do {
+        for await pcm in audio {
+          guard !Task.isCancelled, let self, self.generation == id else { return }
+          guard self.isCoveredByModal?() != true else { return self.leavePage() }
+          try await client.appendPcm(pcm)
+        }
+      } catch {
+        if let self, self.generation == id { self.failRecognition(error) }
+      }
+    }
+    finishRecognition = { [weak self] in
+      continuation.finish()
+      await sender.value
+      guard self?.generation == id else { return "" }
+      return try await client.finish()
+    }
+    cancelRecognition = {
+      sender.cancel()
+      continuation.finish()
+      Task { await client.cancel() }
+    }
+    startCapture(engine, id: id, target: format) { buffer in
+      if let pcm = Self.extractInt16PCM(from: buffer) { continuation.yield(pcm) }
+    }
+  }
+
+  // MARK: - Capture and interruptions
+
+  private func prepareEngine() -> AVAudioEngine? {
+    guard UIApplication.shared.applicationState == .active else {
+      cancel()
+      return nil
+    }
+    do {
+      let session = AVAudioSession.sharedInstance()
+      try session.setCategory(
+        .playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker, .allowBluetoothHFP])
+      try session.setActive(true)
+      sessionActive = true
+    } catch {
+      fail(.audioSessionFailed("Audio session unavailable"))
+      return nil
+    }
+
+    let engine = AVAudioEngine()
+    let format = engine.inputNode.outputFormat(forBus: 0)
+    guard format.sampleRate > 0, format.channelCount > 0 else {
+      fail(.audioSessionFailed("Missing microphone input format"))
+      return nil
+    }
+    return engine
+  }
+
+  private func deactivateAudioSession() {
+    guard sessionActive else { return }
+    sessionActive = false
+    try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+  }
+
+  private func startCapture(
+    _ engine: AVAudioEngine, id: Int, target: AVAudioFormat? = nil,
+    speechRequest: SFSpeechAudioBufferRecognitionRequest? = nil,
+    consume: @escaping @Sendable (AVAudioPCMBuffer) -> Void = { _ in }
+  ) {
+    guard canContinue, UIApplication.shared.applicationState == .active,
+      isCoveredByModal?() != true
+    else { return cancel() }
+    let node = engine.inputNode
+    let format = node.outputFormat(forBus: 0)
+    guard format.sampleRate > 0, format.channelCount > 0,
+      let tap = Self.makeTap(
+        format: format, target: target, request: speechRequest,
+        cloudOwner: backend == .appleServerSystem ? owner : nil, consume: consume,
+        level: { [weak self] rms in
+          Task { @MainActor [weak self] in
+            guard let self, self.generation == id else { return }
+            self.pushLevel(rms)
+          }
+        }
+      )
+    else { return fail(.audioSessionFailed("Unsupported microphone format")) }
+
+    node.installTap(onBus: 0, bufferSize: 1600, format: format, block: tap)
+    audioEngine = engine
+    do {
+      engine.prepare()
+      try engine.start()
+    } catch {
+      return fail(.audioSessionFailed("Could not start microphone"))
+    }
+    preparation = nil
+    phase = .recording
+    let startTime = ContinuousClock.now
+    timer = Task { [weak self] in
+      while !Task.isCancelled {
+        do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
+        guard let self, self.generation == id, self.phase == .recording else { return }
+        // Thread cards can present their own sheets without changing the screen's presentation state.
+        guard self.isCoveredByModal?() != true else { return self.leavePage() }
+        let elapsed = Int(startTime.duration(to: .now).components.seconds)
+        if self.elapsedSeconds != elapsed { self.elapsedSeconds = elapsed }
+        if elapsed >= Self.maxDurationSeconds {
+          self.timer = nil
+          await self.autoFinish(id: id)
+          return
+        }
+      }
+    }
+  }
+
+  // AVAudioNodeTapBlock can run on an audio thread. Create it outside MainActor so the
+  // runtime does not inherit its isolation. Each tap owns a single converter.
+  private nonisolated static func makeTap(
+    format: AVAudioFormat, target: AVAudioFormat?, request: SFSpeechAudioBufferRecognitionRequest?,
+    cloudOwner: PairingAccount?,
+    consume: @escaping @Sendable (AVAudioPCMBuffer) -> Void, level: @escaping @Sendable (CGFloat) -> Void
+  ) -> AVAudioNodeTapBlock? {
+    let converter: AVAudioConverter?
+    if let target, target != format {
+      guard let created = AVAudioConverter(from: format, to: target) else { return nil }
+      converter = created
+    } else {
+      converter = nil
+    }
+    return { buffer, _ in
+      level(normalizedLevel(from: buffer))
+      if let request {
+        guard cloudOwner?.allowsCloudVoice != false else { return }
+        request.append(buffer)
+      } else if let converter, let target {
+        if let pcm = convert(buffer: buffer, using: converter, to: target) { consume(pcm) }
+      } else {
+        consume(buffer)
+      }
+    }
+  }
+
+  private func observeInterruptions(id: Int) {
+    let center = NotificationCenter.default
+    observers.append(
+      center.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) {
+        [weak self] _ in
+        Task { @MainActor [weak self] in await self?.autoFinish(id: id, pausing: true) }
+      })
+    observers.append(
+      center.addObserver(
+        forName: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), queue: .main
+      ) { [weak self] notification in
+        guard
+          (notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt)
+            == AVAudioSession.InterruptionType.began.rawValue
+        else { return }
+        Task { @MainActor [weak self] in await self?.autoFinish(id: id, pausing: true) }
+      })
+    observers.append(
+      center.addObserver(
+        forName: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(), queue: .main
+      ) { [weak self] notification in
+        guard
+          (notification.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt)
+            == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+        else { return }
+        Task { @MainActor [weak self] in await self?.autoFinish(id: id, pausing: true) }
+      })
+  }
+
+  private func observeResignActive(id: Int) {
+    observers.append(
+      NotificationCenter.default.addObserver(
+        forName: UIApplication.willResignActiveNotification, object: nil, queue: .main
+      ) { [weak self] _ in
+        Task { @MainActor [weak self] in await self?.autoFinish(id: id, pausing: true) }
+      })
+  }
+
+  private func pushLevel(_ level: CGFloat) {
+    guard phase == .recording else { return }
+    var next = levels
+    if next.count >= Self.barCount {
+      next.removeFirst()
+    }
+    next.append(max(0.10, min(1.0, level)))
+    levels = next
+  }
+
+  private nonisolated static func normalizedLevel(from buffer: AVAudioPCMBuffer) -> CGFloat {
+    let frameLength = Int(buffer.frameLength)
+    guard frameLength > 0 else { return 0.1 }
+    if let floatData = buffer.floatChannelData?[0] {
+      var sum: Float = 0
+      for i in 0..<frameLength {
+        let s = floatData[i]
+        sum += s * s
+      }
+      let rms = sqrt(sum / Float(frameLength))
+      let db = 20 * log10(max(rms, 0.0001))
+      let normalized = max(0, min(1, (db + 50) / 45))
+      return CGFloat(0.12 + normalized * 0.88)
+    }
+    if let int16Data = buffer.int16ChannelData?[0] {
+      var sum: Double = 0
+      for i in 0..<frameLength {
+        let s = Double(int16Data[i]) / 32768.0
+        sum += s * s
+      }
+      let rms = sqrt(sum / Double(frameLength))
+      let db = 20 * log10(max(rms, 0.0001))
+      let normalized = max(0, min(1, (db + 50) / 45))
+      return CGFloat(0.12 + normalized * 0.88)
+    }
+    return 0.12
+  }
+
+  private nonisolated static func convert(
+    buffer: AVAudioPCMBuffer,
+    using converter: AVAudioConverter,
+    to format: AVAudioFormat
+  ) -> AVAudioPCMBuffer? {
+    let ratio = format.sampleRate / buffer.format.sampleRate
+    let capacity = AVAudioFrameCount(max(1, ceil(Double(buffer.frameLength) * ratio) + 64))
+    guard let outBuffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+    var consumed = false
+    var convError: NSError?
+    let status = converter.convert(to: outBuffer, error: &convError) { _, outStatus in
+      if consumed {
+        outStatus.pointee = .noDataNow
+        return nil
+      }
+      consumed = true
+      outStatus.pointee = .haveData
+      return buffer
+    }
+    guard convError == nil, status != .error, outBuffer.frameLength > 0 else { return nil }
+    return outBuffer
+  }
+
+  private nonisolated static func extractInt16PCM(from buffer: AVAudioPCMBuffer) -> Data? {
+    let frames = Int(buffer.frameLength)
+    guard frames > 0, let channel = buffer.int16ChannelData?[0] else { return nil }
+    return Data(bytes: channel, count: frames * MemoryLayout<Int16>.size)
+  }
 }

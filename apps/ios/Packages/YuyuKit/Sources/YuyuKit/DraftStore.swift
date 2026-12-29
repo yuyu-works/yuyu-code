@@ -775,8 +775,10 @@ public final class DraftStore: Sendable {
       else { return nil }
       let key = Self.voiceKey(target.owner.id)
       var voices = target.original?.interruptedVoice ?? [:]
+      let prior = state.pending[file] ?? state.writing[file]
+      let previous = prior?.voiceReceipts.isEmpty == false ? prior?.voiceReceipts.last?.previous : prior
       let receipt = VoiceReceipt(
-        account: key, previous: state.pending[file] ?? state.writing[file],
+        account: key, previous: previous,
         original: voices[key] ?? (voices.isEmpty ? target.original.map { .init(hostId: target.hostId, draft: $0) } : nil))
       var copy = voices[key]?.draft ?? (voices.isEmpty ? target.original : nil) ?? SessionDraft(text: "")
       copy.text = inserted.text
