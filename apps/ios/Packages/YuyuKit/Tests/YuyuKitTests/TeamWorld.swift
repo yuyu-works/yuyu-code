@@ -20,8 +20,8 @@ final class TeamWorld: Sendable {
 
   enum Answer: Sendable {
     case json(Int, JSONValue)
-    /// The server wants to be asked again a second later.
-    case busy
+    case limited(Int)
+    static let busy = Answer.limited(1)
     /// Something in front of the server answers with a page.
     case page(Int)
     case nothing
@@ -595,9 +595,9 @@ final class TeamWorld: Sendable {
     var headers: [String: String]?
     switch answer {
     case .nothing: throw URLError(.cannotConnectToHost)
-    case .busy:
+    case .limited(let seconds):
       (status, data) = (429, try JSONEncoder().encode(["error": "rate_limited"]))
-      headers = ["Retry-After": "1"]
+      headers = ["Retry-After": String(seconds)]
     case .page(let code): (status, data) = (code, Data("<html></html>".utf8))
     case .json(let code, let json): (status, data) = (code, try JSONEncoder().encode(json))
     }

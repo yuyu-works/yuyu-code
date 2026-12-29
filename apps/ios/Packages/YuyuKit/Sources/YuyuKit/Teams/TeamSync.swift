@@ -143,10 +143,14 @@ public actor TeamSync {
     /// Where something did not come, nil for the team itself.
     private(set) var gaps: Set<String?> = []
     private(set) var isSignedOut = false
+    private(set) var isLimited = false
     /// A record refers to more of another one than was read.
     var isBehind = false
     /// A delivery can need another full pass even when all the reads succeeded.
     var retryBackfill = false
+    var receiptWriteFailed = false
+    /// A newer project head can restart this visit. Leave rejected uploads for the next refresh.
+    var deferredUploads: [String: Set<String>] = [:]
     /// The display may fill gaps using the cache. Only a current list can confirm an active account.
     var members: [TeamWire.Member]?
     var devices: [TeamWire.Device]?
@@ -170,6 +174,7 @@ public actor TeamSync {
     func missed(_ project: String?, _ error: TeamServerError? = nil) {
       gaps.insert(project)
       if error == .signInNeeded { isSignedOut = true }
+      if case .refused(let reason) = error, reason.status == 429 { isLimited = true }
     }
 
     var isWhole: Bool { gaps.isEmpty && failed.isEmpty && !isBehind }
@@ -442,9 +447,13 @@ public actor TeamSync {
   ) async -> Look {
     let row = listed.first { $0.id == id }
     var turn = 1
+    var deferred: [String: Set<String>] = [:]
     while true {
       let look = Look(api: api, listed: row, isRecheck: isRecheck, isLast: turn == 3, isBrief: isBrief)
+      look.deferredUploads = deferred
+      look.retryBackfill = !deferred.isEmpty
       await visit(id, look)
+      deferred = look.deferredUploads
       if Task.isCancelled { return look }
       if !look.isBehind {
         if let held = teams[id], held.saved[nil].departure == nil, !held.saved.detail.isRestoring {
@@ -617,6 +626,8 @@ public actor TeamSync {
   /// except for the owner, whom nobody can remove, and while the server is being restored from a backup: then it knows
   /// nobody who came after that.
   private func wentMissing(_ held: Held, _ identity: Identity, _ look: Look) async {
+    // Both the list and the record may lag behind an approval. Keep this request and its device keys.
+    guard held.request?.approval == nil else { return show(held, .unreached, look) }
     let id = held.saved.detail.id
     // Whoever took an open invite is in no list before somebody says yes to them.
     let isGuest =
@@ -834,13 +845,14 @@ public actor TeamSync {
     // Without the key that opens them, files say nothing any more.
     if try vault.read(.cache, of: place, as: TeamSecret.self) == nil { try files.forget(place) }
     let key = try vault.cacheKey(of: place)
-    var (isDamaged, needsDigits) = (false, false)
+    var needsDigits = false
     var saved: SavedTeam?
-    // Another version of the app may have written it in its own way. All of it can be read again but this one thing,
-    // which is then taken for the safer of the two.
+    // Only rebuild an unfamiliar cache known to have no departure. If the state cannot be
+    // opened or its departure is unclear, leave the team hidden and retry on the next load.
     do { saved = try files.read("state", of: place, key: key) } catch TeamFiles.Trouble.unfamiliar {
       needsDigits = true
-    } catch TeamFiles.Trouble.damaged { (isDamaged, needsDigits) = (true, true) }
+    }
+    var isDamaged = false
     var commits: SavedCommits?
     // What was checked once is what tells a server that went back.
     do { commits = try files.read("record", of: place, key: key) } catch is TeamFiles.Trouble { isDamaged = true }
@@ -861,6 +873,7 @@ public actor TeamSync {
     if device == nil { held.saved.detail.wasApproved = marks.has(place) } else { marks.add(place) }
     if needsDigits { held.saved.needsDigits = true }
     if isDamaged { held.saved[nil].pause = TeamPause(.damaged, since: time.date()) }
+    if case .declined? = request?.pendingDecline { finish(held, request?.pendingDecline) }
     fillIn(held)
     if let since = held.saved.missedAt {
       let start = account.restoreClock.resume(place, since: since, time: time)
@@ -1073,6 +1086,8 @@ struct SavedTeam: Codable, Equatable, Sendable {
     var mustReseal = false
     /// Optional for caches from before project peers helped returning members.
     var backfill: TeamProjectBackfill?
+    /// Peer batches use the empty name. An approver sends to one named device at a time.
+    var deliveryRetries: [String: TeamDeliveryRetry]?
   }
 
   /// A device that this phone let in and that is still to get keys, which nobody else will hand over.
@@ -1081,6 +1096,8 @@ struct SavedTeam: Codable, Equatable, Sendable {
     var until: Date
     /// Where it has all of them: the projects, and the team under an empty name.
     var done: Set<String> = []
+    /// A partially supplied scope may have more epochs than fit in one upload.
+    var delivered: [String: IndexSet]?
   }
 
   var detail: TeamDetail
@@ -1093,12 +1110,18 @@ struct SavedTeam: Codable, Equatable, Sendable {
   var refusedTexts = 0
   /// By project, and the team under an empty name.
   var scopes: [String: Scope] = [:]
+  /// First project still to read. A stable id survives changes to the server's list and restarts.
+  var nextProject: String?
+  /// A bounded departure may need several request windows. This is never a delivery receipt.
+  var departureProgress: TeamDepartureProgress?
   /// This phone is let in by digits only, and shows no code to scan. That goes with the team alone, not with keys.
   var needsDigits = false
   /// How this phone's last request ended.
   var end: TeamJoining.End?
   /// The last request that is over.
   var closed: String?
+  /// Only a claim for a different invite can start a new application after a decline.
+  var declinedInvite: String?
   /// What the user has to look at before this phone takes its place in the team.
   var facts: TeamFacts?
   /// Requests of this phone that were given up here, for the server to be told.

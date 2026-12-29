@@ -357,6 +357,7 @@ struct TeamInvitingTests {
     await join(.updating)
     world.change { ($0.renewals, $0.once["claim"]) = ([], .refusal(429, "rate_limited")) }
     await join(.tooOften)
+    world.pass(60)
     world.change { $0.invites[0].isOver = true }
     await join(.gone)
     await #expect(throws: TeamObstacle.gone) { _ = try await sync.preview(invitation) }
@@ -410,6 +411,33 @@ struct TeamInvitingTests {
   }
 
   // MARK: - When it is over
+
+  @Test(arguments: [TeamWorld.Answer.refusal(403, "forbidden"), .refusal(404, "not_found")])
+  func anApprovedOpenInviteWaitsForTheMissingTeamAfterRestart(answer: TeamWorld.Answer) async throws {
+    let setting = try Setting()
+    let (world, phone) = (setting.world, setting.phone)
+    let sync = try await setting.joined(world.invite().web)
+    try await setting.compare(sync)
+    // The request says yes before the account's list or the record includes this member.
+    world.change { $0.requests[0].status = "approved" }
+    let request = try setting.request.id
+    #expect(try await phone.look(sync).joining?.request?.id == request)
+    let kept = try #require(try phone.request)
+
+    let chain = "\(world.id)/chain/from/\(world.chain().commits.count)"
+    world.change { ($0.asked, $0.instead[chain]) = ([], answer) }
+    let next = phone.start()
+    #expect(try await phone.look(next).joining?.request?.id == request)
+    #expect(setting.asked(chain) > 0 && !setting.askedForKeys)
+    #expect(try phone.request == kept)
+
+    world.change { $0.instead[chain] = nil }
+    try setting.approve(method: 4)
+    guard case .reviewing? = try await phone.look(next).joining?.step else { throw TeamObstacle.gone }
+    try await next.confirm(true, request: request, in: world.id)
+    let device: TeamVault.Device? = try phone.vault.read(.device, of: phone.place)
+    #expect(device == kept.device && world.now.requests.count == 1)
+  }
 
   @Test func anOpenInviteThatRunsOutTakesTheRequestWithIt() async throws {
     let setting = try Setting()
@@ -465,6 +493,7 @@ struct TeamInvitingTests {
       state.once["new team"] = .refusal(429, "rate_limited")
     }
     #expect(try await phone.look(sync).joining?.step == step)
+    world.pass(60)
     let team = try await phone.look(sync)
     #expect(team.isRestoring && team.joining?.step == step)
     #expect(try phone.request == request)
@@ -496,6 +525,85 @@ struct TeamInvitingTests {
     let team = try #require(await sync.team)
     #expect(!team.isRestoring && team.joining?.step == .waiting)
     #expect(try setting.request.id != first.id && phone.request?.id == setting.request.id)
+  }
+
+  @Test(arguments: [false, true])
+  func aDeclineWaitsForTheStateFile(beforeRetryingAnInvite invited: Bool) async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let phone = if invited { setting.phone } else { try TestPhone(world, world.join("Lin"), isApproved: false) }
+    let sync = phone.start()
+    if invited {
+      try await setting.take(world.invite(setting.tang).app, sync)
+    } else {
+      await sync.refresh(open: world.id)
+      try await sync.ask(world.id)
+      #expect(await sync.scanCode(in: world.id) != nil)
+    }
+    let original = try setting.request.id
+    let folder = phone.folder.url.appending(path: "\(phone.place.server)/\(phone.place.name)")
+    let file = folder.appending(path: "state")
+    let previous = folder.appending(path: "previous")
+    let manager = FileManager.default
+    try manager.moveItem(at: file, to: previous)
+    try manager.createDirectory(at: file, withIntermediateDirectories: false)
+    world.change { $0.requests[0].status = "declined" }
+    await sync.checkRequest(in: world.id)
+    #expect(try phone.request?.id == original)
+    #expect(await sync.scanCode(in: world.id) == nil)
+    _ = try? await sync.ask(world.id)
+    #expect(world.now.requests.count == 1)
+    #expect(try phone.request?.id == original)
+    try manager.removeItem(at: file)
+    try manager.moveItem(at: previous, to: file)
+
+    let next = phone.start()
+    #expect(await next.step == .over(.declined(by: nil)))
+    #expect(await next.scanCode(in: world.id) == nil)
+    _ = try await phone.look(next)
+    #expect(try phone.request == nil)
+    try await next.ask(world.id)
+    let retry = try #require(await next.team?.joining?.request)
+    #expect(retry.followsDecline && !retry.isScannable && !retry.isByInvite)
+    #expect(try setting.request.enrollment.mac == nil)
+    #expect(await next.scanCode(in: world.id) == nil)
+  }
+
+  @Test func aRateLimitedInviteKeepsItsDeclineUntilANewClaim() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let sync = try await setting.joined(world.invite().web)
+    world.change { $0.requests[0].status = "declined" }
+    await sync.checkRequest(in: world.id)
+    world.change { $0.once["requests"] = .limited(60) }
+    await #expect(throws: TeamObstacle.tooOften) { try await sync.ask(world.id) }
+    world.pass(59)
+    await #expect(throws: TeamObstacle.tooOften) { try await sync.ask(world.id) }
+    #expect(await sync.step == .over(.declined(by: nil)))
+    #expect(try setting.phone.request == nil)
+    #expect(world.now.requests.count == 1)
+    world.pass(1)
+    let other = world.invite(setting.tang)
+    try await setting.take(other.app, sync)
+    let request = try #require(await sync.team?.joining?.request)
+    #expect(!request.followsDecline && request.isByInvite && !request.isScannable)
+    #expect(try setting.request.enrollment.invite.map(TeamIDs.text) == other.id)
+  }
+
+  @Test func aNewInviteDoesNotRetryTheDeclinedOne() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let sync = try await setting.joined(world.invite().web)
+    world.change { $0.requests[0].status = "declined" }
+    await sync.checkRequest(in: world.id)
+    let other = world.invite(setting.tang)
+    let next = setting.phone.start()
+    try await setting.take(other.app, next)
+    let request = try #require(await next.team?.joining?.request)
+    #expect(!request.followsDecline && request.isByInvite && !request.isScannable)
+    #expect(try setting.request.enrollment.invite.map(TeamIDs.text) == other.id)
+    #expect(try setting.request.enrollment.mac != nil)
+    #expect(await next.scanCode(in: world.id) == nil)
   }
 
   @Test func retryingAfterTheInviteExpiresStillExplainsTheDecline() async throws {

@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 
 @testable import YuyuKit
@@ -12,14 +13,14 @@ struct TeamProjectBackfillTests {
     let person: TeamWorld.Person
     let replacement: TeamGeneratedDevice
 
-    init() throws {
+    init(sharesBoth: Bool = false) throws {
       let world = TeamWorld()
       let admin = world.join("Admin")
       world.commit([.memberRole(account: admin.account, role: 1)])
       let holder = world.join("Holder")
       let person = world.join("Member")
       let project = world.project("Shared", with: [holder, person])
-      world.project("Other", with: [holder])
+      world.project("Other", with: sharesBoth ? [holder, person] : [holder])
       let phone = try TestPhone(world, holder)
       world.disown(person.device)
       world.renew()
@@ -94,6 +95,118 @@ struct TeamProjectBackfillTests {
     #expect(s.epochs == [[4], [3]])
   }
 
+  @Test func aRestartBetweenProjectsKeepsTheFirstReceipt() async throws {
+    let s = try Setting(sharesBoth: true)
+    let phone = s.phone
+    let key = try phone.vault.cacheKey(of: phone.place)
+    let checkpoint = Mutex<SavedTeam?>(nil)
+    let api = TeamServer(base: TeamWorld.url) { request in
+      // Keep exactly what a restart would find at the first network wait after the receipt.
+      if s.uploads.count == 1 {
+        let saved: SavedTeam? = try phone.files.read("state", of: phone.place, key: key)
+        checkpoint.withLock { if $0 == nil { $0 = saved } }
+      }
+      return try await s.world.fetch(request)
+    } access: { _ in
+      .token(phone.person.id)
+    }
+    await phone.start(api).refresh()
+    let posts = s.world.now.asked.filter { $0.hasSuffix("/envelopes") }
+    try #require(posts.count == 2 && posts[0] != posts[1])
+    let saved = try #require(checkpoint.withLock { $0 })
+    try phone.files.write(saved, as: "state", of: phone.place, key: key)
+    await phone.start().refresh()
+    #expect(s.world.now.asked.filter { $0.hasSuffix("/envelopes") } == posts + [posts[1]])
+  }
+
+  @Test func aReceiptThatCannotBeSavedDelaysTheNextProject() async throws {
+    let s = try Setting(sharesBoth: true)
+    let phone = s.phone
+    let folder = phone.folder.url.appending(path: "\(phone.place.server)/\(phone.place.name)")
+    let state = folder.appending(path: "state")
+    let previous = folder.appending(path: "previous")
+    let api = TeamServer(base: TeamWorld.url) { request in
+      let result = try await s.world.fetch(request)
+      if request.httpMethod == "POST", request.url?.path.hasSuffix("/envelopes") == true, s.uploads.count == 1 {
+        try FileManager.default.moveItem(at: state, to: previous)
+        try FileManager.default.createDirectory(at: state, withIntermediateDirectories: false)
+      }
+      return result
+    } access: { _ in
+      .token(phone.person.id)
+    }
+    let sync = phone.start(api)
+    await sync.refresh()
+    #expect(s.uploads.count == 1)
+    try FileManager.default.removeItem(at: state)
+    try FileManager.default.moveItem(at: previous, to: state)
+    await sync.refresh(open: s.world.id)
+    await phone.start().refresh()
+    let posts = s.world.now.asked.filter { $0.hasSuffix("/envelopes") }
+    #expect(posts.count == 2 && Set(posts).count == 2)
+  }
+
+  @Test(arguments: [3, 4])
+  func aMismatchedCachedKeyWaitsWithoutHoldingUpAnotherEpoch(_ bad: Int) async throws {
+    let good = bad == 3 ? 4 : 3
+    let s = try Setting()
+    s.world.change { $0.standing[s.person.id] = "suspended" }
+    await s.phone.start().refresh()
+    var keys = try #require(try s.phone.keys)
+    let original = try #require(keys[s.project][UInt64(bad)])
+    let wrong = try #require(keys[s.project][UInt64(good)])
+    keys[s.project][UInt64(bad)] = wrong
+    try s.phone.vault.write(keys, as: .keys, of: s.phone.place)
+    let sender = TeamSuite.deviceID(s.phone.device.keys)
+    s.world.change {
+      $0.standing[s.person.id] = "active"
+      $0.chains[s.project]!.envelopes[sender]![UInt64(bad)] = nil
+    }
+    let sync = s.phone.start()
+    await sync.refresh()
+    #expect(s.epochs == [[good]])
+    let project = try #require(await sync.team?.projects.first { $0.id == s.project })
+    #expect(project.key == (bad == 4 ? .awaited : .here))
+    s.world.handOver(s.project, to: s.phone.device, epochs: [UInt64(bad)])
+    await sync.refresh(open: s.world.id)
+    #expect(s.epochs == [[good], [bad]])
+    #expect(try s.phone.keys?[s.project][UInt64(bad)] == original)
+  }
+
+  @Test func theApproverWaitsUntilProjectWritesResume() async throws {
+    let world = TeamWorld()
+    let lead = world.join("Lead")
+    let member = world.join("Member")
+    let project = world.project("Shared", with: [lead])
+    world.commit([.projectGrant(account: lead.account, role: 1)], in: project)
+    let phone = try TestPhone(world, world.owner)
+    let sync = phone.start()
+    await sync.refresh(open: world.id)
+    let other = try TestPhone(world, world.owner, isApproved: false)
+    let applicant = other.start()
+    await applicant.refresh(open: world.id)
+    try await applicant.ask(world.id)
+    let code = try #require(await applicant.scanCode(in: world.id))
+    guard case .device(let device, _, let scanned) = try await sync.read(code: code) else {
+      throw TeamObstacle.gone
+    }
+    try await sync.approve(device, by: .code(scanned), in: world.id)
+
+    // A grant signed against the old team head after the lead left pauses project writes.
+    let before = world.chain().commits.count - 1
+    world.remove(lead)
+    world.commit([.projectGrant(account: member.account, role: 2)], by: lead.device, in: project, asOf: before)
+    await sync.refresh(open: world.id)
+    #expect(!world.now.asked.contains { $0.hasSuffix("\(project)/envelopes") })
+    // The new team head also requires removing the former lead from the project.
+    world.commit(
+      [.projectRevoke(account: lead.account, reason: 2), .projectRevoke(account: member.account, reason: 1)],
+      in: project)
+    await phone.start().refresh()
+    let recipient = TeamSuite.deviceID(world.request(device.id).keys)
+    #expect(world.chain(project).envelopes[recipient]?[1] != nil)
+  }
+
   @Test func aProjectRotationResumesDeliveryOnTheNextRefresh() async throws {
     let s = try Setting()
     let sync = s.phone.start()
@@ -117,7 +230,7 @@ struct TeamProjectBackfillTests {
 
   @Test func unfinishedDeliveriesResumeAfterAnotherLook() async throws {
     let unavailable: [TeamWorld.Answer] = [
-      .nothing, .busy, .refusal(409, "rekey_pending"), .page(404), .json(200, [:]),
+      .nothing, .refusal(409, "rekey_pending"), .page(404), .json(200, [:]),
     ]
     for answer in unavailable {
       let s = try Setting()
@@ -132,6 +245,22 @@ struct TeamProjectBackfillTests {
     }
   }
 
+  @Test(arguments: [false, true])
+  func aManualRefreshWaitsForTheDeliveryLimitAndRechecksAccess(_ revoked: Bool) async throws {
+    let s = try Setting()
+    let sync = s.phone.start()
+    s.world.change { $0.once["\(s.project)/envelopes"] = .limited(60) }
+    await sync.refresh()
+    #expect(s.epochs == [[4, 3]])
+    s.world.pass(59)
+    await sync.refresh(open: s.world.id)
+    #expect(s.epochs == [[4, 3]])
+    if revoked { s.world.revoke(s.replacement) }
+    s.world.pass(1)
+    await sync.refresh(open: s.world.id)
+    #expect(s.epochs == (revoked ? [[4, 3]] : [[4, 3], [4, 3]]))
+  }
+
   @Test func aLostReceiptIsReconciledWithoutReplacingTheEnvelopes() async throws {
     let s = try Setting()
     s.world.change { $0.lost = ["\(s.project)/envelopes"] }
@@ -142,6 +271,43 @@ struct TeamProjectBackfillTests {
     await s.phone.start().refresh()
     #expect(s.uploads.count == 2)
     #expect(s.world.chain(s.project).envelopes[id] == saved)
+  }
+
+  @Test func aFourthSenderIsolatesAFullEpochAcrossRestarts() async throws {
+    let s = try Setting()
+    // Three different accounts already supplied the newest epoch. The fourth sender
+    // gets a conflict for the entire transaction if it contains that slot.
+    let api = TeamServer(base: TeamWorld.url) { request in
+      if let body = request.httpBody, request.url?.path.hasSuffix("/envelopes") == true,
+        case .array(let rows)? = try JSONDecoder().decode(JSONValue.self, from: body)["envelopes"],
+        rows.contains(where: { $0["epoch"]?.intValue == 4 })
+      {
+        s.world.change { $0.once["\(s.project)/envelopes"] = .refusal(409, "team_conflict") }
+      }
+      return try await s.world.fetch(request)
+    } access: { _ in
+      .token(s.phone.person.id)
+    }
+    await s.phone.start(api).refresh()
+    #expect(s.epochs == [[4, 3]])
+    for _ in 0..<8 {
+      s.world.pass(60)
+      await s.phone.start(api).refresh()
+    }
+    #expect(s.epochs.filter { $0 == [3] }.count == 1)
+    #expect(s.epochs.filter { $0 == [4] }.count == 3)
+    #expect(s.epochs.count == 5)
+    let recipient = TeamSuite.deviceID(s.replacement.keys)
+    #expect(s.world.chain(s.project).envelopes[recipient]?.keys.sorted() == [3])
+  }
+
+  @Test func aConflictNeedsNewPermissionBeforeTryingSmallerBatches() async throws {
+    let s = try Setting()
+    s.world.change { $0.once["\(s.project)/envelopes"] = .refusal(409, "team_conflict") }
+    await s.phone.start().refresh()
+    s.world.revoke(s.replacement)
+    await s.phone.start().refresh()
+    #expect(s.epochs == [[4, 3]])
   }
 
   @Test func serverAlreadyHasTheseEnvelopes() async throws {
@@ -222,8 +388,9 @@ struct TeamProjectBackfillTests {
   @Test func aChangedProjectHeadDefersSending() async throws {
     let s = try Setting()
     let (lead, account, project) = (s.world.owner.device, s.person.account, s.project)
+    let lastPage = (s.world.chain(project).commits.count - 1) / 2 * 2
     s.world.change {
-      $0.next["\(project)/resources"] = { state in
+      $0.next["\(project)/chain/from/\(lastPage)"] = { state in
         state.commit([.projectRevoke(account: account, reason: 1)], by: lead, in: project)
       }
     }

@@ -19180,6 +19180,17 @@
         }
       }
     },
+    "This server doesn’t support leaving a team from your phone yet. Leave from your computer, or ask an admin to update the server.": {
+      "extractionState": "manual",
+      "localizations": {
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "这台服务器还不支持在手机上退出团队。请在电脑上退出，或请管理员更新服务器。"
+          }
+        }
+      }
+    },
     "Couldn’t leave. Check your connection and try again.": {
       "extractionState": "manual",
       "localizations": {
