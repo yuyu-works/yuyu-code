@@ -134,6 +134,83 @@ describe('RpcPeer AbortSignal cancellation', () => {
 })
 
 describe('CodexConnection liveness probing on stalled control-plane RPCs', () => {
+  it('keeps a busy server and probes again after another thread stops streaming', async () => {
+    const server = new FakeAppServer()
+    const h = connectionHooks()
+    const connection = new CodexConnection(server.transport, h.hooks, null)
+    await connection.initialize('1.0.0')
+    await connection.readAuthStatus()
+
+    let reply!: (value: unknown) => void
+    server.on('account/rateLimits/read', () => new Promise(() => {}))
+    server.on('config/read', () => new Promise((resolve) => (reply = resolve)))
+    vi.useFakeTimers()
+    const limits = connection.readLimits()
+    try {
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(server.sent('config/read')).toHaveLength(1)
+      const firstReply = reply
+      for (let i = 0; i < 10; i++) {
+        server.notify('item/agentMessage/delta', {
+          threadId: 'other',
+          turnId: 'turn',
+          itemId: 'message',
+          delta: 'text',
+        })
+        await vi.advanceTimersByTimeAsync(1_000)
+      }
+      expect(h.unresponsive).toEqual([])
+      expect(connection.isClosed).toBe(false)
+      await vi.advanceTimersByTimeAsync(14_999)
+      expect(server.sent('config/read')).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(server.sent('config/read')).toHaveLength(2)
+
+      // The expired probe's reply cannot answer the next probe.
+      firstReply({ config: {} })
+      await vi.advanceTimersByTimeAsync(9_999)
+      expect(h.unresponsive).toEqual([])
+      await vi.advanceTimersByTimeAsync(1)
+      expect(h.unresponsive).toHaveLength(1)
+      expect(h.unresponsive[0]).toContain('account/rateLimits/read')
+      await vi.advanceTimersByTimeAsync(25_000)
+      expect(h.unresponsive).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+      connection.close()
+      await expect(limits).rejects.toThrow(/closed/i)
+    }
+  })
+
+  it('opens a session when another thread is active during the legacy sign-in probe', async () => {
+    const server = new FakeAppServer()
+    const h = connectionHooks()
+    const connection = new CodexConnection(server.transport, h.hooks, null, {
+      accountReadTimeoutMs: 30,
+      livenessTimeoutMs: 40,
+    })
+    await connection.initialize('1.0.0')
+    await connection.readAuthStatus()
+    server.on('config/read', () => {
+      throw new FakeRpcError(-32601, 'method not found: config/read')
+    })
+    server.on('account/read', () => new Promise(() => {}))
+    server.on('thread/start', () => threadResponse('thr-busy'))
+    vi.useFakeTimers()
+    try {
+      const opening = connection.newSession('/tmp/work').catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(30)
+      expect(server.sent('account/read')).toHaveLength(3)
+      server.notify('turn/started', { threadId: 'other', turn: { id: 'turn' } })
+      await vi.advanceTimersByTimeAsync(40)
+      expect(h.unresponsive).toEqual([])
+      expect(await opening).toMatchObject({ sessionId: 'thr-busy' })
+    } finally {
+      vi.useRealTimers()
+      connection.close()
+    }
+  })
+
   it('probes liveness when a control-plane RPC stalls and stays healthy when config/read answers', async () => {
     const server = new FakeAppServer()
     const h = connectionHooks()
