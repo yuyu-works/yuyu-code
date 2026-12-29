@@ -223,6 +223,37 @@ test('a different device or a cancelled preview never authorizes a team leave', 
   }
 });
 
+test('time in transit counts towards the five minutes of a team leave preview', async () => {
+  const { app, prepare, posts, current } = await example();
+  await app.desk.setInFront(false);
+  let delay = 5 * MINUTE;
+  app.delay = ({ path }) => path.endsWith('/leave/preview') ? app.pass(delay) : null;
+  assert.equal((await prepare(null)).reason, 'changed');
+  delay = 10_000;
+  const preview = await prepare(null);
+  await app.pass(5 * MINUTE - delay);
+  assert.equal((await preview.confirm()).reason, 'changed');
+  assert.equal(posts.length, 0);
+  assert.ok(current().team.content);
+});
+
+test('a scope change requires review even when membership counts stay the same', async () => {
+  const { prepare, server, previews, posts, current } = await example();
+  const first = await prepare(null);
+  const confirm = server.confirm;
+  // A change of member identity can leave all the displayed counts and roles intact.
+  server.confirm = () => reply(409, { error: 'leave_scope_changed' });
+  assert.equal((await first.confirm()).reason, 'changed');
+  server.confirm = confirm;
+  assert.equal((await first.confirm()).reason, 'changed');
+  assert.ok(current().team.content);
+  const second = await prepare(null);
+  assert.deepEqual(previews[0].projects, previews[1].projects);
+  assert.equal(posts.length, 1);
+  assert.equal(await second.confirm(), null);
+  assert.deepEqual(posts.map((r) => JSON.parse(r.body).scopeToken), previews.map((p) => p.scopeToken));
+});
+
 test('after five minutes even an unused confirmation must be replaced', async () => {
   const { app, page, pages, posts, prepare, server } = await example();
   await app.desk.setInFront(false);
