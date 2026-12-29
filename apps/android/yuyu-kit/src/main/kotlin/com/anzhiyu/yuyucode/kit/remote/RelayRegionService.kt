@@ -275,6 +275,12 @@ data class EffectiveRelayPolicy(
     val hasHostPolicy: Boolean,
 )
 
+/** A saved pick can outlive the company's permission to use that relay. */
+internal fun HostRelayPreference.allowedPick(allowsOwnRelay: (String) -> Boolean): HostRelayPreference =
+    if (this is HostRelayPreference.PreferOwn && !allowsOwnRelay(Relay.origin(origin) ?: origin)) {
+        HostRelayPreference.FOLLOW
+    } else this
+
 /** Relay candidates and routing mode selected for dialing an independent Data Lane. */
 data class DataLaneRelaySelection(
     val endpoints: List<RelayEndpoint>,
@@ -1113,7 +1119,7 @@ class RelayRegionService(
             if ("official" !in this) add("official")
             if ("community" !in this) add("community")
         }
-        return when (routePreference) {
+        return when (val pick = routePreference.allowedPick(allowsOwnRelay)) {
             HostRelayPreference.AUTO -> EffectiveRelayPolicy(
                 mode = RelayRoutingMode.AUTO,
                 order = defaultOrder,
@@ -1130,7 +1136,7 @@ class RelayRegionService(
                 hasHostPolicy = true,
             )
             is HostRelayPreference.PreferOwn -> {
-                val targetSlot = "own:${Relay.origin(routePreference.origin) ?: routePreference.origin}"
+                val targetSlot = "own:${Relay.origin(pick.origin) ?: pick.origin}"
                 EffectiveRelayPolicy(
                     mode = RelayRoutingMode.PRIORITY,
                     order = listOf(targetSlot) + defaultOrder.filter { it != targetSlot },
@@ -2406,6 +2412,7 @@ class RelayRegionService(
         when (val pref = preference) {
             RelayPreference.Automatic -> orderedAuto
             is RelayPreference.Own -> {
+                if (!allowsOwnRelay(pref.origin)) return@withLock orderedAuto
                 val idx = orderedAuto.indexOfFirst { !it.sendsToken && it.origin == pref.origin && !it.coolingDown }
                 if (idx > 0) {
                     val copy = orderedAuto.toMutableList()
@@ -2459,7 +2466,9 @@ class RelayRegionService(
             }?.origin
         }
         val isOfficial: (String) -> Boolean = { isOfficialOrigin(it) }
-        val ownOrigins = resolvedOwnEndpointsSync(hostId, hostRelay, isOfficial).map { Relay.origin(it.url) ?: it.url }
+        val ownOrigins = resolvedOwnEndpointsSync(hostId, hostRelay, isOfficial)
+            .map { Relay.origin(it.url) ?: it.url }
+            .filter(allowsOwnRelay)
         val primaryOwn = ownOrigins.firstOrNull()
         if (routePreference is HostRelayPreference.PreferOwn) {
             val target = Relay.origin(routePreference.origin) ?: routePreference.origin
@@ -2563,7 +2572,7 @@ class RelayRegionService(
             RelayPreference.Automatic -> false
             is RelayPreference.Own -> {
                 val prefOrigin = Relay.origin(pref.origin) ?: pref.origin
-                isOwn && normalizedReach == prefOrigin && ownUrl == prefOrigin
+                isOwn && normalizedReach == prefOrigin && ownUrl == prefOrigin && allowsOwnRelay(prefOrigin)
             }
             is RelayPreference.Official -> {
                 if (isOwn) return@withLock false

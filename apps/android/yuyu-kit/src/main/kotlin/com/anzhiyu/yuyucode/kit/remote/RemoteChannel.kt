@@ -3152,7 +3152,7 @@ class RemoteChannel private constructor(
             if ("official" !in this) add("official")
             if ("community" !in this) add("community")
         }
-        return when (routePref) {
+        return when (val pick = routePref.allowedPick(::allowsOwnPick)) {
             HostRelayPreference.AUTO -> EffectiveRelayPolicy(
                 mode = RelayRoutingMode.AUTO,
                 order = defaultOrder,
@@ -3169,7 +3169,7 @@ class RemoteChannel private constructor(
                 hasHostPolicy = true,
             )
             is HostRelayPreference.PreferOwn -> {
-                val targetSlot = "own:${Relay.origin(routePref.origin) ?: routePref.origin}"
+                val targetSlot = "own:${Relay.origin(pick.origin) ?: pick.origin}"
                 EffectiveRelayPolicy(
                     mode = RelayRoutingMode.PRIORITY,
                     order = listOf(targetSlot) + defaultOrder.filter { it != targetSlot },
@@ -3415,6 +3415,11 @@ class RemoteChannel private constructor(
         return true
     }
 
+    private fun allowsOwnPick(origin: String): Boolean {
+        val access = relay ?: return false
+        return access.allowsOwnRelay(origin) && access.regions?.allowsOwnRelay?.invoke(origin) != false
+    }
+
     private suspend fun resolvePreferredOrigin(
         svc: RelayRegionService?,
         hostId: String,
@@ -3435,12 +3440,12 @@ class RemoteChannel private constructor(
             )
         }
         return when (routePref) {
-            HostRelayPreference.OWN ->
-                hostRelay.ownEndpoint(main) { isOfficialOrigin(it, main) }?.url?.let { Relay.origin(it) ?: it }
+            HostRelayPreference.OWN -> hostRelay.ownEndpoints(main) { isOfficialOrigin(it, main) }
+                .firstOrNull { allowsOwnPick(it.url) }?.url
             is HostRelayPreference.PreferOwn -> {
                 val target = Relay.origin(routePref.origin) ?: routePref.origin
                 hostRelay.ownEndpoints(main) { isOfficialOrigin(it, main) }
-                    .firstOrNull { it.url == target }?.url
+                    .firstOrNull { it.url == target && allowsOwnPick(target) }?.url
             }
             else -> null
         }
@@ -5118,11 +5123,11 @@ class RemoteChannel private constructor(
         val standbyToClose: AsideConnection? = synchronized(lock) {
             val currentStandby = standby ?: return@synchronized null
             val standbyOrigin = (currentStandby.reach as? HostReach.Relay)?.origin?.let { Relay.origin(it) ?: it }
-            val routeMismatch = when (val pref = snap.routePref) {
+            val routeMismatch = when (val pref = snap.routePref.allowedPick(::allowsOwnPick)) {
                 HostRelayPreference.FOLLOW, HostRelayPreference.AUTO -> false
                 HostRelayPreference.OWN -> {
                     val ownOrigins = snap.hostRelay?.ownEndpoints(snap.main) { isOfficialOrigin(it, snap.main) }
-                        ?.map { Relay.origin(it.url) ?: it.url }.orEmpty()
+                        ?.map { Relay.origin(it.url) ?: it.url }?.filter(::allowsOwnPick).orEmpty()
                     ownOrigins.isNotEmpty() && standbyOrigin !in ownOrigins
                 }
                 is HostRelayPreference.PreferOwn -> {
@@ -5141,7 +5146,9 @@ class RemoteChannel private constructor(
                         (!onKettuRelay(currentStandby.reach) || cloudRelayTier(standbyOrigin, snap.main) == CloudRelayTier.OFFICIAL)
                 }
             }
-            val shouldRotate = routeMismatch || (preferred != null && standbyOrigin != preferred)
+            // The list may have changed while resolving a global or per-host pick.
+            val shouldRotate = routeMismatch || (preferred != null && standbyOrigin != preferred &&
+                (isOfficialOrigin(preferred, snap.main) || allowsOwnPick(preferred)))
             if (shouldRotate) {
                 standby = null
                 currentStandby
