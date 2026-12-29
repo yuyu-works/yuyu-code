@@ -1131,6 +1131,9 @@ final class HostModel: Identifiable {
   }
 
   func stop() {
+    if app?.allHosts.contains(where: { $0 === self }) == true {
+      app?.agentInbox.clearPendingReads(hostId: id)
+    }
     task?.cancel()
     task = nil
     readAhead?.stop()
@@ -2736,7 +2739,7 @@ final class HostModel: Identifiable {
       case .sessionPatches(let batch): receive([batch])
       case .sshLeases(let leases): applySshLeases(leases)
       case .agentInboxChanged(let change):
-        if YuyuBrand.INBOX_TAB || change.item?.finished == nil {
+        if app?.host(id) === self, YuyuBrand.INBOX_TAB || change.item?.finished == nil {
           app?.agentInbox.applyEvent(hostId: id, event: change)
         }
       case .providersChanged:
@@ -3404,7 +3407,9 @@ final class HostModel: Identifiable {
       guard !Task.isCancelled, connectionRecovery.isCurrentReload(generation) else { return }
       if let botGroups, groupsRevision == connectionRecovery.pinRevision { cache.load(botPins: botGroups.pins) }
     }
-    if let inbox { app?.agentInbox.applyList(hostId: id, items: inbox.items, muted: inbox.muted) }
+    if let inbox, app?.host(id) === self {
+      app?.agentInbox.applyList(hostId: id, items: inbox.items, muted: inbox.muted)
+    }
     if let loadedProviders { providers = loadedProviders }
     if let loadedAgentProviders { agentProviders = loadedAgentProviders }
     if let remoteStatus { applyRemoteStatus(remoteStatus) }
@@ -3504,7 +3509,7 @@ extension ClosingReason {
 
 extension HostModel {
   func refreshOverviewMessages() async {
-    if let items = try? await client.agentInboxList(status: .all, finished: false) {
+    if let items = try? await client.agentInboxList(status: .all, finished: false), app?.host(id) === self {
       app?.agentInbox.applyList(hostId: id, items: items)
     }
   }

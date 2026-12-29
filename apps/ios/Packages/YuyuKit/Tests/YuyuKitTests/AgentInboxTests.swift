@@ -423,6 +423,30 @@ private func sampleInboxItemJSON(
     #expect(draft.text == "Ready")
   }
 
+  @Test func offlineReadsOnlyFollowTheExactMessageOnTheSameComputer() throws {
+    let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    var state = AgentInboxReducerState()
+    for id in ["a", "b", "c", "d"] { state.applyList(hostId: id, items: [original]) }
+    let unread = state.unreadItems()
+    state.markAllRead()
+    for snapshot in unread { state.deferRead(snapshot) }
+    #expect(state.unreadOpenCount == 0)
+    state.removeHost("d")
+    var newer = original
+    newer.updatedAt += 1
+    state.applyList(hostId: "a", items: [original])
+    state.applyList(hostId: "b", items: [newer])
+    state.applyEvent(hostId: "c", event: AgentInboxChangedEvent(allRead: true))
+    state.applyList(hostId: "d", items: [original])
+    let retry = state.takeDeferredReads(hostId: "a")
+    #expect(retry == [original])
+    #expect(state.items["b/msg-1"]?.item == newer)
+    for id in ["a", "b", "c", "d"] {
+      let stale = state.takeDeferredReads(hostId: id)
+      #expect(stale.isEmpty)
+    }
+  }
+
   @Test func failedBatchReadCannotReinsertRemovedMessagesOrUndoNewerEvents() throws {
     let original = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
     var state = AgentInboxReducerState()
@@ -443,6 +467,37 @@ private func sampleInboxItemJSON(
     #expect(state.items["changed/msg-1"]?.item == done)
     #expect(state.items["gone/msg-1"] == nil)
     #expect(state.items["unchanged/msg-1"]?.item == original)
+  }
+
+  @Test func repeatedListsDoNotCancelOrDuplicateAReadInFlight() throws {
+    var pushed = try sampleInboxItemJSON().decode(as: AgentInboxItem.self)
+    pushed.sender = pushed.resolvedSender
+    let snapshot = ScopedAgentInboxItem(hostId: "h", item: pushed)
+    var state = AgentInboxReducerState()
+    state.applyEvent(hostId: "h", event: AgentInboxChangedEvent(item: pushed))
+    state.markAllRead()
+    state.deferRead(snapshot)
+    var listed = pushed
+    listed.sender = nil
+    state.applyList(hostId: "h", items: [listed])
+    let first = state.takeDeferredReads(hostId: "h")
+    #expect(first == [pushed])
+    state.applyList(hostId: "h", items: [listed])
+    let second = state.takeDeferredReads(hostId: "h")
+    #expect(second.isEmpty)
+    #expect(state.unreadOpenCount == 0)
+    state.applyEvent(hostId: "h", event: AgentInboxChangedEvent(allRead: true))
+    state.restoreUnread(snapshot)
+    #expect(state.unreadOpenCount == 0)
+    var confirmed = pushed
+    confirmed.unread = false
+    confirmed.updatedAt += 1
+    state.applyEvent(hostId: "h", event: AgentInboxChangedEvent(item: confirmed))
+    state.applyList(hostId: "h", items: [listed])
+    #expect(state.items[snapshot.id]?.item == confirmed)
+    listed.updatedAt += 2
+    state.applyList(hostId: "h", items: [listed])
+    #expect(state.unreadOpenCount == 1)
   }
 
   @Test func aLateAnswerCannotCloseAReopenedMessageOrRestoreARemovedOne() throws {

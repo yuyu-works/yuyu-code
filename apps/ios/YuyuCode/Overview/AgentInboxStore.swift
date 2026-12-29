@@ -197,6 +197,9 @@ final class AgentInboxStore {
 
   func applyList(hostId: String, items: [AgentInboxItem], muted: [AgentInboxSender]? = nil) {
     state.applyList(hostId: hostId, items: items, muted: muted)
+    guard let host = app?.host(hostId) else { return }
+    // Never replay "mark all": the computer may have received new messages while offline.
+    for item in state.takeDeferredReads(hostId: hostId) { sendRead(host: host, item: item, unread: false) }
   }
 
   func applyEvent(hostId: String, event: AgentInboxChangedEvent) {
@@ -210,6 +213,8 @@ final class AgentInboxStore {
       drafts[.message(hostId: hostId, itemId: itemId)] = nil
     }
   }
+
+  func clearPendingReads(hostId: String) { state.clearPendingReads(hostId: hostId) }
 
   func removeHost(_ hostId: String) {
     state.removeHost(hostId)
@@ -241,8 +246,8 @@ final class AgentInboxStore {
         }
       }
       for await (hostId, response) in group {
-        if let response {
-          state.applyList(hostId: hostId, items: response.items, muted: response.muted)
+        if let response, let source = connected.first(where: { $0.id == hostId }), app?.host(hostId) === source {
+          applyList(hostId: hostId, items: response.items, muted: response.muted)
         }
       }
     }
@@ -258,33 +263,63 @@ final class AgentInboxStore {
     }
   }
 
-  // MARK: - Read State Actions (with rollback on offline/failure)
+  // MARK: - Read State Actions
+
+  private func retryRead(after error: any Error) -> Bool {
+    guard let failure = error as? HostRequestError else { return error is URLError || error is CancellationError }
+    return failure.isConnectionLost || failure.code == "timeout"
+  }
 
   func markRead(host: HostModel, item: AgentInboxItem, unread: Bool = false) {
     guard item.unread != unread else { return }
     let key = "\(host.id)/\(item.id)"
+    guard state.items[key]?.item == item else { return }
     errors[key] = nil
-    let previous = item
-    var optimistic = item
-    optimistic.unread = unread
-    state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: optimistic))
+    if unread {
+      guard host.state.isConnected else {
+        errors[key] = host.words(for: HostRequestError(code: "offline", message: ""))
+        return
+      }
+      var changed = item
+      changed.unread = true
+      state.finishRead(ScopedAgentInboxItem(hostId: host.id, item: changed))
+      state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: changed))
+    } else {
+      state.markRead(ScopedAgentInboxItem(hostId: host.id, item: item))
+    }
+    sendRead(host: host, item: item, unread: unread)
+  }
+
+  private func sendRead(host: HostModel, item: AgentInboxItem, unread: Bool) {
+    let snapshot = ScopedAgentInboxItem(hostId: host.id, item: item)
+    let key = snapshot.id
     guard host.state.isConnected else {
-      state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: previous))
-      errors[key] = host.words(for: HostRequestError(code: "offline", message: ""))
+      state.deferRead(snapshot)
       return
     }
+    var optimistic = item
+    optimistic.unread = unread
     Task { @MainActor in
+      guard app?.host(host.id) === host, state.items[key]?.item == optimistic else { return }
       do {
         let updated = try await host.client.agentInboxMarkRead(id: item.id, unread: unread)
-        guard state.items[key]?.item == optimistic else { return }
+        guard app?.host(host.id) === host, state.items[key]?.item == optimistic else { return }
         state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
         if !unread {
           await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
         }
       } catch let err as HostRequestError where err.isUnsupportedMethod || err.code == "not_found" {
+        if app?.host(host.id) === host { state.finishRead(snapshot) }
       } catch {
-        guard state.items[key]?.item == optimistic else { return }
-        state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: previous))
+        guard app?.host(host.id) === host, state.items[key]?.item == optimistic else { return }
+        if unread {
+          state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: item))
+        } else if retryRead(after: error) {
+          state.deferRead(snapshot)
+          return
+        } else if !state.restoreUnread(snapshot) {
+          return
+        }
         errors[key] = host.words(for: error)
       }
     }
@@ -307,22 +342,22 @@ final class AgentInboxStore {
     let affected = state.markAllRead()
     guard !affected.isEmpty else { return }
     let hostsById = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    Task { @MainActor in
-      var toCall: [(hostId: String, host: HostModel, client: HostClient)] = []
-      for hostId in affected {
-        let snapshot = unreadSnapshots[hostId] ?? []
-        guard let host = hostsById[hostId], app?.host(hostId) === host else { continue }
-        guard host.state.isConnected else {
-          for scoped in snapshot { state.restoreUnread(scoped) }
-          errors[hostId] = host.words(for: HostRequestError(code: "offline", message: ""))
-          continue
-        }
-        errors[hostId] = nil
-        toCall.append((hostId, host, host.client))
+    var toCall: [(hostId: String, client: HostClient)] = []
+    for hostId in affected {
+      guard let host = hostsById[hostId], app?.host(hostId) === host else { continue }
+      errors[hostId] = nil
+      guard host.state.isConnected else {
+        for scoped in unreadSnapshots[hostId] ?? [] { state.deferRead(scoped) }
+        continue
       }
+      toCall.append((hostId, host.client))
+    }
+    guard !toCall.isEmpty else { return }
+    Task { @MainActor in
       await withTaskGroup(of: (String, (any Error)?).self) { group in
         for entry in toCall {
           let hostId = entry.hostId
+          guard let host = hostsById[hostId], app?.host(hostId) === host else { continue }
           let client = entry.client
           group.addTask {
             do {
@@ -338,12 +373,17 @@ final class AgentInboxStore {
         for await (hostId, error) in group {
           guard let host = hostsById[hostId], app?.host(hostId) === host else { continue }
           if let error {
+            if retryRead(after: error) {
+              for scoped in unreadSnapshots[hostId] ?? [] { state.deferRead(scoped) }
+              continue
+            }
             var restored = false
             for scoped in unreadSnapshots[hostId] ?? [] {
               if state.restoreUnread(scoped) { restored = true }
             }
             if restored { errors[hostId] = host.words(for: error) }
           } else {
+            for scoped in unreadSnapshots[hostId] ?? [] { state.finishRead(scoped) }
             await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, sessionId: nil)
           }
         }

@@ -454,6 +454,18 @@ public struct InboxSenderThread: Equatable, Identifiable, Sendable {
 public struct AgentInboxReducerState: Equatable, Sendable {
   /// Items keyed by `"\(hostId)/\(item.id)"`.
   public var items: [String: ScopedAgentInboxItem]
+  private struct LocalRead: Equatable, Sendable {
+    let original: ScopedAgentInboxItem
+    var retry = false
+
+    func matches(_ incoming: AgentInboxItem) -> Bool {
+      var item = incoming
+      // Legacy lists omit the sender that a live event includes.
+      if item.sender == nil || original.item.sender == nil { item.sender = original.item.sender }
+      return item == original.item
+    }
+  }
+  private var localReads: [String: LocalRead] = [:]
   /// Host ids that have completed at least one `agentInbox.list` sync.
   public var loadedHosts: Set<String>
   /// Muted senders per host, populated from `agentInbox.list` / `agentInbox.changed` / `agentInbox.mute`.
@@ -477,10 +489,27 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   /// When `muted` is non-nil, records the host's muted senders and marks sender actions supported;
   /// when `muted` is nil, treats the host as an older version without mute/remove support.
   public mutating func applyList(hostId: String, items newItems: [AgentInboxItem], muted: [AgentInboxSender]?) {
+    let previous = items
     items = items.filter { $0.value.hostId != hostId }
     for item in newItems {
       let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
-      items[scoped.id] = scoped
+      // The reconnect list may have started before the overview confirmed this read.
+      if item.unread, let current = previous[scoped.id], !current.item.unread,
+        current.item.createdAt == item.createdAt, current.item.updatedAt > item.updatedAt
+      {
+        items[scoped.id] = current
+      } else {
+        items[scoped.id] = scoped
+      }
+    }
+    for (key, read) in localReads where read.original.hostId == hostId {
+      guard let current = items[key], read.matches(current.item) else {
+        localReads.removeValue(forKey: key)
+        continue
+      }
+      var local = read.original
+      local.item.unread = false
+      items[key] = local
     }
     loadedHosts.insert(hostId)
     if let muted {
@@ -504,6 +533,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       supportsSenderActionsHosts.insert(hostId)
     }
     if event.allRead == true {
+      clearPendingReads(hostId: hostId)
       for (key, scoped) in items where scoped.hostId == hostId && scoped.item.unread {
         var copy = scoped
         copy.item.unread = false
@@ -512,9 +542,12 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     }
     if let removedId = event.removedId, !removedId.isEmpty {
       items.removeValue(forKey: "\(hostId)/\(removedId)")
+      localReads.removeValue(forKey: "\(hostId)/\(removedId)")
     }
     if let item = event.item {
       let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
+      if localReads[scoped.id]?.matches(item) == true { return }
+      localReads.removeValue(forKey: scoped.id)
       items[scoped.id] = scoped
     }
   }
@@ -532,6 +565,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   /// Removes every item and muted state belonging to a removed/unpaired host.
   public mutating func removeHost(_ hostId: String) {
     items = items.filter { $0.value.hostId != hostId }
+    clearPendingReads(hostId: hostId)
     loadedHosts.remove(hostId)
     mutedByHost.removeValue(forKey: hostId)
     supportsSenderActionsHosts.remove(hostId)
@@ -563,6 +597,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     for (key, scoped) in items where scoped.hostId == hostId && scoped.item.resolvedSender == sender {
       removed.append(scoped.item)
       items.removeValue(forKey: key)
+      localReads.removeValue(forKey: key)
     }
     return removed
   }
@@ -721,13 +756,44 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     tabDot()
   }
 
+  public mutating func clearPendingReads(hostId: String) {
+    localReads = localReads.filter { $0.value.original.hostId != hostId }
+  }
+
+  public mutating func markRead(_ snapshot: ScopedAgentInboxItem) {
+    guard snapshot.item.unread, items[snapshot.id] == snapshot else { return }
+    localReads[snapshot.id] = LocalRead(original: snapshot)
+    items[snapshot.id]?.item.unread = false
+  }
+
+  /// Retry only after a host list confirms the same unread version.
+  public mutating func deferRead(_ snapshot: ScopedAgentInboxItem) {
+    guard localReads[snapshot.id]?.original == snapshot else { return }
+    localReads[snapshot.id]?.retry = true
+  }
+
+  public mutating func takeDeferredReads(hostId: String) -> [AgentInboxItem] {
+    var retry: [AgentInboxItem] = []
+    for (key, read) in localReads where read.original.hostId == hostId && read.retry {
+      localReads[key]?.retry = false
+      retry.append(read.original.item)
+    }
+    return retry
+  }
+
+  @discardableResult
+  public mutating func finishRead(_ snapshot: ScopedAgentInboxItem) -> Bool {
+    guard localReads[snapshot.id]?.original == snapshot else { return false }
+    localReads.removeValue(forKey: snapshot.id)
+    return true
+  }
+
   /// A late batch failure only owns the unread bit of the version it changed.
   @discardableResult
   public mutating func restoreUnread(_ snapshot: ScopedAgentInboxItem) -> Bool {
-    guard snapshot.item.unread else { return false }
     var expected = snapshot
     expected.item.unread = false
-    guard items[snapshot.id] == expected else { return false }
+    guard finishRead(snapshot), items[snapshot.id] == expected else { return false }
     items[snapshot.id]?.item.unread = true
     return true
   }
@@ -737,12 +803,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   @discardableResult
   public mutating func markAllRead(hostId: String? = nil) -> Set<String> {
     var affected: Set<String> = []
-    for (key, scoped) in items {
+    for scoped in items.values {
       if let hostId, scoped.hostId != hostId { continue }
       guard scoped.item.unread else { continue }
-      var copy = scoped
-      copy.item.unread = false
-      items[key] = copy
+      markRead(scoped)
       affected.insert(scoped.hostId)
     }
     return affected
