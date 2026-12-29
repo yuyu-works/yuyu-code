@@ -6,7 +6,13 @@
 import { PROMPT_BYTES } from '@shared/attachments'
 import type { SessionSummary } from '@shared/agent-host'
 import { splitPrompt, startsWithCommand } from '@shared/prompt-blocks'
-import type { FromDevice, PluginAttached, QueuedPrompt, ThreadEntry, UserContent } from '@shared/thread'
+import type {
+  FromDevice,
+  PluginAttached,
+  QueuedPrompt,
+  ThreadEntry,
+  UserContent,
+} from '@shared/thread'
 import type { PluginRewritten } from '@shared/thread-plugins'
 import { blockBytes } from '../attachments'
 import { promptBlocks, type PromptBlock } from '../connection'

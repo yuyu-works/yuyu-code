@@ -483,7 +483,9 @@ describe('messages that reach a running Claude Code turn', () => {
       const event = { kind: 'inbox_answer', inboxId: 'answer', inboxKind: 'hand_off' } as const
       const device = { id: 'phone', name: 'Phone' }
       if (sender === 'answer') {
-        expect(await sessions.deliverInboxAnswer(id, 'Choice A', event, undefined, device)).toBe(true)
+        expect(await sessions.deliverInboxAnswer(id, 'Choice A', event, undefined, device)).toBe(
+          true,
+        )
         const queued = (await sessions.open(id)).session.queue[0]!
         await sessions.sendNow(id, queued.id)
       } else if (sender === 'plugin') {
@@ -491,7 +493,10 @@ describe('messages that reach a running Claude Code turn', () => {
         vi.spyOn(sessions.pluginMessages, 'offers').mockReturnValueOnce(true)
         vi.spyOn(sessions.pluginMessages, 'offer').mockResolvedValueOnce({
           content: [{ type: 'text', text: 'After rewrite' }],
-          rewritten: { original: 'Before rewrite', by: [{ pluginId: 'plugin', plugin: 'Rewrite' }] },
+          rewritten: {
+            original: 'Before rewrite',
+            by: [{ pluginId: 'plugin', plugin: 'Rewrite' }],
+          },
           attached: [],
           asked: new Set(['plugin']),
         })
@@ -508,7 +513,8 @@ describe('messages that reach a running Claude Code turn', () => {
       if (sender === 'composer') {
         expect(JSON.stringify(steer.message.content)).toContain('read_skill')
       }
-      if (sender === 'plugin') expect(JSON.stringify(steer.message.content)).toContain('After rewrite')
+      if (sender === 'plugin')
+        expect(JSON.stringify(steer.message.content)).toContain('After rewrite')
       query.emit({ type: 'command_lifecycle', command_uuid: steer.uuid, state: 'queued' })
       await vi.waitFor(() => expect(withdrawn).toBe(true))
       claude.finish('build', 'built')
@@ -531,7 +537,9 @@ describe('messages that reach a running Claude Code turn', () => {
             { kettu: true, from: { event }, device, content: [{ type: 'text', text: 'Choice A' }] },
           ])
         } else if (sender === 'plugin') {
-          expect(queue[0]?.content).toEqual([{ type: 'text', text: 'Before rewrite', asWritten: true }])
+          expect(queue[0]?.content).toEqual([
+            { type: 'text', text: 'Before rewrite', asWritten: true },
+          ])
         } else {
           expect(queue.map((item) => item.content)).toEqual([[{ type: 'text', text }]])
         }

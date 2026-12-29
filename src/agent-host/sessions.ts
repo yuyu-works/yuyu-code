@@ -23349,8 +23349,7 @@ export class SessionManager {
       }
       this.resumeBackgroundQueue(live)
       live.used = true
-      // 用户主动点击重试开启新一轮尝试，清除先前针对该限额窗口的取消自动继续标记。
-      delete live.record.cancelledLimit
+      this.atLimit.manualRetry(live.record)
       if (!failed || failedAfterTurnEnd(live.thread, failed)) {
         // A paged-out or already settled prompt is not resent. Keep its draft and attachments.
         this.sendPrompt(
@@ -23394,7 +23393,7 @@ export class SessionManager {
         return 'skipped'
       }
     }
-    delete live.record.cancelledLimit
+    this.atLimit.manualRetry(live.record)
     // Its sign-in expired mid-conversation: attached to that process, it would ask it again.
     if (
       status === 'auth_required' &&
@@ -23649,7 +23648,7 @@ export class SessionManager {
       }
 
       this.reportsSent.delete(sessionId)
-      delete live.record.cancelledLimit
+      this.atLimit.manualRetry(live.record)
       if (failed && hadNoAgentOutput && !failedAfterEnd) {
         live.used = true
         if (!failed.prompt.from?.ended) this.clearReturnedForRetry(sessionId, failed.content)
@@ -31683,12 +31682,6 @@ export class SessionManager {
     live.compactedSinceBaseline = false
     const previousTurn = live.record.lastTurn
     const priorLimit = previousTurn?.reason === 'limit' ? (previousTurn.limit ?? null) : null
-    const provisionalRetry =
-      prompts[0]?.source === 'resume' && isProvisionalLimitWait(previousTurn)
-    if (provisionalRetry) {
-      const last = lastVisibleEntry(live.thread)
-      if (last?.kind === 'notice' && last.cause === 'turn_failed') retryNoticeId = last.id
-    }
     const turn: Turn = {
       turnId: `turn-${++this.turnSeq}-${now}`,
       startedAt: now,
@@ -31717,7 +31710,6 @@ export class SessionManager {
       interSession,
       ...(recoverGoneWorktree ? { recoverGoneWorktree: true } : {}),
       retryNoticeId,
-      provisionalRetry,
       localUser: localUserPrompts(prompts),
       ...(prompts.length === 1 && prompts[0]!.source ? { source: prompts[0]!.source } : {}),
       ...(prompts.length === 1 && prompts[0]!.madeAt !== undefined
@@ -31762,7 +31754,7 @@ export class SessionManager {
     live.errorSeen = true
     this.clearUnseenError(live.id, live.record, false)
     this.deps.events.seen(live.id)
-    this.atLimit.startTurn(live, byAgent, provisionalRetry)
+    this.atLimit.startTurn(live, turn)
     const clearedInterrupted = this.clearInterrupted(live.id, { save: false, touch: false })
     // What waits for the user does not hold up what comes while the turn runs.
     const { queue, queuePaused } = live.thread.session
@@ -33637,6 +33629,10 @@ export class SessionManager {
           return
         }
         this.sides.assertLevel(live)
+        if (!this.atLimit.canDispatch(live.record, turn)) {
+          this.endTurn(live, turn, 'cancelled', null)
+          return
+        }
         turn.promptDispatched = true
         this.outsideTurns.dispatched(turn)
         if (live.stopUnexplained && !slash) {
@@ -37232,13 +37228,19 @@ export class SessionManager {
     })
     this.pauseQueue(live)
     cancelInterSessionTimer(live)
-    const quiet = turn.provisionalRetry && !turn.hadOutput && isQuotaLimitLastTurn(nextConnectLastTurn)
-    const failure = this.failStart(live, error, {
-      action: 'prompt',
-      content: turn.content,
-      entryId: turn.entryId,
-      ...(turn.interSession ? { interSession: turn.interSession } : {}),
-    }, quiet)
+    const quiet =
+      turn.provisionalRetry && !turn.hadOutput && isQuotaLimitLastTurn(nextConnectLastTurn)
+    const failure = this.failStart(
+      live,
+      error,
+      {
+        action: 'prompt',
+        content: turn.content,
+        entryId: turn.entryId,
+        ...(turn.interSession ? { interSession: turn.interSession } : {}),
+      },
+      quiet,
+    )
     if (turn.entryId && !turn.promptDispatched && isQuotaLimitLastTurn(nextConnectLastTurn)) {
       live.record.limitUnsentEntryId = turn.entryId
     }

@@ -444,7 +444,8 @@ export class DecisionCards {
     const inbox = this.host.deps.agentInbox
     if (!inbox) return
     if (turn.cancelRequested) return
-    if (turn.provisionalRetry && !turn.hadOutput && isQuotaLimitLastTurn(live.record.lastTurn)) return
+    if (turn.provisionalRetry && !turn.hadOutput && isQuotaLimitLastTurn(live.record.lastTurn))
+      return
     if (live.closing || live.removing || live.record.archivedAt !== undefined) return
     const policy = autoInboxPolicy({
       origin: live.record.origin,

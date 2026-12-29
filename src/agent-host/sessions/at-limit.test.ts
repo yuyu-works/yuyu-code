@@ -1055,6 +1055,42 @@ describe('per-agent atLimit host behavior', () => {
     expect(second.prompts).toEqual([])
   })
 
+  it.each(['waiting', 'cancelled'] as const)(
+    'allows an explicit retry under the new login while the timer is %s',
+    async (state) => {
+      let account = 'first'
+      const { h, id } = await waitingForRetry(() => account)
+      account = 'second'
+      if (state === 'cancelled') {
+        h.advanceClock(30 * MIN)
+        await vi.advanceTimersByTimeAsync(30 * MIN)
+        expect(h.sessions.summary(id).lastTurn?.continuesAt).toBeNull()
+      }
+      await h.sessions.retry(id)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(h.prompts).toHaveLength(2)
+      expect(h.sessions.summary(id).lastTurn?.reason).toBe('end_turn')
+      h.advanceClock(HOUR)
+      await vi.advanceTimersByTimeAsync(HOUR)
+      expect(h.prompts).toHaveLength(2)
+    },
+  )
+
+  it('rechecks the login when the agent reconnects for a scheduled attempt', async () => {
+    let account = 'first'
+    const { h, id } = await waitingForRetry(() => account)
+    await h.sessions.close(id)
+    h.ensureReady.mockImplementationOnce(async (agentId) => {
+      account = 'second'
+      return h.runtimes.get(agentId)
+    })
+    h.advanceClock(30 * MIN)
+    await vi.advanceTimersByTimeAsync(30 * MIN)
+    await vi.waitFor(() => expect(account).toBe('second'))
+    await vi.waitFor(() => expect(h.sessions.summary(id).lastTurn?.reason).toBe('cancelled'))
+    expect(h.prompts).toHaveLength(1)
+  })
+
   it('does not issue another routine alert on the same failed retry', async () => {
     vi.useFakeTimers()
     const h = await createHarness({})
