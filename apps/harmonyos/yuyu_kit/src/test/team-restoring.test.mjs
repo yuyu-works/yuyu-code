@@ -113,6 +113,21 @@ test('a signed removal ends the wait even within a week of the team reporting a 
   assert.deepEqual(stateOf(phone), [false, 'online', 'removed', {}, 0]);
 });
 
+test('a page polling during a restore keeps the request without bringing the next check forward', async () => {
+  const { world, phone } = await newPhone();
+  await phone.ask('HUAWEI Mate 70');
+  const { requestId } = phone.asking;
+  forgetEverybody(world);
+  pauseTeam(world);
+  await phone.sync.refresh();
+  world.seen.length = 0;
+  await phone.check();
+  await phone.sync.checkWaiting(world.teamId);
+  assert.equal(world.seen.length, 0);
+  assert.equal(await obstacleOf(phone.sync.withdraw(world.teamId)), 'restoring');
+  assert.equal(phone.asking.requestId, requestId);
+});
+
 test('a team that a restored server does not know yet stays, and for a week after that', async () => {
   const { phone, world } = await approvedPhone();
   const before = structuredClone(phone.content);

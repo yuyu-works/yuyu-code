@@ -644,6 +644,9 @@ export class TeamSync {
   /** Takes this device's request back. */
   withdraw(teamId: string): Promise<void> {
     return this.act(teamId, async (entry: Entry, api: TeamApi, listings: TeamListing[]): Promise<void> => {
+      if (entry.work.restoreRetryAt > 0) {
+        throw new TeamObstacle('restoring');
+      }
       await this.takeBack(entry, api, listings);
     });
   }
@@ -671,11 +674,16 @@ export class TeamSync {
     return entry === undefined ? '' : teamScanCodeOf(entry.work);
   }
 
+  /** Page polls can trigger a full read too. Let the scheduled refresh retry a paused record first. */
+  private canPoll(entry: Entry): boolean {
+    return !this.isClosed && entry.work.restoreRetryAt === 0 && teamFaultOf(entry.work, '').length === 0;
+  }
+
   /** Looks how this device's request stands. That is little to ask for, so a page can do it every few seconds. */
   checkRequest(teamId: string): Promise<void> {
     return this.inTurn(teamId, async (): Promise<void> => {
       const entry = this.entries.get(teamId);
-      if (this.isClosed || entry === undefined || teamFaultOf(entry.work, '').length > 0) {
+      if (entry === undefined || !this.canPoll(entry)) {
         return;
       }
       const api = new TeamApi(this.sender, true);
@@ -743,7 +751,7 @@ export class TeamSync {
   checkWaiting(teamId: string): Promise<void> {
     return this.inTurn(teamId, async (): Promise<void> => {
       const entry = this.entries.get(teamId);
-      if (this.isClosed || entry === undefined || teamFaultOf(entry.work, '').length > 0) {
+      if (entry === undefined || !this.canPoll(entry)) {
         return;
       }
       const api = new TeamApi(this.sender, true);
@@ -783,7 +791,7 @@ export class TeamSync {
   readCheck(teamId: string, device: TeamWaitingDevice): Promise<void> {
     return this.inTurn(teamId, async (): Promise<void> => {
       const entry = this.entries.get(teamId);
-      if (this.isClosed || entry === undefined || teamFaultOf(entry.work, '').length > 0 ||
+      if (entry === undefined || !this.canPoll(entry) ||
         entry.work.saved.keys.checks.get(device.requestId)?.isOver === true) {
         return;
       }
