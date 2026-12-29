@@ -1,8 +1,12 @@
 import { isDeepStrictEqual } from 'node:util'
-import type { ConfigSyncDomain, PendingExecutableApproval, SyncConflictCopy } from '@shared/config-sync'
+import type {
+  ConfigSyncDomain,
+  PendingExecutableApproval,
+  SyncConflictCopy,
+} from '@shared/config-sync'
 import { specInputs } from '@shared/marketplace'
 import { SyncGaps } from './availability'
-import { approvalIdFor } from './gate'
+import { approvalIdFor, executableCandidateChecksum, inspectExecutableCandidate } from './gate'
 import type { LocalSyncAdapter, PersistedSyncState, SyncApplyBatch } from './manager'
 import { computeSyncChecksum, createActiveRecord, type CollectionItemRecord } from './merge'
 import type {
@@ -39,11 +43,23 @@ export function captureApprovals(
   const selected = new Set(ids)
   const version = (snapshot: PersistedSyncState, item: PendingExecutableApproval) => {
     const id = approvalIdFor(item.domain, item.itemId)
-    const checksum =
+    const staged = item.id === id ? snapshot.stagedExecutables[id] : undefined
+    const choice =
       item.id === id
-        ? snapshot.stagedExecutables[id]?.record.checksum
+        ? undefined
         : snapshot.conflicts.find((c) => !c.resolved && c.pendingChoice?.id === item.id)
-            ?.remoteChecksum
+    // An interrupted pull may persist a newer prompt but leave the previous payload on disk.
+    if (item.domain === 'mcp') {
+      const value = staged ? staged.value : choice?.remoteValue
+      const candidate = inspectExecutableCandidate(
+        item.domain,
+        item.itemId,
+        value,
+        item.sourceDevice,
+      )
+      if (!candidate || executableCandidateChecksum(candidate) !== item.checksum) return null
+    }
+    const checksum = staged ? staged.record.checksum : choice?.remoteChecksum
     return checksum ? `${item.checksum}:${checksum}` : null
   }
   const seen = new Map<string, string>()

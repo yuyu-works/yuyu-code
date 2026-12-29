@@ -1109,6 +1109,36 @@ describe('the values of a server that is not here yet', () => {
     }
   })
 
+  it('does not approve a different command after an interrupted pull', async () => {
+    const { gateway, a, b, settle } = await computers()
+    const { sync, approve } = approving(b, gateway, 'dev-b')
+    put(a, command(['original']))
+    await type(a, KEY, 'NOTES_KEY')
+    await settle(a.sync, sync)
+    await approve()
+    put(a, command(['first']))
+    await settle(a.sync, sync)
+    expect(await sync.listPendingApprovals()).toMatchObject([{ args: ['first'] }])
+
+    put(a, command(['replacement']))
+    await type(a, OTHER_KEY, 'NOTES_KEY')
+    await settle(a.sync)
+    gateway.before = ({ step, path }) => {
+      if (step === 'get' && path.includes('/items/secrets/')) gateway.offline = true
+    }
+    expect((await sync.sync()).status).not.toBe('ok')
+    gateway.before = null
+    gateway.offline = false
+    const shown = await sync.listPendingApprovals()
+    expect(shown).toMatchObject([{ args: ['replacement'] }])
+    expect(await sync.approveExecutables([shown[0]!.id])).toEqual([])
+    expect(argsOf(b)).toEqual(['original'])
+    await settle(sync)
+    expect(await sync.listPendingApprovals()).toMatchObject([{ args: ['replacement'] }])
+    await approve()
+    expect(argsOf(b)).toEqual(['replacement'])
+  })
+
   it('stay in the cloud and arrive with it once it is approved', async () => {
     const { gateway, a, b } = await computers()
     put(b, command(['serve']))
