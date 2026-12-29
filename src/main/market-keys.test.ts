@@ -231,6 +231,24 @@ describe('the Marketplace key store', () => {
     ).rejects.toBeInstanceOf(MarketKeysError)
   })
 
+  it('saves a clear with the vault and only acknowledges the matching edit', async () => {
+    const keys = await load()
+    const serverId = github.id
+    const change = (Authorization: string | null) => keys.set({ serverId, values: { Authorization } })
+    await change(TOKEN)
+    await change(null)
+    const sent = keys.mcpClears()
+    expect(sent).toEqual([{ serverId, name: 'Authorization', at: expect.any(Number) }])
+    expect((await load()).mcpClears()).toEqual(sent)
+    await change(TOKEN)
+    expect(keys.mcpClears()).toEqual([])
+    await change(null)
+    await keys.confirmMcpClears(sent)
+    expect(keys.mcpClears()).toHaveLength(1)
+    await keys.confirmMcpClears(keys.mcpClears())
+    expect((await load()).mcpClears()).toEqual([])
+  })
+
   it('drops the keys of a server that is uninstalled', async () => {
     const keys = await load()
     await keys.set({ serverId: github.id, values: { Authorization: TOKEN } })
@@ -249,26 +267,26 @@ describe('the Marketplace key store', () => {
     expect((await load()).values()).toEqual({ [notes.id]: { NOTES_TOKEN: 'n0tes' } })
   })
 
-  it('drops the value of an input the spec no longer declares', async () => {
+  it('retains an undeclared input without showing it', async () => {
     const keys = await load()
     await keys.set({ serverId: notes.id, values: { NOTES_TOKEN: 'n0tes', NOTES_DIR: '/tmp/n' } })
     const spec = notes.spec as Extract<MarketServer['spec'], { type: 'stdio' }>
     servers = [github, { ...notes, spec: { ...spec, env: [spec.env[0]!] } }]
     keys.prune()
     await keys.flush()
-    expect(keys.values()).toEqual({ [notes.id]: { NOTES_TOKEN: 'n0tes' } })
+    expect(keys.values()).toEqual({ [notes.id]: { NOTES_TOKEN: 'n0tes', NOTES_DIR: '/tmp/n' } })
     // It could have told the command where to connect.
     expect(keys.state()).toEqual({ [notes.id]: [] })
   })
 
-  it('removes the file once no key is left, and prunes on load', async () => {
+  it('retains keys when no server is installed on load', async () => {
     const keys = await load()
     await keys.set({ serverId: github.id, values: { Authorization: TOKEN } })
     servers = []
     const again = await load()
     await again.flush()
-    expect(again.values()).toEqual({})
-    await expect(stat(marketKeysFile(dir))).rejects.toThrow()
+    expect(again.values()).toEqual({ [github.id]: { Authorization: TOKEN } })
+    expect(again.state()).toEqual({})
   })
 
   it.skipIf(process.platform === 'win32')('writes a file only the user can read', async () => {
@@ -395,7 +413,8 @@ describe('OAuth sign-ins in the key store', () => {
     keys.prune()
     await keys.flush()
     expect(keys.contentsForHost()).toEqual(empty)
-    await expect(stat(marketKeysFile(dir))).rejects.toThrow()
+    expect((await load()).mcpClears()).toEqual(keys.mcpClears())
+    expect(await fileText()).not.toContain(TOKEN)
     servers = [github, notes, linear]
     keys.prune()
     await keys.flush()
@@ -452,7 +471,7 @@ describe('OAuth sign-ins in the key store', () => {
       Array.from({ length: count }, (_, i) => [`waiting-${i}`, { NOTES_TOKEN: String(i) }]),
     )
 
-  it('reads all 201 keys after Undo and prunes them when settings return', async () => {
+  it('keeps all 201 keys after Undo when settings return', async () => {
     const { store, keys } = await duringRecovery(() => 1_000)
     await keys.applySyncSecrets({ mcpValues: waitingInputs(198) })
     const install = { marketplace: { mcpEdit: { put: [github] } } }
@@ -473,7 +492,7 @@ describe('OAuth sign-ins in the key store', () => {
     expect(reloaded.values()).toEqual({ ...full, ...restored })
     reloaded.serversReturned()
     await reloaded.flush()
-    expect((await load()).values()).toEqual(restored)
+    expect((await load()).values()).toEqual({ ...full, ...restored })
   })
 
   it('restores a key when the same edit removes another server at the limit', async () => {
@@ -770,7 +789,7 @@ describe('what the values of a server were given for', () => {
     const keys = await load()
     expect(held(keys, server)).toEqual([])
     await keys.flush()
-    expect(given(keys, server)).toEqual({ NOTES_TOKEN: [mcpTargetOf(server)] })
+    expect(given(keys, server)).toEqual({ NOTES_TOKEN: [mcpTargetOf(server)], NOTES_OLD: [] })
     expect(held(keys, server)).toEqual([])
   })
 
@@ -1290,6 +1309,20 @@ describe('agent environment keys in the key store', () => {
 })
 
 describe('applySyncSecrets store limit parity', () => {
+  it('can save an installed server while 200 others await installation', async () => {
+    const keys = await load()
+    const waiting = Array.from({ length: 200 }, (_, i) => [`srv-${i}`, { TOKEN }] as const)
+    await keys.applySyncSecrets({ mcpValues: Object.fromEntries(waiting) })
+    await keys.set({ serverId: github.id, values: { Authorization: TOKEN } })
+    const { values } = keys.contentsForHost()
+    expect(Object.keys(values)).toHaveLength(201)
+    expect(values[github.id]?.Authorization).toBe(TOKEN)
+    await keys.flush()
+    const reopened = await load()
+    await reopened.flush()
+    expect(reopened.contentsForHost().values[github.id]?.Authorization).toBe(TOKEN)
+  })
+
   it('caps synced mcpValues, agentEnv, providerKeys, and botChannelSecrets to loadable limits', async () => {
     const keys = await load()
     await keys.setProviderKey('existing-provider', 'sk-existing-secret')
@@ -1342,7 +1375,7 @@ describe('applySyncSecrets store limit parity', () => {
     expect(
       Object.keys(reloaded.contentsForHost().botChannelSecrets?.bcc_0123456789abcdefABCD ?? {}),
     ).toHaveLength(16)
-    // Loading the store prunes unknown servers in the background.
+    // Loading the store reconciles server targets in the background.
     await reloaded.flush()
     const names = await readdir(dir)
     expect(names.some((name) => name.startsWith('market-keys.corrupt-'))).toBe(false)

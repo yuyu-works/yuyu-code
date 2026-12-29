@@ -82,6 +82,30 @@ export interface MarketKeysPush {
 }
 
 // Version 1 held only the input values.
+export interface McpClear {
+  serverId: string
+  name: string
+  at: number
+}
+
+function readClears(raw: unknown): McpClear[] {
+  if (!Array.isArray(raw)) return []
+  return raw.flatMap((item) => {
+    if (!isRecord(item)) return []
+    const { serverId, name, at } = item
+    return typeof serverId === 'string' &&
+      serverId &&
+      serverId.length <= MAX_SERVER_ID &&
+      typeof name === 'string' &&
+      name &&
+      name.length <= MAX_INPUT_NAME &&
+      typeof at === 'number' &&
+      Number.isSafeInteger(at)
+      ? [{ serverId, name, at }]
+      : []
+  })
+}
+
 const VERSION = 3
 const FILE_MODE = 0o600
 /** The most a value may hold, in UTF-8 bytes. */
@@ -130,6 +154,7 @@ type Targets = Map<string, Map<string, string[]>>
 
 /** What the store holds: input values, and the agent host's opaque OAuth sign-in per server. */
 interface Contents {
+  clears?: McpClear[]
   keys: Keys
   targets: Targets
   oauth: Map<string, string>
@@ -551,6 +576,7 @@ function parseContents(
     providerKeys &&
     providerQueries && {
       keys,
+      clears: readClears(raw.mcpClears),
       targets: raw.keyTargets === undefined ? first(keys) : parseTargets(raw.keyTargets, keys),
       oauth,
       agentEnv,
@@ -621,51 +647,27 @@ function toObject<T>(byServer: Map<string, Map<string, T>>): Record<string, Reco
 }
 
 /**
- * The contents without the keys of servers and inputs the settings no longer have, nor the sign-in
- * of a server that is gone or no longer signs in with OAuth. `known` are the specs of the servers
- * that the contents were last made for.
+ * Reconcile destinations and OAuth without treating missing input declarations as clears.
  */
 function pruned(
-  {
-    keys,
-    targets,
-    oauth,
-    agentEnv,
-    pluginSecrets,
-    botWebhookSecrets,
-    botChannelSecrets,
-    backupKey,
-    providerKeys,
-    providerQueries,
-    providerKeyAddresses,
-  }: Contents,
+  contents: Contents,
   servers: readonly MarketServer[],
   known: ReadonlyMap<string, string> | null,
 ): Contents {
-  const next: Contents = {
-    keys: new Map(),
-    targets: new Map(),
-    oauth: new Map(),
-    agentEnv,
-    pluginSecrets,
-    botWebhookSecrets,
-    botChannelSecrets,
-    backupKey,
-    providerKeys,
-    providerQueries,
-    providerKeyAddresses,
-  }
+  const { keys, targets, oauth } = contents
+  const next: Contents = { ...contents, targets: new Map(targets), oauth: new Map() }
   for (const server of servers) {
     const before = { keys: keys.get(server.id), targets: targets.get(server.id) }
-    const declared = inputsOf(server.spec)
-    const kept = new Map([...(before.keys ?? [])].filter(([name]) => declared.has(name)))
+    const kept = before.keys ?? new Map<string, string>()
     const previous = knownSpec(known, server.id)
     // What was here before its server came all at once, so each list holds beside the others.
     const isFirst = known !== null && !previous
-    const own = listsFrom(server, before.keys?.keys() ?? [], (name) => before.targets?.get(name))
-    const given = (name: string, list: string[] = []): string[] =>
-      isFirst ? (own(name) ?? []) : list
-    put(next.keys, server.id, kept)
+    const own = listsFrom(server, kept.keys(), (name) => before.targets?.get(name))
+    const declared = inputsOf(server.spec)
+    const given = (name: string, list: string[] = []): string[] => {
+      if (!declared.has(name)) return isListOfKey(list) ? list : withoutTargets(list)
+      return isFirst ? (own(name) ?? []) : list
+    }
     put(next.targets, server.id, nextTargets(server, previous, before, kept, given))
     const state = oauth.get(server.id)
     if (state !== undefined && signsIn(server)) next.oauth.set(server.id, state)
@@ -674,7 +676,10 @@ function pruned(
 }
 
 function sameContents(a: Contents, b: Contents): boolean {
-  return JSON.stringify(contentsObject(a)) === JSON.stringify(contentsObject(b))
+  return (
+    isDeepStrictEqual(a.clears ?? [], b.clears ?? []) &&
+    JSON.stringify(contentsObject(a)) === JSON.stringify(contentsObject(b))
+  )
 }
 
 /** A patch's shape, before it is checked against the server it names. */
@@ -963,12 +968,14 @@ export class MarketKeys {
   state(): MarketKeyState {
     const servers = this.options.servers()
     return Object.fromEntries(
-      [...this.contents.keys].map(([id, inputs]) => {
+      [...this.contents.keys].flatMap(([id, inputs]) => {
         const server = servers?.find((each) => each.id === id)
-        const held = server
-          ? heldKeys(server, givenKeys(inputs, this.contents.targets.get(id)))
-          : []
-        return [id, [...inputs.keys()].filter((name) => !held.includes(name))]
+        if (!server) return []
+        const declared = inputsOf(server.spec)
+        const held = heldKeys(server, givenKeys(inputs, this.contents.targets.get(id)))
+        return [
+          [id, [...inputs.keys()].filter((name) => declared.has(name) && !held.includes(name))],
+        ]
       }),
     )
   }
@@ -1302,6 +1309,7 @@ export class MarketKeys {
       put(keys, server.id, inputs)
       put(targets, server.id, lists)
       const next = { ...this.contents, keys, targets }
+      this.recordClears(next, [server.id])
       await this.commit(this.awaitsServers ? next : pruned(next, servers, this.known), true)
       if (movedInputs(server, spec, before, inputs).length > 0) this.move(server.id, true, from)
       return this.state()
@@ -1366,10 +1374,7 @@ export class MarketKeys {
     if (!sameContents(next, this.contents)) await this.commit(next, true)
   }
 
-  /**
-   * Write keys before publishing the library records. After a crash, startup pruning removes
-   * keys for records that were never published.
-   */
+  /** Publish only after saving the inputs, and restore the previous contents on failure. */
   async install(entries: readonly McpInstallEntry[], publish: () => void): Promise<void> {
     await this.run(async () => {
       const keys: Keys = new Map(this.contents.keys)
@@ -1379,17 +1384,22 @@ export class MarketKeys {
         if (Object.keys(secrets).length === 0) continue
         if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
         const patch = parsePatch({ serverId: server.id, values: secrets })
-        const inputs = changedInputs(server, undefined, patch.values)
+        const inputs = changedInputs(server, keys.get(server.id), patch.values)
         keys.set(server.id, inputs)
         const here = [mcpTargetOf(server)]
         targets.set(
           server.id,
-          inputTargets(server, inputs, () => here),
+          inputTargets(server, inputs, (name) =>
+            Object.hasOwn(secrets, name) ? here : (targets.get(server.id)?.get(name) ?? []),
+          ),
         )
         addedKeys = true
       }
       const next = { ...this.contents, keys, targets }
-      if (addedKeys) await this.save(next)
+      if (addedKeys) {
+        this.recordClears(next, [])
+        await this.save(next)
+      }
       try {
         publish()
       } catch (error) {
@@ -1620,12 +1630,13 @@ export class MarketKeys {
         const server = this.options.servers()?.find((each) => each.id === id)
         const names = Object.keys(patch.mcpValues?.[id] ?? {})
         const inputs = keys.get(id) ?? new Map<string, string>()
-        const lists = listsFrom(server, names, (name) =>
-          targetsForKeyAlone(syncedTargets(synced?.[name]), name, inputs.get(name) ?? '', server),
-        )
+        const incoming = (name: string) =>
+          targetsForKeyAlone(syncedTargets(synced?.[name]), name, inputs.get(name) ?? '', server)
+        const lists = listsFrom(server, names, incoming)
+        const declared = server && inputsOf(server.spec)
         // One that is in use here already stays under the control of this computer.
         const given = (name: string, kept: string[] | undefined): string[] =>
-          (server && kept) ?? lists(name) ?? []
+          (server && kept) ?? (declared && !declared.has(name) ? incoming(name) : lists(name)) ?? []
         put(targets, id, nextTargets(server, server?.spec, before, inputs, given))
         if (server && movedInputs(server, server.spec, before, inputs).length > 0) moved.push(id)
       }
@@ -1706,6 +1717,7 @@ export class MarketKeys {
         providerQueries: this.contents.providerQueries,
         providerKeyAddresses,
       }
+      this.recordClears(next, [])
       if (!sameContents(next, this.contents)) {
         await this.commit(next, true)
       }
@@ -1713,58 +1725,76 @@ export class MarketKeys {
     })
   }
 
-  /**
-   * Drops the keys of servers and inputs the settings no longer have, as after an uninstall. Those
-   * of a server that is gone are held for a while, and come back if the same server does.
-   */
-  prune(uninstalled: readonly MarketServer[] = []): void {
-    // Capture each edit in order, even if a reinstall arrives before the queued removal runs.
-    const recovering = this.awaitsServers ? this.options.servers() : undefined
-    if (recovering === null) return
-    const by = this.editor
-    void this.run(async () => {
-      if (recovering) {
-        const next = this.pruneDuringRecovery(recovering, uninstalled)
-        if (next !== this.contents && !sameContents(next, this.contents)) {
-          await this.commit(next, false)
-        }
-        return
+  /** Only local edits create receipts. Restoring a value (including Undo) cancels its receipt. */
+  private recordClears(next: Contents, removed: Iterable<string>): void {
+    const clears = this.mcpClears().filter(
+      ({ serverId, name }) => !next.keys.get(serverId)?.has(name),
+    )
+    const at = (this.options.now ?? Date.now)()
+    for (const serverId of removed) {
+      for (const name of this.contents.keys.get(serverId)?.keys() ?? []) {
+        if (!next.keys.get(serverId)?.has(name)) clears.push({ serverId, name, at })
       }
-      const servers = this.options.servers()
-      if (!servers) return
-      const stored = this.contents
-      // From before the lists, and read while the settings could not tell what each value was for.
-      if (stored.keys.size > 0 && stored.targets.size === 0) {
-        this.contents = { ...stored, targets: firstTargets(stored.keys, servers) }
-      }
-      this.noteMoves(servers, by)
-      const next = pruned(this.withHeld(servers), servers, this.known)
-      this.hold(servers)
-      if (!sameContents(next, stored)) await this.commit(next, false)
-    }).catch((error: unknown) => {
-      this.options.log.error(`Could not write ${this.options.file}`, error)
+    }
+    next.clears = clears
+  }
+
+  mcpClears(): readonly McpClear[] {
+    return this.contents.clears ?? []
+  }
+
+  async confirmMcpClears(sent: readonly McpClear[]): Promise<void> {
+    await this.run(async () => {
+      if (this.readOnly) return
+      const before = this.mcpClears()
+      const clears = before.filter((item) => !sent.includes(item))
+      if (clears.length === before.length) return
+      const next = { ...this.contents, clears }
+      await this.save(next)
+      this.contents = next
     })
   }
 
-  /** Other absent servers may still come back from sync, so leave their entries untouched. */
-  private pruneDuringRecovery(
-    servers: readonly MarketServer[],
-    uninstalled: readonly MarketServer[],
-  ): Contents {
-    const restored = this.withHeld(servers)
-    if (!uninstalled.length) return restored
-    const keys = new Map(restored.keys)
-    const targets = new Map(restored.targets)
-    const oauth = new Map(restored.oauth)
-    const now = (this.options.now ?? Date.now)()
-    for (const server of uninstalled) {
-      const { id } = server
-      this.holdServer(id, specOf(server), now)
-      keys.delete(id)
-      targets.delete(id)
-      oauth.delete(id)
-    }
-    return { ...restored, keys, targets, oauth }
+  /** Capture each edit before a later reinstall can hide an uninstall. A cold start
+   * or partial recovery gives no evidence that a user removed a server. */
+  prune(uninstalled?: readonly MarketServer[]): void {
+    const servers = this.options.servers()
+    if (!servers) return
+    const recovering = this.awaitsServers
+    const by = this.editor
+    void this.run(async () => {
+      const stored = this.contents
+      if (stored.keys.size > 0 && stored.targets.size === 0 && !recovering) {
+        this.contents = { ...stored, targets: firstTargets(stored.keys, servers) }
+      }
+      const removed =
+        uninstalled?.map((s) => s.id) ??
+        (recovering
+          ? []
+          : [...(this.known?.keys() ?? [])].filter((id) => !servers.some((s) => s.id === id)))
+      if (!recovering) this.noteMoves(servers, by)
+      const restored = this.withHeld(servers)
+      const next = {
+        ...restored,
+        keys: new Map(restored.keys),
+        targets: new Map(restored.targets),
+        oauth: new Map(restored.oauth),
+      }
+      for (const id of removed) {
+        next.keys.delete(id)
+        next.targets.delete(id)
+        next.oauth.delete(id)
+      }
+      this.recordClears(next, removed)
+      const updated = recovering ? next : pruned(next, servers, this.known)
+      if (!recovering) this.hold(servers)
+      else
+        for (const server of uninstalled ?? [])
+          this.holdServer(server.id, specOf(server), (this.options.now ?? Date.now)())
+      if (!sameContents(updated, stored)) await this.commit(updated, false)
+    }).catch((error: unknown) => {
+      this.options.log.error(`Could not write ${this.options.file}`, error)
+    })
   }
 
   /** Notes which servers the change of the settings before this prune sent elsewhere. */
@@ -1886,6 +1916,7 @@ export class MarketKeys {
   }
 
   private async save(contents: Contents, clearedPlugin?: string): Promise<void> {
+    if (contents.keys.size > MAX_STORED_MCP_SERVERS) throw invalid('Too many stored servers')
     const { file, cipher, plainTextAllowed } = this.options
     const encrypted = await canProtectSecrets(cipher)
     if (!encrypted && !plainTextAllowed) {
@@ -1910,6 +1941,7 @@ export class MarketKeys {
       }
     }
     if (
+      !contents.clears?.length &&
       cleared.size === 0 &&
       contents.keys.size === 0 &&
       contents.targets.size === 0 &&
@@ -1930,6 +1962,7 @@ export class MarketKeys {
     }
     const plain = {
       ...contentsObject(contents),
+      ...(contents.clears?.length ? { mcpClears: contents.clears } : {}),
       ...(cleared.size
         ? { clearedPlugins: { source: 'user', revision, plugins: [...cleared] } }
         : {}),
