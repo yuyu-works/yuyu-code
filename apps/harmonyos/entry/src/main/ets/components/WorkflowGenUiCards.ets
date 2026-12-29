@@ -207,7 +207,19 @@ function chunkGenUiChildren(children: GenUiNode[], cols: number): GenUiNode[][] 
 }
 
 const MAX_INFLIGHT_GENUI_SAVES: number = 8;
-const inflightGenUiSaves: Map<string, string[]> = new Map<string, string[]>();
+const MAX_INFLIGHT_GENUI_CARDS: number = 64;
+
+interface InflightGenUiRecord {
+  base: string;
+  states: string[];
+}
+
+interface RestoredGenUiState {
+  stateJson: string;
+  matched: boolean;
+}
+
+const inflightGenUiSaves: Map<string, InflightGenUiRecord> = new Map<string, InflightGenUiRecord>();
 
 interface GenUiDraftHandover {
   id: number;
@@ -220,52 +232,93 @@ const activeGenUiCards: Map<string, GenUiDraftHandover> = new Map<string, GenUiD
 let nextGenUiCardInstanceId: number = 1;
 
 function genUiSaveKey(sessionId: string, entryId: string): string {
-  return `${sessionId}
-${entryId}`;
+  return `${sessionId}\n${entryId}`;
 }
 
 function genUiCardSlotKey(sessionId: string, entryId: string, anchorPrefix: string): string {
-  return `${sessionId}
-${entryId}
-${anchorPrefix}`;
+  return `${sessionId}\n${entryId}\n${anchorPrefix}`;
 }
 
-function recordInflightGenUiSave(sessionId: string, entryId: string, stateJson: string): void {
+function recordInflightGenUiSave(
+  sessionId: string,
+  entryId: string,
+  baseStateJson: string,
+  stateJson: string,
+): void {
   if (entryId.length === 0) return;
   const key = genUiSaveKey(sessionId, entryId);
-  const list = inflightGenUiSaves.get(key) ?? [];
-  list.push(stateJson);
-  if (list.length > MAX_INFLIGHT_GENUI_SAVES) {
-    list.splice(0, list.length - MAX_INFLIGHT_GENUI_SAVES);
+  const existing = inflightGenUiSaves.get(key);
+  const states: string[] = existing !== undefined ? existing.states.slice() : [];
+  states.push(stateJson);
+  if (states.length > MAX_INFLIGHT_GENUI_SAVES) {
+    states.splice(0, states.length - MAX_INFLIGHT_GENUI_SAVES);
   }
-  inflightGenUiSaves.set(key, list);
+  const record: InflightGenUiRecord = {
+    base: existing !== undefined ? existing.base : baseStateJson,
+    states,
+  };
+  inflightGenUiSaves.delete(key);
+  inflightGenUiSaves.set(key, record);
+  while (inflightGenUiSaves.size > MAX_INFLIGHT_GENUI_CARDS) {
+    const oldest = inflightGenUiSaves.keys().next();
+    if (oldest.done) break;
+    inflightGenUiSaves.delete(oldest.value);
+  }
 }
 
 function hasInflightGenUiSave(sessionId: string, entryId: string, stateJson: string): boolean {
   if (entryId.length === 0) return false;
-  const list = inflightGenUiSaves.get(genUiSaveKey(sessionId, entryId));
-  return list !== undefined && list.includes(stateJson);
+  const record = inflightGenUiSaves.get(genUiSaveKey(sessionId, entryId));
+  return record !== undefined && record.states.includes(stateJson);
 }
 
 function consumeInflightGenUiSave(sessionId: string, entryId: string, stateJson: string): boolean {
   if (entryId.length === 0) return false;
   const key = genUiSaveKey(sessionId, entryId);
-  const list = inflightGenUiSaves.get(key);
-  if (list === undefined) return false;
-  const idx = list.indexOf(stateJson);
+  const record = inflightGenUiSaves.get(key);
+  if (record === undefined) return false;
+  const idx = record.states.indexOf(stateJson);
   if (idx < 0) return false;
-  if (idx + 1 >= list.length) {
+  if (idx + 1 >= record.states.length) {
     inflightGenUiSaves.delete(key);
   } else {
-    inflightGenUiSaves.set(key, list.slice(idx + 1));
+    const remaining: InflightGenUiRecord = {
+      base: stateJson,
+      states: record.states.slice(idx + 1),
+    };
+    inflightGenUiSaves.set(key, remaining);
   }
   return true;
 }
 
 function latestInflightGenUiSave(sessionId: string, entryId: string): string | undefined {
   if (entryId.length === 0) return undefined;
-  const list = inflightGenUiSaves.get(genUiSaveKey(sessionId, entryId));
-  return list !== undefined && list.length > 0 ? list[list.length - 1] : undefined;
+  const record = inflightGenUiSaves.get(genUiSaveKey(sessionId, entryId));
+  return record !== undefined && record.states.length > 0 ? record.states[record.states.length - 1] : undefined;
+}
+
+function restoreInflightGenUiState(
+  sessionId: string,
+  entryId: string,
+  hostStateJson: string,
+): RestoredGenUiState {
+  if (entryId.length === 0) {
+    return { stateJson: hostStateJson, matched: false };
+  }
+  const key = genUiSaveKey(sessionId, entryId);
+  const record = inflightGenUiSaves.get(key);
+  if (record === undefined) {
+    return { stateJson: hostStateJson, matched: false };
+  }
+  if (consumeInflightGenUiSave(sessionId, entryId, hostStateJson)) {
+    const newer = latestInflightGenUiSave(sessionId, entryId);
+    return { stateJson: newer !== undefined ? newer : hostStateJson, matched: true };
+  }
+  if (hostStateJson === record.base && record.states.length > 0) {
+    return { stateJson: record.states[record.states.length - 1], matched: true };
+  }
+  inflightGenUiSaves.delete(key);
+  return { stateJson: hostStateJson, matched: false };
 }
 
 function clearInflightGenUiSaves(sessionId: string, entryId: string): void {
@@ -376,7 +429,7 @@ export struct GenUiCard {
   private sendSaveState(): void {
     const entryId = this.entry?.id ?? '';
     const state = parseGenUiStateJson(this.stateJson);
-    recordInflightGenUiSave(this.sessionId, entryId, JSON.stringify(state));
+    recordInflightGenUiSave(this.sessionId, entryId, this.baseStateJson, JSON.stringify(state));
     void this.onSaveState(entryId, state);
   }
 
@@ -414,18 +467,14 @@ export struct GenUiCard {
     }
     const slotKey = entryId.length > 0 ? genUiCardSlotKey(this.sessionId, entryId, this.fieldAnchorPrefix) : '';
     const prev = slotKey.length > 0 ? activeGenUiCards.get(slotKey) : undefined;
-    if (consumeInflightGenUiSave(this.sessionId, entryId, this.entry.stateJson)) {
-      if (prev !== undefined && prev.id !== this.instanceId && prev.hasPendingSave()) {
-        const carriedState = prev.stateJson();
-        prev.takePending();
-        this.stateJson = carriedState;
-        this.scheduleSave(this.entry.mode === 'html' ? 300 : 350);
-      } else {
-        const newer = latestInflightGenUiSave(this.sessionId, entryId);
-        this.stateJson = newer !== undefined ? newer : this.entry.stateJson;
-      }
+    const restored = restoreInflightGenUiState(this.sessionId, entryId, this.entry.stateJson);
+    if (restored.matched && prev !== undefined && prev.id !== this.instanceId && prev.hasPendingSave()) {
+      const carriedState = prev.stateJson();
+      prev.takePending();
+      this.stateJson = carriedState;
+      this.scheduleSave(this.entry.mode === 'html' ? 300 : 350);
     } else {
-      this.stateJson = this.entry.stateJson;
+      this.stateJson = restored.stateJson;
     }
     this.registerActiveCard();
   }
@@ -458,10 +507,12 @@ export struct GenUiCard {
       this.cancelPendingSave();
       this.boundEntryId = entryId;
       this.baseStateJson = this.entry.stateJson;
-      this.stateJson = this.entry.stateJson;
       this.promotedId = this.entry.artifactId ?? '';
       if (this.entry.status !== 'waiting' && this.entry.status !== 'active') {
         clearInflightGenUiSaves(this.sessionId, entryId);
+        this.stateJson = this.entry.stateJson;
+      } else {
+        this.stateJson = restoreInflightGenUiState(this.sessionId, entryId, this.entry.stateJson).stateJson;
       }
       this.registerActiveCard();
       return;

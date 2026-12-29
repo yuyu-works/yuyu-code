@@ -695,3 +695,230 @@ test('#2334: GenUiCard saves sequential edits, keeps typing on own echo, skips r
     assert.deepEqual(f.saves, []);
   }
 });
+
+
+test('#2334: GenUiCard restores unsent-echo draft on reopen, yields to remote edits while away, and caps table at 64 cards', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const twoFieldGenUi = (id, stateJson = '{}') => ({
+    id,
+    title: 'Choose',
+    status: 'waiting',
+    stateJson,
+    initialStateJson: '{}',
+    mode: 'spec',
+    specBody: [{ type: 'input', bind: 'first' }, { type: 'input', bind: 'second' }],
+  });
+
+  function threadSessionHarness() {
+    const GenUiCard = interactiveCard();
+    const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, GenUiCard });
+    const saves = [];
+    const store = {
+      textSizeIndex: 2,
+      isHostConnected: () => true,
+      threads: {},
+      pendingAsksBySession: {},
+      genUiSaveState: async (...args) => { saves.push(args); },
+    };
+    const mount = (genUi, sessionId = 'chat/bot') => {
+      const row = { id: `row-${genUi.id}`, revision: 0, entries: [{ id: genUi.id, kind: 'genui', genUi }] };
+      store.threads[sessionId] = { entries: row.entries };
+      const page = open(StoreThreadEntryView, {
+        ...ui,
+        store,
+        hostId: 'chat',
+        sessionId,
+        anchorId: `transcript:${encodeURIComponent(sessionId)}:${row.id}`,
+        online: true,
+        row,
+      });
+      textOn(page);
+      return {
+        page,
+        card: () => mountedComponent(page, GenUiCard),
+        unmount: () => { mountedComponent(page, GenUiCard).aboutToDisappear(); },
+      };
+    };
+    return { store, saves, mount };
+  }
+
+  function sheetSessionHarness() {
+    const GenUiCard = interactiveCard();
+    const scope = { ...parts, ...requests, botAsksText, GenUiCard, ArtifactViewerPage: () => {} };
+    for (const file of ['theme/ProjectStrings', 'theme/BotStrings', 'theme/SessionStrings', 'components/RequestCopy',
+      'components/ArtifactLinkHosts', 'components/ReviewItemTitle', 'components/RequestDock',
+      'components/RequestSheet']) Object.assign(scope, load(file + '.ets', scope));
+    const saves = [];
+    const item = {
+      id: 'need', title: 'Design', sessionId: 'chat/bot', hostId: 'chat', hostName: 'Chat',
+      hostOnline: true, projectName: 'Design', askedAt: 0,
+    };
+    const store = Object.assign(openApp(new Map(), requests).store, {
+      textSizeIndex: 2,
+      isHostConnected: () => true,
+      refreshPendingAsks() {},
+      swarmCoordinatorIdFor: () => null,
+      scheduleNotificationSync() {},
+      overviewResolutionScope: id => id,
+      globalNeedItems: () => [item],
+      workflowOwner: () => 'owner',
+      genUiSaveState: async (...args) => { saves.push(args); },
+      openArtifactLink() {},
+      dropArtifactLink() {},
+    });
+    const setCard = (genUi, sessionId = 'chat/bot') => {
+      item.sessionId = sessionId;
+      [item.request] = kit.waitingOpenRequests([{ id: genUi.id, kind: 'genui', genUi }]);
+      store.setPendingAskState(sessionId, {
+        resolutionScope: item.hostId,
+        requests: [item.request],
+        readKey: 'current',
+        answeredHere: false,
+        loading: false,
+      });
+    };
+    const mount = (genUi, sessionId = 'chat/bot') => {
+      setCard(genUi, sessionId);
+      let visible = true;
+      const page = open(scope.RequestSheet, {
+        ...ui,
+        store,
+        onDismiss: () => { visible = false; },
+        onOpenArtifactLink() {},
+        onOpenSession() {},
+        onRevise() {},
+        build() { if (visible) scope.RequestSheet.struct.prototype.build.call(this); },
+      });
+      t.mock.timers.tick(kit.OPEN_PAUSE_MS);
+      textOn(page);
+      return {
+        page,
+        card: () => mountedComponent(page, GenUiCard),
+        unmount: () => { page.onDismiss(); textOn(page); page.aboutToDisappear(); },
+      };
+    };
+    return { store, saves, item, setCard, mount };
+  }
+
+  // 1. Reopen before host echo arrives: shows previously saved field 1, and editing field 2 sends both fields.
+  {
+    // Session thread view
+    const h = threadSessionHarness();
+    const firstOpen = h.mount(twoFieldGenUi('reopen-thread'));
+    all(firstOpen.page, 'TextInput')[0].onChange[0]('alpha');
+    t.mock.timers.tick(350);
+    assert.deepEqual(h.saves, [['chat/bot', 'reopen-thread', { first: 'alpha' }]]);
+    firstOpen.unmount();
+
+    // Host still has '{}' (echo has not landed yet); reopen the card.
+    const secondOpen = h.mount(twoFieldGenUi('reopen-thread', '{}'));
+    assert.deepEqual(JSON.parse(secondOpen.card().stateJson), { first: 'alpha' });
+    all(secondOpen.page, 'TextInput')[1].onChange[0]('beta');
+    t.mock.timers.tick(350);
+    assert.deepEqual(h.saves, [
+      ['chat/bot', 'reopen-thread', { first: 'alpha' }],
+      ['chat/bot', 'reopen-thread', { first: 'alpha', second: 'beta' }],
+    ]);
+    secondOpen.unmount();
+  }
+  {
+    // RequestSheet (both dismiss+reopen and switching cards on the same mounted component)
+    const h = sheetSessionHarness();
+    const firstOpen = h.mount(twoFieldGenUi('reopen-sheet'));
+    all(firstOpen.page, 'TextInput')[0].onChange[0]('alpha');
+    t.mock.timers.tick(350);
+    assert.deepEqual(h.saves, [['chat/bot', 'reopen-sheet', { first: 'alpha' }]]);
+    firstOpen.unmount();
+
+    const secondOpen = h.mount(twoFieldGenUi('reopen-sheet', '{}'));
+    assert.deepEqual(JSON.parse(secondOpen.card().stateJson), { first: 'alpha' });
+    // Also verify switching away to another card and back on the same mounted GenUiCard keeps the draft.
+    h.setCard(twoFieldGenUi('reopen-sheet-other', '{}'));
+    textOn(secondOpen.page);
+    assert.equal(secondOpen.card().stateJson, '{}');
+    h.setCard(twoFieldGenUi('reopen-sheet', '{}'));
+    textOn(secondOpen.page);
+    assert.deepEqual(JSON.parse(secondOpen.card().stateJson), { first: 'alpha' });
+
+    all(secondOpen.page, 'TextInput')[1].onChange[0]('beta');
+    t.mock.timers.tick(350);
+    assert.deepEqual(h.saves, [
+      ['chat/bot', 'reopen-sheet', { first: 'alpha' }],
+      ['chat/bot', 'reopen-sheet', { first: 'alpha', second: 'beta' }],
+    ]);
+    secondOpen.unmount();
+  }
+
+  // 2. Remote device edited while away: reopening shows remote state and drops stale local entry.
+  {
+    // Session thread view
+    const h = threadSessionHarness();
+    const firstOpen = h.mount(twoFieldGenUi('away-remote-thread'));
+    all(firstOpen.page, 'TextInput')[0].onChange[0]('mine');
+    t.mock.timers.tick(350);
+    firstOpen.unmount();
+
+    const secondOpen = h.mount(twoFieldGenUi('away-remote-thread', JSON.stringify({ first: 'theirs' })));
+    assert.deepEqual(JSON.parse(secondOpen.card().stateJson), { first: 'theirs' });
+    secondOpen.unmount();
+    // Stale entry was cleared, so seeing '{}' later does not resurrect 'mine'.
+    const thirdOpen = h.mount(twoFieldGenUi('away-remote-thread', '{}'));
+    assert.equal(thirdOpen.card().stateJson, '{}');
+    thirdOpen.unmount();
+  }
+  {
+    // RequestSheet
+    const h = sheetSessionHarness();
+    const firstOpen = h.mount(twoFieldGenUi('away-remote-sheet'));
+    all(firstOpen.page, 'TextInput')[0].onChange[0]('mine');
+    t.mock.timers.tick(350);
+    firstOpen.unmount();
+
+    const secondOpen = h.mount(twoFieldGenUi('away-remote-sheet', JSON.stringify({ first: 'theirs' })));
+    assert.deepEqual(JSON.parse(secondOpen.card().stateJson), { first: 'theirs' });
+    secondOpen.unmount();
+    const thirdOpen = h.mount(twoFieldGenUi('away-remote-sheet', '{}'));
+    assert.equal(thirdOpen.card().stateJson, '{}');
+    thirdOpen.unmount();
+  }
+
+  // 3. Capacity cap of 64 cards: writing the 65th evicts the 1st while keeping the rest.
+  {
+    // Session thread view
+    const h = threadSessionHarness();
+    for (let i = 1; i <= 65; i++) {
+      const m = h.mount(twoFieldGenUi(`cap-thread-${i}`));
+      all(m.page, 'TextInput')[0].onChange[0](`val-${i}`);
+      t.mock.timers.tick(350);
+      m.unmount();
+    }
+    const oldest = h.mount(twoFieldGenUi('cap-thread-1', '{}'));
+    assert.equal(oldest.card().stateJson, '{}');
+    oldest.unmount();
+    const second = h.mount(twoFieldGenUi('cap-thread-2', '{}'));
+    assert.deepEqual(JSON.parse(second.card().stateJson), { first: 'val-2' });
+    second.unmount();
+    const newest = h.mount(twoFieldGenUi('cap-thread-65', '{}'));
+    assert.deepEqual(JSON.parse(newest.card().stateJson), { first: 'val-65' });
+    newest.unmount();
+  }
+  {
+    // RequestSheet
+    const h = sheetSessionHarness();
+    for (let i = 1; i <= 65; i++) {
+      const m = h.mount(twoFieldGenUi(`cap-sheet-${i}`));
+      all(m.page, 'TextInput')[0].onChange[0](`val-${i}`);
+      t.mock.timers.tick(350);
+      m.unmount();
+    }
+    const oldest = h.mount(twoFieldGenUi('cap-sheet-1', '{}'));
+    assert.equal(oldest.card().stateJson, '{}');
+    oldest.unmount();
+    const second = h.mount(twoFieldGenUi('cap-sheet-2', '{}'));
+    assert.deepEqual(JSON.parse(second.card().stateJson), { first: 'val-2' });
+    second.unmount();
+    const newest = h.mount(twoFieldGenUi('cap-sheet-65', '{}'));
+    assert.deepEqual(JSON.parse(newest.card().stateJson), { first: 'val-65' });
+    newest.unmount();
+  }
+});
