@@ -398,11 +398,12 @@ function canCarryApproval(
     if (entry.fieldChecksums || entry.checksum !== legacyChecksum(before, old)) return false
     // Registry titles can travel with a catalog version. A plugin version identifies code.
     const title = { ...old, title: next.title }
-    const renamed =
-      kind === 'mcp_stdio' && old.source === 'kettu' ? { ...title, version: next.version } : title
+    const catalog = kind === 'mcp_stdio' && old.source === 'kettu'
+    const renamed = catalog ? { ...title, version: next.version } : title
     if (
       typeof next.title === 'string' &&
-      next.title !== old.title &&
+      (next.title !== old.title ||
+        (catalog && typeof next.version === 'string' && next.version !== old.version)) &&
       canonicalJson(renamed) === canonicalJson(next)
     ) {
       return true
