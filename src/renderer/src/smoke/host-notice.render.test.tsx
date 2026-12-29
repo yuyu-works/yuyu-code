@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { parseTemplate } from '@shared/theme-components/template'
 import type { TrayPanelApi } from '@shared/tray'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { ThemedNav } from '@renderer/features/settings/themed-nav'
 import { HostNoticeCard } from '@renderer/features/shell/host-notice-card'
 import { HostNoticeCorner } from '@renderer/features/shell/host-notice-corner'
 import { useThemeComponentsStore } from '@renderer/features/theme-components/active'
@@ -117,32 +118,56 @@ it('keeps recovery controls above onboarding and leaves the sidebar in charge af
   expect(card()).toBeNull()
 })
 
-it('shows recovery in the corner only when the theme replaces the settings navigation', () => {
+// yuyu: a body portal cannot be clicked through the settings modal's top layer.
+it('keeps one recovery card inside themed settings navigation', () => {
   applyLanguage('en')
   useViewStore.setState(({ settings }) => ({
     sidebarCollapsed: false,
     settings: { ...settings, open: true },
   }))
-  show(<HostNoticeCorner />)
-  act(() => useConnectionStore.setState({ agentHost: 'failed' }))
-  expect(card()).toBeNull()
-  act(() => {
-    useThemeComponentsStore.setState({
-      active: {
-        'settings.nav': {
-          id: 'settings.nav',
-          by: 'demo',
-          template: parseTemplate('<k-part name="title"/>'),
-          images: new Map(),
-          View: ComponentView,
-        },
-      },
-    })
-  })
+  const of = {
+    id: 'settings.nav' as const,
+    by: 'demo',
+    template: parseTemplate('<k-part name="title"/>'),
+    images: new Map(),
+    View: ComponentView,
+  }
+  useThemeComponentsStore.setState({ active: { 'settings.nav': of } })
+  show(
+    <>
+      <div data-settings-dialog="">
+        <ThemedNav
+          of={of}
+          nav={<nav />}
+          listRef={null}
+          groups={[]}
+          current={null}
+          counts={null}
+          phone={false}
+          title={<h2>Settings</h2>}
+          search={null}
+          scope={null}
+          onChoose={() => {}}
+          fallback={null}
+        />
+      </div>
+      <HostNoticeCorner />
+    </>,
+  )
+  act(silent)
+  guard.expectNoCrash('settings recovery')
+  const dialog = document.querySelector('[data-settings-dialog]')!
+  expect(dialog.querySelector('[data-kc="settings.nav"]')).not.toBeNull()
+  expect(document.querySelectorAll('[data-host-notice]')).toHaveLength(1)
+  expect(dialog.contains(card())).toBe(true)
   press('hostBanner.restart')
+  expect(restart).not.toHaveBeenCalled()
+  press('hostNotice.restartNow')
   expect(restart).toHaveBeenCalledOnce()
-  act(() => useThemeComponentsStore.setState({ active: {} }))
-  expect(card()).toBeNull()
+  act(() => useConnectionStore.setState({ agentHost: 'revoked' }))
+  press('hostBanner.reloadWindow')
+  expect(reloadWindow).toHaveBeenCalledOnce()
+  guard.expectNoCrash('settings recovery')
 })
 
 it('stands in the corner only while the sidebar is hidden, and folds to its mark', () => {
