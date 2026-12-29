@@ -38,6 +38,7 @@ import { HostError, invalidParams, notFound } from '../errors'
 import type { AwayBotWork } from '../sessions/moved-bot-chats'
 import { t, tYuyu } from '../i18n'
 import { avatarFiles } from './avatar-files'
+import { deliveryEndTriage } from './delivery'
 import { saveBotPatch } from './bot-write'
 import { MoveWithdrawals, validMoveId, type Withdrawal } from './move-withdrawals'
 import type { BotChannelManager } from './channels/manager'
@@ -87,6 +88,8 @@ const READS_AGENT_SINCE: Partial<Record<HarnessId, string>> = {
 // A cancelled attempt is stopped by the sending computer, even after its Bot moves.
 function movedRequest(request: BotRequest): BotRequest {
   const copy = { ...request }
+  // The chat and its pending report stay on the sending computer.
+  if (copy.delivery) copy.delivery = deliveryEndTriage(copy.delivery)
   delete copy.pendingRemoteStop
   delete copy.remoteDispatchPending
   return copy
