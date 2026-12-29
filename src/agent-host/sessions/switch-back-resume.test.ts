@@ -1486,4 +1486,47 @@ describe('switching back to an earlier agent', () => {
     expect(h.piPrompts[0]?.text).toContain('first question')
     expect(h.piPrompts[0]?.text).toContain('middle question')
   })
+
+  it('does not mark a connecting switch-back turn as failed on shutdown', async () => {
+    let blocking = false
+    const checking = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const tailChecked = Promise.withResolvers<void>()
+    const h = await createSwitchBackHarness({
+      outside: {
+        lastRequest: async () => null,
+        holder: async (agent) => {
+          if (blocking && agent === 'codex') {
+            checking.resolve()
+            await release.promise
+          }
+          return null
+        },
+        tail: async (agent) => {
+          if (blocking && agent === 'codex') tailChecked.resolve()
+          return null
+        },
+      },
+    })
+    const id = await h.start('codex')
+    await h.change(id, claude)
+    await h.sessions.switchAgentFromTool(id, { agentId: 'codex' })
+    expect(h.sessions.summary(id).acpSessionId).toBe(codexThreadId(1))
+    expect((await h.saved(id))?.lastTurn?.reason).toBe('end_turn')
+
+    blocking = true
+    await h.sessions.prompt(id, message('third question'))
+    await checking.promise
+    try {
+      h.sessions.shutdown()
+    } finally {
+      release.resolve()
+    }
+    await tailChecked.promise
+    await new Promise((resolve) => setImmediate(resolve))
+    await h.sessions.flush()
+
+    expect((await h.saved(id))?.lastTurn).toBeUndefined()
+    expect(h.sessions.summary(id).status).not.toBe('failed')
+  })
 })
