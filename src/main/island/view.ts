@@ -49,7 +49,7 @@ import type { StepState } from '@shared/workflow'
 import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
 import { templateText } from '@shared/template-text'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { builtinToolName, displayServerName, displayToolTitle } from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale, t } from '../i18n'
 import { fitsCard, fitsTitle } from './card-text'
@@ -361,7 +361,7 @@ function mcpName(title: string, mcpTool?: { server: string; tool: string } | nul
   if (call.server !== KETTU_SERVER) {
     return islandT('line.mcp', { server: call.server, tool: call.tool })
   }
-  return kettuToolT(call.tool as never, { defaultValue: call.tool }) as string
+  return kettuToolT(call.tool as never, { defaultValue: builtinToolName(call.tool) }) as string
 }
 
 /**
@@ -690,7 +690,9 @@ function buildRequest(
         const message = kind === 'form' ? permission.elicitation.message : ''
         return make(
           'kettu',
-          islandT(kind === 'form' ? 'request.form' : 'request.page', { server }),
+          islandT(kind === 'form' ? 'request.form' : 'request.page', {
+            server: displayServerName(server, locale()),
+          }),
           message ? [clip(message)] : [],
           false,
         )
@@ -901,7 +903,7 @@ function buildRequest(
         const heading = listedChange ? islandT('request.pathsOnly', { title }) : title
         return permit(heading, paths.join('\n'), paths, false)
       }
-      const rawToolTitle = titleOf(tool)
+      const shownToolTitle = titleOf(tool)
       // Even a shell test can parse as JSON. Show the actual input, including its delimiters.
       if (executeJsonArgs && tool.rawInput) {
         const command = formatInputLines(commandWithDirectory(tool.rawInput))
@@ -911,12 +913,21 @@ function buildRequest(
       }
       const formatted = formatInputLines(tool.rawInput)
       if (formatted === null) {
-        const words = clip(rawToolTitle)
+        const words = clip(shownToolTitle)
         return permit(title, null, words ? [words] : [], false)
       }
-      const namedTitle = rawToolTitle.trim()
-      const cardTitle = namedTitle || title
-      const cardTitleIssue = namedTitle ? titleIssueOf(rawToolTitle) : null
+      const namedTitle = shownToolTitle.trim()
+      const originalTitle = tool.title.trim()
+      let cardTitle = namedTitle || title
+      let cardTitleIssue: 'hidden' | 'part' | null = namedTitle
+        ? titleIssueOf(shownToolTitle)
+        : null
+      if (hidesText(tool.title)) {
+        cardTitleIssue = 'hidden'
+      } else if (cardTitleIssue === 'part' && originalTitle && titleIssueOf(tool.title) === null) {
+        cardTitle = originalTitle
+        cardTitleIssue = null
+      }
       return permit(cardTitle, formatted.text, formatted.lines, true, cardTitleIssue)
     }
     case 'origin': {
@@ -995,7 +1006,9 @@ function waitingLine(pending: PendingRequest | undefined, projectPath: string): 
       if (pending.permission.plan) return islandT('request.plan')
       if (pending.permission.elicitation) {
         const { server, kind } = pending.permission.elicitation
-        return islandT(kind === 'form' ? 'request.form' : 'request.page', { server })
+        return islandT(kind === 'form' ? 'request.form' : 'request.page', {
+          server: displayServerName(server, locale()),
+        })
       }
       const preview = protectedCommand(pending.tool, pending.permission)
       if (preview !== undefined) return islandT('line.run', { command: clip(preview) })

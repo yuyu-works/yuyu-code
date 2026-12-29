@@ -1041,3 +1041,180 @@ describe('Dynamic Island while background tasks go on (#9931)', () => {
     })
   })
 })
+
+describe('Dynamic Island built-in tool and server branding (#2227)', () => {
+  const elicitationEntry = (id: string, server: string): ToolEntry => ({
+    kind: 'tool',
+    id,
+    title: server,
+    toolKind: 'other',
+    status: 'pending',
+    locations: [],
+    content: [],
+    permission: {
+      requestId: `req-${id}`,
+      options: [{ id: 'cancel', name: 'Cancel', kind: 'reject_once' }],
+      elicitation: {
+        kind: 'form',
+        server,
+        message: 'Confirm settings',
+        fields: [],
+      },
+    },
+    permissionResult: null,
+  })
+
+  it.each([
+    ['en', 'Yuyu Code'],
+    ['zh-CN', '鱼鱼 Code'],
+  ] as const)(
+    'brands built-in kettu elicitation server and unknown built-in tools in %s',
+    (locale, appName) => {
+      setLocale(locale)
+      const ownHost: HostState = {
+        ...makeHost([
+          makeSession('s-elicit', { status: 'awaiting_permission', permissionCount: 1 }),
+        ]),
+        requests: new Map([
+          [
+            's-elicit',
+            { requests: pendingRequests([elicitationEntry('e1', 'kettu')]), askedAt: {} },
+          ],
+        ]),
+      }
+      const ownView = buildView([ownHost], NOW).view
+      expect(ownView.requests[0]?.title).toContain(appName)
+      expect(ownView.requests[0]?.title).not.toMatch(/kettu/i)
+      expect(ownView.rows[0]?.line).toContain(appName)
+      expect(ownView.rows[0]?.line).not.toMatch(/kettu/i)
+
+      const forkHost: HostState = {
+        ...makeHost([makeSession('s-fork', { status: 'awaiting_permission', permissionCount: 1 })]),
+        requests: new Map([
+          [
+            's-fork',
+            { requests: pendingRequests([elicitationEntry('e2', 'kettu-fork')]), askedAt: {} },
+          ],
+        ]),
+      }
+      const forkView = buildView([forkHost], NOW).view
+      expect(forkView.requests[0]?.title).toContain('kettu-fork')
+      expect(forkView.requests[0]?.title).not.toContain(appName)
+
+      const toolHost: HostState = {
+        ...makeHost([makeSession('s-tool', { status: 'awaiting_permission', permissionCount: 1 })]),
+        requests: new Map([
+          [
+            's-tool',
+            {
+              requests: pendingRequests([
+                {
+                  kind: 'tool',
+                  id: 'e3',
+                  title: 'kettu: a_tool_added_later',
+                  toolKind: 'other',
+                  status: 'pending',
+                  locations: [],
+                  content: [],
+                  permission: {
+                    requestId: 'req-tool',
+                    options: [{ id: 'allow', name: 'Allow', kind: 'allow_once' }],
+                  },
+                  permissionResult: null,
+                },
+              ]),
+              askedAt: {},
+            },
+          ],
+        ]),
+      }
+      const toolView = buildView([toolHost], NOW).view
+      expect(toolView.requests[0]?.title).toContain('a_tool_added_later')
+      expect(toolView.requests[0]?.title).not.toMatch(/kettu/i)
+    },
+  )
+
+  it.each([
+    ['en', 'Yuyu Code', ': '],
+    ['zh-CN', '鱼鱼 Code', '：'],
+  ] as const)(
+    'keeps allow buttons when raw title fits after branded title overflows, and blocks hidden raw titles in %s (#2227)',
+    (locale, appName, sep) => {
+      setLocale(locale)
+      const buildToolReq = (
+        id: string,
+        title: string,
+        titleTemplate?: {
+          key: 'codex.approval.mcpToolTitle'
+          params: { server: string; tool: string }
+        },
+      ) => {
+        const entry: ToolEntry = {
+          kind: 'tool',
+          id,
+          title,
+          ...(titleTemplate ? { titleTemplate } : {}),
+          toolKind: 'other',
+          status: 'pending',
+          locations: [],
+          content: [],
+          rawInput: '{"arg":1}',
+          permission: {
+            requestId: `req-${id}`,
+            options: [
+              { id: 'allow', name: 'Allow once', kind: 'allow_once' },
+              { id: 'deny', name: 'Deny', kind: 'reject_once' },
+            ],
+          },
+          permissionResult: null,
+        }
+        const host: HostState = {
+          ...makeHost([
+            makeSession(`s-${id}`, { status: 'awaiting_permission', permissionCount: 1 }),
+          ]),
+          requests: new Map([[`s-${id}`, { requests: pendingRequests([entry]), askedAt: {} }]]),
+        }
+        return buildView([host], NOW).view.requests[0]
+      }
+
+      // 26 uppercase A's: raw `kettu: AAA...` fits on one line, while branded `Yuyu Code: AAA...` /
+      // `鱼鱼 Code：AAA...` overflows. Both templated and untemplated must keep both buttons and draw
+      // the complete title that was measured.
+      const tool26 = 'A'.repeat(26)
+      const raw26 = `kettu: ${tool26}`
+      const untemplated26 = buildToolReq('raw26', raw26)
+      expect(untemplated26?.options).toHaveLength(2)
+      expect(untemplated26?.title).toBe(raw26)
+
+      const templated26 = buildToolReq('tpl26', raw26, {
+        key: 'codex.approval.mcpToolTitle',
+        params: { server: 'kettu', tool: tool26 },
+      })
+      expect(templated26?.options).toHaveLength(2)
+      expect(templated26?.title).toBe(raw26)
+
+      // Short title fits when branded: shows our own name and keeps both buttons.
+      const shortReq = buildToolReq('short', 'kettu: SHORT', {
+        key: 'codex.approval.mcpToolTitle',
+        params: { server: 'kettu', tool: 'SHORT' },
+      })
+      expect(shortReq?.options).toHaveLength(2)
+      expect(shortReq?.title).toBe(`${appName}${sep}SHORT`)
+
+      // Neither branded nor raw fits: only deny stays.
+      const tool35 = 'A'.repeat(35)
+      const tooLong = buildToolReq('long35', `kettu: ${tool35}`, {
+        key: 'codex.approval.mcpToolTitle',
+        params: { server: 'kettu', tool: tool35 },
+      })
+      expect(tooLong?.options.map((o) => o.style)).toEqual(['deny'])
+
+      // Hidden characters in raw tool.title must deny-only even if the template is clean.
+      const hiddenRaw = buildToolReq('hidden', 'kettu: ‮SHORT', {
+        key: 'codex.approval.mcpToolTitle',
+        params: { server: 'kettu', tool: 'SHORT' },
+      })
+      expect(hiddenRaw?.options.map((o) => o.style)).toEqual(['deny'])
+    },
+  )
+})

@@ -21,6 +21,7 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { toolHasExpandableFailureDetail } from '@shared/hook-failure'
 import { isMcpToolDisplay } from '@shared/mcp-call'
+import { hasBlockedAmbiguousBuiltinTitle } from '@shared/yuyu/tool-labels'
 import {
   hasToolDigest,
   isMemoryStep,
@@ -84,7 +85,11 @@ export function stepFacts(sessionId: string, entry: ThreadEntry): StepFacts | nu
       durationMs: status === 'running' ? undefined : (drawing?.ms ?? seen.durationMs),
     }
     const effectiveKind: ToolKind =
-      entry.toolKind === 'execute' && isMcpToolDisplay(entry) ? 'other' : entry.toolKind
+      entry.toolKind === 'execute' &&
+      !hasBlockedAmbiguousBuiltinTitle(entry) &&
+      isMcpToolDisplay(entry)
+        ? 'other'
+        : entry.toolKind
     return {
       glyph: drawing
         ? Image01Icon
