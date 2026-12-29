@@ -156,40 +156,43 @@ describe('Bot settings', () => {
     await check(page, page)
   })
 
-  it.each(['list', 'detail'])('keeps Run now while waiting for child reports (%s)', async (page) => {
-    const store = useRoutinesStore.getState()
-    const routine = store.byId['r-000000000002']!
-    const parent = routine.activeRun!
-    const receipt = Promise.withResolvers<typeof parent>()
-    const runNow = vi.fn<typeof store.runNow>(() => receipt.promise)
-    const cancelRun = vi.fn<typeof store.cancelRun>().mockResolvedValue(undefined)
-    const show = (activeRun: typeof routine.activeRun) =>
-      act(() => store.receive({ ...routine, allowSubsessions: true, activeRun }))
-    useRoutinesStore.setState({ runNow, cancelRun })
-    try {
-      await check(page, 'routines', async () => {
-        if (page === 'detail') await press(`Open ${routine.name}`)
-        show(null)
-        expect(screen.getByRole('button', { name: 'Run now' })).toBeTruthy()
-        expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
-        for (const status of ['running', 'waiting'] as const) {
-          show({ ...parent, status })
-          expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull()
+  it.each(['list', 'detail'])(
+    'keeps Run now while waiting for child reports (%s)',
+    async (page) => {
+      const store = useRoutinesStore.getState()
+      const routine = store.byId['r-000000000002']!
+      const parent = routine.activeRun!
+      const receipt = Promise.withResolvers<typeof parent>()
+      const runNow = vi.fn<typeof store.runNow>(() => receipt.promise)
+      const cancelRun = vi.fn<typeof store.cancelRun>().mockResolvedValue(undefined)
+      const show = (activeRun: typeof routine.activeRun) =>
+        act(() => store.receive({ ...routine, allowSubsessions: true, activeRun }))
+      useRoutinesStore.setState({ runNow, cancelRun })
+      try {
+        await check(page, 'routines', async () => {
+          if (page === 'detail') await press(`Open ${routine.name}`)
+          show(null)
+          expect(screen.getByRole('button', { name: 'Run now' })).toBeTruthy()
+          expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+          for (const status of ['running', 'waiting'] as const) {
+            show({ ...parent, status })
+            expect(screen.queryByRole('button', { name: 'Run now' })).toBeNull()
+            expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
+          }
+          show({ ...parent, waitingForChildren: true })
           expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
-        }
-        show({ ...parent, waitingForChildren: true })
-        expect(screen.getByRole('button', { name: 'Stop' })).toBeTruthy()
-        const start = screen.getByRole('button', { name: 'Run now' })
-        fireEvent.click(start)
-        fireEvent.click(start)
-        expect(runNow.mock.calls).toEqual([[routine.id]])
-        expect(cancelRun).not.toHaveBeenCalled()
-      })
-    } finally {
-      useRoutinesStore.setState({ runNow: store.runNow, cancelRun: store.cancelRun })
-      await act(async () => receipt.resolve({ ...parent, id: 'next-run', sessionId: null }))
-    }
-  })
+          const start = screen.getByRole('button', { name: 'Run now' })
+          fireEvent.click(start)
+          fireEvent.click(start)
+          expect(runNow.mock.calls).toEqual([[routine.id]])
+          expect(cancelRun).not.toHaveBeenCalled()
+        })
+      } finally {
+        useRoutinesStore.setState({ runNow: store.runNow, cancelRun: store.cancelRun })
+        await act(async () => receipt.resolve({ ...parent, id: 'next-run', sessionId: null }))
+      }
+    },
+  )
 })
 
 describe('the skills and MCP page', () => {
