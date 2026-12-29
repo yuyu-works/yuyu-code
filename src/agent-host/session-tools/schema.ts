@@ -415,7 +415,7 @@ export const SESSION_TOOLS: Tool[] = [
     name: LIST_TARGETS_TOOL,
     title: 'List computers and projects',
     description:
-      'Local and paired hosts with online status, projects, agents and active session counts.',
+      'Lists this computer and paired hosts with online status, registered projects, available agents, and active session counts.',
     inputSchema: object({}),
     outputSchema: output({
       targets: {
