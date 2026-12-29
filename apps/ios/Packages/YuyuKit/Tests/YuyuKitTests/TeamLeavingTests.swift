@@ -149,6 +149,30 @@ struct TeamLeavingTests {
     #expect(await s.phone.start().team?.id == s.world.id)
   }
 
+  @Test(arguments: [10, 300])
+  func previewTransitCountsTowardExpiry(_ delay: Int) async throws {
+    let s = try Setting()
+    let api = TeamServer(base: TeamWorld.url) { request in
+      let answer = try await s.world.fetch(request)
+      if request.url?.lastPathComponent == "preview" { s.world.pass(TimeInterval(delay)) }
+      return answer
+    } access: { _ in
+      .token(s.me.id)
+    }
+    let sync = s.phone.start(api)
+    _ = try await s.phone.look(sync)
+    s.resetRequests()
+    if delay == 300 {
+      await #expect(throws: TeamLeaveError.changed) { try await sync.reviewLeave(s.world.id) }
+    } else {
+      let review = try await sync.reviewLeave(s.world.id)
+      s.world.pass(TimeInterval(300 - delay))
+      await #expect(throws: TeamLeaveError.changed) { try await sync.leave(review) }
+    }
+    #expect(s.world.now.asked == ["POST /\(s.world.id)/leave/preview"])
+    #expect(await s.phone.start().team?.id == s.world.id)
+  }
+
   @Test func expiryCancellationAndReplacementRequireNewConsent() async throws {
     let s = try Setting()
     let sync = try await s.open()

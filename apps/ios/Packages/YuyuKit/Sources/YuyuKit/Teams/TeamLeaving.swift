@@ -168,6 +168,9 @@ extension TeamSync {
     requests.leaveScope.begin(id)
     do throws(TeamLeaveError) {
       guard requests.canLeave else { throw .rateLimited }
+      // The server issues the token before its response reaches us. Count the round trip
+      // against the five minutes and leave the opaque token untouched.
+      let expires = time.now() + .seconds(300)
       let preview: LeavePreview
       do {
         preview = try await account.api.send(
@@ -177,7 +180,7 @@ extension TeamSync {
         if error.needsMembershipCheck { _ = await stillIn(team, nil) }
         throw TeamLeaveError(error, team: held)
       }
-      let expires = time.now() + .seconds(300)
+      guard time.now() < expires else { throw .changed }
       guard !preview.scopeToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
         Set(preview.projects.map(\.id)).count == preview.projects.count,
         preview.projects.allSatisfy({
