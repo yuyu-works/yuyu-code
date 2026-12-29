@@ -29,11 +29,25 @@ actor ShownLanguageTestGate {
     }
   }
 
-  nonisolated static func withLanguage<T>(_ code: String, body: () async throws -> T) async rethrows -> T {
+  nonisolated static func withLanguage<T>(_ code: String?, body: () async throws -> T) async rethrows -> T {
     await shared.acquire()
+    do {
+      let result = try await temporarilyShow(code, body: body)
+      await shared.release()
+      return result
+    } catch {
+      await shared.release()
+      throw error
+    }
+  }
+
+  /// The caller already holds the gate, including while checking that the previous language was restored.
+  fileprivate nonisolated static func temporarilyShow<T>(_ code: String?, body: () async throws -> T) async rethrows
+    -> T
+  {
     let previous = ShownLanguage.code
-    ShownLanguage.show(code)
-    let restore: () -> Void = {
+    if let code { ShownLanguage.show(code) }
+    defer {
       if let previous {
         ShownLanguage.show(previous)
       } else if let launched = Bundle.main.preferredLocalizations.first {
@@ -42,22 +56,34 @@ actor ShownLanguageTestGate {
         ShownLanguage.show(moduleDefault, in: Bundle.module)
       }
     }
-    do {
-      let result = try await body()
-      restore()
-      await shared.release()
-      return result
-    } catch {
-      restore()
-      await shared.release()
-      throw error
-    }
+    return try await body()
   }
 }
 
-@Suite(.serialized) struct YuyuKitLocalizationTests {
+/// Readers and writers share the gate across suites. Acquire it once per case, including
+/// parameterized cases, so a suite never holds the gate while its children wait for it.
+struct ShownLanguageScope: TestTrait, SuiteTrait, TestScoping {
+  let code: String?
+  var isRecursive: Bool { true }
+
+  init(_ code: String? = nil) {
+    self.code = code
+  }
+
+  func scopeProvider(for test: Test, testCase: Test.Case?) -> Self? {
+    testCase == nil ? nil : self
+  }
+
+  func provideScope(for test: Test, testCase: Test.Case?, performing function: @Sendable () async throws -> Void)
+    async throws
+  {
+    try await ShownLanguageTestGate.withLanguage(code, body: function)
+  }
+}
+
+@Suite(.serialized, ShownLanguageScope()) struct YuyuKitLocalizationTests {
   private func withShownLanguage(_ code: String, body: () async throws -> Void) async rethrows {
-    try await ShownLanguageTestGate.withLanguage(code, body: body)
+    try await ShownLanguageTestGate.temporarilyShow(code, body: body)
   }
 
   @Test func restoresShownLanguageCodeToNilWhenUnset() async {

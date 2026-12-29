@@ -202,6 +202,44 @@ async function fixture() {
 }
 
 describe('the OpenCode request log', () => {
+  it.each(['missing', 'complete', 'tool only'])(
+    'uses the final ACP reply only when the log ends at a tool (%s)',
+    async (final) => {
+      const { log, step, part } = await fixture()
+      clock()
+      const target = session('kilo')
+      const metrics = new AcpMetrics({ target: () => target, log })
+      metrics.onPromptStart('s')
+      metrics.onToolState('s', 'read', false)
+      step('tool', 1000, 4000)
+      part('tool', { type: 'tool', state: { time: { start: 3000, end: 4000 } } })
+      vi.setSystemTime(4000)
+      metrics.onToolState('s', 'read', true)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(target.view().lastRequest?.at).toBe(1000)
+      vi.setSystemTime(5000)
+      metrics.onOutput('s', false, final === 'tool only' ? '' : 'Done')
+      if (final === 'complete') step('reply', 4100, 6000)
+      vi.setSystemTime(6000)
+      metrics.onPromptEnd('s', 'end_turn', {
+        input: 500,
+        output: 80,
+        thought: null,
+        cacheRead: 200,
+        cacheWrite: 0,
+        total: 780,
+      })
+      await vi.advanceTimersByTimeAsync(300)
+      expect(target.view().lastRequest).toMatchObject(
+        final === 'missing'
+          ? { at: 4000, input: 500, output: 80, cacheRead: 200 }
+          : { at: final === 'complete' ? 4100 : 1000, output: 120, cacheRead: 50 },
+      )
+      expect(target.view().speed?.turn.requests).toBe(final === 'complete' ? 2 : 1)
+      metrics.stop()
+    },
+  )
+
   it('retries a step still being written after its tool finished', async () => {
     const { log, step } = await fixture()
     clock()

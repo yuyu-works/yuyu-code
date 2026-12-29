@@ -13682,8 +13682,8 @@ describe('list_sessions remote pagination', () => {
     const page = { projectPath: '/repo', includeArchived: true, limit: 3 }
     expect(current.calls).toEqual([
       page,
-      { ...page, cursor: 'page-1' },
-      { ...page, cursor: 'page-2' },
+      { ...page, limit: 200, cursor: 'page-1' },
+      { ...page, limit: 200, cursor: 'page-2' },
     ])
     expect(current.out.structuredContent).toEqual(legacy.out.structuredContent)
     expect(current.out.structuredContent).toMatchObject({
@@ -13714,6 +13714,20 @@ describe('list_sessions remote pagination', () => {
       sessions: [{ id: 'untitled', title: 'Untitled session' }],
     })
   })
+
+  it.each(['rare', 'absent'])(
+    'bounds remote archive reads for a small result limit and the title "%s"',
+    async (query) => {
+      const pages = Array.from({ length: 12 }, (_, i) => [row(`other-${i}`, 100 - i)])
+      pages.push([row('found', 20, { title: 'Rare' })])
+      const active = [row('older', 10, { archivedAt: null, title: 'Rare' })]
+      const input = { limit: 1, project: 'App', query, include_archived: true }
+      const legacy = await list(active, pages, input, true)
+      const current = await list(active, pages, input, false)
+      expect(current.out).toEqual(legacy.out)
+      expect(current.calls.length).toBeLessThanOrEqual(4)
+    },
+  )
 
   it('counts only a Bot’s own work and permitted sessions before stopping', async () => {
     const pages = [

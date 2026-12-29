@@ -2840,7 +2840,9 @@ export class AcpConnection implements AgentConnection {
           update.sessionUpdate === 'agent_message_chunk' ||
           update.sessionUpdate === 'agent_thought_chunk'
         ) {
-          this.acpMetrics.onOutput(sessionId, update.sessionUpdate === 'agent_thought_chunk')
+          const thought = update.sessionUpdate === 'agent_thought_chunk'
+          const text = update.content.type === 'text' ? update.content.text : ''
+          this.acpMetrics.onOutput(sessionId, thought, text)
         } else if (
           update.sessionUpdate === 'tool_call' ||
           update.sessionUpdate === 'tool_call_update'
