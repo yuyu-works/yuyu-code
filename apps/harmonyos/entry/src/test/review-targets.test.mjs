@@ -22,6 +22,32 @@ function component(file, names, deps = {}) {
   return new Function(...Object.keys(deps), code + '\nreturn new Page();')(...Object.values(deps));
 }
 
+test('the swarm lane keeps the requested second approval open until it goes away', () => {
+  const panel = component('pages/SwarmPanelPage',
+    ['derivedLanes', 'swarmKey', 'resolveRequestedApprovalTaskId', 'effectiveOpenedTaskId'], kit);
+  const snapshot = {
+    swarmId: 's', posts: [], createdAt: '2026-12-26T00:00:00.000Z',
+    members: [{ name: 'worker', role: 'worker', state: 'waiting', sessionId: 'b', model: null }],
+  };
+  const target = { swarmId: 's', sessionId: 'h/b', entryId: 'two' };
+  panel.store = { pendingSwarmApprovalOpen: target, swarmMemberTurnStartedAtFor: () => ({}) };
+  panel.clockMs = Date.now();
+  panel.openedTaskId = null;
+  const first = { ...target, entryId: 'one', title: 'First', memberName: 'worker', requestedAt: 1 };
+  const second = { ...first, entryId: 'two', title: 'Second', requestedAt: 2 };
+  const opened = pending => {
+    const lanes = panel.derivedLanes(snapshot, pending);
+    const id = panel.effectiveOpenedTaskId(snapshot, lanes);
+    return lanes.tasks.find(task => task.id === id);
+  };
+  const selected = opened([first, second]);
+  assert.equal(selected?.approval.entryId, 'two');
+  panel.openedTaskId = selected.id;
+  panel.store.pendingSwarmApprovalOpen = null;
+  assert.equal(opened([first, second])?.approval.entryId, 'two');
+  assert.equal(opened([first]), undefined);
+});
+
 test('swarm approval targets use both session and entry, including session-only notices', () => {
   const panel = component('pages/SwarmPanelPage', ['resolveRequestedApprovalTaskId']);
   const target = { swarmId: 's', sessionId: 'h/b', entryId: 'two' };
@@ -99,7 +125,7 @@ for (const change of ['same frame', 'settled', 'unmounted', 'left', 'background'
 }
 
 // HostSessions coalesces entry patches for one frame. A receipt in the same frame flushes them first.
-function linkSession(t, two = false) {
+function linkSession(t, two = false, three = false) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const sessionId = 'h1/s';
   const url = 'https://example.org/';
@@ -127,6 +153,7 @@ function linkSession(t, two = false) {
   });
   const first = entry('one', 'p', url);
   const entries = two ? [first, entry('two', 'q', url + 'two')] : [first];
+  if (three) entries.push(entry('three', 'r', url + 'three'));
   const session = { id: 's', agentId: 'codex', status: 'awaiting_permission', updatedAt: 1 };
   const snapshot = client.wire.receive({ type: 'response', id: client.wire.snapshotSession('s').id,
     result: { session, entries, seq: 1 } });
@@ -155,11 +182,11 @@ const { RequestDock } = load('components/RequestDock.ets', {
   ...kit, ownAnswers, PendingActionTracker, evaluateAnswerOutcome, showAppToast() {},
 });
 
-for (const change of ['accepted', 'same frame', 'dock removed', 'next request', 'manual page', 'left',
+for (const change of ['accepted', 'same frame', 'dock removed', 'next request', 'manual page', 'page after update', 'left',
   'gone', 'failed', 'background', 'url', 'timeout']) {
   test('dock receives a link approval after the host update: ' + change, async t => {
-    const two = change === 'next request' || change === 'manual page';
-    const { store, sessionId, url, opened, sent, patch, reply, context } = linkSession(t, two);
+    const two = ['next request', 'manual page', 'page after update'].includes(change);
+    const { store, sessionId, url, opened, sent, patch, reply, context } = linkSession(t, two, change === 'page after update');
     const requests = () => kit.waitingOpenRequests(store.activeThread.entries);
     let visible = true;
     const dock = open(RequestDock, {
@@ -181,6 +208,11 @@ for (const change of ['accepted', 'same frame', 'dock removed', 'next request', 
         dock.requests = remaining;
         dock.onRequestsChanged();
         assert.equal(dock.current().id, two ? 'two' : 'one');
+        if (change === 'page after update') {
+          t.mock.timers.tick(650);
+          dock.stepPage(1);
+          assert.equal(dock.current().id, 'three');
+        }
       } else {
         assert.equal(remaining.length, 0);
         dock.aboutToDisappear();

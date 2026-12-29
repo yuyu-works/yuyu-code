@@ -10494,7 +10494,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       const unlisted = !workReq && !this.hasCurrentBotList(workHostId) &&
         !this.botRequests.some((job: BotRequest): boolean => job.hostId === workHostId &&
           (job.id === botRef.requestId || (job.sessionId === workSessionId && (job.targetHostId ?? job.hostId) === workHostId)));
-      if (unlisted || (localOnly && workReq && route.kind === 'direct')) {
+      // A live work card can also arrive before the matching job changes to waiting_user.
+      const starting = workReq?.status === 'running' || workReq?.status === 'queued';
+      if (unlisted || starting || (localOnly && workReq && route.kind === 'direct')) {
         const rows = this.approvalRows(fullSessionId, (entry: ThreadEntry): boolean =>
           (entry.permission?.requestId ?? entry.question?.requestId) === requestId, summary);
         if (rows.length !== 1) return route;

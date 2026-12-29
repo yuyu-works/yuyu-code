@@ -517,7 +517,7 @@ export struct MediaViewerSheet {
     this.slotStates.forEach((state: LoadedSlotState, key: string): void => {
       if (state.previewOnly) this.slotStates.delete(key);
     });
-    void this.loadActiveAndNeighbors();
+    void this.loadActiveAndNeighbors(true);
   }
 
   onItemsChanged(): void {
@@ -803,12 +803,13 @@ export struct MediaViewerSheet {
     }
   }
 
-  private async loadActiveAndNeighbors(): Promise<void> {
+  private async loadActiveAndNeighbors(retryVisible: boolean = false): Promise<void> {
     const list = this.visibleItems();
     const idx = this.currentIndex();
     const cur = list[idx];
     if (cur !== undefined) {
-      await this.loadSlot(cur);
+      const state = this.slotStates.get(cur.sourceKey);
+      await this.loadSlot(cur, retryVisible && state?.status === 'error' && state.retryable === true);
     }
     if (!this.alive) return;
     if (cur?.sourceKey.startsWith('draft:')) return;
@@ -864,7 +865,7 @@ export struct MediaViewerSheet {
     this.currentSourceKey = list[nextIdx].sourceKey;
     this.currentScale = 1.0;
     this.onCurrentKeyChange(this.currentSourceKey);
-    void this.loadActiveAndNeighbors();
+    void this.loadActiveAndNeighbors(true);
   }
 
   private triggerZoom(kind: 'in' | 'out' | 'fit'): void {

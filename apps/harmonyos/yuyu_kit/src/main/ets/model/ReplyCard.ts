@@ -80,7 +80,7 @@ const BLANK_OR_RULE_RE = /^(?:-{3,})?\s*$/;
 const ONLY_TICKS_RE = /^`+$/;
 const FENCE_HEAD_RE = /^(?:-{3,}|\s*```[A-Za-z0-9_]*)\s*\n/;
 const FENCE_TAIL_RE = /\n\s*```\s*$/;
-const NUMBER_RE = /^([0-9]+)[.、)]\s*\S/;
+const NUMBER_RE = /^([0-9]+)(?:\.\s+|[、)]\s*)\S/;
 const NUMBER_MARK_RE = /^[0-9]+[.、)]\s*/;
 const SAID_RE = /^(.{1,24}?)[：:]\s*(.+)$/;
 const RECOMMENDED_RE = /\s*[（(]\s*(?:推荐|建议|首选|おすすめ|추천|recommended)\s*[)）]\s*$/i;
@@ -442,7 +442,7 @@ export class ReplyCard {
   }
 
   /** Reads the block of the card `name`, as `nameOf` gives it. */
-  static parse(name: string, source: string, done: boolean): ReplyCard {
+  static parse(name: string, source: string, done: boolean, keepLabels: boolean = false): ReplyCard {
     const known = BUILTIN_KINDS.has(name);
     const alias = known || name.includes('/') ? undefined : CARD_ALIASES.get(name);
     const type = alias !== undefined ? alias.type : name;
@@ -482,7 +482,8 @@ export class ReplyCard {
       let notesStart = -1;
       if (type === 'code') {
         for (let i = at; i < lines.length; i++) {
-          if (lines[i].startsWith('|')) {
+          // A leading pipe can also be source code, for example a TypeScript union.
+          if (lines[i].startsWith('|') && i + 1 < lines.length && RULE_ROW_RE.test(lines[i + 1])) {
             notesStart = i;
             break;
           }
@@ -602,11 +603,11 @@ export class ReplyCard {
       if (own.length === 1) {
         const idx = own[0];
         if (!settings.has('best')) settings.set('best', rows[idx][0]);
-        rows[idx][1] = rows[idx][1].replace(SAYS_RECOMMENDED_RE, '');
+        if (!keepLabels) rows[idx][1] = rows[idx][1].replace(SAYS_RECOMMENDED_RE, '');
       }
       for (let i = 0; i < rows.length; i++) {
         if (RECOMMENDED_RE.test(rows[i][0])) {
-          rows[i][0] = rows[i][0].replace(RECOMMENDED_RE, '');
+          if (!keepLabels) rows[i][0] = rows[i][0].replace(RECOMMENDED_RE, '');
           if (!settings.has('best')) settings.set('best', rows[i][0]);
           break;
         }
@@ -616,7 +617,7 @@ export class ReplyCard {
     if (type === 'compare' && head !== null) {
       for (let i = 0; i < head.length; i++) {
         if (RECOMMENDED_RE.test(head[i])) {
-          head[i] = head[i].replace(RECOMMENDED_RE, '');
+          if (!keepLabels) head[i] = head[i].replace(RECOMMENDED_RE, '');
           if (!settings.has('best')) settings.set('best', head[i]);
           break;
         }
@@ -634,7 +635,7 @@ export class ReplyCard {
       }
       if (noted.length === 1) {
         const picked = noted[0];
-        rows[picked.index][0] = picked.point;
+        if (!keepLabels) rows[picked.index][0] = picked.point;
         settings.set('mark', `${picked.point}\t${picked.note}`);
       }
     }

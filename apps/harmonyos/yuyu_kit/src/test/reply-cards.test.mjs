@@ -71,6 +71,17 @@ test('parseMarkdown treats a ui block inside an outer code fence as code', () =>
   assert.ok(blocks[0].code?.includes('```ui chart'));
 });
 
+test('code cards keep union types before a trailing annotation table', () => {
+  const source = "type Result =\n| 'ok'\n| 'fail'\nconst value: Result = 'ok'";
+  for (const notes of ['', '\n| Mark | Note |\n|---|---|\n| 1 | Example |']) {
+    const text = ['```ui code', 'lang: ts', '', source + notes, '```'].join('\n');
+    const blocks = parseMarkdown(text);
+    assert.equal(blocks[0].code, source);
+    assert.ok(ReplyCard.plain(text).includes(source));
+    if (notes) assert.equal(blocks[1].kind, 'list');
+  }
+});
+
 test('parseMarkdown renders chart, code, draft, app, task-list, single-col, and unknown cards without ui source', () => {
   // Chart with settings and note
   const chartBlocks = parseMarkdown([
@@ -225,6 +236,70 @@ test('streaming hides partial settings and rows, and ConversationRows settles wh
   assert.equal(settledRows[0].markdown?.[1].rows?.length, 3); // header + Search + Cart
 });
 
+test('a pasted UI example stays readable in the user bubble while the assistant renders its card', () => {
+  const body = 'title: Demo\n<button>Send</button>';
+  const text = ['```ui app', body, '```'].join('\n');
+  const rows = new ConversationRows().build([
+    { id: 'u', kind: 'user', createdAt: 1, text },
+    { id: 'a', kind: 'assistant', createdAt: 2, text },
+  ]);
+  assert.equal(rows[0].markdown[0].kind, 'code');
+  assert.equal(rows[0].markdown[0].code, body);
+  assert.deepEqual(rows[1].markdown.map(block => block.kind), ['paragraph', 'card_on_computer']);
+  const gallery = ['```ui gallery', '| File | Caption |', '|---|---|', '| cat.png | Cat |', '```'].join('\n');
+  const user = new ConversationRows().build([{ id: 'u2', kind: 'user', createdAt: 3, text: gallery }]);
+  assert.equal(user[0].markdown[0].kind, 'card_gallery');
+});
+
+test('memory, workspace files and role previews show the source of a stored UI example', () => {
+  const body = 'title: Demo\n<button>Save</button>';
+  const text = ['```ui app', body, '```'].join('\n');
+  const empty = () => '';
+  const off = () => false;
+  const rendered = [];
+  const parts = {
+    parseMarkdown, scaledFont: size => size, relativeTimeText: empty, byteSizeText: empty,
+    botV2Strings: () => ({}), hostAdminStrings: () => ({}), isMemoryLayerExternal: off,
+    MarkdownText: ({ blocks }) => rendered.push(blocks[0].code),
+    HostMarkdownText: ({ blocks }) => rendered.push(blocks[0].code),
+  };
+  function preview(name, values) {
+    const path = (name.endsWith('Page') ? 'pages/' : 'components/') + name + '.ets';
+    const { struct } = load(path, parts)[name];
+    return Object.assign(Object.create(struct.prototype), { store: {}, palette: {}, strings: {} }, values);
+  }
+  const memory = preview('BotMemoryView', {
+    bot: {}, readingEntry: { description: '', body: text }, botLayerStatus: off, canEditEntry: off,
+    canDeleteEntry: off, canMoveEntryToGlobal: off, validReadingExternalUrl: empty, hostOnline: off,
+    editorOpen: true, editorPreview: true, draftTitle: 'Demo', draftDescription: '', draftBody: text, saveError: '',
+  });
+  memory.MemoryReaderOverlay();
+  memory.MemoryEditorModal();
+  preview('BotSpaceView', { previewEntry: {}, previewError: '', previewContent: { content: text } }).PreviewOverlay();
+  preview('BotSettingsPage', { roleEditorOpen: true, lang: empty, online: off,
+    currentRolePreviewMarkdown: () => text }).RoleEditorOverlay();
+  preview('MemoryEntryPage', { pageTitle: empty, activeEntry: () => ({}), isReadOnlyView: () => true,
+    bodyDraft: text, descDraft: '', errorText: '', validExternalUrl: empty, canDeleteCurrent: off,
+    canMoveCurrentToGlobal: off }).build();
+  assert.deepEqual(rendered, Array(5).fill(body));
+});
+
+test('the artifact reader and its preview keep UI examples as source', async () => {
+  const { documentPaper } = await import('../main/ets/model/ArtifactPaper.ts');
+  const { ArtifactDocumentViewer } = load('components/ArtifactNativeViewers.ets', {
+    parseMarkdown, utf8Decode: bytes => new TextDecoder().decode(bytes),
+  });
+  const body = 'title: Demo\n<button>Send</button>';
+  const text = ['```ui app', body, '```'].join('\n');
+  const doc = Object.assign(Object.create(ArtifactDocumentViewer.struct.prototype), {
+    art: { id: 'a', title: 'Demo' }, version: 1, initialPlace: '',
+    store: { readArtifactFile: async () => new TextEncoder().encode(text) },
+  });
+  await doc.loadDoc();
+  assert.equal(doc.blocks[0].code, body);
+  assert.ok(documentPaper(text, false).includes('&lt;button&gt;Send&lt;/button&gt;'));
+});
+
 test('file and task documents keep ui examples as code, including valid card syntax', async () => {
   const { FilePreviewPage } = load('pages/FileEditorPage.ets', { parseMarkdown });
   const { TaskDocumentScreen } = load('pages/TaskDocumentScreen.ets', { parseMarkdown });
@@ -327,6 +402,27 @@ test('copy, Markdown export, find, and previews strip ui fences and settings', (
   const lastMsg = extractLastAgentMessage([{ id: 'a2', kind: 'assistant', createdAt: 4, text: cardOnly }]);
   assert.ok(lastMsg.includes('Requests per day'));
   assert.ok(!lastMsg.includes('```ui'));
+});
+
+test('visible card tables keep inline recommendations and chart events', () => {
+  for (const [type, source, label] of [
+    ['choice', '| Option | Why |\n|---|---|\n| Redirect (recommended) | Safe |', 'Redirect (recommended)'],
+    ['choice', '| Option | Why |\n|---|---|\n| Redirect | 推荐：避免失效 |', '推荐：避免失效'],
+    ['compare', '| Redis (recommended) | Cookie |\n|---|---|\n| yes | no |', 'Redis (recommended)'],
+    ['chart', 'kind: line\n| Day | Visits |\n|---|---|\n| Tue (outage) | 0 |', 'Tue (outage)'],
+  ]) {
+    const blocks = parseMarkdown(['```ui ' + type, source, '```'].join('\n'));
+    assert.ok(blocks.find(b => b.kind === 'table').rows.flat(2).some(span => span.text === label), label);
+  }
+});
+
+test('reply card cells keep numbered filenames and decimal labels', () => {
+  const body = '| File | Caption |\n|---|---|\n| 1.png | A |\n| 2.png | B |';
+  assert.deepEqual(ReplyCard.parse('gallery', body, true).galleryItems().map(item => item.path), ['1.png', '2.png']);
+  assert.ok(ReplyCard.parse('files', body, true).markdown().includes('2.png'));
+  const chart = '| Time | Value |\n|---|---|\n| 1.5 | A |\n| 2.5 | B |';
+  assert.ok(ReplyCard.parse('chart', chart, true).markdown().includes('1.5'));
+  assert.ok(!ReplyCard.parse('choice', '| Choice |\n|---|\n| 1. A |\n| 2. B |', true).markdown().includes('1. A'));
 });
 
 test('ReplyCard.galleryItems extracts paths, captions, and details only for gallery cards', () => {

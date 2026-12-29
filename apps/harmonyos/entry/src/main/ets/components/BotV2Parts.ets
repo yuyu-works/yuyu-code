@@ -8,6 +8,7 @@ import { pasteboard } from '@kit.BasicServicesKit';
 import { fileIo, picker } from '@kit.CoreFileKit';
 import {
   botDeliveryAvailableActions,
+  botDeliveryAwaitsChoice,
   botDeliveryCanAct,
   botDeliveryCanHold,
   botDeliveryHeldBack,
@@ -445,7 +446,7 @@ export struct BotDeliveryDetailBlock {
           .fontSize(scaledFont(12.5, this.textSizeIndex))
           .fontColor(this.palette.ink3)
           .width('100%');
-      } else if (!this.workActive && botDeliveryCanAct(this.delivery)) {
+      } else if (botDeliveryAwaitsChoice(this.delivery) || (!this.workActive && botDeliveryCanAct(this.delivery))) {
         if (botDeliveryIsUnfinished(this.delivery)) {
           Text(this.s().deliveryUnfinishedNotice)
             .fontSize(scaledFont(12.5, this.textSizeIndex))
@@ -461,22 +462,24 @@ export struct BotDeliveryDetailBlock {
             this.DeliveryButton('push_pr', this.s().pushAndPr, true);
             this.DeliveryButton('merge', this.s().merge, false);
           }
-          Button({ type: ButtonType.Normal }) {
-            Row({ space: 5 }) {
-              if (this.spinnerAction === 'discard') {
-                TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.reduceMotion });
+          if (!this.workActive) {
+            Button({ type: ButtonType.Normal }) {
+              Row({ space: 5 }) {
+                if (this.spinnerAction === 'discard') {
+                  TurnDots({ phase: 'chase', color: this.palette.ink2, dotGridSize: 12, reduceMotion: this.reduceMotion });
+                }
+                Text(this.s().discard)
+                  .fontSize(scaledFont(13, this.textSizeIndex))
+                  .fontColor(this.palette.ink2);
               }
-              Text(this.s().discard)
-                .fontSize(scaledFont(13, this.textSizeIndex))
-                .fontColor(this.palette.ink2);
             }
+              .height(36)
+              .padding({ left: 12, right: 12 })
+              .backgroundColor(this.palette.subtle)
+              .borderRadius(10)
+              .enabled(!this.busy && !this.disabledState)
+              .onClick((): void => this.requestDiscard());
           }
-            .height(36)
-            .padding({ left: 12, right: 12 })
-            .backgroundColor(this.palette.subtle)
-            .borderRadius(10)
-            .enabled(!this.busy && !this.disabledState)
-            .onClick((): void => this.requestDiscard());
         }
         .width('100%');
       } else if (botDeliveryCanHold(this.delivery)) {

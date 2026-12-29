@@ -1185,6 +1185,46 @@ function escalatedApproval(confirm = true) {
   return { ...app, sent, link, job, card, entries };
 }
 
+test('same-host Bot work answers the current card while the job still appears queued or running', async () => {
+  for (const status of ['running', 'queued']) {
+    for (const verify of [false, true]) {
+      const app = localWorkApproval(verify);
+      const { store, id, job } = app;
+      store.botRequests = [{ ...job, status }];
+      assert.deepEqual(await app.answer('once'), {});
+      assert.equal(store.isBotWorkDirectRestricted(id), false, status);
+
+      const waiting = { ...job, escalatedSessionId: 'review', updatedAt: 2 };
+      store.botRequests = [{ ...waiting, id: 'other', escalatedSessionId: 'unrelated', updatedAt: 3 }, waiting];
+      const route = store.botWorkApprovalRouteFor(id, 'permission');
+      assert.equal(route.kind, 'direct');
+      assert.equal(route.targetSessionId, 's');
+      assert.equal(route.fallbackSessionId, 'review');
+      assert.equal(app.prompts.length, Number(verify));
+      assert.deepEqual(app.calls.map(({ method, params }) => [method, params.sessionId, params.requestId]),
+        [['permissions.respond', 's', 'p']]);
+    }
+  }
+});
+
+test('a running job must still match its open work card through verification', async () => {
+  for (const change of [
+    app => { app.permission.sessionId = 'another'; },
+    app => { app.permission.resolvedOptionId = 'deny'; },
+    app => { app.store.botRequests[0].id = 'other'; },
+    app => { app.store.botRequests[0].targetHostId = 'other'; },
+    app => { app.store.botRequests[0].status = 'delivered'; },
+  ]) {
+    const app = localWorkApproval(true);
+    app.store.botRequests = [{ ...app.job, status: 'running' }];
+    const answer = app.answer('once');
+    change(app);
+    assert.ok((await answer).failure);
+    assert.equal(app.prompts.length, 1);
+    assert.deepEqual(app.calls, []);
+  }
+});
+
 test('Bot work without a job id uses only the unique waiting job on this computer, in either order', async () => {
   for (const reverse of [false, true]) {
     const app = escalatedApproval();
