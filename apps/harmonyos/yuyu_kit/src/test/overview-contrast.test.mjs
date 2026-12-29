@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { load, open } from './ets-page.mjs';
 
 const source = readFileSync(new URL('../../../entry/src/main/ets/theme/Palette.ets', import.meta.url), 'utf8');
 
@@ -37,5 +38,11 @@ for (const mode of ['LIGHT', 'DARK']) {
     check('ink3', 'card');
     check('ink3', 'app');
     check('control', 'controlTint');
+    const { DockActionRow } = load('components/DockActionRow.ets', {});
+    const dock = open(DockActionRow, { palette: Object.fromEntries(colors), rowWidth: 320 });
+    const action = { tone: 'main_danger' };
+    colors.set('actionLabel', dock.inkOf(action));
+    colors.set('actionFill', dock.fillOf(action));
+    check('actionLabel', 'actionFill');
   });
 }
