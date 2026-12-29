@@ -28,4 +28,13 @@ struct AppActionBoundaryTests {
         isConnected: true, hasHeldMessages: false, hasStagedSwitch: true,
         isActivelyRunning: false, isWaitingBackground: true))
   }
+
+  @Test func archivedProjectsKeepSessionRecoveryAndRequestActions() throws {
+    let flow = try source("Session/SessionScreen", from: "SubagentBar(model: model", to: "StepWaitDock(")
+    let project = try #require(flow.range(of: "model.host.archivedProject(for:"))
+    let before = flow[..<project.lowerBound]
+    #expect(before.contains("model.host.isArchived(model.id)"))
+    #expect(before.contains("AwayBar(host: model.host"))
+    #expect(before.contains("dock(request)"))
+  }
 }
