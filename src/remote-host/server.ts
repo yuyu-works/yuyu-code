@@ -469,6 +469,7 @@ export class RemoteServer {
   /** Connections that have no session yet: in their handshake, hello or pairing. */
   private readonly connections = new Set<DeviceConnection>()
   private readonly sessions = new Set<DeviceSession>()
+  private readonly renames = new Set<Promise<PairedDevice | null>>()
   /** 已完成认证并运行独立 Data Lane 协议的数据面连接，与控制面会话物理隔离。 */
   private readonly dataLanes = new Set<HostDataLane>()
   /** 数据面流路由器，供插件总线、受控端口转发与文件收件箱模块注册流处理器。 */
@@ -850,7 +851,14 @@ export class RemoteServer {
    * Renames a device and tells its open sessions; null when there is no such device or nothing
    * of the name is left once it is cleaned up.
    */
-  async renameDevice(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
+  renameDevice(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
+    if (this.stopped) return Promise.resolve(null)
+    const rename = this.rename(id, name, by)
+    this.renames.add(rename)
+    return rename.finally(() => this.renames.delete(rename))
+  }
+
+  private async rename(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
     const kept = normalizeDeviceName(name)
     const before = this.options.devices.get(id)
     if (!kept || !before) return null
@@ -947,14 +955,9 @@ export class RemoteServer {
   async stop(reason: 'remote_off' | 'stopping'): Promise<void> {
     this.stopped = true
     this.resetRdRelay(undefined, `by this computer (${reason})`)
-    if (this.refusedTimer) clearTimeout(this.refusedTimer)
-    this.refusedTimer = null
-    if (this.sweeper) clearInterval(this.sweeper)
-    this.sweeper = null
-    if (this.prober) clearInterval(this.prober)
-    this.prober = null
-    if (this.timedTimer) clearTimeout(this.timedTimer)
-    this.timedTimer = null
+    for (const timer of [this.refusedTimer, this.timedTimer]) if (timer) clearTimeout(timer)
+    for (const timer of [this.sweeper, this.prober]) if (timer) clearInterval(timer)
+    this.refusedTimer = this.timedTimer = this.sweeper = this.prober = null
     this.options.pairing.stop()
     this.options.discovery?.stop()
     await Promise.all([
@@ -962,7 +965,16 @@ export class RemoteServer {
       ...[...this.sessions].map((session) => session.close(reason)),
       ...[...this.dataLanes].map((lane) => lane.close(reason)),
     ])
-    await Promise.all([this.options.devices.flush(), this.options.activity.flush()])
+    // Batch quick renames with terminal closures, but bound the wait for a slow device write.
+    if (this.renames.size) {
+      const deadline = Promise.withResolvers<void>()
+      const timer = setTimeout(() => deadline.resolve(), 500)
+      await Promise.race([Promise.allSettled(this.renames), deadline.promise])
+      clearTimeout(timer)
+    }
+    await this.options.activity.flush()
+    await Promise.allSettled(this.renames)
+    await Promise.all([this.options.devices.flush(), this.options.activity.release()])
   }
 
   note(id: string, event: NewActivity): void {

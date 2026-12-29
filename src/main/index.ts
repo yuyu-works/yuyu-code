@@ -3704,7 +3704,7 @@ async function start(): Promise<void> {
     void dialog.showMessageBox({ type: 'warning', message: t('settings.newerFile') })
   }
   warnAboutSettings()
-  settings.onChange((next, changed) => {
+  settings.onChange((next, changed, uninstalled) => {
     warnAboutSettings()
     const transition = networkGate.observeChange(next)
 
@@ -3763,7 +3763,7 @@ async function start(): Promise<void> {
     ) {
       agentHost.pushSettings(buildHostSettings(next))
     }
-    if (changed.has('marketplace')) marketKeys.prune()
+    if (changed.has('marketplace')) marketKeys.prune(uninstalled)
     if (changed.has('remote')) {
       if (!next.remote.enabled) remoteDesktop.revokeComputerLive('remote_disabled')
       if (orderedEnabledOwnRelays(next.remote).length > 0) {

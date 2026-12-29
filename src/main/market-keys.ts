@@ -89,6 +89,8 @@ export const MAX_KEY_BYTES = 8192
 const MAX_SERVER_ID = 200
 const MAX_INPUT_NAME = 128
 const MAX_INPUTS = 64
+// Settings allow 200 servers, but Undo and sync can temporarily add more until recovery prunes them.
+const MAX_STORED_MCP_SERVERS = 1000
 /** The most plugins that may keep secrets. */
 const MAX_SECRET_PLUGINS = 1000
 /** The most webhook entries whose secrets may be kept. */
@@ -267,7 +269,7 @@ function inputsOf(spec: McpSpec): Map<string, boolean> {
   return new Map(specInputs(spec).map((input) => [input.name, spec.type === 'http']))
 }
 
-function parseValues(raw: unknown, limit = MAX_MARKET_SERVERS): Keys | null {
+function parseValues(raw: unknown, limit: number): Keys | null {
   if (!isRecord(raw)) return null
   const entries = Object.entries(raw)
   if (entries.length > limit) return null
@@ -488,13 +490,30 @@ function parseChannelSecrets(raw: unknown): Keys | null {
 function parseOAuth(raw: unknown): Map<string, string> | null {
   if (!isRecord(raw)) return null
   const entries = Object.entries(raw)
-  if (entries.length > MAX_MARKET_SERVERS) return null
+  if (entries.length > MAX_STORED_MCP_SERVERS) return null
   const oauth = new Map<string, string>()
   for (const [id, state] of entries) {
     if (id.length === 0 || id.length > MAX_SERVER_ID || !isOAuthState(state)) return null
     oauth.set(id, state)
   }
   return oauth
+}
+
+/** A new store and a version 1 import share the same defaults for all later fields. */
+function initialContents(keys: Keys, targets: Targets): Contents {
+  return {
+    keys,
+    targets,
+    oauth: new Map(),
+    agentEnv: new Map(),
+    pluginSecrets: new Map(),
+    botWebhookSecrets: new Map(),
+    botChannelSecrets: new Map(),
+    backupKey: null,
+    providerKeys: new Map(),
+    providerQueries: new Map(),
+    providerKeyAddresses: new Map(),
+  }
 }
 
 /** What a file of `version` holds: version 1 kept the input values alone. */
@@ -506,25 +525,11 @@ function parseContents(
   // Without the servers nothing tells what a value from before the lists was for, so it gets none.
   const first = (keys: Keys): Targets => (servers ? firstTargets(keys, servers) : new Map())
   if (version === 1) {
-    const keys = parseValues(raw)
-    return (
-      keys && {
-        keys,
-        targets: first(keys),
-        oauth: new Map(),
-        agentEnv: new Map(),
-        pluginSecrets: new Map(),
-        botWebhookSecrets: new Map(),
-        botChannelSecrets: new Map(),
-        backupKey: null,
-        providerKeys: new Map(),
-        providerQueries: new Map(),
-        providerKeyAddresses: new Map(),
-      }
-    )
+    const keys = parseValues(raw, MAX_STORED_MCP_SERVERS)
+    return keys && initialContents(keys, first(keys))
   }
   if (!isRecord(raw)) return null
-  const keys = parseValues(raw.values)
+  const keys = parseValues(raw.values, MAX_STORED_MCP_SERVERS)
   const waiting = new Map<string, string[]>()
   if (isRecord(raw.waitingInputs)) {
     for (const [id, names] of Object.entries(raw.waitingInputs)) {
@@ -535,7 +540,7 @@ function parseContents(
     }
   }
   const oauth = parseOAuth(raw.oauth)
-  const agentEnv = version === 3 ? parseValues(raw.agentEnv) : new Map()
+  const agentEnv = version === 3 ? parseValues(raw.agentEnv, MAX_MARKET_SERVERS) : new Map()
   // Added within version 3: a file without it holds none.
   const pluginSecrets =
     raw.pluginSecrets === undefined ? new Map() : parseValues(raw.pluginSecrets, MAX_SECRET_PLUGINS)
@@ -860,19 +865,7 @@ export class MarketKeys {
   static async load(options: MarketKeysOptions): Promise<MarketKeys> {
     const { file, cipher, log } = options
     const read = await readJsonFile(file)
-    let contents: Contents = {
-      keys: new Map(),
-      targets: new Map(),
-      oauth: new Map(),
-      agentEnv: new Map(),
-      pluginSecrets: new Map(),
-      botWebhookSecrets: new Map(),
-      botChannelSecrets: new Map(),
-      backupKey: null,
-      providerKeys: new Map(),
-      providerQueries: new Map(),
-      providerKeyAddresses: new Map(),
-    }
+    let contents = initialContents(new Map(), new Map())
     let storedPlainText = false
     let readOnly: ReadOnly | null = null
     let resave = false
@@ -1768,10 +1761,19 @@ export class MarketKeys {
    * Drops the keys of servers and inputs the settings no longer have, as after an uninstall. Those
    * of a server that is gone are held for a while, and come back if the same server does.
    */
-  prune(): void {
-    if (this.awaitsServers) return
+  prune(uninstalled: readonly MarketServer[] = []): void {
+    // Capture each edit in order, even if a reinstall arrives before the queued removal runs.
+    const recovering = this.awaitsServers ? this.options.servers() : undefined
+    if (recovering === null) return
     const by = this.editor
     void this.run(async () => {
+      if (recovering) {
+        const next = this.pruneDuringRecovery(recovering, uninstalled)
+        if (next !== this.contents && !sameContents(next, this.contents)) {
+          await this.commit(next, false)
+        }
+        return
+      }
       const servers = this.options.servers()
       if (!servers) return
       const stored = this.contents
@@ -1786,6 +1788,27 @@ export class MarketKeys {
     }).catch((error: unknown) => {
       this.options.log.error(`Could not write ${this.options.file}`, error)
     })
+  }
+
+  /** Other absent servers may still come back from sync, so leave their entries untouched. */
+  private pruneDuringRecovery(
+    servers: readonly MarketServer[],
+    uninstalled: readonly MarketServer[],
+  ): Contents {
+    const restored = this.withHeld(servers)
+    if (!uninstalled.length) return restored
+    const keys = new Map(restored.keys)
+    const targets = new Map(restored.targets)
+    const oauth = new Map(restored.oauth)
+    const now = (this.options.now ?? Date.now)()
+    for (const server of uninstalled) {
+      const { id } = server
+      this.holdServer(id, specOf(server), now)
+      keys.delete(id)
+      targets.delete(id)
+      oauth.delete(id)
+    }
+    return { ...restored, keys, targets, oauth }
   }
 
   /** Notes which servers the change of the settings before this prune sent elsewhere. */
@@ -1856,22 +1879,25 @@ export class MarketKeys {
     }
   }
 
+  private holdServer(id: string, spec: string, now: number): void {
+    const keys = this.contents.keys.get(id)
+    const targets = this.contents.targets.get(id)
+    const oauth = this.contents.oauth.get(id)
+    if (targets === undefined && oauth === undefined) return
+    const entry: HeldServer = { spec, keys, targets, oauth, at: now }
+    this.held.set(id, entry)
+    // Lets go of the values once Undo can no longer take them, prune or not.
+    setTimeout(() => {
+      if (this.held.get(id) === entry) this.held.delete(id)
+    }, UNINSTALL_HOLD_MS).unref?.()
+  }
+
   /** Holds the keys and sign-in of the servers that left the settings since the last prune. */
   private hold(servers: readonly MarketServer[]): void {
     const now = (this.options.now ?? Date.now)()
     const ids = new Set(servers.map((server) => server.id))
     for (const [id, spec] of this.known ?? []) {
-      if (ids.has(id)) continue
-      const keys = this.contents.keys.get(id)
-      const targets = this.contents.targets.get(id)
-      const oauth = this.contents.oauth.get(id)
-      if (targets === undefined && oauth === undefined) continue
-      const entry: HeldServer = { spec, keys, targets, oauth, at: now }
-      this.held.set(id, entry)
-      // Lets go of the values once Undo can no longer take them, prune or not.
-      setTimeout(() => {
-        if (this.held.get(id) === entry) this.held.delete(id)
-      }, UNINSTALL_HOLD_MS).unref?.()
+      if (!ids.has(id)) this.holdServer(id, spec, now)
     }
     for (const [id, held] of this.held) {
       if (now - held.at >= UNINSTALL_HOLD_MS) this.held.delete(id)
