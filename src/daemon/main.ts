@@ -102,7 +102,11 @@ import {
   trimServiceOutputLog,
 } from './run-output'
 import { runWithShutdownSignals } from './run-signals'
-import { resolveCliDaemonTarget, resolveServiceInstallTarget } from './runtime'
+import {
+  checkCliCommandFolder,
+  resolveCliDaemonTarget,
+  resolveServiceInstallTarget,
+} from './runtime'
 import {
   inspectSystemdService,
   installService,
@@ -1281,13 +1285,12 @@ async function run(
     probeControl: probeStatusOf,
     inspectService: () => inspectSystemdService(service),
   })
-  const data = target.dataPath
-  const socket = target.controlSocket
+  const { dataPath: data, logDir, controlSocket: socket } = target
+  await checkCliCommandFolder(command.kind, target)
+  if (command.kind === 'logs') return logs(logDir, command)
   if (!socket) {
     throw new Failure(`The data folder's path is too long for a socket; set a shorter ${DATA_ENV}`)
   }
-  await checkDataFolder(data)
-  const logDir = target.logDir
 
   switch (command.kind) {
     case 'status': {
@@ -1411,9 +1414,6 @@ async function run(
 
     case 'report':
       return report(socket, data, logDir, command)
-
-    case 'logs':
-      return logs(logDir, command)
 
     case 'verbose':
       return verbose(socket, command.on)
