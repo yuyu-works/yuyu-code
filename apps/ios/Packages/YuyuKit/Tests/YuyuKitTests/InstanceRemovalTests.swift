@@ -36,6 +36,60 @@ struct InstanceRemovalTests {
     return try store.upsertCompany(discovery: discovery, origin: origin, pinnedCertificate: nil)
   }
 
+  @Test func noRegistryIsStillAPersonalFirstLaunch() throws {
+    let store = open()
+    #expect(store.activeInstance.isOfficial)
+    #expect(!store.hasSelectedInstance && !store.isRecoveryBlocked)
+    store.retryCompanyRemovals(storage: storage)
+    #expect(!FileManager.default.fileExists(atPath: registry.path))
+    try store.markInitialSelection()
+    let data = try Data(contentsOf: registry)
+    let saved = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(Set(saved.keys) == ["version", "activeInstanceId", "hasSelectedInstance", "companyInstances"])
+  }
+
+  @Test func unreadableRegistryKeepsTheOriginalAndRetriesBeforeWriting() throws {
+    let store = open()
+    let server = try save(store)
+    let other = try save(store, number: 2)
+    try store.removeCompany(id: server.id)
+    let original = try Data(contentsOf: registry)
+    let damaged = Data("{".utf8)
+    try damaged.write(to: registry)
+    let restarted = open()
+    #expect(throws: (any Error).self) { try restarted.markInitialSelection() }
+    #expect(throws: (any Error).self) { try restarted.select(id: ServerInstance.officialId) }
+    #expect(throws: (any Error).self) { try save(restarted) }
+    #expect(try Data(contentsOf: registry) == damaged)
+
+    try original.write(to: registry)
+    try restarted.select(id: ServerInstance.officialId)
+    #expect(restarted.companyInstances.map(\.id) == [other.id])
+    #expect(throws: InstanceStoreError.removalPending) { try save(restarted) }
+    restarted.retryCompanyRemovals(storage: storage)
+    try save(restarted)
+  }
+
+  @Test func retriesPendingRemovalWhenTheRegistryBecomesReadable() throws {
+    let store = open()
+    let server = try save(store)
+    let account = server.storageScope.keychainAccount
+    try credentials.write(Data([1]), account: account)
+    try store.removeCompany(id: server.id)
+    let fm = FileManager.default
+    let original = folder.url.appending(path: "original.json")
+    try fm.moveItem(at: registry, to: original)
+    try fm.createDirectory(at: registry, withIntermediateDirectories: true)
+    let restarted = open()
+    restarted.retryCompanyRemovals(storage: storage)
+    #expect(credentials.items[account] != nil)
+    try fm.removeItem(at: registry)
+    try fm.moveItem(at: original, to: registry)
+    restarted.retryCompanyRemovals(storage: storage)
+    #expect(credentials.items[account] == nil)
+    try save(restarted)
+  }
+
   @Test func cannotReuseCompanyStorageUntilTheLastWriterEnds() throws {
     let store = open()
     let server = try save(store)

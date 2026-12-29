@@ -370,6 +370,8 @@ final class AppModel {
         managedConfig: { nil })
       : InstanceStore(officialOrigin: services.account.absoluteString)
     let teamEnabled = YuyuBrand.TEAM_INSTANCES
+    // A retry can recover the saved selection. Resolve it before choosing which account to keep.
+    if !sample, teamEnabled { store.retryCompanyRemovals() }
     let active =
       teamEnabled
       ? store.activeInstance
@@ -381,7 +383,6 @@ final class AppModel {
       try? scope.ensurePrivateDirectories()
     }
     if !sample, teamEnabled {
-      store.retryCompanyRemovals()
       Self.forgetSignIns(butTo: active, in: store)
     }
 
@@ -1502,8 +1503,15 @@ final class AppModel {
 
   /// Leaves the welcome pages for the tabs, with or without a host, where the next launch opens too.
   func finishWelcome() {
+    do {
+      try instanceStore.markInitialSelection()
+    } catch {
+      if teamInstancesEnabled && instanceStore.isRecoveryBlocked {
+        toast = Toast(message: yuyuText("Couldn’t switch. Try again."), action: String(localized: "OK")) {}
+        return
+      }
+    }
     defaults.set(true, forKey: "welcomeFinished")
-    try? instanceStore.markInitialSelection()
     phase = .main
     if let welcomeListing {
       self.welcomeListing = nil

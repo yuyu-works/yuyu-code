@@ -1004,6 +1004,7 @@ public enum InstanceStoreError: Error, Equatable, Sendable {
   case instanceIdChanged(previous: String, current: String)
   case policyVersionRollback(previous: Int, current: Int)
   case cannotRemoveOfficial
+  case registryUnavailable
   /// A previous use of this storage has not finished closing or clearing.
   case removalPending
   /// `InstanceStore.maxCompanies` company servers are saved already.
@@ -1028,6 +1029,7 @@ public final class InstanceStore: Sendable {
     var hasSelectedInstance: Bool
     var companyInstances: [ServerInstance]
     var recoveryBlocked: Bool = false
+    var unreadable: Bool = false
     var removedCompanies: [String: Set<String>] = [:]
     /// Only this process can still have writers of the previous session.
     var closing: Set<String> = []
@@ -1068,55 +1070,60 @@ public final class InstanceStore: Sendable {
     self.readManagedConfig = readManagedConfig
     let managedConfig = readManagedConfig()
     self.managed = Mutex(managedConfig)
-    var loaded = State(
-      activeInstanceId: ServerInstance.officialId,
-      hasSelectedInstance: false,
-      companyInstances: [],
-      recoveryBlocked: false)
-    if FileManager.default.fileExists(atPath: file.path) {
-      do {
-        let data = try Data(contentsOf: file)
-        let decoded = try JSONDecoder().decode(Persisted.self, from: data)
-        var validCompanies: [ServerInstance] = []
-        for candidate in decoded.companyInstances {
-          if candidate.isValidPersisted() {
-            validCompanies.append(candidate)
-          } else {
-            Logger.account.error("Discarding invalid persisted server record: \(candidate.id, privacy: .public)")
-          }
-        }
-        if decoded.activeInstanceId == ServerInstance.officialId
-          || validCompanies.contains(where: { $0.id == decoded.activeInstanceId })
-        {
-          loaded = State(
-            activeInstanceId: decoded.activeInstanceId,
-            hasSelectedInstance: decoded.hasSelectedInstance,
-            companyInstances: validCompanies,
-            recoveryBlocked: false)
-        } else {
-          // Previously active company server could not be restored; fail closed without enabling official egress.
-          Logger.account.error("Active server record could not be restored; entering fail-closed recovery state.")
-          loaded = State(
-            activeInstanceId: Self.recoveryBlockedId,
-            hasSelectedInstance: decoded.hasSelectedInstance,
-            companyInstances: validCompanies,
-            recoveryBlocked: true)
-        }
-        // Even a saved server currently hidden by device management still owns its files.
-        if let removed = decoded.removedCompanies {
-          let saved = Set(decoded.companyInstances.map { $0.storageScope.instanceKey })
-          loaded.removedCompanies = removed.filter {
-            !saved.contains($0.key) && InstanceStorageScope(removedCompanyKey: $0.key) != nil
-          }
-        }
-      } catch {
-        Logger.account.error(
-          "server-instances.json is unreadable; entering fail-closed recovery state: \(error.localizedDescription)")
-        loaded = State(
+    do {
+      self.state = Mutex(try Self.load(file, managedConfig: managedConfig))
+    } catch {
+      Logger.account.error("Could not read the saved servers. Will retry before making changes.")
+      self.state = Mutex(
+        State(
           activeInstanceId: Self.recoveryBlockedId,
           hasSelectedInstance: true,
           companyInstances: [],
-          recoveryBlocked: true)
+          recoveryBlocked: true,
+          unreadable: true))
+    }
+  }
+
+  private static func load(_ file: URL, managedConfig: ManagedInstanceConfig?) throws -> State {
+    let data: Data
+    do {
+      data = try Data(contentsOf: file)
+    } catch  where TeamFiles.isMissing(error) {
+      return State(activeInstanceId: ServerInstance.officialId, hasSelectedInstance: false, companyInstances: [])
+    }
+    let decoded = try JSONDecoder().decode(Persisted.self, from: data)
+    guard decoded.version == 1 else { throw InstanceStoreError.registryUnavailable }
+    var loaded: State
+    var validCompanies: [ServerInstance] = []
+    for candidate in decoded.companyInstances {
+      if candidate.isValidPersisted() {
+        validCompanies.append(candidate)
+      } else {
+        Logger.account.error("Discarding invalid persisted server record: \(candidate.id, privacy: .public)")
+      }
+    }
+    if decoded.activeInstanceId == ServerInstance.officialId
+      || validCompanies.contains(where: { $0.id == decoded.activeInstanceId })
+    {
+      loaded = State(
+        activeInstanceId: decoded.activeInstanceId,
+        hasSelectedInstance: decoded.hasSelectedInstance,
+        companyInstances: validCompanies,
+        recoveryBlocked: false)
+    } else {
+      // Previously active company server could not be restored; fail closed without enabling official egress.
+      Logger.account.error("Active server record could not be restored; entering fail-closed recovery state.")
+      loaded = State(
+        activeInstanceId: Self.recoveryBlockedId,
+        hasSelectedInstance: decoded.hasSelectedInstance,
+        companyInstances: validCompanies,
+        recoveryBlocked: true)
+    }
+    // Even a saved server currently hidden by device management still owns its files.
+    if let removed = decoded.removedCompanies {
+      let saved = Set(decoded.companyInstances.map { $0.storageScope.instanceKey })
+      loaded.removedCompanies = removed.filter {
+        !saved.contains($0.key) && InstanceStorageScope(removedCompanyKey: $0.key) != nil
       }
     }
     if let managedConfig, !managedConfig.allowOfficial, loaded.activeInstanceId == ServerInstance.officialId {
@@ -1124,7 +1131,12 @@ public final class InstanceStore: Sendable {
         loaded.activeInstanceId = matching.id
       }
     }
-    self.state = Mutex(loaded)
+    return loaded
+  }
+
+  /// The recovery placeholder cannot tell us what is pending. Never persist it as an empty registry.
+  private func reloadIfNeeded(_ current: inout State) throws {
+    if current.unreadable { current = try Self.load(file, managedConfig: managedConfig) }
   }
 
   /// Reads the managed settings again, which device management can change while the app runs.
@@ -1373,12 +1385,17 @@ public final class InstanceStore: Sendable {
 
   /// Retry at startup and before adding a company. For a running session, wait for its last writer first.
   public func retryCompanyRemovals(afterClosing server: ServerInstance? = nil) {
-    guard state.withLock({ !$0.removedCompanies.isEmpty }) else { return }
+    guard state.withLock({ $0.unreadable || !$0.removedCompanies.isEmpty }) else { return }
     retryCompanyRemovals(afterClosing: server, storage: .device)
   }
 
   func retryCompanyRemovals(afterClosing server: ServerInstance? = nil, storage: InstanceRemoval) {
     let keys = state.withLock { current -> Set<String> in
+      do {
+        try reloadIfNeeded(&current)
+      } catch {
+        return []
+      }
       if let server {
         let key = server.storageScope.instanceKey
         return current.closing.remove(key) != nil ? [key] : []
@@ -1431,6 +1448,7 @@ public final class InstanceStore: Sendable {
 
   private func mutate<T>(_ edit: (inout State) throws -> T) throws -> T {
     try state.withLock { current in
+      try reloadIfNeeded(&current)
       var next = current
       let result = try edit(&next)
       let payload = Persisted(
