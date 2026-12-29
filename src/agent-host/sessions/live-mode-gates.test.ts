@@ -66,16 +66,17 @@ async function setup(modes: readonly string[], refuseMode = false) {
     newSession: async (_cwd: string, options: SessionOptions) => {
       attached.push(options)
       const sessionId = `acp-${++seq}`
-      const config: ConfigOption[] = [
-        {
+      const config: ConfigOption[] = []
+      if (modes.length) {
+        config.push({
           id: 'mode',
           name: 'Mode',
           category: 'mode',
           type: 'select',
           value: modes[0]!,
           choices: modes.map((value) => ({ value, name: value })),
-        },
-      ]
+        })
+      }
       configs.set(sessionId, config)
       return { sessionId, config, commands: [] }
     },
@@ -297,6 +298,28 @@ describe('the live mode before the policy a session started with (#9133)', () =>
     expect(sessions.starterRank(child.id)).toBe(4)
   })
 
+  it.each(['auto', 'yolo'])('starts the selected Kimi %s only under a matching grant', async (mode) => {
+    const { sessions } = await setup(['default', 'auto', 'yolo'])
+    const parent = await sessions.create({ agentId: 'kimi', projectPath: repo })
+    await sessions.open(parent.id)
+    const start = () => sessions.create({
+      agentId: 'kimi',
+      projectPath: repo,
+      startedBy: parent.id,
+      options: { mode },
+    })
+    await expect(start()).rejects.toMatchObject({ code: 'restricted' })
+    await sessions.setConfigOption(parent.id, 'mode', mode === 'auto' ? 'yolo' : 'auto')
+    const child = await start()
+    expect(await sessions.toolMode(child.id)).toMatchObject({ id: mode })
+  })
+
+  it.each(['auto', 'yolo'])('accepts the old client selection %s without a capability flag', async (mode) => {
+    const { sessions } = await setup(['default', 'auto', 'yolo'])
+    const { id } = await sessions.create({ agentId: 'kimi', projectPath: repo, options: { mode } })
+    expect((await sessions.open(id)).session.config.find(o => o.category === 'mode')?.value).toBe(mode)
+  })
+
   it.each(['mode', '__mode'])('restores native Kimi %s without cached options', async (key) => {
     const store = sessionsFile(dir, () => {})
     store.save({
@@ -448,7 +471,10 @@ describe('Kimi workflow step permissions at the first prompt', () => {
         ceiling,
       })
       await vi.waitFor(() => expect(prompted).toEqual(['default']))
-      expect((await sessions.open(id)).entries.some((entry) => entry.kind === 'notice')).toBe(true)
+      const notice = (await sessions.open(id)).entries.find((entry) => entry.kind === 'notice')
+      expect(notice).toMatchObject({
+        noticeCopy: { kind: 'lost_values', items: [{ wanted: 'auto', actual: 'default' }] },
+      })
     },
   )
 
@@ -461,11 +487,14 @@ describe('Kimi workflow step permissions at the first prompt', () => {
     expect(prompted).toEqual([])
   })
 
-  it('fails before sending when no offered mode fits the ceiling', async () => {
-    const { sessions, prompted } = await setup(['auto', 'yolo'])
-    await expect(
-      start(sessions, { source: 'inherited', level: null, ceiling: 'accept-edits' }),
-    ).rejects.toMatchObject({ code: 'restricted', message: expect.any(String) })
-    expect(prompted).toEqual([])
-  })
+  it.each([{ modes: ['auto', 'yolo'] }, { modes: [] }])(
+    'fails before sending when no reported mode fits the ceiling ($modes)',
+    async ({ modes }) => {
+      const { sessions, prompted } = await setup(modes)
+      await expect(
+        start(sessions, { source: 'inherited', level: null, ceiling: 'accept-edits' }),
+      ).rejects.toMatchObject({ code: 'restricted', message: expect.any(String) })
+      expect(prompted).toEqual([])
+    },
+  )
 })

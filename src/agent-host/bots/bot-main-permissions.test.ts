@@ -2182,6 +2182,14 @@ describe("A Bot main chat's permissions in its workspace", () => {
         agentId: 'kimi',
         initialConfig: [
           {
+            id: 'mode',
+            name: 'Output format',
+            type: 'select',
+            category: 'other',
+            value: 'plain',
+            choices: ['plain', 'auto'].map((value) => ({ value, name: value })),
+          },
+          {
             id: options?.synthetic ? '__mode' : 'native_permission',
             name: 'Permission',
             type: 'select',
