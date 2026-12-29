@@ -206,6 +206,7 @@ export struct ComposerBar {
   currentPrompt: () => string = (): string => this.draftText();
   guardVoiceSend?: () => () => boolean;
   keepVoice?: KeepVoice;
+  voiceRevision?: (id: string) => number;
   @Prop @Watch('bindReferences') session: SessionSummary;
   threadRefs?: ThreadRefDirectory;
   @Prop thread: SessionThread;
@@ -1601,7 +1602,7 @@ export struct ComposerBar {
               original: this.voice, target: this.session.id,
               palette: this.palette, language: this.strings.language, editor: this.editor,
               draft: (): VoiceDraft => this.voiceDraft(),
-              keepVoice: this.keepVoice,
+              keepVoice: this.keepVoice, voiceRevision: this.voiceRevision,
               canSendDirectly: this.canSendVoice(), guardSend: this.guardVoiceSend,
               onDirectSend: (text: string): void => this.sendVoice(text),
               onFailure: (issue: VoiceIssue): void => { this.voiceIssue = issue; },

@@ -1087,3 +1087,76 @@ test('starting and cancelling a second recording cannot discard earlier interrup
     assert.deepEqual(toasts, []);
   }
 });
+
+test('an offline interruption cannot restore words over a later edit, clear or send', async t => {
+  const { openApp } = await import('./app-store.mjs');
+  for (const scope of ['', 'inst_' + 'a'.repeat(24)]) {
+    for (const action of ['clear', 'replace', 'sent', 'same', 'cancel', 'repeated']) {
+      const { store } = openApp(new Map());
+      const vault = load('state/VoiceVault.ets', { ...kit }).voiceVault;
+      const state = id => ({ status: 'signedIn', reading: { account: { id } }, busy: false });
+      const owner = kit.newSessionDraftKey(scope || 'official', 'alice');
+      vault.willBind(scope, state('alice'));
+      const id = 'h1/s';
+      const cache = store.drafts;
+      cache.selectVoiceOwner(owner);
+      cache.open(id);
+      const messages = [];
+      const draft = () => ({ id, target: id, text: cache.load(id).text, caret: 0 });
+      const start = () => recordingBar(t, {
+        accountVault: vault, toast: message => messages.push(message),
+        props: { original: draft(), draft, keepVoice: store.keepVoice, voiceRevision: store.voiceRevision,
+          insert: text => cache.type(id, text), editor: { caretPosition() {} } },
+      });
+      const first = start();
+      await settled();
+      first.preview('late');
+      first.bar.foreground = false;
+      first.bar.visibilityChanged();
+      first.bar.aboutToDisappear();
+      const next = start();
+      await settled();
+      if (action === 'cancel') next.bar.cancel();
+      else if (action === 'repeated') {
+        next.preview('late');
+        next.bar.foreground = false;
+        next.bar.visibilityChanged();
+        next.bar.aboutToDisappear();
+      } else {
+        next.bar.controller.finish();
+        next.complete();
+        assert.equal(cache.load(id).text, 'late');
+        if (action === 'clear') cache.type(id, '');
+        if (action === 'replace') cache.type(id, 'changed');
+        if (action === 'sent') cache.replace(id, { text: '', held: [] });
+      }
+      await cache.save(id);
+      vault.willBind(scope, state('bob'));
+      cache.selectVoiceOwner(kit.newSessionDraftKey(scope || 'official', 'bob'));
+      await settled();
+      cache.selectVoiceOwner(owner);
+      assert.equal(cache.load(id).text, action === 'replace' ? 'changed' :
+        ['cancel', 'same', 'repeated'].includes(action) ? 'late' : '', action);
+      assert.deepEqual(messages, [], action);
+    }
+  }
+});
+
+test('a later profile check retires only the recordings awaiting its answer', () => {
+  const vault = load('state/VoiceVault.ets', { ...kit }).voiceVault;
+  const cached = { account: { id: 'alice' } };
+  const publish = (reading, busy) => vault.willBind('', { status: 'signedIn', reading, busy });
+  const saved = [];
+  publish(cached, false);
+  vault.suspend(() => saved.push('before'));
+  publish(cached, true);
+  publish(cached, false); // Offline.
+  publish(cached, true); // The settings page starts a fresh check.
+  vault.suspend(() => saved.push('during'));
+  // The foreground can join the settings check without starting another request.
+  const joined = vault.afterForegroundCheck();
+  publish({ account: { id: 'alice' } }, false);
+  joined();
+  publish({ account: { id: 'bob' } }, false);
+  assert.deepEqual(saved, ['during']);
+});

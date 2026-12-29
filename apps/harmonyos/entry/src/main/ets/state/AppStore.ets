@@ -8216,6 +8216,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   /** The old editor may be gone by the time storage finishes. Do not write through its replacement. */
+  readonly voiceRevision = (id: string): number => this.drafts.voiceRevision(id);
   readonly keepVoice = (owner: string, id: string, before: string, text: string): Promise<boolean> => {
     return this.drafts.keepVoice(owner, id, before, text);
   };

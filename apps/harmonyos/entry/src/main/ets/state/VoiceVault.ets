@@ -1,6 +1,6 @@
 import { asset } from '@kit.AssetStoreKit';
 import type { BusinessError } from '@kit.BasicServicesKit';
-import { AccountViewState, newSessionDraftKey, normalizeVoiceCredentials, utf8Decode, utf8Encode,
+import { AccountReading, AccountViewState, newSessionDraftKey, normalizeVoiceCredentials, utf8Decode, utf8Encode,
   VoiceCredentials, VoicePolish } from '@yuyu/kit';
 
 export const VOLCENGINE_SELECTED = 'voice.volcengine';
@@ -24,10 +24,14 @@ class VoiceVault {
   private pendingRemoval: boolean = false;
   private scope?: string;
   private draftOwner: string = '';
+  private checking?: AccountReading;
+  private checked?: () => void;
   private readonly suspended = new Set<(owner: string) => void>();
   private readonly recordings = new Set<(owner: string) => void>();
   private observers: Set<() => void> = new Set();
   revision: number = 0;
+
+  get recordingOwner(): string { return this.draftOwner; }
 
   get needsRemoval(): boolean { return this.pendingRemoval; }
 
@@ -44,11 +48,14 @@ class VoiceVault {
 
   /** Keep only the words and their original destination while the foreground profile is pending. */
   suspend(restore: (owner: string) => void): void {
-    if (this.draftOwner) this.suspended.add(restore);
+    const owner = this.draftOwner;
+    if (owner) this.suspended.add((): void => restore(owner));
   }
 
   afterForegroundCheck(): () => void {
-    // A slow check must not retire another recording interrupted after it began.
+    // Foreground and settings can share one request. Joining it must not move
+    // its cutoff past a newer interruption.
+    if (this.checked) return this.checked;
     const pending = Array.from(this.suspended);
     return (): void => {
       for (const restore of pending) this.suspended.delete(restore);
@@ -68,7 +75,23 @@ class VoiceVault {
     // With server selection off the account binding is empty, but drafts still use the official scope.
     const draftScope = scope || 'official';
     const next = newSessionDraftKey(draftScope, account);
-    if (next === this.draftOwner) return;
+    if (next === this.draftOwner) {
+      // Settings and account pages also check the profile. Offline answers keep
+      // the original reading, and a slow answer only settles its own snapshot.
+      if (state.busy && state.reading) {
+        if (!this.checking) {
+          this.checking = state.reading;
+          this.checked = this.afterForegroundCheck();
+        }
+      } else {
+        if (state.reading && state.reading !== this.checking) this.checked?.();
+        this.checking = undefined;
+        this.checked = undefined;
+      }
+      return;
+    }
+    this.checking = undefined;
+    this.checked = undefined;
     const pending = Array.from(this.suspended);
     this.suspended.clear();
     // A switch can publish a loading state before the new sign-in is known. A refresh on the same

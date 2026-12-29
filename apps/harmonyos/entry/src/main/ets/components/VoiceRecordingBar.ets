@@ -86,6 +86,7 @@ export struct VoiceRecordingBar {
   guardSend?: () => () => boolean;
   onDirectSend?: (text: string) => void;
   keepVoice?: KeepVoice;
+  voiceRevision?: (id: string) => number;
   onReady: (cancel: () => void) => void = () => {};
   onCloudFailure?: (message: string) => void;
   onFailure?: (issue: VoiceIssue) => void;
@@ -103,6 +104,7 @@ export struct VoiceRecordingBar {
   private screenLocked: boolean = false;
   private unwatchCover?: () => void;
   private unwatchAccount?: () => void;
+  private draftCurrent: () => boolean = (): boolean => true;
   private cloud?: VolcengineVoiceInput;
   private cloudSelected: boolean = false;
   private backStep: number = 0;
@@ -120,12 +122,16 @@ export struct VoiceRecordingBar {
       AppStorage.get<SecurityLockSnapshot>(SECURITY_LOCK_STATE_KEY)?.locked === false,
     draft: (): VoiceDraft => this.draft(),
     interrupted: (draft: VoiceDraft, text: string, owner: string): void => {
+      if (!this.draftCurrent()) return;
       void saveInterrupted(this.keepVoice, voiceText(this.language).interrupted, draft, text, owner);
     },
     suspended: (draft: VoiceDraft, text: string): void => {
       const keep = this.keepVoice;
       const message = voiceText(this.language).interrupted;
-      voiceVault.suspend((owner: string): void => { void saveInterrupted(keep, message, draft, text, owner); });
+      const current = this.draftCurrent;
+      voiceVault.suspend((owner: string): void => {
+        if (current()) void saveInterrupted(keep, message, draft, text, owner);
+      });
     },
     insert: (text: string, caret: number): void => {
       this.insert(text, caret);
@@ -210,6 +216,13 @@ export struct VoiceRecordingBar {
       return;
     }
     this.unwatchCover = backSteps.watchCover((): void => this.cancel());
+    const read = this.voiceRevision;
+    const id = this.original.id;
+    if (read && id) {
+      const owner = voiceVault.recordingOwner;
+      const started = read(id);
+      this.draftCurrent = (): boolean => voiceVault.recordingOwner === owner && read(id) === started;
+    }
     this.unwatchAccount = voiceVault.watchAccount((owner: string): void => this.controller.accountChanged(owner));
     this.backStep = backSteps.open((): void => this.cancel(), false, false);
     this.onReady((): void => this.cancel());

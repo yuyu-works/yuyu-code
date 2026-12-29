@@ -2231,7 +2231,7 @@ export struct NewSessionPage {
         NewSessionComposer({
           currentHost: (): string => this.hostId,
           currentPrompt: (): string => this.prompt,
-          keepVoice: this.store.keepVoice,
+          keepVoice: this.store.keepVoice, voiceRevision: this.store.voiceRevision,
           editor: this.editor,
           text: this.prompt,
           enabledState: this.shareCurrent() && this.optionsReady && (!this.shareId || !!this.project()) &&

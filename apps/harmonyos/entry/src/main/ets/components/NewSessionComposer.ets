@@ -120,6 +120,7 @@ export struct NewSessionComposer {
   @Prop draftHost: string = '';
   @Prop draftOwner: string = '';
   keepVoice?: KeepVoice;
+  voiceRevision?: (id: string) => number;
   @Prop readUnsupported: boolean = false;
   readDraftImage?: DraftImageReader;
   @Prop canAttach: boolean = false;
@@ -331,7 +332,7 @@ export struct NewSessionComposer {
             original: this.voice, target: this.host?.id ?? '',
             palette: this.palette, language: this.strings.language, editor: this.editor,
             draft: (): VoiceDraft => this.voiceDraft(),
-            keepVoice: this.keepVoice,
+            keepVoice: this.keepVoice, voiceRevision: this.voiceRevision,
             insert: (text: string, caret: number): void => {
               this.caret = caret;
               this.onText(text);

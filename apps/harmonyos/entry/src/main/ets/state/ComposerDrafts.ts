@@ -494,6 +494,10 @@ export class ComposerDrafts {
   // dictation needs separate text for each owner. Keep the same storage and pairing generation.
   private readonly voices = new Map<string, Map<string, string>>();
   private readonly voiceWrites = new Map<string, Promise<boolean>>();
+  // Only editors that started a recording need a stamp. Changing back to the same
+  // text must not make a suspended recording current again.
+  private readonly recordedEdits = new Map<string, number>();
+  private nextEdit: number = 0;
   private voiceOwner: string = '';
   private readonly unread: Set<string> = new Set();
   private readonly automaticHosts: Set<string> = new Set();
@@ -603,16 +607,32 @@ export class ComposerDrafts {
     else texts.delete(this.voiceOwner);
   }
 
+  voiceRevision(id: string): number {
+    const existing = this.recordedEdits.get(id);
+    if (existing !== undefined) return existing;
+    const revision = ++this.nextEdit;
+    this.recordedEdits.set(id, revision);
+    return revision;
+  }
+
+  private noteEdit(id: string, before: SessionDraft, next: SessionDraft): void {
+    if (before.text !== next.text || before.pending !== next.pending) this.recordedEdits.delete(id);
+  }
+
   /** Never look up an editor by the new account. New sessions and Bot messages already have owner keys. */
   async keepVoice(owner: string, id: string, before: string, text: string): Promise<boolean> {
     const draft = this.drafts.get(id);
     if (!draft || !owner || !id || this.removing(id) || this.unread.has(id) || this.moves.has(id) ||
-      draft.text !== before || draft.pending !== undefined) return false;
+      draft.pending !== undefined) return false;
     const bot = id.includes('/bot-chat/');
     if (bot && draft.firstOwner !== owner && !id.endsWith('/' + owner)) return false;
     const separate = !bot && owner !== id;
     const share = id.startsWith('new-session:') && draft.sharedFileIds !== undefined;
     if (separate && (this.voiceOwner !== owner || (!share && this.openId !== id))) return false;
+    // Two matching interruptions can be delivered in the same account change. The
+    // original write owns any failure notice, and must not be repeated.
+    if (draft.text === text && this.voiceWrites.has(id)) return true;
+    if (draft.text !== before) return false;
     const texts = this.voices.get(id) ?? new Map<string, string>();
     if (separate) this.voices.set(id, texts);
     const edited = withSessionChanges(draft, { text });
@@ -688,7 +708,7 @@ export class ComposerDrafts {
 
   replace(id: string, draft: SessionDraft): void {
     if (this.removing(id)) return;
-    this.load(id);
+    this.noteEdit(id, this.load(id), draft);
     this.drafts.set(id, draft);
   }
 
@@ -778,7 +798,8 @@ export class ComposerDrafts {
 
   change(id: string, changes: Partial<SessionDraft>): SessionDraft {
     if (this.removing(id)) return this.load(id);
-    let next = withSessionChanges(this.load(id), changes);
+    const previous = this.load(id);
+    let next = withSessionChanges(previous, changes);
     if (next.pending && next.text.length === 0 && isFirstBotSend(id, next.pending)) {
       // The request still needs confirmation, but even an identical retyped message is a new draft.
       const pending = withSessionChanges(next.pending, { firstFollowUp: null });
@@ -786,6 +807,7 @@ export class ComposerDrafts {
     } else if (next.pending && boxIsEmpty(next)) {
       next = withSessionChanges(next, { pending: undefined });
     }
+    this.noteEdit(id, previous, next);
     this.drafts.set(id, next);
     if (this.unread.has(id) && Object.keys(changes).every((key: string): boolean => key === 'options')) return next;
     this.automaticHosts.delete(id);
@@ -833,6 +855,7 @@ export class ComposerDrafts {
   }
 
   private clear(id: string): void {
+    this.recordedEdits.delete(id);
     this.cancelTimer(id);
     this.voices.delete(id);
     this.dirty.delete(id);

@@ -1884,7 +1884,7 @@ export struct BotChatPage {
               original: this.voice, target: this.chatInView(),
               palette: this.palette, language: this.strings.language, editor: this.firstEditor,
               draft: (): VoiceDraft => this.voiceDraft(),
-              keepVoice: this.store.keepVoice,
+              keepVoice: this.store.keepVoice, voiceRevision: this.store.voiceRevision,
               canSendDirectly: this.canSendFirst(true),
               guardSend: (): () => boolean => this.store.hostWriteGuard(this.hostId),
               onFailure: (issue: VoiceIssue): void => { this.voiceIssue = issue; },
