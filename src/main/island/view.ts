@@ -48,8 +48,13 @@ import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
-import { templateText } from '@shared/template-text'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { templateText, unbrandedTemplateText } from '@shared/template-text'
+import {
+  builtinToolName,
+  displayNamedTools,
+  displayServerName,
+  displayToolTitle,
+} from '@shared/yuyu/tool-labels'
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale, t } from '../i18n'
 import { fitsCard, fitsTitle } from './card-text'
@@ -355,13 +360,15 @@ function mcpName(title: string, mcpTool?: { server: string; tool: string } | nul
       ? { server: mcpTool.server, tool: mcpTool.tool }
       : mcpCallOf(title)
   if (!call) {
-    const display = displayToolTitle(title, locale())
-    return display === title ? null : display
+    // Recognize MCP calls with mainline's per-segment parser (excluding dotted script lists)
+    // so display branding never reclassifies commands or mixed lists or alters approval buttons.
+    const display = displayNamedTools(title, locale())
+    return display === null || display === title ? null : display
   }
   if (call.server !== KETTU_SERVER) {
     return islandT('line.mcp', { server: call.server, tool: call.tool })
   }
-  return kettuToolT(call.tool as never, { defaultValue: call.tool }) as string
+  return kettuToolT(call.tool as never, { defaultValue: builtinToolName(call.tool) }) as string
 }
 
 /**
@@ -437,10 +444,12 @@ function formatInputLines(
 
 /** A call as one line: "Run pnpm test", "Edit src/app.ts", or its title. */
 function toolLine(
-  tool: { toolKind: ToolKind; title: string; detail: string | null },
+  tool: { toolKind: ToolKind; title: string; shown?: string; detail: string | null },
   projectPath: string,
   mcpTool?: { server: string; tool: string } | null,
 ): string {
+  // Classify MCP tools from the unbranded title so branded display text never changes tool
+  // recognition; brand only the rendered fallback line according to toolKind.
   const mcp = mcpName(tool.title, mcpTool)
   if (mcp) return tool.detail ? `${mcp} · ${clip(tool.detail)}` : mcp
   const { toolKind, detail } = tool
@@ -454,7 +463,7 @@ function toolLine(
   if ((toolKind === 'search' || toolKind === 'fetch') && detail) {
     return islandT(`line.${toolKind}`, { text: clip(detail) })
   }
-  return clip(tool.title)
+  return clip(tool.shown ?? displayToolTitle(tool.title, locale(), { toolKind }))
 }
 
 function protectedCommand(tool: PendingTool, permission: PendingPermission): string | undefined {
@@ -484,7 +493,13 @@ function pendingToolLine(
     tool.toolKind === 'execute'
       ? (tool.rawInput?.split('\n').find((l) => l.trim()) ?? null)
       : (tool.locations[0]?.path ?? null)
-  return toolLine({ toolKind: tool.toolKind, title: titleOf(tool), detail }, projectPath, mcpTool)
+  // Pass rawTitleOf for MCP recognition so branded display names never change classification,
+  // while keeping titleOf for the rendered fallback line.
+  return toolLine(
+    { toolKind: tool.toolKind, title: rawTitleOf(tool), shown: titleOf(tool), detail },
+    projectPath,
+    mcpTool,
+  )
 }
 
 /** `text` in the language shown here where its computer sent the words of what Kettu wrote. */
@@ -493,7 +508,15 @@ function worded(text: string, template: MessageTemplate | null | undefined): str
 }
 
 function titleOf(tool: PendingTool): string {
-  return worded(tool.title, tool.titleTemplate)
+  return (
+    templateText(tool.titleTemplate, locale()) ??
+    displayToolTitle(tool.title, locale(), { toolKind: tool.toolKind, rawInput: tool.rawInput })
+  )
+}
+
+/** The request title filled in `locale` with server/tool params left unbranded, as mainline measures. */
+function rawTitleOf(tool: PendingTool): string {
+  return unbrandedTemplateText(tool.titleTemplate, locale()) ?? tool.title
 }
 
 function activityLine(activity: SessionActivity, projectPath: string): string {
@@ -690,7 +713,9 @@ function buildRequest(
         const message = kind === 'form' ? permission.elicitation.message : ''
         return make(
           'kettu',
-          islandT(kind === 'form' ? 'request.form' : 'request.page', { server }),
+          islandT(kind === 'form' ? 'request.form' : 'request.page', {
+            server: displayServerName(server, locale()),
+          }),
           message ? [clip(message)] : [],
           false,
         )
@@ -823,9 +848,16 @@ function buildRequest(
         lines: string[],
         code: boolean,
         titleIssue: 'hidden' | 'part' | null = null,
+        allowTitleMerge = true,
       ): BuiltRequest => {
         // A long tool name can share the scrollable, read-verified text with its arguments.
-        if (hasAllow && titleIssue === 'part' && text && title.length + 1 + text.length <= room) {
+        if (
+          allowTitleMerge &&
+          hasAllow &&
+          titleIssue === 'part' &&
+          text &&
+          title.length + 1 + text.length <= room
+        ) {
           text = title + '\n' + text
           title = islandT('request.tool.other')
           lines = shortLines(text)
@@ -901,7 +933,8 @@ function buildRequest(
         const heading = listedChange ? islandT('request.pathsOnly', { title }) : title
         return permit(heading, paths.join('\n'), paths, false)
       }
-      const rawToolTitle = titleOf(tool)
+      const shownToolTitle = titleOf(tool)
+      const asSentToolTitle = rawTitleOf(tool)
       // Even a shell test can parse as JSON. Show the actual input, including its delimiters.
       if (executeJsonArgs && tool.rawInput) {
         const command = formatInputLines(commandWithDirectory(tool.rawInput))
@@ -911,13 +944,37 @@ function buildRequest(
       }
       const formatted = formatInputLines(tool.rawInput)
       if (formatted === null) {
-        const words = clip(rawToolTitle)
+        const words = clip(shownToolTitle)
         return permit(title, null, words ? [words] : [], false)
       }
-      const namedTitle = rawToolTitle.trim()
-      const cardTitle = namedTitle || title
-      const cardTitleIssue = namedTitle ? titleIssueOf(rawToolTitle) : null
-      return permit(cardTitle, formatted.text, formatted.lines, true, cardTitleIssue)
+      const asSent = asSentToolTitle.trim()
+      const shown = shownToolTitle.trim()
+      const hidden =
+        hidesText(tool.title) || hidesText(asSentToolTitle) || hidesText(shownToolTitle)
+      const asSentIssue: 'hidden' | 'part' | null = hidden
+        ? 'hidden'
+        : asSent
+          ? titleIssueOf(asSentToolTitle)
+          : null
+      if (asSentIssue === null) {
+        const cardTitle = shown && titleIssueOf(shownToolTitle) === null ? shown : asSent || title
+        return permit(cardTitle, formatted.text, formatted.lines, true, null)
+      }
+      if (asSentIssue === 'part') {
+        const cardTitle = shown || asSent || title
+        const mergeTitle = asSent || title
+        // Gate scrollable-body inclusion strictly by mainline's `asSent` length so a shorter
+        // branded title never relaxes approval, and fall back to merging `asSent` if `shown` alone
+        // would push past `room`.
+        if (hasAllow && formatted.text && mergeTitle.length + 1 + formatted.text.length <= room) {
+          const merged =
+            cardTitle.length + 1 + formatted.text.length <= room ? cardTitle : mergeTitle
+          const text = merged + '\n' + formatted.text
+          return permit(islandT('request.tool.other'), text, shortLines(text), true, null)
+        }
+        return permit(cardTitle, formatted.text, formatted.lines, true, 'part', false)
+      }
+      return permit(shown || asSent || title, formatted.text, formatted.lines, true, 'hidden')
     }
     case 'origin': {
       const text = pending.origin.trim() ? pending.origin : null
@@ -995,7 +1052,9 @@ function waitingLine(pending: PendingRequest | undefined, projectPath: string): 
       if (pending.permission.plan) return islandT('request.plan')
       if (pending.permission.elicitation) {
         const { server, kind } = pending.permission.elicitation
-        return islandT(kind === 'form' ? 'request.form' : 'request.page', { server })
+        return islandT(kind === 'form' ? 'request.form' : 'request.page', {
+          server: displayServerName(server, locale()),
+        })
       }
       const preview = protectedCommand(pending.tool, pending.permission)
       if (preview !== undefined) return islandT('line.run', { command: clip(preview) })

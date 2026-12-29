@@ -73,6 +73,8 @@ describe('what main does for a plugin', () => {
     const call = { kind: 'open-file', path: '/project/run.command', root: '/project' }
     const answer = await system.run(call)
     expect(answer).toMatchObject({ ok: false })
+    expect(JSON.stringify(answer)).toContain('Yuyu Code cannot open that')
+    expect(JSON.stringify(answer)).not.toMatch(/kettu/i)
     expect(JSON.stringify(answer)).toContain('never a program')
   })
 
