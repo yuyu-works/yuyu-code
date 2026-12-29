@@ -764,6 +764,7 @@ export class UsageManager {
           home: this.deps.home,
           platform: this.deps.platform,
         })
+        if (!this.fromComputer || this.stopped) return null
         if (!outcome.cancelled && this.dedupeGen === scanDedupeGen) {
           for (const result of outcome.results) {
             if (result.error === null) this.pendingFullScan.delete(result.agentId)

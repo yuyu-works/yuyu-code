@@ -294,31 +294,36 @@ export function startUsageService(
       case 'removeLogs': {
         // Both wait for the scan in progress, so a re-import never races the reader it resets.
         const queuedAllGen = cancelAllGen
-        const queuedAgentGen =
-          request.op === 'removeLogs' ? (cancelledAgentGen.get(request.agentId) ?? 0) : 0
-        const run: () => Promise<unknown> =
-          request.op === 'scan'
-            ? () => scan(store, request)
-            : async () => {
-                if (
-                  closed ||
-                  cancelAllGen !== queuedAllGen ||
-                  (cancelledAgentGen.get(request.agentId) ?? 0) !== queuedAgentGen
-                ) {
-                  return false
-                }
-                store.removeLogs(request.agentId, request.removal)
-                said.clear()
-                // Reset cached reader state (such as Codex deferred rollouts) before re-import.
-                const base = readers.find((reader) => reader.agentId === harnessOf(request.agentId))
-                if (request.agentId !== base?.agentId) readerCache.delete(request.agentId)
-                else if (base?.forAgent) {
-                  readerCache.set(request.agentId, base.forAgent(request.agentId))
-                }
-                changed.call()
-                scheduleReclaim(reclaimSliceRestMs)
-                return true
-              }
+        const queuedAgentSeq = cancelAgentSeq
+        const run = async (): Promise<ScanOutcome | boolean> => {
+          const cancelled = closed || cancelAllGen !== queuedAllGen
+          // A cancellation before this request must not suppress the scan after a re-import.
+          const current = (id: AgentId) => (cancelledAgentGen.get(id) ?? 0) <= queuedAgentSeq
+          if (request.op === 'scan') {
+            const agents = cancelled ? [] : request.agents.filter(current)
+            if (agents.length === 0) return { results: [], cancelled: true }
+            if (agents.length === request.agents.length) return scan(store, request)
+            const { peerFolders } = request
+            const checkPeers = peerFolders && agents.some((id) => harnessOf(id) in peerFolders)
+            return scan(store, {
+              ...request,
+              agents,
+              peerFolders: checkPeers ? peerFolders : undefined,
+            })
+          }
+          if (cancelled || !current(request.agentId)) return false
+          store.removeLogs(request.agentId, request.removal)
+          said.clear()
+          // Reset cached reader state (such as Codex deferred rollouts) before re-import.
+          const base = readers.find((reader) => reader.agentId === harnessOf(request.agentId))
+          if (request.agentId !== base?.agentId) readerCache.delete(request.agentId)
+          else if (base?.forAgent) {
+            readerCache.set(request.agentId, base.forAgent(request.agentId))
+          }
+          changed.call()
+          scheduleReclaim(reclaimSliceRestMs)
+          return true
+        }
         queue = queue.then(run, run).then(
           (value) => reply({ type: 'result', id: request.id, value }),
           (error: unknown) =>
