@@ -26,8 +26,34 @@ public struct UsagePage: Sendable {
   public var clock: DayRange
   /// A disk preview has no agent, model, project or hourly breakdown.
   public internal(set) var isPreview = false
+  /// An offline slice retains agent totals but lacks range-specific breakdowns.
+  public internal(set) var isSlice = false
   public var needsHourlySummary: Bool { calendar.isOneDay(range) && hours == nil }
-  public var exportable: Bool { !isPreview && !needsHourlySummary }
+  public var exportable: Bool { !isPreview && !isSlice && !needsHourlySummary }
+
+  /// The daily rows cover the heatmap as well as the original query. Reuse only complete
+  /// in-memory readings whose day boundaries still agree with the current calendar.
+  public func offlineSlice(for choice: UsageRange, today: Double, calendar: UsageCalendar) -> UsagePage? {
+    let next = calendar.range(choice, today: today, first: summary.first)
+    guard exportable, self.today == today, let start = starts.first, let end = starts.last,
+      starts.contains(next.from), starts.contains(next.to),
+      calendar.dayStarts(DayRange(from: start, to: end)) == starts
+    else { return nil }
+    var slice = self
+    slice.calendar = calendar
+    slice.range = next
+    slice.clock = calendar.clockRange(next)
+    slice.hours = nil
+    slice.keepDailyOnly()
+    return slice
+  }
+
+  fileprivate mutating func keepDailyOnly() {
+    isSlice = true
+    summary.models = []
+    summary.projects = []
+    summary.clock = []
+  }
 
   /// The clock sent with a single day describes the previous month for the comparison line.
   /// Only the separate hourly response describes the requested day.
@@ -132,10 +158,11 @@ public enum UsagePageMerge {
     // An online computer waiting for its first answer may still occupy its old slot.
     // Once any answer arrives, an offline or failed slot needs a full in-memory page.
     let hasAnswer = latest.flatMap { pages[$0] }?.isPreview == false
-    let hostIds = Set(hosts.compactMap { host -> String? in
-      if hasAnswer, pages[host.id]?.isPreview == true, !host.isConnected || failed.contains(host.id) { return nil }
-      return host.id
-    })
+    let hostIds = Set(
+      hosts.compactMap { host -> String? in
+        if hasAnswer, pages[host.id]?.isPreview == true, !host.isConnected || failed.contains(host.id) { return nil }
+        return host.id
+      })
     let scopedPages = pages.filter { hostIds.contains($0.key) }
     let used = scopedPages.mapValues(\.summary.agents)
     let found = hosts.compactMap { scopedPages[$0.id] }
@@ -147,6 +174,7 @@ public enum UsagePageMerge {
       let same = found.filter { $0.starts == merged.starts && $0.range == merged.range }
       merged.isPreview = same.contains(where: \.isPreview)
       merged.summary = sum(same.map(\.summary))
+      if same.contains(where: \.isSlice) { merged.keepDailyOnly() }
       // A slower hourly request must neither hide a daily total nor show an incomplete hourly sum.
       if let hours = merged.hours, same.allSatisfy({ $0.hours?.starts == hours.starts }) {
         merged.hours = UsagePage.HourlySummary(

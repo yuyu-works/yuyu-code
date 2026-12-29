@@ -28,6 +28,38 @@ struct UsageCacheTests {
       calendar: calendar, today: today, starts: starts, range: range, summary: summary, hours: nil, clock: range)
   }
 
+  @Test func offlineRangesUseCoveredDaysWithoutReusingBreakdownsOrExporting() throws {
+    var month = page()
+    let calendar = month.calendar
+    month.range = calendar.range(.days(30), today: month.today, first: nil)
+    month.starts = calendar.dayStarts(month.range)
+    month.summary.days[0].day = 29
+    month.summary.clock = [HourUsage(hour: 12, agentId: "private-agent", parts: month.summary.days[0].parts)]
+    let week = try #require(month.offlineSlice(for: .days(7), today: month.today, calendar: calendar))
+    #expect(week.range == calendar.range(.days(7), today: month.today, first: nil))
+    #expect(week.days(agent: "private-agent").last?.total == 17)
+    #expect(week.summary.models.isEmpty && week.summary.projects.isEmpty && week.summary.clock.isEmpty)
+    #expect(!week.exportable)
+    #expect(month.exportable && !month.summary.models.isEmpty)
+    #expect(month.offlineSlice(for: .days(90), today: month.today, calendar: calendar) == nil)
+    let tomorrow = calendar.add(days: 1, to: month.today)
+    #expect(month.offlineSlice(for: .days(7), today: tomorrow, calendar: calendar) == nil)
+    let disk = try #require(SavedUsageFigures(month, at: date).page(for: .days(30), today: month.today))
+    #expect(disk.offlineSlice(for: .days(7), today: month.today, calendar: calendar) == nil)
+    var other = month
+    other.starts[26] += 3_600_000
+    #expect(other.offlineSlice(for: .days(7), today: month.today, calendar: calendar) == nil)
+
+    var complete = month
+    complete.range = week.range
+    complete.clock = week.clock
+    let hosts = ["a", "b"].map { UsageHostSlot(id: $0, isConnected: false) }
+    let merged = UsagePageMerge.merge(hosts: hosts, pages: ["a": complete, "b": week], statuses: [:], latest: nil)
+    #expect(merged.page?.exportable == false)
+    #expect(merged.page?.summary.models.isEmpty == true)
+    #expect(merged.page?.summary.clock.isEmpty == true)
+  }
+
   @Test func relaunchRestoresOnlyDailyFiguresForTheSameComputerAndAccount() async throws {
     let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
