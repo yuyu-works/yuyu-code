@@ -903,11 +903,11 @@ class YuyuNotificationManager(
     }
 
     /** An answer from a notification that did not get through: it opens the request and offers no answers. */
-    fun showAnswerNotSent(hostId: String, sessionId: String, text: String) {
+    fun showAnswerNotSent(hostId: String, sessionId: String, text: String, requestId: String? = null) {
         if (!enabled || !hasPermission()) return
         ensureChannels()
         val notifId = notificationId(hostId, sessionId)
-        val contentPi = openAppPendingIntent(context, notifId, requestIntent(context, hostId, sessionId, null))
+        val contentPi = openAppPendingIntent(context, notifId, requestIntent(context, hostId, sessionId, requestId))
         val display = resolveAnswerNoticeDisplay(
             title = YuyuStrings.t("Your answer wasn't sent"),
             detailBody = text,
@@ -1451,16 +1451,17 @@ class YuyuNotificationManager(
         ensureChannels()
         // The timer counts from when requests started waiting, not from each update.
         if (waitingSince == 0L) waitingSince = System.currentTimeMillis()
-        val openIntent = if (waitingCount > 1) {
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
-            }
+        val cached = if (latestHostId != null && latestSessionId != null) {
+            PendingWidgetApprovalCache.get(latestHostId, latestSessionId)
+        } else {
+            null
+        }
+        val openIntent = if (waitingCount == 1 && latestHostId != null && latestSessionId != null) {
+            requestIntent(context, latestHostId, latestSessionId, cached?.requestId)
         } else {
             Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                if (latestHostId != null) putExtra(EXTRA_HOST_ID, latestHostId)
-                if (latestSessionId != null) putExtra(EXTRA_SESSION_ID, latestSessionId)
+                putExtra(LiveUpdatesController.EXTRA_OPEN_OVERVIEW, true)
             }
         }
         val pi = openAppPendingIntent(context, LIVE_NOTIFICATION_ID, openIntent)
@@ -1471,11 +1472,6 @@ class YuyuNotificationManager(
         )
         val tapToAnswer = YuyuStrings.t("Tap to answer in Kettu")
         val showsDetails = details && showLockScreenDetails
-        val cached = if (latestHostId != null && latestSessionId != null) {
-            PendingWidgetApprovalCache.get(latestHostId, latestSessionId)
-        } else {
-            null
-        }
         val detailSummary = cached?.summary?.takeIf { it.isNotBlank() } ?: latestSummary?.takeIf { it.isNotBlank() }
         val body = if (showsDetails && detailSummary != null) {
             listOfNotNull(latestSessionTitle?.takeIf { it.isNotBlank() }, visibleRequestLine(detailSummary))
@@ -1780,7 +1776,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
             }
             NotificationActionDisposition.NOTIFY_OPEN_IN_APP -> {
                 val notifier = app?.notifications ?: YuyuNotificationManager(appContext)
-                notifier.showAnswerNotSent(hostId, sessionId, blockedNotificationPrompt(intent.action))
+                notifier.showAnswerNotSent(hostId, sessionId, blockedNotificationPrompt(intent.action), requestId)
                 return
             }
             NotificationActionDisposition.SEND -> Unit
@@ -1810,7 +1806,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
         if (shouldBlockExternalAllow(allow, AppLockController.requiresUnlockToAllowExternally(appContext))) {
             val notifier = (appContext as? YuyuApplication)?.appModel?.notifications
                 ?: YuyuNotificationManager(appContext)
-            notifier.showAnswerNotSent(hostId, sessionId, YuyuStrings.t("Open Kettu to allow this request."))
+            notifier.showAnswerNotSent(hostId, sessionId, YuyuStrings.t("Open Kettu to allow this request."), requestId)
             return
         }
         // Android 12 and later unlock the phone before an allow is sent; earlier versions open the session.
