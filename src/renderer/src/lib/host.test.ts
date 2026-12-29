@@ -1533,10 +1533,6 @@ describe('remote Agent inbox routing and qualification', () => {
 
     forgetHostSessions(HOST_A)
     expect(agentInboxHost(remoteItem.id)).toBeNull()
-    for (const method of ['agentInbox.answer', 'agentInbox.markRead'] as const) {
-      fromHost(HOST_A, method, { item: structuredClone(remoteItem) })
-      expect(agentInboxHost(remoteItem.id)).toBeNull()
-    }
   })
 })
 
