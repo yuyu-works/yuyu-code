@@ -162,7 +162,7 @@ function seedBot(id: string, sessionId: string, overrides: Partial<BotView> = {}
   }))
 }
 
-async function selectAgentReply(container: HTMLElement): Promise<void> {
+async function selectAgentReply(container: HTMLElement, text?: string): Promise<void> {
   const message = await waitFor(() => {
     const node = container.querySelector<HTMLElement>('[data-agent-message]')
     expect(node).not.toBeNull()
@@ -174,7 +174,7 @@ async function selectAgentReply(container: HTMLElement): Promise<void> {
   vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 600))
   const rect = new DOMRect(40, 120, 160, 20)
   const range = document.createRange()
-  range.selectNodeContents(message)
+  range.selectNodeContents(text ? within(message).getByText(text) : message)
   vi.spyOn(range, 'getBoundingClientRect').mockReturnValue(rect)
   vi.spyOn(range, 'getClientRects').mockReturnValue([rect] as unknown as DOMRectList)
   const selection = document.getSelection()!
@@ -259,7 +259,7 @@ describe('reply selection actions across session types (#11490)', () => {
       </TooltipProvider>,
       guard.rootOptions,
     )
-    await selectAgentReply(container)
+    await selectAgentReply(container, reply)
     const quote = await screen.findByRole('button', { name: 'Quote' })
     fireEvent.click(within(quote.parentElement!).getByRole('button', { name: 'Side chat' }))
     const side = await screen.findByRole('region', { name: 'Side chat' })

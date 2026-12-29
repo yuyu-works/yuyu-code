@@ -2,10 +2,12 @@ import { EditorView } from '@codemirror/view'
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { sessionKey } from '@shared/session-keys'
 import { useKeyboardShortcuts } from '@renderer/app/shortcuts'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import BotWorkbench from '@renderer/features/bots/bot-workbench'
 import { clearDraft, readDraft } from '@renderer/features/session/composer/drafts'
+import { openSide } from '@renderer/features/side-window/side-actions'
 import { forgetSessionHost, markSessionLocal } from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -21,6 +23,7 @@ MotionGlobalConfig.skipAnimations = true
 
 const sessionId = 'bot-main'
 const agents = window.kettu.agents
+const hosts = window.kettu.hosts
 const request = vi.fn(async (method: string): Promise<unknown> => {
   if (method === 'sessions.sides') {
     return { sides: [], way: 'none', readOnly: false, rereads: null }
@@ -29,18 +32,16 @@ const request = vi.fn(async (method: string): Promise<unknown> => {
   return new Promise(() => {})
 })
 
-beforeEach(() => {
+beforeEach(async () => {
   applyLanguage('en')
   seedStores()
+  await settle()
   markSessionLocal(sessionId)
   request.mockReset()
   Object.assign(window.kettu, { agents: { ...agents, request } })
   useViewStore.setState({ main: { kind: 'bot', botId: 'release-bot' } })
   const running = {
-    ...useSessionsStore.getState().byId['pinned']!,
-    id: sessionId,
-    origin: 'bot_main' as const,
-    bot: { botId: 'release-bot', role: 'main' as const },
+    ...useSessionsStore.getState().byId[sessionId]!,
     status: 'running' as const,
     turnStartedAt: Date.now(),
   }
@@ -82,7 +83,11 @@ beforeEach(() => {
             subagent: null,
             queue: [],
             queuePaused: false,
-            sideChat: { route: 'codex', answerAgent: null, entries: [] },
+            sideChat: {
+              route: 'codex',
+              answerAgent: useSessionsStore.getState().byId['running']!.agentId,
+              entries: [],
+            },
           },
         },
       },
@@ -92,7 +97,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  Object.assign(window.kettu, { agents })
+  Object.assign(window.kettu, { agents, hosts })
   forgetSessionHost(sessionId)
   useViewStore.setState({ main: useViewStore.getInitialState().main })
   clearDraft(sessionId)
@@ -139,6 +144,23 @@ it('offers /btw in the Bot slash list and returns focus after an empty question'
   expect(document.activeElement).toBe(editor.contentDOM)
 })
 
+it('opens the typed command on Enter and fits the window to the Bot chat column', async () => {
+  const editor = await type('/btw')
+  fireEvent.keyDown(editor.contentDOM, { key: 'Enter' })
+  await settle()
+  const frame = document.querySelector<HTMLElement>('.kbp-chat [data-side-window]')!
+  expect(frame).toBeTruthy()
+  expect(readDraft(sessionId)).toBe('')
+  // Give the layout-free DOM the space left by a docked drawer, then narrow the column.
+  const area = frame.closest('.ks-side-area')!
+  Object.defineProperty(frame, 'offsetParent', { value: area })
+  for (const width of [720, 300]) {
+    Object.defineProperty(area, 'clientWidth', { configurable: true, value: width })
+    act(() => useSidesStore.setState((s) => ({ place: { ...s.place } })))
+    expect(parseFloat(frame.style.width) + parseFloat(frame.style.right)).toBeLessThan(width)
+  }
+})
+
 it('asks /btw beside a running Bot and shows its answer without sending to the main chat', async () => {
   const question = 'Which file changed?'
   const editor = await type(`/btw ${question}`)
@@ -146,6 +168,10 @@ it('asks /btw beside a running Bot and shows its answer without sending to the m
   await settle()
   const calls = request.mock.calls.filter(([method]) => method === 'sessions.sideAsk')
   expect(calls).toMatchObject([['sessions.sideAsk', { sessionId, question }]])
+  expect(calls[0]).not.toMatchObject([
+    expect.anything(),
+    expect.objectContaining({ agentId: expect.anything() }),
+  ])
   const methods = request.mock.calls.map(([method]) => method)
   for (const name of ['queue', 'steer', 'cancel', 'sideOpen']) {
     expect(methods).not.toContain(`sessions.${name}`)
@@ -176,7 +202,7 @@ it('asks /btw beside a running Bot and shows its answer without sending to the m
   expect(screen.getByText(entry.answer).closest('[data-side-window]')).toBeTruthy()
 })
 
-it('keeps both drafts and shows the refusal on an older host', async () => {
+it('keeps both drafts when the send button gets a refusal from an older host', async () => {
   const command = '/btw Which file changed?'
   setSideDraft(sessionId, { text: 'Unsent', quote: 'Other passage' })
   request.mockImplementation(async (method) => {
@@ -186,24 +212,54 @@ it('keeps both drafts and shows the refusal on an older host', async () => {
     if (method === 'sessions.sideAsk') throw new Error('No agent available')
     return new Promise(() => {})
   })
-  const editor = await type(command)
-  fireEvent.keyDown(editor.contentDOM, { key: 'Enter' })
+  await type(command)
+  fireEvent.click(screen.getByRole('button', { name: 'Send' }))
   expect(await screen.findByText('No agent available')).toBeTruthy()
   expect(readDraft(sessionId)).toBe(command)
   expect(sideDraft(sessionId)).toMatchObject({ text: 'Unsent', quote: 'Other passage' })
 })
 
-it.each(['available', 'outside', 'missing'])('checks the Bot shortcut and slash list (%s)', async (mode) => {
-  const session = useThreadsStore.getState().replicas[sessionId]!.state!.session
-  if (mode === 'missing') delete session.sideChat
-  if (mode === 'outside') session.bot = { ...session.bot!, sourceKind: 'channel' }
-  renderHook(() => useKeyboardShortcuts())
-  const editor = await type('/')
-  const available = mode === 'available'
-  expect(Boolean(screen.queryByRole('option', { name: /btw/ }))).toBe(available)
-  fireEvent.keyDown(editor.contentDOM, { key: 'Escape' })
-  const mac = window.kettu.platform === 'darwin'
-  fireEvent.keyDown(editor.contentDOM, { key: 'j', code: 'KeyJ', metaKey: mac, ctrlKey: !mac })
+it('asks on the remote Bot host even when it has no sessions.sides method', async () => {
+  const id = sessionKey('studio', sessionId)
+  const replica = useThreadsStore.getState().replicas[sessionId]!
+  const state = replica.state!
+  const session = { ...state.session, id }
+  useThreadsStore.setState({ replicas: { [id]: { ...replica, state: { ...state, session } } } })
+  const remote = vi.fn(async (_host: string, method: string): Promise<unknown> => {
+    if (method === 'sessions.sides') {
+      throw Object.assign(new Error('old'), { code: 'unknown_method' })
+    }
+    if (method === 'sessions.sideAsk') return { outcome: 'started' }
+    return new Promise(() => {})
+  })
+  Object.assign(window.kettu, { hosts: { ...hosts, request: remote } })
+  openSide(id, { question: 'Which file changed?' })
   await settle()
-  expect(Boolean(document.querySelector('[data-side-window]'))).toBe(available)
+  expect(remote).toHaveBeenCalledWith(
+    'studio',
+    'sessions.sideAsk',
+    expect.objectContaining({ sessionId, question: 'Which file changed?' }),
+  )
+  expect(request.mock.calls.map(([method]) => method)).not.toContain('sessions.sideAsk')
 })
+
+it.each(['available', 'outside', 'missing'])(
+  'checks the Bot shortcut and slash list (%s)',
+  async (mode) => {
+    const session = useThreadsStore.getState().replicas[sessionId]!.state!.session
+    if (mode === 'missing') {
+      delete session.sideChat
+      session.commands = [{ name: 'btw', description: 'Agent command' }]
+    }
+    if (mode === 'outside') session.bot = { ...session.bot!, sourceKind: 'channel' }
+    renderHook(() => useKeyboardShortcuts())
+    const editor = await type('/')
+    const available = mode === 'available'
+    expect(Boolean(screen.queryByRole('option', { name: /btw/ }))).toBe(available)
+    fireEvent.keyDown(editor.contentDOM, { key: 'Escape' })
+    const mac = window.kettu.platform === 'darwin'
+    fireEvent.keyDown(editor.contentDOM, { key: 'j', code: 'KeyJ', metaKey: mac, ctrlKey: !mac })
+    await settle()
+    expect(Boolean(document.querySelector('[data-side-window]'))).toBe(available)
+  },
+)
