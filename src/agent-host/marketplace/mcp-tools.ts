@@ -9,6 +9,7 @@
 // as references, or as ones the user fills in on the server's page, and nothing read back shows a
 // value.
 
+import { isAppMcpName } from '@shared/yuyu/mcp-names' // yuyu: app names
 import { randomUUID } from 'node:crypto'
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
 import type { GateAction, GateDecision } from '../permission-gates'
@@ -973,7 +974,7 @@ export class McpTools {
       }
       const base = MARKET_NAME.test(draft.name) ? draft.name : serverName(draft.name, kept)
       const name =
-        kept.some((s) => s.name === base) || base === 'kettu' ? serverName(base, kept) : base
+        kept.some((s) => s.name === base) || isAppMcpName(base) ? serverName(base, kept) : base // yuyu: app names
       server = importedServer(
         `manual:${this.deps.newId?.() ?? randomUUID()}`,
         draft,
@@ -985,9 +986,10 @@ export class McpTools {
     }
     if (o.name !== undefined && o.name !== null) {
       const name = text(o, 'name', 48)
-      if (!MARKET_NAME.test(name) || name === 'kettu') {
+      if (!MARKET_NAME.test(name) || isAppMcpName(name)) {
+        // yuyu: app names
         throw new Refusal(
-          'name must be lowercase letters, digits, - and _, starting with a letter or digit, and not kettu.',
+          'name must be lowercase letters, digits, - and _, starting with a letter or digit. Choose a name the app has not reserved.',
         )
       }
       if (kept.some((s) => s.name === name)) {
