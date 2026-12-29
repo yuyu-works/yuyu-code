@@ -10,6 +10,7 @@ import { formatCount } from '../main/ets/state/CountWords.ts';
 import { SettingsScroll } from '../main/ets/state/SettingsScroll.ts';
 import { SystemColorMode } from '../main/ets/state/SystemColorMode.ts';
 import { projectWaitingCount } from '../main/ets/yuyu/YuyuWaitingText.ts';
+import { routineCardsEnabled } from '../main/ets/yuyu/parity/YuyuRoutineCards.ts';
 import * as settingsTrail from '../main/ets/state/SettingsTrail.ts';
 import { calm } from './team-flows.mjs';
 import { has, hasNot, labels, look, openTeam, press } from './team-pages.mjs';
@@ -40,7 +41,7 @@ async function mainPage({ server = OFFICIAL, name = 'chen', screen = PHONE, befo
   pages.store = new Proxy(store, { get: (known, name) => name in known ? known[name] : () => {} });
   const choose = (id, teamId) => { void app.desk.choose(id, teamId); return 'opened'; };
   Object.assign(pages.parts, {
-    IOS_PARITY_UI: false, openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
+    IOS_PARITY_UI: false, routineCardsEnabled, openTeam: choose, showComputers: () => choose(OFFICIAL.id, ''),
     backToMyComputers: () => { choose(OFFICIAL.id, ''); return true; },
     AppStorage: { get() {}, setOrCreate() {} }, HdsTabsController: class { changeIndex() {} applyMiniBarStyle() {} },
     notificationController: {}, updateSessionCard() {}, systemColorMode: new SystemColorMode(),

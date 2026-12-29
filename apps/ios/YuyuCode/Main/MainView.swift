@@ -412,7 +412,7 @@ struct RouteView: View {
   /// page is then a new one that reads it, not the old one with its state.
   private var ownPage: AppRoute? {
     switch route {
-    case .session, .task, .routineRun: route
+    case .session, .task, .routine, .routineRun: route
     default: nil
     }
   }

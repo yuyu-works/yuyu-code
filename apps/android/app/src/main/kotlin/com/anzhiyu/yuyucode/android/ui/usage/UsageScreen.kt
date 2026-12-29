@@ -2828,7 +2828,7 @@ private fun AgentBreakdownCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = trU(isZh, "By agent", "按 Agent 分布"),
+                    text = trU(isZh, "By agent", "按智能体分布"),
                     style = YuyuType.rowTitle,
                     color = colors.ink,
                 )
@@ -4635,7 +4635,7 @@ private fun UsageFilterSheet(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         SmallOptionPill(
-                            label = trU(isZh, "All agents", "全部 Agent"),
+                            label = trU(isZh, "All agents", "全部智能体"),
                             selected = selectedAgentId == null,
                             onClick = { onSelectAgent(null) },
                         )

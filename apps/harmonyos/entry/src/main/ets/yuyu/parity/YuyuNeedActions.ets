@@ -203,7 +203,7 @@ export async function answerChoices(
 }
 
 export interface NeedDestination {
-  kind: 'session' | 'task' | 'bot' | 'detail' | 'team';
+  kind: 'session' | 'task' | 'bot' | 'routine' | 'detail' | 'team';
   hostId: string;
   id: string;
 }
@@ -223,6 +223,7 @@ export function needDestination(
     const job = jobs[0];
     if (job.kind === 'workflow' && job.taskId) return { kind: 'task', hostId, id: job.taskId };
     if (job.sessionId) return sessionDestination(hostId, job.sessionId);
+    if (job.kind === 'routine' && job.routineId) return { kind: 'routine', hostId, id: job.routineId };
     if (job.botId && job.botHostId && store.hasPairedHost(job.botHostId) && store.isHostConnected(job.botHostId) &&
       store.bots.some(bot => bot.hostId === job.botHostId && bot.id === job.botId)) {
       return { kind: 'bot', hostId: job.botHostId, id: job.botId };

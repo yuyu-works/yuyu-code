@@ -73,6 +73,7 @@ export struct YuyuNeedRoute {
   onOpenSession: (sessionId: string) => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
+  onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   onOpenDetail: (reviewKey: string, hostId: string) => void = () => {};
   onOpenLegacy: (target: LegacyOverview) => void = () => {};
 
@@ -340,6 +341,7 @@ export struct YuyuNeedRoute {
     else if (target.kind === 'session') this.onOpenSession(target.id);
     else if (target.kind === 'bot') this.onOpenBot(target.hostId, target.id);
     else if (target.kind === 'task') this.onOpenTask(target.hostId, target.id);
+    else if (target.kind === 'routine') this.onOpenRoutine(target.hostId, target.id);
     else this.onOpenDetail(target.id, target.hostId);
   }
 
@@ -369,6 +371,7 @@ export struct YuyuNeedRoute {
         row.sessionId === item.sessionId && row.task?.id === item.task?.id && row.botId === item.botId)) return;
     if (item.task) this.onOpenTask(item.hostId, item.task.id);
     else if (item.sessionId) this.onOpenSession(item.sessionId);
+    else if (item.routine) this.onOpenRoutine(item.hostId, item.routine.id);
     else if (item.botId) this.onOpenBot(item.botHomeHostId ?? item.hostId, item.botId);
   }
 

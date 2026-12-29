@@ -180,7 +180,7 @@ export struct RoutinePage {
     if (rt !== undefined) {
       this.draftSchedule = rt.trigger.schedule;
       if (rt.unseen.failed > 0 || rt.unseen.ended > 0) {
-        void this.store.markRoutineSeen(rt.hostId, rt.id);
+        void this.store.markRoutineSeen(rt.hostId, rt.id).catch((): void => {});
       }
     }
     this.unsubEvents = this.store.onHostEvent((hId: string, ev: HostWireEvent): void => {

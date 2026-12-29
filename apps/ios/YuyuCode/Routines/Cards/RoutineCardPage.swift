@@ -77,6 +77,7 @@ struct RoutineCardPage: View {
         runNow(routine)
       }
     }
+    .ignoresSafeArea(.keyboard, edges: .bottom)
     .task(id: "\(live)#\(host.welcomeGeneration)#\(refresh)") { await load() }
     .onChange(of: routine?.unseen) {
       if loaded, let unseen = routine?.unseen, unseen.ended > 0 || unseen.failed > 0 { refresh += 1 }
@@ -347,43 +348,47 @@ private struct RoutineNextCard: View {
 
   @ViewBuilder private func next(_ now: Date) -> some View {
     let words = RoutineCardSchedule.words(routine.schedule, clock: clock)
-    switch routine.state {
-    case .off:
-      Text("Off (routine)", tableName: "Yuyu")
-      subtitle(Text("Once on, runs \(words)", tableName: "Yuyu"))
-    case .done:
-      Text("Done")
-      if let last = routine.lastRun, let at = RoutineHistory.time(last) {
-        subtitle(Text("Once, ran \(RoutineFormat.when(at, now: now, midSentence: true))", tableName: "Yuyu"))
-      } else {
-        subtitle(Text(verbatim: words))
-      }
-    case .paused:
-      Text("Paused (routine run)", tableName: "Yuyu")
-      subtitle(pause(now))
-    default:
-      // Older clients receive future one-time waiting states as unknown.
-      if let at = routine.nextRunAt {
-        Text("Next (routine run)", tableName: "Yuyu")
-          .font(Typography.scaled(13, relativeTo: .footnote))
-          .foregroundStyle(Palette.ink3)
-        HStack(alignment: .firstTextBaseline, spacing: 7) {
-          let days = RoutineFormat.dayDelta(at, now: now)
-          if days == 1 {
-            Text("Tomorrow", tableName: "Yuyu")
-          } else if days != 0 {
-            Text(verbatim: RoutineFormat.weekday(at, now: now))
-          }
-          Text(verbatim: RoutineFormat.clock(at))
-            .font(Typography.scaled(30, .semibold, relativeTo: .title))
-            .monospacedDigit()
+    if case .owed(let wait, let pause) = routine.activity {
+      Text(verbatim: RoutineFormat.waitingTitle(wait))
+      subtitle(Text(verbatim: RoutineFormat.waitingNotice(wait, pause: pause, on: host, now: now)))
+    } else {
+      switch routine.state {
+      case .off:
+        Text("Off (routine)", tableName: "Yuyu")
+        subtitle(Text("Once on, runs \(words)", tableName: "Yuyu"))
+      case .done:
+        Text("Done")
+        if let last = routine.lastRun, let at = RoutineHistory.time(last) {
+          subtitle(Text("Once, ran \(RoutineFormat.when(at, now: now, midSentence: true))", tableName: "Yuyu"))
+        } else {
+          subtitle(Text(verbatim: words))
         }
-        .font(Typography.scaled(19, .semibold, relativeTo: .headline))
-        let cadence = routine.schedule.isOnceOnly ? String(localized: "once (routine)", table: "Yuyu") : words
-        subtitle(Text(verbatim: "\(away(at, now: now)) · \(cadence)"))
-      } else {
-        Text("No run coming")
-        subtitle(Text(verbatim: words))
+      case .paused:
+        Text("Paused (routine run)", tableName: "Yuyu")
+        subtitle(pause(now))
+      default:
+        if let at = routine.nextRunAt {
+          Text("Next (routine run)", tableName: "Yuyu")
+            .font(Typography.scaled(13, relativeTo: .footnote))
+            .foregroundStyle(Palette.ink3)
+          HStack(alignment: .firstTextBaseline, spacing: 7) {
+            let days = RoutineFormat.dayDelta(at, now: now)
+            if days == 1 {
+              Text("Tomorrow", tableName: "Yuyu")
+            } else if days != 0 {
+              Text(verbatim: RoutineFormat.weekday(at, now: now))
+            }
+            Text(verbatim: RoutineFormat.clock(at))
+              .font(Typography.scaled(30, .semibold, relativeTo: .title))
+              .monospacedDigit()
+          }
+          .font(Typography.scaled(19, .semibold, relativeTo: .headline))
+          let cadence = routine.schedule.isOnceOnly ? String(localized: "once (routine)", table: "Yuyu") : words
+          subtitle(Text(verbatim: "\(away(at, now: host.clock.hostTime(now))) · \(cadence)"))
+        } else {
+          Text("No run coming")
+          subtitle(Text(verbatim: words))
+        }
       }
     }
   }

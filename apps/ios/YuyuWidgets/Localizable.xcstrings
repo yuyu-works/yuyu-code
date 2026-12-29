@@ -2794,7 +2794,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "Bots"
+            "value": "Bot"
           }
         }
       }
@@ -4140,7 +4140,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "等你处理的事、你的 Bots 和套餐额度放在一张卡片上。"
+            "value": "等你处理的事、你的 Bot 和套餐额度放在一张卡片上。"
           }
         }
       }
@@ -4210,7 +4210,7 @@
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "你的 Bots 并排显示，需要你的排在最前。"
+            "value": "你的 Bot 并排显示，需要你的排在最前。"
           }
         }
       }
