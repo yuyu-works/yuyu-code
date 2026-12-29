@@ -71,7 +71,7 @@ extension TeamSync {
       draft = try record.draft(
         out.map { .revokeDevice(device: $0, reason: 1) }, rotates: true, by: own, at: time.date(), anchors: anchors)
     } catch { throw refused(error) }
-    do { try await api.append(draft, to: team) } catch { throw TeamObstacle(error) }
+    do { try await api.append(draft, to: team, for: .revokeDevice) } catch { throw TeamObstacle(error) }
     if out.contains(own.id) { leave(held, .revoked) } else { _ = try? await current(team, account.api.forOneSync()) }
   }
 

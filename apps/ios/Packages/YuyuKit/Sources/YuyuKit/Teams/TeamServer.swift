@@ -147,9 +147,10 @@ public struct TeamServer: Sendable {
   /// - Parameter body: goes out as it is given, so a repeated request says the same.
   func send<Answer: Decodable>(
     _ method: String, _ path: String, body: JSONValue? = nil, headers: [String: String] = [:],
-    retryUnauthorized: Bool = true, teamLeave: TeamLeave? = nil, inviteTeam: String? = nil
+    retryUnauthorized: Bool = true, teamLeave: TeamLeave? = nil, inviteTeam: String? = nil,
+    operation: String? = nil
   ) async throws(TeamServerError) -> Answer {
-    let operation = Self.operation(method, path, body: body, inviteTeam: inviteTeam)
+    let operation = operation ?? Self.operation(method, path, body: body, inviteTeam: inviteTeam)
     let limited = TeamServerError.refused(TeamRefusal(status: 429, code: "rate_limited"))
     let bytes = try body.map(Self.encoded)
     var refused: String?
@@ -516,11 +517,22 @@ extension TeamServer {
 // MARK: - Taking somebody out
 
 extension TeamServer {
-  /// Records a commit that gives nobody anything new. Whatever does goes another way.
-  func append(_ commit: TeamDraft, to team: String, project: String? = nil) async throws(TeamServerError) {
-    let _: JSONValue = try await post(
-      "\(Self.path(team, project))/chain",
-      ["commit": commit.signed.json, "envelopes": .array(commit.keys.map { $0.json() })])
+  enum ChainWrite { case replaceKey, fulfillTask, revokeDevice }
+
+  /// Only a key change without a task is limited separately for each project.
+  /// All three actions share the wire format and the account's rolling request budget.
+  func append(_ commit: TeamDraft, to team: String, project: String? = nil, for action: ChainWrite)
+    async throws(TeamServerError)
+  {
+    let operation =
+      switch action {
+      case .replaceKey: "replace \(Self.path(team, project))"
+      case .fulfillTask: "renew \(team)"
+      case .revokeDevice: "revoke \(team)"
+      }
+    let _: JSONValue = try await send(
+      "POST", "\(Self.path(team, project))/chain",
+      body: ["commit": commit.signed.json, "envelopes": .array(commit.keys.map { $0.json() })], operation: operation)
   }
 
   /// Where the projects stand that some devices signed something in, which a commit names that takes these out.
