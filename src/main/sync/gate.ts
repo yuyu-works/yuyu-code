@@ -398,25 +398,27 @@ function canCarryApproval(
     if (entry.fieldChecksums || entry.checksum !== legacyChecksum(before, old)) return false
     // Registry titles can travel with a catalog version. A plugin version identifies code.
     const title = { ...old, title: next.title }
-    const renamed =
-      kind === 'mcp_stdio' && old.source === 'kettu' ? { ...title, version: next.version } : title
+    const catalog = kind === 'mcp_stdio' && old.source === 'kettu'
+    const renamed = catalog ? { ...title, version: next.version } : title
     if (
       typeof next.title === 'string' &&
-      next.title !== old.title &&
+      (next.title !== old.title ||
+        (catalog && typeof next.version === 'string' && next.version !== old.version)) &&
       canonicalJson(renamed) === canonicalJson(next)
     ) {
       return true
     }
   }
+  const applied = kind === 'mcp_stdio' ? { ...old, projects: next.projects } : old
   if (
     kind === 'mcp_stdio' &&
     canonicalJson(old.projects) !== canonicalJson(next.projects) &&
-    canonicalJson({ ...old, projects: next.projects }) === canonicalJson(next)
+    canonicalJson(applied) === canonicalJson(next)
   ) {
     return true
   }
   const flag = kind === 'mcp_stdio' ? 'on' : 'enabled'
-  return old[flag] === true && canonicalJson({ ...old, [flag]: false }) === canonicalJson(next)
+  return old[flag] === true && canonicalJson({ ...applied, [flag]: false }) === canonicalJson(next)
 }
 
 /**
@@ -456,6 +458,28 @@ export class ExecutableApprovalGate {
     await writeForSync(this.filePath, `${JSON.stringify(payload, null, 2)}\n`, GATE_FILE_MODE)
   }
 
+  /** Update a matching decision only. Never open an approval for an already installed value. */
+  carryApproval(
+    candidate: ExecutableCandidate,
+    change: GateEvaluationOptions['change'],
+  ): Promise<GateEvaluationResult> | null {
+    const id = approvalIdFor(candidate.domain, candidate.itemId)
+    const existing = this.entries.get(id)
+    if (!existing || !canCarryApproval(existing, candidate, change)) return null
+    const updated = {
+      ...existing,
+      checksum: executableCandidateChecksum(candidate),
+      fieldChecksums: candidate.fieldChecksums,
+      updatedAt: this.now(),
+    }
+    this.entries.set(id, updated)
+    return this.save().then(() => ({
+      allowed: true,
+      approval: toPublicApproval(updated),
+      retriggered: false,
+    }))
+  }
+
   /**
    * Evaluates a remote executable asset:
    * - First seen -> held pending;
@@ -485,17 +509,8 @@ export class ExecutableApprovalGate {
       }
     }
 
-    if (existing && canCarryApproval(existing, candidate, options?.change)) {
-      const updated = {
-        ...existing,
-        checksum,
-        fieldChecksums: candidate.fieldChecksums,
-        updatedAt: timestamp,
-      }
-      this.entries.set(id, updated)
-      await this.save()
-      return { allowed: true, approval: toPublicApproval(updated), retriggered: false }
-    }
+    const carried = this.carryApproval(candidate, options?.change)
+    if (carried) return carried
 
     const retriggered = existing !== undefined
     const changedFields = retriggered

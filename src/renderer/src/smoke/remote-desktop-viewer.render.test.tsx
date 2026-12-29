@@ -681,24 +681,39 @@ it('lets the viewer decline the privacy cover without sending a command', async 
   expect(toggle).not.toHaveBeenCalled()
 })
 
-it.each(['Move out', 'Move back'])('leaves full screen before %s', async (label) => {
+it.each([
+  ['Move out', 'once'],
+  ['Move back', 'once'],
+  ['Move out', 'closed'],
+  ['Move back', 'unmounted'],
+  ['Move out', 'replaced'],
+] as const)('leaves full screen before %s (%s)', async (label, action) => {
   const run = vi.fn()
   const move = { icon: PictureInPictureExitIcon, label, run }
   const { restore } = fullscreenViewer('light', { move })
   const original = Object.getOwnPropertyDescriptor(document, 'exitFullscreen')
+  const gate = Promise.withResolvers<void>()
   const exit = vi.fn(async () => {
+    await gate.promise
     Object.defineProperty(document, 'fullscreenElement', { value: null, configurable: true })
     fireEvent(document, new Event('fullscreenchange'))
   })
   Object.defineProperty(document, 'exitFullscreen', { value: exit, configurable: true })
   try {
     fireEvent(document, new Event('fullscreenchange'))
+    fireEvent.click(button(label))
+    if (action === 'once') fireEvent.click(button(label))
+    if (action === 'closed') patch({ phase: 'closed', viewerId: null })
+    if (action === 'replaced') patch({ viewerId: 'new' })
+    if (action === 'unmounted') cleanup()
+    expect(run).not.toHaveBeenCalled()
     await act(async () => {
-      fireEvent.click(button(label))
+      gate.resolve()
     })
-    expect(exit).toHaveBeenCalledBefore(run)
-    expect(run).toHaveBeenCalledOnce()
+    expect(exit).toHaveBeenCalledOnce()
+    expect(run).toHaveBeenCalledTimes(action === 'once' ? 1 : 0)
   } finally {
+    gate.resolve()
     if (original) Object.defineProperty(document, 'exitFullscreen', original)
     else Reflect.deleteProperty(document, 'exitFullscreen')
     restore()

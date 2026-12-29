@@ -159,6 +159,17 @@ describe('createValidators', () => {
       ask: false,
     })
     expect(back({ id, version: 2, replace: true })).toEqual({ id, version: 2, replace: true })
+    expect(back({ id, version: 2, expectedHead: 3 })).toEqual({ id, version: 2, expectedHead: 3 })
+    rejects(() => back({ id, version: 2, expectedHead: 1 }))
+    rejects(() => back({ id, version: 2, expectedHead: '3' }))
+    for (const confirmedStamp of [{ mtime: 15.4, size: 1024 }, null]) {
+      const input = { id, version: 2, replace: true, confirmedStamp }
+      expect(back(input)).toEqual(input)
+      rejects(() => back({ ...input, replace: false }))
+    }
+    for (const confirmedStamp of [{ mtime: 2, size: -1 }, { size: 1 }, 'missing', NaN]) {
+      rejects(() => back({ id, version: 2, replace: true, confirmedStamp }))
+    }
     rejects(() => back({ id: 'nope', version: 2 }))
     rejects(() => back({ id, version: 2, ask: 'no' }))
     rejects(() => back({ id, version: 2, replace: 1 }))

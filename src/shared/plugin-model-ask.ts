@@ -1,12 +1,12 @@
 // Shared `models.ask` capability predicate for plugin `type: "model"` settings and runtime checks.
 // `models.ask` only dispatches directly to ready Model Providers (`{ provider, model }`) or falls
 // back to Kettu's light model when unset (`null`); session-only harness models (`{ agent, model }`)
-// are only usable by plugins that start agent sessions (`sessions.start`) without `models.ask`.
+// can also be settings for starting a session or changing its agent.
 
 import type { PluginModelChoice } from './plugin-settings'
 import { offeredProviderModels, type ModelProvider, type ProviderModel } from './providers'
 
-/** Non-chat models (embeddings, audio, image/video generation) that cannot answer `models.ask`. */
+/** Avoid likely non-chat models when picking automatically. An explicit ID can be an alias. */
 export const NON_CHAT_MODEL_RE =
   /(?:^|[/:_.-])(?:text-embedding|embedding|embed|rerank|whisper|tts|transcribe|realtime|gpt-audio|audio-preview|gpt-3\.5-turbo-instruct|dall-e|gpt-image|chatgpt-image|imagine-image|imagine-video|image-gen|imagen|veo(?=$|[/:_.-]|\d)|moderation|omni-moderation|sora|suno|midjourney|flux|ideogram|recraft|kling(?=$|[/:_.-]|\d)|stable-diffusion|sdxl|seedream|seedance|bge-|m3e-|jina-embeddings|(?:image|video)(?=$|[/:_.-]))/i
 
@@ -18,26 +18,19 @@ export function isModelAskReadyProvider(
   return provider.key.set || provider.authKind === 'none' || provider.isLocal
 }
 
-/**
- * Whether a plugin's `type: "model"` setting may offer agent-backed `{ agent, model }` choices.
- * Only plugins that request `sessions.start` without `models.ask` can consume session-only harness
- * models; plugins with `models.ask` (or without `sessions.start`) are restricted to `models.ask`.
- */
+/** A model setting can feed either session API even when the plugin also uses models.ask. */
 export function allowAgentModelsInPluginSetting(permissions?: readonly string[]): boolean {
   if (!permissions) return false
-  return permissions.includes('sessions.start') && !permissions.includes('models.ask')
+  return permissions.includes('sessions.start') || permissions.includes('sessions.control')
 }
 
-/** Ready providers and their chat-capable offered models usable with `models.ask`. */
+/** Same provider and model checks as an explicit models.ask request. */
 export function modelAskOfferedProviders(
   providers: readonly ModelProvider[],
 ): { provider: ModelProvider; models: ProviderModel[] }[] {
   return providers
     .filter((provider) => isModelAskReadyProvider(provider))
-    .map((provider) => ({
-      provider,
-      models: offeredProviderModels(provider).filter((model) => !NON_CHAT_MODEL_RE.test(model.id)),
-    }))
+    .map((provider) => ({ provider, models: offeredProviderModels(provider) }))
     .filter(({ models }) => models.length > 0)
 }
 
@@ -47,17 +40,13 @@ export function isPluginModelChoiceSupported(
   context: {
     providers: readonly ModelProvider[]
     allowAgents: boolean
+    ask?: boolean
   },
 ): boolean {
   if (choice === null) return true
   if ('agent' in choice) return context.allowAgents
   const provider = context.providers.find((item) => item.id === choice.provider)
   if (!provider) return false
-  if (!context.allowAgents) {
-    if (!isModelAskReadyProvider(provider)) return false
-    return offeredProviderModels(provider).some(
-      (model) => model.id === choice.model && !NON_CHAT_MODEL_RE.test(model.id),
-    )
-  }
+  if ((!context.allowAgents || context.ask) && !isModelAskReadyProvider(provider)) return false
   return offeredProviderModels(provider).some((model) => model.id === choice.model)
 }

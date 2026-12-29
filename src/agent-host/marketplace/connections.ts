@@ -248,8 +248,12 @@ export class MarketConnectionsService {
         if (error instanceof SignInInputError) throw error
         throw new SignInError('marketConnect.settings')
       }
+      // An older entry may already have a browser account bound to the anonymous URL.
       const probeUrl =
-        server.id === EXA_MCP_ID && server.source === 'registry' && url === EXA_KEYLESS_MCP_URL
+        server.id === EXA_MCP_ID &&
+        server.source === 'registry' &&
+        url === EXA_KEYLESS_MCP_URL &&
+        this.current(server)?.kind === 'browser'
           ? EXA_OAUTH_MCP_URL
           : url
       const asked = await probe(probeUrl, headers, fetcher, { allowLocalFetch })

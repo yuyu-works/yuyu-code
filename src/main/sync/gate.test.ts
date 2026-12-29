@@ -482,6 +482,9 @@ describe('approvals saved before field checksums', () => {
   it.each([
     ['title', {}, server, 'approved', true],
     ['catalog title and version', { version: '2' }, server, 'approved', true],
+    ['catalog version only', { title: server.title, version: '2' }, server, 'approved', true],
+    ['unreviewed version', { title: server.title, version: '2' }, server, 'pending', false],
+    ['version and env', { title: 'Notes', version: '2', spec: other }, server, 'approved', false],
     ['environment', { spec: other }, server, 'approved', false],
     ['local mismatch', {}, { ...server, spec: other }, 'approved', false],
     ['missing local record', {}, undefined, 'approved', false],

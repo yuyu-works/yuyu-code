@@ -124,6 +124,10 @@ export function PairingPage({
   const mounted = useRef(true)
   const listRun = useRef(0)
   const listAbort = useRef<AbortController | null>(null)
+  const completed = useRef<{
+    source: HostedAccountDiscovery
+    hosts: HostedDiscoveredHost[]
+  } | null>(null)
   const controllerRef = useRef<PairingController | null>(null)
 
   const discovery = hosted?.discovery ?? (ownRelay && ownHasKey ? ownRelay.discovery : undefined)
@@ -137,13 +141,23 @@ export function PairingPage({
     const controller = new AbortController()
     listAbort.current = controller
     const run = ++listRun.current
-    const show = (next: HostedDiscoveredHosts): void => {
+    const show = (next: HostedDiscoveredHosts, partial = false): void => {
       if (!mounted.current || run !== listRun.current || controller.signal.aborted) return
+      if (partial && next.state === 'ok' && completed.current?.source === discovery) {
+        // A slow relay may still report a computer from the last complete list.
+        const seen = new Set(next.hosts.map((host) => host.relayId))
+        const waiting = completed.current.hosts.filter((host) => !seen.has(host.relayId))
+        setDiscovered({ state: 'ok', hosts: [...next.hosts, ...waiting] })
+        return
+      }
+      if (!partial) {
+        completed.current = next.state === 'ok' ? { source: discovery, hosts: next.hosts } : null
+      }
       setDiscovered(next)
       setRefreshing(false)
     }
     try {
-      show(await discovery.list(controller.signal, (hosts) => show({ state: 'ok', hosts })))
+      show(await discovery.list(controller.signal, (hosts) => show({ state: 'ok', hosts }, true)))
     } catch {
       show({ state: 'unavailable' })
     }

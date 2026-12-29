@@ -184,7 +184,8 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     if (document.visibilityState === 'visible') link.wake()
   }
   const onOnline = (): void => link.wake(true)
-  const onConnectionChange = (): void => link.wake(true)
+  // Bandwidth estimates can change during the dial without a change of network.
+  const onConnectionChange = (): void => link.wake()
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('online', onOnline)
   // Another network, as Wi-Fi joined or left: the routes are compared again.

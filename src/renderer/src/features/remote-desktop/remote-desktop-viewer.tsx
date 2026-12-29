@@ -878,12 +878,26 @@ export function RemoteDesktopViewer({
     folded.includes('privacy')
   const anyMenuOpen = hudOpen || displayMenuOpen || qualityMenuOpen || (moreOpen && hasMoreItems)
   const barHidden = fullscreen.active && !fullscreen.barShown && !anyMenuOpen
+  const moving = useRef(false)
+  const latestMove = useRef({ sessionKey, move })
+  useLayoutEffect(() => {
+    latestMove.current = { sessionKey, move }
+  }, [sessionKey, move])
   const moveScreen = async () => {
-    if (fullscreen.active) {
+    if (moving.current) return
+    if (!fullscreen.active) return move?.run()
+    moving.current = true
+    try {
       blur()
       await fullscreen.toggle()
+      const { sessionKey: key, move: next } = latestMove.current
+      if (!pageRef.current || key !== sessionKey || !next || next.busy || next.disabled) return
+      const now = useRemoteDesktopSessionsStore.getState().byKey[sessionKey]
+      if (!now || now.phase !== phase || now.viewerId !== viewerId) return
+      next.run()
+    } finally {
+      moving.current = false
     }
-    move?.run()
   }
   const openRouteTools = async (tool: 'route' | 'measure') => {
     blur()

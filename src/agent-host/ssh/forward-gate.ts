@@ -322,10 +322,6 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
     lease?.level === 'exec'
       ? JSON.stringify([ctx.sessionId, lease.id, mode, tier, targets, remoteHost, remotePort])
       : undefined
-  if (approval) {
-    const active = ctx.portForwards.findApproved(approval, rawLocalPort)
-    if (active) return report(active, true)
-  }
 
   const draft = buildSshForwardAskDraft({
     server,
@@ -344,6 +340,11 @@ export async function runHandleForwardPort(ctx: SshForwardContext): Promise<Call
       servers: [server.alias],
     },
     async (setStage) => {
+      // Let an in-turn retry consume its pending result before looking for an older listener.
+      if (approval) {
+        const active = ctx.portForwards.findApproved(approval, rawLocalPort)
+        if (active) return report(active, true)
+      }
       const asked = ctx.deps.askExec(ctx.sessionId, draft)
       if (!asked) return ctx.failed('This session cannot display an SSH execution approval card.')
 
