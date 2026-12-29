@@ -381,6 +381,8 @@ export type AppCommand =
   | { kind: 'area-captured' }
   /** Stop reporting foreground sessions. A window away only by focus is still on screen. */
   | { kind: 'window-hidden'; blurredOnly?: boolean }
+  /** Chromium GPU process crashed; renderer disables WebGL and falls back to DOM rendering. */
+  | { kind: 'gpu-crashed' }
   /** 主窗口恢复可见，重新上报当前前台会话。 */
   | { kind: 'window-shown' }
   /** External `kettu://provider/import` link opened the app to prefill a model provider. */

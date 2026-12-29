@@ -1,5 +1,11 @@
 /** Default grace window after window blur before clearing front visibility (avoids dual-monitor glancing). */
 export const WINDOW_BLUR_GRACE_MS = 10_000
+/** Sliding window for detecting rapid hide/show flicker storms. */
+export const WINDOW_OSCILLATION_WINDOW_MS = 1_000
+/** Number of visibility flips within the sliding window before coalescing bursts. */
+export const WINDOW_OSCILLATION_MAX_FLIPS = 4
+/** Settle delay once an oscillation storm is detected before emitting the final visibility state. */
+export const WINDOW_OSCILLATION_SETTLE_MS = 250
 
 /** 参与主窗口可见性追踪的最小窗口抽象，便于与 Electron BrowserWindow 解耦单测。 */
 export interface TrackedWindow {
@@ -36,6 +42,10 @@ export interface WindowVisibilityDeps<W extends TrackedWindow> {
   isWindowFocused?(window: W): boolean
   /** Delay in milliseconds after blur before treating the window as away from front. */
   blurGraceMs?: number
+  /** Invoked once when rapid hide/show oscillation triggers burst damping for `window`. */
+  onOscillationDetected?(window: W): void
+  /** Clock override for deterministic tests (defaults to `Date.now`). */
+  now?: () => number
 }
 
 /** 仅用于挂载应用级可见性事件的最小 Electron app 抽象。 */
@@ -71,6 +81,16 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   private readonly blurredAway = new WeakSet<W>()
   /** Pending blur grace timers keyed by window so focus or close cancels them promptly. */
   private readonly blurTimers = new Map<W, ReturnType<typeof setTimeout>>()
+  /** Guards against synchronous re-entrant hide/show recursion on a single window. */
+  private readonly syncingWindows = new WeakSet<W>()
+  /** Marks a window needing one trailing sync pass after a re-entrant call unwinds. */
+  private readonly pendingResync = new WeakSet<W>()
+  /** Recent visibility flip timestamps per window for oscillation detection. */
+  private readonly flipTimestamps = new WeakMap<W, number[]>()
+  /** Coalesced settle timers active while a window is oscillating rapidly. */
+  private readonly oscillationTimers = new Map<W, ReturnType<typeof setTimeout>>()
+  /** Tracks windows currently in an oscillation burst so warnings log once per burst. */
+  private readonly oscillating = new WeakSet<W>()
   /** macOS 应用级隐藏状态缓存：由显式隐藏/恢复通知驱动，并结合系统 isAppHidden() 实时校准。 */
   private appHidden = false
 
@@ -209,6 +229,7 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
   onWindowClosed(window: W): void {
     this.awaitingFirstShow.delete(window)
     this.clearBlurState(window)
+    this.clearOscillationState(window)
     this.lastSentHidden.delete(window)
     this.lastSentSurfaceHidden.delete(window)
     this.deps.onVisibilityChanged?.()
@@ -260,15 +281,53 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
     }
   }
 
-  /** Tell a real hide from a blur, even if the window was already away from the front. */
+  /** Synchronizes one window's visibility state, deduplicating flips, guarding re-entrancy, and damping rapid flicker. */
   syncWindow(window: W, options?: { appHidden?: boolean; forceHidden?: boolean }): void {
+    if (window.isDestroyed()) return
+    if (this.syncingWindows.has(window)) {
+      this.pendingResync.add(window)
+      return
+    }
+    this.syncingWindows.add(window)
+    try {
+      this.applySync(window, options, false)
+      // If a synchronous listener triggered another visibility change, run at most one trailing
+      // settle pass to avoid infinite hide/show recursion.
+      if (this.pendingResync.delete(window) && !window.isDestroyed()) {
+        this.applySync(window, undefined, false)
+      }
+      this.pendingResync.delete(window)
+    } finally {
+      this.syncingWindows.delete(window)
+    }
+  }
+
+  private applySync(
+    window: W,
+    options: { appHidden?: boolean; forceHidden?: boolean } | undefined,
+    fromSettleTimer: boolean,
+  ): void {
     if (window.isDestroyed()) return
     const surfaceHidden = this.isWindowSurfaceHidden(window, options)
     const nextHidden = surfaceHidden || this.blurredAway.has(window)
     const prevHidden = this.lastSentHidden.get(window) ?? false
     const prevSurfaceHidden = this.lastSentSurfaceHidden.get(window) ?? false
     if (nextHidden === prevHidden && (!nextHidden || surfaceHidden === prevSurfaceHidden)) {
+      if (fromSettleTimer) {
+        this.oscillating.delete(window)
+        this.flipTimestamps.delete(window)
+      }
       return
+    }
+    if (!fromSettleTimer && nextHidden !== prevHidden && this.shouldDampOscillation(window)) {
+      this.scheduleOscillationSettle(window)
+      return
+    }
+    if (fromSettleTimer) {
+      this.oscillating.delete(window)
+      this.flipTimestamps.delete(window)
+    } else if (nextHidden !== prevHidden) {
+      this.recordFlip(window)
     }
     this.lastSentHidden.set(window, nextHidden)
     this.lastSentSurfaceHidden.set(window, nextHidden ? surfaceHidden : false)
@@ -283,15 +342,73 @@ export class WindowVisibilityTracker<W extends TrackedWindow> {
     }
   }
 
-  /** 重置应用级隐藏态缓存并清理待执行的失焦宽限定时器（供注销监听或测试清理使用）。 */
+  /** Resets cached app-hidden state and clears pending blur grace and oscillation settle timers. */
   resetAppHidden(): void {
     this.appHidden = false
-    this.clearAllBlurTimers()
+    this.dispose()
   }
 
-  /** Clears all pending blur grace timers. */
+  /** Clears all pending blur grace and oscillation settle timers. */
   dispose(): void {
     this.clearAllBlurTimers()
+    for (const timer of this.oscillationTimers.values()) clearTimeout(timer)
+    this.oscillationTimers.clear()
+  }
+
+  private now(): number {
+    return (this.deps.now ?? Date.now)()
+  }
+
+  private recentFlips(window: W, at: number): number[] {
+    const existing = this.flipTimestamps.get(window)
+    if (!existing) return []
+    const recent = existing.filter((ts) => at - ts < WINDOW_OSCILLATION_WINDOW_MS)
+    if (recent.length > 0) this.flipTimestamps.set(window, recent)
+    else this.flipTimestamps.delete(window)
+    return recent
+  }
+
+  private recordFlip(window: W): void {
+    const at = this.now()
+    const recent = this.recentFlips(window, at)
+    recent.push(at)
+    this.flipTimestamps.set(window, recent)
+  }
+
+  private shouldDampOscillation(window: W): boolean {
+    const at = this.now()
+    if (this.oscillationTimers.has(window)) return true
+    const recent = this.recentFlips(window, at)
+    if (recent.length < WINDOW_OSCILLATION_MAX_FLIPS) return false
+    if (!this.oscillating.has(window)) {
+      this.oscillating.add(window)
+      this.deps.onOscillationDetected?.(window)
+    }
+    return true
+  }
+
+  private scheduleOscillationSettle(window: W): void {
+    const existing = this.oscillationTimers.get(window)
+    if (existing !== undefined) clearTimeout(existing)
+    const timer = setTimeout(() => {
+      this.oscillationTimers.delete(window)
+      if (window.isDestroyed()) return
+      this.applySync(window, undefined, true)
+      this.deps.onVisibilityChanged?.()
+    }, WINDOW_OSCILLATION_SETTLE_MS)
+    timer.unref?.()
+    this.oscillationTimers.set(window, timer)
+  }
+
+  private clearOscillationState(window: W): void {
+    const timer = this.oscillationTimers.get(window)
+    if (timer !== undefined) {
+      clearTimeout(timer)
+      this.oscillationTimers.delete(window)
+    }
+    this.oscillating.delete(window)
+    this.flipTimestamps.delete(window)
+    this.pendingResync.delete(window)
   }
 
   private scheduleBlurGrace(window: W): void {
