@@ -473,7 +473,7 @@ extension NotificationsModel {
   }
 
   private func openSubscription(_ notice: PushNotice) async {
-    guard YuyuBrand.SUBSCRIPTION_DATES else { return }
+    guard YuyuBrand.SUBSCRIPTION_NOTICES else { return }
     let tap = SubscriptionAlertTap()
     subscriptionTap = tap
     defer { if subscriptionTap === tap { subscriptionTap = nil } }
