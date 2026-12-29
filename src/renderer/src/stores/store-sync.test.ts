@@ -42190,13 +42190,18 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
   describe('prefetchSession', () => {
     it('deduplicates ready and in-flight requests, enforces concurrency cap, and promotes cleanly on focus', async () => {
       const threads = await import('./threads')
-      const openDeferreds = new Map<string, ReturnType<typeof deferred<SessionSnapshot>>>()
+      const snapshots = new Map<string, ReturnType<typeof deferred<SessionSnapshot>>>()
       const openedIds: string[] = []
+      const readIds: string[] = []
       hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
         if (method === 'sessions.open' && params?.sessionId) {
           openedIds.push(params.sessionId)
+          return Promise.resolve(makeSnapshot(params.sessionId, 2))
+        }
+        if (method === 'sessions.snapshot' && params?.sessionId) {
+          readIds.push(params.sessionId)
           const d = deferred<SessionSnapshot>()
-          openDeferreds.set(params.sessionId, d)
+          snapshots.set(params.sessionId, d)
           return d.promise
         }
         return Promise.resolve(undefined)
@@ -42207,43 +42212,61 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       const p1Dup = threads.prefetchSession('pf-1')
       const p2 = threads.prefetchSession('pf-2')
       const p3 = threads.prefetchSession('pf-3')
-      expect(openedIds).toEqual(['pf-1', 'pf-2'])
+      expect(readIds).toEqual(['pf-1', 'pf-2'])
 
       // Speculative prefetch must not prematurely write a loading replica to Zustand.
       expect(threads.useThreadsStore.getState().replicas['pf-1']).toBeUndefined()
 
-      // Promoting pf-1 while still in-flight deduplicates onto the existing sessions.open RPC.
-      const focused1 = threads.focusSession('pf-1')
-      expect(openedIds).toEqual(['pf-1', 'pf-2'])
+      // yuyu: Only a real open may resume the queue, even if a hover read is still pending.
+      expect(openedIds).toEqual([])
+      expect(hostMock).not.toHaveBeenCalledWith('sessions.watch', { sessionId: 'pf-1' })
+      await threads.focusSession('pf-1')
+      expect(openedIds).toEqual(['pf-1'])
+      expect(readIds).toEqual(['pf-1', 'pf-2'])
 
-      openDeferreds.get('pf-1')!.resolve(makeSnapshot('pf-1', 1))
-      await Promise.all([p1, p1Dup, focused1])
+      snapshots.get('pf-1')!.resolve(makeSnapshot('pf-1', 1))
+      await Promise.all([p1, p1Dup])
+      expect(threads.useThreadsStore.getState().replicas['pf-1']?.seq).toBe(2)
       expect(threads.useThreadsStore.getState().replicas['pf-1']?.status).toBe('ready')
 
       // Now a concurrency slot opened; pf-3 can start while pf-2 is still in-flight.
       const p3Retry = threads.prefetchSession('pf-3')
-      expect(openedIds).toEqual(['pf-1', 'pf-2', 'pf-3'])
+      expect(readIds).toEqual(['pf-1', 'pf-2', 'pf-3'])
 
-      openDeferreds.get('pf-2')!.resolve(makeSnapshot('pf-2', 1))
-      openDeferreds.get('pf-3')!.resolve(makeSnapshot('pf-3', 1))
+      const queued = makeSnapshot('pf-2', 1)
+      queued.session.queue.push({ id: 'later', at: 1, content: [{ type: 'text', text: 'wait' }] })
+      snapshots.get('pf-2')!.resolve(queued)
+      snapshots.get('pf-3')!.resolve(makeSnapshot('pf-3', 1))
       await Promise.all([p2, p3, p3Retry])
-      expect(threads.useThreadsStore.getState().replicas['pf-2']?.status).toBe('ready')
-      expect(threads.useThreadsStore.getState().replicas['pf-3']?.status).toBe('ready')
+      // yuyu: Unwatched snapshots are displayable, but live viewers still need to subscribe.
+      const previews = threads.useThreadsStore.getState().replicas
+      expect(previews['pf-2']).toMatchObject({ status: 'loading', kept: true })
+      expect(previews['pf-2']?.state?.session.queue).toEqual([])
+      expect(queued.session.queue).toHaveLength(1)
+      expect(previews['pf-3']).toMatchObject({ status: 'loading', kept: true })
 
-      // Focusing an already-prefetched ready session needs zero extra sessions.open RPCs.
-      const countBeforeFocus = openedIds.length
+      // yuyu: A ready preview still needs one open, with no repeated speculative read.
+      expect(threads.latestPage('pf-2')).toBeNull()
+      expect(openedIds).toEqual(['pf-1'])
+      const countBeforeFocus = readIds.length
       await threads.focusSession('pf-2')
-      expect(openedIds.length).toBe(countBeforeFocus)
+      await threads.focusSession('pf-2')
+      expect(openedIds).toEqual(['pf-1', 'pf-2'])
+      expect(threads.latestPage('pf-2')?.seq).toBe(2)
+      expect(readIds.length).toBe(countBeforeFocus)
 
       // Calling prefetchSession on an already-ready session is a no-op.
       await threads.prefetchSession('pf-3')
-      expect(openedIds.length).toBe(countBeforeFocus)
+      expect(readIds.length).toBe(countBeforeFocus)
+      await threads.observeSession('pf-3')
+      expect(openedIds).toEqual(['pf-1', 'pf-2', 'pf-3'])
+      expect(threads.latestPage('pf-3')?.seq).toBe(2)
     })
 
     it('skips offline remote hosts and silently cleans up failed pure prefetches', async () => {
       const threads = await import('./threads')
       const hosts = await import('./hosts')
-      const openedIds: string[] = []
+      const readIds: string[] = []
       const failSpy = vi.fn()
       threads.registerOpenFailed(failSpy)
 
@@ -42272,8 +42295,8 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
 
       hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
-        if (method === 'sessions.open' && params?.sessionId) {
-          openedIds.push(params.sessionId)
+        if (method === 'sessions.snapshot' && params?.sessionId) {
+          readIds.push(params.sessionId)
           if (params.sessionId === 'pf-fail') return Promise.reject(new Error('transient error'))
           return Promise.resolve(makeSnapshot(params.sessionId, 1))
         }
@@ -42281,11 +42304,12 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       })
 
       await threads.prefetchSession('remote-off')
-      expect(openedIds).toEqual([])
+      expect(readIds).toEqual([])
 
       await threads.prefetchSession('remote-on')
-      expect(openedIds).toEqual(['remote-on'])
-      expect(threads.useThreadsStore.getState().replicas['remote-on']?.status).toBe('ready')
+      expect(readIds).toEqual(['remote-on'])
+      // yuyu: Online previews stay read-only until opened.
+      expect(threads.useThreadsStore.getState().replicas['remote-on']?.kept).toBe(true)
 
       await threads.prefetchSession('pf-fail')
       expect(threads.useThreadsStore.getState().replicas['pf-fail']).toBeUndefined()
@@ -42295,7 +42319,7 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
     it('keeps prefetch eviction isolated from watched and pinned sessions', async () => {
       const threads = await import('./threads')
       hostMock.mockImplementation((method: string, params?: { sessionId?: string }) => {
-        if (method === 'sessions.open' && params?.sessionId) {
+        if ((method === 'sessions.snapshot' || method === 'sessions.open') && params?.sessionId) {
           return Promise.resolve(makeSnapshot(params.sessionId, 1))
         }
         return Promise.resolve(undefined)
@@ -42317,8 +42341,9 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       // Oldest prefetched-only entries were bounded to 4.
       expect(replicas['cold-pf-1']).toBeUndefined()
       expect(replicas['cold-pf-2']).toBeUndefined()
-      expect(replicas['cold-pf-3']?.status).toBe('ready')
-      expect(replicas['cold-pf-6']?.status).toBe('ready')
+      // yuyu: Eviction retains four read-only previews, without opening any of them.
+      expect(replicas['cold-pf-3']?.kept).toBe(true)
+      expect(replicas['cold-pf-6']?.kept).toBe(true)
     })
   })
 })
