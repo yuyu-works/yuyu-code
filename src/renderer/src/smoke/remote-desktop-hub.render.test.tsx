@@ -13,10 +13,13 @@ import * as transitions from '@renderer/features/remote-desktop/screen-transitio
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { useHostsStore } from '@renderer/stores/hosts'
 import {
+  attachRemoteDesktopViewer,
+  detachRemoteDesktopViewer,
   resetRemoteDesktopSessionsForTest,
   useRemoteDesktopSessionsStore,
 } from '@renderer/stores/remote-desktop-sessions'
 import { createEmptySnapshot } from '@renderer/stores/remote-desktop-snapshot'
+import { useScreenWindowsStore } from '@renderer/stores/screen-window-list'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
 import { seedStores, settle } from './fixtures'
@@ -313,6 +316,47 @@ async function startCard(mountViewer = true, action = 'Connect') {
 }
 
 const live = { type: 'phase', phase: 'live', routeKind: 'lan-direct', viewerId: 'rd_1' } as const
+
+it.each(['removed', 'rejected'] as const)(
+  'keeps a paused screen through retries and forgets its frame when pairing is %s',
+  (loss) => {
+    const lane = transport()
+    const { status, kept } = useHostsStore.getState()
+    if (!status) throw new Error('Missing paired host fixture')
+    const windows = useScreenWindowsStore.getState().windows
+    const own = { hostId: 'window', hostName: 'Window', taken: true }
+    const frame = 'data:image/jpeg;base64,FRAME'
+    attachRemoteDesktopViewer('studio', 'Studio', { drawFrame: () => {}, resizeCanvas: () => {} })
+    lane.emit(live)
+    detachRemoteDesktopViewer('studio', frame)
+    const session = () => useRemoteDesktopSessionsStore.getState().byKey.studio
+    useScreenWindowsStore.setState({ windows: [own] })
+    try {
+      useHostsStore.setState({ status: null, kept: [] })
+      render(<Page open={false} />)
+      expect(session()).toMatchObject({ phase: 'paused', lastFrameDataUrl: frame })
+      act(() => useHostsStore.setState({ status }))
+      act(() => connect({ state: 'offline' }))
+      expect(session()?.lastFrameDataUrl).toBe(frame)
+      act(() => connect({ state: 'connecting' }))
+      expect(session()).toMatchObject({ phase: 'paused', lastFrameDataUrl: frame })
+      expect(lane.close).not.toHaveBeenCalled()
+      if (loss === 'removed') {
+        act(() => useHostsStore.setState({ status: { ...status, hosts: [] } }))
+      } else {
+        act(() => connect({ state: 'stopped', reason: 'removed' }))
+      }
+      expect(session()).toBeUndefined()
+      expect(lane.close).toHaveBeenCalledOnce()
+      expect(useScreenWindowsStore.getState().windows).toEqual([own])
+    } finally {
+      act(() => {
+        useScreenWindowsStore.setState({ windows })
+        useHostsStore.setState({ status, kept })
+      })
+    }
+  },
+)
 
 it('hands a live card to the viewer without pausing the picture', async () => {
   const lane = await startCard()
