@@ -317,7 +317,7 @@ test('the request sheet saves the last form edit on its original session while p
   [f.item.request] = kit.waitingOpenRequests([{ id: 'entry', kind: 'genui', genUi: { ...genUi, id: 'next' } }]);
   assert.equal(mountedComponent(f.page, f.scope.GenUiCard).stateJson, '{}');
   t.mock.timers.tick(400);
-  assert.equal(f.saves.length, 1);
+  assert.deepEqual(f.saves, [['chat/bot', 'form', { user: 'latest' }], ['chat/other', 'form', { user: 'other input' }]]);
 });
 
 test('session document links follow the deliverable source, falling back to the chat computer', () => {
@@ -482,4 +482,68 @@ test('an embedded plan without a parent link handler opens on the child computer
   assert.ok(link(page), 'the embedded plan should offer its artifact link');
   link(page).press();
   assert.deepEqual(events, [[url, 'mac']]);
+});
+
+
+test('#2334: GenUiCard flushes pending debounced edits on aboutToDisappear within 350ms', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const GenUiCard = interactiveCard();
+  const saves = [];
+  const card = open(GenUiCard, {
+    entry: {
+      id: 'g1',
+      title: 'Form',
+      status: 'waiting',
+      stateJson: '{}',
+      initialStateJson: '{}',
+      mode: 'spec',
+      specBody: [{ type: 'input', bind: 'note' }],
+    },
+    online: true,
+    palette: {},
+    onSaveState: async (id, state) => { saves.push([id, state]); },
+  });
+  card.writeKey('note', 'typed fast');
+  assert.equal(saves.length, 0);
+  card.aboutToDisappear();
+  assert.deepEqual(saves, [['g1', { note: 'typed fast' }]]);
+  t.mock.timers.tick(500);
+  card.aboutToDisappear();
+  assert.equal(saves.length, 1);
+
+  // Tier-2 HTML bridge saveState is also flushed on disappear before 300ms.
+  const htmlSaves = [];
+  const htmlCard = open(GenUiCard, {
+    entry: {
+      id: 'g2',
+      title: 'Html',
+      status: 'active',
+      stateJson: '{}',
+      initialStateJson: '{}',
+      mode: 'html',
+      html: '<p>x</p>',
+    },
+    online: true,
+    palette: {},
+    onSaveState: async (id, state) => { htmlSaves.push([id, state]); },
+  });
+  htmlCard.handleBridgeMessage(JSON.stringify({ type: 'saveState', state: { v: 2 } }));
+  assert.equal(htmlSaves.length, 0);
+  htmlCard.aboutToDisappear();
+  assert.deepEqual(htmlSaves, [['g2', { v: 2 }]]);
+  t.mock.timers.tick(500);
+  assert.equal(htmlSaves.length, 1);
+
+  // No spurious flush when offline, settled, or already saved.
+  const offlineSaves = [];
+  const offlineCard = open(GenUiCard, {
+    entry: { id: 'g3', title: 'Form', status: 'waiting', stateJson: '{}', initialStateJson: '{}', mode: 'spec', specBody: [] },
+    online: true,
+    palette: {},
+    onSaveState: async (id, state) => { offlineSaves.push([id, state]); },
+  });
+  offlineCard.writeKey('note', 'draft');
+  offlineCard.online = false;
+  offlineCard.aboutToDisappear();
+  assert.equal(offlineSaves.length, 0);
 });

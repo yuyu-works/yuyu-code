@@ -221,6 +221,8 @@ export struct GenUiCard {
   @State promotedId: string = '';
   @State htmlDynamicHeight: number = 0;
   private saveTimer: number = -1;
+  private hasPendingSave: boolean = false;
+  private boundEntryId: string = '';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
@@ -239,13 +241,47 @@ export struct GenUiCard {
     return `${this.fieldAnchorPrefix}:genui:${key}`;
   }
 
+  private canSaveState(): boolean {
+    return this.online && this.entry !== undefined &&
+      (this.entry.status === 'waiting' || this.entry.status === 'active');
+  }
+
+  private cancelPendingSave(): void {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = -1;
+    this.hasPendingSave = false;
+  }
+
+  private scheduleSave(delayMs: number): void {
+    this.cancelPendingSave();
+    if (!this.canSaveState()) return;
+    this.hasPendingSave = true;
+    this.saveTimer = setTimeout((): void => {
+      this.saveTimer = -1;
+      if (!this.hasPendingSave) return;
+      this.hasPendingSave = false;
+      if (this.canSaveState()) {
+        void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
+      }
+    }, delayMs);
+  }
+
+  private flushPendingSave(): void {
+    if (!this.hasPendingSave) return;
+    this.cancelPendingSave();
+    if (this.canSaveState()) {
+      void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
+    }
+  }
+
   aboutToAppear(): void {
+    this.boundEntryId = this.entry.id;
     this.stateJson = this.entry.stateJson;
     this.promotedId = this.entry.artifactId ?? '';
   }
 
   aboutToDisappear(): void {
-    clearTimeout(this.saveTimer);
+    this.flushPendingSave();
     this.pendingActions.dispose();
     if (this.hostPort !== null) {
       try { this.hostPort.close(); } catch { /* ignore */ }
@@ -266,7 +302,16 @@ export struct GenUiCard {
   }
 
   syncFromEntry(): void {
+    if (this.boundEntryId.length > 0 && this.entry.id !== this.boundEntryId) {
+      this.cancelPendingSave();
+      this.boundEntryId = this.entry.id;
+      this.stateJson = this.entry.stateJson;
+      this.promotedId = this.entry.artifactId ?? '';
+      return;
+    }
+    this.boundEntryId = this.entry.id;
     if (this.entry.status !== 'waiting' && this.entry.status !== 'active') {
+      this.cancelPendingSave();
       this.stateJson = this.entry.stateJson;
     }
     if (this.entry.artifactId !== undefined && this.entry.artifactId.length > 0) {
@@ -313,12 +358,7 @@ export struct GenUiCard {
       this.stateJson = JSON.stringify(genUiStateValues(parsed.state));
     }
     if (parsed.type === 'saveState' && parsed.state !== undefined) {
-      clearTimeout(this.saveTimer);
-      if (this.online && !this.isSettled()) {
-        this.saveTimer = setTimeout((): void => {
-          void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
-        }, 300);
-      }
+      this.scheduleSave(300);
       return;
     }
     if (parsed.type === 'submit') {
@@ -473,12 +513,7 @@ export struct GenUiCard {
     const next = this.stateMap();
     next[key] = value;
     this.stateJson = JSON.stringify(next);
-    clearTimeout(this.saveTimer);
-    if (this.online && (this.entry.status === 'waiting' || this.entry.status === 'active')) {
-      this.saveTimer = setTimeout((): void => {
-        void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
-      }, 350);
-    }
+    this.scheduleSave(350);
   }
 
   private isSettled(): boolean {
@@ -488,7 +523,7 @@ export struct GenUiCard {
 
   private async triggerSubmit(action: string, label?: string, summary?: string): Promise<void> {
     if (!this.online || this.isSettled()) return;
-    clearTimeout(this.saveTimer);
+    this.cancelPendingSave();
     await this.pendingActions.run(
       `genui:submit:${action}`,
       async (): Promise<void> => {
@@ -505,6 +540,7 @@ export struct GenUiCard {
 
   private async triggerDismiss(): Promise<void> {
     if (!this.online || this.isSettled()) return;
+    this.cancelPendingSave();
     await this.pendingActions.run(
       'genui:dismiss',
       async (): Promise<void> => {
@@ -538,8 +574,11 @@ export struct GenUiCard {
 
   private resetState(): void {
     if (this.isSettled()) return;
+    this.cancelPendingSave();
     this.stateJson = this.entry.initialStateJson;
-    void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
+    if (this.online) {
+      void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
+    }
   }
 
   private displayTitle(): string {
