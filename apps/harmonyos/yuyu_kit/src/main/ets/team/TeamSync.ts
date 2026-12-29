@@ -4,12 +4,14 @@
 
 import { bytesEqual, utf8Encode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
+import { isActiveTeamMember } from '../crypto/TeamChain';
 import { AccountError } from '../protocol/AccountClient';
 import type { AccountRequest, AccountResponse, ServerSigner } from '../protocol/AccountClient';
 import { prepareTeamChecks, putTeamRequestAside, readTeamScanCode, TeamApprover, teamChecksOf } from './TeamApproving';
 import type { TeamCheck, TeamProof, TeamScan } from './TeamApproving';
 import { acceptTeamInvite, dropTeamRequest, prepareTeamAsking, TeamAsker, teamAskingOf, teamScanCodeOf } from './TeamAsking';
 import type { TeamAsking } from './TeamAsking';
+import { teamHex } from './TeamContent';
 import type {
   TeamContent, TeamContentNotice, TeamProject, TeamSavedContent, TeamWaitingDevice,
 } from './TeamContent';
@@ -351,7 +353,9 @@ export class TeamSync {
   resync(teamId: string): Promise<void> {
     const entry = this.entries.get(teamId);
     if (entry === undefined) {
-      return Promise.resolve();
+      if (!this.unreadable.has(teamId)) return Promise.resolve();
+      const api = new TeamApi(this.sender, true, false, (): Promise<void> => this.wait(REST_MS));
+      return this.inTurn(teamId, (): Promise<void> => this.look(teamId, api));
     }
     entry.isChecking = true;
     this.changed();
@@ -1554,6 +1558,7 @@ export class TeamSync {
     const listing = listings.find(({ id }: TeamListing): boolean => id === teamId) ?? null;
     const entry = await this.entry(teamId, listing?.name ?? '');
     if (entry === null || entry.pendingFarewell) {
+      if (entry === null && !api.hasAskedEnough) await this.checkNotice(teamId, api, listing, deliver);
       this.show();
       return null;
     }
@@ -1760,15 +1765,19 @@ export class TeamSync {
     return opening;
   }
 
+  private newEntry(work: TeamWork, departure: TeamDeparture | null): Entry {
+    return {
+      work, departure, listing: null, connection: 'waiting', isChecking: false, checked: new Map<string, number>(),
+      savedText: work.content === null ? '' : timeless(work.content), savedAt: work.content?.view.savedAt ?? 0,
+      writing: Promise.resolve(), isForgotten: false, askedIn: 0, waitedFor: null,
+    };
+  }
+
   private async openTeam(teamId: string, name: string): Promise<Entry | null> {
     try {
       const departure = await this.store.departure(teamId);
       const work = await this.load(teamId);
-      const entry: Entry = {
-        work, departure, listing: null, connection: 'waiting', isChecking: false, checked: new Map<string, number>(),
-        savedText: work.content === null ? '' : timeless(work.content), savedAt: work.content?.view.savedAt ?? 0,
-        writing: Promise.resolve(), isForgotten: false, askedIn: 0, waitedFor: null,
-      };
+      const entry = this.newEntry(work, departure);
       this.unreadable.delete(teamId);
       this.entries.set(teamId, entry);
       if (departure?.confirmed) {
@@ -1790,6 +1799,80 @@ export class TeamSync {
       }
       this.unreadable.set(teamId, name.length > 0 ? name : this.unreadable.get(teamId) ?? '');
       return null;
+    }
+  }
+
+  /** A broken notice may hide a team or any one project. Keep this pass out of the live entries
+   * and disable deliveries until the server and the signed records agree about this device. */
+  private async checkNotice(
+    teamId: string, api: TeamApi, listing: TeamListing | null, current: () => boolean = (): boolean => true
+  ): Promise<void> {
+    if (listing?.isRestoring || this.isClosed || !current()) return;
+    const check = await this.store.checkNotice(teamId).catch((error: Error): null => {
+      if (error instanceof TeamStoreError) return null;
+      throw error;
+    });
+    if (check === null) return;
+    const { saved } = check;
+    try {
+      const own = saved.keys.device;
+      if (own === null || saved.keys.request !== null) return;
+      const work = newTeamWork(teamId, saved, readContent(saved.content), this.restoreFor(teamId));
+      const pass = new TeamPass(this.place, api, this.signer, work, {
+        ...READ_ALL, isChecking: true, checkingNotice: true, isLast: false, listing,
+        now: this.now(), keep: async (): Promise<boolean> => false,
+      });
+      const end = await pass.run();
+      if (this.isClosed || !current()) return;
+      if (work.hasNewRows && saved.rows.missedAt > 0) {
+        // Preserve the restore window even while the damaged notice blocks ordinary saves.
+        await this.store.writeRows(teamId, saved.rows);
+        return;
+      }
+      if (end.leaves !== null) {
+        await this.store.sayFarewell(teamId, {
+          reason: end.leaves, name: listing?.name ?? work.content?.view.name ?? '', at: this.now(),
+        });
+      } else {
+        const { content } = end;
+        const { accountId } = this.place;
+        const me = teamHex(accountId);
+        const team = work.records.get('')?.state;
+        const device = team?.devices.get(teamHex(own.id));
+        if (!listing || !content || !end.isTeamRead || end.isBehind || end.connection !== 'online' ||
+          !end.records.has('') || !team || !team.members.has(me) || !device || device.revoked || device.account !== me ||
+          !bytesEqual(own.sign, device.sign) || !bytesEqual(own.kem, device.kem) ||
+          !content.lists.people.some((p): boolean => p.accountId === accountId && p.isActive && p.status === 'active') ||
+          !content.lists.devices.some((d): boolean => d.deviceId === own.id && d.accountId === accountId && !d.isRevoked) ||
+          !content.view.devices.some((d): boolean => d.id === own.id && d.standing === 'active')) return;
+        // The ordinary pass can retain a project omitted by the list. An unresolved leave cannot.
+        const grants = await api.projects(teamId);
+        work.content = content;
+        for (const { id } of content.view.projects) {
+          if (!grants.some((project): boolean => project.id === id)) {
+            clearLeftProject(work, id, false);
+            continue;
+          }
+          const project = work.records.get(id);
+          if (!project || !end.records.has(id) || !isActiveTeamMember(project.state, team, me) ||
+            teamFaultOf(work, id)) return;
+        }
+        if (this.isClosed || !current()) return;
+        const entry = this.newEntry(work, null);
+        entry.savedText = '';
+        await this.write(entry);
+        if (this.isClosed || !current()) return;
+        await check.finish();
+      }
+      const entry = await this.entry(teamId, listing?.name ?? '');
+      if (entry !== null) {
+        entry.connection = 'online';
+        entry.listing = listing;
+      }
+    } catch (error) {
+      if (!(error instanceof TeamRequestError || error instanceof TeamStoreError)) throw error;
+    } finally {
+      wipeTeamKeys(saved.keys);
     }
   }
 

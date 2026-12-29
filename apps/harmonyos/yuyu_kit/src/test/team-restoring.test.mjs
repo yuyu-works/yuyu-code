@@ -19,6 +19,121 @@ async function approvedPhone(name = 'chen') {
   return { ...team, phone };
 }
 
+for (const notice of ['farewell.json', 'leave.json']) {
+  test(`a damaged ${notice} hides the old view until a fresh team and project check`, async () => {
+    const { phone, world, settlement } = await approvedPhone();
+    const { deviceId } = phone.team;
+    const [keyFile] = phone.files.find('/keys');
+    const path = keyFile.replace(/keys$/, notice);
+    const damaged = new TextEncoder().encode('{');
+    phone.files.all.set(path, damaged);
+    await phone.restart();
+    assert.deepEqual([phone.team.approval, phone.content], ['unknown', null]);
+    world.seen.length = 0;
+    const exposed = [];
+    phone.sync.changed = () => {
+      if (phone.team?.content) exposed.push(phone.team.approval);
+    };
+    world.answer = ({ path }) => path.includes(`${settlement.project}/chain/`)
+      ? reply(503, { error: 'unavailable' }) : null;
+    await phone.sync.refresh();
+    assert.deepEqual([exposed, phone.content, phone.safe.keys.size], [[], null, 1]);
+    assert.deepEqual(phone.files.all.get(path), damaged);
+    assert.ok(world.seen.some((request) => request.path.includes(`${settlement.project}/chain/`)));
+    world.answer = null;
+    await phone.sync.refresh();
+    assert.deepEqual([phone.team.approval, phone.team.deviceId, phone.content?.projects.length],
+      ['approved', deviceId, 2]);
+    assert.deepEqual(phone.files.all.get(`${path}.damaged`), damaged);
+    await phone.restart();
+    assert.deepEqual([phone.team.approval, phone.content?.projects.length], ['approved', 2]);
+  });
+}
+
+test('a damaged notice cannot reopen an unlisted project or bypass the current device list', async () => {
+  const { phone, world, settlement, checkout } = await approvedPhone();
+  const [keyFile] = phone.files.find('/keys');
+  const path = keyFile.replace(/keys$/, 'leave.json');
+  phone.files.all.set(path, new TextEncoder().encode('{'));
+  await phone.restart();
+  world.seen.length = 0;
+  world.answer = ({ path }) => path.endsWith('/devices') ? reply(200, { devices: [] }) : null;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.approval, phone.content, phone.safe.keys.size], ['unknown', null, 1]);
+  assert.equal(phone.files.all.has(path), true);
+  world.answer = ({ path }) => path.endsWith('/projects')
+    ? reply(200, { projects: [{ id: checkout.project, code: 'P-2' }] }) : null;
+  await phone.sync.resync(world.teamId);
+  assert.deepEqual(phone.content?.projects.map(({ id }) => id), [checkout.project]);
+  assert.ok(phone.team.heldProjects.includes(settlement.project));
+  assert.equal(world.seen.some(({ method }) => method !== 'GET'), false);
+  await phone.restart();
+  assert.deepEqual(phone.content?.projects.map(({ id }) => id), [checkout.project]);
+  world.answer = null;
+  await phone.sync.refresh();
+  assert.equal(phone.content.projects.length, 2);
+});
+
+test('a damaged notice preserves the restore window across a restart', async () => {
+  const { phone, world } = await approvedPhone();
+  const [keys] = phone.files.find('/keys');
+  const path = keys.replace(/keys$/, 'leave.json');
+  const original = new TextEncoder().encode('{');
+  phone.files.all.set(path, original);
+  await phone.restart();
+  forgetEverybody(world);
+  pauseTeam(world);
+  await phone.sync.refresh();
+  await phone.restart();
+  world.answer = null;
+  phone.now += DAY;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.content, phone.safe.keys.size, phone.files.all.get(path)], [null, 1, original]);
+  rememberEverybody(world);
+  await phone.sync.refresh();
+  assert.equal(phone.team.approval, 'approved');
+});
+
+test('a damaged notice cannot send pending work while checking eligibility', async () => {
+  const { phone, world } = await approvedPhone();
+  const { marks } = await phone.saved();
+  marks.alarms.push('chain_conflict');
+  await phone.store.writeMarks(world.teamId, marks);
+  const [keys] = phone.files.find('/keys');
+  phone.files.all.set(keys.replace(/keys$/, 'farewell.json'), new TextEncoder().encode('{'));
+  await phone.restart();
+  world.seen.length = 0;
+  world.answer = ({ path }) => path.endsWith('/devices') ? reply(200, { devices: [] }) : null;
+  await phone.sync.refresh();
+  assert.equal(phone.content, null);
+  assert.deepEqual(world.seen.filter(({ method }) => method !== 'GET').map(({ path }) => path), []);
+  world.answer = null;
+  await phone.sync.refresh();
+  assert.deepEqual((await phone.saved()).marks.alarms, ['chain_conflict']);
+});
+
+test('a confirmed removal stays hidden across a locked restart', async () => {
+  const { phone, world, chen } = await approvedPhone();
+  await world.remove(chen);
+  phone.safe.isLocked = true;
+  await assert.rejects(phone.sync.refresh(), /locked/);
+  await phone.restart();
+  assert.deepEqual([phone.content, phone.safe.keys.size], [null, 1]);
+  phone.safe.isLocked = false;
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.farewell?.reason, phone.content, phone.safe.keys.size], ['removed', null, 0]);
+});
+
+test('a damaged departure cannot bring back a team after a verified removal', async () => {
+  const { phone, world, chen } = await approvedPhone();
+  const [keys] = phone.files.find('/keys');
+  phone.files.all.set(keys.replace(/keys$/, 'leave.json'), new TextEncoder().encode('{'));
+  await world.remove(chen);
+  await phone.restart();
+  await phone.sync.refresh();
+  assert.deepEqual([phone.team.farewell?.reason, phone.content, phone.safe.keys.size], ['removed', null, 0]);
+});
+
 test('a confirmed removal hides the team even when key deletion must be retried', async () => {
   const { phone, world, chen } = await approvedPhone();
   await world.remove(chen);

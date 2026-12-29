@@ -9,7 +9,7 @@
 // `farewell.json` takes the place of the first three when this device is no longer in the team. The folder of the
 // server has a file `last.json` besides: which account was signed in there last, and which team was open.
 
-import { concatBytes, encodeHex, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
+import { bytesEqual, concatBytes, encodeHex, utf8Decode, utf8Encode } from '../crypto/BaseEncoding';
 import { currentCryptoPrimitives } from '../crypto/Primitives';
 import { isTeamUuid } from './TeamHttp';
 import type { TeamChainRow, TeamJson } from './TeamHttp';
@@ -136,6 +136,24 @@ export class TeamStoreError extends Error {
     super('Team storage failed');
     this.code = code;
   }
+}
+
+/** Only a malformed notice can be reconsidered. I/O errors and newer formats stay untouched. */
+class DamagedNotice extends TeamStoreError {
+  readonly file: string;
+  readonly original: Uint8Array;
+
+  constructor(file: string, original: Uint8Array) {
+    super('unreadable');
+    this.file = file;
+    this.original = original;
+  }
+}
+
+export interface TeamNoticeCheck {
+  saved: TeamSaved;
+  /** May only be called after the freshly checked view has been written. */
+  finish: () => Promise<void>;
 }
 
 const FORMAT = 1;
@@ -266,17 +284,48 @@ export class TeamStore {
     } catch {
       // A damaged marker gives no permission to read the team or erase it.
     }
-    throw new TeamStoreError('unreadable');
+    throw new DamagedNotice(LEAVING, bytes);
+  }
+
+  /** Read in isolation. Keep the notice in the way of ordinary opens, even across a crash. */
+  async checkNotice(teamId: string): Promise<TeamNoticeCheck | null> {
+    const damaged: DamagedNotice[] = [];
+    const collect = (error: Error): null => {
+      if (!(error instanceof DamagedNotice)) throw error;
+      damaged.push(error);
+      return null;
+    };
+    if (await this.departure(teamId).catch(collect) || await this.readFarewell(teamId).catch(collect) ||
+      damaged.length === 0) return null;
+    const saved = await this.readLive(teamId, await this.readMarks(teamId));
+    return {
+      saved,
+      finish: async (): Promise<void> => {
+        for (const notice of damaged) {
+          const now = await this.load(teamId, notice.file);
+          if (now === null || !bytesEqual(now, notice.original)) throw new TeamStoreError('unreadable');
+          await this.setAside(teamId, notice.file);
+        }
+      },
+    };
   }
 
   async read(teamId: string): Promise<TeamSaved> {
     const farewell = await this.readFarewell(teamId);
     const marks = await this.readMarks(teamId);
     if (farewell !== null) {
-      // The app may have been closed before everything else was gone.
-      await this.wipe(teamId);
+      // A locked key store must not abort opening the other teams or expose this one.
+      try {
+        await this.wipe(teamId);
+      } catch {
+        throw new TeamStoreError('unreadable');
+      }
       return { rows: noRows(), keys: newTeamKeys(), marks, content: null, hasLostKeys: false, farewell };
     }
+    return this.readLive(teamId, marks);
+  }
+
+  private async readLive(teamId: string, marks: TeamMarks): Promise<TeamSaved> {
     const rows = await this.readRows(teamId);
     const keys = await this.readKeys(teamId);
     const content = keys === null ? null : await this.readContent(teamId, keys);
@@ -415,15 +464,16 @@ export class TeamStore {
     try {
       file = JSON.parse(utf8Decode(bytes)) as TeamJson;
     } catch {
-      throw new TeamStoreError('unreadable');
+      throw new DamagedNotice(FAREWELL, bytes);
     }
     if (!file || file.format !== FORMAT) {
-      throw new TeamStoreError(typeof file?.format === 'number' && file.format > FORMAT ? 'newer' : 'unreadable');
+      if (typeof file?.format === 'number' && file.format > FORMAT) throw new TeamStoreError('newer');
+      throw new DamagedNotice(FAREWELL, bytes);
     }
     const { reason, name, at } = file;
     if ((reason !== 'removed' && reason !== 'suspended' && reason !== 'revoked') ||
       typeof name !== 'string' || typeof at !== 'number' || !Number.isFinite(at) || at < 0) {
-      throw new TeamStoreError('unreadable');
+      throw new DamagedNotice(FAREWELL, bytes);
     }
     return { reason, name, at };
   }

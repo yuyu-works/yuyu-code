@@ -91,6 +91,8 @@ export interface TeamPassOptions {
   keep: () => Promise<boolean>;
   /** Only a regular refresh may deliver keys, and only while it is still current. */
   deliver?: () => boolean;
+  /** Keep pending withdrawals and alarms local until an unreadable departure has been checked. */
+  checkingNotice?: boolean;
 }
 
 /** A scope whose record was read, on the way to what lies in it. */
@@ -245,7 +247,7 @@ export class TeamPass {
       return this.lookBriefly(team, this.before, asker);
     }
     const isIn = saved.keys.device !== null;
-    await Promise.all([this.readLists(team), this.readRequests(team), asker.tidy()]);
+    await Promise.all([this.readLists(team), this.readRequests(team), this.options.checkingNotice ? null : asker.tidy()]);
     const reading: Reading = {
       id: '', scope: { record: team, team, keys: teamScopeKeys(saved.keys, '').keys }, effective: null,
     };
@@ -293,7 +295,7 @@ export class TeamPass {
 
   /** The rest for an account that somebody still has to say yes to. The server tells it nothing else. */
   private async lookAsGuest(team: TeamRecord, asker: TeamAsker, name: string): Promise<TeamPassEnd> {
-    await asker.tidy();
+    if (!this.options.checkingNotice) await asker.tidy();
     return this.end(await this.contentOf(team, {
       savedAt: this.savedAt(), name, projects: [], resources: [], keyState: 'unknown', isPartial: true,
       updatingSince: 0, isFilling: false, rejected: 0,
