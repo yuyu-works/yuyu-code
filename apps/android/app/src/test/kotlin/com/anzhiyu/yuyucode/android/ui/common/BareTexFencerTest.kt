@@ -655,4 +655,35 @@ class BareTexFencerTest {
             )
         }
     }
+
+    @Test
+    fun `steps by Unicode code points for non-BMP math symbols`() {
+        val rejected = listOf(
+            "a^\uD835\uDC65^2 = \\frac{1}{2}",
+            "a_\uD835\uDC65_2 = \\frac{1}{2}",
+            "a^\\frac \uD835\uDD38 \uD835\uDD39^2 = \\frac{1}{2}",
+            "\\frac{1}{2} = \\frac \uD835\uDD38",
+            "a^\\mathrm{\uD835\uDC65}^2 = \\frac{1}{2}",
+        )
+        for (input in rejected) {
+            assertEquals(
+                input,
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "invalid non-BMP bare TeX must stay plain text: $input",
+            )
+        }
+        val accepted = listOf(
+            "a^\uD835\uDC65 = \\frac{1}{2}",
+            "a^\\frac \uD835\uDD38 \uD835\uDD39 = \\frac{1}{2}",
+            "\\frac \uD835\uDD38 \uD835\uDD39 = \\frac{1}{2}",
+            "a^\\mathrm{\uD835\uDC65} = \\frac{1}{2}",
+        )
+        for (input in accepted) {
+            assertEquals(
+                "$$\n$input\n$$",
+                BareTexFencer.fenceBareMath(input, live = false, validate = BareTexFencer.DEFAULT_VALIDATOR),
+                "valid non-BMP bare TeX must stay wrapped: $input",
+            )
+        }
+    }
 }

@@ -567,4 +567,26 @@ struct BareTexTests {
       #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == input)
     }
   }
+
+  @Test func stepsByUnicodeCodePointsForNonBmpMathSymbols() {
+    let rejected = [
+      "a^\u{1D465}^2 = \\frac{1}{2}",
+      "a_\u{1D465}_2 = \\frac{1}{2}",
+      "a^\\frac \u{1D538} \u{1D539}^2 = \\frac{1}{2}",
+      "\\frac{1}{2} = \\frac \u{1D538}",
+      "a^\\mathrm{\u{1D465}}^2 = \\frac{1}{2}",
+    ]
+    for input in rejected {
+      #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == input)
+    }
+    let accepted = [
+      "a^\u{1D465} = \\frac{1}{2}",
+      "a^\\frac \u{1D538} \u{1D539} = \\frac{1}{2}",
+      "\\frac \u{1D538} \u{1D539} = \\frac{1}{2}",
+      "a^\\mathrm{\u{1D465}} = \\frac{1}{2}",
+    ]
+    for input in accepted {
+      #expect(BareTex.fence(input, live: false, validate: BareTex.validateDisplayTex) == "$$\n\(input)\n$$")
+    }
+  }
 }

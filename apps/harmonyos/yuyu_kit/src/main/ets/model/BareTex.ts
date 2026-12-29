@@ -338,6 +338,11 @@ function hasCjkOrFullwidth(text: string): boolean {
   return false;
 }
 
+function codePointStep(text: string, index: number): number {
+  if (index >= text.length) return 0;
+  return (text.codePointAt(index) ?? 0) > 0xffff ? 2 : 1;
+}
+
 function skipPercentComment(text: string, start: number, end: number): number {
   let i = start + 1;
   while (i < end && text[i] !== '\n') i += 1;
@@ -350,7 +355,7 @@ function hasUnescapedHash(text: string, start: number, end: number): boolean {
   while (i < end) {
     const ch = text[i];
     if (ch === '\\') {
-      i += 2;
+      i += i + 1 < end ? 1 + codePointStep(text, i + 1) : 1;
       continue;
     }
     if (ch === '%') {
@@ -358,7 +363,7 @@ function hasUnescapedHash(text: string, start: number, end: number): boolean {
       continue;
     }
     if (ch === '#' || ch === '&') return true;
-    i += 1;
+    i += codePointStep(text, i);
   }
   return false;
 }
@@ -370,7 +375,7 @@ function skipBalancedBraces(text: string, start: number): number {
   while (i < text.length) {
     const ch = text[i];
     if (ch === '\\') {
-      i += 2;
+      i += i + 1 < text.length ? 1 + codePointStep(text, i + 1) : 1;
       continue;
     }
     if (ch === '%') {
@@ -379,11 +384,14 @@ function skipBalancedBraces(text: string, start: number): number {
     }
     if (ch === '{') {
       depth += 1;
+      i += 1;
     } else if (ch === '}') {
       depth -= 1;
       if (depth === 0) return i + 1;
+      i += 1;
+    } else {
+      i += codePointStep(text, i);
     }
-    i += 1;
   }
   return -1;
 }
@@ -406,7 +414,7 @@ function skipOptionalBracketArg(text: string, start: number): number {
   while (j < text.length) {
     const ch = text[j];
     if (ch === '\\') {
-      j += 2;
+      j += j + 1 < text.length ? 1 + codePointStep(text, j + 1) : 1;
       continue;
     }
     if (ch === '%') {
@@ -415,11 +423,14 @@ function skipOptionalBracketArg(text: string, start: number): number {
     }
     if (ch === '[') {
       depth += 1;
+      j += 1;
     } else if (ch === ']') {
       depth -= 1;
       if (depth === 0) return j + 1;
+      j += 1;
+    } else {
+      j += codePointStep(text, j);
     }
-    j += 1;
   }
   return -1;
 }
@@ -449,9 +460,9 @@ function readTexArgEnd(text: string, start: number): number {
       while (j < text.length && isAsciiLetter(text.charCodeAt(j))) j++;
       return j;
     }
-    return i + 2;
+    return i + 1 + codePointStep(text, i + 1);
   }
-  return i + 1;
+  return i + codePointStep(text, i);
 }
 
 function readDelimiterEnd(text: string, start: number): number {
@@ -495,7 +506,7 @@ function stripTexForProseCheck(tex: string): string {
       while (j < tex.length && isAsciiLetter(tex.charCodeAt(j))) j += 1;
       if (j === i + 1) {
         out += ' ';
-        i += Math.min(2, tex.length - i);
+        i += i + 1 < tex.length ? 1 + codePointStep(tex, i + 1) : 1;
         continue;
       }
       const cmd = tex.slice(i + 1, j);
@@ -534,8 +545,9 @@ function stripTexForProseCheck(tex: string): string {
         }
       }
     }
-    out += ch;
-    i += 1;
+    const step = codePointStep(tex, i);
+    out += tex.slice(i, i + step);
+    i += step;
   }
   return out;
 }
@@ -695,7 +707,7 @@ export function validateBareDisplayTex(tex: string): boolean {
       if (!isAsciiLetter(trimmed.charCodeAt(i + 1))) {
         if (frame.pendingScriptArgs > 0 && !isAllowedBareScriptEscape(trimmed[i + 1])) return false;
         finishAtom(frame);
-        i += 2;
+        i += 1 + codePointStep(trimmed, i + 1);
         continue;
       }
       let j = i + 1;
@@ -853,7 +865,7 @@ export function validateBareDisplayTex(tex: string): boolean {
       continue;
     }
     finishAtom(frame);
-    i += 1;
+    i += codePointStep(trimmed, i);
   }
 
   return (

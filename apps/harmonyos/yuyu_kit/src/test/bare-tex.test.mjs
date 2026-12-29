@@ -550,3 +550,25 @@ test('tracks prime runs to reject double superscripts while keeping valid prime 
     assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input, `double superscript with prime must stay plain text: ${input}`);
   }
 });
+
+test('steps by Unicode code points for non-BMP math symbols', () => {
+  const rejected = [
+    'a^\u{1D465}^2 = \\frac{1}{2}',
+    'a_\u{1D465}_2 = \\frac{1}{2}',
+    'a^\\frac \u{1D538} \u{1D539}^2 = \\frac{1}{2}',
+    '\\frac{1}{2} = \\frac \u{1D538}',
+    'a^\\mathrm{\u{1D465}}^2 = \\frac{1}{2}',
+  ];
+  for (const input of rejected) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), input, `invalid non-BMP bare TeX must stay plain text: ${input}`);
+  }
+  const accepted = [
+    'a^\u{1D465} = \\frac{1}{2}',
+    'a^\\frac \u{1D538} \u{1D539} = \\frac{1}{2}',
+    '\\frac \u{1D538} \u{1D539} = \\frac{1}{2}',
+    'a^\\mathrm{\u{1D465}} = \\frac{1}{2}',
+  ];
+  for (const input of accepted) {
+    assert.equal(kit.fenceBareMath(input, false, kit.validateBareDisplayTex), `$$\n${input}\n$$`, `valid non-BMP bare TeX must stay wrapped: ${input}`);
+  }
+});

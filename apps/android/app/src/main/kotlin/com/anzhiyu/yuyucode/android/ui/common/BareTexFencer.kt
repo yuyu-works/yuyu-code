@@ -367,6 +367,9 @@ internal object BareTexFencer {
         return false
     }
 
+    private fun codePointStep(text: String, index: Int): Int =
+        if (index >= text.length) 0 else Character.charCount(text.codePointAt(index))
+
     private fun skipPercentComment(text: String, start: Int, end: Int): Int {
         var i = start + 1
         while (i < end && text[i] != '\n') i += 1
@@ -379,7 +382,7 @@ internal object BareTexFencer {
         while (i < end) {
             val ch = text[i]
             if (ch == '\\') {
-                i += 2
+                i += if (i + 1 < end) 1 + codePointStep(text, i + 1) else 1
                 continue
             }
             if (ch == '%') {
@@ -387,7 +390,7 @@ internal object BareTexFencer {
                 continue
             }
             if (ch == '#' || ch == '&') return true
-            i += 1
+            i += codePointStep(text, i)
         }
         return false
     }
@@ -399,7 +402,7 @@ internal object BareTexFencer {
         while (i < text.length) {
             val ch = text[i]
             if (ch == '\\') {
-                i += 2
+                i += if (i + 1 < text.length) 1 + codePointStep(text, i + 1) else 1
                 continue
             }
             if (ch == '%') {
@@ -408,11 +411,14 @@ internal object BareTexFencer {
             }
             if (ch == '{') {
                 depth += 1
+                i += 1
             } else if (ch == '}') {
                 depth -= 1
                 if (depth == 0) return i + 1
+                i += 1
+            } else {
+                i += codePointStep(text, i)
             }
-            i += 1
         }
         return -1
     }
@@ -435,7 +441,7 @@ internal object BareTexFencer {
         while (j < text.length) {
             val ch = text[j]
             if (ch == '\\') {
-                j += 2
+                j += if (j + 1 < text.length) 1 + codePointStep(text, j + 1) else 1
                 continue
             }
             if (ch == '%') {
@@ -444,11 +450,14 @@ internal object BareTexFencer {
             }
             if (ch == '[') {
                 depth += 1
+                j += 1
             } else if (ch == ']') {
                 depth -= 1
                 if (depth == 0) return j + 1
+                j += 1
+            } else {
+                j += codePointStep(text, j)
             }
-            j += 1
         }
         return -1
     }
@@ -478,9 +487,9 @@ internal object BareTexFencer {
                 while (j < text.length && isAsciiLetter(text[j])) j++
                 return j
             }
-            return i + 2
+            return i + 1 + codePointStep(text, i + 1)
         }
-        return i + 1
+        return i + codePointStep(text, i)
     }
 
     private fun readDelimiterEnd(text: String, start: Int): Int {
@@ -524,7 +533,7 @@ internal object BareTexFencer {
                 while (j < tex.length && isAsciiLetter(tex[j])) j++
                 if (j == i + 1) {
                     out.append(' ')
-                    i += minOf(2, tex.length - i)
+                    i += if (i + 1 < tex.length) 1 + codePointStep(tex, i + 1) else 1
                     continue
                 }
                 val cmd = tex.substring(i + 1, j)
@@ -563,8 +572,9 @@ internal object BareTexFencer {
                     }
                 }
             }
-            out.append(ch)
-            i++
+            val step = codePointStep(tex, i)
+            out.append(tex, i, i + step)
+            i += step
         }
         return out.toString()
     }
@@ -710,7 +720,7 @@ internal object BareTexFencer {
                 if (!isAsciiLetter(trimmed[i + 1])) {
                     if (frame.pendingScriptArgs > 0 && !isAllowedBareScriptEscape(trimmed[i + 1])) return false
                     finishAtom(frame)
-                    i += 2
+                    i += 1 + codePointStep(trimmed, i + 1)
                     continue
                 }
                 var j = i + 1
@@ -865,7 +875,7 @@ internal object BareTexFencer {
                 continue
             }
             finishAtom(frame)
-            i += 1
+            i += codePointStep(trimmed, i)
         }
 
         return braceDepth == 0 &&
