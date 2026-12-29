@@ -81,6 +81,7 @@ import {
   hasOutsideOrigin,
   isRemoteOfflineError,
   isUnknownRemoteMethod,
+  isUnpairedHost,
   unsupportedField,
 } from './remote-compatibility'
 
@@ -1015,6 +1016,24 @@ function toRemoteRequestSessionMatch(best: SessionSummary): BotRemoteRequestSess
   }
 }
 
+/** A detached or reassigned session is no longer the target of a pending stop. */
+function sessionStateAnswer(
+  call: BotSessionStateRemoteCall,
+  summary: SessionSummary,
+): BotRemoteAnswer {
+  const { owner } = call
+  if (
+    owner &&
+    (summary.id !== call.sessionId ||
+      summary.bot?.role !== 'work' ||
+      summary.bot.botId !== owner.botId ||
+      summary.bot.requestId !== owner.requestId)
+  ) {
+    return { ok: true, data: null }
+  }
+  return { ok: true, data: remoteSessionState(summary) }
+}
+
 /** Reads a Bot work session's state on another computer, as its summary says it. */
 export async function readRemoteBotSessionState(params: {
   call: BotSessionStateRemoteCall
@@ -1035,7 +1054,7 @@ export async function readRemoteBotSessionState(params: {
         }
       }
       if (!res.summary) return { ok: false, code: 'not_found', message: 'Session not found.' }
-      return { ok: true, data: remoteSessionState(res.summary) }
+      return sessionStateAnswer(call, res.summary)
     } catch (error) {
       if (!isUnknownRemoteMethod(error, 'sessions.summary')) throw error
     }
@@ -1050,7 +1069,7 @@ export async function readRemoteBotSessionState(params: {
   }
   const summary = list.find((s) => s.id === call.sessionId)
   if (!summary) return { ok: false, code: 'not_found', message: 'Session not found.' }
-  return { ok: true, data: remoteSessionState(summary) }
+  return sessionStateAnswer(call, summary)
 }
 
 /**
@@ -1424,7 +1443,7 @@ export async function handleBotRemoteCall(params: {
   call: BotRemoteCall
   hosts: readonly HostStatus[]
   /** Includes hosts hidden by an account switch. Null until a complete snapshot is available. */
-  knownHosts?(): readonly HostStatus[] | null
+  knownHosts?: readonly HostStatus[] | null
   openHostIds: ReadonlySet<string>
   getAccountContext(): Promise<BotAccountContextData>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
@@ -1457,20 +1476,22 @@ export async function handleBotRemoteCall(params: {
       const targets = await listRemoteBotTargets({ hosts, openHostIds, callHost, perHostTimeoutMs })
       return { ok: true, data: targets }
     }
-    if (call.kind === 'has_bot' && call.moveId !== undefined) {
-      const known = params.knownHosts?.()
-      if (known && !known.some((host) => host.id === call.hostId && !host.removed)) {
-        return { ok: true, data: { unpaired: true } }
-      }
+    if (
+      call.kind === 'has_bot' &&
+      call.moveId !== undefined &&
+      isUnpairedHost(params.knownHosts, call.hostId)
+    ) {
+      return { ok: true, data: { unpaired: true } }
     }
     if (!openHostIds.has(call.hostId)) {
       const known = hosts.find((host) => host.id === call.hostId)
       const mayWake =
         call.kind !== 'session_state' &&
         call.kind !== 'find_request_session' &&
+        !(call.kind === 'stop_session' && call.guard === 'checked') &&
         !(call.kind === 'work_delivery' && call.op === 'recheck_gone')
       let woke = false
-      if (mayWake && known && ensureHostOnline && canWaitForHostPort(known)) {
+      if (mayWake && known && !known.removed && ensureHostOnline && canWaitForHostPort(known)) {
         woke = await ensureHostOnline(call.hostId)
       }
       if (!woke) {
@@ -1478,6 +1499,7 @@ export async function handleBotRemoteCall(params: {
           ok: false,
           code: 'offline',
           message: `Host ${call.hostId} is offline.`,
+          ...(isUnpairedHost(params.knownHosts, call.hostId) ? { unpaired: true as const } : {}),
           ...(call.kind === 'send_session' || call.kind === 'move_bot'
             ? { unsent: true as const }
             : {}),
@@ -1506,8 +1528,30 @@ export async function handleBotRemoteCall(params: {
       case 'check_send':
       case 'send_session':
         return await sendRemoteBotSession({ call, hosts, callHost })
-      case 'stop_session':
+      case 'stop_session': {
+        // The first stop can have waited for a connection. Recheck the turn after waking.
+        const { guard, hostId, sessionId } = call
+        if (guard && guard !== 'checked') {
+          const answer = await readRemoteBotSessionState({
+            call: { kind: 'session_state', hostId, sessionId, owner: guard },
+            host: hosts.find((host) => host.id === hostId),
+            callHost,
+          })
+          if (!answer.ok) return answer
+          const state = answer.data as BotWorkSessionState | null
+          if (
+            !state ||
+            state.archivedAt != null ||
+            (state.resumedAt ?? 0) !== guard.resumedAt ||
+            (guard.turnEndedAt !== null &&
+              state.lastTurnEndedAt != null &&
+              state.lastTurnEndedAt !== guard.turnEndedAt)
+          ) {
+            return { ok: true, data: 'changed' }
+          }
+        }
         return await stopRemoteBotSession({ call, callHost })
+      }
       case 'has_bot': {
         if (call.moveId !== undefined) {
           const bundle = {

@@ -84,6 +84,14 @@ const READS_AGENT_SINCE: Partial<Record<HarnessId, string>> = {
   plugin: SINCE_KETTU_0_1_107,
 }
 
+// A cancelled attempt is stopped by the sending computer, even after its Bot moves.
+function movedRequest(request: BotRequest): BotRequest {
+  const copy = { ...request }
+  delete copy.pendingRemoteStop
+  delete copy.remoteDispatchPending
+  return copy
+}
+
 /** The destination has no copy of the missing parents to check the origin against. */
 function restrictDescendants(requests: Map<string, BotRequest>, omitted: string[]): void {
   const children = new Map<string, BotRequest[]>()
@@ -1046,7 +1054,7 @@ export class BotMoves {
       ...(collectedAvatars.length > 0 ? { avatarFiles: collectedAvatars } : {}),
       memory,
       workspace,
-      requests: [...requests.values()],
+      requests: [...requests.values()].map(movedRequest),
       ...(groupName !== null ? { groupName } : {}),
     }
     if (requests.size && !hostKnownSince(target.version, SINCE_KETTU_0_1_107)) {
@@ -1277,7 +1285,7 @@ export class BotMoves {
     const requests = bundle.requests
       .map((raw) => parseMovedRequest(raw))
       .filter((r): r is BotRequest => r !== null && r.botId === parsed.id)
-      .map((r) => ({ ...r, targetHostId: hostOf(r.targetHostId) }))
+      .map((r) => ({ ...movedRequest(r), targetHostId: hostOf(r.targetHostId) }))
 
     if (requests.length !== bundle.requests.length) {
       throw new HostError('conflict', tYuyu('botMoveUnread', { name: parsed.name }))

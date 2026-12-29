@@ -2538,8 +2538,7 @@ async function start(): Promise<void> {
   botRemoteHandler = (call) =>
     handleBotRemoteCall({
       call,
-      hosts: remoteHost.hosts ?? [],
-      knownHosts: () => remoteHost.hosts && remoteHost.knownHosts,
+      ...remoteHost.bridgeHosts,
       openHostIds: new Set(hostSessions.openHosts()),
       getAccountContext: async () => {
         const current = accountInUse() ? await account.currentToken().catch(() => null) : null
@@ -2588,7 +2587,7 @@ async function start(): Promise<void> {
   hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
     return handleHostBridgeCall({
       call,
-      hosts: remoteHost.hosts ?? [],
+      ...remoteHost.bridgeHosts,
       openHostIds: new Set(hostSessions.openHosts()),
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
       ensureHostOnline: (hostId) => onDemandWaker.ensureOnline(hostId),

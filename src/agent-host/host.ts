@@ -583,6 +583,7 @@ import { routineBots } from './host/routine-bots'
 import { routineSessions, runViewed } from './host/routine-sessions'
 import { AutoFixService } from './autofix/service'
 import { cancelTask } from './workflow/cancel'
+import { workflowStopsFile } from './workflow/remote-stop-store'
 import { taskWorktreeRemoval } from './workflow/branch-worktrees'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import {
@@ -5575,13 +5576,12 @@ export class AgentHost {
     routineHooks.current = this.routines.hooks
     const threads = this.threads
     this.tasks = new TaskEngine({
-      store: threads
-        ? {
-            put: (task) => threads.task('put', { task }),
-            all: () => threads.task('all', undefined),
-            remove: (taskId) => threads.task('remove', { taskId }),
-          }
-        : { put: async () => null, all: async () => [], remove: async () => null },
+      remoteStopsFile: workflowStopsFile(options.userDataPath, log),
+      store: {
+        put: (task) => threads?.task('put', { task }) ?? Promise.resolve(null),
+        all: () => threads?.task('all', undefined) ?? Promise.resolve([]),
+        remove: (taskId) => threads?.task('remove', { taskId }) ?? Promise.resolve(null),
+      },
       library: this.workflowLibrary,
       sessions: {
         createStep: (params) => this.sessions.createStep(params),

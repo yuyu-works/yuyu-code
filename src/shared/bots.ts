@@ -2846,18 +2846,16 @@ export interface BotRequest extends ErrorTemplate {
   permissionMode?: WorkflowPermissionMode | null
   /** Level the work session runs at: the lower of its grant and its entry's ceiling. */
   level?: BotGrantLevel
-  /**
-   * Set when a turn that someone else set off sent this work: the highest level what comes of it
-   * may get, both the work it starts and what its reports lead to. Only the host uses it.
-   */
+  /** Host-only ceiling on work and reports from a turn someone else set off. */
   turnCeiling?: BotGrantLevel
-  /**
-   * The same for what its reports lead to alone, since such a turn wrote to it on another computer,
-   * whose reports do not say whose turn they are about. It only ever goes down.
-   */
+  /** Reports from a remote session do not identify the turn. This ceiling only goes down. */
   reportCeiling?: BotGrantLevel
   /** A paired computer has not acknowledged stopping this revoked run yet. */
   pendingRoutineStop?: true
+  /** The cancelled session's turn on the runner's clock, until the runner confirms the stop. */
+  pendingRemoteStop?: { resumedAt: number; turnEndedAt: number | null }
+  /** Dispatch went out but the runner has not yet confirmed which session it created. */
+  remoteDispatchPending?: true
   /** True when the user allowed this target just this once from a card. */
   once?: true
   /** Optional explicit permission mode passed from `start_session(mode: ...)` after clamping. */
@@ -2887,10 +2885,7 @@ export interface BotRequest extends ErrorTemplate {
   branch: string | null
   /** Real session ID created on the target host once dispatched. */
   sessionId: string | null
-  /**
-   * Previously bound remote session IDs replaced by an explicit retry/restart so startup and
-   * waiting-host reconciliation never re-adopt an abandoned remote attempt after a restart.
-   */
+  /** Replaced remote sessions that startup and reconnect must never adopt again. */
   ignoredRemoteSessionIds?: string[]
   status: BotRequestStatus
   /** Latest outcome summary or completion snippet. */
@@ -3490,6 +3485,8 @@ export type BotWorkRetryParams =
   | { sessionId: string; action: 'prepare' | 'rollback'; attempt: string }
   | { sessionId: string; action: 'confirm' | 'start'; attempt: string; level: BotGrantLevel }
 
+type BotWorkOwner = { botId: string; requestId: string }
+
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
   | ({ kind: 'work_retry'; hostId: string } & BotWorkRetryParams)
@@ -3552,7 +3549,13 @@ export type BotRemoteCall =
   | { kind: 'archive_session'; hostId: string; sessionId: string; ifUnused?: true }
   | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'detach_session'; hostId: string; sessionId: string }
-  | { kind: 'stop_session'; hostId: string; sessionId: string; routineAccessRevoked?: true }
+  | {
+      kind: 'stop_session'
+      hostId: string
+      sessionId: string
+      routineAccessRevoked?: true
+      guard?: (BotWorkOwner & BotRequest['pendingRemoteStop']) | 'checked'
+    }
   /** Answers the latest turn's text, `EMPTY_TURN` when it gave nothing, else null. */
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
   | { kind: 'read_session_artifacts'; hostId: string; sessionId: string }
@@ -3578,7 +3581,7 @@ export type BotRemoteCall =
       from?: FromSession
     }
   | { kind: 'copy_work_session'; hostId: string; sessionId: string }
-  | { kind: 'session_state'; hostId: string; sessionId: string }
+  | { kind: 'session_state'; hostId: string; sessionId: string; owner?: BotWorkOwner }
   | {
       kind: 'find_request_session'
       hostId: string
@@ -3592,10 +3595,7 @@ export type BotRemoteCall =
   | { kind: 'confirm_full_access'; hostId: string; sessionId: string; id: string; holds: boolean }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
 
-/**
- * What the Bot's home computer asks of a work session's delivery on another computer: the change
- * it reported, the user's answer on its card, or removing its worktree.
- */
+/** A remote delivery, the user's decision about it, or cleanup of its worktree. */
 export type BotWorkDeliveryOp =
   | { op: 'read' }
   | { op: 'sync'; delivery: BotDelivery }
@@ -3665,6 +3665,8 @@ export type BotRemoteAnswer =
       paused?: true
       /** The computer was not connected, so the call never left this one. */
       unsent?: true
+      /** The local pairing list is ready and no longer contains this computer. */
+      unpaired?: true
     }
 
 /**

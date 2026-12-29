@@ -20,6 +20,7 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import {
   botRemoteSessionUpdateEvent,
+  findRemoteBotRequestSession,
   readRemoteBotSessionState,
 } from '../../main/bot-remote-dispatch'
 import type { AgentManager } from '../agents'
@@ -907,6 +908,179 @@ describe('Bot work plan-limit automatic continuation (#11759)', () => {
     expect(h.sessions.summary(first.sessionId!).lastTurn?.continuesAt).toBeNull()
     expect((await h.requestOf(bot.id, dependent.id)).status).toBe('queued')
   })
+
+  it.each([
+    { action: 'cancel', stop: true },
+    { action: 'replace', stop: true },
+    { action: 'restart', stop: true },
+    { action: 'delete with unavailable storage', stop: true },
+    { action: 'stop and clean up', stop: true },
+    { action: 'offline follow-up', stop: true },
+    { action: 'tool follow-up', stop: true },
+    { action: 'takeover during replacement', stop: false },
+    { action: 'online', stop: true },
+    { action: 'automatic continuation', stop: true },
+    { action: 'takeover', stop: false },
+    { action: 'detached', stop: false },
+    { action: 'another bot', stop: false },
+    { action: 'another request', stop: false },
+    { action: 'a newer turn', stop: false },
+  ])(
+    'stops only the original remote limit wait after $action on reconnect',
+    async ({ action, stop }) => {
+      const { dir, repo } = await makeRepo()
+      const clock = 1_800_000_000_000
+      const resetsAt = clock + 2 * 3_600_000
+      const session = { sessionId: 'far-1', branch: 'kettu/far-1', worktree: true }
+      const target = { hostId: 'far', name: 'Far', platform: 'linux', self: false }
+      const projects = [{ path: '/srv/api', name: 'api' }]
+      let online = true
+      const summary = {
+        id: session.sessionId,
+        agentId: 'codex',
+        origin: 'bot_work',
+        branch: session.branch,
+        createdAt: clock,
+        archivedAt: null,
+        pinnedAt: null,
+        status: 'ready',
+        permissionCount: 0,
+        lastTurn: {
+          reason: 'limit',
+          error: 'Rate limit reached.',
+          endedAt: clock,
+          continuesAt: resetsAt,
+        },
+      } as unknown as SessionSummary
+      const callHost = async () => [summary]
+      const attempts: string[] = []
+      const delivered: string[] = []
+      const inspecting = Promise.withResolvers<void>()
+      const release = Promise.withResolvers<void>()
+      const options: HostOptions = {
+        now: () => clock,
+        remoteHandler: async (call) => {
+          if (call.kind === 'list_targets') {
+            return { ok: true, data: [{ ...target, online, projects, agents: [], load: null }] }
+          }
+          if (call.kind === 'stop_session') attempts.push(call.sessionId)
+          if (!online) return { ok: false, code: 'offline', message: 'Offline' }
+          if (call.kind === 'dispatch_session') {
+            summary.bot = call.bot
+            return { ok: true, data: session }
+          }
+          if (call.kind === 'session_state') {
+            const answer = await readRemoteBotSessionState({ call, callHost })
+            if (action === 'takeover during replacement' && attempts.length > 0) {
+              inspecting.resolve()
+              await release.promise
+            }
+            return answer
+          }
+          if (call.kind === 'find_request_session') {
+            return findRemoteBotRequestSession({ call, callHost })
+          }
+          if (call.kind === 'stop_session') delivered.push(call.sessionId)
+          return { ok: true, data: null }
+        },
+      }
+      let h = await startHost(dir, repo, options)
+      const bot = await createBot(h, repo)
+      const work = await h.bots.dispatch({
+        botId: bot.id,
+        targetHostId: 'far',
+        projectPath: '/srv/api',
+        title: 'Remote work',
+        prompt: 'Remote work',
+        worktree: true,
+      })
+      await h.bots.onRemoteEvent(botRemoteSessionUpdateEvent('far', summary))
+      expect((await h.requestOf(bot.id, work.id)).continuesAt).toBe(resetsAt)
+      if (action !== 'online') {
+        online = false
+        await h.bots.onRemoteEvent({ kind: 'host_offline', hostId: 'far' })
+      }
+      if (action === 'replace' || action === 'takeover during replacement') {
+        const next = await h.bots.dispatch({
+          botId: bot.id,
+          targetHostId: null,
+          projectPath: repo,
+          title: 'Retry here',
+          prompt: 'Retry here',
+          worktree: true,
+          retryOf: work.id,
+        })
+        expect(next.status).toBe('running')
+      } else if (action === 'stop and clean up') {
+        await h.bots.cleanupRequests([work.id])
+      } else {
+        await h.bots.cancelRequest(work.id)
+      }
+      await vi.waitFor(() => expect(attempts).toEqual([session.sessionId]))
+      expect((await h.requestOf(bot.id, work.id)).status).toBe('cancelled')
+      if (action === 'delete with unavailable storage') {
+        // Without a durable copy, removing the last record would lose the stop on restart.
+        const file = path.join(dir, 'state', 'bot-remote-stops.json')
+        await rm(file, { force: true })
+        await mkdir(file)
+        await expect(h.bots.deleteRequests([work.id])).rejects.toMatchObject({ code: 'conflict' })
+        await rm(file, { recursive: true })
+      }
+      if (action === 'offline follow-up') {
+        await expect(h.bots.sendToWorkSession(work.id, 'Follow up')).rejects.toThrow()
+      }
+      if (action === 'tool follow-up') {
+        await expect(
+          h.bots.rearmForRework('far', session.sessionId, {
+            sentBy: { origin: undefined, ceiling: undefined },
+          }),
+        ).rejects.toMatchObject({ code: 'conflict' })
+      }
+      if (action === 'restart') {
+        await h.dispose()
+        h = await startHost(dir, repo, options)
+      }
+      if (action === 'automatic continuation' || action === 'takeover') {
+        summary.status = 'running'
+        summary.lastTurn = null
+        if (action === 'takeover') summary.botResumedAt = clock + 1
+      }
+      if (action === 'detached') summary.bot = null
+      if (action === 'another bot') summary.bot = { ...summary.bot!, botId: 'other' }
+      if (action === 'another request') summary.bot = { ...summary.bot!, requestId: 'other' }
+      if (action === 'a newer turn') summary.lastTurn!.endedAt = clock + 1
+      online = true
+      const beforeReconnect = h.remoteCalls.length
+      const reconnect = () =>
+        h.bots.onRemoteEvent({ kind: 'host_online', hostId: 'far', hostName: 'Far' })
+      const first = reconnect()
+      if (action === 'takeover during replacement') {
+        try {
+          await inspecting.promise
+          summary.botResumedAt = clock + 1
+          summary.status = 'running'
+          summary.lastTurn = null
+          await h.bots.onRemoteEvent(botRemoteSessionUpdateEvent('far', summary))
+        } finally {
+          release.resolve()
+        }
+      }
+      await first
+      await reconnect()
+      if (action !== 'online') {
+        expect(h.remoteCalls.slice(beforeReconnect)).toContainEqual({
+          kind: 'session_state',
+          hostId: 'far',
+          sessionId: session.sessionId,
+          owner: { botId: bot.id, requestId: work.id },
+        })
+      }
+      expect(delivered).toEqual(stop ? [session.sessionId] : [])
+      if (stop) {
+        expect((await h.requestOf(bot.id, work.id)).status).toBe('cancelled')
+      }
+    },
+  )
 
   it('survives Kettu restart while waiting for limit reset, and settles cleanly if setting is off on restart', async () => {
     const { dir, repo } = await makeRepo()
