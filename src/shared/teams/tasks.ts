@@ -11,6 +11,8 @@ import type {
   TeamWorktreeInspection,
 } from '../team-isolation'
 import type {
+  LeaveMembershipInput,
+  LeaveMembershipResult,
   LocalRepoBindingRecord,
   MembershipScope,
   TeamConnection,
@@ -164,6 +166,7 @@ export const TEAM_TASK_ERROR_CODES = [
   'private_text',
   /** The preview is gone, or what it showed has changed. Ask for a new one. */
   'preview_outdated',
+  'trash_failed',
   /** The preview lists problems that keep the task from running here. */
   'run_blocked',
   /** Another team task already runs on this computer. */
@@ -742,6 +745,8 @@ export interface TeamTaskRun extends TeamTaskRef {
   stopReason: TeamTaskStopReason | null
   /** False while the server has not heard that the run stopped. */
   stopConfirmed: boolean
+  /** Local stop failed, possibly before the first executor snapshot. Cleared on app restart. */
+  processesMayRemain?: true
   startedAt: number
   endedAt: number | null
 }
@@ -767,6 +772,38 @@ export interface TeamTasksChange {
   projectId: string
   /** Null when any task of the project may have changed. */
   taskIds: string[] | null
+}
+
+/** The account shown in the question. Only a signed-out server can have no account. */
+export type TeamRemovalTarget =
+  | (LeaveMembershipInput & { of: 'membership'; confirmedEmptyProjects: string[] })
+  | { of: 'team'; teamId: string; instanceId: string; myAccountId: string }
+  | { of: 'server'; instanceId: string; myAccountId: string | null }
+
+export interface TeamTaskCopy {
+  run: TeamTaskRun
+  /** No copy yet while starting. A null inspection means the copy could not be read. */
+  look?: { found: TeamWorktreeInspection | null }
+}
+
+export interface TeamDeletionReport {
+  deleted: number
+  kept: number
+  unknown: number
+  records: number
+  trashFailed?: number
+}
+
+export type TeamRemovalOutcome =
+  | { failure: 'changed' | 'notStopped' }
+  | { answer: LeaveMembershipResult; report?: TeamDeletionReport }
+
+/** Only the outcome survives the question, without team names, project IDs or paths. */
+export interface TeamRemovalReceipt {
+  previewId: string
+  of: TeamRemovalTarget['of']
+  status: 'done' | 'cleanupPending' | 'failed' | 'changed' | 'notStopped' | 'interrupted'
+  report?: TeamDeletionReport
 }
 
 /**
@@ -808,6 +845,16 @@ export interface TeamTasksApi {
   runs(): Promise<TeamTaskResult<TeamTaskRun[]>>
   /** Only this membership, including runs from earlier app sessions. */
   runsForLeave(input: MembershipScope): Promise<TeamTaskResult<TeamTaskRun[]>>
+  previewRemoval(
+    input: TeamRemovalTarget,
+  ): Promise<TeamTaskResult<{ previewId: string; copies: TeamTaskCopy[] }>>
+  finishRemoval(input: {
+    previewId: string
+    deletes: boolean
+    acceptsLoss: boolean
+  }): Promise<TeamTaskResult<TeamRemovalOutcome>>
+  removalResults(): Promise<TeamTaskResult<TeamRemovalReceipt[]>>
+  ackRemoval(input: { previewId: string }): Promise<TeamTaskResult>
   answerConfirmation(input: AnswerTeamTaskConfirmationInput): Promise<TeamTaskResult<void>>
   /** Always works for a run on this computer, with or without the server. */
   stop(input: StopTeamTaskInput): Promise<TeamTaskResult<void>>
@@ -846,6 +893,10 @@ export const TEAM_TASK_CHANNELS = {
   startRun: 'team-tasks:start-run',
   runs: 'team-tasks:runs',
   runsForLeave: 'team-tasks:runs-for-leave',
+  previewRemoval: 'team-tasks:preview-removal',
+  finishRemoval: 'team-tasks:finish-removal',
+  removalResults: 'team-tasks:removal-results',
+  ackRemoval: 'team-tasks:ack-removal',
   answerConfirmation: 'team-tasks:answer-confirmation',
   stop: 'team-tasks:stop',
   inspectWorktree: 'team-tasks:inspect-worktree',

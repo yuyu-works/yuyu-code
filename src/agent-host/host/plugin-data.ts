@@ -61,8 +61,7 @@ export function createPluginData(from: () => PluginDataSources): PluginData {
     buckets: {
       refs,
       read: (query) => from().usage.buckets(query),
-      folders: () => from().usage.storedFolders(),
-      projectOf: (folder) => from().usage.projectOf(folder),
+      folders: (folders) => from().usage.storedFolders(folders),
       sources: () => from().usage.sources('computer'),
     },
     taskEvent: async (task, projectPath) => {

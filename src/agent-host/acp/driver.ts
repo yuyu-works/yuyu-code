@@ -26,6 +26,7 @@ import type { AcpHooks } from './connection'
 import { createAcpStderrTracker, ensureBinaryDirOnPath } from './crow-mcp'
 import { DualAcpConnection } from './negotiate'
 import { restoreOmpConfig } from './omp-access'
+import { OpenCodeRequestLog } from './opencode-log'
 
 function mergeEnv(
   base: Env,
@@ -46,8 +47,14 @@ function connect(
   extraHooks?: Pick<AcpHooks, 'agyGeminiDir' | 'stderr'>,
 ): DualAcpConnection {
   const { def, hooks, spec, env, home, platform, process } = context
-  const requestLog =
-    harnessOf(def.id) === 'omp' && env && platform ? OmpRequestLog.of(env, home, platform) : null
+  const harness = harnessOf(def.id)
+  let requestLog
+  if (env && platform) {
+    if (harness === 'omp') requestLog = OmpRequestLog.of(env, home, platform)
+    if (harness === 'deveco' || harness === 'kilo') {
+      requestLog = OpenCodeRequestLog.of(harness, env, home, platform)
+    }
+  }
   return DualAcpConnection.connect(transport, {
     ...hooks,
     ...(requestLog ? { requestLog } : {}),

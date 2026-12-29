@@ -67,6 +67,7 @@ export interface ProjectGateHost {
   recordOf(sessionId: string): SessionRecord
   has(sessionId: string): boolean
   worktreeProject(folder: string): string | null
+  worktreeProjectLookup(): (folder: string) => string | null
   emit(live: Live, patches: readonly Patch[], options?: { deferTouch?: boolean }): boolean
   update(live: Live, changes: Partial<SessionView>): void
   nextId(live: Live, prefix?: string): string
@@ -286,7 +287,7 @@ export class ProjectGate {
    * The key the user's answers about a folder's MCP servers and hooks are kept by: a session's
    * worktree shares its project's, as switching branches in the project's folder would.
    */
-  private async folderKey(folder: string): Promise<string> {
+  private async folderKey(folder: string, projectOf = this.host.worktreeProject): Promise<string> {
     const platform = this.host.deps.platform
     let canonical: string
     try {
@@ -294,7 +295,7 @@ export class ProjectGate {
     } catch {
       canonical = folder
     }
-    return pathKey(this.host.worktreeProject(canonical) ?? canonical, platform)
+    return pathKey(projectOf(canonical) ?? canonical, platform)
   }
 
   /**
@@ -803,6 +804,7 @@ export class ProjectGate {
   async computeProjectConfigSkipped(
     record: SessionRecord,
     live?: Live,
+    knownFolder?: string,
   ): Promise<ProjectConfigSkippedView | null> {
     if (!this.hasAnySkippedProjectConfig()) return null
     const answers = this.host.deps.projectMcp
@@ -810,7 +812,7 @@ export class ProjectGate {
     const cwd = workDir(record)
     let folder: string
     try {
-      folder = await this.folderKey(cwd)
+      folder = knownFolder ?? (await this.folderKey(cwd))
     } catch {
       return null
     }
@@ -840,22 +842,28 @@ export class ProjectGate {
   }
 
   private async refreshFolderSkippedState(folder: string): Promise<void> {
+    const projectOf = this.host.worktreeProjectLookup()
     for (const live of [...this.host.live.values()]) {
+      const cwd = workDir(live.record)
       let key: string
       try {
-        key = await this.folderKey(workDir(live.record))
+        key = await this.folderKey(cwd, projectOf)
       } catch {
         continue
       }
-      if (key !== folder || !this.host.live.has(live.id)) continue
+      if (key !== folder || this.host.live.get(live.id) !== live || workDir(live.record) !== cwd) {
+        continue
+      }
       if (
         harnessOf(live.record.agentId) === 'claude-code' &&
         !this.host.deps.projectHooks?.hasSkipped(folder, 'claude-code')
       ) {
         live.skippedClaudeHooks = false
       }
-      const next = await this.computeProjectConfigSkipped(live.record, live)
-      if (this.host.live.get(live.id) === live) this.setProjectConfigSkipped(live, next)
+      const next = await this.computeProjectConfigSkipped(live.record, live, key)
+      if (this.host.live.get(live.id) === live && workDir(live.record) === cwd) {
+        this.setProjectConfigSkipped(live, next)
+      }
     }
   }
 
@@ -865,18 +873,22 @@ export class ProjectGate {
     options?: { reason?: string; excludeSessionId?: string; harness?: HarnessId },
   ): Promise<void> {
     const reason = options?.reason ?? PROJECT_ALLOWED_REASON
+    const projectOf = this.host.worktreeProjectLookup()
     for (const live of [...this.host.live.values()]) {
       if (live.id === options?.excludeSessionId) continue
       if (options?.harness && harnessOf(live.record.agentId) !== options.harness) continue
       const isDraft = Boolean(live.prepared && !live.prepared.adopting)
       if (!isDraft && (live.prepared || !live.connection || !this.host.canReopen(live))) continue
+      const cwd = workDir(live.record)
       let key: string
       try {
-        key = await this.folderKey(workDir(live.record))
+        key = await this.folderKey(cwd, projectOf)
       } catch {
         continue
       }
-      if (key !== folder || !this.host.live.has(live.id)) continue
+      if (key !== folder || this.host.live.get(live.id) !== live || workDir(live.record) !== cwd) {
+        continue
+      }
       if (live.prepared) {
         if (!live.prepared.adopting) void this.host.dropPrepared(live).catch(() => {})
         continue

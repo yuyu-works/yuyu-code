@@ -50,7 +50,8 @@ function Body({ signIn }: { signIn: HomeSignIn }) {
   const { agentId, hostId, terminalId, phase, failed } = signIn
   const name = agentName(agentId, hostId)
   const host = useResolvedHostLabel(hostId)
-  const state = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.signIn ?? 'unknown')
+  const cached = useAgentsStore((s) => agentsOn(s, hostId).byId[agentId]?.signIn ?? 'unknown')
+  const state = signIn.signInCheck ?? cached
   const terminal = useTerminalsStore((s) => (terminalId ? s.byId[terminalId] : undefined))
 
   // Its host closed it, as when another window did.
@@ -66,7 +67,9 @@ function Body({ signIn }: { signIn: HomeSignIn }) {
     if (!terminal) return t('agents.signInTerminal.opening')
     if (!busy && phase === 'checking') return t('agents.signInTerminal.checking')
     if (!ended) return t('agents.signInTerminal.running')
+    if (state === 'unverified') return t('agents.signInTerminal.unverified')
     if (state === 'signed-in') return t('agents.signInTerminal.signedIn', { name })
+    if (state === 'signed-out') return t('agents.signInTerminal.notSignedIn', { name })
     if (terminal.stale) return t('agents.signInTerminal.stopped')
     return t(
       state === 'required' ? 'agents.signInTerminal.notSignedIn' : 'agents.signInTerminal.unknown',
