@@ -44,7 +44,12 @@ internal class TeamUpkeep(
             if (project != null && sync.writesPaused(project)) return
             val reserve = project == null && roster != null && projects.isNotEmpty()
             for ((id, device) in devices) {
-                orLater { handOver(project, TeamIds.textOfHex(id), device, reserve) }
+                try {
+                    handOver(project, TeamIds.textOfHex(id), device, reserve, deferFailedPost = true)
+                } catch (e: TeamCallException.Refused) {
+                    // A changed recipient or a pending rotation can wait. A failed shared read cannot.
+                    if (e.status != 409 || (e.code != TeamCallException.CONFLICT && e.code != TeamCallException.REKEY_PENDING)) throw e
+                }
             }
         }
         deliver(null)
@@ -96,7 +101,13 @@ internal class TeamUpkeep(
     private fun isByThisPhone(seq: Long): Boolean =
         session.ledger!!.entries[seq.toInt()].verified.commit.signer.contentEquals(session.deviceId)
 
-    private suspend fun handOver(project: String?, id: String, device: ChainDevice, reserveForProject: Boolean = false) {
+    private suspend fun handOver(
+        project: String?,
+        id: String,
+        device: ChainDevice,
+        reserveForProject: Boolean = false,
+        deferFailedPost: Boolean = false,
+    ) {
         if (project != null && roster != null) {
             val view = session.saved.view
             if (view.rekeyingSinceMs != null || view.projects.any { it.id == project && it.rekeyingSinceMs != null }) return
@@ -106,14 +117,16 @@ internal class TeamUpkeep(
         // Explicit removal must wait when the device still owes keys for a paused project.
         if (isStopped(project) || (project != null && sync.writesPaused(project))) throw TeamTroubleException(TeamTrouble.STOPPED)
         val login = loginAtStart ?: throw TeamCallException.SignInNeeded()
-        val delivery = TeamKeyDelivery(account, session, api, store, login, TeamPlace(team, project), roster, reserveForProject)
+        val delivery = TeamKeyDelivery(
+            account, session, api, store, login, TeamPlace(team, project), roster, reserveForProject, deferFailedPost,
+        )
         val ready = sealed.filterNot { delivery.deferred(id, it.epoch!!) }
         // Previously deferred items have their own single attempt on explicit departure.
         var complete = true
         for (part in ready.chunked(MAX_KEYS)) {
             if (!delivery.send(part)) complete = false
         }
-        if (!complete) throw TeamCallException.Refused(409, TeamCallException.CONFLICT)
+        if (!complete && !deferFailedPost) throw TeamCallException.Refused(409, TeamCallException.CONFLICT)
     }
 
     suspend fun wrapAgain() {

@@ -12,6 +12,7 @@ internal class TeamKeyDelivery(
     private val place: TeamPlace,
     private val roster: DeliveryRoster?,
     private val reserveForProject: Boolean = false,
+    private val deferFailedPost: Boolean = false,
 ) {
     private fun slot(device: String, epoch: Long) = "${SavedTeam.handedName(place.project, device)}/$epoch"
 
@@ -31,8 +32,16 @@ internal class TeamKeyDelivery(
         verify(batch, refreshRoster = retry)
         try {
             api.handOver(place, TeamIds.text(session.deviceId!!), batch, login)
+        } catch (e: TeamCallException.Unreachable) {
+            // Only this post lost its receipt. Never defer a failed eligibility read or a departure.
+            if (!deferFailedPost) throw e
+            return false
         } catch (e: TeamCallException.Refused) {
-            if (e.status != 409 || e.code != TeamCallException.CONFLICT) throw e
+            if (e.status != 409 || e.code != TeamCallException.CONFLICT) {
+                if (!deferFailedPost || e.isRestoring || e.code == TeamCallException.DEVICE_NOT_ALLOWED ||
+                    e.code == TeamCallException.REAUTH_REQUIRED) throw e
+                return false
+            }
             if (batch.size > 1) {
                 val middle = batch.size / 2
                 val first = send(batch.subList(0, middle), split = true)
