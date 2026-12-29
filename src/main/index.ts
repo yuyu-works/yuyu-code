@@ -1433,11 +1433,11 @@ async function start(): Promise<void> {
     cipher: identityCipher,
     changed: (secrets) => {
       hostRef.current?.pushSshSecrets(secrets)
-      configSyncRef?.localChanged()
+      sshVault.secretsChanged()
     },
     log: createLogger('ssh-secrets'),
   })
-  const sshVault = await SshVault.load({
+  const sshVault: SshVault = await SshVault.load({
     file: sshVaultFile(userDataPath),
     secrets: sshSecrets,
     changed: (snapshot) => {

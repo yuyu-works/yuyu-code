@@ -1126,11 +1126,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       cipher: null,
       changed: (secrets) => {
         hosts?.sshSecretsChanged(secrets)
-        configSync?.localChanged()
+        sshVault.secretsChanged()
       },
       log: createLogger('ssh-secrets'),
     })
-    const sshVault = await SshVault.load({
+    const sshVault: SshVault = await SshVault.load({
       file: sshVaultFile(options.dataPath),
       secrets: sshSecrets,
       changed: (snapshot) => {
