@@ -3,7 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
-  ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, formatDiskBytes, HostLink, MAX_CHANNEL_BYTES,
+  ChannelMessageTooLarge, ClientDataLane, currentCryptoPrimitives, encodeBase64Url, EncryptedChannel, formatDiskBytes,
+  HostLink, MAX_CHANNEL_BYTES,
   MAX_UPLOAD_BYTES, NoiseHandshake, RemoteDesktopClient, LaneRequestError, encodeRemoteDesktopControlMessage,
   TerminalOutput, Vt100Emulator,
 } from '../main/ets/index.ts';
@@ -1462,8 +1463,18 @@ test('an upload can receive unrelated responses and events while its next write 
 
 test('failed request encoding cancels its finished upload and releases the connection for later calls', async t => {
   const f = await fixture(t, () => ({ features: ['bytes'] }));
-  await assert.rejects(f.link.send(attachment(20, { bytes: null, name: 'x'.repeat(32 * 1024 * 1024) }),
-    new Uint8Array(1)), /32 MiB/);
+  // The oversized local message test exercises the real limit. Fail only the first upload's
+  // final request here, without encoding a second 32 MiB string on the test thread.
+  const channel = f.link.connection.channel;
+  const encode = channel.encodeMessage.bind(channel);
+  t.mock.method(channel, 'encodeMessage', message => {
+    const request = message.value;
+    if (request?.method === 'attachments.add' && request.params.source.bytes.$stream === 1) {
+      throw new ChannelMessageTooLarge();
+    }
+    return encode(message);
+  });
+  await assert.rejects(f.link.send(attachment(20), new Uint8Array(1)), /32 MiB/);
   assert.deepEqual(f.rounds[0].messages.filter(message => message.type.startsWith('stream.')).map(message => message.type),
     ['stream.open', 'stream.end', 'stream.cancel']);
   assert.equal(f.rounds[0].requests.length, 0);

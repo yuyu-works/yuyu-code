@@ -92,11 +92,10 @@ export function watchUntilGone(
     }
   }
 
-  let origClose: () => void = () => {}
   const emitGone = (): void => {
     if (gone || closed) return
     gone = true
-    origClose()
+    watcher.close()
     watcher.emit('error', new WatchedFolderGoneError(target))
   }
 
@@ -156,14 +155,36 @@ export function watchUntilGone(
     }
   })
 
-  origClose = watcher.close.bind(watcher)
-  watcher.close = () => {
+  let rootWatch: FSWatcher | undefined
+  const stop = (): void => {
     closed = true
-    return origClose()
+    rootWatch?.close()
+    rootWatch = undefined
   }
-  watcher.once('close', () => {
-    closed = true
-  })
+  const close = watcher.close.bind(watcher)
+  watcher.close = () => {
+    if (closed) return
+    stop()
+    close()
+  }
+  watcher.once('close', stop)
+
+  // On Linux a recursive watch can silently lose its root if the folder is already
+  // back when Node handles the deletion. Only the recursive watch delivers changes.
+  if (process.platform === 'linux' && options.recursive) {
+    try {
+      rootWatch = watch(target, { recursive: false, persistent: false }, (_event, name) => {
+        if (name === null || name === '' || name === baseName) scheduleCheck()
+      })
+    } catch {
+      // The recursive watch is still useful when the system cannot open another watch.
+      return watcher
+    }
+    watcher.once('error', watcher.close)
+    rootWatch.on('error', (error) => {
+      if (!closed) watcher.emit('error', error)
+    })
+  }
 
   return watcher
 }
