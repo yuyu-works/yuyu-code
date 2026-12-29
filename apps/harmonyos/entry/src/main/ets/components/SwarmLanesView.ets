@@ -185,13 +185,14 @@ export struct SwarmLanesView {
     const tw = this.trackWidth();
     const laneIdx = this.laneIndexMap();
     const out: PositionedBlock[] = [];
+    const waiting = new Map<number, PositionedBlock[]>();
 
     for (let i = 0; i < this.lanes.tasks.length; i++) {
       const task = this.lanes.tasks[i];
       const row = laneIdx.get(task.agentId);
       if (row === undefined) continue;
       const effectiveEnd = task.end !== undefined ? task.end : we;
-      if (effectiveEnd <= ws || task.start >= we) continue;
+      if (effectiveEnd <= ws || (task.start >= we && task.status !== 'waiting')) continue;
 
       const clippedLeft = task.start < ws;
       const clampedStart = Math.max(ws, task.start);
@@ -208,14 +209,29 @@ export struct SwarmLanesView {
           width = Math.max(8, tw - left);
         }
       }
-      out.push({
+      const block: PositionedBlock = {
         task,
         laneIndex: row,
         left,
         width,
         clippedLeft,
-      });
+      };
+      out.push(block);
+      if (task.status === 'waiting') {
+        const group = waiting.get(row) ?? [];
+        group.push(block);
+        waiting.set(row, group);
+      }
     }
+    // Concurrent requests all end at "now". Share that space so each stays tappable.
+    waiting.forEach((group: PositionedBlock[]): void => {
+      if (group.length < 2) return;
+      const width = Math.min(tw / group.length, Math.max(44, group[0].width / group.length));
+      for (let i = 0; i < group.length; i++) {
+        group[i].left = tw - (group.length - i) * width;
+        group[i].width = width;
+      }
+    });
     return out;
   }
 

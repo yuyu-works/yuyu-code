@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { all, controls, load, open } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { openApp } from './app-store.mjs';
 import { HostSessions } from '../main/ets/state/HostSessions.ts';
 import * as swarm from '../main/ets/state/SwarmProtocol.ts';
@@ -15,6 +17,51 @@ const swarmOf = (id, text) => ({
 });
 const patches = (sessionId, seq, changes) => ({
   type: 'event', event: { type: 'session.patches', batch: { sessionId, seq, patches: [{ op: 'session.update', changes }] } },
+});
+
+test('each pending swarm approval opens its own block even when one member has two', () => {
+  const source = (memberName, sessionId, ids) => ({
+    memberName, sessionId, summary: { pendingRequestCount: ids.length, updatedAt: 3200 },
+    requests: ids.map(([entryId, requestId, createdAt]) => ({
+      kind: 'permission', entryId, entry: { createdAt, permission: {
+        title: 'Read files', requestId, toolKind: 'other', options: [{ optionId: 'once', kind: 'allow_once' }],
+      } },
+    })),
+  });
+  const approvals = swarm.extractSwarmPendingApprovals([
+    source('ui', 'h/work', [['step-2', 'second', 3000], ['step-1', 'first', 2000]]),
+    source('api', 'h/work-step', [['1', 'other', 2000]]),
+  ], 'Approval');
+  const members = ['ui', 'api'].map(name => ({ name, state: 'working', model: null }));
+  const snapshot = { swarmId: 'group', members, posts: [] };
+  const lanes = swarm.deriveSwarmLanes(snapshot, approvals, 4000);
+  const panel = Object.create(load('pages/SwarmPanelPage.ets').SwarmPanelPage.struct.prototype);
+  const resolve = (sessionId, entryId) => {
+    panel.store = { pendingSwarmApprovalOpen: { swarmId: 'group', sessionId, entryId } };
+    const taskId = panel.resolveRequestedApprovalTaskId(snapshot, lanes);
+    return lanes.tasks.find(task => task.id === taskId)?.approval.requestId;
+  };
+  const { SwarmThreadApprovalRows } = load('components/SwarmMarks.ets', {
+    swarmApprovalId: kit.swarmApprovalId, swarmApprovalRowKey: kit.swarmApprovalRowKey, scaledFont: n => n,
+    workbenchSwarmCopy: () => ({ swarmApprovalNeedsYou: '{member}', swarmApprovalOpen: 'Open' }),
+  });
+  const opened = [];
+  const rows = open(SwarmThreadApprovalRows, { approvals, palette: {},
+    onOpenApproval: approval => opened.push(resolve(approval.sessionId, approval.entryId)) });
+  for (const button of controls(rows)) button.press();
+  assert.deepEqual(opened, ['second', 'first', 'other']);
+  assert.equal(new Set(all(rows, 'Row').flatMap(row => row.id ?? [])).size, 3);
+  assert.equal(resolve('h/work', ''), 'first');
+  assert.equal(new Set(lanes.tasks.map(task => task.id)).size, 3);
+  assert.equal(lanes.needsYouCount, 2);
+  assert.equal(lanes.workingCount, 0);
+
+  const view = Object.create(load('components/SwarmLanesView.ets').SwarmLanesView.struct.prototype);
+  Object.assign(view, { lanes, spanMs: 720000, cardWidthVp: 320 });
+  const blocks = view.positionedBlocks().filter(b => b.task.agentId === 'ui');
+  assert.deepEqual(blocks.map(b => b.task.approval.requestId), ['first', 'second']);
+  assert.ok(blocks[0].left + blocks[0].width <= blocks[1].left);
+  assert.ok(blocks.every(b => b.width >= 44 && b.left >= 0 && b.left + b.width <= view.trackWidth()));
 });
 
 /** A store with one computer that holds a swarm: coordinator `id`, member `<id>-ui`. */
