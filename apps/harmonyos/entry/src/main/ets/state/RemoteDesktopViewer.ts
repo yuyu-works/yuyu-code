@@ -216,6 +216,8 @@ function legacyFrame(e: DesktopEvent): RemoteDesktopVideoPacket | undefined {
   };
 }
 
+type PictureRecovery = 'startup' | 'display' | 'decode' | 'retry';
+
 // A viewer belongs to one authenticated connection. Reopening always creates a new instance.
 export class RemoteDesktopViewer {
   private readonly state = new DesktopViewState();
@@ -271,6 +273,8 @@ export class RemoteDesktopViewer {
   private privacyTimer?: ReturnType<typeof setTimeout>;
   private startupRecovery?: ReturnType<typeof setTimeout>;
   private decodeRetry?: ReturnType<typeof setTimeout>;
+  private pendingRecovery?: PictureRecovery;
+  private screenSaver = false;
   private ping?: ReturnType<typeof setInterval>;
   private pingId = 0;
   private readonly latency = new RemoteDesktopLatency();
@@ -330,14 +334,12 @@ export class RemoteDesktopViewer {
 
   private scheduleStartupRecovery(): void {
     this.clearStartupRecovery();
-    const session = this.binary;
-    if (!session || this.closed || this.streaming() || this.selecting !== undefined || this.pictureQueued) return;
+    if (!this.binary || this.closed || this.streaming() || this.selecting !== undefined || this.pictureQueued) return;
     const revision = this.startupRecoveryRevision;
     this.startupRecovery = setTimeout(() => {
       if (this.startupRecoveryRevision !== revision) return;
       this.startupRecovery = undefined;
-      if (!this.canRecover() || this.streaming() || this.pictureQueued) return;
-      this.send(session.pause(false));
+      this.recoverPicture('startup');
     }, 2000);
   }
 
@@ -704,7 +706,11 @@ export class RemoteDesktopViewer {
         this.cancelPaste();
         this.resetClipboard();
       } else if (e.code === 'screen_unlocked') this.state.screenLocked = false;
+      if ((e.code === 'screen_unlocked' || e.code === 'screen_saver_cleared') && this.pendingRecovery) {
+        this.recoverPicture(this.pendingRecovery);
+      }
       if (e.code === 'no_active_display') {
+        this.pendingRecovery = undefined;
         this.cancelPaste();
         this.release();
       }
@@ -730,6 +736,7 @@ export class RemoteDesktopViewer {
         if (shown === 'screen_locked') this.state.notice = '';
         break;
       case 'screen_saver_cleared':
+        this.screenSaver = false;
         if (shown.startsWith('screen_saver_')) this.state.notice = '';
         break;
       case 'uipi_cleared':
@@ -755,8 +762,11 @@ export class RemoteDesktopViewer {
         this.sleep = undefined;
         this.state.notice = code;
         break;
-      case 'screen_locked':
       case 'screen_saver_protected': case 'screen_saver_view_only': case 'screen_saver_active':
+        this.screenSaver = true;
+        this.state.notice = code;
+        break;
+      case 'screen_locked':
       case 'uipi_blocked':
         this.state.notice = code;
         break;
@@ -882,9 +892,11 @@ export class RemoteDesktopViewer {
     }
     if (this.selecting !== undefined || !this.display.accepts(packet.displayIndex)) return;
     if (canWake && packet.kind !== 'config') this.watchWake(packet.timestampUs);
+    const picture = packet.kind === 'key' || packet.kind === 'jpeg';
+    if (picture) this.clearDecodeRetry();
     this.output.video(packet);
     if (this.closed || packet.kind === 'config') return;
-    if (packet.kind === 'key' || packet.kind === 'jpeg') {
+    if (picture) {
       // A decodable picture for the selected display is in the decoder even before presentation.
       if (!this.pictureQueued) this.trace?.mark('frame');
       this.pictureQueued = true;
@@ -917,12 +929,13 @@ export class RemoteDesktopViewer {
 
   private canRecover(): boolean {
     const notice = this.state.notice;
-    return !this.closed && this.selecting === undefined && !this.state.screenLocked &&
+    return !this.closed && this.selecting === undefined &&
       (!this.sleep || this.sleep.awaitingDraw) && notice !== 'no_active_display' &&
-      notice !== 'permission_lost' && !notice.startsWith('screen_saver_');
+      notice !== 'permission_lost';
   }
 
   private clearDecodeRetry(): void {
+    this.pendingRecovery = undefined;
     clearTimeout(this.decodeRetry);
     this.decodeRetry = undefined;
   }
@@ -932,15 +945,39 @@ export class RemoteDesktopViewer {
     if (!this.presentation || !this.canRecover() || this.decodeRetry !== undefined || !(ms > 0)) return;
     this.decodeRetry = setTimeout(() => {
       this.decodeRetry = undefined;
-      if (!this.presentation || !this.canRecover()) return;
-      if (this.binary) this.binary.requestRecovery();
-      else this.decodeFailed();
+      if (this.presentation) this.recoverPicture('retry');
     }, Math.ceil(ms));
   }
 
   decodeFailed(): void {
+    this.recoverPicture('decode');
+  }
+
+  // A lock and a screen saver can overlap. Keep only the outstanding request
+  // for this display, without restarting its first-picture deadline.
+  private recoverPicture(reason: PictureRecovery): void {
     if (!this.canRecover()) return;
-    this.binary?.decodeFailed();
+    if (reason === 'startup' && (this.streaming() || this.pictureQueued)) return;
+    if (this.state.screenLocked || this.screenSaver) {
+      this.pendingRecovery = reason;
+      return;
+    }
+    this.pendingRecovery = undefined;
+    if (reason === 'startup') {
+      if (this.binary) this.send(this.binary.pause(false));
+      return;
+    }
+    if (reason === 'display') {
+      if (this.binary) this.binary.requestDisplayPicture();
+      else if (this.legacy) {
+        this.lastRecovery = this.output.nowMs();
+        void this.client!.requestKeyframe(this.id).catch(() => {});
+      }
+      this.scheduleStartupRecovery();
+      return;
+    }
+    if (reason === 'retry') this.binary?.requestRecovery();
+    else this.binary?.decodeFailed();
     if (this.legacy && this.id) {
       const now = this.output.nowMs();
       const wait = this.lastRecovery + 1000 - now;
@@ -1268,14 +1305,9 @@ export class RemoteDesktopViewer {
     this.state.fps = 0;
     this.state.phase = 'opening';
     this.pictureQueued = false;
+    this.clearStartupRecovery();
     this.awaitPicture();
-    if (!this.canRecover()) return;
-    if (this.binary) this.binary.requestDisplayPicture();
-    else if (this.legacy) {
-      this.lastRecovery = this.output.nowMs();
-      void this.client!.requestKeyframe(this.id).catch(() => {});
-    }
-    this.scheduleStartupRecovery();
+    this.recoverPicture('display');
   }
 
   private awaitPicture(wake?: DisplaySleep): void {
