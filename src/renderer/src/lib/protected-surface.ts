@@ -409,6 +409,11 @@ export function hideTopLayer(element: HTMLElement): void {
 
 // Tracks active protected shadow roots so shortcuts and browser overlay cover can pierce them.
 export function registerProtectedSurface(entry: RegisteredProtectedSurface): () => void {
+  // A replacement card can mount after the session has already marked its other surfaces.
+  const { placeholder, rootElement } = entry
+  if (placeholder?.closest && rootElement) {
+    rootElement.toggleAttribute('data-answer-pause', !!placeholder.closest('[data-answer-pause]'))
+  }
   registeredSurfaces.add(entry)
   notifyOverlayListeners()
   return () => {
