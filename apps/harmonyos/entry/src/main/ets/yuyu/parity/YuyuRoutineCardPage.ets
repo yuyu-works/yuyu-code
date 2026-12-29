@@ -935,12 +935,16 @@ export struct YuyuRoutineCardPage {
       Column({ space: 3 }) {
         if (this.next()) {
           Text(this.lang === 'zh-CN' ? '下一次' : 'Next').fontColor(this.palette.ink3).fontSize(this.font(13));
-          Text() {
-            Span(zoneDay(this.wall(this.next()), this.wall(this.now), this.lang, false) +
-              (zoneDay(this.wall(this.next()), this.wall(this.now), this.lang, false) ? ' ' : ''))
-              .fontSize(this.font(18));
-            Span(zoneClock(this.wall(this.next()), this.lang, this.hour24)).fontSize(this.font(30));
-          }.fontColor(this.palette.ink).fontWeight(600).fontFeature("'tnum' 1");
+          Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Baseline }) {
+            if (zoneDay(this.wall(this.next()), this.wall(this.now), this.lang, false)) {
+              Text(zoneDay(this.wall(this.next()), this.wall(this.now), this.lang, false))
+                .fontSize(this.font(18)).fontColor(this.palette.ink).fontWeight(600)
+                .maxLines(1).margin({ right: 6 });
+            }
+            Text(zoneClock(this.wall(this.next()), this.lang, this.hour24))
+              .fontSize(this.font(30)).fontColor(this.palette.ink).fontWeight(600)
+              .fontFeature("'tnum' 1").maxLines(1);
+          }
         } else {
           Text(this.title()).fontSize(this.font(30)).fontWeight(600).fontColor(this.palette.ink);
         }

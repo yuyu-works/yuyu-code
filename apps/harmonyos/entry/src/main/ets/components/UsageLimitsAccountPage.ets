@@ -300,8 +300,7 @@ export struct UsageLimitsAccountPage {
                 .fontSize(scaledFont(14, this.textSizeIndex)).fontColor(this.palette.ink3).padding(14);
             }
             if (this.card.balances.length > 0) {
-              Text(usageLimitsText(this.language, 'Balance', '余额'))
-                .fontSize(scaledFont(14, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+              this.SectionTitle(usageLimitsText(this.language, 'Balance', '余额'));
               Column() {
                 ForEach(this.card.balances, (balance: UsageLimitsBalance, index: number) => {
                   Row({ space: 10 }) {
@@ -323,8 +322,7 @@ export struct UsageLimitsAccountPage {
               }.width('100%').backgroundColor(this.palette.card).borderRadius(16).clip(true);
             }
             if (this.card.resets !== null && (this.card.resets.count > 0 || !!this.card.resets.error)) {
-              Text(usageLimitsText(this.language, 'Rate-limit resets', '额度重置'))
-                .fontSize(scaledFont(14, this.textSizeIndex)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink);
+              this.SectionTitle(usageLimitsText(this.language, 'Rate-limit resets', '额度重置'));
               Row({ space: 10 }) {
                 Column({ space: 3 }) {
                   Text(usageLimitsText(this.language, `${this.card.resets.count} resets`, `${this.card.resets.count} 次重置`))

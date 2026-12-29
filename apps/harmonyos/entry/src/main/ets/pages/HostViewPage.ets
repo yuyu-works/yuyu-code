@@ -51,6 +51,7 @@ import {
   relayRegions,
   RelayRegionSnapshot,
 } from '../state/RelayRegionStore';
+import { AgentBubble } from '../components/AgentMark';
 import type { ThemePalette } from '../theme/Palette';
 import type { YuyuStrings } from '../theme/Strings';
 import { hostAdminStrings } from '../theme/HostAdminStrings';
@@ -658,42 +659,53 @@ export struct HostViewPage {
             });
 
             // Host identity header card
-            Row({ space: 12 }) {
-              HostMarkTile({
-                platform: this.host()?.platform ?? '',
-                palette: this.palette,
-                tileSize: 44,
-              });
-              Column({ space: 3 }) {
-                Row({ space: 6 }) {
+            Flex({
+              wrap: FlexWrap.Wrap,
+              justifyContent: FlexAlign.SpaceBetween,
+              alignItems: ItemAlign.Center,
+            }) {
+              Row({ space: 12 }) {
+                HostMarkTile({
+                  platform: this.host()?.platform ?? '',
+                  palette: this.palette,
+                  tileSize: 44,
+                });
+                Column({ space: 4 }) {
                   Text(this.host()?.name ?? '')
                     .fontSize(scaledFont(17, this.store.textSizeIndex))
                     .fontWeight(600)
                     .fontColor(this.palette.ink)
-                    .maxLines(1)
-                    .textOverflow({ overflow: TextOverflow.Ellipsis });
-                }
-                Row({ space: 6 }) {
-                  Text(this.statusText(this.host()))
-                    .fontSize(scaledFont(11, this.store.textSizeIndex))
-                    .fontWeight(FontWeight.Medium)
-                    .fontColor(this.online() ? this.palette.success : this.palette.ink3)
-                    .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
-                    .backgroundColor(this.online() ? this.palette.successTint : this.palette.subtle)
-                    .borderRadius(999)
-                    .maxLines(1);
-                  Text(`${platformDisplayName(this.host()?.platform)} · v${this.host()?.version ?? ''}`)
-                    .fontSize(scaledFont(12, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink3)
-                    .maxLines(1)
+                    .maxLines(2)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .layoutWeight(1);
+                    .wordBreak(WordBreak.BREAK_WORD);
+                  Flex({ wrap: FlexWrap.Wrap, alignItems: ItemAlign.Center }) {
+                    Text(this.statusText(this.host()))
+                      .fontSize(scaledFont(11, this.store.textSizeIndex))
+                      .fontWeight(FontWeight.Medium)
+                      .fontColor(this.online() ? this.palette.success : this.palette.ink3)
+                      .padding({ left: 6.5, right: 6.5, top: 1.5, bottom: 1.5 })
+                      .backgroundColor(this.online() ? this.palette.successTint : this.palette.subtle)
+                      .borderRadius(999)
+                      .maxLines(1)
+                      .flexShrink(0)
+                      .margin({ right: 6, top: 2 });
+                    Text(`${platformDisplayName(this.host()?.platform)} · v${this.host()?.version ?? ''}`)
+                      .fontSize(scaledFont(12, this.store.textSizeIndex))
+                      .fontColor(this.palette.ink3)
+                      .maxLines(1)
+                      .textOverflow({ overflow: TextOverflow.Ellipsis })
+                      .flexShrink(1)
+                      .margin({ top: 2 });
+                  }
+                  .width('100%');
                 }
-                .width('100%')
-                .alignItems(VerticalAlign.Center);
+                .alignItems(HorizontalAlign.Start)
+                .layoutWeight(1);
               }
-              .alignItems(HorizontalAlign.Start)
-              .layoutWeight(1);
+              .constraintSize({ minWidth: 220 })
+              .flexGrow(1)
+              .flexShrink(1)
+              .margin({ right: 10, top: 2, bottom: 2 });
 
               if (this.online()) {
                 Button(this.strings.raHostNameEditTitle)
@@ -704,6 +716,8 @@ export struct HostViewPage {
                   .fontColor(this.palette.control)
                   .backgroundColor(this.palette.controlTint)
                   .borderRadius(15)
+                  .flexShrink(0)
+                  .margin({ top: 4, bottom: 2 })
                   .onClick((): void => {
                     this.openRename();
                   });
@@ -815,9 +829,18 @@ export struct HostViewPage {
                         Divider().color(this.palette.lineSubtle).margin({ left: 14 });
                       }
                       Row({ space: 10 }) {
-                        Column()
-                          .width(9).height(9).borderRadius(5)
-                          .backgroundColor(agent.color ?? (agent.available ? this.palette.success : this.palette.ink3));
+                        Column() {
+                          AgentBubble({
+                            agentId: agent.id,
+                            agentName: agent.name,
+                            isDark: this.isDark,
+                            bubbleColor: this.palette.subtle,
+                            ink: this.palette.ink,
+                            bubbleSize: 28,
+                          });
+                        }
+                        .grayscale(agent.installed && agent.available ? 0 : 1)
+                        .opacity(agent.installed && agent.available ? 1 : 0.45);
                         Column({ space: 2 }) {
                           Text(agent.name)
                             .fontSize(scaledFont(14.5, this.store.textSizeIndex))

@@ -1420,15 +1420,17 @@ export struct RemoteAccessPage {
                 Row({ space: 12 }) {
                   Text(this.strings.raHostNameLabel)
                     .fontSize(scaledFont(15.5, this.store.textSizeIndex))
-                    .fontColor(this.palette.ink);
-                  Blank();
+                    .fontColor(this.palette.ink)
+                    .flexShrink(0);
                   Text(this.displayHostName())
                     .fontSize(scaledFont(14.5, this.store.textSizeIndex))
                     .fontColor(this.palette.ink2)
+                    .textAlign(TextAlign.End)
                     .maxLines(1)
                     .textOverflow({ overflow: TextOverflow.Ellipsis })
-                    .constraintSize({ maxWidth: '55%' });
-                  YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.faint });
+                    .layoutWeight(1);
+                  YuyuIcon({ icon: 'chevron-right', iconSize: 15, tint: this.palette.faint })
+                    .flexShrink(0);
                 }
                 .width('100%')
                 .padding({ left: 14, right: 14, top: 13, bottom: 13 })
@@ -2610,12 +2612,14 @@ export struct RemoteAccessPage {
               .fontWeight(FontWeight.Bold)
               .fontFamily(MONO_FONT_FAMILY)
               .fontColor(entry.rank === 1 ? this.palette.control : this.palette.ink2)
+              .maxLines(1)
               .padding({ left: 5, right: 5, top: 1, bottom: 1 })
               .backgroundColor(entry.rank === 1 ? this.palette.controlTint : this.palette.subtle)
               .borderRadius(6);
           }
           .alignItems(HorizontalAlign.Center)
-          .width(26);
+          .constraintSize({ minWidth: 26 })
+          .flexShrink(0);
         }
 
         // Title, tier badge, and subtitle
