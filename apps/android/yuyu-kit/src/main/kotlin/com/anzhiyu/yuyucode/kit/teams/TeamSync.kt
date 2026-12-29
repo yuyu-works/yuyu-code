@@ -267,7 +267,8 @@ internal class TeamSync(
         untouched.addAll(skipped)
         untouched.addAll(saved.leavingProjects)
         leaveProjects(listed.toSet())
-        val grants = readGrants(listed)
+        val upkeep = TeamUpkeep(account, session, api, store, this, roster)
+        val grants = readGrants(listed, reserveTeam = deliver && api.requestsLeft != null && upkeep.letIn.isNotEmpty())
         val known = view.projects.associateBy { it.id }
         val kept = session.projects.keys + former?.projects?.keys.orEmpty()
         view = view.copy(
@@ -291,9 +292,8 @@ internal class TeamSync(
         if (tasks != null && deliver && login != null && former == null && !isRestoring && !saved.leavingTeam &&
             saved.clearingProject == null && api.isCurrent(login)
         ) {
-            TeamProjectBackfill(account, session, api, store, login, roster).run(grants.keys, ::writesPaused)
-            if (api.isCurrent(login)) {
-                TeamUpkeep(account, session, api, store, this, roster).handOverPending(grants.keys)
+            upkeep.handOverPending(grants.keys) {
+                TeamProjectBackfill(account, session, api, store, login, roster).run(grants.keys, ::writesPaused)
             }
         }
         withdrawn[null] = openWithdrawals(null, listOfNotNull(state.publications[withdrawalsOf(null)]?.version))
@@ -641,7 +641,7 @@ internal class TeamSync(
     private var reservedRequests = 0
     private fun reserved(): Boolean = reservedRequests > 0 && (api.requestsLeft ?: Int.MAX_VALUE) <= reservedRequests
 
-    private suspend fun readGrants(listed: List<String>): Map<String, ProjectGrant> {
+    private suspend fun readGrants(listed: List<String>, reserveTeam: Boolean): Map<String, ProjectGrant> {
         val bounded = api.requestsLeft != null
         if (bounded && listed.isEmpty()) saved = saved.copy(nextProject = null)
         val start = if (bounded) listed.indexOfFirst { it == saved.nextProject }.coerceAtLeast(0) else 0
@@ -657,6 +657,7 @@ internal class TeamSync(
                     // One task list and one team resource list. Per project leave room for both
                     // chain heads, tasks and submission, then its name and resource list.
                     reservedRequests = 2 + (grants.size + 1) * 6
+                    if (reserveTeam) reservedRequests += TeamKeyDelivery.TEAM_RETRY
                     if (reserved()) {
                         saved = saved.copy(nextProject = project)
                         leaveForLater(index)

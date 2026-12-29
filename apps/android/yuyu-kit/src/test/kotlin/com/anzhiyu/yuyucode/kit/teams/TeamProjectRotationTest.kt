@@ -35,6 +35,53 @@ class TeamProjectRotationTest {
     }
 
     @Test
+    fun aSplittingProjectBatchLeavesRoomForTheTeam() = runTest {
+        val project = prepareBothDeliveries()
+        val target = "/projects/${project.id}/envelopes"
+        world.instead = { if (it.endsWith(target)) TeamWorld.refusal(409, TeamCallException.CONFLICT) else null }
+        lead.app.refresh()
+        assertTrue(world.asked.count { it.endsWith(target) } >= 2)
+        assertTrue(team.handedOver.any { it.first == null })
+        assertTrue(world.asked.size <= 100)
+    }
+
+    @Test
+    fun aSplittingTeamBatchLeavesRoomForAProject() = runTest {
+        val project = prepareBothDeliveries(approvedHere = true)
+        val target = "/teams/${team.id}/envelopes"
+        world.instead = { if (it.endsWith(target)) TeamWorld.refusal(409, TeamCallException.CONFLICT) else null }
+        lead.app.refresh()
+        assertTrue(world.asked.count { it.endsWith(target) } >= 2)
+        assertTrue(team.handedOver.any { it.first == project.id && it.third == replacement.gear.hex })
+        assertTrue(world.asked.size <= 100)
+    }
+
+    // This phone approved one replacement. It also owes a project handoff, either
+    // as the approver of that same device or as a colleague of the other person.
+    // Either batch can split often enough to consume a whole reading on its own.
+    private fun prepareBothDeliveries(approvedHere: Boolean = false): WorldProject {
+        lead.identify(team)
+        replacement.identify(team)
+        team.admit(lead.gear)
+        team.promote(lead.person)
+        team.admit(old)
+        val other = Gear(Person("Another member"))
+        team.admit(other)
+        val project = team.project("Expenses", lead.gear)
+        project.place(old.person)
+        repeat(9) {
+            val peer = Gear(Person("Peer $it"))
+            team.admit(peer)
+            project.place(peer.person)
+        }
+        team.revoke(old)
+        team.revoke(other)
+        team.admit(replacement.gear, by = if (approvedHere) lead.gear else team.owner)
+        team.admit(Gear(other.person), by = if (approvedHere) team.owner else lead.gear)
+        return project
+    }
+
+    @Test
     fun aProjectKeyReadLimitDoesNotHoldUpAnotherVerifiedProject() = runTest {
         val (ready, waiting) = projects(2)
         waiting.records.resource(lead.gear, UUID.randomUUID().toString(), "Guide", "Keep this text.")

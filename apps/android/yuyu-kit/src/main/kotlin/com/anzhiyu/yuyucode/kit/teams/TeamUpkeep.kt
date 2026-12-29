@@ -33,12 +33,25 @@ internal class TeamUpkeep(
         }
 
     /** On refresh only the projects checked in this pass can enter the handoff. */
-    suspend fun handOverPending(projects: Collection<String> = session.projects.keys) {
-        handOver(projects) { project, id, device ->
-            if (!isStopped(project) && !sync.leftAsItWas(project) && (project == null || !sync.writesPaused(project))) {
-                orLater { handOver(project, id, device) }
+    suspend fun handOverPending(
+        projects: Collection<String> = session.projects.keys,
+        otherApprovals: suspend () -> Unit = {},
+    ) {
+        val devices = letIn
+        if (devices.isEmpty()) return otherApprovals()
+        suspend fun deliver(project: String?) {
+            if (isStopped(project) || sync.leftAsItWas(project) || project in session.saved.leavingProjects) return
+            if (project != null && sync.writesPaused(project)) return
+            val reserve = project == null && roster != null && projects.isNotEmpty()
+            for ((id, device) in devices) {
+                orLater { handOver(project, TeamIds.textOfHex(id), device, reserve) }
             }
         }
+        deliver(null)
+        if (loginAtStart != null && !api.isCurrent(loginAtStart)) return
+        otherApprovals()
+        if (loginAtStart != null && !api.isCurrent(loginAtStart)) return
+        for (project in projects) deliver(project)
     }
 
     /** Only an explicit departure retries a full slot. Rebuild each item from the current chains. */
@@ -83,7 +96,7 @@ internal class TeamUpkeep(
     private fun isByThisPhone(seq: Long): Boolean =
         session.ledger!!.entries[seq.toInt()].verified.commit.signer.contentEquals(session.deviceId)
 
-    private suspend fun handOver(project: String?, id: String, device: ChainDevice) {
+    private suspend fun handOver(project: String?, id: String, device: ChainDevice, reserveForProject: Boolean = false) {
         if (project != null && roster != null) {
             val view = session.saved.view
             if (view.rekeyingSinceMs != null || view.projects.any { it.id == project && it.rekeyingSinceMs != null }) return
@@ -93,7 +106,7 @@ internal class TeamUpkeep(
         // Explicit removal must wait when the device still owes keys for a paused project.
         if (isStopped(project) || (project != null && sync.writesPaused(project))) throw TeamTroubleException(TeamTrouble.STOPPED)
         val login = loginAtStart ?: throw TeamCallException.SignInNeeded()
-        val delivery = TeamKeyDelivery(account, session, api, store, login, TeamPlace(team, project), roster)
+        val delivery = TeamKeyDelivery(account, session, api, store, login, TeamPlace(team, project), roster, reserveForProject)
         val ready = sealed.filterNot { delivery.deferred(id, it.epoch!!) }
         // Previously deferred items have their own single attempt on explicit departure.
         var complete = true

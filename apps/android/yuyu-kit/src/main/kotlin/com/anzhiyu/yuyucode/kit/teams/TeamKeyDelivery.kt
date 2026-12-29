@@ -11,15 +11,22 @@ internal class TeamKeyDelivery(
     private val login: YuyuAccount.Session,
     private val place: TeamPlace,
     private val roster: DeliveryRoster?,
+    private val reserveForProject: Boolean = false,
 ) {
     private fun slot(device: String, epoch: Long) = "${SavedTeam.handedName(place.project, device)}/$epoch"
 
     fun deferred(device: String, epoch: Long): Boolean =
         (session.saved.conflicts[slot(device, epoch)] ?: 0) >= MAX_CONFLICTS
 
+    // A team batch can split repeatedly. Preserve one project retry, including a
+    // fresh roster (two reads), both chain heads, the task list and the post.
+    private fun hasRoom(requests: Int): Boolean =
+        !reserveForProject || (api.requestsLeft ?: Int.MAX_VALUE) >= requests + PROJECT_RETRY
+
     /** False leaves the unacknowledged items pending. Only a successful receipt advances handed. */
     suspend fun send(batch: List<SealedKey>, split: Boolean = false): Boolean {
         val retry = split || batch.any { slot(it.deviceId, it.epoch!!) in session.saved.conflicts }
+        if (!hasRoom(if (retry) TEAM_RETRY else 3)) return false
         // Immediate approvals can run outside a refresh, even while key tasks are unavailable.
         verify(batch, refreshRoster = retry)
         try {
@@ -33,6 +40,7 @@ internal class TeamKeyDelivery(
                 return first && second
             }
             // A change of authority also yields a conflict. Never count it against this recipient.
+            if (!hasRoom(TEAM_RETRY - 1)) return false
             verify(batch, refreshRoster = true)
             // A user-initiated retry of a full slot is neither a new failure nor our receipt.
             if (batch.single().let { deferred(it.deviceId, it.epoch!!) }) return false
@@ -82,6 +90,9 @@ internal class TeamKeyDelivery(
     }
 
     companion object {
+        /** Members, devices, team head, task list and submission. */
+        const val TEAM_RETRY = 5
+        private const val PROJECT_RETRY = TEAM_RETRY + 1
         private const val MAX_CONFLICTS = 3
 
         fun deferredSlots(saved: SavedTeam, project: String? = null) = saved.conflicts.filter { (slot, count) ->
