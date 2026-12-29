@@ -125,7 +125,9 @@ final class TeamRequestBudget: Sendable {
     return format.date(from: value)?.timeIntervalSince(time.date())
   }
 
-  func reserve(_ count: Int, forSync: Bool = false, before deadline: ContinuousClock.Instant? = nil) async -> Batch? {
+  func reserve(
+    _ count: Int, forSync: Bool = false, before deadline: ContinuousClock.Instant? = nil, wait: Bool = true
+  ) async -> Batch? {
     guard count <= TeamRequestWindow.maximum else { return nil }
     let limit = count == 1 && !forSync ? TeamServer.requestsPerSync - 1 : max(TeamServer.requestsPerSync, count)
     let id = UUID()
@@ -135,6 +137,7 @@ final class TeamRequestBudget: Sendable {
         let end = time.now() + .seconds(60)
         return Batch(id: id, until: min(end, deadline ?? end))
       }
+      guard wait else { return nil }
       if let deadline, until >= deadline { return nil }
       let wait = Task { [time] in try await time.sleep(until) }
       let started = waits.withLock { waits in

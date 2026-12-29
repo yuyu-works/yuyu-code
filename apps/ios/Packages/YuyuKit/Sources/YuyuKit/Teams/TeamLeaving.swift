@@ -173,7 +173,8 @@ extension TeamSync {
       let expires = time.now() + .seconds(300)
       let preview: LeavePreview
       do {
-        preview = try await account.api.send(
+        let api = held.saved.parkedDeliveries().isEmpty ? account.api : account.api.forOneSync(waitForBudget: false)
+        preview = try await api.send(
           "POST", "/api/v1/teams/\(team)/leave/preview", body: .object([:]), teamLeave: .preview(id))
       } catch {
         guard canSendLeave, requests.leaveScope.contains(id) else { throw .changed }
@@ -215,12 +216,14 @@ extension TeamSync {
         }
         // A preview never uploads keys. Only the user's confirmation retries parked slots.
         let slots = held.saved.parkedDeliveries(in: review.project)
+        let batch: TeamRequestBudget.Batch
         if !slots.isEmpty {
           var covered = Set<TeamDepartureSlot>()
           do throws(TeamObstacle) {
-            let (_, record) = try await current(review.team, account.api.forOneSync())
-            try await retryParked(
-              slots, held: held, team: record, excluding: [], covered: &covered, before: review.expires)
+            let (_, record) = try await current(review.team, account.api.forOneSync(waitForBudget: false))
+            batch = try await retryParked(
+              slots, held: held, team: record, excluding: [], covered: &covered, leaving: review.project,
+              before: review.expires)
           } catch {
             switch error {
             case .tooOften: throw .rateLimited
@@ -231,13 +234,15 @@ extension TeamSync {
             default: throw .unavailable
             }
           }
-          _ = try canLeave(review.team, review.project)
-        }
-        // The deadline applies through quota waits and the final account access check.
-        guard let batch = await requests.reserve(review.project == nil ? 1 : 4, before: review.expires) else {
-          throw .changed
+        } else {
+          // The deadline applies through quota waits and the final account access check.
+          guard let pass = await requests.reserve(review.project == nil ? 1 : 4, before: review.expires) else {
+            throw .changed
+          }
+          batch = pass
         }
         defer { requests.window.release(batch.id) }
+        if !slots.isEmpty { _ = try canLeave(review.team, review.project) }
         guard canSendLeave else { throw .changed }
         var api = account.api
         api.finalPass = batch

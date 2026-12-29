@@ -191,7 +191,8 @@ extension TeamSync {
     let keep = id == nil ? TeamServer.deliveryRequests + 3 : 0
     guard look.deferredUploads[id ?? ""]?.contains(group) != true,
       look.api.canDeliver(name, project: id), look.api.requestsLeft >= count + keep,
-      saveDelivery(held, look), let reservation = await requests.reserve(count, forSync: true)
+      saveDelivery(held, look),
+      let reservation = await requests.reserve(count, forSync: true, wait: look.api.waitForBudget)
     else {
       look.retryBackfill = true
       return false

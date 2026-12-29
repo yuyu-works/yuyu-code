@@ -37,12 +37,14 @@ extension TeamSync {
   private func takeOut(
     _ devices: Set<TeamOwnDevice.ID>, _ team: String, covered: inout Set<TeamDepartureSlot>
   ) async throws(TeamObstacle) {
-    let api = account.api.forOneSync()
     let isThis = teams[team]?.device.map { devices.contains(TeamIDs.text($0.id)) } ?? false
-    if isThis, let held = teams[team], !held.saved.owed.isEmpty {
-      // Only a full look hands over what a device that was let in here still lacks.
+    let parked = isThis ? teams[team]?.saved.parkedDeliveries() ?? [] : []
+    var api = account.api.forOneSync(waitForBudget: parked.isEmpty)
+    if isThis, let held = teams[team], held.needsDeliveryPass(besides: parked) {
+      // A full visit pays ordinary debts. Do not spend the whole minute reading resources
+      // when the only work left is the explicit retry of parked slots.
       held.readInFullAt = nil
-      await look(at: team, account.api.forOneSync())
+      await look(at: team, account.api.forOneSync(waitForBudget: parked.isEmpty))
     }
     let (held, record): (Held, TeamRecord)
     do { (held, record) = try await current(team, api) } catch {
@@ -55,8 +57,12 @@ extension TeamSync {
     }.map(\.key)
     guard !out.isEmpty else { return }
     guard let own = held.device else { return try await shutOut(out, held, api) }
+    defer { if let batch = api.finalPass { requests.window.release(batch.id) } }
     if out.contains(own.id) {
-      try await retryParked(held.saved.parkedDeliveries(), held: held, team: record, excluding: out, covered: &covered)
+      let slots = held.saved.parkedDeliveries()
+      if !slots.isEmpty {
+        api.finalPass = try await retryParked(slots, held: held, team: record, excluding: out, covered: &covered)
+      }
       if let debt = debt(held, record, besides: out, covered: covered) { throw debt }
     }
 
@@ -89,7 +95,7 @@ extension TeamSync {
         if let state, state.firstKey(for: device, team: record.state) == nil { continue }
         guard let newest = held.keys[project].keys.max(), newest >= state?.epoch ?? 0 else { continue }
         if held.isPaused(project) { return .paused }
-        // Only this attempt may count an isolated full slot alongside actual receipts.
+        // Only this departure may count an isolated full slot alongside actual receipts.
         if let state, let first = state.firstKey(for: device, team: record.state), first <= state.epoch {
           let receipts = owed.delivered?[project ?? ""] ?? []
           let deviceID = TeamIDs.text(id)

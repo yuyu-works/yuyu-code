@@ -143,6 +143,7 @@ public actor TeamSync {
     /// Where something did not come, nil for the team itself.
     private(set) var gaps: Set<String?> = []
     private(set) var isSignedOut = false
+    private(set) var isLimited = false
     /// A record refers to more of another one than was read.
     var isBehind = false
     /// A delivery can need another full pass even when all the reads succeeded.
@@ -173,6 +174,7 @@ public actor TeamSync {
     func missed(_ project: String?, _ error: TeamServerError? = nil) {
       gaps.insert(project)
       if error == .signInNeeded { isSignedOut = true }
+      if case .refused(let reason) = error, reason.status == 429 { isLimited = true }
     }
 
     var isWhole: Bool { gaps.isEmpty && failed.isEmpty && !isBehind }
@@ -1110,6 +1112,8 @@ struct SavedTeam: Codable, Equatable, Sendable {
   var scopes: [String: Scope] = [:]
   /// First project still to read. A stable id survives changes to the server's list and restarts.
   var nextProject: String?
+  /// A bounded departure may need several request windows. This is never a delivery receipt.
+  var departureProgress: TeamDepartureProgress?
   /// This phone is let in by digits only, and shows no code to scan. That goes with the team alone, not with keys.
   var needsDigits = false
   /// How this phone's last request ended.

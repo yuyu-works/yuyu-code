@@ -61,6 +61,8 @@ public struct TeamServer: Sendable {
   // TeamSync installs the window shared by this account across sign-ins.
   var budget = TeamRequestBudget(window: TeamRequestWindow(), time: SessionTime(), owner: nil)
   var finalPass: TeamRequestBudget.Batch?
+  /// An explicit departure with deferred deliveries resumes on the next tap instead of waiting unattended.
+  private(set) var waitForBudget = true
 
   /// - Parameter access: gives an access token, another one than `refused`, which the server did not take.
   public init(
@@ -72,8 +74,9 @@ public struct TeamServer: Sendable {
   }
 
   /// Two unanswered requests stop a pass. A rate limit only defers the operation that received it.
-  func forOneSync() -> TeamServer {
+  func forOneSync(waitForBudget: Bool = true) -> TeamServer {
     var copy = self
+    copy.waitForBudget = waitForBudget
     copy.patience = Patience()
     return copy
   }
@@ -162,7 +165,10 @@ public struct TeamServer: Sendable {
       if let finalPass {
         batch = finalPass
       } else {
-        guard let one = await budget.reserve(1, forSync: patience != nil) else { throw .unreached }
+        guard let one = await budget.reserve(1, forSync: patience != nil, wait: waitForBudget) else {
+          if !waitForBudget, budget.isCurrent, !Task.isCancelled { throw limited }
+          throw .unreached
+        }
         batch = one
       }
       defer {
