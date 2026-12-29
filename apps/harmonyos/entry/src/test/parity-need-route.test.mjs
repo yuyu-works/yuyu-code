@@ -2015,14 +2015,19 @@ test('approval undo targets the submitted turn even if its receipt came after th
     const need = request('a');
     let session = { id: need.sessionId, hostId: 'a', createdAt: 10, startedAt: change === 'legacy' ? undefined : 100 };
     let undo;
-    const records = [], notes = [], rows = [need];
+    const records = [], notes = [], alerts = [], rows = [need];
     const gate = Promise.withResolvers();
     const { page } = mount(t, {
       globalNeedItems: () => rows, findSession: () => session,
       resolvePermissionOutcome: () => gate.promise, markRequestAnsweredOptimistically() {},
       recordOverviewResolved: row => records.push(row),
-      showToast: (_msg, _label, action) => { if (action) undo = action; },
-      deliverOverviewDecisionNote: async (...args) => { notes.push(args); return { delivered: true }; },
+      showToast: (msg, _label, action) => { if (action) undo = action; else alerts.push(msg); },
+      deliverOverviewDecisionNote: async (...args) => {
+        notes.push(args);
+        // The undo starts a new turn before the transport acknowledges the write.
+        session = { ...session, startedAt: 300 };
+        return { delivered: true };
+      },
     });
     const detail = detailFor(t, page, need);
     const permission = need.request.entry.permission;
@@ -2038,6 +2043,8 @@ test('approval undo targets the submitted turn even if its receipt came after th
     undo?.();
     await tick();
     assert.equal(notes.length, change === 'same turn' || change === 'legacy' ? 1 : 0, change);
+    if (notes.length) assert.deepEqual(alerts, [scope.overviewStrings('en').toastUndone]);
+    if (change === 'recreated') assert.deepEqual(alerts, [scope.overviewStrings('en').detailItemChanged]);
   }
 });
 

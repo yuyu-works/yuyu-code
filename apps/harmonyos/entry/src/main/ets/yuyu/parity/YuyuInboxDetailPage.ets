@@ -172,6 +172,7 @@ function dockBlurOptions(dark: boolean, fallback: string): BackgroundBlurStyleOp
 }
 
 interface PendingDecisionNote extends PendingOverviewNote {
+  canSend: () => boolean;
   current: () => boolean;
   onDelivered: () => void;
 }
@@ -743,6 +744,7 @@ export struct YuyuInboxDetailPage {
     successLabel: string,
     undoLabel: string,
     onDelivered: () => void,
+    canSend: () => boolean,
     current: () => boolean,
     onUndo?: () => void,
   ): void {
@@ -759,6 +761,7 @@ export struct YuyuInboxDetailPage {
       successLabel,
       undoLabel,
       onDelivered,
+      canSend,
       current,
       onUndo,
     };
@@ -776,7 +779,7 @@ export struct YuyuInboxDetailPage {
       this.retryingNote || this.submitting || this.pendingNote === null) return;
     const pending = this.pendingNote;
     const visible = this.linkPage();
-    if (!pending.current()) {
+    if (!pending.canSend()) {
       this.store.showToast(overviewStrings(this.lang).detailItemChanged, '', undefined, 'alert');
       return;
     }
@@ -788,7 +791,7 @@ export struct YuyuInboxDetailPage {
         pending.allows,
         pending.pendingItemId,
         pending.pendingRequestId,
-        pending.current,
+        pending.canSend,
       );
       if (!pending.current()) return;
       if (result.delivered) {
@@ -797,7 +800,8 @@ export struct YuyuInboxDetailPage {
           this.pendingNote.pendingRequestId === pending.pendingRequestId) {
           this.pendingNote = null;
         }
-        this.store.showToast(pending.successLabel, pending.undoLabel, pending.onUndo, 'check-circle', 4);
+        const undo = pending.canSend() ? pending.onUndo : undefined;
+        this.store.showToast(pending.successLabel, undo ? pending.undoLabel : '', undo, 'check-circle', 4);
         if (visible() && shouldLeaveOverviewDetail(this.queueItems().length, this.pendingNote !== null, this.embedded)) {
           this.onBack();
         }
@@ -818,6 +822,7 @@ export struct YuyuInboxDetailPage {
           pending.successLabel,
           pending.undoLabel,
           pending.onDelivered,
+          pending.canSend,
           pending.current,
           pending.onUndo,
         );
@@ -839,6 +844,7 @@ export struct YuyuInboxDetailPage {
           pending.successLabel,
           pending.undoLabel,
           pending.onDelivered,
+          pending.canSend,
           pending.current,
           pending.onUndo,
         );
@@ -863,12 +869,17 @@ export struct YuyuInboxDetailPage {
     };
   }
 
-  private undoApprovalAction(sessionId: string, s: OverviewStrings, current: () => boolean): () => void {
+  private undoApprovalAction(sessionId: string, s: OverviewStrings, canSend: () => boolean, current: () => boolean): () => void {
     let used = false;
     return (): void => {
       if (used || !current()) return;
       used = true;
-      void this.store.deliverOverviewDecisionNote(sessionId, s.detailUndoPrompt, false, null, null, current)
+      if (!canSend()) {
+        this.store.showToast(s.detailItemChanged, '', undefined, 'alert');
+        return;
+      }
+      // The undo itself can start another turn before its receipt arrives.
+      void this.store.deliverOverviewDecisionNote(sessionId, s.detailUndoPrompt, false, null, null, canSend)
         .then((result: OverviewDecisionNoteResult): void => {
           if (current()) this.store.showToast(result.delivered ? s.toastUndone : s.toastUndoFailed);
         })
@@ -960,7 +971,7 @@ export struct YuyuInboxDetailPage {
       });
 
       const targetSessionId = need.sessionId;
-      const undoAction = !isDeny && turn() ? this.undoApprovalAction(targetSessionId, s, turn) : undefined;
+      const undoAction = !isDeny && turn() ? this.undoApprovalAction(targetSessionId, s, turn, current) : undefined;
       if (noteResult !== undefined && !noteResult.delivered) {
         this.setPendingNote(
           perm.requestId,
@@ -976,6 +987,7 @@ export struct YuyuInboxDetailPage {
           undoAction ? s.detailUndo : '',
           onDelivered,
           turn,
+          current,
           undoAction,
         );
       } else {
@@ -1071,7 +1083,7 @@ export struct YuyuInboxDetailPage {
         note: inlineNote !== undefined || noteResult?.delivered === true ? note : undefined,
       });
       const sid = need.sessionId;
-      const undoAction = approve && turn() ? this.undoApprovalAction(sid, s, turn) : undefined;
+      const undoAction = approve && turn() ? this.undoApprovalAction(sid, s, turn, current) : undefined;
       if (noteResult !== undefined && !noteResult.delivered) {
         this.setPendingNote(
           perm.requestId,
@@ -1087,6 +1099,7 @@ export struct YuyuInboxDetailPage {
           undoAction ? s.detailUndo : '',
           onDelivered,
           turn,
+          current,
           undoAction,
         );
       } else {
