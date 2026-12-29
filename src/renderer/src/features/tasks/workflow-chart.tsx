@@ -340,7 +340,7 @@ function toolTitles(
   )
 }
 
-function StepTile({
+export function StepTile({
   workflow,
   tools,
   step,

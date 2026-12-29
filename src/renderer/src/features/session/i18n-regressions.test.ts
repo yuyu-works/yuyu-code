@@ -29,7 +29,7 @@ import { useNotCarried } from '@renderer/features/bots/bot-not-carried'
 import { WorkflowNeeds } from '@renderer/features/marketplace/workflow-parts'
 import { WorkflowSteps } from '@renderer/features/marketplace/workflow-steps'
 import { RoundCard } from '@renderer/features/tasks/timeline'
-import { WorkflowChart } from '@renderer/features/tasks/workflow-chart'
+import { StepTile } from '@renderer/features/tasks/workflow-chart'
 import { botErrorOneLine } from '@renderer/features/bots/bot-tasks'
 import { disconnectLocalRemoteDesktopViewers } from '@renderer/features/remote-desktop/remote-desktop-client'
 import { RemoteDesktopViewer } from '@renderer/features/remote-desktop/remote-desktop-viewer'
@@ -1811,7 +1811,15 @@ describe('built-in tool and server display branding (#2227)', () => {
       expect(stepsText).not.toMatch(/\bKettu\b(?!-)/)
 
       const chartText = render(
-        createElement(WorkflowChart, { workflow: sampleWorkflow, hostId: null, tools: [] }),
+        createElement(StepTile, {
+          workflow: sampleWorkflow,
+          tools: [],
+          step: sampleWorkflow.steps[0]!,
+          index: 0,
+          agentId: null,
+          agentName: '',
+          hostId: null,
+        }),
       ).replace(/<[^>]+>/g, '')
       expect(chartText).toContain(appName)
       expect(chartText).toContain('yuyu-artifacts')
