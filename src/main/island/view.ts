@@ -657,10 +657,7 @@ function workTarget(
   const agent = pending.workAgentId || work?.agentId
   return {
     host:
-      target?.host?.name ||
-      pending.workHostName ||
-      pending.workHostId ||
-      t('island.thisComputer'),
+      target?.host?.name || pending.workHostName || pending.workHostId || t('island.thisComputer'),
     project: work?.worktree
       ? (work.worktree.cwd ?? work.worktree.path)
       : work?.projectPath || pending.workProjectPath || '',
@@ -1127,7 +1124,8 @@ function buildRequest(
     }
     case 'app': {
       const identity = pending.appPath || pending.appId
-      const detail = identity && identity !== pending.app ? pending.app + '\n' + identity : pending.app
+      const detail =
+        identity && identity !== pending.app ? pending.app + '\n' + identity : pending.app
       const text = pending.app.trim() ? detail : null
       const lines = shortLines(detail)
       const fits = lines.length <= MAX_REQUEST_LINES && fitsCard(lines, false)
