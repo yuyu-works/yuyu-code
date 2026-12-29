@@ -239,8 +239,12 @@ test('without a clear answer about a restore nobody is taken for removed', async
     () => reply(503, { error: 'restore_replay_mode' }), () => reply(500, { error: 'server_error' }),
   ];
   for (const answer of answers) {
+    // Each case needs a real probe, including those after the default one-minute rate limit.
+    phone.now += MINUTE;
+    world.seen.length = 0;
     world.answer = ({ method }) => (method === 'POST' ? answer() : null);
     await phone.sync.refresh();
+    assert.ok(world.seen.some(({ method, path }) => method === 'POST' && path === '/api/v1/teams'));
     assert.deepEqual([stateOf(phone), phone.content], [[false, 'offline', '', {}, 1], before], String(answer));
   }
   world.answer = ({ method }) => (method === 'POST' ? reply(401, { error: 'invalid_token' }) : null);
