@@ -241,6 +241,40 @@ class BotWorkReplyRouteTest {
     }
 
     @Test
+    fun `reconnect refreshes the route but keeps the original receiving card`() {
+        for (replaced in listOf(false, true)) {
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+            val work = HostClient(FixtureChannel())
+            val channel = FixtureChannel().respondJson("sessions.requests", snapshot)
+                .fail("permissions.respond", "timeout")
+            val home = HostClient(channel)
+            val opened = mutableListOf<String>()
+            val answers = RequestAnswerer(
+                client = work, scope = scope, mayAuthorize = { _, _ -> true }, computerName = { "Studio" },
+                currentRequest = { _, _ -> request }, openLink = { opened += it },
+            )
+            fun submit(path: BotWorkReplyRoute) = answers.answerWithFallback(
+                trackingSessionId = "work-session", targetSessionId = "chat", targetClient = home,
+                request = request, botWork = path, decision = "allow_once",
+                payload = mapOf("optionId" to "yes", "openUrl" to link.url),
+            )
+            try {
+                var connected = true
+                assertTrue(submit(route(work, home, paired = { connected })))
+                assertTrue(opened.isEmpty())
+                connected = false
+                if (replaced) channel.respondJson("sessions.requests", snapshot.replace("chat-ask", "another"))
+                channel.respondOk("permissions.respond")
+                assertTrue(submit(route(work, home)))
+                assertEquals(if (replaced) 1 else 2, channel.recorded.count { it.method == "permissions.respond" })
+                assertEquals(if (replaced) emptyList<String>() else listOf(link.url), opened)
+            } finally {
+                scope.cancel()
+            }
+        }
+    }
+
+    @Test
     fun `rechecking a pending answer reads the same card and never sends`() = runBlocking {
         val channel = FixtureChannel().respondJson("sessions.requests", snapshot)
         val home = HostClient(channel)
