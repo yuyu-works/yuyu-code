@@ -1067,7 +1067,11 @@ export class RemoteBotHandoffs {
   async onLateReceipt(hostId: string, sendId: string, data: unknown): Promise<void> {
     const record = this.outbound.get(sendId)
     const receipt = data as RemoteAgentHandoffStarted
-    if (!record?.awaitingReceipt || record.targetHostId !== hostId || receipt?.botId !== record.botId) {
+    if (
+      !record?.awaitingReceipt ||
+      record.targetHostId !== hostId ||
+      receipt?.botId !== record.botId
+    ) {
       return
     }
     const adopted = await this.adoptReceipt(record, receipt)
