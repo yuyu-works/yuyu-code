@@ -3487,34 +3487,39 @@ describe('Bot remote dispatch on-demand SSH wake', () => {
     webhookUnavailable: null,
   })
 
-  it.each([false, true])('checks who owns the turn after waking a runner (taken over: %s)', async (takenOver) => {
-    const calls: string[] = []
-    const owner = { botId: 'bot', requestId: 'request' }
-    const result = await handleBotRemoteCall({
-      call: {
-        kind: 'stop_session',
-        hostId: standbyHost.id,
-        sessionId: 'work',
-        guard: { ...owner, resumedAt: 0, turnEndedAt: null },
-      },
-      hosts: [standbyHost],
-      openHostIds: new Set(),
-      getAccountContext: accountContext,
-      ensureHostOnline: async () => true,
-      callHost: async (_, method) => {
-        calls.push(method)
-        if (method !== 'sessions.list') return null
-        return [{
-          id: 'work',
-          bot: { ...owner, role: 'work' },
-          status: 'running',
-          botResumedAt: takenOver ? 123 : undefined,
-        }]
-      },
-    })
-    expect(result.ok).toBe(true)
-    expect(calls).toEqual(takenOver ? ['sessions.list'] : ['sessions.list', 'sessions.toolStop'])
-  })
+  it.each([false, true])(
+    'checks who owns the turn after waking a runner (taken over: %s)',
+    async (takenOver) => {
+      const calls: string[] = []
+      const owner = { botId: 'bot', requestId: 'request' }
+      const result = await handleBotRemoteCall({
+        call: {
+          kind: 'stop_session',
+          hostId: standbyHost.id,
+          sessionId: 'work',
+          guard: { ...owner, resumedAt: 0, turnEndedAt: null },
+        },
+        hosts: [standbyHost],
+        openHostIds: new Set(),
+        getAccountContext: accountContext,
+        ensureHostOnline: async () => true,
+        callHost: async (_, method) => {
+          calls.push(method)
+          if (method !== 'sessions.list') return null
+          return [
+            {
+              id: 'work',
+              bot: { ...owner, role: 'work' },
+              status: 'running',
+              botResumedAt: takenOver ? 123 : undefined,
+            },
+          ]
+        },
+      })
+      expect(result.ok).toBe(true)
+      expect(calls).toEqual(takenOver ? ['sessions.list'] : ['sessions.list', 'sessions.toolStop'])
+    },
+  )
 
   it('marks standby hosts onDemand on list_targets, skips wake on session_state, and wakes on explicit sends', async () => {
     const ensureHostOnline = vi.fn(async () => true)

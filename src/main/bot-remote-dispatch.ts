@@ -1469,7 +1469,10 @@ export async function handleBotRemoteCall(params: {
     }
     if (!openHostIds.has(call.hostId)) {
       const known = hosts.find((host) => host.id === call.hostId)
-      const mayWake = call.kind !== 'session_state' && call.kind !== 'find_request_session'
+      const mayWake =
+        call.kind !== 'session_state' &&
+        call.kind !== 'find_request_session' &&
+        !(call.kind === 'stop_session' && call.guard === 'checked')
       let woke = false
       if (
         mayWake &&
@@ -1512,8 +1515,30 @@ export async function handleBotRemoteCall(params: {
       case 'check_send':
       case 'send_session':
         return await sendRemoteBotSession({ call, hosts, callHost })
-      case 'stop_session':
+      case 'stop_session': {
+        // The first stop can have waited for a connection. Recheck the turn after waking.
+        const { guard, hostId, sessionId } = call
+        if (guard && guard !== 'checked') {
+          const answer = await readRemoteBotSessionState({
+            call: { kind: 'session_state', hostId, sessionId, owner: guard },
+            host: hosts.find((host) => host.id === hostId),
+            callHost,
+          })
+          if (!answer.ok) return answer
+          const state = answer.data as BotWorkSessionState | null
+          if (
+            !state ||
+            state.archivedAt != null ||
+            (state.resumedAt ?? 0) !== guard.resumedAt ||
+            (guard.turnEndedAt !== null &&
+              state.lastTurnEndedAt != null &&
+              state.lastTurnEndedAt !== guard.turnEndedAt)
+          ) {
+            return { ok: true, data: 'changed' }
+          }
+        }
         return await stopRemoteBotSession({ call, callHost })
+      }
       case 'has_bot': {
         const list = (await callHost(
           call.hostId,

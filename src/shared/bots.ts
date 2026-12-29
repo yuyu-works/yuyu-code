@@ -2885,10 +2885,7 @@ export interface BotRequest extends ErrorTemplate {
   branch: string | null
   /** Real session ID created on the target host once dispatched. */
   sessionId: string | null
-  /**
-   * Previously bound remote session IDs replaced by an explicit retry/restart so startup and
-   * waiting-host reconciliation never re-adopt an abandoned remote attempt after a restart.
-   */
+  /** Replaced remote sessions that startup and reconnect must never adopt again. */
   ignoredRemoteSessionIds?: string[]
   status: BotRequestStatus
   /** Latest outcome summary or completion snippet. */
@@ -3488,6 +3485,8 @@ export type BotWorkRetryParams =
   | { sessionId: string; action: 'prepare' | 'rollback'; attempt: string }
   | { sessionId: string; action: 'confirm' | 'start'; attempt: string; level: BotGrantLevel }
 
+type BotWorkOwner = { botId: string; requestId: string }
+
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
   | ({ kind: 'work_retry'; hostId: string } & BotWorkRetryParams)
@@ -3550,7 +3549,13 @@ export type BotRemoteCall =
   | { kind: 'archive_session'; hostId: string; sessionId: string; ifUnused?: true }
   | { kind: 'delete_session'; hostId: string; sessionId: string }
   | { kind: 'detach_session'; hostId: string; sessionId: string }
-  | { kind: 'stop_session'; hostId: string; sessionId: string; routineAccessRevoked?: true }
+  | {
+      kind: 'stop_session'
+      hostId: string
+      sessionId: string
+      routineAccessRevoked?: true
+      guard?: (BotWorkOwner & BotRequest['pendingRemoteStop']) | 'checked'
+    }
   /** Answers the latest turn's text, `EMPTY_TURN` when it gave nothing, else null. */
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
   | { kind: 'read_session_artifacts'; hostId: string; sessionId: string }
@@ -3576,12 +3581,7 @@ export type BotRemoteCall =
       from?: FromSession
     }
   | { kind: 'copy_work_session'; hostId: string; sessionId: string }
-  | {
-      kind: 'session_state'
-      hostId: string
-      sessionId: string
-      owner?: { botId: string; requestId: string }
-    }
+  | { kind: 'session_state'; hostId: string; sessionId: string; owner?: BotWorkOwner }
   | {
       kind: 'find_request_session'
       hostId: string
@@ -3595,10 +3595,7 @@ export type BotRemoteCall =
   | { kind: 'confirm_full_access'; hostId: string; sessionId: string; id: string; holds: boolean }
   | ({ kind: 'work_delivery'; hostId: string; sessionId: string } & BotWorkDeliveryOp)
 
-/**
- * What the Bot's home computer asks of a work session's delivery on another computer: the change
- * it reported, the user's answer on its card, or removing its worktree.
- */
+/** A remote delivery, the user's decision about it, or cleanup of its worktree. */
 export type BotWorkDeliveryOp =
   | { op: 'read' }
   | { op: 'sync'; delivery: BotDelivery }

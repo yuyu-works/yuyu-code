@@ -519,7 +519,7 @@ export class RemoteWorkReconciler {
     }
   }
 
-  /** Only an immediate cancellation can use the session without first inspecting its owner. */
+  /** Recheck delayed stops here. The bridge checks the first stop after any wake-up. */
   async stopOrMarkMissingRemote(request: BotRequest, retry?: number): Promise<void> {
     const { pendingRemoteStop: entry, targetHostId: hostId } = request
     let { sessionId } = request
@@ -610,8 +610,21 @@ export class RemoteWorkReconciler {
         }
       }
       if (!current()) return
-      const stop = await this.host.callRemote({ kind: 'stop_session', hostId, sessionId })
+      const stop = await this.host.callRemote({
+        kind: 'stop_session',
+        hostId,
+        sessionId,
+        guard:
+          retry === undefined
+            ? { botId: request.botId, requestId: request.id, ...entry }
+            : 'checked',
+      })
       if (!current()) return
+      if (stop.ok && stop.data === 'changed') {
+        this.host.rememberIgnoredRemoteSession(request)
+        request.sessionId = null
+        return await settle(false)
+      }
       if (stop.ok) return await settle(true)
       if (
         classifyRemoteWorkProbe(stop, request.targetHostName).kind === 'missing' &&
