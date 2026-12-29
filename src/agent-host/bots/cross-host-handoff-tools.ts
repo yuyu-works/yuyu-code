@@ -236,6 +236,14 @@ export async function resolveHandoffTarget(
 
   if (matches.length === 0) throw new Error(`Bot ${clean} not found`)
   if (matches.length === 1) return matches[0]!
+  if (
+    local &&
+    !local.paused &&
+    local.handle.toLowerCase() === clean.toLowerCase() &&
+    matches.every((match) => match.kind === 'local' || match.target.bot.paused)
+  ) {
+    return { kind: 'local', bot: local }
+  }
 
   const options = matches
     .map((m) =>

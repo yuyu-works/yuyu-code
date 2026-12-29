@@ -449,6 +449,29 @@ describe('Cross-host list_bots and handoff_to_bot tools (#12766)', () => {
     expect(dup.localHandoffs).toHaveLength(1)
   })
 
+  it('uses an active local handle when its only remote namesake is paused', async () => {
+    const local = makeBotView()
+    const paused = makeBotView({ id: 'bot-b', paused: true })
+    const h = makeToolsHarness({
+      localBots: [local],
+      remoteHosts: [
+        { hostId: 'b', hostName: 'B', platform: 'darwin', online: true, bots: [paused] },
+      ],
+      remoteHandoffAsk: async () => {
+        throw new Error('Bot is paused')
+      },
+    })
+    const args = { bot: '@helper-bot', text: 'Check' }
+    const result = await h.tools.call(h.caller, HANDOFF_TO_BOT, args)
+    expect(result.isError).toBeUndefined()
+    expect(h.localHandoffs).toHaveLength(1)
+    const explicit = await h.tools.call(h.caller, HANDOFF_TO_BOT, { ...args, host: 'b' })
+    expect(explicit.isError).toBe(true)
+    expect(h.localHandoffs).toHaveLength(1)
+    expect(h.remoteHandoffs).toHaveLength(0)
+    expect(buildBotMentionGuidance([local], 'enabled')).toContain('host: "local"')
+  })
+
   it('preserves approval-card boundary for remote handoffs before calling remote host', async () => {
     const remoteBot = makeBotView({ id: 'bot-b', name: 'Helper B', handle: 'helper-bot' })
     const h = makeToolsHarness({

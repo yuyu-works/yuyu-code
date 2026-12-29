@@ -85,9 +85,7 @@ export function buildBotMentionGuidance(
   const body: string[] = [`The user mentioned existing ${PRODUCT_NAME} Bot(s):`, ...lines]
   if (mode === 'enabled') {
     if (firstActive) {
-      const exampleArgs = firstActive.hostId
-        ? `bot: "@${firstActive.handle}", host: "${firstActive.hostId}"`
-        : `bot: "@${firstActive.handle}"`
+      const exampleArgs = `bot: "@${firstActive.handle}", host: "${firstActive.hostId ?? 'local'}"`
       body.push(
         `If the user wants to delegate a task to any active Bot above, you MUST call \`handoff_to_bot\` with its handle (for example \`${exampleArgs}\`).`,
       )
