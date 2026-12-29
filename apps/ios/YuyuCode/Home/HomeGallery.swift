@@ -467,6 +467,11 @@
         box["projects.list"] = .array(projects + [["path": "/srv/unnamed"]])
       }
       let batchFail = UserDefaults.standard.bool(forKey: "KettuGalleryBatchFail")
+      if page == "inbox-bot" {
+        // yuyu: The avatar list has no main chat. Reuse Scout's sample conversation.
+        mac.merge(BotsGallery.studio) { _, reply in reply }
+        for method in ["sessions.watch", "sessions.unwatch", "sessions.markRead"] { mac[method] = .null }
+      }
       let macChannel = FixtureChannel(answers: mac, offline: false)
       let effectiveMac: any HostChannel
       if gaps {

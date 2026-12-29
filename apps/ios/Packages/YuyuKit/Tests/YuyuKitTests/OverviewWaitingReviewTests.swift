@@ -73,6 +73,16 @@ import YuyuKit
     #expect(!samples.contains("kettu-ios"))
   }
 
+  @Test func inboxBotGalleryCanOpenTheScoutConversation() throws {
+    let source = try read("Home/HomeGallery.swift")
+    let bots = try read("Bots/BotsGallery.swift")
+    #expect(source.contains(#"if page == "inbox-bot" {"#))
+    #expect(source.contains("mac.merge(BotsGallery.studio)"))
+    #expect(bots.contains(#"bot("b-scout""#))
+    #expect(bots.contains(#"chat: "s-scout""#))
+    #expect(bots.contains(#"answers["sessions.open#\(id)"] = thread"#))
+  }
+
   private func reviewSource() throws -> String {
     let source = try read("Overview/OverviewView.swift")
     let drawer = try #require(source.range(of: "func reviewKey(in store:"))
