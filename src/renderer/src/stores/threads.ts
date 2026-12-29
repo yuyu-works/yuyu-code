@@ -637,7 +637,7 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot, gen: numb
     markSessionMediaStale(sessionId, mediaFolders(sessionId, state))
     if (!isTurnRunning(state.session)) recheckStaleMedia()
   }
-  if (gap === null && older === null) {
+  if (gap === null && snapshot.older === null) {
     pruneThreadCardDrafts(sessionId, state)
   }
   scheduleWritingStallCheck(now)

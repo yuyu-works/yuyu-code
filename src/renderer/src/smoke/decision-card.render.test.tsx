@@ -149,6 +149,37 @@ it('keeps a note for an older page until a complete snapshot confirms settlement
   expect(readCardDraft(sessionId, key)).toBeNull()
 })
 
+it('does not prune against cached decisions still awaiting a reread', async () => {
+  const key = decisionCardDraftKey(entryId, 2)
+  const draft = { kind: 'decision' as const, note: 'Second version' }
+  const latest = { ...decision(1), id: 'latest' }
+  let older: number | null = null
+  const request = async (method: string) => {
+    if (method === 'sessions.entry') return decision(2)
+    if (method !== 'sessions.open') return
+    return {
+      seq: older === null ? 1 : 2,
+      session: { id: sessionId, status: 'ready', config: [], queue: [] },
+      entries: older === null ? [decision(1), latest] : [latest],
+      older,
+      plan: null,
+    }
+  }
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: new Proxy(kettu, {
+      get: (target, prop) => (prop === 'agents' ? { request } : Reflect.get(target, prop)),
+    }),
+  })
+  await reloadSession(sessionId)
+  writeCardDraft(sessionId, key, draft)
+  older = 1
+  await reloadSession(sessionId)
+  expect(useThreadsStore.getState().replicas[sessionId]?.older).toBeNull()
+  expect(readCardDraft(sessionId, key)).toEqual(draft)
+  clearCardDraft(sessionId, key)
+})
+
 describe('Decision revisions', () => {
   it.each([false, true])('pauses before answering the new version (full=%s)', async (full) => {
     const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
