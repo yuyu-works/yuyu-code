@@ -1,6 +1,6 @@
 import { image } from '@kit.ImageKit';
 import { formatTerminalNameList, workflowStepAt } from '@yuyu/kit';
-import type { ArtifactSummary, MarketplaceInstalledItem, TaskViewSummary } from '@yuyu/kit';
+import type { ArtifactSummary, MarketplaceInstalledItem, Routine, TaskViewSummary } from '@yuyu/kit';
 import { cachedArtifactPreview } from '../../components/ArtifactPreview';
 import { GlassButton, TitlePill } from '../../components/GlassParts';
 import { PopEntry, PopMenu } from '../../components/PopMenu';
@@ -51,6 +51,8 @@ export struct YuyuLibraryPage {
   onRetry: (hostId?: string, area?: LibraryArea) => void = () => {};
   onOpenArtifact: (artifact: ArtifactSummary) => void = () => {};
   onOpenArtifacts: (destination: ArtifactDestination, hostId?: string, project?: string) => void = () => {};
+  onOpenRoutines: () => void = () => {};
+  onOpenRoutine: (hostId: string, routineId: string) => void = () => {};
   onOpenTasks: () => void = () => {};
   onOpenTask: (hostId: string, taskId: string) => void = () => {};
   onTaskActions: (hostId: string, taskId: string) => void = () => {};
@@ -502,6 +504,37 @@ export struct YuyuLibraryPage {
     }.width('100%');
   }
 
+  private routines(): Routine[] {
+    const scope = this.page.scope;
+    return (this.store.routines ?? []).filter((r: Routine): boolean =>
+      this.store.hosts.some(h => h.id === r.hostId) && (!scope.hostId || r.hostId === scope.hostId) &&
+      (scope.project === undefined || scope.project === r.projectPath))
+      .sort((a: Routine, b: Routine): number => b.updatedAt - a.updatedAt).slice(0, 3);
+  }
+
+  @Builder
+  private Routines() {
+    Column({ space: 6 }) {
+      Row() {
+        Text(this.strings.tabRoutines)
+          .fontSize(this.font(TypeSize.title)).fontWeight(FontWeight.Medium).fontColor(this.palette.ink).layoutWeight(1);
+        this.Link(marketplaceStrings(this.strings.language).seeAll, this.onOpenRoutines);
+      }.width('100%').constraintSize({ minHeight: BarSize.button });
+      ForEach(this.routines(), (r: Routine) => {
+        Row({ space: 10 }) {
+          YuyuIcon({ icon: 'routines', iconSize: HomeSize.mark, tint: this.palette.ink2 });
+          Column({ space: 2 }) {
+            Text(r.name).fontSize(this.font(TypeSize.row)).fontColor(this.palette.ink);
+            Text(this.store.hosts.find(h => h.id === r.hostId)?.name ?? '').fontSize(this.font(TypeSize.detail))
+              .fontColor(this.palette.ink2);
+          }.alignItems(HorizontalAlign.Start).layoutWeight(1);
+          YuyuIcon({ icon: 'chevron-right', iconSize: 16, tint: this.palette.ink3 });
+        }.width('100%').constraintSize({ minHeight: BarSize.button }).accessibilityGroup(true)
+          .accessibilityRole(AccessibilityRoleType.BUTTON).onClick((): void => this.onOpenRoutine(r.hostId, r.id));
+      }, (r: Routine): string => JSON.stringify([r.hostId, r.id, r.name]));
+    }.width('100%').padding(14).borderRadius(DrawerSize.groupRadius).backgroundColor(this.palette.card);
+  }
+
   @Builder
   private Tasks() {
     Row() {
@@ -710,6 +743,7 @@ export struct YuyuLibraryPage {
         if (this.page.tasks.state !== 'hidden') {
           this.Tasks();
         }
+        this.Routines();
         if (this.canBrowse()) {
           this.Marketplace();
         }

@@ -1,5 +1,6 @@
 // Which request each notification of the app shows, so that its buttons answer that one and no other.
 
+import { currentCryptoPrimitives, utf8Encode } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { AgentQuestion, NotificationActionKind, QuestionAnswer } from '../../../../../yuyu_kit/src/main/ets/index';
 import type { NeedItem } from './RequestStore';
 export { evaluateAnswerOutcome } from './RequestAnswerFeedback';
@@ -13,6 +14,8 @@ export interface NoticeSubject {
   /** Empty for a notification of a turn. */
   requestId: string;
   entryId: string;
+  itemId?: string;
+  digest?: string;
   /** What its buttons offer. */
   actions: NotificationActionKind[];
   /** Trimmed quick-option labels shown on the notification, indexed by choice index. */
@@ -30,6 +33,8 @@ export interface NoticePress {
   sessionId: string;
   requestId: string;
   entryId: string;
+  itemId?: string;
+  digest?: string;
   replyText: string;
   /** Which choice of the question, for the button of one. */
   optionIndex?: number;
@@ -55,6 +60,7 @@ function openOnlyPress(press: NoticePress): NoticePress {
     sessionId: press.sessionId,
     requestId: press.requestId,
     entryId: press.entryId,
+    itemId: press.itemId,
     replyText: '',
   };
 }
@@ -136,6 +142,24 @@ function savedNotice(raw: KeptNotice | null | undefined): boolean {
 
 /** The notifications whose buttons were not pressed yet, kept across restarts. */
 export class NoticeSubjects {
+  // Never persist a command, plan, prompt or diff to identify a button after a restart.
+  static content(item: NeedItem): string {
+    const req = item.request?.asks ?? item.request;
+    return JSON.stringify([item.id, item.hostId, item.sessionId, item.folder, item.title, req?.kind,
+      req?.entryId, req?.entry?.permission, req?.entry?.question]);
+  }
+
+  static async digest(content: string): Promise<string> {
+    try {
+      const bytes = await currentCryptoPrimitives().sha256(utf8Encode(content));
+      let hex = '';
+      for (const byte of bytes) hex += byte.toString(16).padStart(2, '0');
+      return hex;
+    } catch {
+      return '';
+    }
+  }
+
   private kept: KeptNotice[] = [];
   private readonly save: (text: string) => void;
   private readonly newKey: () => string;
@@ -160,6 +184,7 @@ export class NoticeSubjects {
     // other choices it is another thing, as the button of one names it by its place.
     const before = this.kept.find((it: KeptNotice): boolean => it.subject.id === subject.id &&
       it.subject.sessionId === subject.sessionId && it.subject.requestId === subject.requestId &&
+      it.subject.digest === subject.digest && it.subject.entryId === subject.entryId &&
       sameOptions(it.subject.options, subject.options));
     const key = before?.key ?? this.newKey();
     this.kept = this.kept.filter((it: KeptNotice): boolean => it.subject.id !== subject.id)

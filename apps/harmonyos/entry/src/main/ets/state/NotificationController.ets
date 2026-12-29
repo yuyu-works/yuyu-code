@@ -859,7 +859,7 @@ class NotificationController {
       action,
       sessionId: subject.sessionId,
       requestId: subject.requestId,
-      entryId: subject.entryId,
+      entryId: subject.entryId, itemId: subject.itemId, digest: subject.digest,
       replyText: typedReply(params, NOTIFICATION_INLINE_REPLY_KEY),
       optionIndex,
       optionLabel,
@@ -937,19 +937,19 @@ class NotificationController {
       }
     }
 
-    const tapParams = this.deepLinkForNeedItem(item);
+    const digest = await NoticeSubjects.digest(NoticeSubjects.content(item));
+    if (revision !== this.waitingRevision) return;
+    const tapParams: NotificationDeepLinkParams = { kind: 'overview', inbox: true,
+      hostId: item.hostId, itemId: item.id, sessionId: item.sessionId, entryId: openReq?.entryId };
     const tapAgent = await this.createWantAgent(tapParams, notifId);
     if (revision !== this.waitingRevision) return;
     const actionButtons: notificationManager.NotificationActionButton[] = [];
-    const sessionPage: NotificationDeepLinkParams = item.sessionId !== undefined && item.sessionId.length > 0
-      ? { kind: 'session', hostId: item.hostId, sessionId: item.sessionId, entryId: openReq?.entryId }
-      : tapParams;
     const subject = (
       requestId: string,
       actions: NotificationActionKind[],
       options?: string[],
     ): NoticeSubject => ({
-      id: notifId, sessionId: item.sessionId ?? '', requestId, entryId: openReq?.entryId ?? '', actions, options,
+      id: notifId, itemId: item.id, digest, sessionId: item.sessionId ?? '', requestId, entryId: openReq?.entryId ?? '', actions, options,
     });
 
     if (isPermission && permission !== undefined) {
@@ -967,14 +967,14 @@ class NotificationController {
         : '';
       // System order per g13-system & harmonyos#64: Deny FIRST, then Allow once.
       if (canDenyFromShade) {
-        const denyAgent = await this.createWantAgent(sessionPage, notifId + 1, { notice, action: 'deny' });
+        const denyAgent = await this.createWantAgent(tapParams, notifId + 1, { notice, action: 'deny' });
         if (denyAgent !== undefined) {
           actionButtons.push({ title: copy.notifActionDeny, wantAgent: denyAgent });
         }
       }
 
       if (canAllowFromShade) {
-        const allowAgent = await this.createWantAgent(sessionPage, notifId + 2, { notice, action: 'allow' });
+        const allowAgent = await this.createWantAgent(tapParams, notifId + 2, { notice, action: 'allow' });
         if (allowAgent !== undefined) {
           actionButtons.push({ title: copy.notifActionAllowOnce, wantAgent: allowAgent });
         }
@@ -1000,7 +1000,7 @@ class NotificationController {
           ['reply'],
           offeredOptions.some((label: string): boolean => label.length > 0) ? offeredOptions : undefined,
         ));
-        const replyAgent = await this.createWantAgent(sessionPage, notifId + 3, { notice, action: 'reply' });
+        const replyAgent = await this.createWantAgent(tapParams, notifId + 3, { notice, action: 'reply' });
         if (replyAgent !== undefined) {
           const userInput: notificationManager.NotificationUserInput = {
             inputKey: NOTIFICATION_INLINE_REPLY_KEY,
@@ -1014,7 +1014,7 @@ class NotificationController {
         for (let c = 0; c < offeredOptions.length && actionButtons.length < 3; c++) {
           const choiceLabel = offeredOptions[c];
           if (choiceLabel.length === 0) continue;
-          const choiceAgent = await this.createWantAgent(sessionPage, notifId + 4 + c, {
+          const choiceAgent = await this.createWantAgent(tapParams, notifId + 4 + c, {
             notice, action: 'reply', optionIndex: c,
           });
           if (choiceAgent !== undefined) {
@@ -1104,7 +1104,7 @@ class NotificationController {
       body = permCmd.length > 0 ? `${first.title} · ${permCmd}` : `${first.title} · ${first.hostName}`;
     }
     const revision = this.waitingRevision;
-    const overviewAgent = await this.createWantAgent({ kind: 'overview' }, SUMMARY_NOTIFICATION_ID);
+    const overviewAgent = await this.createWantAgent({ kind: 'overview', inbox: true }, SUMMARY_NOTIFICATION_ID);
     if (revision !== this.waitingRevision) return;
     const buttons: notificationManager.NotificationActionButton[] = [];
     if (overviewAgent !== undefined) {
@@ -1134,36 +1134,6 @@ class NotificationController {
     if (ok) {
       this.summaryPublished = true;
     }
-  }
-
-  private deepLinkForNeedItem(item: NeedItem): NotificationDeepLinkParams {
-    if (item.kind === 'task' && item.task !== undefined) {
-      return { kind: 'task', hostId: item.hostId, taskId: item.task.id };
-    }
-    if (item.kind === 'routine_run') {
-      return {
-        kind: 'routine',
-        hostId: item.hostId,
-        routineId: item.routine?.id,
-        sessionId: item.sessionId,
-      };
-    }
-    if (item.kind === 'bot_work' && item.sessionId === undefined && item.botId !== undefined) {
-      return {
-        kind: 'bot',
-        hostId: item.botHomeHostId ?? item.hostId,
-        botId: item.botId,
-      };
-    }
-    if (item.sessionId !== undefined && item.sessionId.length > 0) {
-      return {
-        kind: 'session',
-        hostId: item.hostId,
-        sessionId: item.sessionId,
-        entryId: item.request?.entryId,
-      };
-    }
-    return { kind: 'overview' };
   }
 
   private async createWantAgent(
