@@ -11,6 +11,7 @@ import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -65,6 +66,7 @@ class YuyuNodesTest {
         @Volatile var answer: JsonObject = response
         @Volatile var features = "\"relay-tokens\",\"regions\""
         val exchanges = AtomicInteger()
+        @Volatile var exchangeAvailable = true
         val grants = AtomicReference(nodeTokens(nodes))
         val requests = CopyOnWriteArrayList<Pair<String, Map<String, String>>>()
         val clock = AtomicLong(1_797_500_100_000L)
@@ -75,6 +77,7 @@ class YuyuNodesTest {
             keys = keys,
             accessToken = { "access" },
             exchangeRelayToken = {
+                if (!exchangeAvailable) awaitCancellation()
                 RelayToken(
                     token = "kr1.${exchanges.incrementAndGet()}",
                     expiresAtMs = clock.get() + 3_600_000L,
@@ -285,6 +288,145 @@ class YuyuNodesTest {
         tryNode(node) { service.setOfficialOnly(true) }
         tryNode(RelayEndpoint(main)) { enabled = false }
         assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `a second refusal and a refusal before an own win both retire the main credential`() {
+        for (ownWins in listOf(false, true)) withCloud { cloud ->
+            val service = cloud.service
+            service.setForeground(false)
+            val sent = mutableListOf<String>()
+            val endpoints = buildList {
+                add(RelayEndpoint(main))
+                if (ownWins) add(RelayEndpoint("https://own.example.com", sendsToken = false))
+            }
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = { service.token(it) },
+                open = { url, _ ->
+                    if ("own.example.com" in url) JoiningSocket(0) else RefusingSocket(if (ownWins) 4401 else 4403, sent)
+                },
+            ).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { endpoints to RelayRoutingMode.AUTO },
+            )
+            if (ownWins) (outcome.result as RelayDialResult.Joined).socket.close()
+            assertEquals(if (ownWins) 1 else 2, sent.size)
+            assertFalse(Relay.connectMessage(service.token()) in sent)
+        }
+    }
+
+    @Test
+    fun `the main relay receives the renewed credential when it changes during open`() {
+        for (refuseFirst in listOf(false, true)) withCloud { cloud ->
+            val service = cloud.service
+            service.setForeground(false)
+            val original = checkNotNull(service.token())
+            val sent = mutableListOf<String>()
+            val refused = mutableListOf<String>()
+            var renewed: String? = null
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = { prior ->
+                    if (prior != null) refused.add(prior)
+                    service.token(prior)
+                },
+                open = { _, _ ->
+                    object : RelaySocket by JoiningSocket(0) {
+                        override suspend fun open() {
+                            if (sent.isNotEmpty()) return
+                            cloud.clock.addAndGet(3_100_000L)
+                            while (service.token() == original) delay(5)
+                            renewed = checkNotNull(service.token())
+                        }
+
+                        override fun send(message: RelaySocketMessage) {
+                            sent.add((message as RelaySocketMessage.Text).text)
+                        }
+
+                        override suspend fun receive(): RelaySocketMessage {
+                            if (refuseFirst && sent.size == 1) throw RelaySocketClosedException(4401)
+                            return RelaySocketMessage.Text("""{"type":"joined"}""")
+                        }
+                    }
+                },
+            ).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+            )
+            assertTrue(outcome.result is RelayDialResult.Joined)
+            (outcome.result as RelayDialResult.Joined).socket.close()
+            val first = checkNotNull(renewed)
+            assertTrue(first != original)
+            assertEquals(if (refuseFirst) listOf(first) else emptyList(), refused)
+            val expected = if (refuseFirst) listOf(first, checkNotNull(service.token())) else listOf(first)
+            assertEquals(expected.map { Relay.connectMessage(it) }, sent)
+        }
+    }
+
+    @Test
+    fun `a main credential replaced while the socket opens is never sent`() = withCloud { cloud ->
+        val service = cloud.service
+        service.setForeground(false)
+        val original = checkNotNull(service.token())
+        val sent = mutableListOf<String>()
+        val outcome = RemoteChannel.RelayAccess(
+            main = main, regions = service, token = { service.token(it) },
+            open = { _, _ ->
+                object : RelaySocket by RefusingSocket(4404, sent) {
+                    override suspend fun open() { service.token(original) }
+                }
+            },
+        ).dial(
+            id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+            plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+        )
+        assertTrue(outcome.result is RelayDialResult.Unreachable)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test
+    fun `a listed node can join and list hosts with only its own credential`() = withCloud { cloud ->
+        val service = cloud.service
+        service.setForeground(false)
+        service.hostRegions(HOST, message("relay.regions", response, listOf("main", "jp-1")))
+        val expiry = cloud.clock.get() + 3_600_000L
+        val grant = RelayToken.NodeToken(nodeToken("jp-1"), expiry, validUntilMs = expiry + 3_600_000L)
+        cloud.grants.set(cloud.grants.get() + ("jp-1" to grant))
+        service.token(service.token())
+        val node = cloud.endpoints().first { Relay.nodeOfToken(it.token.orEmpty()) == "jp-1" }
+        cloud.exchangeAvailable = false
+        cloud.clock.set(expiry)
+        val endpoints = listOf(RelayEndpoint(main), node)
+        val sent = mutableListOf<String>()
+        val outcome = RemoteChannel.RelayAccess(
+            main = main, regions = service, staggerMs = 0, token = { service.token(it) },
+            open = { _, _ ->
+                object : RelaySocket by JoiningSocket(0) {
+                    override fun send(message: RelaySocketMessage) { sent.add((message as RelaySocketMessage.Text).text) }
+                }
+            },
+        ).dial(
+            id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+            plan = { endpoints to RelayRoutingMode.AUTO },
+        )
+        assertTrue(outcome.result is RelayDialResult.Joined)
+        (outcome.result as RelayDialResult.Joined).socket.close()
+        assertFalse(outcome.tokenTimedOut)
+        assertEquals(listOf(Relay.connectMessage(node.token)), sent)
+        val queried = mutableListOf<String>()
+        val discovered = Discovery.accountHosts(
+            endpoints = endpoints, token = null, pairedPublicKeys = emptySet(), signedIn = true, regions = service,
+        ) { endpoint, _, token ->
+            queried.add(endpoint.origin)
+            assertTrue(token == node.token)
+            200 to """{"hosts":[]}""".toByteArray()
+        }
+        assertTrue(discovered is AccountHosts.Listed)
+        assertEquals(listOf(node.origin), queried)
+        val refused = Discovery.accountHosts(
+            endpoints = endpoints, token = null, pairedPublicKeys = emptySet(), signedIn = true, regions = service,
+        ) { _, _, _ -> 401 to byteArrayOf() }
+        assertEquals(AccountHosts.Unavailable, refused)
+        assertNull(service.authorizedForDial(node))
     }
 
     @Test

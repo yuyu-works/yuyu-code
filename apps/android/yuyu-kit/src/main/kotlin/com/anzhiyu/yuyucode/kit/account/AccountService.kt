@@ -464,17 +464,20 @@ class AccountService(
             ),
             path = path,
         )
-        val token = body.str("token")
-        val expiresAt = (body as? JsonObject)?.get("expiresAt")?.primOrNull()?.takeIf { !it.isString }?.longOrNull
+        val response = body as? JsonObject ?: throw unexpected(path)
+        val token = response.str("token")
+        val expiresAt = response["expiresAt"]?.primOrNull()?.takeIf { !it.isString }?.longOrNull
         if (token == null || token.toByteArray(Charsets.UTF_8).size !in 1..Relay.MAX_ACCESS_TOKEN || expiresAt == null || expiresAt < 0L) {
             throw unexpected("/api/v1/relay/token")
         }
-        val bodyGroups = AccountReading.parseRelayGroups(body) ?: Relay.relayTokenGroups(token)
+        val now = if (rd) null else nowMs()
+        val bodyGroups = AccountReading.parseRelayGroups(response) ?: Relay.relayTokenGroups(token)
         return RelayToken(
             token = token,
             expiresAtMs = expiresAt,
             relayGroups = bodyGroups,
-            nodeTokens = RelayToken.parseNodeTokens((body as? JsonObject)?.get("nodeTokens")),
+            nodeTokens = RelayToken.parseNodeTokens(response["nodeTokens"], now),
+            validUntilMs = now?.let { RelayToken.validUntil(response, expiresAt, it) },
         )
     }
 

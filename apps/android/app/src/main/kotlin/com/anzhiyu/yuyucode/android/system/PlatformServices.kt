@@ -39,6 +39,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuApplication
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.kit.instance.InstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.kit.instance.InstanceStorageLayout
+import com.anzhiyu.yuyucode.kit.instance.ServerInstance
 import com.anzhiyu.yuyucode.kit.remote.SecretStore
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import java.io.ByteArrayOutputStream
@@ -297,6 +298,44 @@ open class AndroidInstanceSecretStoreFactory(
 
     /** The store of [secretStoreFor], where deleting throws when the entry could not be removed. */
     open fun checkedStoreFor(layout: InstanceStorageLayout): SecretStore = checkedStoreOver(androidStoreFor(layout))
+
+    private val relayLock = Any()
+    private var relayScope = 0L
+
+    /** Replacing a broken relay key must never clear a sign-in, a device key or a team's keys. */
+    fun relayStoreFor(layout: InstanceStorageLayout): SecretStore? {
+        if (layout.instanceKey != ServerInstance.OFFICIAL_KEY) return null
+        // The previous scope can finish signing out after the official server is selected again.
+        val generation = synchronized(relayLock) { ++relayScope }
+        val store = try {
+            checkedStoreFor(
+                layout.copy(
+                    keystoreAlias = "com.anzhiyu.yuyucode.android.relay_key.v1",
+                    secureVaultName = "yuyu_relay_vault_v1",
+                ),
+            )
+        } catch (_: Exception) {
+            return null
+        }
+        return object : SecretStore {
+            override fun read(account: String): ByteArray? = synchronized(relayLock) {
+                if (generation == relayScope) store.read(account) else null
+            }
+
+            override fun write(secret: ByteArray, account: String): Unit = synchronized(relayLock) {
+                if (generation == relayScope) store.write(secret, account)
+            }
+
+            override fun delete(account: String): Unit = synchronized(relayLock) {
+                if (generation == relayScope) store.delete(account)
+            }
+
+            override fun add(secret: ByteArray, account: String) = synchronized(relayLock) {
+                check(generation == relayScope)
+                store.add(secret, account)
+            }
+        }
+    }
 
     /** Where the keys to a server's teams are. Deleting throws when the entry could not be removed. */
     open fun teamStoreFor(layout: InstanceStorageLayout): SecretStore = checkedStoreOver(teamVaultFor(layout))

@@ -432,7 +432,11 @@ class InstanceManager(
 
         val account = YuyuAccount(
             service = accountService,
-            store = AccountStore(secretStore, voiceSecrets) {
+            store = AccountStore(
+                secretStore,
+                voiceSecrets,
+                relayVault = if (instance.isSelfHosted) null else vaultFactory.relayStoreFor(layout),
+            ) {
                 resetVoiceEngine()
             },
             clientProvider = {
@@ -520,10 +524,13 @@ class InstanceManager(
             ),
             file = layout.relayRegionsFile,
             accessToken = { refused -> account.accessToken(refused) },
-            exchangeRelayToken = { account.relayToken(rd = true) },
+            exchangeRelayToken = { account.relayToken() },
+            exchangeRdToken = { account.relayToken(rd = true) },
             fetcher = guardedRelayFetcher,
             rdAccount = { (account.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
             accountSession = { account.sessionGeneration },
+            relayAccount = account,
+            elapsedMs = SystemClock::elapsedRealtime,
             initialPreference = initialRelayPreferenceProvider(),
             readRelayRest = { relayPrefs.getString("relayRest", null) },
             writeRelayRest = { relayPrefs.edit().putString("relayRest", it).apply() },

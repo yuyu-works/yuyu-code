@@ -152,6 +152,25 @@ class InstanceManagerTest {
     )
 
     @Test
+    fun `a departing scope cannot erase or replace a new relay grant`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val layout = startApp(context, vaults).layoutFor(ServerInstance.OFFICIAL_KEY)
+        val login = vaults.secretStoreFor(layout)
+        val previous = checkNotNull(vaults.relayStoreFor(layout))
+        val key = "relay"
+        previous.write(byteArrayOf(1), key)
+        assertNull(login.read(key))
+        val next = checkNotNull(vaults.relayStoreFor(layout))
+        assertTrue(byteArrayOf(1).contentEquals(next.read(key)))
+        next.write(byteArrayOf(2), key)
+        previous.delete(key)
+        previous.write(byteArrayOf(3), key)
+        assertNull(previous.read(key))
+        assertTrue(byteArrayOf(2).contentEquals(next.read(key)))
+    }
+
+    @Test
     fun `a damaged server list leaves the official sign-in and computers alone`(@TempDir root: File) {
         val context = DeviceContext(root)
         val vaults = Vaults(context)

@@ -4,6 +4,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -717,10 +718,12 @@ object Discovery {
         pairedPublicKeys: Set<String>,
         timeoutMs: Long = ACCOUNT_HOSTS_TIMEOUT_MS,
         signedIn: Boolean = false,
+        regions: RelayRegionService? = null,
+        current: () -> Boolean = { true },
         fetch: suspend (endpoint: RelayEndpoint, url: String, token: String) -> Pair<Int, ByteArray> = ::defaultPinnedFetch,
     ): AccountHosts {
-        if (token == null) return if (signedIn) AccountHosts.Unavailable else AccountHosts.SignedOut
-        val official = endpoints.filter { it.sendsToken }
+        if (!signedIn && (regions != null || token == null)) return AccountHosts.SignedOut
+        val official = endpoints.filter { it.sendsToken && (token != null || (regions != null && it.token != null)) }
         if (official.isEmpty()) return AccountHosts.Unavailable
         data class Answer(val index: Int, val list: List<ListedHost>?, val unauthorized: Boolean)
         val completed = ConcurrentHashMap<Int, Answer>()
@@ -730,8 +733,19 @@ object Discovery {
             val jobs = official.mapIndexed { index, endpoint ->
                 batchScope.launch {
                     val answer = try {
-                        val (status, body) = fetch(endpoint, endpoint.origin + HOSTS_PATH, endpoint.token ?: token)
-                        Answer(index, if (status == 200) listed(body) else null, status == 401)
+                        val live = if (regions == null) endpoint else regions.authorizedForDial(endpoint) ?: return@launch
+                        val sent = live.token ?: token?.takeIf { endpoint.token == null }?.let {
+                            if (regions == null) it else regions.mainTokenForSend(it)
+                        } ?: return@launch
+                        if (!current()) return@launch
+                        val (status, body) = fetch(live, live.origin + HOSTS_PATH, sent)
+                        if (regions != null && (status == 401 || status == 403)) withContext(NonCancellable) {
+                            if (current()) {
+                                if (live.token != null) regions.refusedNodeToken(live.origin, sent)
+                                else regions.refusedMainToken(sent)
+                            }
+                        }
+                        Answer(index, if (status == 200) listed(body) else null, status == 401 && live.token == null)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Throwable) {

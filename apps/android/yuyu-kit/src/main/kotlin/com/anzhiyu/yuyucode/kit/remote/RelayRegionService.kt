@@ -43,7 +43,9 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import com.anzhiyu.yuyucode.kit.account.AccountHttpFetcher
 import com.anzhiyu.yuyucode.kit.account.AccountHttpRequest
 import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
+import com.anzhiyu.yuyucode.kit.account.RelayGrant
 import com.anzhiyu.yuyucode.kit.account.RelayToken
+import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
@@ -311,6 +313,9 @@ class RelayRegionService(
     internal val rdConsent: RdNodeConsent? = null,
     readRelayRest: () -> String? = { null },
     private val writeRelayRest: ((String) -> Unit)? = null,
+    private val relayAccount: YuyuAccount? = null,
+    private val elapsedMs: () -> Long = nowMs,
+    private val exchangeRdToken: (suspend () -> RelayToken)? = null,
 ) {
     /** 服务调度与过期时间参数配置（毫秒）。 */
     data class Timing(
@@ -466,7 +471,13 @@ class RelayRegionService(
     private var nodeTokensAskedAtMs: Long? = null
     private var features: Set<String>? = null
     private var featuresAtMs: Long? = null
-    private var relay: RelayToken? = null
+    private var grant: RelayGrant? = null
+    private val relay: RelayToken? get() = grant?.credentials
+    private var restored = false
+    private var rdCredential: RelayToken? = null
+    private var accessFingerprint: String? = null
+    private var activeOwner: YuyuAccount.ReportOwner? = null
+    private val refusedGrants = mutableMapOf<String, Long>()
     @Volatile private var activeSession: Long = 0L
     private var activeAccount: String? = null
     private val rdRefreshMutex = Mutex()
@@ -575,7 +586,9 @@ class RelayRegionService(
     private fun syncWakeMirrorsLocked() {
         latestActive = active
         latestListSerial = list?.serial ?: verifiedForwardedLists.firstOrNull()?.serial
-        latestRelayExpiresAtMs = relay?.expiresAtMs ?: 0L
+        latestRelayExpiresAtMs = relay?.let { held ->
+            maxOf(held.deadlineMs, held.nodeTokens.values.maxOfOrNull { it.validUntilMs ?: 0L } ?: 0L)
+        } ?: 0L
     }
 
     private fun bumpHostRegionVersionLocked(hostId: String) {
@@ -681,8 +694,10 @@ class RelayRegionService(
         mutex.withLock {
             val session = accountSession()
             val account = rdAccount()
-            if (this.active == effective && activeSession == session && activeAccount == account) return
-            val switched = session != activeSession || account != activeAccount
+            val owner = relayAccount?.reportOwners?.value
+            val switched = session != activeSession || account != activeAccount || owner !== activeOwner
+            if (this.active == effective && !switched) return
+            activeOwner = owner
             if (switched && (activeAccount != null || session != 0L)) rdConsent?.clear()
             activeSession = session
             activeAccount = account
@@ -691,14 +706,22 @@ class RelayRegionService(
             cancelRetriesLocked()
             if (!effective || switched) {
                 clearWaitsLocked()
-                relay = null
+                grant = null
                 relayTokenJob = null
+                rdCredential = null
+                accessFingerprint = null
                 recentRelayTokens.clear()
+                refusedGrants.clear()
                 nodeTokensAskedAtMs = null
                 val previous = sponsorList
                 sponsorList = previous?.withoutProRouting()
                 if (switched || previous !== sponsorList) saved.etag = null
                 syncRdLocked()
+            }
+            if (effective && account != null && features?.contains(Relay.RELAY_TOKENS_FEATURE) != false) {
+                grant = owner?.let { relayAccount?.restoreRelay(it, account, nowMs(), elapsedMs()) }
+                restored = grant != null
+                relay?.let { rememberMainLocked(it.token) }
             }
             syncWakeMirrorsLocked()
             rescheduleLocked()
@@ -741,7 +764,10 @@ class RelayRegionService(
         }
         emitChanged()
         if (sponsors.isNotEmpty()) scope.launch { measure(sponsors) }
-        if (!next && mutex.withLock { foreground && rdEnabledLocked() }) scope.launch { readList() }
+        if (!next && mutex.withLock { foreground && rdEnabledLocked() }) scope.launch {
+            readList()
+            prepareDesktopCatalog()
+        }
     }
 
     private val sponsorsOn: Boolean
@@ -769,13 +795,48 @@ class RelayRegionService(
     }
 
     private fun rdEnabledLocked(): Boolean =
-        scope.isActive && active && sponsorsOn && activeAccount != null && activeAccount == rdAccount() && activeSession == accountSession() &&
+        currentLoginLocked() && sponsorsOn && activeAccount != null &&
             features?.contains(Relay.RELAY_TOKENS_FEATURE) != false && features?.contains(Relay.REGIONS_FEATURE) != false
+
+    // An rd=1 exchange has a shorter lifetime even for its main token. Keep it out of the ordinary vault.
+    private fun desktopTokenLocked(): RelayToken? =
+        if (exchangeRdToken != null) rdCredential else mainGrantLocked()?.takeUnless { restored }
+
+    /** Called under rdRefreshMutex. The regular relay must never wait for a desktop exchange. */
+    private suspend fun refreshDesktopToken(gen: Long): RelayToken? {
+        val exchange = exchangeRdToken ?: return renewRelayToken(force = true)
+        val fresh = try {
+            exchange()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            return null
+        }
+        return mutex.withLock {
+            if (activeGeneration != gen || !rdEnabledLocked() || fresh.expiresAtMs <= nowMs()) return null
+            rdCredential = fresh
+            syncRdLocked()
+            fresh
+        }
+    }
+
+    /** Make eligible routes visible in settings before any viewer starts. */
+    private suspend fun prepareDesktopCatalog() {
+        if (exchangeRdToken == null) return
+        rdRefreshMutex.withLock {
+            val gen = mutex.withLock {
+                if (!rdEnabledLocked() || usableSponsorsLocked().none { it.rd != null }) return
+                if ((rdCredential?.expiresAtMs ?: 0L) > nowMs() + timing.renewMs) return
+                activeGeneration
+            }
+            if (refreshDesktopToken(gen) != null && mutex.withLock { rdLogin?.regions.isNullOrEmpty() }) readList()
+        }
+    }
 
     /** Rotate the login before accepting responses. Recompute on every token or policy change. */
     private fun syncRdLocked() {
         if (activeAccount == null && rdLogin == null) return
-        val held = relay
+        val held = desktopTokenLocked()
         val now = nowMs()
         val account = activeAccount?.takeIf { rdEnabledLocked() }
         val family = account?.let { held?.rdFamily(it, now) }
@@ -885,7 +946,9 @@ class RelayRegionService(
             if (!rdEnabledLocked()) return null
             activeGeneration
         }
-        if (previous == null && !mutex.withLock { hasRelayTokenLocked() }) renewRelayToken() ?: return null
+        if (previous == null && mutex.withLock { (desktopTokenLocked()?.expiresAtMs ?: 0L) <= nowMs() }) {
+            refreshDesktopToken(gen) ?: return null
+        }
         val login = mutex.withLock {
             if (activeGeneration != gen) return null
             syncRdLocked()
@@ -909,7 +972,7 @@ class RelayRegionService(
             if (ids.all { it in login.refreshes }) return null
             for (id in ids) login.refreshes.putIfAbsent(id, now)
         }
-        renewRelayToken(force = true)
+        refreshDesktopToken(gen)
         if (mutex.withLock { rdLogin !== login }) return null
         if (!readList()) return null
         mutex.withLock {
@@ -1008,7 +1071,7 @@ class RelayRegionService(
                     ) return@mapNotNull null
                 }
                 val own = region?.let { held?.nodeTokens?.get(it.id) }
-                if (own == null || own.expiresAtMs <= now) {
+                if (own == null || own.deadlineMs <= grantTimeLocked()) {
                     missing = held != null
                     return@mapNotNull null
                 }
@@ -1446,56 +1509,37 @@ class RelayRegionService(
      * 若 [refused] 刚被中继拒绝，则放弃该令牌并重新申请；已有未临期中继令牌时绝不无谓触发账号 OAuth 刷新。
      */
     suspend fun token(refused: String? = null): String? {
-        val (reusableRelayToken, refusedWasRelay, isActive, explicitlyUnsupported) = mutex.withLock {
-            val current = relay
-            val wasCurrentRelay = refused != null && current?.token == refused
-            val wasRelay = wasCurrentRelay || (refused != null && refused in recentRelayTokens)
-            if (wasCurrentRelay) {
-                relay = null
-                syncRdLocked()
-                syncWakeMirrorsLocked()
-            }
-            val kept = if (active && !wasCurrentRelay && current != null &&
-                (current.expiresAtMs - nowMs()) > timing.renewMs
-            ) {
-                current.token
-            } else {
-                null
-            }
-            val unsupported = features?.let { Relay.RELAY_TOKENS_FEATURE !in it } == true
-            TokenCheck(kept, wasRelay, active, unsupported)
-        }
-        if (reusableRelayToken != null) return reusableRelayToken
-
-        if (isActive) {
-            // Probe GET /v1 in the background so cold-start token exchange does not wait serially on it.
-            startReadFeaturesAsync()
-            if (!explicitlyUnsupported) {
-                val refreshedRelay = renewRelayToken()?.token
-                val stillSupported = mutex.withLock {
-                    val supported = features?.let { Relay.RELAY_TOKENS_FEATURE !in it } != true
-                    // The probe said no while the token was made. Kept, it would still count as one
-                    // held, and authorized() would go on giving nodes theirs.
-                    if (!supported) {
-                        relay = null
-                        syncRdLocked()
-                        syncWakeMirrorsLocked()
-                    }
-                    supported
+        if (refused != null) refusedMainToken(refused)
+        val (wasRelay, eligible, generation) = mutex.withLock {
+            val current = mainGrantLocked()
+            if (current != null) {
+                if (current.expiresAtMs - nowMs() > timing.renewMs) return current.token
+                // Legacy live responses keep their synchronous pre-expiry renewal.
+                if (restored || current.validUntilMs != null || current.nodeTokens.values.any { it.validUntilMs != null }) {
+                    renewInBackgroundLocked()
+                    return current.token
                 }
-                if (refreshedRelay != null && stillSupported) return refreshedRelay
+            }
+            val wasRelay = refused != null && (refused.startsWith("kr1.") || fingerprint(refused) in recentRelayTokens)
+            val supported = features?.contains(Relay.RELAY_TOKENS_FEATURE) != false
+            Triple(wasRelay, currentLoginLocked() && supported, activeGeneration)
+        }
+        if (eligible) {
+            startReadFeaturesAsync()
+            renewRelayToken()
+            mutex.withLock {
+                if (generation != activeGeneration || !currentLoginLocked()) return null
+                mainGrantLocked()?.let { return it.token }
             }
         }
-
-        return accessToken(if (refusedWasRelay) null else refused)
+        if (relayAccount != null && !mutex.withLock { currentLoginLocked() && generation == activeGeneration }) return null
+        val fallback = accessToken(if (wasRelay) null else refused) ?: return null
+        return mutex.withLock {
+            if (relayAccount != null && (!currentLoginLocked() || activeGeneration != generation)) return null
+            accessFingerprint = fingerprint(fallback)
+            fallback
+        }
     }
-
-    private data class TokenCheck(
-        val reusable: String?,
-        val refusedWasRelay: Boolean,
-        val active: Boolean,
-        val explicitlyUnsupported: Boolean,
-    )
 
     /**
      * Clears stale per-region failure cooldowns and `/v1` probe failure suppression (for example on
@@ -1746,7 +1790,7 @@ class RelayRegionService(
         if (history.nodes.values.none { it.until > 0L }) return candidates
         // Cold starts, public rankings and preference messages can reach this point before
         // authorized(). A node without a usable grant cannot stand in for a resting node.
-        val held = relay?.takeIf { it.expiresAtMs > now }
+        val held = relay?.takeIf { hasRelayTokenLocked() }
         val primary = normalizedOrigin(main)
         fun granted(url: String): Boolean {
             if (held == null || url == primary) return true
@@ -1755,7 +1799,7 @@ class RelayRegionService(
             if (region.effectiveGroup == RelayGroup.OFFICIAL &&
                 (!proRelay || held.relayGroups?.contains(RelayGroup.OFFICIAL) == false)
             ) return false
-            return (held.nodeTokens[region.id]?.expiresAtMs ?: 0L) > now
+            return (held.nodeTokens[region.id]?.deadlineMs ?: 0L) > grantTimeLocked()
         }
         val eligible = candidates.filter { granted(origin(it)) }
         val manual = (preference as? RelayPreference.Official)?.let { officialOriginLocked(it.id) }
@@ -2251,7 +2295,7 @@ class RelayRegionService(
             return false
         }
         val (hasFreshToken, tokenGroups) = mutex.withLock {
-            val current = relay
+            val current = mainGrantLocked()
             val fresh = current != null && (current.expiresAtMs - nowMs()) > timing.renewMs
             fresh to current?.relayGroups
         }
@@ -2653,13 +2697,15 @@ class RelayRegionService(
     }
 
     /** Only the attempt that sent the refused grant can identify it. Statistics may arrive much later. */
-    internal suspend fun refusedNodeToken(origin: String, refused: String) {
+    suspend fun refusedNodeToken(origin: String, refused: String) {
         mutex.withLock {
             val id = verifiedRegionLocked(origin)?.id ?: return
             val held = relay ?: return
-            if (held.nodeTokens[id]?.token != refused) return
-            relay = held.copy(nodeTokens = held.nodeTokens - id)
-            syncRdLocked()
+            val node = held.nodeTokens[id]?.takeIf { it.token == refused } ?: return
+            refusedGrants[fingerprint(refused)] = node.deadlineMs
+            relayTokenJob = null
+            grant = grant?.withTokens(held.copy(nodeTokens = held.nodeTokens - id))
+            saveGrantLocked()
         }
         askNodeTokens()
     }
@@ -2754,9 +2800,79 @@ class RelayRegionService(
         )
     }
 
+    private fun currentLoginLocked(): Boolean = scope.isActive && active && activeSession == accountSession() &&
+        activeAccount == rdAccount() && activeOwner === relayAccount?.reportOwners?.value
+
+    private fun grantTimeLocked(): Long =
+        if (currentLoginLocked()) grant?.checkedTime(nowMs(), elapsedMs()) ?: Long.MAX_VALUE else Long.MAX_VALUE
+
+    private fun mainGrantLocked(): RelayToken? = relay?.takeIf { it.deadlineMs > grantTimeLocked() }
+
     private fun hasRelayTokenLocked(): Boolean {
-        val current = relay ?: return false
-        return current.expiresAtMs > nowMs()
+        val held = relay ?: return false
+        val now = grantTimeLocked()
+        return held.deadlineMs > now || held.nodeTokens.values.any { it.validUntilMs != null && it.deadlineMs > now }
+    }
+
+    private fun rememberMainLocked(token: String) {
+        val key = fingerprint(token)
+        if (key !in recentRelayTokens) {
+            recentRelayTokens.addLast(key)
+            while (recentRelayTokens.size > 4) recentRelayTokens.removeFirst()
+        }
+    }
+
+    private fun fingerprint(token: String) = Base64Url.encode(CryptoPrimitives.sha256(token.encodeToByteArray()))
+
+    private suspend fun saveGrantLocked() {
+        syncRdLocked()
+        syncWakeMirrorsLocked()
+        val account = activeAccount ?: return
+        val owner = activeOwner ?: return
+        if (currentLoginLocked()) relayAccount?.keepRelay(owner, account, grant, nowMs(), elapsedMs())
+    }
+
+    private suspend fun forgetGrantLocked() {
+        grant = null
+        relayTokenJob = null
+        saveGrantLocked()
+    }
+
+    /** A rejection retires the exact credential even when another socket won the race. */
+    suspend fun refusedMainToken(refused: String) = mutex.withLock {
+        if (rdCredential?.token == refused) {
+            rdCredential = null
+            syncRdLocked()
+        }
+        if (accessFingerprint == fingerprint(refused)) accessFingerprint = null
+        val current = relay ?: return@withLock
+        if (current.token == refused) {
+            refusedGrants[fingerprint(refused)] = current.deadlineMs
+            forgetGrantLocked()
+        }
+    }
+
+    /** Re-check the login after opening a socket. A normal renewal may have replaced the token. */
+    internal suspend fun mainTokenForSend(token: String): String? = mutex.withLock {
+        val key = fingerprint(token)
+        when {
+            key in refusedGrants -> null
+            key in recentRelayTokens -> mainGrantLocked()?.token
+            token.startsWith("kr1.") -> null
+            relayAccount == null || (currentLoginLocked() && key == accessFingerprint) -> token
+            else -> null
+        }
+    }
+
+    /** A node's own later deadline can outlive the main credential. */
+    suspend fun hasIndependentNodeToken(): Boolean = mutex.withLock {
+        val independent = mainGrantLocked() == null && hasRelayTokenLocked()
+        if (independent) renewInBackgroundLocked()
+        independent
+    }
+
+    private fun renewInBackgroundLocked() {
+        if (relayTokenJob == null) scope.launch { renewRelayToken() }
     }
 
     internal suspend fun stable(origin: String, elapsedMs: Long) {
@@ -2895,6 +3011,7 @@ class RelayRegionService(
         }
         if (shouldReadList) {
             readList()
+            if (exchangeRdToken != null) scope.launch { prepareDesktopCatalog() }
         }
         val ownRegions = mutex.withLock { list?.regions.orEmpty() + usableSponsorsLocked() }
         measure(ownRegions)
@@ -2906,8 +3023,12 @@ class RelayRegionService(
     private suspend fun relayTokenNow(): String? {
         val (eligible, existingValid) = mutex.withLock {
             val explicitlyUnsupported = features?.let { Relay.RELAY_TOKENS_FEATURE !in it } == true
-            val ok = active && !explicitlyUnsupported
-            val current = relay
+            val ok = currentLoginLocked() && !explicitlyUnsupported
+            val current = mainGrantLocked()
+            if (ok && current != null && (restored || current.validUntilMs != null)) {
+                if (current.expiresAtMs - nowMs() <= timing.renewMs) renewInBackgroundLocked()
+                return current.token
+            }
             val valid = if (current != null && (current.expiresAtMs - nowMs()) > timing.renewMs) current.token else null
             ok to valid
         }
@@ -2924,8 +3045,8 @@ class RelayRegionService(
      */
     private suspend fun renewRelayToken(force: Boolean = false): RelayToken? {
         val deferred: CompletableDeferred<RelayToken?> = mutex.withLock {
-            if (!active) return null
-            val current = relay
+            if (!currentLoginLocked() || features?.contains(Relay.RELAY_TOKENS_FEATURE) == false) return null
+            val current = mainGrantLocked()
             if (!force && current != null && (current.expiresAtMs - nowMs()) > timing.renewMs) {
                 return current
             }
@@ -2950,31 +3071,29 @@ class RelayRegionService(
                         }
                         val settled = withContext(NonCancellable) {
                             mutex.withLock {
-                                if (relayTokenJob === created) {
-                                    relayTokenJob = null
-                                }
-                                // 若换签期间发生登出/切换账号，丢弃旧代数令牌防止跨账号串用
-                                if (!active || activeGeneration != gen || activeSession != accountSession() || activeAccount != rdAccount()) {
-                                    return@withLock null to false
-                                }
+                                if (relayTokenJob !== created) return@withLock null to false
+                                relayTokenJob = null
+                                if (activeGeneration != gen || !currentLoginLocked() || !scope.isActive ||
+                                    features?.contains(Relay.RELAY_TOKENS_FEATURE) == false
+                                ) return@withLock null to false
                                 val hadValid = hasRelayTokenLocked()
                                 val hadNodes = relay?.nodeTokens?.keys
-                                if (fresh != null) {
-                                    relay = fresh
-                                    if (fresh.token !in recentRelayTokens) {
-                                        recentRelayTokens.addLast(fresh.token)
-                                        while (recentRelayTokens.size > 4) recentRelayTokens.removeFirst()
+                                val now = nowMs()
+                                refusedGrants.entries.removeAll { it.value <= now }
+                                // An implausibly distant expiry can also mean the local clock moved back.
+                                val latest = if (relayAccount != null) now + RelayToken.MAX_LIFETIME_MS else Long.MAX_VALUE
+                                if (fresh != null && fresh.deadlineMs in (now + 1)..latest && fingerprint(fresh.token) !in refusedGrants) {
+                                    val nodes = fresh.nodeTokens.filterValues {
+                                        it.deadlineMs in (now + 1)..latest && fingerprint(it.token) !in refusedGrants
                                     }
-                                } else {
-                                    val held = relay
-                                    if (held != null && held.expiresAtMs <= nowMs()) {
-                                        relay = null
-                                    }
+                                    grant = RelayGrant(fresh.copy(nodeTokens = nodes), now, elapsedMs())
+                                    restored = false
+                                    rememberMainLocked(fresh.token)
+                                    saveGrantLocked()
+                                } else if (!hadValid && grant != null) {
+                                    forgetGrantLocked()
                                 }
-                                syncRdLocked()
-                                syncWakeMirrorsLocked()
-                                val hasValidNow = hasRelayTokenLocked()
-                                relay to (hadValid != hasValidNow || hadNodes != relay?.nodeTokens?.keys)
+                                mainGrantLocked() to (hadValid != hasRelayTokenLocked() || hadNodes != relay?.nodeTokens?.keys)
                             }
                         }
                         result = settled.first
@@ -3025,6 +3144,7 @@ class RelayRegionService(
             mutex.withLock {
                 if (parsed != null) {
                     features = parsed
+                    if (Relay.RELAY_TOKENS_FEATURE !in parsed && grant != null) forgetGrantLocked()
                     syncRdLocked()
                 }
                 featuresAtMs = nowMs()
@@ -3063,7 +3183,8 @@ class RelayRegionService(
                 mainHeaders["If-None-Match"] = etag
             }
             // The main relay alone hears who asks, to order the list for the account's plan.
-            relay?.takeIf { hasRelayTokenLocked() }?.let { mainHeaders["Authorization"] = "Bearer ${it.token}" }
+            val credential = mainGrantLocked() ?: rdCredential?.takeIf { login != null && it.expiresAtMs > nowMs() }
+            credential?.let { mainHeaders["Authorization"] = "Bearer ${it.token}" }
             regionMirrorsLocked() to login
         }
         try {
@@ -3110,6 +3231,9 @@ class RelayRegionService(
             throw e
         } catch (_: Throwable) {
             return CatalogRead.UNAVAILABLE
+        }
+        if (saveEtag && resp.statusCode in listOf(401, 403)) {
+            headers["Authorization"]?.removePrefix("Bearer ")?.let { refusedMainToken(it) }
         }
         if (resp.statusCode == 429 || resp.statusCode in 500..599) return CatalogRead.UNAVAILABLE
         val etag = resp.headers.entries.firstOrNull { it.key.equals("ETag", ignoreCase = true) }?.value
@@ -3187,7 +3311,7 @@ class RelayRegionService(
         val changed = mutex.withLock {
             if (verified.serial < saved.sponsorSerial) return null
             if (fromMirror && verified.serial > saved.sponsorSerial) narrowRdViewLocked(verified)
-            val authenticated = !fromMirror && hasRelayTokenLocked() && authorization == "Bearer ${relay?.token}"
+            val authenticated = !fromMirror && mainGrantLocked() != null && authorization == "Bearer ${relay?.token}"
             val view = if (authenticated) verified else verified.withoutProRouting()
             val same = sponsorList == view && saved.sponsors == signed
             saved.sponsorSerial = verified.serial
@@ -3661,6 +3785,7 @@ class RelayRegionService(
         if (body == null || day == null) return
 
         try {
+            if (mainTokenForSend(token) != token) return
             val payload = YuyuJson.encodeToString(JsonObject.serializer(), body).toByteArray(Charsets.UTF_8)
             val resp = fetcher.fetch(
                 AccountHttpRequest(
@@ -3675,6 +3800,7 @@ class RelayRegionService(
                 ),
             )
             // 非 5xx、非 401/429 视为处理完成，当日不再重传。
+            if (resp.statusCode == 401 || resp.statusCode == 403) refusedMainToken(token)
             if (resp.statusCode < 500 && resp.statusCode != 401 && resp.statusCode != 429) {
                 mutex.withLock {
                     saved.stats.sent(day, nowMs(), zone)

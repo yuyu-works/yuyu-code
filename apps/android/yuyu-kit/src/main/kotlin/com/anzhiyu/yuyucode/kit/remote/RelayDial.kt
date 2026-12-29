@@ -6,6 +6,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -15,6 +16,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -115,6 +117,8 @@ internal class DialToken(
         private set
     var timedOut = false
         private set
+    @Volatile var usedNodeToken = false
+    @Volatile var refusedMainToken: String? = null
 
     suspend fun value(): String? {
         currentCoroutineContext().ensureActive()
@@ -208,7 +212,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
         )
         val refused = result is RelayDialResult.Forbidden ||
             (result is RelayDialResult.Refused && result.refusal == RelayRefusal.UNAUTHORIZED)
-        val current = shared.given
+        val current = shared.refusedMainToken ?: shared.given
         if (refused && !refreshed && current != null && canUseOfficial && clock.remainingMs(timeoutMs) > 0) {
             val renewal = credential(current)
             val fresh = renewal.value()
@@ -226,7 +230,7 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
             result.socket.close()
             continue
         }
-        return RelayDialOutcome(result, endpoints, current != null, shared.timedOut)
+        return RelayDialOutcome(result, endpoints, current != null || shared.usedNodeToken, shared.timedOut)
     }
 }
 
@@ -382,13 +386,17 @@ object RelayDial {
                     val officialToken = if (endpoint.sendsToken) {
                         if (!allowed()) return@launch skip()
                         val token = try {
-                            shared.value() ?: return@launch skip()
+                            // A node can outlive the main credential. It need not wait for the account service.
+                            val independent = regions?.hasIndependentNodeToken() == true &&
+                                authorized(endpoint)?.token != null
+                            if (independent) null else shared.value()
                         } catch (e: CancellationException) {
                             currentCoroutineContext().ensureActive()
                             // The provider itself cancelled. Do not turn that into a dial timeout.
                             events.close(e)
                             throw e
                         }
+                        if (token == null && regions == null) return@launch skip()
                         if (endpoint.startsLate) {
                             shared.delaySponsor(scheduled, mixed, needsGrant = regions != null && endpoint.token == null)
                         }
@@ -398,15 +406,26 @@ object RelayDial {
                         null
                     }
                     val opening = authorized(endpoint) ?: return@launch skip()
+                    if (opening.sendsToken && opening.token == null && (officialToken == null || endpoint.token != null)) {
+                        return@launch skip()
+                    }
                     var sentNodeToken: String? = null
+                    var sentMainToken: String? = null
 
                     /** What a node says of its own token says nothing of the account or the host. */
                     suspend fun answered(refusal: RelayRefusal): RelayRefusal {
                         val nodeToken = sentNodeToken
-                        val nodeRefused = endpoint.sendsToken && (nodeToken != null || opening.token != null) &&
-                            (refusal == RelayRefusal.UNAUTHORIZED || refusal == RelayRefusal.FORBIDDEN)
+                        val rejected = refusal == RelayRefusal.UNAUTHORIZED || refusal == RelayRefusal.FORBIDDEN
+                        val nodeRefused = rejected && endpoint.sendsToken && (nodeToken != null || opening.token != null)
+                        // Another path winning the race or an exhausted retry budget cannot undo a refusal.
+                        if (rejected && regions != null) withContext(NonCancellable) {
+                            if (nodeToken != null) regions.refusedNodeToken(relayOrigin, nodeToken)
+                            else sentMainToken?.let {
+                                shared.refusedMainToken = it
+                                regions.refusedMainToken(it)
+                            }
+                        }
                         if (nodeRefused && nodeToken != null) {
-                            regions?.refusedNodeToken(relayOrigin, nodeToken)
                             report(RelayAttempt.REFUSED_NODE_TOKEN)
                         } else {
                             report(RelayAttempt.ANSWERED)
@@ -443,9 +462,25 @@ object RelayDial {
                             socket.close()
                             return@launch skip()
                         }
-                        val credential = if (endpoint.sendsToken) current.token ?: officialToken else null
+                        val credential = when {
+                            !endpoint.sendsToken -> null
+                            current.token != null -> current.token
+                            opening.token != null || officialToken == null -> null
+                            regions == null -> officialToken
+                            else -> regions.mainTokenForSend(officialToken)
+                        }
+                        currentCoroutineContext().ensureActive()
+                        if (!permitted(current) || (endpoint.sendsToken && credential == null)) {
+                            socket.close()
+                            return@launch skip()
+                        }
                         socket.send(RelaySocketMessage.Text(Relay.connectMessage(credential)))
-                        if (endpoint.sendsToken) sentNodeToken = current.token
+                        if (endpoint.sendsToken && current.token != null) {
+                            sentNodeToken = current.token
+                            shared.usedNodeToken = true
+                        } else {
+                            sentMainToken = credential
+                        }
                     } catch (e: CancellationException) {
                         socket.close()
                         throw e
