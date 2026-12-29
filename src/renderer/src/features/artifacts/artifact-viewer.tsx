@@ -1179,7 +1179,6 @@ function Viewer(place: ViewerPlace) {
         lead={hostName ? t('viewer.offline.named', { host: hostName }) : t('viewer.offline.local')}
         rest={<span>{t('viewer.offline.reconnecting')}</span>}
         keepRest
-        mark={<span aria-hidden className="k-vs-pulse" />}
         actions={
           remoteHost !== null && !isWeb
             ? [

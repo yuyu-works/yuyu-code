@@ -553,7 +553,7 @@ import {
 } from './outside-reasons'
 import { RoutineResults } from './routine-results'
 import { BotRoutineRuns, routineRunKey } from './routine-runs'
-import { DeliveryActions } from './delivery-actions'
+import { DeliveryActions, type RemoveWorkOptions } from './delivery-actions'
 import {
   handoffDeletions,
   handoffRequestIds,
@@ -18433,15 +18433,6 @@ export class BotManager {
       }
       if ((request.remoteResumedAt ?? 0) > (resumedAt ?? 0)) return
       this.workers.seen(event.hostId, event.sessionId, event)
-      // Read a newer delivery first, so the turn that reported it ends with its card.
-      if (
-        typeof event.deliveryAt === 'number' &&
-        event.deliveryAt !== (request.delivery?.reportedAt ?? null)
-      ) {
-        const current = this.workTurnGuard(request)
-        await this.pullRemoteDelivery(request, current)
-        if (!current()) return
-      }
       if (adopted) {
         await this.applyAdoptedSessionState(request, event)
       } else {
@@ -20005,11 +19996,24 @@ export class BotManager {
   /** Not async itself: other work is recorded without a step more, which callers would wait for. */
   private applySessionState(
     request: BotRequest,
-    update: WorkSessionUpdate & { droppedCalls?: string[] },
+    update: WorkSessionUpdate & { droppedCalls?: string[]; deliveryAt?: number | null },
   ): Promise<void> {
-    return request.source.kind === 'webhook' || this.channelInbound.waiting.holds(request)
-      ? this.recordWaitedState(request, update)
-      : this.recordSessionState(request, update)
+    const record = (): Promise<void> =>
+      request.source.kind === 'webhook' || this.channelInbound.waiting.holds(request)
+        ? this.recordWaitedState(request, update)
+        : this.recordSessionState(request, update)
+    // A reconnect probe can be the only notice of a delivery. Read it before settling the turn,
+    // just as for a live update, and ignore the result if the work moved on in the meantime.
+    if (
+      typeof update.deliveryAt === 'number' &&
+      update.deliveryAt !== request.delivery?.reportedAt
+    ) {
+      const current = this.workTurnGuard(request)
+      return this.pullRemoteDelivery(request, current).then(() =>
+        current() ? record() : undefined,
+      )
+    }
+    return record()
   }
 
   /** Records work so the next call or message for it waits until that is done. */
@@ -20953,12 +20957,7 @@ export class BotManager {
      * what the user was shown of the work they discard. `onUnread`: called when it could not be
      * looked at.
      */
-    options: {
-      explain?: boolean
-      turnEndedAt?: number
-      onUnread?: () => void
-      expected?: WorktreeInspection
-    } = {},
+    options: RemoveWorkOptions = {},
   ): Promise<'removed' | 'merged_kept' | 'kept' | 'gone'> {
     if (!request.sessionId) return 'gone'
     const { status, endedAt } = request
@@ -20992,6 +20991,7 @@ export class BotManager {
       op: 'clean',
       why,
       ...(why === 'merged' && turnEndedAt !== undefined ? { turnEndedAt } : {}),
+      ...(options.fresh ? { fresh: true } : {}),
       ...(options.explain ? { explain: true as const } : {}),
       ...(options.expected ? { expected: options.expected } : {}),
     })

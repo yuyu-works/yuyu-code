@@ -1065,7 +1065,7 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
     #expect(!snap.isDismissed("error:host-a:s-1:100", now: now.addingTimeInterval(61)))
   }
 
-  @Test func feedbackCarriesAnsweredTextKeepsCountAndStaysOutOfPausedWhenStale() throws {
+  @Test(ShownLanguageScope()) func feedbackCarriesAnsweredTextKeepsCountAndStaysOutOfPausedWhenStale() throws {
     let otherWaiting = LiveActivityShown(
       try #require(
         content([
@@ -1592,7 +1592,7 @@ private func content(_ fields: [String: JSONValue]) -> PushContent? {
     }
   }
 
-  @Test func localRequestBodyKeepsInputAndMissingInputWarnings() throws {
+  @Test(ShownLanguageScope()) func localRequestBodyKeepsInputAndMissingInputWarnings() throws {
     let path = "kettu/log"
     var tool = BotWorkRequestEntry(
       id: "entry", workSessionId: "s-1", toolTitle: path, rawInput: path

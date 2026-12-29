@@ -28,7 +28,7 @@ import { openBotManage } from '@renderer/stores/view'
 import { BotAvatar } from '../bot-avatar'
 import { useBotAvatarStatus } from '../bot-avatar-status'
 import { TaskPart } from '../bot-task-part'
-import { useExternalStatus, useReceives, type Tone } from './account'
+import { useExternalStatus, useReceives } from './account'
 
 const glideJobs = pageGlide('.kbp-trow')
 
@@ -85,8 +85,19 @@ export function ExternalColumn({
               />
               <div className="kbp-id__name">{bot.name}</div>
               <div className="kbp-id__st">
-                <StatusDot tone={tone} />
-                <span>{label}</span>
+                {tone === 'busy' ? (
+                  <>
+                    <TurnDots phase="working" className="text-(--thread-fox)" />
+                    <span>{label}</span>
+                  </>
+                ) : (
+                  <span
+                    className="kbp-status-tag"
+                    data-tone={tone === 'you' ? 'attention' : tone === 'on' ? 'ok' : 'muted'}
+                  >
+                    {label}
+                  </span>
+                )}
                 <i>·</i>
                 <span className="truncate">{hostName}</span>
               </div>
@@ -140,13 +151,6 @@ export function ExternalColumn({
       </div>
     </aside>
   )
-}
-
-function StatusDot({ tone }: { tone: Tone }) {
-  if (tone === 'busy') return <TurnDots phase="working" className="text-(--thread-fox)" />
-  if (tone === 'you') return <span className="kbp-fdot" aria-hidden />
-  if (tone === 'on') return <span className="kbp-idle-dot" aria-hidden />
-  return <span className="kbp-status-dot kbp-status-dot--muted" aria-hidden />
 }
 
 function ToolButton({
