@@ -9,6 +9,7 @@ import type {
   ProjectRole,
   PublishResourceInput,
   RegisterRepoInput,
+  RestoreMemberInput,
   TeamRecoveryMode,
   TeamResourceKind,
   TeamResourceScope,
@@ -76,6 +77,16 @@ function parseBooleanField(value: unknown, label: string): boolean {
 function parseOptionalBooleanField(value: unknown, label: string): boolean | undefined {
   if (value === undefined) return undefined
   return parseBooleanField(value, label)
+}
+
+export function parseRestoreMemberInput(value: unknown): RestoreMemberInput {
+  const input = asPlainObject(value, 'restoreMember')
+  return {
+    teamId: parseUuidField(input.teamId, 'teamId'),
+    instanceId: parseStringField(input.instanceId, 'instanceId', 128),
+    myAccountId: parseUuidField(input.myAccountId, 'myAccountId'),
+    accountId: parseUuidField(input.accountId, 'accountId'),
+  }
 }
 
 export function parseLeaveInput(value: unknown): LeaveMembershipInput {

@@ -214,23 +214,26 @@ export function useShare(
       CUSTOM_SHARE_CODES && target === 'kettu' && wanted === 'code' ? parseAccessCode(draft) : null
     run(
       { kind: 'publish' },
-      async () =>
-        sharing.publish(
+      async () => {
+        const version = await savedVersion({ id, version: shown, canvas, latest })
+        return sharing.publish(
           id,
-          await savedVersion({ id, version: shown, canvas, latest }),
+          version,
           target,
           // Cloudflare has no levels: whoever has a Worker's address opens it.
           target === 'kettu' ? wanted : 'public',
           own,
-        ),
+        )
+      },
       () => setDraft(null),
     )
   }
 
   const update = (): void =>
-    run({ kind: 'update' }, async () =>
-      sharing.update(id, await savedVersion({ id, version: head, canvas, latest: true })),
-    )
+    run({ kind: 'update' }, async () => {
+      const version = await savedVersion({ id, version: head, canvas, latest: true })
+      return sharing.update(id, version)
+    })
 
   const setAccess = (next: ShareAccess): void => {
     if (!page) {

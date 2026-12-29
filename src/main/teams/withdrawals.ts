@@ -112,3 +112,15 @@ export function noteDigests(
     })
   }
 }
+
+/** Earlier withdrawals by digest, which covers both version number and content. */
+export function withdrawnBefore(
+  secrets: StoredTeamSecrets | null,
+  from: string,
+  versions: readonly ActivationTableEntry[],
+): WithdrawalEntry[] {
+  return versions.flatMap(({ scope, resourceId, version, digestHex }) => {
+    const info = secrets?.withdrawnContent?.[`${from}:${digestHex}`]
+    return info ? [{ scope, resourceId, version, ...info }] : []
+  })
+}

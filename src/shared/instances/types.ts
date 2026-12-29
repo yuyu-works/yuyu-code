@@ -283,6 +283,8 @@ export interface SavedInstanceRecord {
 }
 
 export interface InstancesSnapshot {
+  /** Company servers off the list whose local cleanup needs another try. */
+  pendingServerCleanups?: number
   /** Either `'official'` (personal / hosted) or a saved company instance UUID. */
   activeInstanceId: string
   instances: SavedInstanceRecord[]
@@ -346,6 +348,7 @@ export type TrustServerResult =
       ok: false
       code:
         | 'not-probed'
+        | 'cleanup-pending'
         | 'invalid-certificate'
         | 'fingerprint-required'
         | 'fingerprint-mismatch'

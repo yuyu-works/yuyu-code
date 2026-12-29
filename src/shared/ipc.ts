@@ -800,8 +800,8 @@ export interface IpcInvokeContract
   'instances:trust-and-add': { args: [input: TrustServerInput]; result: TrustServerResult }
   'instances:switch': { args: [targetId: string]; result: SwitchInstanceResult }
   'instances:remove': {
-    args: [instanceId: string]
-    result: { ok: boolean; snapshot: InstancesSnapshot }
+    args: [instanceId: string, myAccountId: string | null]
+    result: { ok: boolean; code?: 'account-changed'; snapshot: InstancesSnapshot }
   }
   'instances:sign-in': { args: [instanceId: string]; result: StartSignInResult }
   'instances:cancel-sign-in': { args: [instanceId: string]; result: InstancesSnapshot }
@@ -869,6 +869,10 @@ export interface IpcInvokeContract
   'teams:member-role': {
     args: [teamId: string, accountId: string, newRole: Parameters<TeamsApi['changeMemberRole']>[2]]
     result: Awaited<ReturnType<TeamsApi['changeMemberRole']>>
+  }
+  'teams:member-restore': {
+    args: [input: Parameters<NonNullable<TeamsApi['restoreMember']>>[0]]
+    result: Awaited<ReturnType<NonNullable<TeamsApi['restoreMember']>>>
   }
   'teams:member-remove-suspend': {
     args: [params: Parameters<TeamsApi['removeOrSuspendMember']>[0]]
@@ -2710,7 +2714,10 @@ export interface YuyuApi
     probe(rawInput: string): Promise<ServerProbeResult>
     trustAndAdd(input: TrustServerInput): Promise<TrustServerResult>
     switchInstance(targetId: string): Promise<SwitchInstanceResult>
-    removeInstance(instanceId: string): Promise<{ ok: boolean; snapshot: InstancesSnapshot }>
+    removeInstance(
+      instanceId: string,
+      myAccountId: string | null,
+    ): Promise<IpcInvokeResult<'instances:remove'>>
     signIn(instanceId: string): Promise<StartSignInResult>
     cancelSignIn(instanceId: string): Promise<InstancesSnapshot>
     signOut(instanceId: string): Promise<InstancesSnapshot>

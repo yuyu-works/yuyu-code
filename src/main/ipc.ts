@@ -149,6 +149,7 @@ import {
   parseRegisterRepoInput,
   parseRemoveOrSuspendInput,
   parseRestoredListArgs,
+  parseRestoreMemberInput,
   parseRolledBackItems,
   parseRotateProjectRecoveryInput,
   parseRotateTeamRecoveryInput,
@@ -157,6 +158,7 @@ import {
   parseUuidField,
   parseWithdrawResourceInput,
 } from './teams/ipc-validate'
+import { restoreMember } from './teams/restore-member'
 import { TEAM_TASK_CHANNELS, type TeamActionResult, type TeamTaskMethod } from '@shared/teams'
 import {
   beginDaemonPairing,
@@ -1853,18 +1855,13 @@ export function registerIpcHandlers({
     if (!TEAM_INSTANCES || !instances) throw new Error('Instance manager is not available')
     return instances
   }
-  const parseInstanceIdArg = (value: unknown): string => {
-    if (typeof value !== 'string' || value.length === 0 || value.length > 128) {
-      throw new TypeError('Instance id must be a non-empty string')
-    }
-    return value
-  }
   const parseBoundedStringArg = (value: unknown, label: string, max = 4096): string => {
     if (typeof value !== 'string' || value.length === 0 || value.length > max) {
       throw new TypeError(`${label} must be a non-empty string`)
     }
     return value
   }
+  const parseInstanceIdArg = (value: unknown) => parseBoundedStringArg(value, 'Instance id', 128)
   handle('instances:snapshot', 0, () => requireInstances().snapshot())
   handle('instances:probe', 1, (_, rawInput) =>
     requireInstances().probeServer(parseBoundedStringArg(rawInput, 'Server input', 8192)),
@@ -1907,8 +1904,11 @@ export function registerIpcHandlers({
   handle('instances:switch', 1, (_, targetId) =>
     requireInstances().switchInstance(parseInstanceIdArg(targetId)),
   )
-  handle('instances:remove', 1, (_, instanceId) =>
-    requireInstances().removeInstance(parseInstanceIdArg(instanceId)),
+  handle('instances:remove', 2, (_, instanceId, myAccountId) =>
+    requireInstances().removeInstance(
+      parseInstanceIdArg(instanceId),
+      myAccountId === null ? null : parseBoundedStringArg(myAccountId, 'Account id', 128),
+    ),
   )
   handle('instances:sign-in', 1, (_, instanceId) =>
     requireInstances().signIn(parseInstanceIdArg(instanceId)),
@@ -2022,6 +2022,10 @@ export function registerIpcHandlers({
     }
     const accountId = parseUuidField(rawAccountId, 'accountId')
     return onTeam(rawTeamId, (teams, teamId) => teams.changeMemberRole(teamId, accountId, newRole))
+  })
+  handle('teams:member-restore', 1, (_, rawInput) => {
+    const input = parseRestoreMemberInput(rawInput)
+    return onTeam(input.teamId, (teams) => restoreMember(teams, requireInstances(), input))
   })
   handle('teams:member-remove-suspend', 1, (_, rawParams) => {
     const params = parseRemoveOrSuspendInput(rawParams)

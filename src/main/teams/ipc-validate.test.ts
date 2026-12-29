@@ -12,6 +12,7 @@ import {
   parseRegisterRepoInput,
   parseRemoveOrSuspendInput,
   parseRestoredListArgs,
+  parseRestoreMemberInput,
   parseRolledBackItems,
   parseUpdateProjectMetadataInput,
   parseWithdrawResourceInput,
@@ -28,6 +29,20 @@ const VALID_GROUPS = [
 ]
 
 describe('team IPC field-level validators', () => {
+  it('limits a member restoration to the two accounts and their team and server', () => {
+    const input = {
+      teamId: VALID_UUID,
+      instanceId: 'official',
+      myAccountId: VALID_UUID_2,
+      accountId: VALID_UUID,
+    }
+    expect(parseRestoreMemberInput({ ...input, role: 'admin', force: true })).toEqual(input)
+    for (const key of Object.keys(input)) {
+      expect(() => parseRestoreMemberInput({ ...input, [key]: '' })).toThrow(TypeError)
+    }
+    expect(() => parseRestoreMemberInput({ ...input, accountId: '../members' })).toThrow(TypeError)
+  })
+
   it('requires an explicit leave scope and a separate confirmation', () => {
     const input = {
       teamId: VALID_UUID,

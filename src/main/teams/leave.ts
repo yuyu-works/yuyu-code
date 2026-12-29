@@ -1,5 +1,6 @@
 // The signed record can still show a member whose grant has ended. Ask for the active grants
 // before showing what a departure would do, and again before sending the confirmed request.
+import { sep } from 'node:path'
 import type {
   EmptyProjects,
   LeaveMembershipInput,
@@ -7,6 +8,8 @@ import type {
   TeamActionResult,
   TeamDetailSnapshot,
 } from '@shared/teams'
+import { instanceDataDir } from '../instances/storage'
+import { currentSync } from './sync-scope'
 import { isServerRefusal, mapHttpError } from './failures'
 import { TeamHttpClient } from './http'
 import { parseUuidField } from './ipc-validate'
@@ -176,6 +179,13 @@ export class DepartureCleanup {
     return left.ok ? { ok: false, code: 'service' } : mapHttpError(left)
   }
 
+  forgetInstance(storageKey: string): void {
+    const prefix = instanceDataDir(this.options.userDataPath, storageKey) + sep
+    for (const dir of this.pending.keys()) {
+      if (dir.startsWith(prefix)) this.pending.delete(dir)
+    }
+  }
+
   pendingFor(account: TeamAccountContext): string[] {
     const { userDataPath } = this.options
     return [...this.pending].flatMap(([dir, { teamId }]) =>
@@ -252,7 +262,7 @@ export class DepartureCleanup {
     if (projectId === undefined) return state
     const http = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher)
     const status = await membership(http, teamId, projectId)
-    if (status === 'unknown') return state
+    if (status === 'unknown' || !currentSync()) return state
     const path = [this.options.userDataPath, storageKey, accountId, teamId] as const
     const held = state.unconfirmedProjectLeaves
     if (status === 'absent') {
@@ -285,6 +295,7 @@ export class DepartureCleanup {
     let pending = this.pending.get(dir)
     if (!pending) {
       const state = await readTeamState(...path)
+      if (!currentSync()) throw new Error('The team account changed during sync')
       pending = this.pending.get(dir)
       if (!pending) {
         if (state.clearingProject === undefined) {

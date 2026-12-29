@@ -1,7 +1,7 @@
 // Full-page Team & Project Plain-Text Resource Publishing, Live Preview, Line Diff,
 // Activation, and Withdrawal (Block-New vs Security-Stop).
 
-import { useMemo, useState } from 'react'
+import { useId, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { Alert02Icon, PencilEdit02Icon, StackStarIcon } from '@hugeicons/core-free-icons'
 import {
   diffPlainTextLines,
@@ -69,6 +69,8 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
   // The resource that gets a new version; null for a new one.
   const [editingResourceId, setEditingResourceId] = useState<string | null>(null)
   const [editorTab, setEditorTab] = useState<'edit' | 'preview' | 'diff'>('edit')
+  const editorId = useId()
+  const tabList = useRef<HTMLDivElement>(null)
   const [inspecting, setInspecting] = useState<DecryptedResourceVersion | null>(null)
   const [withdrawing, setWithdrawing] = useState<DecryptedResourceVersion | null>(null)
   const [withdrawReason, setWithdrawReason] = useState<TeamResourceWithdrawalReason>('superseded')
@@ -341,18 +343,26 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
   }
 
   const tab = editorTab === 'diff' && !previousVersion ? 'edit' : editorTab
-  const tabButton = (id: typeof editorTab, label: string) => (
-    <button
-      type="button"
-      role="tab"
-      aria-selected={tab === id}
-      data-active={tab === id}
-      className="yy-team-tab"
-      onClick={() => setEditorTab(id)}
-    >
-      {label}
-    </button>
-  )
+  const tabs: { id: typeof editorTab; label: string }[] = [
+    { id: 'edit', label: t('teamWorkspace.resources.editTab') },
+    { id: 'preview', label: t('teamWorkspace.resources.previewTab') },
+  ]
+  if (previousVersion) tabs.push({ id: 'diff', label: t('teamWorkspace.resources.diffTab') })
+  const panelClass =
+    tab === 'preview' ? 'yy-team-preview-box' : tab === 'diff' ? 'yy-team-diff' : undefined
+  const moveTab = (event: KeyboardEvent, index: number) => {
+    // Both the positions read aloud and the wrap point follow the tabs actually shown.
+    const count = tabs.length
+    let next: number
+    if (event.key === 'ArrowRight') next = (index + 1) % count
+    else if (event.key === 'ArrowLeft') next = (index + count - 1) % count
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = count - 1
+    else return
+    event.preventDefault()
+    setEditorTab(tabs[next]!.id)
+    tabList.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus()
+  }
 
   const withdrawForm = (
     <div className="grid gap-3 pr-3 pb-3 pl-4">
@@ -528,15 +538,44 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                 limit: storageBytes(MAX_PLAIN_TEXT_BYTES),
               })}
             >
-              <div className="yy-team-tabs" role="tablist">
-                {tabButton('edit', t('teamWorkspace.resources.editTab'))}
-                {tabButton('preview', t('teamWorkspace.resources.previewTab'))}
-                {previousVersion && tabButton('diff', t('teamWorkspace.resources.diffTab'))}
+              <div
+                ref={tabList}
+                className="yy-team-tabs"
+                role="tablist"
+                aria-label={t('teamWorkspace.resources.bodyLabel')}
+              >
+                {tabs.map(({ id, label }, index) => (
+                  <button
+                    key={id}
+                    type="button"
+                    role="tab"
+                    id={`${editorId}-${id}`}
+                    aria-controls={`${editorId}-panel`}
+                    aria-selected={tab === id}
+                    aria-posinset={index + 1}
+                    aria-setsize={tabs.length}
+                    tabIndex={tab === id ? 0 : -1}
+                    data-active={tab === id}
+                    className="yy-team-tab"
+                    onClick={() => setEditorTab(id)}
+                    onKeyDown={(event) => moveTab(event, index)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </TeamLine>
 
-            {tab === 'edit' && (
+            <div
+              role="tabpanel"
+              id={`${editorId}-panel`}
+              aria-labelledby={`${editorId}-${tab}`}
+              tabIndex={tab === 'edit' ? undefined : 0}
+              className={panelClass}
+            >
+              {/* Remounting the editor would steal focus from the selected tab. */}
               <textarea
+                hidden={tab !== 'edit'}
                 autoFocus={Boolean(editingResourceId)}
                 className="yy-team-editor"
                 aria-label={t('teamWorkspace.resources.bodyLabel')}
@@ -544,15 +583,10 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                 value={body}
                 onChange={(e) => setBody(e.target.value)}
               />
-            )}
-            {tab === 'preview' && (
-              <div className="yy-team-preview-box">
-                {body.trim() ? body : t('teamWorkspace.resources.previewEmpty')}
-              </div>
-            )}
-            {tab === 'diff' && (
-              <div className="yy-team-diff">
-                {diffLines.map((line, idx) => (
+              {tab === 'preview' &&
+                (body.trim() ? body : t('teamWorkspace.resources.previewEmpty'))}
+              {tab === 'diff' &&
+                diffLines.map((line, idx) => (
                   <div
                     key={idx}
                     className="yy-team-diff__row"
@@ -564,8 +598,7 @@ export default function TeamResourcesPage({ teamId, initialProjectId }: TeamReso
                     <span>{line.text}</span>
                   </div>
                 ))}
-              </div>
-            )}
+            </div>
 
             {(overLimit || hasNul) && (
               <div className="yy-team-inline-error" role="alert">

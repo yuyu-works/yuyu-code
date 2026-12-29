@@ -10,7 +10,7 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useConnectionStore } from '@renderer/stores/connection'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { useHostsStore } from '@renderer/stores/hosts'
-import { localSharing, type Sharing } from '@renderer/stores/sharing'
+import { localSharing, useHostPublishing, type Sharing } from '@renderer/stores/sharing'
 import type { ArtifactReadProxy } from './proxy'
 
 /** The sharing of the artifact's host, outside any component. */
@@ -25,7 +25,8 @@ export function useArtifactShares(id: string): boolean {
   const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
   const known = scope.useInfoStore((s) => (s.info ? s.info.sharing : null))
   const hosted = scope.sharing.useSharingStore((s) => s.hostedIds.has(id))
-  return !hosted && (isWeb || hostId !== null ? known : true) === true
+  const allowed = useHostPublishing(scope.sharing)
+  return allowed && !hosted && (isWeb || hostId !== null ? known : true) === true
 }
 
 /**

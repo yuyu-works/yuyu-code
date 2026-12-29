@@ -1,4 +1,12 @@
-import type { TeamProjectSummary, TeamRestoredList, TeamRolledBackItem } from '@shared/teams'
+import { checkVersion } from '@shared/team-crypto/local'
+import type { Head } from '@shared/team-crypto/suite'
+import {
+  fromBase64,
+  toBase64,
+  type TeamProjectSummary,
+  type TeamRestoredList,
+  type TeamRolledBackItem,
+} from '@shared/teams'
 import type { LocalTeam } from './manager'
 import type { StoredTeamState } from './storage'
 import { noteDigests } from './withdrawals'
@@ -83,4 +91,49 @@ export function restoredLists(
     }
   }
   return lists.length ? lists : undefined
+}
+
+export interface VersionPoint {
+  version: number
+  team: Head
+  project?: Head
+}
+
+/**
+ * Compares a record with the newest version of it seen here, and notes it as that. Returns the
+ * version seen when this one does not follow it, unless the user agreed to go on with it.
+ */
+export function checkSeen(localState: StoredTeamState, name: string, point: VersionPoint): number | null {
+  const { highestVersions, acceptedVersions } = localState
+  const seen = highestVersions[name]
+  const agreed = acceptedVersions?.[name]
+  if (seen && agreed && seen.version <= agreed.known && agreed.found === point.version) {
+    // From here on the older one is the newest seen. A resource has no other use for the note.
+    if (name.split(':')[1] === '3') delete acceptedVersions![name]
+  } else if (seen) {
+    const { version, teamSeq, teamHashB64, projectSeq, projectHashB64 } = seen
+    const project: Head | undefined =
+      projectSeq !== undefined && projectHashB64
+        ? [projectSeq, fromBase64(projectHashB64)]
+        : undefined
+    try {
+      checkVersion(
+        { version, team: [teamSeq, fromBase64(teamHashB64)], ...(project ? { project } : {}) },
+        point,
+      )
+    } catch {
+      return version
+    }
+  }
+  if (agreed && point.version >= agreed.known && name.split(':')[1] === '3') {
+    delete acceptedVersions![name]
+  }
+  const { version, team, project } = point
+  highestVersions[name] = {
+    version,
+    teamSeq: team[0],
+    teamHashB64: toBase64(team[1]),
+    ...(project ? { projectSeq: project[0], projectHashB64: toBase64(project[1]) } : {}),
+  }
+  return null
 }

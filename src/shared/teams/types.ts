@@ -146,6 +146,8 @@ export interface TeamSummary {
   recoveryMode: TeamRecoveryMode
   companyRecoveryFingerprint: string | null
   memberCount: number
+  /** True only for a member list read from this server in the current pass. */
+  membersCurrent?: boolean
   projectCount: number
   myDeviceId: string | null
   myDeviceFingerprint: string | null
@@ -179,6 +181,10 @@ export interface TeamMemberRecord {
   displayName: string | null
   role: TeamRole
   status: TeamMemberStatus
+  /** Older company servers omit the account's status. */
+  accountStatus?: 'active' | 'disabled'
+  /** The server accepted the restoration but this computer still has the previous member list. */
+  restorePending?: true
   deviceCount: number
   projectIds: string[]
   joinedAt: number | null
@@ -566,6 +572,13 @@ export interface MembershipScope {
   projectId: string | null
 }
 
+/** Only the team and the suspended member go to the server. */
+export interface RestoreMemberInput extends Omit<MembershipScope, 'projectId'> {
+  accountId: string
+}
+
+export type RestoreMemberResult = TeamActionResult<void | { refreshPending: true }>
+
 export interface LeaveMembershipInput extends MembershipScope {
   /** Null asks what would be left empty. An array confirms exactly those projects. */
   confirmedEmptyProjects: string[] | null
@@ -637,6 +650,8 @@ export interface TeamsApi {
     accountId: string,
     newRole: Exclude<TeamRole, 'owner'>,
   ): Promise<TeamActionResult<void>>
+  /** Available on desktop builds that can restore a suspended team member. */
+  restoreMember?(input: RestoreMemberInput): Promise<RestoreMemberResult>
   removeOrSuspendMember(params: {
     teamId: string
     accountId: string
