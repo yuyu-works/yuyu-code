@@ -422,6 +422,28 @@ describe('moveQueued during dispatch', () => {
     })
   })
 
+  // yuyu: The selected prompt waits for any other steer already on the wire.
+  it('keeps Bot work pending until a concurrent steer lets Send now drain', async () => {
+    const h = await createRaceHarness({ deferSteer: true, bot: true })
+    const { sessions, sessionId, enqueue } = h
+    const a = await enqueue('A')
+    const b = await enqueue('B')
+    const first = sessions.sendNow(sessionId, a)
+    await vi.waitFor(() => expect(h.steers).toHaveLength(1))
+    const second = sessions.sendNow(sessionId, b)
+    await vi.waitFor(() => expect(h.steers).toHaveLength(2))
+    h.steers[0]!.done!.resolve('promptRequired')
+    await first
+    await h.finishBeforeWrite('cancelled')
+    const pending = sessions.summary(sessionId).workPending
+    h.steers[1]!.done!.resolve('injected')
+    await second
+    expect(await h.dispatched()).toEqual({ sent: 'A', remaining: [] })
+    expect(pending).toBe(true)
+    await h.drain(1)
+    expect(sessions.summary(sessionId).workPending).toBeUndefined()
+  })
+
   // yuyu: A queue reorder can still be writing when the old turn ends.
   it.each([true, false])(
     'keeps Bot work pending while Send now waits for a queue move (write: %s)',

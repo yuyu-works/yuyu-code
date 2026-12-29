@@ -2571,22 +2571,24 @@ describe('channel chats of a Bot', () => {
       expect(delivered).toHaveLength(0)
 
       // yuyu: An explicit Stop can cut off even a reply that started after the steer.
-      await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
-      turns.set(sessionId, {
-        origin: { kind: 'channel', channel, text: 'steered ask', at: now },
-        reply: 'Unfinished post-steer reply.',
-        stopReason: 'cancelled',
-        steered: true,
-        repliedAfterSteer: true,
-        stoppedByUser: true,
-      })
-      await manager.onLocalSessionUpdate({
-        sessionId,
-        status: 'ready',
-        permissionCount: 0,
-        lastTurnReason: 'cancelled',
-      })
-      expect(delivered).toHaveLength(0)
+      for (const stopReason of ['cancelled', 'end_turn'] as const) {
+        await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })
+        turns.set(sessionId, {
+          origin: { kind: 'channel', channel, text: 'steered ask', at: now },
+          reply: 'Unfinished post-steer reply.',
+          stopReason,
+          steered: true,
+          repliedAfterSteer: true,
+          stoppedByUser: true,
+        })
+        await manager.onLocalSessionUpdate({
+          sessionId,
+          status: 'ready',
+          permissionCount: 0,
+          lastTurnReason: stopReason,
+        })
+        expect(delivered).toHaveLength(0)
+      }
 
       // 3. Steered turn that already answered after the steer delivers even if lastTurnReason is cancelled.
       await manager.onLocalSessionUpdate({ sessionId, status: 'running', permissionCount: 0 })

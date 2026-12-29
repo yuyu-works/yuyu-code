@@ -67,6 +67,7 @@ afterEach(async () => {
 
 async function createSteerFlushHarness(options?: {
   steerOutcome?: 'injected' | 'promptRequired'
+  rejectCancel?: boolean
   onSteer?: (target: SessionTarget, acpSessionId: string) => void
   streamFlushMs?: number
   flushMs?: number
@@ -114,6 +115,7 @@ async function createSteerFlushHarness(options?: {
     },
     cancel: async (acpSessionId) => {
       cancels.push(acpSessionId)
+      if (options?.rejectCancel) throw new Error('Cancel unavailable')
       const active = prompts.findLast((item) => item.acpSessionId === acpSessionId)
       active?.done.resolve({ stopReason: 'cancelled', tokens: null, models: [] })
     },
@@ -399,8 +401,8 @@ describe('mid-turn steer streaming text flush', () => {
     expect(finalSummary.workPending).toBeUndefined()
   })
 
-  it('distinguishes an explicit stop after a steer from a cancellation by the agent', async () => {
-    const h = await createSteerFlushHarness()
+  it.each([false, true])('honors a stop after a steer (cancel rejected: %s)', async (failed) => {
+    const h = await createSteerFlushHarness({ rejectCancel: failed })
     const { id } = await h.sessions.create(
       {
         agentId: 'antigravity',
@@ -427,7 +429,8 @@ describe('mid-turn steer streaming text flush', () => {
       ],
       effects: [],
     })
-    await h.sessions.cancel(id)
+    if (failed) await h.sessions.stopFromTool(id, false)
+    else await h.sessions.cancel(id)
     await vi.waitFor(() => expect(h.sessions.summary(id).status).toBe('ready'))
     expect(h.sessions.chatTurn(id)).toMatchObject({
       stopReason: 'cancelled',
@@ -572,10 +575,9 @@ describe('mid-turn steer streaming text flush', () => {
       const committed = threadEntries(state)
         .filter((entry) => entry.kind === 'agent')
         .map((entry) => entry.markdown)
-      expect(committed).toEqual(['Checking user'])
-
       endRunning('end_turn')
       await turn
+      expect(committed).toEqual(['Checking user'])
     } finally {
       connection.close()
     }
