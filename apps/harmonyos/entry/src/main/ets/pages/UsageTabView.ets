@@ -50,6 +50,7 @@ export struct UsageTabView {
   @Prop strings: YuyuStrings;
   @Prop originHost: string = '';
   @Prop originAgent: string = '';
+  @Prop originProviderCardId: string = '';
   onBack: () => void = () => {};
   onShowUsage: (hostId: string) => void = () => {};
   @State private finding: boolean = false;
@@ -97,7 +98,9 @@ export struct UsageTabView {
   }
 
   private fromOriginalPlace(card: UsageLimitsCard): boolean {
-    return !card.provider && card.places.some(place =>
+    if (card.provider !== (this.originProviderCardId.length > 0)) return false;
+    if (card.provider && card.id !== this.originProviderCardId) return false;
+    return card.places.some(place =>
       place.hostId === this.originHost && place.agentId === this.originAgent);
   }
 
