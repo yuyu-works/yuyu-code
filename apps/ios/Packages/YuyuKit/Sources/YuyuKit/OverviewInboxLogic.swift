@@ -460,6 +460,12 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   public var mutedByHost: [String: Set<AgentInboxSender>]
   /// Hosts whose `agentInbox.list` or `agentInbox.changed` included `muted`, indicating sender-action support.
   public var supportsSenderActionsHosts: Set<String>
+  /// Keep the reservation until the RPC returns, even if a host event closes or replaces the item.
+  private struct PendingReply: Equatable, Sendable {
+    let token = UUID()
+    var valid = true
+  }
+  private var pendingReplies: [String: PendingReply] = [:]
 
   public init(
     items: [String: ScopedAgentInboxItem] = [:],
@@ -477,6 +483,10 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   /// When `muted` is non-nil, records the host's muted senders and marks sender actions supported;
   /// when `muted` is nil, treats the host as an older version without mute/remove support.
   public mutating func applyList(hostId: String, items newItems: [AgentInboxItem], muted: [AgentInboxSender]?) {
+    for key in pendingReplies.keys where items[key]?.hostId == hostId {
+      let next = newItems.first { $0.id == items[key]?.item.id }
+      checkPendingReply(key: key, next: next)
+    }
     items = items.filter { $0.value.hostId != hostId }
     for item in newItems {
       let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
@@ -490,6 +500,19 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       mutedByHost.removeValue(forKey: hostId)
       supportsSenderActionsHosts.remove(hostId)
     }
+  }
+
+  /// A list request can finish after a live event, a reply or a removal. Keep changes that
+  /// arrived during the flight, including messages that no longer exist.
+  public mutating func applyRefresh(hostId: String, response: AgentInboxListResponse, since start: Self) {
+    let changed = items.filter { key, current in current.hostId == hostId && start.items[key] != current }
+    var refreshed = response.items.filter { item in
+      let key = "\(hostId)/\(item.id)"
+      return items[key] == start.items[key]
+    }
+    refreshed.append(contentsOf: changed.values.map(\.item))
+    let muted = mutedByHost[hostId] == start.mutedByHost[hostId] ? response.muted : mutedByHost[hostId].map(Array.init)
+    applyList(hostId: hostId, items: refreshed, muted: muted)
   }
 
   /// Legacy overload for callers without muted sender info (older host behavior).
@@ -511,20 +534,79 @@ public struct AgentInboxReducerState: Equatable, Sendable {
       }
     }
     if let removedId = event.removedId, !removedId.isEmpty {
-      items.removeValue(forKey: "\(hostId)/\(removedId)")
+      let key = "\(hostId)/\(removedId)"
+      checkPendingReply(key: key, next: nil)
+      items.removeValue(forKey: key)
     }
     if let item = event.item {
       let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
+      checkPendingReply(key: scoped.id, next: item)
       items[scoped.id] = scoped
     }
   }
 
-  /// A host can publish the answer and then reopen or remove the message before the RPC returns.
-  public mutating func settleAnswer(hostId: String, optimistic: AgentInboxItem, result: AgentInboxItem) -> Bool {
-    guard result.id == optimistic.id, let current = items["\(hostId)/\(optimistic.id)"]?.item else {
-      return false
+  /// A notification or review link identifies a message, not the sender's newest post.
+  public func messageThread(hostId: String, itemId: String, sessionId: String?) -> InboxSenderThread? {
+    guard let scoped = items["\(hostId)/\(itemId)"], scoped.hostId == hostId, scoped.item.id == itemId,
+      sessionId == nil || scoped.item.sessionId == sessionId
+    else { return nil }
+    return InboxSenderThread(
+      hostId: hostId, sender: scoped.item.resolvedSender, latest: scoped.item, earlier: [],
+      isMuted: false, supportsSenderActions: false)
+  }
+
+  public func isSending(hostId: String, itemId: String) -> Bool {
+    pendingReplies["\(hostId)/\(itemId)"] != nil
+  }
+
+  /// Reserve only the exact message the user saw. Read receipts do not change that message.
+  public mutating func beginReply(hostId: String, item: AgentInboxItem) -> UUID? {
+    let key = "\(hostId)/\(item.id)"
+    guard pendingReplies[key] == nil, !item.isArchivedInInbox, item.autoArchiveSummary != true,
+      items[key]?.item.answerTarget == item.answerTarget
+    else { return nil }
+    let pending = PendingReply()
+    pendingReplies[key] = pending
+    return pending.token
+  }
+
+  private mutating func checkPendingReply(key: String, next: AgentInboxItem?) {
+    guard pendingReplies[key] != nil else { return }
+    guard let previous = items[key]?.item, let next,
+      (previous.status == .open && next.status == .done) || previous.answerTarget == next.answerTarget
+    else {
+      pendingReplies[key]?.valid = false
+      return
     }
-    guard current == optimistic else { return current.status == .done && current == result }
+  }
+
+  public func isCurrentReply(hostId: String, itemId: String, token: UUID) -> Bool {
+    guard let pending = pendingReplies["\(hostId)/\(itemId)"] else { return false }
+    return pending.valid && pending.token == token
+  }
+
+  /// A late completion from a removed host must not release a new pairing's request.
+  public mutating func finishReply(hostId: String, itemId: String, token: UUID) {
+    let key = "\(hostId)/\(itemId)"
+    if pendingReplies[key]?.token == token { pendingReplies[key] = nil }
+  }
+
+  /// An event can arrive before the receipt. Only the original question and its own confirmed
+  /// answer can consume a draft, and a later reopen or removal takes precedence.
+  public mutating func settleAnswer(
+    hostId: String, token: UUID, submitted: AgentInboxItem, answer: AgentInboxAnswer, result: AgentInboxItem
+  ) -> Bool {
+    guard isCurrentReply(hostId: hostId, itemId: submitted.id, token: token),
+      submitted.status == .open, result.status == .done, result.done?.answer == answer,
+      let current = items["\(hostId)/\(submitted.id)"]?.item
+    else { return false }
+    var expected = submitted
+    expected.status = .done
+    expected.laterAt = nil
+    expected.done = result.done
+    guard expected.answerTarget == result.answerTarget else { return false }
+    if current.status == .done { return current.answerTarget == result.answerTarget }
+    guard current.answerTarget == submitted.answerTarget else { return false }
     applyEvent(hostId: hostId, event: AgentInboxChangedEvent(item: result))
     return true
   }
@@ -533,6 +615,7 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   public mutating func removeHost(_ hostId: String) {
     items = items.filter { $0.value.hostId != hostId }
     loadedHosts.remove(hostId)
+    pendingReplies = pendingReplies.filter { !$0.key.hasPrefix("\(hostId)/") }
     mutedByHost.removeValue(forKey: hostId)
     supportsSenderActionsHosts.remove(hostId)
   }
@@ -567,11 +650,11 @@ public struct AgentInboxReducerState: Equatable, Sendable {
     return removed
   }
 
-  /// Restores previously removed items into local state.
+  /// Undo must not roll a live update back to the snapshot taken before removal.
   public mutating func restoreItems(hostId: String, items restored: [AgentInboxItem]) {
     for item in restored {
       let scoped = ScopedAgentInboxItem(hostId: hostId, item: item)
-      items[scoped.id] = scoped
+      if items[scoped.id] == nil { items[scoped.id] = scoped }
     }
   }
 
@@ -585,7 +668,8 @@ public struct AgentInboxReducerState: Equatable, Sendable {
 
   /// Returns whether a scoped item should appear in `senderThreads()`, `senderThread()`, and
   /// `tabDot`. Excludes explicitly archived messages as well as messages whose session or workflow
-  /// task is archived.
+  /// task is archived — except auto-archive summaries (`autoArchiveSummary == true`), which stay
+  /// visible in Inbox so the user can read the summary and open the original session.
   public func isVisibleInInbox(
     _ scoped: ScopedAgentInboxItem,
     isSessionArchived: (_ hostId: String, _ sessionId: String) -> Bool = { _, _ in false },
@@ -594,12 +678,14 @@ public struct AgentInboxReducerState: Equatable, Sendable {
   ) -> Bool {
     let item = scoped.item
     if item.isArchivedInInbox { return false }
-    if isSessionArchived(scoped.hostId, item.sessionId) { return false }
-    if item.resolvedSender.kind == .session,
-      item.resolvedSender.id != item.sessionId,
-      isSessionArchived(scoped.hostId, item.resolvedSender.id)
-    {
-      return false
+    if item.autoArchiveSummary != true {
+      if isSessionArchived(scoped.hostId, item.sessionId) { return false }
+      if item.resolvedSender.kind == .session,
+        item.resolvedSender.id != item.sessionId,
+        isSessionArchived(scoped.hostId, item.resolvedSender.id)
+      {
+        return false
+      }
     }
     let resolvedTaskId =
       item.taskId
@@ -805,6 +891,8 @@ public struct AgentInboxApprovalSubmission: Equatable, Hashable, Sendable {
     self.label = label
   }
 
+  /// True when the resolved payload actually sends the user's draft note (`.reply` with non-empty text).
+  /// Decline and empty-note approvals do not consume the draft, so the UI must preserve any typed text.
   public var consumesNote: Bool {
     if case .reply(_, let text) = answer {
       return !(text?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
@@ -881,6 +969,40 @@ public struct InboxReplyDraft: Sendable, Equatable {
       text = ""
     }
     if !hasNote { self = Self() }
+  }
+}
+
+/// Canonical answer label for a resolved `.handOff` Done action (localized by the UI layer).
+public enum AgentInboxHandOffLabel: String, Equatable, Hashable, Sendable {
+  case done = "Done"
+}
+
+/// Resolved `agentInbox.answer` payload and optional default label when tapping Done on a `.handOff`.
+public struct AgentInboxHandOffSubmission: Equatable, Hashable, Sendable {
+  public var answer: AgentInboxAnswer
+  public var label: AgentInboxHandOffLabel?
+
+  public init(answer: AgentInboxAnswer, label: AgentInboxHandOffLabel?) {
+    self.answer = answer
+    self.label = label
+  }
+
+  /// Preserves the chosen option when the open `.handOff` presents selectable options; otherwise
+  /// resolves to `.approve` with `.done`.
+  public static func resolve(
+    item: AgentInboxItem,
+    selectedOption: AgentInboxOption?
+  ) -> AgentInboxHandOffSubmission {
+    if item.status == .open,
+      let selectedOption,
+      item.options?.contains(where: { $0.id == selectedOption.id }) == true
+    {
+      return AgentInboxHandOffSubmission(
+        answer: .reply(option: selectedOption.id, text: nil),
+        label: nil
+      )
+    }
+    return AgentInboxHandOffSubmission(answer: .approve, label: .done)
   }
 }
 
@@ -1249,5 +1371,294 @@ public enum OverviewRunningNowLogic {
     }
 
     return InboxOrdering.sortRunningNow(out, group: \.group, updatedAt: \.updatedAt, id: \.id)
+  }
+}
+
+// MARK: - Auto-Archive Summary Attachments & PR Deduplication
+
+/// Resolves whether an Inbox message's backing session is currently archived, preferring live
+/// `SessionSummary.archivedAt` over the snapshot recorded on the Inbox item.
+public enum InboxArchiveState {
+  public static func isSessionArchived(summary: SessionSummary?, item: AgentInboxItem) -> Bool {
+    if let summary {
+      return summary.archivedAt != nil
+    }
+    return item.sessionArchived == true
+  }
+}
+
+/// Resolved pull request row for an Inbox detail attachments card (deduplicated across
+/// `finished.pullRequests`, `link`, `facts`, and live `SessionSummary.prs`).
+public struct ResolvedInboxPullRequest: Equatable, Hashable, Sendable {
+  public var key: String
+  public var url: String
+  public var repo: String
+  public var number: Int
+  /// Effective lowercase state (`"open"`, `"draft"`, `"merged"`, `"closed"`, or `nil`),
+  /// preferring live `SessionSummary.prs` / `pr` over `finished.pullRequests[].state`.
+  public var state: String?
+
+  public var isMerged: Bool { state == "merged" }
+
+  public init(key: String, url: String, repo: String, number: Int, state: String?) {
+    self.key = key
+    self.url = url
+    self.repo = repo
+    self.number = number
+    self.state = state
+  }
+}
+
+/// Resolved non-PR link or fact row for an Inbox detail attachments card.
+public enum ResolvedInboxAttachmentItem: Equatable, Hashable, Sendable {
+  case pullRequest(ResolvedInboxPullRequest)
+  case link(id: String, title: String, subtitle: String?, url: String)
+  case artifact(AgentInboxArtifact)
+  case fact(index: Int, label: String, value: String, mono: Bool, opensSession: Bool)
+}
+
+/// Pure resolver for Inbox attachments: deduplicates GitHub PRs across `finished.pullRequests`,
+/// `link`, and `facts`; prefers live `SessionSummary.prs` state; turns safe `facts[].url` entries
+/// into clickable links; and preserves empty `facts[].value` without trailing blanks.
+public enum InboxAttachmentResolver {
+  public struct ParsedGitHubPR: Equatable, Hashable, Sendable {
+    public var key: String
+    public var repo: String
+    public var number: Int
+    public var canonicalURL: String
+  }
+
+  /// Validates that `raw` is a safe `http` or `https` URL with a non-empty host.
+  public static func safeExternalURL(_ raw: String?) -> URL? {
+    guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty,
+      let url = URL(string: trimmed),
+      let scheme = url.scheme?.lowercased(),
+      scheme == "http" || scheme == "https",
+      let host = url.host(), !host.isEmpty
+    else { return nil }
+    return url
+  }
+
+  /// Extracts host display label for an external URL.
+  public static func linkHost(of raw: String) -> String {
+    guard let url = safeExternalURL(raw), let host = url.host() else { return raw }
+    return host.hasPrefix("www.") ? String(host.dropFirst(4)) : host
+  }
+
+  /// Parses a canonical GitHub pull request URL (`https://github.com/<owner>/<repo>/pull/<number>`).
+  public static func parseGitHubPR(url raw: String) -> ParsedGitHubPR? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard
+      let match = trimmed.firstMatch(
+        of:
+          #/^https?:\/\/[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm]\/([^\/\s]+\/[^\/\s]+)\/[Pp][Uu][Ll][Ll]\/(\d+)(?:[\/?#].*)?$/#
+      )
+    else { return nil }
+    let repo = String(match.1)
+    guard let number = Int(match.2), number > 0 else { return nil }
+    let lowerRepo = repo.lowercased()
+    return ParsedGitHubPR(
+      key: "\(lowerRepo)#\(number)",
+      repo: repo,
+      number: number,
+      canonicalURL: "https://github.com/\(lowerRepo)/pull/\(number)"
+    )
+  }
+
+  /// Matches a pull request against live `SessionSummary.prs` (and legacy `SessionSummary.pr`),
+  /// returning the live state when known.
+  public static func livePullRequestState(
+    url: String,
+    repo: String,
+    number: Int,
+    summary: SessionSummary?
+  ) -> String? {
+    guard let summary else { return nil }
+    let parsed = parseGitHubPR(url: url)
+    let targetURL = parsed?.canonicalURL ?? url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let targetRepo = (parsed?.repo ?? repo).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+    if let prs = summary.prs {
+      for live in prs {
+        let liveParsed = parseGitHubPR(url: live.url)
+        let liveURL = liveParsed?.canonicalURL ?? live.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if liveURL == targetURL {
+          return normalizedState(live.state)
+        }
+        let liveRepo = "\(live.owner)/\(live.repo)".lowercased()
+        if !targetRepo.isEmpty && liveRepo == targetRepo && live.number == number {
+          return normalizedState(live.state)
+        }
+      }
+    }
+    if let single = summary.pr {
+      let singleParsed = parseGitHubPR(url: single.url)
+      let singleURL =
+        singleParsed?.canonicalURL ?? single.url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+      if singleURL == targetURL
+        || (single.number == number && (targetRepo.isEmpty || singleParsed?.repo.lowercased() == targetRepo))
+      {
+        return normalizedState(single.state)
+      }
+    }
+    return nil
+  }
+
+  /// Returns true when a plain (non-URL) fact duplicates a pull request already listed in the card.
+  public static func factDuplicatesKnownPR(
+    label: String,
+    value: String,
+    knownPRs: [ResolvedInboxPullRequest]
+  ) -> Bool {
+    guard !knownPRs.isEmpty else { return false }
+    for text in [label, value] {
+      if let match = text.firstMatch(
+        of: #/https?:\/\/[Gg][Ii][Tt][Hh][Uu][Bb]\.[Cc][Oo][Mm]\/([^\/\s]+\/[^\/\s]+)\/[Pp][Uu][Ll][Ll]\/(\d+)/#
+      ),
+        let num = Int(match.2)
+      {
+        let key = "\(String(match.1).lowercased())#\(num)"
+        if knownPRs.contains(where: { $0.key == key }) { return true }
+      }
+    }
+    let trimmedLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard
+      let numMatch = trimmedLabel.firstMatch(
+        of: #/^(?:(?:合并请求|[Pp][Uu][Ll][Ll]\s*[Rr][Ee][Qq][Uu][Ee][Ss][Tt]|[Pp][Rr])\s*)?#(\d+)$/#
+      ),
+      let number = Int(numMatch.1)
+    else { return false }
+    let sameNum = knownPRs.filter { $0.number == number }
+    guard !sameNum.isEmpty else { return false }
+    if let repoMatch = value.firstMatch(of: #/\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:#(\d+))?\b/#) {
+      let mentionedRepo = String(repoMatch.1).lowercased()
+      return sameNum.contains { $0.repo.lowercased() == mentionedRepo }
+    }
+    return sameNum.count == 1
+  }
+
+  /// Builds the ordered, deduplicated attachment items preceding the final "Full session" row.
+  public static func resolve(
+    item: AgentInboxItem,
+    summary: SessionSummary?,
+    hasSessionTarget: Bool
+  ) -> [ResolvedInboxAttachmentItem] {
+    var out: [ResolvedInboxAttachmentItem] = []
+    var knownPRs: [ResolvedInboxPullRequest] = []
+    var seenPRKeys: Set<String> = []
+
+    func pushPR(url: String, repo: String, number: Int, fallbackState: String?) {
+      let parsed = parseGitHubPR(url: url)
+      let resolvedRepo = (parsed?.repo ?? repo).trimmingCharacters(in: .whitespacesAndNewlines)
+      let key = parsed?.key ?? "\(resolvedRepo.lowercased())#\(number)"
+      guard seenPRKeys.insert(key).inserted else { return }
+      let liveState = livePullRequestState(url: url, repo: resolvedRepo, number: number, summary: summary)
+      let effectiveState = liveState ?? normalizedState(fallbackState)
+      let resolved = ResolvedInboxPullRequest(
+        key: key,
+        url: url,
+        repo: resolvedRepo,
+        number: number,
+        state: effectiveState
+      )
+      knownPRs.append(resolved)
+      out.append(.pullRequest(resolved))
+    }
+
+    // 1. Pull requests from `finished.pullRequests`, or fallback to live session PRs when none listed.
+    if let finishedPRs = item.finished?.pullRequests, !finishedPRs.isEmpty {
+      for pr in finishedPRs {
+        pushPR(url: pr.url, repo: pr.repo, number: pr.number, fallbackState: pr.state)
+      }
+    } else if let sessionPRs = summary?.prs, !sessionPRs.isEmpty {
+      for pr in sessionPRs {
+        pushPR(url: pr.url, repo: "\(pr.owner)/\(pr.repo)", number: pr.number, fallbackState: pr.state)
+      }
+    } else if let single = summary?.pr {
+      let parsed = parseGitHubPR(url: single.url)
+      pushPR(url: single.url, repo: parsed?.repo ?? "", number: single.number, fallbackState: single.state)
+    }
+
+    // 2. External link (deduplicated against PRs if it points to a GitHub PR).
+    if let link = item.link {
+      if let parsedPR = parseGitHubPR(url: link.url) {
+        pushPR(url: link.url, repo: parsedPR.repo, number: parsedPR.number, fallbackState: nil)
+      } else {
+        let host = linkHost(of: link.url)
+        let subtitle: String? = {
+          if let sub = link.subtitle?.trimmingCharacters(in: .whitespacesAndNewlines), !sub.isEmpty {
+            return sub
+          }
+          return host != link.label ? host : nil
+        }()
+        out.append(.link(id: "link:\(link.url)", title: link.label, subtitle: subtitle, url: link.url))
+      }
+    }
+
+    // 3. Artifacts.
+    for artifact in item.artifacts ?? [] {
+      out.append(.artifact(artifact))
+    }
+
+    // 4. Facts (with optional `url` and empty `value` support, deduplicated against known PRs).
+    let isAutoSummary = item.autoArchiveSummary == true
+    for (idx, fact) in (item.facts ?? []).enumerated() {
+      if let safeURL = safeExternalURL(fact.url) {
+        let rawURL = safeURL.absoluteString
+        if let parsedPR = parseGitHubPR(url: rawURL) {
+          pushPR(url: rawURL, repo: parsedPR.repo, number: parsedPR.number, fallbackState: nil)
+          continue
+        }
+        let host = linkHost(of: rawURL)
+        let trimmedVal = fact.value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let subtitle: String? =
+          !trimmedVal.isEmpty ? trimmedVal : (host != fact.label ? host : nil)
+        out.append(.link(id: "fact:\(idx):\(rawURL)", title: fact.label, subtitle: subtitle, url: rawURL))
+        continue
+      }
+      if factDuplicatesKnownPR(label: fact.label, value: fact.value, knownPRs: knownPRs) {
+        continue
+      }
+      out.append(
+        .fact(
+          index: idx,
+          label: fact.label,
+          value: fact.value.trimmingCharacters(in: .whitespacesAndNewlines),
+          mono: fact.mono == true,
+          opensSession: isAutoSummary && hasSessionTarget
+        )
+      )
+    }
+
+    return out
+  }
+
+  private static func normalizedState(_ raw: String?) -> String? {
+    guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !s.isEmpty else { return nil }
+    return s
+  }
+}
+
+/// Identifies host errors returned by older daemons that do not support atomic `unarchive: true`
+/// on `sessions.prompt` / `sessions.queue` / `sessions.switchAgent` or `agentInbox.answer`.
+public enum LegacyUnarchiveFallback {
+  public static func shouldFallback(for error: any Error) -> Bool {
+    guard let hostError = error as? HostRequestError else { return false }
+    if hostError.isUnsupportedMethod { return true }
+    let code = hostError.code.lowercased()
+    let message = hostError.message.lowercased()
+    if code == "invalid_params" && message.contains("unarchive") {
+      return true
+    }
+    if code == "restricted" {
+      // Never auto-unarchive a session whose project itself is archived.
+      if message.contains("project") || hostError.message.contains("项目") {
+        return false
+      }
+      if message.contains("archived") || hostError.message.contains("已归档") {
+        return true
+      }
+    }
+    return false
   }
 }

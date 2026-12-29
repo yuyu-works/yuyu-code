@@ -1,0 +1,86 @@
+import Foundation
+import Testing
+import YuyuKit
+
+@Suite struct OverviewWaitingReviewTests {
+  private func read(_ path: String) throws -> String {
+    let root = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    return try String(contentsOf: root.appending(path: "YuyuCode/" + path), encoding: .utf8)
+  }
+
+  @Test func windowsOwnNavigationButShareRequestsAndBotIdentity() throws {
+    let model = try read("App/AppModel.swift")
+    #expect(model.contains("var requests: RequestStore { core.requests }"))
+    #expect(model.contains("navigationTarget._requestSheet"))
+    #expect(model.contains("OverviewStore(sharing: root._overviewStore)"))
+    #expect(model.contains("overviewStore.discardPendingAnswers(hostId: host.id)"))
+    #expect(model.contains("if route == .overview { return showOverview() }"))
+    #expect(model.contains("item.sessionId != sessionId"))
+    for file in ["Bots/HostBot.swift", "Bots/BotChatActions.swift"] {
+      let actions = try read(file)
+      #expect(actions.contains("app.sharesCore(with:"))
+      #expect(!actions.contains("host.app === app"))
+    }
+  }
+
+  private func reviewSource() throws -> String {
+    let source = try read("Overview/OverviewView.swift")
+    let drawer = try #require(source.range(of: "func reviewKey(in store:"))
+    return String(source[drawer.lowerBound...])
+  }
+
+  @Test func changesToTheDisplayedHandOffRestartTheTapPause() {
+    var item = AgentInboxItem(
+      id: "m", sessionId: "s", kind: .handOff, renderKind: .question, title: "Run the checks?",
+      taskTitle: "Build", createdAt: 1, updatedAt: 1, unread: true)
+    var pause = AnswerPause()
+    let displayed = item.answerKey(hostId: "one")
+    #expect(pause.holds(displayed))
+    pause.settle(displayed)
+    item.unread = false
+    item.updatedAt = 2
+    #expect(!pause.holds(item.answerKey(hostId: "one")))
+    #expect(pause.holds(item.answerKey(hostId: "two")))
+    item.options = [AgentInboxOption(id: "yes", title: "Run all checks")]
+    #expect(pause.holds(item.answerKey(hostId: "one")))
+    item.options = nil
+    item.title = "Deploy now?"
+    #expect(pause.holds(item.answerKey(hostId: "one")))
+  }
+
+  @Test func blockingRequestsKeepFullReviewAndContentChecks() throws {
+    let source = try reviewSource()
+    #expect(source.contains("request.scrollKey"))
+    #expect(source.contains("request.risk != .safe"))
+    #expect(source.contains("request.isMissing"))
+    #expect(source.contains("!tool.allowsQuickApproval"))
+    let gate = try #require(source.range(of: "needsFullReview(request)"))
+    let inline = try #require(source.range(of: "NeedBody(item:"))
+    try #require(gate.upperBound < inline.lowerBound)
+    #expect(source[gate.upperBound..<inline.lowerBound].contains("action: open"))
+    #expect(source.contains(".yuyuProtectedSurface()"))
+  }
+
+  @Test func compactReplyCannotBypassTheReceiptOrAnswerAnUnseenOption() throws {
+    let source = try reviewSource()
+    #expect(source.contains("InboxDetailRoute.message(hostId: thread.hostId, itemId: item.id)"))
+    #expect(source.contains(".holdsAnswers(ofCards: [thread.latest.answerKey("))
+    #expect(source.contains("canReplyInline(item: item, draft: draft)"))
+    #expect(source.contains("item.options?.isEmpty != false"))
+    #expect(source.contains("draft.selectedOptionId == nil && draft.suggestion == nil"))
+    let action = try #require(source.range(of: "private func handOffReply("))
+    let submit = try #require(source.range(of: "await inbox.sendReply("))
+    try #require(action.upperBound < submit.lowerBound)
+    let guards = source[action.upperBound..<submit.lowerBound]
+    #expect(guards.contains("!inbox.isSending("))
+    #expect(guards.contains("!inbox.isArchived("))
+    #expect(guards.contains("app.host(thread.hostId) === host"))
+    #expect(guards.contains("inbox[draft: route] == draft"))
+    #expect(guards.contains("current.handOffThread?.latest.answerTarget == item.answerTarget"))
+    #expect(source.contains("answer: submission.answer, draft: draft"))
+    #expect(!source.contains("answer: .approve"))
+    #expect(!source.contains(".didSend("))
+  }
+}

@@ -244,7 +244,7 @@ struct UpdatesPage: View {
         }
         .buttonStyle(.primary(.large, fill: true, pill: true))
       }
-    } else if fleet.batchActive && summary.activeCount + summary.waitingIdleCount > 0 {
+    } else if fleet.batchActive && !FleetUpdateCoordinator.cancellableBatchHostIds(in: summary).isEmpty {
       GlassBar {
         Button("Cancel remaining") { Task { await fleet.cancelRemaining(hosts: hosts) } }
           .buttonStyle(.secondary(.large, fill: true, pill: true))
@@ -293,8 +293,8 @@ struct UpdatesDigest {
   @MainActor init(_ hosts: [HostModel]) {
     for host in hosts where host.isMine && host.state.isConnected {
       let queue = HarnessUpdates.of(host)
-      for status in host.harnessStatuses where status.uninstalled != true && status.updateSkipped != true {
-        guard let offer = HarnessOffer(status) else { continue }
+      for status in host.harnessStatuses {
+        guard let offer = HarnessOffer.offered(status) else { continue }
         let updating =
           status.task?.kind == "update" && status.task?.state == "running" || queue.queued.contains(status.id)
         let waiting = queue.waiting.contains(status.id)

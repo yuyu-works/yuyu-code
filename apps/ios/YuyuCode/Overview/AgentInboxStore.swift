@@ -3,67 +3,7 @@ import Observation
 import SwiftUI
 import YuyuKit
 
-/// Outcome tone for completed rows on the Done tab.
-enum InboxDoneOutcomeTone: Hashable, Sendable {
-  case ok
-  case danger
-  case info
-  case mute
-}
-
-/// Locally recorded completion of a blocking (`Needs you`) item answered during this app session
-/// so the Done tab immediately shows answered permissions, questions, plans, and decisions alongside
-/// host-persisted `agentInbox` completed items.
-struct DoneBlockingRecord: Identifiable, Hashable, Sendable {
-  let id: String
-  let hostId: String
-  let sessionId: String?
-  let taskId: String?
-  let botId: String?
-  let agentId: String?
-  let agentName: String
-  let title: String
-  let taskTitle: String
-  let projectName: String
-  let branch: String?
-  let context: String?
-  let tagLabel: String
-  let tagTone: AgentInboxTone
-  let outcomeLabel: String
-  let outcomeTone: InboxDoneOutcomeTone
-  let answeredAt: Double
-}
-
-/// Unified entry displayed on the Done tab: either a host-persisted `AgentInboxItem` (`status == .done`)
-/// or a locally answered blocking request (`DoneBlockingRecord`).
-enum InboxDoneEntry: Identifiable, Hashable {
-  case message(ScopedAgentInboxItem)
-  case blocking(DoneBlockingRecord)
-
-  var id: String {
-    switch self {
-    case .message(let scoped): "msg:\(scoped.id)"
-    case .blocking(let record): "blk:\(record.id)"
-    }
-  }
-
-  var hostId: String {
-    switch self {
-    case .message(let scoped): scoped.hostId
-    case .blocking(let record): record.hostId
-    }
-  }
-
-  var doneAt: Double {
-    switch self {
-    case .message(let scoped): scoped.item.doneAt
-    case .blocking(let record): record.answeredAt
-    }
-  }
-}
-
-/// One reply sent by the user from the Inbox detail page, shown under the message until a newer
-/// message arrives from that sender.
+/// One confirmed reply to an individual Inbox message.
 struct InboxSentReply: Equatable, Hashable, Identifiable, Sendable {
   let id: UUID
   let text: String
@@ -76,11 +16,9 @@ struct InboxSentReply: Equatable, Hashable, Identifiable, Sendable {
 @MainActor
 final class AgentInboxStore {
   private(set) var state = AgentInboxReducerState()
-  /// Blocking items answered during this app session, retained for legacy compatibility.
-  private(set) var doneBlocking: [DoneBlockingRecord] = []
   /// Per-message or per-sender inline error when an RPC fails.
   private(set) var errors: [String: String] = [:]
-  /// Replies sent from the Inbox page keyed by `ScopedInboxSender.id`, kept until a newer message arrives.
+  /// A sender can have several open hand-offs. Replies belong to the exact message answered.
   private(set) var sentReplies: [String: [InboxSentReply]] = [:]
 
   /// Owning app model used to resolve archived sessions and workflow tasks for Inbox visibility.
@@ -98,7 +36,13 @@ final class AgentInboxStore {
   }
 
   /// Hosts currently syncing `agentInbox.list`, avoiding redundant duplicate calls.
-  @ObservationIgnored private var loadingHosts: Set<String> = []
+  @ObservationIgnored private var loadingHosts: [String: UUID] = [:]
+  @ObservationIgnored private var lastRemovals: [String: AgentInboxRemoveSenderResult] = [:]
+
+  private func owns(_ host: HostModel) -> Bool {
+    guard let app, app.pairedBotHomeHost(host.id) === host else { return false }
+    return !host.belongsElsewhere(signedIn: app.account.signedInId.value)
+  }
 
   private func isSessionArchived(hostId: String, sessionId: String) -> Bool {
     app?.host(hostId)?.isArchived(sessionId) ?? false
@@ -141,6 +85,11 @@ final class AgentInboxStore {
     )
   }
 
+  /// When the newest reply on this thread left this device, in ms of its clock; nil without one.
+  func lastReplySentAt(for thread: InboxSenderThread) -> Double? {
+    sentReplies["\(thread.hostId)/\(thread.latest.id)"]?.map(\.at).max()
+  }
+
   /// Inbox tab dot: orange when an unmuted hand-off waits, blue when unread, else none.
   var tabDot: InboxTabDot {
     state.tabDot(
@@ -151,16 +100,11 @@ final class AgentInboxStore {
   }
 
   /// Replies sent by the user after the thread's latest message was created (combines persisted
-  /// `done.answer` reply text with any in-session follow-up replies).
+  /// `done.answer` text or picked option with any in-session follow-up replies).
   func replies(for thread: InboxSenderThread) -> [String] {
     var out: [String] = []
-    if case .reply(_, let text)? = thread.latest.done?.answer {
-      let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-      if !trimmed.isEmpty { out.append(trimmed) }
-    }
-    let local = (sentReplies[thread.id] ?? [])
-      .filter { $0.at >= thread.latest.createdAt }
-      .map(\.text)
+    if let text = thread.latest.replyText(for: thread.latest.done?.answer) { out.append(text) }
+    let local = (sentReplies["\(thread.hostId)/\(thread.latest.id)"] ?? []).map(\.text)
     for text in local where out.last != text {
       out.append(text)
     }
@@ -171,26 +115,13 @@ final class AgentInboxStore {
     state.items["\(hostId)/\(itemId)"]
   }
 
-  func doneBlockingRecord(id: String) -> DoneBlockingRecord? {
-    doneBlocking.first { $0.id == id }
-  }
-
-  /// All Done entries (both `agentInbox` done messages and locally answered blocking items),
-  /// sorted newest first and bucketed into calendar days (`Today`, `Yesterday`, earlier days).
-  func doneDaySections(now: Date = .now, calendar: Calendar = .current) -> [InboxDoneDaySection<InboxDoneEntry>] {
-    let entries: [InboxDoneEntry] =
-      state.doneItems().map(InboxDoneEntry.message) + doneBlocking.map(InboxDoneEntry.blocking)
-    return InboxOrdering.groupDoneByDay(
-      entries,
-      doneAt: \.doneAt,
-      id: \.id,
-      now: now,
-      calendar: calendar
-    )
-  }
-
   func error(for scopedId: String) -> String? {
     errors[scopedId]
+  }
+
+  /// Drops a message's error once it no longer holds, as when its computer is back.
+  func forgetError(for scopedId: String) {
+    errors[scopedId] = nil
   }
 
   // MARK: - Sync & Live Events
@@ -206,18 +137,20 @@ final class AgentInboxStore {
     } else if event.allRead == true {
       Task { await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, sessionId: nil) }
     }
+    // Sender removal emits removedId for each message. Keep drafts through Undo until unpairing.
     if let itemId = event.removedId {
-      drafts[.message(hostId: hostId, itemId: itemId)] = nil
+      sentReplies["\(hostId)/\(itemId)"] = nil
     }
   }
 
   func removeHost(_ hostId: String) {
+    loadingHosts[hostId] = nil
+    lastRemovals = lastRemovals.filter { !$0.key.hasPrefix("\(hostId)/") }
     state.removeHost(hostId)
-    doneBlocking.removeAll { $0.hostId == hostId }
     errors = errors.filter { !$0.key.hasPrefix("\(hostId)/") }
     sentReplies = sentReplies.filter { !$0.key.hasPrefix("\(hostId)/") }
     drafts = drafts.filter { route, _ in
-      guard case .message(let owner, _) = route else { return false }
+      guard case .message(let owner, _, _) = route else { return false }
       return owner != hostId
     }
   }
@@ -225,11 +158,14 @@ final class AgentInboxStore {
   /// Refreshes `agentInbox.list` across all connected hosts concurrently (with `finished: true`).
   /// Older hosts that do not support `agentInbox.list` degrade silently to empty lists.
   func refresh(hosts: [HostModel]) async {
-    let connected = hosts.filter { $0.state.isConnected && !loadingHosts.contains($0.id) }
+    let connected = hosts.filter { $0.state.isConnected && owns($0) && loadingHosts[$0.id] == nil }
     guard !connected.isEmpty else { return }
-    for host in connected { loadingHosts.insert(host.id) }
+    let request = UUID()
+    let start = state
+    let generations = Dictionary(connected.map { ($0.id, $0.welcomeGeneration) }, uniquingKeysWith: { first, _ in first })
+    for host in connected { loadingHosts[host.id] = request }
     defer {
-      for host in connected { loadingHosts.remove(host.id) }
+      for host in connected where loadingHosts[host.id] == request { loadingHosts[host.id] = nil }
     }
     await withTaskGroup(of: (String, AgentInboxListResponse?).self) { group in
       for host in connected {
@@ -241,28 +177,20 @@ final class AgentInboxStore {
         }
       }
       for await (hostId, response) in group {
-        if let response {
-          state.applyList(hostId: hostId, items: response.items, muted: response.muted)
-        }
+        guard let response, loadingHosts[hostId] == request,
+          let host = connected.first(where: { $0.id == hostId }), owns(host),
+          host.state.isConnected, host.welcomeGeneration == generations[hostId]
+        else { continue }
+        state.applyRefresh(hostId: hostId, response: response, since: start)
       }
-    }
-  }
-
-  // MARK: - Blocking Item Local Helpers
-
-  func recordDoneBlocking(_ record: DoneBlockingRecord) {
-    doneBlocking.removeAll { $0.id == record.id }
-    doneBlocking.insert(record, at: 0)
-    if doneBlocking.count > 200 {
-      doneBlocking = Array(doneBlocking.prefix(200))
     }
   }
 
   // MARK: - Read State Actions (with rollback on offline/failure)
 
   func markRead(host: HostModel, item: AgentInboxItem, unread: Bool = false) {
-    guard item.unread != unread else { return }
     let key = "\(host.id)/\(item.id)"
+    guard owns(host), item.unread != unread, state.items[key]?.item == item else { return }
     errors[key] = nil
     let previous = item
     var optimistic = item
@@ -276,14 +204,14 @@ final class AgentInboxStore {
     Task { @MainActor in
       do {
         let updated = try await host.client.agentInboxMarkRead(id: item.id, unread: unread)
-        guard state.items[key]?.item == optimistic else { return }
+        guard owns(host), state.items[key]?.item == optimistic else { return }
         state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
         if !unread {
           await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
         }
       } catch let err as HostRequestError where err.isUnsupportedMethod || err.code == "not_found" {
       } catch {
-        guard state.items[key]?.item == optimistic else { return }
+        guard owns(host), state.items[key]?.item == optimistic else { return }
         state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: previous))
         errors[key] = host.words(for: error)
       }
@@ -302,62 +230,13 @@ final class AgentInboxStore {
     }
   }
 
-  func markAllRead(hosts: [HostModel]) {
-    let unreadSnapshots = Dictionary(grouping: state.unreadItems(), by: \.hostId)
-    let affected = state.markAllRead()
-    guard !affected.isEmpty else { return }
-    let hostsById = Dictionary(hosts.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-    Task { @MainActor in
-      var toCall: [(hostId: String, host: HostModel, client: HostClient)] = []
-      for hostId in affected {
-        let snapshot = unreadSnapshots[hostId] ?? []
-        guard let host = hostsById[hostId], host.state.isConnected else {
-          for scoped in snapshot {
-            state.applyEvent(hostId: hostId, event: AgentInboxChangedEvent(item: scoped.item))
-          }
-          if let host = hostsById[hostId] {
-            errors[hostId] = host.words(for: HostRequestError(code: "offline", message: ""))
-          }
-          continue
-        }
-        errors[hostId] = nil
-        toCall.append((hostId, host, host.client))
-      }
-      await withTaskGroup(of: (String, (any Error)?).self) { group in
-        for entry in toCall {
-          let hostId = entry.hostId
-          let client = entry.client
-          group.addTask {
-            do {
-              _ = try await client.agentInboxMarkAllRead()
-              return (hostId, nil)
-            } catch let err as HostRequestError where err.isUnsupportedMethod {
-              return (hostId, nil)
-            } catch {
-              return (hostId, error)
-            }
-          }
-        }
-        for await (hostId, error) in group {
-          if let error, let host = hostsById[hostId] {
-            for scoped in unreadSnapshots[hostId] ?? [] {
-              state.applyEvent(hostId: hostId, event: AgentInboxChangedEvent(item: scoped.item))
-            }
-            errors[hostId] = host.words(for: error)
-          } else {
-            await NotificationsModel.shared.clearMessageNotifications(hostId: hostId, sessionId: nil)
-          }
-        }
-      }
-    }
-  }
-
   // MARK: - Sender Actions (Mute / Remove / Restore)
 
   @discardableResult
   func setMuted(host: HostModel, sender: AgentInboxSender, muted: Bool) async -> Bool {
     let key = ScopedInboxSender(hostId: host.id, sender: sender).id
     errors[key] = nil
+    guard owns(host), state.supportsSenderActions(on: host.id) else { return false }
     let previous = state.isMuted(hostId: host.id, sender: sender)
     guard previous != muted else { return true }
     state.setMuted(hostId: host.id, sender: sender, muted: muted)
@@ -368,19 +247,28 @@ final class AgentInboxStore {
     }
     do {
       let updated = try await host.client.agentInboxMute(sender: sender, muted: muted)
+      guard owns(host) else { return false }
       state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(muted: updated))
       return true
     } catch {
+      guard owns(host) else { return false }
       state.setMuted(hostId: host.id, sender: sender, muted: previous)
       errors[key] = host.words(for: error)
       return false
     }
   }
 
-  /// Removes a sender from Inbox on the host, returning the removed items snapshot for Undo.
-  func removeSender(host: HostModel, sender: AgentInboxSender) async -> [AgentInboxItem]? {
-    let key = ScopedInboxSender(hostId: host.id, sender: sender).id
+  /// Only the messages shown for this sender can be removed from this view.
+  func removeSender(host: HostModel, thread: InboxSenderThread) async -> AgentInboxRemoveSenderResult? {
+    let sender = thread.sender
+    let key = thread.id
     errors[key] = nil
+    guard owns(host), host.id == thread.hostId, app?.lock.locked == false,
+      let current = senderThread(hostId: host.id, sender: sender), current.supportsSenderActions,
+      current.allItems.map(\.answerTarget) == thread.allItems.map(\.answerTarget),
+      !current.allItems.contains(where: { isSending(hostId: host.id, itemId: $0.id) })
+    else { return nil }
+    lastRemovals[key] = nil
     let snapshot = state.removeSender(hostId: host.id, sender: sender)
     guard host.state.isConnected else {
       state.restoreItems(hostId: host.id, items: snapshot)
@@ -388,9 +276,15 @@ final class AgentInboxStore {
       return nil
     }
     do {
-      _ = try await host.client.agentInboxRemoveSender(sender)
-      return snapshot
+      let result = try await host.client.agentInboxRemoveSender(sender)
+      guard owns(host) else { return nil }
+      let removed = Set(result.removedIds)
+      state.restoreItems(hostId: host.id, items: snapshot.filter { !removed.contains($0.id) })
+      guard !removed.isEmpty else { return nil }
+      lastRemovals[key] = result
+      return result
     } catch {
+      guard owns(host) else { return nil }
       state.restoreItems(hostId: host.id, items: snapshot)
       errors[key] = host.words(for: error)
       return nil
@@ -399,21 +293,29 @@ final class AgentInboxStore {
 
   /// Restores a recently removed sender's messages (Undo action).
   @discardableResult
-  func restoreSender(host: HostModel, sender: AgentInboxSender, fallbackItems: [AgentInboxItem]) async -> Bool {
+  func restoreSender(
+    host: HostModel, sender: AgentInboxSender, removal: AgentInboxRemoveSenderResult
+  ) async -> Bool {
     let key = ScopedInboxSender(hostId: host.id, sender: sender).id
     errors[key] = nil
-    state.restoreItems(hostId: host.id, items: fallbackItems)
+    // Restore only after confirmation. A failed Undo must never remove a newer message.
+    guard owns(host), app?.lock.locked == false, state.supportsSenderActions(on: host.id),
+      lastRemovals[key] == removal, host.clock.local(removal.undoUntil) > Date.now.timeIntervalSince1970 * 1000
+    else { return false }
+    lastRemovals[key] = nil
     guard host.state.isConnected else {
-      state.removeSender(hostId: host.id, sender: sender)
       errors[key] = host.words(for: HostRequestError(code: "offline", message: ""))
       return false
     }
     do {
       let restored = try await host.client.agentInboxRestoreSender(sender)
-      state.restoreItems(hostId: host.id, items: restored.isEmpty ? fallbackItems : restored)
-      return true
+      guard owns(host) else { return false }
+      let removed = Set(removal.removedIds)
+      let matching = restored.filter { removed.contains($0.id) && $0.resolvedSender == sender }
+      state.restoreItems(hostId: host.id, items: matching)
+      return !matching.isEmpty
     } catch {
-      state.removeSender(hostId: host.id, sender: sender)
+      guard owns(host) else { return false }
       errors[key] = host.words(for: error)
       return false
     }
@@ -421,52 +323,68 @@ final class AgentInboxStore {
 
   // MARK: - Reply & Message Actions
 
-  /// Sends a reply from the Inbox message page into the session. Uses `agentInbox.answer` for open
-  /// items and falls back to `sessions.queue` when the newest item was already answered/done.
+  func isSending(hostId: String, itemId: String) -> Bool {
+    state.isSending(hostId: hostId, itemId: itemId)
+  }
+
+  private func beginReply(host: HostModel, item: AgentInboxItem, draft: InboxReplyDraft) -> UUID? {
+    guard owns(host), app?.lock.locked == false, !isArchived(item, on: host),
+      self[draft: .message(hostId: host.id, itemId: item.id)] == draft
+    else { return nil }
+    let key = "\(host.id)/\(item.id)"
+    guard host.state.isConnected else {
+      errors[key] = host.words(for: HostRequestError(code: "offline", message: ""))
+        ?? String(localized: "Computer is offline")
+      return nil
+    }
+    guard let token = state.beginReply(hostId: host.id, item: item) else { return nil }
+    errors[key] = nil
+    return token
+  }
+
+  /// A reply to an open item may consist of just the selected option. A follow-up to a
+  /// completed message is an ordinary text prompt. Restoring an archived session is explicit.
   @discardableResult
   func sendReply(
     host: HostModel,
     thread: InboxSenderThread,
     draft: InboxReplyDraft
   ) async -> Bool {
+    let item = thread.latest
     let trimmed = draft.reply.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return false }
-    let key = "\(host.id)/\(thread.latest.id)"
-    errors[key] = nil
-    let entry = InboxSentReply(id: UUID(), text: trimmed, at: Date.now.timeIntervalSince1970 * 1000)
-    sentReplies[thread.id, default: []].append(entry)
-    if thread.latest.status == .open {
-      let ok = await answer(
-        host: host,
-        item: thread.latest,
-        answer: .reply(option: draft.activeOption(for: thread.latest)?.id, text: trimmed),
-        draft: draft
-      )
-      if !ok {
-        sentReplies[thread.id]?.removeAll { $0.id == entry.id }
-      }
-      return ok
+    let answer = AgentInboxAnswer.reply(
+      option: draft.activeOption(for: item)?.id, text: trimmed.isEmpty ? nil : trimmed)
+    guard thread.hostId == host.id, let text = item.replyText(for: answer) else { return false }
+    let key = "\(host.id)/\(item.id)"
+    let entry = InboxSentReply(id: UUID(), text: text, at: Date.now.timeIntervalSince1970 * 1000)
+    if item.status == .open {
+      guard await self.answer(host: host, item: item, answer: answer, draft: draft), owns(host) else { return false }
+      sentReplies[key, default: []].append(entry)
+      return true
     }
-    guard host.state.isConnected else {
-      sentReplies[thread.id]?.removeAll { $0.id == entry.id }
-      errors[key] = host.words(for: HostRequestError(code: "offline", message: ""))
-      return false
-    }
+    guard !trimmed.isEmpty, let token = beginReply(host: host, item: item, draft: draft) else { return false }
+    defer { state.finishReply(hostId: host.id, itemId: item.id, token: token) }
     do {
-      _ = try await host.client.queue(
-        thread.latest.sessionId,
-        content: [.text(trimmed)],
-        requestId: UUID().uuidString
-      )
-      self[draft: .message(hostId: host.id, itemId: thread.latest.id)].didSend(
-        .reply(option: nil, text: trimmed), snapshot: draft
-      )
+      _ = try await host.client.queue(item.sessionId, content: [.text(trimmed)], requestId: entry.id.uuidString)
+      guard owns(host), state.isCurrentReply(hostId: host.id, itemId: item.id, token: token),
+        state.items[key]?.item.answerTarget == item.answerTarget
+      else { return false }
+      sentReplies[key, default: []].append(entry)
+      self[draft: .message(hostId: host.id, itemId: item.id)].didSend(answer, snapshot: draft)
       return true
     } catch {
-      sentReplies[thread.id]?.removeAll { $0.id == entry.id }
+      guard owns(host), state.isCurrentReply(hostId: host.id, itemId: item.id, token: token) else { return false }
       errors[key] = host.words(for: error)
       return false
     }
+  }
+
+  func isArchived(_ item: AgentInboxItem, on host: HostModel) -> Bool {
+    let summary = host.summary(item.sessionId)
+    let taskId = item.taskId ?? summary?.task?.taskId
+    return item.isArchivedInInbox || InboxArchiveState.isSessionArchived(summary: summary, item: item)
+      || host.isArchived(item.sessionId) || host.archivedProject(for: summary) != nil
+      || taskId.flatMap { host.tasks[$0]?.archivedAt } != nil
   }
 
   /// Submits an answer immediately (no 1.2s undo hold on mobile). Returns true on success.
@@ -479,119 +397,35 @@ final class AgentInboxStore {
     label: String? = nil
   ) async -> Bool {
     let key = "\(host.id)/\(item.id)"
-    guard let previous = state.items[key]?.item, previous.status == .open, previous.options == item.options else {
-      return false
-    }
-    errors[key] = nil
-    var optimistic = previous
-    optimistic.status = .done
-    optimistic.unread = false
-    optimistic.laterAt = nil
-    optimistic.done = AgentInboxDone(
-      answer: answer,
-      at: Date.now.timeIntervalSince1970 * 1000,
-      label: label
-    )
-    state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: optimistic))
+    guard let previous = state.items[key]?.item, previous.status == .open,
+      let token = beginReply(host: host, item: item, draft: draft)
+    else { return false }
+    defer { state.finishReply(hostId: host.id, itemId: item.id, token: token) }
+    // Keep the review drawer on this question until a host event or the RPC confirms completion.
     do {
       let updated = try await host.client.agentInboxAnswer(id: item.id, answer: answer, label: label)
-      guard state.settleAnswer(hostId: host.id, optimistic: optimistic, result: updated) else { return false }
-      if updated.done?.answer == answer {
-        self[draft: .message(hostId: host.id, itemId: item.id)].didSend(answer, snapshot: draft)
-      }
+      guard owns(host),
+        state.settleAnswer(hostId: host.id, token: token, submitted: previous, answer: answer, result: updated)
+      else { return false }
+      self[draft: .message(hostId: host.id, itemId: item.id)].didSend(answer, snapshot: draft)
       await NotificationsModel.shared.clearMessageNotifications(hostId: host.id, sessionId: item.sessionId)
       return true
-    } catch let err as HostRequestError where err.answeredAlready || err.code == "not_found" {
-      return state.items[key]?.item.status == .done
     } catch {
-      guard state.settleAnswer(hostId: host.id, optimistic: optimistic, result: previous) else { return false }
+      guard owns(host), state.isCurrentReply(hostId: host.id, itemId: item.id, token: token),
+        state.items[key]?.item.answerTarget == item.answerTarget
+      else { return false }
       errors[key] = host.words(for: error)
-      return false
-    }
-  }
-
-  /// Archives an open message immediately without notifying the session.
-  @discardableResult
-  func archive(host: HostModel, item: AgentInboxItem) async -> Bool {
-    let key = "\(host.id)/\(item.id)"
-    errors[key] = nil
-    let previous = item
-    var optimistic = item
-    optimistic.status = .done
-    optimistic.unread = false
-    optimistic.laterAt = nil
-    optimistic.done = AgentInboxDone(
-      answer: .archive,
-      at: Date.now.timeIntervalSince1970 * 1000,
-      label: "Archived",
-      outcome: ["Archived"]
-    )
-    state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: optimistic))
-    do {
-      let updated = try await host.client.agentInboxArchive(id: item.id)
-      state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
-      return true
-    } catch let err as HostRequestError where err.answeredAlready || err.code == "not_found" {
-      return true
-    } catch {
-      state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: previous))
-      errors[key] = host.words(for: error)
-      return false
-    }
-  }
-
-  /// Defers an open message to the end of the Messages list via `agentInbox.later`.
-  @discardableResult
-  func later(host: HostModel, item: AgentInboxItem) async -> Bool {
-    let key = "\(host.id)/\(item.id)"
-    errors[key] = nil
-    let previous = item
-    var optimistic = item
-    optimistic.unread = false
-    optimistic.laterAt = Date.now.timeIntervalSince1970 * 1000 + 60 * 60_000
-    state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: optimistic))
-    do {
-      let updated = try await host.client.agentInboxLater(id: item.id)
-      state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
-      return true
-    } catch let err as HostRequestError where err.code == "not_found" {
-      return true
-    } catch {
-      state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: previous))
-      errors[key] = host.words(for: error)
-      return false
-    }
-  }
-
-  /// Reopens a completed message back to the Open Messages list via `agentInbox.reopen`.
-  @discardableResult
-  func reopen(host: HostModel, item: AgentInboxItem) async -> Bool {
-    let key = "\(host.id)/\(item.id)"
-    errors[key] = nil
-    let previous = item
-    var optimistic = item
-    optimistic.status = .open
-    optimistic.done = nil
-    optimistic.laterAt = nil
-    state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: optimistic))
-    do {
-      let updated = try await host.client.agentInboxReopen(id: item.id)
-      state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: updated))
-      return true
-    } catch {
-      state.applyEvent(hostId: host.id, event: AgentInboxChangedEvent(item: previous))
-      errors[key] = host.words(for: error)
+      if let err = error as? HostRequestError, err.answeredAlready || err.code == "not_found" {
+        await refresh(hosts: [host])
+      }
       return false
     }
   }
 
   #if DEBUG
-    func seedDoneBlockingForGallery(_ records: [DoneBlockingRecord]) {
-      doneBlocking = records
-    }
-
     func seedSentReplyForGallery(hostId: String, sender: AgentInboxSender, text: String, at: Double) {
-      let key = ScopedInboxSender(hostId: hostId, sender: sender).id
+      guard let thread = senderThread(hostId: hostId, sender: sender) else { return }
+      let key = "\(hostId)/\(thread.latest.id)"
       sentReplies[key] = [InboxSentReply(id: UUID(), text: text, at: at)]
     }
   #endif

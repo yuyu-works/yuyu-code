@@ -619,9 +619,7 @@ final class HostModel: Identifiable {
 
   /// The harness an agent runs, as the host names it: Claude Code for `claude-code~work` too.
   func harnessName(_ agentId: String?) -> String {
-    guard let agentId else { return agentName(nil) }
-    let harness = AgentMark.harness(agentId)
-    return agents.contains { $0.id == harness } ? agentName(harness) : agentName(agentId)
+    AgentHarnessNaming.resolve(agentId: agentId, agents: agents, fallbackAgentName: agentName)
   }
 
   /// "Lin's Mac mini" for a teammate's host.
@@ -748,6 +746,7 @@ final class HostModel: Identifiable {
   /// Removes a deleted session's unsent pictures before its saved draft is discarded.
   private func discardDrafts(of sessionIds: Set<String>) {
     for sessionId in sessionIds {
+      discardWorkflowNote("overview/session/\(sessionId)")
       if let draft = drafts?.draft(sessionId, on: id) { client.pictures.removed(draft: draft) }
       drafts?.remove(sessionId, on: id)
     }
@@ -1171,7 +1170,7 @@ final class HostModel: Identifiable {
       _ = await app.attachDaemonAccount(
         on: remote, owner: owner, snapshot: snapshot, mode: .existing,
         isAuthorized: { [weak self] in
-          self?.app === app && self?.remote === remote && self?.state == .connected
+          app.sharesCore(with: self?.app) && self?.remote === remote && self?.state == .connected
             && self?.lastDaemonAttempt?.owner === owner && self?.lastDaemonAttempt?.snapshot == snapshot
         })
     }
@@ -1341,6 +1340,11 @@ final class HostModel: Identifiable {
     let note = WorkflowNote(to: taskId, on: id) { [weak self] in self?.drafts }
     workflowNotes[taskId] = note
     return note
+  }
+
+  private func discardWorkflowNote(_ key: String) {
+    workflowNotes[key] = nil
+    drafts?.remove(WorkflowNote.key(key), on: id)
   }
 
   /// Stops a workflow; false when it was asked to already and has not answered.
@@ -1526,6 +1530,12 @@ final class HostModel: Identifiable {
     }
   }
 
+  /// Updates local task cache immediately after a task mutation RPC (`tasks.cancel` / `tasks.update`).
+  func applyTaskSummary(_ summary: TaskSummary) {
+    cache.apply(.taskChanged(summary))
+    HomeBoard.refreshNow()
+  }
+
   /// Archives a workflow task optimistically (clearing any pin) and rolls back on failure.
   func archiveTask(_ id: String, failed: @escaping () -> Void = {}) {
     let at = Date.now.timeIntervalSince1970 * 1000
@@ -1631,6 +1641,24 @@ final class HostModel: Identifiable {
       current = summary.parentId.flatMap { self.summary($0) }
     }
     return false
+  }
+
+  /// Returns the archived project that owns `summary`, or nil when the session is scratch or in an
+  /// active project. Sessions in an archived project stay read-only until the project is restored.
+  func archivedProject(for summary: SessionSummary?) -> Project? {
+    guard let summary, !summary.scratch, !summary.projectPath.isEmpty else { return nil }
+    return projects.first { $0.path == summary.projectPath && $0.archivedAt != nil }
+  }
+
+  /// Restores an archived project on its host (`projects.unarchive`).
+  func unarchiveProject(_ path: String) {
+    Task {
+      do {
+        _ = try await self.client.unarchiveProject(path)
+      } catch {
+        self.actionError = self.words(for: error)
+      }
+    }
   }
 
   /// Archived sessions, latest first: top-level user sessions and archived `bot_work` sessions
@@ -2736,9 +2764,7 @@ final class HostModel: Identifiable {
       case .sessionPatches(let batch): receive([batch])
       case .sshLeases(let leases): applySshLeases(leases)
       case .agentInboxChanged(let change):
-        if YuyuBrand.INBOX_TAB || change.item?.finished == nil {
-          app?.agentInbox.applyEvent(hostId: id, event: change)
-        }
+        app?.agentInbox.applyEvent(hostId: id, event: change)
       case .providersChanged:
         Task { await self.refreshProviders() }
         listeners.values.forEach { $0.yield(json) }
@@ -2797,8 +2823,8 @@ final class HostModel: Identifiable {
         switch event {
         case .taskChanged: listeners.values.forEach { $0.yield(json) }
         case .taskRemoved(let taskId):
-          workflowNotes[taskId] = nil
-          drafts?.remove(WorkflowNote.key(taskId), on: id)
+          discardWorkflowNote(taskId)
+          discardWorkflowNote("overview/task/\(taskId)")
           listeners.values.forEach { $0.yield(json) }
         case .sessionSummary(let summary, _):
           if summary.archivedAt != nil { readAhead?.tidy() }
@@ -3364,7 +3390,7 @@ final class HostModel: Identifiable {
     async let hostSettings = client.sessionSettingsRead()
     let pinRevision = connectionRecovery.pinRevision
     async let noProjectRead = try? client.noProject()
-    async let inboxList = try? client.agentInboxListResponse(status: .all, finished: YuyuBrand.INBOX_TAB)
+    async let inboxList = try? client.agentInboxListResponse(status: .all, finished: true)
     async let providersList = try? client.listProviders()
     async let agentProvidersMap = try? client.listAllAgentProviders()
     async let remoteStatusRead = try? client.remoteStatus()

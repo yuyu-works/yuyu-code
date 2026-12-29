@@ -568,4 +568,50 @@ private func entriesOf(_ raw: [JSONObject], sessionOverride: JSONObject? = nil) 
     #expect(made.turns == ["u2"])
     #expect(kept.rows.contains("closing:u2"))
   }
+
+  @Test func keepsPreAndPostDividerEditsInOneTurnWhenDividersAndSteeredPromptsAppear() throws {
+    let updateDivider: JSONObject = [
+      "kind": "user",
+      "id": "u-divider",
+      "content": [["type": "text", "text": "Resumed after update"]],
+      "kettu": true,
+      "from": [
+        "sessionId": "s1",
+        "title": nil,
+        "event": ["kind": "resumed", "reason": "update", "waiting": "turn", "version": "1.9.2"],
+      ],
+    ]
+    let steeredFollowUp: JSONObject = [
+      "kind": "user",
+      "id": "u-steered",
+      "content": [["type": "text", "text": "Also update tests"]],
+      "steered": true,
+    ]
+    let entries = try entriesOf([
+      user("u1"),
+      tool("t1", kind: "edit", status: "completed"),
+      updateDivider,
+      steeredFollowUp,
+      tool("t2", kind: "edit", status: "completed"),
+      settledAgent("a1"),
+      turnEnd("e1", durationMs: 9_000),
+    ])
+
+    let startsTurn: (ThreadEntry) -> Bool = { entry in
+      guard case .user(let u) = entry else { return false }
+      return u.approval != true && u.kettuEvent?.isKettuDivider != true && u.steered != true && !u.sessionMessage
+    }
+
+    #expect(startsTurn(entries[0]))
+    #expect(!startsTurn(entries[2]))
+    #expect(!startsTurn(entries[3]))
+
+    let turnStart = entries.lastIndex(where: startsTurn) ?? 0
+    let turnTools = entries[turnStart...].compactMap { entry -> String? in
+      if case .tool(let t) = entry { return t.id }
+      return nil
+    }
+    #expect(turnTools == ["t1", "t2"])
+    #expect(TurnSettlement.allowsClosingItems(in: entries[turnStart...], runState: .idle))
+  }
 }

@@ -7,6 +7,14 @@ import YuyuKit
 /// so every tab root reads the same ones.
 @Observable
 final class RequestStore {
+  let inFlight = InFlightAnswers()
+
+  /// A cold notification has no open windows to coordinate with.
+  static func beginAnswer(_ host: HostModel?, _ sessionId: String, _ requestId: String) -> InFlightAnswers.Finish? {
+    guard let host, let store = host.app?.requests else { return {} }
+    return store.inFlight.begin(host: host.id, session: sessionId, target: .request(requestId))
+  }
+
   /// What each waiting session asks, read from its host.
   let asks = PendingAsks()
   /// What the tasks that wait for the user wait for.
@@ -136,7 +144,7 @@ extension AppModel {
   var isOverviewInFront: Bool {
     let top: AppRoute? = (regular && selection != nil) ? nil : paths[.home]?.last
     switch top {
-    case .overview, .inboxDetail: return true
+    case .overview, .inboxDetail, .overviewDetail: return true
     default: return false
     }
   }

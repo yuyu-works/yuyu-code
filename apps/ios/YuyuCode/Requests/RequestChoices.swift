@@ -31,7 +31,7 @@ extension OpenRequest {
   func isWholeInHeadline(folder: String?) -> Bool {
     switch self {
     case .permission(let tool):
-      return tool.effectivePermissionRisk != .destructive
+      return tool.allowsQuickApproval
         && !tool.asksForAccess
         && tool.askedAccess.isEmpty
         && tool.firstDiff == nil
@@ -62,16 +62,17 @@ extension OpenRequest {
     switch self {
     case .permission(let tool):
       let destroys = tool.effectivePermissionRisk == .destructive
+      let onceOnly = destroys || tool.permission?.mustAsk == true
       let isEdit = tool.toolKind == .edit
       let options = tool.permission?.options ?? []
       let requestId = tool.permission?.requestId ?? ""
       let deny = options.first { $0.kind == .rejectOnce } ?? options.first { !$0.kind.allows }
       let subject = AskedSubject(tool)
       let missing = subject.isIncomplete ? subject : nil
-      // Never promote an always-allow option on a destructive permission.
+      // A destructive or explicitly per-request permission cannot grant lasting access.
       let once =
         options.first { $0.kind == .allowOnce }
-        ?? (destroys ? nil : options.first { $0.kind.allows })
+        ?? (onceOnly ? nil : options.first { $0.kind.allows })
       let hasMultipleRejects = options.filter { !$0.kind.allows }.count > 1
       var out: [RequestAnswer] = []
       if let deny {
@@ -90,7 +91,7 @@ extension OpenRequest {
           })
       }
       for option in options where option.id != deny?.id && option.id != once?.id {
-        if destroys && option.kind.allows { continue }
+        if onceOnly && option.kind.allows { continue }
         let isSessionAllow =
           option.kind.allows
           && (option.id == kettuAllowSessionOptionId

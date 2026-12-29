@@ -332,6 +332,60 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
     children.first(where: \.waits)
   }
 
+  /// Builds the followed Live Activity state for a workflow task node, preferring any matching
+  /// waiting snapshot row and falling back to the node's own waiting, running, or resting state.
+  public func followTaskState(
+    hostId: String,
+    waiting: [SessionsSnapshot.Row],
+    localTime: (Double) -> Double = { $0 },
+    waitingLine: (String) -> String = { "\($0) is waiting for you" }
+  ) -> FollowState? {
+    guard case .task(let task) = kind else { return nil }
+    let steps = task.steps.map(\.state)
+    if needsYou {
+      if let row = waiting.first(where: { $0.isTask && $0.hostId == hostId && $0.itemId == task.id && $0.waits }) {
+        return FollowState(
+          phase: .needsYou,
+          line: row.ask ?? row.line,
+          count: max(1, requests),
+          since: nil,
+          steps: row.steps ?? steps)
+      }
+      let childLine: String? =
+        if !ownWaits, let askingId = askingChild?.asking?.id,
+          let childRow = waiting.first(where: {
+            !$0.isTask && $0.hostId == hostId && $0.itemId == askingId && $0.waits
+          })
+        {
+          childRow.ask ?? childRow.line
+        } else {
+          nil
+        }
+      let waitingStep = task.steps.first { $0.state == .needsYou }
+      return FollowState(
+        phase: .needsYou,
+        line: childLine ?? waitingStep.map { waitingLine($0.name) },
+        count: max(1, requests),
+        since: nil,
+        steps: steps)
+    }
+    if running {
+      let step = task.steps.first { $0.state == .running }
+      return FollowState(
+        phase: .working,
+        line: step?.name,
+        count: 1,
+        since: Date(timeIntervalSince1970: localTime(step?.startedAt ?? task.updatedAt) / 1000),
+        steps: steps)
+    }
+    return FollowState(
+      phase: .resting,
+      line: nil,
+      count: 0,
+      since: nil,
+      steps: steps)
+  }
+
   /// The sessions its row and the rows under it show, which a change to builds it again.
   public var sessionIds: [String] {
     var ids = allSubagents.map(\.id)

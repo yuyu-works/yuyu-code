@@ -211,6 +211,7 @@ final class MarketplaceModel {
   @ObservationIgnored private var followers = 0
   @ObservationIgnored private var following: Task<Void, Never>?
 
+  /// Whether this computer's Marketplace settings are actively kept in sync via `followKept()`.
   var isFollowingKept: Bool { followers > 0 }
 
   // The Kettu Marketplace and Published, read with the computer's own Kettu account.

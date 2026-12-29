@@ -333,8 +333,7 @@ struct ApprovalLockGuardTests {
     #expect(!replySlice.contains("options: []"))
 
     let answers = try read("YuyuCode/Notifications/RequestAnswers.swift")
-    let fnIdx = try #require(answers.range(of: "func answerQuestionText("))
-    let fnSlice = String(answers[fnIdx.lowerBound...].prefix(1500))
+    let fnSlice = try slice(answers, from: "func answerQuestionText(", to: "func reply(")
     let guardIdx = try #require(fnSlice.range(of: "blocksExternalQuestionTextReply"))
     let rpcIdx = try #require(fnSlice.range(of: "respondToQuestions"))
     #expect(guardIdx.lowerBound < rpcIdx.lowerBound)
@@ -463,7 +462,7 @@ struct ApprovalLockGuardTests {
   @Test("App Lock covers sharing")
   func appLockCoversSharing() throws {
     let root = try read("YuyuCode/YuyuCodeApp.swift")
-    let foreground = try slice(root, from: ".onChange(of: scenePhase,", to: "app.setForeground(")
+    let foreground = try slice(root, from: ".onChange(of: scenePhase,", to: "app.scenePhaseChanged(")
     #expect(foreground.contains("app.lock.sceneChanged("))
     let controller = try read("YuyuShare/ShareViewController.swift")
     let view = try read("YuyuShare/ShareView.swift")
