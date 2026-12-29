@@ -116,6 +116,31 @@ describe.each(['en', 'zh-CN'] as const)('Prompt stash menu (%s)', (locale) => {
     expect(button.title).toContain('Save changes')
   })
 
+  it('expands two similar prompts independently without swapping the current draft', async () => {
+    const start = 'The same first line. '.repeat(10)
+    const first = `${start}\nRead the report\nSend to A`
+    const second = `${start}\nRead the report\nSend to B`
+    const items = [entry('a', { text: first }), entry('b', { text: second })]
+    const { source, actions } = await openStash(items, 'Keep editing')
+    const [a, b] = screen.getAllByRole('button', { name: i18n.t('routines:routine.expandPrompt') })
+    if (!a || !b) throw new Error('Missing expand actions')
+    act(() => a.focus())
+    fireEvent.click(a)
+    expect(a.getAttribute('aria-expanded')).toBe('true')
+    expect(b.getAttribute('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(a)
+    fireEvent.click(b)
+    const [rowA, rowB] = screen.getAllByRole('listitem')
+    expect(rowA?.textContent).toContain(first)
+    expect(rowB?.textContent).toContain(second)
+    fireEvent.click(a)
+    expect(rowA?.textContent).not.toContain(first)
+    expect(rowB?.textContent).toContain(second)
+    expect(items.map((item) => item.id)).toEqual(['a', 'b'])
+    expect(source.text).toBe('Keep editing')
+    for (const action of Object.values(actions)) expect(action).not.toHaveBeenCalled()
+  })
+
   it('copies the focused draft in full without swapping, removing or closing it', async () => {
     const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
     const items = [

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { EditorView } from '@codemirror/view'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -15,7 +15,7 @@ import {
 } from '@renderer/components/ui/combobox'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { Composer } from '@renderer/features/session/composer/composer'
-import { clearDraft, readDraft } from '@renderer/features/session/composer/drafts'
+import { clearDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
 import { applyLanguage } from '@renderer/lib/i18n'
 import {
   draftAttachments,
@@ -23,6 +23,7 @@ import {
   type DraftAttachment,
 } from '@renderer/stores/attachments'
 import { useFilesStore, type ProjectFiles } from '@renderer/stores/files'
+import { stashPrompt, stashedPromptsForScope } from '@renderer/stores/prompt-stash'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { seedStores, settle } from './fixtures'
@@ -186,6 +187,45 @@ afterEach(() => {
   vi.restoreAllMocks()
   setDraftAttachments(SESSION, [])
   clearDraft(SESSION)
+})
+
+it('keeps stashed drafts readable, copyable and removable while the agent starts', async () => {
+  const replica = useThreadsStore.getState().replicas[SESSION]
+  const state = replica?.state
+  if (!replica || !state) throw new Error('Missing session')
+  const session = { ...state.session, status: 'starting' as const }
+  const starting = { ...replica, state: { ...state, session } }
+  useThreadsStore.setState({ replicas: { [SESSION]: starting } })
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
+  stashPrompt({
+    scopeKey: SESSION,
+    text: 'Saved prompt',
+    attachments: [],
+    mentions: [],
+    quotes: [],
+    artifacts: [],
+    browserAnnotations: [],
+  })
+  writeDraft(SESSION, 'Keep editing')
+  await open()
+  expect(screen.getByRole('button', { name: '1 stashed prompt' })).toBeTruthy()
+  act(() => emitAppEvent({ kind: 'stash-prompt' }))
+  await settle()
+  const row = screen.getByRole('button', { name: 'Saved prompt' })
+  expect(row.getAttribute('aria-disabled')).toBe('true')
+  fireEvent.click(row)
+  expect(text()).toBe('Keep editing')
+  fireEvent.click(screen.getByRole('button', { name: 'Copy' }))
+  await settle()
+  expect(write).toHaveBeenCalledExactlyOnceWith('Saved prompt')
+  document.documentElement.dataset.reduceMotion = 'always'
+  try {
+    fireEvent.keyDown(row, { key: 'Delete' })
+    expect(stashedPromptsForScope(SESSION)).toEqual([])
+    expect(screen.getByRole('button', { name: 'Undo remove' })).toBeTruthy()
+  } finally {
+    delete document.documentElement.dataset.reduceMotion
+  }
 })
 
 describe('the @ menu while its sessions change (#9507)', () => {

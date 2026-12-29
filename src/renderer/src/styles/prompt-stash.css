@@ -112,7 +112,7 @@
   overflow: hidden auto;
   scrollbar-width: none;
 }
-/* Rows are of one height, so the current one's fill glides by its number. */
+/* Slide the highlight only while the rows share a height. */
 .ks-stash-fill {
   position: absolute;
   inset: 0 0 auto;
@@ -131,6 +131,25 @@
   height: var(--stash-row);
   overflow: hidden;
   border-radius: var(--stash-row-radius);
+}
+.ks-stash-list:has(.ks-stash-row__full) .ks-stash-fill {
+  display: none;
+}
+.ks-stash-list:has(.ks-stash-row__full) .ks-stash-row:focus-within {
+  background: var(--bg-hover);
+}
+.ks-stash-row:has(.ks-stash-row__full) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: var(--stash-row) auto;
+  height: auto;
+}
+.ks-stash-row__full {
+  grid-column: 1 / -1;
+  padding: 0 var(--stash-inset) var(--stash-inset);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
 }
 .ks-stash-row__main {
   display: flex;
@@ -193,6 +212,12 @@
     background-color var(--duration-fast) var(--ease-standard),
     color var(--duration-fast) var(--ease-standard);
 }
+.ks-stash-row__end:has(.ks-stash-row__expand) {
+  width: calc(3 * var(--stash-action));
+}
+.ks-stash-row__expand {
+  right: calc(2 * var(--stash-action));
+}
 .ks-stash-row__copy {
   right: var(--stash-action);
 }
@@ -204,7 +229,7 @@
   outline: var(--border-width-focus) solid var(--focus-ring-color);
   outline-offset: -1.5px;
 }
-/* The end shows what is attached, or Copy and Remove on the row pointed at or in focus. */
+/* The end shows what is attached, or actions on the row pointed at or in focus. */
 .ks-stash-menu:not([data-phone]) .ks-stash-row:focus-within .ks-stash-row__held {
   visibility: hidden;
 }

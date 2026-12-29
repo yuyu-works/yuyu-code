@@ -7,6 +7,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -17,7 +18,9 @@ import {
 import {
   Archive02Icon,
   ArchiveArrowDownIcon,
+  ArrowDown01Icon,
   ArrowTurnBackwardIcon,
+  ArrowUp01Icon,
   Attachment01Icon,
   Cancel01Icon,
   Copy01Icon,
@@ -124,6 +127,7 @@ export interface PromptStashControlProps {
   scopeKey: string
   items: readonly StashedPrompt[]
   draft: StashDraft
+  starting?: boolean
   disabled: boolean
   onStash: () => void
   onRestore: (id: string) => void
@@ -135,6 +139,7 @@ export const PromptStashControl = memo(function PromptStashControl({
   scopeKey,
   items,
   draft,
+  starting,
   disabled,
   onStash,
   onRestore,
@@ -219,6 +224,9 @@ export const PromptStashControl = memo(function PromptStashControl({
     [input],
   )
 
+  if (starting && items.length === 0 && !undo) return null
+
+  const canStash = hasDraft && !disabled
   const shortcut = formatShortcut(PROMPT_STASH_SHORTCUT)
   const ariaShortcut = toAriaKeyShortcuts(PROMPT_STASH_SHORTCUT, platform)
   const count = items.length
@@ -233,7 +241,7 @@ export const PromptStashControl = memo(function PromptStashControl({
 
   return (
     <span className="ks-stash-controls">
-      {hasDraft && (
+      {hasDraft && !starting && (
         <Tooltip>
           <TooltipTrigger
             render={
@@ -276,7 +284,7 @@ export const PromptStashControl = memo(function PromptStashControl({
                 aria-label={
                   count > 0 ? t('stash.regionLabel', { count }) : t('stash.triggerBoxLabel')
                 }
-                aria-keyshortcuts={hasDraft ? undefined : ariaShortcut}
+                aria-keyshortcuts={canStash ? undefined : ariaShortcut}
               />
             }
           >
@@ -288,7 +296,7 @@ export const PromptStashControl = memo(function PromptStashControl({
             )}
           </TooltipTrigger>
           <TooltipContent>
-            {phone || hasDraft ? t('stash.triggerBoxLabel') : withShortcut('triggerBoxTooltip')}
+            {phone || canStash ? t('stash.triggerBoxLabel') : withShortcut('triggerBoxTooltip')}
           </TooltipContent>
         </Tooltip>
         <PopoverContent
@@ -494,7 +502,7 @@ function StashMenu({
         </div>
       ) : (
         <>
-          {swaps && <div className="ks-stash-label">{t('stash.swapLabel')}</div>}
+          {swaps && !disabled && <div className="ks-stash-label">{t('stash.swapLabel')}</div>}
           <div ref={lockWidth} className="ks-stash-list" role="list">
             {current !== -1 && (
               <span
@@ -561,6 +569,10 @@ function StashRow({
   onRemove: () => void
 }) {
   const { t } = useTranslation('composer')
+  const { t: prompt } = useTranslation('routines')
+  const [expanded, setExpanded] = useState(false)
+  const bodyId = useId()
+  const expandLabel = prompt(expanded ? 'routine.collapsePrompt' : 'routine.expandPrompt')
   const text = formatStashedPromptPreview(entry)
   const held = heldParts(entry, t).join(' · ')
   const names = [
@@ -596,6 +608,20 @@ function StashRow({
             {heldCount(entry)}
           </span>
         )}
+        {text && (
+          <button
+            type="button"
+            className="ks-stash-row__action ks-stash-row__expand"
+            tabIndex={tabIndex}
+            aria-label={expandLabel}
+            title={expandLabel}
+            aria-expanded={expanded}
+            aria-controls={expanded ? bodyId : undefined}
+            onClick={() => setExpanded((value) => !value)}
+          >
+            <Glyph icon={expanded ? ArrowUp01Icon : ArrowDown01Icon} size={14} />
+          </button>
+        )}
         <button
           type="button"
           className="ks-stash-row__action ks-stash-row__copy"
@@ -617,6 +643,11 @@ function StashRow({
           <Glyph icon={Cancel01Icon} size={14} />
         </button>
       </span>
+      {expanded && (
+        <div id={bodyId} className="ks-stash-row__full" dir="auto">
+          {formatStashedPromptFullText(entry)}
+        </div>
+      )}
     </div>
   )
 }
