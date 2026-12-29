@@ -46,6 +46,7 @@ import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.RelayGrant
 import com.anzhiyu.yuyucode.kit.account.RelayToken
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
+import com.anzhiyu.yuyucode.kit.account.without
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.jsonObj
 import com.anzhiyu.yuyucode.kit.core.jsonObjNullable
@@ -474,6 +475,10 @@ class RelayRegionService(
     private var grant: RelayGrant? = null
     private val relay: RelayToken? get() = grant?.credentials
     private var restored = false
+    private var needsRestore = false
+    private var restoring = false
+    private var lastRestoreMs: Long? = null
+    private var grantRevision = 0L
     private var rdCredential: RelayToken? = null
     private var accessFingerprint: String? = null
     private var activeOwner: YuyuAccount.ReportOwner? = null
@@ -690,20 +695,30 @@ class RelayRegionService(
     fun changes(): Flow<Unit> = _changes.asSharedFlow()
 
     /** 开启或关闭中继服务（登录且未开启纯本地模式时为 true；关闭时立即清除中继令牌并停止轮询）。 */
-    suspend fun setActive(active: Boolean) {
+    suspend fun setActive(active: Boolean, keepRelay: Boolean = false) {
         val effective = active && allowActivation()
         mutex.withLock {
             val session = accountSession()
             val account = rdAccount()
             val owner = relayAccount?.reportOwners?.value
             val switched = session != activeSession || account != activeAccount || owner !== activeOwner
-            if (this.active == effective && !switched) return
+            if (this.active == effective && !switched) {
+                restoreLaterLocked()
+                return
+            }
+            if (this.active && !effective && !switched && !keepRelay && owner != null && account != null) {
+                relayAccount?.keepRelay(owner, account, null, nowMs(), elapsedMs())
+            }
             activeOwner = owner
             if (switched && (activeAccount != null || session != 0L)) rdConsent?.clear()
             activeSession = session
             activeAccount = account
             this.active = effective
             activeGeneration += 1L
+            needsRestore = effective
+            restoring = false
+            lastRestoreMs = null
+            restored = false
             cancelRetriesLocked()
             if (!effective || switched) {
                 clearWaitsLocked()
@@ -719,15 +734,45 @@ class RelayRegionService(
                 if (switched || previous !== sponsorList) saved.etag = null
                 syncRdLocked()
             }
-            if (effective && account != null && features?.contains(Relay.RELAY_TOKENS_FEATURE) != false) {
-                grant = owner?.let { relayAccount?.restoreRelay(it, account, nowMs(), elapsedMs()) }
-                restored = grant != null
-                relay?.let { rememberMainLocked(it.token) }
-            }
+            restoreLaterLocked()
             syncWakeMirrorsLocked()
             rescheduleLocked()
         }
         emitChanged()
+    }
+
+    /** First use never waits for a locked key. Retry a missed read or a failed write on a later dial. */
+    private fun restoreLaterLocked() {
+        val login = relayAccount ?: return
+        val owner = activeOwner ?: return
+        val account = activeAccount ?: return
+        if (restoring || !currentLoginLocked() || features?.contains(Relay.RELAY_TOKENS_FEATURE) == false) return
+        if ((!needsRestore || grant != null) && !login.needsRelayRetry) return
+        val now = elapsedMs()
+        if (lastRestoreMs?.let { now - it in 0L until 5_000L } == true) return
+        restoring = true
+        lastRestoreMs = now
+        val generation = activeGeneration
+        val revision = grantRevision
+        scope.launch {
+            val read = login.restoreRelay(owner, account, nowMs(), elapsedMs())
+            mutex.withLock {
+                if (generation != activeGeneration) return@launch
+                restoring = false
+                if (read == null || !currentLoginLocked()) return@launch
+                needsRestore = false
+                if (features?.contains(Relay.RELAY_TOKENS_FEATURE) == false || grant != null || revision != grantRevision) return@launch
+                val until = elapsedMs() + RelayToken.MAX_LIFETIME_MS
+                read.refused.forEach { refusedGrants[it] = until }
+                val kept = read.grant?.without(refusedGrants.keys) ?: return@launch
+                grant = kept
+                restored = true
+                rememberMainLocked(kept.credentials.token)
+                syncRdLocked()
+                syncWakeMirrorsLocked()
+            }
+            emitChanged()
+        }
     }
 
     /** Transitions foreground/background mode; triggers due measurements in the foreground. */
@@ -1521,6 +1566,7 @@ class RelayRegionService(
     suspend fun token(refused: String? = null): String? {
         if (refused != null) refusedMainToken(refused)
         val (wasRelay, eligible, generation) = mutex.withLock {
+            restoreLaterLocked()
             val current = mainGrantLocked()
             if (current != null) {
                 if (current.expiresAtMs - nowMs() > timing.renewMs) return current.token
@@ -2839,18 +2885,21 @@ class RelayRegionService(
 
     private fun fingerprint(token: String) = Base64Url.encode(CryptoPrimitives.sha256(token.encodeToByteArray()))
 
-    private suspend fun saveGrantLocked() {
+    private suspend fun saveGrantLocked(discard: Boolean = false) {
         syncRdLocked()
         syncWakeMirrorsLocked()
         val account = activeAccount ?: return
         val owner = activeOwner ?: return
-        if (currentLoginLocked()) relayAccount?.keepRelay(owner, account, grant, nowMs(), elapsedMs())
+        if (currentLoginLocked()) {
+            if (grant != null || discard) grantRevision++
+            relayAccount?.keepRelay(owner, account, grant, nowMs(), elapsedMs(), refusedGrants.keys, discard)
+        }
     }
 
     private suspend fun forgetGrantLocked() {
         grant = null
         relayTokenJob = null
-        saveGrantLocked()
+        saveGrantLocked(discard = true)
     }
 
     /** A rejection retires the exact credential even when another socket won the race. */

@@ -167,7 +167,8 @@ class InstanceScope internal constructor(
      * [keepSignIn] is for a new scope of the same server, which goes on with the same sign-in.
      */
     suspend fun deactivateForSwitch(keepSignIn: Boolean = false, onSignedOut: () -> Unit = {}) {
-        runCatching { regions.setActive(false) }
+        // The account below retires the grant on a server change, but keeps it on a scope rebuild.
+        runCatching { regions.setActive(false, keepRelay = true) }
         runCatching { regions.setForeground(false) }
         runCatching { siteIcons.clear() }
         if (instance.isSelfHosted && !keepSignIn) deviceCache.clearUsage()

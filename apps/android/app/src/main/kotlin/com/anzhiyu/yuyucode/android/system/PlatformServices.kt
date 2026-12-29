@@ -37,6 +37,7 @@ import com.anzhiyu.yuyucode.android.BuildConfig
 import com.anzhiyu.yuyucode.android.R
 import com.anzhiyu.yuyucode.android.app.YuyuApplication
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.kit.account.RelayInvalidations
 import com.anzhiyu.yuyucode.kit.instance.InstanceSecretStoreFactory
 import com.anzhiyu.yuyucode.kit.instance.InstanceStorageLayout
 import com.anzhiyu.yuyucode.kit.instance.ServerInstance
@@ -317,9 +318,22 @@ open class AndroidInstanceSecretStoreFactory(
         } catch (_: Exception) {
             return null
         }
-        return object : SecretStore {
-            override fun read(account: String): ByteArray? = synchronized(relayLock) {
-                if (generation == relayScope) store.read(account) else null
+        return object : SecretStore, RelayInvalidations {
+            private val markers by lazy { context.getSharedPreferences("yuyu_relay_invalidations_v1", Context.MODE_PRIVATE) }
+
+            override fun readInvalidation(): String? = synchronized(relayLock) {
+                if (generation == relayScope) markers.getString("invalid", null) else null
+            }
+
+            override fun writeInvalidation(value: String?): Unit = synchronized(relayLock) {
+                if (generation == relayScope) check(markers.edit().putString("invalid", value).commit())
+            }
+
+            override fun read(account: String): ByteArray? {
+                if (!synchronized(relayLock) { generation == relayScope }) return null
+                // A locked keystore must not prevent recording a refusal or starting a new scope.
+                val bytes = store.read(account)
+                return synchronized(relayLock) { if (generation == relayScope) bytes else null }
             }
 
             override fun write(secret: ByteArray, account: String): Unit = synchronized(relayLock) {

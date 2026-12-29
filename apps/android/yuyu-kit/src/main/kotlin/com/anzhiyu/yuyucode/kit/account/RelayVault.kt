@@ -55,12 +55,29 @@ internal class RelayGrant(
     }
 }
 
-/** Called only while the account mutex owns the login. No access or refresh token goes into the record. */
+/** Non-secret storage independent of the key needed to read or replace a grant. */
+interface RelayInvalidations {
+    fun readInvalidation(): String?
+    fun writeInvalidation(value: String?)
+}
+
+/** Only [read] runs outside the account lock. Writes during a read supersede its result. */
 internal class RelayVault(private val store: SecretStore) {
     private val key = "relay-grants-v1"
+    private val invalidations = store as? RelayInvalidations
+    private var reading = false
+    @Volatile private var pending: Change? = null
+    val needsRetry get() = pending != null
 
     @Serializable
     private class Record(val binding: String, val grant: RelayGrant)
+
+    @Serializable
+    private class Invalid(val binding: String, val refused: Set<String>, val all: Boolean)
+
+    private class Change(val record: Record?, val invalid: Invalid?)
+
+    class Read(val grant: RelayGrant? = null, val refused: Set<String> = emptySet(), val repair: Boolean = false)
 
     fun binding(origin: String, instance: String, login: AccountStore.Stored): String {
         val fields = listOf(origin, instance, login.account.profile.id, requireNotNull(login.refreshToken))
@@ -68,38 +85,95 @@ internal class RelayVault(private val store: SecretStore) {
         return Base64Url.encode(CryptoPrimitives.sha256(bytes))
     }
 
-    fun read(binding: String): RelayGrant? {
-        try {
-            val bytes = store.read(key) ?: return null
-            if (bytes.size <= 256 * 1024) {
-                val record = YuyuJson.decodeFromString(Record.serializer(), bytes.decodeToString(throwOnInvalidSequence = true))
-                if (record.binding == binding) return record.grant
-            }
-        } catch (_: Exception) {
-            // Only the optional local copy failed.
-        }
-        clear()
-        return null
+    fun beginRead(): Boolean {
+        if (reading) return false
+        reading = true
+        return true
     }
 
-    fun write(binding: String, grant: RelayGrant?) {
-        if (grant != null) {
-            try {
-                val value = YuyuJson.encodeToString(Record.serializer(), Record(binding, grant))
+    /** Null means the system could not answer. Only bytes we actually received can be malformed. */
+    fun read(binding: String): Read? {
+        val bytes: ByteArray?
+        val invalid: Invalid?
+        try {
+            bytes = store.read(key)
+            invalid = invalidations?.readInvalidation()?.let { YuyuJson.decodeFromString(Invalid.serializer(), it) }
+        } catch (_: Exception) {
+            return null
+        }
+        val marked = invalid?.takeIf { it.binding == binding }
+        val refused = marked?.refused.orEmpty()
+        if (bytes == null) return Read(refused = refused, repair = invalid != null)
+        val record = if (bytes.size > 256 * 1024) null else runCatching {
+            YuyuJson.decodeFromString(Record.serializer(), bytes.decodeToString(throwOnInvalidSequence = true))
+        }.getOrNull()
+        if (record == null || record.binding != binding || marked?.all == true) return Read(repair = true)
+        return Read(record.grant.without(refused), refused, repair = invalid != null)
+    }
+
+    /** A sign-out or a newer exchange can finish while the system is still unlocking the key. */
+    fun endRead(): Boolean {
+        reading = false
+        if (pending == null) return true
+        retry()
+        return false
+    }
+
+    fun write(binding: String, grant: RelayGrant?, refused: Set<String> = emptySet(), discard: Boolean = true) {
+        val rejected = refused.toSet()
+        if (grant == null && !discard) {
+            // A late refusal with no current copy must not erase a different grant on disk.
+            if (rejected.isNotEmpty()) mark(Invalid(binding, rejected, all = false))
+            return
+        }
+        val invalid = when {
+            rejected.isNotEmpty() -> Invalid(binding, rejected, all = false)
+            grant == null -> Invalid(binding, emptySet(), all = true)
+            else -> null
+        }
+        replace(Change(grant?.let { Record(binding, it) }, invalid))
+    }
+
+    fun clear(binding: String? = null) {
+        replace(Change(null, binding?.let { Invalid(it, emptySet(), all = true) }))
+    }
+
+    private fun replace(change: Change) {
+        pending = change
+        if (reading) change.invalid?.let(::mark) else retry()
+    }
+
+    fun retry() {
+        if (reading) return
+        val change = pending ?: return
+        try {
+            val record = change.record
+            if (record == null) {
+                store.delete(key)
+            } else {
+                val value = YuyuJson.encodeToString(Record.serializer(), record)
                 store.write(value.encodeToByteArray(), key)
-                return
-            } catch (_: Exception) {
-                // Do not leave a previous grant available after a failed replacement.
             }
+        } catch (_: Exception) {
+            // A failed renewal write does not make the previous copy invalid.
+            change.invalid?.let(::mark)
+            return
         }
-        clear()
+        pending = null
+        mark(null)
     }
 
-    fun clear() {
-        try {
-            store.delete(key)
-        } catch (_: Exception) {
-            runCatching { store.write(byteArrayOf(), key) }
+    private fun mark(invalid: Invalid?) {
+        runCatching {
+            invalidations?.writeInvalidation(invalid?.let { YuyuJson.encodeToString(Invalid.serializer(), it) })
         }
     }
+}
+
+internal fun RelayGrant.without(refused: Set<String>): RelayGrant? {
+    if (refused.isEmpty()) return this
+    fun rejected(token: String) = Base64Url.encode(CryptoPrimitives.sha256(token.encodeToByteArray())) in refused
+    if (rejected(credentials.token)) return null
+    val kept = credentials.nodeTokens.filterValues { !rejected(it.token) }
+    return if (kept.size == credentials.nodeTokens.size) this else withTokens(credentials.copy(nodeTokens = kept))
 }

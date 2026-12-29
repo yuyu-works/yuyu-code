@@ -94,7 +94,10 @@ class RelayGrantStorageTest {
         accountSession = { owner.sessionGeneration },
         relayAccount = owner,
         dispatcher = StandardTestDispatcher(testScheduler),
-    ).also { it.setActive(true) }
+    ).also {
+        it.setActive(true)
+        runCurrent()
+    }
 
     private fun advance(ms: Long) {
         wall += ms
@@ -308,7 +311,10 @@ class RelayGrantStorageTest {
                     }
                     AccountHttpResponse(200, body.toByteArray())
                 },
-            ).also { it.setActive(true) }
+            ).also {
+                it.setActive(true)
+                runCurrent()
+            }
         }
         try {
             val first = open()

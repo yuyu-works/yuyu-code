@@ -53,9 +53,14 @@ class AccountStore(
         val accessExpiresAtMs: Long? = null,
         /** Set with [refreshToken] for a company sign-in that is renewed, which [CompanySession] reads and writes. */
         val session: Session? = null,
+        /** Carries the same relay binding through a verified refresh of this hosted sign-in. */
+        val relayLogin: RelayLogin? = null,
     ) {
         override fun toString(): String = "Stored(accessExpiresAtMs=$accessExpiresAtMs, session=$session)"
     }
+
+    @Serializable
+    internal class RelayLogin(val original: String, val current: String)
 
     /** What it takes to renew a company sign-in, beside its refresh token. */
     @Serializable
@@ -74,8 +79,8 @@ class AccountStore(
 
     internal fun write(stored: Stored) = store.write(encode(stored), ITEM_KEY)
 
-    internal fun remove() {
-        keptRelays?.clear()
+    internal fun remove(relayBinding: String? = null) {
+        keptRelays?.clear(relayBinding)
         store.delete(ITEM_KEY)
     }
 
@@ -982,28 +987,49 @@ class YuyuAccount(
 
     private fun relayBinding(login: AccountStore.Stored): String? {
         if (service.isSelfHosted || login.refreshToken.isNullOrEmpty()) return null
-        return store.keptRelays?.binding(service.normalizedBase, instanceKey, login)
+        val binding = store.keptRelays?.binding(service.normalizedBase, instanceKey, login) ?: return null
+        return login.relayLogin?.takeIf { it.current == binding }?.original ?: binding
     }
 
-    /** Serialize restoration and replacement with sign-out and refresh-token rotation. */
-    internal suspend fun restoreRelay(owner: ReportOwner, id: String, wall: Long, elapsed: Long): RelayGrant? =
-        withStoredLock {
-            val vault = store.keptRelays ?: return@withStoredLock null
-            val login = stored ?: return@withStoredLock null
-            if (!owner.isCurrent() || login.account.profile.id != id) return@withStoredLock null
-            val binding = relayBinding(login) ?: return@withStoredLock null
-            val read = vault.read(binding) ?: return@withStoredLock null
-            val kept = read.forStorage(id, wall, elapsed)
-            if (kept == null || kept.credentials != read.credentials) vault.write(binding, kept)
-            kept
+    private fun relayBinding(owner: ReportOwner, id: String): String? =
+        stored?.takeIf { owner.isCurrent() && it.account.profile.id == id }?.let(::relayBinding)
+
+    internal val needsRelayRetry get() = store.keptRelays?.needsRetry == true
+
+    /** Never wait for a keystore read with the login or the region service locked. */
+    internal suspend fun restoreRelay(owner: ReportOwner, id: String, wall: Long, elapsed: Long): RelayVault.Read? =
+        withContext(NonCancellable + dispatcher) {
+            val vault = store.keptRelays ?: return@withContext RelayVault.Read()
+            val binding = mutex.withLock {
+                val current = relayBinding(owner, id) ?: return@withContext RelayVault.Read()
+                if (vault.needsRetry) {
+                    vault.retry()
+                    return@withContext RelayVault.Read()
+                }
+                if (!vault.beginRead()) return@withContext null
+                current
+            }
+            val read = vault.read(binding)
+            mutex.withLock {
+                if (!vault.endRead() || binding != relayBinding(owner, id)) return@withLock RelayVault.Read()
+                if (read == null) return@withLock null
+                val kept = read.grant?.forStorage(id, wall, elapsed)
+                if (read.repair || kept?.credentials != read.grant?.credentials) {
+                    vault.write(binding, kept, read.refused)
+                }
+                RelayVault.Read(kept, read.refused)
+            }
         }
 
-    internal suspend fun keepRelay(owner: ReportOwner, id: String, grant: RelayGrant?, wall: Long, elapsed: Long) {
+    internal suspend fun keepRelay(
+        owner: ReportOwner, id: String, grant: RelayGrant?, wall: Long, elapsed: Long,
+        refused: Set<String> = emptySet(), discard: Boolean = true,
+    ) {
         withStoredLock {
-            val login = stored ?: return@withStoredLock
-            if (!owner.isCurrent() || login.account.profile.id != id) return@withStoredLock
-            val binding = relayBinding(login) ?: return@withStoredLock
-            store.keptRelays?.write(binding, grant?.forStorage(id, wall, elapsed))
+            val binding = relayBinding(owner, id) ?: return@withStoredLock
+            val kept = grant?.forStorage(id, wall, elapsed)
+            if (grant != null && kept == null) return@withStoredLock
+            store.keptRelays?.write(binding, kept, refused, discard)
         }
     }
 
@@ -1299,19 +1325,16 @@ class YuyuAccount(
                                     backgroundScope.launch { runCatching { service.revoke(rotatedRefresh) } }
                                     throw SignedOutMidflightException()
                                 }
-                                val updated = kept.copy(refreshToken = rotatedRefresh)
+                                val rotated = kept.copy(refreshToken = rotatedRefresh, relayLogin = null)
+                                val previous = relayBinding(kept)
+                                val current = relayBinding(rotated)
+                                val updated = if (previous != null && current != null && previous != current) {
+                                    rotated.copy(relayLogin = AccountStore.RelayLogin(previous, current))
+                                } else rotated
                                 stored = updated
                                 access = CachedAccess(tokens.accessToken, tokens.accessExpiresAtMs)
                                 val written = writeStoredWithRetry(updated)
                                 dirtyStored = !written
-                                val vault = store.keptRelays
-                                if (vault != null && written && kept.refreshToken != rotatedRefresh) {
-                                    val before = relayBinding(kept)
-                                    val after = relayBinding(updated)
-                                    if (before != null && after != null) {
-                                        vault.read(before)?.let { vault.write(after, it) }
-                                    }
-                                }
                                 // Over before the token is out: whoever is refused it needs a new refresh, not this one.
                                 refreshing = null
                                 tokens.accessToken
@@ -1357,7 +1380,7 @@ class YuyuAccount(
                 return@withStoredLock
             }
             if (updated == kept && !dirtyStored) return@withStoredLock
-            if (kept.account.profile.id != updated.account.profile.id) store.keptRelays?.clear()
+            if (kept.account.profile.id != updated.account.profile.id) store.keptRelays?.clear(relayBinding(kept))
             stored = updated
             setStatusLocked(AccountStatus.SignedIn(updated.account))
             dirtyStored = !writeStoredWithRetry(updated)
@@ -1404,7 +1427,7 @@ class YuyuAccount(
         attempt = null
         isUnread = false
         val before = stored?.account?.profile?.id
-        store.keptRelays?.clear()
+        store.keptRelays?.clear(stored?.let(::relayBinding))
         advanceSession(signingOut = before != null && before != account.profile.id)
         stored = kept
         dirtyStored = false
@@ -1533,7 +1556,7 @@ class YuyuAccount(
                         else -> null
                     }
                 } else {
-                    if (!keepSignIn) store.keptRelays?.clear()
+                    if (!keepSignIn) store.keptRelays?.clear(stored?.let(::relayBinding))
                     advanceSession(signingOut = false)
                     access = null
                     refreshing = null
@@ -1583,6 +1606,7 @@ class YuyuAccount(
     }
 
     private fun forgetStateLocked(reason: SignedOutReason?) {
+        val binding = stored?.let(::relayBinding)
         advanceSession(signingOut = stored != null)
         stored = null
         access = null
@@ -1592,7 +1616,7 @@ class YuyuAccount(
         renewing = null
         setStatusLocked(AccountStatus.SignedOut(reason = reason, failure = null))
         // One of its own only: the next one may be there already.
-        if (company != null && renewed != null) company.discard(renewed) else runCatching { store.remove() }
+        if (company != null && renewed != null) company.discard(renewed) else runCatching { store.remove(binding) }
         followLocked()
     }
 

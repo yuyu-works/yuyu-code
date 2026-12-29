@@ -1,0 +1,252 @@
+package com.anzhiyu.yuyucode.kit.account
+
+import com.anzhiyu.yuyucode.kit.remote.MemorySecretStore
+import com.anzhiyu.yuyucode.kit.remote.RelayRegionService
+import com.anzhiyu.yuyucode.kit.remote.SecretStore
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class RelayVaultRecoveryTest {
+    private val wall = 1_800_000_000_000L
+    private var elapsed = 60_000L
+    private val login = MemorySecretStore()
+    private val disk = MemorySecretStore()
+    private var item = ""
+    private var reads = 0
+    private var locked = false
+    private var readOnly = false
+    private var marker: String? = null
+    private var afterRead: (() -> Unit)? = null
+    private val saved = CompletableDeferred<Unit>()
+    private val vault = object : SecretStore by disk, RelayInvalidations {
+        override fun readInvalidation() = marker
+        override fun writeInvalidation(value: String?) { marker = value }
+
+        override fun read(account: String): ByteArray? {
+            reads++
+            if (locked) throw IOException()
+            return disk.read(account).also { afterRead?.invoke() }
+        }
+
+        override fun write(secret: ByteArray, account: String) {
+            if (locked || readOnly) throw IOException()
+            disk.write(secret, account)
+            item = account
+            if (secret.decodeToString().contains("kr1.new")) saved.complete(Unit)
+        }
+
+        override fun delete(account: String) {
+            if (readOnly) throw IOException()
+            disk.delete(account)
+        }
+    }
+
+    private fun account(dispatcher: CoroutineDispatcher): YuyuAccount {
+        val service = AccountService(nowMs = { wall }, fetcher = AccountHttpFetcher {
+            val body = """{"access_token":"access","refresh_token":"rotated","expires_in":3600}"""
+            AccountHttpResponse(200, body.toByteArray())
+        })
+        return YuyuAccount(
+            service, AccountStore(login, relayVault = vault), AccountClientInfo("Phone", "Android", "arm64", "1"),
+            nowMs = { wall }, dispatcher = dispatcher,
+        )
+    }
+
+    private fun regions(
+        dispatcher: CoroutineDispatcher,
+        owner: YuyuAccount = account(dispatcher),
+        exchange: suspend () -> RelayToken = { throw IOException() },
+    ) = RelayRegionService(
+        relayAccount = owner,
+        accountSession = { owner.sessionGeneration },
+        rdAccount = { (owner.status.value as? AccountStatus.SignedIn)?.account?.profile?.id },
+        exchangeRelayToken = exchange,
+        accessToken = { null },
+        fetcher = AccountHttpFetcher { throw IOException() },
+        nowMs = { wall },
+        elapsedMs = { elapsed },
+        dispatcher = dispatcher,
+    )
+
+    private fun grant(value: String) = RelayToken("kr1.$value", wall + 3_600_000L, validUntilMs = wall + 43_200_000L)
+
+    private suspend fun TestScope.seed() {
+        AccountStore(login).write(AccountStore.Stored(
+            refreshToken = "initial",
+            account = SignedInAccount(profile = AccountProfile("reader", "reader@example.com", "Test"), subscription = "active"),
+        ))
+        val service = regions(StandardTestDispatcher(testScheduler)) { grant("old") }
+        service.setActive(true)
+        runCurrent()
+        assertEquals("kr1.old", service.token())
+        runCurrent()
+        service.close()
+        assertNotNull(disk.read(item))
+        reads = 0
+    }
+
+    @Test
+    fun aLockedReadIsNotADeletionAndDoesNotSpinOnRepeatedActivationsOrDials() = runTest {
+        seed()
+        val original = checkNotNull(disk.read(item))
+        locked = true
+        val active = regions(StandardTestDispatcher(testScheduler))
+        active.setActive(true)
+        assertEquals(0, reads)
+        runCurrent()
+        assertEquals(1, reads)
+        assertTrue(original.contentEquals(disk.read(item)))
+        locked = false
+        elapsed += 4_999L
+        active.setActive(true)
+        assertNull(active.token())
+        runCurrent()
+        assertEquals(1, reads)
+        elapsed++
+        active.token()
+        runCurrent()
+        assertEquals(2, reads)
+        assertEquals("kr1.old", active.token())
+        active.close()
+    }
+
+    @Test
+    fun aSlowReadDoesNotHoldTheLoginOrRelayLockOrOverwriteAFreshExchange() = runBlocking {
+        runTest { seed() }
+        val started = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        afterRead = {
+            started.complete(Unit)
+            check(release.await(10, TimeUnit.SECONDS))
+        }
+        val owner = account(Dispatchers.IO)
+        val active = regions(Dispatchers.IO, owner) { grant("new") }
+        try {
+            val activation = async(Dispatchers.IO) { active.setActive(true) }
+            withTimeout(5_000L) {
+                started.await()
+                activation.await()
+                assertTrue(owner.commitIfCurrent(owner.sessionGeneration) { true } == true)
+                active.snapshot()
+                assertEquals("kr1.new", active.token())
+            }
+            release.countDown()
+            withTimeout(5_000L) { saved.await() }
+            assertEquals("kr1.new", active.token())
+            assertTrue(checkNotNull(disk.read(item)).decodeToString().contains("kr1.new"))
+        } finally {
+            release.countDown()
+            active.close()
+        }
+    }
+
+    @Test
+    fun rotatingTheLoginWhileLockedNeedsNoReadAndDoesNotLoseTheBinding() = runTest {
+        seed()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        locked = true
+        assertEquals("access", account(dispatcher).accessToken())
+        assertEquals(0, reads)
+        locked = false
+        val reopened = regions(dispatcher)
+        reopened.setActive(true)
+        runCurrent()
+        assertEquals("kr1.old", reopened.token())
+        reopened.close()
+        val accounts = AccountStore(login)
+        accounts.write(checkNotNull(accounts.read()).copy(refreshToken = "unrelated"))
+        val other = regions(dispatcher)
+        other.setActive(true)
+        runCurrent()
+        assertNull(other.token())
+        assertNull(disk.read(item))
+        other.close()
+    }
+
+    @Test
+    fun aFailedReplacementLeavesThePreviousCopyUntilTheNewOneCanBeSaved() = runTest {
+        seed()
+        val original = checkNotNull(disk.read(item))
+        locked = true
+        val active = regions(StandardTestDispatcher(testScheduler)) { grant("new") }
+        active.setActive(true)
+        runCurrent()
+        assertEquals("kr1.new", active.token())
+        runCurrent()
+        assertTrue(original.contentEquals(disk.read(item)))
+        locked = false
+        elapsed += 5_000L
+        assertEquals("kr1.new", active.token())
+        runCurrent()
+        assertTrue(checkNotNull(disk.read(item)).decodeToString().contains("kr1.new"))
+        active.close()
+    }
+
+    @Test
+    fun aRefusalThatCouldNotBeErasedIsFilteredAfterRestartAndErasedWhenWritable() = runTest {
+        seed()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val active = regions(dispatcher)
+        active.setActive(true)
+        runCurrent()
+        readOnly = true
+        active.refusedMainToken("kr1.old")
+        runCurrent()
+        active.close()
+        assertNotNull(disk.read(item))
+        val invalid = checkNotNull(marker)
+        assertFalse(listOf("kr1.old", "initial", "reader").any { it in invalid })
+        val reopened = regions(dispatcher)
+        reopened.setActive(true)
+        runCurrent()
+        assertNull(reopened.token())
+        assertNotNull(marker)
+        readOnly = false
+        elapsed += 5_000L
+        reopened.setActive(true)
+        runCurrent()
+        assertNull(disk.read(item))
+        assertNull(marker)
+        reopened.close()
+    }
+
+    @Test
+    fun disablingRelayWhileTheVaultIsReadOnlyInvalidatesTheKeptGrant() = runTest {
+        seed()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val active = regions(dispatcher)
+        active.setActive(true)
+        runCurrent()
+        readOnly = true
+        active.setActive(false)
+        runCurrent()
+        active.close()
+        assertNotNull(marker)
+        readOnly = false
+        val reopened = regions(dispatcher)
+        reopened.setActive(true)
+        runCurrent()
+        assertNull(reopened.token())
+        assertNull(disk.read(item))
+        reopened.close()
+    }
+}
