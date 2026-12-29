@@ -5600,6 +5600,7 @@ export class TaskEngine implements TaskSessionHooks {
       archived &&
       (!parsed.ok ||
         question ||
+        (inspect.outside === true && !ref.task.outside) ||
         stillAsks(ref.round, summary) ||
         !isFinalRemoteTurn(ref.round, inspect, rt?.baseLastTurnAt, rt?.archived) ||
         // Legacy stop requests allow an absent owner. Advancing a workflow needs a match.

@@ -11947,6 +11947,7 @@ steps:
     ['wrong-session', false],
     ['wrong-owner', false],
     ['missing-owner', false],
+    ['outside-turn', false],
     ['stale', false],
     ['invalid-outcome', false],
   ] as const)('checks the archived remote step report on %s', async (kind, accepted) => {
@@ -12017,6 +12018,7 @@ steps:
             ok: true,
             data: {
               summary: summary(call.sessionId),
+              outside: kind === 'outside-turn',
               remoteStartedBy: {
                 ...created?.params.remoteStartedBy,
                 ...(kind === 'wrong-owner' ? { sessionId: 'another-task' } : {}),
