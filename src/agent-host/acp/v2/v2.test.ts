@@ -6195,12 +6195,14 @@ describe('DualAcpConnection protocol negotiation', () => {
     'server insists',
     'pending downgrade',
     'restore refused',
+    'restore timeout',
     'mode omitted',
     'lowered during restore',
     'owner lost during restore',
   ])('restores only a current owner selection after agy v2 restart (%s)', async (kind) => {
     const sessionId = 'agy-mode'
     const full = 'full-access'
+    const timeout = kind === 'restore timeout'
     const selected = !kind.startsWith('server') && kind !== 'chosen later'
     const models = (currentValue: string) =>
       kind === 'model reset'
@@ -6288,7 +6290,7 @@ describe('DualAcpConnection protocol negotiation', () => {
           return { configOptions: [mode('default'), ...models(String(params.value))] }
         if (kind === 'restore refused') throw new V2RequestError(-32602, 'Mode unavailable')
         if (kind === 'offer withdrawn') return { configOptions: [mode(full, false)] }
-        if (kind.endsWith('during restore') && params.value === full) {
+        if ((timeout || kind.endsWith('during restore')) && params.value === full) {
           restoring.resolve()
           await finishRestore.promise
         }
@@ -6348,8 +6350,13 @@ describe('DualAcpConnection protocol negotiation', () => {
       if (kind === 'lowered during resume' || kind === 'lowered during omitted mode') {
         update(await conn.setConfigOption(sessionId, 'mode', 'plan'))
       }
+      if (timeout) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       release.resolve()
-      if (kind.endsWith('during restore')) {
+      if (timeout) {
+        await restoring.promise
+        await vi.advanceTimersByTimeAsync(3_001)
+        expect(turns).toBe(2)
+      } else if (kind.endsWith('during restore')) {
         await restoring.promise
         if (kind === 'owner lost during restore') direct = false
         else update(await conn.setConfigOption(sessionId, 'mode', 'plan'))
@@ -6365,6 +6372,7 @@ describe('DualAcpConnection protocol negotiation', () => {
       if (kind === 'pending downgrade') expect(current?.pending?.value).toBe('plan')
       const sent =
         restore ||
+        timeout ||
         kind === 'restore refused' ||
         kind === 'offer withdrawn' ||
         kind.endsWith('during restore')
@@ -6380,7 +6388,16 @@ describe('DualAcpConnection protocol negotiation', () => {
       )
       await ask()
       expect(permissions).toHaveLength(restore ? 0 : 1)
+      if (timeout) {
+        finishRestore.resolve()
+        await vi.advanceTimersByTimeAsync(0)
+        const after = target.context().thread.session.config.find((o) => o.id === 'mode')
+        expect(after?.value).toBe('default')
+        await ask()
+        expect(permissions).toHaveLength(2)
+      }
     } finally {
+      if (timeout) vi.useRealTimers()
       release.resolve()
       finishRestore.resolve()
       conn.close()

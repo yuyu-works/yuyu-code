@@ -2605,7 +2605,7 @@ export class AcpV2Connection implements AgentConnection {
             ...(meta ? { _meta: meta } : {}),
           })
         }),
-      applyOption: (id, value) => this.setConfigOption(sessionId, id, value, true),
+      applyOption: (id, value, signal) => this.setConfigOption(sessionId, id, value, true, signal),
       ensureModel: (cfg, preferredModel) =>
         this.ensureAgyModelForSession(sessionId, cfg, { applyRemote: true, preferredModel }, true),
       applyReattached: async (opened, response, restoreConfig) => {
@@ -3932,6 +3932,7 @@ export class AcpV2Connection implements AgentConnection {
     optionId: string,
     value: string | boolean,
     reattaching = false,
+    signal?: AbortSignal,
   ): Promise<ConfigOption[]> {
     const isAgyModelSwitch =
       this.agy && isAgyModelOptionId(optionId, this.knownAgyConfig(sessionId))
@@ -3979,8 +3980,10 @@ export class AcpV2Connection implements AgentConnection {
           typeof wireValue === 'boolean'
             ? { sessionId, configId: optionId, type: 'boolean' as const, value: wireValue }
             : { sessionId, configId: optionId, type: 'id' as const, value: wireValue },
+          signal ? { cancellationSignal: signal, stopWaitingOnCancel: true } : undefined,
         ),
       )
+      signal?.throwIfAborted()
     } catch (error) {
       if (isAgyModelSwitch && isAgyPoisonedModelError(error)) {
         this.agyPoisonedSessions.add(sessionId)

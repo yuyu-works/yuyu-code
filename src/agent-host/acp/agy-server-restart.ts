@@ -15,10 +15,12 @@ import {
 import { isFullAccessMode } from '@shared/agents'
 import { isConfigValue, parseAgyInlineWarning, type ConfigOption } from '@shared/thread'
 import { AgentRequestError, type SessionOptions } from '../connection'
+import { raceAbort } from '../race-abort'
 import { mergePreservedConfig, needsRestore, restoreOrder, SESSION_FLAG_META } from './agy-access'
 import { agyModelOptionOf } from './agy-model'
 import { runAgyResumeOrMutedLoad } from './agy-session-load-fallback'
 
+const AGY_MODE_RESTORE_TIMEOUT_MS = 3_000
 const AGY_SERVER_RESTART_NOTICE =
   /All your subagents and background tasks have been stopped due to server restart\./i
 
@@ -258,7 +260,11 @@ export async function runAgyV2RestartReattach<Response>(params: {
   setReplaying: (replaying: boolean) => void
   onReplayFinally: () => void
   closeOrphan: () => void
-  applyOption: (optionId: string, value: string | boolean) => Promise<ConfigOption[]>
+  applyOption: (
+    optionId: string,
+    value: string | boolean,
+    signal?: AbortSignal,
+  ) => Promise<ConfigOption[]>
   ensureModel: (config: ConfigOption[], preferredModel: unknown) => Promise<ConfigOption[]>
   applyReattached: (
     opened: OpenedAgySession,
@@ -364,8 +370,15 @@ export async function runAgyV2RestartReattach<Response>(params: {
       params.latestMode()?.value === selected.value &&
       wantsFull()
     ) {
+      // An unconfirmed upgrade must not block the turn or replace the resumed mode.
+      const controller = new AbortController()
+      const timer = setTimeout(() => controller.abort(), AGY_MODE_RESTORE_TIMEOUT_MS)
+      timer.unref?.()
       try {
-        const updated = await params.applyOption(offered.id, selected.value)
+        const updated = await raceAbort(
+          params.applyOption(offered.id, selected.value, controller.signal),
+          controller.signal,
+        )
         const confirmed = agyRestartMode(updated)
         if (
           confirmed?.id === offered.id &&
@@ -379,6 +392,8 @@ export async function runAgyV2RestartReattach<Response>(params: {
         }
       } catch {
         params.log('warn', `agy session ${sessionId} kept its resumed permission mode`)
+      } finally {
+        clearTimeout(timer)
       }
     }
     const latest = params.latestMode()
