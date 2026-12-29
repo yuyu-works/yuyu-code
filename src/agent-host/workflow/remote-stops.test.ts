@@ -66,6 +66,7 @@ async function createRemoteHarness(options: {
   workflow?: string
   stored?: TaskRecord[]
   remoteStopsFile?: TaskEngineDeps['remoteStopsFile']
+  beforePut?: (task: TaskRecord) => Promise<void>
   now?: () => number
   stopRetryDelaysMs?: readonly number[]
   onRemoteCall: (call: HostBridgeCall) => Promise<HostBridgeAnswer> | HostBridgeAnswer
@@ -97,7 +98,9 @@ async function createRemoteHarness(options: {
     remoteStopsFile: options.remoteStopsFile,
     store: {
       put: async (task) => {
-        store.set(task.id, structuredClone(task))
+        const snapshot = structuredClone(task)
+        if (options.beforePut) await options.beforePut(snapshot)
+        store.set(snapshot.id, snapshot)
         return null
       },
       all: async () => [...store.values()].map((t) => structuredClone(t)),
@@ -224,6 +227,7 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
   async function cancelOffline(
     firstStop?: Promise<HostBridgeAnswer>,
     remoteStopsFile?: TaskEngineDeps['remoteStopsFile'],
+    beforePut?: (task: TaskRecord) => Promise<void>,
   ) {
     let online = true
     const stops: string[] = []
@@ -254,7 +258,7 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
       return { ok: true, data: null }
     }
 
-    const h = await createRemoteHarness({ onRemoteCall: handleCall, remoteStopsFile })
+    const h = await createRemoteHarness({ onRemoteCall: handleCall, remoteStopsFile, beforePut })
     const task = await h.engine.start({
       projectPath: '/local/repo',
       workflowId: h.workflowId,
@@ -284,6 +288,34 @@ describe('deferred remote stop retry on reconnect and restart (#11114)', () => {
     dirs.push(dir)
     return workflowStopsFile(dir, () => {})
   }
+
+  it('sends the first stop before a slow cancellation write and clears it in order', async () => {
+    const write = Promise.withResolvers<void>()
+    const saved: string[][] = []
+    const { h, task, stops, reconnect } = await cancelOffline(
+      Promise.resolve({ ok: true, data: { stopped: true } }),
+      undefined,
+      async (snapshot) => {
+        if (snapshot.status !== 'cancelled') return
+        saved.push(snapshot.pendingRemoteStops?.map((stop) => stop.sessionId) ?? [])
+        if (saved.length === 1) await write.promise
+      },
+    )
+    try {
+      expect(stops).toEqual(['remote-s1'])
+      reconnect()
+      h.engine.onRemoteEvent({ kind: 'host_online', hostId: HOST, hostName: 'mac-mini' })
+      await h.settle()
+      expect(saved).toEqual([['remote-s1']])
+      expect(stops).toEqual(['remote-s1'])
+    } finally {
+      write.resolve()
+    }
+    await h.settle()
+    expect(saved).toEqual([['remote-s1'], []])
+    expect(h.store.get(task.id)?.pendingRemoteStops).toBeUndefined()
+    expect(stops).toEqual(['remote-s1'])
+  })
 
   it('deletes an offline task and retries only its original step after restart', async () => {
     const file = stopStore()

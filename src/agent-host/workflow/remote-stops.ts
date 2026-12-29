@@ -569,7 +569,7 @@ export class RemoteStopManager {
     }
   }
 
-  /** Only the first send, waiting for the cancellation write, can skip remote inspection. */
+  /** Only the first send, started under the cancellation lock, can skip remote inspection. */
   async sendPrepared(
     taskId: string,
     entry: PendingRemoteStop,
@@ -584,8 +584,9 @@ export class RemoteStopManager {
     }
     this.inFlight.add(key)
     try {
-      if (initialSave) await initialSave
-      if (!(await this.checkCurrent(taskId, entry))) return
+      if (initialSave) {
+        if (!this.checkCurrentLocked(taskId, entry)) return
+      } else if (!(await this.checkCurrent(taskId, entry))) return
 
       const inspect = initialSave
         ? null
@@ -648,12 +649,14 @@ export class RemoteStopManager {
         }
       }
 
-      if (!(await this.checkCurrent(taskId, entry))) return
+      if (inspect && !(await this.checkCurrent(taskId, entry))) return
 
       const answer = await this.deps.callRemote(
         { kind: 'stop_session', hostId: entry.hostId, sessionId: entry.sessionId, cascade: true },
         this.deps.timeoutMs(),
       )
+      // Dispatch promptly, but never let the acknowledgement overtake the cancellation on disk.
+      if (initialSave) await initialSave
       if (answer.ok || answer.code === 'not_found' || answer.unpaired) {
         await this.dropPending(taskId, entry)
       } else {
@@ -667,6 +670,7 @@ export class RemoteStopManager {
         else this.cancelRetryTimer(key)
       }
     } catch (error) {
+      if (initialSave) await initialSave
       this.deps.log(
         'warn',
         `Deferred stop for remote step session ${entry.sessionId} failed: ${error instanceof Error ? error.message : String(error)}`,
@@ -685,16 +689,18 @@ export class RemoteStopManager {
   }
 
   private checkCurrent(taskId: string, entry: PendingRemoteStop): Promise<boolean> {
-    return this.deps.locked(() => {
-      if (this.deps.isClosed()) return false
-      if (this.valid(taskId, entry)) return true
-      const task = this.owner(taskId)
-      if (task && this.clearIfCurrent(task, entry)) {
-        this.save(task)
-        this.deps.syncRemoteEvents()
-      }
-      return false
-    })
+    return this.deps.locked(() => this.checkCurrentLocked(taskId, entry))
+  }
+
+  private checkCurrentLocked(taskId: string, entry: PendingRemoteStop): boolean {
+    if (this.deps.isClosed()) return false
+    if (this.valid(taskId, entry)) return true
+    const task = this.owner(taskId)
+    if (task && this.clearIfCurrent(task, entry)) {
+      this.save(task)
+      this.deps.syncRemoteEvents()
+    }
+    return false
   }
 
   private clearIfCurrent(task: StopOwner, entry: PendingRemoteStop): boolean {
