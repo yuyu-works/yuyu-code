@@ -7,24 +7,39 @@
 
 import { inflateRawSync } from 'node:zlib'
 import type { LogFn } from '../agent-host/storage'
-import { BYTES_PER_FRAME, MAX_MESSAGE } from '@shared/remote/channel'
+import { MAX_MESSAGE } from '@shared/remote/channel'
 import { bytesOf, findPlaces, isBinary, type Place } from '@shared/remote/places'
 import { MAX_UPLOAD_BYTES } from '@shared/remote/streams'
 import { portError } from '@shared/hosts-text'
 import type { PortError } from '@shared/port-rpc'
 import { BEFORE_FIRST_CONNECTION, HeldInput, terminalInput } from '@shared/terminal-input'
+import { PROGRESS_MS, UploadQueue } from '@shared/remote/upload-queue'
+import type { DataLaneRouteKind } from '@shared/remote/relay-pace'
+import type { Via } from './dial'
+import { paceMemory } from './relay-pace'
 
-/** Bytes the transport may hold before an upload waits for them to leave. */
-const HIGH_WATER = 256 * 1024
+export function desktopUploads(
+  routeKind: DataLaneRouteKind | null,
+  protocol: number,
+  ping: () => void,
+  via: Via,
+  id: string,
+): UploadQueue {
+  const relay = 'relay' in via ? via.relay : null
+  return new UploadQueue({
+    routeKind,
+    protocol,
+    ping,
+    memory: relay ? () => paceMemory(['upload', relay, id]) : undefined,
+  })
+}
 
 /** Deeper than any request nests. */
 const MAX_DEPTH = 64
 
-/** How often the asker hears that an answer keeps coming: well within any request's limit. */
-const PROGRESS_MS = 1_000
-
 /** The session requests go on. */
 export interface RequestWire {
+  uploads?: UploadQueue
   send(value: unknown): void
   sendBytes(stream: number, data: Uint8Array): Promise<void>
   buffered(): number
@@ -94,13 +109,12 @@ export class LinkRequests {
   private readonly outgoing = new Map<number, Outgoing>()
   private readonly byWire = new Map<number, Outgoing>()
   private readonly downloads = new Map<number, Download>()
-  /** Uploads under way, for the host to give one up. */
-  private readonly uploads = new Map<number, Outgoing>()
   /** The typing in terminals that waits for a session. */
   private readonly held = new HeldInput<Outgoing>((outgoing) => {
     this.reject(outgoing, { code: 'unavailable', message: 'The host was not connected' })
   })
   private wire: RequestWire | null = null
+  private queue: UploadQueue | null = null
   /** Whether there was a session before. */
   private attached = false
   private nextWire = 1
@@ -204,12 +218,17 @@ export class LinkRequests {
       this.outgoing.delete(id)
       outgoing.attempt++
       outgoing.cancelled = true
+      if (outgoing.wire === null) this.cancelUpload(outgoing)
     }
     const awaited = [...this.downloads.values()].find(
       (download) => download.awaited.message.id === id,
     )?.awaited
     if (awaited) this.giveUp(awaited.streams)
     this.syncWaiting()
+  }
+
+  private cancelUpload(outgoing: Outgoing): void {
+    this.queue?.cancel(outgoing, (stream) => this.wire?.send({ type: 'stream.cancel', stream }))
   }
 
   /** Has the host stop sending these streams. */
@@ -226,6 +245,8 @@ export class LinkRequests {
    */
   attach(wire: RequestWire, read: number): void {
     this.once?.finish({ error: 'closed' })
+    this.queue?.close()
+    this.queue = wire.uploads ?? new UploadQueue({ protocol: 0, ping: () => {} })
     this.wire = wire
     this.attached = true
     this.syncWaiting()
@@ -246,6 +267,8 @@ export class LinkRequests {
   /** The session went for now: requests wait for the next, and uploads under way stop. */
   detach(): void {
     this.once?.finish({ error: 'closed' })
+    this.queue?.close()
+    this.queue = null
     this.wire = null
     this.syncWaiting()
   }
@@ -253,6 +276,8 @@ export class LinkRequests {
   /** The host's session is gone: nothing more is answered here. */
   lose(): void {
     this.once?.finish({ error: 'closed' })
+    this.queue?.close()
+    this.queue = null
     this.wire = null
     for (const [id, own] of [...this.own]) {
       this.own.delete(id)
@@ -262,7 +287,6 @@ export class LinkRequests {
     this.held.clear()
     this.byWire.clear()
     this.downloads.clear()
-    this.uploads.clear()
     this.syncWaiting()
   }
 
@@ -319,7 +343,19 @@ export class LinkRequests {
         portError('invalid_params', 'remote.uploadTooLarge', { max: MAX_UPLOAD_BYTES }),
       )
     }
-    void this.upload(wire, outgoing, attempt, message, uploads)
+    const queue = this.queue!
+    queue.run(outgoing, {
+      count: uploads.length,
+      send: () => this.upload(wire, outgoing, attempt, message, uploads, queue),
+      progress: () => {
+        if (!this.own.has(outgoing.id)) this.options.toMain({ type: 'progress', id: outgoing.id })
+      },
+      refused: (error) => {
+        const reason = isPortError(error) ? error : portError('internal', 'remote.streamGivenUp')
+        this.options.log('warn', `A host gave up an upload: ${reason.code}`)
+        this.reject(outgoing, reason)
+      },
+    })
   }
 
   private async upload(
@@ -328,31 +364,30 @@ export class LinkRequests {
     attempt: number,
     message: Record<string, unknown>,
     uploads: Upload[],
+    queue: UploadQueue,
   ): Promise<void> {
     const current = (): boolean =>
       this.wire === wire &&
       outgoing.attempt === attempt &&
       this.outgoing.get(outgoing.id) === outgoing
-    const streams: number[] = []
     try {
-      for (const { ref, bytes } of uploads) {
+      for (const file of uploads) {
         const stream = this.options.nextStream()
-        ref.$stream = stream
-        streams.push(stream)
-        this.uploads.set(stream, outgoing)
-        wire.send({ type: 'stream.open', stream, size: bytes.length })
-        for (let offset = 0; offset < bytes.length; offset += BYTES_PER_FRAME) {
-          await wire.sendBytes(stream, bytes.subarray(offset, offset + BYTES_PER_FRAME))
-          if (wire.buffered() > HIGH_WATER) await wire.drained()
-          if (!current()) return
-        }
-        wire.send({ type: 'stream.end', stream })
+        file.ref.$stream = stream
+        // Post in the same turn as stream.end, even for an empty file.
+        const post =
+          file === uploads.at(-1)
+            ? () => {
+                if (!current()) return
+                queue.posted(outgoing)
+                this.put(wire, outgoing, message)
+              }
+            : undefined
+        await queue.upload(outgoing, stream, file.bytes, wire, (value) => wire.send(value), post)
+        if (!current()) return
       }
-      if (current()) this.put(wire, outgoing, message)
     } catch (error) {
       if (current()) this.reject(outgoing, internal((error as Error).message))
-    } finally {
-      for (const stream of streams) this.uploads.delete(stream)
     }
   }
 
@@ -368,8 +403,9 @@ export class LinkRequests {
     this.outgoing.delete(outgoing.id)
     if (outgoing.wire !== null) this.byWire.delete(outgoing.wire)
     outgoing.attempt++
+    this.cancelUpload(outgoing)
     this.syncWaiting()
-    this.toMain({ type: 'error', id: outgoing.id, error })
+    if (!outgoing.cancelled) this.toMain({ type: 'error', id: outgoing.id, error })
   }
 
   private answered(value: Record<string, unknown>): void {
@@ -380,6 +416,7 @@ export class LinkRequests {
     }
     const outgoing = typeof value.id === 'number' ? this.byWire.get(value.id) : undefined
     if (!outgoing) return
+    this.queue?.answered(outgoing)
     this.byWire.delete(outgoing.wire!)
     this.outgoing.delete(outgoing.id)
     const message = { ...value, id: outgoing.id }
@@ -407,6 +444,7 @@ export class LinkRequests {
   private streamedResponse(value: Record<string, unknown>): void {
     const outgoing = typeof value.id === 'number' ? this.byWire.get(value.id) : undefined
     if (!outgoing) return
+    this.queue?.answered(outgoing)
     this.byWire.delete(outgoing.wire!)
     this.outgoing.delete(outgoing.id)
     const { stream, size, encoding } = value
@@ -476,12 +514,7 @@ export class LinkRequests {
   private cancelled(stream: unknown, error: unknown): void {
     if (typeof stream !== 'number') return
     const reason = isPortError(error) ? error : portError('internal', 'remote.streamGivenUp')
-    const upload = this.uploads.get(stream)
-    if (upload) {
-      this.uploads.delete(stream)
-      this.options.log('warn', `A host gave up an upload: ${reason.code}`)
-      return this.reject(upload, reason)
-    }
+    if (this.queue?.refused(stream, error)) return
     const download = this.downloads.get(stream)
     if (!download) return
     this.downloads.delete(stream)

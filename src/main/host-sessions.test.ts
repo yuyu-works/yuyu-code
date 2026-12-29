@@ -746,6 +746,57 @@ describe('HostSessions remote harness update proxy', () => {
     relay.close()
   })
 
+  it('stops waiting at the main timeout without withdrawing a file', () => {
+    vi.useFakeTimers()
+    const relay = new HostSessions({ callTimeoutMs: 5000 })
+    const [owner, port] = portPair()
+    const [, remote] = portPair()
+    relay.attach(port)
+    relay.opened(HOST_A, remote)
+    owner.postMessage({
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 1,
+        method: 'attachments.add',
+        params: { bytes: new Uint8Array(1) },
+      },
+    })
+    vi.advanceTimersByTime(5000)
+    expect(port.sent.at(-1)).toMatchObject({
+      message: { type: 'error', error: { code: 'timeout' } },
+    })
+    expect(remote.sent).toHaveLength(1)
+    relay.close()
+  })
+
+  it('withdraws an upload only on explicit cancellation, never on window close', () => {
+    const relay = new HostSessions()
+    const [owner, port] = portPair()
+    const [other, second] = portPair()
+    const [, remote] = portPair()
+    relay.attach(port)
+    relay.attach(second)
+    relay.opened(HOST_A, remote)
+    const request = {
+      hostId: HOST_A,
+      message: {
+        type: 'request',
+        id: 7,
+        method: 'attachments.add',
+        params: { bytes: new Uint8Array(2) },
+      },
+    }
+    owner.postMessage(request)
+    other.postMessage(request)
+    const ids = remote.sent.map((m) => (m as { id: number }).id)
+    owner.postMessage({ hostId: HOST_A, message: { type: 'cancel', id: 7 } })
+    expect(remote.sent.slice(2)).toEqual([{ type: 'cancel', id: ids[0] }])
+    second.close()
+    expect(remote.sent.slice(3)).toEqual([])
+    relay.close()
+  })
+
   it.each(['sessions.snapshot', 'files.read', 'bots.workspaceRead'])(
     'tells the asking window alone that the answer to %s is on its way (#1104)',
     (method) => {
