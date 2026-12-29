@@ -287,10 +287,16 @@ class RelayVaultRecoveryTest {
         firstDialWithNode(nodeFails = false, mode = RelayRoutingMode.AUTO, requireNodeGrant = true)
     }
 
+    @Test
+    fun aRestoreBetweenSelectingMainAndStartingTheDialAlsoRebuildsThePlan() = runTest {
+        firstDialWithNode(nodeFails = false, mode = RelayRoutingMode.AUTO, requireNodeGrant = true, duringPlan = true)
+    }
+
     private suspend fun TestScope.firstDialWithNode(
         nodeFails: Boolean,
         mode: RelayRoutingMode,
         requireNodeGrant: Boolean = false,
+        duringPlan: Boolean = false,
     ) {
         val node = RelayToken.NodeToken(nodeToken("jp-1"), wall + hour, validUntilMs = wall + 2 * hour)
         seed(grant("old").copy(validUntilMs = wall + hour, nodeTokens = mapOf("jp-1" to node)))
@@ -329,6 +335,7 @@ class RelayVaultRecoveryTest {
             val mainUrl = Relay.socketUrl(main, Relay.connectPath(host.id))
             val opened = mutableListOf<String>()
             val plans = mutableListOf<List<String>>()
+            val finishPlan = CompletableDeferred<Unit>()
             val dial = async {
                 RemoteChannel.RelayAccess(main = main, regions = service, token = service::token, open = { url, _ ->
                     opened.add(url)
@@ -345,6 +352,7 @@ class RelayVaultRecoveryTest {
                         val region = if (requireNodeGrant) service.authorizedForDial(candidate) else candidate
                         val relays = listOfNotNull(RelayEndpoint(main, tier = 0), region?.copy(tier = 1))
                         plans.add(relays.map { it.origin })
+                        if (duringPlan) finishPlan.await()
                         relays to mode
                     },
                 )
@@ -354,11 +362,13 @@ class RelayVaultRecoveryTest {
             runCurrent()
             val initial = if (requireNodeGrant) listOf(main) else listOf(main, candidate.origin)
             assertEquals(listOf(initial), plans)
-            assertEquals(1, exchanges)
+            assertEquals(if (duringPlan) 0 else 1, exchanges)
             assertEquals(0, reads)
             assertTrue(opened.isEmpty())
             assertFalse(dial.isCompleted)
             slow.release()
+            runCurrent()
+            finishPlan.complete(Unit)
             runCurrent()
             if (requireNodeGrant) assertEquals(listOf(main, candidate.origin), plans.last())
             val nodeUrl = Relay.socketUrl(candidate.origin, Relay.connectPath(host.id))

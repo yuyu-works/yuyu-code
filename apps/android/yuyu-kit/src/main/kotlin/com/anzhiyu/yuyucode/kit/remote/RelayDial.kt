@@ -229,6 +229,11 @@ internal suspend fun RemoteChannel.RelayAccess.dial(
         val independent = !refreshed && endpoints.any { it.sendsToken } && canUseOfficial &&
             regions?.dialCurrent(generation) == true && regions.hasIndependentNodeToken()
         val fallback = endpoints.firstOrNull { independent && it.sendsToken && it.origin == main }
+        if (fallback != null && !replanned && endpoints.none { it.sendsToken && it.origin != main }) {
+            // The vault can finish after the caller selected main but before it returned the plan.
+            replanned = true
+            continue
+        }
         if (independent) {
             shared = DialToken(clock, tokenTimeoutMs, waiting) {
                 if (fallback != null && canUseOfficial && regions?.dialCurrent(generation) == true) {

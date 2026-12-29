@@ -1648,7 +1648,11 @@ class RelayRegionService(
                 }
             }
         }
-        return accessForDial(generation, if (wasRelay) null else refused, dial, requireLogin = relayAccount != null || dial != null)
+        // A refused main has already raced the nodes. Keep its single access-token retry.
+        return accessForDial(
+            generation, if (wasRelay) null else refused, dial.takeIf { refused == null },
+            requireLogin = relayAccount != null || dial != null,
+        )
     }
 
     /** A vault read can outlast the failed exchange and finish during the access-token fallback. */

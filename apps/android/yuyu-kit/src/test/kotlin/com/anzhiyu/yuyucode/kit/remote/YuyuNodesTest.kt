@@ -703,6 +703,37 @@ class YuyuNodesTest {
     }
 
     @Test
+    fun `a refused main grant still retries main with access while independent nodes survive`() = runBlocking {
+        val now = 1_797_500_100_000L
+        val deadline = now + 3_600_000L
+        val node = RelayToken.NodeToken(nodeToken("jp-1"), deadline, validUntilMs = deadline)
+        val sent = mutableListOf<String>()
+        val calls = AtomicInteger()
+        val service = RelayRegionService(
+            main = main, nowMs = { now }, accessToken = { "access" },
+            exchangeRelayToken = {
+                if (calls.incrementAndGet() > 1) awaitCancellation()
+                RelayToken("kr1.first", deadline, validUntilMs = deadline, nodeTokens = mapOf("jp-1" to node))
+            },
+            fetcher = AccountHttpFetcher { throw java.io.IOException() },
+        )
+        try {
+            service.setActive(true)
+            val outcome = RemoteChannel.RelayAccess(
+                main = main, regions = service, token = service::token,
+                open = { _, _ -> RefusingSocket(if (sent.isEmpty()) 4401 else 4404, sent) },
+            ).dial(
+                id = "a".repeat(26), timeoutMs = 2_000, tokenTimeoutMs = 2_000,
+                plan = { listOf(RelayEndpoint(main)) to RelayRoutingMode.AUTO },
+            )
+            assertEquals(RelayDialResult.Offline, outcome.result)
+            assertEquals(listOf("kr1.first", "access").map { Relay.connectMessage(it) }, sent)
+        } finally {
+            service.close()
+        }
+    }
+
+    @Test
     fun `an unreachable independent node falls back to the main access token without waiting for renewal`() {
         for (mode in listOf(RelayRoutingMode.AUTO, RelayRoutingMode.PRIORITY)) withCloud { cloud ->
             val service = cloud.service
