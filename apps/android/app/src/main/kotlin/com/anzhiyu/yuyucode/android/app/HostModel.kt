@@ -5204,7 +5204,13 @@ class HostModel(
                     check(settings.reportsDisabledAgents && id != null)
                     val others = settings.disabledAgents.filterNot { it == id }
                     val next = if (action == AccountAction.Enable) others else others + id
-                    client.updateHostSettings(HostSettingsPatch().disabledAgents(next), disabledAgentIds = listOf(id))
+                    try {
+                        client.updateHostSettings(HostSettingsPatch().disabledAgents(next), disabledAgentIds = listOf(id))
+                    } catch (error: HostRpcException) {
+                        if (error.code != "stale") throw error
+                        refreshIfIdle()
+                        throw AccountConfirmationChanged()
+                    }
                 }
                 AccountAction.Remove -> {
                     check(settings.reportsDisabledAgents)

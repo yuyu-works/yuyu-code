@@ -114,7 +114,9 @@ extension HostModel {
       let changes = change(bot)
       do {
         _ = try await updateBot(botId, changes: changes, baseGrants: changes.grants == nil ? nil : bot.effectiveGrants)
-      } catch let error as HostRequestError where error.code == "conflict" && changes.grants != nil {
+      } catch let error as HostRequestError
+        where changes.grants != nil && (error.code == "conflict" || error.code == "stale")
+      {
         await refreshBot(botId)
         throw error
       }

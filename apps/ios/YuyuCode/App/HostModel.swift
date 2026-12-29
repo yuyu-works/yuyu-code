@@ -2967,7 +2967,16 @@ final class HostModel: Identifiable {
       if !wasRemoved, app?.host(id) === self { await refreshAgents() }
       throw error
     } catch {
-      if current(), let read = try? await client.hostSettings(), current() {
+      if case .disabled(_, false) = change, (error as? HostRequestError)?.code == "stale",
+        state.isConnected, !wasRemoved, app?.host(id) === self
+      {
+        let connection = welcomeGeneration
+        let revision = settingsRevision
+        if let read = try? await client.hostSettings(), connection == welcomeGeneration {
+          acceptSettings(read, askedAt: revision)
+        }
+        await refreshAgents()
+      } else if current(), let read = try? await client.hostSettings(), current() {
         acceptSettings(read, askedAt: asked)
         let accountsAt = cache.accountRevision
         if let fresh = try? await client.agents(), current(), cache.loadAgents(fresh, askedAt: accountsAt) {

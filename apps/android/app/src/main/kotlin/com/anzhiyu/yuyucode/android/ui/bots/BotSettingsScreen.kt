@@ -343,7 +343,7 @@ fun BotSettingsScreen(
             host.updateBot(bot.id, edit)
                 .onSuccess { if (successToast != null) app.showToast(successToast) }
                 .onFailure {
-                    if (edit.grants != null && it is HostRpcException && it.code == "conflict") {
+                    if (edit.grants != null && it is HostRpcException && (it.code == "conflict" || it.code == "stale")) {
                         app.showToast(YuyuStrings.t("This request changed. Review it and confirm again."))
                         host.refreshBot(bot.id)
                     } else {

@@ -24,7 +24,7 @@ public struct AccountAttachResult: Sendable, Hashable {
 }
 
 extension HostRequestError {
-  static var staleRemoval: HostRequestError {
+  static var staleConfirmation: HostRequestError {
     let message = ShownLanguage.localized("This request changed. Review it and confirm again.", table: "Yuyu")
     return HostRequestError(code: "stale", message: message)
   }
@@ -89,7 +89,7 @@ extension HostClient {
     do {
       try await send("settings.removeAgent", .object(params))
     } catch let error as HostRequestError where expectedLoginId != nil && error.code == "invalid_params" {
-      throw HostRequestError.staleRemoval
+      throw HostRequestError.staleConfirmation
     }
   }
 
