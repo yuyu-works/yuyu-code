@@ -6,6 +6,7 @@ import com.anzhiyu.yuyucode.kit.account.AccountHttpResponse
 import com.anzhiyu.yuyucode.kit.account.YuyuAccount
 import com.anzhiyu.yuyucode.kit.teamcrypto.SignedRecord
 import com.anzhiyu.yuyucode.kit.teamcrypto.TeamIdentity
+import com.anzhiyu.yuyucode.kit.teamcrypto.TeamWriter
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -167,6 +168,38 @@ class TeamApiTest {
         val devices = sample("devices").devices(TEAM)
         assertEquals("iPhone 15", devices.single { it.deviceId == "ae8ef8da-adaf-256b-9259-efda6607e2f4" }.model)
         assertNull(devices.single { it.deviceId == "ffd5c4a7-3320-ec1f-bb50-dba76d9f7e94" }.model)
+    }
+
+    @Test
+    fun `all chain actions and a token retry share the login's request limit`() = runTest {
+        val world = TeamWorld()
+        val owner = Gear(Person("Lin Xiao"))
+        val team = world.team("Payments", owner)
+        val place = TeamPlace(team.id)
+        val written = TeamWriter(team.records.state, null, owner.keys, world.now / 1000).changeKey()
+        val login = SignIn(listOf("first", "second"))
+        val api = TeamApi(TeamWorld.ORIGIN, AccountHttpFetcher { request ->
+            asked.add(request)
+            when {
+                request.method == "GET" -> answer(200, """{"teams":[]}""")
+                request.headers["Authorization"] == "Bearer first" -> answer(401, """{"error":"invalid_token"}""")
+                else -> answer(200, "{}")
+            }
+        }, login, window = TeamRequestWindow { world.now })
+
+        repeat(119) { api.teams() }
+        // The last available request gets a 401. Renewing the token gives no extra write.
+        for (action in TeamApi.ChainAction.entries) {
+            val error = runCatching { api.forOneReading().append(place, written, action) }.exceptionOrNull()
+            assertTrue(error is TeamCallException.Spent, "$action: $error")
+        }
+        assertEquals(listOf("first"), login.refused)
+        assertEquals(120, asked.size)
+        assertTrue(asked.last().url.endsWith("${place.path}/chain"))
+        world.now += 60_000
+        api.append(place, written, TeamApi.ChainAction.ROTATE)
+        assertEquals(121, asked.size)
+        assertEquals("Bearer second", asked.last().headers["Authorization"])
     }
 
     @Test

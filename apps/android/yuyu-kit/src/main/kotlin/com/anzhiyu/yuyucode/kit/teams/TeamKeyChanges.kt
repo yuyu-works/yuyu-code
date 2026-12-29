@@ -23,6 +23,7 @@ internal class TeamKeyChanges(
     private val readOn: suspend (project: String?) -> Unit,
 ) {
     private val team = session.id
+    private val login = api.currentLogin
     private val me = TeamIds.hex(account)
     private val state get() = session.ledger!!.state!!
 
@@ -147,7 +148,7 @@ internal class TeamKeyChanges(
         TeamWriter(scopeOf(project), state.takeIf { project != null }, session.device!!, timeS = nowMs() / 1000)
 
     private suspend fun file(project: String?, written: WrittenRecord, action: TeamApi.ChainAction) = try {
-        api.append(TeamPlace(team, project), written, action)
+        api.append(TeamPlace(team, project), written, action, login ?: throw TeamCallException.SignInNeeded())
     } catch (e: TeamCallException.Refused) {
         if (e.status == 403) stuck(TeamTrouble.NOT_ALLOWED)
         throw e

@@ -752,13 +752,19 @@ internal class TeamApi(
     enum class ChainAction { ROTATE, COMPLETE_TASKS, REVOKE_DEVICE }
 
     /** The service counts standalone rotations per project, independently of tasks and revocations. */
-    suspend fun append(place: TeamPlace, written: WrittenRecord, action: ChainAction) {
+    suspend fun append(
+        place: TeamPlace,
+        written: WrittenRecord,
+        action: ChainAction,
+        login: YuyuAccount.Session = currentLogin ?: throw TeamCallException.SignInNeeded(),
+    ) {
         val body = buildJsonObject {
             put("commit", written.record.asJson())
             put("envelopes", written.sealed().asJson())
         }
         val scope = if (action == ChainAction.ROTATE) "rotate:${place.project.orEmpty()}" else action.name
-        call("${place.path}/chain", "POST", body, scope = scope) { }
+        // The cooldown belongs to the action. Both attempts still spend the same login's budget.
+        call("${place.path}/chain", "POST", body, login = login, scope = scope) { }
     }
 
     /**
