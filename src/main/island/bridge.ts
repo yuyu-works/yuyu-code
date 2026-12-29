@@ -543,10 +543,15 @@ export class IslandBridge {
     host.feed.event(event as HostEvent)
   }
 
-  /** What another host says needs the user, popped as this computer's would be. */
-  remoteAttention(hostId: string, attention: unknown): void {
-    if (!this.hosts.get(hostId)?.host || typeof attention !== 'object' || attention === null) return
-    this.attention(attention as HostAttention, hostId)
+  /** Whether the island took this host's notice in place of a window or system notification. */
+  remoteAttention(hostId: string, attention: HostAttention): boolean {
+    if (!this.hosts.get(hostId)?.host) return false
+    // Remote messages have no local visibility information. Let the window check the exact side.
+    if ('sideSessionId' in attention && attention.sideSessionId && this.deps.windowFocused()) {
+      return false
+    }
+    this.attention(attention, hostId)
+    return this.shows(attention)
   }
 
   /** This computer's agent host stopped; it is read again once `localHostReady` says it is back. */

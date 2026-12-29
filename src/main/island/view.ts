@@ -19,7 +19,7 @@ import { commandOf, filesOf, howShown } from '@shared/asked-text'
 import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
-import { hidesText, markHidden } from '@shared/hidden-text'
+import { hidesText } from '@shared/hidden-text'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
 import { isSessionGrantOption } from '@shared/permission-modes'
 import type { LimitView } from '@shared/plan-limits'
@@ -48,7 +48,7 @@ import { modelWaitKind, type TurnPhase } from '@shared/turn-phase'
 import type { StepState } from '@shared/workflow'
 import { isMcpToolDisplay, KETTU_SERVER, mcpCallOf } from '@shared/mcp-call'
 import type { MessageTemplate } from '@shared/message-templates'
-import { ruleText, templateText, unbrandedTemplateText } from '@shared/template-text'
+import { templateText, unbrandedTemplateText } from '@shared/template-text'
 import {
   builtinToolName,
   displayNamedTools,
@@ -58,6 +58,7 @@ import {
 import type { UpdateStatus } from '@shared/updates'
 import { islandT, kettuToolT, locale, t } from '../i18n'
 import { choicePreview, fitsCard, fitsTitle } from './card-text'
+import { lastingRule, workLine, workTarget, type WorkTarget } from './request-details'
 import { buildNotices, type NoticeAction } from './notices'
 import { limitLabel, limitPhrase } from './windows'
 import type {
@@ -638,43 +639,6 @@ export function matchesPendingRequest(answer: HostAnswer, pending: PendingReques
     : pending.kind === 'app'
 }
 
-interface WorkTarget {
-  host: string
-  project: string
-  agent: string
-}
-
-function workTarget(
-  pending: PendingRequest | undefined,
-  owner: HostState,
-  hosts: readonly HostState[],
-): WorkTarget | undefined {
-  if (pending?.kind !== 'tool' || !pending.workSessionId) return undefined
-  const target = pending.workHostId
-    ? hosts.find((state) => state.host?.id === pending.workHostId)
-    : owner
-  const work = target?.sessions.get(pending.workSessionId)
-  const agent = pending.workAgentId || work?.agentId
-  return {
-    host:
-      target?.host?.name ||
-      pending.workHostName ||
-      pending.workHostId ||
-      t('island.thisComputer'),
-    project: work?.worktree
-      ? (work.worktree.cwd ?? work.worktree.path)
-      : work?.projectPath || pending.workProjectPath || '',
-    agent: (agent && target?.agents.get(agent)?.name) || agent || '',
-  }
-}
-
-function workLine(work: WorkTarget): string {
-  return [work.host, work.project || t('island.projectUnknown'), work.agent]
-    .filter(Boolean)
-    .map(markHidden)
-    .join(' · ')
-}
-
 export function mayStillAnswer(
   sent: SentRequest,
   optionId: string,
@@ -707,7 +671,8 @@ export function mayStillAnswer(
     now.request.lines.length === sent.lines.length &&
     now.request.lines.every((line, i) => line === sent.lines[i])
   if (pending.kind !== 'tool') {
-    return matchesSent(rebuild(0))
+    if (sent.whole !== null && seen !== sent.whole) return false
+    return matchesSent(rebuild(sent.room))
   }
   if (pending.permission.plan) {
     const nowPlan = planSignature(pending)
@@ -810,9 +775,10 @@ function buildRequest(
             false,
           )
         }
-        const labels = first.options.map(({ label, description }) =>
-          clip(description ? `${label} · ${description}` : label),
+        const details = first.options.map(({ label, description }) =>
+          description ? `${label} · ${description}` : label,
         )
+        const labels = details.map(clip)
         const lines = [clip(first.question)]
         first.options.forEach((option, i) => {
           if (option.description) lines.push(labels[i]!)
@@ -829,7 +795,18 @@ function buildRequest(
           })
           return { id, label, style: 'normal' as const }
         })
-        return make('question', islandT('request.question'), lines, false, options)
+        const card = make('question', islandT('request.question'), lines, false, options)
+        const full = [
+          ...(work ? [workLine(work)] : []),
+          first.question,
+          ...details.filter((label, i) => first.options[i]?.description || choicePreview(label) !== label),
+        ].flatMap((line) => line.split('\n'))
+        if (wholeLineBudget(full) <= room && !fitsCard(full, false)) {
+          card.request.lines = full
+          card.request.title = islandT('request.question')
+          card.request.whole = optionScopeOf(full.join('\n'))
+        }
+        return card
       }
       // A plan's answers that go with a note are written in the window, and a request for access,
       // which the island does not list, is answered there.
@@ -878,7 +855,7 @@ function buildRequest(
       const bindOnce =
         !permission.plan && (listedChange || fileDisplay === 'range' || executeJsonArgs)
       const lasting = choices.find((option) => option.kind === 'allow_always')
-      const rule = !permission.plan && lasting ? ruleText(lasting.ruleMeta, locale()) : null
+      const rule = !permission.plan && lasting ? lastingRule(lasting) : null
       const options = choices.map((option, i) => {
         const optionScope =
           (bindOnce && option.kind === 'allow_once') || (rule && option === lasting)
@@ -1131,11 +1108,12 @@ function buildRequest(
       const text = pending.app.trim() ? detail : null
       const lines = shortLines(detail)
       const fits = lines.length <= MAX_REQUEST_LINES && fitsCard(lines, false)
-      const shown = howShown(text, fits)
+      const scroll = !fits && detail.length <= room
+      const shown = howShown(text, fits || scroll)
       const allowedDecisions = shown === 'whole' ? APP_DECISIONS : (['deny'] as const)
       const options = allowedDecisions.map((decision) => {
         const id =
-          decision !== 'deny' && pending.appPath
+          decision !== 'deny' && identity
             ? decision + ':' + optionScopeOf(approvalFacts(pending))
             : decision
         answers.set(id, {
@@ -1150,7 +1128,12 @@ function buildRequest(
         shown === 'whole'
           ? islandT('request.app')
           : islandT(`request.notWhole.${shown}`, { title: islandT('request.app') })
-      return make('app', title, lines.length > 0 ? lines : [pending.app], false, options)
+      const card = make('app', title, lines.length > 0 ? lines : [pending.app], false, options)
+      if (scroll && shown === 'whole') {
+        card.request.lines = wholeLines(detail)
+        card.request.whole = optionScopeOf(card.request.lines.join('\n'))
+      }
+      return card
     }
     case 'setup':
       return make('kettu', islandT('request.setup'), [], false)

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { pendingRequest, type PendingRequest, type PendingTool } from '@shared/pending-requests'
-import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
+import { KETTU_ALLOW_BOT_MCP_OPTION_ID, KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import type { BotRequest } from '@shared/bots'
 import {
   threadFromSnapshot,
@@ -423,6 +423,34 @@ describe('a request on the island', () => {
     })
     expect(sent.projectPath).toBe('/task/sub')
     expect(card.lines[0]).toContain('/task/sub')
+  })
+
+  it('explains session and Bot grants even without a rule template', () => {
+    const sessionAsk = pendingRequest(
+      mappedCommand('Codex', {
+        command: 'git status',
+        availableDecisions: ['accept', 'acceptForSession', 'decline'],
+      }),
+    )!
+    const sessionCard = build(sessionAsk)
+    expect(sessionCard.card.lines).toEqual(['git status', 'Allow for this session'])
+    const id = sessionCard.card.options.find((o) => o.style === 'allow_always')!.id
+    expect(sessionCard.sent.answers.get(id)?.params).toMatchObject({ optionId: 'allow_for_session' })
+    expect(mayStillAnswer(sessionCard.sent, id, sessionAsk)).toBe(true)
+
+    const description = 'Always allow MCP tool shell · run for this Bot across sessions'
+    const bot = pending(
+      { title: 'mcp__shell__run', toolKind: 'other', rawInput: 'pwd' },
+      {
+        ...permission,
+        options: permission.options.map((o) =>
+          o.kind === 'allow_always' ? { ...o, id: KETTU_ALLOW_BOT_MCP_OPTION_ID, description } : o,
+        ),
+      },
+    )
+    const { card } = build(bot, true)
+    expect(card.lines).toEqual(['pwd', description])
+    expect(card.options.map((o) => o.style)).toEqual(ALL)
   })
 
   it('shows the exact persistent prefix and binds it to the answer', () => {
@@ -946,6 +974,36 @@ describe('a request on the island', () => {
     }
   })
 
+  it('keeps the full question and choice details on scrollable cards', () => {
+    const question = 'Details '.repeat(46) + 'Choose the project'
+    const description = 'Folder '.repeat(50) + '/staging'
+    const ask = pending(
+      {},
+      {
+        requestId: 'project',
+        options: [],
+        questions: [
+          {
+            header: 'Project',
+            question,
+            multiSelect: false,
+            allowsText: false,
+            secret: false,
+            options: [{ label: 'A', description }, { label: 'B', description: 'Production' }],
+          },
+        ],
+      },
+    )
+    const { card, sent } = build(ask, true)
+    expect(card.lines).toEqual([question, 'A · ' + description, 'B · Production'])
+    expect(card.whole).toBeTruthy()
+    expect(card.options).toHaveLength(2)
+    expect(sent.answers.get(card.options[1]!.id)?.params).toMatchObject({
+      answers: [{ question: 0, choices: [1] }],
+    })
+    expect(build(ask).card.options).toHaveLength(2)
+  })
+
   it('keeps question choices available when island approvals are off', () => {
     const question = pending(
       {},
@@ -991,7 +1049,19 @@ describe('a request on the island', () => {
     expect(mayStillAnswer(sent, always, app('/other/Example'))).toBe(false)
     expect(mayStillAnswer(sent, always, app('/work/Example', 'other'))).toBe(false)
     expect(build(app('/other/Example')).sent.answers.has(always)).toBe(false)
-    expect(build(app('/' + 'x'.repeat(300))).card.options.map((o) => o.style)).toEqual(['deny'])
+    const longPath = '/' + 'x'.repeat(300)
+    expect(build(app(longPath)).card.options.map((o) => o.style)).toEqual(['deny'])
+    const full = build(app(longPath), true)
+    expect(full.card.lines).toEqual(['Example', longPath])
+    expect(full.card.whole).toBeTruthy()
+    expect(full.card.options).toHaveLength(3)
+    const grant = full.card.options[1]!.id
+    expect(mayStillAnswer(full.sent, grant, app(longPath))).toBe(false)
+    expect(mayStillAnswer(full.sent, grant, app(longPath), full.card.whole)).toBe(true)
+    const byId = (appId: string) =>
+      build({ kind: 'app', entryId: 'e1', app: 'Example', appId, workSessionId })
+    const old = byId('one').card.options[0]!.id
+    expect(byId('two').sent.answers.has(old)).toBe(false)
   })
 
   it('checks origin and app cards for hidden characters and validates mayStillAnswer', () => {
