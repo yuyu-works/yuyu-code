@@ -88,6 +88,17 @@ class TeamInvitationTest {
     }
 
     @Test
+    fun pastedFragmentsAreIncompleteLinks() {
+        for (fragment in listOf(token, parts.last(), "  #$token\n", "#${parts.last()}")) {
+            assertNull(TeamInvitation.of(fragment))
+            assertTrue(TeamInvitation.isOfLink(fragment))
+        }
+        for (text in listOf(code, "##$token", "#${token.dropLast(1)}", "#not a code")) {
+            assertFalse(TeamInvitation.isOfLink(text))
+        }
+    }
+
+    @Test
     fun `printing an invitation shows nothing of its code`() {
         val printed = "${TeamInvitation.of("$appLink#$code")} ${TeamInvitation.of(code)}"
         for (part in listOf(parts[0], parts[1], parts[3])) assertFalse(part in printed)

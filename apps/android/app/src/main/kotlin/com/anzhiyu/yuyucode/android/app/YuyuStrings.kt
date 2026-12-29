@@ -1328,7 +1328,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(28714).apply {
+        HashMap<String, String>(28716).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -15854,6 +15854,7 @@ object YuyuStrings {
         m["Your Kettu account, its plan and where it is signed in"] = "你的鱼鱼 Code 账号、额度和登录的设备"
         m["Your Kettu cloud storage is full. Unpublish a page to free space, then try again."] = "云端空间满了。分享的页面和云同步共用这份空间。取消发布不用的页面，或删掉不用的同步内容，再试一次。"
         m["Your key"] = "你的密钥"
+        m["Your last request was declined. Check the digits this time."] = "上次被拒绝了，这次核对数字"
         m["Your listing is published and synced to your Marketplace page."] = "你的条目已发布，并同步到你的市场主页。"
         m["Your listings"] = "你的作品"
         m["your look"] = "等你看一眼"

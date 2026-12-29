@@ -765,6 +765,9 @@ class TeamDirectory internal constructor(
         }
         return view.copy(
             pendingProjectLeaves = hidden,
+            // Keep the previous outcome locally through a retry, but show only the new request.
+            request = view.request?.let { if (view.lastRequest?.reason == RequestEnd.DECLINED) it.copy(followsDecline = true) else it },
+            lastRequest = view.lastRequest.takeIf { view.request == null },
             invitedBy = saved.invited?.inviter,
             joinedBy = saved.invited?.joinedBy,
             isGuest = isGuest,

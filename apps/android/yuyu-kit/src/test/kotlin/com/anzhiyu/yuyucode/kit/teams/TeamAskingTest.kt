@@ -370,10 +370,66 @@ class TeamAskingTest {
         assertFalse(view.goesByDigits)
         val id = ask()
         assertTrue(request.canBeScanned)
+        assertFalse(request.followsDecline)
         team.decline(id, by = tang)
         look()
         assertOut(RequestEnd.DECLINED)
         assertDigitsOnly()
+        assertTrue(request.followsDecline)
+        assertNull(phone.app.withdraw(team.id, request.id))
+        ask()
+        assertFalse(request.followsDecline)
+        assertFalse(request.canBeScanned)
+    }
+
+    @Test
+    fun aRateLimitedRetryKeepsTheDeclineAcrossRestart() = runTest {
+        settle()
+        team.decline(ask(), by = lin)
+        look()
+        val declined = view.lastRequest!!
+        assertEquals(RequestEnd.DECLINED, declined.reason)
+        world.instead = { path ->
+            if (path.endsWith("/devices/requests")) {
+                world.instead = { null }
+                TeamWorld.tooMany()
+            } else null
+        }
+        assertEquals(TeamTrouble.TOO_OFTEN, phone.app.ask(team.id))
+        phone.restart()
+        phone.app.load()
+        assertEquals(declined, view.lastRequest)
+        assertNull(view.request)
+        val retry = ask()
+        assertNotEquals(declined.id, retry)
+        assertTrue(request.followsDecline)
+        phone.restart()
+        phone.app.load()
+        assertTrue(request.followsDecline)
+        assertFalse(request.canBeScanned)
+        assertNull(codes!!.scan)
+        team.check(retry, laptop)
+        look()
+        assertNull(showDigits(laptop))
+        assertEquals(team.digits(retry, laptop), codes!!.digits)
+        answer(true)
+        team.approve(retry, by = laptop, method = 2)
+        look()
+        assertIn(retry)
+    }
+
+    @Test
+    fun aDeclineWhileReplacingTheRequestAlsoRequiresDigits() = runTest {
+        settle()
+        val first = ask()
+        world.waits = { method, path ->
+            if (method == "DELETE" && path.endsWith("/$first")) team.decline(first, by = tang)
+        }
+        assertNotEquals(first, ask())
+        assertEquals("declined", team.requests.getValue(first).outcome)
+        assertTrue(request.followsDecline)
+        assertFalse(request.canBeScanned)
+        assertNull(codes!!.scan)
     }
 
     @Test

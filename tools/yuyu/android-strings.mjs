@@ -1516,6 +1516,7 @@ function brandTable(source) {
       '你有 1 次重置额度，或者换一个智能体在此会话继续。',
     ],
     ['Your Bots', '你的 Bot'],
+    ['Your last request was declined. Check the digits this time.', '上次被拒绝了，这次核对数字'],
     [
       'Your company’s settings don’t allow cloud speech recognition.',
       '公司的设置不允许使用云端语音识别。',

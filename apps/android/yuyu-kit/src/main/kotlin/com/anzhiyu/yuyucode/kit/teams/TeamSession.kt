@@ -81,6 +81,8 @@ internal data class SavedInvite(
     val facts: TeamFacts? = null,
     /** A record that the team has to have. */
     val anchor: SavedHead? = null,
+    /** Only the reference from a declined request. This cannot be used to claim an invitation. */
+    val retryId: String? = null,
 ) {
     val joinedBy: JoinedBy
         get() = when {
@@ -270,6 +272,12 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         val found = store.request(account, id)
         isRequestRead = true
         request = found
+        // A decline is saved before its request is erased. Finish that step after an interruption.
+        val last = saved.view.lastRequest
+        if (found != null && last?.reason == RequestEnd.DECLINED && last.id == found.id) {
+            dropRequest(store, account, keepDecline = true)
+            return
+        }
         val before = saved.view.request?.takeIf { it.id == found?.id }
         val owner = before?.checks?.firstOrNull { it.isOwner }?.account
         val shown = before?.takeIf { it.stage in SAID_ELSEWHERE } ?: found?.shown(account, owner)
@@ -283,12 +291,16 @@ internal class TeamSession(val id: String, var saved: SavedTeam) {
         this.request = request
     }
 
-    fun dropRequest(store: TeamStore, account: String) {
+    fun dropRequest(store: TeamStore, account: String, keepDecline: Boolean = false) {
         // Once this phone is in, the keys of the request are its own.
         val lost = request?.deviceId.takeIf { keys.device == null }
         store.deleteRequest(account, id)
         forgetRequest()
-        saved = saved.copy(view = saved.view.copy(request = null), lost = saved.lost + listOfNotNull(lost).map(TeamIds::text))
+        val previous = saved.view.lastRequest?.takeIf { keepDecline && it.reason == RequestEnd.DECLINED }
+        saved = saved.copy(
+            view = saved.view.copy(request = null, lastRequest = previous),
+            lost = saved.lost + listOfNotNull(lost).map(TeamIds::text),
+        )
     }
 
     private fun forgetRequest() {

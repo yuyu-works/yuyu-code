@@ -278,6 +278,59 @@ class TeamJoiningTest {
     }
 
     @Test
+    fun aDeclinedInviteKeepsItsReferenceButUsesDigits() = runTest {
+        settle()
+        val invite = team.send(tang, project = team.project("Settlement"))
+        assertNull(join(team.appLink(invite)))
+        assertTrue(request.isByLink)
+        team.decline(request.id, by = lin)
+        look()
+        assertEquals(RequestEnd.DECLINED, view.lastRequest?.reason)
+        phone.restart()
+        phone.app.load()
+        assertNull(phone.app.ask(team.id))
+        assertArrayEquals(TeamIds.bytes(invite.id), asked.invite)
+        assertNull(asked.mac)
+        assertTrue(request.followsDecline)
+        assertFalse(request.canBeScanned)
+        assertFalse(request.isByLink)
+        assertEquals(1, world.asked.count { it.endsWith("/claim") })
+        compare()
+        team.approve(request.id, by = desk, method = 4)
+        look()
+        confirm()
+        assertIn()
+    }
+
+    @Test
+    fun anExpiredInvitationStillExplainsTheDecline() = runTest {
+        settle()
+        assertNull(join(team.appLink(team.send(tang))))
+        team.decline(request.id, by = lin)
+        look()
+        world.now += 49 * Asking.HOUR_MS
+        assertNull(phone.app.ask(team.id))
+        assertTrue(request.followsDecline)
+        assertFalse(request.canBeScanned)
+        assertFalse(request.isByLink)
+        assertNull(asked.invite)
+        assertEquals(RequestStage.WAITING, request.stage)
+    }
+
+    @Test
+    fun aRetryThatComparedDigitsStillNeedsADigitApproval() = runTest {
+        settle()
+        assertNull(join(team.appLink(team.send(tang))))
+        team.decline(request.id, by = lin)
+        look()
+        assertNull(phone.app.ask(team.id))
+        compare()
+        team.approve(request.id, by = desk, method = 3)
+        look()
+        assertOut(RequestEnd.UNCONFIRMED, "invalid_signature")
+    }
+
+    @Test
     fun `an approval by a link counts for the request that showed it`() = runTest {
         // Asked anew, the request does not come with the invitation any more.
         settle()
