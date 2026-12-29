@@ -7,6 +7,7 @@ import type { Incoming } from '@renderer/features/files/upload'
 export type CaptureAnswer = { kind: 'attached' } | { kind: 'refused'; reason: string }
 
 export type AppEvent =
+  | { kind: 'open-notice-session'; sessionId: string; hostId?: string }
   | { kind: 'focus-composer'; sessionId?: string | null; paneId?: string | null }
   | { kind: 'focus-browser-address'; sessionId: string } // Mod+L typed in a session's browser page
   | { kind: 'ask-selection' } // Mod+L with text selected in the terminal

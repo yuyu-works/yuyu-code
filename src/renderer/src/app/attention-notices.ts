@@ -15,6 +15,7 @@ import {
 import { botChatOfSession, botSessionTitle } from '@shared/bots'
 import type { Locale } from '@shared/locale'
 import { sessionKey } from '@shared/session-keys'
+import { emitAppEvent } from '@renderer/app/events'
 import { dismissToast, eventToast } from '@renderer/components/ui/toast'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { openInboxItem } from '@renderer/features/inbox/inbox-store'
@@ -129,6 +130,13 @@ function openNoticeTarget(notice: AttentionNotice): boolean {
   }
   if (command.kind === 'open-inbox-item') {
     if (openInboxItem(command.itemId, command.hostId ?? null, command.sessionId)) return true
+    if (!command.sessionId) return false
+    emitAppEvent({
+      kind: 'open-notice-session',
+      sessionId: command.sessionId,
+      ...(command.hostId ? { hostId: command.hostId } : {}),
+    })
+    return true
   }
   if (!command.sessionId) return false
   const sid = resolveNoticeSessionId(command.sessionId, command.hostId)
