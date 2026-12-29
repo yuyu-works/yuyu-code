@@ -31,7 +31,7 @@ class RelayGrantStorageTest {
     private val hour = 3_600_000L
     private var wall = start
     private var elapsed = hour
-    private var boot = 7
+    private var boot: Int? = 7
     private val login = MemorySecretStore()
     private val cache = MemorySecretStore()
     private var writes = 0
@@ -281,6 +281,29 @@ class RelayGrantStorageTest {
     }
 
     @Test
+    fun aRebootWithoutBootCountCannotMakeTheGrantYoungerWhenUptimeCatchesUp() = runTest {
+        boot = null
+        seed()
+        val first = regions { grant() }
+        assertEquals("kr1.kept", first.token())
+        first.close()
+        wall += 11 * hour
+        elapsed = 60_000L
+        val again = regions()
+        assertEquals("kr1.kept", again.token())
+        again.close()
+        wall -= 2 * hour
+        elapsed += hour
+        val reopened = regions()
+        try {
+            assertNull(reopened.token())
+            assertNull(cache.read(item))
+        } finally {
+            reopened.close()
+        }
+    }
+
+    @Test
     fun aRebootKeepsTheGrantAndRefreshesWithoutWaitingForTheAccountService() = runTest {
         for (change in listOf(5 * 60_000L, -hour)) {
             seed()
@@ -288,7 +311,7 @@ class RelayGrantStorageTest {
             assertEquals("kr1.kept", first.token())
             first.close()
             wall += change
-            boot++
+            boot = checkNotNull(boot) + 1
             elapsed = if (change > 0) elapsed + hour else 0
             val renewal = CompletableDeferred<RelayToken>()
             var calls = 0

@@ -774,10 +774,21 @@ class RelayRegionService(
                 val until = elapsedMs() + RelayToken.MAX_LIFETIME_MS
                 read.refused.forEach { refusedGrants[it] = until }
                 val kept = read.grant?.without(refusedGrants.keys) ?: return@launch
-                grant = kept
+                val elapsed = elapsedMs()
+                val boot = bootId()
+                val rebooted = kept.rebooted(elapsed, boot)
+                grant = if (rebooted) {
+                    // Fix the new origin once, even if BOOT_COUNT is unavailable and uptime later catches up.
+                    val wall = nowMs()
+                    val server = kept.checkedTime(wall, elapsed, boot)
+                    RelayGrant(kept.credentials.copy(serverTimeMs = server), wall, elapsed, boot)
+                } else kept
                 restored = true
                 if (kept.credentials.token.isNotEmpty()) rememberMainLocked(kept.credentials.token)
-                if (kept.rebooted(elapsedMs(), bootId())) renewInBackgroundLocked(force = true)
+                if (rebooted) {
+                    saveGrantLocked()
+                    renewInBackgroundLocked(force = true)
+                }
                 syncRdLocked()
                 syncWakeMirrorsLocked()
             }
