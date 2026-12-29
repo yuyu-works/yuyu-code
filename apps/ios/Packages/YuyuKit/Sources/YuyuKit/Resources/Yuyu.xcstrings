@@ -130,6 +130,24 @@
             "state": "translated",
             "value": "从侧边栏移除 %lld 个项目？"
           }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Remove %lld project from the sidebar?"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Remove %lld projects from the sidebar?"
+                }
+              }
+            }
+          }
         }
       }
     },
