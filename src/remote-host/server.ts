@@ -469,6 +469,7 @@ export class RemoteServer {
   /** Connections that have no session yet: in their handshake, hello or pairing. */
   private readonly connections = new Set<DeviceConnection>()
   private readonly sessions = new Set<DeviceSession>()
+  private readonly renames = new Set<Promise<PairedDevice | null>>()
   /** 已完成认证并运行独立 Data Lane 协议的数据面连接，与控制面会话物理隔离。 */
   private readonly dataLanes = new Set<HostDataLane>()
   /** 数据面流路由器，供插件总线、受控端口转发与文件收件箱模块注册流处理器。 */
@@ -850,7 +851,14 @@ export class RemoteServer {
    * Renames a device and tells its open sessions; null when there is no such device or nothing
    * of the name is left once it is cleaned up.
    */
-  async renameDevice(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
+  renameDevice(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
+    if (this.stopped) return Promise.resolve(null)
+    const rename = this.rename(id, name, by)
+    this.renames.add(rename)
+    return rename.finally(() => this.renames.delete(rename))
+  }
+
+  private async rename(id: string, name: unknown, by: ActivityActor): Promise<PairedDevice | null> {
     const kept = normalizeDeviceName(name)
     const before = this.options.devices.get(id)
     if (!kept || !before) return null
@@ -958,6 +966,8 @@ export class RemoteServer {
     this.options.pairing.stop()
     this.options.discovery?.stop()
     await Promise.all([
+      // A rename records its activity only after the device file has been written.
+      Promise.allSettled(this.renames),
       ...[...this.connections].map((connection) => connection.close(reason)),
       ...[...this.sessions].map((session) => session.close(reason)),
       ...[...this.dataLanes].map((lane) => lane.close(reason)),

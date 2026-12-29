@@ -3116,6 +3116,30 @@ describe('ending a request of the account that was approved', () => {
 })
 
 describe('a device name', () => {
+  it('keeps a phone rename whose device write overlaps stopping remote access', async () => {
+    const t = await setup()
+    const { options } = (t.devices as unknown as { file: { options: JsonFileOptions<unknown> } })
+      .file
+    const writing = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    options.writeFile = async (file, contents) => {
+      writing.resolve()
+      await release.promise
+      await writeFileAtomic(file, contents)
+    }
+    const renamed = t.server.renameDevice(t.phone.id, 'Pocket', 'device')
+    await writing.promise
+    const stopped = t.server.stop('remote_off')
+    release.resolve()
+    await Promise.all([renamed, stopped])
+    const devices = await DeviceStore.load(t.dir, () => {})
+    expect(devices.get(t.phone.id)?.name).toBe('Pocket')
+    const activity = await ActivityLog.load(t.dir, () => {})
+    expect(activity.list(t.phone.id)).toMatchObject([
+      { kind: 'renamed', from: 'Phone', to: 'Pocket', by: 'device' },
+    ])
+  })
+
   it('changes from the owner and from the device, each telling the device', async () => {
     const t = await setup()
     const device = await t.connect()
