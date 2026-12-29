@@ -4223,6 +4223,45 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
     expect(await secretsOf(ownerDir, ownerId, teamId)).toEqual(before)
   })
 
+  it('resends the staged owner recovery after a missed post without replacing its identity', async () => {
+    const owner = makeManager(ownerDir, ownerId)
+    const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
+    owner.stop()
+    const fresh = makeManager(secondDevDir, ownerId)
+    await fresh.syncAllTeams()
+    const path = new RegExp('/teams/' + teamId + '/chain$')
+    drop = { path, how: 'network' }
+    said.length = 0
+    const first = await recoverOn(fresh, teamId, recoveryCode)
+    expect(first).toMatchObject({ ok: false, recoveryDraft: 'pending' })
+    const pending = (await secretsOf(secondDevDir, ownerId, teamId))!.pendingRecovery!
+    const original = said.find((line) => line.includes('"backfillEnvelopes"'))
+    expect(original).toBeDefined()
+    fresh.stop()
+    drop = null
+    sent.length = 0
+    said.length = 0
+    const restarted = makeManager(secondDevDir, ownerId)
+    await restarted.syncAllTeams()
+    const retry = { teamId, retryPending: pending.device.deviceId }
+    const posts = () => sent.filter((s) => s.startsWith('POST') && path.test(s))
+    expect(posts()).toHaveLength(0)
+    expect(summaryOf(restarted, teamId)?.pendingRecoveryId).toBe(retry.retryPending)
+    expect(
+      (await restarted.recoverTeamWithCode({ teamId, retryPending: generateUuidV4() })).ok,
+    ).toBe(false)
+    expect(posts()).toHaveLength(0)
+    const submit = () => restarted.act(teamId, () => restarted.recoverTeamWithCode(retry))
+    const [result] = await Promise.all([submit(), submit()])
+    expect(result.ok).toBe(true)
+    expect(posts()).toHaveLength(1)
+    expect(said).toContain(original)
+    const saved = (await secretsOf(secondDevDir, ownerId, teamId))!
+    expect(saved.pendingRecovery).toBeUndefined()
+    expect(saved.device).toEqual(pending.device)
+    expect(server.teams.get(teamId)!.commits).toHaveLength(2)
+  })
+
   it('holds an uncertain recovery across a short read until another commit takes its place', async () => {
     const owner = makeManager(ownerDir, ownerId)
     const { teamId, ytrkCode: recoveryCode } = await bootstrapTeam(owner)
@@ -6235,6 +6274,178 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
         vi.useRealTimers()
       }
     })
+
+    it('loads an offline first team list once on resume', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      owner.stop()
+      let online = false
+      const fresh = makeManager(secondDevDir, ownerId, { online: () => online })
+      sent.length = 0
+      await fresh.syncAllTeams()
+      expect(sent).toEqual([])
+      online = true
+      await Promise.all([fresh.resumed(), fresh.resumed()])
+      expect(summaryOf(fresh, teamId)).toBeDefined()
+      expect(sent.filter((s) => s === 'GET /api/v1/teams')).toHaveLength(1)
+    })
+
+    it('never schedules an offline first list retry after reading an empty list', async () => {
+      let online = true
+      const reader = makeManager(ownerDir, ownerId, { online: () => online })
+      await reader.syncAllTeams()
+      sent.length = 0
+      online = false
+      await reader.syncAllTeams()
+      online = true
+      await reader.resumed()
+      expect(sent).toEqual([])
+    })
+
+    it.each(['limited', 'removed', 'network'])(
+      'rechecks a team task without projects (%s)',
+      async (reason) => {
+        const owner = makeManager(ownerDir, ownerId)
+        const { teamId } = await bootstrapTeam(owner)
+        const tasks = server.teams.get(teamId)!.rekeyTasks
+        tasks.push({
+          id: generateUuidV4(),
+          reason: 'wrap_limit',
+          createdAt: new Date().toISOString(),
+        })
+        let posts = 0
+        const removed = reason === 'removed'
+        const delay = reason === 'network' ? 60_000 : 90_000
+        between = async (path, forward) => {
+          if (!path.endsWith('/chain') || ++posts > 1) return forward()
+          if (reason === 'network') throw new TypeError('fetch failed')
+          return Response.json({ error: 'rate_limited', retryAfter: 90 }, { status: 429 })
+        }
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+        const drain = () => owner.act(teamId, async () => ({ ok: true, data: undefined }))
+        try {
+          await owner.syncTeam(server.instanceId, teamId)
+          expect(posts).toBe(1)
+          if (removed) tasks.splice(0)
+          vi.advanceTimersByTime(delay - 1)
+          await drain()
+          expect(posts).toBe(1)
+          vi.advanceTimersByTime(1)
+          await drain()
+          expect(posts).toBe(removed ? 1 : 2)
+          expect(summaryOf(owner, teamId)?.rekeyPending).toBe(false)
+        } finally {
+          owner.stop()
+          vi.useRealTimers()
+        }
+      },
+    )
+
+    it.each(['unauthorized', 'device_not_allowed'])(
+      'reports a refused last handoff: %s',
+      async (code) => {
+        const {
+          owner,
+          member,
+          input: { teamId, projectId },
+        } = await setup()
+        owner.stop()
+        const next = makeManager(secondDevDir, memberId)
+        expect((await next.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+        await member.syncTeam(server.instanceId, teamId)
+        const requestId = member.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!.requestId
+        const path = new RegExp('/projects/' + projectId + '/envelopes$')
+        drop = { path, how: 'network' }
+        expect(
+          (
+            await member.approveDeviceRequest({
+              teamId,
+              requestId,
+              method: 'own-qr',
+              scannedQrPayload: codeOf(next, teamId)!,
+            })
+          ).ok,
+        ).toBe(true)
+        member.stop()
+        next.stop()
+        const peer = makeManager(ownerDir, ownerId)
+        drop = {
+          path,
+          how: {
+            status: code === 'unauthorized' ? 401 : 403,
+            body: JSON.stringify({ error: code }),
+          },
+        }
+        await peer.syncAllTeams()
+        const summary = summaryOf(peer, teamId)
+        if (code === 'unauthorized') expect(summary?.connection).toBe('signed-out')
+        else expect(summary?.deviceNotAllowed).toBe(true)
+      },
+    )
+
+    it.each(['backoff', 'resume', 'removed'])(
+      'checks for a late project key without a team head change (%s)',
+      async (wake) => {
+        const {
+          owner,
+          member,
+          input: { teamId, projectId },
+        } = await setup()
+        owner.stop()
+        const next = makeManager(secondDevDir, memberId)
+        expect((await next.startOwnDeviceEnrollment(teamId, server.instanceId)).ok).toBe(true)
+        await member.syncTeam(server.instanceId, teamId)
+        const requestId = member.snapshot().byTeamId[teamId]!.enrollmentRequests[0]!.requestId
+        const path = new RegExp('/projects/' + projectId + '/envelopes$')
+        drop = { path, how: 'network' }
+        expect(
+          (
+            await member.approveDeviceRequest({
+              teamId,
+              requestId,
+              method: 'own-qr',
+              scannedQrPayload: codeOf(next, teamId)!,
+            })
+          ).ok,
+        ).toBe(true)
+        member.stop()
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+        const name = () =>
+          next.snapshot().byTeamId[teamId]?.projects.find((p) => p.projectId === projectId)?.name
+        const drain = () => next.act(teamId, async () => ({ ok: true, data: undefined }))
+        try {
+          await next.syncAllTeams()
+          expect(name()).not.toBe('Checkout')
+          drop = null
+          const peer = makeManager(ownerDir, ownerId)
+          sent.length = 0
+          await peer.syncAllTeams()
+          expect(sent.filter((s) => path.test(s))).toHaveLength(1)
+          peer.stop()
+          sent.length = 0
+          if (wake === 'removed') server.teams.get(teamId)!.projects.delete(projectId)
+          if (wake === 'resume') {
+            next.suspend()
+            await next.resumed()
+          } else {
+            vi.advanceTimersByTime(59_999)
+            await drain()
+            expect(sent).toHaveLength(0)
+            vi.advanceTimersByTime(1)
+          }
+          await drain()
+          if (wake === 'removed') expect(name()).toBeUndefined()
+          else expect(name()).toBe('Checkout')
+          sent.length = 0
+          vi.advanceTimersByTime(650_000)
+          await drain()
+          expect(sent.some((s) => s.includes('/envelopes/from'))).toBe(false)
+        } finally {
+          next.stop()
+          vi.useRealTimers()
+        }
+      },
+    )
 
     it('creates no background work for an account without teams', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })

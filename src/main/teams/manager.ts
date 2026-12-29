@@ -167,7 +167,7 @@ import {
   type TeamFailure,
 } from './failures'
 import { BackfillWatch } from './backfill-watch'
-import { finishHandoffs } from './finish-handoffs'
+import { finishHandoffs, noteKeyFailure, type KeyWork } from './finish-handoffs'
 import { KeyChanges } from './key-changes'
 import { retryParked } from './departure-backfill'
 import { encodeEnvelopeJson, envelopeMapToWire, toSigningDevice } from './team-signing'
@@ -621,6 +621,7 @@ export interface SyncPass {
   secrets: StoredTeamSecrets | null
   tasks: WireRekeyTask[] | null
   recoveryPending?: boolean
+  keyWork: KeyWork
   restoring: boolean
   recheck: Recheck | undefined
   /** The alarms being checked again. They stand, and nothing is signed, until that is done. */
@@ -864,6 +865,7 @@ export class TeamManager {
   /** Why the alarms that stand were raised, by team and project. */
   private readonly alarms = new Map<string, Set<string | undefined>>()
   private details = new Map<string, TeamDetailSnapshot>()
+  private readonly deferredLists = new Set<string>()
   private teamLists = new Map<string, 'read' | 'failed'>()
   /** Maps teamId -> owning instanceId for quick command routing. */
   private teamInstances = new Map<string, string>()
@@ -1741,6 +1743,7 @@ export class TeamManager {
     if (known === this.knownAccounts) return
     this.knownAccounts = known
     this.teamLists.clear()
+    this.deferredLists.clear()
     // No other server or keyring read should delay taking an old account off screen.
     const count = this.details.size
     this.dropMissingTeams(accounts)
@@ -1756,6 +1759,12 @@ export class TeamManager {
     this.retry ??= setTimeout(() => {
       this.retry = null
       const waiting = new Set<string>()
+      if (this.deferredLists.size) {
+        if (this.handoffs.online()) {
+          for (const id of this.deferredLists) waiting.add(id)
+          this.deferredLists.clear()
+        } else this.retryLater()
+      }
       for (const [instanceId, state] of this.teamLists) {
         if (state === 'failed') waiting.add(instanceId)
       }
@@ -1834,7 +1843,16 @@ export class TeamManager {
         account.access === 'signed-out' ? 'signed-out' : offline ? 'offline' : 'online',
       )
     }
-    if (closed || offline || !scope.current()) return
+    if (closed || !scope.current()) return
+    if (offline) {
+      // No saved team can wake a first sync. A successfully read empty list needs no polling.
+      if (account.access === 'open' && !this.teamLists.has(instanceId)) {
+        this.deferredLists.add(instanceId)
+        this.retryLater()
+      }
+      return
+    }
+    this.deferredLists.delete(instanceId)
     const ctx = await this.options.resolveTransport(instanceId)
     if (!scope.current() || (ctx && !sameAccount(ctx, account))) return
     const list =
@@ -1884,11 +1902,12 @@ export class TeamManager {
     teamId: string,
     listed?: readonly WireTeamSummary[] | null,
     recheck?: Recheck,
+    retryPending?: string,
   ): Promise<TeamActionResult<TeamDetailSnapshot>> {
     this.teamInstances.set(teamId, account.instanceId)
     try {
       const budget = backfillBudget()
-      let outcome = await this.syncPass(account, teamId, listed, recheck, budget)
+      let outcome = await this.syncPass(account, teamId, listed, recheck, budget, retryPending)
       // A commit made between two reads leaves one chain referring to more than was read.
       if (outcome.behind && currentSync())
         outcome = await this.syncPass(account, teamId, listed, recheck, budget)
@@ -1921,6 +1940,7 @@ export class TeamManager {
     listed: readonly WireTeamSummary[] | null | undefined,
     recheck: Recheck | undefined,
     budget: { left: number },
+    retryPending?: string,
   ): Promise<SyncOutcome> {
     const local = await this.readLocal(account, teamId, 'sync')
     if (!currentSync()) return {}
@@ -2034,7 +2054,33 @@ export class TeamManager {
     if (!replay) return asSaved('online')
     if (local.secrets?.pendingRecovery) {
       const settled = reconcileRecovery(local.secrets, replay.verified)
-      if (!settled) return asSaved('partial', { ok: false, code: 'network' })
+      if (!settled) {
+        const pending = local.secrets.pendingRecovery
+        const { proposal } = pending
+        // Only a deliberate retry against the original verified parent can send this proposal.
+        // A stale read or a concurrent writer can only produce a duplicate or a conflict.
+        if (
+          retryPending === pending.device.deviceId &&
+          proposal &&
+          pulled.ok &&
+          endsAt(chain, pulled.head) &&
+          replay.state.head?.[0] === pending.seq - 1 &&
+          toBase64(replay.state.head[1]) === proposal.parent &&
+          meta &&
+          !meta.restoreReplayMode &&
+          !isLocked(localState) &&
+          currentSync()
+        ) {
+          const writer = new TeamHttpClient(ctx.origin, ctx.bearer, ctx.fetcher)
+          const reply = await writer.appendTeamChain(teamId, proposal.body)
+          if (!reply.ok && reply.fromServer && reply.status !== 409) {
+            return asSaved(isSignInOver(reply) ? 'signed-out' : 'partial', recoveryFailure(reply))
+          }
+          // Even a successful retry must be confirmed by its exact slot. Do not retry recursively.
+          return this.syncPass(account, teamId, undefined, undefined, budget)
+        }
+        return asSaved('partial', { ok: false, code: 'network' })
+      }
       // Save the whole swap before any approval or revocation can act on the old keys.
       try {
         await this.saveSecrets(ctx, teamId, settled)
@@ -2383,13 +2429,17 @@ export class TeamManager {
     }
     // Drain the initial queue in order. Stop on any failed read or repeated task, and leave
     // concurrent additions for the normal retry instead of spinning in one sync.
+    const keyWork: KeyWork = {}
     let budget = recovery ? (tasks?.length ?? 0) : 1
     while (secrets && maySign() && !restoring && tasks && budget-- > 0) {
       const first = tasks.find((t) => !t.projectId)
       if (!first || (recovery && (!whole || cutShort))) break
       const { state } = replay
       const done = await this.changes.team(ctx, http, teamId, state, secrets, localState, tasks)
-      if (done !== 'done') break
+      if (done !== 'done') {
+        if (typeof done === 'object') noteKeyFailure(keyWork, done, secrets, this.now())
+        break
+      }
       const more = await this.pullChain(localState.teamChain, (seq) =>
         http.getTeamChain(teamId, seq),
       )
@@ -2449,6 +2499,7 @@ export class TeamManager {
       names,
       secrets: mayUse() ? secrets : null,
       tasks,
+      keyWork,
       restoring,
       recheck,
       checking,
@@ -2706,7 +2757,13 @@ export class TeamManager {
     // This is evidence from the current response. Never put it in the offline cache.
     const visible = applyLocks(detail, localState)
     visible.summary.membersCurrent = membersRes.ok
-    return { detail: visible, behind: pass.behind }
+    const failure = keyWork.failure
+    if (failure?.code === 'reauth_required') visible.summary.connection = 'signed-out'
+    if (failure?.code === 'device_not_allowed') {
+      visible.summary.deviceNotAllowed = true
+      visible.summary.connection = 'partial'
+    }
+    return { detail: visible, behind: pass.behind, failure }
   }
 
   private async readLocal(
@@ -2768,7 +2825,7 @@ export class TeamManager {
       summary.myDeviceStatus !== 'approved' ||
       summary.connection === 'signed-out' ||
       summary.deviceNotAllowed ||
-      !detail.projects.length
+      (!detail.projects.length && !summary.rekeyPending)
     )
       this.handoffs.forget(summary.teamId)
     this.details.set(detail.summary.teamId, detail)
@@ -2902,6 +2959,9 @@ export class TeamManager {
           membersCurrent: false,
           ...this.ownDevice(local),
           pendingRecovery: secrets?.pendingRecovery ? true : undefined,
+          pendingRecoveryId: secrets?.pendingRecovery?.proposal
+            ? secrets.pendingRecovery.device.deviceId
+            : undefined,
           rekeyPending:
             Boolean(secrets?.pendingRecovery || secrets?.recoveryRekeys) ||
             last.summary.rekeyPending,
@@ -3800,6 +3860,8 @@ export class TeamManager {
         secrets,
         tasks,
       )
+      if (typeof rotated === 'object')
+        noteKeyFailure(pass.keyWork, rotated, secrets, this.now(), projectId)
       if (typeof rotated === 'object' && rotated.code === 'restore_replay_mode')
         restorePending = true
       if (rotated === 'done') {
@@ -5530,6 +5592,24 @@ export class TeamManager {
   async recoverTeamWithCode(
     params: Parameters<TeamsApi['recoverTeamWithCode']>[0],
   ): Promise<TeamActionResult<void>> {
+    if ('retryPending' in params) {
+      const { teamId, retryPending } = params
+      const account = this.accountOf(teamId)
+      if (!account) return { ok: false, code: 'unauthorized' }
+      const scope = activeScope() ?? this.syncs.capture(account)
+      return this.syncs.run<TeamActionResult<void>>(scope, async () => {
+        const load = async () => (await this.readLocal(account, teamId)).secrets
+        const saved = await load()
+        if (saved?.device?.deviceId === retryPending) return { ok: true, data: undefined }
+        if (saved?.pendingRecovery?.device.deviceId !== retryPending)
+          return { ok: false, code: 'chain_conflict' }
+        return checkOwnerRecovery(
+          retryPending,
+          () => this.syncCurrent(account, teamId, undefined, undefined, retryPending),
+          load,
+        )
+      })
+    }
     // Strictly reject YCRS company recovery shares before touching keyring or network.
     const normalized = params.recoveryCode.replace(/[\s-]/g, '').toUpperCase()
     if (normalized.startsWith('YCRS')) {
@@ -5604,12 +5684,6 @@ export class TeamManager {
           // Only the first write may have to move unreadable keys aside.
           held.keysUnread = false
         },
-        append: (built, backfillEnvelopes) =>
-          http.appendTeamChain(teamId, {
-            commit: encodeEnvelopeJson(built),
-            envelopes: envelopeMapToWire(built.envelopes),
-            backfillEnvelopes,
-          }),
         reconcile,
         sync,
       })
@@ -7251,12 +7325,24 @@ export class TeamManager {
     this.handoffs.suspend()
   }
 
-  resumed(): void {
+  async resumed(): Promise<void> {
     this.handoffs.resumed()
+    if (!this.deferredLists.size || !this.handoffs.online()) return
+    const pending = this.options.listAccounts().filter((a) => this.deferredLists.has(a.instanceId))
+    this.deferredLists.clear()
+    await Promise.all(
+      pending.map((account) =>
+        this.syncAccount(account, true).catch((error: unknown) => {
+          this.options.log.warn('Deferred team list failed', { error: String(error) })
+        }),
+      ),
+    )
+    this.emit()
   }
 
   stop(): void {
     this.handoffs.stop()
+    this.deferredLists.clear()
     if (this.retry) clearTimeout(this.retry)
     this.retry = null
     for (const draft of this.recoveryDrafts.values()) {

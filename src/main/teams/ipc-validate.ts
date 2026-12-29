@@ -236,6 +236,12 @@ export function parseRecoverTeamInput(
   raw: unknown,
 ): Parameters<TeamsApi['recoverTeamWithCode']>[0] {
   const obj = asPlainObject(raw, 'recoverTeamWithCode')
+  if (obj.retryPending !== undefined) {
+    return {
+      teamId: parseUuidField(obj.teamId, 'recoverTeamWithCode.teamId'),
+      retryPending: parseUuidField(obj.retryPending, 'recoverTeamWithCode.retryPending'),
+    }
+  }
   return {
     teamId: parseUuidField(obj.teamId, 'recoverTeamWithCode.teamId'),
     recoveryCode: parseStringField(obj.recoveryCode, 'recoverTeamWithCode.recoveryCode', 256),

@@ -134,3 +134,24 @@ it('opens account settings for an already signed-in official account', async () 
   expect(settings).toHaveBeenCalledExactlyOnceWith('account')
   expect(signIn).not.toHaveBeenCalled()
 })
+
+it('retries only the stored recovery when a computer resumes with a pending proposal', async () => {
+  const { recoverTeamWithCode } = await requestRecovery()
+  act(() => {
+    useInstancesStore.setState({ snapshot: companySession('owner') })
+    const snapshot = useTeamsStore.getState().snapshot!
+    const detail = snapshot.byTeamId.team!
+    const summary = {
+      ...detail.summary,
+      pendingRecovery: true as const,
+      pendingRecoveryId: 'staged',
+    }
+    useTeamsStore.setState({
+      snapshot: { ...snapshot, byTeamId: { team: { ...detail, summary } } },
+    })
+  })
+  expect(screen.queryByText('Next')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: /^(retry|try again)$/i }))
+  await settle()
+  expect(recoverTeamWithCode).toHaveBeenLastCalledWith({ teamId: 'team', retryPending: 'staged' })
+})

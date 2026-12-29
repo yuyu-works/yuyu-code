@@ -8,13 +8,13 @@ import {
   fromBase64,
   teamRecoveryTargets,
   toBase64,
-  type BuiltRotatedCommitResult,
   type TeamActionResult,
   type TeamDetailSnapshot,
 } from '@shared/teams'
 import { isSignInOver, mapHttpError, type TeamFailure } from './failures'
-import type { TeamHttpClient, TeamHttpError, WireBackfillEnvelopeItem, WireRekeyTask } from './http'
+import type { TeamHttpClient, TeamHttpError, WireRekeyTask } from './http'
 import { buildBackfillEnvelopesForDevice } from './project-backfill'
+import { encodeEnvelopeJson, envelopeMapToWire } from './team-signing'
 import type { StoredPendingRecovery, StoredTeamSecrets } from './storage'
 
 type AppendResult = Awaited<ReturnType<TeamHttpClient['appendTeamChain']>>
@@ -34,10 +34,6 @@ interface OwnerRecovery {
   ) => Promise<TeamActionResult<{ state: State; keys: Record<string, string> }>>
   receiptKeys: () => Uint8Array[]
   save: (secrets: StoredTeamSecrets) => Promise<void>
-  append: (
-    built: BuiltRotatedCommitResult,
-    backfill: WireBackfillEnvelopeItem[],
-  ) => Promise<AppendResult>
   sync: () => Promise<TeamActionResult<unknown>>
   reconcile: (deviceId: string) => Promise<TeamActionResult>
 }
@@ -197,7 +193,13 @@ async function proposeRecovery(
       )),
     ]
     const [seq, hash] = built.nextState.head!
+    const body = {
+      commit: encodeEnvelopeJson(built),
+      envelopes: envelopeMapToWire(built.envelopes),
+      backfillEnvelopes: backfill,
+    }
     const pending: StoredPendingRecovery = {
+      proposal: { parent: toBase64(state.head![1]), body },
       seq,
       hashB64: toBase64(hash),
       device: {
@@ -214,7 +216,7 @@ async function proposeRecovery(
     }
     built.epochKey.fill(0)
     await request.save({ ...secrets, pendingRecovery: pending })
-    const result = await request.append(built, backfill)
+    const result = await http.appendTeamChain(teamId, body)
     if (!result.ok && result.fromServer && [400, 401, 403, 404, 409, 429].includes(result.status)) {
       // Only a definite rejection lets us discard the staged identity without checking the chain.
       try {

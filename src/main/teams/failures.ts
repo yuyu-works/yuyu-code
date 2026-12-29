@@ -67,6 +67,7 @@ export function mapQuotaError(err: TeamHttpError, full: TeamErrorCode): TeamFail
 
 /** The enrollment limit has its own device-specific message. */
 export function keyFailure(err: TeamHttpError): TeamFailure {
+  if (isSignInOver(err)) return { ok: false, code: 'reauth_required' }
   return err.status === 429 && err.errorCode === 'rate_limited'
     ? { ok: false, code: 'rate_limited', message: err.message }
     : mapHttpError(err)
