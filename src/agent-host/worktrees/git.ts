@@ -2196,15 +2196,12 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     worktreePath: string,
     own: ListedWorktree,
     branchOid: string | null,
-    baseOid: string,
     targets: readonly string[],
   ): Promise<boolean> {
     if (own.detached && (await stoppedMidway(worktreePath, platform))) return true
     const oid = checkedOutCommit(own)
     if (oid === null || oid === branchOid) return false
-    return (
-      !(await isAncestor(repoPath, oid, baseOid)) && !(await mergedInto(repoPath, oid, targets))
-    )
+    return !(await mergedInto(repoPath, oid, targets))
   }
 
   /** The commit a worktree has checked out; git lists a branch without one yet as all zeros. */
@@ -2267,7 +2264,9 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
     const tips = [...new Set([head, own?.head ?? null])].filter(
       (oid): oid is string => oid !== null,
     )
-    const targets = await mergeTargets(repoPath, baseRefName)
+    // A split recorded by commit id names no surviving branch. Check the project checkout.
+    // The workflow also checks the current task and parent branches.
+    const targets = await mergeTargets(repoPath, baseRefName === baseOid ? 'HEAD' : baseRefName)
     const delivered =
       deliveredInto === undefined
         ? null
@@ -2284,9 +2283,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ])
       if (!uncertainDelivery) targets.push(delivered.oid)
     }
-    // Commits the base already has locally are not lost with the branch either.
-    const base = head === null ? await resolveCommit(repoPath, baseOid) : baseOid
-    const known = [...new Set([...(base === null ? [] : [base]), ...targets])]
+    // The original fork point may be reachable only through this branch after a reset.
     let unpushed = 0
     if (head !== null) {
       const count = await git(repoPath, [
@@ -2295,27 +2292,25 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
         head,
         '--not',
         '--remotes',
-        ...known,
+        ...targets,
       ])
       if (!ok(count)) throw gitError('git rev-list', count)
       unpushed = Number(count.stdout.trim()) || 0
     }
     const checkout = own?.head ?? null
+    // The branch's own commits are counted with the branch.
+    const known = head === null ? targets : [...targets, head]
     const unsaved =
       own && checkout !== null && checkout !== head
-        ? // The branch's own commits are counted with the branch.
-          await unsavedCommits(repoPath, own, checkout, head === null ? known : [...known, head])
+        ? await unsavedCommits(repoPath, own, checkout, known)
         : null
     const stopped =
       own !== undefined && own.detached && (await stoppedMidway(worktreePath, platform))
     const headUnmerged =
-      own !== undefined && (await headUnsaved(repoPath, worktreePath, own, head, baseOid, targets))
+      own !== undefined && (await headUnsaved(repoPath, worktreePath, own, head, targets))
     const unsavedHead = Boolean(unsaved || stopped || (there && checkout === null))
     const result =
-      head !== null &&
-      !unsavedHead &&
-      !headUnmerged &&
-      ((await isAncestor(repoPath, head, baseOid)) || (await mergedInto(repoPath, head, targets)))
+      head !== null && !unsavedHead && !headUnmerged && (await mergedInto(repoPath, head, targets))
     const merged = result === true
     const loose = own !== undefined && !merged ? await looseCommits(repoPath, own) : null
     const unreachable =
@@ -2330,7 +2325,7 @@ export function createWorktreeGit(deps: WorktreeGitDeps): WorktreeGit {
       ...(result === null || uncertainDelivery ? { [incompleteMergeCheck]: true } : {}),
       ...(checkout === null ? {} : { checkout }),
       ...(head !== null && unpushed > 0 && !merged
-        ? { commits: await savedCommits.list(repoPath, head, known) }
+        ? { commits: await savedCommits.list(repoPath, head, targets) }
         : {}),
       ...(unsavedHead ? { unsavedHead: true as const } : {}),
       ...(unsaved ? { unsaved } : {}),

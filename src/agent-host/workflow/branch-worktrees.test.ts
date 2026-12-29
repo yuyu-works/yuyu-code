@@ -151,6 +151,28 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     expect(saves).toBe(1)
   })
 
+  it.each(['commit', 'branch'])(
+    'keeps a parallel branch when the task resets past its fork point (%s)',
+    async (base) => {
+      const main = worktree('task')
+      await commit(main.path, 'work.txt')
+      const parallel = worktree('parallel', 'task')
+      if (base === 'branch') parallel.base = main.branch
+      const record = task(lane('main', main, 'open'), lane('l1', parallel, 'merged'))
+      git(main.path, 'reset', '--hard', main.baseOid)
+
+      const state = await branches.inspect(record, 'l1')
+      await branches.clean(record)
+
+      expect(state).toMatchObject({ merged: false, unpushed: 1 })
+      expect(await isThere(parallel.path)).toBe(true)
+      expect(git(repo, 'rev-parse', 'refs/heads/parallel')).toBe(parallel.baseOid)
+      expect(keptWorktrees(record)[0]!.holds).toEqual([
+        { repo, path: parallel.path, why: 'unpushed', count: 1 },
+      ])
+    },
+  )
+
   it('keeps every worktree and branch of a stopped task, clean ones too', async () => {
     const main = worktree('task')
     const merged = worktree('merged', 'task')
