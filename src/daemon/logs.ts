@@ -67,7 +67,7 @@ const MONTH_DAY_YEAR =
 const DAY_MONTH_YEAR =
   /\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?),?\s+(\d{4})\b/i
 const CLOCK_TIME =
-  /(?:^|[T\s])(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?(?=$|\s|Z|[+-]\d{2}|(?:\s*[AP]M))/i
+  /(?:^|[T\s])(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?(?=$|\s|Z|[+-]\d{2}|(?:\s*[AP]M))/i
 
 function isValidCalendarDate(year: number, month: number, day: number): boolean {
   if (!Number.isInteger(year) || month < 1 || month > 12 || day < 1 || day > 31) return false
@@ -98,7 +98,8 @@ function hasInvalidDateOrTime(text: string): boolean {
     const hour = Number(clock[1])
     const minute = Number(clock[2])
     const second = clock[3] !== undefined ? Number(clock[3]) : 0
-    if (hour > 23 || minute > 59 || second > 59) return true
+    if (hour === 24) return minute !== 0 || second !== 0 || /[1-9]/.test(clock[4] ?? '')
+    if (hour > 24 || minute > 59 || second > 59) return true
   }
   return false
 }
