@@ -129,6 +129,39 @@ private final class VirtualWatchdogClock: Sendable {
 }
 
 @Suite struct RemoteDesktopFirstFrameWatchdogTests {
+  @Test @MainActor func switchingAgainRestartsTheFirstPictureDeadline() async {
+    let clock = VirtualWatchdogClock()
+    let watchdog = clock.makeWatchdog()
+    var change = RemoteDesktopDisplaySwitch()
+    var timeouts = 0
+    var retries = 0
+    @MainActor func select() {
+      change.begin()
+      watchdog.arm(
+        viewerId: "viewer", generation: 1,
+        isStillValid: { change.needsPicture(hasStreamPicture: true) },
+        onRequestKeyframe: { retries += 1 },
+        onTimeout: { _ in timeouts += 1 })
+    }
+    select()
+    await clock.waitUntilSettled()
+    await clock.advance(by: .seconds(4))
+    #expect(retries == 2)
+    select()
+    await clock.waitUntilSettled()
+    await clock.advance(by: .seconds(14))
+    #expect(retries == 4 && timeouts == 0)
+    await clock.advance(by: .seconds(1))
+    #expect(timeouts == 1)
+    select()
+    change.rendered()
+    watchdog.markFirstFrameReceived()
+    await clock.advance(by: .seconds(16))
+    #expect(timeouts == 1)
+    #expect(!change.needsPicture(hasStreamPicture: true))
+    #expect(change.needsPicture(hasStreamPicture: false))
+  }
+
   @Test func displayChangeOrPictureOutranksALateSelectionReply() {
     var change = RemoteDesktopDisplaySwitch()
     change.begin()

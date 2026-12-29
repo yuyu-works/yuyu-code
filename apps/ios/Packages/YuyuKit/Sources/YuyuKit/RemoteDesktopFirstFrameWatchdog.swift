@@ -50,6 +50,8 @@ public struct RemoteDesktopDisplaySwitch: Sendable {
     token == generation && awaitingFrame && !confirmed
   }
 
+  public func needsPicture(hasStreamPicture: Bool) -> Bool { awaitingFrame || !hasStreamPicture }
+
   public mutating func hostConfirmed() { confirmed = true }
   public mutating func rendered() { awaitingFrame = false }
 

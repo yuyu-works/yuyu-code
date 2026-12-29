@@ -167,7 +167,6 @@ final class RemoteDesktopStream {
   @ObservationIgnored private var inputTask: Task<Void, Never>?
   @ObservationIgnored private var binaryInputFlushTask: Task<Void, Never>?
   @ObservationIgnored private var cursorReconcileTask: Task<Void, Never>?
-  @ObservationIgnored private var displaySwitchTask: Task<Void, Never>?
   @ObservationIgnored private var pingTask: Task<Void, Never>?
   @ObservationIgnored private let firstFrameWatchdog = RemoteDesktopFirstFrameWatchdog()
   @ObservationIgnored private lazy var reconnection = RemoteDesktopReconnect(
@@ -239,7 +238,6 @@ final class RemoteDesktopStream {
     inputTask?.cancel()
     binaryInputFlushTask?.cancel()
     cursorReconcileTask?.cancel()
-    displaySwitchTask?.cancel()
     pingTask?.cancel()
     leftKeyTask?.cancel()
     firstFrameWatchdog.close()
@@ -547,7 +545,7 @@ final class RemoteDesktopStream {
         do {
           _ = try await self.client.pause(viewerId: currentViewerId, paused: false)
           guard self.generation == gen, self.viewerId == currentViewerId else { return }
-          if !self.gotPicture {
+          if self.displaySwitch.needsPicture(hasStreamPicture: self.gotPicture) {
             self.scheduleFirstFrameWatchdog(for: currentViewerId, generation: gen)
           }
         } catch {
@@ -649,7 +647,6 @@ final class RemoteDesktopStream {
     if let target = displays.first(where: { $0.index == index }), target.width > 0, target.height > 0 {
       pictureSize = CGSize(width: target.width, height: target.height)
     }
-    scheduleDisplaySwitchRecovery(generation: gen, displayGeneration: switchGen)
     if let session = binarySession {
       session.send(.sessionSelectDisplay(displayIndex: index))
       return
@@ -663,7 +660,6 @@ final class RemoteDesktopStream {
         }
         if result.activeDisplayIndex != self.activeDisplayIndex {
           self.beginDisplaySwitch()
-          self.scheduleDisplaySwitchRecovery(generation: gen, displayGeneration: self.displayGeneration)
         }
         self.activeDisplayIndex = result.activeDisplayIndex
         if result.display.width > 0, result.display.height > 0 {
@@ -674,7 +670,6 @@ final class RemoteDesktopStream {
         guard self.generation == gen, self.viewerId == currentViewerId, self.displaySwitch.acceptsReply(switchGen)
         else { return }
         self.beginDisplaySwitch()
-        self.scheduleDisplaySwitchRecovery(generation: gen, displayGeneration: self.displayGeneration)
         self.activeDisplayIndex = previousDisplayIndex
         if let previous = self.displays.first(where: { $0.index == previousDisplayIndex }),
           previous.width > 0, previous.height > 0
@@ -1853,7 +1848,9 @@ final class RemoteDesktopStream {
 
   /// The first picture of a stream takes the place of what was on screen.
   private func pictureCame() {
-    finishDisplaySwitch()
+    guard displaySwitch.needsPicture(hasStreamPicture: gotPicture) else { return }
+    displaySwitch.rendered()
+    firstFrameWatchdog.markFirstFrameReceived()
     guard !gotPicture else { return }
     gotPicture = true
     hasRenderedFrame = true
@@ -1866,7 +1863,6 @@ final class RemoteDesktopStream {
         app.setPreferredRelay(preference)
       }
     }
-    firstFrameWatchdog.markFirstFrameReceived()
     reconnection.pictureCame()
   }
 
@@ -1947,7 +1943,8 @@ final class RemoteDesktopStream {
       generation: gen,
       isStillValid: { [weak self] in
         guard let self else { return false }
-        return self.generation == gen && self.viewerId == targetViewerId && !self.gotPicture
+        return self.generation == gen && self.viewerId == targetViewerId
+          && self.displaySwitch.needsPicture(hasStreamPicture: self.gotPicture)
       },
       canRequestKeyframe: { [weak self] in
         guard let self else { return false }
@@ -1996,8 +1993,6 @@ final class RemoteDesktopStream {
     binaryInputFlushTask = nil
     cursorReconcileTask?.cancel()
     cursorReconcileTask = nil
-    displaySwitchTask?.cancel()
-    displaySwitchTask = nil
     pingTask?.cancel()
     pingTask = nil
     firstFrameWatchdog.close()
@@ -2160,30 +2155,9 @@ final class RemoteDesktopStream {
     gate.lost()
     decoder.reset()
     decoder.layer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
-  }
-
-  private func finishDisplaySwitch() {
-    guard isSwitchingDisplay else { return }
-    displaySwitch.rendered()
-    displaySwitchTask?.cancel()
-    displaySwitchTask = nil
-  }
-
-  /// Requests a fresh keyframe if the newly selected display's first frame is slow to arrive,
-  /// while keeping input gated until a frame for the new display has actually been drawn.
-  private func scheduleDisplaySwitchRecovery(generation gen: Int, displayGeneration switchGen: Int) {
-    displaySwitchTask?.cancel()
-    displaySwitchTask = Task { [weak self] in
-      let delays: [Duration] = [.milliseconds(1500), .milliseconds(3000)]
-      for delay in delays {
-        try? await Task.sleep(for: delay)
-        guard !Task.isCancelled, let self else { return }
-        guard self.generation == gen, self.displayGeneration == switchGen, self.isSwitchingDisplay else { return }
-        if !self.usingLegacyRpc || self.connectionState.isConnected {
-          self.requestKeyframeRecovery()
-        }
-      }
-    }
+    // A binary display selection has no reply. Bound the wait for a matching picture,
+    // including when the monitor disappeared or the host keeps sending the old display.
+    if let viewerId { scheduleFirstFrameWatchdog(for: viewerId, generation: generation) }
   }
 
   private func applyDisplaysUpdate(_ nextDisplays: [RemoteDesktopDisplay], activeIndex nextIndex: Int) {
@@ -2209,7 +2183,6 @@ final class RemoteDesktopStream {
       resetDisplayInput()
       if previousIndex != nextIndex {
         beginDisplaySwitch()
-        scheduleDisplaySwitchRecovery(generation: generation, displayGeneration: displayGeneration)
       }
     }
   }
