@@ -12,6 +12,7 @@ import type {
   HostResult,
   SessionSummary,
 } from '@shared/agent-host'
+import { countHostWorkingSessions, isWorkingSessionStatus } from '@shared/bots'
 import { pendingRequests, type PendingRequest } from '@shared/pending-requests'
 import { PLACED_EVENTS, PLACED_METHODS } from '@shared/plugin-placed'
 import { userWaitingCount } from '@shared/session-groups'
@@ -189,6 +190,22 @@ function readable(value: unknown): value is SessionSummary {
   )
 }
 
+/** An archived parent hides its whole tree from sessions.list({ excludeArchived: true }). */
+function archived(
+  summary: SessionSummary,
+  sessions: ReadonlyMap<string, SessionSummary>,
+): boolean | null {
+  let current = summary
+  for (let depth = 0; depth < sessions.size; depth++) {
+    if (current.archivedAt !== null) return Number.isFinite(current.archivedAt) ? true : null
+    if (current.parentId === null) return false
+    const parent = sessions.get(current.parentId)
+    if (!parent) return null
+    current = parent
+  }
+  return null
+}
+
 export class HostFeed {
   readonly sessions = new Map<string, SessionSummary>()
   readonly agents = new Map<AgentId, AgentStatus>()
@@ -207,6 +224,7 @@ export class HostFeed {
   private readonly readAt = new Map<string, number>()
   private readonly reading = new Map<string, number>()
   private generation = 0
+  private targetsReady = false
   private requestGeneration = 0
   private readToken = 0
   /**
@@ -217,9 +235,41 @@ export class HostFeed {
 
   constructor(private readonly deps: HostFeedDeps) {}
 
+  /** The island can show partial data, but a missing entry must not make a host look idle. */
+  targetSnapshot(): { workingSessions: number; agents: AgentStatus[] } | null {
+    if (!this.targetsReady) return null
+    const agents = [...this.agents.values()]
+    for (const agent of agents) {
+      if (
+        typeof agent.id !== 'string' ||
+        !agent.id ||
+        typeof agent.name !== 'string' ||
+        typeof agent.harnessId !== 'string' ||
+        typeof agent.harnessName !== 'string' ||
+        typeof agent.hidden !== 'boolean' ||
+        typeof agent.state !== 'string' ||
+        typeof agent.signIn !== 'string' ||
+        typeof agent.kettuServer?.runs !== 'boolean' ||
+        !agent.capabilities
+      ) {
+        return null
+      }
+    }
+    const listed: SessionSummary[] = []
+    for (const summary of this.sessions.values()) {
+      if (!summary.id || typeof summary.origin !== 'string' || !summary.status) return null
+      if (summary.side || !isWorkingSessionStatus(summary.status)) continue
+      const hidden = archived(summary, this.sessions)
+      if (hidden === null) return null
+      if (!hidden) listed.push(summary)
+    }
+    return { workingSessions: countHostWorkingSessions(listed), agents }
+  }
+
   /** Reads the host whole, as after connecting; what it held before is dropped. */
   async load(): Promise<void> {
     const generation = ++this.generation
+    this.targetsReady = false
     const buffered: HostEvent[] = []
     this.loading = { generation, events: buffered }
     const { request } = this.deps
@@ -236,8 +286,14 @@ export class HostFeed {
       if (generation !== this.generation) return
       if (this.loading?.generation === generation) this.loading = null
       this.forget()
+      let complete = Array.isArray(sessions) && Array.isArray(agents)
       for (const summary of sessions) {
-        if (readable(summary) && !summary.prepared) this.sessions.set(summary.id, summary)
+        if (!readable(summary)) {
+          complete = false
+          continue
+        }
+        if (this.sessions.has(summary.id)) complete = false
+        if (!summary.prepared) this.sessions.set(summary.id, summary)
       }
       for (const agent of agents) this.agents.set(agent.id, agent)
       for (const option of options) this.options.set(option.agentId, option)
@@ -247,6 +303,7 @@ export class HostFeed {
       }
       for (const [id, name] of botNameEntries(botList)) this.botNames.set(id, name)
       for (const id of botRequestIds(botList)) this.botRequests.add(id)
+      this.targetsReady = complete && this.agents.size === agents.length
       for (const event of buffered) this.applyEvent(event, false)
       for (const summary of this.sessions.values()) {
         if (generation !== this.generation) return
@@ -254,6 +311,9 @@ export class HostFeed {
       }
       if (generation !== this.generation) return
       this.deps.changed()
+    } catch (error) {
+      if (generation === this.generation) this.targetsReady = false
+      throw error
     } finally {
       if (this.loading?.generation === generation) this.loading = null
     }
@@ -268,6 +328,7 @@ export class HostFeed {
   }
 
   private forget(): void {
+    this.targetsReady = false
     this.requestGeneration++
     this.sessions.clear()
     this.agents.clear()
@@ -293,12 +354,20 @@ export class HostFeed {
     switch (event.type) {
       case 'session.summary': {
         const { summary } = event
-        if (!readable(summary) || summary.prepared) return false
+        if (!readable(summary)) {
+          this.targetsReady = false
+          return false
+        }
+        if (summary.prepared) {
+          if (this.sessions.has(summary.id)) this.targetsReady = false
+          return false
+        }
         this.sessions.set(summary.id, summary)
         if (followSessions) this.follow(summary)
         return true
       }
       case 'session.removed': {
+        if (!event.sessionId) this.targetsReady = false
         const hadSession = this.sessions.delete(event.sessionId)
         const hadRequests = this.requests.delete(event.sessionId)
         this.readAt.delete(event.sessionId)
@@ -306,9 +375,14 @@ export class HostFeed {
         return hadSession || hadRequests
       }
       case 'agent.status':
+        if (!event.status?.id) {
+          this.targetsReady = false
+          return false
+        }
         this.agents.set(event.status.id, event.status)
         return true
       case 'agent.removed': {
+        if (!event.agentId) this.targetsReady = false
         const hadAgent = this.agents.delete(event.agentId)
         const hadOptions = this.options.delete(event.agentId)
         return hadAgent || hadOptions

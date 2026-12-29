@@ -34,6 +34,7 @@ import { requestStart } from './bot-records'
 import type { RequestLedger } from './request-ledger'
 import type { BotRequestStart } from './records/calls'
 import { BotManager } from './manager'
+import { DELIVERY_SWEEP_EVERY_MS } from './manager-timings'
 import { DELIVERY_CLEANUP_MAX_RETRIES, isPermanentDeliveryCleanupError } from './delivery-cleanup'
 import type { BotManagerDeps, BotSessionBridge } from './manager-deps'
 import {
@@ -1940,6 +1941,50 @@ describe('sweepDeliveries backoff, retry cap, and permanent-error handling (#652
   afterEach(async () => {
     await h.disposeAll()
     await rm(tmpDir, { recursive: true, force: true })
+  })
+
+  it('waits a full interval after a slow delivery sweep without overlapping or drifting fast sweeps', async () => {
+    const interval = DELIVERY_SWEEP_EVERY_MS
+    const extra = 5_000
+    vi.useFakeTimers({ now: 1_700_000_000_000 })
+    const slow = Promise.withResolvers<void>()
+    const fast = Promise.withResolvers<void>()
+    const last = Promise.withResolvers<void>()
+    try {
+      // Keep the independent startup archive out of the periodic sweep.
+      const manager = h.makeManager({ finishedWorkDelayMs: 10 * interval })
+      await manager.load()
+      const archive = vi
+        .spyOn(manager['deliveryActions'], 'archiveFinishedWork')
+        .mockReturnValueOnce(slow.promise)
+        .mockReturnValueOnce(fast.promise)
+        .mockReturnValueOnce(last.promise)
+
+      await vi.advanceTimersByTimeAsync(interval)
+      expect(archive).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(interval + extra)
+      expect(archive).toHaveBeenCalledTimes(1)
+      slow.resolve()
+      await vi.advanceTimersByTimeAsync(interval - 1)
+      expect(archive).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(archive).toHaveBeenCalledTimes(2)
+
+      await vi.advanceTimersByTimeAsync(extra)
+      fast.resolve()
+      await vi.advanceTimersByTimeAsync(interval - extra)
+      expect(archive).toHaveBeenCalledTimes(3)
+      await manager.dispose()
+      last.resolve()
+      await vi.advanceTimersByTimeAsync(2 * interval)
+      expect(archive).toHaveBeenCalledTimes(3)
+    } finally {
+      slow.resolve()
+      fast.resolve()
+      last.resolve()
+      await h.disposeAll()
+      vi.useRealTimers()
+    }
   })
 
   it('classifies permanent vs transient worktree cleanup errors accurately', () => {
