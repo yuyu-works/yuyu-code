@@ -110,7 +110,7 @@ export function waitingCardConfirmKey(
 }
 
 function findOffscreenEntry(entryId: string, target: HTMLElement): HTMLElement | null {
-  const hidden = findHiddenProtectedEntry(entryId)
+  const hidden = findHiddenProtectedEntry(entryId, target)
   if (hidden) return hidden
   if (target.getRootNode() !== document) return null
   const anchor = target.closest<HTMLElement>(`[data-entry-id="${CSS.escape(entryId)}"]`) ?? target
@@ -156,10 +156,18 @@ export function pressWaitingCard(sessionId: string, key: CardKey, repeat: boolea
           ? ':is(.ui-prc__btn--primary, .ui-xcc__action, [data-answer-enter], [data-answer-option][data-highlighted])'
           : `:is([data-answer-option="${key}"], [data-review-row="${key - 1}"], .ui-xcc__rows > .ui-xcc__row:nth-child(${key}))`
   const selector = `${scope} ${controlSelector}`
+  // Entry ids are local to a session. A side chat can sit inside its parent's view.
+  const scoped = document.querySelector('[data-card-session]') !== null
+  const owns = (el: Element) =>
+    !scoped || el.closest('[data-card-session]')?.getAttribute('data-card-session') === sessionId
   const target =
     [...document.querySelectorAll<HTMLElement>(selector)].find(
-      (el) => !isOutOfReach(el) && el.checkVisibility(),
-    ) ?? queryProtectedEntryControl(id, controlSelector)
+      (el) =>
+        owns(el) &&
+        el.closest('[data-entry-id]')?.matches(scope) &&
+        !isOutOfReach(el) &&
+        el.checkVisibility(),
+    ) ?? queryProtectedEntryControl(id, controlSelector, owns)
   if (!target) return false
   // Any primary control marked `data-confirm-key="mod-enter"` refuses bare Enter.
   if (key === 'enter' && target.getAttribute('data-confirm-key') === 'mod-enter') {

@@ -2426,6 +2426,7 @@ function Viewer(place: ViewerPlace) {
             id,
             title,
             version: shown.version,
+            head: head ?? shown.version,
             latest,
             files: shown.files,
             type: effectiveType,

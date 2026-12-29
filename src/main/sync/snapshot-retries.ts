@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { isConfigSyncDomain, type SyncBackupSnapshot } from '@shared/config-sync'
-import { readJsonFile, writeFileAtomic } from '../json-file'
+import { quarantineFile, readJsonFile, writeFileAtomic } from '../json-file'
 import type { SyncRollbackError, SyncRollbackItemRef } from './manager'
 import { CLIENT_PREFS_KEYS, PORTABLE_SETTINGS_KEYS } from './provider'
 
@@ -51,22 +51,32 @@ export class SnapshotRetries {
     this.path = join(dir, 'snapshot-retries.json')
   }
 
-  async read(snapshots: readonly SyncBackupSnapshot[]): Promise<PendingRetry[] | null> {
+  async read(snapshots: readonly SyncBackupSnapshot[]): Promise<PendingRetry[] | 'corrupt' | null> {
     if (this.unsaved) return this.unsaved.filter((entry) => validRetry(entry, snapshots))
     const file = await readJsonFile(this.path)
     if (file.kind === 'missing') return []
+    if (file.kind === 'unreadable') return 'corrupt'
     if (file.kind !== 'ok') return null
     const data = file.value as { version: number; accountId: string; entries: PendingRetry[] }
-    if (data?.version !== 1 || data.accountId !== this.accountId || !Array.isArray(data.entries)) {
-      return null
-    }
+    // Respect a foreign account or an unfamiliar format even if the other field is missing.
+    if (data?.version != null && data.version !== 1) return null
+    if (data?.accountId && data.accountId !== this.accountId) return null
+    if (data?.version !== 1 || !data.accountId || !Array.isArray(data.entries)) return 'corrupt'
     return data.entries.filter((entry) => validRetry(entry, snapshots))
+  }
+
+  async quarantine(): Promise<boolean> {
+    return quarantineFile(this.path).then(
+      () => true,
+      () => false,
+    )
   }
 
   async summaries(snapshots: readonly SyncBackupSnapshot[]) {
     if (!snapshots.length) return []
     const entries = await this.read(snapshots)
-    return (entries ?? []).map(({ snapshotId, token, items }) => ({
+    if (!Array.isArray(entries)) return []
+    return entries.map(({ snapshotId, token, items }) => ({
       snapshotId,
       token,
       count: items.length,

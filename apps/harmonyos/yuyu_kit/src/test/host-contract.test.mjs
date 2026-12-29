@@ -166,6 +166,11 @@ test('every phone request is either a background read or requires an unlocked ap
   assert.deepEqual([...READ_ONLY].filter(needsUnlockedApp), []);
 });
 
+test('sending a session message requires an unlocked app through either method', () => {
+  assert.equal(needsUnlockedApp('sessions.prompt'), true);
+  assert.equal(needsUnlockedApp('sessions.send'), true);
+});
+
 test('the lock inventory includes calls through constants, wrappers and action unions', () => {
   const source = [
     "export const SAVE_METHOD = 'tasks.save';",

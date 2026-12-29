@@ -267,6 +267,8 @@ export interface ThemeTweak {
 export interface ThemeTweakRecord {
   tweak: ThemeTweak
   hasCss?: boolean
+  /** Digest of the custom CSS alone. Older hosts report only its presence. */
+  cssHash?: string
   /** Validated tweak asset paths under `assets/tweaks/`. */
   assets?: string[]
 }
@@ -2054,10 +2056,10 @@ export function computeDarkenOverlayFixes(
   const ignoreSyntax = options?.ignoreSyntax === true
   const checkCount = (bgs: ThemeBackgrounds | undefined): number =>
     contrastIssues(colors, {
+      modes: [mode],
       backgrounds: { [mode]: bgs },
       window: { [mode]: windowStyle },
-    }).filter((issue) => issue.mode === mode && !(ignoreSyntax && issue.fg.startsWith('syntax-')))
-      .length
+    }).filter((issue) => !(ignoreSyntax && issue.fg.startsWith('syntax-'))).length
 
   const fixes: DarkenOverlayFix[] = []
   let working: ThemeBackgrounds = { ...backgrounds }

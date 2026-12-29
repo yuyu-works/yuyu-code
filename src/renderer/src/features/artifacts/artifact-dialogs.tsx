@@ -48,6 +48,7 @@ import { artifactSharing } from './artifact-host'
 import { runBatchErase, runBatchSoftDelete } from './batch-ops'
 import { removeCard } from './card-dust'
 import { deletedToast } from './menu-entries'
+import { conflictStamp } from './save-back'
 
 /** Renaming and deleting permanently, asked from any artifact's menu. */
 export function ArtifactDialogs() {
@@ -281,6 +282,7 @@ function SaveBackForm({ dialog }: { dialog: Extract<ArtifactDialog, { kind: 'sav
   const [failed, setFailed] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [changed, setChanged] = useState(dialog.changed === true)
+  const [stamp, setStamp] = useState(dialog.currentStamp)
   const file = basename(dialog.file.path)
 
   const submit = async (event: FormEvent): Promise<void> => {
@@ -292,15 +294,20 @@ function SaveBackForm({ dialog }: { dialog: Extract<ArtifactDialog, { kind: 'sav
       const { path } = await host('artifacts.saveBack', {
         id: dialog.id,
         version: dialog.version,
+        expectedHead: dialog.expectedHead,
         sync: dialog.sync,
         ...(dontAsk && { ask: false }),
-        ...(changed && { replace: true }),
+        ...(changed && { replace: true, confirmedStamp: stamp }),
       })
       askArtifactDialog(null)
       toast(t(dialog.sync ? 'saveBack.syncing' : 'saveBack.saved', { path }))
     } catch (error) {
-      if (!changed && errorCode(error) === 'conflict') setChanged(true)
-      else setFailed(errorMessage(error))
+      if (errorCode(error) === 'conflict') {
+        const current = conflictStamp(error)
+        if (current !== undefined) setStamp(current)
+        if (changed) setFailed(t('saveToProject.changedAgain'))
+        setChanged(true)
+      } else setFailed(errorMessage(error))
       setBusy(false)
     }
   }

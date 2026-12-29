@@ -23,9 +23,18 @@ import { useTranslation } from 'react-i18next'
 import { Trans } from '@renderer/components/trans'
 import type { TFunction } from 'i18next'
 import type { BotDelivery, BotDeliveryAction, BotDeliveryStep } from '@shared/bot-delivery'
-import { botDeliveryMerged, botDeliveryStuck, botDeliveryWaits } from '@shared/bot-delivery'
+import {
+  botDeliveryCanAct,
+  botDeliveryMerged,
+  botDeliveryStuck,
+  botDeliveryWaits,
+  parseBotDelivery,
+} from '@shared/bot-delivery'
+import { BOT_TERMINAL_STATUSES } from '@shared/bots'
 import { markHidden } from '@shared/hidden-text'
+import { hostIsSince } from '@shared/project-menu'
 import type { BotDeliveryEntry as Delivery } from '@shared/thread'
+import { SINCE_KETTU_0_2_0 } from '@shared/yuyu/kettu-version'
 import { Button } from '@renderer/components/ui/button'
 import {
   Popover,
@@ -48,12 +57,15 @@ import {
   sessionKeyForHost,
 } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useBotRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { answerDelivery } from '@renderer/features/bots/discard-work'
 import { openSession } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { TurnDots } from '../turn-dots'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
@@ -79,23 +91,45 @@ function DeliveryCard({
   className?: string
 }) {
   const { t } = useTranslation('bots')
-  const live = useBotRequest(entry.botId, entry.requestId)?.delivery
+  const liveRequest = useBotRequest(entry.botId, entry.requestId)
+  const live = liveRequest?.delivery
   const botName = useBotsStore((s) => s.byId[entry.botId]?.name ?? '')
   const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
+  const paired = useHostsStore((s) => s.status?.hosts?.find((h) => h.id === botHome)?.version)
+  const web = useWebHostStore((s) => (isWeb && botHome === null ? s.host?.version : null))
   const [busy, setBusy] = useState(false)
-  const delivery = live ?? entry.delivery
+  // History accepts a summary and report time alone, before the work record is loaded.
+  const raw = live ?? entry.delivery
+  const delivery =
+    Array.isArray(raw.steps) && Array.isArray(raw.checks) ? raw : parseBotDelivery(raw)
+  if (!delivery) return null
+  const replaced = Boolean(liveRequest?.supersededBy)
+  // Older homes accept a waiting card as soon as they publish it, before the turn ends.
+  const legacyChoice =
+    live !== undefined &&
+    !hostIsSince(botHome === null ? web : paired, SINCE_KETTU_0_2_0) &&
+    botDeliveryWaits(delivery)
+  const activeWork =
+    !legacyChoice && liveRequest !== undefined && !BOT_TERMINAL_STATUSES.has(liveRequest.status)
   const empty = delivery.empty === true
-  const waits = botDeliveryWaits(delivery)
-  // Steps that stopped short wait for the user's pick as a change without a rule does.
-  const stuck = botDeliveryStuck(delivery)
+  // Do not show waiting/stuck prompts while the work session is still actively running.
+  const stuck = activeWork ? null : botDeliveryStuck(delivery)
+  const waits = !activeWork && !replaced && botDeliveryWaits(delivery)
+  const canAct = activeWork ? false : botDeliveryCanAct(delivery)
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
   const settled = discarded || delivery.cleanedAt !== undefined
-  const passed = delivery.passedAt !== undefined && !settled && !merged
+  const passed = (delivery.passedAt !== undefined || delivery.passedInChat) && !settled && !merged
   const mergeStep = delivery.steps.find((step) => step.kind === 'merge')
   const stepTarget = mergeTarget(mergeStep, delivery)
-  const hasRetryTarget = waits && !!stepTarget && !!delivery.base && stepTarget !== delivery.base
-  const canHold = !settled && !passed && mergeStep !== undefined && mergeStep.state !== 'done'
+  const hasRetryTarget = canAct && !!stepTarget && !!delivery.base && stepTarget !== delivery.base
+  const canHold =
+    !replaced &&
+    !settled &&
+    !passed &&
+    delivery.triaging !== true &&
+    mergeStep !== undefined &&
+    mergeStep.state !== 'done'
   const showNoRule = !empty && waits && !stuck && delivery.rule === null && !delivery.choice
   const showRoute =
     empty || delivery.rule !== null || showNoRule || delivery.steps.length > 0 || stuck !== null
@@ -119,7 +153,7 @@ function DeliveryCard({
 
   return (
     <div data-entry-id={entry.id} className={cn('min-w-0', className)}>
-      <ProtectedSurface surface="permission" scope="thread" elevated={waits}>
+      <ProtectedSurface surface="permission" scope="thread" elevated={canAct}>
         <div data-attn={waits ? '' : undefined} className="ks-botcard">
           <div className="ks-botdl__top">
             <span
@@ -269,10 +303,10 @@ function DeliveryCard({
                   </Button>
                 )}
               </>
-            ) : waits ? (
+            ) : canAct ? (
               <>
                 <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
-                {stuck && entry.sessionId && (
+                {(stuck || passed || replaced) && entry.sessionId && (
                   <Button variant="ghost" size="dialog" onClick={() => openWork()}>
                     <Glyph icon={ViewIcon} size={14} />
                     {t('delivery.openSession')}
@@ -288,36 +322,40 @@ function DeliveryCard({
                   <Glyph icon={Delete02Icon} size={14} />
                   {t('delivery.discard')}
                 </Button>
-                <Button
-                  variant="outline"
-                  size="dialog"
-                  disabled={kept || busy}
-                  onClick={() => run('push_pr')}
-                >
-                  <Glyph icon={GitPullRequestIcon} size={14} />
-                  {t('delivery.pushPr')}
-                </Button>
-                <span className="inline-flex min-w-0 max-w-full items-center gap-1">
-                  {delivery.base !== stepTarget && (
-                    <MergeTargetDetails
-                      target={delivery.base}
-                      source={hasRetryTarget ? 'retry' : undefined}
-                    />
-                  )}
-                  <DeliveryMergeButton
-                    size="dialog"
-                    className="min-w-0 shrink"
-                    disabled={kept || busy}
-                    onClick={() => run('merge')}
-                    base={delivery.base}
-                    icon={<Glyph icon={GitMergeIcon} size={14} />}
-                    label={
-                      delivery.base
-                        ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
-                        : t('delivery.mergeAny')
-                    }
-                  />
-                </span>
+                {!replaced && (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="dialog"
+                      disabled={kept || busy}
+                      onClick={() => run('push_pr')}
+                    >
+                      <Glyph icon={GitPullRequestIcon} size={14} />
+                      {t('delivery.pushPr')}
+                    </Button>
+                    <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                      {delivery.base !== stepTarget && (
+                        <MergeTargetDetails
+                          target={delivery.base}
+                          source={hasRetryTarget ? 'retry' : undefined}
+                        />
+                      )}
+                      <DeliveryMergeButton
+                        size="dialog"
+                        className="min-w-0 shrink"
+                        disabled={kept || busy}
+                        onClick={() => run('merge')}
+                        base={delivery.base}
+                        icon={<Glyph icon={GitMergeIcon} size={14} />}
+                        label={
+                          delivery.base
+                            ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
+                            : t('delivery.mergeAny')
+                        }
+                      />
+                    </span>
+                  </>
+                )}
               </>
             ) : passed ? (
               <>

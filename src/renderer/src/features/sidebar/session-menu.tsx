@@ -322,7 +322,7 @@ export function SessionMenuItems({
   const running = isRunning(summary)
   const botWorkActive = useBotsStore((s) =>
     summary.origin === 'bot_work'
-      ? isActiveBotRequest(findBotWorkRequest(s.requestsById, summary))
+      ? isActiveBotRequest(findBotWorkRequest(s.requestsById, summary), summary)
       : false,
   )
   const botWorkVisibility = useBotWorkVisibility(summary)
@@ -1278,7 +1278,7 @@ export function MultiSessionMenuItems({
       summaries.map(
         (summary) =>
           summary.origin === 'bot_work' &&
-          isActiveBotRequest(findBotWorkRequest(s.requestsById, summary)),
+          isActiveBotRequest(findBotWorkRequest(s.requestsById, summary), summary),
       ),
     ),
   )

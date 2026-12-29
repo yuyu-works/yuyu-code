@@ -503,7 +503,11 @@ export function createCommentSendCoordinator(
     }
     if (changed) {
       if (artifact && threads?.length) return send(artifact, threads, target, note, allThreads)
-      const route = routeFor(operation.artifactId, target)
+      // Without source threads a legacy snapshot cannot supply a new batch message.
+      const route =
+        transport.formatBatchMessage && !operation.commentBatch
+          ? 'legacy'
+          : routeFor(operation.artifactId, target)
       const nextBatchId = route === 'legacy' ? null : (transport.createBatchId?.() ?? null)
       const nextOp: CommentSendOperation = {
         opId: nextOpId(),

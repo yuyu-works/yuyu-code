@@ -424,6 +424,7 @@ describe('usage changes across computers', () => {
       tray: { hostAgents: async () => [], onHostAgentsChanged: subscribe },
       agents: {
         onConnection: subscribe,
+        onSilent: subscribe,
         onEvent: (listener: typeof receive) => {
           receive = listener
           return () => {}

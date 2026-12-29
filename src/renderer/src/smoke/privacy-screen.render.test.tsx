@@ -6,6 +6,7 @@ import { applyOverlayLanguage } from '@renderer/components/control/overlay-i18n'
 import { FloatingLabel } from '@renderer/features/computer-overlay/floating-label'
 import type { RemoteDesktopHostStatus } from '@shared/remote-desktop'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { ThisComputerStatusButton } from '@renderer/features/remote-desktop/this-computer-popover'
 import { useRemoteDesktopRows } from '@renderer/features/remote-desktop/settings-rows'
 import { Row } from '@renderer/features/settings/rows'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -79,7 +80,7 @@ async function mount({
   const view = render(<PrivacyRow />)
   await act(async () => {})
   expect(request).toHaveBeenCalledWith('remoteDesktop.privacyInfo', {})
-  return { view, choose, preview, update }
+  return { view, choose, preview, update, request }
 }
 
 it('starts without a picture, selects a pick, and restores focus after each local action', async () => {
@@ -170,5 +171,34 @@ it.each([
     } finally {
       vi.useRealTimers()
     }
+  },
+)
+
+it.each([true, false])(
+  'respects privacy support (%s) inside the hub popover',
+  async (supported) => {
+    const { view, request, preview } = await mount({
+      supported,
+      thumbnail: 'data:image/jpeg;base64,AA==',
+    })
+    view.unmount()
+    request.mockClear()
+    render(<ThisComputerStatusButton status={null} />)
+    expect(request).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button'))
+    await act(async () => {})
+    expect(request).toHaveBeenCalledWith('remoteDesktop.privacyInfo', {})
+    if (!supported) {
+      expect(screen.getByRole('switch', { name: 'Allow remote access' })).toBeTruthy()
+      expect(screen.queryByRole('switch', { name: 'Privacy screen' })).toBeNull()
+      return
+    }
+    expect(screen.getByRole('switch', { name: 'Privacy screen', checked: true })).toBeTruthy()
+    expect(document.querySelector('.k-rd-pop .kettu-sd .k-privacy-looks')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Your picture', pressed: true })).toBeTruthy()
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
+    })
+    expect(preview).toHaveBeenCalledOnce()
   },
 )

@@ -9,6 +9,7 @@ import {
   RepeatIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import { create } from 'zustand'
 import { Trans } from '@renderer/components/trans'
 import { restorePlanCardDraft } from '@shared/card-drafts'
 import { createImeCompositionGuard, resolvePlanCardNoteKey } from '@shared/ime-guard'
@@ -36,6 +37,27 @@ import { respondToPermission } from './helpers'
 import { HiddenTextNotice } from './tool-parts'
 import { planDiff } from './plan-diff'
 import { useAnswering } from './use-answering'
+
+// A plan can scroll out of the virtualized thread or reopen while its answer is in flight.
+const usePendingPlans = create<Record<string, string>>(() => ({}))
+
+function usePlanAnswer(sessionId: string, targetSessionId: string, requestId: string) {
+  const local = useAnswering(sessionId, targetSessionId)
+  const key = JSON.stringify([targetSessionId, requestId])
+  const pending = usePendingPlans((s) => s[key])
+  const send: typeof local.send = async (action, request) => {
+    if (usePendingPlans.getState()[key] !== undefined) return false
+    usePendingPlans.setState({ [key]: action })
+    try {
+      return await local.send(action, request)
+    } finally {
+      const next = { ...usePendingPlans.getState() }
+      delete next[key]
+      usePendingPlans.setState(next, true)
+    }
+  }
+  return { ...local, answering: local.answering ?? pending ?? null, send }
+}
 
 /** The Claude Code options that build in a mode, by the mode each sets. */
 const BUILD_MODES: Record<string, string> = {
@@ -222,7 +244,11 @@ export function PlanCard({
     }
   }
   const kept = useKeptPage(targetSessionId)
-  const { answering, error, away, send } = useAnswering(sessionId, targetSessionId)
+  const { answering, error, away, send } = usePlanAnswer(
+    sessionId,
+    targetSessionId,
+    permission.requestId,
+  )
   const root = useRef<HTMLDivElement>(null)
   const version = entry.planVersion ?? 1
   const option = choices.find((o) => o.id === chosen)
@@ -231,7 +257,7 @@ export function PlanCard({
     if (!id || pageIsKept(targetSessionId) || away || answering !== null) return false
     const focused = containsActiveElement(root.current)
     const sent = await send(id, () =>
-      respondToPermission(targetSessionId, permission.requestId, id, text || undefined),
+      respondToPermission(sessionId, permission, id, text || undefined, targetSessionId),
     )
     if (sent) {
       submittedRef.current = true
@@ -282,7 +308,7 @@ export function PlanCard({
             denyLabel={note.trim() ? t('planCard.sendNote') : t('planCard.keepPlanningButton')}
             editLabel={answering === '__stop__' ? t('status.stopping') : t('planCard.stop')}
             allowAlways={false}
-            actionsDisabled={kept}
+            actionsDisabled={kept || answering !== null}
             shortcuts
             status="pending"
             onApprove={approve}
@@ -321,6 +347,7 @@ export function PlanCard({
                       variant="tray"
                       size="lg"
                       fullWidth
+                      disabled={answering !== null}
                       value={chosen}
                       onChange={(next) => {
                         touchedRef.current = true
@@ -339,9 +366,11 @@ export function PlanCard({
                     className="ks-plan__note"
                     autoComplete="off"
                     value={note}
+                    readOnly={answering !== null}
                     placeholder={t('planCard.keepPlanning', { agent: agentName })}
                     aria-label={optionName(keepOption)}
                     onChange={(event) => {
+                      if (answering !== null) return
                       touchedRef.current = true
                       setNote(event.target.value)
                     }}

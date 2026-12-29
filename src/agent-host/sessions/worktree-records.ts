@@ -7,7 +7,7 @@ import {
   normalizeStepAllowedPath,
 } from '@shared/workflow'
 import type { Platform } from '@shared/platform'
-import { isLegacyBotWorkRoleContext } from '../bots/delivery'
+import { isBotWorkRulesContext, isLegacyBotWorkRoleContext } from '../bots/delivery'
 import { fetchRepositoriesOnce } from '../bots/delivery-fetch'
 import { invalidParams } from '../errors'
 import { isAbsolutePath, isDirectory, isInside, mappedDrivePath, pathKey } from '../paths'
@@ -20,6 +20,28 @@ import type { SessionManagerDeps } from './deps'
  */
 export function workDir(record: Pick<SessionRecord, 'projectPath' | 'worktree'>): string {
   return record.worktree ? (record.worktree.cwd ?? record.worktree.path) : record.projectPath
+}
+
+/** A single historical lookup can stop at the first match without indexing every session. */
+export function findWorktreeProject(
+  records: Iterable<Pick<SessionRecord, 'projectPath' | 'worktree'>>,
+  folder: string,
+  platform: Platform,
+): string | null {
+  const key = pathKey(folder, platform)
+  for (const { projectPath, worktree } of records) {
+    if (!worktree || worktree.path === '') continue
+    if (pathKey(worktree.path, platform) === key) return projectPath
+    if (worktree.cwd && pathKey(worktree.cwd, platform) === key) return projectPath
+    if (!worktree.repositories?.length) continue
+    if (isInside(folder, worktree.path, platform)) return projectPath
+    for (const repo of worktree.repositories) {
+      if (pathKey(repo.path, platform) === key || isInside(folder, repo.path, platform)) {
+        return projectPath
+      }
+    }
+  }
+  return null
 }
 
 /** One batch of historical ownership queries, including removed worktrees. */
@@ -156,14 +178,15 @@ export function isExternalWorktreeRecord(
 }
 
 /**
- * Extracts a trailing `<kettu-bot-work>` or `<kettu-bot-context>` block appended by `yuyuAhead()`
- * at the end of a frozen `systemPromptAppend` string. Inspecting only a trailing top-level block
- * avoids false positives when `<kettu-memory>` or `<kettu-role>` mentions those tag names in text.
+ * Extracts a trailing `<kettu-bot-work>`, `<kettu-bot-work-rules>`, or `<kettu-bot-context>` block
+ * appended by `yuyuAhead()` at the end of a frozen `systemPromptAppend` string. Inspecting only a
+ * trailing top-level block avoids false positives when `<kettu-memory>` or `<kettu-role>` mentions
+ * those tag names in text.
  */
 function trailingBotBlockOf(append: string | null | undefined): string | null {
   if (!append) return null
   const trimmed = append.trimEnd()
-  for (const tag of ['kettu-bot-work', 'kettu-bot-context'] as const) {
+  for (const tag of ['kettu-bot-work', 'kettu-bot-work-rules', 'kettu-bot-context'] as const) {
     const closeTag = `</${tag}>`
     if (!trimmed.endsWith(closeTag)) continue
     const openTag = `<${tag}>`
@@ -183,14 +206,17 @@ function trailingBotBlockOf(append: string | null | undefined): string | null {
 function isFrozenBotContextCompatible(record: SessionRecord, botContext: string | null): boolean {
   if (botContext === null || botContext === '') return true
   if (!record.bot?.botId) return false
+  const trimmed = botContext.trimStart()
   if (record.origin === 'bot_main') {
-    return !botContext.trimStart().startsWith('<kettu-bot-work>')
+    return !trimmed.startsWith('<kettu-bot-work>') && !trimmed.startsWith('<kettu-bot-work-rules>')
   }
   if (record.origin === 'bot_work') {
-    if (!hasActiveWorktree(record.worktree)) return false
-    if (botContext.trimStart().startsWith('<kettu-bot-context>')) return false
+    if (trimmed.startsWith('<kettu-bot-context>')) return false
     if (isLegacyBotWorkRoleContext(botContext)) return false
-    return true
+    if (!hasActiveWorktree(record.worktree)) {
+      return isBotWorkRulesContext(botContext)
+    }
+    return !trimmed.startsWith('<kettu-bot-work-rules>')
   }
   return false
 }

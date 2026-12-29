@@ -31,7 +31,7 @@ const ID: Schema = {
   type: 'string',
   minLength: 1,
   maxLength: ID_CHARS,
-  description: 'Session id from list_sessions.',
+  description: 'list_sessions id.',
 }
 
 // Optional text has no minLength: a model that must fill in every field sends an empty string for
@@ -41,7 +41,7 @@ const OPTIONAL_ID: Schema = { ...ID, minLength: 0 }
 const HOST: Schema = {
   type: 'string',
   maxLength: HOST_CHARS,
-  description: 'Host id/name from list_targets; omit for local.',
+  description: 'list_targets id/name. Omit for local.',
 }
 
 const PROJECT_FILTER: Schema = {
@@ -66,13 +66,13 @@ const REPOSITORIES: Schema = {
   type: 'array',
   items: { type: 'string', minLength: 1, maxLength: PROJECT_CHARS },
   maxItems: 64,
-  description: 'Git repos for multi-repo worktree (relative/full paths).',
+  description: 'Worktree repos (relative/full paths).',
 }
 
 // Kept short: start_session is a core tool under a tool-declaration budget; baseBranchArg checks it.
 const BASE_BRANCH: Schema = {
   type: 'string',
-  description: 'Worktree base branch/ref (default: current).',
+  description: 'Worktree base ref (default current).',
 }
 
 // Kept short: start_session is a core tool under a tool-declaration budget; optional text has no
@@ -80,7 +80,6 @@ const BASE_BRANCH: Schema = {
 const TITLE: Schema = {
   type: 'string',
   maxLength: TITLE_CHARS,
-  description: 'Session title.',
 }
 
 const QUERY: Schema = {
@@ -106,7 +105,6 @@ const TEXT: Schema = {
   type: 'string',
   minLength: 1,
   maxLength: TEXT_CHARS,
-  description: `Message text (max ${TEXT_CHARS} chars).`,
 }
 
 const PROMPT: Schema = {
@@ -122,13 +120,13 @@ const AGENT: Schema = {
 const MODEL: Schema = {
   type: 'string',
   maxLength: OPTION_CHARS,
-  description: 'Model id from list_agents.',
+  description: 'list_agents model id.',
 }
 
 const EFFORT: Schema = {
   type: 'string',
   maxLength: OPTION_CHARS,
-  description: 'Effort level from list_agents.',
+  description: 'list_agents effort.',
 }
 
 const SERVICE_TIER: Schema = {
@@ -211,7 +209,7 @@ const DETACH: Schema = {
 const NOW: Schema = {
   type: 'boolean',
   default: false,
-  description: 'Steer/interrupt running turn; false interrupts nothing.',
+  description: 'Steer or interrupt a busy session.',
 }
 
 const CASCADE: Schema = {
@@ -318,6 +316,18 @@ function output(
   return { type: 'object', anyOf: [object(properties, required), ERROR] }
 }
 
+const MODEL_WAIT_INFO = object(
+  {
+    since: TIME,
+    idle_ms: { type: 'integer', minimum: 0 },
+    attempt: { type: 'integer', minimum: 0 },
+    max_attempts: { type: 'integer', minimum: 0 },
+    error: { type: 'string' },
+    next_retry_at: TIME,
+  },
+  ['since', 'idle_ms'],
+)
+
 const INFO: Record<string, Schema> = {
   id: ID,
   title: { type: 'string' },
@@ -333,6 +343,25 @@ const INFO: Record<string, Schema> = {
     items: { type: 'string' },
     description: 'Active background work or pending user requests keeping this session busy.',
   },
+  model_wait: MODEL_WAIT_INFO,
+  goal: object({
+    goal_id: { type: 'string' },
+    objective: { type: 'string' },
+    completion_criterion: { type: 'string' },
+    status: { type: 'string' },
+    turns_used: { type: 'number' },
+    tokens_used: { type: 'number' },
+    wall_clock_ms: { type: 'number' },
+    budget: object({
+      token_budget: { type: ['number', 'null'] },
+      turn_budget: { type: ['number', 'null'] },
+      wall_clock_budget_ms: { type: ['number', 'null'] },
+      over_budget: { type: 'boolean' },
+    }),
+    terminal_reason: { type: 'string' },
+    actor: { type: 'string' },
+    inherited: { type: 'boolean' },
+  }),
   error: { type: 'string' },
   worktree_gone: { type: 'boolean' },
   worktree_path: { type: 'string' },
@@ -461,7 +490,7 @@ export const SESSION_TOOLS: Tool[] = [
   {
     name: 'list_agents',
     title: 'List agents',
-    description: 'Lists agents on this/paired host: status, modes, models, efforts, tiers, roles.',
+    description: 'Agent status, modes, models, efforts, tiers and roles by host.',
     inputSchema: object({
       agent: { type: 'string', description: 'Only this agent id.' },
       host: HOST,
@@ -496,7 +525,22 @@ export const SESSION_TOOLS: Tool[] = [
               models: {
                 type: ['array', 'null'],
                 items: object(
-                  { id: { type: 'string' }, name: { type: 'string' }, efforts: EFFORTS },
+                  {
+                    id: { type: 'string' },
+                    name: { type: 'string' },
+                    efforts: EFFORTS,
+                    service_tiers: {
+                      type: 'array',
+                      items: object(
+                        {
+                          id: { type: 'string' },
+                          name: { type: 'string' },
+                          description: { type: 'string' },
+                        },
+                        ['id', 'name'],
+                      ),
+                    },
+                  },
                   ['id', 'name', 'efforts'],
                 ),
               },
@@ -635,10 +679,48 @@ export const SESSION_TOOLS: Tool[] = [
   {
     name: 'archive_session',
     title: 'Archive session',
+    // Kept concise: archive_session is a core tool under the 16,800-byte declaration budget; args.ts validates id/host and parseArchiveSummary validates summary.
     description:
-      'Archives your session after its turn, or an idle local/remote session now. Refuses if local background work still runs.',
-    inputSchema: object({ id: OPTIONAL_ID, host: HOST }),
-    outputSchema: output({ id: ID, archived: { type: 'string', enum: ['now', 'after_turn'] } }),
+      'Archive idle sessions or self at turn end. Top-level self-archive requires user request and summary.',
+    inputSchema: object({
+      id: { type: 'string' },
+      host: { type: 'string' },
+      summary: object(
+        {
+          title: { type: 'string' },
+          done: { type: 'string' },
+          outputs: {
+            type: ['array', 'string'],
+            items: {
+              anyOf: [
+                { type: 'string' },
+                {
+                  type: 'object',
+                  properties: {
+                    label: { type: 'string' },
+                    value: { type: 'string' },
+                    url: { type: 'string' },
+                    artifactId: { type: 'string' },
+                  },
+                  required: ['label'],
+                },
+              ],
+            },
+          },
+          not_done: { type: 'string' },
+          suggestions: { type: 'array', items: { type: 'string' } },
+        },
+        ['title', 'done', 'outputs', 'not_done'],
+      ),
+    }),
+    outputSchema: output(
+      {
+        id: ID,
+        archived: { type: 'string', enum: ['now', 'after_turn'] },
+        inboxItemId: { type: 'string' },
+      },
+      ['id', 'archived'],
+    ),
     annotations: { destructiveHint: false, openWorldHint: false },
   },
   {
@@ -722,7 +804,7 @@ export const SESSION_TOOLS: Tool[] = [
   {
     name: 'start_session',
     title: 'Start session',
-    description: 'Starts a local or paired-host session. Reports when its turn ends; do not poll.',
+    description: 'Start a local or paired-host session. Reports at turn end. Do not poll.',
     inputSchema: object(
       {
         prompt: PROMPT,
@@ -820,7 +902,7 @@ export const SESSION_TOOLS: Tool[] = [
     name: 'send_message',
     title: 'Send message',
     description:
-      'Sends a prompt to a local/remote session (queues if busy; now=true steers or interrupts; check delivered/reason).',
+      'Message a local/remote session. Queues if busy unless now is true. Check delivered/reason.',
     inputSchema: object({ id: ID, host: HOST, text: TEXT, report: REPORT, now: NOW }, [
       'id',
       'text',

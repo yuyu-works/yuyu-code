@@ -23,6 +23,11 @@ import type {
 export const BOT_RECORDS_FILE = 'bots.db'
 export const BOT_RECORDS_VERSION = 1
 
+// Earlier hosts stored active triage outside the open set. Keep those few rows
+// indexed for startup recovery without scanning the whole history at each launch.
+const LEGACY_TRIAGE = `open = 0 AND archived = 0 AND
+  CASE WHEN json_valid(json) THEN json_extract(json, '$.delivery.triaging') END = 1`
+
 const SCHEMA = `
   CREATE TABLE lists (
     seq INTEGER PRIMARY KEY,
@@ -133,7 +138,9 @@ function prepareAll(db: DatabaseSync) {
       SELECT id, bot_id, host_id, session_id, parent_id, source_session, outside FROM requests
       ORDER BY created_at, id`),
     requestBots: sql('SELECT DISTINCT bot_id FROM requests'),
-    openRequests: sql('SELECT id, json FROM requests WHERE open = 1'),
+    openRequests: sql(`
+      SELECT id, json FROM requests WHERE open = 1
+      UNION ALL SELECT id, json FROM requests WHERE ${LEGACY_TRIAGE}`),
     requestsSince: sql('SELECT id, json FROM requests WHERE created_at >= ?'),
     recentRequests: sql('SELECT id, json FROM requests ORDER BY created_at DESC LIMIT ?'),
     requestPage: sql(`
@@ -202,6 +209,7 @@ export class BotRecordsDb {
       if (version === 0) {
         db.exec(`BEGIN; ${SCHEMA} PRAGMA user_version = ${BOT_RECORDS_VERSION}; COMMIT;`)
       }
+      db.exec(`CREATE INDEX IF NOT EXISTS requests_triage ON requests (id) WHERE ${LEGACY_TRIAGE}`)
       this.sql = prepareAll(db)
       this.db = db
     } catch (error) {
@@ -244,6 +252,16 @@ export class BotRecordsDb {
 
   foldWal(minBytes?: number): boolean {
     return this.db ? foldWal(this.db, this.file, minBytes) : true
+  }
+
+  /** Releases unused SQLite page cache memory while idle; safe no-op if closed. */
+  shrinkMemory(): void {
+    if (!this.db) return
+    try {
+      this.db.exec('PRAGMA shrink_memory')
+    } catch {
+      // Ignore closed or unavailable handles during idle memory shrink.
+    }
   }
 
   close(): void {

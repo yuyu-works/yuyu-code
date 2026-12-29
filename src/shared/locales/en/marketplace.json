@@ -888,8 +888,18 @@
       "unchangedCount_one": "{{count}} permission",
       "unchangedCount_other": "{{count}} permissions"
     },
+    "download": {
+      "compact": "{{done}} / {{total}}",
+      "filesRead": "Downloaded {{done}} of {{total}} files"
+    },
     "toast": {
       "inspectFailed": "Couldn’t read the plugin: {{error}}",
+      "confirmReady": "{{name}} is waiting for confirmation",
+      "confirmReadyMore_one": "{{name}} and 1 more plugin waiting for confirmation",
+      "confirmReadyMore_other": "{{name}} and {{count}} more plugins waiting for confirmation",
+      "review": "Review",
+      "disconnectedOne": "{{name}} wasn’t installed because the connection to {{computer}} was lost.",
+      "disconnectedMany": "{{names}} weren’t installed because the connection to {{computer}} was lost.",
       "reloaded": "{{name}} reloaded",
       "reloadFailed": "Couldn’t reload {{name}}: {{error}}",
       "updateCheckFailed": "Couldn’t check {{name}} for an update: {{error}}",
@@ -1116,7 +1126,9 @@
       "hex": "{{name}}, as hex",
       "invalidHex": "Enter a 3- or 6-digit hex color (e.g. #3b82f6).",
       "providers": "Model providers",
-      "agents": "Agents"
+      "agents": "Agents",
+      "unsupportedModel": "Not supported for plugin model calls. Pick a model provider or choose Not set.",
+      "noAskProviders": "No ready model providers. Add one in Settings › Model providers, or leave Not set for the default light model."
     },
     "opens": {
       "folder": {
@@ -2189,6 +2201,8 @@
       "byAgentBanner_one": "{{count}} tool changed on {{date}}. Each agent runs this server itself, so Kettu cannot hold it back.",
       "byAgentBanner_other": "{{count}} tools changed on {{date}}. Each agent runs this server itself, so Kettu cannot hold them back.",
       "reviewChanges": "Review changes",
+      "checkPassed": "Connection check passed",
+      "lastSessionError": "Last session error",
       "secretsLine": "It starts once the plugin it came with has what it needs."
     },
     "heldTag_one": "{{count}} tool changed, held back",
@@ -2549,6 +2563,25 @@
       "highRisk": "High risk"
     },
     "islandSettings": {
+      "display": "Display",
+      "displayDesc": "Follow the focused window, follow the mouse cursor, or pin to one monitor. Disconnected monitors temporarily fall back to focus.",
+      "displayGroupFollow": "Follow automatically",
+      "displayGroupFixed": "Pin to a display",
+      "displayFollow": "Follow window focus",
+      "displayFollowDesc": "Moves to the display with the active window or click",
+      "displayCursor": "Follow mouse cursor",
+      "displayCursorDesc": "Moves immediately as the pointer enters a display",
+      "displayTagDefault": "Default",
+      "displayTagBuiltin": "Built-in",
+      "displayTagPrimary": "Primary",
+      "displayTagDisconnected": "Disconnected",
+      "displayBuiltinFallback": "Built-in display",
+      "displayExternalFallback": "External display {{index}}",
+      "displayFixedFallback": "Display {{id}}",
+      "displayDisconnectedButton": "{{name}} (disconnected)",
+      "displayDisconnectedDesc": "Disconnected · temporarily following window focus until reconnected",
+      "displayPrimaryMeta": "{{width}} × {{height}} · Primary display",
+      "displayMeta": "{{width}} × {{height}}",
       "cutoutStyle": "Display cutout style",
       "cutoutStyleDesc": "Automatically matches a top-attached notch or the floating MacBook Pro pill cutout, or override manually.",
       "cutoutStyleOptions": {
