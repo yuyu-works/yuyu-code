@@ -454,7 +454,7 @@ test('Home totals include each pin exactly once across the three scopes, even in
 function homeTab(extra, language = 'en') {
   const setup = fixture('Home', extra);
   const { parts, props, record, view } = setup;
-  const deps = { ...projectToolsText, ...parts, ...load('components/PinPlaceSheet.ets', parts), yuyuBotOrderStrings, botListWords, emptyInstanceSnapshot: () => ({}),
+  const deps = { ...projectToolsText, ...projectModel, ...parts, ...load('components/PinPlaceSheet.ets', parts), yuyuBotOrderStrings, botListWords, emptyInstanceSnapshot: () => ({}),
     EditProjectSheet: props => { view.editor = props; },
     ...load('theme/HomeNewSessionStrings.ets'), PersistentStorage: { persistProp() {} } };
   const { YuyuHomeRoute } = load('yuyu/parity/YuyuHomeRoute.ets', deps);
@@ -731,13 +731,42 @@ test('Home project editor keeps the original owner, connection and project throu
 
 test('#2334: Home closes stale project editor on reconnect and rejects stale save with notice', async () => {
   const setup = homeTab({ sessions: [summary('a', 'notes')] });
-  const { tab, store, parts, view } = setup;
+  const { tab, store, view } = setup;
+  store.clients.set('a', store.clients.get('h1'));
+  const homeToasts = [];
+  store.showToast = (message) => homeToasts.push(message);
   tab.cardAction({ hostId: 'a', path: project.path }, 'editProject');
   textOn(tab);
   assert.notEqual(tab.editTarget, null);
   store.hostConnectionGeneration = () => 2;
   textOn(tab);
   assert.equal(tab.editTarget, null);
+  assert.deepEqual(homeToasts, [projectModel.projectChangedText(false)]);
+
+  // Closing via Cancel before a reconnect must not show the project-changed toast.
+  homeToasts.length = 0;
+  tab.cardAction({ hostId: 'a', path: project.path }, 'editProject');
+  textOn(tab);
+  assert.notEqual(tab.editTarget, null);
+  view.editor.onDismiss();
+  assert.equal(tab.editTarget, null);
+  store.hostConnectionGeneration = () => 3;
+  textOn(tab);
+  assert.deepEqual(homeToasts, []);
+
+  // Saving successfully must not show the project-changed toast either.
+  const saveSetup = homeProjectEditor();
+  const saveToasts = [];
+  saveSetup.store.showToast = (message) => saveToasts.push(message);
+  const saving = saveSetup.form.save();
+  assert.equal(saveSetup.requests.length, 1);
+  assert.equal(saveSetup.requests[0].method, 'projects.update');
+  saveSetup.requests[0].resolve({});
+  await saving;
+  assert.equal(saveSetup.tab.editTarget, null);
+  saveSetup.store.hostConnectionGeneration = () => 9;
+  textOn(saveSetup.tab);
+  assert.deepEqual(saveToasts, []);
 
   // Even if EditProjectSheet is still open when its guard expires while online, save reports & dismisses.
   const editorSetup = homeProjectEditor();

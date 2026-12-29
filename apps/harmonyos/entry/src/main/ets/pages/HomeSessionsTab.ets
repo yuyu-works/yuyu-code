@@ -17,6 +17,7 @@ import { workNode } from '../yuyu/parity/YuyuListActions';
 import { YuyuHomeRoute } from '../yuyu/parity/YuyuHomeRoute';
 import type { OpenBotChats } from '../yuyu/parity/YuyuHomeRoute';
 import type { HomeAction, HomeTarget } from '../yuyu/parity/YuyuHomeModel';
+import { projectChangedText } from '../yuyu/parity/YuyuProjectModel';
 import { common } from '@kit.AbilityKit';
 import {
   HOME_BOTS_COLLAPSED_KEY,
@@ -383,6 +384,7 @@ export struct HomeSessionsTab {
     const allowed = this.editTarget?.canSubmit;
     if (allowed !== undefined && !allowed()) {
       this.editTarget = null;
+      this.store.showToast(projectChangedText(this.lang() === 'zh-CN'));
     }
   }
   @State importTarget: ImportProjectTarget | null = null;
