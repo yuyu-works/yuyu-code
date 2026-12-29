@@ -2669,6 +2669,56 @@ steps:
     expect(h.sent[0]!.text).toContain('starts again (round 2)')
   })
 
+  it('rechecks a narrower task permission when the user sends a step back', async () => {
+    const h = await harness({ workflows: { reviewed: REVIEWED } })
+    const task = await h.start('reviewed', { model: 'opus', mode: 'bypassPermissions' })
+    const session = h.sessionOf(task.id, 'design')
+    expect(h.created[0]!.permission?.level).toBe('full-access')
+    h.documents.add('art_review')
+    await h.engine.report(session, { outcome: null, note: null, artifactId: 'art_review' })
+    await h.engine.pick(session, [
+      { step: 'build', agent: 'codex', model: 'gpt', effort: null, reason: 'Plain work' },
+    ])
+    const first = h.engine.get(task.id).rounds[0]!
+    expect(first.state).toBe('reviewing')
+    await h.engine.update(task.id, { permissionMode: 'ask' })
+    await h.engine.review(task.id, first.id, false, 'Cover undo')
+    await h.settle()
+
+    expect(h.sent).toEqual([])
+    expect(h.created[1]).toMatchObject({ agentId: 'claude-code', permission: { level: 'ask' } })
+    expect(h.sessionOf(task.id, 'design')).not.toBe(session)
+    expect(h.engine.get(task.id).rounds[1]).toMatchObject({ by: first.by, state: 'working' })
+  })
+
+  it.each(['starting', 'working'] as const)(
+    'rechecks a narrower task permission when restarting a %s step',
+    async (state) => {
+      const workflows = { reviewed: REVIEWED }
+      const first = await harness({ workflows })
+      const task = await first.start('reviewed', { model: 'opus', mode: 'bypassPermissions' })
+      expect(first.created[0]!.permission?.level).toBe('full-access')
+      await first.engine.update(task.id, { permissionMode: 'ask' })
+      await first.settle()
+      const stored = structuredClone(first.store.get(task.id)!)
+      first.engine.close()
+      stored.rounds[0]!.state = state
+      stored.rounds[0]!.sessionId = 'original-session'
+      const h = await harness({ workflows, stored: [stored], live: ['original-session'] })
+      await h.settle()
+
+      expect(h.sent).toEqual([])
+      const round = h.engine.get(task.id).rounds[0]!
+      if (round.state === 'stuck') {
+        expect(round.stuck?.detail).toBeTruthy()
+      } else {
+        expect(h.created[0]?.permission?.level).toBe('ask')
+        expect(round.sessionId).not.toBe('original-session')
+      }
+      h.engine.close()
+    },
+  )
+
   it('reuses a pinned step session when default options populate mid-task, and starts fresh when the pin overrides the model', async () => {
     let cachedDefault: { model: string; effort: string } | null = null
     const h = await harness({
@@ -11808,6 +11858,82 @@ steps:
     options:
       permission: read-only
 `
+  it('rechecks a narrower task permission when the user sends a remote step back', async () => {
+    const workflow = `format: 2
+name: Remote review
+steps:
+  - id: inspect
+    name: Inspect
+    mode: review
+    prompt: Inspect the changes.
+    options:
+      host: mac-mini
+      project: repo
+    next: done
+`
+    const calls: HostBridgeCall[] = []
+    const bridge = makeRemoteBridge(() => [{ path: '/remote/repo', name: 'repo' }], calls)
+    const summary = (id: string) =>
+      ({
+        id,
+        agentId: 'codex',
+        status: 'ready',
+        permissionCount: 0,
+        projectPath: '/remote/repo',
+        lastTurn: { reason: 'completed', endedAt: 2_000 },
+      }) as unknown as SessionSummary
+    const h = await harness({
+      workflows: { workflow },
+      remote: {
+        ...bridge,
+        call: async (call) => {
+          if (call.kind !== 'inspect_session') return bridge.call(call)
+          return {
+            ok: true,
+            data: {
+              summary: summary(call.sessionId),
+              lastReply: '```kettu-step-report\n{"note":"Checked"}\n```',
+              mode: { id: 'agent-full-access', name: 'Full access' },
+              workLevel: 'full',
+              choices: { model: null, effort: null },
+              held: false,
+            },
+          }
+        },
+      },
+    })
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId: h.workflowIds.workflow!,
+      text: 'Review',
+      agentId: 'codex',
+      options: { model: 'gpt' },
+      permissionMode: 'full-access',
+    })
+    await h.settle()
+    const first = h.engine.get(task.id).rounds[0]!
+    const starts = () => calls.filter((call) => call.kind === 'create_session')
+    expect(starts()[0]!.params.permissionMode).toBe('full-access')
+    h.engine.onRemoteEvent({
+      kind: 'session_update',
+      hostId: 'host-mini',
+      summary: summary(first.sessionId!),
+    })
+    await h.settle()
+    expect(h.engine.get(task.id).rounds[0]!.state).toBe('reviewing')
+    await h.engine.update(task.id, { permissionMode: 'ask' })
+    await h.engine.review(task.id, first.id, false, 'Cover undo')
+    await h.settle()
+
+    expect(calls.some((call) => call.kind === 'send_session')).toBe(false)
+    expect(starts()[1]?.params).toMatchObject({
+      permissionMode: 'ask',
+      options: { mode: 'read-only' },
+    })
+    expect(h.engine.get(task.id).rounds[1]!.sessionId).not.toBe(first.sessionId)
+    h.engine.close()
+  })
+
   it('sends only the original starter metadata for remote read-only steps', async () => {
     const calls: HostBridgeCall[] = []
     const h = await harness({

@@ -621,6 +621,7 @@ import type { ComputerLiveReason } from '@shared/remote/computer-live'
 import { SessionFiles } from './session-files'
 import { SessionToolSets, toolProject } from './sessions/session-tool-sets'
 import { SessionManager } from './sessions'
+import { prepareStepSession } from './sessions/step-modes'
 import { afterPreflight } from './sessions/home-grant'
 import type { SessionMcp } from './sessions/deps'
 import {
@@ -5591,6 +5592,7 @@ export class AgentHost {
       library: this.workflowLibrary,
       sessions: {
         createStep: (params) => this.sessions.createStep(params),
+        prepareStep: (...args) => prepareStepSession(this.sessions, ...args),
         send: (sessionId, text, due, options) =>
           this.sessions.sendFromKettu(sessionId, text, due, { ...options, source: 'workflow' }),
         cancel: async (sessionId) => {
@@ -5642,12 +5644,8 @@ export class AgentHost {
       agents: () => this.workflowStepAgents(),
       readAgentOptions: async (agentId) => {
         if (this.agentProviders?.isOfficialDisabled(agentId)) return
-        if (
-          this.agentOptions.known(agentId) &&
-          !(await this.agents.hasStaleConfigOptions(agentId))
-        ) {
-          return
-        }
+        const known = this.agentOptions.known(agentId)
+        if (known && !(await this.agents.hasStaleConfigOptions(agentId))) return
         await this.agents.readFirstOptions(agentId)
       },
       roleHint: async (ref) => {

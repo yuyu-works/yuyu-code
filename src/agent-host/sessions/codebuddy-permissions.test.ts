@@ -26,6 +26,7 @@ import { SessionManager } from '../sessions'
 import { parseWorkflow } from '../workflow/format'
 import { buildRemoteCreateParams } from '../workflow/remote'
 import type { SessionEvents } from './deps'
+import { prepareStepSession, stepSessionFits } from './step-modes'
 import { projectHooksFile, projectMcpFile, returnedFile, sessionsFile } from '../storage'
 
 const FULL_CODEBUDDY_MODES = [
@@ -239,6 +240,42 @@ describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
       task: { taskId: 'task-1', stepId: 'check', roundId: 'round-2', stepName: 'Check' },
     })
     expect(await currentMode(sessions, step.id)).toBe('default')
+  })
+
+  it('checks a saved native choice before reusing a different agent', () => {
+    const policy = {
+      source: 'explicit',
+      agentId: 'opencode',
+      mode: 'plan',
+      ceiling: 'auto',
+      level: null,
+    } as const
+    expect(stepSessionFits('codex', policy, 'agent', 'commands')).toBe(false)
+    expect(stepSessionFits('codex', policy, 'read-only', 'read')).toBe(true)
+  })
+
+  it('narrows an existing step and checks its mode until the queued prompt leaves', async () => {
+    const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
+    const step = await sessions.createStep({
+      agentId: 'codebuddy',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission: { source: 'explicit', level: 'full-access' },
+      prompt: 'Check',
+      title: 'Check',
+      task: { taskId: 'task-1', stepId: 'check', roundId: 'round-1' },
+    })
+    expect(await currentMode(sessions, step.id)).toBe('bypassPermissions')
+    const ready = await prepareStepSession(sessions, step.id, 'codebuddy', {
+      source: 'explicit',
+      level: 'ask',
+    })
+    expect(await currentMode(sessions, step.id)).toBe('default')
+    expect(ready?.()).toBe(true)
+    await sessions.setConfigOption(step.id, 'mode', 'acceptEdits', { remember: false })
+    expect(ready?.()).toBe(false)
   })
 
   it.each([
