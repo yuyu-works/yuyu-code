@@ -58,8 +58,10 @@ export class SnapshotRetries {
     if (file.kind === 'unreadable') return 'corrupt'
     if (file.kind !== 'ok') return null
     const data = file.value as { version: number; accountId: string; entries: PendingRetry[] }
-    if (data?.version !== 1 || data.accountId !== this.accountId) return null
-    if (!Array.isArray(data.entries)) return 'corrupt'
+    // Respect a foreign account or an unfamiliar format even if the other field is missing.
+    if (data?.version != null && data.version !== 1) return null
+    if (data?.accountId && data.accountId !== this.accountId) return null
+    if (data?.version !== 1 || !data.accountId || !Array.isArray(data.entries)) return 'corrupt'
     return data.entries.filter((entry) => validRetry(entry, snapshots))
   }
 
