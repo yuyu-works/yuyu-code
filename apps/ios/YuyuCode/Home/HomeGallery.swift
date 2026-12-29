@@ -2171,7 +2171,7 @@
             "createdAt": .double(now - 3 * 60_000),
             "updatedAt": .double(now - 3 * 60_000),
             "unread": false,
-            "status": "open",
+            "status": page == "inbox-sent" ? "done" : "open",
           ],
           [
             "id": "msg-handoff",

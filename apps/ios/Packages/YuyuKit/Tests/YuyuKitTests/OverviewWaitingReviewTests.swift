@@ -49,6 +49,16 @@ import YuyuKit
     #expect(mac.contains(#""kind": "failed""#))
   }
 
+  @Test func sentInboxGalleryClosesTheApprovalUnderTheReply() throws {
+    let source = try read("Home/HomeGallery.swift")
+    let list = try #require(source.range(of: "private static func galleryAgentInbox("))
+    let samples = source[list.upperBound...]
+    let report = try #require(samples.range(of: #""id": "msg-report""#))
+    let next = try #require(samples.range(of: #""id": "msg-handoff""#))
+    let message = samples[report.upperBound..<next.lowerBound]
+    #expect(message.contains(#""status": page == "inbox-sent" ? "done" : "open""#))
+  }
+
   private func reviewSource() throws -> String {
     let source = try read("Overview/OverviewView.swift")
     let drawer = try #require(source.range(of: "func reviewKey(in store:"))
