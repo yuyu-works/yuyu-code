@@ -58,7 +58,7 @@ export function OverviewStopDialog({
 
   const description =
     single && single.kind === 'flow'
-      ? t('overview.stopDialog.singleFlowBody')
+      ? t(single.activityTask?.task.branch || isPicked ? 'overview.stopDialog.singleFlowBody' : 'overview.stopDialog.singleFlowNoBranch')
       : hasFlows && hasSessions
         ? t('overview.stopDialog.mixedBody')
         : hasFlows
@@ -94,6 +94,9 @@ export function OverviewStopDialog({
     }
     onSettled?.(succeeded)
 
+    if (!isPicked && single?.kind === 'flow' && succeeded.length) {
+      toast(t('overview.toast.stopped', { title: single.title }))
+    }
     if (changed.length) {
       toast(
         t('overview.toast.roundChanged', { names: changed.join(t('overview.away.sep')) }),

@@ -96,7 +96,7 @@ function workflow(rounds: number): TaskSummary {
 
 function confirmStop() {
   const confirm = [document.body, ...getProtectedOverlayRoots()]
-    .flatMap((root) => [...root.querySelectorAll('button')])
+    .flatMap((root) => [...root.querySelectorAll('[data-slot="alert-dialog-content"][data-open] button')])
     .find((button) => button.textContent?.trim() === 'Stop')
   fireEvent.click(confirm!)
 }
@@ -201,6 +201,52 @@ it('keeps a stuck step ahead of parallel work and interrupted sessions out of Ru
   expect(row('session:running').querySelector('[data-s="run"]')).toBeTruthy()
   expect(row('session:finished').querySelector('[data-s="cut"]')).toBeTruthy()
   expect(row('session:finished').querySelector('.k-ov-now')?.textContent).toBe('Interrupted')
+})
+
+it('confirms a permanent stop per workflow and releases only the failed row for retry', async () => {
+  const release = { ...workflow(1), branch: 'release-work' }
+  const docs = { ...workflow(1), id: 'docs', title: 'Docs' }
+  useTasksStore.setState({summaries: {release, docs}})
+  await showPage()
+  const pending = Promise.withResolvers<never>()
+  const request = vi.spyOn(rpc, 'host').mockReturnValueOnce(pending.promise)
+    .mockRejectedValue(new Error('Docs offline'))
+  const notify = vi.spyOn(notifications, 'toast').mockImplementation(() => {})
+  const stop = (id: string) => document.querySelector<HTMLButtonElement>(
+    `[data-overview-row="task:${id}"] .k-ov-act`,
+  )!
+  const dialog = () => [document.body, ...getProtectedOverlayRoots()]
+    .flatMap((root) => [...root.querySelectorAll('[data-slot="alert-dialog-content"][data-open]')])[0]!
+  fireEvent.click(stop('release'))
+  await settle()
+  expect(request).not.toHaveBeenCalled()
+  expect(dialog().textContent).toContain('cannot resume')
+  expect(dialog().textContent).toContain('branches')
+  fireEvent.click([...dialog().querySelectorAll('button')].find(b => b.textContent === 'Keep running')!)
+  await settle()
+  expect(request).not.toHaveBeenCalled()
+  fireEvent.click(stop('release'))
+  await settle()
+  confirmStop()
+  await settle()
+  expect(stop('release').disabled).toBe(true)
+  fireEvent.click(stop('release'))
+  expect(stop('docs').disabled).toBe(false)
+  fireEvent.click(stop('docs'))
+  await settle()
+  expect(dialog().textContent).toContain('Docs')
+  expect(dialog().textContent).not.toContain('branches')
+  confirmStop()
+  await settle()
+  expect(request.mock.calls).toEqual([
+    ['tasks.cancel', {taskId:'release'}], ['tasks.cancel', {taskId:'docs'}],
+  ])
+  expect(stop('release').disabled).toBe(true)
+  expect(stop('docs').disabled).toBe(false)
+  expect(notify.mock.calls.at(-1)?.[0]).toContain('Docs offline')
+  await act(async () => pending.reject(new Error('Release offline')))
+  expect(stop('release').disabled).toBe(false)
+  expect(notify.mock.calls.at(-1)?.[0]).toContain('Release offline')
 })
 
 it('dismisses stale workflow confirmation without cancelling or reopening it', async () => {

@@ -177,6 +177,7 @@
     },
     "stopDialog": {
       "singleFlowTitle": "Stop \"{{title}}\"?",
+      "singleFlowNoBranch": "Running steps will stop and this task cannot resume. Step sessions stay on disk.",
       "singleFlowBody": "Running steps will stop and this task cannot resume. Step sessions, worktrees, and branches stay on disk.",
       "singleSessionTitle": "Stop \"{{title}}\"?",
       "manyTitle_one": "Stop {{count}} item?",

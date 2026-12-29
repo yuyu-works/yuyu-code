@@ -157,6 +157,7 @@
     },
     "stopDialog": {
       "singleFlowTitle": "停止工作流「{{title}}」？",
+      "singleFlowNoBranch": "正在做的步骤会停下，工作流无法继续。各步骤的会话都会保留。",
       "singleFlowBody": "正在做的步骤会停下，停下后不能恢复；各步骤的会话、工作树和分支都留着。",
       "singleSessionTitle": "停止「{{title}}」？",
       "manyTitle_other": "停止这 {{count}} 件？",
