@@ -16611,10 +16611,19 @@ export class SessionManager {
     if (params.language !== undefined) live.titleLanguage = params.language
     const rawRequestedMode = trustedSource && typeof options.mode === 'string' ? options.mode : null
     if (params.bot && ownerBotTier !== null) {
+      // yuyu: These remote jobs previously used the scope gate. Without native tiers the
+      // agent still needs it, restricted to the smaller of the preset and the grant.
+      const scopedRoutine =
+        trustedSource === 'routine' &&
+        (ownerBotTier === 'accept-edits' || ownerBotTier === 'auto') &&
+        !isRanked(harnessOf(params.agentId))
+      const scope: PermissionScope = params.scope ?? { level: 'edit', web: false }
       this.configureScopedOrTieredPermission(live, {
         agentId: params.agentId,
-        scope: params.scope ?? { level: 'edit', web: false },
-        permissionMode: ownerBotTier,
+        scope: scopedRoutine
+          ? { ...scope, level: ownerBotTier === 'auto' ? 'commands' : 'edit' }
+          : scope,
+        permissionMode: scopedRoutine ? null : ownerBotTier,
         requestedMode: rawRequestedMode,
       })
     } else if (explicitBotReadOnly) {
