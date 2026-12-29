@@ -5393,6 +5393,7 @@ describe('DesktopLocalSyncAdapter remote delete failure reporting and anti-resur
           },
         } as unknown as ThemeStore,
         sshVault: {
+          credentialAuthType: () => undefined,
           deleteServers: async () => {
             throw new Error('ssh vault write failed')
           },

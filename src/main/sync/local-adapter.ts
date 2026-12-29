@@ -36,6 +36,7 @@ import {
 } from '@shared/config-sync-bridge'
 import { HOSTS_FILE, parseKnownHost, type HostRelayRoute } from '@shared/remote/hosts'
 import { isRelayRoutingMode } from '@shared/remote/relay'
+import { isPortableSshAuthType } from '@shared/ssh-vault'
 import { encodeProviderModelChoice, moveProviderRefs } from '@shared/agent-providers'
 import { normalizeMemoryProvidersConfig } from '@shared/plugin-memory'
 import { keepSpecSecrets } from '@shared/left-out-values'
@@ -71,7 +72,7 @@ import {
   validateSettingsPatch,
 } from '../settings-schema'
 import type { SshSecretsStore } from '../ssh-secrets'
-import type { SshVault } from '../ssh-vault'
+import { SshCredentialSourceConflictError, type SshVault } from '../ssh-vault'
 import type { ThemeStore } from '../themes'
 import { folderScope, optionalDomainKeyOf, SyncGaps } from './availability'
 import { canCopyConflictValue } from './conflict-copy'
@@ -137,6 +138,7 @@ import {
   type PortableWorkflowItem,
 } from './provider'
 import { SPLIT_SETTINGS, splitSetting } from './split-settings'
+import { resolveSyncedBookmarkCredential } from './ssh-bookmarks'
 import { applySyncFileOps, sanitizeSyncFileStem } from './file-apply'
 import { withoutLocalChoices } from './local-agents'
 import {
@@ -2372,7 +2374,25 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
     // ready before SshVault emits updated snapshots and server credential bindings resolve cleanly.
     const sshSecrets = this.deps.sshSecrets?.readOnly ? undefined : this.deps.sshSecrets
     const sshClosed = this.deps.sshSecrets ? 'ssh_secrets_read_only' : 'ssh_secrets_unavailable'
+    // yuyu: Secrets arrive independently, even before their managed credential metadata.
+    const { sshVault } = this.deps
+    const sshSecretIssue = (id: string, itemId: string): SyncApplyItemOutcome | undefined => {
+      if (!sshSecrets) return undefined
+      if (!sshVault) {
+        return { ...asSecret(itemId), status: 'failed', reason: 'ssh_vault_unavailable' }
+      }
+      const source = sshVault.credentialAuthType(id)
+      if (source && !isPortableSshAuthType(source)) {
+        return { ...asSecret(itemId), status: 'deferred', reason: 'ssh_credential_source_conflict' }
+      }
+      return undefined
+    }
     for (const { itemId, id, secret } of sshSecretsUpserts) {
+      const issue = sshSecretIssue(id, itemId)
+      if (issue) {
+        upsertOutcomes.push(issue)
+        continue
+      }
       const run = sshSecrets && (() => sshSecrets.set(id, secret))
       await writeSecret('SSH secret', itemId, run, sshClosed)
     }
@@ -2399,6 +2419,10 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
             })
             upsertOutcomes.push({ domain, itemId, status: 'applied' })
           } catch (error: unknown) {
+            if (error instanceof SshCredentialSourceConflictError) {
+              upsertOutcomes.push({ domain, itemId, status: 'deferred', reason: error.code })
+              continue
+            }
             this.deps.log?.warn(`Failed to apply synced SSH credential: ${syncErrorKind(error)}`)
             upsertOutcomes.push({
               domain,
@@ -2461,33 +2485,12 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           try {
             const snap = this.deps.sshVault.snapshot()
             const existingServer = snap.servers.find((s) => s.id === item.id)
-            const existingCred = existingServer?.credentialId
-              ? snap.credentials.find((c) => c.id === existingServer.credentialId)
-              : undefined
-            const existingIsPortable =
-              existingCred?.authType === 'managed_key' ||
-              existingCred?.authType === 'managed_password'
-
-            let resolvedSignIn = item.signIn
-            let resolvedCredentialId: string | null | undefined = undefined
-            let missingCredential = false
-
-            if (item.signIn === 'ssh_config') {
-              resolvedSignIn = 'ssh_config'
-              resolvedCredentialId = null
-            } else if (item.credentialId) {
-              if (snap.credentials.some((c) => c.id === item.credentialId)) {
-                resolvedSignIn = item.signIn ?? 'credential'
-                resolvedCredentialId = item.credentialId
-              } else {
-                // Keep the bookmark applied even if its portable credential arrives in a later batch.
-                resolvedSignIn = item.signIn ?? 'credential'
-                resolvedCredentialId = existingIsPortable ? null : undefined
-                missingCredential = !deletedCredIds.has(item.credentialId)
-              }
-            } else {
-              resolvedCredentialId = existingIsPortable ? null : undefined
-            }
+            const resolved = resolveSyncedBookmarkCredential({
+              item,
+              existingServer,
+              credentials: snap.credentials,
+              deletedCredentialIds: deletedCredIds,
+            })
 
             await this.deps.sshVault.upsertServer(
               {
@@ -2499,10 +2502,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                 groups: item.groups,
                 tier: item.tier,
                 note: item.note,
-                ...(resolvedSignIn !== undefined ? { signIn: resolvedSignIn } : {}),
-                ...(resolvedCredentialId !== undefined
-                  ? { credentialId: resolvedCredentialId }
+                ...(resolved.signIn !== undefined ? { signIn: resolved.signIn } : {}),
+                ...(resolved.credentialId !== undefined
+                  ? { credentialId: resolved.credentialId }
                   : {}),
+                syncCredentialIssue: resolved.syncCredentialIssue,
                 jumpServerId: item.jumpServerId ?? null,
               },
               {
@@ -2510,8 +2514,8 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
                 ...(item.hostKey ? { hostKey: item.hostKey, replaceHostKey: replaces } : {}),
               },
             )
-            const outcome: SyncApplyItemOutcome = missingCredential
-              ? { domain, itemId, status: 'deferred', reason: 'missing_ssh_credential' }
+            const outcome: SyncApplyItemOutcome = resolved.deferredReason
+              ? { domain, itemId, status: 'deferred', reason: resolved.deferredReason }
               : { domain, itemId, status: 'applied' }
             applied.set(itemId, { checksum, replaces: replaces === true, outcome })
             upsertOutcomes.push(outcome)
@@ -2527,7 +2531,6 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         }
       }
     }
-    const { sshVault } = this.deps
     if (sshBookmarkDeletes.length > 0) {
       const ids = sshBookmarkDeletes.map(({ id }) => id)
       const run = sshVault && (() => sshVault.deleteServers(ids))
@@ -2539,6 +2542,11 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
       await remove('SSH credentials', sshCredentialDeletes, run, 'ssh_vault_unavailable')
     }
     for (const { itemId, id } of sshSecretsDeletes) {
+      const issue = sshSecretIssue(id, itemId)
+      if (issue) {
+        deleteOutcomes.push(issue)
+        continue
+      }
       const run = sshSecrets && (() => sshSecrets.delete(id))
       await remove('SSH secret', [asSecret(itemId)], run, sshClosed)
     }

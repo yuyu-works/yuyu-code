@@ -42,6 +42,7 @@ import { SshDeleteConfirm } from './ssh-delete-confirm'
 import {
   displayConfigPath,
   formatCheckedAgo,
+  formatCredentialOriginSummary,
   formatHostKeyTrustHint,
   formatServerAddress,
   shortHostKeyAlgo,
@@ -165,7 +166,11 @@ function SshEditDialogBody({
   const [name, setName] = useState(server.name ?? '')
   const [loginMode, setLoginMode] = useState<LoginMode>('current')
   const initialDraft = useMemo(
-    () => (configSignIn ? emptyLoginDraft('ssh_config') : draftFromCred(currentCred, fromConfig)),
+    // yuyu: Editing a name must not switch a pending credential back to SSH config.
+    () =>
+      configSignIn
+        ? emptyLoginDraft('ssh_config')
+        : draftFromCred(currentCred, fromConfig && !server.syncCredentialIssue),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   )
@@ -225,7 +230,7 @@ function SshEditDialogBody({
       return { kind: 'own', input, name: defaultLoginName(displayName, login.method, t) }
     }
     if (shared) return { kind: 'keep' }
-    // The server's own login, or none yet: a method or value typed replaces it in place.
+    // Only a value of the same credential type can replace the current login in place.
     const methodSame = currentCred && loginMethodOf(currentCred) === login.method && !configSignIn
     const unchanged =
       methodSame &&
@@ -244,10 +249,14 @@ function SshEditDialogBody({
       // Nothing typed for a server without a login leaves it as it is.
       return !currentCred || methodSame ? { kind: 'keep' } : 'invalid'
     }
-    if (currentCred) {
+    if (currentCred && currentCred.authType === input.authType) {
       return { kind: 'update', credentialId: currentCred.id, name: currentCred.name, input }
     }
-    return { kind: 'own', input, name: defaultLoginName(displayName, login.method, t) }
+    return {
+      kind: 'own',
+      input,
+      name: currentCred?.name || defaultLoginName(displayName, login.method, t),
+    }
   }
 
   const change = loginChange()
@@ -405,6 +414,22 @@ function SshEditDialogBody({
     }
     return (
       <>
+        {!currentCred && server.syncCredentialIssue && loginMode === 'current' && (
+          <div className="k-alert" data-tone="amber" role="status">
+            <Icon icon={Alert02Icon} size={16} />
+            <span className="k-alert__body">
+              <small>
+                {server.syncCredentialIssue === 'waiting_credential'
+                  ? t('sshServers.fix.waitingCredentialSync', {
+                      alias: sshServerDisplayName(server),
+                    })
+                  : t('sshServers.fix.credentialSourceConflict', {
+                      alias: sshServerDisplayName(server),
+                    })}
+              </small>
+            </span>
+          </div>
+        )}
         <SshLoginFields
           draft={login}
           onChange={setLogin}
@@ -414,6 +439,25 @@ function SshEditDialogBody({
           hideHint={Boolean(currentCred) && loginMode === 'current'}
           autoFocusSecret={loginMode === 'own'}
         />
+        {currentCred && loginMode === 'current' && (
+          <>
+            <small className="ss-field__hint">
+              {formatCredentialOriginSummary(currentCred, t)}
+            </small>
+            {currentCred.keyFingerprint && (
+              <div className="ss-fp ss-fp--form">
+                <span className="ss-fp__algo">{shortHostKeyAlgo(currentCred.keyAlgorithm)}</span>
+                <code data-selectable="" title={currentCred.keyFingerprint}>
+                  {currentCred.keyFingerprint}
+                </code>
+                <CopyAction
+                  text={currentCred.keyFingerprint}
+                  label={t('sshServers.actions.copy')}
+                />
+              </div>
+            )}
+          </>
+        )}
         {currentCred &&
           loginMode === 'current' &&
           login.method === 'password' &&
