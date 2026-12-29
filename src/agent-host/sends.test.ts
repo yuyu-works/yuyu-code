@@ -79,7 +79,9 @@ describe('Sends', () => {
 
     const sends = new Sends(sendsFile(dir, () => {}))
     await sends.load()
-    expect(sends.pendingCommentRequests('s', 'page', 'thread', new Set(['batch']))).toEqual(['good'])
+    expect(sends.pendingCommentRequests('s', 'page', 'thread', new Set(['batch']))).toEqual([
+      'good',
+    ])
     const send = vi.fn(async () => 'other')
     for (const { id } of records) expect(await sends.once('s', id, send)).toBe('item')
     expect(send).not.toHaveBeenCalled()
