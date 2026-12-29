@@ -1298,6 +1298,10 @@ describe('applySyncSecrets store limit parity', () => {
     const { values } = keys.contentsForHost()
     expect(Object.keys(values)).toHaveLength(201)
     expect(values[github.id]?.Authorization).toBe(TOKEN)
+    await keys.flush()
+    const reopened = await load()
+    await reopened.flush()
+    expect(reopened.contentsForHost().values[github.id]?.Authorization).toBe(TOKEN)
   })
 
   it('caps synced mcpValues, agentEnv, providerKeys, and botChannelSecrets to loadable limits', async () => {

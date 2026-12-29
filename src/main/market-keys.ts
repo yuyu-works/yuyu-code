@@ -531,13 +531,11 @@ function parseContents(
   if (!isRecord(raw)) return null
   const keys = parseValues(raw.values, MAX_STORED_MCP_SERVERS)
   const waiting = new Map<string, string[]>()
-  if (isRecord(raw.waitingInputs)) {
-    for (const [id, names] of Object.entries(raw.waitingInputs)) {
-      const inputs = keys?.get(id)
-      if (!inputs || !Array.isArray(names)) continue
-      const kept = [...inputs.keys()].filter((name) => names.includes(name))
-      if (kept.length) waiting.set(id, kept)
-    }
+  for (const [id, inputs] of keys ?? []) {
+    const names = isRecord(raw.waitingInputs) && raw.waitingInputs[id]
+    if (!Array.isArray(names)) continue
+    const kept = [...inputs.keys()].filter((name) => names.includes(name))
+    if (kept.length) waiting.set(id, kept)
   }
   const oauth = parseOAuth(raw.oauth)
   const agentEnv = version === 3 ? parseValues(raw.agentEnv, MAX_MARKET_SERVERS) : new Map()
