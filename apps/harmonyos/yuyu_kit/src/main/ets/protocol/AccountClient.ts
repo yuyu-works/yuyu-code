@@ -1253,6 +1253,7 @@ export class AccountSession {
   private checking: Promise<void> | null = null;
   private language: string = 'en';
   private failedBrowserUrl: string = '';
+  private earlySignInError: string = '';
 
   constructor(service: AccountService, vault: AccountVault, crypto: AccountCrypto,
     changed: (state: AccountViewState) => void, now: () => number = Date.now,
@@ -1448,10 +1449,18 @@ export class AccountSession {
         const code = this.errorCode(error as Error, true);
         if (this.saved.reading !== null ? this.dropPending() : this.cancel()) {
           this.failedBrowserUrl = code === 'browser' ? launchedUrl : '';
-          this.publish(code);
+          this.signInFailed(code);
         }
       }
     }
+  }
+
+  private signInFailed(code: string): void {
+    // Returning from the browser also checks the old sign-in. Its success says nothing about this attempt.
+    if (this.isSelfHosted() && this.saved.reading !== null) {
+      this.earlySignInError = code;
+    }
+    this.publish(code);
   }
 
   /** A key for the next sign-in, or null when nothing here could renew it: the server, the store or the device. */
@@ -1479,7 +1488,7 @@ export class AccountSession {
       this.persist();
       return true;
     } catch {
-      this.publish('storage');
+      this.signInFailed('storage');
       return false;
     }
   }
@@ -1542,7 +1551,7 @@ export class AccountSession {
     if (pending.expiresAt <= this.now()) {
       if (isAgain) {
         if (this.dropPending()) {
-          this.publish('service');
+          this.signInFailed('service');
         }
       } else if (this.cancel()) {
         this.publish('expired');
@@ -1555,7 +1564,7 @@ export class AccountSession {
       // Over for good, even where that cannot be stored now.
       this.saved.pending = null;
       if (isAgain ? this.dropPending() : this.cancel()) {
-        this.publish('wrong_server');
+        this.signInFailed('wrong_server');
       }
       return true;
     }
@@ -1573,7 +1582,7 @@ export class AccountSession {
         key = this.renewal.takeKey(secrets);
       }
     } catch {
-      this.publish('storage');
+      this.signInFailed('storage');
       return true;
     }
     this.saved.pending = null;
@@ -1643,7 +1652,7 @@ export class AccountSession {
       }
     } catch (error) {
       if (generation === this.generation) {
-        this.publish(this.errorCode(error as Error, true));
+        this.signInFailed(this.errorCode(error as Error, true));
       }
       if (tokens !== null) {
         const revokeToken = tokens.refreshToken.length > 0 ? tokens.refreshToken : tokens.accessToken;
@@ -2585,6 +2594,8 @@ export class AccountSession {
   }
 
   private advanceGeneration(keepStoredRelay: boolean = false): number {
+    // A retry, sign-out or change of account starts without the previous attempt's message.
+    this.earlySignInError = '';
     if (!keepStoredRelay) this.removeKeptRelay();
     this.relay = null;
     this.refusedCredentials.clear();
@@ -2602,7 +2613,7 @@ export class AccountSession {
       status: status,
       busy: busy,
       reading: this.saved.reading,
-      error: error,
+      error: error || this.earlySignInError,
       reason: reason,
     };
     if (cfg.mode === 'self-hosted') {
