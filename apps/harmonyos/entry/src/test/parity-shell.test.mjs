@@ -74,7 +74,7 @@ test('only pending work and unresolved failures mark their tab, with waiting tak
 function store() {
   return {
     hosts: [], hostsUnread: true, tasks: [], routines: [], textSizeIndex: 3, reduceMotion: true,
-    requestBarHeight: 44, globalNeedItems: () => [], requests: 0, subscriptions: 0,
+    requestBarHeight: 44, inboxThreads: () => [], globalNeedItems: () => [], requests: 0, subscriptions: 0,
     checkRoutineCopies() {},
     onHostConnectionChange() { this.subscriptions++; return () => this.subscriptions--; },
     onHostEvent() { return () => {}; },
@@ -735,8 +735,8 @@ test('Overview fades behind the dock like Home while Library and Computers end a
       tabs.currentTab = 1;
       const routines = fade();
       assert.ok(routines, 'Overview needs the dock fade');
-      assert.deepEqual(routines.linearGradient, home.linearGradient);
-      assert.equal(routines.height[0], dock.computeDockContentClearance(ui.bottomInset, height));
+      assert.ok(routines.height[0] <= home.height[0]);
+      assert.equal(routines.height[0], dock.computeDockContentClearance(ui.bottomInset, 0));
       assert.equal(routines.hitTestBehavior[0], 'HitTestMode.None');
       for (const tab of [2, 3]) {
         tabs.currentTab = tab;

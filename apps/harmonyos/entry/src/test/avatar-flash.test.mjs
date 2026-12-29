@@ -386,6 +386,7 @@ test('AccountAvatar, SwarmYouMark, and BotAvatarView render cached PixelMaps wit
   assert.match(accountState, /observeAccountState/);
 });
 
+test('badge and thread avatars pass the Bot host, ID and update time', () => {
   const checks = [
     ['components/BotBadges.ets', /BotAvatarView\(\{[\s\S]*?botHostId:\s*this\.bot\.hostId[\s\S]*?botId:\s*this\.bot\.id[\s\S]*?botUpdatedAt:\s*this\.bot\.updatedAt/],
     ['components/BotThreadCards.ets', /BotAvatarView\(\{[\s\S]*?botHostId:\s*this\.hostId[\s\S]*?botId:\s*this\.entry\.botId[\s\S]*?botUpdatedAt:/],

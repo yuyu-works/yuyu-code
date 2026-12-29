@@ -1,9 +1,12 @@
+import { inboxTabDot } from '@yuyu/kit';
+import { needWords } from './YuyuNeedText';
 import { BackArrow } from '../../components/BackStep';
 import type { AppStore } from '../../state/AppStore';
 import { backSteps } from '../../state/BackSteps';
 import { BarSize, TypeSize } from '../../theme/Metrics';
 import type { ThemePalette } from '../../theme/Palette';
 import type { YuyuStrings } from '../../theme/Strings';
+import { scaledFont } from '../../theme/Typography';
 import { YuyuNeedRoute } from './YuyuNeedRoute';
 import { YuyuOverviewView } from './YuyuOverviewView';
 import { ShellNav } from './YuyuShellNav';
@@ -26,7 +29,7 @@ export struct YuyuOverviewShell {
   @Prop awayDurationMs: number = 0;
   nav: ShellNav = new ShellNav();
   @State private inbox: boolean = false;
-  @State private width: number = 0;
+  @State private availableWidth: number = 0;
   @State private host: string = '';
   @State private target: string = '';
   @State @Watch('syncBack') private detail: string = '';
@@ -84,9 +87,17 @@ export struct YuyuOverviewShell {
     if (slash > 0 && slash < id.length - 1) this.nav.openSession(id.substring(0, slash), id);
   }
 
+  private inboxLabel(): string {
+    const title = this.strings.ovModeInbox;
+    const mark = inboxTabDot(this.store.inboxThreads());
+    if (mark === 'none') return title;
+    const words = needWords(this.strings.language);
+    return title + '  ' + (mark === 'waiting' ? words.waiting : words.unread);
+  }
+
   @Builder
   private Segment(inbox: boolean, text: string) {
-    Text(text).fontSize(TypeSize.row).fontWeight(this.inbox === inbox ? FontWeight.Bold : FontWeight.Medium)
+    Text(text).fontSize(scaledFont(TypeSize.row, this.store.textSizeIndex)).fontWeight(this.inbox === inbox ? FontWeight.Bold : FontWeight.Medium)
       .fontColor(this.inbox === inbox ? this.palette.ink : this.palette.ink2)
       .backgroundColor(this.inbox === inbox ? this.palette.card : Color.Transparent).borderRadius(16)
       .constraintSize({ minHeight: BarSize.button }).layoutWeight(1).padding({ top: 8, bottom: 8 })
@@ -102,7 +113,7 @@ export struct YuyuOverviewShell {
         }
         Row() {
           this.Segment(false, this.strings.navOverview);
-          this.Segment(true, this.strings.ovModeInbox);
+          this.Segment(true, this.inboxLabel());
         }.padding(3).borderRadius(19).backgroundColor(this.palette.subtle).layoutWeight(1)
           .constraintSize({ maxWidth: 420 });
       }.width('100%').justifyContent(FlexAlign.Center)
@@ -112,7 +123,7 @@ export struct YuyuOverviewShell {
           YuyuNeedRoute({
             store: this.store, palette: this.palette, language: this.strings.language, isDark: this.isDark,
             textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
-            topInset: 0, bottomInset: this.bottomInset, isWide: this.isWide && this.width >= 680,
+            topInset: 0, bottomInset: this.bottomInset, isWide: this.isWide && this.availableWidth >= 680,
             pageVisible: this.pageVisible, targetHostId: this.host, targetId: this.detail,
             onSelectTarget: (host, id) => this.switchView(true, host, id),
             onLeave: () => this.leave(), onOpenSession: id => this.session(id),
@@ -125,7 +136,7 @@ export struct YuyuOverviewShell {
           YuyuOverviewView({
             store: this.store, palette: this.palette, language: this.strings.language, isDark: this.isDark,
             textSizeIndex: this.store.textSizeIndex, reduceMotion: this.store.reduceMotion,
-            topInset: 0, bottomInset: this.bottomInset, isWide: this.isWide && this.width >= 680,
+            topInset: 0, bottomInset: this.bottomInset, isWide: this.isWide && this.availableWidth >= 680,
             pageVisible: this.pageVisible, targetHostId: this.host, targetId: this.target, detailId: $detail,
             awaySinceMs: this.awaySinceMs, awayDurationMs: this.awayDurationMs,
             onOpenSession: id => this.session(id), onOpenTask: this.nav.openTask, onOpenBot: this.nav.openBot,
@@ -138,6 +149,6 @@ export struct YuyuOverviewShell {
         }
       }.layoutWeight(1).width('100%');
     }.width('100%').height('100%').backgroundColor(this.palette.desk)
-      .onAreaChange((_: Area, area: Area): void => { this.width = Number(area.width); });
+      .onAreaChange((_: Area, area: Area): void => { this.availableWidth = Number(area.width); });
   }
 }

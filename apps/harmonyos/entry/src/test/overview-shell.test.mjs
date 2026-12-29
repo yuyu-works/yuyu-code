@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { inboxTabDot } from '../../../yuyu_kit/src/main/ets/index.ts';
+import { needWords } from '../main/ets/yuyu/parity/YuyuNeedText.ts';
 import { BackSteps } from '../main/ets/state/BackSteps.ts';
 import { ShellNav } from '../main/ets/yuyu/parity/YuyuShellNav.ts';
 
@@ -8,13 +10,13 @@ function fixture(route) {
   const backSteps = new BackSteps();
   let inbox, work;
   const bindings = {
-    backSteps, ShellNav,
+    $detail: '', backSteps, ShellNav, inboxTabDot, needWords, scaledFont: size => size,
     ...load('theme/Metrics.ets', { LengthMetrics: { vp: n => n } }),
     YuyuNeedRoute(args) { inbox = args; },
     YuyuOverviewView(args) { work = args; },
   };
   const { YuyuOverviewShell } = load('yuyu/parity/YuyuOverviewShell.ets', bindings);
-  const page = open(YuyuOverviewShell, { store: {}, palette: {}, route, root: true,
+  const page = open(YuyuOverviewShell, { store: { inboxThreads: () => [] }, palette: {}, route, root: true,
     strings: { language: 'en', navOverview: 'Overview', ovModeInbox: 'Inbox' } });
   return { page, backSteps, read() { textOn(page); return page.inbox ? inbox : work; } };
 }
@@ -40,4 +42,15 @@ test('an external visit selects a specific item, back clears just the detail and
   assert.equal(f.read().targetHostId, 'other');
   f.read().onSelectTarget('', '');
   assert.equal(f.backSteps.back(), false);
+});
+
+test('unread and waiting are text with waiting taking priority', () => {
+  const { page } = fixture({ kind: 'overview' });
+  const threads = [];
+  page.store.inboxThreads = () => threads;
+  assert.equal(page.inboxLabel(), 'Inbox');
+  threads.push({ hasUnread: true });
+  assert.match(page.inboxLabel(), /Unread/);
+  threads.push({ hasWaitingHandOff: true });
+  assert.match(page.inboxLabel(), /Needs you/);
 });

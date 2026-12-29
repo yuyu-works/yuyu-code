@@ -96,7 +96,7 @@ export struct YuyuShellTabs {
   }
 
   private contentSpace(): number {
-    return computeDockContentClearance(this.bottomInset, this.requestBar ? this.store.requestBarHeight : 0,
+    return computeDockContentClearance(this.bottomInset, this.requestBar && this.currentTab !== 1 ? this.store.requestBarHeight : 0,
       this.systemBottomInset, this.navIndicatorInset);
   }
 
@@ -193,7 +193,7 @@ export struct YuyuShellTabs {
           ] })
           .hitTestBehavior(HitTestMode.None).accessibilityLevel('no');
       }
-      if (this.requestBar) {
+      if (this.requestBar && this.currentTab !== 1) {
         Column() {
           this.requestBar();
         }
