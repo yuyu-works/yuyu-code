@@ -6236,6 +6236,33 @@ describe('TeamManager end-to-end protocol workflows against strict cloud-compati
       }
     })
 
+    it('loads an offline first team list once on resume', async () => {
+      const owner = makeManager(ownerDir, ownerId)
+      const { teamId } = await bootstrapTeam(owner)
+      owner.stop()
+      let online = false
+      const fresh = makeManager(secondDevDir, ownerId, { online: () => online })
+      sent.length = 0
+      await fresh.syncAllTeams()
+      expect(sent).toEqual([])
+      online = true
+      await Promise.all([fresh.resumed(), fresh.resumed()])
+      expect(summaryOf(fresh, teamId)).toBeDefined()
+      expect(sent.filter((s) => s === 'GET /api/v1/teams')).toHaveLength(1)
+    })
+
+    it('never schedules an offline first list retry after reading an empty list', async () => {
+      let online = true
+      const reader = makeManager(ownerDir, ownerId, { online: () => online })
+      await reader.syncAllTeams()
+      sent.length = 0
+      online = false
+      await reader.syncAllTeams()
+      online = true
+      await reader.resumed()
+      expect(sent).toEqual([])
+    })
+
     it('creates no background work for an account without teams', async () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
       const reader = makeManager(ownerDir, ownerId)

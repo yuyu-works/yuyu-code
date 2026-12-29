@@ -864,6 +864,7 @@ export class TeamManager {
   /** Why the alarms that stand were raised, by team and project. */
   private readonly alarms = new Map<string, Set<string | undefined>>()
   private details = new Map<string, TeamDetailSnapshot>()
+  private readonly deferredLists = new Set<string>()
   private teamLists = new Map<string, 'read' | 'failed'>()
   /** Maps teamId -> owning instanceId for quick command routing. */
   private teamInstances = new Map<string, string>()
@@ -1741,6 +1742,7 @@ export class TeamManager {
     if (known === this.knownAccounts) return
     this.knownAccounts = known
     this.teamLists.clear()
+    this.deferredLists.clear()
     // No other server or keyring read should delay taking an old account off screen.
     const count = this.details.size
     this.dropMissingTeams(accounts)
@@ -1756,6 +1758,12 @@ export class TeamManager {
     this.retry ??= setTimeout(() => {
       this.retry = null
       const waiting = new Set<string>()
+      if (this.deferredLists.size) {
+        if (this.handoffs.online()) {
+          for (const id of this.deferredLists) waiting.add(id)
+          this.deferredLists.clear()
+        } else this.retryLater()
+      }
       for (const [instanceId, state] of this.teamLists) {
         if (state === 'failed') waiting.add(instanceId)
       }
@@ -1834,7 +1842,16 @@ export class TeamManager {
         account.access === 'signed-out' ? 'signed-out' : offline ? 'offline' : 'online',
       )
     }
-    if (closed || offline || !scope.current()) return
+    if (closed || !scope.current()) return
+    if (offline) {
+      // No saved team can wake a first sync. A successfully read empty list needs no polling.
+      if (account.access === 'open' && !this.teamLists.has(instanceId)) {
+        this.deferredLists.add(instanceId)
+        this.retryLater()
+      }
+      return
+    }
+    this.deferredLists.delete(instanceId)
     const ctx = await this.options.resolveTransport(instanceId)
     if (!scope.current() || (ctx && !sameAccount(ctx, account))) return
     const list =
@@ -7251,12 +7268,24 @@ export class TeamManager {
     this.handoffs.suspend()
   }
 
-  resumed(): void {
+  async resumed(): Promise<void> {
     this.handoffs.resumed()
+    if (!this.deferredLists.size || !this.handoffs.online()) return
+    const pending = this.options.listAccounts().filter((a) => this.deferredLists.has(a.instanceId))
+    this.deferredLists.clear()
+    await Promise.all(
+      pending.map((account) =>
+        this.syncAccount(account, true).catch((error: unknown) => {
+          this.options.log.warn('Deferred team list failed', { error: String(error) })
+        }),
+      ),
+    )
+    this.emit()
   }
 
   stop(): void {
     this.handoffs.stop()
+    this.deferredLists.clear()
     if (this.retry) clearTimeout(this.retry)
     this.retry = null
     for (const draft of this.recoveryDrafts.values()) {
