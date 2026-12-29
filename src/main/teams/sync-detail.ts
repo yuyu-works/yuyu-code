@@ -10,7 +10,10 @@ export function sameMembership(summary: TeamSummary, account: TeamAccountContext
 }
 
 /** Keep the last known roles until the next list confirms the server's changes. */
-export function pendingRestoration(detail: TeamDetailSnapshot, accountId: string): TeamDetailSnapshot {
+export function pendingRestoration(
+  detail: TeamDetailSnapshot,
+  accountId: string,
+): TeamDetailSnapshot {
   const { summary, members } = detail
   return {
     ...detail,
