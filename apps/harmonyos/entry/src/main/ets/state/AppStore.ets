@@ -13779,8 +13779,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       this.deviceCache?.pictures?.selectOwner(this.workflowOwner());
       this.deviceCache?.selectUsageOwner?.(this.workflowOwner());
     }
-    const ready = status === 'signedOut' || (status === 'signedIn' && this.signedInAccount !== undefined);
-    return this.subscriptionInbox?.selectOwner(ready ? this.workflowOwner() : undefined) ?? false;
+    return this.subscriptionInbox?.selectOwner(
+      shareAccountOf(accountSession.state).known ? this.workflowOwner() : undefined) ?? false;
   }
 
   accountChanged(): void {
@@ -13789,7 +13789,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.botShareQueue().accountChanged();
     const account = accountSession.state.status === 'signedIn' ? accountSession.state.reading?.account.id : undefined;
     const changed = account !== this.signedInAccount;
-    if (changed && this.signedInAccount !== undefined) this.subscriptionInbox?.forget(undefined, this.hosts.map(h => h.id));
+    const unreadable = accountSession.state.status === 'signedOut' && accountSession.state.error === 'storage';
+    if (changed && this.signedInAccount !== undefined && !unreadable) {
+      this.subscriptionInbox?.forget(undefined, this.hosts.map(h => h.id));
+    }
     if (changed) this.signedInAccount = account;
     this.selectNewSessionDraft();
     // A cold start signed out also needs to check who last used this cache.

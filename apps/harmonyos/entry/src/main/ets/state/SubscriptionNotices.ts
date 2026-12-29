@@ -78,6 +78,7 @@ export interface SubscriptionDelivery {
 // only that snapshot for each computer and never use choices from the previous link.
 export class SubscriptionInbox {
   private waiting: Map<string, WaitingSubscription> = new Map();
+  private removed: Set<string> = new Set();
   private readonly delivery: SubscriptionDelivery;
   readingOwner: boolean = false;
 
@@ -88,8 +89,11 @@ export class SubscriptionInbox {
   selectOwner(owner?: string): boolean {
     const pending = this.readingOwner;
     this.readingOwner = owner === undefined;
-    if (owner !== undefined) this.delivery.selectSubscriptionOwner(owner);
-    return pending && !this.readingOwner;
+    if (owner === undefined) return false;
+    this.delivery.selectSubscriptionOwner(owner);
+    for (const id of this.removed) this.delivery.forgetSubscriptions(id);
+    this.removed.clear();
+    return pending;
   }
 
   connected(hostId: string, requestId: number): void {
@@ -131,6 +135,12 @@ export class SubscriptionInbox {
 
   forget(hostId?: string, hosts?: string[]): void {
     this.disconnect(hostId);
+    // Removing one computer must not replace the owner's unread receipts with an empty set.
+    if (hostId !== undefined && this.readingOwner) {
+      this.removed.add(hostId);
+      return;
+    }
+    if (hostId === undefined) this.removed.clear();
     this.delivery.forgetSubscriptions(hostId, hosts);
   }
 }

@@ -439,7 +439,7 @@ test('only successful deliveries leave bounded receipts without labels or untrus
 
 function livePhone(phone, owner = 'owner', scope = 'official') {
   const state = id => id === 'loading' ? { status: 'loading' } :
-    id ? { status: 'signedIn', reading: { account: { id } } } : { status: 'signedOut' };
+    typeof id === 'string' ? { status: 'signedIn', reading: { account: { id } } } : id ?? { status: 'signedOut' };
   const accountSession = { state: state(owner) };
   const app = phone.start();
   const { page, store } = subscriptionPhone(app, {
@@ -598,6 +598,54 @@ test('the same expiry belongs to a different account or server after a cold star
     assert.doesNotMatch(JSON.stringify([...phone.stored]), /owner-|official|private-server/);
   }
   assert.equal(phone.notices.length, 3);
+});
+
+test('a vault read failure is not a sign-out and the same owner can recover the receipt', async () => {
+  const phone = controller({ dates: true });
+  const send = app => app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  assert.equal(send(livePhone(phone).app), true);
+  await tick();
+  const unavailable = { status: 'signedOut', error: 'storage', reading: null };
+  const recovering = livePhone(phone, unavailable);
+  assert.ok(JSON.stringify([...phone.stored]).includes(reminder().key));
+  assert.equal(send(recovering.app), false);
+  recovering.login('owner');
+  assert.equal(send(recovering.app), false);
+  recovering.login(unavailable);
+  assert.ok(JSON.stringify([...phone.stored]).includes(reminder().key));
+  recovering.logout();
+  assert.ok(!JSON.stringify([...phone.stored]).includes(reminder().key));
+  await tick();
+  assert.equal(phone.notices.length, 1);
+});
+
+test('forgetting a computer before owner recovery removes only that computer’s receipts', async () => {
+  const phone = controller({ dates: true });
+  const { app } = livePhone(phone);
+  const other = { ...expiryHost, hostId: 'other' };
+  app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  app.handleHostSoundEvent('host:attention', reminder(1), other);
+  await tick();
+  const saved = [...phone.stored];
+  const loading = livePhone(phone, 'loading');
+  await loading.store.removeHost('other');
+  assert.deepEqual([...phone.stored], saved);
+  loading.login('owner');
+  const again = livePhone(phone).app;
+  assert.equal(again.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
+  assert.equal(again.handleHostSoundEvent('host:attention', reminder(1), other), true);
+});
+
+test('forgetting a computer while loading leaves another computer’s pending expiry intact', async () => {
+  const phone = controller({ dates: true });
+  const { store, login } = livePhone(phone, 'loading');
+  store.receiveUpdate('one', { hostEvent: { type: 'host:attention', raw: { ...reminder(), away: true } } });
+  await store.removeHost('other');
+  login('owner');
+  store.receiveUpdate('one', { notificationsState: { choices: awayHost.choices } });
+  await tick();
+  assert.equal(phone.notices.length, 1);
+  assert.equal(phone.notices[0].wantAgent.wants[0].parameters.homeCard, 'usage/one');
 });
 
 const dayMs = 86400000;
