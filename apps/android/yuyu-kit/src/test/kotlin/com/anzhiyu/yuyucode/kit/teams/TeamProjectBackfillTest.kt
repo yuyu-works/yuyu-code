@@ -25,7 +25,7 @@ class TeamProjectBackfillTest {
 
     // Only a project colleague has the earlier keys. The admin who approved the new
     // phone has no access to this project and the member has no other device left.
-    private fun replace() {
+    private fun replace(approvedHere: Boolean = false) {
         holder = WorldPhone(world, Person("Colleague"), File(folder, "holder"))
         holder.identify(team)
         replacement = WorldPhone(world, old.person, File(folder, "replacement"))
@@ -33,6 +33,7 @@ class TeamProjectBackfillTest {
         team.admit(admin)
         team.promote(admin.person)
         team.admit(holder.gear)
+        if (approvedHere) team.promote(holder.person)
         team.admit(old)
         project = team.project("Shared")
         project.place(holder.person)
@@ -42,10 +43,34 @@ class TeamProjectBackfillTest {
         val peer = Gear(Person("Peer"))
         team.admit(peer)
         project.place(peer.person)
-        team.admit(replacement.gear, by = admin)
+        team.admit(replacement.gear, by = if (approvedHere) holder.gear else admin)
     }
 
     private val expected get() = listOf(4L, 3L).map { Triple(project.id, it, replacement.gear.hex) }
+
+    @Test
+    fun aPeerWaitsForProjectWritesToResume() = runTest { pauseAndResume(approvedHere = false) }
+
+    @Test
+    fun theApproverAlsoWaitsForProjectWritesToResume() = runTest { pauseAndResume(approvedHere = true) }
+
+    private suspend fun pauseAndResume(approvedHere: Boolean) {
+        replace(approvedHere)
+        // An unanchored revocation marks the grant signed by the retired lead device.
+        val spare = Gear(owner.person)
+        team.add(spare, by = owner)
+        val newcomer = Gear(Person("Newcomer"))
+        team.admit(newcomer)
+        project.place(newcomer.person, by = spare)
+        team.revoke(spare)
+        holder.app.refresh()
+        assertTrue(team.handedOver.none { it.first == project.id })
+        holder.restart()
+        project.remove(newcomer.person)
+        holder.app.refresh()
+        assertEquals(expected, team.handedOver.filter { it.first == project.id && it.third == replacement.gear.hex })
+        assertTrue(world.alarms.isEmpty())
+    }
 
     @Test
     fun aProjectMemberDeliversOnlyEligibleGenerationsOnce() = runTest {

@@ -281,7 +281,9 @@ internal class TeamSync(
         readTasks()
         if (login != null && former == null && !isRestoring && saved.clearingProject == null && api.isCurrent(login)) {
             val current = listed.toHashSet()
-            TeamProjectBackfill(account, session, api, store, login, roster).run { it in current && it !in untouched }
+            TeamProjectBackfill(account, session, api, store, login, roster).run {
+                it in current && it !in untouched && !writesPaused(it)
+            }
         }
         val before = view.resources.groupBy { it.project }
         val shown = (listOf(null) + view.projects.map { it.id }).flatMap { project ->
@@ -671,9 +673,22 @@ internal class TeamSync(
         )
     }
 
+    // A later team revocation can change the effect of an unchanged project grant.
+    private class WriteStatus(val team: ChainState?, val project: ChainState?, val paused: Boolean)
+    private val writes = HashMap<String, WriteStatus>()
+
+    fun writesPaused(project: String): Boolean {
+        val state = session.projects[project]?.state ?: return true
+        val status = writes[project]
+        if (status != null && status.team === session.ledger?.state && status.project === state) return status.paused
+        return effective(project).pauseWrites
+    }
+
     private fun effective(project: String): EffectiveState {
         val ledger = session.projects.getValue(project)
-        return checking(project) { TeamLocal.effective(ledger.history(), session.ledger!!.history()) }
+        val result = checking(project) { TeamLocal.effective(ledger.history(), session.ledger!!.history()) }
+        writes[project] = WriteStatus(session.ledger?.state, ledger.state, result.pauseWrites)
+        return result
     }
 
     // Objects.

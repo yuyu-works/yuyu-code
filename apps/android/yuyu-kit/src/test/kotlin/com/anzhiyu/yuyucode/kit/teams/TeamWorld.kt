@@ -794,13 +794,13 @@ internal class WorldProject(world: TeamWorld, val id: String, private val team: 
     fun rename(name: String) = records.publish(lead, 1, TeamIds.bytes(id), TeamCbor.fields(CborText(name)))
 
     /** Gives someone a place in the project, and with [rewraps] the keys to what is in it already. */
-    fun place(person: Person, isLead: Boolean = false, rewraps: Boolean = true) {
+    fun place(person: Person, isLead: Boolean = false, rewraps: Boolean = true, by: Gear = lead) {
         val state = records.state
         val since = state.members[person.hex]?.since ?: team.state.head!!.seq
         val next = state.copy(members = state.members + (person.hex to ChainMember(if (isLead) 1 else 2, since, state.epoch + 1)))
         people[person.account] = person
         val step = TeamCbor.fields(CborUint(22), CborBytes(person.id), CborUint(if (isLead) 1 else 2))
-        records.record(lead, listOf(step, records.rotation(next)))
+        records.record(by, listOf(step, records.rotation(next)))
         if (rewraps) records.rewrap(lead)
     }
 

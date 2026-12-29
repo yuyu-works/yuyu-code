@@ -52,6 +52,8 @@ internal class TeamUpkeep(
         session.ledger!!.entries[seq.toInt()].verified.commit.signer.contentEquals(session.deviceId)
 
     private suspend fun handOver(project: String?, id: String, device: ChainDevice) {
+        // The approver and a peer must wait for the same grant review to finish.
+        if (project != null && sync.writesPaused(project)) return
         val name = handedName(project, id)
         val sealed = earlierKeys(session, device.account, project, session.ledger!!.state!!, id, device.keys(), device.added)
         if (sealed.isNotEmpty() && isStopped(project)) throw TeamTroubleException(TeamTrouble.STOPPED)
