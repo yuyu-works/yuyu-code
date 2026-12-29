@@ -549,6 +549,7 @@ export class AgentManager {
       signedIn: (agentId, options) => this.signedIn(agentId, options),
       binaryProgram: (slot) => this.binaryProgram(slot),
       display: (slot) => this.display(slot),
+      launchBaseArgs: (slot, display) => this.launchBaseArgs(slot, display),
       chosenFolder: (slot) => this.chosenFolder(slot),
       ownHome: (slot) => this.ownHome(slot),
       configFolder: (agentId) => this.configFolder(agentId),
@@ -5764,6 +5765,7 @@ export class AgentManager {
         this.stop(slot.id).then(() => this.pluginTrees?.stopped(slot.id, { quitting: true })),
       ),
       ...slots.map((slot) => this.usageLimits.cancelAntigravityUsage(slot, QUIT_REASON)),
+      ...slots.map((slot) => this.usageLimits.cancelDevEcoUsage(slot)),
       ...[...this.givenUp].map(([launched, slot]) => this.reapTree(slot, launched)),
     ]).then(() => true)
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -7723,11 +7725,13 @@ export class AgentManager {
           if (restarted?.init.capabilities.authStatus) signInVerified = true
         }
       }
-      if (force && wasRequired && slot.signIn === 'required') {
+      const viaQuota = slot.def.id === 'deveco'
+      if (afterSignIn && viaQuota) await this.usageLimits.cancelDevEcoUsage(slot)
+      if (force && wasRequired && slot.signIn === 'required' && !viaQuota) {
         if ((await this.checkSignIn(slot)) === 'verified') signInVerified = true
       }
       // A stored sign-in that was missing may be there now, which only reading it again shows.
-      const readAgain = afterSignIn || (force && slot.storedSignInMissing)
+      const readAgain = afterSignIn || (force && (slot.storedSignInMissing || viaQuota))
       if (this.usageLimits.hasLimits(agentId) && (readAgain || slot.signIn !== 'required')) {
         if (afterSignIn) slot.limitsReadAt = 0
         await this.usageLimits
@@ -7740,7 +7744,7 @@ export class AgentManager {
           })
       }
       if (afterSignIn && wasRequired && slot.signIn === 'required' && !signInVerified) {
-        this.clearUnverifiableRequiredAfterSignIn(slot)
+        if (!viaQuota) this.clearUnverifiableRequiredAfterSignIn(slot)
       }
       if (afterSignIn || (slot.def.id === 'devin' && force)) {
         this.configWatch.forgetOptionsFailures(slot)
