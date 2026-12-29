@@ -430,10 +430,10 @@ object RelayDial {
                         val nodeRefused = rejected && endpoint.sendsToken && (nodeToken != null || opening.token != null)
                         // Another path winning the race or an exhausted retry budget cannot undo a refusal.
                         if (rejected && endpoint.sendsToken) withContext(NonCancellable) {
-                            if (nodeToken != null) regions?.refusedNodeToken(relayOrigin, nodeToken)
+                            if (nodeToken != null) regions?.refusedNodeToken(relayOrigin, nodeToken, generation)
                             else sentMainToken?.let {
                                 shared.refusedMainToken = it
-                                regions?.refusedMainToken(it)
+                                regions?.refusedMainToken(it, generation)
                             }
                         }
                         if (nodeRefused && nodeToken != null) {

@@ -2706,12 +2706,17 @@ class RelayRegionService(
     }
 
     /** Only the attempt that sent the refused grant can identify it. Statistics may arrive much later. */
-    suspend fun refusedNodeToken(origin: String, refused: String) {
+    suspend fun refusedNodeToken(origin: String, refused: String, generation: Long? = null) {
         mutex.withLock {
-            val id = verifiedRegionLocked(origin)?.id ?: return
-            val held = relay ?: return
-            val node = held.nodeTokens[id]?.takeIf { it.token == refused } ?: return
-            refusedGrants[fingerprint(refused)] = node.deadlineMs
+            if (!currentLoginLocked() || (generation != null && generation != activeGeneration)) return
+            val id = Relay.nodeOfToken(refused) ?: return
+            if (generation == null && verifiedRegionLocked(origin)?.id != id) return
+            rememberRefusalLocked(refused)
+            val held = relay
+            if (held == null || held.nodeTokens[id]?.token != refused) {
+                saveGrantLocked()
+                return
+            }
             relayTokenJob = null
             grant = grant?.withTokens(held.copy(nodeTokens = held.nodeTokens - id))
             saveGrantLocked()
@@ -2848,17 +2853,22 @@ class RelayRegionService(
     }
 
     /** A rejection retires the exact credential even when another socket won the race. */
-    suspend fun refusedMainToken(refused: String) = mutex.withLock {
+    suspend fun refusedMainToken(refused: String, generation: Long? = null) = mutex.withLock {
+        if (!currentLoginLocked() || (generation != null && generation != activeGeneration)) return@withLock
         if (rdCredential?.token == refused) {
             rdCredential = null
             syncRdLocked()
         }
         if (accessFingerprint == fingerprint(refused)) accessFingerprint = null
-        val current = relay ?: return@withLock
-        if (current.token == refused) {
-            refusedGrants[fingerprint(refused)] = current.deadlineMs
-            forgetGrantLocked()
-        }
+        if (refused != relay?.token && !refused.startsWith("kr1.") && fingerprint(refused) !in recentRelayTokens) return@withLock
+        rememberRefusalLocked(refused)
+        if (relay?.token == refused) forgetGrantLocked() else saveGrantLocked()
+    }
+
+    private fun rememberRefusalLocked(sent: String) {
+        val now = elapsedMs()
+        refusedGrants.entries.removeAll { it.value <= now }
+        refusedGrants[fingerprint(sent)] = now + RelayToken.MAX_LIFETIME_MS
     }
 
     /** Re-check the login after opening a socket. A normal renewal may have replaced the token. */
@@ -3088,7 +3098,7 @@ class RelayRegionService(
                                 val hadValid = hasRelayTokenLocked()
                                 val hadNodes = relay?.nodeTokens?.keys
                                 val now = nowMs()
-                                refusedGrants.entries.removeAll { it.value <= now }
+                                refusedGrants.entries.removeAll { it.value <= elapsedMs() }
                                 // An implausibly distant expiry can also mean the local clock moved back.
                                 val latest = if (relayAccount != null) now + RelayToken.MAX_LIFETIME_MS else Long.MAX_VALUE
                                 if (fresh != null && fresh.deadlineMs in (now + 1)..latest && fingerprint(fresh.token) !in refusedGrants) {
@@ -3183,7 +3193,7 @@ class RelayRegionService(
     private suspend fun fetchList(): Boolean {
         val mainHeaders = LinkedHashMap<String, String>()
         mainHeaders["Accept"] = "application/json"
-        val (mirrors, login) = mutex.withLock {
+        val (mirrors, login, generation) = mutex.withLock {
             syncRdLocked()
             val login = rdLogin
             val etag = if (login != null) login.etag else saved.etag
@@ -3194,10 +3204,10 @@ class RelayRegionService(
             // The main relay alone hears who asks, to order the list for the account's plan.
             val credential = mainGrantLocked() ?: rdCredential?.takeIf { login != null && it.expiresAtMs > nowMs() }
             credential?.let { mainHeaders["Authorization"] = "Bearer ${it.token}" }
-            regionMirrorsLocked() to login
+            Triple(regionMirrorsLocked(), login, activeGeneration)
         }
         try {
-            when (tryFetchListFrom(origin = main, pin = null, headers = mainHeaders, saveEtag = true, login = login)) {
+            when (tryFetchListFrom(origin = main, pin = null, headers = mainHeaders, saveEtag = true, login = login, generation = generation)) {
                 CatalogRead.ACCEPTED -> return true
                 CatalogRead.UNAVAILABLE -> Unit
                 CatalogRead.INVALID -> mutex.withLock { if (rdLogin === login) clearRdViewLocked() }
@@ -3225,6 +3235,7 @@ class RelayRegionService(
         headers: Map<String, String>,
         saveEtag: Boolean,
         login: RdLogin? = null,
+        generation: Long? = null,
     ): CatalogRead {
         val resp = try {
             fetcher.fetch(
@@ -3242,7 +3253,7 @@ class RelayRegionService(
             return CatalogRead.UNAVAILABLE
         }
         if (saveEtag && resp.statusCode in listOf(401, 403)) {
-            headers["Authorization"]?.removePrefix("Bearer ")?.let { refusedMainToken(it) }
+            headers["Authorization"]?.removePrefix("Bearer ")?.let { refusedMainToken(it, generation) }
         }
         if (resp.statusCode == 429 || resp.statusCode in 500..599) return CatalogRead.UNAVAILABLE
         val etag = resp.headers.entries.firstOrNull { it.key.equals("ETag", ignoreCase = true) }?.value
@@ -3785,6 +3796,7 @@ class RelayRegionService(
     private suspend fun report() {
         val canReport = mutex.withLock { active && features?.contains(Relay.REPORTS_FEATURE) == true }
         if (!canReport) return
+        val generation = dialGeneration()
         val token = relayTokenNow() ?: return
         val (body, day) = mutex.withLock {
             val due = saved.stats.due(nowMs(), zone = zone) ?: return@withLock null to null
@@ -3794,7 +3806,7 @@ class RelayRegionService(
         if (body == null || day == null) return
 
         try {
-            if (mainTokenForSend(token) != token) return
+            if (!dialCurrent(generation, token) || mainTokenForSend(token) != token) return
             val payload = YuyuJson.encodeToString(JsonObject.serializer(), body).toByteArray(Charsets.UTF_8)
             val resp = fetcher.fetch(
                 AccountHttpRequest(
@@ -3809,7 +3821,7 @@ class RelayRegionService(
                 ),
             )
             // 非 5xx、非 401/429 视为处理完成，当日不再重传。
-            if (resp.statusCode == 401 || resp.statusCode == 403) refusedMainToken(token)
+            if (resp.statusCode == 401 || resp.statusCode == 403) refusedMainToken(token, generation)
             if (resp.statusCode < 500 && resp.statusCode != 401 && resp.statusCode != 429) {
                 mutex.withLock {
                     saved.stats.sent(day, nowMs(), zone)
