@@ -279,6 +279,7 @@ extension Relay {
     // Waiting for an account or a node grant does not mean the endpoint failed.
     let owner = regions?.relayOwner
     let startedDials = OSAllocatedUnfairLock(initialState: Set<Int>())
+    let (nodeAttempts, nodeStarted) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
     @Sendable func attempt(
       _ endpoint: RelayEndpoint, tierIndex: Int, attemptId: Int, mixed: Bool, scheduled: ContinuousClock.Instant,
       fallback: Bool = false
@@ -291,7 +292,9 @@ extension Relay {
           return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
         }
         if fallback {
-          offered = await shared.value({ await regions?.mainFallback(owner: owner) }, refresh: true)
+          // Other nodes keep using the original lookup while main access is being renewed.
+          let access = DialToken(timeout: nil, waiting: nil)
+          offered = await access.value { await regions?.mainFallback(owner: owner) }
         } else {
           offered = await shared.value(token)
           if endpoint.origin == regions?.main, await shared.triedMainAccess {
@@ -317,7 +320,10 @@ extension Relay {
             return .settled(nil, outcome: nil, tierIndex: tierIndex, attemptId: attemptId)
           }
           credential = target.token ?? offered
-          if offered == nil, target.token != nil { await shared.attemptingNodeAlone() }
+          if offered == nil, target.token != nil {
+            await shared.attemptingNodeAlone()
+            nodeStarted.yield(())
+          }
         } else {
           credential = offered == nil ? nil : endpoint.token ?? offered
         }
@@ -523,6 +529,8 @@ extension Relay {
       if fallback != nil, relays.contains(where: { $0.sendsToken && $0.origin != regions?.main }) {
         // Leave room for main access when a node stays silent. Keep the node in the race.
         group.addTask {
+          var iterator = nodeAttempts.makeAsyncIterator()
+          guard await iterator.next() != nil else { return .cancelled }
           await shared.waitForTimeout(min(Relay.stagger, shared.timeout.map { $0 / 2 } ?? Relay.stagger))
           return .mainDue
         }
