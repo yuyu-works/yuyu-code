@@ -25,6 +25,15 @@ import YuyuKit
     }
   }
 
+  @Test func freshOverviewGalleriesStartTheirFixtureHostsBeforeStaging() throws {
+    let source = try read("Home/HomeGallery.swift")
+    let start = try #require(source.range(of: "if let page, inboxModes.contains(page)"))
+    let stage = try #require(source.range(of: "stageInbox(app)"))
+    let setup = source[start.upperBound..<stage.lowerBound]
+    #expect(setup.contains("app.allHosts.forEach { $0.start() }"))
+    #expect(!setup.contains("localNetworkNoteShown"))
+  }
+
   private func reviewSource() throws -> String {
     let source = try read("Overview/OverviewView.swift")
     let drawer = try #require(source.range(of: "func reviewKey(in store:"))

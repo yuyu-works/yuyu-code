@@ -114,6 +114,9 @@
         }
       }
       if let page, inboxModes.contains(page) {
+        // yuyu: A fresh simulator has no network onboarding state. Only these fixture
+        // channels need to publish their lists before a gallery can open a detail.
+        app.allHosts.forEach { $0.start() }
         stageInbox(app)
         return
       }
