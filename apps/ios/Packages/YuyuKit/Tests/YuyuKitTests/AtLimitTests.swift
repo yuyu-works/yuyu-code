@@ -88,6 +88,32 @@ private let baseSettingsObject: [String: JSONValue] = [
     #expect(encoded == futureRuleJSON)
   }
 
+  @Test func globalDefaultRemainsEditableAlongsideAgentOverrides() async throws {
+    let variants: [JSONValue?] = [nil, [:], ["codex": ["mode": "stop"]]]
+    for rules in variants {
+      var object = baseSettingsObject
+      object["general"] = ["sessionTitles": true, "continueAfterLimit": false]
+      object["atLimit"] = rules
+      let before = try JSONValue.object(object).decode(as: HostSettings.self)
+      #expect(before.general.continueAfterLimit == false)
+      #expect(!before.continuesAfterReset("future-agent"))
+
+      object["general"] = ["sessionTitles": true, "continueAfterLimit": true]
+      let channel = RecordingAtLimitChannel(["settings.update": .object(object)])
+      let after = try await HostClient(channel: channel).updateHostSettings(HostSettingsPatch().continueAfterLimit(true))
+      #expect(channel.requests.first?.params == ["patch": ["general": ["continueAfterLimit": true]]])
+      #expect(after.continuesAfterReset("future-agent"))
+      #expect(after.continuesAfterReset("codex") == (rules?["codex"] == nil))
+    }
+
+    // The app target must offer the global patch even when the host also advertises atLimit.
+    var root = URL(fileURLWithPath: #filePath)
+    for _ in 0..<5 { root.deleteLastPathComponent() }
+    let page = try String(contentsOf: root.appendingPathComponent("YuyuCode/Hosts/AgentsPages.swift"), encoding: .utf8)
+    #expect(page.contains("planRunsOut(settings.general)"))
+    #expect(!page.contains("if !settings.supportsAtLimit"))
+  }
+
   @Test func patchesSingleAgentOrClearsWithNull() async throws {
     var settingsWithAtLimit = baseSettingsObject
     settingsWithAtLimit["atLimit"] = [:]
