@@ -2919,6 +2919,18 @@ class AppModel(val context: Context) {
         )
     }
 
+    /** The workflow coordinator owns the undo window, including pauses while in the background. */
+    internal fun showOverviewUndo(message: String, onUndo: () -> Unit): Long {
+        val toast = YuyuToast(
+            message = message,
+            actionLabel = YuyuStrings.t("Undo"),
+            onAction = onUndo,
+            staysUp = true,
+        )
+        _state.update { it.copy(toast = toast) }
+        return toast.id
+    }
+
     fun dismissToast() {
         _state.update { it.copy(toast = null) }
     }

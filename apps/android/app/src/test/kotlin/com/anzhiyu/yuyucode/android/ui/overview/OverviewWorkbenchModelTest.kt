@@ -241,13 +241,13 @@ class OverviewWorkbenchModelTest {
         assertEquals(groups.counts.blocking, blockingCount)
         assertEquals(
             OverviewBadgeState(count = 1, tone = OverviewBadgeTone.Waiting),
-            computeOverviewBlockingBadgeState(blockingCount),
+            computeOverviewBadgeState(blockingCount, unreadThreadCount = 5),
         )
 
         // When only non-blocking deliveries/inbox/failures exist, orange badge stays hidden (0 / None).
         val nonBlockingOnlyCount = countOverviewBlockingEntries(waitingEntries.drop(1))
         assertEquals(0, nonBlockingOnlyCount)
-        val hiddenBadge = computeOverviewBlockingBadgeState(nonBlockingOnlyCount)
+        val hiddenBadge = computeOverviewBadgeState(nonBlockingOnlyCount, unreadThreadCount = 0)
         assertFalse(hiddenBadge.visible)
         assertEquals(OverviewBadgeTone.None, hiddenBadge.tone)
 

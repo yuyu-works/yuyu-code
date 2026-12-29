@@ -1227,6 +1227,7 @@ private fun TabletSidebarColumn(
 @Composable
 fun TabletSidebarSectionRows(
     selectedSection: AppSection,
+    overviewBadge: @Composable () -> Unit,
     onSelectSection: (AppSection) -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -1248,7 +1249,7 @@ fun TabletSidebarSectionRows(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(38.dp)
+                    .heightIn(min = 38.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(if (active) colors.selected else Color.Transparent)
                     .semantics {
@@ -1273,10 +1274,9 @@ fun TabletSidebarSectionRows(
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                     ),
                     color = if (active) colors.ink else colors.ink2,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
+                if (section == AppSection.Overview) overviewBadge()
             }
         }
         Spacer(Modifier.height(6.dp))

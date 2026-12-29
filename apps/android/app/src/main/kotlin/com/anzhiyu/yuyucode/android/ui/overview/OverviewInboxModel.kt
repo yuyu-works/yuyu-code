@@ -1,6 +1,5 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
-import com.anzhiyu.yuyucode.android.ui.home.hostHomeDerivedCache
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -10,7 +9,6 @@ import com.anzhiyu.yuyucode.android.app.SessionAnswers
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.buildBotHomeHostSnapshots
 import com.anzhiyu.yuyucode.android.system.BackgroundWords
-import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.android.ui.common.LazyListKeyUtils
 import com.anzhiyu.yuyucode.android.ui.common.visibleReplyMarkdown
 import com.anzhiyu.yuyucode.android.ui.home.HomeNode
@@ -19,8 +17,6 @@ import com.anzhiyu.yuyucode.android.ui.home.displayTitle
 import com.anzhiyu.yuyucode.android.ui.requests.buildPermissionRequestPresentation
 import com.anzhiyu.yuyucode.android.ui.requests.requestHeadline
 import com.anzhiyu.yuyucode.android.ui.requests.waitingEntrySummaryLine
-import com.anzhiyu.yuyucode.android.ui.usage.planPoolSubject
-import com.anzhiyu.yuyucode.android.ui.usage.planUsedUpText
 import com.anzhiyu.yuyucode.kit.model.AgentInboxArtifact
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
 import com.anzhiyu.yuyucode.kit.model.AgentInboxKind
@@ -57,41 +53,26 @@ import com.anzhiyu.yuyucode.kit.model.groupOverviewDecisions
 import com.anzhiyu.yuyucode.kit.model.isBatchSelectablePermission
 import com.anzhiyu.yuyucode.kit.model.isPendingBotWorktreeDelivery
 import com.anzhiyu.yuyucode.kit.model.orderBlockingDecisionItems
-import com.anzhiyu.yuyucode.kit.model.pickFullestPlanLimit
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
-import com.anzhiyu.yuyucode.kit.model.selectDoneAgentInboxItems
 import com.anzhiyu.yuyucode.kit.model.selectOpenAgentInboxItems
 import com.anzhiyu.yuyucode.kit.model.selectPendingBotWorktreeDeliveries
 import com.anzhiyu.yuyucode.kit.yuyu.asksForAccess
 import com.anzhiyu.yuyucode.kit.model.waitsForTasks
 import com.anzhiyu.yuyucode.kit.model.work
 
-internal const val OVERVIEW_OUTPUTS_PREFETCH_LIMIT = 24
 internal const val OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS = 24 * 3600_000L
-internal const val OVERVIEW_OUTPUTS_CONCURRENCY = 4
-internal const val OVERVIEW_SCREEN_OUTPUTS_FRESH_MS = 15_000L
 
-// ============================================================================
-// Entry badge state (strictly blocking-only for the orange attention badge)
-// ============================================================================
-
-/** Visual tone for the Overview entry badge in the top bar and tablet sidebar. */
 internal enum class OverviewBadgeTone {
     None,
     Waiting,
-    Ready,
+    Unread,
 }
 
-/**
- * Badge state for the Overview navigation entry.
- * Under the unified Overview workbench (`Needs review / Panorama / Resolved`), the orange
- * entry badge counts strictly `blocking` items (`Waiting`); non-blocking deliveries, inbox
- * notices, and unattended failures never inflate the orange badge.
- */
 internal data class OverviewBadgeState(
     val count: Int,
     val tone: OverviewBadgeTone,
 ) {
+    val label: String get() = if (count > 99) "99+" else count.toString()
     val visible: Boolean get() = tone != OverviewBadgeTone.None && count > 0
 }
 
@@ -110,24 +91,12 @@ internal fun isOverviewBlockingWaitingEntry(entry: WaitingRequestEntry): Boolean
 internal fun countOverviewBlockingEntries(entries: List<WaitingRequestEntry>): Int =
     entries.count(::isOverviewBlockingWaitingEntry)
 
-/**
- * Computes the strictly blocking-only orange badge state for the Overview entry button.
- * Non-blocking deliveries, `agentInbox` messages, and failures never increment this badge.
- */
-internal fun computeOverviewBlockingBadgeState(blockingCount: Int): OverviewBadgeState =
-    if (blockingCount > 0) {
-        OverviewBadgeState(count = blockingCount, tone = OverviewBadgeTone.Waiting)
-    } else {
-        OverviewBadgeState(count = 0, tone = OverviewBadgeTone.None)
-    }
-
-/** Legacy badge helper retained for callers/tests comparing Waiting vs Ready counts. */
 internal fun computeOverviewBadgeState(
     waitingRequestCount: Int,
-    readyItemCount: Int,
+    unreadThreadCount: Int,
 ): OverviewBadgeState = when {
     waitingRequestCount > 0 -> OverviewBadgeState(count = waitingRequestCount, tone = OverviewBadgeTone.Waiting)
-    readyItemCount > 0 -> OverviewBadgeState(count = readyItemCount, tone = OverviewBadgeTone.Ready)
+    unreadThreadCount > 0 -> OverviewBadgeState(count = unreadThreadCount, tone = OverviewBadgeTone.Unread)
     else -> OverviewBadgeState(count = 0, tone = OverviewBadgeTone.None)
 }
 
@@ -191,17 +160,6 @@ internal fun SessionSummary.isOverviewFailed(): Boolean =
 internal fun SessionSummary.isOverviewPlanDone(): Boolean =
     plan != null && plan!!.total > 0 && plan!!.done >= plan!!.total
 
-/** Counts unique Ready-to-deliver items across [hosts] (shared with Home greeting). */
-internal fun computeOverviewReadyCount(
-    hosts: List<Pair<HostModel, HostUiState>>,
-    outputsByHost: Map<String, Map<String, SessionOutputs>> = emptyMap(),
-    nowMs: Long = System.currentTimeMillis(),
-): Int = computeOverviewReadyCountForNodes(
-    nodes = buildOverviewNodes(hosts),
-    outputsByHost = outputsByHost,
-    nowMs = nowMs,
-)
-
 /** Counts unique Ready-to-deliver items from [nodes] using [outputsByHost] and [nowMs]. */
 internal fun computeOverviewReadyCountForNodes(
     nodes: List<HomeNode>,
@@ -214,36 +172,6 @@ internal fun computeOverviewReadyCountForNodes(
         nowMs = nowMs,
     ) == OverviewBucket.Ready
 }
-
-/**
- * Returns true when [node] would fall into [OverviewBucket.Stopped] without [SessionOutputs],
- * meaning non-empty `outputs.artifacts` can promote it to [OverviewBucket.Ready].
- */
-internal fun needsOutputsForReadyClassification(
-    node: HomeNode,
-    nowMs: Long = System.currentTimeMillis(),
-): Boolean {
-    if (node.needsYou) return false
-    if (node.running || node.waitsOnBackground || node.task?.status == TaskStatus.RUNNING) return false
-    if (node.task != null) return false
-    val session = node.session ?: return false
-    if (session.isOverviewFailed()) return false
-    if (!session.prs.isNullOrEmpty() || session.pr != null) return false
-    if (session.isOverviewPlanDone()) return false
-    val recentlyActive = (nowMs - session.updatedAt.toLong()) <= OVERVIEW_RECENTLY_ACTIVE_WINDOW_MS
-    if (session.endedReason == LastTurn.Reason.END_TURN && recentlyActive) return false
-    return true
-}
-
-/** Selects online session nodes within the top-[limit] window whose Ready status depends on `sessions.outputs`. */
-internal fun selectOverviewReadyOutputsCandidates(
-    nodes: List<HomeNode>,
-    nowMs: Long = System.currentTimeMillis(),
-    limit: Int = OVERVIEW_OUTPUTS_PREFETCH_LIMIT,
-): List<HomeNode> = nodes
-    .filter { it.hostState.linkVisual == HostLinkVisual.Online }
-    .take(limit)
-    .filter { needsOutputsForReadyClassification(it, nowMs) }
 
 /** Returns the earliest epoch timestamp (ms) when a Ready node drops out of Ready due to 24h expiry. */
 internal fun nextOverviewReadyExpiryMs(
@@ -309,15 +237,6 @@ internal fun classifyOverviewBucket(
     } else {
         OverviewBucket.Stopped
     }
-}
-
-/** Counts NeedsYou items across [hosts] using cached Home trees. */
-internal fun computeOverviewAttentionCount(hosts: List<Pair<HostModel, HostUiState>>): Int {
-    var count = 0
-    for ((host, state) in hosts) {
-        count += hostHomeDerivedCache(host, state).overviewAttentionCount
-    }
-    return count
 }
 
 /** Semantic tone for inbox row badges. */

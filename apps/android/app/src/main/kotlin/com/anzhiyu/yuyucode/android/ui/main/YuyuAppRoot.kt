@@ -174,7 +174,8 @@ import com.anzhiyu.yuyucode.android.ui.overview.TrackOverviewAbsence
 import com.anzhiyu.yuyucode.android.app.dockSection
 import com.anzhiyu.yuyucode.android.app.visibleInboxThreads
 import com.anzhiyu.yuyucode.android.ui.overview.OverviewScreen
-import com.anzhiyu.yuyucode.android.ui.overview.computeOverviewBlockingBadgeState
+import com.anzhiyu.yuyucode.android.ui.overview.computeOverviewBadgeState
+import com.anzhiyu.yuyucode.android.ui.overview.waitingMessage
 import com.anzhiyu.yuyucode.android.ui.overview.countOverviewBlockingEntries
 import com.anzhiyu.yuyucode.android.ui.overview.resolveScopedHosts
 import com.anzhiyu.yuyucode.android.ui.overview.scopeWaitingEntries
@@ -516,7 +517,6 @@ fun YuyuAppRoot(
                         availableWidth = maxWidth,
                         section = ui.section,
                         hostFilter = ui.hostFilter,
-                        hosts = ui.hosts,
                         profile = accountStatus.accountOrNull?.profile,
                         currentStack = currentStack,
                         sessionActionBridge = sessionActionBridge,
@@ -534,7 +534,6 @@ fun YuyuAppRoot(
                         activity = activity,
                         section = ui.section,
                         hostFilter = ui.hostFilter,
-                        hosts = ui.hosts,
                         showTabBarLabels = ui.showTabBarLabels,
                         profile = accountStatus.accountOrNull?.profile,
                         currentStack = currentStack,
@@ -737,7 +736,6 @@ private fun PhoneMainShell(
     activity: AppCompatActivity,
     section: AppSection,
     hostFilter: String?,
-    hosts: List<HostModel>,
     showTabBarLabels: Boolean,
     profile: AccountProfile?,
     currentStack: List<AppRoute>,
@@ -944,7 +942,6 @@ private fun PhoneMainShell(
                                 app = app,
                                 section = entry.section,
                                 hostFilter = hostFilter,
-                                hosts = hosts,
                                 showTabBarLabels = showTabBarLabels,
                                 profile = profile,
                                 saveableStateHolder = saveableStateHolder,
@@ -1036,7 +1033,6 @@ private fun PhoneTabRootContent(
     app: AppModel,
     section: AppSection,
     hostFilter: String?,
-    hosts: List<HostModel>,
     showTabBarLabels: Boolean,
     profile: AccountProfile?,
     saveableStateHolder: SaveableStateHolder,
@@ -1241,7 +1237,9 @@ private fun PhoneUnifiedTopBar(
                     AppSection.Artifacts -> Spacer(Modifier.size(0.dp))
                 }
             }
-            if (!isInTeam) {
+            if (isInTeam) {
+                TeamOverviewButton(app)
+            } else {
                 YuyuGlassIconButton(
                     icon = YuyuIcon.Search,
                     contentDescription = YuyuStrings.t("Search"),
@@ -1254,19 +1252,20 @@ private fun PhoneUnifiedTopBar(
 }
 
 @Composable
-private fun OverviewTabBadge(app: AppModel, modifier: Modifier) {
+internal fun OverviewTabBadge(app: AppModel, modifier: Modifier) {
     val ui by app.state.collectAsState()
     val (entries, states) = rememberGlobalWaitingEntries(app)
     val inbox by app.agentInbox.state.collectAsState()
     val (_, filter) = resolveScopedHosts(ui.hosts, ui.hostFilter) { it.id }
     val threads = remember(inbox, states, filter) { inbox.visibleInboxThreads(states, filter) }
     val blocking = countOverviewBlockingEntries(scopeWaitingEntries(entries, filter))
-    val waiting = blocking + app.devicesToApprove(rememberNow()).size + threads.count { it.hasWaitingHandOff }
-    val count = if (waiting > 0) waiting else threads.count { it.hasUnread }
-    if (count == 0) return
+    val now = rememberNow()
+    val waiting = blocking + app.devicesToApprove(now).size + threads.count { it.waitingMessage(now) != null }
+    val badge = computeOverviewBadgeState(waiting, threads.count { it.hasUnread })
+    if (!badge.visible) return
     val colors = Palette.colors
     Text(
-        text = if (count > 99) "99+" else count.toString(),
+        text = badge.label,
         color = colors.ink,
         style = YuyuType.tag.copy(fontWeight = FontWeight.SemiBold),
         modifier = modifier.background(if (waiting > 0) colors.attTint else colors.controlTint, RoundedCornerShape(8.dp))
@@ -1275,41 +1274,19 @@ private fun OverviewTabBadge(app: AppModel, modifier: Modifier) {
 }
 
 @Composable
-private fun OverviewGlassActionButton(
-    app: AppModel,
-    hosts: List<HostModel>,
-    onClick: () -> Unit,
-    visualSize: Dp = 38.dp,
-    touchSize: Dp = 48.dp,
-    iconSize: Dp = 18.dp,
-) {
-    val hostFilter by app.state.collectSliceAsState { it.hostFilter }
-    val (_, effectiveHostFilter) = remember(hosts, hostFilter) {
-        resolveScopedHosts(hosts, hostFilter) { it.id }
+private fun TeamOverviewButton(app: AppModel) {
+    // Team home has no personal dock, so keep its only route to pending decisions here.
+    Box {
+        YuyuGlassIconButton(
+            icon = YuyuIcon.Overview,
+            contentDescription = YuyuStrings.t("Inbox"),
+            onClick = { app.openInbox() },
+            visualSize = 34.dp,
+            touchSize = 38.dp,
+            iconSize = 17.dp,
+        )
+        OverviewTabBadge(app, Modifier.align(Alignment.TopEnd))
     }
-    val (globalWaitingEntries, _) = rememberGlobalWaitingEntries(app)
-    val scopedWaitingEntries = remember(globalWaitingEntries, effectiveHostFilter) {
-        scopeWaitingEntries(globalWaitingEntries, effectiveHostFilter)
-    }
-    // Orange attention badge for blocking requests and the devices that wait for a team's approval:
-    // non-blocking deliveries, agentInbox messages, ready items, and unattended failures never
-    // inflate or trigger it.
-    val blockingCount = remember(scopedWaitingEntries) {
-        countOverviewBlockingEntries(scopedWaitingEntries)
-    }
-    val devicesToApprove = app.devicesToApprove(rememberNow()).size
-    val badge = remember(blockingCount, devicesToApprove) {
-        computeOverviewBlockingBadgeState(blockingCount + devicesToApprove)
-    }
-    YuyuGlassIconButton(
-        icon = YuyuIcon.Overview,
-        contentDescription = YuyuStrings.t("Overview"),
-        onClick = onClick,
-        visualSize = visualSize,
-        touchSize = touchSize,
-        iconSize = iconSize,
-        badgeCount = if (badge.visible) badge.count else 0,
-    )
 }
 
 @Composable
@@ -1639,7 +1616,6 @@ private fun TabletMainShell(
     availableWidth: Dp,
     section: AppSection,
     hostFilter: String?,
-    hosts: List<HostModel>,
     profile: AccountProfile?,
     currentStack: List<AppRoute>,
     sessionActionBridge: SessionActionBridge,
@@ -1930,7 +1906,6 @@ private fun TabletMainShell(
                     TabletSidebarPane(
                         app = app,
                         selectedSection = section,
-                        hosts = hosts,
                         profile = profile,
                         saveableStateHolder = saveableStateHolder,
                         onSelectSection = selectSectionFromSidebar,
@@ -1943,7 +1918,6 @@ private fun TabletMainShell(
                 TabletPrimarySectionPane(
                     app = app,
                     section = section,
-                    hosts = hosts,
                     profile = profile,
                     saveableStateHolder = saveableStateHolder,
                     stateKeyPrefix = "tablet_primary",
@@ -2201,7 +2175,6 @@ private fun TabletMainShell(
 private fun TabletSidebarPane(
     app: AppModel,
     selectedSection: AppSection,
-    hosts: List<HostModel>,
     profile: AccountProfile?,
     saveableStateHolder: SaveableStateHolder,
     onSelectSection: (AppSection) -> Unit,
@@ -2246,6 +2219,7 @@ private fun TabletSidebarPane(
                             transparentBackground = true,
                             topHeaderContent = {
                                 TabletSidebarSectionRows(
+                                    overviewBadge = { OverviewTabBadge(app, Modifier) },
                                     selectedSection = selectedSection,
                                     onSelectSection = onSelectSection,
                                 )
@@ -2266,10 +2240,8 @@ private fun TabletSidebarPane(
                 TabletSidebarTopBar(
                     app = app,
                     isInTeam = place != HomePlace.Computers,
-                    hosts = hosts,
                     profile = profile,
                     onOpenYou = { onNavigate(AppRoute.You) },
-                    onOpenOverview = { onNavigate(AppRoute.Overview) },
                     onOpenSearch = { onNavigate(AppRoute.Search) },
                     onNewSession = onNewSession,
                     onNavigate = onNavigate,
@@ -2283,10 +2255,8 @@ private fun TabletSidebarPane(
 private fun TabletSidebarTopBar(
     app: AppModel,
     isInTeam: Boolean,
-    hosts: List<HostModel>,
     profile: AccountProfile?,
     onOpenYou: () -> Unit,
-    onOpenOverview: () -> Unit,
     onOpenSearch: () -> Unit,
     onNewSession: () -> Unit,
     onNavigate: (AppRoute) -> Unit,
@@ -2319,15 +2289,9 @@ private fun TabletSidebarTopBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            OverviewGlassActionButton(
-                app = app,
-                hosts = hosts,
-                onClick = onOpenOverview,
-                visualSize = 34.dp,
-                touchSize = 36.dp,
-                iconSize = 17.dp,
-            )
-            if (!isInTeam) {
+            if (isInTeam) {
+                TeamOverviewButton(app)
+            } else {
                 YuyuGlassIconButton(
                     icon = YuyuIcon.Search,
                     contentDescription = YuyuStrings.t("Search"),
@@ -2361,7 +2325,6 @@ private fun TabletSidebarTopBar(
 private fun TabletPrimarySectionPane(
     app: AppModel,
     section: AppSection,
-    hosts: List<HostModel>,
     profile: AccountProfile?,
     saveableStateHolder: SaveableStateHolder,
     stateKeyPrefix: String,
