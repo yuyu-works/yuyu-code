@@ -532,7 +532,7 @@ struct QuotaCardView: View {
     VStack(alignment: .leading, spacing: 0) {
       if !detailed {
         Button(action: open) {
-          QuotaHead(name: card.name, tier: card.card.tier, trail: place, icon: custom ? .drag : .chevronRight) {
+          QuotaHead(name: card.heading, tier: card.card.tier, trail: place, icon: custom ? .drag : .chevronRight) {
             AgentMark(card.card.agentId, size: 22)
           }
         }
@@ -1132,7 +1132,7 @@ private struct QuotaMoneyView: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       Button(action: open) {
-        QuotaHead(name: card.name, trail: String(localized: "Manage")) { AgentMark(card.card.agentId, size: 21) }
+        QuotaHead(name: card.heading, trail: String(localized: "Manage")) { AgentMark(card.card.agentId, size: 21) }
       }
       .buttonStyle(.plain)
       ForEach(Array(card.card.balances.enumerated()), id: \.offset) { index, balance in
