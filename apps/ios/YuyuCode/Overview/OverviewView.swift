@@ -1336,12 +1336,13 @@ struct OverviewRequestBody: View {
   }
 
   private func needsFullReview(_ request: OpenRequest) -> Bool {
-    if request.risk != .safe || request.isMissing { return true }
+    // yuyu: These are full request cards. RequestCard checks folded content and limits
+    // destructive and must-ask permissions to one use, even when shortcuts are unavailable.
     switch request {
-    case .permission(let tool), .plan(let tool), .questions(let tool), .mcpAsk(let tool):
-      return !tool.allowsQuickApproval
+    case .plan(let tool), .questions(let tool):
+      return AskedSubject(tool).isCut
     default:
-      return false
+      return request.isMissing
     }
   }
 }

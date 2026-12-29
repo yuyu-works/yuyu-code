@@ -62,12 +62,21 @@ import YuyuKit
     #expect(drawer.contains("entries[next].primaryNeed.map"))
   }
 
-  @Test func blockingRequestsKeepFullReviewAndContentChecks() throws {
+  @Test func fullCardsUseTheRequestAnswersAndKeepClippedRequestsInSession() throws {
     let source = try reviewSource()
     #expect(source.contains("request.scrollKey"))
-    #expect(source.contains("request.risk != .safe"))
-    #expect(source.contains("request.isMissing"))
-    #expect(source.contains("!tool.allowsQuickApproval"))
+    #expect(!source.contains("request.risk != .safe"))
+    #expect(!source.contains("allowsQuickApproval"))
+    #expect(source.contains("case .plan(let tool), .questions(let tool):"))
+    #expect(source.contains("return AskedSubject(tool).isCut"))
+    #expect(source.contains("return request.isMissing"))
+    #expect(source.contains(".disabled(!item.host.state.isConnected || app.lock.locked || app.lock.unlocking)"))
+    let card = try read("Requests/RequestCard.swift")
+    #expect(card.contains("case .permission(let tool): AskedSubject(tool).isIncomplete"))
+    #expect(card.contains("wholeRequestKey != request.scrollKey"))
+    let choices = try read("Requests/RequestChoices.swift")
+    #expect(choices.contains("let onceOnly = destroys || tool.permission?.mustAsk == true"))
+    #expect(choices.contains("if onceOnly && option.kind.allows { continue }"))
     let gate = try #require(source.range(of: "needsFullReview(request)"))
     let inline = try #require(source.range(of: "NeedBody(item:"))
     try #require(gate.upperBound < inline.lowerBound)
