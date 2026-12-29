@@ -114,6 +114,7 @@ function parseProvider(v: unknown): AgentProviderInfo | undefined {
         label: str(a.label) || str(a.name) || str(a.email) || aid,
         email: optStr(a.email),
         active: bool(a.active, false),
+        needsAuth: typeof a.needsAuth === 'boolean' ? a.needsAuth : undefined,
       });
     }
   }
@@ -134,7 +135,7 @@ function parseProvider(v: unknown): AgentProviderInfo | undefined {
   return {
     id,
     name: str(o.name) || id,
-    connected: bool(o.connected, accounts.length > 0),
+    connected: bool(o.connected, accounts.some((a: AgentProviderAccount): boolean => a.needsAuth !== true)),
     takesKey: methods?.some((method: AgentProviderMethod): boolean => method.type === 'key') === true,
     enabled: bool(o.enabled, true),
     apiKey: parseApiKey(o.apiKey),

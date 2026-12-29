@@ -482,7 +482,8 @@ test('the agent program path stays editable after a failed refresh or save', asy
 });
 
 test('the agent page shows the plan and which providers are signed in, and takes a key only where the host does', () => {
-  const provider = sampleOf('AgentProvider', shared);
+  const rawProvider = sampleOf('AgentProvider', shared);
+  const provider = { ...rawProvider, accounts: rawProvider.accounts.map((a) => ({ ...a, needsAuth: false })) };
   const status = {
     ...installed, account: { ...sample.account, tier: '20x' },
     providers: [{ ...provider, id: 'a', name: 'One' }, { ...provider, id: 'b', name: 'Two', accounts: [] }],
@@ -497,7 +498,8 @@ test('the agent page shows the plan and which providers are signed in, and takes
 });
 
 test('a provider offers Set API key only when its methods include key or are absent on an older host', () => {
-  const provider = sampleOf('AgentProvider', shared);
+  const rawProvider = sampleOf('AgentProvider', shared);
+  const provider = { ...rawProvider, accounts: rawProvider.accounts.map((a) => ({ ...a, needsAuth: false })) };
   const older = { ...provider, id: 'old', name: 'OlderHost', accounts: [] };
   delete older.methods;
   const status = {
@@ -542,6 +544,28 @@ test('a provider offers Set API key only when its methods include key or are abs
   });
   assert.ok(textOn(enPage).includes('OAuthOnly Not set Set API key'), textOn(enPage));
   assert.equal(controls(enPage).filter((c) => c.label === 'Set API key').length, 1);
+
+  // A provider whose accounts all require re-authentication shows Not signed in instead of Connected.
+  store.report({
+    ...status,
+    providers: [
+      {
+        ...provider, id: 'exp', name: 'ExpiredOnly',
+        methods: [{ type: 'oauth', label: 'Sign in' }, { type: 'key', label: 'API key' }],
+        accounts: [{ id: 'c1', label: 'Work', method: 'oauth', needsAuth: true }],
+      },
+      {
+        ...provider, id: 'mix', name: 'OneGood',
+        methods: [{ type: 'oauth', label: 'Sign in' }],
+        accounts: [
+          { id: 'c1', label: 'Old', method: 'oauth', needsAuth: true },
+          { id: 'c2', label: 'Fresh', method: 'oauth', needsAuth: false },
+        ],
+      },
+    ],
+  });
+  assert.ok(textOn(enPage).includes('ExpiredOnly Not signed in Set API key OneGood Connected'), textOn(enPage));
+  assert.ok(textOn(zhPage).includes('ExpiredOnly 未登录 设置 API 密钥 OneGood 已连接'), textOn(zhPage));
 });
 
 test('a harness installed from a release archive or uvx shows its current version beside an update', async () => {
