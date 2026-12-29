@@ -1008,6 +1008,7 @@ fun isBatchSelectablePermission(
     permission: PendingPermission,
     toolKind: ToolEntry.Kind,
 ): Boolean {
+    if (permission.mustAsk == true || !permission.clippedDetails.isNullOrEmpty()) return false
     val hostRisk = permission.risk
     if (hostRisk != null) return hostRisk == PermissionRisk.SAFE
     return permission.risky != true && !isLocallyRiskyPermission(toolKind)
@@ -1049,6 +1050,8 @@ data class PendingPermission(
     val commandPreview: String? = null,
     /** Absent on older hosts. An empty list confirms that all details arrived in full. */
     val clippedDetails: List<String>? = null,
+    /** The host requires a decision on this request even when its risk is low. */
+    val mustAsk: Boolean? = null,
 ) {
     @Serializable
     data class McpTool(val server: String, val tool: String)
