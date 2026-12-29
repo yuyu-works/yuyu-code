@@ -182,13 +182,18 @@ export class LinkRequests {
     return this.outgoing.size
   }
 
-  /** Non-internal requests (`id > 0`, from main or windows) waiting for an answer. */
+  /** Count each external request until its last field or streamed reply arrives. */
   get externalWaiting(): number {
-    let count = 0
+    if (!this.outgoing.size && !this.downloads.size) return 0
+    const ids = new Set<number>()
     for (const id of this.outgoing.keys()) {
-      if (id > 0) count++
+      if (id > 0) ids.add(id)
     }
-    return count
+    for (const { awaited } of this.downloads.values()) {
+      const id = awaited.message.id
+      if (typeof id === 'number' && id > 0) ids.add(id)
+    }
+    return ids.size
   }
 
   /** A request from main, which goes now if a session is up, or on the next. */
