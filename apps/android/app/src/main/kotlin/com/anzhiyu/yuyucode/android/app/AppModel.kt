@@ -4617,7 +4617,7 @@ class AppModel(val context: Context) {
                             summaryTemplate = base?.summaryTemplate,
                             isDestructive = true,
                             denyRequestId = base?.denyRequestId ?: cachedDestructive.permission.requestId,
-                        )
+                        ).apply { if (base?.fromLoadedRequest == true) markFromLoadedRequest() }
                     } else {
                         base
                     }

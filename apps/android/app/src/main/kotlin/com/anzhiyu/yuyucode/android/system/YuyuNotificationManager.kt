@@ -114,8 +114,12 @@ internal fun resolveApprovalNotificationContent(
     requestLoaded: Boolean = false,
     appLockEnabled: Boolean = false,
 ): ApprovalNotificationContent {
-    val shownSummary = McpCall.permissionBody(kept.shownSummary?.takeIf { it.isNotBlank() } ?: summary)
-    val gatedAllowOnce = kept.allowOnce?.takeIf { requestLoaded && saysRequestWhole(shownSummary) }
+    val alreadyFormatted = requestLoaded || kept.fromLoadedRequest
+    val rawSummary = kept.summaryTemplate?.text ?: kept.summary?.takeIf { it.isNotBlank() } ?: summary
+    val shownSummary = if (alreadyFormatted) rawSummary else McpCall.permissionBody(rawSummary)
+    val gatedAllowOnce = kept.allowOnce?.takeIf {
+        requestLoaded && saysRequestWhole(rawSummary) && saysRequestWhole(shownSummary)
+    }
     val waiting = YuyuStrings.t("Waiting for your answer")
     val body = if (showsDetails) visibleRequestText(shownSummary) else waiting
     val actions = NotificationReplySupport.resolvePermissionActions(
