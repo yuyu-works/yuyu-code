@@ -198,24 +198,29 @@ import {
   writeTeamSecrets,
   writeTeamState,
   type StoredChainCommit,
-  type StoredList,
   type StoredOfflineTeamCache,
   type StoredPendingEnrollment,
   type StoredTeamDeviceKey,
   type StoredTeamSecrets,
   type StoredTeamState,
-  type StoredWithdrawal,
 } from './storage'
 import { PublishedWraps, resolveStatesForObjectHeader, unwrapObjectDek } from './published-wraps'
 import { noOwnRekeys, rememberRemovals, removalStillPending } from './recovery-rekeys'
 import {
   checkSeen,
+  entriesInForce,
   goOnWith,
+  keepList,
   pausesFor,
+  publishedAt,
   RECORD_KINDS,
   recordName,
+  recordsOf,
   resourceRollback,
   restoredLists,
+  withKnown,
+  type Published,
+  type PublishedRecords,
   type VersionPoint,
 } from './restored-records'
 import { pendingRestoration, sameMembership, unreadProject, withoutCodes } from './sync-detail'
@@ -599,24 +604,6 @@ interface Joined {
 
 type Contents = Array<{ version: number; plain: Uint8Array }>
 
-/** A published record, checked against the chain that names it. */
-interface Published<T> {
-  /** Names the publication and its versions in force, to tell a saved copy of them from others. */
-  source: string
-  latest: number
-  /** Absent when it could not be read just now. */
-  value?: T
-}
-
-/** What a team or project has published, as it counts on this computer. */
-interface PublishedRecords {
-  state: State
-  /** Versions in force by record, for a project whose chain may leave some out. */
-  versions?: Map<string, number[]>
-  /** By record, the older version that the user agreed to go on with after a restore. */
-  accepted: Map<string, number>
-}
-
 /** A team or project whose shared content is read: its chain, and the keys that open the content. */
 interface ContentScope extends PublishedRecords {
   wraps: PublishedWraps
@@ -848,56 +835,6 @@ async function openEnvelopes(
   return damaged
 }
 
-/**
- * What a team or project has published. Where the user agreed to go on with an older version, the
- * newer ones count as never published until another one follows them.
- */
-function recordsOf(
-  { state, verified }: Pick<VerifiedReplay, 'state' | 'verified'>,
-  { acceptedVersions }: StoredTeamState,
-  project?: { team: VerifiedReplay; effective: ProjectReplay['effective'] },
-): PublishedRecords {
-  const accepted = new Map<string, number>()
-  const projectId = state.project && bytesToUuid(state.project)
-  for (const [key, { type, id, version }] of state.publications) {
-    const agreed = acceptedVersions?.[recordName(projectId, type, bytesToUuid(id))]
-    if (agreed?.known === version) accepted.set(key, agreed.found)
-  }
-  if (!project) return { state, accepted }
-  if (accepted.size === 0) return { state, accepted, versions: project.effective?.versions }
-  const rows = verified.map((row) => {
-    const ops = row.commit.ops.filter(
-      (op) =>
-        op.code !== 28 || op.version <= (accepted.get(objectKey(op.type, op.target)) ?? op.version),
-    )
-    return { ...row, commit: { ...row.commit, ops } }
-  })
-  return { state, accepted, versions: effective(rows, project.team.verified).versions }
-}
-
-/** A published record and its versions in force, with a name for exactly these. */
-function publishedAt(scope: PublishedRecords, type: 1 | 2 | 4 | 5, objectId: string) {
-  const key = objectKey(type, uuidToBytes(objectId))
-  const newest = scope.state.publications.get(key)
-  if (!newest) return null
-  const latest = scope.accepted.get(key) ?? newest.version
-  const inForce = scope.versions ? (scope.versions.get(key) ?? []) : latest ? [latest] : []
-  const source = [latest, bytesToHex(newest.digest), ...inForce].join(':')
-  return { key, newest, latest, inForce, source }
-}
-
-/** A scope's list as saved: empty when it never published one, null when a newer one is out. */
-function entriesInForce<T>(
-  saved: StoredList<T> | undefined,
-  scope: PublishedRecords,
-  type: 4 | 5,
-  objectId: string,
-): T[] | null {
-  const published = publishedAt(scope, type, objectId)
-  if (!published) return []
-  return saved?.source === published.source ? saved.entries : null
-}
-
 /** The content of the newest version in force, or null when none is. */
 function newest<T>(read: (plain: Uint8Array) => T) {
   return (contents: Contents) => {
@@ -918,39 +855,6 @@ function withdrawalsIn(contents: Contents): WithdrawalEntry[] {
   )
   const merged = mergeWithdrawals([...rows.keys()], rows)
   return decodeWithdrawalList(encode(fields(merged), true)).entries
-}
-
-/** An accepted older list cannot undo withdrawals already known to this computer. */
-function withKnown(
-  read: Published<WithdrawalEntry[]> | null,
-  scope: PublishedRecords,
-  saved: StoredList<StoredWithdrawal> | undefined,
-  objectId: string,
-): Published<WithdrawalEntry[]> | null {
-  const accepted = scope.accepted.has(objectKey(5, uuidToBytes(objectId)))
-  // Older clients kept number-only withdrawals without marking them after confirmation.
-  // Keep them even when a different computer manages to republish first.
-  const carried = saved?.entries.filter((e) => accepted || e.digestHex === null) ?? []
-  if (!carried.length) return read
-  for (const entry of carried) entry.digestHex ??= null
-  if (!read?.value) return read
-  const known = new Map<string, WithdrawalEntry>()
-  for (const entry of [...carried, ...read.value]) {
-    const key = resourceKey(entry)
-    if (!known.has(key) || entry.mode === 'security-stop') known.set(key, entry)
-  }
-  return { ...read, value: [...known.values()] }
-}
-
-/** Files a list just read. False when one is out that this computer has not read. */
-function keepList<T>(
-  store: Record<string, StoredList<T>>,
-  key: string,
-  read: Published<T[]> | null,
-): boolean {
-  if (!read) delete store[key]
-  else if (read.value) store[key] = { source: read.source, entries: read.value }
-  return !read || store[key]?.source === read.source
 }
 
 /** Notes what a scope's list withdraws. A stop replaces an entry that only blocks new use. */

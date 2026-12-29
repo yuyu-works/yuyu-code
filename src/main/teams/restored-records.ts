@@ -1,15 +1,20 @@
-import { checkVersion } from '@shared/team-crypto/local'
+import { bytesToHex } from '@noble/hashes/utils.js'
+import { objectKey, type State } from '@shared/team-crypto/chain'
+import { checkVersion, effective, type Verified } from '@shared/team-crypto/local'
 import type { Head } from '@shared/team-crypto/suite'
 import {
+  bytesToUuid,
   fromBase64,
   toBase64,
+  uuidToBytes,
   type TeamProjectSummary,
   type TeamRestoredList,
   type TeamRolledBackItem,
+  type WithdrawalEntry,
 } from '@shared/teams'
 import type { LocalTeam } from './manager'
-import type { StoredTeamState } from './storage'
-import { noteDigests } from './withdrawals'
+import type { StoredList, StoredTeamState, StoredWithdrawal } from './storage'
+import { noteDigests, resourceKey } from './withdrawals'
 
 /** What the records of each type hold, from type 1 on. */
 export const RECORD_KINDS = [
@@ -103,7 +108,11 @@ export interface VersionPoint {
  * Compares a record with the newest version of it seen here, and notes it as that. Returns the
  * version seen when this one does not follow it, unless the user agreed to go on with it.
  */
-export function checkSeen(localState: StoredTeamState, name: string, point: VersionPoint): number | null {
+export function checkSeen(
+  localState: StoredTeamState,
+  name: string,
+  point: VersionPoint,
+): number | null {
   const { highestVersions, acceptedVersions } = localState
   const seen = highestVersions[name]
   const agreed = acceptedVersions?.[name]
@@ -136,4 +145,105 @@ export function checkSeen(localState: StoredTeamState, name: string, point: Vers
     ...(project ? { projectSeq: project[0], projectHashB64: toBase64(project[1]) } : {}),
   }
   return null
+}
+
+/** A published record, checked against the chain that names it. */
+export interface Published<T> {
+  /** Names the publication and its versions in force, to tell a saved copy of them from others. */
+  source: string
+  latest: number
+  /** Absent when it could not be read just now. */
+  value?: T
+}
+
+/** What a team or project has published, as it counts on this computer. */
+export interface PublishedRecords {
+  state: State
+  /** Versions in force by record, for a project whose chain may leave some out. */
+  versions?: Map<string, number[]>
+  /** By record, the older version that the user agreed to go on with after a restore. */
+  accepted: Map<string, number>
+}
+
+/**
+ * What a team or project has published. Where the user agreed to go on with an older version, the
+ * newer ones count as never published until another one follows them.
+ */
+export function recordsOf(
+  { state, verified }: { state: State; verified: Verified[] },
+  { acceptedVersions }: StoredTeamState,
+  project?: { team: { verified: Verified[] }; effective: ReturnType<typeof effective> | null },
+): PublishedRecords {
+  const accepted = new Map<string, number>()
+  const projectId = state.project && bytesToUuid(state.project)
+  for (const [key, { type, id, version }] of state.publications) {
+    const agreed = acceptedVersions?.[recordName(projectId, type, bytesToUuid(id))]
+    if (agreed?.known === version) accepted.set(key, agreed.found)
+  }
+  if (!project) return { state, accepted }
+  if (accepted.size === 0) return { state, accepted, versions: project.effective?.versions }
+  const rows = verified.map((row) => {
+    const ops = row.commit.ops.filter(
+      (op) =>
+        op.code !== 28 || op.version <= (accepted.get(objectKey(op.type, op.target)) ?? op.version),
+    )
+    return { ...row, commit: { ...row.commit, ops } }
+  })
+  return { state, accepted, versions: effective(rows, project.team.verified).versions }
+}
+
+/** A published record and its versions in force, with a name for exactly these. */
+export function publishedAt(scope: PublishedRecords, type: 1 | 2 | 4 | 5, objectId: string) {
+  const key = objectKey(type, uuidToBytes(objectId))
+  const newest = scope.state.publications.get(key)
+  if (!newest) return null
+  const latest = scope.accepted.get(key) ?? newest.version
+  const inForce = scope.versions ? (scope.versions.get(key) ?? []) : latest ? [latest] : []
+  const source = [latest, bytesToHex(newest.digest), ...inForce].join(':')
+  return { key, newest, latest, inForce, source }
+}
+
+/** A scope's list as saved: empty when it never published one, null when a newer one is out. */
+export function entriesInForce<T>(
+  saved: StoredList<T> | undefined,
+  scope: PublishedRecords,
+  type: 4 | 5,
+  objectId: string,
+): T[] | null {
+  const published = publishedAt(scope, type, objectId)
+  if (!published) return []
+  return saved?.source === published.source ? saved.entries : null
+}
+
+/** An accepted older list cannot undo withdrawals already known to this computer. */
+export function withKnown(
+  read: Published<WithdrawalEntry[]> | null,
+  scope: PublishedRecords,
+  saved: StoredList<StoredWithdrawal> | undefined,
+  objectId: string,
+): Published<WithdrawalEntry[]> | null {
+  const accepted = scope.accepted.has(objectKey(5, uuidToBytes(objectId)))
+  // Older clients kept number-only withdrawals without marking them after confirmation.
+  // Keep them even when a different computer manages to republish first.
+  const carried = saved?.entries.filter((e) => accepted || e.digestHex === null) ?? []
+  if (!carried.length) return read
+  for (const entry of carried) entry.digestHex ??= null
+  if (!read?.value) return read
+  const known = new Map<string, WithdrawalEntry>()
+  for (const entry of [...carried, ...read.value]) {
+    const key = resourceKey(entry)
+    if (!known.has(key) || entry.mode === 'security-stop') known.set(key, entry)
+  }
+  return { ...read, value: [...known.values()] }
+}
+
+/** Files a list just read. False when one is out that this computer has not read. */
+export function keepList<T>(
+  store: Record<string, StoredList<T>>,
+  key: string,
+  read: Published<T[]> | null,
+): boolean {
+  if (!read) delete store[key]
+  else if (read.value) store[key] = { source: read.source, entries: read.value }
+  return !read || store[key]?.source === read.source
 }
