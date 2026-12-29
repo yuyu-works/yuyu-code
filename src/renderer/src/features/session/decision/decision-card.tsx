@@ -69,13 +69,7 @@ function useDecisionAnswer(sessionId: string, entry?: DecisionEntry) {
     revision.current = { version, until }
   }, [version])
   const answer = useAnswering(sessionId, undefined, identity)
-  const send: typeof answer.send = (action, request) => {
-    if (action !== 'undo' && performance.now() < revision.current.until) {
-      return Promise.resolve(false)
-    }
-    return answer.send(action, request)
-  }
-  return { ...answer, send, identity }
+  return { ...answer, revision, identity }
 }
 
 function primaryPickLabel(
@@ -148,7 +142,7 @@ export function DecisionFullCard({
 }: DecisionFullCardProps) {
   const { t } = useTranslation('session')
   const kept = useKeptPage(sessionId)
-  const { answering, error, away, send, identity: editorKey } = useDecisionAnswer(sessionId, entry)
+  const { answering, error, away, send, revision, identity: editorKey } = useDecisionAnswer(sessionId, entry)
 
   const versions = useMemo<DecisionSnapshot[]>(() => {
     const current: DecisionSnapshot = {
@@ -264,6 +258,7 @@ export function DecisionFullCard({
       interactive,
       note,
       noteDraftKey,
+      revision,
       selectedOption,
       send,
       sessionId,
@@ -674,7 +669,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
     const raw = s.replicas[sessionId]?.state?.byId[entryId]
     return raw?.kind === 'decision' ? raw : undefined
   })
-  const { answering, error, away, send } = useDecisionAnswer(sessionId, entry)
+  const { answering, error, away, send, revision } = useDecisionAnswer(sessionId, entry)
 
   const storedSelection = useStoredDecisionSelection(sessionId, entryId)
   const [expandedSettled, setExpandedSettled] = useState(false)
@@ -699,6 +694,7 @@ export const DecisionThreadCard = memo(function DecisionThreadCard({
     if (
       pageIsKept(sessionId) ||
       pendingAnswer(entryKey(sessionId, entry.id), entry.version) ||
+      performance.now() < revision.current.until ||
       !selectedOption ||
       away ||
       answering !== null ||
