@@ -815,7 +815,7 @@ export interface HostBridgeCreateSessionParams {
 /** A cross-host bridge call from the agent host to main or the daemon. */
 export type HostBridgeCall =
   /** `hostsOnly` names the paired hosts at once, without asking each for what runs there. */
-  | { kind: 'list_targets'; hostsOnly?: true }
+  | { kind: 'list_targets'; hostsOnly?: true; detail?: 'workflow' | 'recheck' }
   /** Wakes an on-demand standby host and returns its refreshed target snapshot. */
   | { kind: 'wake_host'; hostId: string }
   | { kind: 'list_agents'; hostId: string; agentId?: AgentId; limits?: true }

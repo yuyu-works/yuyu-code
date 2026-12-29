@@ -11,6 +11,7 @@ import type {
 } from '@shared/host-dispatch'
 import { PortRequestError } from '@shared/port-rpc'
 import type { HostStatus } from '@shared/remote/hosts'
+import { ARCHIVED_SESSIONS_LAZY_FEATURE } from '@shared/remote/protocol'
 import type { SessionSnapshot } from '@shared/thread'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import {
@@ -30,6 +31,43 @@ function makeHost(overrides: Partial<HostStatus> & { id: string }): HostStatus {
 }
 
 describe('main host-bridge', () => {
+  it('uses the live feed for blocked workflow rechecks and counts only, with legacy fallback', async () => {
+    const host = makeHost({
+      id: 'paired',
+      connection: { state: 'online', relay: 'relay', features: [ARCHIVED_SESSIONS_LAZY_FEATURE] },
+    })
+    const calls: string[] = []
+    const params = {
+      hosts: [host],
+      openHostIds: new Set([host.id]),
+      targetSnapshot: () => ({
+        agents: [{ id: 'codex', name: 'Live', signIn: 'signed-in' }] as AgentStatus[],
+        workingSessions: 5,
+      }),
+      callHost: async (_id: string, method: string) => {
+        calls.push(method)
+        if (method === 'sessions.list') return [{ status: 'running' }]
+        if (method === 'agents.list') return [{ id: 'codex', name: 'Fresh', signIn: 'signed-in' }]
+        return []
+      },
+    }
+    const list = (detail?: 'workflow' | 'recheck') =>
+      handleHostBridgeCall({ ...params, call: { kind: 'list_targets', detail } })
+    expect(await list('recheck')).toMatchObject({
+      data: [{ agents: [{ name: 'Live' }], load: null }],
+    })
+    expect(calls.splice(0)).toEqual(['projects.list'])
+    expect(await list('workflow')).toMatchObject({
+      data: [{ agents: [{ name: 'Fresh' }], load: null }],
+    })
+    expect(calls.splice(0)).toEqual(['projects.list', 'agents.list'])
+    expect(await list()).toMatchObject({ data: [{ load: { workingSessions: 5 } }] })
+    expect(calls.splice(0)).toEqual(['projects.list', 'agents.list'])
+    params.hosts = [makeHost({ id: host.id })]
+    expect(await list()).toMatchObject({ data: [{ load: { workingSessions: 1 } }] })
+    expect(calls).toEqual(['projects.list', 'agents.list', 'sessions.list'])
+  })
+
   it('lists paired hosts transparently with projects, agents, load, and offline status while excluding removed/other-account hosts', async () => {
     const hosts: HostStatus[] = [
       makeHost({ id: 'host-online', name: 'Office Linux', platform: 'linux' }),

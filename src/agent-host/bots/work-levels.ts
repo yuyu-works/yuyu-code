@@ -328,9 +328,7 @@ export class WorkLevels {
     const current = this.host.bots.get(bot.id) ?? bot
     const { now, granted } = this.leveledNow(current, request)
     if (!granted) {
-      const { targets } = await this.host.targets.discoverAllTargetsWithStatus({
-        skipWaitingTrigger: true,
-      })
+      const targets = await this.host.targets.grantTargets(request.targetHostId, true)
       const verdict = await this.host.targets.authorizeTarget(
         current,
         request.targetHostId,

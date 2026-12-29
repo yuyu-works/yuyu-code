@@ -1932,7 +1932,7 @@ export class BotManager {
     this.finishedWorkTimer = null
     this.deliveryActions.clearRetryState()
     this.deliveryActions.heldCleanups.stop()
-    this.targets.remoteTargetsInFlight = null
+    this.targets.invalidateRemoteTargets()
     this.deliveryCleanupFailures.clear()
     this.finishingRequests.clear()
     this.reportingRequests.clear()
@@ -3352,7 +3352,7 @@ export class BotManager {
   }): Promise<BotGrant[]> {
     await this.load()
     return resolveBotGrantDisplayNames(params.grants, {
-      targets: await this.targets.discoverAllTargets({ allowCached: true }),
+      targets: await this.targets.projectTargets(),
       localHostName: this.deps.hostName().trim() || os.hostname(),
       localPlatform: this.deps.platform,
       existingGrants: params.existingGrants,
@@ -3373,7 +3373,7 @@ export class BotManager {
     sshServerName?: (serverId: string) => string | undefined
   }): Promise<{ grants: BotGrant[]; proposer: BotProposerInfo }> {
     await this.load()
-    const targets = await this.targets.discoverAllTargets({ allowCached: true })
+    const targets = await this.targets.projectTargets()
     const proposerBotId =
       this.botIdOfChat(params.sessionId) ??
       this.deps.sessions.botRefOf?.(params.sessionId)?.botId ??
@@ -6438,7 +6438,7 @@ export class BotManager {
     }
     if (!useWorkspace) {
       // Pre-validate project authorization strictly via existing Bot grants before dispatching.
-      const allTargets = await this.targets.discoverAllTargets()
+      const allTargets = await this.targets.grantTargets(targetHostId)
       const temporary = this.getTemporaryGrants(selfBot.id, sourceSessionId)
       const authorized = await this.targets.authorizeTarget(
         selfBot,
@@ -10719,6 +10719,7 @@ export class BotManager {
     const temporary = this.getTemporaryGrants(bot.id, chatSessionId)
     const info = await this.targets.listTargetsForBot(bot.id, chatSessionId, {
       skipRemote: !botAuthorizesRemoteHost(bot, temporary),
+      detail: 'projects',
       allowCached: true,
       remoteTimeoutMs: this.deps.preambleRemoteTimeoutMs ?? PREAMBLE_REMOTE_TARGETS_TIMEOUT_MS,
     })
@@ -12295,7 +12296,7 @@ export class BotManager {
     }
     const targetHostId = params.targetHostId ?? null
     const requestedPaths = await this.targets.targetPaths(targetHostId, params.projectPath)
-    const allTargets = await this.targets.discoverAllTargets()
+    const allTargets = await this.targets.grantTargets(targetHostId)
     const freshBot = this.bots.get(bot.id) ?? bot
     const callerSessionId = source?.sessionId ?? freshBot.mainSessionId
     const temporary = [
@@ -14811,6 +14812,8 @@ export class BotManager {
     }
     const endedAt = request.endedAt
     const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus({
+      detail: 'projects',
+      skipRemote: request.targetHostId === null,
       skipWaitingTrigger: true,
     })
     const freshBot = this.bots.get(bot.id) ?? bot
@@ -18271,9 +18274,7 @@ export class BotManager {
           t.hostId === event.hostId ? { ...t, name: trimmed } : t,
         )
       }
-      this.targets.remoteTargetsEpoch += 1
-      this.targets.remoteTargetsInFlight = null
-      this.targets.remoteTargetsCacheAt = 0
+      this.targets.invalidateRemoteTargets()
       this.hostNameChanged()
       return
     }
@@ -18283,9 +18284,7 @@ export class BotManager {
           ? { ...seenHost(t, true), name: event.hostName.trim() || t.name }
           : t,
       )
-      this.targets.remoteTargetsEpoch += 1
-      this.targets.remoteTargetsInFlight = null
-      this.targets.remoteTargetsCacheAt = 0
+      this.targets.invalidateRemoteTargets()
       this.deps.emit({ type: 'bot.targetsChanged' })
       await Promise.all(
         [...this.requests.values()]
@@ -18315,9 +18314,7 @@ export class BotManager {
       this.targets.remoteTargetsCache = this.targets.remoteTargetsCache.map((t) =>
         t.hostId === event.hostId ? seenHost(t, false) : t,
       )
-      this.targets.remoteTargetsEpoch += 1
-      this.targets.remoteTargetsInFlight = null
-      this.targets.remoteTargetsCacheAt = 0
+      this.targets.invalidateRemoteTargets()
       this.deps.emit({ type: 'bot.targetsChanged' })
       await this.markCut(event.hostId)
       return
@@ -19795,10 +19792,7 @@ export class BotManager {
     void this.moves.withdrawals.retry()
     const hostIds = new Set(this.waitingHosts(true))
     if (hostIds.size === 0) return
-    const { targets, remoteOk } = await this.targets.discoverAllTargetsWithStatus({
-      skipWaitingTrigger: true,
-    })
-    if (this.disposed || !remoteOk) return
+    const targets = await this.targets.hostsForReconcile()
     for (const target of targets) {
       if (this.disposed) return
       if (!target.hostId || !hostIds.has(target.hostId) || !hostReachable(target)) continue
@@ -19972,7 +19966,7 @@ export class BotManager {
     if (hostId === request.targetHostId) return request
     this.activeRequestStarts.add(request.id)
     try {
-      const targets = await this.targets.discoverAllTargets({ skipWaitingTrigger: true })
+      const targets = await this.targets.grantTargets(hostId, true)
       const host = targets.find((target) => target.hostId === hostId)
       if (!host) throw notFound(`Computer ${hostId ?? 'this computer'} not found`)
       if (!hostReachable(host)) {
@@ -21652,7 +21646,10 @@ export class BotManager {
       .filter((r) => activeBotIds.has(r.botId) && r.status === 'queued')
       .sort((a, b) => compareBotQueue(a, b) || a.id.localeCompare(b.id))
     if (queued.length === 0) return
-    const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus()
+    const { targets: allTargets, remoteOk } = await this.targets.discoverAllTargetsWithStatus({
+      detail: 'projects',
+      skipRemote: queued.every((item) => item.targetHostId === null),
+    })
     if (this.disposed) return
     const blockedBots = new Set<string>()
     for (const next of queued) {
