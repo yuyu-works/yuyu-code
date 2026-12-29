@@ -738,30 +738,25 @@ export function resolveWorkflowStepPermission(input: {
         fullAccess: false,
       }
     }
-    if (sourceHarness === targetHarness && policy.mode !== undefined && policy.mode !== PLAN_MODE) {
-      const rank = permissionModeRank(targetHarness, policy.mode)
-      if (rank !== null) {
-        const requiresFullAccess =
-          isFullAccessMode(policy.mode) || isUnrestrictedSandboxMode(policy.mode)
-        const allowedFull = !requiresFullAccess || allowFullAccess
-        if (allowedFull && (!targetOption || isConfigValue(targetOption, policy.mode))) {
-          return {
-            mode: { optionId, value: policy.mode },
-            fullAccess: isFullAccessMode(policy.mode),
-          }
-        }
-        const clamped = widestAllowedRankedMode(targetHarness, rank, allowFullAccess, targetOption)
-        return {
-          mode: clamped ? { optionId, value: clamped } : null,
-          fullAccess: clamped !== null && isFullAccessMode(clamped),
-        }
-      }
-      const fallback = widestAllowedRankedMode(targetHarness, 1, allowFullAccess, targetOption)
-      return { mode: fallback ? { optionId, value: fallback } : null, fullAccess: false }
+    // Older tasks can have a native mode that was not ranked when it was saved. A step
+    // ceiling limits both that choice and its replacement, but grants no mode by itself.
+    const native = sourceHarness === targetHarness ? policy.mode : undefined
+    const nativeRank = native === undefined ? null : permissionModeRank(targetHarness, native)
+    if (native === undefined && policy.level === null) return { mode: null, fullAccess: false }
+    const rank = Math.min(
+      native === undefined ? FULL_ACCESS_RANK : (nativeRank ?? 1),
+      policy.level === null ? FULL_ACCESS_RANK : workflowPermissionRank(policy.level),
+      policy.ceiling === undefined ? FULL_ACCESS_RANK : workflowPermissionRank(policy.ceiling),
+    ) as ModeRank
+    if (
+      native !== undefined &&
+      native !== PLAN_MODE &&
+      nativeRank === rank &&
+      (allowFullAccess || (!isFullAccessMode(native) && !isUnrestrictedSandboxMode(native))) &&
+      (!targetOption || isConfigValue(targetOption, native))
+    ) {
+      return { mode: { optionId, value: native }, fullAccess: isFullAccessMode(native) }
     }
-
-    if (policy.level === null) return { mode: null, fullAccess: false }
-    const rank = workflowPermissionRank(policy.level)
     const mapped = widestAllowedRankedMode(targetHarness, rank, allowFullAccess, targetOption)
     return {
       mode: mapped ? { optionId, value: mapped } : null,

@@ -14,6 +14,7 @@ import {
   resolveInheritedParentMode,
   resolveSessionAlwaysAllowAction,
   stripReservedPermissionOptions,
+  resolveStepEffectivePermission,
   resolveStepPermissionPolicy,
   resolveWorkflowStepPermission,
 } from './permission-modes'
@@ -377,6 +378,58 @@ describe('workflow step permission capture and resolution (#3312)', () => {
     expect(isTaskPermissionPolicy({ source: 'other', level: 'ask' })).toBe(false)
     expect(isTaskPermissionPolicy({ source: 'explicit', level: 'plan' })).toBe(false)
     expect(isTaskPermissionPolicy({ source: 'explicit', level: 'ask', mode: '' })).toBe(false)
+  })
+
+  it.each(['codebuddy', 'qoder', 'qoder-cn'] as const)(
+    'applies the same step cap to saved and new %s modes',
+    (agentId) => {
+      const saved = { source: 'explicit' as const, level: null, agentId, mode: 'acceptEdits' }
+      expect(isTaskPermissionPolicy(saved)).toBe(true)
+      const fresh = explicitTaskPermission({ agentId, mode: saved.mode })
+      const optionId = agentId === 'codebuddy' ? 'mode' : '__mode'
+      for (const task of [saved, fresh]) {
+        const policy = resolveStepEffectivePermission(task, null, null, { level: 'ask' })
+        expect(resolveWorkflowStepPermission({ policy, targetAgentId: agentId })).toEqual({
+          mode: { optionId, value: 'default' },
+          fullAccess: false,
+        })
+      }
+    },
+  )
+
+  it('bounds both native and substitute modes by the saved step ceiling', () => {
+    const policy = {
+      source: 'inherited',
+      level: null,
+      agentId: 'codebuddy',
+      mode: 'auto',
+      ceiling: 'ask',
+    } as const
+    const resolve = (choices: string[]) =>
+      resolveWorkflowStepPermission({
+        policy,
+        targetAgentId: 'codebuddy',
+        targetConfig: [modeSelect('acceptEdits', choices)],
+      })
+    expect(resolve(['default', 'acceptEdits', 'auto']).mode?.value).toBe('default')
+    expect(resolve(['default', 'acceptEdits']).mode?.value).toBe('default')
+    expect(resolve(['acceptEdits'])).toEqual({ mode: null, fullAccess: false })
+  })
+
+  it('retains a stricter native choice and uncapped Full access on resume', () => {
+    const saved = { source: 'explicit', level: null, agentId: 'codebuddy' } as const
+    const policy = resolveStepEffectivePermission({ ...saved, mode: 'dontAsk' }, null, null, {
+      level: 'auto',
+    })
+    expect(resolveWorkflowStepPermission({ policy, targetAgentId: 'codebuddy' }).mode?.value).toBe(
+      'dontAsk',
+    )
+    expect(
+      resolveWorkflowStepPermission({
+        policy: { ...saved, mode: 'bypassPermissions' },
+        targetAgentId: 'codebuddy',
+      }),
+    ).toEqual({ mode: { optionId: 'mode', value: 'bypassPermissions' }, fullAccess: true })
   })
 
   it('resolves workflow step permissions safely across harnesses, Full access limits, and Pi', () => {

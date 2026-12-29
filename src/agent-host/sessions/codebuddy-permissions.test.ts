@@ -10,6 +10,7 @@ import {
   botModeAllowedByCeiling,
   isRankedHarness,
   normalizeModeAlias,
+  resolveStepEffectivePermission,
   resolveWorkflowStepPermission,
 } from '@shared/permission-modes'
 import { askingModeForScope } from '@shared/routines'
@@ -216,6 +217,28 @@ async function currentMode(sessions: SessionManager, sessionId: string): Promise
 }
 
 describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
+  it('starts a resumed ask step in default mode with a legacy task choice', async () => {
+    const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
+    const permission = resolveStepEffectivePermission(
+      { source: 'explicit', level: null, agentId: 'codebuddy', mode: 'acceptEdits' },
+      null,
+      null,
+      { level: 'ask' },
+    )
+    const step = await sessions.createStep({
+      agentId: 'codebuddy',
+      projectPath: repo,
+      worktree: null,
+      prepare: false,
+      options: {},
+      permission,
+      prompt: 'Check the file',
+      title: 'Check',
+      task: { taskId: 'task-1', stepId: 'check', roundId: 'round-2', stepName: 'Check' },
+    })
+    expect(await currentMode(sessions, step.id)).toBe('default')
+  })
+
   it('ranks CodeBuddy modes, recognizes fullAccess, and maps scope asking mode', () => {
     expect(isRankedHarness('codebuddy')).toBe(true)
     expect(isFullAccessMode('fullAccess')).toBe(true)
