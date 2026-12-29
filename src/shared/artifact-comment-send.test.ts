@@ -70,7 +70,7 @@ describe('snapshotSentComments', () => {
     )
 
     expect(snapshotSentComments([t1, t1, t2])).toEqual([
-      { threadId: T1, comments: [{ n: 2, createdAt: 120 }] },
+      { threadId: T1, comments: [{ n: 2, createdAt: 120, body: 'New' }] },
       { threadId: T2, comments: [] },
     ])
   })
@@ -90,6 +90,99 @@ describe('snapshotSentComments', () => {
 })
 
 describe('createCommentSendCoordinator', () => {
+  const draft = (id: string, body: string) =>
+    makeThread(id, [
+      { n: 0, author: { person: OWNER, session: null }, createdAt: 100, sentAt: null, body },
+    ])
+
+  it.each(['enqueue', 'markSent'])(
+    'keeps the original legacy route when batch support arrives after a %s failure',
+    async (phase) => {
+      let supported = false
+      const calls: string[] = []
+      const coordinator = createCommentSendCoordinator({
+        supportsBatches: () => supported,
+        queuesBatch: () => supported,
+        formatPrompt: () => 'A',
+        startBatch: async () => {
+          calls.push('start')
+          return { id: 'batch' }
+        },
+        sendToSession: async (_project, _target, _text, id, batch) => {
+          calls.push(batch ? 'batch' : id)
+          if (!supported && phase === 'enqueue') throw new Error('busy')
+          return 'sent'
+        },
+        markSent: async () => {
+          calls.push('mark')
+          if (!supported) throw new Error('write failed')
+        },
+      })
+      const op = coordinator.createOperation(ARTIFACT, [draft(T1, 'A')], 's1')
+      await expect(coordinator.execute(op)).rejects.toMatchObject({ phase })
+      supported = true
+      await coordinator.retry(op)
+      expect(calls).toEqual([op.opId, phase === 'enqueue' ? op.opId : 'mark', 'mark'])
+    },
+  )
+
+  it.each([
+    [T2, 'B', 'old'],
+    [T1, 'A', 'updated'],
+    [T1, 'A', undefined],
+    [T1, 'edited', 'old'],
+  ] as const)('sends a changed draft after rejection (%s, %s, %s)', async (id, body, note) => {
+    const calls: string[] = []
+    let seq = 0
+    const coordinator = createCommentSendCoordinator({
+      createOpId: () => String(++seq),
+      formatPrompt: (_, threads, note) => [threads[0]!.comments[0]!.body, note].join('/'),
+      sendToSession: async (_project, _target, text, requestId) => {
+        calls.push(requestId + '/' + text)
+        if (calls.length === 1) throw Object.assign(new Error('busy'), { code: 'busy' })
+        return 'sent'
+      },
+      markSent: async () => {},
+    })
+    const op = coordinator.createOperation(ARTIFACT, [draft(T1, 'A')], 's1', 'old')
+    await expect(coordinator.execute(op)).rejects.toMatchObject({ code: 'busy' })
+    await coordinator.retry(op, {
+      nextTarget: 's1',
+      artifact: ARTIFACT,
+      threads: [draft(id, body)],
+      note,
+    })
+    expect(calls).toEqual(['1/A/old', ['2', body, note].join('/')])
+  })
+
+  it('checks an uncertain send before retrying with an edited draft', async () => {
+    const calls: string[] = []
+    let pending = true
+    const coordinator = createCommentSendCoordinator({
+      formatPrompt: () => 'A',
+      sendToSession: async () => {
+        calls.push('queue')
+        throw Object.assign(new Error('No receipt'), { code: 'timeout' })
+      },
+      checkDelivery: async (target, id) => {
+        calls.push(target + '/' + id)
+        return { sent: !pending, pending }
+      },
+      markSent: async ({ sentComments }) => {
+        calls.push(sentComments![0]!.comments[0]!.body!)
+      },
+    })
+    const op = coordinator.createOperation(ARTIFACT, [draft(T1, 'A')], 's1')
+    await expect(coordinator.execute(op)).rejects.toMatchObject({ code: 'timeout' })
+    const edited = { artifact: ARTIFACT, threads: [draft(T1, 'edited')], note: 'new' }
+    await expect(coordinator.retry(op, edited)).rejects.toMatchObject({ code: 'timeout' })
+    expect(calls).toEqual(['queue', 's1/' + op.opId])
+    pending = false
+    await expect(coordinator.retry(op, edited)).resolves.toBe('sent')
+    expect(calls).toEqual(['queue', 's1/' + op.opId, 's1/' + op.opId, 'A'])
+    expect(coordinator.pendingSyncCount()).toBe(0)
+  })
+
   it('skips sessions.queue on retry when Phase 1 already succeeded and only markSent failed', async () => {
     const queued: { target: string; text: string; requestId: string }[] = []
     const marked: {
@@ -170,7 +263,7 @@ describe('createCommentSendCoordinator', () => {
       id: ARTIFACT.id,
       threadIds: [T1],
       sessionId: 's1',
-      sentComments: [{ threadId: T1, comments: [{ n: 0, createdAt: 100 }] }],
+      sentComments: [{ threadId: T1, comments: [{ n: 0, createdAt: 100, body: 'A' }] }],
     })
     expect(coordinator.pendingSyncCount()).toBe(0)
   })
@@ -265,7 +358,7 @@ describe('createCommentSendCoordinator', () => {
       { target: 's1', text: 'A', requestId: 'op-1' },
       { target: 's1', text: 'A', requestId: 'op-1' },
     ])
-    expect(marked).toEqual([[{ threadId: T1, comments: [{ n: 0, createdAt: 100 }] }]])
+    expect(marked).toEqual([[{ threadId: T1, comments: [{ n: 0, createdAt: 100, body: 'A' }] }]])
   })
 
   it('creates a new requestId when the user switches target after a Phase 1 failure', async () => {
@@ -337,6 +430,7 @@ describe('createCommentSendCoordinator with comment batches', () => {
       createOpId: () => 'original',
       createBatchId: () => 'batch-' + ++seq,
       supportsBatches: () => true,
+      queuesBatch: () => starts.length > 0,
       formatPrompt: () => 'first',
       formatBatchMessage: (artifact, _threads, batchId) => ({
         batchId,
@@ -346,7 +440,9 @@ describe('createCommentSendCoordinator with comment batches', () => {
       }),
       startBatch: async ({ batchId, sentComments }) => {
         starts.push(batchId!)
-        expect(sentComments).toEqual([{ threadId: T1, comments: [{ n: 4, createdAt: 100 }] }])
+        expect(sentComments).toEqual([
+          { threadId: T1, comments: [{ n: 4, createdAt: 100, body: 'first' }] },
+        ])
         return { id: batchId! }
       },
       stopBatch: async ({ batchId }) => stopped.add(batchId),
@@ -459,6 +555,56 @@ describe('createCommentSendCoordinator with comment batches', () => {
     ])
   })
 
+  it.each(['stopped', null])(
+    'waits for the started batch before retrying a missing queue receipt (%s)',
+    async (status) => {
+      const first = Promise.withResolvers<{ status: string } | null>()
+      const checked = Promise.withResolvers<void>()
+      const attempts: string[] = []
+      let checks = 0
+      let seq = 0
+      const coordinator = createCommentSendCoordinator({
+        createBatchId: () => 'batch-' + ++seq,
+        supportsBatches: () => true,
+        formatPrompt: () => 'body',
+        formatBatchMessage: (artifact, _threads, batchId) => ({
+          batchId,
+          artifactId: artifact.id,
+          title: artifact.title,
+          items: [{ threadId: T1, n: 1, where: 'p', text: 'body' }],
+        }),
+        startBatch: async ({ batchId }) => ({ id: batchId! }),
+        sendToSession: async (_project, _target, _text, requestId, batch) => {
+          attempts.push(requestId + '/' + batch!.batchId)
+          if (attempts.length === 1) throw Object.assign(new Error('timeout'), { code: 'timeout' })
+          return 'sent'
+        },
+        reconcileBatch: async () => (++checks === 1 ? first.promise : { status: 'stopped' }),
+        checkDelivery: async () => {
+          checked.resolve()
+          return { sent: false }
+        },
+        markSent: async () => {},
+      })
+      const op = coordinator.createOperation(ARTIFACT, [makeThread(T1, [])], 's1')
+      await expect(coordinator.execute(op)).rejects.toMatchObject({ code: 'timeout' })
+      const retry = coordinator.retry(op)
+      await checked.promise
+      first.resolve(status ? { status } : null)
+      if (status === null) {
+        await expect(retry).rejects.toMatchObject({ code: 'timeout' })
+        expect(attempts).toEqual([op.opId + '/batch-1'])
+        expect(coordinator.pendingSyncCount()).toBe(1)
+        await expect(coordinator.retry(op)).resolves.toBe('sent')
+      } else {
+        await expect(retry).resolves.toBe('sent')
+      }
+      expect(checks).toBe(status === null ? 2 : 1)
+      expect(attempts).toEqual([op.opId + '/batch-1', op.opId + '/batch-2'])
+      expect(coordinator.pendingSyncCount()).toBe(0)
+    },
+  )
+
   it('reconciles a lost start receipt without waiting for another turn', async () => {
     const checked: string[] = []
     const coordinator = createCommentSendCoordinator({
@@ -487,6 +633,7 @@ describe('createCommentSendCoordinator with comment batches', () => {
   it('submits a single scoped queue request and checks its receipt on reconnect', async () => {
     const requests: string[] = []
     const connected = Promise.withResolvers<void>()
+    const checked = Promise.withResolvers<{ sent: boolean }>()
     const coordinator = createCommentSendCoordinator({
       createOpId: () => 'original',
       createBatchId: () => 'batch',
@@ -505,13 +652,16 @@ describe('createCommentSendCoordinator with comment batches', () => {
       sendToSession: async (_project, _target, _text, requestId, batch, scopes) => {
         requests.push(requestId)
         expect(batch?.batchId).toBe('batch')
-        expect(scopes).toEqual([{ threadId: T1, comments: [{ n: 4, createdAt: 100 }] }])
+        expect(scopes).toEqual([
+          { threadId: T1, comments: [{ n: 4, createdAt: 100, body: 'first' }] },
+        ])
         throw Object.assign(new Error('No receipt'), { code: 'timeout' })
       },
       confirmDelivery: async () => {
         await connected.promise
         return true
       },
+      checkDelivery: () => checked.promise,
       markSent: async () => {},
     })
     const thread = makeThread(T1, [
@@ -528,9 +678,11 @@ describe('createCommentSendCoordinator with comment batches', () => {
     expect(coordinator.send(ARTIFACT, [thread], 's1')).toBe(sending)
     await expect(sending).rejects.toMatchObject({ code: 'timeout' })
     expect(coordinator.pendingSyncCount()).toBe(1)
+    const retry = coordinator.retry(op, { artifact: ARTIFACT, threads: [thread], note: 'new' })
     connected.resolve()
     await vi.waitFor(() => expect(op.enqueued).toBe('sent'))
-    await expect(coordinator.retry(op)).resolves.toBe('sent')
+    checked.resolve({ sent: false })
+    await expect(retry).resolves.toBe('sent')
     expect(requests).toEqual(['original'])
     expect(coordinator.pendingSyncCount()).toBe(0)
   })

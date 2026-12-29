@@ -1080,26 +1080,27 @@ describe('ArtifactProjectFiles', () => {
         code: 'conflict',
         data: { currentHash: contentHash(Buffer.from('mine')) },
       })
-      if (scenario === 'edited') await writeFile(file, 'more')
       if (scenario === 'other port') save.portId = 'second'
       if (scenario === 'other version') save.version = 1
       if (scenario === 'expired') now += 60 * 60_000
-      const result = store.save({ ...save, replace: true })
-      if (scenario === 'same') {
-        expect(await result).toBe(save.file)
-        expect(await readFile(file, 'utf8')).toBe('second')
-        expect(await store.synced(ID)).toBe(save.file)
-        await newVersion('third')
-        expect(await readFile(file, 'utf8')).toBe('third')
-      } else if (scenario === 'edited') {
-        await expect(result).rejects.toMatchObject({
+      const replace = () => store.save({ ...save, replace: true })
+      if (scenario === 'edited') {
+        await writeFile(file, 'more')
+        await expect(replace()).rejects.toMatchObject({
           code: 'conflict',
           data: { currentHash: contentHash(Buffer.from('more')) },
         })
         expect(await readFile(file, 'utf8')).toBe('more')
         expect(await store.synced(ID)).toBeNull()
+      }
+      if (scenario === 'same' || scenario === 'edited') {
+        expect(await replace()).toBe(save.file)
+        expect(await readFile(file, 'utf8')).toBe('second')
+        expect(await store.synced(ID)).toBe(save.file)
+        await newVersion('third')
+        expect(await readFile(file, 'utf8')).toBe('third')
       } else {
-        expect(await result).toBe('plan 2.md')
+        expect(await replace()).toBe('plan 2.md')
         expect(await readFile(file, 'utf8')).toBe('mine')
       }
     },
@@ -1321,7 +1322,7 @@ describe('ArtifactProjectFiles', () => {
 
   it('asks again when a synced file changes between Save and Replace', async () => {
     const { project, store } = await setup()
-    const save = { id: ID, version: 1, file: 'plan.md', sync: true, replace: false }
+    const save = { id: ID, version: 1, file: 'plan.md', sync: true, replace: false, portId: 'a' }
     await store.save(save)
     const file = path.join(project, save.file)
     await writeFile(file, 'mine')
@@ -1336,6 +1337,8 @@ describe('ArtifactProjectFiles', () => {
       code: 'conflict',
       data: { reason: 'changed', currentHash: contentHash(Buffer.from('later')) },
     })
+    // A conflict with an explicit hash must not authorize a legacy dialog on the same port.
+    expect(await store.save({ ...save, replace: true })).toBe('plan 2.md')
     expect(await readFile(file, 'utf8')).toBe('later')
   })
 

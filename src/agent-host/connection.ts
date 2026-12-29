@@ -134,11 +134,12 @@ export function optionAnswer(answer: PermissionAnswer): OptionAnswer {
   return answer === 'cancelled' || 'optionId' in answer ? answer : 'cancelled'
 }
 
-/** An unsent message an agent took back from its own queue: plain text, or structured content/images. */
+/** An unsent message returned from the agent's queue, with its batch ID or attachments. */
 export type RequeuedMessage =
   | string
   | {
       text: string
+      commentBatchId?: string
       images?: readonly PromptImageBlock[]
       content?: readonly UserContent[]
     }
@@ -773,6 +774,8 @@ export interface PromptOptions {
    * without collapsing attachments to plain text.
    */
   requeueContent?: readonly UserContent[]
+  /** Identifies a returned steer whose comments may already be back in drafts. */
+  commentBatchId?: string
   /**
    * For `steer`, a message that must not stop the calls the turn runs. An agent whose steering
    * stops them holds the message until they are done and answers `held`; one whose steering stops
