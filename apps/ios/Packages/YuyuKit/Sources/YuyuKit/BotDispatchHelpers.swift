@@ -665,6 +665,60 @@ public enum BotWorkApprovalRouting {
     return shouldFallback(errorCode: hostError.code)
   }
 
+  /// A Bot chat can assign a different request ID to a link from another computer.
+  /// Match the actual waiting card, including the permission and input the user reviewed.
+  public static func chatLinkRequest(
+    for tool: ToolEntry, workHostId: String, workSessionId: String, homeHostId: String, chatSessionId: String,
+    request: BotRequest?, entries: [ThreadEntry]
+  ) -> BotWorkRequestEntry? {
+    guard !workSessionId.isEmpty, !chatSessionId.isEmpty, let original = tool.permission,
+      case .url = original.elicitation, !original.requestId.isEmpty, tool.permissionResult == nil
+    else { return nil }
+    if let request {
+      guard request.isAwaitingApproval, request.sessionId == workSessionId,
+        (request.targetHostId ?? homeHostId) == workHostId,
+        request.escalatedSessionId == nil || request.escalatedSessionId == chatSessionId
+      else { return nil }
+    }
+    var match: BotWorkRequestEntry?
+    for entry in entries {
+      guard case .botWorkRequest(let card) = entry, card.waits, !card.id.isEmpty,
+        card.workSessionId == workSessionId, (card.workHostId ?? homeHostId) == workHostId,
+        var permission = card.permission, !permission.requestId.isEmpty
+      else { continue }
+      if let entryId = request?.escalatedEntryId, !entryId.isEmpty, card.id != entryId { continue }
+      if homeHostId == workHostId, permission.requestId != original.requestId { continue }
+      permission.requestId = original.requestId
+      guard permission == original else { continue }
+      var reviewed = card.syntheticToolEntry
+      reviewed.id = tool.id
+      // The chat displays its own forwarding reason alongside the original permission.
+      reviewed.permission = permission
+      guard reviewed.permissionReviewKey == tool.permissionReviewKey else { continue }
+      guard match == nil else { return nil }
+      match = card
+    }
+    return match
+  }
+
+  /// An answered chat card no longer carries the URL. Check the work entry and the
+  /// receipt for the card that was matched before submitting the original answer.
+  public static func ownsChatLinkAnswer(
+    for tool: ToolEntry, workHostId: String, workSessionId: String, homeHostId: String,
+    cardId: String, deviceId: String, card: BotWorkRequestEntry, work: ToolEntry
+  ) -> Bool {
+    guard !deviceId.isEmpty, card.id == cardId, card.workSessionId == workSessionId,
+      (card.workHostId ?? homeHostId) == workHostId, work.id == tool.id,
+      case .url(let server, _, let url) = tool.permission?.elicitation,
+      work.elicitation?.kind == "url", work.elicitation?.server == server, work.elicitation?.url == url,
+      case .answered(let option, let kind, let details) = card.permissionResult, kind.allows,
+      details?.device?.id == deviceId, case .answered(let workOption, let workKind, _) = work.permissionResult,
+      option == workOption, kind == workKind,
+      tool.permission?.options.first(where: { $0.kind.allows })?.id == option
+    else { return false }
+    return true
+  }
+
   /// Resolves how a waiting permission, question, plan approval, or MCP elicitation inside `bot_work`
   /// should be rendered and submitted:
   /// 1. If a previous direct attempt failed with `restricted` without fallback, show `.fallbackBanner`.

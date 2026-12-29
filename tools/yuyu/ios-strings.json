@@ -1,5 +1,9 @@
 {
   "YuyuCode/Resources/Localizable.xcstrings": {
+    "The computer hasn’t replied. The link didn’t open.": "电脑还没回话，链接没打开",
+    "Open link": "打开链接",
+    "This iPhone couldn’t open the link. Try again.": "系统没能打开链接，请再试一次",
+    "This animated image is too large to attach.": "这张动图太大，没附上",
     "Stop and archive": "停止并归档",
     "Ask before agents or Bots create or edit Bots, access unassigned projects, open new websites, change settings, or use tabs, terminals, or Routines.": "智能体或 Bot 创建或修改 Bot、访问未授权的项目、打开新网址、修改设置或使用标签页、终端和定时任务前，都会先问你。",
     "Agents can type passwords and codes from you or the project without asking again, and what they type goes through their model provider.": "智能体会直接输入你给它的或项目里写着的密码和验证码，输入的内容会经过它的模型服务商。",
