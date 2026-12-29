@@ -2883,18 +2883,20 @@ export class ThemeStore {
     await this.deleteTheme(id)
   }
 
-  private basePackageBudgetUsage(id: string): Promise<{ bytes: number; files: number }> {
-    if (id === BUILTIN_THEME_ID) return Promise.resolve({ bytes: 0, files: 0 })
+  private async basePackageBudgetUsage(id: string): Promise<{ bytes: number; files: number }> {
+    if (id === BUILTIN_THEME_ID) return { bytes: 0, files: 0 }
     const root = this.packageRootOf(id)
     if (!root) {
       const installed = this.shown(id)
-      if (!installed) return Promise.resolve({ bytes: 0, files: 0 })
-      const bytes = UTF8_ENCODER.encode(serializeThemeManifest(installed.theme)).byteLength
-      return Promise.resolve({ bytes, files: 1 })
+      if (!installed) return { bytes: 0, files: 0 }
+      const manifestBytes = UTF8_ENCODER.encode(serializeThemeManifest(installed.theme)).byteLength
+      return { bytes: manifestBytes, files: 1 }
     }
-    return this.baseBudgetCache.get(id, this.baseFingerprintOf(id), async () => {
-      return (await measureThemePackageBudget(root)) ?? { bytes: 0, files: 0 }
-    })
+    const usage = await this.baseBudgetCache.get(id, this.baseFingerprintOf(id), () =>
+      measureThemePackageBudget(root),
+    )
+    // yuyu: Keep the fallback for this save only. Retry an unreadable package on the next save.
+    return usage ?? { bytes: 0, files: 0 }
   }
 
   /**

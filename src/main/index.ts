@@ -1529,17 +1529,18 @@ async function start(): Promise<void> {
     ? new DesktopExpiry(userDataPath, () => settings.get(), currentLocale)
     : null
   const colorMode = (): 'light' | 'dark' => (nativeTheme.shouldUseDarkColors ? 'dark' : 'light')
-  // Notch island helper is macOS-only; sanitized JSON snapshot exports across all desktop platforms.
+  // Keep snapshot writes and host subscriptions behind the existing island switch.
   const islandSnapshot = new IslandSnapshotWriter({
     filePath: islandSnapshotPath(userDataPath),
     log: islandLog,
   })
+  const islandEnabled = (): boolean =>
+    process.platform === 'darwin' &&
+    nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) &&
+    settings.get().notifications.island
   const island = new IslandBridge({
-    enabled: () =>
-      process.platform === 'darwin' &&
-      nativePlugins.isEnabled(DYNAMIC_ISLAND_PLUGIN_ID) &&
-      settings.get().notifications.island,
-    snapshotEnabled: () => true,
+    enabled: islandEnabled,
+    snapshotEnabled: islandEnabled,
     allowed: (kind) =>
       kind === 'update'
         ? settings.get().notifications.updates

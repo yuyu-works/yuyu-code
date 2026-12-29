@@ -37,12 +37,8 @@ import {
   type IslandHostMethod,
 } from './host-feed'
 import {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   DENY_DURING_REFRESH,
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
   DISPLAY_FEATURE,
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   ISLAND_PROTOCOL,
   islandLine,
   LineReader,
@@ -374,19 +370,11 @@ export class IslandBridge {
    */
   shows(message: HostAttention): boolean {
     return (
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       message.kind !== 'subscription-expiry' &&
       this.showing() &&
       !('taskId' in message) &&
-      !attentionReminder(message)
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    return this.showing() && !('taskId' in message) && !attentionReminder(message)
-=======
-      this.showing() &&
-      !('taskId' in message) &&
       !attentionReminder(message) &&
-      !(message.kind === 'turn-ended' && Boolean(message.inboxItemId))
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+      attentionTarget(message)?.command.kind !== 'open-inbox-item'
     )
   }
 
@@ -571,11 +559,12 @@ export class IslandBridge {
    */
   attention(message: HostAttention, hostKey = LOCAL): void {
     if (message.kind === 'subscription-expiry') return
-    if (this.phase !== 'running' || !attentionTarget(message)) return
+    if (this.phase !== 'running') return
+    const target = attentionTarget(message)
+    if (!target || target.command.kind === 'open-inbox-item') return
     if (!this.deps.allowed(message.kind)) return
     if (message.kind !== 'plan-limit' && 'taskId' in message) return
     if (attentionReminder(message)) return
-    if (message.kind === 'turn-ended' && Boolean(message.inboxItemId)) return
     const front = 'front' in message ? message.front : undefined
     if (this.deps.windowFocused() && front?.any) return
     // Flush deferred collapsed diffs or queued 50ms batches before emitting a pop so the helper's

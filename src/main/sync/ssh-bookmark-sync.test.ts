@@ -70,6 +70,7 @@ async function createDevice(name: string) {
     userDataPath: dir,
     settings: await SettingsStore.load(dir),
     sshVault: ssh,
+    sshSecrets: secrets,
     log,
   })
   const manager = new ConfigSyncManager({
@@ -87,6 +88,7 @@ async function createDevice(name: string) {
   return {
     dir,
     ssh,
+    secrets,
     adapter,
     manager,
     server,
@@ -445,6 +447,39 @@ describe('cross-device SSH credential sync safety (#13476)', () => {
     expect(server?.credentialId).toBeUndefined()
     expect(server?.syncCredentialIssue).toBe('source_conflict')
   })
+
+  // yuyu: SSH secrets also arrive independently of credential metadata.
+  it.each(['upserts', 'deletes'] as const)(
+    'preserves local key file data on separate secret %s',
+    async (operation) => {
+      const b = await createDevice('b')
+      const keyFilePath = path.join(b.dir, 'local_id_rsa')
+      await writeFile(keyFilePath, generatePrivateKeyPem(), { mode: 0o600 })
+      const local = await b.ssh.upsertCredential({
+        name: 'Local credential',
+        authType: 'key_file',
+        keyFilePath,
+      })
+      await b.secrets.set(local.id, { passphrase: 'synthetic-local' })
+      const item = { domain: 'secrets' as const, itemId: `ssh-secret:${local.id}` }
+      const value = {
+        kind: 'ssh_secret',
+        credentialId: local.id,
+        secret: { password: 'synthetic-remote' },
+      }
+      const result = await b.adapter.applyRemoteChanges({
+        settings: {},
+        upserts: operation === 'upserts' ? [{ ...item, value }] : [],
+        deletes: operation === 'deletes' ? [item] : [],
+      })
+      expect(result[operation]).toContainEqual({
+        ...item,
+        status: 'deferred',
+        reason: 'ssh_credential_source_conflict',
+      })
+      expect(b.secrets.get(local.id)?.passphrase).toBe('synthetic-local')
+    },
+  )
 
   it('allocates a new ID when switching managed_key to key_file on device A so device B never sees a type collision', async () => {
     const [a, b] = await createPair()

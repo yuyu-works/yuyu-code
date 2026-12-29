@@ -2,12 +2,7 @@ import { chmod, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { stamped, stampOf } from '@shared/file-stamp'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { flushBeforeExit, JsonFileWriter, writeFileAtomic } from './json-file'
-=======
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { flushBeforeExit, JsonFileWriter, readJsonFile, writeFileAtomic } from './json-file'
 import type { Logger } from './log'
 import { inspectSettingsFile, SettingsStore } from './settings'

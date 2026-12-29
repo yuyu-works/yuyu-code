@@ -1,7 +1,6 @@
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { Theme } from '@shared/themes'
 import { Graphics, parseGraphics, startGraphics } from './graphics'
@@ -16,15 +15,6 @@ const { app, broadcast } = await vi.hoisted(async () => {
 })
 vi.mock('electron', () => ({ app }))
 vi.mock('./events', () => ({ broadcast }))
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { afterEach, beforeEach, expect, test } from 'vitest'
-import { Graphics, parseGraphics } from './graphics'
-=======
-import { afterEach, beforeEach, expect, test } from 'vitest'
-import type { Theme } from '@shared/themes'
-import { Graphics, parseGraphics } from './graphics'
-import { resolveWindowMaterial } from './theme-window'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 
 let folder = ''
 beforeEach(async () => {
@@ -104,12 +94,7 @@ test('saves the choice and the closed notice at the same time', async () => {
   })
 })
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 test('forces opaque Windows window material when hardware acceleration is disabled', () => {
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
-test('forces opaque Windows window material when hardware acceleration is disabled (#13483)', () => {
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   const acrylicTheme = {
     window: { material: 'acrylic' },
   } as unknown as Theme

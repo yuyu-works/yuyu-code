@@ -46,16 +46,10 @@ export async function readJsonFile(path: string): Promise<JsonReadResult> {
     }
   }
   try {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-    const value = JSON.parse(text) as unknown
+    const value = JSON.parse(stripUtf8Bom(text)) as unknown
     // yuyu: the next write must carry a later stamp, or config sync takes the file for a backup.
     noteStamp(path, value)
     return { kind: 'ok', value }
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    return { kind: 'ok', value: JSON.parse(text) as unknown }
-=======
-    return { kind: 'ok', value: JSON.parse(stripUtf8Bom(text)) as unknown }
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   } catch (error) {
     return { kind: 'unreadable', reason: `Invalid JSON: ${(error as Error).message}` }
   }

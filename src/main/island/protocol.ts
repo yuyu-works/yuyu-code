@@ -16,13 +16,9 @@ export const ISLAND_PROTOCOL = 4
  * - `display`: supports `display` preference updates and `windowDisplay` focus hints.
  */
 export const WHOLE_TEXT_FEATURE = 'wholeText'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
+export const DISPLAY_FEATURE = 'display'
 /** A helper can deny a pending grant while main is still verifying it. */
 export const DENY_DURING_REFRESH = 'denyDuringRefresh'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
-export const DISPLAY_FEATURE = 'display'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 
 /** The longest line either side sends, in bytes of UTF-8, the newline excluded. */
 export const MAX_LINE_BYTES = 1024 * 1024

@@ -1339,6 +1339,12 @@ export class SshVault {
     return { ...meta }
   }
 
+  /** Look up the current source just before applying a separately synced secret. */
+  credentialAuthType(id: string): SshAuthType | undefined {
+    this.assertRead()
+    return this.credentials.find((c) => c.id === id && !c.deletedAt)?.authType
+  }
+
   /**
    * Upserts portable SSH credential metadata (`managed_key` or `managed_password`) synced from
    * another device, preserving the remote id without touching `ssh-secrets.json` or local paths.

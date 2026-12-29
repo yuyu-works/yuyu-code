@@ -120,10 +120,11 @@ describe('executable asset confirmation gate', () => {
       candidate(url, { version: '2' }),
       candidate(url, { revision: 'def' }),
       candidate(url, { permissions: ['tools', 'network'] }),
+      candidate(url, { values: { team: 'blue' } }),
     ]) {
       const initial = await gate.evaluate(candidate(old))
       await gate.approve([initial.approval.id])
-      expect((await gate.evaluate(candidate(url, { values: { team: 'blue' } }))).allowed).toBe(true)
+      expect((await gate.evaluate(candidate(url))).allowed).toBe(true)
       expect((await gate.evaluate(changed)).allowed).toBe(false)
     }
   })

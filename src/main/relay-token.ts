@@ -342,18 +342,10 @@ export class RelayToken {
       const rateWait = this.rateLimitedUntil > now ? this.rateLimitedUntil - now : 0
       const baseRetryWait = rateWait > 0 ? rateWait : RETRY_MS
       const retryWait =
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-        failed && relay ? Math.min(RETRY_MS, Math.max(1, relay.expiresAt - now)) : RETRY_MS
-      this.schedule(failed ? retryWait : Math.max(MIN_WAIT_MS, wait))
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-        failed && relay ? Math.min(RETRY_MS, Math.max(1, relay.expiresAt - now)) : RETRY_MS
-      this.schedule(failed ? retryWait : Math.max(MIN_WAIT_MS, renew))
-=======
         failed && relay
           ? Math.min(baseRetryWait, Math.max(1, relay.expiresAt - now))
           : baseRetryWait
-      this.schedule(failed ? retryWait : Math.max(MIN_WAIT_MS, renew))
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+      this.schedule(failed ? retryWait : Math.max(MIN_WAIT_MS, wait))
       const pending = this.pendingRefused
       this.pendingRefused = null
       if (pending !== null && pending === this.sentCredential?.token) {

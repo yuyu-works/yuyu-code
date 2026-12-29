@@ -153,18 +153,10 @@ async function readSettingsDiskState(filePath: string): Promise<SettingsDiskRead
     identity,
   }
   try {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-    const value = JSON.parse(text) as unknown
+    const value = JSON.parse(stripUtf8Bom(text)) as unknown
     noteStamp(filePath, value)
     return { kind: 'ok', value, fingerprint }
   } catch {
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    return { kind: 'ok', value: JSON.parse(text) as unknown, fingerprint }
-  } catch (error) {
-=======
-    return { kind: 'ok', value: JSON.parse(stripUtf8Bom(text)) as unknown, fingerprint }
-  } catch (error) {
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     return {
       kind: 'unreadable',
       reason: 'Invalid JSON',

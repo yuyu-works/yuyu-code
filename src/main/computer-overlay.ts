@@ -482,7 +482,6 @@ export class ComputerOverlay {
       const maxX = Math.max(area.x, area.x + area.width - size.width)
       const offsetX = isRemoteDesktop ? this.labelOffsetX : 0
       const x = Math.round(Math.min(Math.max(baseX + offsetX, minX), maxX))
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       const notch = process.platform === 'darwin' && display.workArea.y - area.y > 30
       const y = covered
         ? notch
@@ -491,14 +490,7 @@ export class ComputerOverlay {
         : isRemoteDesktop && this.labelTucked
           ? area.y
           : area.y + LABEL_TOP
-      page.window.setBounds({
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      const y = isRemoteDesktop && this.labelTucked ? area.y : area.y + LABEL_TOP
-      page.window.setBounds({
-=======
-      const y = isRemoteDesktop && this.labelTucked ? area.y : area.y + LABEL_TOP
       const nextBounds: Rectangle = {
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
         x,
         y,
         width: size.width,

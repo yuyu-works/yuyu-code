@@ -5,6 +5,7 @@
 import type { ThemeComponentSource } from '@shared/theme-components/files'
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
+import { attentionTarget } from '@shared/attention'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { AdminAnswer, HostToMain } from '@shared/host-control'
 import type { RunningWork } from '@shared/ipc'
@@ -722,6 +723,7 @@ export class HostAdmin {
     } else if ('taskId' in message) {
       attention = { kind: message.kind, taskId: message.taskId, title, body }
     } else {
+      const target = message.inboxItemId ? attentionTarget(message)?.command : undefined
       attention = {
         kind: message.kind,
         sessionId: message.sessionId,
@@ -735,7 +737,7 @@ export class HostAdmin {
           : {}),
         ...(message.allowOnce ? { allowOnce: message.allowOnce } : {}),
         ...(message.reminder ? { reminder: message.reminder, soundScenario: 'approval' } : {}),
-        ...(message.inboxItemId ? { inboxItemId: message.inboxItemId } : {}),
+        ...(target?.kind === 'open-inbox-item' ? { inboxItemId: target.itemId } : {}),
       }
     }
     if (message.titleTemplate) attention.titleTemplate = message.titleTemplate

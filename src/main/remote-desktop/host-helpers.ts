@@ -32,6 +32,36 @@ export function agentSessionKey(deviceId: string, sourceSessionId: string): stri
   return `${deviceId}:${sourceSessionId}`
 }
 
+export interface AgentTurn {
+  id?: string
+  instance?: string
+  sequence: number
+  retired: ReadonlySet<string>
+  stopped?: boolean
+}
+
+/** Match the host's router sequence, including restarts and peers without turn IDs. */
+export function nextAgentTurn(prior: AgentTurn | undefined, id?: string): AgentTurn | null {
+  if (!id) return prior ?? { sequence: 0, retired: new Set<string>() }
+  if (prior?.id === id) return prior.stopped ? null : prior
+  const match = /^(.+):(\d+)$/.exec(id)
+  const instance = match?.[1] ?? id
+  const sequence = Number(match?.[2] ?? 0)
+  const retired = prior?.retired ?? new Set<string>()
+  if (retired.has(instance) || (prior?.instance === instance && sequence <= prior.sequence)) {
+    return null
+  }
+  return {
+    id,
+    instance,
+    sequence,
+    retired:
+      prior?.instance && prior.instance !== instance
+        ? new Set([...retired, prior.instance])
+        : retired,
+  }
+}
+
 export function agentFailure(
   code: ComputerToolErrorCode,
   message: string,
