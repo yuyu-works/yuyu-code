@@ -40,4 +40,14 @@ describe('ThemeBudgetCache and measureThemePackageBudget (#12897)', () => {
     expect(await cache.get('aurora', 'fp-2', compute)).toEqual({ bytes: 4096, files: 4 })
     expect(compute).toHaveBeenCalledTimes(2)
   })
+
+  it('retries an unreadable package even when the fingerprint has not changed', async () => {
+    const cache = new ThemeBudgetCache()
+    const root = join(dir, 'aurora')
+    const measure = () => measureThemePackageBudget(root)
+    expect(await cache.get('aurora', 'fp-1', measure)).toBeNull()
+    await mkdir(root)
+    await writeFile(join(root, 'theme.json'), '{}')
+    expect(await cache.get('aurora', 'fp-1', measure)).toEqual({ bytes: 2, files: 1 })
+  })
 })

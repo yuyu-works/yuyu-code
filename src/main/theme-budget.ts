@@ -75,14 +75,14 @@ export class ThemeBudgetCache {
   async get(
     id: string,
     fingerprint: string | null,
-    compute: () => Promise<ThemeBudgetUsage>,
-  ): Promise<ThemeBudgetUsage> {
+    compute: () => Promise<ThemeBudgetUsage | null>,
+  ): Promise<ThemeBudgetUsage | null> {
     if (fingerprint !== null) {
       const cached = this.entries.get(id)
       if (cached && cached.fingerprint === fingerprint) return cached.usage
     }
     const usage = await compute()
-    if (fingerprint !== null) {
+    if (fingerprint !== null && usage !== null) {
       this.entries.set(id, { fingerprint, usage })
     } else {
       this.entries.delete(id)

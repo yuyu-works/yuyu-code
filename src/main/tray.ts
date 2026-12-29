@@ -293,12 +293,7 @@ export class YuyuTray {
   }
   /** Debounces static tray menu rebuilds on Linux SNI; macOS and Windows build menus on demand on right-click. */
   private menuTimer: ReturnType<typeof setTimeout> | null = null
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   /** Guards against re-entrant `popUpContextMenu` while a modal OS popup menu is already open. */
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
-  /** Guards against re-entrant `popUpContextMenu` while a modal OS popup menu is already open (#13483). */
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   private popupInFlight = false
 
   constructor(private readonly deps: TrayDeps) {
@@ -365,12 +360,7 @@ export class YuyuTray {
       if (this.platform === 'win32') {
         // On Windows, pop up the context menu on demand via `right-click` instead of repeatedly
         // replacing a static `setContextMenu` HMENU on busy/remote updates, so the menu still opens
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
         // reliably even if a renderer hangs or closes.
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
-        // reliably even if a renderer hangs or closes (#13483).
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
         this.tray.on('right-click', () => this.popUpMenu())
         systemPreferences.on('accent-color-changed', this.onNativeThemeUpdated)
       }
@@ -431,14 +421,8 @@ export class YuyuTray {
       this.menuTimer = null
     }
     if (!this.tray || this.tray.isDestroyed()) return
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     // yuyu: so does the name the tooltip gives.
     this.tray.setToolTip(appName())
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    if (this.platform !== 'darwin' && this.tray && !this.tray.isDestroyed()) {
-      this.tray.setContextMenu(this.menu())
-=======
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     if (this.platform === 'linux') {
       this.applyStaticContextMenu()
     } else if (this.platform === 'win32') {
@@ -470,7 +454,6 @@ export class YuyuTray {
     }
   }
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   /** Minimal recovery menu that never reads shortcuts, host status, or optional builders. */
   private fallbackMenu(): Menu {
     // yuyu: Use the localized app name in the recovery menu too.
@@ -509,46 +492,6 @@ export class YuyuTray {
         : []),
       {
         label: safeLabel('tray.quit', `Quit ${appName()}`),
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
-  /** Minimal recovery menu that never reads shortcuts, host status, or optional builders (#13483). */
-  private fallbackMenu(): Menu {
-    const safeLabel = (
-      key: 'tray.open' | 'tray.reloadWindow' | 'tray.restart' | 'tray.quit',
-      fallback: string,
-    ): string => {
-      try {
-        return t(key, { name: app.name })
-      } catch {
-        return fallback
-      }
-    }
-    return Menu.buildFromTemplate([
-      {
-        label: safeLabel('tray.open', `Open ${app.name}`),
-        click: () => this.deps.open(),
-      },
-      ...(this.deps.reloadWindow
-        ? [
-            {
-              label: safeLabel('tray.reloadWindow', 'Reload window'),
-              click: () => this.deps.reloadWindow?.(),
-            },
-          ]
-        : []),
-      { type: 'separator' },
-      ...(this.deps.restart
-        ? [
-            {
-              id: 'tray.restart',
-              label: safeLabel('tray.restart', `Restart ${app.name}`),
-              click: () => this.deps.restart?.(),
-            },
-          ]
-        : []),
-      {
-        label: safeLabel('tray.quit', `Quit ${app.name}`),
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
         click: () => this.deps.quit(),
       },
     ])
