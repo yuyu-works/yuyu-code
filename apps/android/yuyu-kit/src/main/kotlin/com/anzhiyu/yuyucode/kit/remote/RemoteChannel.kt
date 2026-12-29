@@ -191,6 +191,7 @@ class RemoteChannel private constructor(
         internal val windowGeneration: Int? = null,
         internal val rdNetwork: Long = 0,
         internal val punchFailed: Boolean = false,
+        internal val companyOwner: Any? = relay?.companyOwner?.invoke(),
     ) {
         val supportsDataLane: Boolean
             get() = DATA_LANE_FEATURE in hostFeatures
@@ -647,8 +648,8 @@ class RemoteChannel private constructor(
 
     // A live picture belongs to the resumable session. A pending preparation never does.
     private val rdViewers = java.util.IdentityHashMap<Any, RdViewer>()
-    // Windows and standalone transfers need no desktop session. Keep each actual relay until close.
-    private val ownDataLanes = mutableMapOf<ClientDataLane, String>()
+    // A desktop, window or transfer can use a relay independent of its control connection.
+    private val ownDataLanes = mutableSetOf<OwnDataRelay>()
     private val rdEnded = mutableListOf<RdRelayBinding>()
     private val desktopNetworks = MutableStateFlow(0L)
     val desktopNetwork = desktopNetworks.asStateFlow()
@@ -1463,16 +1464,16 @@ class RemoteChannel private constructor(
     private fun recheckConnections(accountChanged: Boolean) {
         recheckPairingRelay()
         val closeProbes = mutableSetOf<Transport>()
-        val withdrawnLanes: List<ClientDataLane>
+        val withdrawnLanes: List<OwnDataRelay>
         var closeAsideConn: AsideConnection? = null
         var closeStandbyConn: AsideConnection? = null
         var closeSessionTransport: Transport? = null
         var rejoinStandby = false
         synchronized(lock) {
             if (stopped) return
+            withdrawnLanes = ownDataLanes.filterNot { it.allowedLocked() }
+            for (lane in withdrawnLanes) lane.withdrawLocked()
             checkRdViewersLocked()
-            withdrawnLanes = ownDataLanes.filterValues { relay?.allowsOwnRelay(it) != true }.keys.toList()
-            for (lane in withdrawnLanes) ownDataLanes.remove(lane)
             if (accountChanged) standbyJoinEpoch += 1L
             val signedIn = clientProvider().account
             val signedInNow = relay?.isSignedIn() ?: (signedIn != null)
@@ -1533,7 +1534,7 @@ class RemoteChannel private constructor(
                 }
             }
         }
-        for (lane in withdrawnLanes) lane.endDesktop(withdrawn = true)
+        for (lane in withdrawnLanes) lane.end()
         for (probe in closeProbes) probe.close()
         closeAsideConn?.close()
         closeStandbyConn?.close()
@@ -1678,7 +1679,7 @@ class RemoteChannel private constructor(
         val rollback: PairingRollback?
         val pairingWaiter: CompletableDeferred<KnownHost>?
         val movedTransport: Transport?
-        val ownLanes: List<ClientDataLane>
+        val ownLanes: List<OwnDataRelay>
         val joining: List<Transport>
         val asides: List<AsideConnection>
         val p2pToClose: List<PeerOffer>
@@ -1708,7 +1709,7 @@ class RemoteChannel private constructor(
             movedTarget = null
             joining = joiningRelays.map { it.transport }
             joiningRelays.clear()
-            ownLanes = ownDataLanes.keys.toList()
+            ownLanes = ownDataLanes.toList()
             ownDataLanes.clear()
             asides = clearAsidesLocked()
             reconnectingTimerJob?.cancel()
@@ -1722,7 +1723,7 @@ class RemoteChannel private constructor(
         pairingWaiter?.completeExceptionally(CancellationException("Channel stopped"))
         movedTransport?.close()
         for (transport in joining) transport.close()
-        for (lane in ownLanes) lane.close()
+        for (lane in ownLanes) lane.end()
         for (a in asides) a.close()
         for (offer in p2pToClose) offer.close()
         scope.cancel()
@@ -6168,18 +6169,68 @@ class RemoteChannel private constructor(
         true
     }
 
-    internal fun keepOwnDataLane(lane: ClientDataLane): Boolean = synchronized(lock) {
-        val origin = lane.ownRelayOrigin ?: return false
-        if (stopped || relay?.allowsOwnRelay(origin) != true) return false
-        ownDataLanes[lane] = origin
-        true
+    /** Follow one joined socket through hello, welcome, desktop selection and eventual close. */
+    internal inner class OwnDataRelay(
+        private val connection: Transport,
+        val origin: String,
+        private val account: String?,
+        private val owner: Any?,
+    ) : Transport by connection {
+        @Volatile var withdrawn = false
+            private set
+        private var lane: ClientDataLane? = null
+        private var closed = false
+
+        fun allowedLocked(): Boolean = !stopped && !withdrawn && relay != null &&
+            owner === relay.companyOwner() && (owner == null || clientProvider().account == account) &&
+            relay.allowsOwnRelay(origin)
+
+        fun withdrawLocked() {
+            withdrawn = true
+            ownDataLanes.remove(this)
+            lane?.let { rdViewers.remove(it) }
+        }
+
+        private fun currentLocked(): Boolean {
+            if (this !in ownDataLanes) return false
+            if (allowedLocked()) return true
+            withdrawLocked()
+            return false
+        }
+
+        fun current(): Boolean = synchronized(lock) { currentLocked() }
+
+        fun attach(active: ClientDataLane): Boolean = synchronized(lock) {
+            if (!currentLocked()) return false
+            lane = active
+            true
+        }
+
+        // After removal under lock, no further attachment can take place.
+        fun end() {
+            lane?.endDesktop(withdrawn) ?: close()
+        }
+
+        override fun close() {
+            synchronized(lock) {
+                if (closed) return
+                closed = true
+                ownDataLanes.remove(this)
+            }
+            connection.close()
+        }
     }
 
-    internal fun releaseDataLane(lane: ClientDataLane) {
+    internal fun registerOwnDataLane(ctx: DataLaneContext, origin: String, transport: Transport): OwnDataRelay? =
         synchronized(lock) {
-            rdViewers.remove(lane)
-            ownDataLanes.remove(lane)
+            val entry = OwnDataRelay(transport, origin, ctx.client.account, ctx.companyOwner)
+            if (!entry.allowedLocked()) return null
+            ownDataLanes.add(entry)
+            entry
         }
+
+    internal fun releaseDataLane(lane: ClientDataLane) {
+        synchronized(lock) { rdViewers.remove(lane) }
     }
 
     private fun permitsRdLocked(viewer: RdViewer, welcome: Welcome? = null): Boolean {

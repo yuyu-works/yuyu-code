@@ -154,7 +154,15 @@ class ComputerLiveLaneTest {
     fun `a signed out local pairing can still view a window without a company list`() =
         runBlocking { exercise("own", Refresh.SIGNED_OUT) }
 
-    private enum class Refresh { WELCOME, ACK, REMOVE, OTHER, PERSONAL, SIGNED_OUT }
+    @Test
+    fun `a window rechecks before hello even if policy notification is still pending`() =
+        runBlocking { exercise("own", Refresh.HELLO) }
+
+    @Test
+    fun `withdrawing and reauthorizing a window relay cannot resume its old handshake`() =
+        runBlocking { exercise("own", Refresh.RESTORE) }
+
+    private enum class Refresh { HELLO, RESTORE, WELCOME, ACK, REMOVE, OTHER, PERSONAL, SIGNED_OUT }
 
     private suspend fun exercise(mode: String, refresh: Refresh? = null): Unit = withTimeout(10_000L) {
         var saved: String? = null
@@ -250,7 +258,26 @@ class ComputerLiveLaneTest {
                     }
                 }
             }
+            val beforeHello = refresh == Refresh.HELLO || refresh == Refresh.RESTORE
             val dataHost = launch {
+                if (beforeHello) {
+                    val peer = object : Transport by server {
+                        override fun send(message: ByteArray) {
+                            refreshPolicy()
+                            if (refresh == Refresh.RESTORE) {
+                                channel.relayPolicyChanged()
+                                assertTrue(data.isClosed, "The pending handshake must close immediately")
+                                policy.set(listed)
+                                channel.relayPolicyChanged()
+                            } else {
+                                server.send(message)
+                            }
+                        }
+                    }
+                    fixture.acceptHostHandshake(peer, host)
+                    assertTrue(runCatching { server.receive() }.isFailure, "No hello on a withdrawn relay")
+                    return@launch
+                }
                 val ch = fixture.acceptHostHandshake(server, host)
                 val hello = (ch.open(server.receive()) as NoiseChannel.Message.Json).value
                 assertEquals("data", hello.str("role"))
@@ -295,7 +322,7 @@ class ComputerLiveLaneTest {
                 )
             }
             val result = openWindow()
-            if (refresh == Refresh.WELCOME || refresh == Refresh.ACK) {
+            if (beforeHello || refresh == Refresh.WELCOME || refresh == Refresh.ACK) {
                 assertTrue(result.isFailure)
                 dataHost.join()
                 assertTrue(data.isClosed)
@@ -315,7 +342,7 @@ class ComputerLiveLaneTest {
                         assertEquals("forbidden", (refused as? HostRpcException)?.code)
                         if (refresh != null) {
                             refreshPolicy()
-                            channel.accountChanged()
+                            channel.relayPolicyChanged()
                             if (mode == "own" && refresh == Refresh.REMOVE) {
                                 assertTrue(lane.isClosed)
                                 assertTrue(lane.rdWithdrawn)

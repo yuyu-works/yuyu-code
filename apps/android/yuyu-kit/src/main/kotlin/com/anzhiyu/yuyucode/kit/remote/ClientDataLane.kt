@@ -162,8 +162,9 @@ class ClientDataLane(
     @Volatile internal var rdWithdrawn = false
         private set
     // A desktop, window or standalone transfer can use a different relay from its control connection.
-    internal var ownRelayOrigin: String? = null
-        private set
+    private val ownRelay = transport as? RemoteChannel.OwnDataRelay
+    internal val ownRelayOrigin: String? get() = ownRelay?.origin
+    private fun ownRelayCurrent() = ownRelay == null || (!isClosed && ownRelay.current())
     private var laneOwner: RemoteChannel? = null
 
     internal fun endDesktop(withdrawn: Boolean) {
@@ -173,7 +174,7 @@ class ClientDataLane(
 
     private fun keepDesktop(via: RemoteChannel, ctx: RemoteChannel.DataLaneContext): Boolean {
         if (rd != null) return via.isRdRelayActive(rd.binding)
-        return via.keepRdViewer(ctx, this, routeKind, ::endDesktop) && rememberOwner(via)
+        return ownRelayCurrent() && via.keepRdViewer(ctx, this, routeKind, ::endDesktop) && rememberOwner(via)
     }
 
     private fun rememberOwner(via: RemoteChannel): Boolean {
@@ -461,10 +462,7 @@ class ClientDataLane(
             }
             val context = via.dataLaneContext()
             fun checkConnection(lane: ClientDataLane) {
-                val origin = lane.ownRelayOrigin
-                if (!via.computerLiveCurrent(context) ||
-                    (origin != null && (lane.isClosed || context.relay?.allowsOwnRelay(origin) != true))
-                ) {
+                if (!via.computerLiveCurrent(context) || !lane.ownRelayCurrent()) {
                     throw HostRpcException("host_offline", "Host connection changed", reason = HostRpcException.REASON_HOST_OFFLINE)
                 }
             }
@@ -522,6 +520,10 @@ class ClientDataLane(
             return handshake.split()
         }
 
+        private fun relayWithdrawn() = HostRpcException(
+            "host_offline", "Relay no longer available", reason = HostRpcException.REASON_HOST_OFFLINE,
+        )
+
         /**
          * Runs a `Noise_IK` handshake + `hello { role: "data" }` + `welcome` over an already-connected [transport].
          */
@@ -566,6 +568,7 @@ class ClientDataLane(
                     computerLive = viewer != null,
                 )
                 for (frame in sendChannel.seal(NoiseChannel.Message.Json(hello))) {
+                    if (transport is RemoteChannel.OwnDataRelay && !transport.current()) throw relayWithdrawn()
                     transport.send(frame)
                 }
 
@@ -864,29 +867,38 @@ class ClientDataLane(
                                     throw officialRelayRestrictedError(p2pReason = P2pFailureReason.UNSUPPORTED)
                                 }
                                 val transport = RelayTransport(settled.socket)
-                                return handshake(
-                                    transport = transport,
-                                    hostKey = hostKey,
-                                    deviceKey = key,
-                                    client = ctx.client,
-                                    routeKind = routeKind,
-                                    p2pFeature = ctx.hasLocalPeers,
-                                    computerLiveViewer = viewer,
-                                    desktop = desktop,
-                                    onEnded = ended,
-                                ).also { lane ->
-                                    if (routeKind == DataLaneRouteKind.OWN_RELAY) {
-                                        lane.ownRelayOrigin = settled.relay
-                                        // Desktop candidates register when their race picks a winner.
-                                        if (!desktop && (!via.keepOwnDataLane(lane) || !lane.rememberOwner(via))) {
-                                            lane.close()
-                                            throw HostRpcException(
-                                                "host_offline", "Relay no longer available",
-                                                reason = HostRpcException.REASON_HOST_OFFLINE,
-                                            )
-                                        }
+                                val own = if (routeKind == DataLaneRouteKind.OWN_RELAY) {
+                                    via.registerOwnDataLane(ctx, settled.relay, transport) ?: run {
+                                        transport.close()
+                                        if (desktop) return null
+                                        throw relayWithdrawn()
                                     }
+                                } else null
+                                // Handshake closes its transport on failure or cancellation. Only the
+                                // withdrawn candidate should drop out of a desktop race with LAN.
+                                val lane = try {
+                                    handshake(
+                                        transport = own ?: transport,
+                                        hostKey = hostKey,
+                                        deviceKey = key,
+                                        client = ctx.client,
+                                        routeKind = routeKind,
+                                        p2pFeature = ctx.hasLocalPeers,
+                                        computerLiveViewer = viewer,
+                                        desktop = desktop,
+                                        onEnded = ended,
+                                    )
+                                } catch (error: Exception) {
+                                    currentCoroutineContext().ensureActive()
+                                    if (desktop && own?.withdrawn == true) return null
+                                    throw error
                                 }
+                                if (own != null && (!own.attach(lane) || !lane.ownRelayCurrent())) {
+                                    lane.close()
+                                    if (desktop) return null
+                                    throw relayWithdrawn()
+                                }
+                                return lane
                             }
                             RelayDialResult.Forbidden -> {
                                 if (dialList.any { it.sendsToken }) {
@@ -931,7 +943,8 @@ class ClientDataLane(
                 val lane = dial.run(accept = { way, candidate ->
                     chosen.set(way)
                     node.taken = way == RdWay.NODE
-                    val accepted = !candidate.isClosed && candidate.keepDesktop(via, ctx) && rd.accept(candidate)
+                    val accepted = !candidate.isClosed && candidate.keepDesktop(via, ctx) &&
+                        rd.accept(candidate) && candidate.ownRelayCurrent()
                     if (!accepted) {
                         node.taken = false
                         chosen.set(null)
@@ -976,6 +989,10 @@ class ClientDataLane(
                 }
                 if (lane != null) {
                     if (race.punchLate(rd.nowMs() - start)) via.rdPunchResult(ctx, failed = true)
+                    if (!lane.ownRelayCurrent()) {
+                        lane.close()
+                        throw relayWithdrawn()
+                    }
                     return lane
                 }
                 nodeError?.let { error ->
