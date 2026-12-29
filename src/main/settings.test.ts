@@ -155,13 +155,34 @@ describe('the onboarding and the cloud switch on load', () => {
     expect(isOnboardingModeSelected(store.get().onboarding)).toBe(true)
   })
 
-  it('resets unfinished onboarding past choose back to choose on relaunch so mode stays unselected', async () => {
+  it('resumes unfinished local onboarding at agents without enabling cloud or catalog', async () => {
+    await save({
+      version: 1,
+      initialSetup: { done: true },
+      onboarding: { done: false, step: 'agents' },
+      cloud: { enabled: false },
+    })
+    const store = await SettingsStore.load(dir)
+    expect(store.get().onboarding).toEqual({ done: false, step: 'agents' })
+    expect(isOnboardingModeSelected(store.get().onboarding)).toBe(true)
+    expect(effectiveDesktopCloudEnabled(store.get())).toBe(false)
+    expect(effectiveDesktopMarketplaceCatalogEnabled(store.get())).toBe(false)
+    expect(hostSettings(store.get(), 'en')).toMatchObject({
+      downloadService: false,
+      marketplaceCatalog: false,
+    })
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().onboarding.step).toBe('agents')
+  })
+
+  it('returns to choose on relaunch when local mode was not explicitly selected', async () => {
     for (const [step, cloudEnabled] of [
       ['welcome', true],
       ['choose', true],
       ['sign-in', true],
       ['agents', true],
-      ['agents', false],
+      ['sign-in', false],
+      ['agents', undefined],
     ] as const) {
       await save({
         version: 1,
