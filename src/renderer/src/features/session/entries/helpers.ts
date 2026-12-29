@@ -209,11 +209,13 @@ export function respondToPermission(
   requestId: string,
   optionId: string,
   note?: string,
+  version?: number,
 ) {
   return submitPermission({
     sessionId,
     requestId,
     optionId,
+    ...(version !== undefined ? { version } : {}),
     ...(note ? { note } : {}),
   })
 }

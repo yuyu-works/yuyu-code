@@ -984,7 +984,10 @@ function AnswerBody({
   }
   const respond = (option: PermissionOption, label: string) =>
     permission &&
-    submit(() => respondToPermission(item.sessionId, permission.requestId, option.id), label)
+    submit(
+      () => respondToPermission(item.sessionId, permission.requestId, option.id, undefined, permission.version),
+      label,
+    )
   const submitSingleQuestionChoice = (index: number | null, label: string) =>
     permission &&
     submit(

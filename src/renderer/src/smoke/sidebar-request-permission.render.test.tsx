@@ -356,6 +356,13 @@ it('keeps number shortcuts out of editable fields and composition', async () => 
   expect(answer).toHaveBeenCalledTimes(1)
 })
 
+it.each(['Allow once', 'Deny'])('returns the displayed permission revision on %s', async (label) => {
+  await show(item({ version: 42 }))
+  fireEvent.click(button(label)!)
+  await settle()
+  expect(answer.mock.calls[0]?.[1]).toMatchObject({ requestId: 'req', version: 42 })
+})
+
 it('offers a pause message, never an undo of a permission', async () => {
   await show()
   await act(async () => {
