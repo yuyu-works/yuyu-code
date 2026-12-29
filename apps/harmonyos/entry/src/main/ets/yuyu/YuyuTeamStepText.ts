@@ -204,6 +204,8 @@ const WORDS = inBoth({
     '数字 10 分钟内有效。约好时间，重新申请一次。',
     'The code works for 10 minutes. Agree on a time, then request again.',
   ],
+  retryDeclined: ['上次被拒绝了，这次核对数字', 'Your last request was declined. Check the digits this time.'],
+  incompleteLink: ['这个链接不完整', 'This link is incomplete'],
   declinedByMe: ['你在另一台设备上拒绝了这台手机', 'You declined this phone on another device'],
   declinedTitle: ['{person}没有核准这台手机', '{person} didn’t approve this phone'],
   declined: [

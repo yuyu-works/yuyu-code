@@ -26,7 +26,7 @@ test('a phone asks once, with keys of its own, and goes on with them after a res
   const { sign, kem } = parseTeamEnrollment(bytesOf(row.body));
   assert.deepEqual(asking, {
     step: 'waiting', requestId: row.requestId, fingerprint: await teamFingerprint(sign, kem),
-    expiresAt: Date.parse(row.expiresAt), isScannable: true, isByLink: false, cameBy: '', inviterId: '',
+    expiresAt: Date.parse(row.expiresAt), isScannable: true, isByLink: false, followsDecline: false, cameBy: '', inviterId: '',
     inviterName: '', checkers: [], digits: null, facts: null, isConfirmed: false, end: null,
   });
   await phone.ask(MODEL);
@@ -161,6 +161,7 @@ test('a request that is over says how, also after a restart, and makes room for 
     await phone.ask(MODEL);
     assert.deepEqual([phone.asking.step, phone.asking.isScannable, phone.asking.end], ['waiting', isScannable, null]);
     assert.equal(phone.team.needsDigits, !isScannable);
+    assert.equal(phone.asking.followsDecline, reason === 'declined');
     assert.notEqual(world.requests.at(-1).deviceId, deviceId);
   };
   await phone.ask(MODEL);
@@ -172,6 +173,21 @@ test('a request that is over says how, also after a restart, and makes room for 
   world.time += 49 * HOUR;
   await ends('expired', '', false);
   assert.deepEqual([world.requests.length, phone.code, world.alarms], [4, '', []]);
+});
+
+test('the reason to compare digits survives a busy server and a restart', async () => {
+  const { world, phone, computer, tang } = await newPhone();
+  await phone.ask(MODEL);
+  await world.act(computer, phone.asking.requestId, 'decline');
+  await phone.sync.refresh();
+  world.answer = async (request) => isAsking(request) ? reply(429, { error: 'rate_limited' }) : null;
+  assert.equal(await obstacleOf(phone.ask(MODEL)), 'too-often');
+  world.answer = null;
+  await phone.restart();
+  assert.deepEqual([phone.asking.end.reason, phone.asking.end.by], ['declined', tang.id]);
+  await phone.ask(MODEL);
+  await phone.restart();
+  assert.deepEqual([phone.asking.followsDecline, phone.asking.isScannable, phone.code], [true, false, '']);
 });
 
 test('how the last request ended is told before there is another one', async () => {

@@ -82,6 +82,8 @@ export interface TeamOwnRequest {
   nonce: TeamSecret;
   /** What only the code has that another phone of the account reads, or null when no code lets this device in. */
   scan: TeamSecret | null;
+  /** Local to this request. Empty when the previous decline named nobody, absent for other requests. */
+  previousDeclineBy?: string;
   body: Uint8Array;
   signature: Uint8Array;
   /** What kind of phone this is, '' when nobody is told. */
@@ -272,6 +274,7 @@ function encodeRequest(request: TeamOwnRequest): TeamCborValue {
     request.check !== null ? encodeCheck(request.check) : undefined,
     request.facts !== null ? encodeFacts(request.facts) : undefined,
     encodeFlag(request.isReviewed),
+    request.previousDeclineBy === undefined ? undefined : TeamCborValue.text(request.previousDeclineBy),
   ]);
 }
 
@@ -396,6 +399,7 @@ function readRequest(request: Fields): TeamOwnRequest {
     check: check === undefined ? null : readCheck(check.asMap()),
     facts: facts === undefined ? null : readFacts(facts.asMap()),
     isReviewed: readFlag(request, 10),
+    previousDeclineBy: request.get(11)?.asText(),
   };
 }
 

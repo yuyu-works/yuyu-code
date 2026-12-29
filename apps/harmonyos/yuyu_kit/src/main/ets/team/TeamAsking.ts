@@ -65,6 +65,8 @@ export interface TeamAsking {
    * holds, digits have to be compared.
    */
   isByLink: boolean;
+  /** A confirmed decline, as distinct from a timeout or lost keys. */
+  followsDecline: boolean;
   /** What the invitation was that this one came by: for the web, from the app, or open to everybody. '' for none. */
   cameBy: '' | 'web' | 'app' | 'open';
   /** The account that sent it, and its name, or ''. */
@@ -177,6 +179,7 @@ export function teamAskingOf(work: TeamWork, accountId: string): TeamAsking | nu
     expiresAt: isBoundToInvite ? Math.min(expiresAt, invite.expiresAt) : expiresAt,
     isScannable: request !== null && request.scan !== null,
     isByLink,
+    followsDecline: request?.previousDeclineBy !== undefined,
     cameBy: invite === null ? '' : invite.isOpen ? 'open' : invite.preview === null ? 'app' : 'web',
     inviterId: invite?.inviterId ?? '',
     inviterName: invite?.inviterName ?? '',
@@ -225,6 +228,15 @@ export class TeamAsker {
       kind: PHONE,
     };
     const inviteId = invite === null || invite.id.length === 0 ? undefined : teamIdBytes(invite.id);
+    const previousDeclineBy = marks.end?.reason === 'declined' ? marks.end.by : undefined;
+    if (previousDeclineBy !== undefined) {
+      marks.needsDigits = true;
+      // Keep the invitation's project and record anchor, but do not offer one-tap approval again.
+      if (invite !== null) {
+        invite.secret?.bytes().fill(0);
+        invite.secret = null;
+      }
+    }
     const secret = invite?.secret ?? null;
     const mac = inviteId === undefined || secret === null
       ? undefined : await teamEnrollMac(applicant, inviteId, secret.bytes());
@@ -241,7 +253,7 @@ export class TeamAsker {
         signSeed: new TeamSecret(made.seed), kemSecret: new TeamSecret(made.secret),
       },
       nonce: new TeamSecret(nonce), scan: isScannable ? new TeamSecret(random()) : null, body, signature, model,
-      expiresAt: 0, check: null, facts: null, isReviewed: false,
+      expiresAt: 0, check: null, facts: null, isReviewed: false, previousDeclineBy,
     };
     const { end } = marks;
     keys.request = request;
@@ -280,7 +292,9 @@ export class TeamAsker {
         throw teamObstacleOf(failure);
       }
       if (this.request === request) {
-        this.finish(null, false);
+        // An unaccepted retry, including a rate limit, has no new outcome to replace the decline.
+        const by = request.previousDeclineBy;
+        this.finish(by === undefined ? null : endOf('declined', by), false);
         const { instance, invite } = parseTeamEnrollment(request.body);
         if (failure.status === 400 && invite !== undefined) {
           // An invitation runs out long before the account's place in the team does.

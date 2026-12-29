@@ -124,7 +124,7 @@ test('only whole invitations are read', async () => {
   ];
   for (const text of refused) assert.equal(readTeamInvitation(text), null, text);
   // Of these there is more to copy.
-  const parts = [page, `${page}#`, native, `${native}${token}.${secret}`, ` ${token}\n`];
+  const parts = [page, `${page}#`, native, `${native}${token}.${secret}`, ` ${token}\n`, ` #${token}\n`, hash];
   const others = ['', '支付组', sent.code.slice(0, -1), `${token}.${secret}`, `${token}a`];
   assert.deepEqual([parts, others].map((texts) => texts.map(isPartOfTeamLink)),
     [parts.map(() => true), others.map(() => false)]);
@@ -293,6 +293,36 @@ test('one tap lets in whoever came by a link from the app', async () => {
   await letIn(world, phone, 3);
   assert.deepEqual([phone.team.approval, phone.asking, phone.content.keyState], ['approved', null, 'open']);
   assert.deepEqual([alarmsOf(world), askedForKeys(world)], [[], true]);
+});
+
+test('a declined request retains the invitation but only digits can approve the next request', async () => {
+  const { world, tang, phone } = await outside();
+  const sent = world.invitations.make({ who: tang });
+  await phone.take(sent.app);
+  await world.act(world.computer, phone.asking.requestId, 'decline');
+  await phone.sync.refresh();
+  await phone.restart();
+  await phone.ask(MODEL);
+  const { invite, mac } = askedFor(world);
+  assert.deepEqual([invite, mac], [idBytes(sent.row.id), undefined]);
+  await phone.restart();
+  assert.deepEqual([phone.asking.followsDecline, phone.asking.isByLink, phone.code], [true, false, '']);
+  await letIn(world, phone, 3);
+  assert.deepEqual([phone.asking.end.reason, askedForKeys(world)], ['unproven', false]);
+});
+
+test('when a declined link expires the retry still explains the digits and accepts a match', async () => {
+  const { world, tang, phone } = await outside();
+  await phone.take(world.invitations.make({ who: tang }).app);
+  await world.act(world.computer, phone.asking.requestId, 'decline');
+  await phone.sync.refresh();
+  pass(world, phone, 48 * HOUR);
+  await phone.ask(MODEL);
+  const { invite, mac } = askedFor(world);
+  assert.deepEqual([invite, mac, phone.asking.followsDecline, phone.code], [undefined, undefined, true, '']);
+  await compare(world, phone);
+  await letIn(world, phone, 4);
+  assert.equal(phone.team.approval, 'approved');
 });
 
 test('a link from the app holds the server to its record', async () => {
