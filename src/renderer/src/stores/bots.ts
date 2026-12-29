@@ -1850,14 +1850,22 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   },
 
   async keepHere(botId, moveId, confirmArrived, keepThere) {
-    const move = get().byId[botId]?.pendingMove
-    if (move?.moveId !== moveId || (get().homes[botId] ?? botHost(botId)) !== null) return false
+    const bot = get().byId[botId]
+    const move = bot?.pendingMove
+    if ((move?.moveId ?? bot?.damagedMove) !== moveId) return false
+    if ((get().homes[botId] ?? botHost(botId)) !== null) return false
     const result = await hostAt(null, 'bots.moveHome', {
       botId,
-      hostId: move.hostId,
+      hostId: move?.hostId ?? 'local',
       keepHere: moveId,
       ...(confirmArrived ? { confirmArrived: true } : {}),
       ...(keepThere ? { keepThere: true } : {}),
+    }).catch(async (error: unknown) => {
+      if (bot?.damagedMove)
+        await get()
+          .load(null)
+          .catch(() => {})
+      throw error
     })
     if (!result) await get().load(null)
     return result?.confirmArrived === true

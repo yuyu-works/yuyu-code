@@ -22,6 +22,9 @@ import {
   promptInput,
   questionAnswer,
 } from './connection'
+import { sideVerdict } from '../sessions/side-gate'
+import { PluginRequests, type PluginRequestsHost } from '../sessions/plugin-requests'
+import type { Live } from '../sessions/live'
 import { OpenCodeFolders } from './folders'
 import type { FormInfo, MessageInfo, ServerEvent } from './protocol'
 import { ServerError, type RunningServer, type ServerApi } from './server'
@@ -2196,6 +2199,74 @@ describe('permission requests', () => {
   })
 })
 
+describe('OpenCode waiting snapshots', () => {
+  const permission = (sessionID: string, id: string) => ({
+    id,
+    sessionID,
+    action: 'edit',
+    resources: ['file.ts'],
+  })
+
+  it('skips an answer received while forms load without dropping another request', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    const forms = Promise.withResolvers<{ data: FormInfo[] }>()
+    setup.server.on('GET', /\/permission$/, () => ({
+      data: [permission(id, 'old'), permission(id, 'other')],
+    }))
+    setup.server.on('GET', /\/form$/, () => forms.promise)
+    await setup.connection.resumeSession(id, CWD)
+    setup.server.push({
+      type: 'permission.replied',
+      data: { sessionID: id, requestID: 'old', reply: 'reject' },
+    })
+    forms.resolve({ data: [] })
+    await settle()
+    expect(thread.asked.map((request) => request.toolCallId)).toEqual(['other'])
+    expect(setup.server.posts(/\/permission\/old\/reply$/)).toHaveLength(0)
+  })
+
+  it('keeps a local reply pending and allows a fresh read after a failed post', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    const request = permission(id, 'local')
+    const reply = Promise.withResolvers<void>()
+    setup.server.on('GET', /\/permission$/, () => ({ data: [request] }))
+    setup.server.on('POST', /\/permission\/local\/reply$/, () => reply.promise)
+    setup.server.push({ type: 'permission.asked', data: request })
+    await settle()
+    expect(setup.server.posts(/\/permission\//)).toHaveLength(1)
+    await setup.connection.resumeSession(id, CWD)
+    await settle()
+    expect(thread.asked).toHaveLength(1)
+    expect(setup.server.posts(/\/permission\//)).toHaveLength(1)
+
+    reply.reject(new Error('Unable to send'))
+    await settle()
+    setup.server.on('POST', /\/permission\/local\/reply$/, () => ({}))
+    await setup.connection.resumeSession(id, CWD)
+    await settle()
+    expect(thread.asked).toHaveLength(2)
+    expect(setup.server.posts(/\/permission\//)).toHaveLength(2)
+  })
+
+  it('skips a cancelled form while permissions load', async () => {
+    const setup = await connect()
+    const { id, thread } = await session(setup)
+    const permissions = Promise.withResolvers<{ data: never[] }>()
+    const event = as(recorded('question'), id).find((e) => e.type === 'form.created')
+    const { form } = event?.data as { form: FormInfo }
+    setup.server.on('GET', /\/permission$/, () => permissions.promise)
+    setup.server.on('GET', /\/form$/, () => ({ data: [form] }))
+    await setup.connection.resumeSession(id, CWD)
+    setup.server.push({ type: 'form.cancelled', data: { sessionID: id, id: form.id } })
+    permissions.resolve({ data: [] })
+    await settle()
+    expect(thread.asked).toHaveLength(0)
+    expect(setup.server.posts(/\/form\//)).toHaveLength(0)
+  })
+})
+
 describe('questions', () => {
   const form = (): FormInfo =>
     (
@@ -3756,5 +3827,311 @@ describe('forgetting an active turn', () => {
     expect(thread.effects.filter((effect) => effect.kind === 'roundResumed')).toEqual([
       { kind: 'roundResumed', background: false },
     ])
+  })
+})
+
+describe('OpenCode folder tools', () => {
+  const server = (name: string): McpServer => ({
+    type: 'http',
+    name,
+    url: 'http://127.0.0.1:9999/mcp',
+    headers: [],
+  })
+  const list = (names: string[]) => ({ data: names.map((name) => ({ name, status: 'connected' })) })
+  async function start(action: string, mounted: string[], read: () => unknown, script?: string) {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/mcp\?/, read)
+    const { id, thread } = await session(setup, { mcpServers: mounted.map(server) })
+    const messageID = 'message'
+    const name = script ? 'execute' : action
+    const call = { sessionID: id, assistantMessageID: messageID, id: 'call' }
+    thread.answer = () => ({ optionId: 'allow-once' })
+    setup.server.push(
+      { type: 'session.tool.input.started', data: { ...call, name } },
+      { type: 'session.tool.called', data: { ...call, input: script ? { code: script } : {} } },
+      {
+        type: 'permission.asked',
+        data: {
+          id: 'ask',
+          sessionID: id,
+          action,
+          resources: ['*'],
+          save: ['*'],
+          source: { type: 'tool', messageID, id: call.id },
+        },
+      },
+    )
+    return { ...setup, id, thread }
+  }
+
+  async function verify(
+    setup: Awaited<ReturnType<typeof start>>,
+    action: string,
+    own: boolean | null,
+    display: boolean,
+    plugin: boolean,
+  ) {
+    const { thread, server, id } = setup
+    const request = thread.asked[0]!
+    expect(thread.asked).toHaveLength(1)
+    expect(request.ownTool).toBe(own)
+    expect(request.mcpTool).toEqual(
+      display ? { server: 'kettu', tool: 'list_sessions' } : undefined,
+    )
+    expect(permissionToolIdentity(request, null)).toEqual(
+      display ? { displayMcpTool: request.mcpTool } : {},
+    )
+    expect(JSON.stringify(thread.state)).not.toContain('ownTool')
+    const entry = thread.state.byId[request.toolEntryId]
+    if (entry?.kind !== 'tool') throw new Error('Expected a tool')
+    expect(sideVerdict('opencode', entry, request)).toBe(own ? 'go' : 'stop')
+    const live = { id, record: { origin: 'user' }, thread: thread.state } as Live
+    const check = vi.fn().mockResolvedValue(null)
+    const plugins = new PluginRequests({
+      live: new Map([[id, live]]),
+      isHeld: () => false,
+      summary: () => ({}),
+      deps: { plugins: { wants: () => true, check } },
+    } as unknown as PluginRequestsHost)
+    await plugins.check(live, request, new AbortController().signal)
+    expect(check.mock.calls[0]?.[2]).toEqual({ approve: plugin })
+    expect(request.options).toEqual([
+      { id: 'allow-once', name: 'Allow once', kind: 'allow_once' },
+      ...(action === 'shell'
+        ? []
+        : [{ id: 'allow-always', name: 'Always allow `*`', kind: 'allow_always' }]),
+      { id: 'reject', name: 'Deny', kind: 'reject_once' },
+    ])
+    expect(server.posts(/\/permission\//)).toEqual([
+      {
+        method: 'POST',
+        path: `/api/session/${id}/permission/ask/reply`,
+        body: { decision: 'once' },
+      },
+    ])
+    expect(server.sent.filter((sent) => sent.path.startsWith('/api/mcp?'))).toHaveLength(
+      action.startsWith('kettu_') ? 1 : 0,
+    )
+  }
+
+  const script = 'tools.kettu.list_sessions()'
+  const own = ['kettu', 'github']
+  const cases: [string, string[], string[], boolean | null, boolean, boolean, string?][] = [
+    ['kettu_list_sessions', own, own, true, true, false],
+    ['kettu_list_sessions', own, own, true, false, false, script],
+    ['kettu_tidy__sort', own, own, true, false, false],
+    ['kettu_notes_add', own, [...own, 'kettu_notes'], null, false, false],
+    ['kettu_notes_add', own, ['kettu_notes'], false, false, false],
+    ['kettu_list_sessions', own, [...own, 'kettu.list'], null, false, false],
+    ['kettu_list_sessions', ['github'], own, false, false, false],
+    ['github_create_issue', own, own, false, false, false, script],
+    ['shell', own, own, false, false, false, script],
+    ['github_create_issue', own, own, false, false, true],
+    ['kettu_tidy__sort', own, own, true, false, false, 'tools.github.search()'],
+    ['kettu_notes_add', own, [...own, 'kettu_notes'], null, false, false, 'tools.github.search()'],
+  ]
+  it.each(cases)(
+    'matches %s against the folder servers (%#)',
+    async (action, mounted, names, value, display, plugin, code) => {
+      const setup = await start(action, mounted, () => list(names), code)
+      await settle()
+      await verify(setup, action, value, display, plugin)
+    },
+  )
+
+  it.each(['missing', 'timeout'])('uses mounted names on a %s response', async (kind) => {
+    const action = 'kettu_list_sessions'
+    vi.useFakeTimers()
+    try {
+      const setup = await start(action, own, () =>
+        kind === 'timeout' ? new Promise(() => {}) : undefined,
+      )
+      await vi.advanceTimersByTimeAsync(2000)
+      await verify(setup, action, true, true, false)
+      expect(setup.log.some((line) => line.includes('MCP'))).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('completes a standalone tool row after the folder lookup and reply', async () => {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/mcp\?/, () => list(own))
+    const { id, thread } = await session(setup, { mcpServers: own.map(server) })
+    thread.answer = () => ({ optionId: 'allow-once' })
+    setup.server.push({
+      type: 'permission.asked',
+      data: { id: 'ask', sessionID: id, action: 'kettu_list_sessions', resources: ['*'] },
+    })
+    await settle()
+    expect(thread.asked[0]?.ownTool).toBe(true)
+    expect(thread.tool('ask')?.status).toBe('completed')
+  })
+
+  it('uses the script replayed while reading folder servers', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof list>>()
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/mcp\?/, () => pending.promise)
+    const { id, thread } = await session(setup, { mcpServers: own.map(server) })
+    const call = { sessionID: id, assistantMessageID: 'message', id: 'call' }
+    const code = 'tools.kettu.list_sessions(); tools.github.search()'
+    thread.answer = () => ({ optionId: 'allow-once' })
+    setup.server.push({
+      type: 'permission.asked',
+      data: {
+        id: 'ask',
+        sessionID: id,
+        action: 'kettu_list_sessions',
+        resources: ['*'],
+        source: { type: 'tool', messageID: call.assistantMessageID, id: call.id },
+      },
+    })
+    expect(thread.asked).toEqual([])
+    setup.server.push(
+      { type: 'session.tool.input.started', data: { ...call, name: 'execute' } },
+      { type: 'session.tool.called', data: { ...call, input: { code } } },
+    )
+    pending.resolve(list(own))
+    await settle()
+    expect(thread.asked).toHaveLength(1)
+    const request = thread.asked[0]!
+    expect(request.ownTool).toBe(true)
+    expect(request.mcpTool).toBeUndefined()
+    expect(thread.state.byId[request.toolEntryId]).toMatchObject({
+      title: 'kettu.list_sessions, github.search',
+      toolKind: 'other',
+      rawInput: code,
+    })
+  })
+
+  it('honors an answer received while reading folder servers', async () => {
+    const pending = Promise.withResolvers<ReturnType<typeof list>>()
+    const setup = await start('kettu_list_sessions', own, () => pending.promise)
+    setup.server.push({
+      type: 'permission.asked',
+      data: { sessionID: setup.id, id: 'ask', action: 'kettu_list_sessions', resources: ['*'] },
+    })
+    expect(setup.server.sent.filter((sent) => sent.path.startsWith('/api/mcp?'))).toHaveLength(1)
+    expect(setup.thread.asked).toEqual([])
+    setup.server.push({
+      type: 'permission.replied',
+      data: { sessionID: setup.id, requestID: 'ask', reply: 'once' },
+    })
+    pending.resolve(list(own))
+    await settle()
+    expect(setup.thread.asked).toEqual([])
+    expect(setup.server.posts(/\/permission\//)).toEqual([])
+  })
+
+  const permission = { id: 'ask', sessionID: SES, action: 'kettu_list_sessions', resources: ['*'] }
+
+  async function failedLoad() {
+    const { server: api, connection } = await connect()
+    const pending = Promise.withResolvers<ReturnType<typeof list>>()
+    const first = new TestThread(SES)
+    const next = new TestThread(SES)
+    first.answer = () => ({ optionId: 'allow-once' })
+    next.answer = first.answer
+    const load = () => connection.loadSession(SES, CWD, { mcpServers: own.map(server) })
+    const lookups = () => api.sent.filter(({ path }) => path.startsWith('/api/mcp?'))
+    api.on('GET', /^\/api\/mcp\?/, () => pending.promise)
+    api.on('GET', /\/permission$/, () => ({ data: [permission] }))
+    api.on('GET', /\/message\?/, () => {
+      api.push({ type: 'permission.asked', data: permission })
+      throw new ServerError(500, null, 'Could not load messages')
+    })
+    connection.register(SES, first)
+    await expect(load()).rejects.toThrow('Could not load messages')
+    expect(lookups()).toHaveLength(1)
+    expect(first.asked).toEqual([])
+    api.on('GET', /\/message\?/, () => ({ data: [] }))
+    const replace = (thread: TestThread) => {
+      connection.unregister(SES, first)
+      connection.register(SES, thread)
+    }
+    const replied = () => {
+      api.on('GET', /\/permission$/, () => ({ data: [] }))
+      api.push({
+        type: 'permission.replied',
+        data: { sessionID: SES, requestID: permission.id, reply: 'once' },
+      })
+    }
+    return { api, first, next, pending, load, replace, replied, lookups }
+  }
+
+  it.each(['before', 'after'])(
+    'asks the new thread when folder servers arrive %s the new load',
+    async (when) => {
+      const { api, first, next, pending, load, replace, lookups } = await failedLoad()
+      replace(next)
+      if (when === 'before') {
+        pending.resolve(list(own))
+        await settle()
+        expect(next.asked).toEqual([])
+      }
+      await load()
+      await settle()
+      expect(lookups()).toHaveLength(2)
+      if (when === 'after') {
+        expect(next.asked).toEqual([])
+        pending.resolve(list(own))
+        await settle()
+      }
+      expect(first.asked).toEqual([])
+      expect(next.asked).toHaveLength(1)
+      expect(api.posts(/\/permission\//)).toEqual([
+        {
+          method: 'POST',
+          path: '/api/session/ses_1/permission/ask/reply',
+          body: { decision: 'once' },
+        },
+      ])
+    },
+  )
+
+  it.each(['before', 'after'])(
+    'honors an answer received %s changing threads during the folder lookup',
+    async (when) => {
+      const { api, first, next, pending, load, replace, replied } = await failedLoad()
+      if (when === 'before') replied()
+      replace(next)
+      await load()
+      await settle()
+      if (when === 'after') replied()
+      pending.resolve(list(own))
+      await settle()
+      expect(first.asked).toEqual([])
+      expect(next.asked).toEqual([])
+      expect(api.posts(/\/permission\//)).toEqual([])
+    },
+  )
+
+  it('keeps the folder lookup when the same thread registers again', async () => {
+    const { api, first, pending, load, replace, lookups } = await failedLoad()
+    replace(first)
+    await load()
+    await settle()
+    expect(lookups()).toHaveLength(1)
+    pending.resolve(list(own))
+    await settle()
+    expect(first.asked).toHaveLength(1)
+    expect(api.posts(/\/permission\//)).toHaveLength(1)
+  })
+
+  it('keeps an open permission card when another thread loads the same request', async () => {
+    const { api, first, next, pending, load, replace, lookups } = await failedLoad()
+    const answer = Promise.withResolvers<PermissionAnswer>()
+    first.answer = () => answer.promise
+    pending.resolve(list(own))
+    await settle()
+    expect(first.asked).toHaveLength(1)
+    replace(next)
+    await load()
+    await settle()
+    expect(lookups()).toHaveLength(1)
+    expect(next.asked).toEqual([])
+    answer.resolve({ optionId: 'allow-once' })
+    await settle()
+    expect(api.posts(/\/permission\//)).toHaveLength(1)
   })
 })

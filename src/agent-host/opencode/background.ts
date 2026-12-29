@@ -68,8 +68,9 @@ interface State {
   /** Whether the session is held for a report. */
   handoff: boolean
   timer: ReturnType<typeof setTimeout> | null
-  /** What the host was last told: whether work runs. */
-  told: boolean
+  /** What the host was last told: whether work runs and whether unnamed handoff holds it. */
+  toldRunning: boolean
+  toldUnnamed: boolean
 }
 
 function effects(...list: MapperEffect[]): MapperOutput {
@@ -133,7 +134,8 @@ export class SessionBackground {
         quietNow: false,
         handoff: false,
         timer: null,
-        told: false,
+        toldRunning: false,
+        toldUnnamed: false,
       }
       this.states.set(sessionId, state)
     }
@@ -477,16 +479,39 @@ export class SessionBackground {
       this.owners.delete(info.id)
     }
     const tasks = listed.filter((command) => !over.includes(command)).map(view)
+    if (
+      state.handoff &&
+      listed.some((command) => runs(command) && command.info.metadata?.persistent === true)
+    ) {
+      this.tell(session.id, state)
+    }
     this.host.deliver(session.id, effects({ kind: 'tasks', tasks }))
     this.tell(session.id, state)
   }
 
   private tell(sessionId: string, state: State): void {
-    const running =
-      state.handoff ||
-      [...state.commands.values()].some((command) => command.background && runs(command))
-    if (running === state.told || this.host.closed()) return
-    state.told = running
-    this.host.deliver(sessionId, effects({ kind: 'backgroundRunning', running, listed: false }))
+    let hasRunning = false
+    let hasRunningDaemon = false
+    for (const command of state.commands.values()) {
+      if (!command.background || !runs(command)) continue
+      hasRunning = true
+      if (command.info.metadata?.persistent === true) hasRunningDaemon = true
+    }
+    const running = state.handoff || hasRunning
+    const unnamed = state.handoff && (hasRunningDaemon || !state.toldRunning || state.toldUnnamed)
+    if ((running === state.toldRunning && unnamed === state.toldUnnamed) || this.host.closed()) {
+      return
+    }
+    state.toldRunning = running
+    state.toldUnnamed = unnamed
+    this.host.deliver(
+      sessionId,
+      effects({
+        kind: 'backgroundRunning',
+        running,
+        listed: false,
+        ...(unnamed ? { unnamed: true } : {}),
+      }),
+    )
   }
 }

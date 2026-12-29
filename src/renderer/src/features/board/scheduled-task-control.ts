@@ -1,7 +1,8 @@
 import { useCallback } from 'react'
 import type { TFunction } from 'i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import { isQuotaLimitedTurn, isScheduledTask } from '@shared/scheduled-tasks'
+import { isScheduledTask } from '@shared/scheduled-tasks'
+import { sessionModel, taskCancellationLimit } from '@shared/session-groups'
 import {
   backgroundTaskStopCapability,
   type BackgroundTaskStopCapability,
@@ -14,7 +15,10 @@ import {
 } from '@renderer/features/sidebar/restart-model'
 import { scheduledTime } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
+import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { useThreadsStore } from '@renderer/stores/threads'
 
 export type TaskStopControlMode = 'stop' | 'ask_agent' | 'restart' | 'guidance' | 'unsupported'
 
@@ -152,13 +156,23 @@ export function useTaskStopAction(
     explicitCapability ?? (task ? backgroundTaskStopCapability(task as BackgroundTaskView) : 'none')
   const isScheduled = explicitScheduled ?? (task ? isScheduledTask(task) : false)
   const survivesRestart = explicitSurvivesRestart ?? task?.schedule?.survivesRestart === true
-  const quotaLimited = isQuotaLimitedTurn(summary?.lastTurn, now)
-  const rawResetsAt =
-    summary?.lastTurn?.reason === 'limit' ? summary.lastTurn.limit?.resetsAt : null
-  const quotaResetsAt =
-    typeof rawResetsAt === 'number' && Number.isFinite(rawResetsAt) && rawResetsAt > now
-      ? rawResetsAt
-      : null
+  const hostId = summary ? hostOfSession(summary) : null
+  const agentId = isScheduled && capability === 'ask_agent' ? summary?.agentId : undefined
+  const agent = useAgentsStore((s) => (agentId ? agentsOn(s, hostId).byId[agentId] : undefined))
+  const options = useAgentOptionsStore((s) => (agentId ? optionsOn(s, hostId)[agentId] : undefined))
+  const liveModel = useThreadsStore((s) =>
+    agentId
+      ? s.replicas[sessionId]?.state?.session.config.find((option) => option.category === 'model')
+      : undefined,
+  )
+  const model =
+    typeof liveModel?.value === 'string' && liveModel.value.trim()
+      ? liveModel
+      : sessionModel(options, summary?.model ?? null)
+  const scheduled = agentId ? { agent, model, provider: Boolean(summary?.provider) } : undefined
+  const limit = taskCancellationLimit(summary?.lastTurn, now, scheduled)
+  const quotaLimited = limit !== null
+  const quotaResetsAt = limit?.resetsAt ?? null
   const restartState = restartOption?.state ?? null
   const mode = resolveTaskStopControl({
     capability,

@@ -164,7 +164,7 @@ export interface ArtifactCalls {
   purge: { params: { before: number }; result: { artifacts: number; files: number } }
   /** The artifact's comment threads, oldest first. */
   threads: {
-    params: { id: string; project: string | null; accountId?: string | null }
+    params: { id: string; project: string | null; accountId?: string | null; live?: boolean }
     result: CommentThread[]
   }
   /** A new thread with its first comment. */

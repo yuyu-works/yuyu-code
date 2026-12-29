@@ -68,3 +68,18 @@ describe('sideVerdict', () => {
     expect(verdict('codex', { toolKind: 'other' })).toBe('stop')
   })
 })
+
+it('uses only delimited server names for title-only calls', () => {
+  for (const title of [
+    'kettu_list_sessions',
+    'kettu_notes_add',
+    'kettu: browser_tabs, kettu_list_sessions',
+  ]) {
+    expect(verdict('cline', { toolKind: 'other', title })).toBe('stop')
+  }
+  for (const title of ['kettu: notes_add', 'kettu.list_sessions', 'mcp__kettu__list_sessions']) {
+    expect(verdict('cline', { toolKind: 'other', title })).toBe('go')
+    expect(verdict('opencode', { toolKind: 'other', title }, { ownTool: false })).toBe('stop')
+    expect(verdict('opencode', { toolKind: 'other', title }, { ownTool: null })).toBe('stop')
+  }
+})

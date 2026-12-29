@@ -115,20 +115,44 @@ export function retryTurnId(
   if (Number.isSafeInteger(last.endedAt)) return `legacy-${last.endedAt}`
 }
 
+type RetrySummary = Partial<Pick<SessionSummary, 'supportsTargetedRetry' | 'lastTurn' | 'status'>>
+
+/** A legacy host retries only its current failure. Keep its timestamp on the client. */
+export function retryCardTurnId(
+  state: ThreadState,
+  entryId: string,
+  summary: RetrySummary | undefined,
+): string | undefined {
+  const notice = state.byId[entryId]
+  if (!summary?.supportsTargetedRetry) {
+    if (notice?.kind !== 'notice' || notice.retryTurnId || state.session.heldOutside) return
+    if (summary?.status && summary.status !== 'ready' && summary.status !== 'closed') return
+    // Older hosts count a later plan or task delivery as new work.
+    const tail = state.order.findLast((id) => {
+      const kind = state.byId[id]?.kind
+      return id === entryId || kind === 'plan' || kind === 'task_delivery'
+    })
+    if (tail !== entryId) return
+  }
+  return retryTurnId(notice, summary?.lastTurn)
+}
+
 export function retryContext(
   state: ThreadState | null | undefined,
-  summary: Pick<SessionSummary, 'supportsTargetedRetry' | 'lastTurn'> | undefined,
+  summary: RetrySummary | undefined,
   clicked?: RetryTarget,
 ) {
   const failed = state ? retryableTurn(state) : null
   const ready = state?.session.status === 'ready' || state?.session.status === 'closed'
   const notice = ready ? (failed?.notice ?? trailingRetryableNotice(state)) : null
-  const turnId = retryTurnId(notice, summary?.lastTurn)
-  // A legacy host would discard the target, so never send it a card-specific request.
+  const turnId = state && notice && retryCardTurnId(state, notice.id, summary)
   if (clicked && (notice?.id !== clicked.noticeId || turnId !== clicked.turnId)) return null
-  if (notice && (!summary?.supportsTargetedRetry || !turnId)) return null
+  if (notice && !turnId) return null
   return {
-    failure: notice && turnId ? { noticeId: notice.id, turnId } : undefined,
+    failure:
+      summary?.supportsTargetedRetry && notice && turnId
+        ? { noticeId: notice.id, turnId }
+        : undefined,
     content: failed?.prompt.content,
     keepDraft: !!(
       state &&

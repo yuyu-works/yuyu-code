@@ -124,7 +124,7 @@ import { BarGroup, BarRoom, TopBar } from '@renderer/features/shell/top-bar'
 import { useProjectHostVersion } from '@renderer/features/sidebar/project-menu-model'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { problemText } from '@renderer/lib/host-words'
-import { prepareWorkflowForHostSave } from '@renderer/lib/workflow-host-save'
+import { prepareWorkflowForHostSave, saveWorkflowCopy } from '@renderer/lib/workflow-host-save'
 import { dialogOpen } from '@renderer/lib/overlay-layers'
 import { isMod, isWeb } from '@renderer/lib/platform'
 import { placeCaret, pressPoint, type CaretPoint } from '@renderer/lib/rename-caret'
@@ -561,12 +561,12 @@ export default function WorkflowEditorPage({
         liveInspection,
         draftRef.current.serverProblems,
       )
-      if (liveValidationError) {
+      if (liveValidationError && (!asCopy || liveInspection.syntaxError)) {
         toast(liveValidationError, undefined, { tone: 'warning' })
         return null
       }
       const prepared = prepareWorkflowForHostSave(draftRef.current.yaml, hostId)
-      if (prepared.invalidParallel) {
+      if (prepared.invalidParallel && !asCopy) {
         toast(t('editor.parallelLimitRangeError', { max: MAX_WORKFLOW_PARALLEL }), undefined, {
           tone: 'warning',
         })
@@ -590,14 +590,20 @@ export default function WorkflowEditorPage({
       }
       const runSave = async (): Promise<WireWorkflowEntry | null> => {
         try {
-          const res = await hostAt(hostId, 'workflows.save', {
-            ...(snapshot.targetId ? { workflowId: snapshot.targetId } : {}),
-            text: prepared.text,
-            approve: true,
-          })
+          const res = snapshot.asCopy
+            ? await saveWorkflowCopy(
+                (params) => hostAt(hostId, 'workflows.save', params),
+                prepared.text,
+                !liveValidationError && !prepared.invalidParallel,
+              )
+            : await hostAt(hostId, 'workflows.save', {
+                ...(snapshot.targetId ? { workflowId: snapshot.targetId } : {}),
+                text: prepared.text,
+                approve: true,
+              })
           // Saved also when the user has left meanwhile; what they wrote after that stays.
           if (
-            res.problems.length === 0 &&
+            (res.problems.length === 0 || (snapshot.asCopy && res.entry.approval === 'pending')) &&
             (mountedRef.current ||
               readFormDraft<NewWorkflowDraft>(draftKey)?.yaml === snapshot.yaml)
           ) {
@@ -1185,7 +1191,7 @@ export default function WorkflowEditorPage({
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
               <DropdownMenuItem
-                disabled={saving || !editorReady || totalErrors > 0}
+                disabled={saving || !editorReady || !!inspection.syntaxError}
                 onClick={() => void saveAndApprove(true)}
               >
                 <Glyph icon={Copy01Icon} size={14} />
@@ -1368,7 +1374,7 @@ export default function WorkflowEditorPage({
       otherHosts={otherHosts}
       localHostLabel={localHostLabel}
       disabled={!editorReady || !!inspection.syntaxError}
-      saveDisabled={totalErrors > 0}
+      saveDisabled={!!inspection.syntaxError}
       onPatchStep={updateSelectedStep}
       onPatchMeta={updateMeta}
       onUpgradeToV2={handleUpgradeToV2}

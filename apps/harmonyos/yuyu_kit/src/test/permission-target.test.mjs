@@ -428,7 +428,7 @@ test('ambiguous, conflicting and external tools never borrow a built-in approval
     'mcp__kettu__terminal_run.txt',
   ]) {
     const perm = permissionOf({ title, toolKind: 'other' });
-    assert.equal(permissionTitle(perm, 'en'), title);
+    assert.equal(permissionTitle(perm, 'en'), title === 'kettu.terminal_run' ? 'Yuyu Code: terminal_run' : title);
     assert.doesNotMatch(permissionNotice(perm, FOLDER, false).expanded, /Run in terminal/, title);
     if (!title.startsWith('mcp__') && !title.includes('\n')) assert.equal(permissionSubject(perm, '', 'en'), title);
   }

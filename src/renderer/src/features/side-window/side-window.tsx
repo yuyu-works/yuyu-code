@@ -65,6 +65,7 @@ import {
   newSide,
   openApart,
   openSide,
+  pickEarlier,
   pickSide,
   sideName,
   sumUpSide,
@@ -96,6 +97,7 @@ export default function SideWindow({ sessionId }: { sessionId: string }) {
     [side?.id, sessionId], // eslint-disable-line react-hooks/exhaustive-deps -- its id is all it takes.
   )
   const pane = useSidePane(side)
+  const earlier = asksHere(setup) && shown === sessionId
   const readable = side !== undefined && (asksHere(setup) || sideAsked(side) || setup === null)
   return (
     <section
@@ -117,8 +119,10 @@ export default function SideWindow({ sessionId }: { sessionId: string }) {
       >
         <SideHead sessionId={sessionId} side={side} />
       </div>
-      {setup && setup.way !== 'old' && <EarlierDraft sessionId={sessionId} />}
-      {setup?.way === 'old' ? (
+      {setup && setup.way !== 'old' && setup.way !== 'separate' && !earlier && (
+        <EarlierDraft sessionId={sessionId} />
+      )}
+      {setup?.way === 'old' || earlier ? (
         <Placeholder value={<Spinner className="size-4 text-muted-foreground" />}>
           <LegacySideChat key={sessionId} sessionId={sessionId} />
         </Placeholder>
@@ -168,14 +172,20 @@ export default function SideWindow({ sessionId }: { sessionId: string }) {
   )
 }
 
-/** A legacy draft stays on the parent. Let its author copy it without staging it for a send. */
+/** The earlier draft stays on the parent until its author sends it there. */
 function EarlierDraft({ sessionId }: { sessionId: string }) {
-  const { t } = useTranslation('sidebar')
+  const { t } = useTranslation(['sidebar', 'session'])
+  const editable = useSideWindow(sessionId, (window) => asksHere(window.setup))
   const draft = useSideChatStore((s) => s.drafts[sessionId])
   if (!draft) return null
   return (
     <details className="mx-3 mb-2 min-h-0 overflow-y-auto text-ui">
       <summary className="cursor-pointer text-secondary">{t('row.draftTooltip')}</summary>
+      {editable && (
+        <Button size="sm" variant="outline" onClick={() => pickEarlier(sessionId)}>
+          {t('session:side.earlier')}
+        </Button>
+      )}
       <div className="max-h-32 overflow-y-auto break-words whitespace-pre-wrap select-text">
         {draft.quote && <blockquote className="text-secondary">{draft.quote}</blockquote>}
         {draft.text}
@@ -302,6 +312,12 @@ function SideHead({ sessionId, side }: { sessionId: string; side: SessionSummary
   const old = useThreadsStore(
     (s) => (s.replicas[sessionId]?.state?.session.sideChat?.entries.length ?? 0) > 0,
   )
+  const earlier = useSideWindow(sessionId, (window) => window.shown === sessionId)
+  const queued = useThreadsStore(
+    (s) => (s.replicas[sessionId]?.state?.session.sideChat?.queue?.length ?? 0) > 0,
+  )
+  const draft = useSideChatStore((s) => !!s.drafts[sessionId])
+  const canReturn = canAsk && (old || queued || draft || earlier)
   const mainKept = useKeptPage(sessionId)
   const sideKept = useKeptPage(side?.id ?? '')
   const kept = mainKept || (side !== undefined && sideKept)
@@ -331,8 +347,15 @@ function SideHead({ sessionId, side }: { sessionId: string; side: SessionSummary
             setRenaming(false)
           }}
         />
-      ) : asked || sides.length > 0 || old ? (
-        <SideList sessionId={sessionId} side={side} sides={sides} old={old} />
+      ) : asked || sides.length > 0 || old || canReturn ? (
+        <SideList
+          sessionId={sessionId}
+          side={side}
+          sides={sides}
+          old={old}
+          canReturn={canReturn}
+          earlier={earlier}
+        />
       ) : (
         <span className="ks-side__name">{t('side.title')}</span>
       )}
@@ -422,15 +445,20 @@ function SideList({
   side,
   sides,
   old,
+  canReturn,
+  earlier,
 }: {
   sessionId: string
   side: SessionSummary | undefined
   sides: readonly SessionSummary[]
   old: boolean
+  canReturn: boolean
+  earlier: boolean
 }) {
   const { t } = useTranslation(['session', 'common'])
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLButtonElement>(null)
+  const separate = useSideWindow(sessionId, (window) => window.setup?.way === 'separate')
   const waiting = sides.some((one) => one.id !== side?.id && one.status === 'awaiting_permission')
   return (
     // A press on the name may be the start of a drag, so the menu opens with the click after it.
@@ -443,7 +471,9 @@ function SideList({
         aria-expanded={open}
         onClick={() => setOpen(true)}
       >
-        <span className="truncate">{side && sideAsked(side) ? sideName(side) : t('side.new')}</span>
+        <span className="truncate">
+          {earlier ? t('side.earlier') : side && sideAsked(side) ? sideName(side) : t('side.new')}
+        </span>
         <Glyph icon={ArrowDown01Icon} size={13} />
         {waiting && <span className="shrink-0 text-hint text-tertiary">{t('side.waiting')}</span>}
       </button>
@@ -466,9 +496,21 @@ function SideList({
             </span>
           </DropdownMenuItem>
         ))}
+        {canReturn && (
+          <DropdownMenuItem onClick={() => (earlier ? newSide(sessionId) : pickEarlier(sessionId))}>
+            <MenuGlyph icon={earlier ? PencilEdit02Icon : BubbleChatQuestionIcon} />
+            {earlier ? t('side.new') : t('side.earlier')}
+          </DropdownMenuItem>
+        )}
+        {separate && side && (
+          <DropdownMenuItem onClick={() => openSide(sessionId)}>
+            <MenuGlyph icon={BubbleChatQuestionIcon} />
+            {t('side.title')}
+          </DropdownMenuItem>
+        )}
         {old && (
           <>
-            {sides.length > 0 && <DropdownMenuSeparator />}
+            {(sides.length > 0 || canReturn) && <DropdownMenuSeparator />}
             <DropdownMenuItem
               onClick={() => {
                 const main = useSessionsStore.getState().byId[sessionId]
@@ -537,6 +579,10 @@ function CannotAsk({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation('session')
   const way = useSideWindow(sessionId, (window) => window.setup?.way)
   const main = useSessionsStore((s) => s.byId[sessionId])
+  const kept = useKeptPage(sessionId)
+  const canAskOnParent = useThreadsStore(
+    (s) => s.replicas[sessionId]?.state?.session.sideChat != null,
+  )
   const used = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.usage?.used ?? 0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -550,6 +596,7 @@ function CannotAsk({ sessionId }: { sessionId: string }) {
       await openApart(sessionId)
     } catch (e) {
       setError(errorMessage(e))
+    } finally {
       setBusy(false)
     }
   }
@@ -563,12 +610,18 @@ function CannotAsk({ sessionId }: { sessionId: string }) {
   }
   return (
     <div className="ks-side__cannot">
-      <h3>{t('side.apart.title', { agent })}</h3>
+      {canAskOnParent ? (
+        <Placeholder value={<Spinner className="size-4 text-muted-foreground" />}>
+          <LegacySideChat key={sessionId} sessionId={sessionId} />
+        </Placeholder>
+      ) : (
+        <h3>{t('side.apart.title', { agent })}</h3>
+      )}
       <p>
         {used > 0 ? t('side.apart.bodyTokens', { tokens: tokens(used) }) : t('side.apart.body')}
       </p>
-      {passage && <blockquote>{passage.text}</blockquote>}
-      <Button className="self-start" disabled={busy} onClick={() => void apart()}>
+      {!canAskOnParent && passage && <blockquote>{passage.text}</blockquote>}
+      <Button className="self-start" disabled={busy || kept} onClick={() => void apart()}>
         {busy && <Spinner />}
         {t('side.apart.open')}
       </Button>

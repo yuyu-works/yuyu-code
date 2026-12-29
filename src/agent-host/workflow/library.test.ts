@@ -689,6 +689,39 @@ describe('concurrent changes of one library (#9328)', () => {
     expect(textOf('flow-2')).toBe('not ours')
   })
 
+  it('saves an unfinished copy unapproved and allows the completed draft to be approved later', async () => {
+    const { library, textOf, files } = await open()
+    const valid = FLOW('Original valid step.', 'Valid Flow')
+    const original = await library.saveUserWorkflow({ text: valid, approve: true })
+    const text = 'format: 2\nname: Valid Flow\nsteps: []\n'
+    const { entry, problems } = await library.saveUserWorkflow({ text, approve: false })
+    expect(problems.length).toBeGreaterThan(0)
+    expect(entry.id).not.toBe(original.entry.id)
+    expect(entry.approval).toBe('pending')
+    expect(await library.read(entry.id)).toMatchObject({
+      entry: { approval: 'pending', workflow: null },
+      text,
+    })
+    await expect(library.resolve(entry.id)).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(library.approve(entry.id, entry.hash)).rejects.toMatchObject({
+      code: 'invalid_params',
+    })
+    await expect(
+      library.saveUserWorkflow({ text: 'format: 2\nname: [broken\n', approve: false }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    await expect(
+      library.saveUserWorkflow({ text: 'name: &name A\nsteps: [*name]\n', approve: false }),
+    ).rejects.toMatchObject({ code: 'invalid_params' })
+    expect(files()).toHaveLength(2)
+    const fixed = await library.saveUserWorkflow({
+      workflowId: entry.id,
+      text: FLOW('Finished.'),
+      approve: true,
+    })
+    expect(fixed.entry.approval).toBe('approved')
+    expect(textOf(original.entry.id)).toBe(valid)
+  })
+
   it('refuses invalid YAML on save without overwriting existing files or creating broken ones', async () => {
     const { dir, library, textOf, files } = await open()
     const valid = FLOW('Original valid step.', 'Valid Flow')

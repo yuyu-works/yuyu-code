@@ -38665,6 +38665,7 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       makeManager,
       getRuntime,
       targets,
+      threads,
       emitReply,
       promptCalls,
       setConfigCalls,
@@ -39013,6 +39014,67 @@ describe('sessions.retry switchAgent and manual account selection on plan limits
       const sent = JSON.stringify(h.promptCalls[2]!.blocks)
       expect(sent).toContain('Partial answer')
       expect(sent).not.toContain('Display only')
+    })
+
+    async function reopenLegacyReports(senders: string[]) {
+      const { sessions, id, h, failure } = await setup()
+      await Promise.all(
+        senders.map((sender) =>
+          sessions.deliverWorkflowReport(id, `${sender} finished`, reportFrom(sender)),
+        ),
+      )
+      const { noticeId } = await failure()
+      const turnId = `legacy-${sessions.summary(id).lastTurn!.endedAt}`
+      await sessions.flush()
+      sessions.shutdown()
+
+      // Old records have neither a batch id nor a retry id. Start the window at the
+      // last report so the previous page decides whether it was sent on its own.
+      const stored = (await h.threads.load!(id))!
+      for (const { entry } of stored.entries) {
+        if (entry.kind === 'user') delete entry.reportBatch
+        if (entry.kind === 'notice') delete entry.retryTurnId
+      }
+      const at = stored.entries.findLastIndex(({ entry }) => entry.kind === 'user')
+      const previous = stored.entries.slice(0, at)
+      h.threads.window = async () => ({
+        ...stored,
+        entries: stored.entries.slice(at),
+        from: stored.entries[at]!.pos,
+        left: previous.map<[string, number]>(({ entry, pos }) => [entry.id, pos]),
+      })
+      const reopened = h.makeManager().sessions
+      await reopened.load()
+      return { reopened, id, h, target: { noticeId, turnId } }
+    }
+
+    it.each([false, true])(
+      'retries a single legacy report across a page boundary once (switch %s)',
+      async (switching) => {
+        const { reopened, id, h, target } = await reopenLegacyReports(['Alpha'])
+        const agent = switching ? backup : undefined
+        expect(await reopened.retry(id, 'client', agent, target)).toBe('resent')
+        await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+        expect(h.promptCalls[2]?.agentId).toBe(switching ? backup.agentId : 'antigravity')
+        expect(JSON.stringify(h.promptCalls[2]?.blocks).match(/Alpha finished/g)).toHaveLength(1)
+        expect(await reopened.retry(id, 'client', agent, target)).toBe('skipped')
+        expect(h.promptCalls).toHaveLength(3)
+      },
+    )
+
+    it('does not replay the tail of a legacy report batch on the previous page', async () => {
+      const { reopened, id, h, target } = await reopenLegacyReports(['Alpha', 'Beta'])
+      expect(await reopened.retry(id, 'client', undefined, target)).toBe('skipped')
+      expect(await reopened.retry(id, 'client', backup, target)).toBe('skipped')
+      expect(h.promptCalls).toHaveLength(2)
+      expect(reopened.summary(id).agentId).toBe('antigravity')
+    })
+
+    it('retries a single legacy report from an older client without a target', async () => {
+      const { reopened, id, h } = await reopenLegacyReports(['Alpha'])
+      expect(await reopened.retry(id, 'legacy')).toBe('resent')
+      await vi.waitFor(() => expect(h.promptCalls).toHaveLength(3))
+      expect(h.promptCalls[2]?.blocks).toEqual(h.promptCalls[1]?.blocks)
     })
 
     it.each(['incomplete', 'legacy'])(

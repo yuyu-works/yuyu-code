@@ -65,6 +65,8 @@ function asksForKettu(request: PermissionRequest, tool: ToolEntry): boolean {
   // Null: the call names no single server, so it may well be one of Kettu's.
   if (request.mcpTool === null || request.mcpTool?.server === KETTU_SERVER) return true
   return (
+    request.ownTool === true ||
+    request.ownTool === null ||
     mcpCallsOf(tool.title)?.some((call) => call.server === KETTU_SERVER) === true ||
     (tool.toolKind === 'other' && /(?:^|[^a-z0-9])kettu(?:[^a-z0-9]|$)/i.test(tool.title))
   )

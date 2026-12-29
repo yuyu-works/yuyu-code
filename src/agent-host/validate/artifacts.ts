@@ -144,6 +144,7 @@ export function sentCommentsList(value: unknown, threadIds: readonly string[]): 
       if (typeof n !== 'number' || !Number.isSafeInteger(n) || n < 0) {
         throw invalidParams('sentComments comment n must be a non-negative integer')
       }
+      const comment: SentCommentRef = { n }
       if (ref.createdAt !== undefined) {
         if (
           typeof ref.createdAt !== 'number' ||
@@ -152,10 +153,10 @@ export function sentCommentsList(value: unknown, threadIds: readonly string[]): 
         ) {
           throw invalidParams('sentComments comment createdAt must be a non-negative integer')
         }
-        comments.push({ n, createdAt: ref.createdAt })
-      } else {
-        comments.push({ n })
+        comment.createdAt = ref.createdAt
       }
+      if (ref.body !== undefined) comment.body = commentBody(ref)
+      comments.push(comment)
     }
     scopes.push({ threadId: id, comments })
   }

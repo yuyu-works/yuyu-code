@@ -3,11 +3,13 @@
 
 import type { CommentBatchMessage } from '@shared/artifact-comments'
 import type { QueuedPrompt } from '@shared/thread'
+import type { RequeuedMessage } from '../connection'
 import type { SessionRecord } from '../storage'
 import type { Live } from './live'
 import type { ReleasedQueues } from './released-queue'
 
 export interface CommentBatchHooksLike {
+  isStopped?(batchId: string): boolean
   turnStarted(sessionId: string, batchId: string): void
   turnEnded(sessionId: string, batchIds: readonly string[]): void
   dropped(sessionId: string, batchId: string): void
@@ -61,15 +63,35 @@ export function commentBatchStateOf(
   }
 }
 
-export function bindTurnCommentBatch(
+// Explicitly stopped batches have already returned to drafts.
+export function forRequeue(
+  items: readonly RequeuedMessage[],
+  hooks: BatchHooks,
+): RequeuedMessage[] {
+  return items.filter(
+    (item) =>
+      typeof item === 'string' || !item.commentBatchId || !hooks?.isStopped?.(item.commentBatchId),
+  )
+}
+
+export function bindToTurn(
   live: Live,
   commentBatch: CommentBatchMessage | undefined,
   hooks: BatchHooks,
+  turn = live.turn,
 ): void {
-  if (!commentBatch || !live.turn || live.turn.ended) return
-  live.turn.commentBatchIds ??= new Set()
-  live.turn.commentBatchIds.add(commentBatch.batchId)
-  hooks?.turnStarted(live.id, commentBatch.batchId)
+  if (!commentBatch || !turn) return
+  const { batchId } = commentBatch
+  if (turn.ended || turn !== live.turn) {
+    // The agent acknowledged the steer after its turn ended. Replay just this
+    // batch's lifecycle, without attaching it to a subsequent turn.
+    hooks?.turnStarted(live.id, batchId)
+    hooks?.turnEnded(live.id, [batchId])
+    return
+  }
+  turn.commentBatchIds ??= new Set()
+  turn.commentBatchIds.add(batchId)
+  hooks?.turnStarted(live.id, batchId)
 }
 
 export function notifyDroppedCommentBatch(

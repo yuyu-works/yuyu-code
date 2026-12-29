@@ -474,6 +474,8 @@ data class HostUiState(
     // Cached project data can outlive the connection that advertised pin support.
     val sidebarPinsEpoch: Long? = null,
     val agents: List<AgentStatus> = emptyList(),
+    /** Connection that supplied the last complete agent list. Cached rows alone cannot establish a sole account. */
+    val agentsEpoch: Long? = null,
     val agentOptions: List<AgentOptions> = emptyList(),
     /** Host model providers (`providers.list`), refreshed on connect and `providers.changed`. */
     val providers: List<HostModelProvider> = emptyList(),
@@ -2058,6 +2060,7 @@ class HostModel(
             val updated = cur.copy(
                 linkVisual = visual,
                 sidebarPinsEpoch = if (visual == HostLinkVisual.Online && !shouldRefreshIfOnline) cur.sidebarPinsEpoch else null,
+                agentsEpoch = if (shouldRefreshIfOnline) null else cur.agentsEpoch,
                 appIssue = if (shouldRefreshIfOnline) null else cur.appIssue,
                 marketRoutes = if (cur.linkVisual != visual) MarketRouteCache() else cur.marketRoutes,
                 lastOnlineMs = offlineSince ?: cur.lastOnlineMs,
@@ -2989,6 +2992,7 @@ class HostModel(
         var startProvidersRev = 0L
         var startAgentProvidersRev = 0L
         val startSessionsSyncEpoch = sessionsSyncEpoch.get()
+        val startConnectionEpoch = state.value.connectionEpoch
         val pinsRead = if (ListDomain.PROJECTS in domains) sidebarPinsRead.incrementAndGet() else null
         val botsAskedAt = hostCache.botChatsTaken
         // Always buffer concurrent session events so high-frequency session.summary updates from active
@@ -3354,7 +3358,9 @@ class HostModel(
                 refreshCycleHasSuccess = false
                 conflictRetryAttempt = 0
             }
-            publishCache()
+            publishCache(agentsEpoch = startConnectionEpoch.takeIf {
+                ListDomain.AGENTS in domainsToApply && fetched.agents?.isSuccess == true
+            })
             botSnapshotReconcile?.let { (previousBots, currentBots) ->
                 reconcileBotListAvatars(previousBots, currentBots)
             }
@@ -3669,7 +3675,7 @@ class HostModel(
         }
     }
 
-    private fun publishCache() {
+    private fun publishCache(agentsEpoch: Long? = null) {
         syncCacheGuardSnapshot()
         val visibleAgents = hostCache.agents.filter { it.disabled != true && it.hidden != true }
         val limits = visibleAgents.flatMap { it.limits }
@@ -3695,6 +3701,7 @@ class HostModel(
                 projects = hostCache.projects,
                 noProject = hostCache.noProject,
                 agents = visibleAgents,
+                agentsEpoch = agentsEpoch ?: it.agentsEpoch,
                 agentOptions = hostCache.agentOptions,
                 prepared = hostCache.prepared,
                 planLimits = limits,

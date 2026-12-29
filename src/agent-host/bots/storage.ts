@@ -1797,7 +1797,7 @@ export class BotStorage {
     private readonly log: LogFn,
     options?: BotStorageOptions,
   ) {
-    this.settingsFiles = new BotSettingsFiles(userDataPath)
+    this.settingsFiles = new BotSettingsFiles(userDataPath, log)
     this.botsRoot = path.join(userDataPath, 'bots')
     this.requestsFile = path.join(userDataPath, 'state', 'bots-requests.json')
     this.handoffsFile = path.join(userDataPath, 'state', 'bots-handoffs.json')
@@ -2093,7 +2093,8 @@ export class BotStorage {
       try {
         real = await realpath(target)
       } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+        const code = (error as NodeJS.ErrnoException).code
+        if (code === 'ENOENT' || code === 'ELOOP') return []
         throw error
       }
       // A part replaced by a link out of the space lists nothing.

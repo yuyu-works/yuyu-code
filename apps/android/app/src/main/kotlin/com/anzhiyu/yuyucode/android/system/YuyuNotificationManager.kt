@@ -31,6 +31,7 @@ import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWork
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.work
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.push.PushPresentation
@@ -113,6 +114,7 @@ internal fun resolveApprovalNotificationContent(
     kept: LivePendingApproval = LivePendingApproval(allowOnce, summary),
     requestLoaded: Boolean = false,
     appLockEnabled: Boolean = false,
+    openWhilePending: Boolean = false,
 ): ApprovalNotificationContent {
     val alreadyFormatted = requestLoaded || kept.fromLoadedRequest
     val rawSummary = kept.summaryTemplate?.text ?: kept.summary?.takeIf { it.isNotBlank() } ?: summary
@@ -128,7 +130,7 @@ internal fun resolveApprovalNotificationContent(
         showsDetails = showsDetails,
         isDestructive = isDestructive,
         requireBiometricForAllow = requireBiometricForAllow,
-        opensWithoutAllow = (allowOnce != null || kept.allowOnce != null) && gatedAllowOnce == null,
+        opensWithoutAllow = (openWhilePending || allowOnce != null || kept.allowOnce != null) && gatedAllowOnce == null,
         appLockEnabled = appLockEnabled,
     )
     return ApprovalNotificationContent(
@@ -338,7 +340,13 @@ class YuyuNotificationManager(
         val details: Boolean,
         val agentName: String?,
         val soundScenario: YuyuNotificationSoundScenario,
-    )
+    ) {
+        // A later read with one duplicate left cannot tell which one triggered this notice.
+        private var ambiguous = false
+
+        internal fun match(waiting: List<ThreadRequest>): ThreadRequest.Questions? =
+            if (ambiguous) null else NotificationReplySupport.matchAttentionQuestion(attention, waiting) { ambiguous = true }
+    }
 
     private class Shown(
         val kind: HostAttention.Kind,
@@ -683,6 +691,7 @@ class YuyuNotificationManager(
             kept = kept,
             requestLoaded = requestLoaded,
             appLockEnabled = appLockEnabled,
+            openWhilePending = pendingQuestion != null && !requestLoaded,
         )
         val resolvedDenyId = questionSpec?.requestId ?: content.actions.denyRequestId
         if (resolvedDenyId != null) {
@@ -731,7 +740,7 @@ class YuyuNotificationManager(
             .setOnlyAlertOnce(alertConfig.onlyAlertOnce)
             .apply { if (!subText.isNullOrBlank()) setSubText(subText) }
 
-        val effectiveQuestion = questionSpec ?: if (!isDestructive && allowOnce == null) {
+        val effectiveQuestion = questionSpec ?: if (!requestLoaded && !isDestructive && allowOnce == null) {
             NotificationReplySupport.inferQuestionFromAttentionBody(resolvedDenyId, sentText)
         } else {
             null
@@ -786,7 +795,7 @@ class YuyuNotificationManager(
             kind = HostAttention.Kind.PERMISSION,
             notification = builder.build(),
             requestId = resolvedDenyId,
-            pendingQuestion = if (effectiveQuestion == null) pendingQuestion else null,
+            pendingQuestion = if (questionSpec == null) pendingQuestion else null,
             preserveApplied = alertConfig.preserveApplied,
         )
     }
