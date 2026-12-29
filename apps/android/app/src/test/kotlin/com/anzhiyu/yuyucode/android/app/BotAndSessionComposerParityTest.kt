@@ -46,6 +46,7 @@ import com.anzhiyu.yuyucode.kit.model.ProviderProtocol
 import com.anzhiyu.yuyucode.kit.model.SessionOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
 import com.anzhiyu.yuyucode.kit.model.SessionView
+import com.anzhiyu.yuyucode.kit.model.SideChatEntry
 import com.anzhiyu.yuyucode.kit.model.SideChatRoute
 import com.anzhiyu.yuyucode.kit.model.SideChatView
 import com.anzhiyu.yuyucode.kit.model.SlashCommand
@@ -178,12 +179,13 @@ class BotAndSessionComposerParityTest {
         config: List<ConfigOption> = emptyList(),
         sideChat: SideChatView? = null,
         commands: List<SlashCommand> = emptyList(),
+        status: SessionStatus = SessionStatus.READY,
     ): JsonObject {
         val view = SessionView(
             id = sessionId,
             agentId = agentId,
             projectPath = "/work/demo",
-            status = SessionStatus.READY,
+            status = status,
             title = "Demo Session",
             config = config,
             origin = origin,
@@ -389,18 +391,32 @@ class BotAndSessionComposerParityTest {
 
     @Test
     fun `Bot drafts route btw to the active side chat without queueing or steering`() = runBlocking {
+        fun snapshot(sid: String, answer: Boolean = false): JsonObject {
+            val reply = SideChatEntry(
+                id = "answer",
+                question = "first\nsecond",
+                agentId = "codex",
+                route = SideChatRoute.CODEX,
+                status = SideChatEntry.Status.ANSWERED,
+                answer = "Side reply",
+            )
+            return sessionSnapshotJson(
+                sessionId = sid,
+                agentId = "codex",
+                origin = if (sid == "work") SessionOrigin.BOT_WORK else SessionOrigin.BOT_MAIN,
+                status = if (sid.startsWith("session-")) SessionStatus.RUNNING else SessionStatus.READY,
+                sideChat = if (sid == "legacy") null else SideChatView(
+                    SideChatRoute.CODEX,
+                    entries = if (answer) listOf(reply) else emptyList(),
+                ),
+                commands = if (sid == "agent") listOf(SlashCommand("btw", "Agent command")) else emptyList(),
+            )
+        }
         val channel = FixtureChannel()
-            .handle("sessions.watch") { JsonNull }
-            .handle("sessions.open") { params ->
-                val sid = params.str("sessionId")!!
-                sessionSnapshotJson(
-                    sessionId = sid,
-                    agentId = "codex",
-                    origin = SessionOrigin.BOT_MAIN,
-                    sideChat = if (sid == "legacy") null else SideChatView(SideChatRoute.CODEX),
-                    commands = if (sid == "agent") listOf(SlashCommand("btw", "Agent command")) else emptyList(),
-                )
-            }
+            .respondOk("sessions.watch")
+            .respondOk("sessions.unwatch")
+            .handle("sessions.open") { snapshot(it.str("sessionId")!!) }
+            .handle("sessions.snapshot") { snapshot(it.str("sessionId")!!, answer = true) }
             .respondOk("sessions.queue")
             .respondOk("sessions.steer")
             .handle("sessions.sideAsk") { params ->
@@ -423,6 +439,9 @@ class BotAndSessionComposerParityTest {
                 assertEquals("first\nsecond", ask.params.str("question"))
                 assertEquals("", model.state.value.draft)
 
+                assertEquals("Side reply", model.state.value.sideChat?.entries?.single()?.answer)
+                assertTrue(model.state.value.entries.isEmpty())
+
                 model.updateDraft("/btw ")
                 assertEquals(BotDraftRoute.SIDE, model.sendBotDraft(chat, steerNow = false))
                 assertEquals("", model.state.value.draft)
@@ -436,7 +455,7 @@ class BotAndSessionComposerParityTest {
             }
             assertTrue(channel.recorded.none { it.method == "sessions.queue" || it.method == "sessions.steer" })
 
-            for (sid in listOf("legacy", "agent", "channel", "prefix")) {
+            for (sid in listOf("legacy", "agent", "channel", "work", "prefix")) {
                 val kind = if (sid == "channel") BotChatKind.CHANNEL else BotChatKind.USER
                 val model = host.sessionModel(sid)
                 model.open()

@@ -127,6 +127,9 @@ import com.anzhiyu.yuyucode.android.app.AppModel
 import com.anzhiyu.yuyucode.android.app.AppRoute
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.SessionModel
+import com.anzhiyu.yuyucode.android.app.BotDraftRoute
+import com.anzhiyu.yuyucode.android.app.agentBtw
+import com.anzhiyu.yuyucode.android.app.botSideChat
 import com.anzhiyu.yuyucode.android.app.sendBotDraft
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
@@ -193,6 +196,7 @@ import com.anzhiyu.yuyucode.kit.model.ComposerTrayFoldPolicy
 import com.anzhiyu.yuyucode.kit.model.MemoryScope
 import com.anzhiyu.yuyucode.kit.model.ModelOrigin
 import com.anzhiyu.yuyucode.kit.model.SessionStatus
+import com.anzhiyu.yuyucode.kit.model.SlashCommand
 import com.anzhiyu.yuyucode.kit.model.resolvePromptCacheSnapshot
 import java.util.UUID
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
@@ -300,6 +304,7 @@ import com.anzhiyu.yuyucode.android.ui.session.distanceToEnd
 import com.anzhiyu.yuyucode.android.ui.session.findFirstWaitingCardTarget
 import com.anzhiyu.yuyucode.android.ui.session.LocalSessionActionBridge
 import com.anzhiyu.yuyucode.android.ui.session.SessionFindBar
+import com.anzhiyu.yuyucode.android.ui.session.SideChatSheet
 import com.anzhiyu.yuyucode.android.ui.session.entryMatchesQuery
 import com.anzhiyu.yuyucode.android.ui.session.findTranscriptIndexForEntry
 import com.anzhiyu.yuyucode.android.ui.session.resolveLocalFindRefreshIndex
@@ -482,6 +487,14 @@ fun BotChatScreen(
         onDispose(retainBotChatFindCleanup(sessionModel))
     }
     val sessionState = sessionModel?.state?.collectAsState()?.value
+    val sideChat = sessionState?.botSideChat(currentChat)
+    var showSideChat by remember(sessionModel) { mutableStateOf(false) }
+    var sideQuote by remember(sessionModel) { mutableStateOf<String?>(null) }
+    fun showSideQuestion(quote: String? = null) {
+        sideQuote = quote
+        showSideChat = true
+    }
+    val openSideChat: (() -> Unit)? = if (sideChat == null) null else ({ showSideQuestion() })
 
     // Resolve all paired hosts so cross-computer dispatches and approvals can target remote hosts.
     val allHostPairs = collectKeyedHostStates(appState.hosts)
@@ -1367,13 +1380,15 @@ fun BotChatScreen(
         sessionModel?.toggleFind(false)
     }
     val sessionActionBridge = LocalSessionActionBridge.current
-    DisposableEffect(sessionActionBridge, sessionModel) {
+    DisposableEffect(sessionActionBridge, sessionModel, sideChat != null) {
         if (sessionActionBridge != null && sessionModel != null) {
             sessionActionBridge.openFind = { sessionModel.toggleFind(true) }
+            sessionActionBridge.openSideChat = openSideChat
         }
         onDispose {
             if (sessionActionBridge != null) {
                 sessionActionBridge.openFind = null
+                sessionActionBridge.openSideChat = null
             }
         }
     }
@@ -1515,8 +1530,10 @@ fun BotChatScreen(
         if (!hasPayload || activeUploading > 0 || preSessionState.sending) return
         if (sessionModel != null) {
             haptics.confirm()
-            sessionModel.sendBotDraft(currentChat, steerNow)
-            jumpToBottom(animated = true)
+            when (sessionModel.sendBotDraft(currentChat, steerNow)) {
+                BotDraftRoute.MAIN -> jumpToBottom(animated = true)
+                BotDraftRoute.SIDE -> showSideQuestion()
+            }
         } else {
             botComposer.sendFirstChatMessage(
                 bot = bot,
@@ -2122,8 +2139,7 @@ fun BotChatScreen(
                                             onOpenFile = {},
                                             onOpenImage = openImage,
                                             onAnnotated = { app.showToast(YuyuStrings.t("Added to composer")) },
-                                            // A Bot chat has no side chat, as on the desktop.
-                                            onAskSideChat = null,
+                                            onAskSideChat = if (sideChat == null) null else ::showSideQuestion,
                                             showStreamingSpinner = turnSpinnerOwner.showsAgentReplySpinner(entry.id),
                                         )
 
@@ -3035,6 +3051,10 @@ fun BotChatScreen(
                         effortLabel = effortLabel,
                         ultracodeOn = ultracodeOn,
                         text = activeDraft,
+                        btwCommand = if (sideChat == null) null else sessionState?.agentBtw ?: SlashCommand(
+                            "btw",
+                            YuyuStrings.t("Ask a quick /btw question without interrupting"),
+                        ),
                         latestModelDraft = {
                             if (sessionModel != null) {
                                 sessionModel.state.value.draft
@@ -3240,7 +3260,21 @@ fun BotChatScreen(
     }
     }
 
-    // Attachment plus sheet (Photos, Files, Quick dispatch)
+    if (showSideChat && sideChat != null && sessionModel != null) {
+        SideChatSheet(
+            sessionModel = sessionModel,
+            host = host,
+            sessionId = sessionModel.ref.sessionId,
+            sideChat = sideChat,
+            initialQuote = sideQuote,
+            onLinkClick = { url ->
+                showSideChat = false
+                handleBotLink(url)
+            },
+            onDismiss = { showSideChat = false },
+        )
+    }
+
     if (showPlusSheet) {
         BotAttachmentPlusSheet(
             onPickImages = {
@@ -3251,6 +3285,7 @@ fun BotChatScreen(
                 showPlusSheet = false
                 attachmentPickers.pickFiles()
             },
+            onOpenSideChat = openSideChat,
             onQuickDispatch = {
                 showPlusSheet = false
                 showQuickDispatch = true
@@ -3544,6 +3579,7 @@ fun BotChatScreen(
                         }
                 }
             },
+            onOpenSideChat = openSideChat,
             onFindInChat = if (sessionModel != null) {
                 { sessionModel.toggleFind(true) }
             } else {
@@ -4465,6 +4501,7 @@ private fun BotComposerBar(
     effortLabel: String?,
     ultracodeOn: Boolean,
     text: String,
+    btwCommand: SlashCommand?,
     latestModelDraft: () -> String,
     onTextChange: (String) -> Unit,
     activeSuggestion: String?,
@@ -4735,6 +4772,11 @@ private fun BotComposerBar(
         }
 
         topStrip?.invoke()
+
+        BotSlashCommands(effectiveTextFieldValue, btwCommand) { next ->
+            textFieldValue = next
+            onTextChange(next.text)
+        }
 
         // 4. Concentric 30dp / 25dp Liquid Glass composer tray with Bot bottom tray row
         YuyuGlassComposerTray(
@@ -5256,6 +5298,7 @@ private fun BotAttachmentPlusSheet(
     onPickImages: () -> Unit,
     onPickFiles: () -> Unit,
     onQuickDispatch: () -> Unit,
+    onOpenSideChat: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
     val colors = Palette.colors
@@ -5269,6 +5312,7 @@ private fun BotAttachmentPlusSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 14.dp)
                 .padding(bottom = 26.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -5302,6 +5346,18 @@ private fun BotAttachmentPlusSheet(
                 subtitle = YuyuStrings.t("Run a task on a project or computer"),
                 onClick = onQuickDispatch,
             )
+            if (onOpenSideChat != null) {
+                PlusSheetActionRow(
+                    icon = YuyuIcon.SideChat,
+                    title = YuyuStrings.t("Ask in side chat"),
+                    subtitle = YuyuStrings.t("Ask a quick /btw question without interrupting"),
+                    tint = colors.control,
+                    onClick = {
+                        onDismiss()
+                        onOpenSideChat()
+                    },
+                )
+            }
         }
     }
 }
