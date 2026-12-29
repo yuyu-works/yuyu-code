@@ -89,6 +89,7 @@ export class TaskRun {
   private snapshot: TeamIsolatedRunSnapshot | null = null
   private started = false
   private hostGone = false
+  private emptiedLocally = false
 
   /** The versions of the lists that the server last named, and whether they are still to be read. */
   private named: string
@@ -111,11 +112,14 @@ export class TaskRun {
     return this.options.stored.attemptId
   }
   get view(): TeamTaskRun {
-    return shownRun(this.options.stored, { lease: this.keeper.view, run: this.snapshot })
+    const view = shownRun(this.options.stored, { lease: this.keeper.view, run: this.snapshot })
+    // The host can disappear before even the first snapshot arrives.
+    if (view.endedAt !== null && !this.emptiedLocally) view.processesMayRemain = true
+    return view
   }
-  /** Whether it has ended, or is about to. */
-  get over(): boolean {
-    return this.ending !== null
+  /** Deleting a worktree requires confirmation that every process is gone. */
+  get stopped(): boolean {
+    return this.emptiedLocally
   }
   /** Resolves once the server knows how the run ended, or no longer takes it. */
   get settled(): Promise<void> {
@@ -323,6 +327,7 @@ export class TaskRun {
       this.phase('stopping')
     }
     const empty = await this.kill(stored.stopReason ?? 'over')
+    this.emptiedLocally = empty
     stored.endedAt = this.options.now()
     this.phase(how.by !== 'itself' ? 'stopped' : how.failed ? 'failed' : 'finished')
     // A full disk, which the run may have filled, is no reason not to say that it is over.

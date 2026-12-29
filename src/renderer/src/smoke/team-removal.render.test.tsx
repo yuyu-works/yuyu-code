@@ -1,0 +1,131 @@
+import { cleanup, fireEvent, render } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import * as notices from '@renderer/components/ui/toast'
+import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import ServerInfoPage from '@renderer/features/team/server-info-page'
+import { showRemovalResults } from '@renderer/features/team/tasks/removal-results'
+import { applyLanguage } from '@renderer/lib/i18n'
+import { useInstancesStore } from '@renderer/stores/instances'
+import * as view from '@renderer/stores/view'
+import { seedStores, settle } from './fixtures'
+
+vi.mock('@shared/yuyu/features', async (original) => ({
+  ...(await original<typeof import('@shared/yuyu/features')>()),
+  TEAM_INSTANCES: true,
+  TEAM_TASKS: true,
+}))
+vi.mock('@renderer/lib/platform', async (original) => ({
+  ...(await original<typeof import('@renderer/lib/platform')>()),
+  isWeb: false,
+  platform: 'linux',
+}))
+vi.mock('@renderer/lib/use-app-info', () => ({ useAppInfo: () => null }))
+
+const { kettu } = window
+const initial = useInstancesStore.getState()
+
+afterEach(() => {
+  cleanup()
+  vi.restoreAllMocks()
+  useInstancesStore.setState(initial)
+  Object.defineProperty(window, 'kettu', { configurable: true, value: kettu })
+})
+
+it.each(['expired', 'changed', 'refused', 'removed'])(
+  'submits a signed-out server removal once through the preview (%s)',
+  async (outcome) => {
+    await applyLanguage('en')
+    seedStores()
+    vi.spyOn(notices, 'toast').mockImplementation(() => {})
+    const navigate = vi.spyOn(view, 'openNewSession').mockImplementation(() => {})
+    const removeInstance = vi.fn()
+    const previewRemoval = vi.fn(async () => ({
+      ok: true,
+      data: { previewId: 'preview', copies: [] },
+    }))
+    const receipt = Promise.withResolvers<unknown>()
+    const finishRemoval = vi.fn(() => receipt.promise)
+    const ackRemoval = vi.fn(async () => ({ ok: true }))
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: {
+        ...kettu,
+        instances: { removeInstance },
+        teamTasks: { previewRemoval, finishRemoval, ackRemoval },
+      },
+    })
+    useInstancesStore.setState({
+      snapshot: {
+        accounts: {},
+        instances: [{ id: 'server', name: 'Example', identityProviders: [] }],
+      } as never,
+    })
+    const { getByText, queryByText } = render(
+      <TooltipProvider>
+        <ServerInfoPage instanceId="server" />
+      </TooltipProvider>,
+    )
+    fireEvent.click(getByText('Remove this server…'))
+    await settle()
+    expect(previewRemoval).toHaveBeenCalledWith({
+      of: 'server',
+      instanceId: 'server',
+      myAccountId: null,
+    })
+    expect(queryByText('Remove the worktrees too')).toBeNull()
+    const confirm = getByText('Remove only the server, keep the files')
+    fireEvent.click(confirm)
+    fireEvent.click(confirm)
+    expect(finishRemoval).toHaveBeenCalledExactlyOnceWith({
+      previewId: 'preview',
+      deletes: false,
+      acceptsLoss: false,
+    })
+    expect(ackRemoval).not.toHaveBeenCalled()
+    const answer = outcome === 'removed' ? { ok: true, data: [] } : { ok: false, code: 'service' }
+    receipt.resolve(
+      outcome === 'expired'
+        ? { ok: false, code: 'preview_outdated' }
+        : { ok: true, data: outcome === 'changed' ? { failure: 'changed' } : { answer } },
+    )
+    await settle()
+    expect(finishRemoval).toHaveBeenCalledTimes(1)
+    expect(removeInstance).not.toHaveBeenCalled()
+    if (outcome === 'expired') expect(ackRemoval).not.toHaveBeenCalled()
+    else expect(ackRemoval).toHaveBeenCalledExactlyOnceWith({ previewId: 'preview' })
+    expect(navigate).toHaveBeenCalledTimes(outcome === 'removed' ? 1 : 0)
+    if (outcome === 'changed' || outcome === 'expired') {
+      expect(previewRemoval).toHaveBeenCalledTimes(2)
+      expect(getByText(/A task or worktree has changed/)).toBeTruthy()
+    }
+  },
+)
+
+it('shows the saved result in a new window without submitting the removal again', async () => {
+  await applyLanguage('en')
+  const toast = vi.spyOn(notices, 'toast').mockImplementation(() => {})
+  const report = { deleted: 1, kept: 1, unknown: 1, records: 0 }
+  const removalResults = vi.fn(async () => ({
+    ok: true,
+    data: [{ of: 'server', status: 'done', previewId: 'id', report }],
+  }))
+  const ackRemoval = vi.fn(async () => ({ ok: true }))
+  const finishRemoval = vi.fn()
+  Object.defineProperty(window, 'kettu', {
+    configurable: true,
+    value: { ...kettu, teamTasks: { removalResults, ackRemoval, finishRemoval } },
+  })
+  await showRemovalResults()
+  expect(toast).toHaveBeenCalledExactlyOnceWith(
+    'The server was removed from this computer.',
+    undefined,
+    {
+      tone: 'warning',
+      description:
+        'Worktrees deleted 1, skipped 1, deletion unconfirmed 1. Run records still to clear 0.',
+    },
+  )
+  expect(ackRemoval).toHaveBeenCalledExactlyOnceWith({ previewId: 'id' })
+  expect(toast).toHaveBeenCalledBefore(ackRemoval)
+  expect(finishRemoval).not.toHaveBeenCalled()
+})

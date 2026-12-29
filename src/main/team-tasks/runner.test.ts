@@ -699,6 +699,30 @@ describe('a run that goes on', () => {
     expect([asks('stop'), asks('stop-ack'), turns.size]).toEqual([0, 0, 1])
   })
 
+  it('keeps a failed stop visible if the host disappeared before its first snapshot', async () => {
+    const task = await given()
+    const ann = desk()
+    const preview = await looked(ann, task)
+    const open = Promise.withResolvers<void>()
+    ann.host.before = (method) =>
+      method === 'teamIsolation.startRun' ? open.promise : Promise.resolve()
+    const { attemptId } = done(await starting(ann, task, preview))
+    await world.clock.until(() => ann.host.did('startRun').length === 1)
+    ann.host.crash()
+    try {
+      const { instanceId, teamId, projectId } = world
+      const scope = { instanceId, teamId, projectId, myAccountId: world.account('ann').accountId }
+      expect(failed(await ann.runner.stop({ ...refTo(task), attemptId })).code).toBe('service')
+      expect(done(await ann.runner.runs(scope))).toMatchObject([
+        { run: null, processesMayRemain: true },
+      ])
+      expect(failed(await ann.runner.removeWorktree({ runId: attemptId })).code).toBe('not_allowed')
+      expect(ann.host.did('cleanupWorktree')).toEqual([])
+    } finally {
+      open.resolve()
+    }
+  })
+
   it('may be stopped before it has begun, and then never begins', async () => {
     const task = await given()
     const ann = desk()

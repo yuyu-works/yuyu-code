@@ -201,7 +201,7 @@ export class TeamTaskRunner {
     return this.guarded<void | { recordPending: true }>(async () => {
       const run = await this.find(runId)
       if (!run) return fail('not_found')
-      if (run.live && !run.live.over) return fail('not_allowed', 'The run goes on')
+      if (run.live && !run.live.stopped) return fail('not_allowed', 'The run goes on')
       const result = await this.host.request('teamIsolation.cleanupWorktree', {
         runId,
         confirmed: true,
