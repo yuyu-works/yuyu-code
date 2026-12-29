@@ -75,6 +75,7 @@ export function useShare(
   const { sharing, hostId } = useHostScope()
   const status = sharing.useSharingStore((s) => s.status)
   const statusRead = sharing.useSharingStore((s) => s.statusRead)
+  const checksPolicy = sharing.useSharingStore((s) => s.checksPolicy)
   const mayPublish = useHostPublishing(sharing)
   const limited = hostId !== null && !mayPublish
   const cloudOff = useCloudOffHere() || !CLOUD_SHARING
@@ -176,8 +177,8 @@ export function useShare(
   }
 
   // How the service has the pages and the storage now, each time the panel opens.
-  // A self-hosted page also needs its embedded diagrams checked, but only for its owner.
-  const ownsPage = canManage && page?.target === 'cloudflare'
+  // Personal and older peers only refresh on open for a signed-in cloud account.
+  const ownsPage = (hostId === null || checksPolicy) && canManage && page?.target === 'cloudflare'
   useEffect(() => {
     // Retry on opening, not on each failure while the panel stays open.
     if (open && hostId !== null) sharing.retryStatus()

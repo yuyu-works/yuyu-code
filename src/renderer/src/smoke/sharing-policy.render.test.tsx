@@ -4,6 +4,7 @@ import { create } from 'zustand'
 import type { YuyuApi } from '@shared/ipc'
 import type { HostInfo } from '@shared/remote/host-admin'
 import type { SharingStatus } from '@shared/sharing'
+import * as features from '@shared/yuyu/features'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { useArtifactShares } from '@renderer/features/artifacts/artifact-host'
 import { ShareButton } from '@renderer/features/artifacts/share-popover'
@@ -110,20 +111,27 @@ it('keeps the latest host policy across late replies and still sends an unpublis
   expect(sharing.useSharingStore.getState().status).toEqual(blocked)
 })
 
-async function paired(hostId: string, first: SharingStatus) {
+async function paired(
+  hostId: string,
+  first: SharingStatus,
+  mode: 'personal' | 'legacy' | 'policy' = 'policy',
+) {
+  vi.spyOn(features, 'TEAM_INSTANCES', 'get').mockReturnValue(mode !== 'personal')
   await applyLanguage('en')
   seedStores()
+  const info = vi.fn(async () => ({ sharing: true }))
   const reply = Promise.withResolvers<SharingStatus>()
+  const initialStatus = mode === 'policy' ? blocked : first
   const status = vi
     .fn<() => Promise<SharingStatus>>()
-    .mockResolvedValueOnce(first)
+    .mockResolvedValueOnce(initialStatus)
     .mockReturnValueOnce(reply.promise)
   const publish = vi.fn(() => ({ status: legacy }))
   const unpublish = vi.fn(() => ({ status: legacy }))
   const refresh = vi.fn(async () => first)
   const request = async (id: string, method: string) => {
     if (id === hostId) {
-      if (method === 'host.info') return { sharing: true }
+      if (method === 'host.info') return info()
       if (method === 'sharing.status') return status()
       if (method === 'sharing.publish') return publish()
       if (method === 'sharing.unpublish') return unpublish()
@@ -139,21 +147,52 @@ async function paired(hostId: string, first: SharingStatus) {
   })
   vi.spyOn(host, 'artifactHost').mockReturnValue(hostId)
   const { sharing } = scopes.hostScope(hostId)
-  await vi.waitFor(() => expect(sharing.useSharingStore.getState().status).toEqual(first))
+  await vi.waitFor(() => expect(sharing.useSharingStore.getState().status).toEqual(initialStatus))
+  // Only a denial identifies a policy-aware peer. It can subsequently allow publishing again.
+  if (first !== initialStatus) {
+    scopes.hostScopeEvent(hostId, { type: 'sharing.changed', status: first })
+  }
   const menu = renderHook(() => useArtifactShares('report'))
   const view = render(
     <TooltipProvider>
       <ShareButton id="report" shown={1} head={2} canvas={false} latest={false} />
     </TooltipProvider>,
   )
-  const reconnect = async () => {
+  const reconnect = async (reads = 2) => {
     act(() => scopes.invalidateHostSharing(hostId))
     await act(async () => scopes.hostScopeOpened(hostId))
     expect(scopes.hostScope(hostId).sharing).toBe(sharing)
-    expect(status).toHaveBeenCalledTimes(2)
+    expect(status).toHaveBeenCalledTimes(reads)
   }
-  return { sharing, menu, view, reconnect, status, reply, publish, unpublish, refresh }
+  return { sharing, menu, view, reconnect, info, status, reply, publish, unpublish, refresh }
 }
+
+it.each(['personal', 'legacy'] as const)(
+  'keeps the paired menu and the original read count after a failed reconnect (%s)',
+  async (mode) => {
+    const { info, status, menu, view, reconnect, reply, refresh, publish } = await paired(
+      mode,
+      legacy,
+      mode,
+    )
+    const next = Promise.withResolvers<{ sharing: boolean }>()
+    info.mockReturnValueOnce(next.promise)
+    await reconnect(1)
+    expect(menu.result.current).toBe(true)
+    await act(async () => next.resolve({ sharing: true }))
+    expect(status).toHaveBeenCalledTimes(2)
+    expect(menu.result.current).toBe(true)
+    await act(async () => reply.reject(new Error('Offline')))
+    fireEvent.click(view.getByRole('button', { name: 'Share' }))
+    const send = await view.findByRole('button', { name: 'Publish' })
+    expect(view.queryByRole('alert')).toBeNull()
+    expect(view.queryByRole('button', { name: 'Try again' })).toBeNull()
+    fireEvent.click(send)
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(1))
+    expect(status).toHaveBeenCalledTimes(2)
+    expect(refresh).not.toHaveBeenCalled()
+  },
+)
 
 it('waits for the new connection before offering to publish a visible artifact', async () => {
   const { menu, view, reconnect, reply, sharing, publish, refresh } = await paired('away', legacy)
@@ -174,7 +213,7 @@ it('waits for the new connection before offering to publish a visible artifact',
   expect(refresh).not.toHaveBeenCalled()
 })
 
-it('retries a failed read on open and by button, accepting a legacy host without a policy field', async () => {
+it('retries a failed read on open and by button after the host lifted its block', async () => {
   const { menu, view, reconnect, status, reply, publish } = await paired('back', blocked)
   expect(menu.result.current).toBe(false)
   await reconnect()
@@ -210,7 +249,7 @@ it('accepts a new event and ignores replies from the earlier connection', async 
   expect(sharing.useSharingStore.getState().status).toEqual(legacy)
 })
 
-it('uses the legacy status only after this connection has received it', async () => {
+it('waits for a fresh status from a host that previously blocked publishing', async () => {
   const { menu, view, sharing, refresh, reconnect, reply, status, publish } = await paired(
     'older',
     legacy,
@@ -233,8 +272,8 @@ it('uses the legacy status only after this connection has received it', async ()
   expect(status).toHaveBeenCalledTimes(2)
 })
 
-it('keeps unpublish available while the new connection is checking or blocks publishing', async () => {
-  const published: SharingStatus = {
+function publishedPage(): SharingStatus {
+  return {
     ...legacy,
     published: [
       {
@@ -251,6 +290,18 @@ it('keeps unpublish available while the new connection is checking or blocks pub
       },
     ],
   }
+}
+
+it('opens a personal paired Cloudflare page without an extra refresh', async () => {
+  const { view, refresh, status } = await paired('personal-page', publishedPage(), 'personal')
+  fireEvent.click(view.getByRole('button'))
+  expect(await view.findByRole('button', { name: 'Stop publishing' })).toBeTruthy()
+  expect(refresh).not.toHaveBeenCalled()
+  expect(status).toHaveBeenCalledTimes(1)
+})
+
+it('keeps unpublish available while the new connection is checking or blocks publishing', async () => {
+  const published = publishedPage()
   const { menu, view, reconnect, reply, unpublish, refresh } = await paired('online', published)
   await reconnect()
   expect(menu.result.current).toBe(true)
