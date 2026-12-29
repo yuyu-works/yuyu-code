@@ -1,25 +1,31 @@
 // Render smoke tests for Inbox:
 // - Opens every message kind (multi-item, failed repeat, hand_off, default_chosen, report, Bot,
 //   due reminder, all-clear, empty, narrow) in English and Chinese.
-// - Verifies sidebar entry is hidden when there are no messages (even with blocking requests)
-//   and appears as soon as the first message arrives, returning to Sessions when the last is removed.
+// - Keeps Overview in both sidebars and verifies request retry, answer shortcuts and receipts.
 // - Verifies partial multi-item send, 6-second Undo (cancel & failure rollback), and auto-advance.
 
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInboxItem } from '@shared/agent-inbox'
 import type { SessionReminder } from '@shared/session-reminders'
+import type { ToolEntry } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import { notifyInboxMessageArrived } from '@renderer/features/inbox/inbox-notify'
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { RequestBar } from '@renderer/features/inbox/request-bar'
 import {
   buildInboxSenders,
   inboxSenderHostKey,
   resolveItemSender,
 } from '@renderer/features/inbox/senders-model'
+import { resetInboxRequestsStore, useInboxRequests } from '@renderer/features/inbox/use-requests'
+import { NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { ActivityBar } from '@renderer/features/sidebar/activity-bar'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
+import { ANSWER_PAUSE_MS } from '@renderer/lib/answer-pause'
+import { learnLocalSessions } from '@renderer/lib/host'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -175,6 +181,7 @@ beforeEach(() => {
     undoBanner: null,
     busyBySender: {},
     requestCardOpen: false,
+    requestCardHasUndo: false,
     activeRequestKey: null,
     enlargedDecision: null,
     inboxToast: null,
@@ -193,8 +200,9 @@ beforeEach(() => {
 
 afterEach(() => {
   inboxUndoQueue.clearForTest()
-  vi.restoreAllMocks()
   cleanup()
+  vi.restoreAllMocks()
+  resetInboxRequestsStore()
   useAgentInboxStore.setState({ byId: {}, hosts: {}, loadedHosts: {}, loaded: false })
 })
 
@@ -302,18 +310,11 @@ describe.each(['en', 'zh-CN'] as const)('Inbox (%s)', (locale) => {
   })
 })
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 describe('Inbox entry visibility, partial items, 6s undo, and auto-advance', () => {
   // yuyu: both navigation modes keep Overview, independent of the Inbox count.
   it('keeps Overview in Activity bar and Classic nav before and after the first message', async () => {
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-describe('Inbox entry visibility, partial items, 6s undo, and auto-advance', () => {
-  it('hides Inbox entry in Activity bar and Classic nav when empty (even with blocking requests) and shows on first message', async () => {
-=======
-describe('Overview entry visibility, partial items, 6s undo, and auto-advance', () => {
-  it('always keeps Overview entry visible in Activity bar and Classic nav even with zero messages', async () => {
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     applyLanguage('en')
+    // Seed a waiting permission request while keeping Inbox empty.
     useSessionsStore.setState((s) => ({
       byId: {
         ...s.byId,
@@ -334,23 +335,11 @@ describe('Overview entry visibility, partial items, 6s undo, and auto-advance', 
     )
     await settle()
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     const overview = container.querySelector('[data-ab-item="overview"]')
     expect(overview).toBeTruthy()
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    expect(container.querySelector('[data-ab-item="overview"]')).toBeNull()
-    expect(screen.getByTestId('classic-nav').textContent).not.toContain('overview')
-=======
-    expect(container.querySelector('[data-ab-item="overview"]')).toBeTruthy()
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     expect(screen.getByTestId('classic-nav').textContent).toContain('overview')
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     // The first message must not replace the Overview entry.
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    // First message arrives -> Inbox entry appears in both Classic and Activity bar.
-=======
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
     act(() => {
       useAgentInboxStore.setState({
         byId: { 'first-msg': ITEMS[1]! },
@@ -449,6 +438,320 @@ describe('Overview entry visibility, partial items, 6s undo, and auto-advance', 
   })
 })
 
+describe('Narrow Inbox', () => {
+  const reminder: SessionReminder = {
+    id: 'deploy-check',
+    sessionId: 'pinned',
+    note: 'Check deploy logs',
+    at: 4_000,
+    setAt: 1_000,
+    updatedAt: 4_000,
+    status: 'due',
+    dueAt: 4_000,
+  }
+
+  beforeEach(() => {
+    applyLanguage('en')
+    const matchMedia = window.matchMedia.bind(window)
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => {
+      const list = matchMedia(query)
+      if (query === NARROW_WINDOW) Object.defineProperty(list, 'matches', { value: true })
+      return list
+    })
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    const { pinned, finished } = useSessionsStore.getState().byId
+    useSessionsStore.setState({ byId: { pinned: pinned!, finished: finished! } })
+  })
+
+  async function showInbox() {
+    render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+  }
+
+  it('marks only the opened sender read and shows the next hand-off after Back', async () => {
+    const markRead = vi.spyOn(useAgentInboxStore.getState(), 'markRead').mockImplementation(
+      async (id, unread = false) => {
+        useAgentInboxStore.setState(({ byId }) => ({
+          byId: { ...byId, [id]: { ...byId[id]!, unread } },
+        }))
+      },
+    )
+    const pay = { ...ITEMS[3]!, projectPath: '/work/pay' }
+    const docs = {
+      ...pay,
+      id: 'docs',
+      sessionId: 'finished',
+      projectPath: '/work/docs',
+      title: 'Docs updated',
+    }
+    useAgentInboxStore.setState({
+      byId: { [pay.id]: pay, [docs.id]: docs },
+      hosts: { [pay.id]: null, [docs.id]: null },
+    })
+    await showInbox()
+    const unread = (id: string) => useAgentInboxStore.getState().byId[id]?.unread
+    expect(unread(pay.id)).toBe(true)
+    fireEvent.click(screen.getByText(pay.title))
+    await settle()
+    expect(useInboxUiStore.getState().readingPaneSenderKey).toBe('local:session:pinned')
+    expect(unread(pay.id)).toBe(false)
+    expect(unread(docs.id)).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back' }))
+    await settle()
+    expect(useInboxUiStore.getState().readingPaneSenderKey).toBeNull()
+    const next: AgentInboxItem = {
+      ...pay,
+      id: 'pay-review',
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: 'Approve the refund?',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+    }
+    act(() => {
+      useAgentInboxStore.setState((s) => ({
+        byId: { ...s.byId, [next.id]: next },
+        hosts: { ...s.hosts, [next.id]: null },
+      }))
+      notifyInboxMessageArrived(next, null)
+    })
+    await settle()
+    expect(useInboxUiStore.getState().inboxToast?.itemId).toBe(next.id)
+    expect(markRead).toHaveBeenCalledExactlyOnceWith(pay.id, false)
+    expect(unread(next.id)).toBe(true)
+    expect(unread(docs.id)).toBe(true)
+    expect(document.querySelector('[data-kettu-region="inbox-list"]')).toBeTruthy()
+  })
+
+  it('clears a vanished reminder selection even with another sender in Later', async () => {
+    const later = { ...ITEMS[2]!, laterAt: Date.now() + 60_000, unread: false }
+    useAgentInboxStore.setState({ byId: { [later.id]: later }, hosts: { [later.id]: null } })
+    useRemindersStore.setState({
+      byId: { [reminder.id]: reminder },
+      openBySession: { pinned: reminder },
+    })
+    await showInbox()
+    const laterRow = () => document.querySelector('[data-group="later"] [data-inbox-sender]')
+    expect(laterRow()?.textContent).toContain(later.title)
+    fireEvent.click(screen.getByText(reminder.note!))
+    await settle()
+    expect(useInboxUiStore.getState().narrowOpened).toBe(true)
+    act(() => useRemindersStore.setState({ byId: {}, openBySession: {} }))
+    await settle()
+    expect(useInboxUiStore.getState().narrowOpened).toBe(false)
+    expect(useInboxUiStore.getState().selectedSenderKey).toBeNull()
+
+    const news = ITEMS[3]!
+    act(() => {
+      useAgentInboxStore.setState({
+        byId: { [later.id]: later, [news.id]: news },
+        hosts: { [later.id]: null, [news.id]: null },
+      })
+    })
+    await settle()
+    expect(useAgentInboxStore.getState().byId[news.id]?.unread).toBe(true)
+    expect(laterRow()?.textContent).toContain(later.title)
+    expect(document.querySelector('[data-kettu-region="inbox-message"]')).toBeNull()
+  })
+
+  it('keeps Undo available after completing the last reminder and reopens it on Undo', async () => {
+    useRemindersStore.setState({
+      byId: { [reminder.id]: reminder },
+      openBySession: { pinned: reminder },
+    })
+    await showInbox()
+    fireEvent.click(screen.getByText(reminder.note!))
+    await settle()
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    await settle()
+    expect(document.querySelector('[data-kettu-region="inbox-empty"]')).toBeTruthy()
+    expect(useInboxUiStore.getState().narrowOpened).toBe(false)
+    expect(useViewStore.getState().main.kind).toBe('overview')
+    fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
+    await settle()
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(reminder.note)
+    expect(useInboxUiStore.getState().undoBanner).toBeNull()
+  })
+})
+
+describe('Sidebar request bar', () => {
+  const api = window.kettu
+  const bar = () => document.querySelector<HTMLButtonElement>('.k-ib-bar')
+  const card = () => document.querySelector<HTMLElement>('[data-kettu-region="request-card"]')!
+
+  afterEach(() => {
+    Object.defineProperty(window, 'kettu', { configurable: true, value: api })
+  })
+
+  function installRequests(load: (sessionId: string) => ToolEntry[]) {
+    applyLanguage('en')
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    learnLocalSessions(['waiting', 'running'])
+    const answer = vi.fn()
+    const request = async (method: string, params: { sessionId: string }) => {
+      if (method === 'sessions.requests') {
+        const entries = load(params.sessionId)
+        const askedAt = { ask: params.sessionId === 'waiting' ? 20 : 10 }
+        return { entries, askedAt, suggestions: [] }
+      }
+      if (method === 'permissions.respond') return answer(params)
+      return api.agents.request(method as never, params as never)
+    }
+    const agents = Object.create(api.agents, { request: { value: request } })
+    Object.defineProperty(window, 'kettu', {
+      configurable: true,
+      value: Object.create(api, { agents: { value: agents } }),
+    })
+    return answer
+  }
+
+  async function showRequests(load: (sessionId: string) => ToolEntry[]) {
+    const answer = installRequests(load)
+    render(
+      <TooltipProvider>
+        <RequestBar />
+      </TooltipProvider>,
+    )
+    await settle()
+    return answer
+  }
+
+  function question(id: string): ToolEntry {
+    return {
+      id: 'ask',
+      kind: 'tool',
+      toolKind: 'other',
+      title: 'Choose a strategy',
+      status: 'pending',
+      content: [],
+      locations: [],
+      permissionResult: null,
+      permission: {
+        requestId: `req-${id}`,
+        options: [],
+        questions: [
+          {
+            header: 'Retry',
+            question: `Retry strategy for ${id}?`,
+            options: [{ label: 'Retry 3 times' }, { label: 'Retry 5 times' }],
+            multiSelect: false,
+            allowsText: true,
+            secret: false,
+          },
+        ],
+      },
+    }
+  }
+
+  it('shares one retry schedule across Review and the sidebar and stops after an answer', async () => {
+    const load = vi.fn(() => {
+      throw new Error('Host busy')
+    })
+    installRequests(load)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const advance = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
+    try {
+      const { result } = renderHook(() => ({
+        review: useInboxRequests([], 'en'),
+        sidebar: useInboxRequests('en'),
+      }))
+      await advance(0)
+      for (const rows of [result.current.review, result.current.sidebar]) {
+        expect(rows[0]).toMatchObject({ source: 'loading', error: 'Host busy' })
+      }
+      expect(load).toHaveBeenCalledTimes(1)
+      await advance(1_999)
+      expect(load).toHaveBeenCalledTimes(1)
+      await advance(1)
+      expect(load).toHaveBeenCalledTimes(2)
+      await advance(5_000)
+      expect(load).toHaveBeenCalledTimes(3)
+      act(() => useSessionsStore.setState({ byId: {} }))
+      await advance(10_000)
+      expect(load).toHaveBeenCalledTimes(3)
+      expect(result.current.review).toEqual([])
+      expect(result.current.sidebar).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('keeps a failed request visible and loads its question on Retry', async () => {
+    const load = vi.fn((id: string) => [question(id)]).mockImplementationOnce(() => {
+      throw new Error('Host busy')
+    })
+    await showRequests(load)
+    fireEvent.click(bar()!)
+    await settle()
+    expect(card().querySelector('[data-kettu-region="inbox-request-error"]')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await settle()
+    expect(load.mock.calls).toEqual([['waiting'], ['waiting']])
+    expect(card().querySelector('[data-kettu-region="inbox-request-error"]')).toBeNull()
+    expect(card().textContent).toContain('Retry strategy for waiting?')
+  })
+
+  it('ignores a held number across sessions and keeps the last receipt with no requests', async () => {
+    const waiting = useSessionsStore.getState().byId.waiting!
+    useSessionsStore.setState((s) => ({
+      byId: {
+        ...s.byId,
+        running: { ...waiting, id: 'running', title: 'Second session' },
+      },
+    }))
+    const report = ITEMS[3]!
+    useAgentInboxStore.setState({ byId: { [report.id]: report }, hosts: { [report.id]: null } })
+    const answer = await showRequests((id) => [question(id)])
+    expect(bar()?.textContent).toContain('2 need you')
+    expect(bar()?.textContent).toContain(waiting.title)
+    expect(bar()?.textContent).toContain('Second session')
+    fireEvent.click(bar()!)
+    await settle()
+    expect(card().textContent).toContain('Retry strategy for waiting?')
+    fireEvent.keyDown(card(), { key: '1' })
+    await settle()
+    expect(answer).toHaveBeenCalledTimes(1)
+    expect(answer).toHaveBeenCalledWith({
+      sessionId: 'waiting',
+      requestId: 'req-waiting',
+      answers: [{ question: 0, choices: [0] }],
+    })
+    expect(bar()?.textContent).toContain('1 needs you')
+    expect(card().textContent).toContain('Retry strategy for running?')
+
+    // Test the repeat guard after the separate transition pause has expired.
+    const now = performance.now.bind(performance)
+    vi.spyOn(performance, 'now').mockImplementation(() => now() + ANSWER_PAUSE_MS + 1)
+    fireEvent.keyDown(card(), { key: '1', repeat: true })
+    expect(answer).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(card(), { key: '1', repeat: false })
+    await settle()
+    expect(answer).toHaveBeenCalledTimes(2)
+    expect(answer).toHaveBeenLastCalledWith({
+      sessionId: 'running',
+      requestId: 'req-running',
+      answers: [{ question: 0, choices: [0] }],
+    })
+    expect(bar()).toBeNull()
+    const pause = screen.getByRole('button', { name: 'Ask to pause' })
+    expect(pause.title).toContain('does not revoke')
+    act(() => useSessionsStore.setState({ byId: {} }))
+    await settle()
+    expect(useAgentInboxStore.getState().byId[report.id]?.unread).toBe(true)
+    expect(bar()).toBeNull()
+    expect(screen.getByRole('button', { name: 'Ask to pause' })).toBe(pause)
+    expect(useInboxUiStore.getState().requestCardHasUndo).toBe(true)
+  })
+})
+
 describe('Inbox senders projection', () => {
   const makeItem = (overrides: Partial<AgentInboxItem> = {}): AgentInboxItem => ({
     id: overrides.id ?? 'ibx-1',
@@ -510,6 +813,66 @@ describe('Inbox senders projection', () => {
     expect(senders[1]!.latest?.id).toBe('ibx-other')
     expect(senders[1]!.isUnread).toBe(false)
     expect(badge).toEqual({ handOffs: 0, unread: 1 })
+  })
+
+  it('groups a remote worktree delivery with the dispatching local Bot', () => {
+    const bot = useBotsStore.getState().byId['release-bot']!
+    const report = makeItem({ botId: bot.id, sessionId: bot.mainSessionId! })
+    const { senders } = buildInboxSenders({
+      byId: { [report.id]: report },
+      hosts: { [report.id]: null },
+      sessionsById: {},
+      botsById: { [bot.id]: bot },
+      botRequestsById: {
+        remote: {
+          id: 'remote',
+          botId: bot.id,
+          targetHostId: 'studio',
+          targetHostName: 'Studio',
+          targetPlatform: 'darwin',
+          title: 'Review remote work',
+          prompt: 'Update the app',
+          source: { kind: 'main' },
+          projectName: 'app',
+          projectPath: '/work/app',
+          agentId: bot.agentId,
+          model: null,
+          scope: bot.scope,
+          worktree: true,
+          branch: 'feat/remote',
+          sessionId: 'remote-work',
+          status: 'delivered',
+          summary: null,
+          error: null,
+          dedupKey: null,
+          createdAt: 1_000,
+          updatedAt: 2_000,
+          startedAt: 1_000,
+          endedAt: 2_000,
+          archivedAt: null,
+          delivery: {
+            summary: 'Ready to merge',
+            steps: [],
+            checks: [],
+            checksMs: null,
+            rule: null,
+            base: 'dev',
+            files: 1,
+            added: 1,
+            removed: 0,
+            reportedAt: 2_000,
+          },
+        },
+      },
+      routinesById: {},
+      tasksById: {},
+      remindersById: {},
+      now: 5_000,
+    })
+    expect(senders).toHaveLength(1)
+    expect(senders[0]!.hostId).toBeNull()
+    expect(senders[0]!.key).toBe('local:bot:release-bot')
+    expect(senders[0]!.pendingDeliveries.map((entry) => entry.id)).toEqual(['remote'])
   })
 
   it('separates todos from unread news and suppresses badges for muted senders', () => {

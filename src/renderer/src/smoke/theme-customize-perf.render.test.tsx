@@ -145,6 +145,62 @@ describe('Themes customize performance (#12897)', () => {
     expect(useThemesStore.getState().revision).toBe(initialRevision + 1)
   })
 
+  it('keeps the first package CSS when code colors change before it arrives', async () => {
+    const css = Promise.withResolvers<string>()
+    readCss.mockReturnValueOnce(css.promise)
+    const state: ThemesState = { installed: [PACK_THEME], chosen: PACK_THEME.id, failed: null }
+    await act(async () => receiveThemes(state))
+    await act(async () =>
+      receiveThemes({
+        ...state,
+        tweaks: {
+          [PACK_THEME.id]: {
+            tweak: { version: 1, light: { colors: { 'bg-code-block': '#abcdef' } } },
+          },
+        },
+      }),
+    )
+    expect(readCss).toHaveBeenCalledTimes(1)
+    css.resolve('.late-package { opacity: 0.8; }')
+    await waitFor(() => {
+      const custom = document.head.querySelector('style[data-kettu-theme-style="custom"]')
+      expect(custom?.textContent).toContain('.late-package')
+    })
+    const tokens = document.head.querySelector('style[data-kettu-theme-style="tokens"]')
+    expect(tokens?.textContent).toContain('#abcdef')
+  })
+
+  it('keeps incomplete typed colors and flushes the last valid edits on leaving', async () => {
+    await act(async () =>
+      receiveThemes({ installed: [PACK_THEME], chosen: PACK_THEME.id, failed: null }),
+    )
+    const view = render(
+      <TooltipProvider>
+        <ThemeHome id={PACK_THEME.id} tab="installed" back={() => {}} />
+      </TooltipProvider>,
+    )
+    await settle()
+    fireEvent.click(screen.getByRole('radio', { name: 'Custom' }))
+    const fields = view.container.querySelectorAll<HTMLInputElement>('.mx-theme-ic-input')
+    expect(fields).toHaveLength(2)
+    for (const field of fields) {
+      fireEvent.change(field, { target: { value: '#12' } })
+      expect(field.value).toBe('#12')
+      expect(field.getAttribute('aria-invalid')).toBe('true')
+    }
+    expect(setTweakMock).not.toHaveBeenCalled()
+    fireEvent.change(fields[0]!, { target: { value: '#112233' } })
+    fireEvent.change(fields[1]!, { target: { value: '#fedcba' } })
+    view.unmount()
+    await settle()
+    expect(setTweakMock).toHaveBeenCalledTimes(1)
+    const saved = setTweakMock.mock.calls[0]?.[1].tweak
+    expect(saved?.light?.colors ?? saved?.dark?.colors).toMatchObject({
+      'code-inline': '#112233',
+      'bg-code-inline': '#fedcba',
+    })
+  })
+
   it('debounces rapid range slider and color picker drags into a single setTweak IPC call', async () => {
     await act(async () =>
       receiveThemes({

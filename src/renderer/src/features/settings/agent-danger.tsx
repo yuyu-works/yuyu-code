@@ -50,29 +50,26 @@ export function DangerGroup({ status, separate }: { status: AgentStatus; separat
   const [canOfferFallback, setCanOfferFallback] = useState(false)
   const created = !!status.configDir?.created
 
-  const remove = async (
-    trashFolder: boolean,
-    options?: { permanent?: boolean; fromFallback?: boolean },
-  ): Promise<void> => {
+  const remove = async (trashFolder: boolean): Promise<void> => {
     if (busy) return
     setRemoving(false)
     setBusy(true)
     setError(null)
     try {
-      await api.settings.removeAgent(
-        status.id,
-        trashFolder,
-        options?.permanent ? { permanent: true } : undefined,
-      )
+      await api.settings.removeAgent(status.id, trashFolder)
       setFallbackOpen(false)
       setCanOfferFallback(false)
       openAgentSettings(null)
     } catch (e) {
       const reason = errorMessage(e)
       setError(reason)
-      const offerFallback = created && (trashFolder || options?.fromFallback === true)
+      // Older hosts wrap trash failures in the same folder removal error.
+      const offerFallback =
+        created &&
+        trashFolder &&
+        /Could not delete folder |Failed to perform delete operation/i.test(reason)
       setCanOfferFallback(offerFallback)
-      if (offerFallback) setFallbackOpen(true)
+      setFallbackOpen(offerFallback)
       setBusy(false)
     }
   }
@@ -128,8 +125,7 @@ export function DangerGroup({ status, separate }: { status: AgentStatus; separat
           onOpenChange={(next) => {
             if (!busy) setFallbackOpen(next)
           }}
-          onDeletePermanently={() => void remove(true, { permanent: true, fromFallback: true })}
-          onKeepFolderAndRemove={() => void remove(false, { fromFallback: true })}
+          onKeepFolderAndRemove={() => void remove(false)}
         />
       )}
     </section>
@@ -245,7 +241,6 @@ function TrashFallbackDialog({
   busy,
   error,
   onOpenChange,
-  onDeletePermanently,
   onKeepFolderAndRemove,
 }: {
   status: AgentStatus
@@ -253,7 +248,6 @@ function TrashFallbackDialog({
   busy: boolean
   error: string | null
   onOpenChange: (open: boolean) => void
-  onDeletePermanently: () => void
   onKeepFolderAndRemove: () => void
 }) {
   const { t } = useTranslation(['settings', 'common'])
@@ -269,14 +263,10 @@ function TrashFallbackDialog({
         </AlertDialogHeader>
         {error && <DialogNote tone="danger">{error}</DialogNote>}
         {folderPath && <DialogCode>{folderPath}</DialogCode>}
-        <DialogNote tone="warn">{t('agents.remove.trashFailedWarning')}</DialogNote>
         <AlertDialogFooter>
           <AlertDialogCancel disabled={busy}>{t('common:actions.cancel')}</AlertDialogCancel>
           <AlertDialogAction variant="outline" disabled={busy} onClick={onKeepFolderAndRemove}>
             {t('agents.remove.keepFolderAndRemove')}
-          </AlertDialogAction>
-          <AlertDialogAction variant="destructive" disabled={busy} onClick={onDeletePermanently}>
-            {t('agents.remove.deletePermanently')}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>

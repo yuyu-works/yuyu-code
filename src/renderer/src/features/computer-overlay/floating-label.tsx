@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
 } from 'react'
@@ -49,6 +50,17 @@ function useImmediateOverlayAction(api: ComputerOverlayApi) {
         e.stopPropagation()
         lastPointerRef.current = { action, at: Date.now() }
         api.act(action)
+      },
+      onPointerUp: (e: PointerEvent<HTMLButtonElement>) => {
+        // For a long press the click still belongs to this press, even after 450 ms.
+        const last = lastPointerRef.current
+        if (e.button === 0 && last?.action === action) last.at = Date.now()
+      },
+      onPointerCancel: () => {
+        lastPointerRef.current = null
+      },
+      onKeyDown: (e: KeyboardEvent<HTMLButtonElement>) => {
+        if (e.key === 'Enter' || e.key === ' ') lastPointerRef.current = null
       },
       onClick: (e: MouseEvent<HTMLButtonElement>) => {
         e.stopPropagation()
@@ -379,33 +391,15 @@ function RemoteDesktopFloatingLabel({
             </span>
             {isControl ? (
               <>
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
                 {!rd.covered && (
                   <button
                     type="button"
                     className="kco-float__btn"
-                    onClick={() => api.act('rd-read-only')}
+                    {...actionHandlers('rd-read-only')}
                   >
                     {t('actions.readOnly')}
                   </button>
                 )}
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-                <button
-                  type="button"
-                  className="kco-float__btn"
-                  onClick={() => api.act('rd-read-only')}
-                >
-                  {t('actions.readOnly')}
-                </button>
-=======
-                <button
-                  type="button"
-                  className="kco-float__btn"
-                  {...actionHandlers('rd-read-only')}
-                >
-                  {t('actions.readOnly')}
-                </button>
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
                 <button
                   type="button"
                   className="kco-float__btn kco-float__btn--quiet"

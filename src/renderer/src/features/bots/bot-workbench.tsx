@@ -620,15 +620,16 @@ export default function BotWorkbench({ botId }: { botId: string }) {
   // Bottom-docked terminal support inside the Bot chat column.
   const terminalHostPath = projectPath ?? (homeHostId ? onHost(homeHostId, '/') : '')
   const terminalAllowed = useTerminalAllowed(terminalHostPath)
+  const terminalOnline = homeHostId === null || home?.connection?.state === 'online'
   const bottomTerminalOpen = useViewStore((s) => s.bottomTerminalOpen[panel] === true)
   const showBottomTerminal =
-    showColumnArea && bottomTerminalOpen && terminalAllowed && Boolean(projectPath)
+    showColumnArea && bottomTerminalOpen && !offline && terminalAllowed && Boolean(projectPath)
   useBotTerminalSync({
     panel,
     homeHostId,
     projectPath,
     showColumnArea,
-    offline,
+    offline: offline || !terminalOnline,
     terminalAllowed,
     showBottomTerminal,
   })
@@ -731,7 +732,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
       scene={scene}
       chatSessionId={chatSessionId}
       terminalPanel={panel}
-      terminalAllowed={terminalAllowed}
+      terminalAllowed={terminalAllowed && terminalOnline && !offline}
       terminalOpen={showBottomTerminal}
       browserOpen={browserOpen}
       onToggleBrowser={handleToggleBrowser}
@@ -988,6 +989,7 @@ export default function BotWorkbench({ botId }: { botId: string }) {
               <div className="kbp-slot__inner">
                 <BotColumn
                   bot={bot}
+                  scene={scene}
                   hostName={hostName}
                   offlineHost={offline ? hostName : null}
                   floating={false}
@@ -1005,27 +1007,6 @@ export default function BotWorkbench({ botId }: { botId: string }) {
                   onLiveIconsOnly={setLiveIconsOnly}
                   onResizeEnd={() => setResizing(false)}
                 />
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-                <BotColumn
-                  bot={bot}
-                  scene={scene}
-                  hostName={hostName}
-                  offlineHost={offline ? hostName : null}
-                  floating={false}
-                  iconsOnly={iconsOnly}
-                  onClose={handleCloseColumn}
-                />
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-                <BotColumn
-                  bot={bot}
-                  hostName={hostName}
-                  offlineHost={offline ? hostName : null}
-                  floating={false}
-                  iconsOnly={iconsOnly}
-                  onClose={handleCloseColumn}
-                />
-=======
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
               </div>
             )}
           </div>

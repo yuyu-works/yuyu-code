@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { filterValidAgentStatuses, hasValidAgentId } from '@shared/agents'
 import type { HostEvent } from '@shared/agent-host'
 import { PortRequestError } from '@shared/port-rpc'
+import { PRODUCT_NAME } from '@shared/yuyu/brand'
 import {
   botRoutineRunSessionPath,
   botRoutineWorkspaces,
@@ -4542,7 +4543,7 @@ describe('errorMessage empty Error and structured port errors (#11642)', () => {
       code: 'unknown_method',
       message: 'Unknown method "sessions.planContinue"',
     })
-    expect(errorMessage(rawUnknown)).toMatch(/older version of Kettu/i)
+    expect(errorMessage(rawUnknown)).toContain(`older version of ${PRODUCT_NAME}`)
     expect(errorMessage(rawUnknown)).not.toContain('Unknown method')
 
     const custom = Object.assign(new Error('Update Win-PC to 0.1.112'), {

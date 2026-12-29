@@ -985,14 +985,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setAgentColor: (agentId, color) => done(admin('settings.setAgentColor', { agentId, color })),
       setAgentSharedConfig: (agentId, sharedConfig) =>
         done(admin('settings.setAgentSharedConfig', { agentId, sharedConfig })),
-      removeAgent: (agentId, trash, options) =>
-        done(
-          admin('settings.removeAgent', {
-            agentId,
-            trash,
-            ...(options?.permanent ? { permanent: true } : {}),
-          }),
-        ),
+      removeAgent: (agentId, trash) => done(admin('settings.removeAgent', { agentId, trash })),
     },
     shortcuts: {
       globalStatus: async () => ({ shortcut: '', state: 'disabled', wayland: false }),

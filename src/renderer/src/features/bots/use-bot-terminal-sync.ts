@@ -70,7 +70,7 @@ export function useBotTerminalSync(params: {
     const tracked = trackTerminalOpen(termPrev.current, now, termOpening.current)
     termOpening.current = tracked.opening
     termPrev.current = now
-    if (!showBottomTerminal || !projectPath) return
+    if (!showBottomTerminal || !projectPath || offline || !terminalAllowed) return
     let stale = false
     void syncHostTerminals(hostOfPath(projectPath), { panel }).then((loaded) => {
       finishTerminalLoad(projectPath, panel, {
@@ -82,5 +82,5 @@ export function useBotTerminalSync(params: {
     return () => {
       stale = true
     }
-  }, [panel, projectPath, showBottomTerminal])
+  }, [offline, panel, projectPath, showBottomTerminal, terminalAllowed])
 }

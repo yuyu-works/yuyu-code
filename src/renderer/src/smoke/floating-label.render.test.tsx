@@ -66,6 +66,20 @@ describe('ComputerUse FloatingLabel Windows click reliability (#13186)', () => {
     // Keyboard activation (click without prior pointerDown) still triggers hand-back.
     fireEvent.click(handBackBtn)
     expect(act).toHaveBeenCalledTimes(2)
+
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_000)
+    fireEvent.pointerDown(handBackBtn, { button: 0 })
+    expect(act).toHaveBeenCalledTimes(3)
+    now.mockReturnValue(2_000)
+    fireEvent.pointerUp(handBackBtn, { button: 0 })
+    fireEvent.click(handBackBtn, { detail: 1 })
+    expect(act).toHaveBeenCalledTimes(3)
+
+    fireEvent.pointerDown(handBackBtn, { button: 0 })
+    fireEvent.pointerCancel(handBackBtn)
+    fireEvent.keyDown(handBackBtn, { key: 'Enter' })
+    fireEvent.click(handBackBtn)
+    expect(act).toHaveBeenCalledTimes(5)
     guard.expectNoCrash('FloatingLabel immediate hand-back')
   })
 })

@@ -170,14 +170,15 @@ describe('what the grid does not show', () => {
     })
   })
 
-  it('keeps 256-char filter values intact and omits over-limit filter columns instead of truncating (#13405)', () => {
-    const long256 = 'a'.repeat(256)
+  it('keeps 255-char filter values intact and omits over-limit filter columns instead of truncating (#13405)', () => {
+    expect(SHEET_LIMITS.filterValue).toBe(255)
+    const long255 = 'a'.repeat(255)
     const withLongFilter: Workbook = {
       sheets: [
         {
           name: 'Data',
-          cells: { A1: 'Code', A2: long256, A3: '12' },
-          filter: { range: 'A1:A3', columns: { A: { values: ['12', long256] } } },
+          cells: { A1: 'Code', A2: long255, A3: '12' },
+          filter: { range: 'A1:A3', columns: { A: { values: ['12', long255] } } },
         },
       ],
     }

@@ -50,13 +50,7 @@ import { ItemButton, ItemPage, MoreMenu, type ItemAction } from './market-item'
 import { AskShelf } from './market-item-parts'
 import { installsFact, sourceFact, versionFact } from './market-facts'
 import { useWorkflowComputers } from './workflow-computers'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { workflowMaker, type Maker } from './makers'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { KETTU_MAKER, type Maker } from './makers'
-=======
-import { KETTU_MAKER, listingMaker, type Maker } from './makers'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 import { StepsPicture } from './market-pictures'
 import { useStepsLine } from './flow-steps'
 import { MarketButton, MarketStatus, type MarketFact } from './market-ui'
@@ -374,9 +368,6 @@ function useWorkflowMaker(entry: WireWorkflowEntry): Maker | null {
   const publisher = workflowMaker(entry)
   if (publisher) return publisher
   if (origin?.kind === 'plugin') return null
-  if (origin?.kind === 'community') {
-    return listingMaker({ handle: origin.handle, official: origin.official === true })
-  }
   const name =
     origin?.kind === 'github'
       ? (githubRepo(origin.url)?.split('/')[0] ?? 'GitHub')

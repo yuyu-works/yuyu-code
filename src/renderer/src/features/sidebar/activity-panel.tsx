@@ -128,17 +128,6 @@ import { SortableList } from './sortable-list'
 import { useSidebarStatusMatches } from './use-sidebar-status-matches'
 import { useViewFold } from './view-fold'
 import { UnreadHosts } from './unread-hosts'
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { lazyPart } from '@renderer/components/lazy-part'
-import { PartBoundary } from '@renderer/components/part-boundary'
-import { RequestBar } from '@renderer/features/inbox/request-bar'
-
-const LazyInboxSenderList = lazyPart(() => import('@renderer/features/inbox/inbox-sidebar-list'))
-
-=======
-import { RequestBar } from '@renderer/features/inbox/request-bar'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 
 // Not among the code that every start reads.
 
@@ -882,7 +871,6 @@ export function ActivityPanel() {
           flat={flat}
         />
       )}
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       {(isHosted || TEAM_INSTANCES) && (
         <div className="ui-as-side__ws">
           <HostSwitcher />
@@ -892,19 +880,6 @@ export function ActivityPanel() {
       {/* yuyu: plugin pages get rows here, as in the classic sidebar. The Activity bar has room for
           an icon only, and a plugin's entry always says which plugin put it there. */}
       <PluginSidebarGroup />
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      {isInboxOpen ? (
-        <PartBoundary>
-          <LazyInboxSenderList variant="activity" />
-        </PartBoundary>
-=======
-      {isHosted && (
-        <div className="ui-as-side__ws">
-          <HostSwitcher />
-        </div>
-      )}
-      <HostSwitchBar />
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       {loaded && <UnreadHosts hosts={shownHostList} />}
 
       {!loaded && (loadError || sessionsError) ? (

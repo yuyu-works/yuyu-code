@@ -5,6 +5,7 @@ import { cleanup, fireEvent, render, waitFor } from '@testing-library/react'
 import { MotionGlobalConfig } from 'motion/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PortRequestError } from '@shared/port-rpc'
+import { SINCE_KETTU_0_1_112 } from '@shared/yuyu/kettu-version'
 import { computeGoalBudget, type SessionGoal } from '@shared/session-goal'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { GoalComposerBar, GoalStopButton } from '@renderer/features/session/composer/goal-bar'
@@ -246,7 +247,7 @@ describe('Kimi Code native Goal desktop UI', () => {
     })
     expect(onError).not.toHaveBeenCalled()
 
-    // Resume on an older host shows a clear upgrade prompt mentioning 0.1.112 instead of raw Unknown method.
+    // Resume names the first supported Yuyu release instead of showing a raw Unknown method.
     const inheritedGoal = makeGoal({ status: 'paused', inherited: true })
     rerender(
       <TooltipProvider>
@@ -262,7 +263,7 @@ describe('Kimi Code native Goal desktop UI', () => {
     await waitFor(() => {
       expect(onError).toHaveBeenCalledTimes(1)
     })
-    expect(onError.mock.calls[0]![0]).toContain('0.1.112')
+    expect(onError.mock.calls[0]![0]).toContain(SINCE_KETTU_0_1_112)
     expect(onError.mock.calls[0]![0]).not.toContain('Unknown method')
     guard.expectNoCrash('GoalComposerBar cross-version fallback')
   })

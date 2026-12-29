@@ -3,10 +3,17 @@
 import { formatPortErrorMessage, portErrorCode } from '@shared/port-rpc'
 import { isRawUnknownMethodMessage } from '@shared/remote-session-compat'
 import { hostDownReason } from './host-folder-change'
+import { refusalWords } from './host-words'
 import { i18n } from './i18n'
 
 /** The code of a host or port error, if it has one. */
 export const errorCode = portErrorCode
+
+/** Whether a request went without an answer, not refused: the host may have done it all the same. */
+export function isAnswerLost(error: unknown): boolean {
+  const code = errorCode(error)
+  return code === 'host_offline' || code === 'host_restarted' || code === 'timeout'
+}
 
 const UNTRUSTED_IPC_ERROR = /Rejected "[^"]+" (?:call|message) from untrusted sender/
 
@@ -58,7 +65,7 @@ export function errorMessage(error: unknown): string {
     return i18n.t('errors.hostTooOld')
   }
   if (UNTRUSTED_IPC_ERROR.test(raw)) return i18n.t('errors.windowRevoked')
-  return raw
+  return refusalWords(raw, error)
 }
 
 const SAFE_LOG_ERROR_CODE = /^[A-Za-z0-9_.:-]{1,64}$/

@@ -5,14 +5,8 @@
 // front, each host's regions are ranked by the whole path, and the day is counted for the round
 // trip report, sent once it is over.
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-import { AccountApi } from '@shared/account-api'
-import { SPONSOR_NODES } from '@shared/yuyu/features'
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { AccountApi } from '@shared/account-api'
-=======
 import { AccountApi, AccountServiceError } from '@shared/account-api'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+import { SPONSOR_NODES } from '@shared/yuyu/features'
 import type {
   ClientRelayNodes,
   ClientRelayOfficialNode,
@@ -142,6 +136,7 @@ export class HostedRelay {
   private relayAccountId: string | null | undefined = undefined
   private poolAccountId: string | null | undefined = undefined
   private relayOnly = false
+  private exchangeEpoch = 0
   private exchanging: Promise<void> | null = null
   private exchangeRetryAt = 0
   private exchangeRateLimitStreak = 0
@@ -408,6 +403,10 @@ export class HostedRelay {
 
   private resetAccountRelay(nextAccountId: string | null | undefined): void {
     this.poolAccountId = nextAccountId
+    this.exchangeEpoch++
+    this.exchanging = null
+    this.exchangeRetryAt = 0
+    this.exchangeRateLimitStreak = 0
     this.relay = null
     this.relayAccountId = undefined
     this.relayOnly = false
@@ -421,40 +420,22 @@ export class HostedRelay {
 
   /** What the relays get: the relay token once the main relay takes them, else the access token. */
   async token(): Promise<string | null> {
-    const access = await this.account.accessToken()
-    if (!access) {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-      this.resetAccountRelay(null)
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      this.relay = null
-      this.relayAccountId = undefined
-      this.relayOnly = false
-=======
-      this.relay = null
-      this.relayAccountId = undefined
-      this.relayOnly = false
-      this.exchangeRetryAt = 0
-      this.exchangeRateLimitStreak = 0
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
-      return null
-    }
     const accountId = this.account.accountId
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     if (accountId !== this.poolAccountId || (this.relay && this.relayAccountId !== accountId)) {
       this.resetAccountRelay(accountId)
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    if (this.relay && this.relayAccountId !== accountId) {
-      this.relay = null
-      this.relayAccountId = undefined
-=======
-    if (this.relay && this.relayAccountId !== accountId) {
-      this.relay = null
-      this.relayAccountId = undefined
-      this.exchangeRetryAt = 0
-      this.exchangeRateLimitStreak = 0
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+    }
+    // A previous sign-in's late response must not replace the new token or delay its exchange.
+    const epoch = this.exchangeEpoch
+    const current = (): boolean =>
+      this.exchangeEpoch === epoch && this.account.accountId === accountId
+    const access = await this.account.accessToken()
+    if (!current()) return null
+    if (!access) {
+      this.resetAccountRelay(null)
+      return null
     }
     await this.readFeatures()
+    if (!current()) return null
     if (!this.features?.includes(RELAY_TOKENS_FEATURE)) {
       this.relayOnly = false
       return access
@@ -462,59 +443,17 @@ export class HostedRelay {
     const now = Date.now()
     const hadRelay = this.relay !== null
     if (!this.relay || this.relay.expiresAt - now < RENEW_MS) {
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-      try {
-        const fetched = await this.api.relayToken(access)
-        if (this.account.accountId !== accountId) {
-          this.resetAccountRelay(this.account.accountId)
-          return null
-        }
-        this.relay = fetched
-        this.relayAccountId = accountId
-        this.poolAccountId = accountId
-        if (!hadRelay && this.sponsors) this.sponsors.needsPoolRefresh = true
-        const groups =
-          parseAccountRelayGroups(fetched.relayGroups) ?? relayTokenGroups(fetched.token)
-        if (groups) {
-          await this.account.updateRelayGroups?.(groups).catch(() => undefined)
-        }
-      } catch {
-        // The one held while it lasts; else the access token, for the main relay alone.
-        if (this.relay && this.relay.expiresAt - now < 30_000) this.relay = null
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      try {
-        const fetched = await this.api.relayToken(access)
-        if (this.account.accountId !== accountId) {
-          this.relay = null
-          this.relayAccountId = undefined
-          this.relayOnly = false
-          return null
-        }
-        this.relay = fetched
-        this.relayAccountId = accountId
-        const groups =
-          parseAccountRelayGroups(fetched.relayGroups) ?? relayTokenGroups(fetched.token)
-        if (groups) {
-          await this.account.updateRelayGroups?.(groups).catch(() => undefined)
-        }
-      } catch {
-        // The one held while it lasts; else the access token, for the main relay alone.
-        if (this.relay && this.relay.expiresAt - now < 30_000) this.relay = null
-=======
       if (this.exchanging) {
         await this.exchanging
       } else if (now >= this.exchangeRetryAt) {
         const pending = (async () => {
           try {
             const fetched = await this.api.relayToken(access)
-            if (this.account.accountId !== accountId) {
-              this.relay = null
-              this.relayAccountId = undefined
-              this.relayOnly = false
-              return
-            }
+            if (!current()) return
             this.relay = fetched
             this.relayAccountId = accountId
+            this.poolAccountId = accountId
+            if (!hadRelay && this.sponsors) this.sponsors.needsPoolRefresh = true
             this.exchangeRetryAt = 0
             this.exchangeRateLimitStreak = 0
             const groups =
@@ -523,6 +462,7 @@ export class HostedRelay {
               await this.account.updateRelayGroups?.(groups).catch(() => undefined)
             }
           } catch (error) {
+            if (!current()) return
             const failNow = Date.now()
             if (
               error instanceof AccountServiceError &&
@@ -549,13 +489,9 @@ export class HostedRelay {
         await pending
       } else if (this.relay && this.relay.expiresAt - now < 30_000) {
         this.relay = null
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
       }
     }
-    if (this.account.accountId !== accountId) {
-      this.relayOnly = false
-      return null
-    }
+    if (!current()) return null
     this.relayOnly = this.relay !== null
     return this.relay?.token ?? access
   }

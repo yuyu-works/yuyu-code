@@ -10,6 +10,7 @@ import type { WorkflowSuggestion } from '@shared/workflow'
 import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import { errorMessage, host, resolveRecordTargetHost, sessionKeyForHost } from '@renderer/lib/host'
+import { i18n } from '@renderer/lib/i18n'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { revealMessage } from '@renderer/stores/reveal'
 import { hostOfSession, useSessionsStore, waitingSessionSummaries } from '@renderer/stores/sessions'
@@ -39,17 +40,9 @@ interface SessionRequestsBucket {
   error: string | null
 }
 
-export interface OptimisticAnsweredRequest {
-  sessionId: string
-  requestKey: string
-  entryId: string | null
-}
-
 interface InboxRequestsStore {
   bySession: Record<string, SessionRequestsBucket>
   versions: Record<string, number>
-  /** Blocking requests answered locally while awaiting host `session.summary` catch-up. */
-  answeredOptimistic: Record<string, OptimisticAnsweredRequest>
   setBucket(sessionId: string, bucket: SessionRequestsBucket): void
   removeSessions(keep: ReadonlySet<string>): void
   invalidateSession(
@@ -62,21 +55,47 @@ interface InboxRequestsStore {
 }
 
 let requestQueue = createConcurrencyQueue(6)
-const inFlight = new Map<string, string>()
+const inFlight = new Map<string, { revision: string }>()
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const retryAttempts = new Map<string, number>()
-const optimisticTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const RETRY_DELAYS_MS = [2_000, 5_000, 10_000] as const
-const OPTIMISTIC_TTL_MS = 20_000
 
 function clearSessionRetry(sessionId: string): void {
   const timer = retryTimers.get(sessionId)
-  if (timer !== undefined) {
-    clearTimeout(timer)
-    retryTimers.delete(sessionId)
-  }
+  if (timer !== undefined) clearTimeout(timer)
+  retryTimers.delete(sessionId)
   retryAttempts.delete(sessionId)
 }
+
+function scheduleSessionRetry(sessionId: string, signature: string): void {
+  const attempt = retryAttempts.get(sessionId) ?? 0
+  const delay = RETRY_DELAYS_MS[attempt]
+  if (delay === undefined || retryTimers.has(sessionId)) return
+  retryAttempts.set(sessionId, attempt + 1)
+  const timer = setTimeout(() => {
+    retryTimers.delete(sessionId)
+    const summary = useSessionsStore.getState().byId[sessionId]
+    const bucket = useInboxRequestsStore.getState().bySession[sessionId]
+    if (
+      !summary ||
+      summary.archivedAt !== null ||
+      userWaitingCount(summary) <= 0 ||
+      hostKeyFor(summary, useHostsStore.getState().status) === 'away' ||
+      bucket?.signature !== signature ||
+      !bucket.error ||
+      inFlight.has(sessionId)
+    ) {
+      retryAttempts.delete(sessionId)
+      return
+    }
+    // Subscribers share this invalidation. A retry must not reset the attempt counter.
+    useInboxRequestsStore.setState((s) => ({
+      versions: { ...s.versions, [sessionId]: (s.versions[sessionId] ?? 0) + 1 },
+    }))
+  }, delay)
+  retryTimers.set(sessionId, timer)
+}
+
 const lastObserved = new Map<
   string,
   { permissionCount: number; turnStartedAt: number | null; archived: boolean }
@@ -86,60 +105,23 @@ let mountSeq = 0
 export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   bySession: {},
   versions: {},
-  answeredOptimistic: {},
   setBucket: (sessionId, bucket) =>
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
     set((s) => ({
       bySession: {
         ...s.bySession,
         [sessionId]: { dismissed: s.bySession[sessionId]?.dismissed, ...bucket },
       },
     })),
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-    set((s) => ({ bySession: { ...s.bySession, [sessionId]: bucket } })),
-=======
-    set((s) => {
-      const nextBySession = { ...s.bySession, [sessionId]: bucket }
-      // When the host returns an authoritative snapshot for this session, prune ONLY the
-      // optimistic entries that the host has confirmed are no longer waiting; keep any other
-      // in-flight optimistic entries for this same session hidden so sequential answers never flash.
-      if (!bucket.loaded || bucket.error !== null) {
-        return { bySession: nextBySession }
-      }
-      const liveKeys = new Set<string>()
-      for (const entry of bucket.entries) {
-        if (isEntryWaiting(entry)) liveKeys.add(`${sessionId}:${entry.id}`)
-      }
-      for (const suggestion of bucket.suggestions) {
-        if (suggestion.purpose === 'start' && suggestion.answer.kind === 'waiting') {
-          liveKeys.add(`suggestion:${suggestion.id}`)
-        }
-      }
-      let nextOptimistic: Record<string, OptimisticAnsweredRequest> | null = null
-      for (const [key, rec] of Object.entries(s.answeredOptimistic)) {
-        if (rec.sessionId !== sessionId) continue
-        if (liveKeys.has(key)) continue
-        const timer = optimisticTimers.get(key)
-        if (timer !== undefined) {
-          clearTimeout(timer)
-          optimisticTimers.delete(key)
-        }
-        nextOptimistic ??= { ...s.answeredOptimistic }
-        delete nextOptimistic[key]
-      }
-      return nextOptimistic
-        ? { bySession: nextBySession, answeredOptimistic: nextOptimistic }
-        : { bySession: nextBySession }
-    }),
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   removeSessions: (keep) =>
     set((s) => {
       let changed = false
       const next: Record<string, SessionRequestsBucket> = {}
+      for (const id of inFlight.keys()) {
+        if (!keep.has(id)) inFlight.delete(id)
+      }
       for (const [id, bucket] of Object.entries(s.bySession)) {
         if (keep.has(id)) next[id] = bucket
         else {
-          inFlight.delete(id)
           clearSessionRetry(id)
           changed = true
         }
@@ -241,14 +223,17 @@ export const useInboxRequestsStore = create<InboxRequestsStore>()((set) => ({
   },
 }))
 
-function fetchSessionRequests(sessionId: string, signature: string): void {
-  if (inFlight.get(sessionId) === signature) return
-  inFlight.set(sessionId, signature)
+function fetchSessionRequests(sessionId: string, signature: string, revision: string): void {
+  // Different mounts can share a read, but a late reply to an invalidated read never wins.
+  if (inFlight.get(sessionId)?.revision === revision) return
+  const read = { revision }
+  inFlight.set(sessionId, read)
   void requestQueue.enqueue(
     async () => {
       try {
+        if (inFlight.get(sessionId) !== read) return
         const result = await host('sessions.requests', { sessionId })
-        if (inFlight.get(sessionId) !== signature) return
+        if (inFlight.get(sessionId) !== read) return
         clearSessionRetry(sessionId)
         const suggestions = result.suggestions ?? []
         const receive = useSuggestionsStore.getState().receive
@@ -262,35 +247,18 @@ function fetchSessionRequests(sessionId: string, signature: string): void {
           error: null,
         })
       } catch (caught: unknown) {
-        if (inFlight.get(sessionId) !== signature) return
+        if (inFlight.get(sessionId) !== read) return
         useInboxRequestsStore.getState().setBucket(sessionId, {
           signature,
           entries: [],
           askedAt: {},
           suggestions: [],
           loaded: false,
-          error: errorMessage(caught),
+          error: errorMessage(caught) || i18n.t('overview:inbox.loadFailed'),
         })
-        const attempt = retryAttempts.get(sessionId) ?? 0
-        if (attempt < RETRY_DELAYS_MS.length && !retryTimers.has(sessionId)) {
-          retryAttempts.set(sessionId, attempt + 1)
-          const delay = RETRY_DELAYS_MS[attempt]!
-          const timer = setTimeout(() => {
-            retryTimers.delete(sessionId)
-            const summary = useSessionsStore.getState().byId[sessionId]
-            if (!summary || summary.archivedAt !== null || userWaitingCount(summary) <= 0) {
-              retryAttempts.delete(sessionId)
-              return
-            }
-            inFlight.delete(sessionId)
-            useInboxRequestsStore.setState((s) => ({
-              versions: { ...s.versions, [sessionId]: (s.versions[sessionId] ?? 0) + 1 },
-            }))
-          }, delay)
-          retryTimers.set(sessionId, timer)
-        }
+        scheduleSessionRetry(sessionId, signature)
       } finally {
-        if (inFlight.get(sessionId) === signature) inFlight.delete(sessionId)
+        if (inFlight.get(sessionId) === read) inFlight.delete(sessionId)
       }
     },
     { hasFallback: true, fallback: undefined },
@@ -306,7 +274,6 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
 
   const store = useInboxRequestsStore.getState()
   if (archived || permissionCount <= 0) {
-    clearOptimisticRequestsForSession(summary.id)
     if (summary.id in store.bySession || inFlight.has(summary.id)) {
       store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: false })
     }
@@ -316,113 +283,14 @@ export function observeInboxSessionSummary(summary: SessionSummary): void {
   if (!prev) return
   const newTurn = turnStartedAt !== null && prev.turnStartedAt !== turnStartedAt
   const becameWaiting = prev.permissionCount <= 0 || prev.archived
-  // Only clear all optimistic entries on a new turn (or when permissionCount drops to 0 above).
-  // When permissionCount changes while still > 0 (e.g. answering two requests back-to-back in
-  // one session), keep still-in-flight entries intact and let `setBucket` prune only the ones
-  // confirmed gone by the host's fresh `sessions.requests` snapshot.
-  if (newTurn) {
-    clearOptimisticRequestsForSession(summary.id)
-  }
   if (newTurn) {
     store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: true })
   } else if (becameWaiting) {
     store.invalidateSession(summary.id, { clearBucket: true, bumpVersion: false })
   } else if (prev.permissionCount !== permissionCount) {
     inFlight.delete(summary.id)
+    clearSessionRetry(summary.id)
   }
-}
-
-/**
- * Optimistically marks a blocking request as answered right on click so slow hosts never leave
- * an orange dot or stale count on the row, badge, tab pill, or pager while RPC settles.
- */
-export function markRequestAnsweredOptimistic(
-  sessionId: string,
-  requestKey: string,
-  entryId: string | null,
-): void {
-  const prevTimer = optimisticTimers.get(requestKey)
-  if (prevTimer !== undefined) clearTimeout(prevTimer)
-  const timer = setTimeout(() => {
-    optimisticTimers.delete(requestKey)
-    clearOptimisticRequest(requestKey)
-  }, OPTIMISTIC_TTL_MS)
-  optimisticTimers.set(requestKey, timer)
-  useInboxRequestsStore.setState((s) => ({
-    answeredOptimistic: {
-      ...s.answeredOptimistic,
-      [requestKey]: { sessionId, requestKey, entryId },
-    },
-  }))
-}
-
-export function clearOptimisticRequest(requestKey: string): void {
-  const prevTimer = optimisticTimers.get(requestKey)
-  if (prevTimer !== undefined) {
-    clearTimeout(prevTimer)
-    optimisticTimers.delete(requestKey)
-  }
-  useInboxRequestsStore.setState((s) => {
-    if (!(requestKey in s.answeredOptimistic)) return s
-    const next = { ...s.answeredOptimistic }
-    delete next[requestKey]
-    return { answeredOptimistic: next }
-  })
-}
-
-export function clearOptimisticRequestsForSession(sessionId: string): void {
-  const current = useInboxRequestsStore.getState().answeredOptimistic
-  const matching = Object.values(current).filter((rec) => rec.sessionId === sessionId)
-  if (matching.length === 0) return
-  for (const rec of matching) {
-    const timer = optimisticTimers.get(rec.requestKey)
-    if (timer !== undefined) {
-      clearTimeout(timer)
-      optimisticTimers.delete(rec.requestKey)
-    }
-  }
-  useInboxRequestsStore.setState((s) => {
-    const next = { ...s.answeredOptimistic }
-    let changed = false
-    for (const rec of matching) {
-      if (rec.requestKey in next) {
-        delete next[rec.requestKey]
-        changed = true
-      }
-    }
-    return changed ? { answeredOptimistic: next } : s
-  })
-}
-
-/**
- * Computes sessions whose blocking requests have all been optimistically answered locally
- * so Overview/Inbox badges, lists, and pagers decrement immediately before host catch-up.
- */
-export function optimisticallyClearedSessions(
-  answeredOptimistic: Readonly<Record<string, OptimisticAnsweredRequest>>,
-  sessionsById: Readonly<Record<string, SessionSummary>>,
-  buckets: Readonly<Record<string, SessionRequestsBucket>>,
-): ReadonlySet<string> {
-  const countBySession = new Map<string, number>()
-  for (const rec of Object.values(answeredOptimistic)) {
-    countBySession.set(rec.sessionId, (countBySession.get(rec.sessionId) ?? 0) + 1)
-  }
-  if (countBySession.size === 0) return new Set()
-  const cleared = new Set<string>()
-  for (const [sessionId, answeredCount] of countBySession) {
-    const summary = sessionsById[sessionId]
-    const bucket = buckets[sessionId]
-    const bucketWaiting = bucket
-      ? bucket.entries.filter(isEntryWaiting).length +
-        bucket.suggestions.filter((s) => s.purpose === 'start' && s.answer.kind === 'waiting')
-          .length
-      : 0
-    const expected = Math.max(summary ? userWaitingCount(summary) : 0, bucketWaiting, 1)
-    if (answeredCount >= expected) {
-      cleared.add(sessionId)
-    }
-  }
-  return cleared
 }
 
 export function receiveInboxSuggestion(suggestion: WorkflowSuggestion): void {
@@ -431,7 +299,6 @@ export function receiveInboxSuggestion(suggestion: WorkflowSuggestion): void {
 
 export function forgetInboxSession(sessionId: string): void {
   lastObserved.delete(sessionId)
-  clearOptimisticRequestsForSession(sessionId)
   useInboxRequestsStore.getState().forgetSession(sessionId)
 }
 
@@ -452,16 +319,15 @@ export function inboxHostOpened(hostId: string | null): void {
 }
 
 export function resetInboxRequestsStore(): void {
+  requestQueue.clearPending()
   requestQueue = createConcurrencyQueue(6)
   inFlight.clear()
   for (const timer of retryTimers.values()) clearTimeout(timer)
   retryTimers.clear()
   retryAttempts.clear()
-  for (const timer of optimisticTimers.values()) clearTimeout(timer)
-  optimisticTimers.clear()
   lastObserved.clear()
   mountSeq = 0
-  useInboxRequestsStore.setState({ bySession: {}, versions: {}, answeredOptimistic: {} })
+  useInboxRequestsStore.setState({ bySession: {}, versions: {} })
 }
 
 export function openRequestSession(item: InboxRequestItem): void {
@@ -595,7 +461,6 @@ export function useInboxRequests(
     [rowsOrLanguage, tasks],
   )
   const scoped = sessions !== undefined
-  const showLookupError = scoped || typeof rowsOrLanguage === 'string'
   const [mountId] = useState(() => ++mountSeq)
 
   const waitingSessions = useSessionsStore(
@@ -604,7 +469,6 @@ export function useInboxRequests(
   const hostsStatus = useHostsStore((s) => s.status)
   const buckets = useInboxRequestsStore((s) => s.bySession)
   const versions = useInboxRequestsStore((s) => s.versions)
-  const answeredOptimistic = useInboxRequestsStore((s) => s.answeredOptimistic)
   const suggestionsById = useSuggestionsStore((s) => s.byId)
 
   const waitingReplicaStates = useThreadsStore(
@@ -670,10 +534,12 @@ export function useInboxRequests(
       waitingSessions.map((summary) => {
         const hostKey = hostKeyFor(summary, hostsStatus)
         const version = versions[summary.id] ?? 0
+        const revision = `${userWaitingCount(summary)}:${hostKey}:${version}`
         return {
           sessionId: summary.id,
           away: hostKey === 'away',
-          signature: `${userWaitingCount(summary)}:${hostKey}:${version}:${mountId}`,
+          revision,
+          signature: `${revision}:${mountId}`,
         }
       }),
     [waitingSessions, hostsStatus, versions, mountId],
@@ -688,10 +554,18 @@ export function useInboxRequests(
       useInboxRequestsStore.getState().removeSessions(keep)
     }
     const current = useInboxRequestsStore.getState().bySession
-    for (const { sessionId, signature, away } of fetchPlan) {
-      if (away) continue
+    for (const { sessionId, signature, revision, away } of fetchPlan) {
+      if (away) {
+        inFlight.delete(sessionId)
+        clearSessionRetry(sessionId)
+        continue
+      }
       if (current[sessionId]?.signature === signature) continue
-      fetchSessionRequests(sessionId, signature)
+      if (retryTimers.has(sessionId)) {
+        if (current[sessionId]?.signature.startsWith(`${revision}:`)) continue
+        clearSessionRetry(sessionId)
+      }
+      fetchSessionRequests(sessionId, signature, revision)
     }
   }, [planKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -704,7 +578,6 @@ export function useInboxRequests(
       const bucket = buckets[summary.id]
       const replicaState = waitingReplicaStates[i]
       let addedForSession = 0
-      let skippedOptimisticForSession = 0
 
       if (bucket) {
         for (const rawEntry of bucket.entries) {
@@ -728,11 +601,6 @@ export function useInboxRequests(
             workSummary,
           )
           if (!item || seenKeys.has(item.key)) continue
-          if (item.key in answeredOptimistic) {
-            seenKeys.add(item.key)
-            skippedOptimisticForSession++
-            continue
-          }
           seenKeys.add(item.key)
           items.push(item)
           addedForSession++
@@ -742,11 +610,6 @@ export function useInboxRequests(
           const liveSuggestion = suggestionsById[rawSuggestion.id] ?? rawSuggestion
           const item = suggestionToInboxItem(liveSuggestion, summary, language)
           if (!item || seenKeys.has(item.key)) continue
-          if (item.key in answeredOptimistic) {
-            seenKeys.add(item.key)
-            skippedOptimisticForSession++
-            continue
-          }
           seenKeys.add(item.key)
           items.push(item)
           addedForSession++
@@ -770,35 +633,19 @@ export function useInboxRequests(
           if (entry.kind === 'bot_work_request' && workSummary?.archivedAt != null) continue
           const item = entryToInboxItem(entry, summary, bucket?.askedAt[entry.id], workSummary)
           if (!item) continue
-          if (item.key in answeredOptimistic) {
-            seenKeys.add(item.key)
-            skippedOptimisticForSession++
-            continue
-          }
           seenKeys.add(item.key)
           items.push(item)
           addedForSession++
         }
       }
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
       // Keep a path to the session when a lookup fails.
       if (
         addedForSession === 0 &&
-        (!bucket?.loaded || (showLookupError && bucket.error && !bucket.dismissed?.size))
+        (!bucket?.loaded || bucket.error) &&
+        (!bucket?.dismissed?.size || userWaitingCount(summary) > bucket.dismissed.size)
       ) {
         const hostId = hostOfSession(summary)
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-      if (addedForSession === 0 && !bucket?.loaded) {
-        const hostId = hostOfPath(summary.projectPath)
-=======
-      if (
-        addedForSession === 0 &&
-        skippedOptimisticForSession === 0 &&
-        (!bucket?.loaded || bucket?.error)
-      ) {
-        const hostId = hostOfPath(summary.projectPath)
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
         items.push({
           source: 'loading',
           key: `loading:${summary.id}`,
@@ -814,7 +661,9 @@ export function useInboxRequests(
           batchEligible: false,
           batchOptions: null,
           monoTitle: false,
-          title: summary.title?.trim() || summary.id,
+          title: bucket?.error
+            ? i18n.t('overview:inbox.loadFailed', { lng: language })
+            : summary.title?.trim() || summary.id,
           subtitleSession: summary.title?.trim() || summary.id,
           askedAt: summary.updatedAt,
           error: bucket?.error ?? null,
@@ -852,11 +701,9 @@ export function useInboxRequests(
   }, [
     waitingSessions,
     buckets,
-    answeredOptimistic,
     waitingReplicaStates,
     suggestionsById,
     referencedSessions,
-    showLookupError,
     rows,
     language,
   ])

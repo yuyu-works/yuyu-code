@@ -1,11 +1,10 @@
 // Render smoke test for #13480: when moving a Kettu-managed custom agent's folder to Trash
 // fails, Settings > Agents surfaces the failure reason clearly and offers explicit user-confirmed
-// fallback options to permanently delete the folder or keep it while removing the agent entry.
+// recovery by removing only the agent entry and keeping its folder.
 
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
-import type { RemoveAgentOptions } from '@shared/ipc'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import { DangerGroup } from '@renderer/features/settings/agent-danger'
 import { applyLanguage } from '@renderer/lib/i18n'
@@ -35,7 +34,7 @@ function makeCustomAgent(): AgentStatus {
 
 let customAgent: AgentStatus
 let removeAgentMock: ReturnType<
-  typeof vi.fn<(agentId: string, trash: boolean, options?: RemoveAgentOptions) => Promise<void>>
+  typeof vi.fn<(agentId: string, trash: boolean) => Promise<void>>
 >
 
 beforeEach(() => {
@@ -69,7 +68,7 @@ async function triggerTrashRemove(): Promise<void> {
 }
 
 describe('Settings > Agents custom agent remove trash fallback (#13480)', () => {
-  it('surfaces trash failure details and supports permanent delete fallback', async () => {
+  it('surfaces trash failure details and removes only the registration on request', async () => {
     removeAgentMock
       .mockRejectedValueOnce(
         new Error(
@@ -93,17 +92,18 @@ describe('Settings > Agents custom agent remove trash fallback (#13480)', () => 
     expect(screen.getByText(customAgent.configDir!.runs)).toBeTruthy()
     expect(useViewStore.getState().settings.item).toBe(customAgent.id)
 
-    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently & remove' }))
+    expect(screen.queryByRole('button', { name: 'Delete permanently & remove' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Keep folder & remove from list' }))
     await waitFor(() => {
       expect(removeAgentMock).toHaveBeenCalledTimes(2)
     })
 
-    expect(removeAgentMock).toHaveBeenNthCalledWith(1, customAgent.id, true, undefined)
-    expect(removeAgentMock).toHaveBeenNthCalledWith(2, customAgent.id, true, { permanent: true })
+    expect(removeAgentMock).toHaveBeenNthCalledWith(1, customAgent.id, true)
+    expect(removeAgentMock).toHaveBeenNthCalledWith(2, customAgent.id, false)
     expect(useViewStore.getState().settings.item).toBeNull()
   })
 
-  it('supports keeping the folder on disk while removing only the agent entry, including after permanent delete fails', async () => {
+  it('can reopen the recovery dialog after cancelling and retry after a failed removal', async () => {
     removeAgentMock
       .mockRejectedValueOnce(new Error('Failed to perform delete operation'))
       .mockRejectedValueOnce(new Error('EBUSY: resource busy or locked'))
@@ -130,20 +130,25 @@ describe('Settings > Agents custom agent remove trash fallback (#13480)', () => 
     fireEvent.click(screen.getByRole('button', { name: 'Choose fallback…' }))
     await settle()
 
-    // If permanent delete also fails, the new error is shown and fallback remains available.
-    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently & remove' }))
+    // A failed registration change must not be described as another trash failure.
+    fireEvent.click(screen.getByRole('button', { name: 'Keep folder & remove from list' }))
     await waitFor(() => {
       expect(screen.getAllByText(/EBUSY: resource busy or locked/).length).toBeGreaterThan(0)
     })
     expect(useViewStore.getState().settings.item).toBe(customAgent.id)
 
-    // User can still choose to keep the folder and remove only the agent from the list.
-    fireEvent.click(screen.getByRole('button', { name: 'Keep folder & remove from list' }))
+    expect(screen.queryByRole('button', { name: 'Choose fallback…' })).toBeNull()
+    expect(removeAgentMock).toHaveBeenNthCalledWith(2, customAgent.id, false)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove…' }))
+    await settle()
+    const checkbox = screen.getByRole('checkbox')
+    if (checkbox.getAttribute('aria-checked') === 'true') fireEvent.click(checkbox)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
     await waitFor(() => {
       expect(removeAgentMock).toHaveBeenCalledTimes(3)
     })
 
-    expect(removeAgentMock).toHaveBeenNthCalledWith(3, customAgent.id, false, undefined)
+    expect(removeAgentMock).toHaveBeenNthCalledWith(3, customAgent.id, false)
     expect(useViewStore.getState().settings.item).toBeNull()
   })
 })

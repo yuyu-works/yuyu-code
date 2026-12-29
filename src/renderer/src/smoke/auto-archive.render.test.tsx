@@ -8,16 +8,18 @@
 //   and manually archived sessions retain original ArchivedComposer copy while allowing direct reply
 
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { AgentInboxItem } from '@shared/agent-inbox'
 import type { SessionSummary } from '@shared/agent-host'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import * as toastMod from '@renderer/components/ui/toast'
-import { inboxUndoQueue, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import { inboxUndoQueue, openInboxItem, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
 import { resetInboxRequestsStore } from '@renderer/features/inbox/use-requests'
 import { followShownSession } from '@renderer/app/actions'
-import OverviewPage from '@renderer/features/overview/overview-page'
-import { useOverviewUiStore } from '@renderer/features/overview/overview-store'
+import { InboxMessageView } from '@renderer/features/inbox/inbox-message-view'
+import { useInboxSenders } from '@renderer/features/inbox/senders-model'
+import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
 import { SessionView } from '@renderer/features/session/session-view'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
@@ -55,6 +57,23 @@ function installRequestInterceptor(
   }
 }
 
+// Exercise the embedded reader without mounting the upstream Overview page.
+function SummaryReader() {
+  const { senders } = useInboxSenders()
+  const selected = useInboxUiStore((s) => s.selectedSenderKey)
+  const sender = senders.find((row) => row.key === selected)
+  const replyInputRef = useRef<HTMLInputElement>(null)
+  return sender ? (
+    <InboxMessageView
+      embedded
+      sender={sender}
+      narrow={false}
+      replyInputRef={replyInputRef}
+      onAfterRemove={() => {}}
+    />
+  ) : null
+}
+
 let restoreKettu: (() => void) | null = null
 
 beforeEach(async () => {
@@ -65,7 +84,6 @@ beforeEach(async () => {
   resetInboxRequestsStore()
   useInboxUiStore.setState({
     selectedSenderKey: null,
-    selectedInboxItemKey: null,
     readingPaneMounted: false,
     readingPaneSenderKey: null,
     allClearShown: false,
@@ -85,8 +103,6 @@ beforeEach(async () => {
     enlargedDecision: null,
     inboxToast: null,
   })
-  useOverviewUiStore.getState().resetForTests()
-  useOverviewUiStore.setState({ tab: 'inbox' })
   useAgentInboxStore.setState({
     byId: {},
     hosts: {},
@@ -110,6 +126,24 @@ afterEach(() => {
 })
 
 describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () => {
+  it('falls back to the original session when a manual archive hid the message from Review', () => {
+    const session = useSessionsStore.getState().byId.archived!
+    const item: AgentInboxItem = {
+      id: 'hidden-report',
+      sessionId: session.id,
+      kind: 'report',
+      renderKind: 'report',
+      title: 'Earlier report',
+      taskTitle: 'Manually archived session',
+      createdAt: 1,
+      updatedAt: 1,
+      unread: true,
+      status: 'open',
+    }
+    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+    expect(openInboxItem(item.id, null, item.sessionId)).toBe(false)
+  })
+
   it('renders auto-archive summary in New (not Waiting), replies to restore with double-click guard, and keeps draft on failure', async () => {
     const archivedSession: SessionSummary = {
       ...useSessionsStore.getState().byId['finished']!,
@@ -205,14 +239,17 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
     const toastSpy = vi.spyOn(toastMod, 'toast')
     render(
       <TooltipProvider>
-        <OverviewPage />
+        <InboxSenderList variant="activity" />
+        <SummaryReader />
       </TooltipProvider>,
     )
     await settle()
 
     // Lands in New (`新消息`), NOT Waiting (`等你`) -> click row to open reader.
-    const rowSub = screen.getByText('修复登录页闪烁，已归档')
-    expect(rowSub).toBeTruthy()
+    const rowSub = screen.getByText('修复登录页闪烁', { selector: '.k-ib-row__sender' })
+    const row = rowSub.closest('[data-inbox-sender]')!
+    expect(row.hasAttribute('data-new')).toBe(true)
+    expect(row.hasAttribute('data-wait')).toBe(false)
     await act(async () => {
       fireEvent.click(rowSub)
       await settle()
@@ -584,16 +621,19 @@ describe('PR 3 render smoke: auto-archive summaries and reply-to-restore', () =>
 
     render(
       <TooltipProvider>
-        <OverviewPage />
+        <InboxSenderList variant="activity" />
+        <SummaryReader />
       </TooltipProvider>,
     )
     await settle()
 
-    const rowSub = screen.getByText('补退款文档，已归档')
+    const rowSub = screen.getByText('补退款文档', { selector: '.k-ib-row__sender' })
     await act(async () => {
       fireEvent.click(rowSub)
       await settle()
     })
+
+    expect(screen.getByText('会话已归档')).toBeTruthy()
 
     // PR #218 is NOT matched by other/repo#218 -> shows repo name and non-merged tone.
     const pr218 = screen.getByText('合并请求 #218').closest('a')!

@@ -10,18 +10,9 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
 import { createImeCompositionGuard, isRepeatedApprovalEnter, resolveApprovalCardKey } from "@shared/ime-guard";
 import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
 import { activeElementInRoot, guardModEnterButton } from "../../lib/affect-popover";
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-import { createImeCompositionGuard, resolveApprovalCardKey } from "@shared/ime-guard";
-import { activeElementInRoot } from "../../lib/affect-popover";
-=======
-import { createImeCompositionGuard, resolveApprovalCardKey } from "@shared/ime-guard";
-import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
-import { activeElementInRoot } from "../../lib/affect-popover";
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
 
 /*
  * Approval Card – an AI agent asks before it does something consequential, in a single self-contained file.
@@ -83,13 +74,9 @@ export type ApprovalCardProps = {
   note?: ReactNode;
   /** Approve shows but cannot be pressed yet */
   approveDisabled?: boolean;
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   actionsDisabled?: boolean;
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
   /** Hide the card's internal title/description header when the surrounding reader already shows it */
   hideHeader?: boolean;
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   /** No buttons and no shortcuts, e.g. while the approved action runs elsewhere */
   hideActions?: boolean;
   /** Key guard advertised for outer shortcut handlers (default "mod-enter"). */
@@ -125,12 +112,8 @@ export function ApprovalCard({
   actions = "card",
   note,
   approveDisabled = false,
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   actionsDisabled = false,
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
   hideHeader = false,
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   hideActions = false,
   confirmKey = "mod-enter",
   className,
@@ -385,7 +368,7 @@ export function ApprovalCard({
   const body = preview ?? children;
   const resolvedLabel =
     status === "approved" ? "Approved" : reason === "timeout" ? "Expired" : "Denied";
-  const describedBy = [description ? descId : null, total && !resolved ? timerId : null].filter(Boolean).join(" ");
+  const describedBy = [description && !hideHeader ? descId : null, total && !resolved ? timerId : null].filter(Boolean).join(" ");
 
   const alwaysBox = allowAlways && (
     <label className="ui-apc__always">

@@ -3,7 +3,6 @@
 import { MARKETPLACE_PUBLISHER, isOwnHandle } from '@shared/yuyu/brand'
 import { PRODUCT_NAME } from '@shared/yuyu/brand-text'
 import type { CommunityItem } from '@shared/market-community'
-import { HANDLE } from '@shared/market-publish'
 import { formatCatalogPublisher } from '@shared/marketplace-discover'
 import type { MarketPerson } from '@shared/market-people'
 import type { NativePluginManifestEntry } from '@shared/native-plugins'
@@ -39,11 +38,6 @@ export const KETTU_MAKER: Maker = {
   kettu: true,
 }
 
-/** The service path of a publisher's picture when only their handle is known. */
-export function publisherAvatarPath(handle: string): string | null {
-  return HANDLE.test(handle) ? `/api/v1/marketplace/authors/${handle}/avatar` : null
-}
-
 /** The publisher of a listing of the Kettu Marketplace. */
 export function listingMaker(
   item: Pick<CommunityItem, 'handle' | 'official' | 'publisher'>,
@@ -53,7 +47,7 @@ export function listingMaker(
     name: item.publisher?.name || item.handle,
     page: publisherItem(item.handle),
     shape: 'person',
-    avatar: item.publisher !== undefined ? item.publisher.avatar : publisherAvatarPath(item.handle),
+    avatar: item.publisher?.avatar ?? null,
     key: item.handle,
   }
 }

@@ -18,6 +18,7 @@ import {
 import { findLocalUrl } from '@shared/terminal-text'
 import { emitAppEvent } from '@renderer/app/events'
 import {
+  botHost,
   errorCode,
   errorMessage,
   notifyTerminal,
@@ -624,15 +625,15 @@ export async function syncHostTerminals(
   hostId: string | null,
   options?: { onlyIfRunning?: boolean; panel?: string },
 ): Promise<boolean> {
-  if (
-    options?.onlyIfRunning &&
-    hostId === null &&
-    typeof window.kettu?.terminals?.running === 'function' &&
-    !(await window.kettu.terminals.running())
-  ) {
-    return true
-  }
   try {
+    if (
+      options?.onlyIfRunning &&
+      hostId === null &&
+      typeof window.kettu?.terminals?.running === 'function' &&
+      !(await window.kettu.terminals.running())
+    ) {
+      return true
+    }
     const list = await terminalsAt(hostId, 'terminals.list', {})
     if (!Array.isArray(list)) return false
     for (const info of list) upsert(info)
@@ -1008,9 +1009,13 @@ export function endTerminals(ids: readonly string[]): void {
 function isHostShownInBot(hostId: string): boolean {
   const view = useViewStore.getState()
   if (view.main.kind !== 'bot') return false
+  const { botId } = view.main
   return (
-    resolveBotHomeHostId({ botId: view.main.botId, homes: useBotsStore.getState().homes }) ===
-    hostId
+    resolveBotHomeHostId({
+      botId,
+      homes: useBotsStore.getState().homes,
+      learnedHostId: botHost(botId),
+    }) === hostId
   )
 }
 
