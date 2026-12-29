@@ -311,7 +311,6 @@ describe('model-mentions', () => {
     for (const [parentAgentId, value] of [
       ['claude-code', 'auto'],
       ['kimi', 'plan'],
-      ['kimi', 'default'],
     ] as const) {
       const parent = parentAgentId === 'kimi' ? kimiConfig : parentConfig
       const choices = resolveTargetAgentModes({
@@ -325,6 +324,14 @@ describe('model-mentions', () => {
         value,
       ).toEqual(['default', 'plan'])
     }
+
+    const unranked = resolveTargetAgentModes({
+      targetAgentId: 'kimi',
+      targetConfig: kimiConfig,
+      parentAgentId: 'kimi',
+      parentConfig: kimiConfig,
+    })
+    expect(unranked.allowedModes.map((m) => m.id)).toEqual(['default', 'plan', 'yolo', 'auto'])
 
     const onlyFull = resolveTargetAgentModes({
       targetAgentId: 'kimi~work',

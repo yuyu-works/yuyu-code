@@ -2172,16 +2172,27 @@ describe("A Bot main chat's permissions in its workspace", () => {
     })
   })
 
-  describe.each(['local', 'remote'])('Kimi %s Bot work', (where) => {
+  describe.each(['local', 'remote'])('Native modes for %s Bot work', (where) => {
     function dispatch(
       initial: string,
       mode?: string,
       level: BotGrantLevel = 'full',
-      options?: { refuse?: boolean; synthetic?: boolean; missing?: boolean },
+      options?: {
+        agentId?: 'kimi' | 'opencode' | 'cline'
+        refuse?: boolean
+        synthetic?: boolean
+        missing?: boolean
+      },
     ) {
       const onPrompt = vi.fn()
+      const agentId = options?.agentId ?? 'kimi'
+      const modes = {
+        kimi: ['default', 'plan', 'auto', 'yolo'],
+        opencode: ['plan', 'build'],
+        cline: ['plan', 'act'],
+      }
       const h = createHarness({
-        agentId: 'kimi',
+        agentId,
         initialConfig: options?.missing
           ? []
           : [
@@ -2199,7 +2210,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
                 type: 'select',
                 category: 'mode',
                 value: initial,
-                choices: ['default', 'plan', 'auto', 'yolo'].map((value) => ({
+                choices: modes[agentId].map((value) => ({
                   value,
                   name: value,
                 })),
@@ -2210,7 +2221,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
         onPrompt,
       })
       const common = {
-        agentId: 'kimi' as const,
+        agentId,
         projectPath: projectDir,
         title: 'Inspect project',
         bot: {
@@ -2259,17 +2270,48 @@ describe("A Bot main chat's permissions in its workspace", () => {
       await vi.waitFor(() => expect(h.onPrompt).toHaveBeenCalledOnce())
     })
 
-    it('does not send the first prompt when the agent reports a different mode', async () => {
-      const h = dispatch('auto', 'yolo', 'full', { refuse: true })
-      await expect(h.start()).rejects.toThrow()
-      expect(h.setConfigCalls).toContainEqual({ optionId: 'native_permission', value: 'yolo' })
-      expect(h.onPrompt).not.toHaveBeenCalled()
-    })
+    // A full grant permits the agent's own default when a pick is unavailable or refused.
+    it.each([
+      // Agent, requested mode, actual mode, setter used (if offered).
+      ['opencode', 'bypassPermissions', 'build', null],
+      ['cline', 'bypassPermissions', 'act', null],
+      ['kimi', 'bypassPermissions', 'default', null],
+      ['kimi', 'auto', null, null],
+      ['opencode', 'build', 'plan', 'native_permission'],
+      ['cline', 'act', 'plan', 'native_permission'],
+      ['kimi', 'yolo', 'auto', 'native_permission'],
+      ['kimi', 'yolo', 'auto', 'mode'],
+    ] as const)(
+      'lets %s work without %s, reporting %s after a %s attempt',
+      async (agentId, wanted, actual, setter) => {
+        const h = dispatch(actual ?? '', wanted, 'full', {
+          agentId,
+          missing: actual === null,
+          refuse: setter !== null,
+          synthetic: setter === 'mode',
+        })
+        const id = await h.start()
+        expect(h.setConfigCalls).toEqual(setter ? [{ optionId: setter, value: wanted }] : [])
+        if (actual !== null) expect(await h.sessions.toolMode(id)).toMatchObject({ id: actual })
+        expect((await h.sessions.snapshot(id)).entries).toContainEqual(
+          expect.objectContaining({
+            kind: 'notice',
+            noticeCopy: expect.objectContaining({
+              kind: 'lost_values',
+              subject: 'start',
+              held: false,
+              items: [expect.objectContaining({ wanted, actual })],
+            }),
+          }),
+        )
+        await vi.waitFor(() => expect(h.onPrompt).toHaveBeenCalledOnce())
+      },
+    )
 
-    it('honors a conflicting mode update received during a legacy mode change', async () => {
-      const h = dispatch('auto', 'yolo', 'full', { refuse: true, synthetic: true })
-      await expect(h.start()).rejects.toThrow()
-      expect(h.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'yolo' })
+    it('stops before the first prompt when Kimi refuses to leave Full access', async () => {
+      const h = dispatch('auto', undefined, 'commands', { refuse: true })
+      await expect(h.start()).rejects.toMatchObject({ code: 'restricted' })
+      expect(h.setConfigCalls).toContainEqual({ optionId: 'native_permission', value: 'default' })
       expect(h.onPrompt).not.toHaveBeenCalled()
     })
 

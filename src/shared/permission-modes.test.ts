@@ -1331,7 +1331,7 @@ it('keeps Kimi auto and yolo at Full access across helpers', () => {
       targetAgentId: 'kimi',
       targetConfig: kimiConfig,
     }),
-  ).toEqual({ mode: null, fullAccess: false })
+  ).toEqual({ mode: { optionId: 'mode', value: 'auto' }, fullAccess: false })
   expect(
     resolveWorkflowStepPermission({
       policy: { source: 'inherited', level: null, agentId: 'kimi', mode: 'auto' },
@@ -1352,5 +1352,5 @@ it('keeps Kimi auto and yolo at Full access across helpers', () => {
       targetAgentId: 'kimi',
       targetConfig: kimiConfig,
     }),
-  ).toEqual({ mode: null, fullAccess: false })
+  ).toEqual({ mode: { optionId: 'mode', value: 'yolo' }, fullAccess: false })
 })
