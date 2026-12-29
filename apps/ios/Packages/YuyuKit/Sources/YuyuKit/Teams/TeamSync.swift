@@ -145,6 +145,11 @@ public actor TeamSync {
     private(set) var isSignedOut = false
     /// A record refers to more of another one than was read.
     var isBehind = false
+    /// A delivery can need another full pass even when all the reads succeeded.
+    var retryBackfill = false
+    /// The display may fill gaps using the cache. Only a current list can confirm an active account.
+    var members: [TeamWire.Member]?
+    var devices: [TeamWire.Device]?
     /// What failed a check, nil for the team itself.
     var failed: Set<String?> = []
     /// Texts that were turned down one by one.
@@ -572,7 +577,7 @@ public actor TeamSync {
       held, record, look, isFull: look.isRecheck || opened == id || !pulled.commits.isEmpty || isDue)
     guard !isOver, teams[id] === held else { return }
     if isFull {
-      held.readInFullAt = look.isWhole ? time.now() : nil
+      held.readInFullAt = look.isWhole && !look.retryBackfill ? time.now() : nil
       if look.isWhole { held.saved.detail.readAt = time.date() }
     }
     held.saved.detail.reach = look.reach
@@ -1063,6 +1068,8 @@ struct SavedTeam: Codable, Equatable, Sendable {
     var isLeft = false
     /// Somebody new was let in here, who can read the published texts once they are sealed for the newest key.
     var mustReseal = false
+    /// Optional for caches from before project peers helped returning members.
+    var backfill: TeamProjectBackfill?
   }
 
   /// A device that this phone let in and that is still to get keys, which nobody else will hand over.

@@ -66,6 +66,7 @@ extension TeamSync {
     let devices = isFull ? came(await someDevices, look) : nil
     guard !isOver else { return nil }
 
+    (look.members, look.devices) = (members, devices)
     let state = record.state
     held.saved.detail.role = Self.role(of: account.bytes, in: state)
     for row in members ?? [] {
@@ -291,6 +292,12 @@ extension TeamSync {
     save(held)
     tidy(held)
     await handOver(held, look, [team] + areas)
+    for area in areas where !area.isStopped && area.effective?.pauseWrites == false {
+      guard !isOver, !Task.isCancelled else { return }
+      if let id = area.project, listed?.contains(id) == true {
+        await backfill(held, look, team: record, project: area.record, id: id)
+      }
+    }
     for area in [team] + areas { await reseal(area) }
   }
 
@@ -548,7 +555,9 @@ extension TeamSync {
   /// Hands the keys that are here over to devices that this phone let in. It is tried again until each of them has all
   /// that its account may have.
   private func handOver(_ held: Held, _ look: Look, _ areas: [Area]) async {
-    guard let own = held.device, let team = held.record else { return }
+    guard let own = held.device, let team = held.record, look.listed != nil, !look.isRestoring,
+      !look.isBehind, !look.gaps.contains(nil), !held.renewals.contains(where: { $0.project == nil })
+    else { return }
     for (id, owed) in held.saved.owed {
       let bytes = TeamIDs.bytes(id) ?? Data()
       let known = team.state.devices[bytes]
@@ -560,6 +569,10 @@ extension TeamSync {
         continue
       }
       for area in areas where !isOver && !area.isStopped && !owed.done.contains(area.project ?? "") {
+        guard !held.isPaused(area.project), !look.gaps.contains(area.project),
+          !held.renewals.contains(where: { $0.project == area.project }), area.effective?.pauseWrites != true,
+          look.allowsDelivery(to: device, id: id)
+        else { continue }
         let state = area.record.state
         // Whoever is not in a project gets a key of their own once they are.
         if let first = state.firstKey(for: device, team: team.state) {
@@ -572,6 +585,7 @@ extension TeamSync {
               try await look.api.handOver(batch, from: own.id, in: area.team, project: area.project)
             }
           } catch {
+            look.retryBackfill = true
             Logger.teams.error("Could not hand keys over: \(String(describing: error), privacy: .public)")
             continue
           }

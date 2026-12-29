@@ -453,7 +453,9 @@ extension TeamServer {
     let body: JSONValue = [
       "senderDeviceId": .string(TeamIDs.text(device)), "envelopes": .array(keys.map { $0.json(withEpoch: true) }),
     ]
-    let _: JSONValue = try await post("\(Self.path(team, project))/envelopes", body)
+    let answer: JSONValue = try await post("\(Self.path(team, project))/envelopes", body)
+    // A successful batch skips rows already stored for this sender, including after a lost receipt.
+    guard let stored = answer["stored"]?.intValue, (0...keys.count).contains(stored) else { throw .unreached }
   }
 
   /// Gives the server the keys of texts as they were sealed again for the newest key.
