@@ -1,7 +1,7 @@
 import type { AgentSubscriptionInfo } from '../../../../../yuyu_kit/src/main/ets/model/HostAdminModels';
 import type { UsageLimitsAgent, UsageLimitsCard, UsageLimitsPlace } from './UsageLimitsModel';
 
-export const SUBSCRIPTION_DATES = false;
+export const SUBSCRIPTION_DATES = true;
 
 export interface SubscriptionChange {
   day?: string | null;
