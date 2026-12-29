@@ -11,12 +11,8 @@ import path from 'node:path'
 import { DAEMON_XDG_FOLDER } from '@shared/yuyu/brand'
 import type { Command } from './args'
 import type { DaemonStatus } from './control'
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-import { controlSocketPath, DATA_ENV, dataPath, HomeDirectoryError, logFolderPath } from './paths'
-=======
 import { checkDataFolder } from './key'
-import { controlSocketPath, DATA_ENV, dataPath, logFolderPath } from './paths'
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
+import { controlSocketPath, DATA_ENV, dataPath, HomeDirectoryError, logFolderPath } from './paths'
 import type { ServiceDeps, SystemdServiceInspection } from './service'
 import { systemdManagerEnvironment } from './service'
 

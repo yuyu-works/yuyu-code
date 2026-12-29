@@ -281,17 +281,12 @@ export function pairDevice(
     let waitingLink: string | null = null
     let activePrompt: 'none' | 'link' | 'discovery' = 'none'
     let linkPrompt: AbortController | null = null
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-    let activeDiscoveryId: number | null = null
-    let discoveryPrompt: AbortController | null = null
-    let queuedLink: Extract<PairingState, { state: 'confirm' | 'waiting' }> | null = null
+    let discoveryPrompt: { requestId: number; controller: AbortController } | null = null
+    let queuedLink: Extract<PairingState, { state: 'confirm' }> | null = null
     const queuedDiscovery = new Map<
       number,
       Extract<DiscoveryRequestEvent['request'], { state: 'confirm' }>
     >()
-=======
-    let discoveryPrompt: { requestId: number; controller: AbortController } | null = null
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
     let approvedDiscovery: { requestId: number; name: string } | null = null
     const seenDiscovery = new Set<number>()
     const closedDiscovery = new Set<number>()
@@ -353,7 +348,7 @@ export function pairDevice(
       settled = true
       waitingGeneration++
       cancelLinkPrompt()
-      discoveryPrompt?.abort()
+      discoveryPrompt?.controller.abort()
       stopCounting()
       terminal.write(`${line}\n`)
       client.close()
@@ -367,7 +362,7 @@ export function pairDevice(
       settled = true
       waitingGeneration++
       cancelLinkPrompt()
-      discoveryPrompt?.abort()
+      discoveryPrompt?.controller.abort()
       stopCounting()
       client.close()
       const toRevoke = shortCode
@@ -558,14 +553,8 @@ export function pairDevice(
     ): Promise<void> => {
       waitingGeneration++
       activePrompt = 'discovery'
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-      activeDiscoveryId = requestId
-      const prompt = new AbortController()
-      discoveryPrompt = prompt
-=======
       const controller = new AbortController()
       discoveryPrompt = { requestId, controller }
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
       stopCounting()
       const { device, code, deviceConfirmed } = request
       const defaultName = normalizeDeviceName(device.name) ?? device.name
@@ -596,20 +585,13 @@ export function pairDevice(
                 ? 'Its user already confirmed the code. Check that it matches before adding.\n\n'
                 : 'Confirm that this code matches the one shown on the device before adding.\n\n'),
           )
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-          const add = await askForPrompt('Add this device? [y/N] ', undefined, prompt.signal)
-          if (settled || prompt.signal.aborted) return
-          if (add === null) {
-            return finish(1, '\nNo answer; stopped.')
-          }
-=======
           const add = await askForPrompt('Add this device? [y/N] ', undefined, controller.signal)
           if (settled) return
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
           if (closedDiscovery.has(requestId)) {
             terminal.write('That request ended before it was answered.\n')
             return
           }
+          if (controller.signal.aborted) return
           if (add === null) {
             return finish(1, '\nNo answer; stopped.')
           }
@@ -626,20 +608,13 @@ export function pairDevice(
             }
             return
           }
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-          const typed = await askForPrompt('Name: ', device.name, prompt.signal)
-          if (settled || prompt.signal.aborted) return
-          if (typed === null) {
-            return finish(1, '\nNo answer; stopped.')
-          }
-=======
           const typed = await askForPrompt('Name: ', device.name, controller.signal)
           if (settled) return
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
           if (closedDiscovery.has(requestId)) {
             terminal.write('That request ended before it was answered.\n')
             return
           }
+          if (controller.signal.aborted) return
           if (typed === null) {
             return finish(1, '\nNo answer; stopped.')
           }
@@ -660,18 +635,10 @@ export function pairDevice(
             : `Approved ${name}. Waiting for ${device.name} to confirm the code…\n`,
         )
       } finally {
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
-        activeDiscoveryId = null
-        discoveryPrompt = null
-        activePrompt = 'none'
-        if (!drainPrompts() && !settled && !approvedDiscovery && waitingExpiresAt !== null) {
-          startCountdown(waitingExpiresAt)
-=======
         if (discoveryPrompt?.requestId === requestId) discoveryPrompt = null
         if (!settled && activePrompt === 'discovery') {
           activePrompt = 'none'
-          resumeWaiting()
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
+          if (!drainPrompts()) resumeWaiting()
         }
       }
     }
@@ -703,14 +670,15 @@ export function pairDevice(
       if (closedDiscovery.has(event.requestId)) return
       if (event.request.state === 'closed' || event.request.approved || alreadyAdded) {
         queuedDiscovery.delete(event.requestId)
-        if (activeDiscoveryId === event.requestId) discoveryPrompt?.abort()
+        if (discoveryPrompt?.requestId === event.requestId) {
+          if (event.request.state === 'closed' && event.request.reason === 'added') {
+            latestWaiting = null
+          }
+          discoveryPrompt.controller.abort()
+        }
       }
       if (event.request.state === 'closed') {
         closedDiscovery.add(event.requestId)
-        if (discoveryPrompt?.requestId === event.requestId) {
-          if (event.request.reason === 'added') latestWaiting = null
-          discoveryPrompt.controller.abort()
-        }
         if (approvedDiscovery?.requestId === event.requestId) {
           const name = approvedDiscovery.name
           approvedDiscovery = null
@@ -742,15 +710,14 @@ export function pairDevice(
     }
 
     const show = (pairing: PairingState): void => {
-      if (
-        activePrompt === 'discovery' &&
-        (pairing.state === 'waiting' || pairing.state === 'confirm')
-      ) {
+      if (activePrompt === 'discovery' && pairing.state === 'confirm') {
         queuedLink = pairing
         return
       }
       switch (pairing.state) {
         case 'waiting':
+          // Release a queued attempt immediately, even while a discovery prompt owns the terminal.
+          queuedLink = null
           waiting(pairing)
           drainPrompts()
           return
