@@ -25,31 +25,7 @@ import { ShortageBar } from './shortage-bar' // yuyu: ours
 import { SshForwardsBar } from './ssh-forwards-bar'
 import { TrayStateContext } from './tray-state-context'
 
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
-type TrayKind = 'state' | 'shortage' | 'live' | 'ssh-forwards' | 'inter-session' | 'stash'
-
-export interface ComposerTrayStashProps {
-  items: readonly StashedPrompt[]
-  draft: StashDraft
-  disabled: boolean
-  onRestore: (id: string) => void
-  onRemove: (id: string) => void
-  onClearAll: () => void
-}
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-type TrayKind = 'state' | 'live' | 'ssh-forwards' | 'inter-session' | 'stash'
-
-export interface ComposerTrayStashProps {
-  items: readonly StashedPrompt[]
-  draft: StashDraft
-  disabled: boolean
-  onRestore: (id: string) => void
-  onRemove: (id: string) => void
-  onClearAll: () => void
-}
-=======
-type TrayKind = 'state' | 'live' | 'ssh-forwards' | 'inter-session'
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
+type TrayKind = 'state' | 'shortage' | 'live' | 'ssh-forwards' | 'inter-session'
 
 type TrayProps = {
   /** The session's state row, the tray's topmost. */

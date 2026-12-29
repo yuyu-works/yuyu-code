@@ -569,7 +569,7 @@ export function AutoArchivedThreadBar({ sessionId }: { sessionId: string }) {
   )
 }
 
-/** In place of the composer: an archived session stays readable, and takes no further message. */
+/** Manual restore remains available even when the composer can restore on send. */
 export function ArchivedComposer({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation('session')
   const [restoring, setRestoring] = useState(false)
