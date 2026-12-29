@@ -101,7 +101,7 @@ import { AGENTS_FOLDER, YUYU_HOME_FOLDER } from '@shared/storage'
 import { Account, NotSignedIn } from './account'
 import { InstanceManager } from './instances'
 import { TeamManager } from './teams'
-import { TeamTaskDesk } from './team-tasks'
+import { teamConnections, TeamTaskDesk } from './team-tasks'
 import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
@@ -727,9 +727,8 @@ async function start(): Promise<void> {
     teams = new TeamManager({
       userDataPath,
       cipher: desktopCipher(safeStorage),
-      resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
+      ...teamConnections(instances),
       readReceiptKeys: (instanceId) => instances.readReceiptKeys(instanceId),
-      listAccounts: () => instances.teamAccounts(),
       changed: (snapshot) => {
         broadcast('teams:changed', snapshot)
         teamTasks?.teamsChanged()
@@ -743,8 +742,9 @@ async function start(): Promise<void> {
       teamTasks = new TeamTaskDesk({
         enabled: true,
         teams,
-        listAccounts: () => instances.teamAccounts(),
-        resolveTransport: (instanceId) => instances.resolveTeamTransport(instanceId),
+        userDataPath,
+        removeServer: (id) => instances.removeInstance(id),
+        ...teamConnections(instances),
         connectHost: (events) => agentHost.connectMain(events),
         tell: broadcast,
         log: createLogger('team-tasks'),
