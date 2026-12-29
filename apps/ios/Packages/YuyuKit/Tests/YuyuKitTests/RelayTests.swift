@@ -1581,6 +1581,33 @@ private struct MoveSetup: Sendable {
 }
 
 @Suite struct RelayTurnedOff {
+  @Test func rejectsAnOfficialRelayTurnedOffDuringTheHandshake() async throws {
+    let setup = await RelaySetup()
+    let reply = Latch()
+    reply.shut()
+    defer { reply.open() }
+    setup.relays.set(.held(reply), for: mainRelay)
+    let channel = setup.channel(account: { "account-a" })
+    let recorder = Recorder(channel.messages())
+    try await waitFor { reply.held == 1 }
+    let first = try #require(setup.relays.sockets.first)
+    setup.relayOn.withLock { $0 = false }
+    await channel.relayChanged()
+    reply.open()
+    try await recorder.until { $0.states.count >= 2 }
+    #expect(recorder.states == [.connecting, .unreachable])
+    #expect(first.isClosed)
+    #expect(await setup.base.host.hellos.isEmpty)
+    #expect(recorder.hosts.isEmpty)
+
+    setup.relayOn.withLock { $0 = true }
+    await channel.relayChanged()
+    try await recorder.until { $0.states.last == .connected }
+    #expect(recorder.reaches.last == .relay(origin: mainRelay, region: nil, own: false))
+    #expect(try await channel.request("echo", 1) == 1)
+    await channel.stop()
+  }
+
   @Test func endsTheSessionOnTheRelayAndReachesTheHostDirectly() async throws {
     let t = try await MoveSetup.onTheRelay()
     t.direct(true)
@@ -2207,6 +2234,35 @@ extension RemoteChannel {
     #expect(host.lastRelay == mainRelay)
     #expect(setup.base.store.hosts == [host])
     await channel.stop()
+  }
+
+  @Test func rollsBackPairingWhenTheOfficialRelayIsTurnedOffBeforeWelcome() async throws {
+    let setup = await RelaySetup()
+    try setup.base.store.remove(setup.base.known.id)
+    let secret = Data(repeating: 9, count: 32)
+    let host = setup.base.host
+    await host.offer(features: [pairingRollbackFeature])
+    await host.open(code: secret, answer: .wait)
+    let reply = Latch()
+    setup.relays.set(.held(reply), for: mainRelay)
+    let channel = pairing(setup, code: code(setup, secret: secret))
+    let task = Task { try await channel.pair() }
+    try await waitFor { await host.isAsking }
+    reply.shut()
+    defer { reply.open() }
+    try await host.confirm(true)
+    try await waitFor { reply.held == 1 }
+    setup.relayOn.withLock { $0 = false }
+    await channel.relayChanged()
+    reply.open()
+
+    await #expect(throws: PairingError.unreachable) { try await task.value }
+    await channel.stop()
+    try await waitFor { setup.relays.sockets.first?.isClosed == true }
+    #expect(await host.requests.map { $0["method"] } == ["pairing.rollback"])
+    // The host already trusted this device before it scanned the code.
+    #expect(await host.trustedDevices == 1)
+    #expect(setup.base.store.hosts.isEmpty)
   }
 
   @Test func saysACodeWithRelaysAloneNeedsTheHostOwnersAccount() async throws {
