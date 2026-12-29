@@ -58,6 +58,7 @@ import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.app.visibleInboxThreads
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.YuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuIcon
 import com.anzhiyu.yuyucode.android.theme.YuyuIconView
 import com.anzhiyu.yuyucode.android.theme.YuyuType
@@ -481,15 +482,24 @@ private fun OverviewProjectCounts(group: OverviewProjectGroup) {
     if (group.running + group.waiting == 0) Text(group.items.size.toString(), color = colors.ink2, style = YuyuType.facts)
 }
 
+internal fun YuyuColors.overviewStatusTint(bucket: Bucket) = when (bucket) {
+    Bucket.WAITING -> attTint
+    Bucket.STOPPED -> dangerTint
+    Bucket.RUNNING -> subtle
+    Bucket.DONE_UNREAD -> successTint
+    Bucket.IDLE -> subtle
+}
+
 @Composable
 internal fun OverviewStatus(item: OverviewWorkItem) {
     val colors = Palette.colors
-    val (text, tint) = when (item.bucket) {
-        Bucket.WAITING -> YuyuStrings.t("Needs you (Inbox)") to colors.attTint
-        Bucket.STOPPED -> YuyuStrings.t("Stopped") to colors.dangerTint
-        Bucket.RUNNING -> YuyuStrings.t("Running") to colors.attTint
-        Bucket.DONE_UNREAD -> YuyuStrings.t("Unread") to colors.successTint
-        Bucket.IDLE -> YuyuStrings.t("Quiet (Overview)") to colors.subtle
+    val tint = colors.overviewStatusTint(item.bucket)
+    val text = when (item.bucket) {
+        Bucket.WAITING -> YuyuStrings.t("Needs you (Inbox)")
+        Bucket.STOPPED -> YuyuStrings.t("Stopped")
+        Bucket.RUNNING -> YuyuStrings.t("Running")
+        Bucket.DONE_UNREAD -> YuyuStrings.t("Unread")
+        Bucket.IDLE -> YuyuStrings.t("Quiet (Overview)")
     }
     Text(
         text, color = colors.ink, style = YuyuType.tag,

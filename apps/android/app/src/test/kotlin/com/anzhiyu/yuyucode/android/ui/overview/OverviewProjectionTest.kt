@@ -1,11 +1,14 @@
 package com.anzhiyu.yuyucode.android.ui.overview
 
+import androidx.compose.ui.text.font.FontWeight
 import com.anzhiyu.yuyucode.android.app.HostModel
 import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.NeedItem
 import com.anzhiyu.yuyucode.android.app.RequestStore
 import com.anzhiyu.yuyucode.android.app.WaitingRequestEntry
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
+import com.anzhiyu.yuyucode.android.theme.DarkYuyuColors
+import com.anzhiyu.yuyucode.android.theme.LightYuyuColors
 import com.anzhiyu.yuyucode.android.ui.common.HostLinkVisual
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.model.AgentInboxItem
@@ -74,6 +77,30 @@ class OverviewProjectionTest {
 
     private fun project(state: HostUiState, vararg entries: WaitingRequestEntry) =
         projectOverview(listOf(host to state), RequestStore.Snapshot(), entries.toList(), emptyList())
+
+    @Test
+    fun onlyStepsNeedingAnAnswerUseTheAttentionTint() {
+        for (colors in listOf(LightYuyuColors, DarkYuyuColors)) {
+            assertEquals(colors.attTint, colors.overviewStatusTint(Bucket.WAITING))
+            assertEquals(colors.subtle, colors.overviewStatusTint(Bucket.RUNNING))
+            val running = colors.overviewStepStyle(StepState.RUNNING)
+            assertEquals(colors.card, running.fill)
+            assertEquals(colors.lineStrong, running.border)
+            assertEquals(FontWeight.SemiBold, running.weight)
+            for (state in listOf(StepState.NOT_REACHED, StepState.WAITING)) {
+                val pending = colors.overviewStepStyle(state)
+                assertEquals(colors.subtle, pending.fill)
+                assertEquals(colors.line, pending.border)
+            }
+            assertEquals(colors.attTint, colors.overviewStepStyle(StepState.NEEDS_YOU).fill)
+            assertEquals(colors.successTint, colors.overviewStepStyle(StepState.DONE).fill)
+            assertEquals(colors.dangerTint, colors.overviewStepStyle(StepState.ERROR).fill)
+            for (state in StepState.entries) {
+                val style = colors.overviewStepStyle(state)
+                assertEquals(style.copy(border = colors.control), colors.overviewStepStyle(state, selected = true))
+            }
+        }
+    }
 
     @Test
     fun computerFilterScopesBatchTargetsAndAwayReportsButKeepsTheRemoteBotOwner() {

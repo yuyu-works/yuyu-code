@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -28,6 +30,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -42,6 +45,7 @@ import com.anzhiyu.yuyucode.android.app.HostUiState
 import com.anzhiyu.yuyucode.android.app.YuyuStrings
 import com.anzhiyu.yuyucode.android.theme.LocalLanguageVersion
 import com.anzhiyu.yuyucode.android.theme.Palette
+import com.anzhiyu.yuyucode.android.theme.YuyuColors
 import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.kit.model.OverviewFlowSummaryLayout
 import com.anzhiyu.yuyucode.kit.model.StepState
@@ -64,6 +68,26 @@ private fun TaskStepSummary.statusText(): String = when (state) {
     StepState.WAITING -> YuyuStrings.t("Waiting")
     StepState.NOT_REACHED -> YuyuStrings.t("Not started yet")
     StepState.UNKNOWN -> YuyuStrings.t("Progress unknown")
+}
+
+internal data class OverviewStepStyle(val fill: Color, val border: Color, val weight: FontWeight)
+
+internal fun YuyuColors.overviewStepStyle(state: StepState, selected: Boolean = false): OverviewStepStyle {
+    val fill = when (state) {
+        StepState.NEEDS_YOU -> attTint
+        StepState.RUNNING -> card
+        StepState.ERROR -> dangerTint
+        StepState.DONE -> successTint
+        else -> subtle
+    }
+    val border = when {
+        selected -> control
+        state == StepState.NEEDS_YOU -> att
+        state == StepState.RUNNING -> lineStrong
+        else -> line
+    }
+    val weight = if (state == StepState.RUNNING) FontWeight.SemiBold else FontWeight.Medium
+    return OverviewStepStyle(fill, border, weight)
 }
 
 /** Render only the connections supplied by this computer. Legacy summaries use flat step pills. */
@@ -162,24 +186,14 @@ internal fun OverviewMiniFlowchart(
             }
             for (node in chart.nodes) {
                 val step = node.step
-                val tint = when (step.state) {
-                    StepState.NEEDS_YOU, StepState.RUNNING -> colors.attTint
-                    StepState.ERROR -> colors.dangerTint
-                    StepState.DONE -> colors.successTint
-                    else -> colors.subtle
-                }
+                val style = colors.overviewStepStyle(step.state, selected == node.id)
                 val shape = RoundedCornerShape(if (expanded) 10.dp else 7.dp)
-                val edge = when {
-                    selected == node.id -> colors.control
-                    step.state == StepState.NEEDS_YOU -> colors.att
-                    else -> colors.line
-                }
                 val secondary = labels[step.id].orEmpty()
                 Column(
                     Modifier.offset((node.x * scale).dp, (node.y * scale).dp)
                         .size((node.width * scale).dp, (node.height * scale).dp)
-                        .clip(shape).background(tint)
-                        .border(if (selected == node.id) 1.5.dp else 0.7.dp, edge, shape)
+                        .clip(shape).background(style.fill)
+                        .border(if (selected == node.id) 1.5.dp else 0.7.dp, style.border, shape)
                         .semantics { contentDescription = "${step.shownName}, $secondary" }
                         .clickable { onStep(node.id) }.padding(horizontal = 4.dp),
                     verticalArrangement = Arrangement.Center,
@@ -194,15 +208,19 @@ internal fun OverviewMiniFlowchart(
                     Text(
                         title,
                         color = colors.ink,
-                        style = YuyuType.tag.copy(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = FontWeight.Medium),
+                        style = YuyuType.tag.copy(fontSize = 12.sp, lineHeight = 15.sp, fontWeight = style.weight),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     if (expanded) {
-                        Text(
+                        BasicText(
                             secondary,
-                            color = colors.ink2,
-                            style = YuyuType.tag.copy(fontSize = 10.sp, lineHeight = 13.sp),
+                            style = YuyuType.tag.copy(color = colors.ink2, fontSize = 10.sp, lineHeight = 13.sp),
+                            autoSize = when (step.state) {
+                                StepState.RUNNING, StepState.NEEDS_YOU ->
+                                    TextAutoSize.StepBased(minFontSize = 9.sp, maxFontSize = 10.sp)
+                                else -> null
+                            },
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
