@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SessionManager } from '../sessions'
 import { inUsageWorker } from '../testing/usage-worker'
 import { SCHEMA_VERSION, UsageDb } from './db'
 import { eachLine, type ByteSource } from './lines'
@@ -2078,7 +2079,7 @@ describe('usage pricing, incremental import, and aggregation accuracy', () => {
     expect(end3).toBe(expectedEnd3)
   })
 
-  it('merges worktree cacheSaved in UsageManager.summary and counts reasoning apart for opencode~* (#7415)', async () => {
+  it('merges worktree cacheSaved in one session pass per usage read and counts reasoning apart for opencode~* (#7415)', async () => {
     const file = tempFile()
     const at = Date.UTC(2026, 11, 18, 9, 0, 0)
     const dayStart = Date.UTC(2026, 11, 18, 0, 0, 0)
@@ -2136,6 +2137,19 @@ describe('usage pricing, incremental import, and aggregation accuracy', () => {
     const ready = new Promise<void>((resolve) => {
       statsLoaded = resolve
     })
+    const records = [1, 2].map((id) => ({
+      projectPath: '/repo',
+      worktree: { path: `/repo-wt-${id}` },
+    }))
+    let passes = 0
+    const sessions = Object.create(SessionManager.prototype) as SessionManager
+    Object.assign(sessions, {
+      deps: { platform: 'darwin' },
+      *allRecords() {
+        passes++
+        yield* records
+      },
+    })
     const manager = new UsageManager({
       store,
       readers: [],
@@ -2144,7 +2158,7 @@ describe('usage pricing, incremental import, and aggregation accuracy', () => {
       home: '/home/u',
       env: async () => ({}),
       isScratch: () => false,
-      worktreeProject: (folder) => (folder.startsWith('/repo-wt-') ? '/repo' : null),
+      worktreeProjectLookup: () => sessions.worktreeProjectLookup(),
       log: () => {},
       changed: () => {},
       status: (st) => {
@@ -2159,6 +2173,23 @@ describe('usage pricing, incremental import, and aggregation accuracy', () => {
       expect(summary.projects).toHaveLength(1)
       expect(summary.projects[0]?.project).toBe('/repo')
       expect(summary.projects[0]?.cacheSaved).toBeCloseTo(summary.days[0]?.cacheSaved ?? -1, 10)
+      expect(passes).toBe(1)
+      const filtered = await manager.summary(
+        [dayStart, dayEnd],
+        dayStart,
+        dayEnd,
+        'kettu',
+        undefined,
+        { project: '/repo' },
+      )
+      expect(filtered.projects).toEqual(summary.projects)
+      expect(passes).toBe(2)
+      records[0]!.projectPath = '/moved'
+      expect(await manager.storedFolders()).toContainEqual({
+        folder: '/repo-wt-1',
+        project: '/moved',
+      })
+      expect(passes).toBe(3)
     } finally {
       await manager.close()
     }
