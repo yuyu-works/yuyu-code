@@ -205,6 +205,24 @@ struct TeamRekeyingTests {
     #expect(world.now.elapsed == seconds && setting.tries == 3)
   }
 
+  @Test func aRestoreDuringRenewalDoesNotTriggerAnotherRead() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let chain = "\(world.id)/chain/from/\(world.chain().commits.count)"
+    let sync = await setting.opened(
+      while: setting.time {
+        world.change {
+          $0.asked = []
+          $0.once[chain] = .refusal(409, "restore_replay_mode")
+        }
+      })
+    world.expel(setting.he)
+    await setting.look(sync)
+    #expect(await sync.team?.isRestoring == true)
+    #expect(world.now.asked.count { $0.hasSuffix(chain) } == 1)
+    #expect(setting.tries == 0)
+  }
+
   @Test func aComputerThatWasFasterIsEnough() async throws {
     let setting = try Setting()
     let (world, chen) = (setting.world, setting.chen)
@@ -443,6 +461,26 @@ struct TeamRekeyingTests {
     await sync.end()
     #expect(world.now.asked.isEmpty)
     #expect(await sync.renewing.isEmpty)
+  }
+
+  @Test func pausingADelayedRenewalStillAllowsAForegroundRead() async throws {
+    let setting = try Setting()
+    let world = setting.world
+    let gate = AsyncStream.makeStream(of: Void.self)
+    var time = world.time
+    time.sleep = { _ in for await _ in gate.stream { break } }
+    let sync = setting.phone.start(time: time)
+    world.change { $0.wait(for: "wrap_limit") }
+    await sync.refresh(open: world.id)
+    #expect(await sync.renewing.count == 1)
+    world.change { $0.asked = [] }
+    await sync.stopWaiting()
+    gate.continuation.finish()
+    await sync.settle()
+    #expect(world.now.asked.isEmpty)
+    #expect(await sync.refresh(open: world.id) == .read)
+    await sync.settle()
+    #expect(setting.tries == 1)
   }
 
   /// The team waits for a new key when somebody new wants to be let in.
