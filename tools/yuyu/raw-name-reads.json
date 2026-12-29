@@ -1208,6 +1208,28 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "src/renderer/src/features/inbox/inbox-message-view.tsx": {
+      "reads": {
+        "activity.title": 1
+      },
+      "reason": "displayToolTitle formats the live activity title with its tool kind. A fallback command or path stays verbatim."
+    },
+    "src/renderer/src/features/inbox/request-card.tsx": {
+      "reads": {
+        ".toolTitle": 2,
+        "entry.title": 2
+      },
+      "reason": "toolTitle formats direct and forwarded approval titles. Command, clipping and MCP checks compare the original values."
+    },
+    "src/renderer/src/features/inbox/requests-model.ts": {
+      "reads": {
+        ".toolTitle": 3,
+        "elicitation.server": 2,
+        "entry.target": 1,
+        "entry.title": 9
+      },
+      "reason": "Moved from overview/inbox-model.ts. toolTitle and displayServerName format tool and elicitation labels. Batch checks use raw titles. Other titles and control targets are user content."
+    },
     "src/renderer/src/features/marketplace/discover-model.ts": {
       "reads": {
         "entry.title": 6
@@ -1298,15 +1320,6 @@
       "reads": {
         ".toolTitle": 1,
         "entry.title": 1
-      },
-      "reason": "Reviewed across all four platforms in #2227."
-    },
-    "src/renderer/src/features/overview/inbox-model.ts": {
-      "reads": {
-        ".toolTitle": 3,
-        "elicitation.server": 2,
-        "entry.target": 1,
-        "entry.title": 9
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
@@ -1433,6 +1446,12 @@
         "entry.target": 3
       },
       "reason": "Reviewed across all four platforms in #2227."
+    },
+    "src/renderer/src/features/session/entries/drawn-matrix.tsx": {
+      "reads": {
+        "entry.target": 1
+      },
+      "reason": "IntersectionObserverEntry.target is a canvas element used only for an activeTiles lookup. No tool name is displayed."
     },
     "src/renderer/src/features/session/entries/handoff-cards.tsx": {
       "reads": {

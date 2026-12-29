@@ -51,6 +51,7 @@ import { createImeCompositionGuard, shouldSubmitOnEnterKeyDown } from '@shared/i
 import { isTodoInboxItem, partitionInboxSenders } from '@shared/inbox-groups'
 import { formatCjkBoundaries } from '@shared/overview-flow'
 import type { RoutineRun } from '@shared/routines'
+import { displayToolTitle } from '@shared/yuyu/tool-labels'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
   DropdownMenu,
@@ -674,13 +675,15 @@ export function InboxMessageView({
   const sessionRunning = Boolean(
     sender.session && (isActivelyRunning(sender.session) || sender.session.status === 'starting'),
   )
-  const rawLiveActivity =
-    sender.session?.activity?.title?.trim() || sender.session?.activity?.detail?.trim() || ''
+  const activity = sender.session?.activity
+  const liveActivity =
+    displayToolTitle(activity?.title?.trim() ?? '', i18n.language, activity ?? undefined) ||
+    activity?.detail?.trim()
   const liveDoingText = restoredByReply
-    ? rawLiveActivity
-      ? t('inbox.status.restoredWorking', { activity: rawLiveActivity })
+    ? liveActivity
+      ? t('inbox.status.restoredWorking', { activity: liveActivity })
       : t('inbox.status.restoredIdle')
-    : rawLiveActivity || t('inbox.status.working')
+    : liveActivity || t('inbox.status.working')
 
   // default_chosen side-by-side cards (chosen vs alternative(s)).
   const chosenSplit = useMemo(() => {

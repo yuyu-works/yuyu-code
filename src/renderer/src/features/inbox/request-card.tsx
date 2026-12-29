@@ -58,7 +58,12 @@ import { isRealCommandInput } from '@renderer/features/session/entries/raw-param
 import { hasOmittedWorkChanges } from '@renderer/features/session/entries/work-changes-state'
 import { hasAriaOverlay } from '@renderer/features/session/session-overlay'
 import { AnswerPause, pauseHandlers } from '@renderer/lib/answer-pause'
-import { descriptionWords, isGenericRejectAlwaysOption, optionName } from '@renderer/lib/host-words'
+import {
+  descriptionWords,
+  isGenericRejectAlwaysOption,
+  optionName,
+  toolTitle,
+} from '@renderer/lib/host-words'
 import {
   containsActiveElement,
   isEventInsideProtectedContainers,
@@ -660,7 +665,7 @@ function permissionDetails(entry: Tool) {
   const hidden =
     !tooLong && (hasMarkedHiddenLines(full) || entry.locations.some(({ path }) => hidesText(path)))
   return {
-    title: markHiddenLines(title.slice(0, 512)),
+    title,
     body: tooLong ? '' : markHiddenLines([...new Set(lines)].join('\n')),
     incomplete: incomplete || tooLong || title.length > 512,
     hidden,
@@ -960,6 +965,13 @@ function AnswerBody({
     )
   }
   if (!plain) return <SessionLink title={item.title} open={onClose} />
+  // Command, clipping and MCP checks above need the original title.
+  const displayTitle = toolTitle({
+    title: details.title,
+    titleTemplate: tool.kind === 'tool' ? tool.titleTemplate : tool.toolTitleTemplate,
+    toolKind: tool.toolKind,
+    rawInput: tool.rawInput,
+  })
   // Leave mode changes, rule edits and scoped grants to the session, where their
   // controls can show the whole scope and any additional confirmation.
   const inSession = options.filter((o) => o.kind === 'allow_always')
@@ -989,7 +1001,7 @@ function AnswerBody({
             <Icon icon={toolIconOf(tool.toolKind)} size={16} />
           </span>
           <span className="k-ib-ask__label" dir="auto">
-            {details.title}
+            {markHiddenLines(displayTitle.slice(0, 512))}
           </span>
           {risk !== 'safe' && (
             <em className="k-ib-ask__risk" data-level={risk}>

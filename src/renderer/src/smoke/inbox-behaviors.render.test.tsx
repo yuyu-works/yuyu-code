@@ -295,6 +295,36 @@ describe('Inbox review fixes (items 2–13)', () => {
     expect(shownBotId(useViewStore.getState())).toBe(bot.id)
   })
 
+  it('formats the live tool title after a reply before falling back to activity details', async () => {
+    const item = makeItem({ unread: false })
+    useAgentInboxStore.setState({ byId: { [item.id]: item }, hosts: { [item.id]: null } })
+    useSessionsStore.setState((s) => ({
+      byId: {
+        ...s.byId,
+        running: {
+          ...s.byId.running!,
+          activity: {
+            entryId: 'call',
+            toolKind: 'other',
+            title: 'mcp__kettu__read_kettu_guide',
+            detail: 'fallback',
+            startedAt: item.createdAt,
+          },
+        },
+      },
+    }))
+    useInboxUiStore.getState().recordReply('local:session:running', item.id, 'Continue')
+    render(
+      <TooltipProvider>
+        <InboxPage />
+      </TooltipProvider>,
+    )
+    await settle()
+    expect(document.querySelector('.k-ib-mine__status')?.textContent).toContain(
+      'Yuyu Code: read_guide',
+    )
+  })
+
   it('item 3: rolls back optimistic reply bubble on failure and restores draft only if input is still empty', async () => {
     const item = makeItem({
       id: 'reply-fail-1',

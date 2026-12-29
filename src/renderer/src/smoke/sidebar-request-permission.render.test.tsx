@@ -162,6 +162,20 @@ function text() {
   return [document.body, ...getProtectedOverlayRoots()].map((root) => root.textContent).join(' ')
 }
 
+it('formats the built-in approval title while leaving a plain request actionable', async () => {
+  await show(item({}, { toolKind: 'other', title: 'read_kettu_guide', rawInput: undefined }))
+  expect(text()).toContain('read_guide')
+  expect(text()).not.toContain('read_kettu_guide')
+  expect(button('Allow once')).toBeDefined()
+})
+
+it('uses the original MCP name to route a branded request to the session', async () => {
+  await show(item({}, { toolKind: 'other', title: 'mcp__kettu__browser_click', rawInput: '{}' }))
+  expect(text()).toContain('Yuyu Code: browser_click')
+  expect(button('Allow once')).toBeUndefined()
+  expect(button('View in session')).toBeDefined()
+})
+
 it.each([
   itemFactory({ clippedDetails: ['content'] }),
   itemFactory({ clippedDetails: ['locations'] }),
