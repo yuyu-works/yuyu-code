@@ -32,6 +32,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -252,7 +253,7 @@ internal fun RequestDock(
     val imeBottomDp = with(density) { imeBottomPx.toDp().value }
     val visibleBudgetDp = (screenHeightDp - imeBottomDp - 140f).coerceAtLeast(200f)
     val preferredMaxHeight = minOf(
-        resolveRequestDockMaxHeightDp(screenHeightDp),
+        resolveRequestDockMaxHeightDp(screenHeightDp, density.fontScale),
         visibleBudgetDp,
     ).dp
     BoxWithConstraints(
@@ -409,51 +410,73 @@ internal fun RequestDock(
                     }
                 }
 
-                // Scrollable body: hugs short requests tightly while keeping header pinned and
-                // actions reachable whenever previews expand or viewport height is constrained.
+                // Keep header pinned and let Decision / Permission cards scroll their details
+                // independently of their answer buttons so actions never clip off-screen at large
+                // text sizes or narrow widths.
+                val canPinActions = imeBottomPx == 0 && resolvedMaxHeight >= 320.dp
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .weight(1f, fill = false)
-                        .dropsPausedTaps(pause)
-                        .verticalScroll(bodyScrollState),
+                        .dropsPausedTaps(pause),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     AnimatedContent(
                         targetState = current,
                         transitionSpec = { fadeIn() togetherWith fadeOut() },
                         contentKey = { it.answerKey },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
                         label = "requestDockBody",
                     ) { req ->
-                        AnswerPauseScope(pauseView) {
-                            RequestInteractiveContent(
-                                request = req,
-                                compact = false,
-                                onAnswer = { decision, payload ->
-                                    // AnimatedContent can still hold the outgoing card.
-                                    if ("handoff" !in payload || req == current) onAnswer(req, decision, payload)
-                                },
-                                onOpenSession = (req as? ThreadRequest.BotWorkRequest)?.entry
-                                    ?.takeIf { it.workSessionId.isNotBlank() && botWorkPermission(it) != null }
-                                    ?.let { work ->
-                                        onOpenWorkSession?.let { open -> { open(work.workHostId, work.workSessionId) } }
+                        val reqPinsActions = canPinActions &&
+                            (req is ThreadRequest.Permission || req is ThreadRequest.Decision)
+                        val fallbackScrollState = rememberScrollState()
+                        val reqScrollState = if (req.answerKey == current.answerKey) bodyScrollState else fallbackScrollState
+                        val contentBlock: @Composable () -> Unit = {
+                            AnswerPauseScope(pauseView) {
+                                RequestInteractiveContent(
+                                    request = req,
+                                    compact = false,
+                                    onAnswer = { decision, payload ->
+                                        // AnimatedContent can still hold the outgoing card.
+                                        if ("handoff" !in payload || req == current) onAnswer(req, decision, payload)
                                     },
-                                inOwnSession = true,
-                                problemReportSaveOnly = problemReportSaveOnly,
-                                problemReportBusy = problemReportBusy,
-                                onProblemReportSend = onProblemReportSend,
-                                onProblemReportSave = onProblemReportSave,
-                                onProblemReportEdit = onProblemReportEdit,
-                                onJumpToEntry = onJumpToEntry,
-                                hostState = hostState,
-                                onOpenRoutine = onOpenRoutine,
-                                onEditBotChange = onEditBotChange,
-                                sessionId = sessionId,
-                                host = host,
-                                selectedDecisionOptionId = selectedDecisionOptionId,
-                                onSelectDecisionOption = onSelectDecisionOption,
-                                onOpenDecisionCompare = onOpenDecisionCompare,
-                            )
+                                    onOpenSession = (req as? ThreadRequest.BotWorkRequest)?.entry
+                                        ?.takeIf { it.workSessionId.isNotBlank() && botWorkPermission(it) != null }
+                                        ?.let { work ->
+                                            onOpenWorkSession?.let { open -> { open(work.workHostId, work.workSessionId) } }
+                                        },
+                                    inOwnSession = true,
+                                    problemReportSaveOnly = problemReportSaveOnly,
+                                    problemReportBusy = problemReportBusy,
+                                    onProblemReportSend = onProblemReportSend,
+                                    onProblemReportSave = onProblemReportSave,
+                                    onProblemReportEdit = onProblemReportEdit,
+                                    onJumpToEntry = onJumpToEntry,
+                                    hostState = hostState,
+                                    onOpenRoutine = onOpenRoutine,
+                                    onEditBotChange = onEditBotChange,
+                                    sessionId = sessionId,
+                                    host = host,
+                                    selectedDecisionOptionId = selectedDecisionOptionId,
+                                    onSelectDecisionOption = onSelectDecisionOption,
+                                    onOpenDecisionCompare = onOpenDecisionCompare,
+                                    dockDetailsScrollState = if (reqPinsActions) reqScrollState else null,
+                                )
+                            }
+                        }
+                        if (reqPinsActions) {
+                            contentBlock()
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .verticalScroll(reqScrollState),
+                            ) {
+                                contentBlock()
+                            }
                         }
                     }
 
@@ -501,6 +524,7 @@ internal fun RequestInteractiveContent(
     onSelectDecisionOption: ((entryId: String, optionId: String) -> Unit)? = null,
     onOpenDecisionCompare: ((DecisionEntry) -> Unit)? = null,
     inOwnSession: Boolean = false,
+    dockDetailsScrollState: ScrollState? = null,
 ) {
     val haptics = rememberYuyuHaptics()
     val pause = LocalAnswerPause.current?.pause
@@ -519,7 +543,7 @@ internal fun RequestInteractiveContent(
     RequestFoldsScope(folds) {
     when (request) {
         is ThreadRequest.Permission ->
-            PermissionRequestBody(request, compact, hapticOnAnswer, inOwnSession, onOpenSession)
+            PermissionRequestBody(request, compact, hapticOnAnswer, inOwnSession, onOpenSession, dockDetailsScrollState)
         is ThreadRequest.Questions -> QuestionsRequestBody(request, compact, hapticOnAnswer)
         is ThreadRequest.PlanApproval -> PlanApprovalRequestBody(request, compact, hapticOnAnswer, onOpenSession)
         is ThreadRequest.Elicitation -> ElicitationRequestBody(request, compact, hapticOnAnswer)
@@ -626,6 +650,7 @@ internal fun RequestInteractiveContent(
             onSelectOption = onSelectDecisionOption?.let { cb -> { optId -> cb(request.entry.id, optId) } },
             onOpenCompare = onOpenDecisionCompare?.let { cb -> { cb(request.entry) } },
             onAnswer = hapticOnAnswer,
+            detailsScrollState = dockDetailsScrollState,
         )
         is ThreadRequest.FileAccess -> FileAccessRequestBody(
             entry = request.entry,
@@ -648,6 +673,7 @@ private fun PermissionRequestBody(
     onAnswer: (String, Map<String, Any?>) -> Unit,
     inOwnSession: Boolean,
     onOpenSession: (() -> Unit)?,
+    detailsScrollState: ScrollState? = null,
 ) {
     val colors = Palette.colors
     val tool = request.tool
@@ -701,40 +727,56 @@ private fun PermissionRequestBody(
     }
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        // Clarify what kind of permission is being requested above the target preview.
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            YuyuTag(
-                text = YuyuStrings.t(presentation.actionTagKey),
-                color = colors.att,
-                background = colors.attTint,
+        val detailsContent: @Composable () -> Unit = {
+            // Clarify what kind of permission is being requested above the target preview.
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                YuyuTag(
+                    text = YuyuStrings.t(presentation.actionTagKey),
+                    color = colors.att,
+                    background = colors.attTint,
+                )
+                if (diffs.isNotEmpty()) {
+                    val (insertions, deletions) = diffTotals
+                    if (insertions > 0) {
+                        Text("+$insertions", style = YuyuType.code.copy(fontSize = 12.sp), color = colors.added)
+                    }
+                    if (deletions > 0) {
+                        Text("−$deletions", style = YuyuType.code.copy(fontSize = 12.sp), color = colors.removed)
+                    }
+                }
+                if (risk != PermissionRisk.SAFE) {
+                    Spacer(modifier = Modifier.weight(1f))
+                    PermissionRiskTag(risk = risk)
+                }
+            }
+
+            // Render every edited file's diff preview (selectable and expandable).
+            PermissionDiffsSection(diffs = diffs, maxLines = if (compact) 6 else 10)
+            PermissionRequestDetails(
+                presentation = presentation,
+                maxLines = if (compact) 4 else 6,
+                diffPaths = diffPaths,
             )
-            if (diffs.isNotEmpty()) {
-                val (insertions, deletions) = diffTotals
-                if (insertions > 0) {
-                    Text("+$insertions", style = YuyuType.code.copy(fontSize = 12.sp), color = colors.added)
-                }
-                if (deletions > 0) {
-                    Text("−$deletions", style = YuyuType.code.copy(fontSize = 12.sp), color = colors.removed)
-                }
-            }
-            if (risk != PermissionRisk.SAFE) {
-                Spacer(modifier = Modifier.weight(1f))
-                PermissionRiskTag(risk = risk)
-            }
+            AskedAccessRows(tool)
         }
 
-        // Render every edited file's diff preview (selectable and expandable).
-        PermissionDiffsSection(diffs = diffs, maxLines = if (compact) 6 else 10)
-        PermissionRequestDetails(
-            presentation = presentation,
-            maxLines = if (compact) 4 else 6,
-            diffPaths = diffPaths,
-        )
-        AskedAccessRows(tool)
+        if (detailsScrollState != null) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(detailsScrollState),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                detailsContent()
+            }
+        } else {
+            detailsContent()
+        }
 
         // Reject-with-note input flow.
         if (noteMode) {
@@ -771,6 +813,7 @@ private fun PermissionRequestBody(
                     icon = YuyuIcon.External,
                     style = YuyuButtonStyle.Primary,
                     compact = compact,
+                    maxLines = Int.MAX_VALUE,
                     onClick = onOpenSession,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -780,6 +823,7 @@ private fun PermissionRequestBody(
                     icon = YuyuIcon.ChevronDown,
                     style = YuyuButtonStyle.Primary,
                     compact = compact,
+                    maxLines = Int.MAX_VALUE,
                     onClick = { folds?.openAll() },
                     modifier = Modifier.fillMaxWidth(),
                 )

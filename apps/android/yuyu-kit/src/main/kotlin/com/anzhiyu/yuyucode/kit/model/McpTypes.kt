@@ -288,35 +288,45 @@ data class McpImportPick(
     val id: String get() = if (copy) "$rowId#copy" else rowId
 
     companion object {
-        fun from(row: McpDiscoveryRow, checked: Boolean, copy: Boolean = false): McpImportPick = McpImportPick(
-            rowId = row.id,
-            sourceId = null,
-            name = if (copy || row.nameConflict) "" else row.name,
-            agents = MarketAgents.All,
-            checked = checked && row.differentKeys.isEmpty() && !row.nameConflict && !copy,
-            copy = copy,
-            another = copy || row.existing.isNotEmpty(),
-        )
+        fun from(row: McpDiscoveryRow, checked: Boolean, copy: Boolean = false): McpImportPick {
+            val conflict = row.nameConflict || McpImportPlan.isReservedName(row.name)
+            return McpImportPick(
+                rowId = row.id,
+                sourceId = null,
+                name = if (copy || conflict) "" else row.name,
+                agents = MarketAgents.All,
+                checked = checked && row.differentKeys.isEmpty() && !conflict && !copy,
+                copy = copy,
+                another = copy || row.existing.isNotEmpty(),
+            )
+        }
     }
 }
 
-/** MCP 外部导入与手动添加弹窗的表单校验与选择辅助逻辑。 */
+/** Validation and selection helpers for MCP import and manual add sheets. */
 object McpImportPlan {
     private val VALID_NAME_REGEX = Regex("""[a-z0-9][a-z0-9_-]{0,47}""")
 
-    /** 校验服务器短名规则（不得与内置 `kettu` 重名）。 */
-    fun validName(name: String): Boolean = VALID_NAME_REGEX.matches(name) && name != "kettu"
+    /** Names reserved for the app's built-in MCP server, matching desktop `isAppMcpName`. */
+    val RESERVED_NAMES: Set<String> = setOf("kettu", "yuyu", "yuyu-code", "yuyu_code")
 
-    /** 生成弹窗初始勾选列表。 */
+    /** Returns true when [name] is reserved for the app. */
+    fun isReservedName(name: String): Boolean = name in RESERVED_NAMES
+
+    /** Validates an MCP server short name and rejects reserved app names. */
+    fun validName(name: String): Boolean = VALID_NAME_REGEX.matches(name) && !isReservedName(name)
+
+    /** Builds initial pick rows for the import or add sheet. */
     fun picks(rows: List<McpDiscoveryRow>, add: Boolean, given: String? = null): List<McpImportPick> =
         rows.filter { add || it.existing.isEmpty() || it.id == given }
             .map { McpImportPick.from(it, checked = given == null || it.id == given, copy = it.existing.isNotEmpty()) }
 
-    /** 指定多来源冲突行采用哪一份配置文件的值，同步刷新默认名。 */
+    /** Selects one source config for a multi-source row and refreshes its default name when safe. */
     fun choose(sourceId: String, row: McpDiscoveryRow, pick: McpImportPick): McpImportPick {
         val previous = row.sources.firstOrNull { it.id == pick.sourceId }
         val chosen = row.sources.firstOrNull { it.id == sourceId }
-        val shouldFollowName = !pick.copy && !row.nameConflict && (previous == null || pick.name == previous.name)
+        val conflict = row.nameConflict || isReservedName(row.name) || (chosen != null && isReservedName(chosen.name))
+        val shouldFollowName = !pick.copy && !conflict && (previous == null || pick.name == previous.name)
         return if (shouldFollowName && chosen != null) {
             pick.copy(sourceId = sourceId, name = chosen.name, checked = false)
         } else {
