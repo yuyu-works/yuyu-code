@@ -535,6 +535,33 @@ class RelayVaultRecoveryTest {
     }
 
     @Test
+    fun aReissuedCredentialIsRejectedEvenBeforeTheKeystoreUnlocks() = runTest {
+        seed()
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val active = regions(dispatcher)
+        active.setActive(true)
+        runCurrent()
+        readOnly = true
+        active.refusedMainToken("kr1.old")
+        active.close()
+        assertNotNull(marker)
+        readOnly = false
+        locked = true
+        val reopened = regions(dispatcher) { grant("old") }
+        reopened.setActive(true)
+        runCurrent()
+        assertNull(reopened.token())
+        assertNotNull(marker)
+        locked = false
+        elapsed += 5_000L
+        reopened.setActive(true)
+        runCurrent()
+        assertNull(disk.read(item))
+        assertNull(reopened.token())
+        reopened.close()
+    }
+
+    @Test
     fun restoredFeatureSupportReusesAnUnwrittenRenewalEvenWithoutTheAccountService() = runTest {
         seed()
         var supported = false

@@ -3219,6 +3219,8 @@ class RelayRegionService(
             } else {
                 if (renewalDeferredLocked()) return current
                 val gen = activeGeneration
+                val owner = activeOwner
+                val account = activeAccount
                 val created = CompletableDeferred<RelayToken?>()
                 relayTokenJob = created
                 relayTokenJobGen = gen
@@ -3237,6 +3239,9 @@ class RelayRegionService(
                         } catch (_: Throwable) {
                             null
                         }
+                        val refused = if (fresh != null && relayAccount != null && owner != null && account != null) {
+                            relayAccount.refusedRelays(owner, account)
+                        } else emptySet()
                         val settled = withContext(NonCancellable) {
                             mutex.withLock {
                                 if (relayTokenJob !== created) return@withLock null to false
@@ -3250,8 +3255,9 @@ class RelayRegionService(
                                 val now = fresh?.serverTimeMs ?: wall
                                 val elapsed = elapsedMs()
                                 refusedGrants.entries.removeAll { it.value <= elapsed }
+                                refused?.forEach { refusedGrants[it] = elapsed + RelayToken.MAX_LIFETIME_MS }
                                 val latest = if (relayAccount != null) now + RelayToken.MAX_LIFETIME_MS else Long.MAX_VALUE
-                                val next = fresh?.let { RelayGrant(it, wall, elapsed, bootId()) }
+                                val next = fresh?.takeIf { refused != null }?.let { RelayGrant(it, wall, elapsed, bootId()) }
                                     ?.forExchange(grant, activeAccount.takeIf { relayAccount != null })
                                 if (next != null && next.credentials.deadlineMs in (now + 1)..latest &&
                                     fingerprint(next.credentials.token) !in refusedGrants

@@ -137,13 +137,24 @@ internal class RelayVault(private val store: SecretStore) {
         return true
     }
 
+    private fun invalidation(): Invalid? = invalidations?.readInvalidation()?.let {
+        YuyuJson.decodeFromString(Invalid.serializer(), it)
+    }
+
+    /** Check a reissued value even when a keystore read is blocked or has failed. */
+    fun refused(binding: String): Set<String>? = try {
+        invalidation()?.takeIf { it.binding == binding }?.refused.orEmpty()
+    } catch (_: Exception) {
+        null
+    }
+
     /** Null means the system could not answer. Only bytes we actually received can be malformed. */
     fun read(binding: String): Read? {
         val bytes: ByteArray?
         val invalid: Invalid?
         try {
             bytes = store.read(key)
-            invalid = invalidations?.readInvalidation()?.let { YuyuJson.decodeFromString(Invalid.serializer(), it) }
+            invalid = invalidation()
         } catch (_: Exception) {
             return null
         }

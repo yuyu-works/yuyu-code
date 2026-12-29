@@ -996,6 +996,12 @@ class YuyuAccount(
 
     internal val needsRelayRetry get() = store.keptRelays?.needsRetry == true
 
+    internal suspend fun refusedRelays(owner: ReportOwner, id: String): Set<String>? = withStoredLock {
+        val vault = store.keptRelays ?: return@withStoredLock emptySet()
+        val binding = relayBinding(owner, id) ?: return@withStoredLock null
+        vault.refused(binding)
+    }
+
     /** Never wait for a keystore read with the login or the region service locked. */
     internal suspend fun restoreRelay(owner: ReportOwner, id: String, wall: Long, elapsed: Long, bootId: Int? = null): RelayVault.Read? =
         withContext(NonCancellable + dispatcher) {
