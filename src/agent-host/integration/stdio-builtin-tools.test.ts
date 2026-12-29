@@ -651,8 +651,8 @@ describe('a Marketplace server whose key waits for its user', () => {
   type Place = 'one' | 'two'
 
   /** A session with a bridge to a server that takes a key: a command, or one at an address. */
-  async function openWithKey(kind: 'command' | 'address') {
-    const { host, open: another, scripted, update, window } = await start({ keeps: true })
+  async function openWithKey(kind: 'command' | 'address', refuses?: ScriptedOptions['refuses']) {
+    const { host, open: another, scripted, update, window } = await start({ keeps: true, refuses })
     const input = { input: true as const, secret: true, required: true }
     const name = kind === 'command' ? 'NOTES_KEY' : 'Authorization'
     const starts = path.join(host.dir, 'starts')
@@ -782,6 +782,40 @@ describe('a Marketplace server whose key waits for its user', () => {
       const { servers: later } = await open()
       expect(await answers(await bridge(later[1]), 'ping')).not.toBeNull()
       expect(await used()).toEqual([`${KEY} at two`])
+    },
+  )
+
+  it.each([true, false])(
+    'checks for an MCP key confirmed during startup exactly once (confirmed: %s)',
+    async (confirmed) => {
+      const handed = Promise.withResolvers<string[]>()
+      const resume = Promise.withResolvers<void>()
+      let pause = false
+      const { open, put, window } = await openWithKey('command', (servers) => {
+        if (!pause) return
+        handed.resolve(servers.map((server) => server.name))
+        return resume.promise
+      })
+      await put('two', 'one')
+      pause = true
+      const opening = open()
+      try {
+        expect(await handed.promise).not.toContain('notes')
+        if (confirmed) await put('two', 'one', 'two')
+      } finally {
+        resume.resolve()
+      }
+      const { id } = await opening
+      const expected = confirmed ? ['notes'] : []
+      expect(window.thread(id).session.mcpChanged ?? []).toEqual(expected)
+      const hints = window.events.flatMap((event) =>
+        event.type === 'session.patches' && event.batch.sessionId === id
+          ? event.batch.patches.flatMap((patch) =>
+              patch.op === 'session.update' ? (patch.changes.mcpChanged ?? []) : [],
+            )
+          : [],
+      )
+      expect(hints).toEqual(expected)
     },
   )
 

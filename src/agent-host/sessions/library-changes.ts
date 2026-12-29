@@ -29,6 +29,15 @@ export interface LibraryChangesHost {
 export class LibraryChanges {
   constructor(private readonly host: LibraryChangesHost) {}
 
+  /** Keep the list this launch is about to hand to its agent, even while it connects. */
+  starting(live: Live, record: SessionRecord): void {
+    const mcp = this.host.deps.mcp
+    live.libraryPrint = mcp?.libraryPrint?.(record)
+    live.extensionPrint = mcp?.extensionPrint?.(record)
+    if (live.thread.session.mcpChanged?.length) this.host.update(live, { mcpChanged: [] })
+    this.clearHint(live)
+  }
+
   /**
    * The library, a sign-in or a Bot's list changed: each open session does what is its way.
    * `switched` tells the ones whose project's switches gave them other skills.
@@ -42,15 +51,18 @@ export class LibraryChanges {
       }
     }
     if (!mcp?.libraryPrint) return
-    for (const live of this.host.live.values()) {
-      if (live.prepared || !live.libraryPrint || !live.connection) continue
-      if (this.host.botAbove(live.record)) continue
-      const before = live.libraryPrint
-      const now = mcp.libraryPrint(live.record)
-      const changed = Object.keys(now).filter((name) => before[name] !== now[name])
-      const shown = live.thread.session.mcpChanged ?? []
-      if (changed.join('\0') !== shown.join('\0')) this.host.update(live, { mcpChanged: changed })
-    }
+    for (const live of this.host.live.values()) this.checkMcp(live)
+  }
+
+  /** Also catch a change that arrived after the list was handed off but before attachment. */
+  checkMcp(live: Live): void {
+    const before = live.libraryPrint
+    if (live.prepared || !before || !live.connection || this.host.botAbove(live.record)) return
+    const now = this.host.deps.mcp?.libraryPrint?.(live.record)
+    if (!now) return
+    const changed = Object.keys(now).filter((name) => before[name] !== now[name])
+    const shown = live.thread.session.mcpChanged ?? []
+    if (changed.join('\0') !== shown.join('\0')) this.host.update(live, { mcpChanged: changed })
   }
 
   /**
