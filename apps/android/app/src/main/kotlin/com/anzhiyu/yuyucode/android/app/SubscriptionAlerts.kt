@@ -4,11 +4,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonPrimitive
 import com.anzhiyu.yuyucode.kit.core.YuyuJson
 import com.anzhiyu.yuyucode.kit.core.arr
 import com.anzhiyu.yuyucode.kit.core.jsonObj
+import com.anzhiyu.yuyucode.kit.core.long
 import com.anzhiyu.yuyucode.kit.core.obj
 import com.anzhiyu.yuyucode.kit.core.str
 import com.anzhiyu.yuyucode.kit.core.strVal
@@ -29,21 +31,24 @@ internal class SubscriptionAlerts(
     private val save: (Set<String>) -> Unit = {},
     restoredSeen: String? = null,
     private val saveSeen: (String?) -> Unit = {},
+    private val epochDay: () -> Long = { TimeUnit.MILLISECONDS.toDays(System.currentTimeMillis()) },
     private val update: (String, PushPresentation?) -> Boolean,
 ) {
+    private data class Receipt(val host: String, val day: Long)
+
     private var login: SubscriptionLogin? = null
     private var issued by mutableStateOf(restored.associate { it.substringBefore(':') to it.substringAfter(':') })
     private val pending = mutableMapOf<String, Any>()
     private var pendingRestore = restoredSeen
     private var receiptScope = ""
-    private val seen = linkedMapOf<String, String>()
+    private val seen = linkedMapOf<String, Receipt>()
     private val fingerprint = Regex("[a-f0-9]{32}")
 
     fun syncLogin(current: SubscriptionLogin) {
         if (login == current) return
         if (login != null) clear()
         login = current
-        // Only fingerprints survive a restart. The local generation changes across processes.
+        // Scope receipts by login fingerprint. The local generation changes across processes.
         val owner = jsonObj("server" to current.server, "account" to current.account)
         receiptScope = HexCodec.encode(CryptoPrimitives.sha256(owner.toString().encodeToByteArray()).copyOf(16))
         val saved = pendingRestore ?: return
@@ -53,19 +58,31 @@ internal class SubscriptionAlerts(
             saveSeen(null)
             return
         }
-        for ((item, source) in entries) {
-            val hostId = source.strVal() ?: continue
-            if (fingerprint.matches(item) && fingerprint.matches(hostId)) seen[item] = hostId
+        val today = epochDay()
+        var migrated = false
+        for ((item, value) in entries) {
+            val legacy = value.strVal()
+            val hostId = legacy ?: value.str("host") ?: continue
+            if (!fingerprint.matches(item) || !fingerprint.matches(hostId)) continue
+            val day = if (legacy != null) today else value.long("day") ?: continue
+            if (legacy != null) migrated = true
+            seen[item] = Receipt(hostId, day)
         }
+        expireReceipts(today)
         trimReceipts()
+        if (migrated || entries.size != seen.size) persistReceipts()
     }
+
+    // Two computers may reuse a stop key. Only a gap in sightings lets it alert again.
+    private fun expireReceipts(today: Long) = seen.values.removeAll { it.day <= today - 14 }
 
     private fun trimReceipts() {
         while (seen.size > 512) seen.remove(seen.keys.first())
     }
 
     private fun persistReceipts() {
-        saveSeen(if (seen.isEmpty()) null else jsonObj(receiptScope to seen).toString())
+        val entries = seen.mapValues { (_, receipt) -> jsonObj("host" to receipt.host, "day" to receipt.day) }
+        saveSeen(if (entries.isEmpty()) null else jsonObj(receiptScope to entries).toString())
     }
 
     fun clear() {
@@ -80,7 +97,7 @@ internal class SubscriptionAlerts(
 
     fun removeHost(hostId: String) {
         pending.remove(hostId)
-        if (seen.entries.removeAll { it.value == hostId }) persistReceipts()
+        if (seen.values.removeAll { it.host == hostId }) persistReceipts()
         withdraw(hostId)
     }
 
@@ -170,25 +187,38 @@ internal class SubscriptionAlerts(
         if (pending[hostId] !== ticket) return
         pending.remove(hostId)
         val host = currentHost() ?: return
-        if (keys.all { it in seen }) return
 
-        // The live event has no canonical account binding. Its tap opens this computer's Usage page.
-        val content = PushContent(
-            host = host.id,
-            hostName = host.name,
-            atMs = System.currentTimeMillis(),
-            tag = tag(host, UUID.randomUUID().toString().replace("-", "")) ?: return,
-            title = HostMessage.fromJson(notice["titleTemplate"])?.text ?: title,
-            body = HostMessage.fromJson(notice["bodyTemplate"])?.text ?: body,
-            kind = PushContent.Kind.SubscriptionExpiry(level, key, keys, route = null),
-        )
-        val away = notice["away"] == JsonPrimitive(true)
-        val alert = PushPresentation.subscription(content, prefs, away) ?: return
-        if (!update(hostId, alert)) return
-        remember(issued + (hostId to content.tag))
-        // A batch can change between computers. Keep each item's original source for removal.
-        for (item in keys) seen.putIfAbsent(item, hostId)
-        trimReceipts()
-        persistReceipts()
+        fun post(): Boolean {
+            // The live event has no canonical account binding. Its tap opens this computer's Usage page.
+            val content = PushContent(
+                host = host.id,
+                hostName = host.name,
+                atMs = System.currentTimeMillis(),
+                tag = tag(host, UUID.randomUUID().toString().replace("-", "")) ?: return false,
+                title = HostMessage.fromJson(notice["titleTemplate"])?.text ?: title,
+                body = HostMessage.fromJson(notice["bodyTemplate"])?.text ?: body,
+                kind = PushContent.Kind.SubscriptionExpiry(level, key, keys, route = null),
+            )
+            val away = notice["away"] == JsonPrimitive(true)
+            val alert = PushPresentation.subscription(content, prefs, away) ?: return false
+            if (!update(hostId, alert)) return false
+            remember(issued + (hostId to content.tag))
+            return true
+        }
+
+        val today = epochDay()
+        var changed = expireReceipts(today)
+        val posted = keys.any { it !in seen } && post()
+        // Even quiet snapshots renew existing items. Keep the original source for removal.
+        for (item in keys) {
+            val previous = seen[item]
+            if (previous?.day == today || (previous == null && !posted)) continue
+            seen[item] = Receipt(previous?.host ?: hostId, today)
+            changed = true
+        }
+        if (changed) {
+            trimReceipts()
+            persistReceipts()
+        }
     }
 }

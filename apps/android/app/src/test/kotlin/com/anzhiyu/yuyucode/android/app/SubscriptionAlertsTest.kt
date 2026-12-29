@@ -6,7 +6,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -102,9 +101,15 @@ class SubscriptionAlertsTest {
     }
 
     private var receipts: String? = null
+    private var receiptWrites = 0
+    private var today = 22_000L
     private fun restart(owner: SubscriptionLogin = login) = SubscriptionAlerts(
         restoredSeen = receipts,
-        saveSeen = { receipts = it },
+        saveSeen = {
+            receipts = it
+            receiptWrites++
+        },
+        epochDay = { today },
     ) { id, alert -> actions.add(id to alert) }.apply { syncLogin(owner) }
 
     @Test
@@ -116,7 +121,7 @@ class SubscriptionAlertsTest {
         assertTrue(fingerprint.matches(saved.keys.single()))
         val receipt = saved.values.single().jsonObject.entries.single()
         assertTrue(fingerprint.matches(receipt.key))
-        assertEquals(first.id, receipt.value.jsonPrimitive.content)
+        assertEquals(jsonObj("host" to first.id, "day" to today), receipt.value)
         val afterRestart = restart(login.copy(generation = 0))
         afterRestart.receive(first.id, reminder(7), { defaults }) { paired }
         afterRestart.receive(second.id, reminder(3), { defaults }) { paired }
@@ -126,11 +131,64 @@ class SubscriptionAlertsTest {
     }
 
     @Test
+    fun `fourteen days without an item allow another stop on restart and while running`() = runBlocking {
+        val original = restart()
+        original.receive(first.id, stopped, { choices }) { paired }
+        today += 13
+        original.receive(first.id, empty, { choices }) { paired }
+        today++
+        val restored = restart()
+        assertNull(receipts)
+        restored.receive(second.id, stopped, { choices }) { paired }
+        today += 14
+        restored.receive(first.id, stopped, { choices }) { paired }
+        assertEquals(listOf(first.id, second.id, first.id), actions.filter { it.second != null }.map { it.first })
+    }
+
+    @Test
+    fun `a quiet sighting renews only that item once a day and keeps its original computer`() = runBlocking {
+        val original = restart()
+        original.receive(first.id, stopped, { choices }) { paired }
+        original.receive(first.id, reminder(7), { choices }) { paired }
+        today += 13
+        original.receive(second.id, presence(false), { choices.copy(onlyAway = true) }) { paired }
+        assertEquals(3, receiptWrites)
+        original.receive(second.id, presence(false), { choices.copy(onlyAway = true) }) { paired }
+        restart().receive(first.id, stopped, { choices.copy(subscriptionExpiry = false) }) { paired }
+        assertEquals(3, receiptWrites)
+        assertEquals(2, actions.size)
+
+        today += 13
+        val restored = restart()
+        restored.receive(second.id, stopped, { choices }) { paired }
+        restored.receive(second.id, reminder(7), { choices }) { paired }
+        assertEquals(listOf(first.id, first.id, second.id), actions.map { it.first })
+        restored.removeHost(second.id)
+        restored.receive(first.id, stopped, { choices }) { paired }
+        assertEquals(3, actions.count { it.second != null })
+        restored.removeHost(first.id)
+        assertNull(receipts)
+    }
+
+    @Test
+    fun `an undated receipt gets a single expiry window across restarts`() = runBlocking {
+        restart().receive(first.id, stopped, { choices }) { paired }
+        val saved = YuyuJson.parseToJsonElement(requireNotNull(receipts)).jsonObject
+        val item = saved.values.single().jsonObject.keys.single()
+        receipts = jsonObj(saved.keys.single() to jsonObj(item to first.id)).toString()
+        restart().receive(second.id, stopped, { choices }) { paired }
+        assertEquals(1, actions.size)
+        today += 14
+        restart().receive(second.id, stopped, { choices }) { paired }
+        assertEquals(listOf(first.id, second.id), actions.map { it.first })
+    }
+
+    @Test
     fun `only the latest 512 item fingerprints survive and invalid entries cannot suppress delivery`() = runBlocking {
         restart().receive(first.id, stopped, { choices }) { paired }
         val saved = YuyuJson.parseToJsonElement(requireNotNull(receipts)).jsonObject
         val events = saved.values.single().jsonObject
-        val earlier = (0..511).associate { it.toString().padStart(32, '0') to first.id }
+        val earlier = (0..511).associate { it.toString().padStart(32, '0') to events.values.single() }
         receipts = jsonObj(saved.keys.single() to (earlier + (events.keys.single() to "invalid"))).toString()
         restart().receive(first.id, stopped, { choices }) { paired }
         assertEquals(2, actions.size)
