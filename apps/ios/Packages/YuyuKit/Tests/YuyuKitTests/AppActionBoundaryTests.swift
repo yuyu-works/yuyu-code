@@ -69,4 +69,13 @@ struct AppActionBoundaryTests {
     #expect(reconnect.contains("not_found"))
     #expect(!reconnect.contains("guard watchedOnConnection"))
   }
+
+  @Test func resizeFailureDoesNotAbandonANewerTerminalSize() throws {
+    let failure = try source(
+      "Terminal/TerminalsModel", from: "self.sentSize = target", to: "self?.resizeSendTask = nil")
+    #expect(failure.contains("self.sentSize = nil"))
+    #expect(!failure.contains("break"))
+    let reconnect = try source("Terminal/TerminalsModel", from: "case .state(let state):", to: "case .event(")
+    #expect(reconnect.contains("sessions[shownId]?.shown()"))
+  }
 }
