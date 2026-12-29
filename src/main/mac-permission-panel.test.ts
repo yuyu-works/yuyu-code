@@ -538,9 +538,13 @@ describe('mac permission panel remoteDesktop readiness', () => {
     await ready
 
     // User grants Screen Recording -> restarts helper (#2), which emits rd.ready(true, true) then exits on rd.probe.
+    const refresh = vi.spyOn(desktop, 'screenPermissionGranted')
     mocks.recording.mockResolvedValue(true)
     await vi.advanceTimersByTimeAsync(3400)
 
+    // The fake clock drives the panel, but closing and reopening the helper socket uses real I/O.
+    expect(refresh).toHaveBeenCalledOnce()
+    await expect(refresh.mock.results[0]?.value).rejects.toMatchObject({ code: 'unavailable' })
     expect(spawnCount).toBe(2)
     expect(realBridge.runState.state).toBe('failed')
     expect(desktop.getStatus()).toMatchObject({
