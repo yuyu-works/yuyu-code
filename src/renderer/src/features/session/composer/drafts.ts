@@ -761,6 +761,12 @@ export function draftedIds(): ReadonlySet<string> {
 
 let listeningStorage = false
 
+/** A migration in this window does not emit a storage event here. */
+export function refreshMigratedDraft(from: string, to: string): void {
+  store.handleStorageChange(PREFIX + from)
+  store.handleStorageChange(PREFIX + to)
+}
+
 function onStorageEvent(event: StorageEvent): void {
   store.handleStorageChange(event.key)
 }

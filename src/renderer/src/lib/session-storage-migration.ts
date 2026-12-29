@@ -65,6 +65,8 @@ interface OwnershipIndex {
 interface LiveOwnership {
   byId: Readonly<Record<string, { id: string; parentId?: string | null }>>
   layout: unknown
+  botSessions?: ReadonlySet<string>
+  canRestoreDraft?: (id: string) => boolean
   resolveSessionHost: (id: string) => string | null | undefined
 }
 
@@ -74,6 +76,7 @@ interface PendingSessionKeyMigration {
 
 export interface FinalizeSessionStorageMigrationResult {
   finalized: boolean
+  restoredDrafts: string[]
   changedPromptStash: boolean
   migratedLastSessionId: { from: string; to: string } | null
 }
@@ -219,6 +222,11 @@ function currentOwnership(storage: Storage, live?: LiveOwnership): OwnershipInde
   const index = buildOwnershipIndex(storage, view, null, true)
   if (!live) return index
   collectLayoutOwnership(live.layout, index)
+  for (const id of live.botSessions ?? []) {
+    const host = hostOfSessionKey(id)
+    if (host) recordRemote(index, host, id)
+    else index.seenLocal.add(id)
+  }
   for (const { id, parentId } of Object.values(live.byId)) {
     const hostId = hostOfSessionKey(id)
     if (hostId === null) {
@@ -448,13 +456,7 @@ export function isUnassignedSessionSend(sessionId: string, requestId: string): b
     }
     const held =
       unsavedGuards.get(storage)?.get(bareId) ?? storage.getItem(UNASSIGNED_SEND_PREFIX + bareId)
-    // A crash after removing the original but before releasing its guard can
-    // leave the already scoped request waiting on its own guard.
-    if (held !== null) {
-      if (held !== requestId) return false
-      if (hostId === null || storage.getItem(DRAFT_PREFIX + bareId) !== null) return true
-      return hasOtherSessionOwner(bareId, hostId)
-    }
+    if (held !== null) return held === requestId
     // An archived remote can disappear from the cache and reappear in a list
     // or summary before the first check, a manual retry, or a late receipt.
     if (!hasOtherSessionOwner(bareId, hostId)) return false
@@ -499,8 +501,9 @@ function readCopies(storage: Storage, index?: OwnershipIndex): DraftCopies {
   }
   const copies: DraftCopies = {}
   const existing = new Set<string>()
-  for (let i = 0; i < storage.length; i++) {
-    const key = storage.key(i)
+  // Setting a send guard can change the storage enumeration order.
+  const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i))
+  for (const key of keys) {
     if (!key) continue
     const source = draftSource(key)
     if (!source) continue
@@ -526,8 +529,11 @@ export function cancelDraftCopy(id: string): void {
   const source = draftSource(DRAFT_PREFIX + id)
   if (!storage || !source) return
   const key = source.prefix + rawSessionId(source.id)
-  if (!draftCopies.get(storage)?.[key]) return
+  const known = draftCopies.get(storage)
+  if (known && !known[key]) return
   try {
+    // A computer used only for Bot chats may have no session cache at all.
+    if (!known && (!hostOfSessionKey(source.id) || storage.getItem(key) === null)) return
     const copies = readCopies(storage)
     delete copies[key]
     saveCopies(storage, copies)
@@ -541,7 +547,10 @@ function guardDraftSend(storage: Storage, id: string, value: string): boolean {
   if (!isPendingSend(send) || send.scope !== id) return true
   if ('localRequestId' in send && send.localRequestId === send.requestId) return false
   guardBareSend(storage, id, send.requestId)
-  return true
+  const guard = storage.getItem(UNASSIGNED_SEND_PREFIX + id)
+  if (guard === null) throw new Error('Draft send guard not saved')
+  unsavedGuards.get(storage)?.delete(id)
+  return guard === send.requestId
 }
 
 function savePending(storage: Storage, inferred: Record<string, string>): void {
@@ -721,7 +730,7 @@ export function migrateSessionStorage(storage: Storage): boolean {
   if (viewObj) migrateViewStoragePhase1(storage, viewObj, index, pending)
   copyBrowserPagesPhase1(storage, index, pending)
   copyPromptStashPhase1(storage, (id) => inferredRemoteHost(index, id), pending)
-  if (unsavedGuards.has(storage)) return false
+  if (unsavedGuards.get(storage)?.size) return false
 
   try {
     if (Object.keys(pending).length > 0) {
@@ -734,6 +743,13 @@ export function migrateSessionStorage(storage: Storage): boolean {
     // Ignore storage write failures.
   }
   return true
+}
+
+/** Old Bot chats were not in the persisted session list. Wait for their host's
+ * own chat list, even if the initial migration already finished. */
+export function hasUnresolvedDrafts(storage: Storage): boolean {
+  const copies = draftCopies.get(storage)
+  return !copies || Object.keys(copies).length > 0
 }
 
 /** Whether Phase 2 cleanup is still pending for `storage` (defaults to `localStorage`). */
@@ -777,7 +793,11 @@ function scopePendingSend(
     return null
   }
   draft.pendingSend.scope = sessionKey(hostId, bareId)
-  storage.setItem(MIGRATED_SEND_PREFIX + draft.pendingSend.scope, draft.pendingSend.requestId)
+  const marker = MIGRATED_SEND_PREFIX + draft.pendingSend.scope
+  storage.setItem(marker, draft.pendingSend.requestId)
+  if (storage.getItem(marker) !== draft.pendingSend.requestId) {
+    throw new Error('Migrated send not saved')
+  }
   return JSON.stringify(draft)
 }
 
@@ -785,6 +805,8 @@ function cleanupPrefixedKeysPhase2(
   storage: Storage,
   remoteOnly: ReadonlyMap<string, string>,
   deferred: Record<string, string>,
+  restored: string[],
+  live?: LiveOwnership,
 ): void {
   const copies = readCopies(storage)
   for (const [bareId, hostId] of remoteOnly) {
@@ -796,11 +818,35 @@ function cleanupPrefixedKeysPhase2(
         const original = storage.getItem(bareKey)
         const stored = storage.getItem(scopedKey)
         const stamp = copies[bareKey]
+        // Finish releasing this migration's guard only while its owner is still
+        // pending. Later conflicts can intentionally guard the same request.
+        if (original === null && stored && prefix === DRAFT_PREFIX) {
+          const send = (parseJson(stored) as { pendingSend?: unknown } | null)?.pendingSend
+          if (
+            isPendingSend(send) &&
+            send.scope === scopedId &&
+            storage.getItem(MIGRATED_SEND_PREFIX + scopedId) === send.requestId &&
+            storage.getItem(UNASSIGNED_SEND_PREFIX + bareId) === send.requestId
+          ) {
+            storage.removeItem(UNASSIGNED_SEND_PREFIX + bareId)
+          }
+        }
         if (original === null || (stamp && fingerprint(original) !== stamp)) {
           delete copies[bareKey]
           continue
         }
         if (stored === null && !stamp) continue
+        if (stored === null && prefix === DRAFT_PREFIX) {
+          const draft = parseJson(original) as { attachments?: unknown } | null
+          if (
+            live?.canRestoreDraft?.(scopedId) === false ||
+            (Array.isArray(draft?.attachments) &&
+              draft.attachments.some((file) => !isSavedAttachment(file) || file.hostId !== hostId))
+          ) {
+            delete copies[bareKey]
+            continue
+          }
+        }
         if (stamp && prefix === DRAFT_PREFIX && !guardDraftSend(storage, bareId, original)) {
           delete copies[bareKey]
           continue
@@ -828,6 +874,7 @@ function cleanupPrefixedKeysPhase2(
         delete copies[bareKey]
         storage.removeItem(bareKey)
         if (copy !== original) storage.removeItem(UNASSIGNED_SEND_PREFIX + bareId)
+        if (prefix === DRAFT_PREFIX && stored === null) restored.push(scopedId)
       } catch {
         deferred[bareId] = hostId
       }
@@ -974,21 +1021,34 @@ export async function finalizeSessionStorageMigration(
   checkLocalSession?: (bareId: string) => Promise<boolean | null>,
   readLive?: () => LiveOwnership | null,
 ): Promise<FinalizeSessionStorageMigrationResult> {
+  const restoredDrafts: string[] = []
   const noop: FinalizeSessionStorageMigrationResult = {
     finalized: false,
+    restoredDrafts,
     changedPromptStash: false,
     migratedLastSessionId: null,
   }
   let completed: boolean
+  const pending = readPending(storage)
+  const inferred = { ...pending?.inferred }
   try {
     completed = storage.getItem(SESSION_STORAGE_MIGRATION_KEY) === '1'
+    const chats = hasUnresolvedDrafts(storage) ? readLive?.()?.botSessions : undefined
+    if (chats && [...chats].some((id) => hostOfSessionKey(id) !== null)) {
+      const copies = readCopies(storage)
+      for (const scoped of chats) {
+        const host = hostOfSessionKey(scoped)
+        const id = rawSessionId(scoped)
+        if (!host || !copies[DRAFT_PREFIX + id] || id in inferred || chats.has(id)) continue
+        if (!hasOtherSessionOwner(id, host)) inferred[id] = host
+      }
+    }
   } catch {
     return noop
   }
-  const pending = readPending(storage)
-  if (!pending) return noop
 
-  const entries = Object.entries(pending.inferred)
+  const entries = Object.entries(inferred)
+  if (!entries.length) return noop
   const remoteOnly = new Map<string, string>()
   const deferred: Record<string, string> = {}
 
@@ -1024,11 +1084,14 @@ export async function finalizeSessionStorageMigration(
       return noop
     }
     for (const [bareId, hostId] of remoteOnly) {
+      const scoped = sessionKey(hostId, bareId)
+      const botChat = live?.botSessions?.has(scoped)
       // The candidate itself may only exist in layout or have left the live list.
       if (
         inferredRemoteHost(owners, bareId) !== hostId ||
         hasOtherSessionOwner(bareId, hostId) ||
-        (live?.byId[sessionKey(hostId, bareId)] && live.resolveSessionHost(bareId) !== hostId)
+        (!pending?.inferred[bareId] && !botChat) ||
+        ((live?.byId[scoped] || botChat) && live?.resolveSessionHost(bareId) !== hostId)
       ) {
         if (
           !owners.seenLocal.has(bareId) &&
@@ -1041,11 +1104,14 @@ export async function finalizeSessionStorageMigration(
       }
     }
     try {
-      cleanupPrefixedKeysPhase2(storage, remoteOnly, deferred)
+      cleanupPrefixedKeysPhase2(storage, remoteOnly, deferred, restoredDrafts, live)
     } catch {
       return noop
     }
-    if (!completed) {
+    if (!completed && pending) {
+      for (const id of remoteOnly.keys()) {
+        if (!pending.inferred[id]) remoteOnly.delete(id)
+      }
       cleanupBrowserPagesPhase2(storage, remoteOnly)
       changedPromptStash = cleanupPromptStashPhase2(storage, deferred, remoteOnly)
       migratedLastSessionId = cleanupViewStoragePhase2(storage, remoteOnly)
@@ -1054,16 +1120,21 @@ export async function finalizeSessionStorageMigration(
 
   const allResolved = Object.keys(deferred).length === 0
   try {
-    if (allResolved) {
+    // A late Bot match must be checked again against the next live list. Never
+    // turn an inconclusive match into permission to copy at the next startup.
+    for (const id of Object.keys(deferred)) {
+      if (!pending?.inferred[id]) delete deferred[id]
+    }
+    if (Object.keys(deferred).length) {
+      savePending(storage, deferred)
+    } else if (pending || allResolved) {
       storage.removeItem(SESSION_STORAGE_MIGRATION_PENDING_KEY)
       storage.setItem(SESSION_STORAGE_MIGRATION_KEY, '1')
-    } else {
-      savePending(storage, deferred)
     }
   } catch {
-    return { finalized: false, changedPromptStash, migratedLastSessionId }
+    return { finalized: false, changedPromptStash, migratedLastSessionId, restoredDrafts }
   }
-  return { finalized: allResolved, changedPromptStash, migratedLastSessionId }
+  return { finalized: allResolved, changedPromptStash, migratedLastSessionId, restoredDrafts }
 }
 
 function defaultLocalStorage(): Storage | null {

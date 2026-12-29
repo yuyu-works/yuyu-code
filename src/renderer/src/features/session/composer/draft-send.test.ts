@@ -327,6 +327,145 @@ describe('a timed-out send saved before remote session keys', () => {
     return { ...app, ...migration }
   }
 
+  async function lateBotList() {
+    stored.set('hosts.sessions.hosts', JSON.stringify([host]))
+    stored.set(`hosts.sessions:${host}`, '{"sessions":[{"id":"regular"}]}')
+    const app = await openApp()
+    const migration = await import('@renderer/lib/session-storage-migration')
+    migration.ensureSessionStorageMigrated()
+    await migration.finalizeSessionStorageMigration(localStorage, new Set(), async () => false)
+    expect(stored.get(migration.SESSION_STORAGE_MIGRATION_KEY)).toBe('1')
+    expect(stored.has(`draft:${draft}`)).toBe(false)
+
+    const { fromHost, resolveSessionHost } = await import('@renderer/lib/host')
+    const chat = { sessionId: 'same' }
+    const bot = { id: 'bot', handle: 'helper', chats: [chat] }
+    fromHost(host, 'bots.list', { bots: [bot] })
+    expect(chat.sessionId).toBe(draft)
+    const botSessions = new Set([chat.sessionId])
+    const finish = (probe: () => Promise<boolean | null> = async () => false) =>
+      migration.finalizeSessionStorageMigration(localStorage, new Set(), probe, () => ({
+        byId: {},
+        layout: null,
+        resolveSessionHost,
+        botSessions,
+        canRestoreDraft: app.canRestoreDraft,
+      }))
+    return { ...app, finish, fromHost }
+  }
+
+  it.each([false, true])(
+    'recovers a remote Bot draft after its chat loads (old marker: %s)',
+    async (marked) => {
+      const attachment = {
+        id: 'f1',
+        name: 'file.txt',
+        type: 'file',
+        size: 3,
+        mimeType: 'text/plain',
+        sent: null,
+        uri: null,
+        thumb: null,
+        blob: null,
+      }
+      const saved = { attachment, pixels: null, scaled: null, hostId: host }
+      const text = 'x'.repeat(2048)
+      stored.set('draft:same', JSON.stringify({ ...legacy, text, attachments: [saved] }))
+      if (marked) stored.set('session-keys-migrated:v1', '1')
+      const app = await lateBotList()
+      const files = await import('./attachments')
+      const { draftAttachments } = await import('@renderer/stores/attachments')
+      files.hydrateDraftAttachments('same')
+      expect(app.draftedIds().has('same')).toBe(true)
+      const result = await app.finish()
+      app.refreshMigratedDraft('same', draft)
+      files.migrateDraftAttachments('same', draft)
+      expect(app.draftedIds()).toEqual(new Set([draft]))
+      expect(draftAttachments(draft)).toMatchObject([{ hostId: host, attachment }])
+      expect(draftAttachments('same')).toEqual([])
+      expect(app.readDraft(draft)).toBe(text)
+      expect(result.restoredDrafts).toEqual([draft])
+      expect(app.readDraftAttachments(draft)).toEqual([saved])
+      expect(app.pendingForSend(draft)).toEqual({ ...legacy.pendingSend, scope: draft })
+      expect(stored.has('draft:same')).toBe(false)
+    },
+  )
+
+  it.each(['local', 'unknown', 'second host', 'edit', 'clear', 'live box'])(
+    'does not claim a late Bot draft after a conflicting %s',
+    async (reason) => {
+      stored.set('draft:same', JSON.stringify(legacy))
+      const app = await lateBotList()
+      const probe = vi.fn(async () => {
+        if (reason === 'local') return true
+        if (reason === 'unknown') return null
+        if (reason === 'live box') {
+          app.showsDraft(draft, () => 'Typing')
+          return false
+        }
+        if (reason === 'second host') {
+          app.fromHost(other, 'bots.list', {
+            bots: [{ id: 'bot', handle: 'other', mainSessionId: 'same' }],
+          })
+        } else {
+          app.writeDraft(draft, 'New text')
+          if (reason === 'clear') app.clearDraft(draft)
+        }
+        return false
+      })
+      await app.finish(probe)
+      expect(probe).toHaveBeenCalledOnce()
+      expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
+      expect(stored.has(`draft:${draft}`)).toBe(false)
+      if (reason === 'clear') await app.finish()
+      expect(app.readDraft(draft)).toBe(reason === 'edit' ? 'New text' : '')
+    },
+  )
+
+  it('does not copy a Bot draft before a fresh local check after restart', async () => {
+    stored.set('draft:same', JSON.stringify(legacy))
+    const app = await lateBotList()
+    stored.delete('session-keys-migrated:v1')
+    await app.finish(async () => null)
+    const reopened = await openApp()
+    expect(reopened.readDraft(draft)).toBe('')
+    expect(reopened.readDraft('same')).toBe(legacy.text)
+  })
+
+  it('respects a clear before the first Bot list on a computer without a cache', async () => {
+    stored.set('draft:same', JSON.stringify(legacy))
+    const app = await openApp()
+    app.writeDraft(draft, 'edited')
+    app.clearDraft(draft)
+    const reopened = await lateBotList()
+    await reopened.finish()
+    expect(reopened.readDraft(draft)).toBe('')
+  })
+
+  it('retries the original Bot send after its ownership guard could not be saved', async () => {
+    stored.set('draft:same', JSON.stringify(legacy))
+    const app = await lateBotList()
+    const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
+      if (key.startsWith('session-keys-unassigned-send:')) throw new Error('Quota exceeded')
+      stored.set(key, value)
+    })
+    await app.finish()
+    blocked.mockRestore()
+    expect(stored.get('draft:same')).toBe(JSON.stringify(legacy))
+    await app.finish()
+    expect(app.pendingForSend(draft)?.requestId).toBe(requestId)
+  })
+
+  it('keeps a Bot attachment on its original host if the chat owner disagrees', async () => {
+    const attachments = [{ hostId: other, attachment: { id: 'f1' } }]
+    const raw = JSON.stringify({ text: 'Notes', attachments })
+    stored.set('draft:same', raw)
+    const app = await lateBotList()
+    await app.finish()
+    expect(app.readDraft(draft)).toBe('')
+    expect(stored.get('draft:same')).toBe(raw)
+  })
+
   it.each(['scoped write', 'original removal'])(
     'finishes a migrated send after a restart just after the %s',
     async (cut) => {
@@ -544,6 +683,7 @@ describe('a timed-out send saved before remote session keys', () => {
     expect(reopened.pendingSendStateOf(draft)).toBeNull()
     const next = reopened.draftSend(draft, draft, reopened.taken(legacy.text, draft), options)
     expect(next.pending.requestId).not.toBe(requestId)
+    expect((await openApp()).pendingForSend(draft)).toBeNull()
   })
 
   it('does not turn a retried legacy ID into a local send or clear it on a late reply', async () => {
@@ -668,24 +808,29 @@ describe('interrupted remote draft migration', () => {
     stored.set('draft:s1', original)
   })
 
-  it.each(['quota', 'silent drop', 'short write'])(
+  it.each(['quota', 'silent drop', 'short read'])(
     'retries an unverified copy after a %s',
     async (failure) => {
       cacheSession()
       const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation((key, value) => {
-        if (value.length <= 1024) stored.set(key, value)
+        if (value.length <= 1024 || failure === 'short read') stored.set(key, value)
         else if (failure === 'quota') throw new DOMException('Storage full', 'QuotaExceededError')
-        else if (failure === 'short write') stored.set(key, value.slice(0, 512))
+      })
+      const read = vi.spyOn(localStorage, 'getItem').mockImplementation((key) => {
+        const value = stored.get(key)
+        if (failure === 'short read' && key === `draft:${scoped}`)
+          return value?.slice(0, 512) ?? null
+        return value ?? null
       })
       const app = await start()
       const result = await app.finish()
       blocked.mockRestore()
+      read.mockRestore()
       expect(result.finalized).toBe(false)
       expect(app.hasPendingSessionStorageMigration()).toBe(true)
       expect(stored.has(app.SESSION_STORAGE_MIGRATION_KEY)).toBe(false)
       expect(stored.get('draft:s1')).toBe(original)
-      if (failure === 'short write') stored.delete(`draft:${scoped}`)
-      else expect(stored.has(`draft:${scoped}`)).toBe(false)
+      if (failure !== 'short read') expect(stored.has(`draft:${scoped}`)).toBe(false)
 
       const reopened = await start()
       expect((await reopened.finish()).finalized).toBe(true)
