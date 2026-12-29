@@ -581,59 +581,67 @@ final class MarketplaceModel {
     }
   }
 
-  /// Names of installed items that have an upstream update available on this host.
-  var pendingUpdateNames: [String] {
-    var names: [String] = []
-    for plugin in kettuPlugins.installed {
-      guard plugin.held == nil, case .kettu(let listingId) = plugin.source,
-        communityInstalled?.standings[listingId]?.update(from: plugin.contents.version) != nil
-      else { continue }
-      names.append(pluginName(plugin))
-    }
-    for skill in kept?.skills ?? [] {
-      if update(forKept: skill.id, version: skill.version) != nil || skillUpdates[skill.id]?.hasUpdate == true {
-        names.append(MarketText.title(skill.name))
-      }
-    }
-    for server in kept?.mcp ?? [] {
-      if update(forKept: server.id, version: server.version) != nil {
-        names.append(server.title)
-      }
-    }
-    for entry in WorkflowLibrary.of(host).entries {
-      if case .community(let listingId, let version, _, _)? = entry.origin,
-        communityInstalled?.standings[listingId]?.update(from: version) != nil
-      {
-        names.append(entry.shownName)
-      }
-    }
-    for theme in ThemeStore.shared.installed {
-      if let market = theme.marketplace,
-        communityInstalled?.standings[market.listingId]?.update(from: market.version) != nil
-      {
-        names.append(theme.theme.name)
-      }
-    }
-    return names
+  /// IDs of installed items eligible for batch update on this host.
+  func pendingUpdateSelection(includeThemes: Bool = true) -> MarketPendingUpdates.Selection {
+    MarketPendingUpdates.selection(
+      plugins: kettuPlugins.installed,
+      skills: kept?.skills ?? [],
+      skillUpdates: skillUpdates,
+      workflows: WorkflowLibrary.of(host).entries,
+      themes: ThemeStore.shared.installed,
+      standings: communityInstalled?.standings ?? [:],
+      includeThemes: includeThemes)
   }
 
-  /// Updates every installed plugin, skill, MCP server and workflow that has an available update.
-  func updateAll() async {
+  /// Names of installed items that have an upstream update available on this host.
+  var pendingUpdateNames: [String] {
+    MarketPendingUpdates.names(
+      plugins: kettuPlugins.installed,
+      pluginName: { pluginName($0) },
+      skills: kept?.skills ?? [],
+      skillName: { MarketText.title($0.name) },
+      skillUpdates: skillUpdates,
+      servers: kept?.mcp ?? [],
+      workflows: WorkflowLibrary.of(host).entries,
+      workflowName: { $0.shownName },
+      themes: ThemeStore.shared.installed,
+      standings: communityInstalled?.standings ?? [:])
+  }
+
+  /// Updates every installed plugin, skill, workflow and (optionally) theme that has an available update.
+  func updateAll(includeThemes: Bool = true) async {
     guard !busy.contains("update-all") else { return }
     busy.insert("update-all")
     defer { busy.remove("update-all") }
 
+    let initial = pendingUpdateSelection(includeThemes: includeThemes)
     var outcomes: [MarketUpdateOutcome] = []
-    for plugin in kettuPlugins.installed {
-      guard plugin.held == nil, case .kettu(let listingId) = plugin.source,
-        communityInstalled?.standings[listingId]?.update(from: plugin.contents.version) != nil
+
+    for pluginId in initial.pluginIds {
+      guard let plugin = kettuPlugins.plugin(pluginId),
+        plugin.held == nil,
+        case .kettu(let listingId) = plugin.source,
+        communityInstalled?.standings[listingId]?.update(from: plugin.contents.version) != nil,
+        !busy.contains(Self.pluginBusy(pluginId)),
+        !busy.contains("community:\(listingId)")
       else { continue }
       outcomes.append(await checkPluginUpdate(plugin, announce: false))
     }
-    for skill in kept?.skills ?? [] {
-      if update(forKept: skill.id, version: skill.version) != nil {
+
+    for skillId in initial.skillIds {
+      guard let skill = keptSkill(skillId) else { continue }
+      if let listingId = CommunityIds.listing(of: skill.id),
+        update(forKept: skill.id, version: skill.version) != nil
+      {
+        guard !busy.contains("community:\(listingId)"),
+          !busy.contains("skill:\(skill.id)"),
+          !busy.contains("check:skill:\(skill.id)")
+        else { continue }
         outcomes.append(await updateCommunitySkill(skill, announce: false))
       } else if skillUpdates[skill.id]?.hasUpdate == true {
+        let key = "skill:\(skill.id)"
+        guard !busy.contains(key), !busy.contains("check:skill:\(skill.id)") else { continue }
+        busy.insert(key)
         do {
           let reloaded = try await host.client.reloadSkill(skill.id)
           try await editSkillsByID { skills in
@@ -644,37 +652,43 @@ final class MarketplaceModel {
         } catch {
           outcomes.append(.failed)
         }
+        busy.remove(key)
       }
     }
-    for entry in WorkflowLibrary.of(host).entries {
-      if case .community(let listingId, let version, _, _)? = entry.origin,
-        communityInstalled?.standings[listingId]?.update(from: version) != nil
+
+    for workflowId in initial.workflowIds {
+      guard let entry = WorkflowLibrary.of(host).entry(workflowId),
+        entry.pending == nil,
+        case .community(let listingId, let version, _, _)? = entry.origin,
+        communityInstalled?.standings[listingId]?.update(from: version) != nil,
+        !busy.contains("community:\(listingId)")
+      else { continue }
+      if let updated = await addCommunityWorkflow(
+        listingId, name: entry.shownName, update: true, approve: true, announce: false)
       {
-        if busy.contains("community:\(listingId)") {
-          outcomes.append(.noUpdate)
-        } else if let updated = await addCommunityWorkflow(
-          listingId, name: entry.shownName, update: true, approve: true, announce: false)
-        {
-          outcomes.append(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: version, after: updated))
-        } else {
-          outcomes.append(.failed)
-        }
+        outcomes.append(MarketUpdateOutcome.forWorkflowUpdate(beforeVersion: version, after: updated))
+      } else {
+        outcomes.append(.failed)
       }
     }
-    for theme in ThemeStore.shared.installed {
-      if let market = theme.marketplace,
-        communityInstalled?.standings[market.listingId]?.update(from: market.version) != nil
-      {
-        let wasActive = ThemeStore.shared.selectedId == theme.id
-        do {
-          let response = try await ThemeStore.shared.installMarketplace(
-            listingId: market.listingId, on: host, update: true, use: wasActive)
-          outcomes.append(MarketUpdateOutcome.forThemeUpdate(status: response.status))
-        } catch {
-          outcomes.append(.failed)
-        }
+
+    for themeId in initial.themeIds {
+      guard let theme = ThemeStore.shared.installed.first(where: { $0.id == themeId }),
+        let market = theme.marketplace,
+        communityInstalled?.standings[market.listingId]?.update(from: market.version) != nil,
+        !busy.contains("community:\(market.listingId)"),
+        ThemeStore.shared.installingListingId != market.listingId
+      else { continue }
+      let wasActive = ThemeStore.shared.selectedId == theme.id
+      do {
+        let response = try await ThemeStore.shared.installMarketplace(
+          listingId: market.listingId, on: host, update: true, use: wasActive)
+        outcomes.append(MarketUpdateOutcome.forThemeUpdate(status: response.status))
+      } catch {
+        outcomes.append(.failed)
       }
     }
+
     await checkSkillUpdates()
     await loadCommunityInstalled(refresh: true)
     if let summary = MarketUpdateOutcome.batchSummary(outcomes) {

@@ -499,7 +499,22 @@ struct McpServerPage: View {
         }
       }
 
-      if let catalog = catalogMatch {
+      if let listingId = CommunityIds.listing(of: server.id) {
+        let newer = model.update(forKept: server.id, version: server.version)
+        NavigationLink {
+          CommunityItemPage(model: model, listingId: listingId, name: server.title)
+        } label: {
+          if let newer {
+            LabeledContent {
+              Text("Update to \(newer)").foregroundStyle(Palette.control)
+            } label: {
+              Label("View in Discover", image: .globe)
+            }
+          } else {
+            Label("View in Discover", image: .globe)
+          }
+        }
+      } else if let catalog = catalogMatch {
         NavigationLink {
           MarketItemPage(model: model, item: .server(catalog))
         } label: {

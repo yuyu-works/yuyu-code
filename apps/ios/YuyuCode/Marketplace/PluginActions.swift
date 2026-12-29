@@ -305,7 +305,7 @@ extension MarketplaceModel {
     }
   }
 
-  /// Looks for a newer version of one plugin and says what it found.
+  /// Looks for a newer version of one plugin, and applies a recorded safe update when host auto-update is off.
   @discardableResult
   func checkPluginUpdate(_ plugin: InstalledYuyuPlugin, announce: Bool = true) async -> MarketUpdateOutcome {
     let key = Self.pluginBusy(plugin.id)
@@ -314,19 +314,45 @@ extension MarketplaceModel {
     defer { busy.remove(key) }
     let name = pluginName(plugin)
     let client = host.client
-    let outcome: Result<[InstalledYuyuPlugin], Error> = await runPluginSerial(plugin.id) {
-      do {
-        let found = try await client.checkPluginUpdates(id: plugin.id)
-        for item in found { self.kettuPlugins.keep(item) }
-        return .success(found)
-      } catch {
-        return .failure(error)
-      }
+    struct CheckResult: Sendable {
+      let plugin: InstalledYuyuPlugin?
+      let outcome: MarketUpdateOutcome
     }
+    let outcome: Result<CheckResult, Error> =
+      await runPluginSerial(plugin.id) {
+        do {
+          let found = try await client.checkPluginUpdates(id: plugin.id)
+          for item in found { self.kettuPlugins.keep(item) }
+          let checked = found.first { $0.id == plugin.id }
+          let first = MarketUpdateOutcome.forPluginUpdate(before: plugin, after: checked)
+          guard first == .noUpdate, checked?.availableUpdate != nil else {
+            return .success(CheckResult(plugin: checked, outcome: first))
+          }
+          do {
+            // Apply only a safe update recorded by checkUpdates; never pass an approval token here.
+            let applied = try await client.applyPluginUpdate(id: plugin.id)
+            self.kettuPlugins.keep(applied)
+            return .success(
+              CheckResult(plugin: applied, outcome: MarketUpdateOutcome.forPluginUpdate(before: plugin, after: applied)))
+          } catch let error as HostRequestError where error.code == "conflict" || error.code == "restricted" {
+            await self.kettuPlugins.load()
+            let latest = self.kettuPlugins.plugin(plugin.id)
+            let resolved = MarketUpdateOutcome.forPluginUpdate(before: plugin, after: latest)
+            if resolved == .needsConfirmation || resolved == .updated {
+              return .success(CheckResult(plugin: latest, outcome: resolved))
+            }
+            return .failure(error)
+          } catch {
+            return .failure(error)
+          }
+        } catch {
+          return .failure(error)
+        }
+      }
     do {
-      let found = try outcome.get()
-      let now = found.first { $0.id == plugin.id }
-      let result = MarketUpdateOutcome.forPluginUpdate(before: plugin, after: now)
+      let checkedResult = try outcome.get()
+      let now = checkedResult.plugin
+      let result = checkedResult.outcome
       if let error = now?.updateError {
         if announce { show(String(localized: "Couldn't check \(name) for an update: \(error)"), ok: false) }
       } else if now?.held?.requiresDesktopUpdate == true {
