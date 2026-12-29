@@ -586,7 +586,7 @@ import {
   elevateWorkOrder,
   finalizeStoppedWork,
   resolveArchivedWork,
-  settleClosedOrArchivedWaitingState,
+  settleArchivedWork,
   settleDetachedWork,
   type WorkLifecycleHost,
 } from './work-lifecycle'
@@ -16041,6 +16041,8 @@ export class BotManager {
       })
     }
     const now = this.now()
+    // Look before detaching handoffs and advancing the request generation.
+    const idle = req.status === 'paused' && !this.hasOpenChildWork(req)
     const releasedStartupSlot = this.releaseStartupAutoResumeSlot(req.id)
     this.heldAnswers.delete(req.id)
     this.pendingRework.delete(req.id)
@@ -16053,7 +16055,7 @@ export class BotManager {
     delete req.cutAt
     delete req.continuesAt
     delete req.reconnectedAt
-    settleClosedOrArchivedWaitingState(req, now)
+    settleArchivedWork(req, now, idle ? this.deps.sessions : undefined)
     this.syncClock(req)
     req.archivedAt = now
     this.remoteRetries.delete(req.id)
@@ -20215,7 +20217,9 @@ export class BotManager {
         if (request.sessionId) {
           this.clearTrackedWorkPermissionsSync(request, 'cancelled')
         }
-        if (settleClosedOrArchivedWaitingState(request, this.now())) clearedStaleEscalation = true
+        const idle = request.status === 'paused' && !this.hasOpenChildWork(request)
+        const sessions = idle ? this.deps.sessions : undefined
+        clearedStaleEscalation = settleArchivedWork(request, this.now(), sessions, update)
         this.syncClock(request)
       } else if (request.escalatedEntryId || request.escalatedSessionId || request.waitingTitle) {
         if (request.sessionId) {
