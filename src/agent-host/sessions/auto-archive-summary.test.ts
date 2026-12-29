@@ -170,8 +170,20 @@ async function createAutoArchiveHarness(options?: {
         holder.sessions!.buildAutoArchiveFinished(id, fallbackMs),
       noteTurnPostedFailedInbox: (id) => holder.sessions!.noteTurnPostedFailedInbox(id),
       storeSessionBlobs: (id, blobs) => holder.sessions!.storeSessionBlobs(id, blobs),
-      deliverInboxAnswer: (id, prompt, event, portId, device, opts) =>
-        holder.sessions!.deliverInboxAnswer(id, prompt, event, portId, device, opts),
+      deliverInboxAnswer: (id, prompt, event, portId, device, opts) => {
+        const inboxId = event.kind === 'inbox_answer' ? event.inboxId : undefined
+        const madeAt = inboxId ? inboxStore.answerMadeAt(inboxId) : undefined
+        const done = inboxId ? inboxStore.get(inboxId)?.done : undefined
+        return holder.sessions!.deliverInboxAnswer(
+          id,
+          prompt,
+          done && event.kind === 'inbox_answer' ? { ...event, answeredAt: done.at } : event,
+          portId,
+          device,
+          madeAt,
+          opts,
+        )
+      },
       isMarkedUnread: (id) => holder.sessions!.isMarkedUnread(id),
       markUnread: (id, unread, byUser) => holder.sessions!.markUnread(id, unread, byUser),
       senderOf: (id) => holder.sessions!.decisions.senderOf(id),
@@ -362,11 +374,19 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     expect(inboxItem.finished?.steps).toBeGreaterThanOrEqual(1)
 
     // Reply from Inbox -> atomically unarchives, clears autoArchived & sessionArchived, and delivers follow-up.
+    fx.advanceClock(5_000)
+    const queued = vi.spyOn(fx.sessions, 'queue')
     const answered = await fx.inboxController.answer(
       { id: itemId, answer: { text: 'Fix hero image jitter too' } },
       'win-1',
     )
     await flushMicrotasks()
+    expect(queued.mock.calls[0]?.[5]).toMatchObject({
+      source: 'answer',
+      madeAt: inboxItem.createdAt,
+      from: { event: { kind: 'inbox_answer', answeredAt: answered.item.done?.at } },
+    })
+    queued.mockRestore()
 
     expect(answered.item.sessionArchived).toBeUndefined()
     expect(fx.sessions.summary(sessionId).archivedAt).toBeNull()
@@ -521,6 +541,28 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     spy.mockRestore()
     expect(fx2.sessions.summary(created.id).archivedAt).toBeNull()
     expect(fx2.inboxStore.get(itemId)?.sessionArchived).toBeUndefined()
+  })
+
+  it('restores only the Inbox summaries archived with the parent', async () => {
+    const fx = await createAutoArchiveHarness()
+    const params = { agentId: 'claude-code' as const, projectPath: fx.repoDir }
+    const parent = await fx.sessions.create(params, 'win-1')
+    const child = { ...params, parentId: parent.id }
+    const together = await fx.sessions.create(child, 'win-1')
+    const separate = await fx.sessions.create(child, 'win-1')
+    const summary = { title: SAMPLE_SUMMARY.title, context: SAMPLE_SUMMARY.done }
+    const first = await fx.inboxController.postAutoArchiveSummary(together.id, summary)
+    const second = await fx.inboxController.postAutoArchiveSummary(separate.id, summary)
+
+    await fx.sessions.archive(separate.id)
+    await fx.sessions.archive(parent.id)
+    expect(fx.inboxStore.get(first.id)?.sessionArchived).toBe(true)
+    expect(fx.inboxStore.get(second.id)?.sessionArchived).toBe(true)
+    await fx.sessions.unarchive(parent.id)
+    expect(fx.inboxStore.get(first.id)?.sessionArchived).toBeUndefined()
+    expect(fx.inboxStore.get(second.id)?.sessionArchived).toBe(true)
+    await fx.sessions.unarchive(separate.id)
+    expect(fx.inboxStore.get(second.id)?.sessionArchived).toBeUndefined()
   })
 
   it('rolls back archive state atomically if sending fails after unarchiving (no half-restored state)', async () => {
@@ -740,6 +782,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     )
     expect(turnEnded).toHaveLength(1)
     expect(turnEnded[0]?.meta?.inboxItemId).toBeUndefined()
+    expect(turnEnded[0]?.meta?.titleTemplate).toMatchObject({ key: 'attention.done' })
   })
 
   it('updates an unarchived summary in place on the next attempt, and creates a new item only after archive or user reply', async () => {
@@ -797,7 +840,7 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     expect(fx.inboxStore.list()).toHaveLength(3)
   })
 
-  it('writes Bot work autoArchiveSummary before archiving, reuses existing open item, and skips archive on write failure', async () => {
+  it('reuses the open Bot work summary, preserves questions, and skips archive on write failure', async () => {
     const fx = await createAutoArchiveHarness()
     const created = await fx.sessions.create(
       {
@@ -863,14 +906,24 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
       expect(noLeftover.context).toBe('已补全全部章节。')
     }
 
-    // Existing open Inbox message posted by the Bot work session gets updated in place (no duplicate).
-    const existing = fx.inboxController.postFromTool(created.id, {
-      kind: 'report',
-      renderKind: 'report',
-      title: '草稿已写好',
-      context: '初版完成。',
+    // Only a matching open summary may be reused. A pending choice belongs to the user.
+    const question = fx.inboxController.postFromTool(created.id, {
+      kind: 'hand_off',
+      renderKind: 'question',
+      title: 'Which draft should ship?',
       blobs: [],
     })!
+    const existing = await fx.inboxController.postAutoArchiveSummary(
+      created.id,
+      { title: '草稿已写好', context: '初版完成。' },
+      { botWork: true },
+    )
+    expect(existing.id).not.toBe(question.id)
+    expect(fx.inboxStore.get(question.id)).toMatchObject({
+      kind: 'hand_off',
+      status: 'open',
+      title: question.title,
+    })
 
     const archiveCalls: string[] = []
     await fx.inboxController.archiveWithBotWorkSummary(created.id, payload, async (inboxItemId) => {
@@ -879,7 +932,8 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     })
 
     expect(archiveCalls).toEqual([existing.id])
-    expect(fx.inboxStore.list()).toHaveLength(1)
+    expect(fx.inboxStore.list().filter((item) => item.autoArchiveSummary)).toHaveLength(1)
+    expect(fx.inboxStore.get(question.id)?.title).toBe(question.title)
     const updated = fx.inboxStore.get(existing.id)!
     expect(updated.autoArchiveSummary).toBe(true)
     expect(updated.botId).toBe('bot-ju')

@@ -11,12 +11,8 @@
 import {
   ANTIGRAVITY_FULL_ACCESS,
   FULL_ACCESS_MODES,
-<<<<<<< dbf21d0609b40b7fdc377518cc3e7867d69340f4
   QODER_MODES,
-||||||| d0b9fd1aa0d4444c797b943baf02bc9dc1d1b4dc
-=======
   harnessOf,
->>>>>>> 723e3ff8b3e7193bbecfc734eb25f473f836c8a9
   isFullAccessMode,
   type AgentId,
   type HarnessId,
@@ -363,7 +359,7 @@ export function defaultMode(harness: RankedHarness): string {
 /** The rank a session the user starts has: that of `own`, or of its harness's default mode. */
 export function ownRank(harness: HarnessId, own: string | null | undefined): ModeRank {
   if (isRanked(harness)) return modeRank(harness, own ?? defaultMode(harness)) ?? 1
-  return own != null && isUnrankedFullAccessMode(own) ? FULL_ACCESS_RANK : STARTED_MAX
+  return own != null && isUnrankedFullAccessMode(own, harness) ? FULL_ACCESS_RANK : STARTED_MAX
 }
 
 /** `mode` as it is up to `limit`, and otherwise the widest one the harness has under that. */
@@ -377,7 +373,7 @@ export function narrowedMode(
     const rank = modeRank(harness, mode)
     return rank !== null && rank > limit ? startedMode(harness, mode, limit) : mode
   }
-  if (limit >= FULL_ACCESS_RANK || !isUnrankedFullAccessMode(mode)) return mode
+  if (limit >= FULL_ACCESS_RANK || !isUnrankedFullAccessMode(mode, harness)) return mode
   return safeUnrankedModeFrom(choices.map((choice) => choice.value)) ?? mode
 }
 

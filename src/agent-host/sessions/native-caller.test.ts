@@ -10,8 +10,10 @@ import type { ConfigOption, ToolEntry } from '@shared/thread'
 import type { SessionRecord } from '../storage'
 import {
   buildBotWorkPermissionSnapshot,
+  remoteBotWorkMode,
   resolveBotWorkspaceAdditionalDirectories,
   resolveNativeCallerLevel,
+  trustedBotWorkSource,
   type NativeCallerLevelInput,
 } from './native-caller'
 
@@ -62,6 +64,39 @@ function makeNativeInput(
     ...overrides,
   }
 }
+
+describe('remote Bot routine permissions (#13479)', () => {
+  const commands = { level: 'commands', web: true } as const
+  const edit = { level: 'edit', web: false } as const
+
+  it('preserves native presets within both the grant and the requested mode', () => {
+    const source = trustedBotWorkSource('routine', { sessionId: 's', title: '', ceiling: null })
+    expect(remoteBotWorkMode(source, commands, 'auto', null)).toBe('auto')
+    expect(remoteBotWorkMode(source, commands, 'accept-edits', null)).toBe('accept-edits')
+    expect(remoteBotWorkMode(source, edit, 'auto', null)).toBe('accept-edits')
+    expect(remoteBotWorkMode(source, commands, 'full-access', 'write')).toBe('accept-edits')
+    expect(remoteBotWorkMode(source, commands, 'auto', 'full')).toBe('auto')
+    expect(remoteBotWorkMode(source, commands, 'full-access', null)).toBe('full-access')
+  })
+
+  it('keeps legacy, read-only and outside work under the scope gate', () => {
+    expect(remoteBotWorkMode('routine', commands, undefined, null)).toBeNull()
+    expect(remoteBotWorkMode('routine', undefined, 'auto', null)).toBeNull()
+    expect(remoteBotWorkMode('routine', edit, 'full-access', null)).toBeNull()
+    expect(remoteBotWorkMode('routine', commands, 'auto', 'read')).toBeNull()
+    for (const origin of [
+      { outside: true },
+      { turnOrigin: 'outside' },
+      { ceiling: 'commands' },
+      { webhookCall: 'w' },
+      { channelMessage: 'm' },
+    ] as const) {
+      const source = trustedBotWorkSource('routine', { sessionId: 's', title: '', ...origin })
+      expect(remoteBotWorkMode(source, commands, 'auto', null)).toBeNull()
+      expect(remoteBotWorkMode(source, commands, 'full-access', null)).toBeNull()
+    }
+  })
+})
 
 describe('resolveNativeCallerLevel (#13319)', () => {
   it('returns full for top-level Pi sessions when agents.pi.permissionModes is off (live or closed without explicit mode)', () => {
@@ -142,6 +177,11 @@ describe('resolveNativeCallerLevel (#13319)', () => {
     expect(
       resolveNativeCallerLevel(makeNativeInput({ agentId: 'pi' }, { liveConfig: [piMode] })),
     ).toBeNull()
+    expect(
+      resolveNativeCallerLevel(
+        makeNativeInput({ agentId: 'pi' }, { liveConfig: [{ ...piMode, id: 'custom-mode' }] }),
+      ),
+    ).toBeNull()
   })
 
   it('maps unranked top-level user harnesses accurately (OpenCode build/plan, Kimi auto/yolo) and returns null for ranked harnesses', () => {
@@ -190,6 +230,17 @@ describe('resolveNativeCallerLevel (#13319)', () => {
       ),
     ).toBe('write')
 
+    expect(
+      resolveNativeCallerLevel(
+        makeNativeInput({ agentId: 'opencode' }, { liveConfig: [modeOpt('custom')] }),
+      ),
+    ).toBeNull()
+    expect(
+      resolveNativeCallerLevel(
+        makeNativeInput({ agentId: 'opencode', config: { mode: 'plan' } }, { liveConfig: [] }),
+      ),
+    ).toBe('read')
+
     // Ranked harnesses always defer to starterRank (return null).
     for (const agentId of ['claude-code', 'codex', 'antigravity', 'omp'] as const) {
       expect(resolveNativeCallerLevel(makeNativeInput({ agentId }))).toBeNull()
@@ -204,6 +255,7 @@ describe('resolveNativeCallerLevel (#13319)', () => {
     expect(resolveNativeCallerLevel(makeNativeInput({ origin: 'bot_main' }))).toBeNull()
     expect(resolveNativeCallerLevel(makeNativeInput({ origin: 'bot_work' }))).toBeNull()
     expect(resolveNativeCallerLevel(makeNativeInput({ parentId: 'parent-1' }))).toBeNull()
+    expect(resolveNativeCallerLevel(makeNativeInput({ formerParentId: 'parent-1' }))).toBeNull()
     expect(resolveNativeCallerLevel(makeNativeInput({ startedBy: 'starter-1' }))).toBeNull()
     expect(
       resolveNativeCallerLevel(
@@ -233,6 +285,15 @@ describe('resolveNativeCallerLevel (#13319)', () => {
     ).toBeNull()
     expect(resolveNativeCallerLevel(makeNativeInput({}, { hasStartedMode: true }))).toBeNull()
     expect(resolveNativeCallerLevel(makeNativeInput({}, { isReadOnlyOrPlan: true }))).toBeNull()
+
+    expect(
+      resolveNativeCallerLevel(
+        makeNativeInput(
+          { permissionPolicy: { source: 'inherited', level: 'auto', ceiling: 'accept-edits' } },
+          { taskPermission: { source: 'explicit', level: 'full-access' } },
+        ),
+      ),
+    ).toBe('write')
 
     // Explicit permissionPolicy narrows cleanly and readOnly clamps to read.
     expect(
@@ -342,6 +403,15 @@ describe('resolveBotWorkspaceAdditionalDirectories & buildBotWorkPermissionSnaps
         platform: 'darwin',
       },
       {
+        record: { ...baseRecord, agentWorktree: { path: '/wt/agent', branch: 'feat/x' } },
+        cwd: '/wt/agent',
+        extraRoots: [],
+        botWriteRoots: ['/Volumes/External/project'],
+        routineScopeLevel: null,
+        isReadOnlyOrPlan: false,
+        platform: 'darwin',
+      },
+      {
         record: { ...baseRecord, origin: 'bot_main' },
         cwd: '/ws',
         extraRoots: [],
@@ -422,5 +492,24 @@ describe('resolveBotWorkspaceAdditionalDirectories & buildBotWorkPermissionSnaps
       writeRoots: [grantedDir],
     })
     expect(ungrantedSnap).toMatchObject({ reason: 'outside_scope', requiresUser: true })
+
+    const routineSnap = buildBotWorkPermissionSnapshot({
+      live: { ...live, record: { ...live.record, origin: 'routine' } },
+      requestId: 'perm-3',
+      tool: { ...makeTool(path.join(grantedSub, 'doc.md')), commandInput: 'write doc.md' },
+      permission,
+      hostId: null,
+      platform: 'darwin',
+      defaultTitle: 'Permission',
+      readRoots: [grantedDir],
+      writeRoots: [grantedDir],
+      workDecision: { reason: 'risky', requiresUser: true },
+    })
+    expect(routineSnap).toMatchObject({
+      commandInput: 'write doc.md',
+      reason: 'risky',
+      requiresUser: true,
+      userOnly: true,
+    })
   })
 })

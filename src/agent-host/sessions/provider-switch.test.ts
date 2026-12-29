@@ -50,11 +50,42 @@ describe('failed provider switch recovery (#13484)', () => {
     expect(
       shouldResetStoppedSameProviderSwitch({
         status: 'failed',
+        prev: minimaxM3,
         provider: minimaxM2,
         hasConnection: false,
         isCodexProviderFailure: false,
       }),
     ).toBe(true)
+  })
+
+  it('recovers a compatible model change without bypassing a protocol handoff', () => {
+    for (const status of ['failed', 'auth_required'] as const) {
+      const input = {
+        status,
+        prev: minimaxM3,
+        next: minimaxM2,
+        danglingProvider: false,
+        sameProtocol: false,
+        hasTurns: true,
+        canRecoverCodexOfficial: false,
+        isProviderHandoffWhileRunning: false,
+      }
+      expect(canRecoverSessionWithProvider(input)).toBe(true)
+      const incompatible = { ...minimaxM2, protocol: 'responses' as const }
+      expect(canRecoverSessionWithProvider({ ...input, next: incompatible })).toBe(false)
+      expect(
+        shouldResetStoppedSameProviderSwitch({
+          status,
+          prev: minimaxM3,
+          provider: incompatible,
+          hasConnection: true,
+          isCodexProviderFailure: false,
+        }),
+      ).toBe(false)
+      const official = { ...input, next: null, isProviderHandoffWhileRunning: true }
+      expect(canRecoverSessionWithProvider(official)).toBe(false)
+      expect(canRecoverSessionWithProvider({ ...official, danglingProvider: true })).toBe(true)
+    }
   })
 
   it('keeps unchanged official auth_required null -> null rejected', () => {
@@ -74,6 +105,7 @@ describe('failed provider switch recovery (#13484)', () => {
     expect(
       shouldResetStoppedSameProviderSwitch({
         status: 'auth_required',
+        prev: null,
         provider: null,
         hasConnection: false,
         isCodexProviderFailure: false,
@@ -109,6 +141,14 @@ describe('OMP custom provider prefix normalization & workflow alignment (#13482)
         config,
       ),
     ).toBe(bareModel)
+
+    for (const value of [bareModel, encodeProviderModelChoice(providerId, prefixedModel)]) {
+      expect(
+        providerModelFromConfig({ agentId: 'omp', provider: { providerId, model: bareModel } }, [
+          { ...config[0]!, value },
+        ]),
+      ).toBe(bareModel)
+    }
 
     // Foreign provider namespace (`magpie/...`) is not confused with the bound Kettu provider.
     expect(
@@ -159,6 +199,14 @@ describe('OMP custom provider prefix normalization & workflow alignment (#13482)
         resolveManagedModelKeySync: () => ({ providerId, model: bareModel }),
       }),
     ).toBe(encoded)
+
+    expect(
+      encodedWorkflowProviderChoice(
+        { agentId: 'omp', model: prefixedModel, explicitOfficial: true },
+        [],
+        { resolveManagedModelKeySync: () => ({ providerId, model: bareModel }) },
+      ),
+    ).toBeNull()
 
     // pickedValues matches kettu_magpie-<id>/auto/deepseek-flash to the encoded provider choice.
     const optionsWithProvider: AgentOptions = {

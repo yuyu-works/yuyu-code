@@ -41,24 +41,24 @@ export async function selfArchiveSession(
     (session.origin ?? 'user') === 'user' && session.parentId === null && session.startedBy === null
   if (isTopLevelUser) {
     const parsedSummary = await parseArchiveSummary(caller, rawSummary, deps.resolveArtifactInfo)
-    if (deps.postAutoArchiveSummary) {
-      let inboxItemId: string
-      try {
-        const posted = await deps.postAutoArchiveSummary(session.id, parsedSummary)
-        inboxItemId = posted.id
-      } catch (error) {
-        const detail = error instanceof Error ? error.message : String(error)
-        throw new SessionToolError(
-          'unavailable',
-          `Could not write Inbox summary, so session ${session.id} was not archived: ${detail}`,
-        )
-      }
-      deps.archiveAfterTurn(session.id, agentName, { inboxItemId })
-      return reply(
-        `Summary posted to Inbox (${inboxItemId}). Session ${session.id} will be archived when its turn ends cleanly, unless user input, waiting items, or background work intervene.`,
-        { id: session.id, archived: 'after_turn', inboxItemId },
+    let inboxItemId: string
+    try {
+      if (!deps.postAutoArchiveSummary) throw new Error('Inbox is unavailable.')
+      const posted = await deps.postAutoArchiveSummary(session.id, parsedSummary)
+      if (!posted.id) throw new Error('Inbox did not return a summary id.')
+      inboxItemId = posted.id
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error)
+      throw new SessionToolError(
+        'unavailable',
+        `Could not write Inbox summary, so session ${session.id} was not archived: ${detail}`,
       )
     }
+    deps.archiveAfterTurn(session.id, agentName, { inboxItemId })
+    return reply(
+      `Summary posted to Inbox (${inboxItemId}). Session ${session.id} will be archived when its turn ends cleanly, unless user input, waiting items, or background work intervene.`,
+      { id: session.id, archived: 'after_turn', inboxItemId },
+    )
   }
   deps.archiveAfterTurn(session.id, agentName)
   return reply(

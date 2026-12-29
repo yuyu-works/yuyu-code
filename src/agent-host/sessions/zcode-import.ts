@@ -2,8 +2,11 @@
 // sessions do not fail with `Select a model before sending a message` when ZCode is configured
 // to run through a Kettu Model Provider or lacks a native sign-in/default model.
 
+import { resolveProviderRoute, routedModel } from '@shared/agent-providers'
 import { harnessOf, type AgentId } from '@shared/agents'
+import { offeredProviderModels } from '@shared/providers'
 import type { SessionProviderView } from '@shared/thread'
+import { defaultProviderModel } from '@shared/yuyu/model-order'
 import type { SessionRecord } from '../storage'
 import type { SessionManagerDeps } from './deps'
 
@@ -27,60 +30,57 @@ export function resolveImportedZCodeProvider(
   const cfg = agentProviders.getConfig(agentId)
   if (!cfg || cfg.bindings.length === 0) return null
 
-  const cleared = (providerId: string): boolean =>
-    agentProviders.isProviderClearedSync?.(providerId) === true
-  const bare = preferredModel?.trim() || ''
-
-  const resolveFor = (providerId: string, fallbackModel: string): SessionProviderView => {
-    if (bare) {
-      const matched = agentProviders.resolveBoundProviderForModelSync(agentId, bare, providerId)
-      if (matched && matched.providerId === providerId) return matched
-      if (agentProviders.canPassThroughBareModelSync(agentId, providerId)) {
-        return { providerId, model: bare }
-      }
-    }
-    return { providerId, model: fallbackModel }
-  }
-
-  const def =
-    cfg.defaultSelection?.kind === 'provider' && cleared(cfg.defaultSelection.providerId)
-      ? undefined
-      : cfg.defaultSelection
-  if (def?.kind === 'provider') {
-    const binding = cfg.bindings.find((item) => item.providerId === def.providerId)
-    const model = def.model?.trim() || binding?.mainModel?.trim() || ''
-    if (binding || model) {
-      return resolveFor(def.providerId, model)
-    }
-  }
-
-  const pickUsable = (): { providerId: string; model: string } | null =>
-    agentProviders.pickUsableBindingSync(agentId) ??
-    (() => {
-      const offering = cfg.bindings.filter((item) => !cleared(item.providerId))
-      const binding = offering.find((item) => Boolean(item.mainModel?.trim())) ?? offering[0]
-      return binding
-        ? { providerId: binding.providerId, model: binding.mainModel?.trim() || '' }
-        : null
-    })()
-
-  if (cfg.officialDisabled === true) {
-    const picked = pickUsable()
-    return picked ? resolveFor(picked.providerId, picked.model) : null
-  }
-
-  if (!def) {
+  const def = cfg.defaultSelection
+  if (def?.kind === 'official') return null
+  if (!def && cfg.officialDisabled !== true) {
     const status = deps.agents.status(agentId)
     const missingNativeSignIn =
       status.signIn === 'required' ||
       status.account?.kind === 'none' ||
       (status.isDefault === false && status.signIn !== 'signed-in' && status.account === null)
-    if (missingNativeSignIn) {
-      const picked = pickUsable()
-      return picked ? resolveFor(picked.providerId, picked.model) : null
-    }
+    if (!missingNativeSignIn) return null
   }
 
+  // yuyu: An old automatic binding or a stale default is not a choice to send history there.
+  const library = agentProviders.library
+  const picked = def ?? agentProviders.pickUsableBindingSync(agentId)
+  if (!picked) return null
+  const selected = cfg.bindings.filter(
+    (binding) => !binding.auto && !agentProviders.isProviderClearedSync?.(binding.providerId),
+  )
+  const chosen = selected.find((binding) => binding.providerId === picked.providerId)
+  if (!chosen && (def || !library?.getProviderSync)) return null
+
+  const bare = preferredModel?.trim() || ''
+  for (const binding of chosen ? [chosen] : selected) {
+    const { providerId } = binding
+    const provider = library?.getProviderSync?.(providerId)
+    if (library?.getProviderSync && !provider) continue
+    const offered = provider && offeredProviderModels(provider)
+    if (bare) {
+      const matched = agentProviders.resolveBoundProviderForModelSync(agentId, bare, providerId)
+      if (
+        matched?.providerId === providerId &&
+        (!offered || offered.some((m) => m.id === matched.model))
+      ) {
+        return matched
+      }
+      if (agentProviders.canPassThroughBareModelSync(agentId, providerId)) {
+        return { providerId, model: bare }
+      }
+    }
+    let model = (chosen && picked.model?.trim()) || binding.mainModel?.trim() || ''
+    if (provider && offered) {
+      // Keep a custom model named by the user even when it has no catalog entry.
+      const listed = provider.models.some((m) => m.id === model)
+      if (!model || (listed && !offered.some((m) => m.id === model))) {
+        model = defaultProviderModel('zcode', offered)
+      }
+      const route = resolveProviderRoute(agentId, provider, binding, routedModel(provider, model))
+      if (route.kind === 'unavailable') continue
+    }
+    if (model) return { providerId, model }
+  }
   return null
 }
 
@@ -94,9 +94,7 @@ export function applyImportedZCodeProviderFallback(
 ): boolean {
   if (harnessOf(record.agentId) !== 'zcode') return false
   if (!record.imported || record.provider || record.explicitOfficial) return false
-  const preferredModel =
-    (typeof record.config?.model === 'string' ? record.config.model : null) ?? record.model ?? null
-  const fallback = resolveImportedZCodeProvider(deps, record.agentId, preferredModel)
+  const fallback = resolveImportedZCodeProvider(deps, record.agentId, zcodeAttachInitialModel(record))
   if (!fallback) return false
   record.provider = fallback
   if (fallback.model) record.model = fallback.model
