@@ -14,10 +14,16 @@ import { toast, undoToast } from '@renderer/components/ui/toast'
 import {
   addDraftQuote,
   hydrateDraftQuotes,
+  quoteFingerprint,
   quoteToken,
   type DraftQuoteInput,
 } from '@renderer/features/session/composer/draft-quotes'
-import { flushDraft, readDraft, writeDraft } from '@renderer/features/session/composer/drafts'
+import {
+  flushDraft,
+  readDraft,
+  readDraftQuotes,
+  writeDraft,
+} from '@renderer/features/session/composer/drafts'
 import { trackSideCommand } from '@renderer/features/session/composer/returned-text'
 import { userText } from '@renderer/features/session/entries/user-text'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
@@ -180,13 +186,16 @@ function validSide(main: string, id: string): boolean {
 }
 
 function offerQuestion(main: string, options: OpenOptions): SideQuestion {
-  const command = options.command ? trackSideCommand(main, options.command) : null
+  const raw = options.command
+  const command = raw ? trackSideCommand(main, raw) : null
+  const quotes = () => (raw ? quoteFingerprint(raw, readDraftQuotes(main)) : null)
+  const sentQuotes = quotes()
   const question: SideQuestion = {
     text: options.question ?? '',
     paneId: options.paneId,
     accepted() {
       if (!command) return
-      const next = command.cut(readDraft(main))
+      const next = quotes() === sentQuotes ? command.cut(readDraft(main)) : null
       command.release()
       if (next === null) return
       writeDraft(main, next)
@@ -197,7 +206,7 @@ function offerQuestion(main: string, options: OpenOptions): SideQuestion {
     current(id) {
       const { open, shown, setup } = sideWindowOf(main)
       if (questions.get(main) !== question || !open || pageIsKept(main)) return false
-      if (command && !command.intact(readDraft(main))) return false
+      if (command && (!command.intact(readDraft(main)) || quotes() !== sentQuotes)) return false
       if (id === undefined) return true
       return question.arrival?.id === id && shown === id && asksHere(setup) && validSide(main, id)
     },
@@ -253,27 +262,26 @@ async function show(
   const { passage, question } = options
   if (setup?.way === 'old') {
     const session = useThreadsStore.getState().replicas[sessionId]?.state?.session
-    if (session?.origin === 'bot_main') {
-      if (!canAskBotAside(session)) return
-      if (question && request) {
-        // Send only the command, leaving any existing question, quote and images in place.
-        openSideChat(sessionId)
-        request.sending = true
-        await askSide(
-          sessionId,
-          question,
-          null,
-          undefined,
-          'queue',
-          undefined,
-          undefined,
-          request.accepted,
-        )
-        request.accepted()
-        return
-      }
+    const bot = session?.origin === 'bot_main'
+    if (bot && !canAskBotAside(session)) return
+    if (question && request && (bot || options.command)) {
+      // Keep the command in its own draft until the host accepts the question.
+      openSideChat(sessionId)
+      request.sending = true
+      await askSide(
+        sessionId,
+        question,
+        null,
+        undefined,
+        'queue',
+        undefined,
+        undefined,
+        request.accepted,
+      )
+      request.accepted()
+      return
     }
-    // On older hosts ordinary session commands fill the side draft.
+    // A suggestion without a submitted command still only fills the old host's side draft.
     const draft = sideDraft(sessionId)
     if (question) {
       setSideDraft(sessionId, { text: [draft.text, question].filter(Boolean).join('\n\n') })
