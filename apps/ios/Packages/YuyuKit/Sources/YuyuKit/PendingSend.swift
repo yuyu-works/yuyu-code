@@ -364,16 +364,29 @@ public final class SendOnce {
     if pending.contains(where: { $0.comments.contains { $0.n != nil } }) {
       let current = try await client.artifactComments(artifactId)
       let byId = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
-      pending.removeAll { thread in
+      pending = pending.compactMap { thread in
         let snapshot = CommentThreadSnapshot(thread: thread)
-        guard snapshot.hasIndices else { return false }
-        guard let live = byId[thread.id], live.isPending,
-          CommentThreadSnapshot(thread: live).userComments.starts(with: snapshot.userComments)
-        else {
+        guard snapshot.hasIndices else { return thread }
+        guard var live = byId[thread.id], live.isPending else {
           stale.append(thread.id)
-          return true
+          return nil
         }
-        return false
+        // An earlier mark may have settled part of this thread. Keep only unsent comments
+        // visible at the tap and use the latest sent flags for the rest of the snapshot.
+        let selected = Set(snapshot.userComments.filter { $0.sentAt == nil })
+        if selected.isEmpty {
+          guard CommentThreadSnapshot(thread: live).userComments.starts(with: snapshot.userComments) else {
+            stale.append(thread.id)
+            return nil
+          }
+          return thread
+        }
+        live.comments.removeAll { !$0.byAgent && $0.sentAt == nil && !selected.contains($0) }
+        guard live.comments.contains(where: selected.contains) else {
+          stale.append(thread.id)
+          return nil
+        }
+        return live
       }
       if pending.isEmpty {
         return CommentSendOutcome(markedThreadIds: [], skippedChangedThreadIds: stale, queued: false)
@@ -399,6 +412,9 @@ public final class SendOnce {
 
     var queued = false
     if !toDeliver.isEmpty {
+      // A stale sheet adding a different thread must not shorten an earlier delivery record.
+      let queuedIds = Set(toDeliver.map(\.id))
+      let queuedSnapshots = snapshots.filter { queuedIds.contains($0.threadId) }
       let message = Comments.message(
         artifactId: artifactId, title: title, version: version, threads: toDeliver)
       let place = "comments:\(artifactId)"
@@ -413,7 +429,7 @@ public final class SendOnce {
         arrived: { [weak self] in
           guard let self else { return }
           self.unconfirmedComments[deliveryScope] = nil
-          self.recordDelivered(snapshots, in: deliveryScope)
+          self.recordDelivered(queuedSnapshots, in: deliveryScope)
           Task {
             do {
               _ = try await self.markDeliveredSnapshots(
@@ -435,14 +451,15 @@ public final class SendOnce {
           } catch {
             if PendingSend.mayHaveArrived(error) {
               let key = Key(place: place, hostId: hostId, scope: sessionId, message: PendingSend.fingerprint(identity))
-              unconfirmedComments[deliveryScope] = UnconfirmedComments(key: key, snapshots: snapshots, error: error)
+              unconfirmedComments[deliveryScope] = UnconfirmedComments(
+                key: key, snapshots: queuedSnapshots, error: error)
             }
             throw error
           }
         })
       queued = true
       unconfirmedComments[deliveryScope] = nil
-      recordDelivered(snapshots, in: deliveryScope)
+      recordDelivered(queuedSnapshots, in: deliveryScope)
     }
 
     let marked = try await markDeliveredSnapshots(

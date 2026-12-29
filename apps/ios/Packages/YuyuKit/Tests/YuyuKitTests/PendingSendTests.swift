@@ -684,6 +684,91 @@ private func makeThread(_ id: String, bodies: [String], startAt: Double = 100) -
     #expect(host.state.withLock { !$0.threads[0].isPending })
   }
 
+  @Test func staleSheetDoesNotResendACommentAlongsideANewReply() async throws {
+    var first = makeThread("thr_1", bodies: ["First note"])
+    first.comments[0].n = 0
+    let host = CommentSendHost(threads: [first])
+    let client = HostClient(channel: host)
+    let once = SendOnce()
+    let late = ArtifactComment(author: .init(person: "me"), createdAt: 102, body: "Late reply", n: 2)
+    var stale = first
+    stale.comments.append(late)
+    host.state.withLock { state in
+      state.onMarkSentStart = { [weak host] in host?.state.withLock { $0.threads[0].comments.append(late) } }
+    }
+    try await once.sendComments(
+      artifactId: "art_1", title: "Draft", version: 1, threads: [first], on: "h1", to: "s1", client: client)
+    host.state.withLock { $0.onMarkSentStart = nil }
+    // The reply event preceded the mark, so the sheet has both comments but no sent flags yet.
+    try await once.sendComments(
+      artifactId: "art_1", title: "Draft", version: 1, threads: [stale], on: "h1", to: "s1", client: client)
+    let texts = host.state.withLock { $0.queuedTexts }
+    #expect(texts.count == 2)
+    let last = try #require(texts.last)
+    #expect(last.contains("Late reply") && !last.contains("First note"))
+    #expect(host.state.withLock { !$0.threads[0].isPending })
+  }
+
+  @Test(.timeLimit(.minutes(1))) func aReplacementWithTheSameTextDoesNotReuseAnUnconfirmedSend() async throws {
+    var original = makeThread("thr_1", bodies: ["Same text"])
+    original.comments[0].n = 0
+    let host = CommentSendHost(threads: [original])
+    let client = HostClient(channel: host)
+    let stopped = AsyncStream<Void>.makeStream()
+    let once = SendOnce(wait: { _ in
+      stopped.continuation.yield(())
+      throw CancellationError()
+    })
+    host.state.withLock {
+      $0.queueErrors = [dropped]
+      $0.lostChecks = 2
+    }
+    func send(_ thread: CommentThread) async throws {
+      try await once.sendComments(
+        artifactId: "art_1", title: "Spec", version: 1, threads: [thread], on: "h1", to: "s1", client: client)
+    }
+    await #expect(throws: HostRequestError.self) { try await send(original) }
+    var iterator = stopped.stream.makeAsyncIterator()
+    _ = await iterator.next()
+
+    // The new comment reused the deleted one's index, but the host gave it a new creation time.
+    var replacement = original
+    replacement.comments[0].createdAt += 1
+    host.state.withLock { $0.threads = [replacement] }
+    await #expect(throws: HostRequestError.self) { try await send(replacement) }
+    #expect(host.state.withLock { $0.queueCalls } == 1)
+    #expect(host.state.withLock { $0.threads[0].isPending })
+    try await send(replacement)
+    #expect(host.state.withLock { Set($0.queueRequestIds).count } == 2)
+    #expect(host.state.withLock { !$0.threads[0].isPending })
+  }
+
+  @Test func staleSheetDoesNotResendADeliveredReplyAfterAnOverlappingBatch() async throws {
+    var first = makeThread("thr_1", bodies: ["Original"])
+    first.comments[0].n = 0
+    var updated = first
+    updated.comments.append(ArtifactComment(author: .init(person: "me"), createdAt: 150, body: "Reply", n: 1))
+    var other = makeThread("thr_2", bodies: ["Other"])
+    other.comments[0].n = 0
+    let host = CommentSendHost(threads: [updated, other])
+    let client = HostClient(channel: host)
+    let once = SendOnce()
+    host.state.withLock { $0.markErrors = [refused, refused] }
+
+    // The second sheet still sees only the first comment on the already delivered thread.
+    for batch in [[updated], [first, other]] {
+      await #expect(throws: HostRequestError.self) {
+        try await once.sendComments(
+          artifactId: "art_1", title: "Spec", version: 1, threads: batch, on: "h1", to: "s1", client: client)
+      }
+    }
+    let retry = try await once.sendComments(
+      artifactId: "art_1", title: "Spec", version: 1, threads: [updated, other], on: "h1", to: "s1", client: client)
+    #expect(!retry.queued)
+    #expect(host.state.withLock { $0.queueCalls } == 2)
+    #expect(host.state.withLock { !$0.threads.contains(where: \.isPending) })
+  }
+
   @Test func retryAfterMarkSentFailureSkipsQueueAndRepeatsOnlyMarking() async throws {
     let t1 = makeThread("thr_1", bodies: ["Tighten heading"])
     let host = CommentSendHost(threads: [t1])
