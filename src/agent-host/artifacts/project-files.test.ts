@@ -24,7 +24,6 @@ import { isAtomicWriteTempName } from '../files/write'
 import type { Exec } from '../git/exec'
 import { tempFolder } from '../testing/temp'
 import { ArtifactProjectFiles, csvShapeOf, parseProjectFilesData, sameStamp } from './project-files'
-import { HostError } from '../errors'
 import type { ArtifactStore, FoundVersion } from './store'
 import { savedVersion } from './types/export'
 
@@ -115,11 +114,7 @@ async function setup(
     exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
     stamp: (root, relative) => files.fileStamp(root, relative),
     bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    remove: (root, relative) => files.delete(root, [relative], true),
-=======
     remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     lost: async (_file, _bytes, before) => {
       options.asked?.push(before)
       return before ? [{ kind: 'hidden', count: 1 }] : []
@@ -253,10 +248,7 @@ describe('ArtifactProjectFiles', () => {
       markdown: async () => [],
       office: async () => new Uint8Array(),
       write: async () => ({ mtime: 0, size: 0 }),
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
       exportStamp: async () => null,
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       stamp: async () => null,
       bytes: async () => new Uint8Array(),
       lost: async () => [],
@@ -916,8 +908,6 @@ describe('ArtifactProjectFiles', () => {
     expect(await readFile(path.join(project, 'docs/plan.md'), 'utf8')).toBe('# Plan v1\n')
   })
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
   it('reconstructs an unchanged legacy export without interrupting new versions', async () => {
     const base = await realpath(await tempFolder('legacy-markdown-'))
     await mkdir(path.join(base, 'state'))
@@ -1324,7 +1314,6 @@ describe('ArtifactProjectFiles', () => {
     )
   })
 
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
   it('stops syncing and preserves external edits to a synced Markdown file', async () => {
     const { project, store, newVersion, stopped } = await setup()
     await store.save({ id: ID, version: 1, file: 'docs/plan.md', sync: true, replace: false })
@@ -1350,9 +1339,6 @@ describe('ArtifactProjectFiles', () => {
     expect(stopped).toEqual([`${ID} docs/plan.md`])
 
     // Re-saving explicitly with replace resumes syncing with the new stamp.
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    await store.save({ id: ID, version: 3, file: 'docs/plan.md', sync: true, replace: true })
-=======
     await store.save({
       id: ID,
       version: 3,
@@ -1361,7 +1347,6 @@ describe('ArtifactProjectFiles', () => {
       replace: true,
       confirmedHash: contentHash(Buffer.from('# Externally edited\n')),
     })
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     expect(await store.synced(ID)).toBe('docs/plan.md')
     await newVersion('# Plan v4\n')
     await store.flush()
@@ -1415,16 +1400,10 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
-      remove: (root, relative) => files.delete(root, [relative], true),
-=======
       exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -1500,16 +1479,10 @@ describe('ArtifactProjectFiles', () => {
         }
         return stamp
       },
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
-      remove: (root, relative) => files.delete(root, [relative], true),
-=======
       exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -1569,25 +1542,16 @@ describe('ArtifactProjectFiles', () => {
         }
         return files.save(root, relative, bytes, replace, expectedStamp)
       },
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
-      remove: (root, relative) => files.delete(root, [relative], true),
-=======
       exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
 
     await expect(
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      store.save({ id: ID, version: 1, file: 'report.md', sync: false, replace: true }),
-=======
       store.save({
         id: ID,
         version: 1,
@@ -1596,7 +1560,6 @@ describe('ArtifactProjectFiles', () => {
         replace: true,
         confirmedHash: contentHash(Buffer.from('original')),
       }),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     ).rejects.toMatchObject({ code: 'ENOSPC' })
 
     expect(await readFile(path.join(project, 'report.md'), 'utf8')).toBe('original')
@@ -1671,26 +1634,17 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: async (root, relative, bytes, replace, expectedStamp) => {
         if (failSecondImage && relative.endsWith('/b.png')) {
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-=======
           // yuyu: Sync software may touch the first picture before rollback.
           const time = new Date(1_600_000_000_000)
           await utimes(path.join(project, 'images/report/a.png'), time, time)
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
           throw Object.assign(new Error('no space left on device'), { code: 'ENOSPC' })
         }
         return files.save(root, relative, bytes, replace, expectedStamp)
       },
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
-      remove: (root, relative) => files.delete(root, [relative], true),
-=======
       exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -1762,25 +1716,16 @@ describe('ArtifactProjectFiles', () => {
         }
         return files.save(root, relative, bytes, replace, expectedStamp)
       },
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
-      remove: (root, relative) => files.delete(root, [relative], true),
-=======
       exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
 
     await expect(
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      store.save({ id: ID, version: 1, file: 'report.md', sync: false, replace: true }),
-=======
       store.save({
         id: ID,
         version: 1,
@@ -1789,7 +1734,6 @@ describe('ArtifactProjectFiles', () => {
         replace: true,
         confirmedHash: contentHash(Buffer.from('original')),
       }),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     ).rejects.toMatchObject({ code: 'ENOSPC' })
 
     expect(await readFile(path.join(project, 'report.md'), 'utf8')).toBe('original')
@@ -1853,16 +1797,10 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
-      remove: (root, relative) => files.delete(root, [relative], true),
-=======
       exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -1947,16 +1885,10 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
-      remove: (root, relative) => files.delete(root, [relative], true),
-=======
       exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -2047,16 +1979,10 @@ describe('ArtifactProjectFiles', () => {
         }
         return files.save(root, relative, bytes, replace, expectedStamp)
       },
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
-      remove: (root, relative) => files.delete(root, [relative], true),
-=======
       exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
@@ -2129,24 +2055,15 @@ describe('ArtifactProjectFiles', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-      stamp: (root, relative) => files.fileStamp(root, relative),
-      bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
-      remove: (root, relative) => files.delete(root, [relative], true),
-=======
       exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       remove: (root, relative, stamp) => files.removeIfUnchanged(root, relative, stamp),
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
       lost: async () => [],
       scratch: () => false,
       changed: () => {},
     })
 
-<<<<<<< a075ed530afa2a4213ce859d675a6923926c7117
-    await store.save({ id: ID, version: 1, file: 'final.md', sync: true, replace: true })
-=======
     await store.save({
       id: ID,
       version: 1,
@@ -2155,7 +2072,6 @@ describe('ArtifactProjectFiles', () => {
       replace: true,
       confirmedHash: contentHash(Buffer.from('old')),
     })
->>>>>>> b98a7933df42890048bf7c7c3d98d91f8bb67884
     head = 2
     await store.versioned(ID, 2)
     await store.flush()
@@ -2800,6 +2716,7 @@ describe('Office files', () => {
       },
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       lost: async () => [],
@@ -2861,7 +2778,10 @@ describe('Office files', () => {
     const file = path.join(project, 'sheet.csv')
     await writeFile(file, 'v1\n')
     const savedStamp = await files.save(project, 'direct.csv', Buffer.from('hello\n'), false)
-    expect(savedStamp).toEqual(await files.fileStamp(project, 'direct.csv'))
+    expect(savedStamp).toEqual({
+      ...(await files.fileStamp(project, 'direct.csv')),
+      parent: project,
+    })
     const replacedStamp = await files.save(
       project,
       'direct.csv',
@@ -2869,7 +2789,10 @@ describe('Office files', () => {
       true,
       savedStamp,
     )
-    expect(replacedStamp).toEqual(await files.fileStamp(project, 'direct.csv'))
+    expect(replacedStamp).toEqual({
+      ...(await files.fileStamp(project, 'direct.csv')),
+      parent: project,
+    })
 
     const snapshots = new Map<number, string>([
       [1, workbookText(readCsvWorkbook('v1\n', 'sheet').book)],
@@ -2905,6 +2828,7 @@ describe('Office files', () => {
         }
         return stamp
       },
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       lost: async () => [],
@@ -2972,6 +2896,7 @@ describe('Office files', () => {
       },
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: async (root, relative) => {
         if (failRead) throw failRead
