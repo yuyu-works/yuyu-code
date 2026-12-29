@@ -102,13 +102,13 @@ function session(agentId: AgentId) {
 }
 
 describe('OpenCode request timing over ACP', () => {
-  it.each([DEVECO, { ...KILO, id: 'kilo~work' as AgentId }])(
+  it.each([DEVECO, KILO])(
     'times each $id request as tools finish and picks up a late final step',
     async (def) => {
       const home = await tempFolder('kettu-acp-steps-')
-      const file = path.join(home, 'data', 'deveco', 'work.db')
+      const file = path.join(home, 'data', def.id, 'work.db')
       const { step, part } = database(file)
-      const target = session(def.id)
+      const target = session(def.id === 'kilo' ? 'kilo~work' : def.id)
       clock()
       const app = agent()
         .onRequest(methods.agent.initialize, () => ({ protocolVersion: 1, agentCapabilities: {} }))
@@ -117,7 +117,12 @@ describe('OpenCode request timing over ACP', () => {
           const done = (toolCallId: string) =>
             ctx.client.notify(methods.client.session.update, {
               sessionId: 's',
-              update: { sessionUpdate: 'tool_call', toolCallId, title: 'Read', status: 'completed' },
+              update: {
+                sessionUpdate: 'tool_call',
+                toolCallId,
+                title: 'Read',
+                status: 'completed',
+              },
             })
           vi.setSystemTime(33_000)
           step('a', 1000, 33_000)
@@ -157,8 +162,7 @@ describe('OpenCode request timing over ACP', () => {
           HOME: home,
           USERPROFILE: home,
           XDG_DATA_HOME: 'data',
-          DEVECO_DB: 'work.db',
-          KILO_DB: file,
+          ...(def.id === 'deveco' ? { DEVECO_DB: 'work.db' } : { KILO_DB: file }),
         },
         platform: process.platform,
       })

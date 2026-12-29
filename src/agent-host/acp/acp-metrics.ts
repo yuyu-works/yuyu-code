@@ -30,7 +30,12 @@ export interface RequestLog {
   /** A tool can finish before the agent commits its request to the log. */
   readonly writesAfterTools?: boolean
   /** Unseen requests from this turn, oldest first, or null when the session has no record. */
-  read(sessionId: string, cwd: string, since: number, until?: number): Promise<LoggedRequest[] | null>
+  read(
+    sessionId: string,
+    cwd: string,
+    since: number,
+    until?: number,
+  ): Promise<LoggedRequest[] | null>
   forget(sessionId: string): void
 }
 
