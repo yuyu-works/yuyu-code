@@ -224,6 +224,40 @@ describe("a Bot's chat rows", () => {
     expect(toggle()).toBeNull()
   })
 
+  it('keeps an automatic chat title also used by a routine or completed task', async () => {
+    useBotsStore.setState({
+      requestsById: {
+        old: {
+          id: 'old',
+          botId: BOT_ID,
+          title: 'main',
+          sessionId: 'closed-work',
+          source: { kind: 'main', sessionId: 'bot-main' },
+          status: 'delivered',
+          archivedAt: 100,
+        } as BotRequest,
+        scheduled: {
+          id: 'scheduled',
+          botId: BOT_ID,
+          title: 'main',
+          sessionId: 'scheduled-work',
+          targetHostId: null,
+          targetHostName: 'This Mac',
+          targetPlatform: 'darwin',
+          createdAt: 100,
+          updatedAt: 200,
+          source: { kind: 'routine' },
+          status: 'running',
+          archivedAt: null,
+        } as BotRequest,
+      },
+    })
+    setWork('scheduled-work', { status: 'running', title: 'Scheduled checks' })
+    const { row } = await mount()
+    expect(row('main')).not.toBeNull()
+    expect(row('Scheduled checks')).not.toBeNull()
+  })
+
   it('keeps the main chat label and idle status distinct from dispatched work sessions (#12797)', async () => {
     patchBot({
       chats: [

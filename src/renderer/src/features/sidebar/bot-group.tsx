@@ -116,7 +116,12 @@ import {
   waitsForNewChat,
 } from '@renderer/stores/bots'
 import { useOtherHost, useResolvedHostLabel } from '@renderer/stores/hosts'
-import { botWorkTrees, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
+import {
+  botWorkTrees,
+  sessionTitle,
+  useSessionsStore,
+  type SessionNode,
+} from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   botsGroupKey,
@@ -1760,8 +1765,11 @@ function BotSubChats({
     const taskTitle =
       isDefault &&
       !chat.titleManuallySet &&
-      requests.some(
-        (req) => req.title === chat.title && botRequestChatSession(bot, req) === chat.sessionId,
+      work.some(
+        ({ request, summary }) =>
+          request?.source.kind === 'main' &&
+          request.source.sessionId === chat.sessionId &&
+          sessionTitle(summary) === chat.title,
       )
     const title = isDefault && (!chat.title || taskTitle) ? t('chats.main') : titleOf(chat)
     const selected = viewing && activeChatId === chat.id
