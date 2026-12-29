@@ -358,11 +358,23 @@ public final class SendOnce {
       }
     }
 
+    let missing = try await reconcileCommentQueue(deliveryScope, client: client)
     // yuyu: After a missed refresh a second sheet can still show a successfully marked batch.
     // Do not enqueue a sent or replaced comment, or pick up replies added since the tap.
     var stale: [String] = []
     if pending.contains(where: { $0.comments.contains { $0.n != nil } }) {
-      let current = try await client.artifactComments(artifactId)
+      // A background confirmation can mark the batch and clear its record while this read
+      // is in flight. Read again if the returned flags may predate that confirmation.
+      let current: [CommentThread]
+      while true {
+        let confirming = unconfirmedComments[deliveryScope]?.key
+        let delivered = deliveredComments[deliveryScope]
+        let read = try await client.artifactComments(artifactId)
+        if confirming == unconfirmedComments[deliveryScope]?.key, delivered == deliveredComments[deliveryScope] {
+          current = read
+          break
+        }
+      }
       let byId = Dictionary(current.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
       pending = pending.compactMap { thread in
         let snapshot = CommentThreadSnapshot(thread: thread)
@@ -392,7 +404,6 @@ public final class SendOnce {
         return CommentSendOutcome(markedThreadIds: [], skippedChangedThreadIds: stale, queued: false)
       }
     }
-    let missing = try await reconcileCommentQueue(deliveryScope, client: client)
     let snapshots = pending.map(CommentThreadSnapshot.init(thread:))
     let existingDelivered = deliveredComments[deliveryScope] ?? [:]
     var toDeliver: [CommentThread] = []
@@ -403,7 +414,7 @@ public final class SendOnce {
       let newComments = snapshot.pendingText(after: previous)
       if !newComments.isEmpty {
         outgoing.comments = newComments
-      } else if previous != nil {
+      } else if previous != nil && snapshot.userComments.contains(where: { $0.sentAt == nil }) {
         continue
       }
       // A reopened thread with no unsent user comment explicitly resends its history.

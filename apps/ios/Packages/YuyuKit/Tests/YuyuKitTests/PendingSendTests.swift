@@ -488,6 +488,7 @@ private final class CommentSendHost: HostChannel {
     var commentsErrors: [any Error] = []
     var markErrors: [any Error] = []
     var onQueue: (@Sendable (inout State) -> Void)?
+    var beforeReturningComments: (@Sendable () async -> Void)?
     var onMarkSentStart: (@Sendable () -> Void)?
     var onMarkSentEnd: (@Sendable () -> Void)?
   }
@@ -538,11 +539,13 @@ private final class CommentSendHost: HostChannel {
         return ["sent": .bool(state.knownRequestIds.contains(id))]
       }
     case "artifacts.comments":
-      let threads = try state.withLock { state -> [CommentThread] in
+      let (threads, pause) = try state.withLock { state -> ([CommentThread], (@Sendable () async -> Void)?) in
         state.eventOrder.append("comments")
         if !state.commentsErrors.isEmpty { throw state.commentsErrors.removeFirst() }
-        return state.threads
+        defer { state.beforeReturningComments = nil }
+        return (state.threads, state.beforeReturningComments)
       }
+      await pause?()
       return try JSONValue(encoding: threads)
     case "artifacts.markSent":
       let shouldHold = holdMarkSent.withLock { $0 }
@@ -630,6 +633,73 @@ private func makeThread(_ id: String, bodies: [String], startAt: Double = 100) -
 }
 
 @MainActor @Suite struct CommentSendReconciliationTests {
+  @Test func reopeningAfterALostMarkReceiptSendsTheThreadAgain() async throws {
+    var thread = makeThread("thr_1", bodies: ["Revisit the heading"])
+    thread.comments[0].n = 0
+    let host = CommentSendHost(threads: [thread])
+    host.state.withLock { $0.markErrors = [dropped] }
+    let client = HostClient(channel: host)
+    let once = SendOnce()
+    await #expect(throws: HostRequestError.self) {
+      try await once.sendComments(
+        artifactId: "art_1", title: "Spec", version: 1, threads: [thread], on: "h1", to: "s1", client: client)
+    }
+
+    // The host committed the mark, then reopened the thread without clearing per-comment flags.
+    thread.comments[0].sentAt = 999
+    host.state.withLock { $0.threads = [thread] }
+    let result = try await once.sendComments(
+      artifactId: "art_1", title: "Spec", version: 1, threads: [thread], on: "h1", to: "s1", client: client)
+    #expect(result.queued)
+    #expect(host.state.withLock { $0.queueCalls } == 2)
+    #expect(host.state.withLock { !$0.threads[0].isPending })
+  }
+
+  @Test(.timeLimit(.minutes(1))) func retryIgnoresAReadThatPredatesBackgroundConfirmation() async throws {
+    var thread = makeThread("thr_1", bodies: ["Send once"])
+    thread.comments[0].n = 0
+    let host = CommentSendHost(threads: [thread])
+    let reading = AsyncStream<Void>.makeStream()
+    let marked = AsyncStream<Void>.makeStream()
+    let waiting = AsyncStream<Void>.makeStream()
+    let confirm = AsyncStream<Void>.makeStream()
+    host.state.withLock { state in
+      state.queueErrors = [dropped]
+      state.lostChecks = 2
+    }
+    let once = SendOnce(wait: { _ in
+      waiting.continuation.yield(())
+      var next = confirm.stream.makeAsyncIterator()
+      _ = await next.next()
+    })
+    let client = HostClient(channel: host)
+    await #expect(throws: HostRequestError.self) {
+      try await once.sendComments(
+        artifactId: "art_1", title: "Spec", version: 1, threads: [thread], on: "h1", to: "s1", client: client,
+        onBackgroundMarked: { marked.continuation.yield(()) })
+    }
+    var ready = waiting.stream.makeAsyncIterator()
+    _ = await ready.next()
+    host.state.withLock { state in
+      state.beforeReturningComments = {
+        reading.continuation.yield(())
+        var finished = marked.stream.makeAsyncIterator()
+        _ = await finished.next()
+      }
+    }
+    let retry = Task {
+      try await once.sendComments(
+        artifactId: "art_1", title: "Spec", version: 1, threads: [thread], on: "h1", to: "s1", client: client)
+    }
+    var started = reading.stream.makeAsyncIterator()
+    _ = await started.next()
+    host.state.withLock { $0.lostChecks = 0 }
+    confirm.continuation.yield(())
+    let outcome = try await retry.value
+    #expect(!outcome.queued)
+    #expect(host.state.withLock { $0.queueCalls } == 1)
+  }
+
   @Test func aStaleSheetCannotResendAnAlreadyMarkedComment() async throws {
     var first = makeThread("thr_1", bodies: ["First"])
     first.comments[0].n = 0
