@@ -298,32 +298,38 @@ describe('FilesService export checks', () => {
     expect(await readFile(file, 'utf8')).toBe('mine')
   })
 
-  it.each(['replace', 'remove'])('protects an external edit after the last %s check', async (action) => {
-    const { root, files } = await setup()
-    const file = path.join(root, 'chart.png')
-    await writeFile(file, bytes)
-    await utimes(file, time, time)
-    const check = files['matchesExport'].bind(files)
-    let raced = false
-    files['matchesExport'] = async (...args) => {
-      const matches = await check(...args)
-      if (!raced && matches && (action === 'remove' || (await readdir(root)).length > 1)) {
-        raced = true
-        const editor = path.join(root, 'editor.png')
-        await writeFile(editor, 'mine')
-        await utimes(editor, time, time)
-        await rename(editor, file)
+  it.each(['replace', 'remove'])(
+    'protects an external edit after the last %s check',
+    async (action) => {
+      const { root, files } = await setup()
+      const file = path.join(root, 'chart.png')
+      await writeFile(file, bytes)
+      await utimes(file, time, time)
+      const check = files['matchesExport'].bind(files)
+      let raced = false
+      files['matchesExport'] = async (...args) => {
+        const matches = await check(...args)
+        if (!raced && matches && (action === 'remove' || (await readdir(root)).length > 1)) {
+          raced = true
+          const editor = path.join(root, 'editor.png')
+          await writeFile(editor, 'mine')
+          await utimes(editor, time, time)
+          await rename(editor, file)
+        }
+        return matches
       }
-      return matches
-    }
-    if (action === 'replace') {
-      await rejectsWith(files.save(root, 'chart.png', Buffer.from('next'), true, expected), 'conflict')
-    } else {
-      await files.removeIfUnchanged(root, 'chart.png', expected)
-    }
-    expect(raced).toBe(true)
-    expect(await readFile(file, 'utf8')).toBe('mine')
-  })
+      if (action === 'replace') {
+        await rejectsWith(
+          files.save(root, 'chart.png', Buffer.from('next'), true, expected),
+          'conflict',
+        )
+      } else {
+        await files.removeIfUnchanged(root, 'chart.png', expected)
+      }
+      expect(raced).toBe(true)
+      expect(await readFile(file, 'utf8')).toBe('mine')
+    },
+  )
 
   it('allows a stable linked parent but protects another folder behind a changed link', async () => {
     const { root, files } = await setup()

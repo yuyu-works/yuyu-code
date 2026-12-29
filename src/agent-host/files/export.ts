@@ -45,7 +45,7 @@ export async function inspectExport(file: string, relative: string, limit: numbe
     if (!unchanged(info, await handle.stat())) throw exportConflict(relative)
     const hash = createHash('sha256')
     const chunk = Buffer.allocUnsafe(Math.min(info.size, 64 * 1024))
-    for (let left = info.size; left > 0; ) {
+    for (let left = info.size; left > 0;) {
       const { bytesRead } = await handle.read(chunk, 0, Math.min(left, chunk.length))
       if (!bytesRead) throw exportConflict(relative)
       hash.update(chunk.subarray(0, bytesRead))
