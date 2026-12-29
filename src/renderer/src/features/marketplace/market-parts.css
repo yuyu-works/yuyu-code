@@ -1084,8 +1084,12 @@
   text-overflow: ellipsis;
 }
 .mkt-draftbar {
+  flex-wrap: wrap;
   gap: 8px;
   margin-top: 0;
+}
+.mkt-draftbar > .ui-segc {
+  flex-shrink: 0;
 }
 .mkt .mkt-draftbar > .mkt-pick-b {
   margin: 0;
@@ -1349,6 +1353,12 @@
 }
 /* narrow */
 @container ui-as-main (max-width: 760px) {
+  .mkt-draftbar {
+    column-gap: 4px;
+  }
+  .mkt-draftbar > .mkt-pick-b {
+    padding-inline: 5px;
+  }
   .mkt-row {
     grid-template-columns: calc(40px * var(--ui-scale)) minmax(0, 1fr) minmax(0, 0.9fr) 84px 52px;
   }
