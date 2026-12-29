@@ -11543,9 +11543,9 @@ export class BotManager {
     return this.remoteHandoffs.acceptInbound(input)
   }
 
-  async readRemoteAgentHandoffResult(handoffId: string): Promise<RemoteAgentHandoffResult> {
+  async readRemoteAgentHandoffResult(id: string, botId?: string): Promise<RemoteAgentHandoffResult> {
     await this.load()
-    return this.remoteHandoffs.readInboundResult(handoffId)
+    return this.remoteHandoffs.readInboundResult(id, botId)
   }
 
   async followUpRemoteAgentHandoff(

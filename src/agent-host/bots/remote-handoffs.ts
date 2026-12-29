@@ -82,6 +82,7 @@ export interface RemoteBotListOptions {
 /** Origin host metadata recorded on a receiving Bot's `BotHandoffRecord` for a cross-host handoff. */
 export interface BotHandoffRemoteSource {
   hostId: string
+  sendId?: string
   hostName?: string
   fromBotName?: string
   fromBotHandle?: string
@@ -135,6 +136,7 @@ export interface OutboundRemoteHandoff {
 
 interface SettledRemoteHandoff {
   handoffId: string
+  sendId?: string
   botId: string
   botName: string
   botHandle: string
@@ -159,6 +161,7 @@ export function parseBotHandoffRemoteSource(raw: unknown): BotHandoffRemoteSourc
   if (typeof o.hostId !== 'string' || o.hostId.length === 0) return undefined
   return {
     hostId: o.hostId,
+    ...(typeof o.sendId === 'string' && o.sendId ? { sendId: o.sendId } : {}),
     ...(typeof o.hostName === 'string' && o.hostName.length > 0 ? { hostName: o.hostName } : {}),
     ...(typeof o.fromBotName === 'string' && o.fromBotName.length > 0
       ? { fromBotName: o.fromBotName }
@@ -1353,8 +1356,37 @@ export class RemoteBotHandoffs {
 
   // ---------- Receiver side (Host B: target Bot's Home Host) ----------
 
+  /** A restart can lose the send cache after the job itself has already reached disk. */
+  private inboundReceipt(botId: string, sendId: string): RemoteAgentHandoffStarted | undefined {
+    for (const entry of this.settledInbound.values()) {
+      if (entry.botId !== botId || entry.sendId !== sendId) continue
+      const { handoffId, botName, botHandle, botSessionId, requestId } = entry
+      return { handoffId, botId, botName, botHandle, botSessionId, requestId }
+    }
+    for (const records of [this.host.handoffs, this.host.settlingHandoffs]) {
+      for (const job of records.values()) {
+        if (job.botId !== botId || job.remoteSource?.sendId !== sendId) continue
+        const bot = this.host.bots.get(botId)
+        return {
+          handoffId: job.id,
+          botId,
+          botName: bot?.name ?? 'Bot',
+          botHandle: bot?.handle ?? botId,
+          botSessionId: this.sessionIdOfRequest(job.requestId),
+          ...(job.requestId ? { requestId: job.requestId } : {}),
+        }
+      }
+    }
+    return undefined
+  }
+
   /** Accepts an inbound cross-host `bots.agentHandoff` RPC targeting a Bot on this Home Host. */
   async acceptInbound(input: RemoteAgentHandoffParams): Promise<RemoteAgentHandoffStarted> {
+    if (input.requestId) {
+      await this.load()
+      const receipt = this.inboundReceipt(input.botId, input.requestId)
+      if (receipt) return receipt
+    }
     const { bot, requestedMode } = admitInboundRemoteHandoff({
       allowAgentHandoff: this.host.deps.settings().bots?.allowAgentHandoff !== false,
       bot: this.host.bots.get(input.botId),
@@ -1364,6 +1396,7 @@ export class RemoteBotHandoffs {
     })
     const remoteSource: BotHandoffRemoteSource = {
       hostId: input.sourceHostId,
+      ...(input.requestId ? { sendId: input.requestId } : {}),
       ...(input.sourceHostName ? { hostName: input.sourceHostName } : {}),
       ...(input.fromBotName ? { fromBotName: input.fromBotName } : {}),
       ...(input.fromBotHandle ? { fromBotHandle: input.fromBotHandle } : {}),
@@ -1450,6 +1483,7 @@ export class RemoteBotHandoffs {
     const botHandle = bot?.handle ?? handoff.botId
     const entry: SettledRemoteHandoff = {
       handoffId: handoff.id,
+      ...(handoff.remoteSource?.sendId ? { sendId: handoff.remoteSource.sendId } : {}),
       botId: handoff.botId,
       botName,
       botHandle,
@@ -1484,8 +1518,17 @@ export class RemoteBotHandoffs {
   }
 
   /** Reads the live or settled state of a remote handoff owned by this Home Host. */
-  async readInboundResult(handoffId: string): Promise<RemoteAgentHandoffResult> {
+  async readInboundResult(
+    handoffId: string,
+    requestBotId?: string,
+  ): Promise<RemoteAgentHandoffResult> {
     await this.load()
+    if (requestBotId) {
+      const receipt = this.inboundReceipt(requestBotId, handoffId)
+      if (!receipt) return { found: false, status: 'failed' }
+      handoffId = receipt.handoffId
+      return { ...(await this.readInboundResult(handoffId)), handoffId }
+    }
     const settled = this.settledInbound.get(handoffId)
     // Settlement collects files asynchronously after removing the live record.
     const active = this.host.handoffs.get(handoffId) ?? this.host.settlingHandoffs.get(handoffId)
@@ -1757,7 +1800,7 @@ export function botRemoteHandoffRpcHandlers(
       entryId: string
     }>
     acceptRemoteAgentHandoff(params: RemoteAgentHandoffParams): Promise<RemoteAgentHandoffStarted>
-    readRemoteAgentHandoffResult(handoffId: string): Promise<RemoteAgentHandoffResult>
+    readRemoteAgentHandoffResult(id: string, botId?: string): Promise<RemoteAgentHandoffResult>
     followUpRemoteAgentHandoff(
       params: RemoteAgentHandoffFollowUpParams,
     ): Promise<RemoteAgentHandoffFollowUpResult>
@@ -1780,8 +1823,8 @@ export function botRemoteHandoffRpcHandlers(
     }: Omit<BotHandoffParams, 'byUser' | 'allowedByOwner' | 'allowedAlways'> & {
       requestId?: string
     }) => sends.onceSame(params.botId, requestId, () => bots.handoff({ ...params, byUser: true })),
-    'bots.agentHandoff': ({ requestId, ...params }: RemoteAgentHandoffParams) =>
-      sends.onceSame(params.botId, requestId, () => bots.acceptRemoteAgentHandoff(params)),
+    'bots.agentHandoff': (params: RemoteAgentHandoffParams) =>
+      sends.onceSame(params.botId, params.requestId, () => bots.acceptRemoteAgentHandoff(params)),
     'bots.agentHandoffResult': async ({
       handoffId,
       requestBotId,
@@ -1802,7 +1845,7 @@ export function botRemoteHandoffRpcHandlers(
         typeof receipt.handoffId !== 'string' ||
         !receipt.handoffId
       ) {
-        return { found: false, status: 'failed' }
+        return bots.readRemoteAgentHandoffResult(handoffId, requestBotId)
       }
       const result = await bots.readRemoteAgentHandoffResult(receipt.handoffId)
       return { ...result, handoffId: receipt.handoffId }
