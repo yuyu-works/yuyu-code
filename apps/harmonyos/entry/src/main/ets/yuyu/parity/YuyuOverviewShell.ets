@@ -146,7 +146,7 @@ export struct YuyuOverviewShell {
             onOpenInbox: (host, id) => this.switchView(true, host, 'msg:' + host + '/' + id),
             onOpenRequest: (host, id) => this.switchView(true, host, id),
             onOpenDocument: this.nav.openTaskDocument, onOpenArtifact: this.nav.openArtifact,
-            onOpenArtifactLink: this.nav.openArtifactLink,
+            onOpenArtifactLink: this.nav.openLink,
           });
         }
       }.layoutWeight(1).width('100%');

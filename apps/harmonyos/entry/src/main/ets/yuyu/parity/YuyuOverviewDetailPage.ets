@@ -1,7 +1,7 @@
 import { LengthMetrics } from '@kit.ArkUI';
 import { OverviewBucket, overviewDocumentExcerpt, rawSessionIdOf } from '@yuyu/kit';
 import type {
-  ArtifactSummary, HandedDocument, PlanStep, RoundView, SessionOutputArtifact, SessionOutputs, SessionPullRequest, SessionSummary,
+  ArtifactSummary, HandedDocument, PlanStep, RoundView, SessionOutputArtifact, SessionOutputs, SessionSummary,
   TaskDeliverable, TaskStepSummary, TaskViewSummary,
 } from '@yuyu/kit';
 import { PinPlaceSheet } from '../../components/PinPlaceSheet';
@@ -342,9 +342,9 @@ export struct YuyuOverviewDetailPage {
         this.Body(() => output.title);
       }
     }, (output: SessionOutputArtifact): string => output.id);
-    ForEach(s.prs ?? [], (pr: SessionPullRequest) => {
-      this.ButtonLabel(() => pr.url, () => this.onOpenArtifactLink(pr.url, this.item.hostId));
-    }, (pr: SessionPullRequest): string => pr.url);
+    ForEach(s.prs?.length ? s.prs.map(pr => pr.url) : (s.pr?.url ? [s.pr.url] : []), (url: string) => {
+      this.ButtonLabel(() => url, () => this.onOpenArtifactLink(url, s.hostId));
+    }, (url: string): string => url);
     ForEach(this.item.children, (child: SessionSummary) => {
       this.ButtonLabel(() => child.title || child.agentName, () => this.openSession(child.id));
     }, (child: SessionSummary): string => JSON.stringify([child.id, child.title]));
@@ -453,7 +453,7 @@ export struct YuyuOverviewDetailPage {
             } else if (this.item.session) {
               ForEach([this.item.session], (session: SessionSummary) => {
                 this.Session(session);
-              }, (session: SessionSummary): string => JSON.stringify([session.id, session.updatedAt, this.language]));
+              }, (session: SessionSummary): string => JSON.stringify([session.id, session.updatedAt, session.prs, session.pr?.url, this.language]));
             } else if (this.item.dispatch) {
               this.Body(() => this.item.dispatch!.prompt || this.item.activity);
             } else if (this.item.routine) {

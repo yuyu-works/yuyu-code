@@ -44,6 +44,15 @@ test('an external visit selects a specific item, back clears just the detail and
   assert.equal(f.backSteps.back(), false);
 });
 
+test('overview outputs use the link router for both artifacts and external links', () => {
+  const f = fixture({ kind: 'overview' });
+  const opened = [];
+  f.page.nav.openLink = (...args) => opened.push(args);
+  const url = 'https://example.org/repo/pull/123';
+  f.read().onOpenArtifactLink(url, 'worker');
+  assert.deepEqual(opened, [[url, 'worker']]);
+});
+
 test('the retained switcher follows unread, waiting and language changes', () => {
   const { page } = fixture({ kind: 'overview' });
   const threads = [];

@@ -319,6 +319,21 @@ test('switching the selection updates the wide inspector, including status, repl
   assert.equal(work.detailId, '');
 });
 
+test('a single pull request from a legacy computer opens on that computer without duplicating a newer list', () => {
+  const { store, view, inspect } = fixture();
+  const pr = { url: 'https://example.org/repo/pull/12', number: 12 };
+  const opened = [];
+  for (const prs of [undefined, [], [pr]]) {
+    store.sessions = [session('b', 'publish', { pr, prs })];
+    const detail = inspect(view().active[0]);
+    detail.onOpenArtifactLink = (...args) => opened.push(args);
+    const links = controls(detail).filter(c => c.label === pr.url);
+    assert.equal(links.length, 1);
+    links[0].press();
+    assert.deepEqual(opened.pop(), [pr.url, 'b']);
+  }
+});
+
 test('a pending reply is confirmed by its existing receipt without editing or resending it', async () => {
   const { store, view, inspect } = fixture();
   store.sessions = [session('a', 'receipt')];
