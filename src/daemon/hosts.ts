@@ -391,6 +391,7 @@ export class Hosts {
   private readonly hostPool: DaemonHostPool
   private remoteHosts: KnownHostStatus[] = []
   private remoteHostsReady = false
+  private remoteHostsComplete = false
   private relayNodesState: ClientRelayNodes | undefined = undefined
   private readonly hostsListeners = new Set<() => void>()
   private readonly hostPairings = new Map<number, (pairing: HostPairingState) => void>()
@@ -835,6 +836,7 @@ export class Hosts {
           }
         }
         this.remoteHostsReady = false
+        this.remoteHostsComplete = false
         this.setRemoteHosts([])
         this.voidCodes()
         this.failHostPairings('unreachable')
@@ -2366,7 +2368,7 @@ export class Hosts {
       answer = await handleHostBridgeCall({
         call,
         hosts: this.remoteHosts,
-        knownHosts: this.knownHostsSnapshot(),
+        knownHosts: this.remoteHostsComplete ? this.knownHostsSnapshot() : null,
         openHostIds: new Set(this.hostPool.openHosts()),
         callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
       })
@@ -2401,7 +2403,7 @@ export class Hosts {
       call,
       deviceId: this.options.deviceId,
       hosts: this.remoteHosts,
-      knownHosts: this.knownHostsSnapshot(),
+      knownHosts: this.remoteHostsComplete ? this.knownHostsSnapshot() : null,
       openHostIds: new Set(this.hostPool.openHosts()),
       getAccountContext: async () => {
         const accessToken = this.options.accessToken
@@ -2649,8 +2651,9 @@ export class Hosts {
           const parsedNodes = parseClientRelayNodes(message.relayNodes)
           if (parsedNodes) this.relayNodesState = parsedNodes
         }
-        // An incomplete report cannot prove a pairing was removed.
-        this.remoteHostsReady =
+        this.remoteHostsReady = true
+        // Aliases can use readable entries, but an incomplete report cannot prove unpairing.
+        this.remoteHostsComplete =
           Array.isArray(message.hosts) && parsed.length === message.hosts.length
         this.setRemoteHosts(parsed)
         break
