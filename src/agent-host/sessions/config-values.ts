@@ -1,7 +1,7 @@
 // A session's option values: what was chosen, what the agent reports and what it could not keep.
 
 import type { StartNotice } from '@shared/agent-host'
-import { isQoder, canonicalClaudeModel, type HarnessId } from '@shared/agents'
+import { isFullAccessMode, isQoder, canonicalClaudeModel, type HarnessId } from '@shared/agents'
 import { workflowPermissionOfGrantLevel } from '@shared/bot-grants'
 import { readStartValues } from '@shared/bot-read-agents'
 import {
@@ -464,14 +464,16 @@ export function verifyNativeStartMode(
   disconnected = false,
 ): ReturnType<typeof lostValuesNotice> {
   const { agentId, origin } = live.record
-  const cap =
-    harnessOf(agentId) === 'kimi' &&
-    (origin === 'bot_work' || (origin === 'task' && live.taskPermission))
-      ? live.startedMode?.ceiling
-      : null
+  const kimi = harnessOf(agentId) === 'kimi'
+  const step = kimi && origin === 'task' && live.taskPermission != null
+  const cap = step || (kimi && origin === 'bot_work') ? live.startedMode?.ceiling : null
   const capped = cap != null && cap < FULL_ACCESS_RANK
-  if (!workMode && !capped) return null
+  if (!workMode && !capped && !step) return null
   const before = nativeModeOption(initial)
+  // A step can inherit a Full access preference that the agent declines in this folder.
+  const pick = step && before && !capped ? live.startValues[before.id] : null
+  const wanted =
+    workMode ?? (typeof pick === 'string' && isFullAccessMode(pick, agentId) ? pick : null)
   const current = live.thread.session.config
   const option = nativeModeOption(current)
   if (
@@ -485,13 +487,13 @@ export function verifyNativeStartMode(
   ) {
     throw new HostError('restricted', t('session.startedModeFailed', { agent: agentId }))
   }
-  if (workMode && option?.value !== workMode) {
+  if (wanted && option?.value !== wanted) {
     // The generic missing-option check would otherwise hold the first message.
-    if (before && live.startValues[before.id] === workMode) delete live.startValues[before.id]
+    if (before && live.startValues[before.id] === wanted) delete live.startValues[before.id]
     return lostValuesNotice(
       before
-        ? lostValues([{ ...before, value: workMode }], current)
-        : [{ type: 'select', option: 'Mode', wanted: workMode, actual: null }],
+        ? lostValues([{ ...before, value: wanted }], current)
+        : [{ type: 'select', option: 'Mode', wanted, actual: null }],
       { subject: 'start' },
     )
   }

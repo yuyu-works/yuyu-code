@@ -582,6 +582,25 @@ describe('Kimi workflow step permissions at the first prompt', () => {
     },
   )
 
+  it.each([
+    ['auto', 'yolo'],
+    ['accept-edits', 'auto'],
+  ] as const)('starts under %s when Kimi declines inherited %s', async (ceiling, mode) => {
+    const { sessions, prompted } = await setup(['default', 'auto', 'yolo'], true)
+    const { id } = await start(sessions, {
+      source: 'inherited',
+      level: null,
+      agentId: 'kimi',
+      mode,
+      ceiling,
+    })
+    await vi.waitFor(() => expect(prompted).toEqual(['default']))
+    const notice = (await sessions.open(id)).entries.find((entry) => entry.kind === 'notice')
+    expect(notice).toMatchObject({
+      noticeCopy: { kind: 'lost_values', held: false, items: [{ wanted: mode, actual: 'default' }] },
+    })
+  })
+
   it.each([{ readOnly: true }, { ceiling: 'ask' }] as const)(
     'narrows the native default before sending under %o',
     async (policy) => {
