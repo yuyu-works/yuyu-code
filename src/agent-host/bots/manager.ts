@@ -1158,6 +1158,7 @@ export class BotManager {
       isStoppingSession: (hostId, sessionId) => this.isStoppingSession(hostId, sessionId),
       sendDeliveryAction: async (requestId, text, undoDelivery) => {
         await this.deliverToWorkSession(requestId, text, {
+          checkSender: () => assertNotReplaced(this.requests.get(requestId)!),
           undoSend: (_, snapshot) => undoDelivery(snapshot),
         })
       },

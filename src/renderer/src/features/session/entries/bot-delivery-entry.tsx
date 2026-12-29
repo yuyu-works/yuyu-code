@@ -91,11 +91,12 @@ function DeliveryCard({
   const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
   const [busy, setBusy] = useState(false)
   const delivery = live ?? entry.delivery
+  const replaced = Boolean(liveRequest?.supersededBy)
   const activeWork = liveRequest !== undefined && !BOT_TERMINAL_STATUSES.has(liveRequest.status)
   const empty = delivery.empty === true
   // Do not show waiting/stuck prompts while the work session is still actively running.
   const stuck = activeWork ? null : botDeliveryStuck(delivery)
-  const waits = activeWork ? false : botDeliveryWaits(delivery)
+  const waits = !activeWork && !replaced && botDeliveryWaits(delivery)
   const canAct = activeWork ? false : botDeliveryCanAct(delivery)
   const discarded = delivery.choice === 'discard'
   const merged = botDeliveryMerged(delivery)
@@ -105,6 +106,7 @@ function DeliveryCard({
   const stepTarget = mergeTarget(mergeStep, delivery)
   const hasRetryTarget = canAct && !!stepTarget && !!delivery.base && stepTarget !== delivery.base
   const canHold =
+    !replaced &&
     !settled &&
     !passed &&
     delivery.triaging !== true &&
@@ -286,7 +288,7 @@ function DeliveryCard({
             ) : canAct ? (
               <>
                 <ViewChanges onClick={() => openWork('git')} disabled={!entry.sessionId} />
-                {(stuck || passed) && entry.sessionId && (
+                {(stuck || passed || replaced) && entry.sessionId && (
                   <Button variant="ghost" size="dialog" onClick={() => openWork()}>
                     <Glyph icon={ViewIcon} size={14} />
                     {t('delivery.openSession')}
@@ -302,36 +304,40 @@ function DeliveryCard({
                   <Glyph icon={Delete02Icon} size={14} />
                   {t('delivery.discard')}
                 </Button>
-                <Button
-                  variant="outline"
-                  size="dialog"
-                  disabled={kept || busy}
-                  onClick={() => run('push_pr')}
-                >
-                  <Glyph icon={GitPullRequestIcon} size={14} />
-                  {t('delivery.pushPr')}
-                </Button>
-                <span className="inline-flex min-w-0 max-w-full items-center gap-1">
-                  {delivery.base !== stepTarget && (
-                    <MergeTargetDetails
-                      target={delivery.base}
-                      source={hasRetryTarget ? 'retry' : undefined}
-                    />
-                  )}
-                  <DeliveryMergeButton
-                    size="dialog"
-                    className="min-w-0 shrink"
-                    disabled={kept || busy}
-                    onClick={() => run('merge')}
-                    base={delivery.base}
-                    icon={<Glyph icon={GitMergeIcon} size={14} />}
-                    label={
-                      delivery.base
-                        ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
-                        : t('delivery.mergeAny')
-                    }
-                  />
-                </span>
+                {!replaced && (
+                  <>
+                    <Button
+                      variant="outline"
+                      size="dialog"
+                      disabled={kept || busy}
+                      onClick={() => run('push_pr')}
+                    >
+                      <Glyph icon={GitPullRequestIcon} size={14} />
+                      {t('delivery.pushPr')}
+                    </Button>
+                    <span className="inline-flex min-w-0 max-w-full items-center gap-1">
+                      {delivery.base !== stepTarget && (
+                        <MergeTargetDetails
+                          target={delivery.base}
+                          source={hasRetryTarget ? 'retry' : undefined}
+                        />
+                      )}
+                      <DeliveryMergeButton
+                        size="dialog"
+                        className="min-w-0 shrink"
+                        disabled={kept || busy}
+                        onClick={() => run('merge')}
+                        base={delivery.base}
+                        icon={<Glyph icon={GitMergeIcon} size={14} />}
+                        label={
+                          delivery.base
+                            ? t('delivery.merge', { base: deliveryBaseName(delivery.base) })
+                            : t('delivery.mergeAny')
+                        }
+                      />
+                    </span>
+                  </>
+                )}
               </>
             ) : passed ? (
               <>

@@ -33,6 +33,7 @@ import {
   isMissingWorktreeOrRepoError,
 } from './delivery'
 import type { RequestLedger } from './request-ledger'
+import { assertNotReplaced } from './replaced-work'
 import { HeldCleanups } from './held-cleanups'
 import type {
   WatchedMap,
@@ -332,6 +333,7 @@ export class DeliveryActions {
           : { ...discarded, cleanedAt: this.host.now() }
       await this.host.syncRemoteDelivery(request)
     } else {
+      assertNotReplaced(request)
       if (delivery.cleanedAt !== undefined || delivery.choice === 'discard') {
         throw new HostError('conflict', 'This change was already merged or discarded.')
       }
@@ -376,6 +378,7 @@ export class DeliveryActions {
           return this.host.requests.get(request.id) ?? request
         }
       }
+      assertNotReplaced(request)
       const next = deliveryAfterAction(baseAwareDelivery, action)
       const text = deliveryActionText(action, next, note)
       request.delivery = next
