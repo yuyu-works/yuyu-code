@@ -3886,6 +3886,20 @@ describe('OpenCode folder tools', () => {
     }
   })
 
+  it('completes a standalone tool row after the folder lookup and reply', async () => {
+    const setup = await connect()
+    setup.server.on('GET', /^\/api\/mcp\?/, () => list(own))
+    const { id, thread } = await session(setup, { mcpServers: own.map(server) })
+    thread.answer = () => ({ optionId: 'allow-once' })
+    setup.server.push({
+      type: 'permission.asked',
+      data: { id: 'ask', sessionID: id, action: 'kettu_list_sessions', resources: ['*'] },
+    })
+    await settle()
+    expect(thread.asked[0]?.ownTool).toBe(true)
+    expect(thread.tool('ask')?.status).toBe('completed')
+  })
+
   it('uses the script replayed while reading folder servers', async () => {
     const pending = Promise.withResolvers<ReturnType<typeof list>>()
     const setup = await connect()

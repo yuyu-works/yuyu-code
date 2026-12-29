@@ -2976,6 +2976,7 @@ export class OpenCodeConnection implements AgentConnection {
     ]
     const abort = new AbortController()
     session.requests.set(request.id, abort)
+    let callId: string
     let answer: PermissionAnswer
     try {
       const ownTool = request.action.startsWith(`${SERVICE_NAME}_`)
@@ -2991,7 +2992,8 @@ export class OpenCodeConnection implements AgentConnection {
       if (abort.signal.aborted || this.done || this.targets.get(session.id) !== target) return
       // Replay may have supplied the call while the folder's servers were loading.
       const ctx = target.context()
-      const { callId, output } = session.mapper.asked(request, ctx)
+      const asked = session.mapper.asked(request, ctx)
+      callId = asked.callId
       const entryId = toolEntryId(ctx, callId)
       const direct =
         request.source?.type !== 'tool' || session.mapper.isDirectCall(callId, request.action)
@@ -3002,7 +3004,7 @@ export class OpenCodeConnection implements AgentConnection {
         {
           toolCallId: callId,
           toolEntryId: entryId,
-          output,
+          output: asked.output,
           options,
           ownTool,
           ...(mcpTool ? { mcpTool } : {}),
