@@ -153,6 +153,44 @@ import Testing
     #expect(other.draft("thread", on: "host")?.text == "")
   }
 
+  @Test func aReopenedEmptyBotCanEditAndSendAfterASpeechWriteFails() async throws {
+    let account = await AccountSetup().signedIn()
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let blocked = Mutex(true)
+    let store = DraftStore(
+      folder: folder,
+      beforeWrite: { _ in
+        if blocked.withLock({ $0 }) { try? Data("busy".utf8).write(to: folder) }
+      }, schedule: { _, _ in }, voiceAccount: { "account-a" })
+    let bot = BotFirstMessageTarget(hostId: "host", botId: "bot", chatId: "chat")
+    let target = DraftStore.VoiceTarget.session(bot.draftKey, on: bot.hostId)
+    let address = try #require(store.voiceDraft(target, owner: account.pairingAccount, text: "", caret: 0))
+    let receipt = try #require(address.keep("partial", editing: true))
+    #expect(await !receipt.value)
+    blocked.withLock { $0 = false }
+    try FileManager.default.removeItem(at: folder)
+
+    // A new writer in the same process compares against the empty slot, not the failed preview.
+    let empty = SessionDraft(text: "")
+    #expect(store.draft(bot.draftKey, on: bot.hostId, opening: true) == nil)
+    #expect(!store.saveFirstDraft(SessionDraft(text: "partial"), for: bot, replacing: empty))
+    let first = SessionDraft(text: "first")
+    let next = SessionDraft(text: "first message")
+    try #require(store.saveFirstDraft(first, for: bot, replacing: empty))
+    #expect(store.saveFirstDraft(next, for: bot, replacing: first))
+    #expect(await store.flushAndWait())
+    let cold = DraftStore(folder: folder, inbox: nil, voiceAccount: { "account-a" })
+    #expect(cold.draft(bot.draftKey, on: bot.hostId) == next)
+    #expect(!store.saveFirstDraft(first, for: bot, replacing: empty))
+    let send = PendingSend(scope: bot.botId, message: next.message, options: "model")
+    #expect(store.saveFirstDraft(next.sendingFirst(send), for: bot, replacing: next))
+    #expect(await store.flushFirstSend(send, for: bot))
+    #expect(store.finishFirstSend(send, for: bot) == empty)
+    #expect(await store.flushAndWait())
+    #expect(cold.draft(bot.draftKey, on: bot.hostId) == nil)
+  }
+
   enum Editor: CaseIterable, Sendable { case session, newSession, bot }
 
   @Test(arguments: Editor.allCases)

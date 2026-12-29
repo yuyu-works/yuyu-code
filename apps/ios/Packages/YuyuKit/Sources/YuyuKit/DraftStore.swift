@@ -989,7 +989,11 @@ public final class DraftStore: Sendable {
       }
       if let original {
         if original.isEmpty, state.voiceEditors[file]?.scoped == true {
-          guard latest(file, state: state)?.isEmpty == true else { return .refused }
+          // A failed first dictation can leave a private editor but no file. A new Bot
+          // writer starts empty. Keep the rejected preview check in editVoice below.
+          guard latest(file, state: state)?.isEmpty == true
+            || (state.rejectedSpeech[file] != nil && Self.canReceive(file, state: state))
+          else { return .refused }
         } else if original.isEmpty, state.pending[file] == nil, state.writing[file] == nil {
           guard Self.canReceive(file, state: state) else { return .refused }
         } else {
