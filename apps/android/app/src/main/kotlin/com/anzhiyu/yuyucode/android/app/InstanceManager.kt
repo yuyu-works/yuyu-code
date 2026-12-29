@@ -253,12 +253,16 @@ class InstanceManager(
     private val teamsByServer = ConcurrentHashMap<String, ServerTeams>()
 
     init {
-        // The app may have ended before a removed server's data was gone, or written some of it again since.
+        resumeRemovals()
+        forgetUnusedSignIns()
+    }
+
+    private fun resumeRemovals() {
+        // A former address has its own storage key. Only remove addresses explicitly retired.
         for (key in registry.currentState.removedKeys) {
             // What fails, as on a full disk, is tried again at the next start.
             runCatching { if (destroyCompanyInstanceStorage(key)) registry.forgetRemoved(key) }
         }
-        forgetUnusedSignIns()
     }
 
     /**
@@ -614,10 +618,10 @@ class InstanceManager(
     @Synchronized
     fun save(server: ServerInstance): ServerInstance {
         registry.recoverForRegistration()
+        resumeRemovals()
         // A delayed sign-out can also be clearing this scope. Never let it race the new registration.
         if (server.key in registry.currentState.removedKeys) {
-            if (!destroyCompanyInstanceStorage(server.key)) throw IOException("Company storage cleanup is pending")
-            registry.forgetRemoved(server.key)
+            throw IOException("Company storage cleanup is pending")
         }
         return registry.upsert(server)
     }

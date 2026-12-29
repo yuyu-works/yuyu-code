@@ -741,6 +741,30 @@ class InstanceManagerTest {
     }
 
     @Test
+    fun `adding a new address retries removed addresses without touching another registration`(@TempDir root: File) {
+        val context = DeviceContext(root)
+        val vaults = Vaults(context)
+        val manager = startApp(context, vaults)
+        val former = manager.save(company(InstancePolicyDocument()))
+        val kept = manager.save(company(InstancePolicyDocument(), "https://other.corp.example"))
+        val privateFile = File(manager.createScope(kept).layout.filesRoot, "keep")
+        privateFile.writeText("retained")
+        val old = manager.createScope(former).layout
+        manager.registry.remove(former.key)
+        context.deletePrefs = { it != old.prefsName }
+        assertFalse(manager.destroyCompanyInstanceStorage(former.key))
+        old.filesRoot.mkdirs()
+        File(old.filesRoot, "late").writeText("removed")
+        context.deletePrefs = { true }
+        val next = manager.save(company(InstancePolicyDocument(), "https://new.corp.example"))
+        assertEquals(former.instanceId, next.instanceId)
+        assertFalse(old.filesRoot.exists())
+        assertTrue(manager.registry.currentState.removedKeys.isEmpty())
+        assertEquals("retained", privateFile.readText())
+        assertEquals(kept.key, manager.registry.findByKey(kept.key)?.key)
+    }
+
+    @Test
     fun `a server added again starts empty and keeps what it saves`(@TempDir root: File) {
         val context = DeviceContext(root)
         val vaults = Vaults(context)
