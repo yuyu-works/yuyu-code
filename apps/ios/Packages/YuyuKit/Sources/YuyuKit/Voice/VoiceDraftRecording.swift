@@ -6,6 +6,8 @@ import Foundation
 public final class VoiceDraftRecording {
   public enum Target: Hashable, Sendable {
     case bot(BotFirstMessageTarget)
+    case session(hostId: String, sessionId: String)
+    case newSession(UUID)
   }
 
   private let target: Target
@@ -32,6 +34,11 @@ public final class VoiceDraftRecording {
     } else {
       keep(words)
     }
+  }
+
+  /// Leaving the page can never authorize the pending Send action.
+  public func interrupt(_ visible: String) {
+    finish(visible)
   }
 
   public func cancel() {

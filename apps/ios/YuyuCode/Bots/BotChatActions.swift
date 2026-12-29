@@ -435,7 +435,7 @@ struct BotChatAsked: Equatable {
 
   var prompting: Bool { renaming != nil || deleting != nil || failure != nil }
 
-  func items(for target: BotChatTarget, in app: AppModel) -> [PopItem] {
+  func items(for target: BotChatTarget, in app: AppModel, beforeArchive: @escaping () -> Void = {}) -> [PopItem] {
     let host = target.host
     let chat = target.chat
     let offline = target.current == nil || busy
@@ -472,6 +472,7 @@ struct BotChatAsked: Equatable {
       if choices.archive {
         items.append(
           .row(String(localized: "Archive"), icon: .archiveBox, disabled: offline) {
+            beforeArchive()
             self.remove(target, permanently: false, in: app)
           })
       } else if chat.archived {

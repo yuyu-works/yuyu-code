@@ -47,6 +47,41 @@ struct VoiceDraftRecordingTests {
     #expect(editor.sent == ["second"])
   }
 
+  @Test func leavingOrBeingCoveredReturnsOnlyTheOriginalPartialOnce() {
+    let session = VoiceDraftRecording.Target.session(hostId: "host", sessionId: "old")
+    let editor = Editor(session)
+    let recording = editor.record()
+    editor.target = .session(hostId: "host", sessionId: "new")
+    recording.interrupt("  visible words  ")
+    recording.interrupt("again")
+    recording.finish("late", using: editor.send)
+    #expect(editor.drafts == [session: ["visible words"]])
+    #expect(editor.sent.isEmpty)
+  }
+
+  @Test func cancellingAndLeavingAnEmptyRecordingKeepNothing() {
+    let editor = Editor(.newSession(UUID()))
+    let cancelled = editor.record()
+    cancelled.cancel()
+    cancelled.interrupt("discarded")
+    cancelled.finish("late", using: editor.send)
+    let empty = editor.record()
+    empty.interrupt("  ")
+    empty.finish("late", using: editor.send)
+    #expect(editor.drafts.isEmpty)
+    #expect(editor.sent.isEmpty)
+  }
+
+  @Test func interruptedWordsUseTheExistingCaretAndSpacing() {
+    var result: VoiceTranscriptInsertion.Result?
+    let recording = VoiceDraftRecording(
+      target: .session(hostId: "host", sessionId: "session"), current: { nil },
+      keep: { result = VoiceTranscriptInsertion.insert($0, into: "one three", caretUTF16Offset: 3) })
+    recording.interrupt("two")
+    #expect(result?.text == "one two three")
+    #expect(result?.caretUTF16Offset == 7)
+  }
+
   @MainActor
   private final class Editor {
     var target: VoiceDraftRecording.Target

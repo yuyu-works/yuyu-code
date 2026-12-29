@@ -15,6 +15,22 @@ struct FileDraftsTests {
     return false
   }
 
+  @Test func departingVoiceCannotReplaceANewerNewSessionDraft() {
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let store = DraftStore(folder: folder, delay: 60, inbox: nil)
+    let before = store.newSessionRevision
+    let original = SessionDraft(text: "typed and dictated")
+    #expect(store.saveNewSession(original, on: nil, ifUnchanged: before))
+    store.flushNow()
+    #expect(DraftStore(folder: folder, inbox: nil).newSessionDraft()?.draft == original)
+    let last = store.newSessionRevision
+    store.saveNewSession(SessionDraft(text: "other session"), on: "other")
+    #expect(!store.saveNewSession(original, on: nil, ifUnchanged: last))
+    #expect(store.newSessionDraft()?.draft.text == "other session")
+    #expect(store.newSessionDraft()?.hostId == "other")
+    store.flushNow()
+  }
+
   @Test func unsavedTextComesBackAfterARestartWithTheVersionItStartedFrom() async throws {
     defer { try? FileManager.default.removeItem(at: folder) }
     let store = DraftStore(folder: folder, delay: 60)

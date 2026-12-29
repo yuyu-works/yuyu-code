@@ -409,7 +409,7 @@ private struct VoiceInputModifier: ViewModifier {
       )
     }
     .onChange(of: controller.phase.isActive ? coverage : VoiceInputCoverage(), initial: true) { _, next in
-      next.cancelIfCovered(controller.cancel)
+      next.cancelIfCovered(controller.leavePage)
     }
     .onAppear {
       controller.account = app.account

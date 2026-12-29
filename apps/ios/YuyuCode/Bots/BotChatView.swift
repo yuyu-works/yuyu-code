@@ -805,7 +805,7 @@ struct BotChatView: View {
     }
     if let chat {
       let target = BotChatTarget(item: HostBot(host: host, bot: bot), chat: chat, sessionId: resolvedSessionId)
-      items += chatActions.items(for: target, in: app)
+      items += chatActions.items(for: target, in: app, beforeArchive: firstVoice.leavePage)
     }
     return items
   }

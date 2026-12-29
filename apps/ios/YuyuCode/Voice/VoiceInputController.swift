@@ -189,8 +189,12 @@ final class VoiceInputController {
     do {
       let result = try await finishRecognition()
       guard generation == id else { return "" }
-      if owner?.isCurrent != true || isCoveredByModal?() == true {
+      if owner?.isCurrent != true {
         cancel()
+        return ""
+      }
+      if isCoveredByModal?() == true {
+        leavePage()
         return ""
       }
       generation += 1
@@ -227,7 +231,7 @@ final class VoiceInputController {
     let canKeep = phase.isActive && owner?.isCurrent == true
     if canKeep { recording = nil }
     cancel()
-    if canKeep { attempt?.finish(words) }
+    if canKeep { attempt?.interrupt(words) }
   }
 
   func cancel(_ attempt: VoiceDraftRecording) {
@@ -287,7 +291,7 @@ final class VoiceInputController {
       return
     }
     guard phase == .recording else { return }
-    let text = await finish()
+    let text = await finish(using: onAutoFinish)
     if !text.isEmpty { onAutoFinish?(text) }
   }
 
@@ -559,7 +563,7 @@ final class VoiceInputController {
       do {
         for await pcm in audio {
           guard !Task.isCancelled, let self, self.generation == id else { return }
-          guard self.isCoveredByModal?() != true else { return self.cancel() }
+          guard self.isCoveredByModal?() != true else { return self.leavePage() }
           try await client.appendPcm(pcm)
         }
       } catch {
@@ -653,7 +657,7 @@ final class VoiceInputController {
         do { try await Task.sleep(for: .milliseconds(200)) } catch { return }
         guard let self, self.generation == id, self.phase == .recording else { return }
         // Thread cards can present their own sheets without changing the screen's presentation state.
-        guard self.isCoveredByModal?() != true else { return self.cancel() }
+        guard self.isCoveredByModal?() != true else { return self.leavePage() }
         let elapsed = Int(startTime.duration(to: .now).components.seconds)
         if self.elapsedSeconds != elapsed { self.elapsedSeconds = elapsed }
         if elapsed >= Self.maxDurationSeconds {

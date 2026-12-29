@@ -588,6 +588,11 @@ public final class DraftStore: Sendable {
     put(draft.isEmpty ? nil : draft, in: newSessionFile, hostId: hostId)
   }
 
+  /// A closing composer can outlive its route. Never replace a newer editor's draft.
+  public func saveNewSession(_ draft: SessionDraft, on hostId: String?, ifUnchanged revision: Int) -> Bool {
+    put(draft, in: newSessionFile, hostId: hostId, immediate: true, expectedRevision: revision)
+  }
+
   @discardableResult
   public func saveNewSessionAndFlush(
     _ draft: SessionDraft, on hostId: String, ifUnchanged revision: Int? = nil

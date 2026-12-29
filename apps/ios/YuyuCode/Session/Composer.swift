@@ -436,7 +436,7 @@ struct ComposerArea: View {
         VoiceErrorBanner(
           issue: issue,
           onFallbackToSystem: {
-            voice.start(appLanguage: app.language, engineOverride: .system, isSample: app.isSample)
+            startVoice(engine: .system)
           },
           onOpenVoiceSettings: {
             voice.dismissError()
@@ -449,24 +449,20 @@ struct ComposerArea: View {
         .transition(.move(edge: .bottom).combined(with: .opacity))
       }
       ComposerTray(dimmed: !connected && !reconnecting, folded: isKeyboardDocked || voice.phase.isActive) {
-        if voice.phase.isActive {
+        if voice.phase.isActive, let recording = voice.recording {
           let hasAnyText =
             !voice.transcript.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
           VoiceRecordingBar(
             controller: voice,
             canSendDirectly: waiting == nil && (connected || reconnecting) && hasAnyText,
-            onCancel: { voice.cancel() },
+            onCancel: { voice.cancel(recording) },
             onDoneToDraft: {
-              Task { @MainActor in
-                let text = await voice.finish()
-                guard !text.isEmpty else { return }
+              voice.finishDraft(recording) { text in
                 insertVoiceTranscript(text, focusEditor: true)
               }
             },
             onDirectSend: {
-              Task { @MainActor in
-                let text = await voice.finish()
-                guard !text.isEmpty else { return }
+              voice.finishDraft(recording) { text in
                 insertVoiceTranscript(text, focusEditor: false)
                 if waiting == nil && (connected || reconnecting) && model.canSend {
                   sendCurrentDraft()
@@ -563,6 +559,7 @@ struct ComposerArea: View {
     .keyboardAway(while: modelSheetOpen, focused: $focused)
     .onChange(of: focused, initial: true) { model.composing = focused }
     .voiceInput(voice, keyboard: keyboard)
+    .onChange(of: ObjectIdentifier(model)) { voice.leavePage() }
     .coversVoiceInput(
       modelSheetOpen || attachDialogOpen || choosingPhotos || takingPhoto || choosingFiles
     )
@@ -576,8 +573,30 @@ struct ComposerArea: View {
       model.composing = false
       model.historyOpen = false
       voice.onAutoFinish = nil
-      voice.cancel()
+      voice.leavePage()
     }
+  }
+
+  private func startVoice(engine: VoiceInputEngine? = nil) {
+    let session = model
+    let host = session.host
+    let target = VoiceDraftRecording.Target.session(hostId: host.id, sessionId: session.id)
+    let recording = VoiceDraftRecording(
+      target: target,
+      current: {
+        guard model === session, app.host(host.id) === host, !host.wasRemoved else { return nil }
+        return .session(hostId: model.host.id, sessionId: model.id)
+      },
+      keep: { words in
+        guard app.host(host.id) === host, !host.wasRemoved else { return }
+        let inserted = VoiceTranscriptInsertion.insert(words, into: session.draft, caretUTF16Offset: caret)
+        session.draft = inserted.text
+        if model === session {
+          caret = inserted.caretUTF16Offset
+          moveCaret = inserted.caretUTF16Offset
+        }
+      })
+    voice.start(appLanguage: app.language, engineOverride: engine, isSample: app.isSample, recording: recording)
   }
 
   private func insertVoiceTranscript(_ text: String, focusEditor: Bool) {
@@ -794,7 +813,7 @@ struct ComposerArea: View {
         compactHitArea: true
       ) {
         focused = false
-        voice.start(appLanguage: app.language, isSample: app.isSample)
+        startVoice()
       }
       if state.showsSeparateStop {
         Button(action: model.stop) {
