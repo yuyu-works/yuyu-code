@@ -2218,6 +2218,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
         settingsPatch,
         preparedSettings.sourceKeysByPath,
         {
+          expectedRunningSend: batch.expectedRunningSend,
           onSettingFailed: (key, reason) => {
             const existing = settingOutcomes.find((o) => o.key === key)
             if (existing) {
@@ -2819,8 +2820,7 @@ export class DesktopLocalSyncAdapter implements LocalSyncAdapter {
           modelProviders: restoreDomains.has('optional'),
         }
 
-    const currentRaw = await this.readLocalInput()
-    const currentExported = exportPortableWorkspace(currentRaw, {
+    const currentExported = exportPortableWorkspace(await this.readLocalInput(), {
       optionalDomains: effectiveOptional,
     })
     // What the snapshot could not read then was on this computer all the same.
