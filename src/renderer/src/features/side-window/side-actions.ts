@@ -293,8 +293,13 @@ async function show(
     return
   }
   if (!asksHere(setup)) {
-    setSideWindow(sessionId, { shown: lastShown(sessionId) })
     if (passage) heldPassages.set(sessionId, passage)
+    const shown = setup?.way === 'separate' ? null : lastShown(sessionId)
+    if (setup?.way === 'separate') {
+      const quote = passage && joinSideQuotes(sideDraft(sessionId).quote, passage.text)
+      openSideChat(sessionId, quote ?? undefined)
+    }
+    setSideWindow(sessionId, { shown })
     return
   }
   const side = (options.fresh ? null : lastShown(sessionId)) ?? (await openBlank(sessionId))
@@ -407,7 +412,8 @@ export async function keepSide(sessionId: string, sideId: string): Promise<void>
 /** Opens a session given the conversation as text, for an agent that cannot answer beside it. */
 export async function openApart(sessionId: string): Promise<void> {
   if (pageIsKept(sessionId) || sideWindowOf(sessionId).setup?.way !== 'separate') return
-  const passage = heldPassages.get(sessionId)
+  const parent = useThreadsStore.getState().replicas[sessionId]?.state?.session.sideChat
+  const passage = !parent || sideDraft(sessionId).quote ? heldPassages.get(sessionId) : undefined
   const apart = await host('sessions.sideApart', { sessionId })
   useSessionsStore.getState().upsert(apart)
   if (passage) quoteInto(apart.id, { ...passage, sessionId })

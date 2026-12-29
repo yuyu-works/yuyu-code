@@ -117,7 +117,9 @@ export default function SideWindow({ sessionId }: { sessionId: string }) {
       >
         <SideHead sessionId={sessionId} side={side} />
       </div>
-      {setup && setup.way !== 'old' && <EarlierDraft sessionId={sessionId} />}
+      {setup && setup.way !== 'old' && setup.way !== 'separate' && (
+        <EarlierDraft sessionId={sessionId} />
+      )}
       {setup?.way === 'old' ? (
         <Placeholder value={<Spinner className="size-4 text-muted-foreground" />}>
           <LegacySideChat key={sessionId} sessionId={sessionId} />
@@ -431,6 +433,7 @@ function SideList({
   const { t } = useTranslation(['session', 'common'])
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLButtonElement>(null)
+  const separate = useSideWindow(sessionId, (window) => window.setup?.way === 'separate')
   const waiting = sides.some((one) => one.id !== side?.id && one.status === 'awaiting_permission')
   return (
     // A press on the name may be the start of a drag, so the menu opens with the click after it.
@@ -466,6 +469,12 @@ function SideList({
             </span>
           </DropdownMenuItem>
         ))}
+        {separate && side && (
+          <DropdownMenuItem onClick={() => openSide(sessionId)}>
+            <MenuGlyph icon={BubbleChatQuestionIcon} />
+            {t('side.title')}
+          </DropdownMenuItem>
+        )}
         {old && (
           <>
             {sides.length > 0 && <DropdownMenuSeparator />}
@@ -537,6 +546,10 @@ function CannotAsk({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation('session')
   const way = useSideWindow(sessionId, (window) => window.setup?.way)
   const main = useSessionsStore((s) => s.byId[sessionId])
+  const kept = useKeptPage(sessionId)
+  const canAskOnParent = useThreadsStore(
+    (s) => s.replicas[sessionId]?.state?.session.sideChat != null,
+  )
   const used = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.usage?.used ?? 0)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -550,6 +563,7 @@ function CannotAsk({ sessionId }: { sessionId: string }) {
       await openApart(sessionId)
     } catch (e) {
       setError(errorMessage(e))
+    } finally {
       setBusy(false)
     }
   }
@@ -563,12 +577,18 @@ function CannotAsk({ sessionId }: { sessionId: string }) {
   }
   return (
     <div className="ks-side__cannot">
-      <h3>{t('side.apart.title', { agent })}</h3>
+      {canAskOnParent ? (
+        <Placeholder value={<Spinner className="size-4 text-muted-foreground" />}>
+          <LegacySideChat key={sessionId} sessionId={sessionId} />
+        </Placeholder>
+      ) : (
+        <h3>{t('side.apart.title', { agent })}</h3>
+      )}
       <p>
         {used > 0 ? t('side.apart.bodyTokens', { tokens: tokens(used) }) : t('side.apart.body')}
       </p>
-      {passage && <blockquote>{passage.text}</blockquote>}
-      <Button className="self-start" disabled={busy} onClick={() => void apart()}>
+      {!canAskOnParent && passage && <blockquote>{passage.text}</blockquote>}
+      <Button className="self-start" disabled={busy || kept} onClick={() => void apart()}>
         {busy && <Spinner />}
         {t('side.apart.open')}
       </Button>

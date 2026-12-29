@@ -860,3 +860,50 @@ it('does not offer a borrowed agent on a saved page', async () => {
   expect(view.getByRole('button', { name: 'Send' }).hasAttribute('disabled')).toBe(true)
   expect(request.mock.calls.some(([m]) => m === 'sessions.sideAgents')).toBe(false)
 })
+
+it('asks Codex beside a Cline conversation without opening a separate session', async () => {
+  borrowedChat('cline' as AgentId)
+  markSessionLocal('side-draft')
+  const earlier = {
+    ...useSessionsStore.getState().byId.pinned!,
+    id: 'side-draft',
+    parentId: 'pinned',
+    title: 'Previous chat',
+    side: { of: 'pinned', access: 'read', readAt: 1 },
+  }
+  useThreadsStore.setState((s) => ({
+    replicas: { ...s.replicas, 'side-draft': thread('side-draft') as never },
+  }))
+  const request = vi.fn(async (method: string) => {
+    if (method === 'sessions.sides') {
+      return { sides: [earlier], way: 'separate', readOnly: false, rereads: null }
+    }
+    if (method === 'sessions.sideAgents') return { agents: [{ agentId: 'codex', name: 'Codex' }] }
+    return { outcome: 'started' }
+  })
+  Object.assign(window.kettu, { agents: { request } })
+  openSide('pinned', { passage: { text: 'This line', entryId: 'a', start: 1, end: 10 } })
+  await settle()
+  const view = renderSideWindow()
+  await settle()
+  expect(view.getByRole('button', { name: 'Open a session' })).toBeTruthy()
+  expect(sideInput()).not.toBeNull()
+  fireEvent.change(sideInput()!, { target: { value: 'Why?' } })
+  fireEvent.click(view.getByRole('button', { name: 'Send' }))
+  await settle()
+  expect(request.mock.calls.filter(([m]) => m === 'sessions.sideAsk')).toMatchObject([
+    ['sessions.sideAsk', { agentId: 'codex', question: 'Why?', quote: 'This line' }],
+  ])
+  fireEvent.click(view.container.querySelector('button.ks-side__name')!)
+  await settle()
+  fireEvent.click(view.getByRole('menuitem', { name: /Previous chat/ }))
+  await settle()
+  expect(sideInput()).toBeNull()
+  fireEvent.click(view.container.querySelector('button.ks-side__name')!)
+  await settle()
+  fireEvent.click(view.getByRole('menuitem', { name: 'Side chat' }))
+  await settle()
+  expect(sideInput()).not.toBeNull()
+  expect(request.mock.calls.some(([m]) => m === 'sessions.sideApart')).toBe(false)
+  expect(request.mock.calls.some(([m]) => m === 'sessions.sideOpen')).toBe(false)
+})
