@@ -48,7 +48,7 @@ import {
 } from '@renderer/features/files/operations'
 import { openSessionLink, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -1117,7 +1117,7 @@ function PrSection({
 
 function ContinueSection({ status }: { status: GitStatus }) {
   const { t } = useTranslation('git')
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   const running = useGitStore((s) => s.running[status.projectPath]?.kind ?? null)
   const command = continueCommand(status)
   if (!command || !status.operation) return null
@@ -1161,12 +1161,7 @@ function ContinueSection({ status }: { status: GitStatus }) {
           primary
           label={copied ? t('timeline.copied') : t('pane.copyContinue')}
           tip={t('pane.continueHint', { command })}
-          onClick={() =>
-            void copyOrTell(command, () => {
-              setCopied(true)
-              setTimeout(() => setCopied(false), 1500)
-            })
-          }
+          onClick={() => copy(command)}
         />
       </div>
     </section>

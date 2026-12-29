@@ -1,8 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { Copy01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
-import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 
 /** Between a Markdown or SVG file drawn as it shows and its text in the editor. */
@@ -41,7 +41,7 @@ export function PathCopy({
   children?: ReactNode
 }) {
   const { t } = useTranslation(['files', 'common'])
-  const [copied, setCopied] = useState(false)
+  const [copied, copy] = useCopied()
   const label = copied ? t('common:actions.copied') : t('preview.copyPath')
   return (
     <button
@@ -50,12 +50,7 @@ export function PathCopy({
       title={`${shown} · ${label}`}
       aria-label={`${shown}, ${label}`}
       data-copied={copied || undefined}
-      onClick={() =>
-        void copyOrTell(path, () => {
-          setCopied(true)
-          setTimeout(() => setCopied(false), 1500)
-        })
-      }
+      onClick={() => copy(path)}
     >
       {/* The bidi isolate keeps a path's slashes in place in the right-to-left box. */}
       {children ?? (
