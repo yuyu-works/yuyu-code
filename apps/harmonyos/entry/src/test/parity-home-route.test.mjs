@@ -149,6 +149,61 @@ test('wire visibility and the dispatch owner survive same-named Bots on two comp
   assert.deepEqual(calls, [['chats', 'a', 'bot', 'sent', 'a', '/code'], ['chats', 'b', 'bot', 'sent', 'a', '/code']]);
 });
 
+test('Home imports only matching classic folds once, after the paired computers are known', () => {
+  const folds = {
+    'host:a': false, 'host:b': true, 'project:a//code': false, 'project:b//code': true,
+    'project:a/:none': true, 'project:gone//code': false, 'a/task/job': true, 'a/session': false,
+    'bot:a/bot': false, 'project:a/': true,
+  };
+  const { parts, store, disk, render, scope } = fixture('Home', { hostsUnread: true, homeFolds: { ...folds } });
+  const original = JSON.stringify(Object.entries(folds).map(([key, open]) => ({ key, open })));
+  disk.set('homeFolds', original);
+  parts.AppStorage.setOrCreate('homeBotsCollapsed', true);
+  parts.AppStorage.setOrCreate('homePinnedCollapsed', true);
+  assert.equal(render().onReadMode('host:a'), undefined);
+  store.hosts = [host('a'), host('b')];
+  store.hostsUnread = false;
+  const page = render();
+  const expected = {
+    'host:a': 'closed', 'host:b': 'full', 'project:a//code': 'closed', 'project:b//code': 'full',
+    'project:a/:none': 'full', bots: 'closed', pinned: 'closed',
+  };
+  for (const [key, mode] of Object.entries(expected)) assert.equal(page.onReadMode(key), mode, key);
+  assert.deepEqual(parts.readModes(store.workflowOwner()), expected);
+  assert.equal(disk.get('homeFolds'), original);
+  assert.deepEqual(store.homeFolds, folds);
+  page.onWriteMode('host:a', 'full');
+  page.onWriteMode('pinned', 'full');
+  page.onWriteMode('project:a//code', 'short');
+  store.homeFolds['project:b//new'] = false;
+  const reopened = new parts.HomeModes();
+  reopened.sync(store);
+  assert.deepEqual(['host:a', 'pinned', 'project:a//code', 'project:b//new'].map(k => reopened.read(k)),
+    ['full', 'full', 'short', undefined]);
+  parts.forgetHomeModes();
+  scope.server = 'other';
+  reopened.sync(store);
+  for (const key of Object.keys(expected)) assert.equal(reopened.read(key), undefined, key);
+});
+
+test('the demo does not consume the import and newer modes win over old folds', () => {
+  const { parts, disk, render, store } = fixture('Home', { demoOnly: true,
+    homeFolds: { 'project:a//code': false, 'host:a': false } });
+  assert.equal(render().onReadMode('host:a'), undefined);
+  disk.set('homeListModes', JSON.stringify({ owner: store.workflowOwner(), modes: {
+    'project:a//code': 'closedShort', 'bot:a/helper': 'short',
+  } }));
+  store.demoOnly = false;
+  const home = render();
+  assert.equal(home.onReadMode('host:a'), 'closed');
+  assert.equal(home.onReadMode('project:a//code'), 'closedShort');
+  assert.equal(home.onReadMode('bot:a/helper'), 'short');
+  parts.forgetHomeModes(store.workflowOwner(), 'a');
+  const reopened = new parts.HomeModes();
+  reopened.sync(store);
+  assert.equal(reopened.read('host:a'), undefined);
+});
+
 test('folds survive remounts, prune a removed computer and never transfer to a new server', () => {
   const { parts, store, disk, scope, render } = fixture();
   store.hosts = [host('a'), host('b')];
