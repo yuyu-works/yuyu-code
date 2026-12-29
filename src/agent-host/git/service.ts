@@ -2410,11 +2410,14 @@ export function createGitService(
         branch: status.head.branch,
         remote,
         remoteBranch: remoteBranch ?? status.head.branch,
-        onRemoteError: (message) =>
+        onRemoteError: (message) => {
           log(
             'warn',
             `${status.projectPath}: ls-remote tags check failed for ${remote}: ${message}`,
-          ),
+          )
+          // Only a successful empty check lets the caller honor push.followTags.
+          throw new Error(message)
+        },
       })
     },
 
