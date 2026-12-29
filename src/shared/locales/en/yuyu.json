@@ -904,6 +904,7 @@
       "troubleBody": "Usually your company account isn’t set up for Yuyu Code yet, or it’s turned off. Ask IT, then try again.",
       "timeoutTitle": "Sign-in didn’t finish",
       "timeoutBody": "Your browser didn’t come back within 10 minutes.",
+      "cancelledBody": "You canceled on the sign-in page, or your company hasn’t allowed this account to sign in.",
       "rejectedTitle": "Sign-in didn’t finish",
       "rejectedBody": "{{server}} didn’t accept this sign-in. Try again, and ask IT if it keeps happening.",
       "cantOpenTitle": "Couldn’t open your browser",
