@@ -280,6 +280,7 @@ export struct SessionDetailPage {
   @Prop showPanelButton: boolean = true;
   @Prop hideHeader: boolean = false;
   @Prop @Watch('syncDockPlace') hideComposer: boolean = false;
+  @Prop contentMaxWidth: number = 760;
   /** A task the Bot of this chat has running, shown on a strip above the bar. */
   @Prop botWork: BotRequest | undefined = undefined;
   @Prop botWorkCount: number = 0;
@@ -3591,7 +3592,8 @@ export struct SessionDetailPage {
               .margin({ bottom: 7 });
             }.height('100%').hitTestBehavior(HitTestMode.Transparent);
           }
-        }.width('100%').layoutWeight(1);
+        }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth }).layoutWeight(1);
+        Column() {
         if (this.isComputerUseLive()) {
           Column() {
             ComputerUseLiveBanner({
@@ -4043,6 +4045,7 @@ export struct SessionDetailPage {
           // No bar, as when the app starts with the computer away: the strip keeps clear of the screen's edge.
           Column().width('100%').height(this.bottomInset);
         }
+        }.width('100%').constraintSize({ maxWidth: this.contentMaxWidth });
       }.width('100%').height('100%').backgroundColor(this.palette.app)
         .onTouch((event: TouchEvent): void => {
           if (event.type === TouchType.Up) this.editor.stopEditing();

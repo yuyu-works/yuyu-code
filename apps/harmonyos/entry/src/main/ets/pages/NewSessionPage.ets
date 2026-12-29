@@ -2232,6 +2232,7 @@ export struct NewSessionPage {
         }
 
         // Streamlined v21 Composer with enabled `@` mentions & `/` slash commands
+        Column() {
         NewSessionComposer({
           currentHost: (): string => this.hostId,
           currentPrompt: (): string => this.prompt,
@@ -2302,6 +2303,9 @@ export struct NewSessionPage {
           },
           onGeometry: (geometry: ComposerGeometry): void => { this.geometry = geometry; },
         }).enabled(!this.draftPending);
+        }
+        .width('100%')
+        .constraintSize({ maxWidth: 760 });
       }
       .width('100%')
       .height('100%')

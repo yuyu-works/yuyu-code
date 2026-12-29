@@ -736,6 +736,7 @@ export struct YuyuProjectListPage {
 
   build() {
     Column() {
+      Column() {
       this.Top();
       YuyuSessionList({
         identity: this.identity() + '/' + this.actionVersion, swipeGuard: this.swipeGuard,
@@ -768,8 +769,9 @@ export struct YuyuProjectListPage {
             sessionListWords(this.language).newSession.replace('{name}', this.title()),
           onTap: (): void => this.onNewSession(this.input.hostId, this.input.path) });
       }
-    }.width('100%').height('100%').constraintSize({ maxWidth: 680 }).backgroundColor(this.palette.desk)
-      .padding({ top: this.topInset, bottom: this.bottomInset })
+      }.width('100%').height('100%').constraintSize({ maxWidth: 680 })
+      .padding({ top: this.topInset, bottom: this.bottomInset });
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor(this.palette.desk)
       .bindSheet($$this.recordShown, this.RecordSheet, {
         height: SheetSize.FIT_CONTENT, dragBar: true, showClose: false, backgroundColor: this.palette.desk,
         onWillAppear: (): void => backSteps.notifyCover(),

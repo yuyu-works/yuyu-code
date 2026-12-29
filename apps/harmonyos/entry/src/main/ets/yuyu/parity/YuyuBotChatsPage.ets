@@ -316,7 +316,8 @@ export struct YuyuBotChatsPage {
   }
 
   build() {
-    Stack({ alignContent: Alignment.Top }) {
+    Column() {
+      Stack({ alignContent: Alignment.Top }) {
       Column() {
         this.Top();
         YuyuSessionList({
@@ -341,7 +342,8 @@ export struct YuyuBotChatsPage {
       PopMenu({ bottomInset: this.bottomInset, anchor: this.anchor, open: this.menuOpen, palette: this.palette, isDark: this.isDark,
         textSizeIndex: this.textSizeIndex, reduceMotion: this.reduceMotion, entries: (): PopEntry[] => this.menu(),
         closeLabel: partsWords(this.language).closeMenu, onClose: (): void => { this.menuOpen = false; } });
-    }.id('bot-list-stage').constraintSize({ maxWidth: 680 }).width('100%').height('100%')
-      .backgroundColor(this.palette.desk).onSizeChange((): void => { this.menuOpen = false; });
+      }.id('bot-list-stage').constraintSize({ maxWidth: 680 }).width('100%').height('100%')
+      .onSizeChange((): void => { this.menuOpen = false; });
+    }.width('100%').height('100%').alignItems(HorizontalAlign.Center).backgroundColor(this.palette.desk);
   }
 }

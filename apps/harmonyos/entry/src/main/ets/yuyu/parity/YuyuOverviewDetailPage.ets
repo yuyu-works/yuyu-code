@@ -483,8 +483,8 @@ export struct YuyuOverviewDetailPage {
             if (this.canWrite() && this.item.online) {
               this.Reply();
             }
-          }.width('100%').alignItems(HorizontalAlign.Start).padding({ bottom: this.bottomInset + 20 });
-        }.width('100%').layoutWeight(1).scrollBar(BarState.Off);
+          }.width('100%').constraintSize({ maxWidth: 640 }).alignItems(HorizontalAlign.Start).padding({ bottom: this.bottomInset + 20 });
+        }.width('100%').layoutWeight(1).align(Alignment.Top).scrollBar(BarState.Off);
       }.width('100%').height('100%').padding({ left: 16, right: 16 }).backgroundColor(this.palette.desk);
       if (this.pin) {
         PinPlaceSheet({ store: this.store, target: this.pin, palette: this.palette, lang: this.language, isDark: this.isDark,

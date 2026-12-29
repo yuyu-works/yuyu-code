@@ -569,7 +569,7 @@ export struct YuyuNewSessionPage {
           }
         }
         .width('100%')
-        .constraintSize({ maxWidth: this.workflowMode ? 720 : 402 })
+        .constraintSize({ maxWidth: 760 })
         .padding({ left: HomeSize.edge, right: HomeSize.edge, top: 8, bottom: 16 });
       }
       .layoutWeight(1)

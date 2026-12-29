@@ -3560,8 +3560,8 @@ export struct SearchMarketplace {
           }
         }
         .width('100%')
-        .height('100%')
-        .backgroundColor(this.palette.desk);
+        .constraintSize({ maxWidth: 760 })
+        .height('100%');
       }
 
       // Separate zero-size sheet anchors
@@ -3622,6 +3622,8 @@ export struct SearchMarketplace {
     }
     .width('100%')
     .height('100%')
-    .backgroundColor(this.palette.desk);
+    .alignContent(Alignment.Top)
+    .backgroundColor(this.palette.desk)
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP]);
   }
 }

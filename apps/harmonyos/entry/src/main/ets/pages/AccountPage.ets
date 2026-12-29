@@ -575,6 +575,7 @@ export struct AccountPage {
       });
     } else {
     Refresh({ refreshing: $$this.refreshing }) {
+      Column() {
       List() {
         // 1. Hero profile section (avatar, display name, email, Change on kettu.sh pill, footnote).
         if (this.profile() !== null) {
@@ -839,11 +840,17 @@ export struct AccountPage {
         }
       }
       .width('100%')
+      .constraintSize({ maxWidth: 760 })
       .height('100%')
       .padding({ left: 16, right: 16, top: 6 })
       .contentEndOffset(36 + this.bottomInset)
       .scrollBar(BarState.Off)
       .edgeEffect(EdgeEffect.Spring);
+      }
+      .width('100%')
+      .height('100%')
+      .alignItems(HorizontalAlign.Center)
+      .backgroundColor(this.palette.desk);
     }
     .layoutWeight(1)
     .width('100%')

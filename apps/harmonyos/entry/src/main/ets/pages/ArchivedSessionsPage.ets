@@ -864,12 +864,15 @@ export struct ArchivedSessionsPage {
           }
         }
         .width('100%')
+        .constraintSize({ maxWidth: 760 })
         .layoutWeight(1)
         .scrollBar(BarState.Off)
         .edgeEffect(EdgeEffect.Spring);
       }
       .width('100%')
-      .height('100%');
+      .height('100%')
+      .alignItems(HorizontalAlign.Center)
+      .backgroundColor(this.palette.desk);
 
       // Floating Liquid Glass bottom batch action bar in Select mode
       if (this.selecting) {

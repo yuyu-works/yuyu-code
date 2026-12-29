@@ -1744,6 +1744,7 @@ export struct BotChatPage {
           .padding({ left: 22, right: 22, top: 20, bottom: 20 });
         }
         .width('100%')
+        .constraintSize({ maxWidth: 680 })
         .alignItems(HorizontalAlign.Center);
       }
       .align(Alignment.Top)
@@ -1763,7 +1764,7 @@ export struct BotChatPage {
             onReplyInstead: (): void => this.messageBotInstead(),
           });
         }
-        .padding({ left: 8, right: 8, bottom: 8 + this.bottomInset });
+        .width('100%').constraintSize({ maxWidth: 680 }).padding({ left: 8, right: 8, bottom: 8 + this.bottomInset });
       } else {
         this.FirstComposer();
       }
@@ -2021,7 +2022,8 @@ export struct BotChatPage {
         .border({ width: 0.5, color: this.palette.line });
       }
     }
-    .width('100%');
+    .width('100%')
+    .constraintSize({ maxWidth: 680 });
   }
 
   private isOutsideGroupCapped(): boolean {
@@ -2329,6 +2331,7 @@ export struct BotChatPage {
                   showBackButton: false,
                   hideHeader: true,
                   hideComposer: this.shouldShowApprovalDock(),
+                  contentMaxWidth: 680,
                   botSideChat: this.canOpenSideChat(),
                   externalActionSignal: this.sessionActionSignal,
                   botWork: this.shouldShowApprovalDock() ? undefined : this.activeWorkRequest(),

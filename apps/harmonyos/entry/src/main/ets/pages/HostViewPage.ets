@@ -1239,7 +1239,8 @@ export struct HostViewPage {
           }
         }
         .padding({ left: 16, right: 16, top: 12, bottom: 32 + this.bottomInset })
-        .width('100%');
+        .width('100%')
+        .constraintSize({ maxWidth: 760 });
       }
       .id('host-detail:' + this.hostId)
       .align(Alignment.Top)

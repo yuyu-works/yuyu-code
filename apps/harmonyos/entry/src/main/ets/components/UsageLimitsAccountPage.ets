@@ -421,7 +421,7 @@ export struct UsageLimitsAccountPage {
               .border({ width: this.subscriptionDates ? 1 : 0, color: this.palette.lineSubtle })
               .borderRadius(this.subscriptionDates ? 18 : 16)
               .onClick(() => { if (this.card) this.onOpenUsage(this.card.hostId, this.card.agentId); });
-          }.width('100%').alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 32 });
+          }.width('100%').constraintSize({ maxWidth: 680 }).alignItems(HorizontalAlign.Start).padding({ left: 16, right: 16, top: 8, bottom: 32 });
         }.align(Alignment.Top).width('100%').layoutWeight(1);
       }
     }.width('100%').height('100%').backgroundColor(this.palette.desk);
