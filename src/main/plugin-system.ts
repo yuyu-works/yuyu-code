@@ -115,7 +115,7 @@ export class PluginSystem {
         await deps.openFile(call.path, call.root).catch((error: unknown) => {
           log.warn(`Did not open a file for a plugin: ${(error as Error).message}`)
           throw new Error(
-            'Kettu cannot open that: it takes a file that exists inside the folder, and never a ' +
+            `${PRODUCT_NAME} cannot open that: it takes a file that exists inside the folder, and never a ` +
               'program, a script or a folder',
           )
         })

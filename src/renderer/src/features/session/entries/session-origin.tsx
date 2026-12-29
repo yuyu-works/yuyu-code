@@ -1,4 +1,4 @@
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { displayExplicitToolTitle } from '@shared/yuyu/tool-labels'
 import { currentLocale } from '@renderer/lib/i18n'
 import { useState, type ReactNode } from 'react'
 import { useShallow } from 'zustand/react/shallow'
@@ -475,7 +475,12 @@ export function YuyuEventLine({
   }
   const title = sender?.title ?? from.title
   const displayTitle = from.hostName ? `${from.hostName} · ${title}` : title
-  const label = event.kind === 'work_asks' ? event.label : ''
+  const label =
+    event.kind === 'work_asks'
+      ? event.ask === 'permission' && event.label
+        ? displayExplicitToolTitle(event.label, currentLocale())
+        : event.label
+      : ''
   const icon =
     event.kind === 'work_stall'
       ? AlertCircleIcon
@@ -489,13 +494,8 @@ export function YuyuEventLine({
       ? t('kettuEvent.workStall', { count: event.minutes })
       : event.ask === 'plan'
         ? t('kettuEvent.workAsks.plan')
-        : event.label
-          ? t(`kettuEvent.workAsks.${event.ask}`, {
-              label:
-                event.ask === 'permission'
-                  ? displayToolTitle(event.label, currentLocale())
-                  : event.label,
-            })
+        : label
+          ? t(`kettuEvent.workAsks.${event.ask}`, { label })
           : t(`kettuEvent.workAsks.${event.ask}Bare`)
   return (
     <div className={cn('ks-botevent', className)} data-selectable="">

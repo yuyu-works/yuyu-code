@@ -46,8 +46,6 @@ import com.anzhiyu.yuyucode.kit.model.MarketSettings
 import com.anzhiyu.yuyucode.kit.model.McpStatus
 import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 
-private val builtinSkillPrefix = Regex("^kettu-")
-
 /** Display-only heading for the built-in MCP server card in the current UI language. */
 internal fun builtinServerDisplayTitle(rawTitle: String?): String {
     val trimmed = rawTitle?.trim().orEmpty()
@@ -238,7 +236,7 @@ fun MarketBuiltinScreen(
                                         verticalArrangement = Arrangement.spacedBy(2.dp),
                                     ) {
                                         Text(
-                                            text = sk.name.replaceFirst(builtinSkillPrefix, "yuyu-"),
+                                            text = YuyuBrand.builtinSkillName(sk.name),
                                             style = YuyuType.rowTitle.copy(fontSize = 15.sp, fontWeight = FontWeight.Medium),
                                             color = colors.ink,
                                             maxLines = 1,

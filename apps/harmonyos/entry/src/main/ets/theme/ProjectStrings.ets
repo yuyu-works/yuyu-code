@@ -417,7 +417,7 @@ const EN_PROJECT_STRINGS: ProjectStrings = {
   dAgo: '{n} d ago',
   wAgo: '{n} w ago',
 
-  terminalPermissionRequired: 'Only the owner of this host can change these from here, unless they let paired devices use its terminal.',
+  terminalPermissionRequired: 'Only the owner of this computer can change these from here, unless they let paired devices use its terminal.',
   branchNameHeading: 'Branch name',
   branchNameHint: '{slug} is generated from the first message, {type} is the kind of change, and {issue} is an issue number. Default: yuyu/{slug}.',
   filesToCopyHeading: 'Files to copy',
@@ -643,7 +643,7 @@ const ZH_PROJECT_STRINGS: ProjectStrings = {
   dAgo: '{n} 天前',
   wAgo: '{n} 周前',
 
-  terminalPermissionRequired: '仅宿主机拥有者可在此修改这些设置，除非允许配对设备使用该电脑终端。',
+  terminalPermissionRequired: '仅这台电脑的拥有者可在此修改这些设置，除非允许配对设备使用该电脑终端。',
   branchNameHeading: '分支名称模板',
   branchNameHint: '{slug} 由首条消息生成，{type} 为变更类型，{issue} 为关联议题号。默认：yuyu/{slug}。',
   filesToCopyHeading: '需复制的文件',

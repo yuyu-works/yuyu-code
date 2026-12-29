@@ -10,7 +10,7 @@ import {
 } from '@shared/message-templates'
 import type { BotMemoryReview } from './bots/memory-proposals'
 import { hasAllShownParts, partsOf, type ShownPart } from '@shared/yuyu/shown-parts'
-import { displayToolTitle } from '@shared/yuyu/tool-labels'
+import { builtinToolName, displayServerName, displayToolTitle } from '@shared/yuyu/tool-labels'
 import { normalizeWorktreeBaseBranch } from '@shared/branch-name'
 import { evaluateExistingWorktreeAccess } from './sessions/external-worktree-policy'
 import { isExistingWorktreeRequest } from '@shared/existing-worktree'
@@ -9663,7 +9663,7 @@ export class SessionManager {
     const notice = workRequestNotice(draft, permission, work ? workDir(work) : '')
     const localized =
       !notice.parts && !permission.questions?.length && draft.toolTitle
-        ? displayToolTitle(draft.toolTitle, currentLocale()) || draft.workSessionTitle
+        ? displayToolTitle(draft.toolTitle, currentLocale(), draft) || draft.workSessionTitle
         : notice.body
     const meta =
       notice.parts || (draft.toolTitleTemplate && !permission.questions?.length)
@@ -40311,10 +40311,7 @@ export class SessionManager {
         id: KETTU_ALLOW_BOT_MCP_OPTION_ID,
         name: t('permission.allowBotMcp'),
         kind: 'allow_always',
-        description: t('permission.allowBotMcpDescription', {
-          server: botMcpTool.server,
-          tool: botMcpTool.tool,
-        }),
+        description: botMcpAllowDescription(botMcpTool),
       }
       // Drop persistent harness-side `allow_always` options on Bot MCP requests so persistent
       // authorization always routes through Kettu's revocable Bot grants instead of writing
@@ -40474,7 +40471,7 @@ export class SessionManager {
         true,
         questions?.length || pending.command || !tool
           ? requestText(tool, workDir(live.record), questions)
-          : displayToolTitle(tool.title, currentLocale()),
+          : displayToolTitle(tool.title, currentLocale(), tool),
       )
       if (live.record.bot && !tellBot) this.askInBotChat(live, requestId, tool)
     } else if (live.record.origin === 'task' && this.deps.task?.current) {
@@ -50643,4 +50640,11 @@ function sameContextReport(a: ContextReport | undefined, b: ContextReport | unde
   const untimed = (report: ContextReport | undefined): unknown =>
     report && { ...report, breakdown: report.breakdown && { ...report.breakdown, observedAt: 0 } }
   return isDeepStrictEqual(untimed(a), untimed(b))
+}
+
+/** User-facing description for a Bot persistent MCP tool allow option; storage keeps raw ids. */
+export function botMcpAllowDescription(target: { server: string; tool: string }): string {
+  const server = displayServerName(target.server, currentLocale())
+  const tool = server !== target.server ? builtinToolName(target.tool) : target.tool
+  return t('permission.allowBotMcpDescription', { server, tool })
 }

@@ -598,3 +598,135 @@ test('list key helpers use raw grant/approval titles and UI language instead of 
   );
   assert.doesNotMatch(kit.swarmLanePopoverKey(taskOwn, 'ask-k', false, 'en'), /Browser tabs/);
 });
+
+test('shared samples: BUILTIN_SKILL_IDS matches tool-name-samples builtinSkills', () => {
+  assert.ok(Array.isArray(samples.builtinSkills) && samples.builtinSkills.length > 0);
+  assert.deepEqual(kit.BUILTIN_SKILL_IDS, samples.builtinSkills);
+});
+
+test('plugin denial strict branding, built-in skill names, and kind-aware workflow tools work in en and zh-CN', () => {
+  for (const [lang, zh, appName, sep] of [
+    ['en', false, 'Yuyu Code', ': '],
+    ['zh-CN', true, '鱼鱼 Code', '：'],
+  ]) {
+    // Plugin denial request: strict execute mode brands only explicit built-in MCP tool ids.
+    assert.equal(
+      kit.displayYuyuToolTitle('mcp__kettu__list_sessions', zh, 'execute'),
+      `${appName}${sep}list_sessions`,
+      `denial mcp (${lang})`,
+    );
+    assert.equal(
+      kit.displayYuyuToolTitle('kettu: browser_navigate', zh, 'execute'),
+      `${appName}${sep}browser_navigate`,
+      `denial colon (${lang})`,
+    );
+    assert.equal(
+      kit.displayYuyuToolTitle('mcp__kettu__list_sessions, mcp__github__list_issues', zh, 'execute'),
+      `${appName}${sep}list_sessions, mcp__github__list_issues`,
+      `denial mixed (${lang})`,
+    );
+    for (const verbatim of [
+      'kettu/log',
+      'kettu_sync',
+      'echo kettu: x',
+      'mcp__github__list_issues',
+      'mcp__github__kettu_search',
+    ]) {
+      assert.equal(
+        kit.displayYuyuToolTitle(verbatim, zh, 'execute'),
+        verbatim,
+        `denial verbatim ${verbatim} (${lang})`,
+      );
+    }
+
+    // Built-in skills screen helper rewrites any `kettu-` prefix from the host's built-in list.
+    assert.equal(kit.displayBuiltinSkillName('kettu-artifacts'), 'yuyu-artifacts');
+    assert.equal(kit.displayBuiltinSkillName('kettu-future-builtin'), 'yuyu-future-builtin');
+    assert.equal(kit.displayBuiltinSkillName('my-kettu-tool'), 'my-kettu-tool');
+    assert.equal(kit.displayBuiltinSkillName('code-review'), 'code-review');
+
+    // Workflow skill helpers check the built-in allowlist (case-insensitive, kettu-* or yuyu-*).
+    for (const known of ['kettu-artifacts', 'yuyu-artifacts', 'Kettu-Artifacts', 'Yuyu-Artifacts']) {
+      assert.equal(kit.isBuiltinSkill(known), true, `isBuiltinSkill(${known})`);
+      assert.equal(kit.displayWorkflowSkillName(known), 'yuyu-artifacts', `workflowSkill(${known})`);
+    }
+    for (const unknown of ['kettu-release-notes', 'kettu-x', 'yuyu-foo', 'my-kettu-tool', 'code-review']) {
+      assert.equal(kit.isBuiltinSkill(unknown), false, `isBuiltinSkill(${unknown})`);
+      assert.equal(kit.displayWorkflowSkillName(unknown), unknown, `workflowSkill(${unknown})`);
+    }
+
+    // Workflow tools preserve kind so MCP servers and skills are branded without guessing.
+    const wf = {
+      name: 'Demo',
+      description: '',
+      steps: [
+        {
+          id: 's1',
+          by: 'agent',
+          tools: {
+            mcp: ['kettu', 'Kettu', 'kettu-artifacts', 'github'],
+            skills: [
+              'kettu-artifacts',
+              'yuyu-artifacts',
+              'Kettu-Artifacts',
+              'kettu-release-notes',
+              'kettu-x',
+              'yuyu-foo',
+              'kettu',
+              'my-kettu-tool',
+              'code-review',
+            ],
+          },
+        },
+      ],
+    };
+    const items = kit.workflowUsedTools(wf);
+    assert.deepEqual(items, [
+      { kind: 'mcp', name: 'kettu' },
+      { kind: 'mcp', name: 'Kettu' },
+      { kind: 'mcp', name: 'kettu-artifacts' },
+      { kind: 'mcp', name: 'github' },
+      { kind: 'skill', name: 'kettu-artifacts' },
+      { kind: 'skill', name: 'yuyu-artifacts' },
+      { kind: 'skill', name: 'Kettu-Artifacts' },
+      { kind: 'skill', name: 'kettu-release-notes' },
+      { kind: 'skill', name: 'kettu-x' },
+      { kind: 'skill', name: 'yuyu-foo' },
+      { kind: 'skill', name: 'kettu' },
+      { kind: 'skill', name: 'my-kettu-tool' },
+      { kind: 'skill', name: 'code-review' },
+    ]);
+    assert.deepEqual(
+      items.map((item) => kit.displayWorkflowUsedTool(item, zh)),
+      [
+        appName,
+        appName,
+        'kettu-artifacts',
+        'github',
+        'yuyu-artifacts',
+        'yuyu-artifacts',
+        'yuyu-artifacts',
+        'kettu-release-notes',
+        'kettu-x',
+        'yuyu-foo',
+        'kettu',
+        'my-kettu-tool',
+        'code-review',
+      ],
+      `workflow display (${lang})`,
+    );
+  }
+
+  // Workflow tool ForEach keys stay raw, separate same-display entries, and update on language switch.
+  const ownMcp = { kind: 'mcp', name: 'kettu' };
+  const twinMcp = { kind: 'mcp', name: 'Yuyu Code' };
+  const ownSkill = { kind: 'skill', name: 'kettu-artifacts' };
+  const twinSkill = { kind: 'skill', name: 'yuyu-artifacts' };
+  assert.notEqual(kit.workflowUsedToolKey(ownMcp, 'en'), kit.workflowUsedToolKey(twinMcp, 'en'));
+  assert.notEqual(kit.workflowUsedToolKey(ownMcp, 'en'), kit.workflowUsedToolKey(ownMcp, 'zh-CN'));
+  assert.doesNotMatch(kit.workflowUsedToolKey(ownMcp, 'en'), /Yuyu Code|鱼鱼 Code/);
+  assert.ok(kit.workflowUsedToolKey(ownMcp, 'en').includes('kettu'));
+  assert.notEqual(kit.workflowUsedToolKey(ownSkill, 'en'), kit.workflowUsedToolKey(twinSkill, 'en'));
+  assert.doesNotMatch(kit.workflowUsedToolKey(ownSkill, 'en'), /yuyu-artifacts/);
+  assert.ok(kit.workflowUsedToolKey(ownSkill, 'en').includes('kettu-artifacts'));
+});
