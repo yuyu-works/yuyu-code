@@ -6117,10 +6117,9 @@ export class SessionManager {
    * what the session posted since. An answer queued by an older version has no time of its own, so
    * the time it was queued stands in. Any other prompt is returned as it is.
    */
-  private withAnswerNote<T extends Pick<QueuedPrompt, 'content' | 'from' | 'at'>>(
-    sessionId: string,
-    item: T,
-  ): T {
+  private withAnswerNote<
+    T extends { content: UserContent[]; from?: QueuedPrompt['from']; at?: number },
+  >(sessionId: string, item: T): T {
     return applyAnswerNote(
       item,
       this.now(),
@@ -6132,9 +6131,11 @@ export class SessionManager {
     const entry = entryId ? live.thread.byId[entryId] : undefined
     if (entry?.kind !== 'user' || entry.from?.event?.kind !== 'inbox_answer') return content
     const sent = this.withAnswerNote(live.id, { content, from: entry.from, at: entry.at })
+    if (sent.content === content && sent.from === entry.from) return content
     this.emit(live, [
       { op: 'entry.update', id: entry.id, changes: { content: sent.content, from: sent.from } },
     ])
+    this.keepOrigin(live, { ...entry, content: sent.content, from: sent.from })
     return sent.content
   }
 

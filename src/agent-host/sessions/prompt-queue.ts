@@ -454,14 +454,13 @@ export function promptStart(thread: ThreadState, entryId: string): number {
   return entry?.kind === 'user' && entry.reportBatch ? at - entry.reportBatch.index : at
 }
 
-export function applyAnswerNote<T extends Pick<QueuedPrompt, 'content' | 'from' | 'at'>>(
-  item: T,
-  deliveredAt: number,
-  newer: (since: number) => readonly AgentInboxCardRef[],
-): T {
+export function applyAnswerNote<
+  T extends { content: UserContent[]; from?: QueuedPrompt['from']; at?: number },
+>(item: T, deliveredAt: number, newer: (since: number) => readonly AgentInboxCardRef[]): T {
   const event = item.from?.event
   if (!item.from || event?.kind !== 'inbox_answer') return item
   const answeredAt = event.answeredAt ?? item.at
+  if (answeredAt === undefined) return item
   const note = formatAgentInboxAnswerNote({
     answeredAt,
     deliveredAt,
