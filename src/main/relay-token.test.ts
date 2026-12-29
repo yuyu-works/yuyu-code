@@ -517,6 +517,20 @@ describe('the tokens the remote host holds', () => {
     t.token.stop()
   })
 
+  it('remembers a relay refusal during a rate-limited node renewal', async () => {
+    const t = tokens({ relayTokens: true })
+    await t.token.ready()
+    t.exchange.mockRejectedValueOnce({ status: 429, retryAfter: 300 })
+    t.token.nodeTokensMissing()
+    await vi.advanceTimersByTimeAsync(0)
+    t.token.unauthorized('relay-1')
+    t.exchange.mockRejectedValueOnce(new Error('offline'))
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(t.exchange).toHaveBeenCalledTimes(3)
+    expect(t.sent.at(-1)?.[1]).toBeNull()
+    t.token.stop()
+  })
+
   it('ignores a late 429 from a previous sign-in', async () => {
     let signedIn = true
     const first = Promise.withResolvers<Expiring>()

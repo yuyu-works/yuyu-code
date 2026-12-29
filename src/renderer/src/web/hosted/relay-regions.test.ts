@@ -692,6 +692,25 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     expect(exchange).toHaveBeenCalledTimes(3)
   })
 
+  it('waits 15 seconds after a network failure and drops an expiring token meanwhile', async () => {
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    const exchange = vi
+      .fn(async () => Response.json({ token: 'renewed', expiresAt: Date.now() + 3_600_000 }))
+      .mockResolvedValueOnce(Response.json({ token: 'short', expiresAt: now + 40_000 }))
+      .mockRejectedValueOnce(new Error('offline'))
+    mockNetwork({ exchange })
+    const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
+    expect(await relay.token()).toBe('short')
+    expect(await relay.token()).toBe('short')
+    clock.mockReturnValue(now + 14_999)
+    expect(await relay.token()).toBe('account-access-token')
+    expect(relay.allowed([MAIN, HK])).toEqual([MAIN])
+    expect(exchange).toHaveBeenCalledTimes(2)
+    clock.mockReturnValue(now + 15_000)
+    expect(await relay.token()).toBe('renewed')
+  })
+
   // yuyu: the active account owns both the in-flight exchange and its retry window.
   it.each([200, 429])('ignores a late %i from the previous account', async (status) => {
     const first = Promise.withResolvers<Response>()
