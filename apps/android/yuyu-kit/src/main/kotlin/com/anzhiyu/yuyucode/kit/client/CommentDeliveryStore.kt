@@ -4,6 +4,7 @@ import com.anzhiyu.yuyucode.kit.model.DeviceCache
 import com.anzhiyu.yuyucode.kit.model.ModelJson
 import java.io.File
 import java.nio.file.Files
+import java.util.logging.Logger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -67,11 +68,21 @@ class CommentDeliveryStore(
 
     internal suspend fun load(document: String): List<CommentBatch> = access(document) { file ->
         if (Files.notExists(file.toPath())) return@access emptyList()
-        ModelJson.decodeFromString<List<CommentBatch>>(file.readText()).also { batches ->
-            check(batches.isNotEmpty() && batches.all { batch ->
+        val contents = file.readText()
+        try {
+            val batches = ModelJson.decodeFromString<List<CommentBatch>>(contents)
+            require(batches.isNotEmpty() && batches.all { batch ->
                 batch.send.scope.isNotBlank() && batch.send.requestId.isNotBlank() && batch.threads.isNotEmpty() &&
-                    batch.threads.all { it.id.isNotBlank() && (it.comments.isNotEmpty() || it.history != null || it.legacyFingerprint != null) }
+                    batch.threads.all { thread ->
+                        thread.id.isNotBlank() && thread.legacyCount >= 0 &&
+                            (thread.comments.isNotEmpty() || thread.history != null || thread.legacyFingerprint != null)
+                    }
             })
+            batches
+        } catch (_: IllegalArgumentException) {
+            Files.deleteIfExists(file.toPath())
+            Logger.getLogger(CommentDeliveryStore::class.java.name).warning("Discarded an invalid comment delivery record")
+            emptyList()
         }
     }
 

@@ -393,7 +393,11 @@ class CommentDeliveryTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = ["broken", "", "[]"])
+    @ValueSource(strings = [
+        "broken", "", "[]",
+        """[{"send":{"requestId":"id","scope":"s","message":"msg"},"received":true,
+            "threads":[{"id":"t","comments":[],"legacyCount":-1,"legacyFingerprint":"hash"}]}]""",
+    ])
     fun `an invalid reservation is replaced by a durable new receipt`(contents: String) = runTest {
         channel.fail("artifacts.markSent", "host_offline")
         assertTrue(runCatching { open().post() }.exceptionOrNull() is HostRpcException)

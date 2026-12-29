@@ -55,7 +55,7 @@ class CommentDelivery internal constructor(
     private suspend fun read(id: String): Map<String, CommentThread> =
         client.call<List<CommentThread>>("artifacts.comments", buildJsonObject { put("id", id) }).associateBy { it.id }
 
-    // Only an explicit miss permits retrying. A pending, missing or unreadable result is not a miss.
+    // A pending, missing or unreadable result is not a miss.
     private suspend fun receipt(send: PendingSend): Boolean {
         val result = client.request("sessions.checkSend", buildJsonObject {
             put("scope", send.scope)
@@ -88,6 +88,10 @@ class CommentDelivery internal constructor(
                     receipt(batch.send)
                 } catch (e: CancellationException) {
                     throw e
+                } catch (e: HostRpcException) {
+                    // Only a user retry may proceed when an older host cannot check the receipt.
+                    if (!e.isMethodUnavailable) throw UnconfirmedComments()
+                    false
                 } catch (_: Exception) {
                     throw UnconfirmedComments()
                 }
