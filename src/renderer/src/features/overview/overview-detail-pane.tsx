@@ -1074,7 +1074,7 @@ function WorkflowDetailSection({
             stepId={inspectedStep.id}
             pauseOnShow={manualStep && inspectedStep.id === activeStepId ? 'changes' : true}
             inlineDocumentPreview
-            onOpenArtifact={(artifactId) => openArtifact(artifactId)}
+            onOpenArtifact={openArtifact}
           />
         </div>
       )}

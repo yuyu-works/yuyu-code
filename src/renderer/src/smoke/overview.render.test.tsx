@@ -44,6 +44,7 @@ import * as rpc from '@renderer/lib/host'
 import { getProtectedOverlayRoots } from '@renderer/lib/protected-surface'
 import { applyLanguage } from '@renderer/lib/i18n'
 import { useAgentInboxStore } from '@renderer/stores/agent-inbox'
+import { setViewerState, viewerStateOf } from '@renderer/stores/artifact-viewer'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useRemindersStore } from '@renderer/stores/reminders'
 import { useRoutinesStore } from '@renderer/stores/routines'
@@ -931,6 +932,75 @@ describe('OverviewPage render smoke', () => {
       roundId: 'r-web-1',
       approve: true,
     })
+  })
+
+  // yuyu: the preview and the full document belong to the submitted round, even after a revisit.
+  it.each([
+    { source: 'detail', missing: false, exact: false },
+    { source: 'inbox', missing: false, exact: true },
+    { source: 'inbox', missing: true, exact: false },
+  ])('opens the submitted document from $source (missing=$missing)', async (test) => {
+    const view = reviewView()
+    const round = view.rounds[0]!
+    const id = 'review-doc'
+    const excerpt = 'Export is ready.'
+    round.document = { artifactId: id, version: 2, title: 'Report' }
+    round.note = test.exact ? excerpt : `${excerpt} Two attachments are unverified. Do not publish.`
+    const loaded = Promise.withResolvers<void>()
+    const host = rpc.host
+    const request = vi.spyOn(rpc, 'host').mockImplementation((method, params) => {
+      if (method === 'tasks.review') return Promise.resolve(view as never)
+      if (method !== 'artifacts.read' && method !== 'artifacts.file') return host(method, params)
+      const version = (params as { version?: number }).version ?? 3
+      if (version === 2 && test.missing) return Promise.reject(new Error('Missing version'))
+      if (method === 'artifacts.read') {
+        return Promise.resolve({
+          version,
+          title: 'Report',
+          files: [{ path: 'document.md' }],
+        } as never)
+      }
+      const bytes = new TextEncoder().encode(version === 2 ? excerpt : 'Later revision.')
+      return loaded.promise.then(() => ({ bytes: bytes.buffer }) as never)
+    })
+
+    setViewerState(id, { version: test.source === 'detail' ? 1 : null })
+    try {
+      await showWorkflow(view, test.source === 'inbox')
+      expect(request).toHaveBeenCalledWith('artifacts.read', { id, version: 2 })
+      expect(reviews()[0]?.textContent).toContain(round.note)
+      loaded.resolve()
+      await settle()
+      const card = reviews()[0]!
+      if (test.missing) {
+        expect(card.textContent).toMatch(/latest/i)
+        expect(card.textContent).toMatch(/2.*3|3.*2/s)
+      } else {
+        const preview = card.querySelector('[data-testid="review-document-preview"]')!
+        expect(preview.textContent).toContain('Version 2')
+        expect(preview.textContent).toContain(excerpt)
+      }
+      if (test.exact) expect(card.textContent?.split(excerpt)).toHaveLength(2)
+      else expect(card.textContent).toContain(round.note)
+      const full = [...card.querySelectorAll('button')].find((button) =>
+        button.textContent?.includes('View full document'),
+      )
+      mockAnswerClock()()
+      fireEvent.click(full!)
+      await settle()
+      expect(useViewStore.getState().main).toMatchObject({ kind: 'artifact', id })
+      expect(viewerStateOf(id).version ?? 3).toBe(test.missing ? 3 : 2)
+      act(() => openOverview())
+      fireEvent.click(reviews()[0]!.querySelector('.ui-apc__approve')!)
+      await settle()
+      expect(request).toHaveBeenCalledWith('tasks.review', {
+        taskId: view.id,
+        roundId: round.id,
+        approve: true,
+      })
+    } finally {
+      setViewerState(id, { version: null })
+    }
   })
 
   it('renders workflow original prompt, bottom step composer, inline document review excerpt, and completed session prompt before summary', async () => {
