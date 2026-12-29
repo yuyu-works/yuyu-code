@@ -29,7 +29,7 @@ struct TeamFiles: Sendable {
     folder(place.server).appending(path: place.name, directoryHint: .isDirectory)
   }
 
-  private static func isMissing(_ error: any Error) -> Bool {
+  static func isMissing(_ error: any Error) -> Bool {
     let error = error as NSError
     return
       (error.domain == NSCocoaErrorDomain

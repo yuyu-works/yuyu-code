@@ -638,6 +638,17 @@ public struct InstanceStorageScope: Hashable, Sendable {
     }
   }
 
+  /// Only for locating removed storage. There is no longer an address to sign in to.
+  init?(removedCompanyKey key: String) {
+    guard key.utf8.count == 32, key.allSatisfy({ $0.isASCII && $0.isHexDigit && !$0.isUppercase }) else {
+      return nil
+    }
+    instanceKey = key
+    isOfficial = false
+    expectedInstanceId = nil
+    expectedOrigin = ""
+  }
+
   static let companyAccountPrefix = "yuyu-instance-account-"
 
   public var keychainAccount: String {
@@ -993,6 +1004,8 @@ public enum InstanceStoreError: Error, Equatable, Sendable {
   case instanceIdChanged(previous: String, current: String)
   case policyVersionRollback(previous: Int, current: Int)
   case cannotRemoveOfficial
+  /// A previous use of this storage has not finished closing or clearing.
+  case removalPending
   /// `InstanceStore.maxCompanies` company servers are saved already.
   case tooManyCompanies
   /// The server in use keeps this device out of the official service.
@@ -1006,6 +1019,8 @@ public final class InstanceStore: Sendable {
     var activeInstanceId: String
     var hasSelectedInstance: Bool
     var companyInstances: [ServerInstance]
+    /// Storage keys and any hosts that might only have been known in memory.
+    var removedCompanies: [String: Set<String>]?
   }
 
   private struct State {
@@ -1013,6 +1028,9 @@ public final class InstanceStore: Sendable {
     var hasSelectedInstance: Bool
     var companyInstances: [ServerInstance]
     var recoveryBlocked: Bool = false
+    var removedCompanies: [String: Set<String>] = [:]
+    /// Only this process can still have writers of the previous session.
+    var closing: Set<String> = []
   }
 
   public static let recoveryBlockedId = "recovery-blocked"
@@ -1083,6 +1101,13 @@ public final class InstanceStore: Sendable {
             hasSelectedInstance: decoded.hasSelectedInstance,
             companyInstances: validCompanies,
             recoveryBlocked: true)
+        }
+        // Even a saved server currently hidden by device management still owns its files.
+        if let removed = decoded.removedCompanies {
+          let saved = Set(decoded.companyInstances.map { $0.storageScope.instanceKey })
+          loaded.removedCompanies = removed.filter {
+            !saved.contains($0.key) && InstanceStorageScope(removedCompanyKey: $0.key) != nil
+          }
         }
       } catch {
         Logger.account.error(
@@ -1262,6 +1287,9 @@ public final class InstanceStore: Sendable {
       guard managedConfig?.allows(candidate) ?? true else {
         throw InstanceStoreError.blockedByManagedPolicy
       }
+      guard current.removedCompanies[candidate.storageScope.instanceKey] == nil else {
+        throw InstanceStoreError.removalPending
+      }
       if let existingByOrigin = current.companyInstances.first(where: { $0.origin == origin }),
         let prevId = existingByOrigin.instanceId,
         prevId != candidate.instanceId
@@ -1315,9 +1343,9 @@ public final class InstanceStore: Sendable {
     return trust(saved)
   }
 
-  /// Removes a saved company instance and returns it so the caller can purge its isolated Keychain and disk caches.
+  /// Records what must go in the same write that removes the server. A restart can interrupt any later step.
   @discardableResult
-  public func removeCompany(id: String) throws -> ServerInstance {
+  public func removeCompany(id: String, activeHostIds: Set<String> = []) throws -> ServerInstance {
     let removed = try mutate { current in
       guard id != ServerInstance.officialId else {
         throw InstanceStoreError.cannotRemoveOfficial
@@ -1326,6 +1354,9 @@ public final class InstanceStore: Sendable {
         throw InstanceStoreError.notFound
       }
       let removed = current.companyInstances.remove(at: index)
+      let key = removed.storageScope.instanceKey
+      current.removedCompanies[key] = activeHostIds
+      current.closing.insert(key)
       if current.activeInstanceId == id {
         if managedConfig?.allowOfficial != false {
           current.activeInstanceId = ServerInstance.officialId
@@ -1338,6 +1369,38 @@ public final class InstanceStore: Sendable {
       return removed
     }
     return trust(removed)
+  }
+
+  /// Retry at startup and before adding a company. For a running session, wait for its last writer first.
+  public func retryCompanyRemovals(afterClosing server: ServerInstance? = nil) {
+    guard state.withLock({ !$0.removedCompanies.isEmpty }) else { return }
+    retryCompanyRemovals(afterClosing: server, storage: .device)
+  }
+
+  func retryCompanyRemovals(afterClosing server: ServerInstance? = nil, storage: InstanceRemoval) {
+    let keys = state.withLock { current -> Set<String> in
+      if let server {
+        let key = server.storageScope.instanceKey
+        return current.closing.remove(key) != nil ? [key] : []
+      }
+      return Set(current.removedCompanies.keys).subtracting(current.closing)
+    }
+    for key in keys {
+      do {
+        try mutate { current in
+          // Serialize with adding the server again. Forget a job only if both cleanup and persistence succeed.
+          guard let hosts = current.removedCompanies[key], !current.closing.contains(key),
+            let scope = InstanceStorageScope(removedCompanyKey: key)
+          else { return }
+          let keeping = current.companyInstances.map(\.storageScope) + [ServerInstance.official().storageScope]
+          guard !keeping.contains(where: { $0.instanceKey == key }) else { return }
+          try storage.clear(scope, hosts: hosts, keeping: keeping)
+          current.removedCompanies[key] = nil
+        }
+      } catch {
+        Logger.account.error("Will retry clearing a removed company's data.")
+      }
+    }
   }
 
   /// Whether the server at `origin` can be saved: it is already, or there is room for one more.
@@ -1373,7 +1436,8 @@ public final class InstanceStore: Sendable {
       let payload = Persisted(
         activeInstanceId: next.activeInstanceId,
         hasSelectedInstance: next.hasSelectedInstance,
-        companyInstances: next.companyInstances)
+        companyInstances: next.companyInstances,
+        removedCompanies: next.removedCompanies.isEmpty ? nil : next.removedCompanies)
       let data = try JSONEncoder().encode(payload)
       let parent = file.deletingLastPathComponent()
       try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)

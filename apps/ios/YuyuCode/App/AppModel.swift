@@ -380,7 +380,10 @@ final class AppModel {
     if !sample, active.isPrivate {
       try? scope.ensurePrivateDirectories()
     }
-    if !sample, teamEnabled { Self.forgetSignIns(butTo: active, in: store) }
+    if !sample, teamEnabled {
+      store.retryCompanyRemovals()
+      Self.forgetSignIns(butTo: active, in: store)
+    }
 
     self.instanceStore = store
     self.teamInstancesEnabled = teamEnabled
@@ -537,7 +540,8 @@ final class AppModel {
   func saveCompanyServer(
     discovery: InstanceDiscovery, origin: String, pinnedCertificate: PinnedCertificate?
   ) throws -> ServerInstance {
-    guard !isSample else { throw InstanceStoreError.notFound }
+    guard teamInstancesEnabled, !isSample else { throw InstanceStoreError.notFound }
+    instanceStore.retryCompanyRemovals()
     let saved = try instanceStore.upsertCompany(
       discovery: discovery, origin: origin, pinnedCertificate: pinnedCertificate)
     companyServerRead(saved)
@@ -584,20 +588,12 @@ final class AppModel {
 
   /// Removes a saved company server and purges its isolated Keychain credentials and disk caches.
   func removeCompanyServer(id: String) throws {
-    guard !isSample else { throw InstanceStoreError.notFound }
+    guard teamInstancesEnabled, !isSample else { throw InstanceStoreError.notFound }
     let wasActive = activeInstance.id == id
-    let removed = try instanceStore.removeCompany(id: id)
-    let scope = removed.storageScope
     let activeHostIds: Set<String> = wasActive ? Set(allHosts.map(\.id)) : []
-    let removedHostIds = Set(KnownHostStore(file: scope.knownHostsFile()).hosts.map(\.id)).union(activeHostIds)
-    let remainingHostIds = instanceStore.instances.flatMap {
-      KnownHostStore(file: $0.storageScope.knownHostsFile()).hosts.map(\.id)
-    }
-    let purgeableHostIds = InstanceStorageScope.hostIdsToPurge(
-      removed: removedHostIds, remaining: remainingHostIds)
+    let removed = try instanceStore.removeCompany(id: id, activeHostIds: activeHostIds)
     if wasActive {
-      activateInstance(
-        instanceStore.activeInstance, discardingCurrent: true, purgeableHostIds: purgeableHostIds)
+      activateInstance(instanceStore.activeInstance, discardingCurrent: true)
     } else {
       instances = instanceStore.instances
       // Usually there is none, since leaving a server signs out there.
@@ -605,20 +601,9 @@ final class AppModel {
       left.leaveServer()
       left.stop()
     }
-    // Purge isolated Keychain items, UserDefaults keys, and disk folders belonging only to the removed server.
-    try? AccountStore(scope: scope).remove()
-    try? OwnRelayDiscoveryStore(namespace: scope.ownRelayKeychainNamespace).clearAll()
-    defaults.removeObject(forKey: scope.deviceIdDefaultsKey)
-    defaults.removeObject(forKey: scope.hostFilterDefaultsKey)
-    defaults.removeObject(forKey: scope.hostOrderDefaultsKey)
-    if let root = scope.instanceRootFolder() {
-      for hostId in purgeableHostIds where !activeHostIds.contains(hostId) {
-        PictureCache(diskFolder: PictureCache.diskFolder(for: hostId)).clearAll()
-        ArtifactCache(diskFolder: ArtifactCache.diskFolder(for: hostId)).clearAll()
-      }
-      try? FileManager.default.removeItem(at: root)
-    }
-    teams.forget(removed)
+    // Close the in-memory session, too. The queued cleanup checks the Keychain once all writers have stopped.
+    try? AccountStore(scope: removed.storageScope).remove()
+    teams.forget(removed, in: instanceStore)
   }
 
   /// Leaves no sign-in to any company server but the one in use on this device, as after that server moved.
@@ -631,8 +616,7 @@ final class AppModel {
   /// returning later never displays a stale signed-in state; leaving Official preserves the personal account.
   /// - Parameter keepsPages: for the server in use going on with something new, so the page that changed it stays.
   private func activateInstance(
-    _ next: ServerInstance, keepsPages: Bool = false, discardingCurrent: Bool = false,
-    purgeableHostIds: Set<String> = []
+    _ next: ServerInstance, keepsPages: Bool = false, discardingCurrent: Bool = false
   ) {
     let previousInstance = activeInstance
     let previousAccount = account
@@ -663,7 +647,8 @@ final class AppModel {
     remoteDesktop = nil
     newSession = nil
     if discardingCurrent {
-      previousHosts.forEach { $0.discardCaches(deleteSharedDiskCaches: purgeableHostIds.contains($0.id)) }
+      // Stop writes now. Removal checks which other servers share each cache before deleting it.
+      previousHosts.forEach { $0.discardCaches(deleteSharedDiskCaches: false) }
       previousCache.discard()
       previousDrafts.discard()
     } else {

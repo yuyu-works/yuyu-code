@@ -386,9 +386,12 @@ public actor TeamSync {
   }
 
   static func forget(server: String, vault: TeamVault, files: TeamFiles, marks: TeamMarks) throws {
-    try vault.forget(server: server)
-    try files.forget(server: server)
+    // A locked Keychain need not hold up clearing the disk, or the other way around.
+    var failure: (any Error)?
+    do { try vault.forget(server: server) } catch { failure = error }
+    do { try files.forget(server: server) } catch { failure = error }
     marks.remove(server: server)
+    if let failure { throw failure }
   }
 
   // MARK: - One pass

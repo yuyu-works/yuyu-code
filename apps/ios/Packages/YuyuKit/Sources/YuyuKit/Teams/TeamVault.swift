@@ -180,7 +180,12 @@ struct TeamVault: Sendable {
 
   /// Forgets the keys of all teams on a server, whatever account they belong to.
   func forget(server: String) throws {
-    for account in try store.accounts() where account.hasPrefix("\(server).") { try store.delete(account: account) }
+    // One item can be unavailable while the other teams' keys can already go.
+    var failure: (any Error)?
+    for account in try store.accounts() where account.hasPrefix("\(server).") {
+      do { try store.delete(account: account) } catch { failure = error }
+    }
+    if let failure { throw failure }
   }
 
   func forgetAll() throws {

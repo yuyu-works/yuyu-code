@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import YuyuKit
-import os
 
 /// The teams of whoever is signed in to the server in use: which there are, which one is on the screen, and when the
 /// server is asked for them. `TeamSync` reads and checks them.
@@ -240,21 +239,13 @@ final class TeamsModel {
     await sync.revokeThisPhone()
   }
 
-  /// Forgets the teams of a server that was taken off this device: before this returns, so that nothing is left
-  /// however the app ends, and once more when nothing is written any longer.
-  func forget(_ server: ServerInstance) {
-    let scope = server.storageScope
-    defaults.removeObject(forKey: scope.openTeamDefaultsKey)
+  /// The registry already remembers the removal. Finish after the last sync and any read of saved teams.
+  func forget(_ server: ServerInstance, in store: InstanceStore) {
     elsewhere[server.id] = nil
-    let forget = {
-      do { try TeamSync.forget(server: scope.instanceKey) } catch {
-        Logger.server.error("Could not forget a server's teams: \(error.localizedDescription)")
-      }
-    }
-    forget()
-    change = Task { [before = change] in
+    change = Task { [weak self, before = change] in
       await before?.value
-      forget()
+      self?.elsewhere[server.id] = nil
+      store.retryCompanyRemovals(afterClosing: server)
     }
   }
 

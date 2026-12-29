@@ -1,0 +1,203 @@
+import Foundation
+import Security
+import Testing
+
+@testable import YuyuKit
+
+struct InstanceRemovalTests {
+  private let folder = TestFolder()
+  private let credentials = SecretBox()
+  private let keys = SecretBox()
+  private let backup = BackupBox()
+  private var registry: URL { folder.url.appending(path: "server-instances.json") }
+  private var files: TeamFiles { TeamFiles(root: folder.url.appending(path: "teams")) }
+  private var storage: InstanceRemoval {
+    InstanceRemoval(
+      base: folder.url, group: folder.url.appending(path: "group"),
+      pictures: folder.url.appending(path: "pictures"), artifacts: folder.url.appending(path: "artifacts"),
+      credentials: credentials, vault: TeamVault(store: keys), marks: backup.marks, forgetDefault: { _ in })
+  }
+
+  private func open() -> InstanceStore {
+    InstanceStore(file: registry, managedConfig: { nil })
+  }
+
+  @discardableResult
+  private func save(_ store: InstanceStore, number: Int = 1) throws -> ServerInstance {
+    let origin = "https://company-\(number).example"
+    let discovery = InstanceDiscovery(
+      instanceId: TeamWorld.id(number), mode: .selfHosted, name: "Company",
+      identityProviders: [
+        InstanceIdentityProvider(type: "oidc", issuer: "https://login.example", start: "/api/auth/oidc/start")
+      ],
+      endpoints: InstanceEndpoints(account: origin),
+      minimumClientVersion: SemanticVersion(major: 1, minor: 0, patch: 0),
+      modules: ["account"], egress: .internalOnly, recovery: .companyOptional)
+    return try store.upsertCompany(discovery: discovery, origin: origin, pinnedCertificate: nil)
+  }
+
+  @Test func cannotReuseCompanyStorageUntilTheLastWriterEnds() throws {
+    let store = open()
+    let server = try save(store)
+    try store.removeCompany(id: server.id)
+    #expect(throws: (any Error).self) { try save(store) }
+    store.retryCompanyRemovals(storage: storage)
+    #expect(throws: (any Error).self) { try save(store) }
+
+    // A write from the old sync can land after the user chose Remove.
+    let account = server.storageScope.keychainAccount
+    try credentials.write(Data([1]), account: account)
+    store.retryCompanyRemovals(afterClosing: server, storage: storage)
+    #expect(credentials.items[account] == nil)
+    try save(store)
+    try credentials.write(Data([2]), account: account)
+    open().retryCompanyRemovals(storage: storage)
+    #expect(credentials.items[account] == Data([2]))
+  }
+
+  @Test func retriesAcrossLaunchesAndBeforeAddingAgain() throws {
+    let store = open()
+    let server = try save(store)
+    let scope = server.storageScope
+    let other = try save(store, number: 2).storageScope
+    for saved in [scope, other, ServerInstance.official().storageScope] {
+      try credentials.write(Data([1]), account: saved.keychainAccount)
+      // Even a relay entry left without its index belongs to just this server.
+      try credentials.write(Data([2]), account: saved.ownRelayKeychainNamespace + "kettu-own-relay-discovery-key.a")
+      for person in ["a", "b"] {
+        let place = TeamPlace(server: saved.instanceKey, account: person, team: "same")
+        backup.marks.add(place)
+        try files.write([person], as: "state", of: place, key: storage.vault.cacheKey(of: place))
+      }
+    }
+    let place = TeamPlace(server: scope.instanceKey, account: "a", team: "same")
+    try store.removeCompany(id: server.id)
+    // The app ended before the first cleanup. Reading the registry alone must not run it.
+    let next = open()
+    #expect(next.companyInstances.map(\.storageScope) == [other])
+    #expect(try files.names(of: place) == ["state"])
+    let saved = try String(contentsOf: registry, encoding: .utf8)
+    #expect(!saved.contains(server.displayHost))
+    keys.trouble = errSecInteractionNotAllowed
+    next.retryCompanyRemovals(storage: storage)
+    #expect(try files.names(of: place).isEmpty)
+    #expect(!backup.marks.has(place))
+    #expect(credentials.items.count == 4 && credentials.items[scope.keychainAccount] == nil)
+    #expect(throws: InstanceStoreError.removalPending) { try save(next) }
+
+    let restarted = open()
+    restarted.retryCompanyRemovals(storage: storage)
+    #expect(throws: InstanceStoreError.removalPending) { try save(restarted) }
+    keys.trouble = nil
+    restarted.retryCompanyRemovals(storage: storage)
+    try save(restarted)
+    #expect(keys.items.count == 4)
+    #expect(keys.items.keys.allSatisfy { !$0.hasPrefix(scope.instanceKey + ".") })
+    for saved in [other, ServerInstance.official().storageScope] {
+      let kept = TeamPlace(server: saved.instanceKey, account: "a", team: "same")
+      #expect(try files.names(of: kept) == ["state"])
+      #expect(backup.marks.has(kept))
+      #expect(credentials.items[saved.keychainAccount] == Data([1]))
+    }
+  }
+
+  @Test func oneRefusedKeyDoesNotStopTheRest() throws {
+    struct RefusingFirst: TeamSecretStore {
+      let box: SecretBox
+      func read(account: String) throws -> Data? { try box.read(account: account) }
+      func add(_ secret: Data, account: String) throws -> Data { try box.add(secret, account: account) }
+      func write(_ secret: Data, account: String) throws { try box.write(secret, account: account) }
+      func accounts() throws -> [String] { try box.accounts().sorted() }
+      func delete(account: String) throws {
+        if account == "a.first" { throw KeychainError(status: errSecNotAvailable) }
+        try box.delete(account: account)
+      }
+    }
+    keys.items = ["a.first": Data([1]), "a.second": Data([2]), "b.first": Data([3])]
+    let vault = TeamVault(store: RefusingFirst(box: keys))
+    #expect(throws: KeychainError.self) { try vault.forget(server: "a") }
+    #expect(keys.items == ["a.first": Data([1]), "b.first": Data([3])])
+  }
+
+  @Test func rechecksSharedCachesAndPreservesCodeCopies() throws {
+    let store = open()
+    let server = try save(store)
+    let scope = server.storageScope
+    let hosts = KnownHostStore(file: scope.knownHostsFile(base: folder.url))
+    let shared = KnownHost(name: "Shared", publicKey: Data(repeating: 1, count: 32), addresses: [])
+    let privateHost = KnownHost(name: "Private", publicKey: Data(repeating: 2, count: 32), addresses: [])
+    try hosts.save(shared)
+    let root = try #require(scope.instanceRootFolder(base: folder.url))
+    let copy = root.appending(path: "checkout")
+    let drafts = scope.draftsFolder(base: folder.url)
+    let fm = FileManager.default
+    for dir in [copy, drafts, storage.pictures, storage.artifacts] {
+      try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+    }
+    for host in [shared, privateHost] {
+      for base in [storage.pictures, storage.artifacts] {
+        try fm.createDirectory(
+          at: ArtifactCache.diskFolder(for: host.id, under: base), withIntermediateDirectories: true)
+      }
+    }
+    try store.removeCompany(id: server.id, activeHostIds: [privateHost.id])
+    // Until we can read the personal pairings there is no telling which caches to keep.
+    let personal = ServerInstance.official().storageScope.knownHostsFile(base: folder.url)
+    try fm.createDirectory(at: personal, withIntermediateDirectories: true)
+    store.retryCompanyRemovals(afterClosing: server, storage: storage)
+    #expect(throws: InstanceStoreError.removalPending) { try save(store) }
+    try fm.removeItem(at: personal)
+    try KnownHostStore(file: personal).save(shared)
+    open().retryCompanyRemovals(storage: storage)
+    for base in [storage.pictures, storage.artifacts] {
+      #expect(fm.fileExists(atPath: ArtifactCache.diskFolder(for: shared.id, under: base).path))
+      #expect(!fm.fileExists(atPath: ArtifactCache.diskFolder(for: privateHost.id, under: base).path))
+    }
+    #expect(fm.fileExists(atPath: copy.path))
+    #expect(!fm.fileExists(atPath: drafts.path))
+    #expect(!fm.fileExists(atPath: hosts.file.path))
+    try save(open())
+  }
+
+  @Test func cannotForgetAJobUntilTheRegistryAcceptsTheChange() throws {
+    let store = open()
+    let server = try save(store)
+    let account = server.storageScope.keychainAccount
+    try credentials.write(Data([1]), account: account)
+    let fm = FileManager.default
+    let saved = folder.url.appending(path: "before.json")
+    try fm.moveItem(at: registry, to: saved)
+    try fm.createDirectory(at: registry, withIntermediateDirectories: true)
+    #expect(throws: (any Error).self) { try store.removeCompany(id: server.id) }
+    store.retryCompanyRemovals(storage: storage)
+    #expect(credentials.items[account] == Data([1]))
+    #expect(store.companyInstances.map(\.id) == [server.id])
+    try fm.removeItem(at: registry)
+    try fm.moveItem(at: saved, to: registry)
+
+    try store.removeCompany(id: server.id)
+    try fm.moveItem(at: registry, to: saved)
+    try fm.createDirectory(at: registry, withIntermediateDirectories: true)
+    store.retryCompanyRemovals(afterClosing: server, storage: storage)
+    #expect(credentials.items[account] == nil)
+    try fm.removeItem(at: registry)
+    try fm.moveItem(at: saved, to: registry)
+    #expect(throws: InstanceStoreError.removalPending) { try save(store) }
+    store.retryCompanyRemovals(storage: storage)
+    try save(store)
+  }
+
+  @Test func ignoresInvalidRemovalPathsAndServersStillSaved() throws {
+    let store = open()
+    let server = try save(store)
+    let scope = server.storageScope
+    var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: registry)) as? [String: Any])
+    json["removedCompanies"] = [scope.instanceKey: [String](), "official": [], "../": []]
+    try JSONSerialization.data(withJSONObject: json).write(to: registry)
+    let own = ServerInstance.official().storageScope
+    for item in [scope, own] { try credentials.write(Data([3]), account: item.keychainAccount) }
+    open().retryCompanyRemovals(storage: storage)
+    #expect(credentials.items.count == 2)
+    #expect(open().companyInstances.map(\.storageScope) == [scope])
+  }
+}
