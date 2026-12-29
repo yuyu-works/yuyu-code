@@ -184,8 +184,21 @@ struct YuyuEventLine: View {
   let model: SessionModel
   @Environment(AppModel.self) private var app
 
-  private var senderSummary: SessionSummary? {
-    entry.from.flatMap { model.host.summary($0.sessionId) }
+  private var work: (title: String, target: SessionRef?)? {
+    guard let from = entry.from else { return nil }
+    switch event {
+    case .workStall:
+      let host: HostModel? =
+        if let id = from.hostId, !id.isEmpty, id != model.host.id { app.host(id) } else { model.host }
+      guard let host, let id = from.workSessionId else { return (from.workTitle(current: nil), nil) }
+      return (from.workTitle(current: host.summary(id)?.title), SessionRef(hostId: host.id, sessionId: id))
+    case .workAsks:
+      guard let sender = model.host.summary(from.sessionId) else { return nil }
+      let title = sender.title ?? from.title ?? String(localized: "Work session")
+      return (title, SessionRef(hostId: model.host.id, sessionId: from.sessionId))
+    default:
+      return nil
+    }
   }
 
   var body: some View {
@@ -196,22 +209,24 @@ struct YuyuEventLine: View {
         .accessibilityHidden(true)
 
       VStack(alignment: .leading, spacing: 2) {
-        if case .workAsks = event, let from = entry.from, senderSummary != nil {
-          let senderTitle = senderSummary?.title ?? from.title ?? String(localized: "Work session")
-          Button {
-            app.open(.session(SessionRef(hostId: model.host.id, sessionId: from.sessionId)))
-          } label: {
-            HStack(spacing: 4) {
-              Text(verbatim: senderTitle)
-                .fontWeight(.medium)
-                .foregroundStyle(Palette.threadText)
-              Text(verbatim: lineText)
+        if let work {
+          let line = HStack(spacing: 4) {
+            Text(verbatim: work.title)
+              .fontWeight(.medium)
+              .foregroundStyle(Palette.threadText)
+            Text(verbatim: lineText)
+            if work.target != nil {
               Image(icon: .external)
                 .font(Typography.icon(11))
                 .foregroundStyle(Palette.threadFaint)
             }
           }
-          .buttonStyle(.plain)
+          if let target = work.target {
+            Button { app.open(.session(target)) } label: { line }
+              .buttonStyle(.plain)
+          } else {
+            line
+          }
         } else {
           Text(verbatim: lineText)
             .fixedSize(horizontal: false, vertical: true)
@@ -227,7 +242,7 @@ struct YuyuEventLine: View {
 
   private var icon: ImageResource {
     switch event {
-    case .workAsks: .alertCircle
+    case .workAsks, .workStall: .alertCircle
     case .resumed: .refresh
     case .decisionAnswer: .checkCircle
     case .decisionUndo: .undo
@@ -239,7 +254,7 @@ struct YuyuEventLine: View {
   private var iconColor: Color {
     switch event {
     case .decisionAnswer: Palette.ok
-    case .workAsks: Palette.att
+    case .workAsks, .workStall: Palette.att
     default: Palette.threadFaint
     }
   }
@@ -310,8 +325,8 @@ struct YuyuEventLine: View {
       let day: Date.FormatStyle.DateStyle =
         Calendar.current.isDateInToday(date) ? .omitted : .abbreviated
       return "\(line) · \(date.formatted(date: day, time: .shortened))"
-    case .other(let kind):
-      return kind
+    case .workStall, .other:
+      return event.noticeText
     case .retried, .fileAccessReopened, .fileAccessAllowed:
       return String(localized: "Continuing where it stopped")
     }
