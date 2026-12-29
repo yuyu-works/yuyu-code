@@ -828,8 +828,9 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
 
   it('deduplicates concurrent token() exchanges and honors 429 retryAfter backoff', async () => {
     const at = exchangeClock()
+    const release = Promise.withResolvers<void>()
     const exchange = vi.fn(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10))
+      await release.promise
       return Response.json({
         token: 'relay-dedup',
         expiresAt: Date.now() + 12 * 3_600_000,
@@ -838,7 +839,10 @@ describe('HostedRelay preference persistence, routing, and relay.own handling', 
     })
     mockNetwork({ exchange })
     const relay = new HostedRelay(fakeAccount, MAIN, 'https://account.test', KEYS, memoryStorage())
-    const [t1, t2, t3] = await Promise.all([relay.token(), relay.token(), relay.token()])
+    const pending = Promise.all([relay.token(), relay.token(), relay.token()])
+    await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(1))
+    release.resolve()
+    const [t1, t2, t3] = await pending
     expect([t1, t2, t3]).toEqual(['relay-dedup', 'relay-dedup', 'relay-dedup'])
     expect(exchange).toHaveBeenCalledTimes(1)
 
