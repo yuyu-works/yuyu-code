@@ -31,7 +31,9 @@ import {
 } from '@shared/bot-delivery'
 import { BOT_TERMINAL_STATUSES } from '@shared/bots'
 import { markHidden } from '@shared/hidden-text'
+import { hostIsSince } from '@shared/project-menu'
 import type { BotDeliveryEntry as Delivery } from '@shared/thread'
+import { SINCE_KETTU_0_2_0 } from '@shared/yuyu/kettu-version'
 import { Button } from '@renderer/components/ui/button'
 import {
   Popover,
@@ -54,12 +56,15 @@ import {
   sessionKeyForHost,
 } from '@renderer/lib/host'
 import { hostPath, onHost } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useBotRequest } from '@renderer/stores/bot-pages'
 import { useBotsStore } from '@renderer/stores/bots'
+import { useHostsStore } from '@renderer/stores/hosts'
 import { pageIsKept, useKeptPage } from '@renderer/stores/kept-page'
 import { answerDelivery } from '@renderer/features/bots/discard-work'
 import { openSession } from '@renderer/stores/view'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { TurnDots } from '../turn-dots'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import type { EntryProps } from './basic'
@@ -89,10 +94,16 @@ function DeliveryCard({
   const live = liveRequest?.delivery
   const botName = useBotsStore((s) => s.byId[entry.botId]?.name ?? '')
   const botHome = useBotsStore((s) => s.homes[entry.botId] ?? null) ?? botHost(entry.botId)
+  const paired = useHostsStore((s) => s.status?.hosts?.find((h) => h.id === botHome)?.version)
+  const web = useWebHostStore((s) => (isWeb && botHome === null ? s.host?.version : null))
   const [busy, setBusy] = useState(false)
   const delivery = live ?? entry.delivery
   const replaced = Boolean(liveRequest?.supersededBy)
-  const activeWork = liveRequest !== undefined && !BOT_TERMINAL_STATUSES.has(liveRequest.status)
+  // Older homes accept a waiting card as soon as they publish it, before the turn ends.
+  const legacyChoice =
+    !hostIsSince(botHome === null ? web : paired, SINCE_KETTU_0_2_0) && botDeliveryWaits(live)
+  const activeWork =
+    !legacyChoice && liveRequest !== undefined && !BOT_TERMINAL_STATUSES.has(liveRequest.status)
   const empty = delivery.empty === true
   // Do not show waiting/stuck prompts while the work session is still actively running.
   const stuck = activeWork ? null : botDeliveryStuck(delivery)
