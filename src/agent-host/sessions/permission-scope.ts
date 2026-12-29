@@ -112,7 +112,7 @@ export class SessionPermissionScope {
     )
       return null
     const { platform } = this.deps
-    const cwd = workDir(record)
+    let cwd = workDir(record)
     const home = os.homedir()
     const canonicalHome = canonicalizePathSync(home, null, platform, home)
     if (!canonicalHome) return null
@@ -138,7 +138,23 @@ export class SessionPermissionScope {
         return null
       const steps = readOnlySteps(rawInput, request.shell)
       if (!steps) return null
-      for (const step of steps) {
+      for (const [index, step] of steps.entries()) {
+        let command = step.findIndex(({ text }) => !/^[A-Za-z_]+=/.test(text))
+        while (step[command]?.text.split('/').pop() === 'timeout') command += 2
+        const name = step[command]?.text.split('/').pop()?.toLowerCase()
+        // Paths supplied through the pipe are not available for individual checks.
+        if (name === 'xargs') {
+          let at = command + 1
+          while (step[at]?.text.startsWith('-')) {
+            at += /^-(?:[nPLI]|-max-args|-max-procs)$/.test(step[at]!.text) ? 2 : 1
+          }
+          if (
+            !/^(ls|stat|echo|printf|basename|dirname|realpath|readlink|du)$/.test(
+              step[at]?.text ?? '',
+            )
+          )
+            return null
+        }
         for (const { text, glob } of step) {
           if (/^(?:.*[/\\])?(?:env|printenv)$/i.test(text) || /^env:/i.test(text)) return null
           // A search for comment markers is not a recursive scan of the root.
@@ -147,6 +163,22 @@ export class SessionPermissionScope {
           const separator = text.search(/[=:]/)
           if (separator >= 0 && unsafe(text.slice(separator + 1))) return null
         }
+        if (index === steps.length - 1 || !['cd', 'sl', 'set-location'].includes(name ?? ''))
+          continue
+        const args = step.slice(command + 1)
+        if (args[0]?.text === '--') args.shift()
+        const dir = args[0]
+        if (
+          args.length !== 1 ||
+          !dir ||
+          dir.glob ||
+          dir.text.startsWith('-') ||
+          dir.text.includes('$')
+        )
+          return null
+        const next = canonicalizePathSync(dir.text, cwd, platform, home)
+        if (!next) return null
+        cwd = next
       }
     } else if (toolKind === 'read' || toolKind === 'search') {
       if (

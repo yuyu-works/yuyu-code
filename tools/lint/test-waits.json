@@ -115,7 +115,6 @@
   "src/agent-host/ssh/ssh.test.ts": 1,
   "src/agent-host/ssh/system-transport.test.ts": 1,
   "src/agent-host/storage.test.ts": 1,
-  "src/agent-host/team-isolation/egress-bridge.test.ts": 3,
   "src/agent-host/team-isolation/permission-gate.test.ts": 4,
   "src/agent-host/threads/diff-compactor.test.ts": 1,
   "src/agent-host/threads/store.test.ts": 1,

@@ -369,6 +369,7 @@
     "clear": "现在没有需要你处理的。",
     "waitingFor": "等了 {{time}}",
     "justNow": "刚刚",
+    "codeBlock": "一段代码",
     "itJustSaid": "它刚才说",
     "destructiveHint": "破坏性操作不能批量允许。",
     "loadingCard": "正在读取请求…",

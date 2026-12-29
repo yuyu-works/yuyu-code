@@ -974,10 +974,26 @@ export class SystemSshTransport implements SshTransport {
           child.once('spawn', () => {
             if (settled) return
             settled = true
-            const stream = Duplex.from({
-              readable: child.stdout,
-              writable: child.stdin,
-            }) as SshForwardStream
+            // The child can close stdin while the consumer still has buffered output to read.
+            const stream: SshForwardStream = new Duplex({
+              read() {
+                child.stdout.resume()
+              },
+              write(chunk, encoding, done) {
+                child.stdin.write(chunk, encoding, () => done())
+              },
+              final(done) {
+                child.stdin.end()
+                done()
+              },
+            })
+            child.stdout.on('data', (chunk: Buffer) => {
+              if (!stream.push(chunk)) child.stdout.pause()
+            })
+            child.stdout.once('end', () => stream.push(null))
+            child.stdout.once('close', () => {
+              if (!child.stdout.readableEnded) stream.destroy()
+            })
             stream.close = () => {
               try {
                 child.stdin.end()
@@ -997,9 +1013,6 @@ export class SystemSshTransport implements SshTransport {
             }
             child.stdin.on('error', () => {})
             child.stdout.on('error', () => {})
-            child.once('close', () => {
-              if (!stream.destroyed) stream.destroy()
-            })
             callback(undefined, stream)
           })
         },
