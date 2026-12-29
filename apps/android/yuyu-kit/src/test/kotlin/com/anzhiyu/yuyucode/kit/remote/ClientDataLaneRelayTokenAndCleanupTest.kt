@@ -967,6 +967,43 @@ class ClientDataLaneRelayTokenAndCleanupTest {
     }
 
     @Test
+    fun `a standalone transfer keeps its own relay until that exact origin is withdrawn`() = runBlocking {
+        val key = NoiseKeyPair.generate()
+        val own = OwnRelayEndpoint("https://own.example.com")
+        val relay = HostRelay(Relay.hostId(key.publicKey), emptyList(), own = own)
+        val (client, host) = MemoryTransport.pair()
+        val worker = launchDataLaneHost(this, key, host)
+        val permitted = AtomicBoolean(true)
+        val channel = RemoteChannel(
+            host = KnownHost(name = "Mac", publicKey = key.publicKey, relay = relay),
+            client = testClient, deviceKey = { NoiseKeyPair.generate() },
+            relay = RemoteChannel.RelayAccess(
+                token = { error("No cloud token") },
+                allowsOwnRelay = { it == own.url && permitted.get() },
+                open = { _, _ -> BridgedRelaySocket(client) },
+            ),
+        )
+        try {
+            val lane = ClientDataLane.dial(channel, policy = DataLaneRelayPolicy.NO_OFFICIAL)
+            try {
+                assertEquals(own.url, lane.ownRelayOrigin)
+                channel.accountChanged()
+                assertFalse(lane.isClosed)
+                permitted.set(false)
+                channel.accountChanged()
+                assertTrue(lane.isClosed)
+                assertTrue(host.isClosed)
+            } finally {
+                lane.close()
+            }
+        } finally {
+            channel.stop()
+            host.close()
+            worker.cancel()
+        }
+    }
+
+    @Test
     fun `a data lane advances past a waiting official tier without sending credentials to the own relay`() = runBlocking {
         val service = RelayRegionService(accessToken = { null }, exchangeRelayToken = { error("Unexpected exchange") })
         val key = NoiseKeyPair.generate()

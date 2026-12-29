@@ -607,6 +607,8 @@ class RemoteChannel private constructor(
 
     // A live picture belongs to the resumable session. A pending preparation never does.
     private val rdViewers = java.util.IdentityHashMap<Any, RdViewer>()
+    // Windows and standalone transfers need no desktop session. Keep each actual relay until close.
+    private val ownDataLanes = mutableMapOf<ClientDataLane, String>()
     private val rdEnded = mutableListOf<RdRelayBinding>()
     private val desktopNetworks = MutableStateFlow(0L)
     val desktopNetwork = desktopNetworks.asStateFlow()
@@ -1392,6 +1394,7 @@ class RemoteChannel private constructor(
      */
     fun accountChanged() {
         val closeProbes = mutableSetOf<Transport>()
+        val withdrawnLanes: List<ClientDataLane>
         var closeAsideConn: AsideConnection? = null
         var closeStandbyConn: AsideConnection? = null
         var closeSessionTransport: Transport? = null
@@ -1399,6 +1402,8 @@ class RemoteChannel private constructor(
         synchronized(lock) {
             if (stopped) return
             checkRdViewersLocked()
+            withdrawnLanes = ownDataLanes.filterValues { relay?.allowsOwnRelay(it) != true }.keys.toList()
+            for (lane in withdrawnLanes) ownDataLanes.remove(lane)
             standbyJoinEpoch += 1L
             val signedIn = clientProvider().account
             val signedInNow = relay?.isSignedIn() ?: (signedIn != null)
@@ -1457,6 +1462,7 @@ class RemoteChannel private constructor(
                 }
             }
         }
+        for (lane in withdrawnLanes) lane.endDesktop(withdrawn = true)
         for (probe in closeProbes) probe.close()
         closeAsideConn?.close()
         closeStandbyConn?.close()
@@ -1601,6 +1607,7 @@ class RemoteChannel private constructor(
         val rollback: PairingRollback?
         val pairingWaiter: CompletableDeferred<KnownHost>?
         val movedTransport: Transport?
+        val ownLanes: List<ClientDataLane>
         val asides: List<AsideConnection>
         val p2pToClose: List<PeerOffer>
         synchronized(lock) {
@@ -1627,6 +1634,8 @@ class RemoteChannel private constructor(
             failbackTimerJob = null
             movedTransport = movedTarget?.session?.transport
             movedTarget = null
+            ownLanes = ownDataLanes.keys.toList()
+            ownDataLanes.clear()
             asides = clearAsidesLocked()
             reconnectingTimerJob?.cancel()
             reconnectingTimerJob = null
@@ -1638,6 +1647,7 @@ class RemoteChannel private constructor(
         }
         pairingWaiter?.completeExceptionally(CancellationException("Channel stopped"))
         movedTransport?.close()
+        for (lane in ownLanes) lane.close()
         for (a in asides) a.close()
         for (offer in p2pToClose) offer.close()
         scope.cancel()
@@ -6040,8 +6050,18 @@ class RemoteChannel private constructor(
         true
     }
 
-    internal fun releaseRdViewer(lane: ClientDataLane) {
-        synchronized(lock) { rdViewers.remove(lane) }
+    internal fun keepOwnDataLane(lane: ClientDataLane): Boolean = synchronized(lock) {
+        val origin = lane.ownRelayOrigin ?: return false
+        if (stopped || relay?.allowsOwnRelay(origin) != true) return false
+        ownDataLanes[lane] = origin
+        true
+    }
+
+    internal fun releaseDataLane(lane: ClientDataLane) {
+        synchronized(lock) {
+            rdViewers.remove(lane)
+            ownDataLanes.remove(lane)
+        }
     }
 
     private fun permitsRdLocked(viewer: RdViewer, welcome: Welcome? = null): Boolean {
