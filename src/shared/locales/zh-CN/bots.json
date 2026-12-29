@@ -913,7 +913,7 @@
     "places": "项目和电脑",
     "ssh": "SSH 服务器",
     "sshNote": "只列 Kettu 保管的服务器。",
-    "footNote": "入口和 Webhook 建好后在它的「设置 › 入口与触发」里加",
+    "footNote": "渠道和 Webhook 建好后在它的「设置 › 渠道」和「Webhook」里加",
     "cancel": "取消",
     "create": "创建",
     "createdToast": "已创建「{{name}}」",
