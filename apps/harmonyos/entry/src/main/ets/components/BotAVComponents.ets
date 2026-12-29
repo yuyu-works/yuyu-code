@@ -1318,12 +1318,14 @@ export struct BotChatSwitcherSheet {
   @Prop lang: AppLanguage = 'en';
   @Prop isDark: boolean = false;
   @Prop canFindCurrent: boolean = false;
+  @Prop canOpenSideChat: boolean = false;
 
   onDismiss: () => void = () => {};
   onSelectChat: (chatId: string) => void = () => {};
   onNewChat: () => void = () => {};
   onOpenArchived: () => void = () => {};
   onFindCurrent: () => void = () => {};
+  onOpenSideChat: () => void = () => {};
   onRenameCurrent: () => void = () => {};
   onSetDefaultCurrent: () => void = () => {};
   onArchiveCurrent: () => void = () => {};
@@ -1365,6 +1367,25 @@ export struct BotChatSwitcherSheet {
 
   private currentChat(): BotChat | undefined {
     return allBotChats(this.bot).find((c: BotChat): boolean => c.id === this.currentChatId);
+  }
+
+  @Builder
+  private ChatAction(action: 'findInSession' | 'sideChat') {
+    Row({ space: 10 }) {
+      YuyuIcon({ icon: action === 'sideChat' ? 'side-chat' : 'search', iconSize: 15, tint: this.palette.ink2 });
+      Text(action === 'sideChat' ? sessionStrings(this.lang).sideChat : sessionStrings(this.lang).findInSession)
+        .fontSize(scaledFont(14, this.store.textSizeIndex))
+        .fontColor(this.palette.ink)
+        .layoutWeight(1);
+    }
+    .width('100%')
+    .padding(12)
+    .onClick((): void => {
+      this.onDismiss();
+      if (action === 'sideChat') this.onOpenSideChat();
+      else this.onFindCurrent();
+    });
+    Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 37 });
   }
 
   @Builder
@@ -1565,20 +1586,10 @@ export struct BotChatSwitcherSheet {
 
               Column({ space: 0 }) {
                 if (this.canFindCurrent) {
-                  Row({ space: 10 }) {
-                    YuyuIcon({ icon: 'search', iconSize: 15, tint: this.palette.ink2 });
-                    Text(sessionStrings(this.lang).findInSession)
-                      .fontSize(scaledFont(14, this.store.textSizeIndex))
-                      .fontColor(this.palette.ink)
-                      .layoutWeight(1);
-                  }
-                  .width('100%')
-                  .padding(12)
-                  .onClick((): void => {
-                    this.onDismiss();
-                    this.onFindCurrent();
-                  });
-                  Divider().color(this.palette.lineSubtle).strokeWidth(0.5).margin({ left: 37 });
+                  this.ChatAction('findInSession');
+                }
+                if (this.canOpenSideChat) {
+                  this.ChatAction('sideChat');
                 }
 
                 Row({ space: 10 }) {
