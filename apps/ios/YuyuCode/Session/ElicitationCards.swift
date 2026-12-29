@@ -411,12 +411,25 @@ struct ElicitationLinkCard: View {
   @Environment(\.answersInDock) private var inDock
   @Environment(\.requestAnswerer) private var envAnswerer
   @Environment(\.openURL) private var openURL
-  @State private var answering = false
+  private var link: ElicitationLinkApproval? { model.elicitationLinks.matching(tool) }
+  private var answering: Bool { link?.wait.busy == true }
 
   private var shownServer: String { YuyuBrand.serverName(server) }
 
   var body: some View {
-    if dock { dockBody } else { card }
+    if let link, link.wait.allowed {
+      HStack {
+        Text("Allowed")
+        Spacer()
+        ApprovedElicitationLink(link: link, model: model)
+      }
+      .padding(12)
+      .requestCard()
+    } else if dock {
+      dockBody
+    } else {
+      card
+    }
   }
 
   private var dockBody: some View {
@@ -447,26 +460,10 @@ struct ElicitationLinkCard: View {
   }
 
   private func answer(open: Bool) {
-    guard !answering, let permission = tool.permission else { return }
-    if open {
-      guard let page = ElicitationSite.web(url), let accept = permission.options.first(where: { $0.kind.allows })
-      else { return }
-      answering = true
-      // yuyu: Both the session and Bot routes check the reviewed request again after authentication.
-      let answerer = envAnswerer ?? model.answerer
-      let openPage = openURL
-      Task { @MainActor in
-        defer { answering = false }
-        guard await answerer.permissionAndAwait(permission.requestId, accept, reviewed: tool) else { return }
-        guard !Task.isCancelled, !answerer.host.wasRemoved, answerer.host.app?.lock.locked != true else { return }
-        openPage(page)
-      }
-    } else if let decline = permission.options.first(where: { !$0.kind.allows }) {
-      if let envAnswerer {
-        envAnswerer.permission(permission.requestId, decline)
-      } else {
-        model.answer(requestId: permission.requestId, optionId: decline.id, allows: false)
-      }
+    let link = model.elicitationLinks.approval(for: tool, page: ElicitationSite.web(url))
+    let answerer = envAnswerer ?? model.answerer
+    answerer.answerLink(link, open: open, workHost: model.host) { [weak model, openURL] in
+      link.open(using: openURL, model: model)
     }
   }
 
@@ -517,6 +514,40 @@ struct ElicitationLinkCard: View {
   }
 }
 
+extension ElicitationLinkApproval {
+  func open(using openURL: OpenURLAction, model: SessionModel?) {
+    guard let model, let page else { return }
+    // A policy explanation counts as handled by SwiftUI, but does not open the page.
+    guard LinkConfirmation.shared.mayOpen(page) else {
+      _ = LinkConfirmation.shared.ask(page)
+      return
+    }
+    openURL(page) { [weak model] accepted in
+      self.opened = accepted
+      if !accepted { model?.fail(String(localized: "This iPhone couldn’t open the link. Try again.")) }
+    }
+  }
+}
+
+struct ApprovedElicitationLink: View {
+  let link: ElicitationLinkApproval
+  let model: SessionModel
+  @Environment(\.openURL) private var openURL
+  @Environment(\.requestAnswerer) private var envAnswerer
+
+  var body: some View {
+    LineButton(title: link.opened ? Text("Open again") : Text("Open link"), icon: .external, action: retry)
+      .disabled(link.wait.busy)
+  }
+
+  private func retry() {
+    let answerer = envAnswerer ?? model.answerer
+    answerer.answerLink(link, open: true, workHost: model.host) { [weak model, openURL, link] in
+      link.open(using: openURL, model: model)
+    }
+  }
+}
+
 /// An MCP server's request once answered: the server and what became of it. A form's values open
 /// under it; a page still being finished in the browser can be opened again.
 struct ElicitationLine: View {
@@ -533,8 +564,14 @@ struct ElicitationLine: View {
         mark: mark, answer: state, subject: YuyuBrand.serverName(asked.server),
         device: model.otherDevice(details?.device)
       ) {
-        if finishing, let page = asked.url.flatMap(ElicitationSite.web) {
-          LineButton(title: Text("Open again"), icon: .external) { openURL(page) }
+        if let link, !link.opened || finishing {
+          ApprovedElicitationLink(link: link, model: model)
+        } else if finishing, let page = asked.url.flatMap(ElicitationSite.web) {
+          LineButton(title: Text("Open again"), icon: .external) {
+            openURL(page) { accepted in
+              if !accepted { model.fail(String(localized: "This iPhone couldn’t open the link. Try again.")) }
+            }
+          }
         } else if !fields.isEmpty {
           Button {
             openInPlace { open.toggle() }
@@ -570,7 +607,14 @@ struct ElicitationLine: View {
     return false
   }
 
-  private var finishing: Bool { accepted && asked.url != nil && tool.isActive }
+  private var link: ElicitationLinkApproval? {
+    guard accepted, let link = model.elicitationLinks.attemptedLink(for: tool.id),
+      link.page == asked.url.flatMap(ElicitationSite.web)
+    else { return nil }
+    return link
+  }
+
+  private var finishing: Bool { accepted && asked.url != nil && tool.isActive && link?.opened != false }
 
   private var mark: AnsweredMark {
     if finishing { return .busy }
@@ -581,6 +625,7 @@ struct ElicitationLine: View {
 
   private var state: String {
     let site = asked.url.map(ElicitationSite.of)
+    if accepted, site != nil, link?.opened != true { return String(localized: "Allowed") }
     if finishing, let site { return String(localized: "Finish in your browser on \(site)") }
     if accepted { return site.map { String(localized: "Opened \($0)") } ?? String(localized: "Submitted") }
     if case .answered = tool.permissionResult { return String(localized: "Declined") }

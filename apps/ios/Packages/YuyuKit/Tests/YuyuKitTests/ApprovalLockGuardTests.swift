@@ -64,23 +64,26 @@ struct ApprovalLockGuardTests {
     #expect(permission.contains("choosesFullAccess: option.choosesFullAccess"))
     let send = try slice(source, from: "private func send(", to: "func permission(")
     #expect(send.contains("guard await AppLock.mayAuthorize("))
-    #expect(send.contains("else { return false }"))
+    #expect(send.contains("else { return }"))
   }
 
   @Test func elicitationLinkAwaitsTheReviewedPermission() throws {
     let cards = try read("YuyuCode/Session/ElicitationCards.swift")
     let action = try slice(cards, from: "private func answer(open:", to: "private var card:")
     #expect(!action.contains("openURL(page)"))
-    #expect(action.contains("guard !answering,"))
     #expect(action.contains("envAnswerer ?? model.answerer"))
-    let approval = try slice(action, from: "guard await answerer.permissionAndAwait(", to: "openPage(page)")
-    #expect(approval.contains("reviewed: tool"))
-    #expect(approval.contains("else { return }"))
+    #expect(action.contains("answerer.answerLink(link, open: open"))
+    #expect(cards.contains("openURL(page) { [weak model] accepted in"))
     let source = try read("YuyuCode/Requests/RequestAnswerer.swift")
-    let answer = try slice(source, from: "func permissionAndAwait(", to: "func questions(")
-    #expect(answer.contains("await perform("))
-    #expect(answer.contains("choosesFullAccess: option.choosesFullAccess"))
-    #expect(answer.contains("reviewed.map(OpenCheck.permission)"))
+    let answer = try slice(source, from: "func answerLink(")
+    let unlock = try slice(
+      answer, from: "await AppLock.mayAuthorize(", to: "try await target.client.respondToPermission(")
+    #expect(unlock.contains("choosesFullAccess: option.choosesFullAccess"))
+    #expect(unlock.contains("guard isStillOpen(.permission(tool))"))
+    #expect(unlock.contains("guard wait.current(attempt)"))
+    let receipt = try slice(answer, from: "try await target.client.respondToPermission(", to: "openPage()")
+    #expect(receipt.contains("guard wait.finish(attempt, allowed: open), open"))
+    #expect(receipt.contains("target.app?.lock.locked != true"))
   }
 
   @Test func botLinkReviewTracksTheRequestedPage() {
