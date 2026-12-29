@@ -22,6 +22,7 @@ import { Separator } from '@renderer/components/ui/separator'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { copyOrTell } from '@renderer/lib/clipboard'
+import { useCopied } from '@renderer/lib/use-copied'
 import { sessionLinkProps, useLinkSessionId } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { fullTime, longAgo } from '@renderer/lib/format'
@@ -373,7 +374,7 @@ export function CommitRow({
   const { t } = useTranslation('git')
   const sessionId = useLinkSessionId()
   const now = useNow()
-  const [copied, setCopied] = useState(false)
+  const [copied, copyText] = useCopied()
   const open = cards.open.has(commit.oid)
   const retry = (): void => retryCommit(status.projectPath, commit.oid)
   const toggle = (): void => {
@@ -383,13 +384,8 @@ export function CommitRow({
   const details = useCommit(status.projectPath, commit.oid, open || pane)
   const remoteHost = remoteHostOf(status.remote)
   const commitUrl = remoteCommitUrl(status.remote, commit.oid)
-  const copy = (text: string, done?: () => void) => void copyOrTell(text, done)
-  const copyId = (): void => {
-    copy(commit.oid, () => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    })
-  }
+  const copy = (text: string) => void copyOrTell(text)
+  const copyId = (): void => copyText(commit.oid)
   return (
     <>
       <ContextMenu>
