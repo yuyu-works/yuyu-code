@@ -202,7 +202,11 @@ export async function collectMoveFiles(
       } else if (entry.isDirectory()) {
         await walk(full, rel)
       } else if (entry.isFile()) {
-        const [bytes, info] = await Promise.all([readFile(full), lstat(full)])
+        const info = await lstat(full)
+        if (info.size > budget.left) {
+          throw new Error(`The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)
+        }
+        const bytes = await readFile(full)
         budget.left -= bytes.byteLength
         if (budget.left < 0) {
           throw new Error(`The Bot's files are larger than ${Math.round(limit / 1024 / 1024)} MB.`)

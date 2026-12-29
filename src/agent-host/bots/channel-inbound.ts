@@ -66,6 +66,7 @@ export interface ChannelInboundHost {
   readonly sessions: BotSessionBridge
   readonly bots: Map<string, Bot>
   readonly requests: RequestLedger
+  moving?(botId: string): boolean
   now(): number
   disposed(): boolean
   log: LogFn
@@ -166,6 +167,10 @@ export class ChannelInbound {
   /** Messages whose work was busy with an earlier one when they came. */
   readonly waiting: ChannelWaiting
 
+  pending(botId: string): boolean {
+    return this.order.pending(botId) || this.waiting.pending(botId)
+  }
+
   constructor(private readonly host: ChannelInboundHost) {
     this.waiting = new ChannelWaiting({
       ...host.waiting,
@@ -200,6 +205,8 @@ export class ChannelInbound {
     const { host } = this
     const { message, requestId } = item
     return this.order.run(conversationOf(message), async () => {
+      if (host.moving?.(message.botId)) return 'wait'
+      if (requestId.startsWith('move:') && host.bots.get(message.botId)?.paused) return 'wait'
       const work = host.requests.get(requestId)
       // Something else went on in the work while the message got in order.
       if (work && work.archivedAt === null && this.waiting.isTurnOpen(work)) return 'wait'
@@ -227,20 +234,23 @@ export class ChannelInbound {
    * those that came before it there.
    */
   async take(message: ChannelInboundMessage): Promise<InboundAnswer> {
+    const moving = this.host.moving?.(message.botId)
     const refused = await this.refusal(message)
     if (refused) return refused
     const conversation = conversationOf(message)
+    const hand = (kept: ChannelInboundMessage, waited: boolean) =>
+      this.hand(message, kept, waited, undefined, moving)
     return this.order.run(conversation, async (turn) => {
       if (!message.files?.length && !message.droppedFiles && !message.textTruncated) {
-        return this.hand(message, message, turn.waited)
+        return hand(message, turn.waited)
       }
-      const before = await this.refusal(message)
+      const before = await this.refusal(message, moving)
       if (before) return before
       const { message: kept, notice } = await this.keepFiles(message)
       // Others went ahead while the files hung, so it gets in line again.
       const answer = turn.lapsed()
-        ? await this.order.run(conversation, () => this.hand(message, kept, true))
-        : await this.hand(message, kept, true)
+        ? await this.order.run(conversation, () => hand(kept, true))
+        : await hand(kept, true)
       if (!answer.accepted || !notice) return answer
       const bot = this.host.bots.get(message.botId)
       const quiet =
@@ -253,7 +263,10 @@ export class ChannelInbound {
   }
 
   /** Why a message is not worked on as its Bot is now, or null when it is. */
-  private async refusal(message: ChannelInboundMessage): Promise<InboundAnswer | null> {
+  private async refusal(
+    message: ChannelInboundMessage,
+    admittedDuringMove = false,
+  ): Promise<InboundAnswer | null> {
     if (this.host.disposed()) return { accepted: false, reason: 'stopped' }
     const bot = this.host.bots.get(message.botId)
     if (!bot) return { accepted: false, reason: 'bot_not_found' }
@@ -265,7 +278,7 @@ export class ChannelInbound {
       const reply = t('bot.channel.reply.privateOnly', { name: bot.name })
       return { accepted: false, reply, reason: 'private' }
     }
-    if (bot.paused) {
+    if (bot.paused && !admittedDuringMove && !this.host.moving?.(bot.id)) {
       await this.host.recordPaused(bot, message)
       const reply = t('bot.channel.reply.paused', { name: bot.name })
       return { accepted: false, reply, reason: 'paused' }
@@ -282,10 +295,22 @@ export class ChannelInbound {
     kept: ChannelInboundMessage,
     waited: boolean,
     waitedFor?: BotRequest,
+    admittedDuringMove = false,
   ): Promise<InboundAnswer> {
-    const refused = await this.refusal(asked)
+    const refused = await this.refusal(asked, admittedDuringMove)
     if (refused) return refused
     const bot = this.host.bots.get(asked.botId)!
+    if (this.host.moving?.(bot.id) || (admittedDuringMove && bot.paused)) {
+      // Its files are already in the inbox. Wait in the existing line until this Bot can
+      // work here again, checking the sender's current access at that point.
+      await this.waiting.add({
+        requestId: `move:${conversationOf(kept)}`,
+        at: this.host.now(),
+        level: 'read',
+        message: kept,
+      })
+      return { accepted: true }
+    }
     const sender = waited ? this.host.senderNow(bot, asked) : asked
     if (!sender || sender.access === 'ignore' || sender.role !== asked.role) {
       return { accepted: false, reason: 'not_allowed' }

@@ -1291,9 +1291,12 @@ export class BotManager {
       changed: (state) => this.deps.emit({ type: 'bot.groupsChanged', state }),
     })
     this.moves = new BotMoves({
+      armWaitingHosts: () => this.armWaitingHostReconcile(),
       scheduleDrainForBots: (botIds) => this.scheduleDrainForBots(botIds),
       returnAssistantCards: (bot) => this.returnAssistantCards(bot),
       pendingWebhooks: (botId) => this.webhookSessions.pendingCount(botId),
+      pendingChannels: (botId) => this.channelInbound.pending(botId),
+      wakeWaitingMessages: () => this.wakeWaitingMessages(),
       deps: this.deps,
       storage: this.storage,
       channels: this.channels,
@@ -1423,6 +1426,7 @@ export class BotManager {
     if (this.disposed) return
     this.restoreRuntime(runtime, webhookCalls)
     this.loadedAt = this.now()
+    await this.moves.withdrawals.load()
     this.loaded = true
     this.cancelReplacedAtStart()
     await this.moves.bringBack()
@@ -2262,6 +2266,11 @@ export class BotManager {
       if (this.openChatOf(bot, sessionId)) return bot.id
     }
     return null
+  }
+
+  assertChatAvailable(sessionId: string): void {
+    const botId = this.botIdOfChat(sessionId)
+    if (botId) this.moves.assertCanStart(botId)
   }
 
   /** Finds the Bot and chat record bound to `sessionId` (including archived chats). */
@@ -6778,6 +6787,7 @@ export class BotManager {
     }
 
     if (this.moves.isMoving(item.id)) throw new HostError('conflict', tYuyu('botMoveBusy'))
+    if (current && item.forceInstantiate) await this.moves.takeOver(item.id)
     const resolvedSyncedAvatar = await this.avatars.resolveSynced(
       item.id,
       normalizedAvatar,
@@ -7392,12 +7402,12 @@ export class BotManager {
     return this.moves.moveHome(botId, hostId, skipUnread)
   }
 
-  cancelMoveIn(botId: string, moveId: string) {
-    return this.moves.cancelMoveIn(botId, moveId)
+  cancelMoveIn(...args: Parameters<BotMoves['cancelMoveIn']>) {
+    return this.moves.cancelMoveIn(...args)
   }
 
-  keepHere(botId: string, moveId: string, confirmOffline: boolean) {
-    return this.moves.keepHere(botId, moveId, confirmOffline)
+  keepHere(...args: Parameters<BotMoves['keepHere']>) {
+    return this.moves.keepHere(...args)
   }
 
   /**
@@ -9949,6 +9959,7 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    this.moves.assertCanStart(bot.id)
     const chat = this.chatOf(bot, params.chatId)
     if (isBotDefaultChat(bot, chat) && chat.sessionId === bot.mainSessionId) {
       return this.sendMainInternal(params, {
@@ -9972,6 +9983,7 @@ export class BotManager {
           }
         : undefined,
     )
+    this.moves.assertChatOpen(bot.id, release)
     this.bindShownChatForPort(bot.id, sender?.portId, sessionId)
     if (sender) this.deps.sessions.messaged?.(sessionId)
     this.resetUnattendedRounds(bot.id, 'zero')
@@ -11029,6 +11041,7 @@ export class BotManager {
     await this.load()
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    this.moves.assertCanStart(bot.id)
     const { blocks, openingText } = userBlocksOf(params)
     const hadMain = Boolean(bot.mainSessionId)
     const into = options.into && this.openChatOf(bot, options.into)?.id
@@ -11043,6 +11056,7 @@ export class BotManager {
           ...(options.sender?.portId !== undefined ? { portId: options.sender.portId } : {}),
           ...(options.preparedId !== undefined ? { preparedId: options.preparedId } : {}),
         })
+    this.moves.assertChatOpen(bot.id, release)
     this.bindShownChatForPort(bot.id, options.sender?.portId, sessionId)
     if (options.sender) this.deps.sessions.messaged?.(sessionId)
     this.resetUnattendedRounds(bot.id, 'zero')
@@ -12132,6 +12146,7 @@ export class BotManager {
     if (params.parentSessionId) await this.recallWorkOf(params.parentSessionId)
     const bot = this.bots.get(params.botId)
     if (!bot) throw notFound(`Bot ${params.botId} not found`)
+    this.moves.assertCanStart(bot.id, params.source)
     if (bot.paused) {
       throw new HostError('conflict', `Bot "${bot.name}" is paused. Resume it before dispatching.`)
     }
@@ -12510,6 +12525,7 @@ export class BotManager {
       endedAt: null,
       archivedAt: null,
     }
+    this.moves.assertCanStart(bot.id, params.source)
     this.requests.set(request.id, request)
     this.freshRequestRev.set(request.id, [
       this.storage.unreadable[0].revision,
@@ -13188,6 +13204,7 @@ export class BotManager {
       endedAt: null,
       archivedAt: null,
     }
+    this.moves.assertCanStart(bot.id, params.source)
     this.requests.set(request.id, request)
     this.freshRequestRev.set(request.id, [
       this.storage.unreadable[0].revision,
@@ -15649,6 +15666,7 @@ export class BotManager {
       const ref = this.deps.sessions.botRefOf(sessionId)
       if (!ref || ref.role !== 'work' || ref.botId !== request.botId) return null
     }
+    if (options.byUser && !options.remoteRetry) this.moves.assertCanStart(bot.id)
     if (options.sentBy) {
       const { origin, ceiling } = options.sentBy
       if (this.workOrigins.joinOrigin(request, origin)) await this.persistRequests()
@@ -16892,9 +16910,8 @@ export class BotManager {
       )
       return answerNow({ status: 'invalid_signature' })
     }
-    if (this.moves.isMoving(bot.id)) return answerNow({ status: 'rate_limited' })
     if (!hook.enabled) return refuse('off', t('bot.webhook.notTaken'))
-    if (bot.paused) {
+    if (bot.paused && !this.moves.isSending(bot.id)) {
       await this.recordPausedCall(bot, {
         source: 'webhook',
         title: hook.name,
@@ -17157,6 +17174,7 @@ export class BotManager {
   /** What the webhook sessions need of this manager's work. */
   private webhookSessionsHost(): ConstructorParameters<typeof WebhookSessions>[0] {
     return {
+      moving: (botId) => this.moves.isSending(botId),
       now: () => this.now(),
       disposed: () => this.disposed,
       log: (level, message) => this.deps.log(level, message),
@@ -17455,7 +17473,7 @@ export class BotManager {
   private async routeKeyedCall(
     bot: Bot,
     hook: BotWebhook,
-    call: WebhookWaitingCall & { key: string },
+    call: WebhookWaitingCall,
   ): Promise<RoutedWebhookCall> {
     // Checked alike for every key, so the answer never tells whether one is in use.
     const { maxDaily } = bot.limits
@@ -17530,7 +17548,9 @@ export class BotManager {
       ...(ask.kind === 'key' && ask.reset ? { reset: true as const } : {}),
       repeatId,
     }
-    if (key !== null) return this.routeKeyedCall(bot, hook, { ...taken, key })
+    if (key !== null || this.moves.isSending(bot.id)) {
+      return this.routeKeyedCall(bot, hook, { ...taken, key })
+    }
     const dedupKey = repeatId ? `webhook:${hook.id}:${repeatId}` : null
     return inTurn(this.webhookStarts, dedupKey, async () => {
       const before = dedupKey
@@ -17768,6 +17788,7 @@ export class BotManager {
   private channelInboundHost(): ConstructorParameters<typeof ChannelInbound>[0] {
     return {
       waiting: this.channelWaitingHost(),
+      moving: (botId) => this.moves.isSending(botId),
       platform: this.deps.platform,
       sessions: this.deps.sessions,
       bots: this.bots,
@@ -17777,7 +17798,12 @@ export class BotManager {
       log: (level, message) => this.deps.log(level, message),
       senderNow: (bot, message) => this.channels.senderNow(bot, message),
       keepFile: async (botId, name, bytes, mimeType) => {
-        const kept = await this.addToSpace(botId, name, bytes, mimeType)
+        const kept = await this.moves.writeFiles(
+          botId,
+          (deleted) =>
+            this.storage.addToSpace(botId, name, bytes, this.deps.platform, mimeType, deleted),
+          true,
+        )
         return path.join(this.storage.workspaceDir(botId), kept.path)
       },
       recordPaused: (bot, message) =>
@@ -18270,6 +18296,7 @@ export class BotManager {
           .filter((r) => r.pendingRoutineStop && r.targetHostId === event.hostId)
           .map((r) => this.retryRoutineStop(r)),
       )
+      await this.moves.withdrawals.retry(event.hostId)
       await this.remoteRetries.reconnect(event.hostId)
       await this.settleCutWork(event.hostId)
       // Waiting work does not get marked as cut. Its last answer or status may have been lost.
@@ -19723,22 +19750,16 @@ export class BotManager {
     this.waitTimer.unref?.()
   }
 
-  private waitingHostReconcileMs(): number {
-    return this.deps.waitingHostReconcileMs ?? WAITING_HOST_RECONCILE_MS
+  private *waitingHosts(skipStarting = false): Generator<string> {
+    for (const req of this.requests.values()) {
+      if (req.targetHostId === null || req.status !== 'waiting_host') continue
+      if (req.archivedAt !== null || req.supersededBy) continue
+      if (!skipStarting || !this.activeRequestStarts.has(req.id)) yield req.targetHostId
+    }
   }
 
   private hasWaitingHostRequests(): boolean {
-    for (const req of this.requests.values()) {
-      if (
-        req.targetHostId !== null &&
-        req.status === 'waiting_host' &&
-        req.archivedAt === null &&
-        !req.supersededBy
-      ) {
-        return true
-      }
-    }
-    return false
+    return this.moves.withdrawals.needed || !this.waitingHosts().next().done
   }
 
   /** Arms a periodic sweep while `waiting_host` requests exist so already-online hosts never stay stuck. */
@@ -19751,7 +19772,7 @@ export class BotManager {
       return
     }
     if (this.waitingHostReconcileTimer) return
-    const delay = this.waitingHostReconcileMs()
+    const delay = this.deps.waitingHostReconcileMs ?? WAITING_HOST_RECONCILE_MS
     if (!(delay > 0)) return
     this.waitingHostReconcileTimer = setTimeout(() => {
       this.waitingHostReconcileTimer = null
@@ -19771,32 +19792,18 @@ export class BotManager {
     if (this.disposed || !this.deps.remote) return
     await this.expireWaiting()
     if (this.disposed) return
-    const hostIds = new Set<string>()
-    for (const req of this.requests.values()) {
-      if (
-        req.targetHostId !== null &&
-        req.status === 'waiting_host' &&
-        req.archivedAt === null &&
-        !req.supersededBy &&
-        !this.activeRequestStarts.has(req.id)
-      ) {
-        hostIds.add(req.targetHostId)
-      }
-    }
+    void this.moves.withdrawals.retry()
+    const hostIds = new Set(this.waitingHosts(true))
     if (hostIds.size === 0) return
     const { targets, remoteOk } = await this.targets.discoverAllTargetsWithStatus({
       skipWaitingTrigger: true,
     })
     if (this.disposed || !remoteOk) return
-    const onlineIds = new Set(
-      targets
-        .filter((target) => target.hostId !== null && hostReachable(target))
-        .map((t) => t.hostId!),
-    )
-    for (const hostId of hostIds) {
+    for (const target of targets) {
       if (this.disposed) return
-      if (!onlineIds.has(hostId)) continue
-      await this.startWaitingFor(hostId)
+      if (!target.hostId || !hostIds.has(target.hostId) || !hostReachable(target)) continue
+      hostIds.delete(target.hostId)
+      await this.startWaitingFor(target.hostId)
     }
   }
 

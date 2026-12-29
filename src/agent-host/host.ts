@@ -5016,17 +5016,6 @@ export class AgentHost {
           }),
       },
     })
-    this.userSends = new BotWorkUserSends(this.sessions, {
-      rearmForRework: (...args) => this.bots.rearmForRework(...args),
-    })
-    this.terminalRuns = new TerminalRuns({
-      runsHeld: () => this.runsHeld(),
-      sessions: this.sessions,
-      projects: this.projects,
-      agents: this.agents,
-      userSends: this.userSends,
-      terminalCall: (call) => this.terminalCall(call),
-    })
     const channelCredentials: BotChannelCredentials = {
       loaded: () => this.botChannelSecretsLoaded,
       get: (id) => (Object.hasOwn(this.botChannelSecrets, id) ? this.botChannelSecrets[id]! : null),
@@ -5464,6 +5453,15 @@ export class AgentHost {
         fetch: net,
       },
       log,
+    })
+    this.userSends = new BotWorkUserSends(this.sessions, this.bots)
+    this.terminalRuns = new TerminalRuns({
+      runsHeld: () => this.runsHeld(),
+      sessions: this.sessions,
+      projects: this.projects,
+      agents: this.agents,
+      userSends: this.userSends,
+      terminalCall: (call) => this.terminalCall(call),
     })
     this.webhookConnector = new WebhookConnector({
       url: connectorUrl,
@@ -13364,15 +13362,16 @@ export class AgentHost {
         this.bots.deliveryAction(requestId, action, expected),
       'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
       'bots.moveToFront': ({ requestId }) => this.bots.moveToFront(requestId),
-      'bots.moveHome': ({ botId, hostId, skipUnread, keepHere, confirmOffline }, { device }) => {
-        if (keepHere === undefined) return this.bots.moveHome(botId, hostId, skipUnread)
+      'bots.moveHome': (p, { device }) => {
+        if (p.keepHere === undefined) return this.bots.moveHome(p.botId, p.hostId, p.skipUnread)
         if (device) throw new HostError('restricted', 'Keep the Bot from its home computer.')
-        return this.bots.keepHere(botId, keepHere, confirmOffline === true)
+        return this.bots.keepHere(p.botId, p.keepHere, p.confirmArrived, p.keepThere)
       },
-      'bots.moveIn': (bundle, { device }) => {
+      'bots.moveIn': (p, { device }) => {
         if (!device) throw new HostError('restricted', 'A Bot moves in only from another computer.')
-        if ('cancelMove' in bundle) return this.bots.cancelMoveIn(bundle.botId, bundle.cancelMove)
-        return this.bots.moveIn(bundle, device.id)
+        if ('cancelMove' in p)
+          return this.bots.cancelMoveIn(p.botId, p.cancelMove, device, p.withdraw)
+        return this.bots.moveIn(p, device.id)
       },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
       'bots.archiveRequests': ({ requestIds }) => this.bots.archiveRequests(requestIds),

@@ -1418,6 +1418,8 @@ function unknownBotRemoteCall(call: never): BotRemoteAnswer {
 export async function handleBotRemoteCall(params: {
   call: BotRemoteCall
   hosts: readonly HostStatus[]
+  /** Includes hosts hidden by an account switch. Null until a complete snapshot is available. */
+  knownHosts?(): readonly HostStatus[] | null
   openHostIds: ReadonlySet<string>
   getAccountContext(): Promise<BotAccountContextData>
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
@@ -1449,6 +1451,12 @@ export async function handleBotRemoteCall(params: {
     if (call.kind === 'list_targets') {
       const targets = await listRemoteBotTargets({ hosts, openHostIds, callHost, perHostTimeoutMs })
       return { ok: true, data: targets }
+    }
+    if (call.kind === 'has_bot' && call.moveId !== undefined) {
+      const known = params.knownHosts?.()
+      if (known && !known.some((host) => host.id === call.hostId && !host.removed)) {
+        return { ok: true, data: { unpaired: true } }
+      }
     }
     if (!openHostIds.has(call.hostId)) {
       const known = hosts.find((host) => host.id === call.hostId)
@@ -1499,7 +1507,11 @@ export async function handleBotRemoteCall(params: {
         return await stopRemoteBotSession({ call, callHost })
       case 'has_bot': {
         if (call.moveId !== undefined) {
-          const bundle = { botId: call.botId, cancelMove: call.moveId }
+          const bundle = {
+            botId: call.botId,
+            cancelMove: call.moveId,
+            ...(call.withdraw && { withdraw: call.withdraw }),
+          }
           return await moveRemoteBot({ call: { hostId: call.hostId, bundle }, hosts, callHost })
         }
         const list = (await callHost(

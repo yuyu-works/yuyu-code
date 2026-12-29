@@ -553,7 +553,8 @@ export function botsValidators(
           botId: string(o, 'botId', ID_CHARS),
           hostId: string(o, 'hostId', ID_CHARS),
           keepHere: string(o, 'keepHere', 64),
-          confirmOffline: optionalFlag(o, 'confirmOffline') === true,
+          confirmArrived: optionalFlag(o, 'confirmArrived') === true,
+          keepThere: optionalFlag(o, 'keepThere') === true,
         }
       }
       return {
@@ -568,7 +569,18 @@ export function botsValidators(
       if (o.bot !== undefined || !isBotId(o.botId)) {
         throw invalidParams('Invalid Bot move cancellation.')
       }
-      return { botId: o.botId, cancelMove: string(o, 'cancelMove', 36) }
+      const cancel = { botId: o.botId, cancelMove: string(o, 'cancelMove', 36) }
+      if (o.withdraw === undefined) return cancel
+      const choice = fields(o.withdraw)
+      return {
+        ...cancel,
+        withdraw: {
+          retire: optionalFlag(choice, 'retire') === true,
+          returnOf: optionalString(choice, 'returnOf', 36),
+          onward: optionalString(choice, 'onward', 36),
+          homeName: optionalString(choice, 'homeName', 256),
+        },
+      }
     },
     'bots.archiveDone': (params) => ({ botId: string(fields(params), 'botId', ID_CHARS) }),
     'bots.archiveRequests': (params) => {

@@ -19,6 +19,7 @@ import {
   type BotMoveFile,
   type BotMoveInResult,
   type BotMoveVerification,
+  type BotMoveWithdrawal,
   type BotRelocationInfo,
   type BotRemoteAnswer,
   type BotRemoteCall,
@@ -31,13 +32,14 @@ import { scopeOfLevel } from '@shared/bot-grants'
 import { hostReachable, unreachableText } from '@shared/host-reach'
 import { canonicalJson, isRecord } from '@shared/mcp-tool-schema'
 import type { Platform } from '@shared/platform'
-import { writeFileAtomic } from '../storage'
+import { writeFileAtomic, writeFileAtomicExclusive } from '../storage'
 import { botMoveBundle } from '../validate/bots'
 import { HostError, invalidParams, notFound } from '../errors'
 import type { AwayBotWork } from '../sessions/moved-bot-chats'
 import { t, tYuyu } from '../i18n'
 import { avatarFiles } from './avatar-files'
 import { saveBotPatch } from './bot-write'
+import { MoveWithdrawals, validMoveId, type Withdrawal } from './move-withdrawals'
 import type { BotChannelManager } from './channels/manager'
 import { botExportName, botExportZip } from './export'
 import {
@@ -141,10 +143,6 @@ function configDigest(text: string): string | null {
   }
 }
 
-function validMoveId(id: unknown): id is string {
-  return typeof id === 'string' && /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)
-}
-
 async function readMoveFile(file: string): Promise<string | null> {
   return readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
     if (error.code === 'ENOENT') return null
@@ -188,6 +186,7 @@ export interface BotMovesHost {
   readonly groups: BotGroups
   now(): number
   load(): Promise<void>
+  armWaitingHosts(): void
   disposed(): boolean
   pendingBotWrite(botId: string): Promise<void> | undefined
   writeBot(botId: string, write: () => Promise<void>): Promise<void>
@@ -195,6 +194,8 @@ export interface BotMovesHost {
   scheduleDrainForBots(botIds: Iterable<string>): void
   returnAssistantCards(bot: Bot): Promise<void>
   pendingWebhooks(botId: string): number
+  pendingChannels(botId: string): boolean
+  wakeWaitingMessages(): void
   openChatSessions(bot: Bot): string[]
   emitBotChanged(bot: Bot, options?: { refreshRole?: boolean }): Promise<BotView>
   persistRequests(): Promise<void>
@@ -217,7 +218,8 @@ export interface BotMovesHost {
 
 /** Exporting a Bot and moving it to another computer. */
 export class BotMoves {
-  private readonly moving = new Set<string>()
+  /** True while sending out, false while another operation holds the same lock. */
+  private readonly moving = new Map<string, boolean>()
   private readonly fileWrites = new Map<
     string,
     { count: number; drained: PromiseWithResolvers<void>; deleted: AbortController }
@@ -227,7 +229,32 @@ export class BotMoves {
     return this.moving.has(botId)
   }
 
-  constructor(private readonly host: BotMovesHost) {}
+  isSending(botId: string): boolean {
+    return this.moving.get(botId) === true
+  }
+
+  assertCanStart(botId: string, source?: BotRequest['source']): void {
+    if (source?.kind === 'channel' || source?.kind === 'webhook') return
+    const bot = this.host.bots.get(botId)
+    if (!bot || this.isMoving(botId) || bot.relocatedTo) {
+      throw new HostError('conflict', tYuyu('botMoveBusy'))
+    }
+  }
+
+  assertChatOpen(botId: string, release: () => void): void {
+    try {
+      this.assertCanStart(botId)
+    } catch (error) {
+      release()
+      throw error
+    }
+  }
+
+  readonly withdrawals: MoveWithdrawals
+
+  constructor(private readonly host: BotMovesHost) {
+    this.withdrawals = new MoveWithdrawals(host)
+  }
 
   private pendingFile(botId: string): string {
     return path.join(this.host.storage.botDir(botId), 'move-out.json')
@@ -258,10 +285,15 @@ export class BotMoves {
   }
 
   /** Files can take arbitrarily long. Only a move waits for them, never another chat or edit. */
-  async writeFiles<T>(botId: string, write: (deleted: AbortSignal) => Promise<T>): Promise<T> {
-    await this.checkResume(botId)
+  async writeFiles<T>(
+    botId: string,
+    write: (deleted: AbortSignal) => Promise<T>,
+    channel = false,
+  ): Promise<T> {
+    // An accepted channel message needs its files even when it has to wait in line.
+    if (!channel) await this.checkResume(botId)
     // No await between checking admission and counting this write.
-    if (this.isMoving(botId) || this.host.disposed()) {
+    if ((this.isMoving(botId) && !(channel && this.isSending(botId))) || this.host.disposed()) {
       throw new HostError('conflict', tYuyu('botMoveBusy'))
     }
     if (!this.host.bots.has(botId)) throw notFound(`Bot ${botId} not found`)
@@ -299,6 +331,22 @@ export class BotMoves {
     if (this.host.disposed()) throw new HostError('conflict', tYuyu('botMoveBusy'))
   }
 
+  /** Sync can overwrite bot.json before the receipt arrives. Keep the same backup on both paths. */
+  async backupPendingConfig(botId: string, transfer?: PendingMove): Promise<boolean> {
+    const move = transfer ?? (await pendingMove(this.pendingFile(botId)))
+    if (!move) return false
+    const dir = this.host.storage.botDir(botId)
+    const backup = path.join(dir, `bot.edited-${move.moveId}.json`)
+    const saved = await readMoveFile(backup)
+    const disk = await readFile(path.join(dir, 'bot.json'), 'utf8')
+    if (configDigest(disk) === move.configDigest) return saved !== null
+    if (disk !== saved) {
+      const file = saved === null ? backup : path.join(dir, `bot.edited-${randomUUID()}.json`)
+      await writeFileAtomic(file, disk, 0o600)
+    }
+    return true
+  }
+
   async applySyncedRelocation(
     current: Bot,
     incomingRelocation: BotRelocationInfo,
@@ -315,10 +363,8 @@ export class BotMoves {
         relocatedTo: incomingRelocation,
         updatedAt: now,
       }
+      await this.backupPendingConfig(current.id)
       savedRelocated = await saveBotPatch(this.host.bots, this.host.storage, latest, next)
-      if (savedRelocated && !this.isMoving(current.id)) {
-        await this.clearPendingAfterRelocation(current.id)
-      }
     })
     if (!savedRelocated) return { status: 'skipped' }
     await this.host.channels.syncAll()
@@ -343,28 +389,26 @@ export class BotMoves {
     return { status: 'updated' }
   }
 
-  private async clearPendingAfterRelocation(botId: string, moveId?: string): Promise<void> {
-    const relocation = this.host.bots.get(botId)?.relocatedTo
-    if (!relocation || relocation.leaving) return
-    const move = await pendingMove(this.pendingFile(botId))
-    if (move?.hostId !== relocation.hostId || (moveId && move.moveId !== moveId)) return
-    await this.clearTransfer(botId, move)
-  }
-
+  // A sync can beat the receipt. Retain the move id for a later takeover, even when
+  // the normal relocation banner already identifies the new home.
   async pendingView(bot: Bot): Promise<Pick<BotView, 'pendingMove'>> {
-    if (!bot.paused || bot.relocatedTo) return {}
+    const choice = this.withdrawals.choice(bot.id)
+    if (!bot.paused && !choice) return {}
     const move = await pendingMove(this.pendingFile(bot.id)).catch((error: unknown) => {
       this.host.deps.log('warn', `Could not read pending move for Bot ${bot.id}: ${String(error)}`)
       return null
     })
-    if (!move) return {}
+    if (choice && (!move || move.moveId === choice.moveId)) {
+      const { moveId, hostId, hostName, at, movedTo } = choice
+      return { pendingMove: { moveId, hostId, hostName, at, movedTo } }
+    }
+    if (!move || bot.relocatedTo?.leaving) return {}
     const { moveId, hostId, hostName, at } = move
     return { pendingMove: { moveId, hostId, hostName, at } }
   }
 
   async checkResume(botId: string): Promise<void> {
     if (this.isMoving(botId)) throw new HostError('conflict', tYuyu('botMoveBusy'))
-    await this.clearPendingAfterRelocation(botId)
     const move = await pendingMove(this.pendingFile(botId))
     if (move) throw new HostError('conflict', tYuyu('botMoveWaiting', { host: move.hostName }))
     if (this.isMoving(botId)) throw new HostError('conflict', tYuyu('botMoveBusy'))
@@ -375,22 +419,155 @@ export class BotMoves {
     return path.join(path.dirname(this.host.storage.requestsFile), `bot-received-${moveId}`)
   }
 
+  private async readReceivedMarker(botId: string, marker: string): Promise<string | null> {
+    const value = await readMoveFile(marker)
+    if (value !== 'pending' && value !== 'done') return value
+    // An interrupted shutdown could acknowledge a skipped configuration write.
+    const config = path.join(this.host.storage.botDir(botId), 'bot.json')
+    if (this.host.bots.has(botId) || (await readMoveFile(config)) !== null) return value
+    await rm(marker, { force: true })
+    return null
+  }
+
+  private async receipt(botId: string) {
+    const text = await readMoveFile(path.join(this.host.storage.botDir(botId), 'move-in.json'))
+    const value: unknown = text && JSON.parse(text)
+    return isRecord(value) && validMoveId(value.moveId)
+      ? {
+          moveId: value.moveId,
+          from: typeof value.fromHostId === 'string' ? value.fromHostId : undefined,
+          claimed: value.homeClaimedAt,
+        }
+      : null
+  }
+
+  /** The original sender may ask where its transfer went after this Bot moved on. */
+  private async recordOnward(botId: string, hostId: string, hostName: string, moveId: string) {
+    const receipt = await this.receipt(botId)
+    if (!receipt) return
+    const marker = this.receivedMarker(receipt.moveId)
+    if ((await readMoveFile(marker)) === 'cancelled') return
+    const record = { botId, from: receipt.from, hostId, hostName, moveId }
+    await writeFileAtomic(marker, JSON.stringify(record), 0o600)
+  }
+
+  /** Retire the copy in place. Its workspace, chats and history stay available for takeover. */
+  private async retire(
+    botId: string,
+    hostId: string | null,
+    hostName: string,
+    keepReceipt = false,
+  ) {
+    await this.host.writeBot(botId, async () => {
+      const current = this.host.bots.get(botId)
+      if (!current) return
+      const move = await pendingMove(this.pendingFile(botId))
+      if (move) await this.backupPendingConfig(botId, move)
+      const now = this.host.now()
+      const next = { ...current, paused: true, relocatedTo: { hostId, hostName, at: now } }
+      delete next.syncMode
+      await this.host.storage.saveBotConfig(next)
+      this.host.bots.set(botId, next)
+      if (move && !keepReceipt) await this.clearTransfer(botId, move)
+    })
+    if (this.host.disposed()) throw new HostError('conflict', tYuyu('botMoveBusy'))
+    await this.host.channels.syncAll()
+    const latest = this.host.bots.get(botId)
+    if (latest) await this.host.emitBotChanged(latest)
+  }
+
   /** A late delivery must see the withdrawal, including after either host restarts. */
-  async cancelMoveIn(botId: string, moveId: string) {
+  async cancelMoveIn(
+    botId: string,
+    moveId: string,
+    peer: { id: string; name: string; hostId?: string | null },
+    withdraw?: BotMoveWithdrawal,
+  ) {
     await this.host.load()
     const marker = this.receivedMarker(moveId)
-    if (this.isMoving(botId)) throw new HostError('conflict', tYuyu('botMoveBusy'))
-    this.moving.add(botId)
-    try {
-      const received = await readMoveFile(marker)
-      if (
-        this.host.bots.has(botId) ||
-        this.host.storage.unreadableBotIds.includes(botId) ||
-        (received !== null && received !== 'cancelled' && received !== 'deleted')
-      ) {
-        return { arrived: true as const }
+    const busy = () => new HostError('conflict', tYuyu('botMoveBusy'))
+    if (this.isMoving(botId)) {
+      // A cancellation and a first receipt compete for the same marker. Exactly one
+      // can publish it, so a slow receiver cannot come to life after cancellation.
+      if (!this.host.bots.has(botId)) {
+        try {
+          await writeFileAtomicExclusive(marker, 'cancelled', 0o600)
+          return { cancelled: moveId }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
       }
-      if (received !== 'cancelled') await writeFileAtomic(marker, 'cancelled', 0o600)
+      throw busy()
+    }
+    this.moving.set(botId, false)
+    try {
+      const received = await this.readReceivedMarker(botId, marker)
+      if (received === 'cancelled') return { cancelled: moveId }
+      if (received?.startsWith('{')) {
+        const next: unknown = JSON.parse(received)
+        if (
+          !isRecord(next) ||
+          next.botId !== botId ||
+          (next.from && next.from !== peer.id) ||
+          !validMoveId(next.moveId) ||
+          typeof next.hostName !== 'string' ||
+          typeof next.hostId !== 'string'
+        ) {
+          throw busy()
+        }
+        if (!withdraw?.retire || withdraw.onward !== next.moveId) {
+          return { movedTo: next.hostName, onward: next.moveId }
+        }
+        // Only this computer knows the next host's paired id. Use its own receipt, never
+        // a destination supplied by the caller, and only after the caller chose again.
+        const answer = await this.host.callRemote({
+          kind: 'has_bot',
+          hostId: next.hostId,
+          botId,
+          moveId: next.moveId,
+          withdraw: { retire: true, homeName: peer.name },
+        })
+        if (!answer.ok || !isRecord(answer.data) || answer.data.cancelled !== next.moveId) {
+          throw busy()
+        }
+      } else {
+        const bot = this.host.bots.get(botId)
+        const receipt = bot && (await this.receipt(botId))
+        const incoming = receipt && receipt.moveId === moveId
+        const pending = bot && (await pendingMove(this.pendingFile(botId)))
+        const returning =
+          pending &&
+          pending.moveId === withdraw?.returnOf &&
+          pending.hostId === (peer.hostId ?? peer.id)
+        if (incoming && receipt.from && receipt.from !== peer.id) throw busy()
+        if (incoming && pending && pending.hostId !== (peer.hostId ?? peer.id)) {
+          // The next hop may have received the Bot and lost its own reply. Ask it
+          // before clearing that transfer. A second choice must match that hop.
+          const onward = pending.moveId
+          const retire = withdraw?.retire === true && withdraw.onward === onward
+          const answer = await this.host.callRemote({
+            kind: 'has_bot',
+            hostId: pending.hostId,
+            botId,
+            moveId: onward,
+            withdraw: { retire, homeName: peer.name },
+          })
+          if (!answer.ok || !isRecord(answer.data)) throw busy()
+          if (answer.data.arrived === true) return { movedTo: pending.hostName, onward }
+          if (answer.data.cancelled !== onward && !answer.data.unpaired) throw busy()
+        }
+        if (incoming && !withdraw?.retire) return { arrived: true as const }
+        if (returning || (incoming && receipt.claimed === bot?.homeClaimedAt)) {
+          await this.retire(
+            botId,
+            withdraw?.homeName ? null : (peer.hostId ?? peer.id),
+            withdraw?.homeName || peer.name,
+          )
+        } else if (received === 'pending' || received === 'done') {
+          throw busy()
+        }
+      }
+      await writeFileAtomic(marker, 'cancelled', 0o600)
       return { cancelled: moveId }
     } finally {
       this.moving.delete(botId)
@@ -401,7 +578,7 @@ export class BotMoves {
   async deleteBot(botId: string, keepSessions: boolean): Promise<void> {
     await this.host.load()
     if (this.isMoving(botId)) throw new HostError('conflict', tYuyu('botMoveBusy'))
-    this.moving.add(botId)
+    this.moving.set(botId, false)
     try {
       const bot = this.host.bots.get(botId)
       let marker: string | undefined
@@ -423,67 +600,72 @@ export class BotMoves {
     }
   }
 
-  async keepHere(botId: string, moveId: string, confirmOffline: boolean) {
-    const result = await this.tryKeepHere(botId, moveId, confirmOffline)
-    if (!result && !this.host.bots.get(botId)?.paused) this.host.scheduleDrainForBots([botId])
-    return result
+  /** A takeover supersedes a pending transfer, even when a sync already hid its banner. */
+  async takeOver(botId: string): Promise<void> {
+    const move = await pendingMove(this.pendingFile(botId))
+    if (move) await this.keepHere(botId, move.moveId, true)
   }
 
-  private async tryKeepHere(
+  async keepHere(
     botId: string,
     moveId: string,
-    confirmOffline: boolean,
-  ): Promise<void | { confirmOffline: true }> {
+    confirmed = false,
+    keepThere = false,
+  ): Promise<void | { confirmArrived: true }> {
     await this.host.load()
     const busy = () => new HostError('conflict', tYuyu('botMoveBusy'))
     if (this.isMoving(botId)) throw busy()
-    this.moving.add(botId)
+    this.moving.set(botId, false)
     try {
       const file = this.pendingFile(botId)
       const move = await pendingMove(file)
+      const choice = this.withdrawals.choice(botId, moveId)
       const bot = this.host.bots.get(botId)
-      if (!move || move.moveId !== moveId || !bot?.paused || bot.relocatedTo) throw busy()
-      // A list cannot distinguish an absent Bot from one still being written.
-      const answer = await this.host.callRemote({
-        kind: 'has_bot',
-        hostId: move.hostId,
-        botId,
-        moveId,
-      })
-      if (answer.ok) {
-        if (!isRecord(answer.data)) throw busy()
-        if (answer.data.arrived === true)
-          throw new HostError('conflict', tYuyu('botMoveArrived', { host: move.hostName }))
-        if (answer.data.cancelled !== moveId) throw busy()
-      } else {
-        if (answer.code !== 'offline') throw new HostError('conflict', answer.message)
-        if (!confirmOffline) return { confirmOffline: true }
+      if (!bot || (move?.moveId ?? choice?.moveId) !== moveId || bot.relocatedTo?.leaving) {
+        throw busy()
       }
-      await this.host.writeBot(botId, async () => {
-        const current = this.host.bots.get(botId)
-        if (!current?.paused || current.relocatedTo || (await pendingMove(file))?.moveId !== moveId)
-          throw busy()
-        const next = {
-          ...current,
-          paused: move.paused,
-          updatedAt: this.host.now(),
-          homeClaimedAt: Math.max(this.host.now(), (current.homeClaimedAt ?? 0) + 1),
+      if (keepThere) {
+        if (!choice?.movedTo || choice.moveId !== moveId) throw busy()
+        await this.retire(botId, null, choice.movedTo)
+        await this.withdrawals.forget(moveId)
+      } else {
+        const receipt = await this.receipt(botId)
+        const item: Withdrawal = choice ?? {
+          botId,
+          moveId,
+          hostId: move!.hostId,
+          hostName: move!.hostName,
+          at: this.host.now(),
+          returnOf: receipt?.moveId,
         }
-        await rm(file)
-        try {
-          await this.host.storage.saveBotConfig(next)
-        } catch (error) {
-          await writeFileAtomic(file, JSON.stringify(move), 0o600)
-          throw error
+        const result = await this.withdrawals.withdraw(item, confirmed)
+        if (result === 'confirm') return { confirmArrived: true }
+        if (result === 'kept') {
+          await this.host.writeBot(botId, async () => {
+            const current = this.host.bots.get(botId)
+            if (!current || (await pendingMove(file))?.moveId !== move?.moveId) throw busy()
+            if (move) await this.backupPendingConfig(botId, move)
+            const now = this.host.now()
+            const next = {
+              ...current,
+              paused: move?.paused ?? false,
+              updatedAt: now,
+              homeClaimedAt: Math.max(now, (current.homeClaimedAt ?? 0) + 1),
+            }
+            delete next.relocatedTo
+            await this.host.storage.saveBotConfig(next)
+            this.host.bots.set(botId, next)
+            if (move) await this.clearTransfer(botId, move)
+          })
+          await this.host.channels.syncAll()
         }
-        this.host.bots.set(botId, next)
-        if (move.digest) await rm(this.bundleFile(botId, move), { force: true })
-      })
-      await this.host.channels.syncAll()
-      await this.host.emitBotChanged(this.host.bots.get(botId)!)
+      }
+      const latest = this.host.bots.get(botId)
+      if (latest) await this.host.emitBotChanged(latest)
     } finally {
       this.moving.delete(botId)
     }
+    if (!this.host.bots.get(botId)?.paused) this.host.scheduleDrainForBots([botId])
   }
 
   /**
@@ -567,7 +749,7 @@ export class BotMoves {
     const count = this.host.pendingWebhooks(botId)
     if (count) throw new HostError('conflict', tYuyu('botMovePending', { name: bot.name, count }))
     // Close admission before the first asynchronous step and reopen it on every failure.
-    this.moving.add(botId)
+    this.moving.set(botId, true)
     try {
       await this.waitForWrites(bot)
       const current = this.host.bots.get(botId)
@@ -575,6 +757,7 @@ export class BotMoves {
       await this.move(current, hostId, skipUnread)
     } finally {
       this.moving.delete(botId)
+      this.host.wakeWaitingMessages()
     }
   }
 
@@ -596,6 +779,30 @@ export class BotMoves {
     return { memory, workspace }
   }
 
+  private hasIncoming(botId: string): boolean {
+    return (
+      this.fileWrites.has(botId) ||
+      this.host.pendingWebhooks(botId) > 0 ||
+      this.host.pendingChannels(botId)
+    )
+  }
+
+  private assertIdle(bot: Bot): void {
+    const botId = bot.id
+    const unfinished = [...this.host.requests.values()].some(
+      (r) => r.botId === botId && !BOT_TERMINAL_STATUSES.has(r.status),
+    )
+    const mainRunning = this.host
+      .openChatSessions(bot)
+      .some((sessionId) => this.host.deps.sessions.isSessionRunning(sessionId))
+    if (unfinished || mainRunning || this.hasIncoming(botId)) {
+      throw new HostError(
+        'conflict',
+        `Bot "${bot.name}" still has work running or waiting. Move it once that work has finished or been cancelled.`,
+      )
+    }
+  }
+
   private async move(bot: Bot, hostId: string, skipUnread?: string): Promise<void> {
     const botId = bot.id
     // The other computer has it already, and only clearing this copy away failed.
@@ -605,18 +812,7 @@ export class BotMoves {
     if (pending && pending.hostId !== hostId) {
       throw new HostError('conflict', tYuyu('botMoveWaiting', { host: pending.hostName }))
     }
-    const unfinished = [...this.host.requests.values()].some(
-      (r) => r.botId === botId && !BOT_TERMINAL_STATUSES.has(r.status),
-    )
-    const mainRunning = this.host
-      .openChatSessions(bot)
-      .some((sessionId) => this.host.deps.sessions.isSessionRunning(sessionId))
-    if (unfinished || mainRunning) {
-      throw new HostError(
-        'conflict',
-        `Bot "${bot.name}" still has work running or waiting. Move it once that work has finished or been cancelled.`,
-      )
-    }
+    this.assertIdle(bot)
     const targets = await this.host.targets.discoverAllTargets()
     const target = targets.find((t) => t.hostId === hostId)
     if (!target) throw notFound(`Computer ${hostId} not found`)
@@ -670,10 +866,22 @@ export class BotMoves {
         throw error
       }
     }
-    await this.host.channels.syncAll()
-    const res = await this.host
-      .callRemote({ kind: 'move_bot', hostId, bundle })
-      .finally(() => this.clearPendingAfterRelocation(botId, transfer.moveId))
+    try {
+      await this.host.channels.syncAll()
+      // Calls can arrive during packing or while connections are being paused.
+      this.assertIdle(this.host.bots.get(botId) ?? current)
+    } catch (error) {
+      const latest = this.host.bots.get(botId)
+      if (!pending && latest && !latest.relocatedTo) {
+        this.host.bots.set(botId, { ...latest, paused: transfer.paused })
+        await this.host.persistBot(botId)
+        await this.clearTransfer(botId, transfer)
+        await this.host.channels.syncAll()
+        await this.host.emitBotChanged(this.host.bots.get(botId)!)
+      }
+      throw error
+    }
+    const res = await this.host.callRemote({ kind: 'move_bot', hostId, bundle })
     if (!res.ok) {
       const local = this.host.bots.get(botId)
       if (
@@ -721,12 +929,22 @@ export class BotMoves {
       if (mismatch) verificationIssue = { kind: 'mismatch', detail: mismatch }
     }
 
-    const disk = await readFile(config, 'utf8')
-    if (configDigest(disk) !== transfer.configDigest) {
-      await writeFileAtomic(path.join(botDir, `bot.edited-${transfer.moveId}.json`), disk, 0o600)
+    if (await this.backupPendingConfig(botId, transfer)) {
       verificationIssue ??= { kind: 'mismatch', detail: 'bot.json' }
     }
     const keepFiles = verificationIssue !== null
+    // These calls belong to connections on this computer. Keep their queues and files
+    // together on the paused copy so taking over here can deliver them.
+    if (this.hasIncoming(botId)) {
+      await this.recordOnward(botId, hostId, target.name, transfer.moveId)
+      await this.retire(botId, hostId, target.name, true)
+      throw new HostError(
+        'conflict',
+        tYuyu('botMoveQueued', { name: bot.name, host: target.name }),
+        { moveKept: true },
+      )
+    }
+    this.moving.set(botId, false)
     // Written down first, so a stop from here on leaves no second Bot at work on this computer.
     const left: Bot = {
       ...(this.host.bots.get(botId) ?? bot),
@@ -898,6 +1116,8 @@ export class BotMoves {
       return
     const hostName = bot.relocatedTo.hostName ?? hostId
     const memoryDir = this.host.deps.memoryDir?.(bot.id) ?? null
+    const original = transfer ?? (await pendingMove(this.pendingFile(bot.id)))
+    if (original) await this.recordOnward(bot.id, hostId, hostName, original.moveId)
     let paths: string[] = []
     await this.host.removeBotRecord(bot.id, {
       kind: 'moved',
@@ -938,7 +1158,7 @@ export class BotMoves {
   async finishCutMoves(): Promise<void> {
     for (const bot of [...this.host.bots.values()]) {
       if (!bot.relocatedTo?.leaving || this.isMoving(bot.id)) continue
-      this.moving.add(bot.id)
+      this.moving.set(bot.id, false)
       try {
         await this.finishLeaving(bot)
       } catch (error) {
@@ -1014,16 +1234,21 @@ export class BotMoves {
     }
   }
 
+  private checkReceiving(): void {
+    if (this.host.disposed()) throw new HostError('unavailable', 'The Bot host is shutting down.')
+  }
+
   /**
    * Takes in a Bot another computer moved here. `fromHostId` is that computer's id here: what was
    * its own becomes that computer, and what named this one becomes this computer's own.
    */
   async moveIn(bundle: BotMoveBundle, fromHostId: string): Promise<BotMoveInResult> {
     await this.host.load()
+    this.checkReceiving()
     const parsed = parseMovedBot(bundle.bot)
     if (!parsed) throw invalidParams('The moved Bot is not a valid Bot.')
     if (this.isMoving(parsed.id)) throw new HostError('conflict', tYuyu('botMoveBusy'))
-    this.moving.add(parsed.id)
+    this.moving.set(parsed.id, false)
     try {
       return await this.receive(bundle, fromHostId, parsed)
     } finally {
@@ -1040,7 +1265,7 @@ export class BotMoves {
     if (moveId !== undefined && !validMoveId(moveId)) throw invalidParams('Invalid Bot move id.')
     const botDir = this.host.storage.botDir(parsed.id)
     const receiptFile = path.join(botDir, 'move-in.json')
-    // Only the id survives deletion or another move. Keep file names and checks with the Bot.
+    // A 0.2.17 sender has no move id. Keep its activation state on arrival as before.
     const marker = moveId && this.receivedMarker(moveId)
     const digest =
       moveId &&
@@ -1058,7 +1283,7 @@ export class BotMoves {
       throw new HostError('conflict', tYuyu('botMoveUnread', { name: parsed.name }))
     }
 
-    const received = marker ? await readMoveFile(marker) : null
+    const received = marker ? await this.readReceivedMarker(parsed.id, marker) : null
     const existing = this.host.bots.get(parsed.id)
     if (existing || received !== null) {
       const conflict = new HostError(
@@ -1088,6 +1313,7 @@ export class BotMoves {
           if (!this.host.requests.has(request.id)) this.host.requests.set(request.id, request)
         }
         await this.host.persistRequests()
+        this.checkReceiving()
         await writeFileAtomic(marker, 'done', 0o600)
         await this.bringBack(parsed.id)
         await this.host.channels.syncAll()
@@ -1170,6 +1396,7 @@ export class BotMoves {
       await this.host.writeBot(bot.id, async () => {
         movedRole.snapshot = await this.host.storage.saveRole(bot.id, movedRoleMarkdown)
       })
+      this.checkReceiving()
       if (memoryDir && bundle.memory.length > 0) {
         await writeMoveFiles(memoryDir, bundle.memory, writeOpts)
       }
@@ -1237,13 +1464,25 @@ export class BotMoves {
       if (marker) {
         await writeFileAtomic(
           receiptFile,
-          JSON.stringify({ moveId, digest, homeClaimedAt: bot.homeClaimedAt, moveVerification }),
+          JSON.stringify({
+            moveId,
+            fromHostId,
+            digest,
+            homeClaimedAt: bot.homeClaimedAt,
+            moveVerification,
+          }),
           0o600,
         )
       }
-      // Publish bot.json only once the transferred files have passed verification.
+      // writeBot skips queued writes during shutdown. Never acknowledge a skipped save.
+      this.checkReceiving()
       await this.host.writeBot(bot.id, () => this.host.storage.saveBotConfig(bot))
-      if (marker) await writeFileAtomic(marker, 'pending', 0o600)
+      const config: unknown = JSON.parse(await readFile(path.join(botDir, 'bot.json'), 'utf8'))
+      if (!isRecord(config) || config.id !== bot.id || config.homeClaimedAt !== bot.homeClaimedAt) {
+        throw new HostError('unavailable', 'Could not verify the moved Bot configuration.')
+      }
+      this.checkReceiving()
+      if (marker) await writeFileAtomicExclusive(marker, 'pending', 0o600)
     } catch (error) {
       await this.host.storage.deleteBotDir(bot.id).catch(() => {})
       if (memoryDir) await rm(memoryDir, { recursive: true, force: true }).catch(() => {})
@@ -1271,6 +1510,7 @@ export class BotMoves {
     if (movedRole.snapshot) this.host.roles.set(bot.id, movedRole.snapshot)
     for (const request of requests) this.host.requests.set(request.id, request)
     await this.host.persistRequests()
+    this.checkReceiving()
     if (marker) await writeFileAtomic(marker, 'done', 0o600)
     await this.bringBack(bot.id)
     if (bundle.groupName !== undefined) {

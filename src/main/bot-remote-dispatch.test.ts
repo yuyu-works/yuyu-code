@@ -1590,6 +1590,53 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
     })
   })
 
+  it('forwards an explicit withdrawal after receipt with the original move id', async () => {
+    const botId = 'bot-aabbcc112233'
+    const moveId = '12345678-1234-1234-1234-123456789abc'
+    const withdraw = { retire: true as const }
+    const callHost = vi.fn(async () => ({ cancelled: moveId }))
+    await handleBotRemoteCall({
+      call: { kind: 'has_bot', hostId: HOST_ID, botId, moveId, withdraw },
+      hosts: [{ ...makeHost(), version: BOT_MOVE_VERIFIED_SINCE }],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledWith(HOST_ID, 'bots.moveIn', {
+      botId,
+      cancelMove: moveId,
+      withdraw,
+    })
+  })
+
+  it('ends a move withdrawal only when the full pairing list confirms removal', async () => {
+    const moveId = '12345678-1234-1234-1234-123456789abc'
+    const callHost = vi.fn(async () => undefined)
+    const check = (known: HostStatus[] | null, withdraw = true) =>
+      handleBotRemoteCall({
+        call: {
+          kind: 'has_bot',
+          hostId: HOST_ID,
+          botId: 'bot-aabbcc112233',
+          ...(withdraw ? { moveId } : {}),
+        },
+        hosts: [],
+        knownHosts: () => known,
+        openHostIds: new Set<string>(),
+        getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+        callHost,
+      })
+    // The visible list can be empty during startup or while signed into another account.
+    const offline = { ok: false, code: 'offline' }
+    await expect(check(null)).resolves.toMatchObject(offline)
+    await expect(check([makeHost()])).resolves.toMatchObject(offline)
+    await expect(check([], false)).resolves.toMatchObject(offline)
+    const unpaired = { ok: true, data: { unpaired: true } }
+    await expect(check([])).resolves.toEqual(unpaired)
+    await expect(check([{ ...makeHost(), removed: true }])).resolves.toEqual(unpaired)
+    expect(callHost).not.toHaveBeenCalled()
+  })
+
   it('routes all remote Bot calls and their results', async () => {
     const onlineHost = {
       ...makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),

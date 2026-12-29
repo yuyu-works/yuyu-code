@@ -42,6 +42,7 @@ import { SessionManager } from '../sessions'
 import type { SessionEvents } from '../sessions/deps'
 import { returnedFile, sessionsFile, type SessionRecord } from '../storage'
 import { BotManager } from './manager'
+import { BotWorkUserSends } from './user-send'
 import type { BotSessionBridge } from './manager-deps'
 import { BOT_ID_RE, BotStorage, isSafeMovePath, validateMoveFiles, writeMoveFiles } from './storage'
 import { isValidBotMemoryId } from '../memory/builtin-driver'
@@ -220,7 +221,12 @@ async function start(
         return {
           ok: true,
           data: call.moveId
-            ? await target.bots.cancelMoveIn(call.botId, call.moveId)
+            ? await target.bots.cancelMoveIn(
+                call.botId,
+                call.moveId,
+                { id: name, name },
+                call.withdraw,
+              )
             : await has(target),
         }
       }
@@ -398,6 +404,149 @@ describe('moving a Bot to another computer', () => {
     }
   })
 
+  it('refuses manual dispatch while finding the destination and chat while awaiting its reply', async () => {
+    const targets = studio.bots['targets']
+    const discover = targets.discoverAllTargets.bind(targets)
+    vi.spyOn(targets, 'discoverAllTargets').mockImplementationOnce(async () => {
+      await expect(
+        studio.bots.dispatch({
+          botId: BOT,
+          title: 'New task',
+          prompt: 'Start a task',
+          targetHostId: null,
+          projectPath: '',
+          workspace: true,
+        }),
+      ).rejects.toThrow(/already moving/i)
+      return discover()
+    })
+    const send = deliver
+    deliver = async (bundle) => {
+      const reply = await send(bundle)
+      const message = { botId: BOT, text: 'Keep my draft' }
+      await expect(studio.bots.sendMain(message)).rejects.toThrow(/already moving/i)
+      await expect(studio.bots.sendChat({ ...message, chatId: 'main' })).rejects.toThrow(
+        /already moving/i,
+      )
+      const sends = new BotWorkUserSends(studio.sessions, studio.bots)
+      await expect(sends.run('chat-topic', () => {})).rejects.toThrow(/already moving/i)
+      return reply
+    }
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await has(laptop)).toBe(true)
+  })
+
+  it('restores the source if a chat started just before sending the bundle', async () => {
+    const sessions = studio.bots['deps'].sessions
+    vi.spyOn(studio.bots.channels, 'syncAll').mockImplementationOnce(async () => {
+      vi.spyOn(sessions, 'isSessionRunning').mockImplementation((id) => id === 'chat-topic')
+    })
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(/work running or waiting/)
+    expect(await has(laptop)).toBe(false)
+    const bot = await studio.bots.get(BOT)
+    expect(bot.paused).toBe(false)
+    expect(bot.pendingMove).toBeUndefined()
+  })
+
+  it('queues a webhook during discovery and stops the move before delivery', async () => {
+    const bot = studio.bots['bots'].get(BOT)!
+    bot.webhooks = [
+      {
+        id: 'wh_test',
+        name: 'CI',
+        instruction: 'Read this',
+        enabled: true,
+        maxLevel: 'read',
+        authMode: 'none',
+        callbackUrl: null,
+        secretAt: 1,
+        createdAt: 1,
+      },
+    ]
+    const sessions = studio.bots['webhookSessions']
+    const queue = vi.spyOn(sessions, 'accept')
+    const targets = studio.bots['targets']
+    const discover = targets.discoverAllTargets.bind(targets)
+    vi.spyOn(targets, 'discoverAllTargets').mockImplementationOnce(async () => {
+      const answer = await studio.bots.handleWebhookCall({
+        entryId: 'wh_test',
+        deliveryId: 'wh_1',
+        method: 'POST',
+        headers: { 'x-kettu-key': 'queue' },
+        body: Buffer.from('{}'),
+        receivedAt: Date.now(),
+      })
+      expect(answer).toEqual({ status: 'accepted' })
+      expect(queue).toHaveBeenCalledOnce()
+      expect(sessions.pendingCount(BOT)).toBe(1)
+      return discover()
+    })
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(/work running or waiting/)
+    await sessions.settled()
+    expect(await has(laptop)).toBe(false)
+    expect((await studio.bots.get(BOT)).paused).toBe(false)
+  })
+
+  it('keeps channel messages that arrived while waiting for a successful move reply', async () => {
+    const gate = Promise.withResolvers<void>()
+    const storage = studio.bots['storage']
+    const save = storage.addToSpace.bind(storage)
+    const started = vi.spyOn(storage, 'addToSpace').mockImplementationOnce(async (...args) => {
+      await gate.promise
+      return save(...args)
+    })
+    let answer: Promise<unknown> | undefined
+    const send = deliver
+    deliver = async (bundle) => {
+      const reply = await send(bundle)
+      const inbound = studio.bots.channels['deps'].onAuthorizedMessage
+      answer = inbound({
+        botId: BOT,
+        channelKey: 'plugin:test:telegram',
+        channelTitle: 'Telegram',
+        channelShortLabel: 'TG',
+        capabilities: { direct: true },
+        dedupId: 'm1',
+        connectionId: 'connection',
+        chatId: 'dm-1',
+        threadId: null,
+        messageId: null,
+        deliveryId: null,
+        senderId: 'owner',
+        senderLabel: 'Owner',
+        role: 'owner',
+        access: 'act',
+        isDirect: true,
+        text: 'Keep me',
+        files: [{ name: 'note.txt', bytes: Buffer.from('hi') }],
+      })
+      await vi.waitFor(() => expect(started).toHaveBeenCalled())
+      return reply
+    }
+    try {
+      await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(/messages/i)
+    } finally {
+      gate.resolve()
+    }
+    expect(await answer).toEqual({ accepted: true })
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+    studio = await restart(studio, 'laptop')
+    const bot = await studio.bots.get(BOT)
+    expect(bot.paused).toBe(true)
+    expect(bot.relocatedTo?.hostId).toBe('laptop')
+    const waiting = studio.bots['channelInbound'].waiting.snapshot()[BOT]
+    expect(waiting?.[0]?.message).toMatchObject({
+      text: expect.stringContaining('Keep me'),
+      connectionId: 'connection',
+    })
+    const inbox = path.join(studio.dir, 'bots', BOT, 'workspace', 'inbox')
+    expect(await readFile(path.join(inbox, 'note.txt'), 'utf8')).toBe('hi')
+    expect(bot.pendingMove?.hostId).toBe('laptop')
+    await studio.bots.keepHere(BOT, bot.pendingMove!.moveId, true)
+    expect((await laptop.bots.get(BOT)).paused).toBe(true)
+    expect((await studio.bots.get(BOT)).paused).toBe(false)
+  })
+
   it('moves only the approved role while a change awaits review', async () => {
     const file = path.join(studio.dir, 'bots', BOT, 'ROLE.md')
     await writeFile(file, 'approved')
@@ -503,9 +652,9 @@ describe('moving a Bot to another computer', () => {
     }
     await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Reply timed out')
     expect((await studio.bots.get(BOT)).relocatedTo?.hostId).toBe('laptop')
-    await quit(laptop)
     await studio.bots.syncUpsertPersona({ ...persona, forceInstantiate: true })
     expect((await studio.bots.get(BOT)).relocatedTo).toBeUndefined()
+    expect((await laptop.bots.get(BOT)).paused).toBe(true)
   })
 
   it('accepts a successful receipt after the same relocation has synced', async () => {
@@ -523,7 +672,7 @@ describe('moving a Bot to another computer', () => {
     expectKept(studio)
   })
 
-  it('keeps the source paused while the destination is still receiving', async () => {
+  it('withdraws a move while the destination is still saving the role', async () => {
     const gate = Promise.withResolvers<void>()
     const started = Promise.withResolvers<void>()
     const save = BotStorage.prototype.saveRole
@@ -545,14 +694,15 @@ describe('moving a Bot to another computer', () => {
       await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Reply timed out')
       expect(await has(laptop)).toBe(false)
       const move = (await studio.bots.get(BOT)).pendingMove!
-      await expect(studio.bots.keepHere(BOT, move.moveId, false)).rejects.toThrow()
+      await studio.bots.keepHere(BOT, move.moveId, false)
+      expect((await studio.bots.get(BOT)).paused).toBe(false)
     } finally {
       gate.resolve()
-      await moving
+      await expect(moving).rejects.toThrow()
       stub.mockRestore()
     }
-    expect((await laptop.bots.get(BOT)).paused).toBe(false)
-    expect((await studio.bots.get(BOT)).paused).toBe(true)
+    expect(await has(laptop)).toBe(false)
+    expect((await studio.bots.get(BOT)).paused).toBe(false)
   })
 
   it('prevents a cancelled move from arriving late even after restart', async () => {
@@ -608,34 +758,119 @@ describe('moving a Bot to another computer', () => {
     await expect(studio.bots.update(BOT, { paused: false })).rejects.toThrow(/laptop/)
     const move = (await studio.bots.get(BOT)).pendingMove!
     expect(move).toMatchObject({ hostId: 'laptop', hostName: 'laptop', at: expect.any(Number) })
-    homeCheck = undefined
-    await expect(studio.bots.keepHere(BOT, move.moveId, true)).rejects.toThrow(/laptop/)
+    await expect(studio.bots.keepHere(BOT, move.moveId, false)).resolves.toEqual({
+      confirmArrived: true,
+    })
     expect((await studio.bots.get(BOT)).paused).toBe(true)
     expect((await laptop.bots.get(BOT)).paused).toBe(false)
     await laptop.bots.delete(BOT, false)
     homeCheck = { ok: true, data: false }
     await expect(studio.bots.keepHere(BOT, move.moveId, false)).rejects.toThrow()
-    homeCheck = { ok: false, code: 'timeout', message: 'Reply timed out' }
-    await expect(studio.bots.keepHere(BOT, move.moveId, true)).rejects.toThrow()
     homeCheck = undefined
     await studio.bots.keepHere(BOT, move.moveId, false)
     expect((await studio.bots.get(BOT)).paused).toBe(false)
     expect((await studio.bots.get(BOT)).pendingMove).toBeUndefined()
   })
 
-  it('moves elsewhere after confirming an offline destination', async () => {
+  it('withdraws only the received move after confirmation and keeps both folders', async () => {
+    await studio.bots.addToSpace(BOT, 'kept.txt', Buffer.from('kept'))
+    await loseReply()
+    const move = (await studio.bots.get(BOT)).pendingMove!
+    await expect(studio.bots.keepHere(BOT, move.moveId, false)).resolves.toEqual({
+      confirmArrived: true,
+    })
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+    await studio.bots.keepHere(BOT, move.moveId, true)
+    laptop = await restart(laptop, 'studio')
+    expect(await laptop.bots.get(BOT)).toMatchObject({
+      paused: true,
+      relocatedTo: { hostName: 'studio' },
+    })
+    expect((await studio.bots.get(BOT)).paused).toBe(false)
+    for (const computer of [studio, laptop]) {
+      const file = path.join(computer.dir, 'bots', BOT, 'workspace', 'inbox', 'kept.txt')
+      expect(await readFile(file, 'utf8')).toBe('kept')
+    }
+  })
+
+  it.each(['offline', 'timeout'] as const)('retries a lost withdrawal after %s', async (code) => {
+    await loseReply()
+    const move = (await studio.bots.get(BOT)).pendingMove!
+    homeCheck = { ok: false, code, message: 'Disconnected' }
+    await studio.bots.keepHere(BOT, move.moveId, false)
+    expect((await studio.bots.get(BOT)).paused).toBe(false)
+    studio = await restart(studio, 'laptop')
+    const online = { kind: 'host_online', hostId: 'laptop', hostName: 'Laptop' } as const
+    await studio.bots.onRemoteEvent(online)
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+    homeCheck = undefined
+    await studio.bots.onRemoteEvent(online)
+    expect((await laptop.bots.get(BOT)).paused).toBe(true)
+    const again = vi.spyOn(laptop.bots, 'cancelMoveIn')
+    await studio.bots.onRemoteEvent(online)
+    expect(again).not.toHaveBeenCalled()
+    expect((await studio.bots.get(BOT)).paused).toBe(false)
+  })
+
+  it.each(['unpaired', 'expired'])('forgets a withdrawal once %s', async (reason) => {
+    await loseReply()
+    const move = (await studio.bots.get(BOT)).pendingMove!
+    homeCheck = { ok: false, code: 'offline', message: 'Disconnected' }
+    await studio.bots.keepHere(BOT, move.moveId, false)
+    const online = { kind: 'host_online', hostId: 'laptop', hostName: 'Laptop' } as const
+    if (reason === 'unpaired') homeCheck = { ok: true, data: { unpaired: true } }
+    else vi.setSystemTime(Date.now() + 31 * 86_400_000)
+    try {
+      await studio.bots.onRemoteEvent(online)
+    } finally {
+      vi.useRealTimers()
+    }
+    homeCheck = undefined
+    await studio.bots.onRemoteEvent(online)
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+  })
+
+  it.each(['studio', 'laptop'])('recovers on %s when both replies were lost', async (winner) => {
+    await loseReply()
+    deliver = async (bundle) => {
+      await expect(studio.bots.moveIn(bundle, 'laptop')).rejects.toThrow()
+      return { ok: false, code: 'timeout', message: 'Lost' }
+    }
+    await expect(laptop.bots.moveHome(BOT, 'studio')).rejects.toThrow('Lost')
+    studio = await restart(studio, 'laptop')
+    laptop = await restart(laptop, 'studio')
+    const here = winner === 'studio' ? studio : laptop
+    const there = winner === 'studio' ? laptop : studio
+    const move = (await here.bots.get(BOT)).pendingMove!
+    const ask = await here.bots.keepHere(BOT, move.moveId, false)
+    if (ask) await here.bots.keepHere(BOT, move.moveId, true)
+    expect((await here.bots.get(BOT)).paused).toBe(false)
+    expect((await there.bots.get(BOT)).paused).toBe(true)
+    expect((await there.bots.get(BOT)).pendingMove).toBeUndefined()
+  })
+
+  it.each(['attic', null])('clears stale moves on takeover after sync from %s', async (hostId) => {
+    await loseReply()
+    await studio.bots.syncUpsertPersona({
+      ...persona,
+      relocatedTo: { hostId, hostName: 'Attic', at: Date.now() },
+    })
+    await studio.bots.syncUpsertPersona({ ...persona, forceInstantiate: true })
+    expect((await studio.bots.get(BOT)).paused).toBe(false)
+    expect((await studio.bots.setPaused(BOT, true)).pendingMove).toBeUndefined()
+    await studio.bots.setPaused(BOT, false)
+  })
+
+  it('moves elsewhere after withdrawing from an offline destination', async () => {
     deliver = async () => ({ ok: false, code: 'timeout', message: 'Disconnected' })
     await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Disconnected')
     studio = await restart(studio, 'attic')
     await expect(studio.bots.moveHome(BOT, 'attic')).rejects.toThrow(/laptop/)
     const move = (await studio.bots.get(BOT)).pendingMove!
     homeCheck = { ok: false, code: 'offline', message: 'Disconnected' }
-    await expect(studio.bots.keepHere(BOT, move.moveId, false)).resolves.toEqual({
-      confirmOffline: true,
-    })
     await expect(studio.bots.keepHere(BOT, 'stale', true)).rejects.toThrow()
     expect((await studio.bots.get(BOT)).paused).toBe(true)
-    await studio.bots.keepHere(BOT, move.moveId, true)
+    await studio.bots.keepHere(BOT, move.moveId, false)
     studio = await restart(studio, 'attic')
     const local = await studio.bots.get(BOT)
     expect(local.paused).toBe(false)
@@ -904,6 +1139,34 @@ describe('moving a Bot to another computer', () => {
     expect((await laptop.bots.get(BOT)).paused).toBe(false)
   })
 
+  it('backs up local settings before relocation sync gets ahead of the receipt', async () => {
+    const dir = path.join(studio.dir, 'bots', BOT)
+    const file = path.join(dir, 'bot.json')
+    const edited = async () => {
+      const saved = (await readdir(dir)).find((name) => name.startsWith('bot.edited-'))
+      expect(saved).toBeDefined()
+      expect(JSON.parse(await readFile(path.join(dir, saved!), 'utf8'))).toMatchObject({
+        description: 'Local change',
+      })
+    }
+    deliver = async (bundle) => {
+      const data = await laptop.bots.moveIn(bundle, 'studio')
+      const config = JSON.parse(await readFile(file, 'utf8'))
+      await writeFile(file, JSON.stringify({ ...config, description: 'Local change' }))
+      await studio.bots.syncUpsertPersona({
+        ...persona,
+        homeClaimedAt: data.homeClaimedAt,
+        relocatedTo: { hostId: 'laptop', hostName: 'Laptop', at: Date.now() },
+      })
+      await edited()
+      return { ok: true, data }
+    }
+    await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow(dir)
+    await edited()
+    expect(await has(studio)).toBe(false)
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+  })
+
   it('matches a move to its original sender and contents', async () => {
     const file = path.join(studio.dir, 'bots', BOT, 'workspace', 'note.txt')
     await writeFile(file, 'first')
@@ -945,9 +1208,95 @@ describe('moving a Bot to another computer', () => {
     expect((await studio.bots.get(BOT)).paused).toBe(true)
     expect(await has(laptop)).toBe(false)
     const move = (await studio.bots.get(BOT)).pendingMove!
-    await expect(studio.bots.keepHere(BOT, move.moveId, false)).rejects.toThrow()
+    await studio.bots.keepHere(BOT, move.moveId, false)
+    expect((await studio.bots.get(BOT)).pendingMove?.movedTo).toBe('attic')
     expect((await studio.bots.get(BOT)).paused).toBe(true)
     expect((await attic.bots.get(BOT)).paused).toBe(false)
+    await studio.bots.keepHere(BOT, move.moveId, true)
+    expect((await attic.bots.get(BOT)).paused).toBe(true)
+    expect((await studio.bots.get(BOT)).paused).toBe(false)
+  })
+
+  it('asks about the third computer even when its own receipt was lost', async () => {
+    await loseReply()
+    laptop = await restart(laptop, 'attic')
+    const attic = await start('attic', 'laptop')
+    deliver = async (bundle) => {
+      await attic.bots.moveIn(bundle, 'laptop')
+      return { ok: false, code: 'timeout', message: 'Lost' }
+    }
+    await expect(laptop.bots.moveHome(BOT, 'attic')).rejects.toThrow('Lost')
+    const move = (await studio.bots.get(BOT)).pendingMove!
+    homeCheck = { ok: false, code: 'offline', message: 'Offline' }
+    await studio.bots.keepHere(BOT, move.moveId, false)
+    homeCheck = undefined
+    await studio.bots.onRemoteEvent({ kind: 'host_online', hostId: 'laptop', hostName: 'Laptop' })
+    expect((await studio.bots.get(BOT)).pendingMove?.movedTo).toBe('attic')
+    expect((await attic.bots.get(BOT)).paused).toBe(false)
+    studio = await restart(studio, 'laptop')
+    await studio.bots.keepHere(BOT, move.moveId, false, true)
+    const original = await studio.bots.get(BOT)
+    expect(original.paused).toBe(true)
+    expect(original.relocatedTo?.hostName).toBe('attic')
+    expect(original.pendingMove).toBeUndefined()
+    expect((await attic.bots.get(BOT)).paused).toBe(false)
+  })
+
+  it('does not acknowledge a transfer interrupted by shutdown after saving the role', async () => {
+    const storage = laptop.bots['storage']
+    const save = storage.saveRole.bind(storage)
+    const stub = vi.spyOn(storage, 'saveRole').mockImplementationOnce(async (...args) => {
+      const role = await save(...args)
+      void laptop.bots.dispose()
+      return role
+    })
+    const send = deliver
+    let accepted = false
+    deliver = async (bundle) => {
+      accepted = (await send(bundle)).ok
+      return { ok: false, code: 'timeout', message: 'Reply timed out' }
+    }
+    try {
+      await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow('Reply timed out')
+      expect(stub).toHaveBeenCalledOnce()
+    } finally {
+      stub.mockRestore()
+      deliver = send
+    }
+    await quit(laptop)
+    const { moveId } = (await studio.bots.get(BOT)).pendingMove!
+    const marker = path.join(laptop.dir, 'state', `bot-received-${moveId}`)
+    await expect(stat(marker)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(accepted).toBe(false)
+    laptop = await start('laptop', 'studio')
+    expect(await has(laptop)).toBe(false)
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
+  })
+
+  it('requires a saved bot.json before acknowledging a move', async () => {
+    const save = vi.spyOn(laptop.bots['storage'], 'saveBotConfig').mockResolvedValueOnce(undefined)
+    try {
+      await expect(studio.bots.moveHome(BOT, 'laptop')).rejects.toThrow()
+      expect(await has(laptop)).toBe(false)
+      expect(await has(studio)).toBe(true)
+    } finally {
+      save.mockRestore()
+    }
+  })
+
+  it.each(['pending', 'done'])('recovers a %s receipt without bot.json on retry', async (state) => {
+    await loseReply()
+    const { moveId } = (await studio.bots.get(BOT)).pendingMove!
+    await quit(laptop)
+    await rm(path.join(laptop.dir, 'bots', BOT, 'bot.json'))
+    await writeFile(path.join(laptop.dir, 'state', `bot-received-${moveId}`), state)
+    laptop = await start('laptop', 'studio')
+    expect(await has(laptop)).toBe(false)
+    await studio.bots.moveHome(BOT, 'laptop')
+    expect(await has(studio)).toBe(false)
+    laptop = await restart(laptop, 'studio')
+    expect((await laptop.bots.get(BOT)).paused).toBe(false)
   })
 
   it('accepts a legacy transfer with plain files and no move id', async () => {
