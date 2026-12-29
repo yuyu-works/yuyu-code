@@ -220,6 +220,26 @@ test('a background renewal keeps settings quiet but account revocation still end
   }
 });
 
+test('a node-only extension uses the account Date while a purely legacy batch keeps local time', async () => {
+  const f = await signedIn(batch(start));
+  const partial = batch(start);
+  delete partial.validUntil;
+  partial.token = 'kr1.mixed';
+  f.now += 2 * hour;
+  f.renew = () => ({ ...reply(partial), headers: { date: new Date(start).toUTCString() } });
+  await f.session.renewRelayToken();
+  assert.equal(f.session.usableRelayToken?.token, partial.token);
+  f.now += partial.nodeTokens.near.validUntil - start - 1;
+  assert.equal(f.session.nodeToken('near'), partial.nodeTokens.near.token);
+  f.now++;
+  assert.equal(f.session.nodeToken('near'), null);
+  const old = { token: 'kr1.legacy', expiresAt: start + hour };
+  const service = new AccountService({
+    request: async () => ({ ...reply(old), headers: { date: new Date(start).toUTCString() } }),
+  }, () => start + 2 * hour);
+  await assert.rejects(service.relayToken('access'));
+});
+
 test('the separate desktop exchange still grants only one hour', async () => {
   const first = batch(start);
   const f = await signedIn(first);

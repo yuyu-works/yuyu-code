@@ -1001,7 +1001,9 @@ export class AccountService {
     const raw = JSON.parse(response.body) as RelayTokenResponse;
     const wall = this.now();
     const date = Date.parse(response.headers?.['date'] ?? response.headers?.['Date'] ?? '');
-    const now = raw?.validUntil !== undefined && count(date) ? date : wall;
+    const extended = raw?.validUntil !== undefined || (raw?.nodeTokens !== undefined && raw.nodeTokens !== null &&
+      Object.values(raw.nodeTokens).some((node: NodeTokenResponse): boolean => node?.validUntil !== undefined));
+    const now = extended && count(date) ? date : wall;
     if (raw === null || !nonempty(raw.token) || raw.token.startsWith('kr2.') || raw.token.length > 4096 ||
       !count(raw.expiresAt) || raw.expiresAt > now + MAX_RELAY_LIFETIME_MS) {
       throw new AccountError('service');
