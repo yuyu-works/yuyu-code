@@ -2300,7 +2300,9 @@ public actor RemoteChannel: HostChannel {
       comparing: current)
     if let preferred, !knownOfficial.contains(preferred), Relay.isOwn(preferred, main: main),
       relay?.barsOwnRelay(at: preferred) == true
-    { return nil }
+    {
+      return nil
+    }
     return preferred
   }
 
