@@ -17,7 +17,11 @@ export interface ExportStamp {
 }
 
 export function exportConflict(relative: string, committed = false): HostError {
-  return new HostError('conflict', t('files.changedSinceRead', { path: relative }), committed ? { committed } : undefined)
+  return new HostError(
+    'conflict',
+    t('files.changedSinceRead', { path: relative }),
+    committed ? { committed } : undefined,
+  )
 }
 
 function unchanged(before: Stats, after: Stats): boolean {
@@ -164,14 +168,25 @@ export async function retireExport(
     // The rename changes ctime. Check the bytes again in case an editor kept writing to
     // the old inode. Keep the link on any doubt so those edits can still be recovered.
     const after = await inspectExport(saved, relative, expected.size).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT' || (error instanceof HostError && error.code === 'invalid_params')) {
+      if (
+        (error as NodeJS.ErrnoException).code === 'ENOENT' ||
+        (error instanceof HostError && error.code === 'invalid_params')
+      ) {
         throw exportConflict(relative, true)
       }
-      writeLog('warn', 'host', `Could not check the backup for ${relative}: ${(error as Error).message}`)
+      writeLog(
+        'warn',
+        'host',
+        `Could not check the backup for ${relative}: ${(error as Error).message}`,
+      )
       return null
     })
     if (!after) return
-    if (after.info.dev !== info.dev || after.info.ino !== info.ino || after.hash !== expected.hash) {
+    if (
+      after.info.dev !== info.dev ||
+      after.info.ino !== info.ino ||
+      after.hash !== expected.hash
+    ) {
       throw exportConflict(relative, true)
     }
     await unlink(saved).catch(() => {})

@@ -1441,7 +1441,8 @@ export class ArtifactProjectFiles {
               break
             } catch (error) {
               if (!(error instanceof HostError && error.code === 'conflict')) throw error
-              if (isRecord(error.data) && error.data.committed) throw new ExternalChangeConflictError(file)
+              if (isRecord(error.data) && error.data.committed)
+                throw new ExternalChangeConflictError(file)
               chooseName = true
               expected = undefined
               beforeBytes = null
