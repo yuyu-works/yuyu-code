@@ -30200,16 +30200,19 @@ export class SessionManager {
       source?: TurnSource
       madeAt?: number
       commentBatch?: CommentBatchMessage
+      unarchive?: boolean
     },
   ): Promise<{ itemId: string | null }> {
     this.assertRegistered(sessionId)
     await this.assertSubagentCanPrompt(sessionId)
-    const itemId = await this.sends.once(
-      sessionId,
-      options?.requestId,
-      async () =>
-        (await this.queueOnce(sessionId, input, portId, device, comments, options)).itemId,
-    )
+    // A retry must not undo an archive made after the original send.
+    const itemId = await this.sends.once(sessionId, options?.requestId, async () => {
+      const send = () => this.queueOnce(sessionId, input, portId, device, comments, options)
+      const result = options?.unarchive
+        ? await this.sendWithOptionalUnarchive(sessionId, true, send)
+        : await send()
+      return result.itemId
+    })
     return { itemId }
   }
 

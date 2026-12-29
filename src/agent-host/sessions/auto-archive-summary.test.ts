@@ -16,6 +16,7 @@ import { buildBotWorkAutoArchiveSummary } from '../bots/work-auto-archive-summar
 import type { AgentConnection, PromptBlock, PromptResult, SessionTarget } from '../connection'
 import { Diagnostics } from '../diagnostics'
 import { HostInboxController, watchBotWork } from '../host/inbox-controller'
+import { runSessionQueueRpc, runSessionSendRpc } from '../host/session-send-rpcs'
 import { agentInboxFile, AgentInboxStore, reconcileOpenAgentInbox } from '../inbox/store'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
@@ -567,6 +568,57 @@ describe('auto-archive summary and reply-to-restore lifecycle', () => {
     expect(fx.inboxStore.get(second.id)?.sessionArchived).toBe(true)
     await fx.sessions.unarchive(separate.id)
     expect(fx.inboxStore.get(second.id)?.sessionArchived).toBeUndefined()
+  })
+
+  it.each([
+    { method: 'sessions.queue', run: runSessionQueueRpc },
+    { method: 'sessions.send', run: runSessionSendRpc },
+  ])('keeps a later archive intact when $method retries a lost receipt', async ({ run }) => {
+    const fx = await createAutoArchiveHarness()
+    const { sessions } = fx
+    const { id } = await sessions.create(
+      { agentId: 'claude-code', projectPath: fx.repoDir },
+      'win-1',
+    )
+    const send = () =>
+      run(
+        {
+          sessions,
+          shareSurfaces: () => {},
+          runUserSend: (_id, deliver) => deliver(),
+          fromDevice: () => undefined,
+          isCommentBatchStopped: () => false,
+          noteAgentUsed: () => {},
+        },
+        {
+          sessionId: id,
+          content: [{ type: 'text', text: 'Continue work' }],
+          requestId: 'lost-receipt',
+          unarchive: true,
+        },
+        { portId: 'win-1', device: null },
+      )
+
+    await sessions.archive(id)
+    const receipt = await send()
+    await vi.waitFor(() => {
+      expect(fx.promptCalls).toHaveLength(1)
+      expect(sessions.summary(id).status).toBe('ready')
+    })
+    expect(sessions.summary(id).archivedAt).toBeNull()
+    const item = await fx.inboxController.postAutoArchiveSummary(id, {
+      title: SAMPLE_SUMMARY.title,
+      context: SAMPLE_SUMMARY.done,
+    })
+    await sessions.archive(id, true, { autoArchive: { inboxItemId: item.id } })
+    const archivedAt = sessions.summary(id).archivedAt
+    expect(archivedAt).not.toBeNull()
+
+    expect(await send()).toEqual(receipt)
+    expect(fx.promptCalls).toHaveLength(1)
+    expect(sessions.summary(id).archivedAt).toBe(archivedAt)
+    expect(sessions.summary(id).autoArchived?.inboxItemId).toBe(item.id)
+    expect(fx.inboxStore.get(item.id)?.sessionArchived).toBe(true)
   })
 
   it('rolls back archive state atomically if sending fails after unarchiving (no half-restored state)', async () => {
