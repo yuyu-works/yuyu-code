@@ -8,6 +8,7 @@ import { assertRemoteSettingsPatchAllowed } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import { t } from './i18n'
 import type { MarketKeys } from './market-keys'
+import type { MergeOptions } from './settings-schema'
 import type { SettingsStore } from './settings'
 
 export interface SettingsOwner {
@@ -36,7 +37,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function applySettingsChange(
   settings: SettingsOwner['settings'],
   patch: unknown,
-  options: { plugins?: boolean; copies?: boolean } = {},
+  options: MergeOptions = {},
   publish: <T>(apply: () => T) => T = (apply) => apply(),
   beforeWrite?: () => void,
 ): SettingsFile | Promise<SettingsFile> {
@@ -58,14 +59,14 @@ export function applySettingsChange(
 export function applyRemoteSettingsChange(
   settings: SettingsOwner['settings'],
   patch: Record<string, unknown>,
-  keys: Pick<MarketKeys, 'editedBy'>,
+  keys: Pick<MarketKeys, 'editedBy' | 'restoreTargets'>,
   deviceId: string,
   platform: Platform,
 ): SettingsFile | Promise<SettingsFile> {
   return applySettingsChange(
     settings,
     patch,
-    {},
+    { restoreTargets: (servers, id) => keys.restoreTargets?.(servers, id) },
     (apply) => keys.editedBy(deviceId, apply),
     () => assertRemoteSettingsPatchAllowed(settings.get(), patch, platform),
   )

@@ -2,7 +2,15 @@ import type { MarketServer } from '@shared/marketplace'
 import { mcpProjectRevision } from '@shared/mcp-server-edit'
 import type { SettingsPatch } from '@shared/settings'
 
+export interface RestoreOptions {
+  restoreTargets?(servers: MarketServer[], conditionalId?: string): void
+}
+
 type Patch = NonNullable<SettingsPatch['marketplace']>
+
+export function restoreId(patch: Patch): string | undefined {
+  return patch.mcpExpectedRevision ? patch.mcpEdit?.put?.[0]?.id : undefined
+}
 
 /** Bind a restore to one put. A whole-list replacement must never supply its own baseline. */
 export function checkedRestore(patch: Patch, expected: unknown): Patch | string {

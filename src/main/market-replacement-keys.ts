@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util'
 import { specInputs, type MarketServer } from '@shared/marketplace'
+import { fixedKeysOf } from '@shared/yuyu/mcp-key-targets'
 
 export interface DeviceEdit {
   device: string
@@ -30,6 +31,27 @@ function sameOriginal(server: MarketServer, original: MarketServer): boolean {
 /** Keep only the previous generation while a device waits for replacement sign-in. */
 export class MarketReplacementKeys {
   private readonly pending = new Map<string, Replacement>()
+
+  restoreTargets(edit: DeviceEdit, servers: MarketServer[], conditionalId?: string): void {
+    for (const server of servers) {
+      const held = this.pending.get(server.id)
+      if (!held && server.id !== conditionalId) continue
+      const previous = edit.before?.find((item) => item.id === server.id)
+      if (
+        held?.device === edit.device &&
+        isDeepStrictEqual(previous, held.installed) &&
+        sameOriginal(server, held.original)
+      ) {
+        // Only the settings owner knows what was approved before the replacement.
+        if (held.original.keyTargets) server.keyTargets = structuredClone(held.original.keyTargets)
+        else delete server.keyTargets
+      } else if (server.id === conditionalId && server.source !== 'plugin') {
+        for (const { name } of fixedKeysOf(server.spec)) {
+          server.keyTargets = { ...server.keyTargets, [name]: [] }
+        }
+      }
+    }
+  }
 
   forget(id: string): void {
     this.pending.delete(id)

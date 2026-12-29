@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MarketServer, McpValue } from '@shared/marketplace'
-import { mcpProjectsEdit } from '@shared/mcp-server-edit'
+import { DEFAULT_SETTINGS } from '@shared/settings'
+import { mcpProjectRevision, mcpProjectsEdit } from '@shared/mcp-server-edit'
 import { heldKeys, mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
 import { parseMarketKeys } from '../agent-host/marketplace/servers'
 import { ProviderLibrary } from '../agent-host/providers/library'
@@ -19,7 +20,8 @@ import {
 } from './market-keys'
 import { t } from './i18n'
 import { SettingsStore } from './settings'
-import { mergeSettings } from './settings-schema'
+import { applyRemoteSettingsChange } from './settings-call'
+import { mergeSettings, validateSettingsPatch } from './settings-schema'
 import { applyIsolatedSettingsPatch } from './sync/settings-apply'
 import { rememberFiles } from './sync/synced-files'
 import type { IdentityCipher } from './remote-identity'
@@ -1221,6 +1223,46 @@ describe('what the values of a server were given for', () => {
     expect(held(keys, notes)).toEqual(['NOTES_TOKEN'])
     await type({ NOTES_TOKEN: 'typed-for-two' }, time)
     expect(held(keys, notes)).toEqual([])
+  })
+
+  const installed = async (original: MarketServer) => {
+    let file = mergeSettings(DEFAULT_SETTINGS, { marketplace: { mcp: [original] } })
+    servers = file.marketplace.mcp
+    const keys = await load()
+    const settings = {
+      get: () => file,
+      update: (patch: unknown, options = {}) => {
+        file = mergeSettings(file, validateSettingsPatch(patch), options)
+        servers = file.marketplace.mcp
+        keys.prune()
+        return file
+      },
+    }
+    const put = async (server: MarketServer, mcpExpectedRevision?: string) => {
+      const marketplace = { mcpEdit: { put: [server] }, mcpExpectedRevision }
+      await applyRemoteSettingsChange(settings, { marketplace }, keys, 'phone', 'darwin')
+      await keys.flush()
+    }
+    return { keys, put }
+  }
+
+  it('keeps a fixed header pending when restoring a required input', async () => {
+    const original = at(ONE)
+    if (original.spec.type !== 'http') throw new Error()
+    original.spec.headers = [
+      { name: 'Authorization', value: 'Bearer fixture-example' },
+      { name: 'X-Required', input: true, secret: true, required: true },
+    ]
+    const { keys, put } = await installed(original)
+    const moved = { ...original, spec: { ...original.spec, url: TWO + '/mcp' } }
+    await put(moved)
+    await keys.set({ serverId: github.id, values: { 'X-Required': TOKEN } })
+    expect(held(keys, servers[0]!)).toEqual(['Authorization'])
+    await put({ ...original, spec: linear.spec })
+    const revision = mcpProjectRevision(servers[0]!)
+    await put({ ...moved, keyTargets: { Authorization: [TWO] } }, revision)
+    expect(keys.state()[github.id]).toEqual(['X-Required'])
+    expect(held(keys, servers[0]!)).toEqual(['Authorization'])
   })
 
   it('restores the original inputs and approvals when a phone cancels an OAuth replacement', async () => {

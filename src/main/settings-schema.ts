@@ -256,7 +256,7 @@ import {
   withConfirmedKeys,
   type KeyTargets,
 } from '@shared/yuyu/mcp-key-targets'
-import { canRestoreServer, checkedRestore } from './market-restore'
+import { canRestoreServer, checkedRestore, restoreId, type RestoreOptions } from './market-restore'
 import { reservedMcpEdit } from './yuyu/mcp-undo'
 import { isAbsolutePath } from '../agent-host/paths'
 import { isAgentInstallLocation } from './agent-install-location'
@@ -2911,7 +2911,7 @@ export function withConfirmedServer(
   return next
 }
 
-export interface MergeOptions {
+export interface MergeOptions extends RestoreOptions {
   /** The plugin service's own patch, which alone may add or drop what a plugin brought. */
   plugins?: boolean
   /** The skill service's own patch, which alone may change which copy a kept skill's files are in. */
@@ -3098,6 +3098,7 @@ export function mergeSettings(
   if ((patch.marketplace?.mcp || patch.marketplace?.mcpEdit) && !options.synced) {
     const marketplace = edit('marketplace')
     marketplace.mcp = marketplace.mcp.map((item) => editedServer(item, current))
+    options.restoreTargets?.(marketplace.mcp, restoreId(patch.marketplace))
   }
   if (patch.marketplace?.skillsEdit) {
     const marketplace = edit('marketplace')

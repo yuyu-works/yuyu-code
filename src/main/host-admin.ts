@@ -445,7 +445,7 @@ export interface HostAdminDeps {
   canUpdateDevice?: (deviceId: string) => boolean
   themes: AdminThemes
   /** The Marketplace's keys, which check an untrusted patch themselves. */
-  marketKeys: Pick<MarketKeys, 'set' | 'editedBy' | 'setAgentEnv'>
+  marketKeys: Pick<MarketKeys, 'set' | 'editedBy' | 'setAgentEnv' | 'restoreTargets'>
   /** Host-local Managed SSH Servers vault; optional for hosts or tests without it. */
   sshVault?: SshVault | null
   /** Host-local Managed SSH audit log; optional for hosts or tests without it. */

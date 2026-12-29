@@ -1330,6 +1330,10 @@ export class MarketKeys {
     }
   }
 
+  restoreTargets(servers: MarketServer[], conditionalId?: string): void {
+    if (this.editor) this.replacements.restoreTargets(this.editor, servers, conditionalId)
+  }
+
   private move(serverId: string, isInput: boolean, by?: string): void {
     const at = (this.options.now ?? Date.now)()
     const inputAt = isInput ? at : (this.moves.get(serverId)?.inputAt ?? 0)
