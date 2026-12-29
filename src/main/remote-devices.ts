@@ -9,6 +9,7 @@ import { ActivityLog } from '../remote-host/activity'
 import { DeviceStore } from '../remote-host/devices'
 
 export interface StoredDevices {
+  readonly activityLog?: ActivityLog
   list(): PairedDevice[]
   /** False when there is no such device or nothing of the name is left once cleaned up. */
   rename(id: string, name: string, by?: ActivityActor): Promise<boolean>
@@ -16,7 +17,7 @@ export interface StoredDevices {
   /** Newest first. */
   activity(id: string): DeviceActivity[]
   /** Writes what loading left to write, as old events going, before the remote host reads. */
-  flush(): Promise<void>
+  flush(options?: { release?: boolean }): Promise<void>
 }
 
 export async function loadStoredDevices(userDataPath: string, log: LogFn): Promise<StoredDevices> {
@@ -25,6 +26,7 @@ export async function loadStoredDevices(userDataPath: string, log: LogFn): Promi
     ActivityLog.load(userDataPath, log),
   ])
   return {
+    activityLog: activity,
     list: () => devices.list(),
     async rename(id, name, by = 'owner') {
       const kept = normalizeDeviceName(name)
@@ -43,8 +45,9 @@ export async function loadStoredDevices(userDataPath: string, log: LogFn): Promi
       return true
     },
     activity: (id) => activity.list(id),
-    flush: async () => {
-      await Promise.all([devices.flush(), activity.flush()])
+    flush: async (options) => {
+      const write = options?.release ? activity.release() : activity.flush()
+      await Promise.all([devices.flush(), write])
     },
   }
 }

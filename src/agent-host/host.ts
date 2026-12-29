@@ -3157,6 +3157,8 @@ export class AgentHost {
       },
       log,
     })
+    const needsBrowserApproval = (answer: BrowserCallAnswer) =>
+      'error' in answer && answer.error.code === 'needs_allow'
     this.artifactService = new ArtifactService({
       platform,
       personalAgentV1: this.personalAgentV1,
@@ -3315,7 +3317,7 @@ export class AgentHost {
       resolveDeliverableArtifact: (sessionId, artifactId) =>
         this.bots?.resolveDeliverableArtifact(sessionId, artifactId) ?? null,
       readRemoteArtifact: (params) => this.bots.proxyRemoteArtifact(params),
-      browserCall: (request, caller) => afterPreflight(this.browserCall(request, caller)),
+      browserCall: (...args) => afterPreflight(this.browserCall(...args), needsBrowserApproval),
       mainBrowser: { pending: this.browserCalls, issue: () => this.shortage.app },
       browserAccess: {
         // A paired browser only knows session grants. Keep its existing policy until it

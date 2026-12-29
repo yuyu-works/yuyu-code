@@ -119,6 +119,7 @@ export interface YuyuUiCopy {
   diffTooLargeFileNotice: string;
   diffTooLargeDiffNotice: string;
   diffTooLargeLongLinesNotice: string;
+  diffShowMoreOneLine: string;
   diffShowMoreLines: string;
   diffRevealOne: string;
   diffReveal: string;
@@ -233,6 +234,7 @@ const EN: YuyuUiCopy = {
   diffTooLargeFileNotice: 'One side of this change is over 1 MB and no patch preview is available.',
   diffTooLargeDiffNotice: 'The diff exceeds the 256 KB preview limit.',
   diffTooLargeLongLinesNotice: 'This change includes lines over 4,000 characters, such as a minified file.',
+  diffShowMoreOneLine: 'Show more (1 line left)',
   diffShowMoreLines: 'Show more ({n} lines left)',
   diffRevealOne: 'Show 1 unchanged line',
   diffReveal: 'Show {n} unchanged lines',
@@ -347,6 +349,7 @@ const ZH: YuyuUiCopy = {
   diffTooLargeFileNotice: '此更改有一侧超过 1 MB，且无法生成局部差异预览。',
   diffTooLargeDiffNotice: '本次改动超过 256 KB 预览上限。',
   diffTooLargeLongLinesNotice: '此更改包含超过 4,000 字符的超长单行（如压缩文件）。',
+  diffShowMoreOneLine: '显示更多（剩余 1 行）',
   diffShowMoreLines: '显示更多（剩余 {n} 行）',
   diffRevealOne: '显示 1 行未更改的内容',
   diffReveal: '显示 {n} 行未更改的内容',

@@ -673,6 +673,20 @@ const CODEX_EFFORT_LEVELS: string[] = ['none', 'minimal', 'low', 'medium', 'high
 const CODEX_DEFAULT_EFFORT_LEVELS: string[] = ['low', 'medium', 'high', 'xhigh'];
 const CLAUDE_EFFORT_LEVELS: string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
 const CLAUDE_DEFAULT_EFFORT_LEVELS: string[] = ['low', 'medium', 'high', 'max'];
+const CLAUDE_VERSION_RE: RegExp =
+  /(?:^|[^a-z0-9])(fable|opus|sonnet|haiku)[\s_-]+(\d{1,2})(?:[.-](\d{1,2})(?![0-9]))?(?![0-9])/;
+
+function namesAllClaudeLevels(modelId?: string): boolean {
+  if (modelId === undefined || modelId.length === 0) return false;
+  const match = CLAUDE_VERSION_RE.exec(modelId.toLowerCase());
+  if (match === null) return false;
+  const family = match[1];
+  if (family === 'fable') return true;
+  const major = Number.parseInt(match[2], 10);
+  const minor = match[3] !== undefined ? Number.parseInt(match[3], 10) : 0;
+  if (family === 'haiku') return major >= 6 || (major === 5 && minor >= 5);
+  return major >= 5 || (major === 4 && minor >= 7);
+}
 const PI_EFFORT_LEVELS: string[] = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 const PI_DEFAULT_EFFORT_LEVELS: string[] = ['off', 'minimal', 'low', 'medium', 'high'];
 const OPENCODE_EFFORT_LEVELS: string[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
@@ -765,7 +779,9 @@ export function providerModelEffortLevels(
         const levels = normalizeEffortLevels(raw, CLAUDE_EFFORT_LEVELS, false);
         if (levels.length > 0) return levels;
       }
-      return CLAUDE_DEFAULT_EFFORT_LEVELS.slice();
+      return namesAllClaudeLevels(model?.id)
+        ? CLAUDE_EFFORT_LEVELS.slice()
+        : CLAUDE_DEFAULT_EFFORT_LEVELS.slice();
     }
     case 'pi': {
       if (hasRaw && raw !== undefined) {
@@ -881,7 +897,7 @@ export function resolveProviderEffortOption(
 
   const hasExplicitLevels =
     modelMeta !== undefined && modelMeta.reasoningLevels !== undefined && modelMeta.reasoningLevels.length > 0;
-  if (harness !== 'deepseek' && !hasExplicitLevels && knownLevels !== undefined) {
+  if (harness !== 'claude-code' && harness !== 'deepseek' && !hasExplicitLevels && knownLevels !== undefined) {
     const knownKey =
       harness === 'opencode'
         ? encodeProviderModelChoice(providerView.providerId, providerView.model)
@@ -910,7 +926,8 @@ export function resolveProviderEffortOption(
 
   const optionId = providerEffortOptionId(harness);
   if (optionId === null) return fallbackOption;
-  const levels = providerModelEffortLevels(harness, modelMeta);
+  const fallbackModel: ProviderModel = { id: providerView.model, enabled: true };
+  const levels = providerModelEffortLevels(harness, modelMeta ?? fallbackModel);
   if (levels.length === 0) return undefined;
   const offered: string[] =
     harness === 'opencode' && !levels.includes('default') ? ['default'].concat(levels) : levels;

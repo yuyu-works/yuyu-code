@@ -62,6 +62,7 @@ public struct BotWorkRetry: Equatable, Sendable {
   private let lastTurn: LastTurn?
   private let bot: BotSessionRef?
   private let worktree: SessionWorktree?
+  private var agentStopped: Bool
   private let seq: Int
   private let connection: Int
   private let generation: Int
@@ -78,6 +79,7 @@ public struct BotWorkRetry: Equatable, Sendable {
       card = nil
     }
     retryTarget = RetryTarget(notice: card, summary: summary, status: thread.session.status)
+    agentStopped = card?.cause == "agent_stopped"
     agentId = summary.agentId
     sessionId = summary.id
     projectPath = summary.projectPath
@@ -95,6 +97,9 @@ public struct BotWorkRetry: Equatable, Sendable {
   /// Both a failed start and a failed turn can run again after the host removed the worktree.
   public var recreatesWorktree: Bool { worktree?.state == "gone" }
 
+  /// Same-account retry is refused for paged-out summaries and unexpected agent exits.
+  public var allowsSameAccountRetry: Bool { failure != .summary && !agentStopped }
+
   public enum Failure: Error, Equatable {
     case changed, unavailable, unconfirmed
   }
@@ -103,7 +108,10 @@ public struct BotWorkRetry: Equatable, Sendable {
   /// change the turn, connection, snapshot generation or patch sequence being confirmed.
   public func matches(_ current: Self?) -> Bool {
     guard var current else { return false }
-    if failure == .summary, case .notice = current.failure { current.failure = .summary }
+    if failure == .summary, case .notice = current.failure {
+      current.failure = .summary
+      current.agentStopped = false
+    }
     return self == current
   }
 
@@ -111,7 +119,7 @@ public struct BotWorkRetry: Equatable, Sendable {
   /// the last suspension. Only sessions.retry may start work, including a same-account retry.
   @MainActor
   public func submit(using client: HostClient, target: Target?, isCurrent: () -> Bool) async throws {
-    guard isCurrent(), target != nil || failure != .summary else { throw Failure.changed }
+    guard isCurrent(), target != nil || allowsSameAccountRetry else { throw Failure.changed }
     if let target {
       guard try await target.available(on: client, current: agentId) else { throw Failure.unavailable }
     }

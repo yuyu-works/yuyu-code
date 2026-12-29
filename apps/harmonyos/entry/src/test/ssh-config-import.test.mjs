@@ -4,7 +4,7 @@ import * as vault from '../main/ets/state/SshVaultProtocol.ts';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { load } from '../../../yuyu_kit/src/test/ets-page.mjs';
-import { HostRequestNotStarted, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
+import { HostRequestNotStarted, HostSessions, isUnsentHostRequest } from '../main/ets/state/HostSessions.ts';
 import { isUnknownMethodError } from '../main/ets/yuyu/YuyuServerCopy.ts';
 
 function host(alias, extra = {}) {
@@ -95,7 +95,7 @@ test('SSH submits once, counts live aliases case-insensitively and explains each
   assert.equal(updated.servers.at(-1).alias, 'last');
   assert.deepEqual(model.skipped, [
     { alias: 'ExIsting', reason: 'existing' }, { alias: 'bad', reason: 'invalid' },
-    { alias: 'extra', reason: 'full' }, { alias: 'LAST', reason: 'existing' },
+    { alias: 'extra', reason: 'full' }, { alias: 'LAST', reason: 'full' },
   ]);
   assert.deepEqual(model.selected, []);
   assert.ok(model.added(2));
@@ -210,4 +210,131 @@ test('SSH lists every name returned in skipped even when the host changes its ca
   model.toggle(0);
   assert.equal(await model.submit(rpc, () => {}), false);
   assert.deepEqual(model.skipped, [{ alias: 'web', reason: 'invalid' }]);
+});
+
+test('SSH import times out out of sending when importServers stalls before or after write', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { SshConfigImport } = load('state/SshConfigImport.ets', {
+    ...kit, ...vault, isUnknownMethodError, HostRequestNotStarted, isUnsentHostRequest,
+  });
+  const candidates = [host('web')];
+  let mode = 'queue';
+  let refreshReplies = false;
+  const expired = [];
+  const client = new HostSessions('host', 'Mac', async (raw, _upload, _rawResp, canSend) => {
+    const req = JSON.parse(raw);
+    const reply = result => client.receive({ id: req.id, type: 'response', result });
+    if (req.method === 'sshVault.discoverConfig') {
+      canSend?.(false, true);
+      reply({ state: 'ok', candidates, nonAsciiHosts: [] });
+      return;
+    }
+    if (req.method === 'sshVault.get') {
+      canSend?.(false, true);
+      if (refreshReplies || mode !== 'stalled-refresh') {
+        reply({ enabled: true, servers: refreshReplies ? [host('web', { id: '1' })] : [], credentials: [] });
+      }
+      return;
+    }
+    if (req.method === 'sshVault.importServers') {
+      if (mode === 'queue') {
+        canSend?.(false, false);
+        return;
+      }
+      canSend?.(false, true);
+      mode = 'stalled-refresh';
+    }
+  }, () => {}, id => expired.push(id));
+  client.setConnected(false);
+  t.after(() => client.close());
+  const rpc = async (method, params) => {
+    const update = await client.call(client.wire.request(method, params ?? {}));
+    return update.result ?? null;
+  };
+  const drain = async () => { for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve)); };
+  const model = new SshConfigImport();
+  await model.load(rpc);
+  model.toggle(0);
+
+  // Case 1: stalled before write -> times out as notSent and keeps selection for retry.
+  let firstDone = false;
+  const first = model.submit(rpc, () => {}).then(v => { firstDone = true; return v; });
+  await drain();
+  assert.equal(model.phase, 'sending');
+  t.mock.timers.tick(59999);
+  await drain();
+  assert.equal(model.phase, 'sending');
+  t.mock.timers.tick(1);
+  await drain();
+  assert.equal(firstDone, true);
+  assert.equal(await first, false);
+  assert.equal(model.phase, 'ready');
+  assert.equal(model.notSent, true);
+  assert.equal(model.uncertain, false);
+  assert.deepEqual(model.selected, [0]);
+  assert.equal(expired.length, 1);
+
+  // Case 2: stalled after write + stalled refresh -> exits sending/refreshing into refreshFailed and can retry.
+  mode = 'sent';
+  let secondDone = false;
+  const second = model.submit(rpc, () => {}).then(v => { secondDone = true; return v; });
+  await drain();
+  assert.equal(model.phase, 'sending');
+  t.mock.timers.tick(60000);
+  await drain();
+  assert.equal(model.uncertain, true);
+  assert.equal(model.phase, 'refreshing');
+  t.mock.timers.tick(60000);
+  await drain();
+  assert.equal(secondDone, true);
+  assert.equal(await second, false);
+  assert.equal(model.phase, 'refreshFailed');
+  assert.equal(model.busy(), false);
+  assert.equal(expired.length, 3);
+
+  refreshReplies = true;
+  assert.equal(await model.retry(rpc, () => {}), false);
+  assert.equal(model.phase, 'ready');
+  assert.equal(model.uncertain, true);
+  assert.ok(model.added(0));
+});
+
+test('SSH reports full rather than existing when adjacent case-colliding candidates hit the 500-server limit', async () => {
+  // 499 active servers + ['web', 'WEB']: host imports 'web' to reach 500 and skips 'WEB' due to the limit.
+  const fullCase = setup([host('web'), host('WEB')]);
+  const servers499 = Array.from({ length: 499 }, (_, i) => host('db' + i, { id: String(i) }));
+  fullCase.handlers['sshVault.get'] = () => ({ enabled: true, servers: servers499, credentials: [] });
+  fullCase.handlers['sshVault.importServers'] = () => {
+    const added = host('web', { id: '500' });
+    servers499.push(added);
+    return { imported: [added], skipped: ['WEB'] };
+  };
+  await fullCase.model.load(fullCase.rpc);
+  fullCase.model.toggleAll('');
+  assert.equal(await fullCase.model.submit(fullCase.rpc, () => {}), false);
+  assert.deepEqual(fullCase.model.skipped, [{ alias: 'WEB', reason: 'full' }]);
+
+  // Already at 500 servers with a duplicate alias: host checks limit before duplicate.
+  const atLimit = setup([host('existing')]);
+  const servers500 = Array.from({ length: 500 }, (_, i) => host(i ? 'srv' + i : 'existing', { id: String(i) }));
+  atLimit.handlers['sshVault.get'] = () => ({ enabled: true, servers: servers500, credentials: [] });
+  atLimit.handlers['sshVault.importServers'] = () => ({ imported: [], skipped: ['existing'] });
+  await atLimit.model.load(atLimit.rpc);
+  atLimit.model.toggleAll('');
+  assert.equal(await atLimit.model.submit(atLimit.rpc, () => {}), false);
+  assert.deepEqual(atLimit.model.skipped, [{ alias: 'existing', reason: 'full' }]);
+
+  // Below the 500-server limit (498 + ['web', 'WEB']): second case-colliding candidate is still 'existing'.
+  const underLimit = setup([host('web'), host('WEB')]);
+  const servers498 = Array.from({ length: 498 }, (_, i) => host('db' + i, { id: String(i) }));
+  underLimit.handlers['sshVault.get'] = () => ({ enabled: true, servers: servers498, credentials: [] });
+  underLimit.handlers['sshVault.importServers'] = () => {
+    const added = host('web', { id: '499' });
+    servers498.push(added);
+    return { imported: [added], skipped: ['WEB'] };
+  };
+  await underLimit.model.load(underLimit.rpc);
+  underLimit.model.toggleAll('');
+  assert.equal(await underLimit.model.submit(underLimit.rpc, () => {}), false);
+  assert.deepEqual(underLimit.model.skipped, [{ alias: 'WEB', reason: 'existing' }]);
 });

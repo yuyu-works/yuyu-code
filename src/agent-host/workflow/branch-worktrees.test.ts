@@ -9,7 +9,8 @@ import { createExec } from '../git/exec'
 import type { WorktreeRecord } from '../storage'
 import { createWorktreeGit } from '../worktrees/git'
 import { BranchWorktrees, keptWorktrees, taskWorktreeRemoval } from './branch-worktrees'
-import type { LaneRecord, TaskRecord } from './model'
+import { TaskEngine, type TaskEngineDeps, type TaskWorktrees } from './engine'
+import type { LaneRecord, RoundRecord, TaskRecord } from './model'
 
 const ENV = {
   GIT_AUTHOR_NAME: 't',
@@ -44,6 +45,8 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
   let others: Set<string>
   let closed: string[]
   let branches: BranchWorktrees
+  let trees: ReturnType<typeof createWorktreeGit>
+  let worktrees: ReturnType<typeof taskWorktreeRemoval>
 
   async function repository(at: string): Promise<string> {
     await mkdir(at, { recursive: true })
@@ -81,18 +84,16 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
     saves = 0
     others = new Set()
     closed = []
-    const worktrees = taskWorktreeRemoval(
-      createWorktreeGit({
-        exec: createExec(() => ({ ...process.env, ...ENV })).exec,
-        platform: process.platform as Platform,
-        homeDir: path.join(dir, 'home'),
-      }),
-      {
-        worktreeUsers: (folder) => (others.has(folder) ? [{}] : []),
-        usersBesideTask: (folder) => (others.has(folder) ? ['s-other'] : []),
-        closeUsers: async (folder) => void closed.push(folder),
-      },
-    )
+    trees = createWorktreeGit({
+      exec: createExec(() => ({ ...process.env, ...ENV })).exec,
+      platform: process.platform as Platform,
+      homeDir: path.join(dir, 'home'),
+    })
+    worktrees = taskWorktreeRemoval(trees, {
+      worktreeUsers: (folder) => (others.has(folder) ? [{}] : []),
+      usersBesideTask: (folder) => (others.has(folder) ? ['s-other'] : []),
+      closeUsers: async (folder) => void closed.push(folder),
+    })
     branches = new BranchWorktrees({
       worktrees: () => worktrees,
       tasks,
@@ -149,6 +150,159 @@ describe('the worktrees of parallel branches', { timeout: 60_000 }, () => {
       },
     ])
     expect(saves).toBe(1)
+  })
+
+  it.each(['commit', 'branch'])(
+    'keeps a parallel branch when the task resets past its fork point (%s)',
+    async (base) => {
+      const main = worktree('task')
+      await commit(main.path, 'work.txt')
+      const parallel = worktree('parallel', 'task')
+      if (base === 'branch') parallel.base = main.branch
+      const record = task(lane('main', main, 'open'), lane('l1', parallel, 'merged'))
+      git(main.path, 'reset', '--hard', main.baseOid)
+
+      const state = await branches.inspect(record, 'l1')
+      await branches.clean(record)
+
+      expect(state).toMatchObject({ merged: false, unpushed: 1 })
+      expect(await isThere(parallel.path)).toBe(true)
+      expect(git(repo, 'rev-parse', 'refs/heads/parallel')).toBe(parallel.baseOid)
+      expect(keptWorktrees(record)[0]!.holds).toEqual([
+        { repo, path: parallel.path, why: 'unpushed', count: 1 },
+      ])
+    },
+  )
+
+  it('keeps a parallel commit checked out only at the detached project HEAD', async () => {
+    const main = worktree('task')
+    const parallel = worktree('parallel', 'task')
+    await commit(parallel.path, 'work.txt')
+    const tip = git(parallel.path, 'rev-parse', 'HEAD')
+    git(main.path, 'merge', '-q', '--ff-only', parallel.branch)
+    git(main.path, 'reset', '--hard', main.baseOid)
+    git(repo, 'switch', '-q', '--detach', tip)
+    const record = task(lane('main', main, 'open'), lane('l1', parallel, 'merged'))
+
+    const state = await branches.inspect(record, 'l1')
+    await branches.clean(record)
+
+    expect(state).toMatchObject({ merged: false, unpushed: 1 })
+    expect(await isThere(parallel.path)).toBe(true)
+    expect(git(repo, 'rev-parse', 'refs/heads/parallel')).toBe(tip)
+  })
+
+  it.each(['fork', 'parallel'])(
+    'keeps an empty %s commit after the task resets to an identical tree',
+    async (on) => {
+      const main = worktree('task')
+      const empty = (at: string) => git(at, 'commit', '-q', '--allow-empty', '-m', 'checkpoint')
+      if (on === 'fork') empty(main.path)
+      const parallel = worktree('parallel', 'task')
+      if (on === 'parallel') {
+        empty(parallel.path)
+        git(main.path, 'merge', '-q', '--ff-only', parallel.branch)
+      }
+      const tip = git(parallel.path, 'rev-parse', 'HEAD')
+      git(main.path, 'reset', '--hard', main.baseOid)
+      const record = task(lane('main', main, 'open'), lane('l1', parallel, 'merged'))
+
+      const state = await branches.inspect(record, 'l1')
+      await branches.clean(record)
+
+      expect(state).toMatchObject({ merged: false, unpushed: 1 })
+      expect(await isThere(parallel.path)).toBe(true)
+      expect(git(repo, 'rev-parse', 'refs/heads/parallel')).toBe(tip)
+    },
+  )
+
+  it('removes an unused parallel worktree cancelled before attachment to its task', async () => {
+    const main = worktree('task')
+    await commit(main.path, 'work.txt')
+    const base = git(main.path, 'rev-parse', 'HEAD')
+    const pending = { ...lane('l1', main, 'open'), base, worktree: null }
+    const record = task(lane('main', main, 'open'), pending)
+    const round = { id: 'r1', lane: pending.id, stepId: 'front', state: 'starting' } as RoundRecord
+    record.rounds = [round]
+    record.status = 'running'
+    const create: TaskWorktrees['create'] = async (_project, request) => {
+      const created = worktree(request.branch!, request.base)
+      record.status = 'cancelled'
+      return created
+    }
+    let targets: string[] = []
+    const remove: TaskWorktrees['remove'] = (target, ...args) => {
+      targets = target.into
+      return worktrees.remove(target, ...args)
+    }
+    const deps: Partial<TaskEngineDeps> = {
+      worktrees: { ...worktrees, create, remove },
+      log: () => {},
+    }
+    const engine = new TaskEngine(deps as TaskEngineDeps)
+    engine['tasks'].set(record.id, record)
+    try {
+      const result = await engine['prepareLaneForLaunch'](record.id, round.id, record, round)
+      expect(result.ok).toBe(false)
+      expect(record.status).toBe('cancelled')
+      expect(pending.worktree).toBeNull()
+      expect(targets).toEqual([main.branch])
+      expect(await isThere(path.join(dir, 'drive', 'task-front'))).toBe(false)
+      expect(git(repo, 'branch', '--list', 'task-front')).toBe('')
+      expect(git(repo, 'rev-parse', 'refs/heads/task')).toBe(base)
+    } finally {
+      engine.close()
+    }
+  })
+
+  it.each(['origin/feature', 'commit'])(
+    'recognizes an unchanged fork from %s now reachable only from origin/dev',
+    async (from) => {
+      const remote = path.join(dir, 'remote')
+      git(dir, 'init', '-q', '--bare', remote)
+      git(repo, 'remote', 'add', 'origin', remote)
+      git(repo, 'switch', '-q', '-c', 'feature')
+      await commit(repo, 'feature.txt')
+      const oid = git(repo, 'rev-parse', 'HEAD')
+      git(repo, 'push', '-q', 'origin', 'feature')
+      git(repo, 'switch', '-q', '-c', 'dev', 'main')
+      git(repo, 'merge', '-q', '--no-ff', '-m', 'merge feature', 'feature')
+      git(repo, 'push', '-q', 'origin', 'dev')
+      git(repo, 'switch', '-q', 'main')
+      git(repo, 'branch', '-D', 'dev', 'feature')
+      const fork = worktree('fork', from === 'commit' ? oid : from)
+      if (from !== 'commit') fork.base = from
+      git(repo, 'push', '-q', 'origin', '--delete', 'feature')
+
+      expect(await trees.inspect(repo, fork)).toMatchObject({ merged: true, unpushed: 0 })
+    },
+  )
+
+  it('recognizes an unchanged fork kept by another local branch', async () => {
+    const main = worktree('task')
+    await commit(main.path, 'work.txt')
+    const fork = worktree('fork', 'task')
+    await commit(main.path, 'later.txt')
+    expect(await trees.inspect(repo, fork)).toMatchObject({ merged: true, unpushed: 0 })
+  })
+
+  it('keeps a fork held only by its own branch and hidden recovery refs', async () => {
+    const main = worktree('task')
+    await commit(main.path, 'work.txt')
+    const fork = worktree('fork', 'task')
+    git(main.path, 'reset', '--hard', main.baseOid)
+    git(repo, 'update-ref', 'refs/yuyu/removed/old', fork.baseOid)
+    git(repo, 'fetch', '-q', '.', 'fork')
+    git(repo, 'tag', 'checkpoint', fork.baseOid)
+    git(repo, 'update-ref', 'refs/remotes/gone/old', fork.baseOid)
+    const record = task(lane('main', main, 'open'), lane('l1', fork, 'merged'))
+
+    const state = await trees.inspect(repo, fork)
+    await branches.clean(record)
+
+    expect(state).toMatchObject({ merged: false, unpushed: 1 })
+    expect(await isThere(fork.path)).toBe(true)
+    expect(git(repo, 'rev-parse', 'refs/heads/fork')).toBe(fork.baseOid)
   })
 
   it('keeps every worktree and branch of a stopped task, clean ones too', async () => {

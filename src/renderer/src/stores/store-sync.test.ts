@@ -8766,6 +8766,243 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(view.held()).toEqual(host.entries('S'))
     })
 
+    function mutableCards() {
+      const setting: ThreadEntry = {
+        kind: 'settings_change',
+        id: 'setting',
+        items: [],
+        asked: false,
+        expiresAt: null,
+        outcome: { kind: 'changed' },
+        after: null,
+      }
+      const artifact: ThreadEntry = {
+        kind: 'artifact',
+        id: 'card',
+        title: 'Chart',
+        artifactId: 'chart',
+        action: 'create',
+        writes: 1,
+        version: 1,
+        after: null,
+      }
+      const end: ThreadEntry = {
+        kind: 'turn_end',
+        id: 'end',
+        stopReason: 'end_turn',
+        durationMs: 10,
+      }
+      const changed: ThreadEntry[] = [
+        { ...setting, outcome: { kind: 'changed', undone: true } },
+        { ...artifact, writes: 2, version: 2 },
+        { ...end, usage: { models: [], costUsd: null } },
+      ]
+      return { setting, artifact, end, changed }
+    }
+
+    it('refreshes undo, artifact versions and missing turn usage across a gap', async () => {
+      const host = farHost()
+      const { setting, artifact, end, changed } = mutableCards()
+      const applied = {
+        action: 'switch' as const,
+        items: [],
+        restore: [],
+        expiresAt: 1,
+        outcome: { kind: 'done' as const },
+        after: null,
+      }
+      const mcp: ThreadEntry = { ...applied, kind: 'mcp_change', id: 'mcp', server: null }
+      const extension: ThreadEntry = {
+        ...applied,
+        kind: 'extension_change',
+        id: 'extension',
+        install: null,
+      }
+      const cards = [setting, artifact, end, mcp, extension]
+      host.add('S', [...cards, ...texts('later', 0, 10)])
+      const view = await shown('S', 1)
+      for (const entry of changed) host.set('S', entry)
+      host.set('S', { ...mcp, outcome: { kind: 'done', stale: true } })
+      host.set('S', { ...extension, outcome: { kind: 'done', undone: true } })
+      host.add('S', texts('new', 0, PAGE + 1))
+      await view.reconnect()
+      expect(view.replica().gap).not.toBeNull()
+      expect(view.held().slice(0, cards.length)).toEqual(host.entries('S').slice(0, cards.length))
+    })
+
+    it('limits rereads and prioritizes visible cards after the gap boundary', async () => {
+      const host = farHost()
+      host.add(
+        'S',
+        Array.from({ length: PAGE }, (_, i) => tool(`run${i}`, 'in_progress')),
+      )
+      const view = await shown('S', 1)
+      const { registerThreadViewport } = await import('./thread-refresh')
+      const release = registerThreadViewport('S', () => [
+        { type: 'entry', key: 'run1', id: 'run1', char: 't', turnStart: false },
+        { type: 'group', key: 'group', ids: ['run2', 'run3'] },
+      ])
+      host.set('S', tool('run1', 'completed'))
+      host.add('S', texts('new', 0, PAGE + 1))
+      await view.reconnect()
+      release()
+      const reads = host.asked.filter((q) => q.method === 'sessions.entry')
+      expect(reads).toHaveLength(16)
+      expect(reads.slice(0, 4).map((q) => q.entryId)).toEqual(['run59', 'run3', 'run2', 'run1'])
+      expect(view.held()[1]).toEqual(tool('run1', 'completed'))
+    })
+
+    it('rereads deferred settings, artifacts and usage when scrolled into view', async () => {
+      const host = farHost()
+      const { setting, artifact, end, changed } = mutableCards()
+      const later = Array.from({ length: 20 }, (_, i) => ({ ...setting, id: `setting${i}` }))
+      host.add('S', [setting, artifact, end, ...later])
+      const view = await shown('S', 1)
+      const { registerThreadViewport } = await import('./thread-refresh')
+      const viewport = new EventTarget()
+      let scrolled = false
+      const release = registerThreadViewport(
+        'S',
+        () =>
+          scrolled
+            ? [
+                { type: 'entry', key: 'setting', id: 'setting', char: 'o', turnStart: false },
+                { type: 'entry', key: 'card', id: 'card', char: 'o', turnStart: false },
+                {
+                  type: 'reply',
+                  key: 'footer',
+                  endId: 'end',
+                  agentIds: [],
+                  toolIds: [],
+                  latest: false,
+                },
+              ]
+            : [],
+        viewport,
+      )
+      for (const entry of changed) host.set('S', entry)
+      host.add('S', texts('new', 0, PAGE + 1))
+      await view.reconnect()
+      await view.readAll('before')
+      const reads = () => host.asked.filter((q) => q.method === 'sessions.entry')
+      expect(reads()).toHaveLength(16)
+      scrolled = true
+      viewport.dispatchEvent(new Event('scroll'))
+      viewport.dispatchEvent(new Event('scroll'))
+      await vi.advanceTimersByTimeAsync(100)
+      release()
+      expect(view.held().slice(0, 3)).toEqual(changed)
+      expect(reads()).toHaveLength(19)
+    })
+
+    it.each(['deferred', 'in flight'] as const)(
+      'keeps a retained card reread when collapsing a jump gap (%s)',
+      async (when) => {
+        const host = farHost()
+        const { setting, changed } = mutableCards()
+        host.add('S', [
+          { kind: 'user', id: 'start', content: [{ type: 'text', text: 'Start' }] },
+          ...texts('old', 0, 599),
+          setting,
+          ...Array.from({ length: 19 }, (_, i) => ({ ...setting, id: `later${i}` })),
+          ...texts('tail', 0, 40),
+        ])
+        const view = await shown('S', 1)
+        const { registerThreadViewport } = await import('./thread-refresh')
+        const viewport = new EventTarget()
+        let visible = false
+        const release = registerThreadViewport(
+          'S',
+          () =>
+            visible
+              ? [{ type: 'entry', key: 'setting', id: 'setting', char: 'o', turnStart: false }]
+              : [],
+          viewport,
+        )
+        host.set('S', changed[0]!)
+        host.add('S', texts('new', 0, 20))
+        await view.reconnect()
+        const reads = () => host.asked.filter((q) => q.method === 'sessions.entry')
+        expect(reads()).toHaveLength(16)
+        await view.run(view.threads.loadForJump('S', { pos: 0, entryId: 'start' }))
+        expect(view.replica().gap?.beforeEntryId).toBe(setting.id)
+        if (when === 'deferred') view.threads.collapseHistoryGap('S')
+        host.line.bytesPerSecond = 128
+        visible = true
+        viewport.dispatchEvent(new Event('scroll'))
+        await vi.advanceTimersByTimeAsync(100)
+        expect(reads().at(-1)?.entryId).toBe(setting.id)
+        if (when === 'in flight') view.threads.collapseHistoryGap('S')
+        expect(view.held()[0]).toEqual(setting)
+        await vi.advanceTimersByTimeAsync(5_000)
+        release()
+        expect(reads()).toHaveLength(17)
+        expect(view.held()[0]).toEqual(changed[0])
+      },
+    )
+
+    it('rereads deferred running tools only once when scrolled into view', async () => {
+      const host = farHost()
+      host.add(
+        'S',
+        Array.from({ length: PAGE }, (_, i) => tool(`run${i}`, 'in_progress')),
+      )
+      const view = await shown('S', 1)
+      const { registerThreadViewport } = await import('./thread-refresh')
+      const viewport = new EventTarget()
+      const ids: string[] = []
+      const release = registerThreadViewport(
+        'S',
+        () => [{ type: 'group', key: 'group', ids }],
+        viewport,
+      )
+      host.set('S', tool('run0', 'completed'))
+      host.add('S', texts('new', 0, PAGE + 1))
+      await view.reconnect()
+      await view.readAll('before')
+      expect(view.held()[0]).toEqual(tool('run0', 'in_progress'))
+      ids.push('run0', 'run59')
+      viewport.dispatchEvent(new Event('scroll'))
+      await vi.advanceTimersByTimeAsync(100)
+      viewport.dispatchEvent(new Event('scroll'))
+      await vi.advanceTimersByTimeAsync(100)
+      release()
+      expect(view.held()[0]).toEqual(tool('run0', 'completed'))
+      expect(host.asked.filter((q) => q.method === 'sessions.entry')).toHaveLength(17)
+    })
+
+    it('splits a visible group of deferred tools into bounded batches', async () => {
+      const host = farHost()
+      const ids = Array.from({ length: PAGE }, (_, i) => `run${i}`)
+      host.add(
+        'S',
+        ids.map((id) => tool(id, 'in_progress')),
+      )
+      const view = await shown('S', 1)
+      const { registerThreadViewport } = await import('./thread-refresh')
+      const viewport = new EventTarget()
+      const visible: string[] = []
+      const release = registerThreadViewport(
+        'S',
+        () => [{ type: 'group', key: 'group', ids: visible }],
+        viewport,
+      )
+      for (const id of ids) host.set('S', tool(id, 'completed'))
+      host.add('S', texts('new', 0, PAGE + 1))
+      await view.reconnect()
+      const reads = () => host.asked.filter((q) => q.method === 'sessions.entry')
+      expect(reads()).toHaveLength(16)
+      visible.push(...ids.slice(0, 17))
+      viewport.dispatchEvent(new Event('scroll'))
+      await vi.advanceTimersByTimeAsync(100)
+      expect(reads()).toHaveLength(32)
+      await vi.advanceTimersByTimeAsync(500)
+      release()
+      expect(reads()).toHaveLength(33)
+      expect(new Set(reads().map((q) => q.entryId)).size).toBe(33)
+      expect(view.held().slice(0, 17)).toEqual(host.entries('S').slice(0, 17))
+    })
+
     it('drops pages the other computer took back while the connection was gone', async () => {
       const host = farHost()
       host.add('S', texts('e', 0, 150))
@@ -8836,21 +9073,118 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(asked()).toEqual([])
     })
 
+    it('times out three visible panes together and bounds refreshes including retries', async () => {
+      const host = farHost()
+      const ids = ['A', 'B', 'C', 'D']
+      for (const id of ids) {
+        sessionHosts.set(id, 'mac')
+        host.add(id, texts(id, 0, 1))
+      }
+      const threads = await import('./threads')
+      threads.keepWatched(ids)
+      await vi.advanceTimersByTimeAsync(0)
+      host.most.snapshots = 0
+      host.line.bytesPerSecond = 1
+      threads.rewatchHost('mac')
+      await vi.advanceTimersByTimeAsync(30_000)
+      const { replicas } = threads.useThreadsStore.getState()
+      for (const id of ids.slice(1)) {
+        expect(replicas[id]).toMatchObject({ status: 'error', error: 'timed out' })
+      }
+      expect(replicas.A?.status).toBe('ready')
+      await vi.advanceTimersByTimeAsync(1_000)
+      expect(host.most.snapshots).toBe(3)
+      await vi.advanceTimersByTimeAsync(29_000)
+      expect(threads.useThreadsStore.getState().replicas.A?.status).toBe('error')
+    })
+
+    it.each(['separate', 'all'] as const)(
+      'refreshes a second host while three panes on the first are stalled (%s)',
+      async (mode) => {
+        const slow = farHost()
+        const readSlow = hostMock.getMockImplementation()!
+        const fast = farHost()
+        const readFast = hostMock.getMockImplementation()!
+        hostMock.mockImplementation((method: string, params?: { sessionId?: string }) =>
+          params?.sessionId === 'B' ? readFast(method, params) : readSlow(method, params),
+        )
+        const panes = ['A1', 'A2', 'A3']
+        for (const id of panes) {
+          sessionHosts.set(id, 'slow')
+          slow.add(id, texts(id, 0, 1))
+        }
+        sessionHosts.set('B', 'fast')
+        fast.add('B', texts('b', 0, 1))
+        const view = await shown('B', 1)
+        // A global reconnect must also start the other host's background refresh independently.
+        view.threads.keepWatched(mode === 'separate' ? ['B', ...panes] : panes)
+        await vi.advanceTimersByTimeAsync(0)
+        slow.asked.length = 0
+        slow.line.bytesPerSecond = 1
+        fast.add('B', texts('b', 1, 1))
+        if (mode === 'separate') {
+          view.threads.rewatchHost('slow')
+          await vi.advanceTimersByTimeAsync(0)
+          view.threads.rewatchHost('fast')
+        } else {
+          view.threads.rewatchAll()
+        }
+        await vi.advanceTimersByTimeAsync(1)
+        expect(slow.asked.filter(({ method }) => method === 'sessions.snapshot')).toHaveLength(3)
+        expect(view.order()).toEqual(['b0', 'b1'])
+      },
+    )
+
     it('takes a message shown as sending for arrived when the gap holds it', async () => {
       const host = farHost()
       host.add('S', texts('e', 0, 100))
       const view = await shown('S', 1)
       const content = [{ type: 'text' as const, text: 'go on' }]
-      view.threads.showSending('S', content)
+      const placeholder = view.threads.showSending('S', content)
       expect(view.order().at(-1)).toMatch(/^sending-/)
 
       host.add('S', [{ kind: 'user', id: 'sent', content, at: Date.now() }, ...texts('new', 0, 90)])
       await view.reconnect()
       expect(view.order()).toContain('sent')
+      placeholder.answered(null)
       expect(view.order().filter((id) => id.startsWith('sending-'))).toEqual([])
       await view.readAll('after')
       expect(view.held()).toEqual(host.entries('S'))
     })
+
+    it.each([2, 20])(
+      'looks for a send from %i pages behind without reading the whole gap',
+      async (pages) => {
+        const host = farHost()
+        sessionHosts.set('S', 'mac')
+        host.add('S', texts('e', 0, 100))
+        const view = await shown('S', 1)
+        host.add('S', texts('missed', 0, pages * PAGE + 5))
+        const content = [{ type: 'text' as const, text: 'go on' }]
+        const placeholder = view.threads.showSending('S', content)
+        const device = { id: 'desktop', name: 'Laptop' }
+        host.add('S', [
+          { kind: 'user', id: 'sent', device, content, at: Date.now() },
+          ...texts('new', 0, PAGE * 4),
+        ])
+
+        await view.reconnect()
+        const from = host.asked.filter((q) => q.method === 'sessions.pageWindow').map((q) => q.from)
+        expect(view.replica().gap).not.toBeNull()
+        if (pages === 2) {
+          expect(from).toEqual([100, 160, 220])
+          expect(view.order()).toContain('sent')
+          placeholder.answered(null)
+          expect(view.order().at(-1)).not.toMatch(/^sending-/)
+        } else {
+          expect(from).toEqual([100, 160, 220, 280])
+          expect(view.order().at(-1)).toMatch(/^sending-/)
+          placeholder.answered(null)
+          await view.readAll('after')
+          expect(view.held()).toEqual(host.entries('S'))
+        }
+      },
+    )
 
     it('keeps the earlier part a reader jumped to', async () => {
       const host = farHost()
@@ -18548,6 +18882,93 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       )
 
+      it('keeps the Bot chat the user picked while New session waits for bots.newChat or bots.sendChat', async () => {
+        const page = await openBotPage()
+        const view = await import('./view')
+        const drafts = await import('@renderer/features/session/composer/drafts')
+        const { startNewSessionBotChat } =
+          await import('@renderer/features/session/new-session/send-bot-chat')
+
+        // 1. User switches to the same Bot and picks SIDE while bots.newChat is still in flight.
+        view.openNewSession('/repo', 'codex')
+        view.chooseNewSessionBot(BOT_KEY)
+        const paneId = view.newSessionAt()
+        const draftKey = drafts.newSessionDraftId({ botId: BOT_KEY })
+        drafts.writeDraft(draftKey, 'First prompt')
+        drafts.flushDraft(draftKey)
+
+        const made1 = deferred<{ chatId: string; bot: BotView }>()
+        const sent1 = deferred<{ sessionId: string; bot: BotView }>()
+        hostAtMock.mockReturnValueOnce(made1.promise).mockReturnValueOnce(sent1.promise)
+        const sending1 = startNewSessionBotChat({ botId: BOT_KEY, draftKey, paneId })
+
+        view.openBot(BOT_KEY)
+        page.bots().showChat(BOT_KEY, SIDE.id)
+
+        made1.resolve({ chatId: BLANK.id, bot: botAt(5_000, [MAIN, SIDE, BLANK]) })
+        await vi.waitFor(() =>
+          expect(hostAtMock).toHaveBeenCalledWith(
+            HOST_B,
+            'bots.sendChat',
+            expect.objectContaining({ chatId: BLANK.id }),
+          ),
+        )
+        expect(page.shown().id).toBe(SIDE.id)
+
+        const started1 = {
+          ...BLANK,
+          sessionId: 'sess-new-1',
+          title: 'First prompt',
+          updatedAt: 6_000,
+        }
+        sent1.resolve({ sessionId: started1.sessionId, bot: botAt(6_000, [MAIN, SIDE, started1]) })
+        await sending1
+        expect(page.shown().id).toBe(SIDE.id)
+        expect(view.useViewStore.getState().main).toEqual({ kind: 'bot', botId: BOT_KEY })
+
+        // 2. User stays on New session until bots.newChat returns, then picks SIDE while bots.sendChat is in flight.
+        const BLANK2 = chat('blank-2', { createdAt: 7_000, updatedAt: 7_000 })
+        view.openNewSession('/repo', 'codex')
+        view.chooseNewSessionBot(BOT_KEY)
+        const paneId2 = view.newSessionAt()
+        const draftKey2 = drafts.newSessionDraftId({ botId: BOT_KEY })
+        drafts.writeDraft(draftKey2, 'Second prompt')
+        drafts.flushDraft(draftKey2)
+
+        const made2 = deferred<{ chatId: string; bot: BotView }>()
+        const sent2 = deferred<{ sessionId: string; bot: BotView }>()
+        hostAtMock.mockReturnValueOnce(made2.promise).mockReturnValueOnce(sent2.promise)
+        const sending2 = startNewSessionBotChat({
+          botId: BOT_KEY,
+          draftKey: draftKey2,
+          paneId: paneId2,
+        })
+
+        made2.resolve({ chatId: BLANK2.id, bot: botAt(7_000, [MAIN, SIDE, started1, BLANK2]) })
+        await vi.waitFor(() =>
+          expect(hostAtMock).toHaveBeenCalledWith(
+            HOST_B,
+            'bots.sendChat',
+            expect.objectContaining({ chatId: BLANK2.id }),
+          ),
+        )
+        expect(page.shown().id).toBe(BLANK2.id)
+
+        page.bots().showChat(BOT_KEY, SIDE.id)
+        const started2 = {
+          ...BLANK2,
+          sessionId: 'sess-new-2',
+          title: 'Second prompt',
+          updatedAt: 8_000,
+        }
+        sent2.resolve({
+          sessionId: started2.sessionId,
+          bot: botAt(8_000, [MAIN, SIDE, started1, started2]),
+        })
+        await sending2
+        expect(page.shown().id).toBe(SIDE.id)
+      })
+
       describe('while a new chat is on its way', () => {
         const OVERVIEW = { kind: 'overview' }
         const BOT_PAGE = { kind: 'bot', botId: BOT_KEY }
@@ -20724,13 +21145,13 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(useBotCommandsStore.getState().byKey[remoteKey]).toBeUndefined()
       expect(useBotCommandsStore.getState().byKey[localKey]?.commands).toEqual(localAgentCommands)
 
-      // Older hosts that reject bots.listCommands settle loaded=true, loading=false without throwing.
+      // Older hosts or failed bots.listCommands settle loaded=false, loading=false without throwing.
       hostAtMock.mockRejectedValueOnce(new Error('Unknown method: bots.listCommands'))
       await loadBotCommands(REMOTE_HOST, REMOTE_BOT_KEY, 'codex', null)
       const fallbackKey = botCommandsKey(REMOTE_HOST, REMOTE_BOT_KEY, 'codex')
       expect(useBotCommandsStore.getState().byKey[fallbackKey]).toEqual({
         commands: [],
-        loaded: true,
+        loaded: false,
         loading: false,
       })
     })
@@ -37613,10 +38034,10 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
         },
       })
 
-      const cancelSending = showSending(session.id, [{ type: 'text', text: 'follow-up' }])
+      const placeholder = showSending(session.id, [{ type: 'text', text: 'follow-up' }])
       const afterOrder = useThreadsStore.getState().replicas[session.id]?.state?.order ?? []
       expect(afterOrder.at(-1)).toMatch(/^sending-/)
-      cancelSending()
+      placeholder.cancel()
     })
   })
 

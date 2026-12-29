@@ -52,11 +52,28 @@ export function chooseSessionRole(hostId: string, role: YuyuRole): SessionRole {
   return { hostId, role, hints: role.suggests };
 }
 
+function roleBaseName(ref: string): string {
+  const colon = ref.indexOf(':');
+  return colon > 0 ? ref.slice(colon + 1) : ref;
+}
+
+// Always qualify a role ref by origin so host resolution cannot shift to a newly added same-named role.
+export function sessionRoleRef(role: YuyuRole): string {
+  if (role.ref.indexOf(':') > 0) return role.ref;
+  if (role.origin.kind === 'plugin') {
+    const qualifier = typeof role.origin.name === 'string' ? role.origin.name.trim() : '';
+    return qualifier.length > 0 ? `${qualifier}:${role.ref}` : role.ref;
+  }
+  return `user:${role.ref}`;
+}
+
 export function currentSessionRole(selected: SessionRole | null, hostId: string, roles: YuyuRole[]): SessionRole | null {
   if (selected === null || selected.hostId !== hostId) return null;
   const previous = selected.role;
-  const role = roles.find((r: YuyuRole): boolean => r.ref === previous.ref &&
-    r.origin.kind === previous.origin.kind && r.origin.id === previous.origin.id);
+  const name = roleBaseName(previous.ref);
+  const role = roles.find((r: YuyuRole): boolean => roleBaseName(r.ref) === name &&
+    r.origin.kind === previous.origin.kind && r.origin.id === previous.origin.id &&
+    r.origin.name === previous.origin.name);
   // Re-read the suggestions even when the reference is unchanged. Manual picks live in the draft.
   return role === undefined ? null : chooseSessionRole(hostId, role);
 }

@@ -15,11 +15,12 @@ import {
 } from '@shared/native-plugins'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
 import { applyLanguage } from '@renderer/lib/i18n'
+import { CatalogOffCard } from '@renderer/features/marketplace/catalog-off-card'
 import MarketplacePage from '@renderer/features/marketplace/marketplace-page'
 import { useNativePluginsStore } from '@renderer/features/marketplace/native-plugin-hooks'
 import { SyncFreeHeroCard } from '@renderer/features/settings/sync-section'
 import { useConfigSyncStore } from '@renderer/stores/config-sync'
-import { LOCAL_SCOPE, scopeOfHost } from '@renderer/stores/host-scope'
+import { HostScopeContext, LOCAL_SCOPE, scopeOfHost } from '@renderer/stores/host-scope'
 import { useHostsStore, type OtherHost } from '@renderer/stores/hosts'
 import { useMarketplaceStore } from '@renderer/stores/marketplace'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -594,5 +595,34 @@ describe('Sync plugins filter lifecycle and pagination', () => {
     expect(market.container.textContent).toContain('WebDAV Sync')
     expect(market.container.textContent).not.toContain('WeChat Channel')
     market.unmount()
+  })
+})
+
+describe.each(['en', 'zh-CN'] as const)('Remote host sync catalog-off hint (%s)', (locale) => {
+  it('names the remote computer instead of saying this computer', () => {
+    applyLanguage(locale)
+    seedStores()
+    useHostsStore.setState({ status: null, kept: [REMOTE_HOST] })
+    const remoteScope = scopeOfHost(REMOTE_HOST.id)
+
+    const named = render(
+      <HostScopeContext.Provider value={remoteScope}>
+        <CatalogOffCard sync />
+      </HostScopeContext.Provider>,
+    )
+    const namedText = named.container.textContent ?? ''
+    expect(namedText).toContain(REMOTE_HOST.name)
+    expect(namedText).not.toContain(locale === 'en' ? 'on this computer' : '在这台电脑')
+    named.unmount()
+
+    useHostsStore.setState({ status: null, kept: [] })
+    const unnamed = render(
+      <HostScopeContext.Provider value={remoteScope}>
+        <CatalogOffCard sync />
+      </HostScopeContext.Provider>,
+    )
+    const unnamedText = unnamed.container.textContent ?? ''
+    expect(unnamedText).not.toContain(locale === 'en' ? 'on this computer' : '在这台电脑')
+    unnamed.unmount()
   })
 })

@@ -248,3 +248,35 @@ test('role retries recognize the file after host whitespace normalization', asyn
   assert.equal((await editor.save(draft)).slug, 'code-reader');
   assert.equal(host.calls.length, 1);
 });
+
+test('sessionRoleRef qualifies unqualified roles and currentSessionRole tracks ref changes across conflicts', () => {
+  const barePlugin = {
+    ref: 'inspect',
+    title: 'Inspect',
+    description: '',
+    suggests: {},
+    origin: { kind: 'plugin', id: 'p1', name: 'kit', title: 'Kit' },
+  };
+  const qualifiedPlugin = { ...barePlugin, ref: 'kit:inspect' };
+  const personal = { ref: 'user:inspect', title: 'Personal', description: '', suggests: {}, origin: { kind: 'user' } };
+  const otherPlugin = {
+    ref: 'other:inspect',
+    title: 'Other',
+    description: '',
+    suggests: {},
+    origin: { kind: 'plugin', id: 'p2', name: 'other', title: 'Other' },
+  };
+
+  assert.equal(session.sessionRoleRef(barePlugin), 'kit:inspect');
+  assert.equal(session.sessionRoleRef(qualifiedPlugin), 'kit:inspect');
+  assert.equal(session.sessionRoleRef(role), 'user:review');
+  assert.equal(session.sessionRoleRef(personal), 'user:inspect');
+
+  const selected = session.chooseSessionRole('one', barePlugin);
+  const kept = session.currentSessionRole(selected, 'one', [personal, otherPlugin, qualifiedPlugin]);
+  assert.equal(kept?.role.ref, 'kit:inspect');
+  assert.equal(kept?.role.origin.id, 'p1');
+  assert.equal(session.currentSessionRole(selected, 'one', [personal, otherPlugin]), null);
+  const backToBare = session.currentSessionRole(kept, 'one', [barePlugin]);
+  assert.equal(backToBare?.role.ref, 'inspect');
+});

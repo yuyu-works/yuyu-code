@@ -448,4 +448,51 @@ struct SessionImportTests {
     state.toggleAll(in: state.rows)
     #expect(state.selected == ["k1", "k4"])
   }
+
+  @Test func localOfflineRefusalClearsPendingCopyWithoutDroppingOlderUncertainty() async {
+    let listing = page([row(1, held: true), row(2)])
+    let host = ImportHost([listing, listing, listing, listing])
+    let state = await host.open()
+    host.reply = { _, _ in
+      throw HostRequestError(code: "offline", message: "The host is offline.", unsentLocally: true)
+    }
+    await state.run()
+    #expect(!state.possibleCopy("k1"))
+    #expect(!state.confirmedCopy("k1"))
+    #expect(state.selectableKeys(in: state.rows) == ["k1", "k2"])
+
+    // A spoofed wire error with code "offline" is not marked unsentLocally and keeps possibleCopy.
+    let spoofed = HostRequestError.from(
+      hostError: ["code": "offline", "message": "offline"], fallbackMessage: "fallback")
+    #expect(!spoofed.unsentLocally)
+    state.toggle("k1")
+    host.reply = { _, _ in throw spoofed }
+    await state.run()
+    #expect(state.possibleCopy("k1"))
+
+    // A subsequent local offline refusal clears only its own attempt, preserving the earlier uncertainty.
+    state.toggle("k1")
+    host.reply = { _, _ in
+      throw HostRequestError(code: "offline", message: "The host is offline.", unsentLocally: true)
+    }
+    await state.run()
+    #expect(state.possibleCopy("k1"))
+
+    // Verify a real stopped RemoteChannel tags its offline refusal with unsentLocally.
+    let key = NoiseKeyPair()
+    let channel = RemoteChannel(
+      host: KnownHost(name: "Mac", publicKey: key.publicKey, addresses: []),
+      client: ClientInfo(version: "1.0.0", platform: "ios"),
+      deviceKey: { NoiseKeyPair() })
+    await channel.stop()
+    do {
+      _ = try await channel.request("sessions.importBatch", [:])
+      Issue.record("Expected offline refusal from stopped RemoteChannel")
+    } catch let error as HostRequestError {
+      #expect(error.code == "offline")
+      #expect(error.unsentLocally)
+    } catch {
+      Issue.record("Unexpected error: \(error)")
+    }
+  }
 }

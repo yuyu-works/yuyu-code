@@ -487,17 +487,23 @@ struct BotTargetAccessLine: View {
         subject: paths.map { VisibleText.singleLine($0) }.joined(separator: "\n"))
     case .declined where entry.unregisterProjectOnly:
       AnsweredRequestLine(.no, String(localized: "Project removal declined", table: "Yuyu"), subject: place)
-    case .allowed(let permanent, _, _, let level, _):
-      let reads = (level ?? entry.requestedLevel) == .read
-      AnsweredRequestLine(
-        .ok,
-        permanent
-          ? (reads
-            ? String(localized: "You always let \(name) read \(place)")
-            : String(localized: "You always let \(name) change \(place)"))
-          : (reads
-            ? String(localized: "You let \(name) read \(place)")
-            : String(localized: "You let \(name) change \(place)")))
+    case .allowed(let permanent, _, _, let level, let promotedProject):
+      let receipt = BotTargetAccessCopy.receipt(
+        for: entry, permanent: permanent, level: level, promotedProject: promotedProject)
+      if let resolved = receipt.level {
+        let reads = resolved == .read
+        AnsweredRequestLine(
+          .ok,
+          permanent
+            ? (reads
+              ? String(localized: "You always let \(name) read \(place)")
+              : String(localized: "You always let \(name) change \(place)"))
+            : (reads
+              ? String(localized: "You let \(name) read \(place)")
+              : String(localized: "You let \(name) change \(place)")))
+      } else {
+        AnsweredRequestLine(.ok, BotTargetAccessCopy.allowedUnknownLevelLabel, subject: place)
+      }
     case .declined: AnsweredRequestLine(.no, String(localized: "You kept \(name) out of \(place)"))
     case .expired:
       AnsweredRequestLine(.quiet(.clock), String(localized: "Nobody answered in time"), subject: place)
@@ -1656,8 +1662,8 @@ struct BotWorkReadOnlyBar: View {
           .disabled(copying)
       }
       ViewThatFits(in: .horizontal) {
-        HStack(spacing: 8) { actions(homeHost, botName: botName) }
-        VStack(spacing: 6) { actions(homeHost, botName: botName) }
+        HStack(spacing: 8) { actions(homeHost, botName: botName, horizontal: true) }
+        VStack(spacing: 6) { actions(homeHost, botName: botName, horizontal: false) }
       }
     }
     .padding(.horizontal, 14)
@@ -1679,12 +1685,13 @@ struct BotWorkReadOnlyBar: View {
     .failureAlert($failure)
   }
 
-  @ViewBuilder private func actions(_ homeHost: HostModel?, botName: String) -> some View {
+  @ViewBuilder private func actions(_ homeHost: HostModel?, botName: String, horizontal: Bool) -> some View {
     if isRunning {
       Button {
         model.stop()
       } label: {
         Label("Stop", image: .stop)
+          .fixedSize(horizontal: horizontal, vertical: false)
       }
       .buttonStyle(.asking(.secondary(.regular)))
       .disabled(!model.host.state.isConnected)
@@ -1701,6 +1708,7 @@ struct BotWorkReadOnlyBar: View {
         app.open(.botChat(BotChatRoute(hostId: homeHost.id, botId: botId, chatId: chatId, draftQuote: quote)))
       } label: {
         Label("Tell \(botName)", image: .chat).wrapsLargeText()
+          .fixedSize(horizontal: horizontal, vertical: false)
           .frame(maxWidth: .infinity)
       }
       .buttonStyle(.secondary(.regular, fill: true))
@@ -1713,6 +1721,7 @@ struct BotWorkReadOnlyBar: View {
         DotMatrix(phase: .chase, size: 14, tint: Palette.ink2)
       } else {
         Label("Copy as mine", image: .copy).wrapsLargeText()
+          .fixedSize(horizontal: horizontal, vertical: false)
       }
     }
     .buttonStyle(.quiet(.regular))

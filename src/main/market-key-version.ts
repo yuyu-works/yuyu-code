@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { MarketServer } from '@shared/marketplace'
 import { mcpProjectRevision } from '@shared/mcp-server-edit'
+import type { Platform } from '@shared/platform'
 import { hostSettingsPart } from '@shared/remote/host-admin'
 import type { SettingsFile } from '@shared/settings'
 import { mcpTargetOf } from '@shared/yuyu/mcp-key-targets'
@@ -10,8 +11,8 @@ export function marketKeyVersion(server: MarketServer): string {
   return createHash('sha256').update(mcpTargetOf(server)).digest('hex')
 }
 
-export function settingsWithKeyVersions(file: SettingsFile) {
-  const part = hostSettingsPart(file)
+export function settingsWithKeyVersions(file: SettingsFile, platform?: Platform) {
+  const part = hostSettingsPart(file, platform)
   const servers = part.marketplace.mcp
   if (servers.length > 0) {
     part.mcpServerRevisions = Object.fromEntries(

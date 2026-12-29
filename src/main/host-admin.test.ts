@@ -19,7 +19,6 @@ import {
   type AdminStorage,
   type AdminUpdates,
 } from './host-admin'
-import { PRIVACY_SCREEN } from '@shared/yuyu/features'
 import { answerSettingsCall } from './settings-call'
 import { SettingsStore } from './settings'
 import { Sharing, type SharingDeps } from './sharing'
@@ -34,6 +33,14 @@ import { createLogger } from './log'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
 import { forgetUnread } from './unread-files'
+
+const privacy = vi.hoisted(() => ({ enabled: true }))
+vi.mock('@shared/yuyu/features', async (original) => ({
+  ...(await original<typeof import('@shared/yuyu/features')>()),
+  get PRIVACY_SCREEN() {
+    return privacy.enabled
+  },
+}))
 
 /** The key store of a host whose test changes other settings. */
 const marketKeys = { editedBy: <T>(_from: string, edit: () => T): T => edit() }
@@ -512,6 +519,7 @@ describe('host-admin-remote', () => {
   let dir: string
 
   beforeEach(async () => {
+    privacy.enabled = true
     dir = await mkdtemp(join(tmpdir(), 'kettu-host-admin-remote-'))
     setLocale('en')
   })
@@ -530,6 +538,7 @@ describe('host-admin-remote', () => {
       updates?: AdminUpdates | null
       avatars?: { load: (url: string) => Promise<string | null> } | null
       storage?: AdminStorage | null
+      platform?: 'darwin' | 'win32' | 'linux'
       remoteDesktopSupported?: boolean
       sshVault?: SshVault | null
       marketKeys?: Partial<import('./host-admin').HostAdminDeps['marketKeys']>
@@ -655,7 +664,7 @@ describe('host-admin-remote', () => {
     const admin = new HostAdmin({
       settings,
       agentFolders: {} as never,
-      platform: 'darwin',
+      platform: options.platform ?? 'darwin',
       remote,
       remoteStatus: () => status,
       info: async () => ({}) as never,
@@ -1851,6 +1860,7 @@ describe('host-admin-remote', () => {
         const owner = {
           settings,
           desktop: true,
+          platform: 'darwin' as const,
           facts: () => ({}),
           changed,
           beforeChange: async () => {
@@ -1873,75 +1883,98 @@ describe('host-admin-remote', () => {
           shareClipboard: false,
           autoLockOnDisconnect: false,
         })
-        if (!PRIVACY_SCREEN) {
-          const patch = { remoteDesktop: { privacyScreen: true } }
-          expect(await answerSettingsCall({ ...call, patch }, owner)).toEqual({
-            error: words.hostAdmin.privacyUnavailable,
-          })
-        }
+        privacy.enabled = false
+        const patch = { remoteDesktop: { privacyScreen: true } }
+        expect(await answerSettingsCall({ ...call, patch }, owner)).toEqual({
+          error: words.hostAdmin.privacyUnavailable,
+        })
         await settings.flush()
       },
     )
 
-    it('rejects an entire paired privacy card after preflight but allows local changes', async () => {
-      const settings = await SettingsStore.load(dir)
-      if (!PRIVACY_SCREEN) settings.update({ remoteDesktop: { privacyScreen: true } })
-      const patch = { remoteDesktop: { privacyScreen: false, defaultQuality: 'crisp' } }
-      const owner = {
-        settings,
-        desktop: true,
-        facts: () => ({}),
-        beforeChange: async () => {
-          settings.update({ remoteDesktop: { privacyScreen: true } })
-        },
-      }
-      const previous = settings.get().remoteDesktop.defaultQuality
-      const card = { kind: 'change', patch }
-      expect(await answerSettingsCall({ ...card, remote: true }, owner)).toHaveProperty('error')
-      expect(settings.get().remoteDesktop).toMatchObject({
-        privacyScreen: true,
-        defaultQuality: previous,
-      })
-      expect(await answerSettingsCall(card, owner)).toHaveProperty('result')
-      expect(settings.get().remoteDesktop).toMatchObject(patch.remoteDesktop)
-    })
-
-    it.runIf(PRIVACY_SCREEN)(
-      'prevents a stale remote privacy write after directory validation',
-      async () => {
+    it.each([true, false])(
+      'rejects a paired privacy card but allows local changes (enabled: %s)',
+      async (enabled) => {
+        privacy.enabled = enabled
         const settings = await SettingsStore.load(dir)
-        const { admin } = createAdmin(settings)
-        const scratchRoot = join(dir, 'remote-scratch')
-        await mkdir(scratchRoot)
-        const pending = admin.answer(CALLER_ID, 'settings.update', {
-          patch: {
-            general: { scratchRoot },
-            remoteDesktop: { privacyScreen: false, defaultQuality: 'crisp' },
+        if (!enabled) settings.update({ remoteDesktop: { privacyScreen: true } })
+        const patch = { remoteDesktop: { privacyScreen: false, defaultQuality: 'crisp' } }
+        const owner = {
+          settings,
+          desktop: true,
+          platform: 'darwin' as const,
+          facts: () => ({}),
+          beforeChange: async () => {
+            settings.update({ remoteDesktop: { privacyScreen: true } })
           },
-        })
-        const newer = await admin.answer(CALLER_ID, 'settings.update', {
-          patch: { remoteDesktop: { privacyScreen: true } },
-        })
-        expect(newer).toHaveProperty('result')
-        expect(await pending).toMatchObject({ error: { code: 'forbidden' } })
-        expect(settings.get().remoteDesktop.privacyScreen).toBe(true)
-        await admin.answer(CALLER_ID, 'settings.update', {
-          patch: { remoteDesktop: { defaultQuality: 'smooth' } },
-        })
+        }
+        const previous = settings.get().remoteDesktop.defaultQuality
+        const card = { kind: 'change', patch }
+        expect(await answerSettingsCall({ ...card, remote: true }, owner)).toHaveProperty('error')
         expect(settings.get().remoteDesktop).toMatchObject({
           privacyScreen: true,
-          defaultQuality: 'smooth',
+          defaultQuality: previous,
         })
+        expect(await answerSettingsCall(card, owner)).toHaveProperty('result')
+        expect(settings.get().remoteDesktop).toMatchObject(patch.remoteDesktop)
       },
     )
 
-    it.runIf(!PRIVACY_SCREEN)(
-      'hides privacy from remote reads and events while preserving the stored values',
-      async () => {
+    it('prevents a stale remote privacy write after directory validation', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings)
+      const scratchRoot = join(dir, 'remote-scratch')
+      await mkdir(scratchRoot)
+      const pending = admin.answer(CALLER_ID, 'settings.update', {
+        patch: {
+          general: { scratchRoot },
+          remoteDesktop: { privacyScreen: false, defaultQuality: 'crisp' },
+        },
+      })
+      const newer = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { remoteDesktop: { privacyScreen: true } },
+      })
+      expect(newer).toHaveProperty('result')
+      expect(await pending).toMatchObject({ error: { code: 'forbidden' } })
+      expect(settings.get().remoteDesktop.privacyScreen).toBe(true)
+      await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { remoteDesktop: { defaultQuality: 'smooth' } },
+      })
+      expect(settings.get().remoteDesktop).toMatchObject({
+        privacyScreen: true,
+        defaultQuality: 'smooth',
+      })
+    })
+
+    it.each([DESKTOP_ID, OTHER_ID, ANDROID_ID, HARMONY_ID])(
+      'preserves both privacy settings when an older client only changes quality (%s)',
+      async (id) => {
+        const settings = await SettingsStore.load(dir)
+        const { admin } = createAdmin(settings)
+        const stored = { privacyScreen: true, privacyLook: 'picture' } as const
+        settings.update({ remoteDesktop: stored })
+        const patch = { remoteDesktop: { defaultQuality: 'smooth' } }
+        expect(await admin.answer(id, 'settings.update', { patch })).toMatchObject({
+          result: { remoteDesktop: { ...stored, defaultQuality: 'smooth' } },
+        })
+        expect(settings.get().remoteDesktop).toMatchObject(stored)
+      },
+    )
+
+    const hiddenPrivacy = [
+      { platform: 'darwin', enabled: false },
+      { platform: 'win32', enabled: true },
+      { platform: 'linux', enabled: true },
+    ] as const
+
+    it.each(hiddenPrivacy)(
+      'hides privacy from remote reads and events while preserving the stored values on $platform',
+      async ({ platform, enabled }) => {
+        privacy.enabled = enabled
         const settings = await SettingsStore.load(dir)
         // Initialize the direct port before comparing settings broadcasts.
         settings.update({ remoteDesktop: { defaultQuality: 'smooth' } })
-        const { admin, events } = createAdmin(settings)
+        const { admin, events } = createAdmin(settings, {}, { platform })
         const stored = { privacyScreen: true, privacyLook: 'picture' }
         settings.update({ remoteDesktop: stored })
         const got = await admin.answer(CALLER_ID, 'settings.get', undefined)
@@ -1956,19 +1989,28 @@ describe('host-admin-remote', () => {
       },
     )
 
-    it.runIf(!PRIVACY_SCREEN)('rejects both hidden privacy fields from paired writes', async () => {
-      const settings = await SettingsStore.load(dir)
-      const { admin } = createAdmin(settings)
-      for (const remoteDesktop of [{ privacyScreen: true }, { privacyLook: 'black' }]) {
-        expect(
-          await admin.answer(CALLER_ID, 'settings.update', { patch: { remoteDesktop } }),
-        ).toHaveProperty('error')
-      }
-      expect(settings.get().remoteDesktop).toMatchObject({
-        privacyScreen: false,
-        privacyLook: 'clock',
-      })
-    })
+    it.each(hiddenPrivacy)(
+      'rejects both hidden privacy fields from paired writes on $platform',
+      async ({ platform, enabled }) => {
+        privacy.enabled = enabled
+        const settings = await SettingsStore.load(dir)
+        const { admin } = createAdmin(settings, {}, { platform })
+        const owner = { settings, desktop: true, platform, facts: () => ({}) }
+        for (const remoteDesktop of [{ privacyScreen: true }, { privacyLook: 'black' }]) {
+          const patch = { remoteDesktop }
+          expect(await admin.answer(DESKTOP_ID, 'settings.update', { patch })).toMatchObject({
+            error: { code: 'forbidden' },
+          })
+          expect(await answerSettingsCall({ kind: 'change', remote: true, patch }, owner)).toEqual({
+            error: enMain.hostAdmin.privacyUnavailable,
+          })
+        }
+        expect(settings.get().remoteDesktop).toMatchObject({
+          privacyScreen: false,
+          privacyLook: 'clock',
+        })
+      },
+    )
 
     it('forbids remote devices from enabling remoteDesktop while allowing quality updates and disabling', async () => {
       const settings = await SettingsStore.load(dir)
