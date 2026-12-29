@@ -40,7 +40,7 @@ struct BotChatView: View {
   @State private var selectedWaitingId: String?
   @State private var messageInstead = false
   @State private var firstDraft = ""
-  @State private var firstVoice = VoiceInputController()
+  @State private var firstVoice = VoiceInputController(requiresDraft: true)
   /// Share IDs whose text has already been placed into `firstDraft`.
   @State private var firstAppliedShares: Set<UUID> = []
   /// The chat `firstDraft` and `firstAttachments` were written for, which they are kept under.

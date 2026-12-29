@@ -436,6 +436,19 @@ import Testing
     #expect(page.contains("prefilled: keeping == .notYet"))
   }
 
+  @Test func pausedBotSpeechCannotBecomeAnOrdinaryEditOfAnUnconfirmedFirstSend() throws {
+    let ios = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+      .deletingLastPathComponent().deletingLastPathComponent()
+    let page = try String(contentsOf: ios.appending(path: "YuyuCode/Bots/BotChatView.swift"), encoding: .utf8)
+    // An unanswered first send is displayed for retry, but has no safe speech destination.
+    #expect(page.contains("!writer.showingFirst"))
+    #expect(page.contains("firstVoice = VoiceInputController(requiresDraft: true)"))
+    let pause = try controller(from: "private func autoFinish(", to: "#if DEBUG")
+    #expect(pause.contains("pausing && requiresDraft"))
+    #expect(pause.contains("keepInterrupted(text, in: destination"))
+  }
+
   @Test func anErrorCallbackConsumesPausedSpeechBeforeCancellingRecognition() throws {
     let failure = try controller(from: "private func fail(_ issue:", to: "private func autoFinish(")
     let rescue = try #require(failure.range(of: "pausedTranscript.take()"))
