@@ -447,7 +447,7 @@ it.each(['accepted', 'refused', 'changed quote'])(
     }
     const saved = () => parseDraft(localStorage.getItem(`draft:${sessionId}`) ?? '').text
     const receipt = Promise.withResolvers<void>()
-    const request = vi.fn(async (method: string, _params: unknown) => {
+    const request = vi.fn(async (method: string) => {
       if (method === 'sessions.sides') {
         throw Object.assign(new Error('old host'), { code: 'unknown_method' })
       }
