@@ -635,6 +635,12 @@
       },
       "reason": "Reviewed across all four platforms in #2227."
     },
+    "apps/ios/Packages/YuyuKit/Sources/YuyuKit/BotDispatchHelpers.swift": {
+      "reads": {
+        "elicitation.server": 1
+      },
+      "reason": "Comparison only. Match the work entry's original MCP server ID and URL to the link approved in Bot chat."
+    },
     "apps/ios/Packages/YuyuKit/Sources/YuyuKit/BotGrantDisplay.swift": {
       "reads": {
         ".serverName": 1
@@ -867,6 +873,12 @@
         "entry.title": 6
       },
       "reason": "Reviewed across all four platforms in #2227."
+    },
+    "apps/ios/YuyuCode/Requests/RequestAnswerer.swift": {
+      "reads": {
+        "elicitation.server": 1
+      },
+      "reason": "Comparison only. Verify the original MCP server ID and URL before accepting a recorded approval after a lost reply."
     },
     "apps/ios/YuyuCode/Requests/RequestCard.swift": {
       "reads": {
