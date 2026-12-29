@@ -73,6 +73,8 @@ export interface SubscriptionDelivery {
   selectSubscriptionOwner(owner: string, hosts?: string[]): void;
   observeSubscriptions(keys?: Set<string>): void;
   forgetSubscriptions(hostId?: string, hosts?: string[]): void;
+  subscriptionPaired(hostId: string): void;
+  flushSubscriptionRemovals(): void;
 }
 
 // A connection can replay the latest snapshot before notifications.get answers. Keep
@@ -141,6 +143,14 @@ export class SubscriptionInbox {
     else this.waiting.delete(hostId);
   }
 
+  paired(hostId: string): void {
+    this.delivery.subscriptionPaired(hostId);
+  }
+
+  flush(): void {
+    this.delivery.flushSubscriptionRemovals();
+  }
+
   forget(hostId?: string, hosts?: string[]): void {
     this.disconnect(hostId);
     this.delivery.forgetSubscriptions(hostId, hosts);
@@ -163,17 +173,19 @@ export class DisplayedSubscriptions {
     for (const row of rows) {
       const fields = row.split(':');
       const id = fields.shift();
-      if (!id || !/^[1-7][0-9]{5}$/.test(id) || fields.length === 0 ||
-        !fields.every((field: string): boolean => /^[a-f0-9]{32}$/.test(field))) continue;
+      if (!id || !/^[1-7][0-9]{5}$/.test(id) || fields.length === 0) continue;
+      // A failed sign-out cancellation can leave an id with unknown members.
+      if (fields.length === 1 && fields[0] === '') fields.pop();
+      if (!fields.every((field: string): boolean => /^[a-f0-9]{32}$/.test(field))) continue;
       this.members.set(Number(id), fields);
     }
   }
 
-  encode(): string {
+  encode(excludeId?: number): string {
     if (!/^[a-f0-9]{32}$/.test(this.owner)) return '';
     const rows = ['1:' + this.owner + (this.legacy ? ':legacy' : '')];
     this.members.forEach((keys: string[], id: number): void => {
-      if (keys.every((key: string): boolean => /^[a-f0-9]{32}$/.test(key))) {
+      if (id !== excludeId && keys.every((key: string): boolean => /^[a-f0-9]{32}$/.test(key))) {
         rows.push(id.toString() + ':' + keys.join(':'));
       }
     });
@@ -183,6 +195,7 @@ export class DisplayedSubscriptions {
 
 // Keep explicit removals across a restart. A missing computer list alone proves nothing.
 export class SubscriptionRemovals {
+  dirty: boolean = false;
   readonly clearing: Set<string> = new Set();
   readonly pending: Map<string, number> = new Map();
 

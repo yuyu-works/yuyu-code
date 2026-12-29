@@ -195,6 +195,7 @@ class NotificationController implements SubscriptionDelivery {
   private expiryEvents?: SubscriptionReceipts;
   private expiryInbox?: SubscriptionInbox;
   private expiryRemovals?: SubscriptionRemovals;
+  private retryExpiryRead?: () => void;
   private pendingExpiry: Set<SubscriptionNotice> = new Set();
   private shownExpiry: DisplayedSubscriptions = new DisplayedSubscriptions('');
   private expirySync: Promise<void> = Promise.resolve();
@@ -725,17 +726,25 @@ class NotificationController implements SubscriptionDelivery {
   }
 
   selectSubscriptionOwner(owner: string, hosts?: string[]): void {
+    this.flushSubscriptionRemovals();
+    this.retryExpiryRead = undefined;
     const fingerprint = this.subscriptionFingerprint(owner);
     if (this.expiryEvents?.owner === fingerprint) {
       this.finishRemovedSubscriptions();
       return;
     }
+    let saved = '';
     if (this.expiryEvents) {
       this.expiryInbox?.disconnect();
       this.forgetSubscriptions(undefined, hosts);
-    }
-    const saved = this.readText(KEY_EXPIRY);
-    if (!this.expiryEvents) {
+    } else {
+      const receipts = this.readStoredText(KEY_EXPIRY);
+      if (receipts === undefined) {
+        // Never clear a removal or start a fresh receipt book on a failed read.
+        this.retryExpiryRead = (): void => this.selectSubscriptionOwner(owner, hosts);
+        return;
+      }
+      saved = receipts;
       this.shownExpiry = new DisplayedSubscriptions(this.readText(KEY_SHOWN_EXPIRY));
       // Earlier clients saved a login but no notification ids. Never infer members from receipts.
       if (!this.shownExpiry.owner && /^[a-f0-9]{32}\n/.test(saved)) {
@@ -752,6 +761,8 @@ class NotificationController implements SubscriptionDelivery {
   }
 
   observeSubscriptions(keys?: Set<string>): void {
+    this.flushSubscriptionRemovals();
+    if (!this.expiryInbox?.readingOwner) this.retryExpiryRead?.();
     if (this.expiryEvents?.observe(keys)) this.writeText(KEY_EXPIRY, this.expiryEvents.encode());
   }
 
@@ -775,12 +786,13 @@ class NotificationController implements SubscriptionDelivery {
     // Look up ids after any in-flight publish, before the new login can post to the same id.
     this.expirySync = this.expirySync.then(async (): Promise<void> => {
       const ids = new Set<number>(Array.from(this.shownExpiry.members.keys()));
-      if (this.shownExpiry.legacy || !this.shownExpiry.owner) {
-        for (const host of hosts) ids.add(stableNotificationId('subscription/' + host));
+      for (const host of hosts) ids.add(stableNotificationId('subscription/' + host));
+      for (const id of ids) {
+        if (await this.cancelById(id)) this.shownExpiry.members.delete(id);
+        else if (!this.shownExpiry.members.has(id)) this.shownExpiry.members.set(id, []);
       }
-      for (const id of ids) await this.cancelById(id);
-      this.shownExpiry = new DisplayedSubscriptions('');
-      this.writeText(KEY_SHOWN_EXPIRY, '');
+      if (!this.shownExpiry.members.size) this.shownExpiry = new DisplayedSubscriptions('');
+      this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
     });
   }
 
@@ -802,6 +814,21 @@ class NotificationController implements SubscriptionDelivery {
     } catch {
       return false;
     }
+  }
+
+  flushSubscriptionRemovals(): void {
+    const removed = this.expiryRemovals;
+    if (!removed?.dirty) return;
+    const text = removed.encode();
+    void this.saveExpiryState(KEY_REMOVED_EXPIRY, text).then((saved: boolean): void => {
+      if (saved && removed.encode() === text) removed.dirty = false;
+    });
+  }
+
+  subscriptionPaired(hostId: string): void {
+    const removed = this.removedSubscriptions();
+    if (removed.pending.delete(this.subscriptionFingerprint(hostId))) removed.dirty = true;
+    this.flushSubscriptionRemovals();
   }
 
   private finishRemovedSubscriptions(): void {
@@ -827,9 +854,9 @@ class NotificationController implements SubscriptionDelivery {
       const complete = await saved && await this.saveExpiryState(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
       batch.forEach((id: number, sender: string): void => {
         removed.clearing.delete(sender);
-        if (complete && cancelled.has(id)) removed.pending.delete(sender);
+        if (complete && cancelled.has(id) && removed.pending.delete(sender)) removed.dirty = true;
       });
-      if (complete) this.writeText(KEY_REMOVED_EXPIRY, removed.encode());
+      this.flushSubscriptionRemovals();
     });
   }
 
@@ -840,10 +867,12 @@ class NotificationController implements SubscriptionDelivery {
     if (hostId !== undefined) {
       const removed = this.removedSubscriptions();
       removed.pending.set(this.subscriptionFingerprint(hostId), stableNotificationId('subscription/' + hostId));
-      this.writeText(KEY_REMOVED_EXPIRY, removed.encode());
+      removed.dirty = true;
+      this.flushSubscriptionRemovals();
       if (!this.expiryInbox?.readingOwner) this.finishRemovedSubscriptions();
       return;
     }
+    this.retryExpiryRead = undefined;
     this.retireDisplayedSubscriptions(hosts);
     this.subscriptionReceipts().forget();
     this.writeText(KEY_EXPIRY, '');
@@ -872,13 +901,14 @@ class NotificationController implements SubscriptionDelivery {
             for (const key of active) current.add(this.subscriptionFingerprint(key));
           }
           if (active.size === 0 || shown?.some((key: string): boolean => !current.has(key))) {
-            await this.cancelById(id);
-            if (this.shownExpiry.members.delete(id)) this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+            if (await this.cancelById(id) && this.shownExpiry.members.delete(id)) {
+              this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
+            }
           }
         });
         if (active.size === 0) return false;
       }
-      if (!this.enabled || this.expiryInbox?.readingOwner) return false;
+      if (!this.enabled || this.expiryInbox?.readingOwner || this.retryExpiryRead) return false;
       const seen = this.subscriptionReceipts().seen();
       for (const pending of this.pendingExpiry) {
         for (const key of pending.keys) seen.add(key);
@@ -917,13 +947,19 @@ class NotificationController implements SubscriptionDelivery {
       if (!current()) return;
       // Keep the sound in the system slot. An additional theme playback could bypass Do Not Disturb.
       const receipts = this.subscriptionReceipts();
+      // A restart between replacement and saving the new row must never recover the old members.
+      if (this.shownExpiry.members.has(id)) {
+        await this.saveExpiryState(KEY_SHOWN_EXPIRY, this.shownExpiry.encode(id));
+        if (!current()) return;
+      }
       const sent = await this.publishWithSound(request, notice.stopped ? 'error' : 'turnEnded', true, current);
       if (sent) {
         this.shownExpiry.owner = receipts.owner;
         this.shownExpiry.members.set(id, notice.keys.map((key: string): string => this.subscriptionFingerprint(key)));
-        this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
       }
+      if (sent || this.shownExpiry.members.has(id)) this.writeText(KEY_SHOWN_EXPIRY, this.shownExpiry.encode());
       if (!this.pendingExpiry.delete(notice) || !sent) return;
+      this.subscriptionPaired(notice.link.hostId);
       receipts.remember(notice.keys, this.subscriptionFingerprint(notice.link.hostId));
       this.writeText(KEY_EXPIRY, receipts.encode());
     });
@@ -1522,11 +1558,15 @@ class NotificationController implements SubscriptionDelivery {
   }
 
   private readText(key: string): string {
+    return this.readStoredText(key) ?? '';
+  }
+
+  private readStoredText(key: string): string | undefined {
     try {
       const val = this.prefsStore?.getSync(key, '');
-      return typeof val === 'string' ? val : '';
+      return typeof val === 'string' ? val : undefined;
     } catch {
-      return '';
+      return undefined;
     }
   }
 
@@ -1564,6 +1604,7 @@ class NotificationController implements SubscriptionDelivery {
   }
 
   private writePref(key: string, value: boolean | string): void {
+    if (key !== KEY_REMOVED_EXPIRY) this.flushSubscriptionRemovals();
     if (this.savingApproval) {
       this.deferredPrefs.set(key, value);
       return;

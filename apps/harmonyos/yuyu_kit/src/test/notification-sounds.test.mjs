@@ -25,7 +25,8 @@ import { hostModule } from './host-source.mjs';
 const rawfile = new URL('../../../entry/src/main/resources/rawfile/', import.meta.url);
 
 /** The app's own controller, with the system's notifications and preferences given by the test. */
-function controller({ themed = [], refuse = () => false, dates = false, failWrite = () => false } = {}) {
+function controller({ themed = [], refuse = () => false, dates = false, failWrite = () => false,
+  failRead = () => false, failCancel = () => false } = {}) {
   const published = [];
   const notices = [];
   const cancelled = [];
@@ -36,7 +37,11 @@ function controller({ themed = [], refuse = () => false, dates = false, failWrit
   const timers = [];
   let ids = 0;
   const preferences = { getPreferencesSync: () => ({
-    getSync(key, fallback) { reads.push(stored.get(key)); return stored.get(key) ?? fallback; },
+    getSync(key, fallback) {
+      if (failRead(key)) throw new Error('storage unavailable');
+      reads.push(stored.get(key));
+      return stored.get(key) ?? fallback;
+    },
     putSync(key, value) {
       if (failWrite(key, value)) throw new Error('storage unavailable');
       writes.push(value);
@@ -56,7 +61,10 @@ function controller({ themed = [], refuse = () => false, dates = false, failWrit
     NOTIFICATION_STATE_KEY: 'n',
     notificationManager: {
       addSlot: async () => {}, isNotificationEnabledSync: () => true, SlotType: {}, ContentType: {},
-      cancel: async id => { cancelled.push(id); },
+      cancel: async id => {
+        if (failCancel(id)) throw new Error('cancel refused');
+        cancelled.push(id);
+      },
       publish: async (request) => {
         if (refuse(request)) throw new Error('refused');
         notices.push(request);
@@ -76,7 +84,8 @@ function controller({ themed = [], refuse = () => false, dates = false, failWrit
     made.initialize({});
     return made;
   };
-  return { start, dates, stored, reads, writes, published, notices, cancelled, played, runTimers: () => timers.splice(0).forEach((run) => run()) };
+  const subscriptionId = host => load('state/NotificationController.ets', parts).stableNotificationId('subscription/' + host);
+  return { start, dates, stored, reads, writes, published, notices, cancelled, played, subscriptionId, runTimers: () => timers.splice(0).forEach((run) => run()) };
 }
 
 test('the choices are kept, and unknown ones are left on the default', () => {
@@ -791,6 +800,89 @@ test('forgetting a computer survives a restart before the owner is known', async
   assert.equal(restored.app.handleHostSoundEvent('host:attention', reminder(1), expiryHost), true);
 });
 
+function failOnce(matches) {
+  let failed = false;
+  return (...args) => {
+    if (failed || !matches(...args)) return false;
+    failed = true;
+    return true;
+  };
+}
+
+test('an interrupted removal write is retried before owner recovery', async () => {
+  for (const retry of ['observe', 'background']) {
+    const phone = controller({ dates: true, failWrite: failOnce((key, text) => key === 'notifExpiryRemoved' && text) });
+    const { app } = livePhone(phone);
+    app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+    app.handleHostSoundEvent('host:attention', reminder(1), { ...expiryHost, hostId: 'other' });
+    await tick();
+    const cold = livePhone(phone, vaultUnavailable);
+    await cold.store.removeHost('other');
+    if (retry === 'observe') cold.app.observeSubscriptions();
+    else {
+      delete cold.store.setForeground; // Remove the launch fixture's stub and use AppStore.
+      cold.store.setForeground(false);
+    }
+    await tick();
+    const restored = livePhone(phone).app;
+    await tick();
+    assert.deepEqual(phone.cancelled, [phone.notices[1].id], retry);
+    assert.equal(restored.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
+    assert.equal(restored.handleHostSoundEvent('host:attention', reminder(1), expiryHost), true);
+    await tick();
+  }
+});
+
+test('an interrupted removal reset cannot cancel or replay a replacement after restart', async () => {
+  const phone = controller({ dates: true, failWrite: failOnce((key, text) => key === 'notifExpiryRemoved' && !text) });
+  const { app, store } = livePhone(phone);
+  app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  await tick();
+  await store.removeHost('one');
+  await tick();
+  assert.equal(app.handleHostSoundEvent('host:attention', reminder(1), expiryHost), true);
+  await tick();
+  const restored = livePhone(phone).app;
+  await tick();
+  assert.deepEqual(phone.cancelled, [phone.notices[0].id]);
+  assert.equal(restored.handleHostSoundEvent('host:attention', reminder(1), expiryHost), false);
+  assert.equal(phone.notices.length, 2);
+});
+
+test('pairing again retires a pending removal before another publication', async () => {
+  const phone = controller({ dates: true, failCancel: failOnce(() => true) });
+  const { app, store } = livePhone(phone);
+  app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  await tick();
+  await store.removeHost('one');
+  await tick();
+  assert.ok(phone.stored.get('notifExpiryRemoved'));
+  store.subscriptionInbox.paired('one');
+  await tick();
+  assert.equal(phone.stored.get('notifExpiryRemoved'), '');
+});
+
+test('an interrupted receipt read preserves unrelated receipts and the pending removal', async () => {
+  let recovering = false;
+  const phone = controller({ dates: true, failRead: failOnce(key => recovering && key === 'notifExpiry') });
+  const { app } = livePhone(phone);
+  app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+  app.handleHostSoundEvent('host:attention', reminder(1), { ...expiryHost, hostId: 'other' });
+  await tick();
+  await livePhone(phone, vaultUnavailable).store.removeHost('other');
+  const saved = phone.stored.get('notifExpiry');
+  recovering = true;
+  livePhone(phone);
+  await tick();
+  assert.equal(phone.stored.get('notifExpiry'), saved);
+  assert.ok(phone.stored.get('notifExpiryRemoved'));
+  const restored = livePhone(phone).app;
+  await tick();
+  assert.equal(restored.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
+  assert.equal(restored.handleHostSoundEvent('host:attention', reminder(1), expiryHost), true);
+  assert.deepEqual(phone.cancelled, [phone.notices[1].id]);
+});
+
 test('a failed cleanup leaves the explicit removal available for the next restart', async () => {
   for (const field of ['notifExpiry', 'notifExpiryShown']) {
     let blocked = false;
@@ -855,14 +947,67 @@ test('forgetting a computer with the vault unavailable invalidates a pending tap
 
 const stopKey = 'f'.repeat(32);
 const stopped = { ...expired, key: stopKey, items: [{ ...expired.items[0], key: stopKey }] };
+const mixedExpiry = { kind: stopped.kind, level: 'stopped', key: 'd'.repeat(32), keys: [stopped.key, reminder().key],
+  items: [...stopped.items, ...reminder().items] };
+
+test('an interrupted replacement write cannot make the previous membership retract the new alert', async () => {
+  let replacing = false;
+  const phone = controller({ dates: true, failWrite: failOnce((key, text) =>
+    replacing && key === 'notifExpiryShown' && text.includes('\n')) });
+  const { app } = livePhone(phone);
+  app.handleHostSoundEvent('host:attention', stopped, expiryHost);
+  await tick();
+  replacing = true;
+  app.handleHostSoundEvent('host:attention', mixedExpiry, expiryHost);
+  await tick();
+  assert.equal(phone.notices.length, 2);
+  assert.equal(livePhone(phone).app.handleHostSoundEvent('host:attention', reminder(), expiryHost), false);
+  await tick();
+  assert.deepEqual(phone.cancelled, []);
+});
+
+test('an interrupted membership write still lets logout retire every paired computer', async () => {
+  let second = false;
+  const phone = controller({ dates: true, failWrite: failOnce(key => second && key === 'notifExpiryShown') });
+  const { app } = livePhone(phone);
+  app.handleHostSoundEvent('host:attention', stopped, expiryHost);
+  await tick();
+  second = true;
+  app.handleHostSoundEvent('host:attention', reminder(), { ...expiryHost, hostId: 'other' });
+  await tick();
+  assert.equal(phone.notices.length, 2);
+  livePhone(phone).logout();
+  await tick();
+  assert.deepEqual(new Set(phone.cancelled), new Set(phone.notices.map(n => n.id)));
+});
+
+for (const logout of [false, true]) {
+  test('an interrupted cancellation keeps the displayed row for ' + (logout ? 'logout' : 'renewal'), async () => {
+    const phone = controller({ dates: true, failCancel: failOnce(() => true) });
+    const first = livePhone(phone);
+    first.app.handleHostSoundEvent('host:attention', mixedExpiry, expiryHost);
+    await tick();
+    const id = phone.notices[0].id;
+    if (logout) first.logout();
+    else first.app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+    await tick();
+    assert.ok(phone.stored.get('notifExpiryShown').includes(id + ':'));
+    const next = livePhone(phone, 'loading');
+    next.store.hosts = [];
+    next.login(logout ? null : 'owner');
+    if (!logout) next.app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
+    await tick();
+    assert.ok(phone.cancelled.includes(id));
+  });
+}
+
 for (const alreadySent of [false, true]) {
   test(alreadySent ? 'after restart a renewal keeps the accurate single-account alert' :
     'after restart a renewal retires the mixed alert without sounding again', async () => {
     const phone = controller({ dates: true });
     const { app } = livePhone(phone);
     const soon = reminder();
-    const batch = { kind: stopped.kind, level: 'stopped', key: 'd'.repeat(32), keys: [stopped.key, soon.key],
-      items: [...stopped.items, ...soon.items] };
+    const batch = mixedExpiry;
     if (alreadySent) {
       assert.equal(app.handleHostSoundEvent('host:attention', stopped, expiryHost), true);
       await tick();
@@ -1024,7 +1169,7 @@ test('changing the notification owner retires displayed and pending alerts witho
     { ...expired, key: 'second', items: [{ key: 'second' }] }), true);
   login('second');
   await new Promise(setImmediate);
-  assert.deepEqual(phone.cancelled, [id]);
+  assert.deepEqual(new Set(phone.cancelled), new Set([id, phone.subscriptionId('other')]));
   assert.equal(phone.notices.length, 1);
   assert.equal(send(expiryHost, expired), true);
   await new Promise(setImmediate);
@@ -1041,7 +1186,7 @@ test('a login change retires an in-flight publish before the new login posts to 
     if (steps.length === 1) await new Promise(resolve => { finish = resolve; });
     return true;
   };
-  app.cancelById = async id => { steps.push(['cancel', id]); };
+  app.cancelById = async id => { steps.push(['cancel', id]); return true; };
   const send = () => app.handleHostSoundEvent('host:attention', reminder(), expiryHost);
   assert.equal(send(), true);
   await tick();
@@ -1052,7 +1197,7 @@ test('a login change retires an in-flight publish before the new login posts to 
   assert.deepEqual(steps, [['post', id]]);
   finish();
   await tick();
-  assert.deepEqual(steps, [['post', id], ['cancel', id], ['post', id]]);
+  assert.deepEqual(steps, [['post', id], ['cancel', id], ['cancel', phone.subscriptionId('other')], ['post', id]]);
   assert.equal(send(), false);
 });
 

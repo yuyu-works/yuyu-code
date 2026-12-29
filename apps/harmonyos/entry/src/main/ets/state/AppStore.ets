@@ -13701,6 +13701,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     } else {
       this.drafts.flushAll();
       this.deviceCache?.flush();
+      this.subscriptionInbox?.flush();
     }
     for (const link of this.connections.values()) link.setForeground(foreground);
     this.notifyReadAheadUpdate();
@@ -16892,6 +16893,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     void this.clearReview(review);
     this.publishAccountRound(round);
     this.pairedAgainOrRemoved(host.id);
+    this.subscriptionInbox?.paired(host.id);
     const wasKnown = this.savedHosts.has(host.id);
     const wasOnboarding = this.showsOnboarding;
     const existing = this.connections.get(host.id);
@@ -18334,6 +18336,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       if (host.id !== id || host.hostKey !== id) throw new Error('Wrong pairing target');
       const retired = this.discardHostDrafts(id);
       this.pairedAgainOrRemoved(host.id);
+      this.subscriptionInbox?.paired(host.id);
       const previous = this.savedHosts.get(id);
       const wasKnown = previous !== undefined;
       const hostGeneration = this.hostGeneration;
