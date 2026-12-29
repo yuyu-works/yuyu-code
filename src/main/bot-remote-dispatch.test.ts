@@ -3487,6 +3487,39 @@ describe('Bot remote dispatch on-demand SSH wake', () => {
     webhookUnavailable: null,
   })
 
+  it('wakes for dispatch but only rechecks worktrees on open connections', async () => {
+    const params = {
+      hosts: [{ ...standbyHost, version: '0.2.18' }],
+      openHostIds: new Set<string>(),
+      getAccountContext: accountContext,
+      callHost: vi.fn(async () => ({ result: 'kept' })),
+      ensureHostOnline: vi.fn(async () => false),
+    }
+    const call: BotRemoteCall = {
+      kind: 'work_delivery',
+      hostId: standbyHost.id,
+      sessionId: 'work-1',
+      op: 'recheck_gone',
+    }
+    for (let sweep = 0; sweep < 2; sweep++) {
+      const answer = await handleBotRemoteCall({ ...params, call })
+      expect(answer).toMatchObject({ ok: false, code: 'offline' })
+    }
+    expect(params.ensureHostOnline).not.toHaveBeenCalled()
+    expect(params.callHost).not.toHaveBeenCalled()
+
+    await handleBotRemoteCall({ ...params, call: makeCall({ hostId: standbyHost.id }) })
+    expect(params.ensureHostOnline).toHaveBeenCalledWith(standbyHost.id)
+
+    params.openHostIds.add(standbyHost.id)
+    const answer = await handleBotRemoteCall({ ...params, call })
+    expect(answer).toEqual({ ok: true, data: { result: 'kept' } })
+    expect(params.callHost).toHaveBeenCalledWith(standbyHost.id, 'sessions.botWorkDelivery', {
+      sessionId: 'work-1',
+      op: 'recheck_gone',
+    })
+  })
+
   it('marks standby hosts onDemand on list_targets, skips wake on session_state, and wakes on explicit sends', async () => {
     const ensureHostOnline = vi.fn(async () => true)
     const callHost = vi.fn(async (_hostId: string, method: string) => {
