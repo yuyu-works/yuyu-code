@@ -66,6 +66,7 @@ import com.anzhiyu.yuyucode.android.theme.YuyuType
 import com.anzhiyu.yuyucode.android.ui.common.AlertDialog
 import com.anzhiyu.yuyucode.android.ui.common.DotMatrix
 import com.anzhiyu.yuyucode.android.ui.common.LocalAppLocked
+import com.anzhiyu.yuyucode.android.ui.composer.VoiceDraft
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -179,20 +180,45 @@ internal class VoiceInput(
 }
 
 @Composable
-internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (String, Boolean) -> Unit): VoiceInput {
+internal fun rememberVoiceInput(
+    app: AppModel?,
+    isSample: Boolean,
+    draft: VoiceDraft? = null,
+    onResult: (String, Boolean) -> Unit,
+): VoiceInput {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val scope = rememberCoroutineScope()
     val current by rememberUpdatedState(onResult)
     val account = app?.account
     val session = key(account) { account?.voiceSessions?.collectAsState()?.value }
-    val voice = remember(app, isSample, session) {
+    val voice = remember(app, isSample, session, draft?.host, draft?.save) {
+        // Keep the original server and writer. The updated editor can already belong to somebody else.
+        val hosts = app?.knownHostStore
+        val server = app?.state?.value?.activeInstance?.key
+        val owner = account?.status?.value?.accountOrNull?.profile?.id?.takeIf {
+            draft != null && app?.hostById(draft.host.id) === draft.host && draft.host.currentKnownHost.accountId == it
+        }
         val controller = VoiceInputController(context, scope, session) { text, send ->
-            if (session?.isCurrent != false && app?.account?.voiceSessions?.value === session) current(text, send)
+            if (session?.isCurrent != false && app?.account?.voiceSessions?.value === session) {
+                current(text, send)
+            } else {
+                val binding = if (owner != null && draft != null && hosts != null &&
+                    !hosts.readout.value.bindingPending && app?.serverBeingRemoved?.value != server
+                ) hosts.find(draft.host.id) else null
+                if (draft?.keep(owner, binding, text) != true) {
+                    app?.showToast(YuyuStrings.t("Voice input was interrupted, and the recognized text wasn’t kept."))
+                }
+            }
         }
         VoiceInput(app, isSample, scope, controller)
     }
     val controller = voice.controller
+    fun stop() {
+        // Disposal can beat a queued account-change callback and cancel its coroutine scope.
+        if (session?.isCurrent == false) voice.interrupt()
+        voice.cancel()
+    }
     fun beginIfGranted() {
         if (voice.waitingForGrant && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) &&
             context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
@@ -219,7 +245,7 @@ internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (St
             when (event) {
                 Lifecycle.Event.ON_RESUME -> beginIfGranted()
                 Lifecycle.Event.ON_PAUSE -> voice.interrupt()
-                Lifecycle.Event.ON_STOP -> voice.cancel()
+                Lifecycle.Event.ON_STOP -> stop()
                 else -> Unit
             }
         }
@@ -227,10 +253,10 @@ internal fun rememberVoiceInput(app: AppModel?, isSample: Boolean, onResult: (St
         onDispose {
             view.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
             lifecycle.removeObserver(observer)
-            voice.cancel()
+            stop()
         }
     }
-    if (LocalAppLocked.current) LaunchedEffect(voice) { voice.cancel() }
+    if (LocalAppLocked.current) LaunchedEffect(voice) { stop() }
     val consent = controller.phase == VoicePhase.CONSENT
     val fallback = controller.canFallback || voice.storageError
     val denied = controller.issue == VoiceIssue.PERMISSION

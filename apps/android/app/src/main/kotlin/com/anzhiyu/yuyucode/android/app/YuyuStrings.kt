@@ -1328,7 +1328,7 @@ object YuyuStrings {
     }
 
     private val zh: Map<String, String> by lazy {
-        HashMap<String, String>(28718).apply {
+        HashMap<String, String>(28720).apply {
             fillChunk0(this)
             fillChunk1(this)
             fillChunk2(this)
@@ -15147,6 +15147,7 @@ object YuyuStrings {
         m["Visible only to you"] = "仅你可见"
         m["Visible to"] = "谁能看到"
         m["Voice input"] = "语音输入"
+        m["Voice input was interrupted, and the recognized text wasn’t kept."] = "语音输入已中断，识别到的文字没有保留。"
         m["Volume down"] = "音量减"
         m["Volume up"] = "音量加"
         m["Volumes"] = "宗卷"
@@ -15302,10 +15303,10 @@ object YuyuStrings {
         m["Webhook name"] = "Webhook 名称"
         m["Webhook name (e.g. GitHub CI)"] = "Webhook 名称（如 GitHub CI）"
         m["Webhook not found"] = "未找到该 Webhook"
-        m["Webhook secret"] = "Webhook 密钥"
     }
 
     private fun fillChunk55(m: MutableMap<String, String>) {
+        m["Webhook secret"] = "Webhook 密钥"
         m["Webhook token"] = "Webhook Token"
         m["Webhook URL ready"] = "Webhook URL 已就绪"
         m["Webhooks"] = "Webhooks"
@@ -15555,10 +15556,10 @@ object YuyuStrings {
         m["Without an account there are no notifications; you see what needs you when you open Kettu."] = "不登录账号就没有通知，打开鱼鱼 Code 时才看得到需要你处理的事。"
         m["Without an account there are no push notifications; you see what needs you when you open Kettu."] = "不登录账号时无法收到推送通知，打开鱼鱼 Code 后可查看待处理事项。"
         m["Without an account this %@ reaches your computers on your own network or VPN only, and gets no notifications."] = "没有账号时，这台 %@ 只能通过你自己的网络或 VPN 连到你的电脑，也收不到通知。"
-        m["Without an account this %@ uses your computers' own relays or your own network, and gets no notifications."] = "没有账号时，这台 %@ 通过电脑自己的中继或你自己的网络连接，也收不到通知。"
     }
 
     private fun fillChunk56(m: MutableMap<String, String>) {
+        m["Without an account this %@ uses your computers' own relays or your own network, and gets no notifications."] = "没有账号时，这台 %@ 通过电脑自己的中继或你自己的网络连接，也收不到通知。"
         m["Without Enter, for you to check and press it"] = "不按回车，你看过再按"
         m["Work"] = "工作"
         m["Work %@"] = "工作 %@"
@@ -15808,10 +15809,10 @@ object YuyuStrings {
         m["Your agents automatically load %@ whenever your request matches what it helps with."] = "当你的需求用得上 %@ 时，智能体会自动载入它。"
         m["Your agents run on your Mac, Windows or Linux computer. Install Kettu there and it shows up here."] = "你的智能体跑在你的 Mac、Windows 或 Linux 电脑上。在那里装上鱼鱼 Code，它就会出现在这里。"
         m["Your agents run on your Mac, Windows or Linux computer. Install Kettu there, then scan the code it shows."] = "你的智能体跑在你的 Mac、Windows 或 Linux 电脑上。在那里装上鱼鱼 Code，然后扫描它出示的码。"
-        m["Your answer"] = "你的回答"
     }
 
     private fun fillChunk57(m: MutableMap<String, String>) {
+        m["Your answer"] = "你的回答"
         m["Your answer could not be saved: %@"] = "没能保存你的选择：%@"
         m["Your answer may have arrived"] = "你的回答可能已经送到"
         m["Your answer wasn't sent"] = "你的回答没有送到"

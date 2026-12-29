@@ -1519,6 +1519,10 @@ function brandTable(source) {
     ['Your Bots', '你的 Bot'],
     ['Your last request was declined. Check the digits this time.', '上次被拒绝了，这次核对数字'],
     [
+      'Voice input was interrupted, and the recognized text wasn’t kept.',
+      '语音输入已中断，识别到的文字没有保留。',
+    ],
+    [
       'Your company’s settings don’t allow cloud speech recognition.',
       '公司的设置不允许使用云端语音识别。',
     ],

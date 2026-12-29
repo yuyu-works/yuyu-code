@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.anzhiyu.yuyucode.android.ui.composer.ComposerAttachmentUploadRequest
@@ -470,6 +471,16 @@ class BotComposerController(
         _state.update {
             it.copy(draft = text, pendingSend = it.pendingSend.takeIf { _ -> text.isNotBlank() || it.attachments.isNotEmpty() })
         }
+    }
+
+    /** The usual draft collector can already have stopped along with the previous server. */
+    internal fun saveInterruptedVoice(text: String): Boolean {
+        val key = draftKey ?: return false
+        if (_state.value.sending || (!scope.isActive && host.scopeJob?.isActive == true)) return false
+        host.saveDraft(key, _state.value.copy(draft = text).toDraft())
+        if (host.readDraft(key)?.text != text) return false
+        if (scope.isActive) updateDraft(text)
+        return true
     }
 
     /** Appends [text] after any existing unsent pre-session draft without erasing what the user typed. */

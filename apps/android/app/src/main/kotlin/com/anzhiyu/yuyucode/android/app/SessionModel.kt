@@ -1651,6 +1651,15 @@ class SessionModel(
         maybeAttachEarly(text)
     }
 
+    /** Keep the words in the original store even after a server switch, without contacting the host. */
+    internal fun saveInterruptedVoice(text: String): Boolean {
+        if (!scope.isActive && host.scopeJob?.isActive == true) return false
+        persistDraft(_state.value.copy(draft = text))
+        if (host.readDraft(ref.sessionId)?.text != text) return false
+        if (scope.isActive) _state.update { it.copy(draft = text) }
+        return true
+    }
+
     /** Puts [text] into a composer that holds nothing. False when it holds something, which stays as it is. */
     fun fillEmptyDraft(text: String): Boolean {
         if (_state.value.hasDraftPayload || _state.value.uploading > 0) return false

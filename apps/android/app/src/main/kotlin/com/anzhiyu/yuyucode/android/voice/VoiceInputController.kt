@@ -153,7 +153,6 @@ class VoiceInputController(
     /** Do not let a pending Send action outlive the foreground screen or audio focus. */
     fun interrupt() {
         if (current == null && phase != VoicePhase.CONSENT) return
-        if (!canContinue) return cancel()
         val partial = transcript.trim()
         cancel()
         if (partial.isNotEmpty()) onResult(partial, false)
@@ -177,7 +176,7 @@ class VoiceInputController(
         val session = Session()
         current = session
         val stop: () -> Unit = {
-            scope.launch(Dispatchers.Main.immediate) { if (current === session) cancel() }
+            scope.launch(Dispatchers.Main.immediate) { if (current === session) interrupt() }
         }
         // A policy change can stop network speech without interrupting the installed recognizer.
         session.observer = if (backend == VoiceBackend.DEVICE) account?.onEnd(stop) else account?.onCloudVoiceEnd(stop)
@@ -219,7 +218,7 @@ class VoiceInputController(
 
     private fun complete(session: Session, text: String) {
         if (current !== session) return
-        if (!canContinue) return cancel()
+        if (!canContinue) return interrupt()
         if (text.isBlank()) return fail(VoiceIssue.NO_SPEECH)
         val send = session.send && !inCall()
         cancel()
@@ -227,7 +226,7 @@ class VoiceInputController(
     }
 
     private fun fail(reason: VoiceIssue) {
-        if (!canContinue && reason != VoiceIssue.CLOUD_BLOCKED) return cancel()
+        if (!canContinue && reason != VoiceIssue.CLOUD_BLOCKED) return interrupt()
         val partial = transcript.trim()
         cancel()
         issue = reason
@@ -272,7 +271,7 @@ class VoiceInputController(
                 }
                 if (Build.VERSION.SDK_INT >= 34) enableInstalledLanguages(recognizer, intent)
                 if (current !== session) return@launch
-                if (!canContinue) return@launch cancel()
+                if (!canContinue) return@launch interrupt()
                 if (inCall()) return@launch fail(VoiceIssue.AUDIO)
                 recognizer.setRecognitionListener(SystemListener(session))
                 recording(session)

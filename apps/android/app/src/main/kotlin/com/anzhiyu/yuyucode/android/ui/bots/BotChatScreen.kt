@@ -173,6 +173,7 @@ import com.anzhiyu.yuyucode.android.ui.composer.buildComposerFooterModel
 import com.anzhiyu.yuyucode.android.ui.composer.buildPromptCacheFooterIndicator
 import com.anzhiyu.yuyucode.android.ui.composer.formatPendingSwitchConfigSummary
 import com.anzhiyu.yuyucode.android.ui.composer.nextPromptCacheTickDelayMs
+import com.anzhiyu.yuyucode.android.ui.composer.VoiceDraft
 import com.anzhiyu.yuyucode.android.ui.composer.insertVoiceTranscript
 import com.anzhiyu.yuyucode.android.ui.composer.programmaticDraftValue
 import com.anzhiyu.yuyucode.android.ui.composer.reconcileComposerDraft
@@ -475,11 +476,11 @@ fun BotChatScreen(
         onDispose { host.botDisappear(screenUuid) }
     }
 
-    val sessionModel = remember(host.id, mainSessionId) {
+    val sessionModel = remember(host, mainSessionId) {
         mainSessionId?.let { host.sessionModel(it) }
     }
     if (sessionModel != null) {
-        DisposableEffect(host.id, mainSessionId) {
+        DisposableEffect(host, mainSessionId) {
             onDispose(sessionModel.retainScreen())
         }
     }
@@ -3081,6 +3082,11 @@ fun BotChatScreen(
                                 botComposer.state.value.draft
                             }
                         },
+                        saveInterruptedVoice = if (sessionModel != null) {
+                            sessionModel::saveInterruptedVoice
+                        } else {
+                            botComposer::saveInterruptedVoice
+                        },
                         onTextChange = { incoming ->
                             if (sessionModel != null) {
                                 sessionModel.updateDraft(incoming)
@@ -4526,6 +4532,7 @@ private fun BotComposerBar(
     text: String,
     btwCommand: SlashCommand?,
     latestModelDraft: () -> String,
+    saveInterruptedVoice: (String) -> Boolean,
     onTextChange: (String) -> Unit,
     activeSuggestion: String?,
     suggestionHoldingSend: Boolean,
@@ -4648,7 +4655,10 @@ private fun BotComposerBar(
     val steersByDefault = effectiveRunningMode == RunningSendMode.STEER
     val canReturnSubmit = hasDraftPayload && readyToSend
     val voice = compositionKey(composerKey, isChatArchived) {
-        rememberVoiceInput(host.app, isSample = host.channel is FixtureChannel) { text, send ->
+        rememberVoiceInput(
+            host.app, isSample = host.channel is FixtureChannel,
+            draft = VoiceDraft(host, latestModelDraft, saveInterruptedVoice),
+        ) { text, send ->
             val next = insertVoiceTranscript(effectiveTextFieldValue, text, latestModelDraft())
                 ?: return@rememberVoiceInput
             textFieldValue = next
