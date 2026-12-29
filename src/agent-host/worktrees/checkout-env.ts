@@ -1,5 +1,5 @@
-// Helpers for fast worktree creation: parallel checkout configuration via `GIT_CONFIG_*` and
-// single-pass pre-add snapshots that avoid redundant `git for-each-ref` and `git worktree list`.
+// Helpers for fast worktree creation: parallel checkout configuration via `GIT_CONFIG_*`,
+// bounded pre-check concurrency, and single-pass pre-add snapshots.
 
 import { lstat, readFile, stat } from 'node:fs/promises'
 import { availableParallelism } from 'node:os'
@@ -12,12 +12,10 @@ import { TASK_FOLDER_CONCURRENCY } from './task-folder'
 
 export const MIN_PARALLEL_CHECKOUT_CPUS = 4
 export const MAX_CHECKOUT_WORKERS = 8
-
-export interface ResolvedBaseInfo {
-  base: string
-  baseOid: string
-  matchedPreferred: boolean
-}
+/** Caps in-flight pre-check git commands below the 6-slot local git pool to prevent queue timeouts. */
+export const PRECHECK_COMMAND_LIMIT = 4
+/** Matches an explicit `checkout.workers` setting or any `includeIf` conditional include rule. */
+export const CHECKOUT_WORKERS_CONFIG_RE = '^(checkout\\.workers$|includeif\\.)'
 
 export interface SnapshotPreAdd {
   branchExistedBefore: boolean
@@ -33,15 +31,19 @@ export function defaultCheckoutWorkers(cpus = availableParallelism()): number {
 
 /**
  * Returns a `GIT_CONFIG_*` overlay appending `checkout.workers` when `workers > 1` and `baseEnv`
- * does not already declare a `checkout.workers` override. Prior `GIT_CONFIG_COUNT` entries are
- * preserved verbatim and the new entry is appended at the end.
+ * does not set `GIT_CONFIG`, `checkout.workers`, or any `includeIf` override. Prior
+ * `GIT_CONFIG_COUNT` entries are preserved verbatim and the new entry is appended at the end.
  */
 export function parallelCheckoutEnv(
   baseEnv: NodeJS.ProcessEnv | undefined,
   workers: number,
 ): NodeJS.ProcessEnv | undefined {
   if (!Number.isFinite(workers) || workers <= 1) return undefined
-  if (baseEnv?.GIT_CONFIG_PARAMETERS && /checkout\.workers/i.test(baseEnv.GIT_CONFIG_PARAMETERS)) {
+  if (baseEnv?.GIT_CONFIG !== undefined) return undefined
+  if (
+    baseEnv?.GIT_CONFIG_PARAMETERS &&
+    /(?:checkout\.workers|includeif\.)/i.test(baseEnv.GIT_CONFIG_PARAMETERS)
+  ) {
     return undefined
   }
   const normalized = Math.trunc(workers)
@@ -51,7 +53,8 @@ export function parallelCheckoutEnv(
   for (let i = 0; i < count; i++) {
     const key = baseEnv?.[`GIT_CONFIG_KEY_${i}`]
     const value = baseEnv?.[`GIT_CONFIG_VALUE_${i}`]
-    if (key?.toLowerCase() === 'checkout.workers') return undefined
+    const lower = key?.toLowerCase()
+    if (lower === 'checkout.workers' || lower?.startsWith('includeif.')) return undefined
     if (key !== undefined) overlay[`GIT_CONFIG_KEY_${i}`] = key
     if (value !== undefined) overlay[`GIT_CONFIG_VALUE_${i}`] = value
   }
@@ -59,6 +62,63 @@ export function parallelCheckoutEnv(
   overlay[`GIT_CONFIG_KEY_${count}`] = 'checkout.workers'
   overlay[`GIT_CONFIG_VALUE_${count}`] = String(normalized)
   return overlay
+}
+
+/** Simple FIFO semaphore limiting concurrent leaf operations (such as pre-check git commands). */
+export function createConcurrencyGate(limit: number) {
+  let active = 0
+  const waiters: Array<() => void> = []
+  return async <T>(run: () => Promise<T>): Promise<T> => {
+    if (active >= limit) {
+      await new Promise<void>((resolve) => waiters.push(resolve))
+    }
+    active += 1
+    try {
+      return await run()
+    } finally {
+      active -= 1
+      waiters.shift()?.()
+    }
+  }
+}
+
+/** Groups entries sharing a key while preserving original encounter order across and within groups. */
+export function groupEntriesByKey<T>(entries: readonly T[], keyOf: (entry: T) => string): T[][] {
+  const groups: T[][] = []
+  const byKey = new Map<string, T[]>()
+  for (const entry of entries) {
+    const key = keyOf(entry)
+    let bucket = byKey.get(key)
+    if (!bucket) {
+      bucket = []
+      byKey.set(key, bucket)
+      groups.push(bucket)
+    }
+    bucket.push(entry)
+  }
+  return groups
+}
+
+/**
+ * Reads `git worktree list`, retrying once on transient failure. Returns `null` only when another
+ * process is mid-write on a worktree record (`unreadableRe`), allowing `runWorktreeAdd` to retry
+ * beside it; any other persistent failure throws before touching disk.
+ */
+export async function readWorktreeListWithRetry(
+  read: () => Promise<ListedWorktree[]>,
+  unreadableRe: RegExp,
+): Promise<ListedWorktree[] | null> {
+  try {
+    return await read()
+  } catch {
+    try {
+      return await read()
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error)
+      if (unreadableRe.test(text)) return null
+      throw error
+    }
+  }
 }
 
 export function preAddFromSnapshot(input: {
@@ -97,8 +157,10 @@ export function preAddFromSnapshot(input: {
 }
 
 /**
- * Probes candidate repositories once and retains each resolved base so `createTaskFolder` and
- * `createSingle` reuse the result without repeating `resolveCurrentOrDefaultBase`.
+ * Probes candidate repositories to determine which ones are committed Git worktrees while
+ * preserving per-repository lookup errors (e.g. timeouts or vanished directories) so a selected
+ * repository fails loudly instead of being silently dropped. Does not cache mutable commit OIDs;
+ * callers re-resolve bases right before creating worktrees.
  */
 export async function probeCreateRepositories(input: {
   targets: readonly string[]
@@ -107,44 +169,26 @@ export async function probeCreateRepositories(input: {
   isInsideWorkTree(repo: string): Promise<boolean>
   resolveExplicitBase(repo: string, base: string): Promise<{ base: string; baseOid: string } | null>
   resolveCurrentOrDefaultBase(repo: string): Promise<{ base: string; baseOid: string } | null>
-}): Promise<{ validRepos: string[]; probedBases: Map<string, ResolvedBaseInfo> }> {
+}): Promise<{ validRepos: string[]; probeErrors: Map<string, unknown> }> {
   const { targets, explicitBase, platform } = input
-  const probedBases = new Map<string, ResolvedBaseInfo>()
+  const probeErrors = new Map<string, unknown>()
   const probed = await mapLimit(targets, TASK_FOLDER_CONCURRENCY, async (repo) => {
+    const key = pathKey(repo, platform)
     try {
       if (explicitBase !== undefined) {
-        const [insideResult, matchedResult] = await Promise.allSettled([
-          input.isInsideWorkTree(repo),
-          input.resolveExplicitBase(repo, explicitBase),
-        ])
-        if (insideResult.status === 'rejected' || !insideResult.value) return null
-        if (matchedResult.status === 'fulfilled') {
-          if (matchedResult.value !== null) {
-            probedBases.set(pathKey(repo, platform), {
-              ...matchedResult.value,
-              matchedPreferred: true,
-            })
-            return repo
-          }
-          const resolved = await input.resolveCurrentOrDefaultBase(repo)
-          if (resolved === null) return null
-          probedBases.set(pathKey(repo, platform), { ...resolved, matchedPreferred: false })
-          return repo
-        }
-        // Keep the repository in `validRepos` if it is otherwise usable, without caching a base,
-        // so `resolveRepoBase` re-reads the explicit base and surfaces the error instead of
-        // silently omitting a repository from the task folder.
+        if (!(await input.isInsideWorkTree(repo))) return null
+        const matched = await input.resolveExplicitBase(repo, explicitBase)
+        if (matched !== null) return repo
+        // Only fall back when Git explicitly answered that the explicit ref does not exist.
         return (await input.resolveCurrentOrDefaultBase(repo)) !== null ? repo : null
       }
-      const resolved = await input.resolveCurrentOrDefaultBase(repo)
-      if (resolved === null) return null
-      probedBases.set(pathKey(repo, platform), { ...resolved, matchedPreferred: false })
+      return (await input.resolveCurrentOrDefaultBase(repo)) !== null ? repo : null
+    } catch (error) {
+      probeErrors.set(key, error)
       return repo
-    } catch {
-      return null
     }
   })
-  return { validRepos: probed.filter((repo): repo is string => repo !== null), probedBases }
+  return { validRepos: probed.filter((repo): repo is string => repo !== null), probeErrors }
 }
 
 /** Normalizes a project-relative repository path with `/` separators; null if absolute or escaping. */

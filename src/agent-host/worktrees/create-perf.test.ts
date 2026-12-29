@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -141,8 +151,10 @@ function createFakeGitExec(options: {
     const argv = [...args]
     calls.push({ args: argv, options: execOpts })
 
-    if (argv[0] === 'config' && argv[1] === '--get' && argv[2] === 'checkout.workers') {
-      if (options.configuredWorkers != null) return okResult(`${options.configuredWorkers}\n`)
+    if (argv[0] === 'config' && (argv[1] === '--get' || argv[1] === '--get-regexp')) {
+      if (options.configuredWorkers != null) {
+        return okResult(`checkout.workers ${options.configuredWorkers}\n`)
+      }
       return failResult(1)
     }
 
@@ -316,7 +328,12 @@ describe('worktree create deduplication, parallelism, and retry freshness', () =
 
     const addCall = calls.find((c) => c.args.includes('worktree') && c.args.includes('add'))
     expect(addCall).toBeDefined()
-    expect(addCall!.args[0]).toBe('worktree')
+    const subIdx = addCall!.args.indexOf('worktree')
+    expect(subIdx).toBe(PLATFORM === 'win32' ? 2 : 0)
+    if (PLATFORM === 'win32') {
+      expect(addCall!.args.slice(0, 2)).toEqual(['-c', 'core.longpaths=true'])
+    }
+    expect(addCall!.args[subIdx + 1]).toBe('add')
     expect(addCall!.options.env?.GIT_CONFIG_COUNT).toBe('1')
     expect(addCall!.options.env?.GIT_CONFIG_KEY_0).toBe('checkout.workers')
     expect(addCall!.options.env?.GIT_CONFIG_VALUE_0).toBe('6')
@@ -364,7 +381,7 @@ describe('worktree create deduplication, parallelism, and retry freshness', () =
     expect(addCall?.options.env?.GIT_CONFIG_VALUE_0).toBe('4')
   })
 
-  it('reuses probed default base in task-folder create and omits checkout.workers when workers <= 1', async () => {
+  it('resolves default base freshly in task-folder create and omits checkout.workers when workers <= 1', async () => {
     const { root, repo, commonGitDir, wtAdminDir, wtRoot } = await setupFakeRepo('yuyu-code')
     const otherRepo = path.join(root, 'other-repo')
     await mkdir(path.join(otherRepo, '.git'), { recursive: true })
@@ -388,7 +405,7 @@ describe('worktree create deduplication, parallelism, and retry freshness', () =
     })
 
     expect(record.base).toBe('main')
-    expect(calls.filter((c) => c.args[0] === 'symbolic-ref')).toHaveLength(1)
+    expect(calls.filter((c) => c.args[0] === 'symbolic-ref')).toHaveLength(2)
     expect(calls.filter((c) => c.args[0] === 'for-each-ref')).toHaveLength(1)
     expect(calls.filter((c) => c.args[0] === 'worktree' && c.args[1] === 'list')).toHaveLength(1)
     expect(calls.filter((c) => c.args[0] === 'config')).toHaveLength(0)
@@ -947,5 +964,603 @@ if (mode === 'clean') {
     } finally {
       await runner.killAll()
     }
+  })
+})
+
+describe('independent review regressions', () => {
+  it('1. preserves a nested child branch and commit created by the parent post-checkout hook on branch collision', async () => {
+    if (PLATFORM === 'win32') return
+    const { root, repo: repoA, wtRoot, gitEnv } = await setupRealRepo('repo-a')
+    const repoB = path.join(repoA, 'sub-b')
+    await mkdir(repoB, { recursive: true })
+    runRealGit(repoB, ['init', '-b', 'main'], gitEnv)
+    await writeFile(path.join(repoB, 'b.txt'), 'b-base\n')
+    runRealGit(repoB, ['add', 'b.txt'], gitEnv)
+    runRealGit(repoB, ['commit', '-m', 'init b'], gitEnv)
+    const bBaseOid = runRealGit(repoB, ['rev-parse', 'HEAD'], gitEnv)
+
+    const markerFile = path.join(root, 'hook-oid.txt')
+    const ranFlag = path.join(root, 'hook-ran.flag')
+    const hookPath = path.join(repoA, '.git', 'hooks', 'post-checkout')
+    await writeFile(
+      hookPath,
+      [
+        '#!/bin/sh',
+        'set -e',
+        `if [ -f "${ranFlag}" ]; then exit 0; fi`,
+        `touch "${ranFlag}"`,
+        `target="$PWD/sub-b"`,
+        `git -C "${repoB}" worktree add -b topic/review -- "$target" "${bBaseOid}"`,
+        `printf 'hook-prep\n' > "$target/hook-prep.txt"`,
+        `git -C "$target" add hook-prep.txt`,
+        `git -C "$target" -c user.name=Hook -c user.email=hook@example.test commit -m "hook prep"`,
+        `git -C "$target" rev-parse HEAD > "${markerFile}"`,
+      ].join('\n') + '\n',
+    )
+    await chmod(hookPath, 0o755)
+
+    const runner = createExec(() => gitEnv, { platform: PLATFORM })
+    try {
+      const wtGit = createWorktreeGit({
+        exec: runner.exec,
+        platform: PLATFORM,
+        homeDir: root,
+        env: () => gitEnv,
+        checkoutWorkers: 4,
+      })
+
+      const record = await wtGit.create({
+        projectPath: root,
+        projectRoot: root,
+        projectRepositories: [repoA, repoB],
+        root: wtRoot,
+        branch: 'topic/review',
+        template: 'yuyu/{slug}',
+        text: 'nested hook collision',
+      })
+
+      expect(record.branch).toBe('topic/review-2')
+      const hookOid = (await readFile(markerFile, 'utf8')).trim()
+      expect(hookOid).not.toBe(bBaseOid)
+      const currentChildBranchOid = runRealGit(
+        repoB,
+        ['rev-parse', '--verify', 'refs/heads/topic/review'],
+        gitEnv,
+      )
+      expect(currentChildBranchOid).toBe(hookOid)
+    } finally {
+      await runner.killAll()
+    }
+  })
+
+  it('2. resolves mutable base refs freshly after probing so commits made during another repo probe are checked out', async () => {
+    const { root, repo: repoA, wtRoot, gitEnv, mainOid: aOldOid } = await setupRealRepo('repo-a')
+    const repoB = path.join(root, 'repo-b')
+    await mkdir(repoB, { recursive: true })
+    runRealGit(repoB, ['init', '-b', 'main'], gitEnv)
+    await writeFile(path.join(repoB, 'b.txt'), 'b1\n')
+    runRealGit(repoB, ['add', 'b.txt'], gitEnv)
+    runRealGit(repoB, ['commit', '-m', 'init b'], gitEnv)
+
+    let aProbedResolve!: () => void
+    const aProbed = new Promise<void>((resolve) => {
+      aProbedResolve = resolve
+    })
+    let aCommitted = false
+    let aNewOid = ''
+
+    const runner = createExec(() => gitEnv, { platform: PLATFORM })
+    const wrappedExec: Exec = async (file, args, options) => {
+      if (
+        options.cwd === repoB &&
+        args[0] === 'rev-parse' &&
+        args.includes('--is-inside-work-tree') &&
+        !aCommitted
+      ) {
+        await aProbed
+        aCommitted = true
+        await writeFile(path.join(repoA, 'fresh.txt'), 'fresh-from-a2\n')
+        runRealGit(repoA, ['add', 'fresh.txt'], gitEnv)
+        runRealGit(repoA, ['commit', '-m', 'commit during probe'], gitEnv)
+        aNewOid = runRealGit(repoA, ['rev-parse', 'HEAD'], gitEnv)
+      }
+      const res = await runner.exec(file, args, options)
+      if (options.cwd === repoA && args[0] === 'rev-parse' && args.includes('--verify')) {
+        aProbedResolve()
+      }
+      return res
+    }
+
+    try {
+      const wtGit = createWorktreeGit({
+        exec: wrappedExec,
+        platform: PLATFORM,
+        homeDir: root,
+        env: () => gitEnv,
+        checkoutWorkers: 4,
+      })
+
+      const record = await wtGit.create({
+        projectPath: root,
+        projectRoot: root,
+        projectRepositories: [repoA, repoB],
+        root: wtRoot,
+        template: 'yuyu/{slug}',
+        text: 'fresh base after probe',
+      })
+
+      expect(aNewOid).not.toBe('')
+      expect(aNewOid).not.toBe(aOldOid)
+      const wtA = record.repositories!.find((r) => r.repo === repoA)!
+      expect(wtA.baseOid).toBe(aNewOid)
+      expect(runRealGit(wtA.path, ['rev-parse', 'HEAD'], gitEnv)).toBe(aNewOid)
+      expect(await readFile(path.join(wtA.path, 'fresh.txt'), 'utf8')).toBe('fresh-from-a2\n')
+    } finally {
+      await runner.killAll()
+    }
+  })
+
+  it('3a. fails with the original error and creates zero worktrees when a repository disappears during explicit base lookup', async () => {
+    const { root, repo: repoA, wtRoot, gitEnv } = await setupRealRepo('repo-a')
+    runRealGit(repoA, ['branch', 'release/stable'], gitEnv)
+    const repoB = path.join(root, 'repo-b')
+    await mkdir(repoB, { recursive: true })
+    runRealGit(repoB, ['init', '-b', 'main'], gitEnv)
+    await writeFile(path.join(repoB, 'b.txt'), 'b1\n')
+    runRealGit(repoB, ['add', 'b.txt'], gitEnv)
+    runRealGit(repoB, ['commit', '-m', 'init b'], gitEnv)
+    runRealGit(repoB, ['branch', 'release/stable'], gitEnv)
+
+    const movedB = path.join(root, 'repo-b-gone')
+    let moved = false
+    let addCount = 0
+
+    const runner = createExec(() => gitEnv, { platform: PLATFORM })
+    const wrappedExec: Exec = async (file, args, options) => {
+      if (args.includes('worktree') && args.includes('add')) addCount += 1
+      if (options.cwd === repoB && args[0] === 'rev-parse' && args.includes('--verify') && !moved) {
+        moved = true
+        await rename(repoB, movedB)
+      }
+      return runner.exec(file, args, options)
+    }
+
+    try {
+      const wtGit = createWorktreeGit({
+        exec: wrappedExec,
+        platform: PLATFORM,
+        homeDir: root,
+        env: () => gitEnv,
+        checkoutWorkers: 4,
+      })
+
+      await expect(
+        wtGit.create({
+          projectPath: root,
+          projectRoot: root,
+          projectRepositories: [repoA, repoB],
+          root: wtRoot,
+          base: 'release/stable',
+          template: 'yuyu/{slug}',
+          text: 'vanished repo',
+        }),
+      ).rejects.toThrow()
+      expect(addCount).toBe(0)
+    } finally {
+      await runner.killAll()
+    }
+  })
+
+  it('3b. fails on a first-attempt-only explicit base timeout for a selected repo, without blocking unselected repos', async () => {
+    const { root, repo: repoA, wtRoot, gitEnv } = await setupRealRepo('repo-a')
+    runRealGit(repoA, ['branch', 'release/stable'], gitEnv)
+    const repoB = path.join(root, 'repo-b')
+    await mkdir(repoB, { recursive: true })
+    runRealGit(repoB, ['init', '-b', 'main'], gitEnv)
+    await writeFile(path.join(repoB, 'b.txt'), 'b1\n')
+    runRealGit(repoB, ['add', 'b.txt'], gitEnv)
+    runRealGit(repoB, ['commit', '-m', 'init b'], gitEnv)
+    runRealGit(repoB, ['branch', 'release/stable'], gitEnv)
+
+    let bVerifyAttempts = 0
+    let addCount = 0
+
+    const runner = createExec(() => gitEnv, { platform: PLATFORM })
+    const wrappedExec: Exec = async (file, args, options) => {
+      if (args.includes('worktree') && args.includes('add')) addCount += 1
+      if (
+        options.cwd === repoB &&
+        args[0] === 'rev-parse' &&
+        args.includes('--verify') &&
+        args[args.length - 1] === 'refs/heads/release/stable^{commit}'
+      ) {
+        bVerifyAttempts += 1
+        if (bVerifyAttempts === 1) {
+          return {
+            code: null,
+            stdout: '',
+            stderr: '',
+            failure: 'timeout',
+            message: 'timed out after 10000 ms',
+          }
+        }
+      }
+      return runner.exec(file, args, options)
+    }
+
+    try {
+      const wtGit = createWorktreeGit({
+        exec: wrappedExec,
+        platform: PLATFORM,
+        homeDir: root,
+        env: () => gitEnv,
+        checkoutWorkers: 4,
+      })
+
+      // When both A and B are selected, first-attempt timeout on B fails the whole create with 0 adds.
+      await expect(
+        wtGit.create({
+          projectPath: root,
+          projectRoot: root,
+          projectRepositories: [repoA, repoB],
+          root: wtRoot,
+          base: 'release/stable',
+          template: 'yuyu/{slug}',
+          text: 'first-timeout-selected',
+        }),
+      ).rejects.toThrow('git rev-parse: timed out')
+      expect(addCount).toBe(0)
+
+      // When only A is selected via defaultRepositories, a probe failure on unselected B does not block A.
+      bVerifyAttempts = 0
+      const recA = await wtGit.create({
+        projectPath: root,
+        projectRoot: root,
+        projectRepositories: [repoA, repoB],
+        defaultRepositories: [repoA],
+        root: wtRoot,
+        base: 'release/stable',
+        template: 'yuyu/{slug}',
+        text: 'first-timeout-unselected',
+      })
+      expect(recA.repositories).toHaveLength(1)
+      expect(recA.repositories![0]!.repo).toBe(repoA)
+    } finally {
+      await runner.killAll()
+    }
+  })
+
+  it('4. retries an unreadable worktree list so post-checkout rollback cleans up, and fails before touching disk if still unreadable', async () => {
+    if (PLATFORM === 'win32') return
+    const { root, repo, wtRoot, gitEnv } = await setupRealRepo()
+
+    const hookPath = path.join(repo, '.git', 'hooks', 'post-checkout')
+    await writeFile(hookPath, '#!/bin/sh\nexit 1\n')
+    await chmod(hookPath, 0o755)
+
+    let listCalls = 0
+    const runner = createExec(() => gitEnv, { platform: PLATFORM })
+    const transientExec: Exec = async (file, args, options) => {
+      if (args[0] === 'worktree' && args[1] === 'list') {
+        listCalls += 1
+        if (listCalls === 1) {
+          return {
+            code: null,
+            stdout: '',
+            stderr: '',
+            failure: 'timeout',
+            message: 'timed out after 10000 ms',
+          }
+        }
+      }
+      return runner.exec(file, args, options)
+    }
+
+    try {
+      const wtGit = createWorktreeGit({
+        exec: transientExec,
+        platform: PLATFORM,
+        homeDir: root,
+        env: () => gitEnv,
+        checkoutWorkers: 4,
+      })
+
+      await expect(
+        wtGit.create({
+          projectPath: repo,
+          root: wtRoot,
+          base: 'main',
+          branch: 'topic/review',
+          template: 'yuyu/{slug}',
+          text: 'list retry',
+        }),
+      ).rejects.toThrow()
+
+      // Hook failure must have rolled back cleanly so removing the hook lets us reuse `topic/review`.
+      await rm(hookPath, { force: true })
+      const clean = await wtGit.create({
+        projectPath: repo,
+        root: wtRoot,
+        base: 'main',
+        branch: 'topic/review',
+        template: 'yuyu/{slug}',
+        text: 'list retry',
+      })
+      expect(clean.branch).toBe('topic/review')
+
+      // Persistent worktree list failure must abort before calling `git worktree add`.
+      let persistentAdds = 0
+      const brokenExec: Exec = async (file, args, options) => {
+        if (args.includes('worktree') && args.includes('add')) persistentAdds += 1
+        if (args[0] === 'worktree' && args[1] === 'list') {
+          return {
+            code: null,
+            stdout: '',
+            stderr: '',
+            failure: 'timeout',
+            message: 'timed out after 10000 ms',
+          }
+        }
+        return runner.exec(file, args, options)
+      }
+      const brokenGit = createWorktreeGit({
+        exec: brokenExec,
+        platform: PLATFORM,
+        homeDir: root,
+        env: () => gitEnv,
+        checkoutWorkers: 4,
+      })
+      await expect(
+        brokenGit.create({
+          projectPath: repo,
+          root: wtRoot,
+          base: 'main',
+          template: 'yuyu/{slug}',
+          text: 'persistent list failure',
+        }),
+      ).rejects.toThrow('git worktree list: timed out')
+      expect(persistentAdds).toBe(0)
+    } finally {
+      await runner.killAll()
+    }
+  })
+
+  it('5. caps total concurrent pre-check git commands to at most 4 across 4 repositories', async () => {
+    const {
+      root,
+      repo: repo1,
+      commonGitDir: c1,
+      wtAdminDir: a1,
+      wtRoot,
+    } = await setupFakeRepo('r1')
+    const extras = await Promise.all(
+      ['r2', 'r3', 'r4'].map(async (name) => {
+        const repo = path.join(root, name)
+        const commonGitDir = path.join(repo, '.git')
+        const wtAdminDir = path.join(commonGitDir, 'worktrees')
+        await mkdir(wtAdminDir, { recursive: true })
+        return { repo, commonGitDir, wtAdminDir }
+      }),
+    )
+    const allRepos = [{ repo: repo1, commonGitDir: c1, wtAdminDir: a1 }, ...extras]
+    const fakes = new Map(allRepos.map((item) => [item.repo, createFakeGitExec(item)]))
+
+    let activePre = 0
+    let maxActivePre = 0
+    const exec: Exec = async (file, args, options) => {
+      const isPre =
+        args[0] === 'for-each-ref' ||
+        (args[0] === 'worktree' && args[1] === 'list') ||
+        args[0] === 'config'
+      if (isPre) {
+        activePre += 1
+        maxActivePre = Math.max(maxActivePre, activePre)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+      try {
+        const fake = fakes.get(options.cwd ?? repo1)!
+        return await fake.exec(file, args, options)
+      } finally {
+        if (isPre) activePre -= 1
+      }
+    }
+
+    const wtGit = createWorktreeGit({
+      exec,
+      platform: PLATFORM,
+      homeDir: root,
+      checkoutWorkers: 4,
+    })
+
+    const rec = await wtGit.create({
+      projectPath: root,
+      projectRoot: root,
+      projectRepositories: allRepos.map((r) => r.repo),
+      root: wtRoot,
+      base: 'origin/dev',
+      template: 'yuyu/{slug}',
+      text: 'four repos cap',
+    })
+
+    expect(rec.repositories).toHaveLength(4)
+    expect(maxActivePre).toBeLessThanOrEqual(4)
+  })
+
+  it('6. disables parallel checkout injection when any includeIf rule or GIT_CONFIG env var is present', async () => {
+    const { root, repo, wtRoot, gitEnv } = await setupRealRepo()
+
+    const inspectAddEnv = async (env: NodeJS.ProcessEnv, text: string) => {
+      const addCalls: RecordedCall[] = []
+      const runner = createExec(() => env, { platform: PLATFORM })
+      const wrappedExec: Exec = async (file, args, options) => {
+        if (args.includes('worktree') && args.includes('add')) {
+          addCalls.push({ args: [...args], options })
+        }
+        return runner.exec(file, args, options)
+      }
+      const wtGit = createWorktreeGit({
+        exec: wrappedExec,
+        platform: PLATFORM,
+        homeDir: root,
+        env: () => env,
+        checkoutWorkers: 6,
+      })
+      try {
+        await wtGit.create({
+          projectPath: repo,
+          root: wtRoot,
+          base: 'main',
+          template: 'yuyu/{slug}',
+          text,
+        })
+      } finally {
+        await runner.killAll()
+      }
+      return addCalls[0]!.options.env
+    }
+
+    // 1. Env sets GIT_CONFIG (even pointing at an empty file): must not inject checkout.workers.
+    const emptyCfg = path.join(root, 'empty-git-config')
+    await writeFile(emptyCfg, '')
+    expect(
+      await inspectAddEnv({ ...gitEnv, GIT_CONFIG: emptyCfg }, 'with-git-config-env'),
+    ).toBeUndefined()
+
+    // 2. Repo config has an includeIf whose condition is currently FALSE on main: must not inject.
+    const extraInc = path.join(root, 'topic.inc')
+    await writeFile(extraInc, '[checkout]\n\tworkers = 1\n')
+    runRealGit(repo, ['config', 'includeIf.onbranch:topic/.path', extraInc], gitEnv)
+    expect(await inspectAddEnv(gitEnv, 'with-includeif-onbranch')).toBeUndefined()
+
+    // 3. Global config has an includeIf gitdir rule: must not inject.
+    runRealGit(repo, ['config', '--remove-section', 'includeIf.onbranch:topic/'], gitEnv)
+    const globalWithInclude = path.join(root, 'global-includeif')
+    await writeFile(
+      globalWithInclude,
+      `[includeIf "gitdir:**/.git/worktrees/**"]\n\tpath = ${extraInc.replace(/\\/g, '/')}\n`,
+    )
+    expect(
+      await inspectAddEnv(
+        { ...gitEnv, GIT_CONFIG_GLOBAL: globalWithInclude },
+        'with-includeif-gitdir',
+      ),
+    ).toBeUndefined()
+  })
+
+  it('7. serializes worktree add when a single task-folder request selects two directories sharing the same Git common dir', async () => {
+    const {
+      root,
+      repo: frontend,
+      commonGitDir,
+      wtAdminDir,
+      wtRoot,
+    } = await setupFakeRepo('frontend')
+    const backend = path.join(root, 'backend')
+    await mkdir(backend, { recursive: true })
+    await writeFile(path.join(backend, '.git'), `gitdir: ${path.join(wtAdminDir, 'existing-wt')}\n`)
+
+    const fakeFrontend = createFakeGitExec({ repo: frontend, commonGitDir, wtAdminDir })
+    const fakeBackend = createFakeGitExec({ repo: backend, commonGitDir, wtAdminDir })
+
+    let activeAdds = 0
+    let maxActiveAdds = 0
+    const exec: Exec = async (file, args, options) => {
+      const isAdd = args.includes('worktree') && args.includes('add')
+      if (isAdd) {
+        activeAdds += 1
+        maxActiveAdds = Math.max(maxActiveAdds, activeAdds)
+        await new Promise<void>((resolve) => setImmediate(resolve))
+      }
+      try {
+        const fake = options.cwd === backend ? fakeBackend : fakeFrontend
+        return await fake.exec(file, args, options)
+      } finally {
+        if (isAdd) activeAdds -= 1
+      }
+    }
+
+    const wtGit = createWorktreeGit({
+      exec,
+      platform: PLATFORM,
+      homeDir: root,
+      checkoutWorkers: 4,
+    })
+
+    // Both share the same commonGitDir; even if the second add fails with duplicate branch, they must never run concurrently.
+    await wtGit
+      .create({
+        projectPath: root,
+        projectRoot: root,
+        projectRepositories: [frontend, backend],
+        root: wtRoot,
+        base: 'origin/dev',
+        template: 'yuyu/{slug}',
+        text: 'shared git dir',
+      })
+      .catch(() => {})
+
+    expect(maxActiveAdds).toBe(1)
+  })
+
+  it('8. returns immediately when the local branch is found without waiting for a slow remote-tracking ref lookup', async () => {
+    const { repo, commonGitDir, wtAdminDir, wtRoot } = await setupFakeRepo()
+    const baseFake = createFakeGitExec({
+      repo,
+      commonGitDir,
+      wtAdminDir,
+      localBranches: ['main', 'dev'],
+      remoteRefs: {},
+    })
+
+    let remoteStarted = false
+    let remoteSettled = false
+    let releaseRemote!: () => void
+    const remoteGate = new Promise<void>((resolve) => {
+      releaseRemote = resolve
+    })
+    let markDone!: () => void
+    const remoteDone = new Promise<void>((resolve) => {
+      markDone = resolve
+    })
+
+    const exec: Exec = async (file, args, options) => {
+      if (
+        args[0] === 'rev-parse' &&
+        args.includes('--verify') &&
+        args[args.length - 1] === 'refs/remotes/dev^{commit}'
+      ) {
+        remoteStarted = true
+        await remoteGate
+        remoteSettled = true
+        markDone()
+        return failResult(128, 'fatal: late remote error')
+      }
+      return baseFake.exec(file, args, options)
+    }
+
+    const wtGit = createWorktreeGit({
+      exec,
+      platform: PLATFORM,
+      homeDir: path.dirname(repo),
+      checkoutWorkers: 4,
+    })
+
+    try {
+      const rec = await wtGit.create({
+        projectPath: repo,
+        root: wtRoot,
+        base: 'dev',
+        template: 'yuyu/{slug}',
+        text: 'local fast return',
+      })
+
+      expect(rec.base).toBe('dev')
+      expect(rec.baseOid).toBe(MAIN_OID)
+      expect(remoteStarted).toBe(true)
+      expect(remoteSettled).toBe(false)
+    } finally {
+      releaseRemote()
+    }
+    await remoteDone
   })
 })
