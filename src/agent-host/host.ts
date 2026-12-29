@@ -13100,30 +13100,32 @@ export class AgentHost {
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
       'sessions.queue': (
-        { sessionId, content, comments, commentBatch, language, requestId },
+        { sessionId, content, comments, commentBatch, commentScopes, language, requestId },
         { portId, device },
       ) => {
         sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
-        const queueOptions = {
-          ...(language !== undefined ? { language } : {}),
-          ...(requestId !== undefined ? { requestId } : {}),
-          ...(commentBatch !== undefined ? { commentBatch } : {}),
-          source: 'user' as const,
-        }
         sessions.dropUnreadMark(sessionId)
         return this.userSends.run(sessionId, () => {
           if (commentBatch && artifacts.isCommentBatchStopped(commentBatch.batchId)) {
             return Promise.resolve({ itemId: null })
           }
-          return sessions.queue(
-            sessionId,
-            content,
-            portId,
-            fromDevice(device),
-            comments,
-            queueOptions,
-          )
+          const enqueue = () =>
+            sessions.queue(sessionId, content, portId, fromDevice(device), comments, {
+              language,
+              requestId,
+              commentBatch,
+              source: 'user',
+            })
+          return commentBatch && commentScopes && requestId
+            ? artifacts.commentBatchesTracker.deliver(
+                sessionId,
+                requestId,
+                commentBatch,
+                commentScopes,
+                enqueue,
+              )
+            : enqueue()
         })
       },
       'sessions.runCommand': (params, { portId, device }) => {

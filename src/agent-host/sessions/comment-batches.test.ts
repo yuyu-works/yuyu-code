@@ -206,6 +206,7 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
       runningCommentBatchIds: (sid) => sessions.commentBatchState(sid).running,
       queuedCommentBatchIds: (sid) => sessions.commentBatchState(sid).queued,
       isQueuePaused: (sid) => sessions.commentBatchState(sid).paused,
+      wasRequestDelivered: (sid, requestId) => sessions.sends.ran(sid, requestId),
     })
     storeRef.current = store
     closers.push(async () => {
@@ -281,6 +282,42 @@ describe('session comment-batch stop and queue helpers (#11430)', () => {
     await vi.waitFor(() => expect(promptsSent).toHaveLength(2))
     await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
     expect(promptsSent).toEqual(['Unrelated running task', 'Keep unrelated queued message'])
+
+    // A rejection must leave the thread available even if the client never
+    // gets the error. Retrying with the same request must only run once.
+    const scopes = [{ threadId: thread.id, comments: [{ n: thread.comments[0]!.n }] }]
+    const bad = batchMeta('bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D4', artifactId, thread.id)
+    const tracker = store.commentBatchesTracker
+    const rejected = tracker.deliver(sessionId, 'retry', bad, scopes, async () => {
+      expect((await store.threads(artifactId))[0]?.sentAt).toBeNull()
+      expect((await store.commentBatches(artifactId)).some((b) => b.id === bad.batchId)).toBe(false)
+      throw new Error('busy')
+    })
+    await expect(rejected).rejects.toThrow('busy')
+    expect((await store.threads(artifactId))[0]?.sentAt).toBeNull()
+    expect((await store.commentBatches(artifactId)).some((b) => b.id === bad.batchId)).toBe(false)
+    const meta = batchMeta('bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D5', artifactId, thread.id)
+    const send = () =>
+      tracker.deliver(sessionId, 'retry', meta, scopes, () =>
+        sessions.queue(
+          sessionId,
+          [{ type: 'text', text: 'Retry the batch' }],
+          undefined,
+          undefined,
+          undefined,
+          { requestId: 'retry', commentBatch: meta },
+        ),
+      )
+    const [first, repeat] = await Promise.all([send(), send()])
+    expect(repeat).toEqual(first)
+    await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+    expect(await sessions.sends.check(sessionId, 'retry')).toEqual({ sent: true })
+    expect(await send()).toEqual(first)
+    expect(promptsSent.filter((text) => text === 'Retry the batch')).toHaveLength(1)
+    await vi.waitFor(async () => {
+      const batches = await store.commentBatches(artifactId)
+      expect(batches.find((b) => b.id === meta.batchId)?.status).toBe('completed')
+    })
   })
 
   it('tracks sending steer attempts as running and discards held undo/edit entries silently on stop', () => {

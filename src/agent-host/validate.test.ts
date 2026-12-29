@@ -3537,6 +3537,28 @@ describe('comment and direct edit requests', () => {
     }
   })
 
+  it('keeps scoped batch delivery bound to the queued threads and request', () => {
+    const threadId = 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3'
+    const queue = {
+      sessionId: 's',
+      requestId: 'one',
+      content: [{ type: 'text', text: 'Apply' }],
+      commentBatch: {
+        batchId: 'bat_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+        artifactId: id,
+        title: 'Plan',
+        items: [{ threadId, n: 1, where: 'p', text: 'first' }],
+      },
+      commentScopes: [{ threadId, comments: [{ n: 4, createdAt: 100 }] }],
+    }
+    const check = posix['sessions.queue']
+    expect(check(queue)).toEqual(queue)
+    rejects(() => check({ ...queue, requestId: undefined }))
+    rejects(() => check({ ...queue, commentBatch: undefined }))
+    rejects(() => check({ ...queue, commentScopes: [] }))
+    rejects(() => check({ ...queue, commentScopes: [{ threadId, comments: [{ n: -1 }] }] }))
+  })
+
   it("takes an anchor on a document's block in its Markdown, and no other Markdown file", () => {
     const block = { ...anchor, path: 'document.md', page: null, tag: 'p', text: 'Between' }
     expect(posix['artifacts.comment']({ id, anchor: block, body: 'Hi' })).toEqual({
