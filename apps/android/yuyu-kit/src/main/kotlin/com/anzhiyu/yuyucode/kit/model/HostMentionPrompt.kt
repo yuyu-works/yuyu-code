@@ -236,12 +236,15 @@ private fun parseHostMentionLine(line: String, id: String): Pair<String, HostMen
     val status = fields["status"]?.takeIf { it in KNOWN_HOST_STATUSES }
     // Desktop disambiguates computers with the same name in the inline marker only.
     val label = marker.substring(2, marker.lastIndex)
-    val numbered = label.startsWith("$name #") && label.substringAfterLast('#').toIntOrNull()?.let { it >= 2 } == true
+    val markerName = name.replace("[", "").replace("]", "")
+    val number = label.substringAfter("$markerName #", "").takeIf {
+        label.startsWith("$markerName #") && (it.toIntOrNull() ?: 0) >= 2
+    }
 
     return marker to HostMentionRef(
         id = id,
         hostId = hostId,
-        name = if (numbered) label else name,
+        name = if (number != null) "$name #$number" else name,
         platform = platform,
         hostName = hostName,
         status = status,

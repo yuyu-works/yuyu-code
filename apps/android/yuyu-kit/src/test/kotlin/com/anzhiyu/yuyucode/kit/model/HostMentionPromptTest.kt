@@ -58,6 +58,8 @@ class HostMentionPromptTest {
         assertEquals("standby", parsed.hosts[1].status)
         assertEquals("Studio Mac #2", parsed.hosts[1].name)
         assertEquals("Sync @Studio Mac and @Studio Mac #2 now.", visibleUserText(prompt))
+        val bracketed = prompt.replace("`Studio Mac`", "`[Studio] Mac`")
+        assertEquals("Sync @[Studio] Mac and @[Studio] Mac #2 now.", visibleUserText(bracketed))
     }
 
     @Test
