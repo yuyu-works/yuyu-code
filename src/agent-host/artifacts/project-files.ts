@@ -17,6 +17,8 @@ import {
 } from '@shared/artifact-office-file'
 import {
   documentFileName,
+  isProjectFileHash,
+  type ProjectFilePending,
   normalizeProjectFile,
   projectFileProblem,
 } from '@shared/artifact-project-file'
@@ -44,6 +46,7 @@ export interface SyncedFile {
   pictures?: Record<string, string>
   /** yuyu: The last contents of each exported picture, keyed by its artifact path. */
   pictureHashes?: Record<string, string>
+  pictureParents?: Record<string, string>
 }
 
 /** How a CSV file was written, so saving it back changes only its cells. */
@@ -59,6 +62,7 @@ export interface FileStamp {
   size: number
   /** yuyu: Cloud folders can change a timestamp without changing the document. */
   hash?: string
+  parent?: string
 }
 
 /** The Office file of its project an artifact was opened from. */
@@ -88,6 +92,8 @@ export interface ProjectFilesData {
   version: 1
   /** By artifact id. */
   synced: Record<string, SyncedFile>
+  /** yuyu: Keep paused paths separate so older hosts cannot resume them without confirmation. */
+  pending?: Record<string, ProjectFilePending>
   /** By artifact id; absent from files written before Office files were opened. */
   office?: Record<string, OfficeLink>
 }
@@ -116,8 +122,16 @@ function isDirectoryError(error: unknown): boolean {
 }
 
 class ExternalChangeConflictError extends HostError {
-  constructor(file: string) {
-    super('conflict', `${file} changed outside ${PRODUCT_NAME}`)
+  constructor(
+    file: string,
+    readonly reason: ProjectFilePending['reason'] = 'changed',
+  ) {
+    super(
+      'conflict',
+      reason === 'changed'
+        ? `${file} changed outside ${PRODUCT_NAME}`
+        : 'Unable to verify the previous export',
+    )
   }
 }
 
@@ -281,14 +295,19 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
           mtime: value.stamp.mtime,
           size: value.stamp.size,
           ...(isHash(value.stamp.hash) && { hash: value.stamp.hash }),
+          ...(typeof value.stamp.parent === 'string' && { parent: value.stamp.parent }),
         }
       : undefined
     const pictures = parseSyncedPictures(value.pictures, imagesDir)
     const pictureHashes: Record<string, string> = {}
+    const pictureParents: Record<string, string> = {}
     if (pictures && isRecord(value.pictureHashes)) {
       for (const source of Object.keys(pictures)) {
         const hash = value.pictureHashes[source]
-        if (isHash(hash)) pictureHashes[source] = hash
+        if (!isHash(hash)) continue
+        pictureHashes[source] = hash
+        const parent = isRecord(value.pictureParents) ? value.pictureParents[source] : undefined
+        if (typeof parent === 'string' && parent) pictureParents[source] = parent
       }
     }
     synced[id] = {
@@ -298,6 +317,7 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
       ...(stamp ? { stamp } : {}),
       ...(pictures ? { pictures } : {}),
       ...(Object.keys(pictureHashes).length > 0 && { pictureHashes }),
+      ...(Object.keys(pictureParents).length > 0 && { pictureParents }),
     }
   }
   const office: Record<string, OfficeLink> = {}
@@ -321,7 +341,19 @@ export function parseProjectFilesData(data: Record<string, unknown>): ProjectFil
       ...(value.hides === true && { hides: true }),
     }
   }
-  return { version: 1, synced, office }
+  const pending: Record<string, ProjectFilePending> = {}
+  for (const [id, item] of Object.entries(isRecord(data.pending) ? data.pending : {})) {
+    if (!ARTIFACT_ID.test(id) || synced[id] || !isRecord(item)) continue
+    const { path: file, reason, currentHash } = item
+    if (typeof file !== 'string' || projectFileProblem(file) !== null) continue
+    if (reason !== 'changed' && reason !== 'unverified') continue
+    pending[id] = {
+      path: normalizeProjectFile(file),
+      reason,
+      ...(isProjectFileHash(currentHash) && { currentHash }),
+    }
+  }
+  return { version: 1, synced, office, ...(Object.keys(pending).length > 0 && { pending }) }
 }
 
 /**
@@ -370,6 +402,7 @@ export interface ProjectFilesDeps {
   ): Promise<FileStamp>
   /** The file at `relative` in the project at `project` as it is on disk; null when it is gone. */
   stamp(project: string, relative: string): Promise<FileStamp | null>
+  exportStamp(project: string, relative: string, limit?: number): Promise<FileStamp | null>
   /** The file at `relative` in the project at `project`; throws when it does not read. */
   bytes(project: string, relative: string): Promise<Uint8Array>
   /** Removes a project file created during an aborted multi-file write. */
@@ -387,7 +420,7 @@ export interface ProjectFilesDeps {
    * Syncing a project file stopped on its own, since the file changed outside Kettu or holds more
    * than was read in.
    */
-  syncStopped?(id: string, file: string, reason: 'changed' | 'incomplete'): void
+  syncStopped?(id: string, file: string, reason: 'changed' | 'incomplete' | 'unverified'): void
   now?: () => number
 }
 
@@ -407,6 +440,7 @@ interface WriteVersionResult {
   imagesDir?: string
   pictures?: Record<string, string>
   pictureHashes?: Record<string, string>
+  pictureParents?: Record<string, string>
 }
 
 interface WrittenPicture {
@@ -468,6 +502,11 @@ export class ArtifactProjectFiles {
   async all(): Promise<ReadonlyMap<string, string>> {
     await this.ready
     return new Map(Object.entries(this.data.synced).map(([id, kept]) => [id, kept.path]))
+  }
+
+  async pending(): Promise<ReadonlyMap<string, ProjectFilePending>> {
+    await this.ready
+    return new Map(Object.entries(this.data.pending ?? {}))
   }
 
   /** Every artifact's Office file, by artifact id. */
@@ -582,30 +621,65 @@ export class ArtifactProjectFiles {
     file: string
     sync: boolean
     replace: boolean
+    confirmedHash?: string
   }): Promise<string> {
     const problem = projectFileProblem(input.file)
     if (problem) throw new HostError('invalid_params', `path ${problem}`)
-    const file = normalizeProjectFile(input.file)
+    const requested = normalizeProjectFile(input.file)
+    let file = requested
     const gen = this.generationOf(input.id)
     await this.ready
-    const wasSynced = this.data.synced[input.id]?.path === file
     const found = await this.document(input.id, input.version)
     if (input.sync) this.beginEnabling(this.docEnabling, input.id, found.version.version)
     let pending = 0
     try {
       await this.queue(input.id, async () => {
         const existing = this.data.synced[input.id]
-        const sameSynced = existing?.path === file
-        // yuyu: Older clients implicitly set replace for the current link, even without a prompt.
-        if (wasSynced && !sameSynced) throw new ExternalChangeConflictError(file)
+        const synced = existing?.path === requested ? existing : undefined
+        const paused = this.data.pending?.[input.id]
+        const confirmed = input.replace ? input.confirmedHash : undefined
+        // yuyu: Old dialogs send replace even for a normal save. Without proof of a
+        // confirmation they may only update an unchanged link or create a new file.
+        const legacy = input.replace && confirmed === undefined
         let written: WriteVersionResult | undefined
         try {
-          written = await this.writeVersion(found, file, input.replace, {
-            synced: sameSynced ? existing : undefined,
+          if (!confirmed && paused?.path === requested) {
+            throw new ExternalChangeConflictError(requested, paused.reason)
+          }
+          written = await this.writeVersion(found, requested, input.replace && !!synced, {
+            synced,
+            confirmed,
           })
         } catch (error) {
-          await this.stopOnConflict(input.id, file, gen, error)
-          throw error
+          if (!(error instanceof HostError && error.code === 'conflict')) throw error
+          if (!legacy) {
+            const reason =
+              error instanceof ExternalChangeConflictError
+                ? error.reason
+                : confirmed
+                  ? 'changed'
+                  : undefined
+            const conflict = await this.describeConflict(found.artifact.project, requested, reason)
+            if (reason && (synced || paused?.path === requested)) {
+              await this.pause(input.id, conflict, gen)
+            }
+            throw new HostError(
+              'conflict',
+              error.message,
+              !reason && conflict.currentHash ? { currentHash: conflict.currentHash } : conflict,
+            )
+          }
+          for (let n = 2; n <= FREE_NAMES; n++) {
+            file = nthName(requested, n)
+            try {
+              written = await this.writeVersion(found, file, false)
+              break
+            } catch (copyError) {
+              if (!(copyError instanceof HostError && copyError.code === 'conflict'))
+                throw copyError
+            }
+          }
+          if (!written) throw error
         }
         if (input.sync && this.generationOf(input.id) === gen && written) {
           await this.keep(input.id, file, written)
@@ -767,6 +841,7 @@ export class ArtifactProjectFiles {
     if (version <= cursor.synced || version < cursor.notified) return Promise.resolve()
     cursor.notified = Math.max(cursor.notified, version)
     return this.queue(id, async () => {
+      let project: string | undefined
       try {
         if (this.generationOf(id) !== gen) return
         const kept = this.data.synced[id]
@@ -777,6 +852,7 @@ export class ArtifactProjectFiles {
         const found = await this.deps.read(id, version)
         if (this.generationOf(id) !== gen) return
         if (found.type?.name !== 'document') return
+        project = found.artifact.project
         const written = await this.writeVersion(found, kept.path, true, {
           synced: kept,
           shouldWrite: () =>
@@ -791,26 +867,33 @@ export class ArtifactProjectFiles {
           'warn',
           `Could not write ${id} v${version} to ${targetPath}: ${(error as Error).message}`,
         )
-        await this.stopOnConflict(id, targetPath, gen, error)
+        if (error instanceof ExternalChangeConflictError && project !== undefined) {
+          await this.pause(id, await this.describeConflict(project, targetPath, error.reason), gen)
+        }
       }
     })
   }
 
-  private async stopOnConflict(
-    id: string,
+  private async describeConflict(
+    project: string,
     file: string,
-    gen: number,
-    error: unknown,
-  ): Promise<void> {
-    if (
-      error instanceof ExternalChangeConflictError &&
-      this.generationOf(id) === gen &&
-      this.data.synced[id]?.path === file
-    ) {
-      await this.keep(id, null)
-      this.docCursor.delete(id)
-      this.deps.syncStopped?.(id, file, 'changed')
-    }
+    reason: ProjectFilePending['reason'] = 'changed',
+  ): Promise<ProjectFilePending> {
+    const now = await this.deps.exportStamp(project, file).catch(() => undefined)
+    const currentHash = now === null ? 'missing' : now?.hash
+    if (!isProjectFileHash(currentHash)) return { path: file, reason: 'unverified' }
+    return { path: file, reason, currentHash }
+  }
+
+  private async pause(id: string, conflict: ProjectFilePending, gen: number): Promise<void> {
+    if (this.generationOf(id) !== gen) return
+    const synced = { ...this.data.synced }
+    delete synced[id]
+    this.docCursor.delete(id)
+    this.data = { ...this.data, synced, pending: { ...this.data.pending, [id]: conflict } }
+    this.file.save(this.data)
+    this.deps.changed()
+    this.deps.syncStopped?.(id, conflict.path, conflict.reason)
   }
 
   private syncOfficeVersion(
@@ -1008,6 +1091,37 @@ export class ArtifactProjectFiles {
     throw new HostError('conflict', `No free image folder for ${file} in the project`)
   }
 
+  /** Old links recorded neither bytes nor a version. Only the preceding export can
+   * vouch for an automatic update. A manual save can also be of the current head. */
+  private async legacyStamp(
+    found: FoundVersion,
+    link: SyncedFile,
+    automatic: boolean,
+  ): Promise<FileStamp> {
+    try {
+      const version = automatic ? found.version.version - 1 : found.artifact.head
+      if (version < 1) throw new Error('No previous version')
+      const previous = await this.document(found.artifact.id, version)
+      if (previous.version.version !== version) throw new Error('Previous version unavailable')
+      const [entry, ...pictures] = await this.deps.markdown(previous)
+      if (!entry || (pictures.length && !link.imagesDir)) throw new Error('Incomplete export')
+      let bytes = entry.bytes
+      if (pictures.length) {
+        const targets = new Map<string, string>()
+        for (const picture of pictures) {
+          targets.set(
+            picture.path,
+            link.pictures?.[picture.path] ?? mappedPicturePath(link.imagesDir!, picture.path),
+          )
+        }
+        bytes = Buffer.from(rewriteMarkdownImages(Buffer.from(bytes).toString('utf8'), targets))
+      }
+      return { mtime: 0, size: bytes.length, hash: contentHash(bytes) }
+    } catch {
+      throw new ExternalChangeConflictError(link.path, 'unverified')
+    }
+  }
+
   private async verifyMarkdownTarget(
     project: string,
     file: string,
@@ -1015,19 +1129,15 @@ export class ArtifactProjectFiles {
     expectedStamp?: FileStamp,
   ): Promise<void> {
     if (expectedStamp) {
+      let now: FileStamp | null
       try {
-        const now = await this.deps.stamp(project, file)
-        if (
-          now?.size !== expectedStamp.size ||
-          contentHash(await this.deps.bytes(project, file)) !== expectedStamp.hash
-        ) {
-          throw new ExternalChangeConflictError(file)
-        }
+        now = await this.deps.exportStamp(project, file, expectedStamp.size)
       } catch (error) {
-        if (isNotFound(error) || isDirectoryError(error)) {
-          throw new ExternalChangeConflictError(file)
-        }
-        throw error
+        const changed = isNotFound(error) || isDirectoryError(error)
+        throw new ExternalChangeConflictError(file, changed ? 'changed' : 'unverified')
+      }
+      if (now?.size !== expectedStamp.size || now.hash !== expectedStamp.hash) {
+        throw new ExternalChangeConflictError(file)
       }
     }
     if (!replace && (expectedStamp || (await this.deps.stamp(project, file)) !== null)) {
@@ -1186,15 +1296,27 @@ export class ArtifactProjectFiles {
     replace: boolean,
     options: {
       synced?: SyncedFile
+      confirmed?: string
       shouldWrite?: () => boolean
     } = {},
   ): Promise<WriteVersionResult | undefined> {
     const project = found.artifact.project
     const folder = parentFolderOf(file)
-    const { synced } = options
-    const expectedStamp = synced?.stamp
-    // yuyu: A legacy link is not proof that the copy on disk is still ours.
-    if (synced && !expectedStamp?.hash) throw new ExternalChangeConflictError(file)
+    const { synced, confirmed } = options
+    let expectedStamp = synced?.stamp
+    if (confirmed !== undefined) {
+      // A confirmed deletion permits only creation, never replacement of a file that reappears.
+      const current = await this.deps.exportStamp(project, file).catch(() => {
+        throw new ExternalChangeConflictError(file, 'unverified')
+      })
+      if ((current === null ? 'missing' : current.hash) !== confirmed) {
+        throw new ExternalChangeConflictError(file)
+      }
+      expectedStamp = current ?? undefined
+      replace = current !== null
+    } else if (synced && !expectedStamp?.hash) {
+      expectedStamp = await this.legacyStamp(found, synced, !!options.shouldWrite)
+    }
     if (options.shouldWrite && !options.shouldWrite()) return undefined
     await this.verifyMarkdownTarget(project, file, replace, expectedStamp)
     if (options.shouldWrite && !options.shouldWrite()) return undefined
@@ -1209,6 +1331,7 @@ export class ArtifactProjectFiles {
         imagesDir: synced?.imagesDir,
         pictures: synced?.pictures,
         pictureHashes: synced?.pictureHashes,
+        pictureParents: synced?.pictureParents,
       }
     }
     if (!expectedStamp && replace) {
@@ -1244,6 +1367,7 @@ export class ArtifactProjectFiles {
       const targets = new Map<string, string>()
       try {
         const pictureHashes = { ...synced?.pictureHashes }
+        const pictureParents = { ...synced?.pictureParents }
         for (const item of planned) {
           let target = item.target
           let nextTry = item.nextTry
@@ -1251,7 +1375,8 @@ export class ArtifactProjectFiles {
           let expected: FileStamp | undefined
           const previousHash = pictureHashes[item.picture.path]
           // yuyu: An exported picture can itself have been edited or replaced since the last sync.
-          if (item.replace && previousHash) {
+          const parent = pictureParents[item.picture.path]
+          if (item.replace && previousHash && parent) {
             const relative = projectRelative(folder, target)
             try {
               const before = await this.deps.stamp(project, relative)
@@ -1264,7 +1389,7 @@ export class ArtifactProjectFiles {
                   contentHash(bytes) === previousHash
                 ) {
                   beforeBytes = bytes
-                  expected = { ...before, hash: previousHash }
+                  expected = { ...before, hash: previousHash, parent }
                 }
               }
             } catch (error) {
@@ -1289,6 +1414,8 @@ export class ArtifactProjectFiles {
               writtenPictures.push({ relative, beforeBytes, afterStamp: { ...afterStamp, hash } })
               targets.set(item.picture.path, target)
               pictureHashes[item.picture.path] = hash
+              if (afterStamp.parent) pictureParents[item.picture.path] = afterStamp.parent
+              else delete pictureParents[item.picture.path]
               break
             } catch (error) {
               if (!(error instanceof HostError && error.code === 'conflict')) throw error
@@ -1332,6 +1459,7 @@ export class ArtifactProjectFiles {
           imagesDir,
           pictures: Object.keys(nextPictures).length > 0 ? nextPictures : undefined,
           pictureHashes,
+          pictureParents,
         }
       } catch (error) {
         await this.rollbackPictures(project, writtenPictures)
@@ -1438,11 +1566,14 @@ export class ArtifactProjectFiles {
     await this.ready
     const existing = this.data.synced[id]
     const was = existing?.path ?? null
+    const pending = { ...this.data.pending }
+    const paused = pending[id]
+    delete pending[id]
     if (file === null) {
-      if (was === null) return
+      if (was === null && !paused) return
       const synced = { ...this.data.synced }
       delete synced[id]
-      this.data = { ...this.data, synced }
+      this.data = { ...this.data, synced, pending }
       this.file.save(this.data)
       this.deps.changed()
       return
@@ -1455,8 +1586,10 @@ export class ArtifactProjectFiles {
       existing.imagesDir === state.imagesDir &&
       sameStamp(existing.stamp, state.stamp) &&
       existing.stamp.hash === state.stamp.hash &&
+      existing.stamp.parent === state.stamp.parent &&
       samePictures(existing.pictures, state.pictures) &&
-      samePictures(existing.pictureHashes, state.pictureHashes)
+      samePictures(existing.pictureHashes, state.pictureHashes) &&
+      samePictures(existing.pictureParents, state.pictureParents)
     ) {
       return
     }
@@ -1466,7 +1599,7 @@ export class ArtifactProjectFiles {
       at: sameFile && existing ? existing.at : (this.deps.now ?? Date.now)(),
       ...state,
     }
-    this.data = { ...this.data, synced }
+    this.data = { ...this.data, synced, pending }
     this.file.save(this.data)
     if (!sameFile) this.deps.changed()
   }

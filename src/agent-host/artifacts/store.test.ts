@@ -165,6 +165,7 @@ describe('monotonic version notifications across concurrent writes', () => {
       office: async () => new Uint8Array(),
       write: (root, relative, bytes, replace, expectedStamp) =>
         files.save(root, relative, bytes, replace, expectedStamp),
+      exportStamp: (root, relative, limit) => files.exportStamp(root, relative, limit),
       stamp: (root, relative) => files.fileStamp(root, relative),
       bytes: (root, relative) => files.fileBytes(root, relative, 1_000_000),
       lost: async () => [],

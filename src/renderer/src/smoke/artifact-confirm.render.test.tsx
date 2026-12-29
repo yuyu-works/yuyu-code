@@ -1,4 +1,12 @@
-import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { PortRequestError } from '@shared/port-rpc'
 import { ArtifactDialogs } from '@renderer/features/artifacts/artifact-dialogs'
@@ -82,7 +90,10 @@ it('keeps the pending path and lets the user confirm an unverified export once',
 })
 
 it('still asks before replacing a file on a host that returns no hash', async () => {
-  const save = vi.spyOn(rpc, 'host').mockRejectedValueOnce(conflict()).mockResolvedValueOnce({ path })
+  const save = vi
+    .spyOn(rpc, 'host')
+    .mockRejectedValueOnce(conflict())
+    .mockResolvedValueOnce({ path })
   askArtifactDialog({ kind: 'saveToProject', ...doc, synced: path })
   render(<ArtifactDialogs />)
   fireEvent.click(await screen.findByRole('button', { name: 'Save' }))

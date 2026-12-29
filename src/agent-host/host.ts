@@ -2863,6 +2863,8 @@ export class AgentHost {
       office: (found, format, file) => savedVersion(this.artifacts, found, format, file),
       write: (project, file, bytes, replace, stamp) =>
         this.filesCall(project, (root) => this.files.save(root, file, bytes, replace, stamp)),
+      exportStamp: (project, relative, limit) =>
+        this.filesCall(project, (root) => this.files.exportStamp(root, relative, limit)),
       stamp: (project, relative) =>
         this.filesCall(project, (root) => this.files.fileStamp(root, relative)),
       scratch: (project) => this.scratch.contains(project),
@@ -14025,15 +14027,17 @@ export class AgentHost {
       'usage.externalQuotas': () => this.externalQuotas.snapshot(),
       'usage.refreshExternalQuotas': (params) => this.externalQuotas.refresh(params ?? undefined),
       'artifacts.list': async ({ deleted, types }, { device }) => {
-        const [list, synced, office] = await Promise.all([
+        const [list, synced, pending, office] = await Promise.all([
           artifacts.list({ deleted: deleted ?? false }),
           this.artifactProjectFiles.all(),
+          this.artifactProjectFiles.pending(),
           this.artifactProjectFiles.allOffice(),
         ])
         return list.map((artifact) => ({
           ...forCaller(artifact, device, types),
           scratch: this.scratch.contains(artifact.project),
           projectFile: synced.get(artifact.id) ?? null,
+          ...(pending.has(artifact.id) && { projectFilePending: pending.get(artifact.id) }),
           officeFile: office.get(artifact.id) ?? null,
         }))
       },
@@ -14128,8 +14132,8 @@ export class AgentHost {
         changes: changesFor(await artifacts.changes(id, from, to), device, types),
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
-      'artifacts.saveToProject': async ({ id, version, path: file, sync, replace }) => ({
-        path: await this.artifactProjectFiles.save({ id, version, file, sync, replace }),
+      'artifacts.saveToProject': async ({ path: file, ...params }) => ({
+        path: await this.artifactProjectFiles.save({ ...params, file }),
       }),
       'artifacts.stopSync': async ({ id }) => {
         await artifacts.reaches(id)
