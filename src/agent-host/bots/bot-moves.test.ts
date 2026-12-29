@@ -814,6 +814,7 @@ describe('moving a Bot to another computer', () => {
     const dir = path.join(studio.dir, 'bots', BOT)
     const memory = path.join(studio.dir, 'memory', BOT)
     await mkdir(memory, { recursive: true })
+    await studio.bots.update(BOT, { syncMode: 'replica' })
     await writeFile(path.join(dir, 'workspace', 'chart.png'), 'picture')
     await writeFile(path.join(memory, 'note.md'), 'old')
     cut = async (keep) => {
@@ -850,9 +851,9 @@ describe('moving a Bot to another computer', () => {
       await expect(stat(path.join(studio.dir, 'bots', BOT, 'bot.json'))).rejects.toMatchObject({
         code: 'ENOENT',
       })
+      expect(await readFile(file, 'utf8')).toBe('late')
     })
     expect((await laptop.bots.get(BOT)).paused).toBe(false)
-    expect(await readFile(file, 'utf8')).toBe('late')
   })
 
   it('matches a move to its original sender and contents', async () => {

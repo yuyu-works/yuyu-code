@@ -1177,7 +1177,7 @@ function parseBotJson(raw: unknown): Bot | null {
     limits,
     ...(Object.keys(channels).length > 0 ? { channels } : {}),
     ...(webhooks.length > 0 ? { webhooks } : {}),
-    paused: syncMode === 'replica' && rawRelocatedTo ? false : o.paused === true,
+    paused: rawRelocatedTo && !relocatedTo ? false : o.paused === true,
     mainSessionId: resolvedDefault?.sessionId ?? mainSessionId,
     ...(defaultChatId ? { defaultChatId } : {}),
     chats,
