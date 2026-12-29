@@ -483,12 +483,12 @@ describe('what xlsxWorkbook says it left out', () => {
     expect(xml).toContain('<c r="B3" t="str"><f>&quot;#DIV/0!&quot;</f><v>#DIV/0!</v></c>')
   })
 
-  it('preserves 256-char multi-select filter values across CSV export and XLSX write-back (#13405)', async () => {
-    const long256 = 'a'.repeat(256)
+  it('preserves 255-char multi-select filter values across CSV export and XLSX write-back (#13405)', async () => {
+    const long255 = 'a'.repeat(255)
     const read = await made(
       (_, sheet) => {
         sheet.getCell('A1').value = 'Code'
-        sheet.getCell('A2').value = long256
+        sheet.getCell('A2').value = long255
         sheet.getCell('A3').value = '12'
         sheet.getCell('A4').value = 'other'
         sheet.getRow(4).hidden = true
@@ -497,20 +497,20 @@ describe('what xlsxWorkbook says it left out', () => {
         'xl/worksheets/sheet1.xml': (xml) =>
           xml.replace(
             '</sheetData>',
-            `</sheetData><autoFilter ref="A1:A4"><filterColumn colId="0"><filters><filter val="12"/><filter val="${long256}"/></filters></filterColumn></autoFilter>`,
+            `</sheetData><autoFilter ref="A1:A4"><filterColumn colId="0"><filters><filter val="12"/><filter val="${long255}"/></filters></filterColumn></autoFilter>`,
           ),
       },
     )
     expect(read.lost).toEqual([])
     expect(read.book.sheets[0]!.filter).toEqual({
       range: 'A1:A4',
-      columns: { A: { values: ['12', long256] } },
+      columns: { A: { values: ['12', long255] } },
     })
     expect(parseWorkbook(workbookText(read.book))).toHaveProperty('book')
 
     const edited: Workbook = structuredClone(read.book)
     edited.sheets[0]!.cells.D1 = 'edit'
-    expect(sheetCsv(edited, edited.sheets[0]!)).toBe(`Code,,,edit\r\n${long256},,,\r\n12,,,\r\n`)
+    expect(sheetCsv(edited, edited.sheets[0]!)).toBe(`Code,,,edit\r\n${long255},,,\r\n12,,,\r\n`)
 
     const written = await workbookXlsx('Test', edited)
     const xml = await (
@@ -519,7 +519,7 @@ describe('what xlsxWorkbook says it left out', () => {
       .file('xl/worksheets/sheet1.xml')!
       .async('string')
     expect(xml).toContain(
-      `<autoFilter ref="A1:A4"><filterColumn colId="0"><filters><filter val="12"/><filter val="${long256}"/></filters></filterColumn></autoFilter>`,
+      `<autoFilter ref="A1:A4"><filterColumn colId="0"><filters><filter val="12"/><filter val="${long255}"/></filters></filterColumn></autoFilter>`,
     )
     expect(xml).not.toMatch(/<row r="2"[^>]*hidden="1"/)
     expect(xml).not.toMatch(/<row r="3"[^>]*hidden="1"/)
@@ -527,6 +527,7 @@ describe('what xlsxWorkbook says it left out', () => {
   })
 
   it('reports filter loss and avoids re-hiding visible rows when filter criteria exceed supported limits (#13405)', async () => {
+    expect(SHEET_LIMITS.filterValue).toBe(255)
     const overLimit = 'a'.repeat(SHEET_LIMITS.filterValue + 1)
     const overLong = await made(
       (_, sheet) => {
