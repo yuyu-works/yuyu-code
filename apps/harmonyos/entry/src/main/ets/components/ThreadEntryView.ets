@@ -570,7 +570,7 @@ export struct StoreThreadEntryView {
   @Prop isDark: boolean = false;
   /** The entry the chat was just scrolled to. */
   @Prop highlightedEntryId: string = '';
-  onResolvePermission: (requestId: string, optionId: string, note?: string) => Promise<void> = async () => {};
+  onResolvePermission: (requestId: string, optionId: string, note?: string, accepted?: () => void) => Promise<void> = async () => {};
   onSubmitQuestion: (requestId: string, answers: QuestionAnswer[]) => Promise<void> = async () => {};
   onOpenSession: (fullSessionId: string) => void = () => {};
   onOpenBot: (hostId: string, botId: string) => void = () => {};
@@ -754,8 +754,8 @@ export struct StoreThreadEntryView {
           onSubmitForm: async (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> => {
             this.checkOutcome(await this.store.submitElicitationForm(this.sessionId, requestId, values));
           },
-          onRespondOption: (requestId: string, optionId: string): Promise<void> =>
-            this.onResolvePermission(requestId, optionId),
+          onRespondOption: (requestId: string, optionId: string, accepted?: () => void): Promise<void> =>
+            this.onResolvePermission(requestId, optionId, undefined, accepted),
           onFieldFocus: this.onFieldFocus,
           onFieldBlur: this.onFieldBlur,
         });

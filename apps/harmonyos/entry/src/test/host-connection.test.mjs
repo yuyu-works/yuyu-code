@@ -3449,3 +3449,14 @@ test('a late GitHub reference cannot restore a removed pairing subscription', as
   assert.notEqual(late, watch);
   assert.deepEqual([...f.store.gitHubWatches.keys()], [travel.id]);
 });
+
+test('account pairing applies the current official relay choice before confirmation', async () => {
+  const f = storeFixture();
+  await f.store.pairWithComputer(computer);
+  const pairing = f.pairings[0];
+  pairing.onStep({ kind: 'compare', code: '123456', matched: false });
+  f.regions.relayOn = false;
+  await f.store.confirmPairing();
+  assert.equal(pairing.matches, 0);
+  assert.equal(f.saved.length, 0);
+});

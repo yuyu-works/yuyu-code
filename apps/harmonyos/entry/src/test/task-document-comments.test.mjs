@@ -4,6 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 
 import * as kit from '../../../yuyu_kit/src/main/ets/index.ts';
 import { all, controls, load, open, textOn } from '../../../yuyu_kit/src/test/ets-page.mjs';
+import { hostModule } from '../../../yuyu_kit/src/test/host-source.mjs';
 import { openApp } from './app-store.mjs';
 import * as protocol from '../main/ets/state/ArtifactsProtocol.ts';
 import * as host from '../main/ets/state/HostSessions.ts';
@@ -280,13 +281,18 @@ async function artifactSheet(f, target = 'unrelated') {
 
 test('the artifact sheet marks only queued comments in the chosen session', async () => {
   const f = await fixture();
+  const { sentCommentsList } = await hostModule('agent-host/validate/artifacts.ts');
+  f.threads = [thread('thr_' + 'A'.repeat(26), 'First note')];
   const sheet = await artifactSheet(f);
   f.beforeWrite = ({ method }) => {
     if (method === 'artifacts.markSent') f.threads[0].comments.push(note('Later reply', 1));
   };
   await sheet.sendPendingToAgent();
   assert.equal(queues(f)[0].sessionId, 'unrelated');
-  assert.equal(f.writes[1].p.sessionId, 'unrelated');
+  const mark = f.writes[1].p;
+  assert.equal(mark.sessionId, 'unrelated');
+  assert.deepEqual(sentCommentsList(mark.sentComments, mark.threadIds),
+    [{ threadId: f.threads[0].id, comments: [{ n: 0, createdAt: 100 }] }]);
   assert.deepEqual(f.threads[0].comments.map(c => c.sentAt), [900, null]);
   assert.doesNotMatch(queues(f)[0].content[0].text, /Later reply/);
   assert.equal(sheet.pendingUnsentThreads().length, 1);
@@ -331,6 +337,32 @@ test('the artifact sheet reconciles a missing receipt before sending more commen
   assert.match(queues(next)[1].content[0].text, /One more/);
   assert.doesNotMatch(queues(next)[1].content[0].text, /First note|Second note/);
   assert.ok(next.threads.every(t => t.sentAt === 900));
+});
+
+test('a late artifact receipt marks only the original comments at their selected destination', async () => {
+  const f = await fixture();
+  const sheet = await artifactSheet(f);
+  f.lost = 'sessions.queue';
+  const held = Promise.withResolvers();
+  f.onCheck = () => held.promise;
+  await sheet.sendPendingToAgent();
+  sheet.selectedSessionId = 'h1/original';
+  f.threads[0].comments.push(note('Added later', 1));
+  held.resolve({ sent: true });
+  await tick();
+  assert.deepEqual(f.checks, [{ scope: 'unrelated', requestId: queues(f)[0].requestId }]);
+  assert.deepEqual(f.writes.map(w => [w.method, w.p.sessionId]), [
+    ['sessions.queue', 'unrelated'], ['artifacts.markSent', 'unrelated'],
+  ]);
+  assert.deepEqual(f.threads[0].comments.map(c => c.sentAt), [900, null]);
+});
+
+test('the artifact sheet can still forward an unchanged comment whose original passage has moved', async () => {
+  const f = await fixture();
+  f.threads[0].anchor.missing = true;
+  await (await artifactSheet(f)).sendPendingToAgent();
+  assert.equal(queues(f).length, 1);
+  assert.ok(f.threads.every(t => t.sentAt === 900));
 });
 
 test('the sent notice flags a reply added during marking until the user forwards it', async () => {
@@ -483,8 +515,8 @@ test('an inconclusive check keeps a changed batch reserved until the original re
   f.lost = '';
   f.threads[0].comments.push(note('Follow up', 1));
   await press(page, 'Refresh comments');
-  for (const response of [{}, { sent: null }, { sent: false }]) {
-    const answers = [response, {}];
+  const pending = { sent: false, pending: true };
+  for (const answers of [[{}, {}], [{ sent: null }, {}], [{ sent: false }, {}], [pending, pending]]) {
     f.onCheck = () => answers.shift();
     await press(page, sendBoth);
     assert.equal(queues(f).length, 1);

@@ -68,7 +68,7 @@ for (const outcome of [{}, { gone: true }, { failure: 'offline' }]) {
     });
     const receipt = Promise.withResolvers();
     Object.assign(dock, {
-      online: true, isRefusal: () => false, allowStep: () => 'now',
+      lang: 'en', online: true, isRefusal: () => false, allowStep: () => 'now',
       runTracked: (_, id, send) => send(), confirmShown() {}, permissionCheck() {},
       getUIContext: () => ({ getHostContext: () => ({}) }),
       store: { resolvePermission: () => receipt.promise },
@@ -84,7 +84,7 @@ for (const outcome of [{}, { gone: true }, { failure: 'offline' }]) {
 
 test('inbox notes follow their message across decline, failure and late receipts', async () => {
   const { store } = openApp();
-  const msg = { id: 'm', kind: 'approval' };
+  const msg = { id: 'm', kind: 'hand_off', renderKind: 'approval' };
   const page = component('pages/OverviewDetailPage', ['syncDraftForActiveItem', 'editNote', 'submitAgentInbox'], {
     agentInboxRecommendedOption: () => undefined, reviewItemFullSessionId: () => undefined,
     resolveHomeMessageSentFeedback: () => '', overviewStrings: () => ({}),
@@ -95,11 +95,12 @@ test('inbox notes follow their message across decline, failure and late receipts
     page.syncDraftForActiveItem();
     return page.noteText;
   };
-  const edit = text => page.editNote ? page.editNote(text) : page.noteText = text;
+  const edit = text => page.editNote(text);
   const submit = answer => page.submitAgentInbox(page.view.item, msg, answer, 'answer');
   Object.assign(page, { store, checkFor: () => {}, mayAnswer: () => true, advanceAfterResolve() {},
     endSubmitting() { this.submitting = false; } });
   store.showToast = () => {};
+  store.isCurrentOverviewResolution = () => true;
   show('h1');
   edit(' draft ');
   store.answerAgentInbox = async () => { throw new Error('offline'); };
@@ -119,4 +120,10 @@ test('inbox notes follow their message across decline, failure and late receipts
   assert.equal(show('h1'), ' draft ');
   await submit({ text: 'draft' });
   assert.equal(show('h1'), '');
+  edit('unsent');
+  show('h2');
+  edit('another');
+  store.forgetRequestScope('h1');
+  assert.equal(show('h1'), '');
+  assert.equal(show('h2'), 'another');
 });

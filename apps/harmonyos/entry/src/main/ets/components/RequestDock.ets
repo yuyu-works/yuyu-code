@@ -1305,13 +1305,14 @@ export struct RequestDock {
           const perm = req.entry?.permission;
           if (perm !== undefined) {
             const opt = perm.options.find((o: PermissionOption): boolean => o.optionId === actionId);
-            if (opt !== undefined && permissionAllows(opt.kind) && (perm.elicitation?.url?.length ?? 0) > 0) {
+            const url = opt !== undefined && permissionAllows(opt.kind) ? perm.elicitation?.url : undefined;
+            outcome = await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.permissionCheck());
+            if (url && evaluateAnswerOutcome(outcome, this.lang).kind === 'accepted') {
               try {
                 const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
-                openGuardedExternalLink(ctx, perm.elicitation!.url!, this.lang, { appLinkingOnly: false });
+                openGuardedExternalLink(ctx, url, this.lang, { appLinkingOnly: false });
               } catch { /* ignore */ }
             }
-            outcome = await this.store.resolvePermission(this.sessionId, perm.requestId, actionId, undefined, this.permissionCheck());
           }
           break;
         }

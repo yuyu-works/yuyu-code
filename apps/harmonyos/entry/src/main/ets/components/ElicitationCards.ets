@@ -79,7 +79,7 @@ export struct ElicitationCard {
     this.pendingRev++;
   });
   onSubmitForm: (requestId: string, values: Record<string, ElicitationFormValue>) => Promise<void> = async () => {};
-  onRespondOption: (requestId: string, optionId: string) => Promise<void> = async () => {};
+  onRespondOption: (requestId: string, optionId: string, accepted?: () => void) => Promise<void> = async () => {};
   onFieldFocus: (fieldId: string) => void = () => {};
   onFieldBlur: (fieldId: string) => void = () => {};
 
@@ -242,11 +242,13 @@ export struct ElicitationCard {
     const url = this.request.elicitation?.url ?? '';
     const opt = this.allowOption();
     if (!this.online || this.isBusy() || opt === undefined) return;
-    if (url.length > 0) this.openExternalUrl(url);
+    const requestId = this.request.requestId;
     void this.pending.run(
       'open',
       async (): Promise<void> => {
-        await this.onRespondOption(this.request.requestId, opt.optionId);
+        await this.onRespondOption(requestId, opt.optionId, (): void => {
+          if (url.length > 0) this.openExternalUrl(url);
+        });
       },
       {
         groupKey: 'elicitation',

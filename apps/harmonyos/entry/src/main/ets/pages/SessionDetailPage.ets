@@ -3265,9 +3265,10 @@ export struct SessionDetailPage {
                       this.store.activeHost?.connection !== 'offline',
                     isDark: this.isDark,
                     highlightedEntryId: this.flashEntryId,
-                    onResolvePermission: async (requestId: string, optionId: string, note?: string): Promise<void> => {
-                      await this.store.resolvePermission(this.sessionId, requestId, optionId, note,
+                    onResolvePermission: async (requestId: string, optionId: string, note?: string, accepted?: () => void): Promise<void> => {
+                      const result = await this.store.resolvePermission(this.sessionId, requestId, optionId, note,
                         this.threadAnswerCheck(row.entries[0].id));
+                      if (!result.gone && !result.failure) accepted?.();
                     },
                     onSubmitQuestion: async (requestId: string, answers: QuestionAnswer[]): Promise<void> => {
                       await this.store.submitQuestion(this.sessionId, requestId, answers,

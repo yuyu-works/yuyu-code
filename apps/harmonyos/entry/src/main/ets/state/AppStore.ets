@@ -14,6 +14,7 @@ import {
   PhoneReportLog,
   AGENT_INBOX_DEFAULT_LATER_MS,
   AgentInboxAnswer,
+  HomeMessageDraft,
   AgentInboxItem,
   AgentInboxStoreState,
   applyAgentInboxArchiveReports,
@@ -682,7 +683,6 @@ import {
   buildArtifactExportParams,
   buildArtifactFrameRuntimeParams,
   buildArtifactIdParams,
-  buildArtifactMarkSentParams,
   buildArtifactOpenFrameParams,
   buildArtifactPrintPdfParams,
   buildArtifactReplyParams,
@@ -1020,19 +1020,8 @@ export interface AppTurnCompletedEvent {
   supportsPersonalAgent?: boolean;
 }
 
-interface QueueTextPart {
-  type: 'text';
-  text: string;
-}
-
 interface PinnedProjectOrderPayload {
   order: string[];
-}
-
-interface SessionQueueTextParams {
-  sessionId: string;
-  content: QueueTextPart[];
-  requestId: string;
 }
 
 export const NEW_SESSION_DRAFT = 'new-session';
@@ -1973,6 +1962,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   // Overview v2: multi-host non-blocking Agent Inbox (`agentInbox.*`) & session-local overview state
   agentInboxState: AgentInboxStoreState = createEmptyAgentInboxState();
   agentInboxRevision: number = 0;
+  // Each edit gets its own identity, including typing the same words again.
+  readonly inboxNotes: Map<string, HomeMessageDraft> = new Map<string, HomeMessageDraft>();
   overviewDeferredAt: Record<string, number> = {};
   private resolvedRequests: OverviewResolvedRecord[] = [];
   overviewDismissedAlerts: string[] = [];
@@ -2015,6 +2006,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   private preferSent: Map<string, string> = new Map();
   private sponsorPreferSent: Map<string, string> = new Map();
   private hostGeneration: number = 0;
+  private hostRemovalRevision: number = 0;
   private openGeneration: number = 0;
   private sessionRead: SessionRead | null = null;
   private sessionShows: Map<string, PendingSessionShow> = new Map();
@@ -3243,6 +3235,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private forgetRequestScope(hostId?: string): void {
     const prefix = hostId === undefined ? '' : hostId + '/';
+    for (const key of this.inboxNotes.keys()) {
+      if (key.startsWith(prefix)) this.inboxNotes.delete(key);
+    }
     this.resolvedRequests = hostId === undefined ? [] : this.resolvedRequests.filter(record => record.hostId !== hostId);
     this.pendingAsksBySession = hostId === undefined ? {} : recordDropPrefix(this.pendingAsksBySession, prefix);
     for (const id of this.pendingAskInFlight.keys()) {
@@ -7291,7 +7286,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       onStart?: (cancel: () => void) => void): Promise<Object | null> =>
       this.requestHost(hostId, method, params, onStart));
     if (!this.hostOnline(hostId)) watch.disconnected();
-    this.gitHubWatches.set(hostId, watch);
+    if (this.savedHosts.has(hostId)) this.gitHubWatches.set(hostId, watch);
     return watch;
   }
 
@@ -12385,7 +12380,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     return true;
   }
 
-  async checkSend(hostId: string, scope: string, requestId: string, current?: () => boolean): Promise<boolean> {
+  async checkSend(hostId: string, scope: string, requestId: string, current?: () => boolean,
+    requireFinal: boolean = false): Promise<boolean> {
     const client = this.clientFor(hostId);
     if (!this.hostOnline(hostId)) throw new Error('offline');
     const update = await client.call(client.wire.checkSend(scope, requestId), undefined, current, current ? 'noReplay' : undefined);
@@ -12393,6 +12389,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     if (typeof answer?.['sent'] !== 'boolean') {
       throw new HostCallError('unknown_method', 'Unknown method');
     }
+    // Only a final negative receipt lets a changed batch replace its request id.
+    if (requireFinal && answer['sent'] === false && answer['pending'] === true) throw new Error('pending');
     return answer['sent'] === true;
   }
 
@@ -13762,8 +13760,10 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private async loadPersonalHostSummaries(): Promise<void> {
+    const generation = this.hostGeneration;
     try {
       const saved = await LiveHost.loadScopeHosts('official');
+      if (generation !== this.hostGeneration) return;
       const summaries: HostSummary[] = [];
       for (let i = 0; i < saved.length; i++) {
         const h = saved[i];
@@ -15515,7 +15515,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
     this.gitPanelWatches.forEach((watch: GitPanelWatch, key: string): void => {
       if (!key.startsWith(prefix)) return;
       this.cancelPanelRequest(hostId, watch);
-      if (closed && watch.count === 0) this.gitPanelWatches.delete(key);
+      if (closed && (watch.count === 0 || !this.savedHosts.has(hostId))) this.gitPanelWatches.delete(key);
     });
   }
 
@@ -15526,7 +15526,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   async watchPanelGit(hostId: string, folder: string): Promise<GitPanelStatus | undefined> {
-    if (hostId.length === 0 || folder.length === 0) return undefined;
+    if (!this.savedHosts.has(hostId) || folder.length === 0) return undefined;
     const key = hostId + '\n' + folder;
     const existing = this.gitPanelWatches.get(key);
     if (existing && existing.count > 0) {
@@ -16368,7 +16368,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   }
 
   private async startAccountRound(targets: AccountHost[], group?: DiscoveryPairGroup): Promise<void> {
-    if (this.isAppLocked()) return;
+    if (this.isAppLocked() || (!relayRegions.relayOn && targets.some(target => !isOwnRelayDiscoveredHost(target)))) return;
     this.closePairingSheet();
     const round: AccountPairingRound = {
       generation: this.pairingGeneration, session: accountSession.sessionGeneration,
@@ -16382,6 +16382,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   private isCurrentMember(round: AccountPairingRound, member: PairingMember): boolean {
     return this.accountRound === round && this.pairingCurrent(round.generation, round.session, round.account) &&
+      (relayRegions.relayOn || isOwnRelayDiscoveredHost(member.target)) &&
       round.members.includes(member) && member.id === member.target.relayId;
   }
 
@@ -17639,6 +17640,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
   async restoreHosts(): Promise<void> {
     if (this.demoOnly) return;
     const generation = this.hostGeneration;
+    const removals = this.hostRemovalRevision;
     // Region or timing changes resend `relay.prefer` to every connected host.
     if (relayRegions.onStateChange === null) {
       let relayOn = relayRegions.relayOn;
@@ -17659,6 +17661,9 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
         officialOnly = relayRegions.officialOnly;
         if (relayOn !== relayRegions.relayOn) {
           relayOn = relayRegions.relayOn;
+          if (!relayOn && this.accountRound?.members.some(member => !isOwnRelayDiscoveredHost(member.target))) {
+            this.closePairingSheet();
+          }
           for (const link of this.connections.values()) link.relayChanged();
           void this.refreshDevices();
         } else if (preferenceChanged) {
@@ -17683,6 +17688,8 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       return;
     }
     if (generation !== this.hostGeneration) { return; }
+    // A read can span a removal. Read the remaining pairings again before starting any connections.
+    if (removals !== this.hostRemovalRevision) return this.restoreHosts();
     this.hostStorageError = false;
     this.hostsUnread = false;
     stored.reviews?.forEach(id => this.rememberReview(id));
@@ -17729,6 +17736,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       (!samePairing || samePairing());
     const removed = await this.drafts.forgetPairing(id + '/', async (): Promise<boolean> =>
       !this.isAppLocked() && current() && await LiveHost.forgetHost(id, current) !== false);
+    if (removed) this.hostRemovalRevision++;
     if (removed && current()) {
       this.releaseHostDrafts(id);
       this.drafts.clearPrefix(id + '/');
@@ -18114,6 +18122,7 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
       drafts?.forgetHost(hostId, scope);
       cache?.remove(hostId);
       if (scope !== currentHostStorageScope() || (samePairing && !samePairing())) return;
+      if (scope === 'official') this.personalHosts = this.personalHosts.filter(host => host.id !== hostId);
     }
     this.clearMcpInstalls(hostId);
     if (this.hostFilesView?.hostId === hostId) this.hostFilesView = undefined;
@@ -20588,31 +20597,6 @@ export class AppStore implements BotGrantLabelStore, RevisionLookup {
 
   async resolveArtifactComment(hostId: string, artifactId: string, threadId: string, resolved: boolean): Promise<void> {
     await this.requestHost(hostId, 'artifacts.resolve', buildArtifactResolveParams(artifactId, threadId, resolved));
-  }
-
-  async sendArtifactCommentsToSession(
-    hostId: string,
-    artifactId: string,
-    sessionId: string,
-    threadIds: string[],
-    prompt: string,
-    /** What the prompt says, without the mark that is new in each one. */
-    says: string,
-    arrived: () => void,
-  ): Promise<void> {
-    const rawSid = rawSessionIdOf(sessionId);
-    const markSent = async (): Promise<void> => {
-      await this.requestHost(hostId, 'artifacts.markSent', buildArtifactMarkSentParams(artifactId, threadIds, rawSid));
-    };
-    await this.sendOnce(hostId, 'comments', rawSid, [says], async (requestId: string): Promise<void> => {
-      const queueParams: SessionQueueTextParams = {
-        sessionId: rawSid,
-        content: [{ type: 'text', text: prompt }],
-        requestId,
-      };
-      await this.requestHost(hostId, 'sessions.queue', queueParams);
-    }, (): void => { void markSent().then(arrived, (): void => {}); });
-    await markSent();
   }
 
   async printArtifactPdf(hostId: string, artifactId: string, version: number): Promise<string | null> {

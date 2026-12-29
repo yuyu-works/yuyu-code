@@ -427,7 +427,8 @@ export struct RequestSheet {
   }
 
   /** Sends an answer given on a card that does not take the check itself, then moves on. */
-  private async answerOnCard(item: NeedItem, send: (check: AnswerCheck) => Promise<AnswerOutcome>): Promise<void> {
+  private async answerOnCard(item: NeedItem, send: (check: AnswerCheck) => Promise<AnswerOutcome>,
+    accepted?: () => void): Promise<void> {
     if (this.closed || this.answering || this.answersWait || !this.hostForeground) return;
     const req = this.activeRequestOf(item);
     const key = this.answerIdOf(item);
@@ -438,6 +439,7 @@ export struct RequestSheet {
       const outcome = await send(this.checkFor(item));
       if (outcome === undefined) return;
       const decision = evaluateAnswerOutcome(outcome, this.lang);
+      if (decision.kind === 'accepted') accepted?.();
       // The reply can arrive after a disconnect has removed this card.
       if (decision.leaveRequest) draft?.discard();
       if (this.closed || key !== this.shownAnswerId()) return;
@@ -697,9 +699,9 @@ export struct RequestSheet {
           onSubmitForm: (requestId: string, values: Record<string, ElicitationFormValue>): Promise<void> =>
             this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
               this.store.submitElicitationForm(item.sessionId!, requestId, values, check)),
-          onRespondOption: (requestId: string, optionId: string): Promise<void> =>
+          onRespondOption: (requestId: string, optionId: string, accepted?: () => void): Promise<void> =>
             this.answerOnCard(item, (check: AnswerCheck): Promise<AnswerOutcome> =>
-              this.store.resolvePermission(item.sessionId!, requestId, optionId, undefined, check)),
+              this.store.resolvePermission(item.sessionId!, requestId, optionId, undefined, check), accepted),
         });
       } else if (req.kind === 'bot_channel_reply' && req.entry?.botChannelReply !== undefined) {
         BotChannelReplyCard({

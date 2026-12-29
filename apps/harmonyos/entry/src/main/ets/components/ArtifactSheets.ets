@@ -3,7 +3,6 @@
 // - ArtifactVersionsSheet (version history list, preview older version, Restore version)
 
 import {
-  buildArtifactCommentsPrompt,
   rankArtifactCommentSendTargets,
   rawSessionIdOf,
 } from '@yuyu/kit';
@@ -21,6 +20,9 @@ import type { ThemePalette } from '../theme/Palette';
 import type { AppLanguage } from '../theme/Strings';
 import { artifactCopy } from '../theme/ArtifactStrings';
 import { yuyuUiCopy } from '../yuyu/YuyuUiCopy';
+import { documentFailure, readDocumentHead, taskDocumentOwner, writeDocumentThreads } from '../yuyu/YuyuDocumentComments';
+import type { DocumentWrite } from '../yuyu/YuyuDocumentComments';
+import { documentWords } from '../yuyu/YuyuDocumentText';
 import { MONO_FONT_FAMILY, scaledFont } from '../theme/Typography';
 import { ChoiceMenu } from './ChoiceMenu';
 import type { ChoiceMenuItem } from './ChoiceMenu';
@@ -153,24 +155,36 @@ export struct ArtifactCommentsSheet {
     const pending = this.pendingUnsentThreads();
     const targetFullId = this.selectedSessionId || (this.sendTargets()[0]?.id ?? '');
     if (pending.length === 0 || targetFullId.length === 0 || this.busy) return;
+    const hostId = this.art.hostId;
+    const id = this.art.id;
+    const version = this.headVersion;
+    const owner = taskDocumentOwner(this.store, hostId);
+    const words = documentWords(this.language);
     this.busy = true;
     try {
-      const hex = Date.now().toString(16).padStart(16, '0').slice(-16);
-      const prompt = buildArtifactCommentsPrompt(this.art.id, this.art.title, this.headVersion, pending, hex);
-      const rawSid = rawSessionIdOf(targetFullId);
-      await this.store.sendArtifactCommentsToSession(
-        this.art.hostId,
-        this.art.id,
-        rawSid,
-        pending.map((t: ArtifactCommentThreadFull): string => t.id),
-        prompt,
-        buildArtifactCommentsPrompt(this.art.id, this.art.title, this.headVersion, pending, ''),
-        (): void => { void this.reload(); },
-      );
-      this.store.showToast(this.zh() ? '已将批注发送给智能体' : 'Sent comments to agent');
+      const allowed = this.store.hostWriteGuard(hostId);
+      const current = (): boolean => allowed() && this.art.hostId === hostId && this.art.id === id &&
+        this.headVersion === version && taskDocumentOwner(this.store, hostId) === owner &&
+        this.sendTargets().some(s => s.id === targetFullId);
+      const head = await readDocumentHead(this.store, hostId, id);
+      if (!head || head.version !== version) throw new Error(words.version);
+      if (head.sessionId !== this.art.sessionId || (!this.art.scratch && head.project !== this.art.project)) {
+        throw new Error(words.session);
+      }
+      const write: DocumentWrite = { hostId, head, language: this.language, current,
+        targetSessionId: rawSessionIdOf(targetFullId), onBackgroundMarked: (): void => { if (current()) void this.reload(); } };
+      const warning = await writeDocumentThreads(this.store, write, pending, 'send', '', (): void => {});
+      if (!current()) return;
       await this.reload();
+      if (!current()) return;
+      const sent = new Set<string>(pending.map(t => t.id));
+      const more = this.pendingUnsentThreads().some(t => sent.has(t.id));
+      this.store.showToast(warning || (more ? words.sentWithPendingReplies : words.sent));
     } catch (err) {
-      this.store.showToast(this.store.sendFailureWords(this.art.hostId, err as Error, this.zh() ? 'zh-CN' : 'en'));
+      if (this.art.hostId === hostId && this.art.id === id && taskDocumentOwner(this.store, hostId) === owner) {
+        this.store.showToast(documentFailure(err as Error, this.language, true));
+        await this.reload();
+      }
     } finally {
       this.busy = false;
     }

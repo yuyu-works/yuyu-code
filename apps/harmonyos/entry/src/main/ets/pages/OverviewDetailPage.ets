@@ -400,6 +400,15 @@ export struct OverviewDetailPage {
     this.refreshQueue();
   }
 
+  private editNote(text: string): void {
+    this.noteText = text;
+    const item = this.view.item;
+    if (item?.kind !== 'message' || item.inboxItem === undefined || !this.store.isCurrentOverviewResolution(item)) return;
+    const key = item.hostId + '/' + item.inboxItem.id;
+    if (text.length === 0) this.store.inboxNotes.delete(key);
+    else this.store.inboxNotes.set(key, { text });
+  }
+
   private syncDraftForActiveItem(): void {
     this.noteText = '';
     this.selectedOptionId = '';
@@ -407,6 +416,7 @@ export struct OverviewDetailPage {
     if (item === undefined) return;
     if (item.kind === 'message' && item.inboxItem !== undefined) {
       const msg = item.inboxItem;
+      this.noteText = this.store.inboxNotes.get(item.hostId + '/' + msg.id)?.text ?? '';
       if (msg.unread) {
         void this.store.markAgentInboxRead(item.hostId, msg.id, false);
       }
@@ -966,11 +976,18 @@ export struct OverviewDetailPage {
     const s = overviewStrings(this.lang);
     const zh = this.lang === 'zh-CN';
     const label = explicitLabel ?? defaultAgentInboxAnswerLabel(msg, answer, zh);
+    const key = item.hostId + '/' + msg.id;
+    const submitted = this.store.inboxNotes.get(key);
     try {
       if (answer === 'archive') {
         await this.store.archiveAgentInbox(item.hostId, msg.id, this.checkFor(item));
       } else {
         await this.store.answerAgentInbox(item.hostId, msg.id, answer, label, this.checkFor(item));
+      }
+      if (!this.store.isCurrentOverviewResolution(item)) return;
+      if (typeof answer !== 'string' && submitted !== undefined && answer.text === submitted.text.trim() &&
+        this.store.inboxNotes.get(key) === submitted) {
+        this.store.inboxNotes.delete(key);
       }
       const feedback = resolveHomeMessageSentFeedback(msg, answer);
       const toastText = feedback === 'archived'
@@ -1697,7 +1714,7 @@ export struct OverviewDetailPage {
             this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, requestId, original);
             return true;
           }),
-        onRespondOption: (requestId: string, optionId: string): Promise<void> =>
+        onRespondOption: (requestId: string, optionId: string, accepted?: () => void): Promise<void> =>
           this.answerOnCard(item, async (check: AnswerCheck): Promise<boolean> => {
             const original = this.store.pendingAsksBySession[need.sessionId!];
             const result = await this.store.resolvePermissionOutcome(need.sessionId!, requestId, optionId, undefined, check);
@@ -1706,6 +1723,7 @@ export struct OverviewDetailPage {
               return false;
             }
             this.store.markRequestAnsweredOptimistically(need.sessionId!, req.id, requestId, original);
+            if (result.status === 'answered') accepted?.();
             return result.status === 'answered' || result.status === 'already_answered';
           }),
       });
@@ -2158,7 +2176,7 @@ export struct OverviewDetailPage {
                   .border({ width: 0.5, color: this.approvalPalette().line })
                   .margin({ right: 6, bottom: 6 })
                   .onClick((): void => {
-                    this.noteText = sug;
+                    this.editNote(sug);
                   });
               },
               (sug: string): string => sug,
@@ -2352,7 +2370,7 @@ export struct OverviewDetailPage {
             .backgroundColor(this.approvalPalette().subtle)
             .borderRadius(10)
             .padding({ left: 12, right: 12 })
-            .onChange((val: string): void => { this.noteText = val; });
+            .onChange((val: string): void => { this.editNote(val); });
         }
 
         // Action buttons tailored to item kind

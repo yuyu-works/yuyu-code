@@ -2098,7 +2098,7 @@ export struct BotWorkRequestCard {
     if (decision.kind === 'accepted') this.onAnswered();
   }
 
-  private async sendPermission(requestId: string, optionId: string, note?: string): Promise<void> {
+  private async sendPermission(requestId: string, optionId: string, note?: string, accepted?: () => void): Promise<void> {
     const permission = this.planOrForm() ?? this.entry.permission;
     const key = permissionToVerify(permission, optionId);
     if (this.closed || !this.hostForeground || this.answersWait || !botWorkRequestWaits(this.entry) ||
@@ -2120,7 +2120,10 @@ export struct BotWorkRequestCard {
     if (outcome.status === 'failed') {
       throw new Error(outcome.error ?? botActionFailedLead('bot_answer_request', this.lang));
     }
-    if (outcome.status === 'answered') this.onAnswered();
+    if (outcome.status === 'answered') {
+      accepted?.();
+      this.onAnswered();
+    }
   }
 
   build() {
@@ -2322,7 +2325,8 @@ export struct BotWorkRequestCard {
             const outcome = await this.store.submitElicitationForm(sessionId, requestId, values, this.check);
             if (sessionId === this.sessionId && this.planOrForm()?.requestId === requestId) this.finishReply(outcome);
           },
-          onRespondOption: (requestId: string, optionId: string): Promise<void> => this.sendPermission(requestId, optionId),
+          onRespondOption: (requestId: string, optionId: string, accepted?: () => void): Promise<void> =>
+            this.sendPermission(requestId, optionId, undefined, accepted),
         });
       } else if (botWorkRequestWaits(this.entry) && this.entry.permission !== undefined) {
         Column({ space: 7 }) {
