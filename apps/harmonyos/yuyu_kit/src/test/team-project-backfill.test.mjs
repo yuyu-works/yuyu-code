@@ -52,6 +52,39 @@ test('a project peer supplies a replacement phone once, newest key first', async
   assert.deepEqual(phone.pauses, {});
 });
 
+for (const cached of [false, true]) {
+  test(`a project key read limit preserves progress and lets another fetch its keys (cached: ${cached})`, async () => {
+    const { world, phone, settlement, checkout } = await replacementPhone({ both: true, readBefore: cached });
+    const project = () => phone.content.projects.find((p) => p.id === settlement.project);
+    const before = cached ? structuredClone(project()) : null;
+    if (cached) await world.refresh(settlement);
+    const reads = (scope) => ({ method, path }) => method === 'GET' &&
+      path.includes(scope.project + '/devices/') && path.includes('/envelopes/from/');
+    const sent = (scope) => uploads(world).filter(({ path }) => path.includes(scope.project)).length;
+    world.seen.length = 0;
+    world.answer = async (request) => reads(settlement)(request)
+      ? reply(429, { error: 'rate_limited', retryAfter: 90 }) : null;
+    await phone.sync.refresh();
+    assert.equal(sent(checkout), 1);
+    assert.equal(sent(settlement), 0);
+    if (!cached) assert.equal(world.seen.filter(reads(checkout)).length, 1);
+    if (cached) assert.deepEqual(project(), before);
+    const progress = async () => JSON.parse((await phone.store.read(world.teamId)).content).content;
+    const cursor = (await progress()).nextDelivery;
+    assert.ok(cursor);
+    world.answer = null;
+    phone.now += 30_000;
+    await phone.sync.refresh();
+    assert.equal((await progress()).nextDelivery, cursor);
+    assert.equal(world.seen.filter(reads(settlement)).length, 1);
+    assert.deepEqual([sent(settlement), sent(checkout)], [0, 1]);
+    phone.now += 60_000;
+    await phone.sync.refresh();
+    assert.equal(world.seen.filter(reads(settlement)).length, 2);
+    assert.deepEqual([sent(settlement), sent(checkout)], [1, 1]);
+  });
+}
+
 test('delivery precedes resources and rotates across short passes, even over a restart', async () => {
   const { world, phone, checkout, settlement } = await replacementPhone({ both: true });
   // Leave only enough for one project per pass. The other project must get the next turn.

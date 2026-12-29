@@ -156,6 +156,8 @@ export class TeamPass {
   private readonly troubles: TeamRequestError[] = [];
   /** Where something that should be there did not come. */
   private readonly unread = new Set<string>();
+  /** Keep the last readable project intact until this project's key pages can be fetched again. */
+  private readonly limitedKeys = new Set<string>();
   /** Reuse the verified records when reading resources later in this same pass. */
   private readonly prepared = new Map<string, ProjectRecord | null>();
   /** Where something that was published could not be shown, for want of an answer or of a key. */
@@ -810,6 +812,7 @@ export class TeamPass {
       const asked: number = from;
       const page = await this.attempt(() => this.api.envelopes(teamId, scope, device.id, asked));
       if (page instanceof TeamRequestError) {
+        if (page.status === 429) this.limitedKeys.add(scope);
         if (page.trouble !== 'refused') {
           this.miss(scope, page);
         }
@@ -1131,6 +1134,7 @@ export class TeamPass {
     if (this.unlisted.has(row.id) && !isActiveTeamMember(record.state, team.scope.team.state, this.me)) {
       this.leave(row.id);
     }
+    if (this.limitedKeys.has(row.id)) return asBefore();
     const people = teamProjectPeople(record, team.scope.team);
     if (!isOpen || this.isPaused(row.id) || this.isPaused('')) {
       const { project, resources } = asBefore();

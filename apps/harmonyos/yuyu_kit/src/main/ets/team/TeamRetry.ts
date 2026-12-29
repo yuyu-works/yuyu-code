@@ -19,7 +19,7 @@ export interface TeamScopedRequest extends AccountRequest {
   chainAction?: TeamChainAction;
 }
 
-/** IDs and pagination offsets do not give a new allowance. Never use a token or a body as a key. */
+/** Pagination and device IDs do not give a new allowance. Never use a token or a body as a key. */
 function operation(request: TeamScopedRequest): string {
   const parts = request.path.split('?')[0].split('/');
   const team = request.rateTeamId ?? (parts[3] === 'teams' ? parts[4] : '');
@@ -32,6 +32,11 @@ function operation(request: TeamScopedRequest): string {
     // Only a plain key rotation has a separate allowance for each project.
     const scope = request.chainAction === 'rotate' && parts[5] === 'projects' ? parts[6] : '';
     return team + '/chain/' + request.chainAction + '/' + scope;
+  }
+  // A project fetches its own key pages. Shared lists still have one allowance for the team.
+  if (request.method === 'GET' && parts[5] === 'projects' && isTeamUuid(parts[6]) &&
+    parts[7] === 'devices' && parts[9] === 'envelopes' && parts[10] === 'from') {
+    return team + '/keys/' + parts[6];
   }
   const route = parts.slice(request.rateTeamId ? 3 : 5)
     .map((part: string): string => isTeamUuid(part) ? ':id' : /^\d+$/.test(part) ? ':number' : part);
