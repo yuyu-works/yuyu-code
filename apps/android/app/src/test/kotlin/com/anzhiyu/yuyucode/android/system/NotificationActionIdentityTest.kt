@@ -100,7 +100,7 @@ class NotificationActionIdentityTest {
     }
 
     @Test
-    fun lockingThePhoneWithholdsQuestionActionsAndStopsAnEarlierTap() {
+    fun aQuestionReceivedWhileLockedCanBeAnsweredOnlyAfterUnlock() {
         val spec = QuestionNotificationSpec("q", listOf(QuestionNotificationOption(0, "Red")))
         fun post() = notices.showQuestionNotification("host", "Studio", "chat", "Chat", "Which color?", spec)
         post()
@@ -114,10 +114,16 @@ class NotificationActionIdentityTest {
             NotificationActionReceiver().onReceive(app, tap)
             assertEquals(0, sent)
             post()
-            val target = shadowOf(actions().single()).savedIntent
-            assertEquals(YuyuNotificationManager.sessionIntent(app, "host", "chat").component, target.component)
+            val lockScreen = requireNotNull(manager.activeNotifications.single().notification.publicVersion)
+            assertTrue(lockScreen.actions.isNullOrEmpty())
+            assertEquals(
+                YuyuNotificationManager.sessionIntent(app, "host", "chat").component,
+                shadowOf(requireNotNull(lockScreen.contentIntent)).savedIntent.component,
+            )
             lock.setIsDeviceLocked(false)
-            NotificationActionReceiver().onReceive(app, tap)
+            val (choice, reply) = actions()
+            assertEquals(YuyuNotificationManager.ACTION_QUESTION_REPLY, shadowOf(reply).savedIntent.action)
+            NotificationActionReceiver().onReceive(app, shadowOf(choice).savedIntent)
             assertEquals(1, sent)
         } finally {
             lock.setIsDeviceLocked(false)

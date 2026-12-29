@@ -14,6 +14,7 @@ import com.anzhiyu.yuyucode.android.widget.WidgetSessionItem
 import com.anzhiyu.yuyucode.android.widget.resolveWidgetSessionApproval
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
+import com.anzhiyu.yuyucode.kit.model.YuyuNotificationSoundScenario
 import com.anzhiyu.yuyucode.kit.push.AttentionParts
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import java.io.File
@@ -559,6 +560,23 @@ class NotificationReplySupportTest {
         val literal = pendingQuestionRequest("literal", "Question: Which color?")
         val prefixed = notice.copy(body = "Question: Which color?")
         assertEquals(literal, NotificationReplySupport.matchAttentionQuestion(prefixed, listOf(question, literal)))
+    }
+
+    @Test
+    fun `a bare prompt can wait for a question but never borrow the survivor of a duplicate pair`() {
+        val notice = HostAttention(HostAttention.Kind.PERMISSION, "s", "Theme", "Which color?")
+        val first = pendingQuestionRequest("first", notice.body)
+        val second = pendingQuestionRequest("second", notice.body)
+        fun pending() = YuyuNotificationManager.PendingQuestionNotice(
+            notice, "Studio", "Theme", notice.body, true, null, YuyuNotificationSoundScenario.APPROVAL,
+        )
+        val late = pending()
+        assertNull(late.match(emptyList()))
+        assertEquals(first, late.match(listOf(first)))
+        val ambiguous = pending()
+        assertNull(ambiguous.match(listOf(first, second)))
+        assertNull(ambiguous.match(listOf(second)))
+        assertEquals(second, pending().match(listOf(second)))
     }
 
     @Test

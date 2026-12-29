@@ -31,6 +31,7 @@ import com.anzhiyu.yuyucode.kit.model.QuestionAnswer
 import com.anzhiyu.yuyucode.kit.model.SessionAttention
 import com.anzhiyu.yuyucode.kit.model.SessionSummary
 import com.anzhiyu.yuyucode.kit.model.SessionWork
+import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.work
 import com.anzhiyu.yuyucode.kit.push.HostAttention
 import com.anzhiyu.yuyucode.kit.push.PushPresentation
@@ -341,7 +342,13 @@ class YuyuNotificationManager(
         val details: Boolean,
         val agentName: String?,
         val soundScenario: YuyuNotificationSoundScenario,
-    )
+    ) {
+        // A later read with one duplicate left cannot tell which one triggered this notice.
+        private var ambiguous = false
+
+        internal fun match(waiting: List<ThreadRequest>): ThreadRequest.Questions? =
+            if (ambiguous) null else NotificationReplySupport.matchAttentionQuestion(attention, waiting) { ambiguous = true }
+    }
 
     private class Shown(
         val kind: HostAttention.Kind,
@@ -850,7 +857,7 @@ class YuyuNotificationManager(
             spec = spec,
             showsDetails = showsDetails,
             isDestructive = isDestructive,
-            appLockEnabled = appLockEnabled || context.questionReplyLocked(),
+            appLockEnabled = appLockEnabled,
         )
         actionsSpec.optionActions.forEachIndexed { idx, option ->
             val choicePi = questionChoicePendingIntent(
