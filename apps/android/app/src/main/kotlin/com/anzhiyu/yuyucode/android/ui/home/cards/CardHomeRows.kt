@@ -62,7 +62,9 @@ internal fun formatCardTime(epochMs: Double, nowMs: Long): String {
 
 internal fun SessionSummary.currentWorkText(): String? =
     activity?.detail?.trim()?.takeIf { it.isNotEmpty() }
-        ?: activity?.title?.trim()?.takeIf { it.isNotEmpty() }?.let { McpCall.displayTitle(it) }
+        ?: activity?.let { act ->
+            act.title.trim().takeIf { it.isNotEmpty() }?.let { McpCall.displayTitle(it, toolKind = act.toolKind) }
+        }
         ?: plan?.current?.text?.takeIf { it.isNotBlank() }
 
 // A locally answered or forwarded approval can still block its session without a request on this card.
