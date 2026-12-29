@@ -676,7 +676,14 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
   it.each([
     ['rename', { name: 'Nightly' }, true],
     ['disable', { enabled: false }, true],
+    ['rename and disable', { name: 'Nightly', enabled: false }, true],
     ['enable', { enabled: true }, false],
+    ['rename and enable', { name: 'Nightly', enabled: true }, false],
+    [
+      'rename, disable and change the prompt',
+      { name: 'Nightly', enabled: false, prompt: 'Run tests' },
+      false,
+    ],
     ['change the prompt too', { name: 'Nightly', prompt: 'Run tests' }, false],
     ['reschedule too', { enabled: false, schedule: { kind: 'every', minutes: 30 } }, false],
   ] as const)('owner-only routine edits: %s', async (_, edit, direct) => {

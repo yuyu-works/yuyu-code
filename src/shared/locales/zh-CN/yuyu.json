@@ -19,7 +19,7 @@
   "botMoveKeepThere": "保留「{{host}}」那份",
   "botMoveRetry": "再试一次",
   "botMoveKeep": "留在这台",
-  "botMoveDamaged": "搬家记录已损坏。另一台电脑可能已经收到这个 Bot。留在本机不会暂停另一台电脑上的副本。",
+  "botMoveDamaged": "搬家记录已损坏。另一台电脑可能已经收到这个 Bot。选「留在本机」后，本机的 Bot 会保持暂停，另一台电脑上的副本不会自动暂停。请先确认那边没有运行这个 Bot，再点「恢复」。",
   "botMoveKeepLocal": "留在本机",
   "botMoveKeepTitle": "把这个 Bot 留在这台电脑上？",
   "approvalStillClipped": "这次请求仍未显示完整，请到发起请求的电脑上查看。",

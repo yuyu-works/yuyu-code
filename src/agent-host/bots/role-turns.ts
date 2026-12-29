@@ -59,10 +59,6 @@ export class RoleTurns {
     return this.host.settings.recover()
   }
 
-  blockedSnapshot(key: string) {
-    return this.host.settings.blockedSnapshot(key)
-  }
-
   saveRoutines(contents: string) {
     return this.host.settings.write('routines', contents)
   }

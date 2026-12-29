@@ -248,7 +248,6 @@ export interface RoutineBotBridge {
 export interface RoutinesDeps {
   /** Why no run may start now, as while a project's folder is changed; null when they may. */
   runsHeld?(): string | null
-  blockedSnapshot?(key: string): string | null
   userDataPath: string
   file: JsonFile<RoutinesFile>
   threads: ThreadStore | null
@@ -395,11 +394,8 @@ export class RoutinesManager {
         deps.log('warn', `Could not remove old sessions of ${name}: ${messageOf(error)}`)
       },
     })
-    // Keep due times intact during deletion or while the assigned Bot cannot be restored.
-    const available = () =>
-      [...this.routines.values()].filter(
-        ({ id, botId }) => !this.deleting.has(id) && !(botId && deps.blockedSnapshot?.(botId)),
-      )
+    // Keep due times intact during deletion in case it fails.
+    const available = () => [...this.routines.values()].filter(({ id }) => !this.deleting.has(id))
     this.scheduler = new RoutineScheduler({
       clock: this.clock,
       timeZone: () => this.timeZone(),
@@ -461,8 +457,7 @@ export class RoutinesManager {
   }
 
   private async loadInner(options?: { deferActiveReconcile?: boolean }): Promise<void> {
-    const backup = this.deps.blockedSnapshot?.('routines')
-    const loaded = await loadRoutines(this.deps.file, backup)
+    const loaded = await loadRoutines(this.deps.file)
     for (const routine of loaded.routines) this.routines.set(routine.id, routine)
     this.problem = loaded.problem
     if (!options?.deferActiveReconcile) await this.reconcileActiveRuns()
@@ -556,18 +551,9 @@ export class RoutinesManager {
     return routine ? effectiveRoutineReportPolicy(routine.reportPolicy) : null
   }
 
-  private requireReviewed(key = 'routines'): void {
-    const backup = this.deps.blockedSnapshot?.(key)
-    if (backup) {
-      const file = path.basename(backup)
-      throw new HostError('unavailable', t('artifacts.officeUnreadable', { path: file }))
-    }
-  }
-
   /** 导出当前全部定时任务的原始副本，供配置 E2EE 云同步按白名单脱敏。 */
   async listRawForSync(): Promise<Routine[]> {
     if (!this.loaded) await this.load()
-    this.requireReviewed()
     if (this.problem?.reason === 'newer') throw new Error('routines.json is from a newer version')
     return [...this.routines.values()]
       .sort((a, b) => a.createdAt - b.createdAt)
@@ -585,7 +571,6 @@ export class RoutinesManager {
     options?: { resolveProjectByName?: (name: string) => string | null },
   ): Promise<{ status: 'created' | 'updated' | 'skipped'; warning?: string }> {
     if (!this.loaded) await this.load()
-    this.requireReviewed()
     if (
       typeof item.id !== 'string' ||
       !ROUTINE_ID.test(item.id) ||
@@ -808,7 +793,6 @@ export class RoutinesManager {
     assertAllowed?: () => void,
   ): Promise<RoutineView> {
     if (!this.loaded) await this.load()
-    this.requireReviewed()
     this.assertValidSchedule(draft.trigger.schedule, this.now())
     const {
       botId,
@@ -1256,7 +1240,6 @@ export class RoutinesManager {
     if (held !== null) throw new HostError('busy', held)
     if (!this.loaded) await this.load()
     const routine = this.presentOf(id)
-    if (routine.botId) this.requireReviewed(routine.botId)
     assertConfirmed(routine, expected)
     if (this.activeOf(id)) throw new HostError('busy', t('routines.busy'))
     if (this.stopped) throw new HostError('busy', t('routines.stopping'))
@@ -2524,7 +2507,6 @@ export class RoutinesManager {
 
   /** Held work can outlive the run that dispatched it. Check the current routine by ID. */
   allowsFullBotWork(routineId: string, botId: string, child: boolean): boolean {
-    if (this.deps.blockedSnapshot?.(botId)) return false
     const current = this.routines.get(routineId)
     const hold = current ? routineHoldOf(current) : null
     return (
@@ -2575,10 +2557,7 @@ export class RoutinesManager {
     return {
       ...routine,
       state,
-      nextRunAt:
-        routine.botId && this.deps.blockedSnapshot?.(routine.botId)
-          ? null
-          : this.scheduler.nextRunAt(schedulerRoutine(routine, agentId, model)),
+      nextRunAt: this.scheduler.nextRunAt(schedulerRoutine(routine, agentId, model)),
       pause: pause ? pauseView(pause) : null,
       pausePercent: this.pausePercent(),
       activeRun: stats.active,

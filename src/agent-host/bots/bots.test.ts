@@ -6331,6 +6331,41 @@ describe('Bot work finishes, reports and times out reliably (#3692)', () => {
     )
   })
 
+  it('keeps the unattended limit when the runtime review snapshot is damaged', async () => {
+    const first = makeManager()
+    await first.load()
+    const bot = await makeBot(first, { maxUnattendedRounds: 1 })
+    const { sessionId } = await first.sendMain({ botId: bot.id, text: 'Go' })
+    const reports = () => sessions.sent.filter((item) => item.sessionId === sessionId && item.kettu)
+    const finish = async (manager: BotManager, title: string) => {
+      const work = await manager.dispatch({
+        botId: bot.id,
+        targetHostId: null,
+        projectPath: '/Users/dev/app',
+        title,
+        prompt: title,
+      })
+      await manager.onLocalSessionUpdate({
+        sessionId: work.sessionId!,
+        status: 'ready',
+        permissionCount: 0,
+      })
+    }
+    await finish(first, 'Lint')
+    await vi.waitFor(() => expect(reports()).toHaveLength(1))
+    await first.dispose()
+
+    const review = path.join(tmpDir, 'state', 'bot-settings-review')
+    await mkdir(review, { recursive: true })
+    await writeFile(path.join(review, 'bots-runtime.saved'), '{')
+    const second = makeManager()
+    await second.load()
+    await finish(second, 'Build')
+    await vi.waitFor(() => expect(reports().length + sessions.notices.length).toBe(2))
+    expect(sessions.notices[0]).toMatchObject({ sessionId, cause: 'reports_paused' })
+    expect(reports()).toHaveLength(1)
+  })
+
   it('keeps unsent work reports and unattended rounds across a restart', async () => {
     const first = makeManager()
     await first.load()
