@@ -131,12 +131,12 @@ The example also needs `sessions.summary`, for the list.
 
 All need `sessions.control` and give the session's `SessionInfo` afterwards.
 
-| Call                             | What it does                                                                             |
-| -------------------------------- | ---------------------------------------------------------------------------------------- |
-| `sessions.archive({ id })`       | Archives it. Fails for one that works: stop it first.                                    |
-| `sessions.unarchive({ id })`     | Brings it back.                                                                          |
-| `sessions.rename({ id, title })` | At most 120 characters. `title: null` gives back the title Kettu writes.                 |
-| `sessions.pin({ id, pinned })`   | Pins it, or with `pinned: false` unpins it. A sub-session follows the one it belongs to. |
+| Call                             | What it does                                                                                        |
+| -------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `sessions.archive({ id })`       | Archives it. Fails for one that works: stop it first.                                               |
+| `sessions.unarchive({ id })`     | Brings it back.                                                                                     |
+| `sessions.rename({ id, title })` | At most 120 characters. `title: null` gives back the title Kettu writes.                            |
+| `sessions.pin({ id, pinned })`   | Pins it, or with `pinned: false` unpins it. Fails for a sub-session: pin the session it belongs to. |
 
 ```js
 kettu.on('session.turnEnded', async ({ session, outcome }) => {
