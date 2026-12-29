@@ -218,6 +218,66 @@ class RequestAnswererTest {
         }
     }
 
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `confirmation during a retry check wins over a stale pending card`() = runTest {
+        for (checkTimesOut in listOf(false, true)) {
+            val url = "https://example.org/start"
+            val card = linkCard(url)
+            val receipt = CompletableDeferred<Unit>()
+            val lookup = CompletableDeferred<Unit>()
+            val events = mutableListOf<String>()
+            val channel = FixtureChannel().handle("permissions.respond") { receipt.await(); JsonNull }
+                .handle("sessions.requests") { lookup.await(); Json.parseToJsonElement("""{"entries":[]}""") }
+            val answers = RequestAnswerer(
+                client = HostClient(channel), scope = backgroundScope, mayAuthorize = { _, _ -> true },
+                computerName = { "Studio" }, currentRequest = { _, _ -> card },
+                openLink = { events += "opened" }, answered = { _, _ -> events += "confirmed" },
+            )
+            fun tap() = answers.answer("s", card, "allow_once", mapOf("optionId" to "allow-once", "openUrl" to url))
+            assertTrue(tap())
+            advanceTimeBy(15_001)
+            assertTrue(tap())
+            runCurrent()
+            if (checkTimesOut) advanceTimeBy(15_001)
+            receipt.complete(Unit)
+            runCurrent()
+            lookup.complete(Unit)
+            runCurrent()
+            assertEquals(listOf("confirmed"), events)
+            assertTrue(answers.of("s").hides(card))
+            assertNull(answers.of("s").failure(card))
+            assertFalse(tap())
+            assertEquals(1, channel.recorded.count { it.method == "permissions.respond" })
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `late restricted replies cannot start a fallback`() = runTest {
+        val card = linkCard("https://example.org/start")
+        val gate = CompletableDeferred<Unit>()
+        val work = FixtureChannel().handle("permissions.respond") {
+            gate.await()
+            throw HostRpcException("restricted", "Restricted")
+        }
+        val home = FixtureChannel().respondOk("permissions.respond")
+        val answers = RequestAnswerer(
+            client = HostClient(work), scope = backgroundScope, mayAuthorize = { _, _ -> true },
+            computerName = { "Studio" }, currentRequest = { _, _ -> card },
+        )
+        assertTrue(answers.answerWithFallback(
+            trackingSessionId = "s", targetSessionId = "s", request = card, decision = "allow_once",
+            fallbackClient = HostClient(home), fallbackSessionId = "chat",
+        ))
+        advanceTimeBy(15_001)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(home.recorded.isEmpty())
+        assertFalse(answers.of("s").hides(card))
+        assertFalse(answers.isSending("s", card.answerKey))
+    }
+
     @Test
     fun `link approval verifies the reviewed address even with instant authorization`() {
         val channel = FixtureChannel().respondOk("permissions.respond")

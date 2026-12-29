@@ -12,6 +12,7 @@ import com.anzhiyu.yuyucode.kit.model.BotView
 import com.anzhiyu.yuyucode.kit.model.BotWorkRequestEntry
 import com.anzhiyu.yuyucode.kit.model.ConfigOption
 import com.anzhiyu.yuyucode.kit.model.ConfigValue
+import com.anzhiyu.yuyucode.kit.model.PendingElicitation
 import com.anzhiyu.yuyucode.kit.model.PermissionScope
 import com.anzhiyu.yuyucode.kit.model.ThreadRequest
 import com.anzhiyu.yuyucode.kit.model.ToolEntry
@@ -141,19 +142,23 @@ internal fun resolveBotWorkApprovalRoute(
             targetSessionId = workSessionId,
         )
     }
-    val escalatedSessionId = workRequest?.takeIf {
+    val job = workRequest?.takeIf {
         it.sessionId == workSessionId && (it.targetHostId.isNullOrBlank() || it.targetHostId == workHostId)
-    }?.escalatedSessionId?.takeIf { it.isNotBlank() }
+    }
+    val escalatedSessionId = job?.escalatedSessionId?.takeIf { it.isNotBlank() }
     val resolvedMainSid = escalatedSessionId ?: botMainSessionId?.takeIf { it.isNotBlank() }
     val resolvedHomeHostId = botHomeHostId?.takeIf { it.isNotBlank() } ?: workHostId
-    val isCrossHostEscalation = escalatedSessionId != null &&
+    // Older hosts can name the forwarded card without naming its chat.
+    val forwardedLink = request is ThreadRequest.Elicitation && request.elicitation is PendingElicitation.Url &&
+        !job?.escalatedEntryId.isNullOrBlank()
+    val isCrossHostEscalation = resolvedMainSid != null && (escalatedSessionId != null || forwardedLink) &&
         resolvedHomeHostId != workHostId &&
         botHomeHostOnline
 
     if (isCrossHostEscalation) {
         return BotWorkApprovalRoute.Direct(
             targetHostId = resolvedHomeHostId,
-            targetSessionId = escalatedSessionId,
+            targetSessionId = resolvedMainSid,
         )
     }
     if (directRestrictedByHost) {

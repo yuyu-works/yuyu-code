@@ -1,6 +1,8 @@
 package com.anzhiyu.yuyucode.android.app
 
+import com.anzhiyu.yuyucode.android.ui.bots.BotWorkApprovalRoute
 import com.anzhiyu.yuyucode.android.ui.bots.findBotWorkRequest
+import com.anzhiyu.yuyucode.android.ui.bots.resolveBotWorkApprovalRoute
 import com.anzhiyu.yuyucode.kit.client.FixtureChannel
 import com.anzhiyu.yuyucode.kit.client.HostClient
 import com.anzhiyu.yuyucode.kit.core.HostRpcException
@@ -90,6 +92,33 @@ class BotWorkReplyRouteTest {
         }
     }
 
+    @Test
+    fun `a forwarded card that vanished in flight leaves the work request available`() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val work = HostClient(FixtureChannel())
+        val home = HostClient(
+            FixtureChannel().respondJson("sessions.requests", snapshot).fail("permissions.respond", "not_found"),
+        )
+        val actions = mutableListOf<String>()
+        val answers = RequestAnswerer(
+            client = work, scope = scope, mayAuthorize = { _, _ -> true }, computerName = { "Studio" },
+            currentRequest = { _, _ -> request }, openLink = { actions += "browser" },
+            gone = { actions += "gone" }, answered = { _, _ -> actions += "answered" },
+        )
+        try {
+            assertTrue(answers.answerWithFallback(
+                trackingSessionId = "work-session", targetSessionId = "chat", targetClient = home,
+                request = request, botWork = route(work, home) { actions += "chat" },
+                decision = "allow_once", payload = mapOf("optionId" to "yes", "openUrl" to link.url),
+            ))
+            assertEquals(listOf("chat"), actions)
+            assertFalse(answers.of("work-session").hides(request))
+            assertFalse(answers.of("work-session").failure(request).isNullOrBlank())
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private fun route(
         work: HostClient,
         home: HostClient,
@@ -119,6 +148,16 @@ class BotWorkReplyRouteTest {
         val jobs = listOf(job, otherBot, other)
         assertEquals(job, findBotWorkRequest(jobs, "work-session", workHostId = "work", botId = "bot"))
         assertNull(findBotWorkRequest(jobs, "work-session", other.id, workHostId = "work", botId = "bot"))
+    }
+
+    @Test
+    fun `a forwarded link without a named receiving session uses the main chat`() {
+        val target = resolveBotWorkApprovalRoute(
+            isBotWorkSession = true, request = request, workHostId = "work", workSessionId = "work-session",
+            workRequest = job.copy(escalatedSessionId = null), botHomeHostId = "home",
+            botHomeHostOnline = true, botMainSessionId = "chat",
+        )
+        assertEquals(BotWorkApprovalRoute.Direct("home", "chat"), target)
     }
 
     @Test

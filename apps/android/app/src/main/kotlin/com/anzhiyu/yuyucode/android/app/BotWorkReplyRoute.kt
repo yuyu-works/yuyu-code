@@ -97,8 +97,8 @@ class BotWorkReplyRoute internal constructor(
     internal suspend fun stillWaiting(client: HostClient, sessionId: String, request: ThreadRequest): Boolean = try {
         when {
             client === work && sessionId == workSessionId -> {
-                val subject = request.approvalSubject()
-                subject != null && waitingLinkRequests(client, sessionId).any { it.approvalSubject() == subject }
+                val card = waitingLinkRequests(client, sessionId).singleOrNull { it.answerKey == request.answerKey }
+                card != null && card.approvalSubject() == request.approvalSubject()
             }
             client === home && sessionId == chatSessionId -> chatCard(request) != null
             else -> false

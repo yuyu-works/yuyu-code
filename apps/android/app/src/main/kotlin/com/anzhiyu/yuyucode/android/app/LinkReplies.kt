@@ -11,6 +11,16 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
+
+private const val LINK_REPLY_MS = 15_000L
+
+internal sealed interface LinkReply {
+    data class Confirmed(val result: Any?) : LinkReply
+    data class Failed(val error: Throwable) : LinkReply
+    data object Unconfirmed : LinkReply
+    data object ConfirmedEarlier : LinkReply
+}
 
 internal class LinkDestination(
     val client: HostClient,
@@ -44,13 +54,16 @@ internal class LinkReplies(private val scope: CoroutineScope) {
         stillCurrent: () -> Boolean,
         refresh: () -> Unit,
         lateReceipt: () -> Unit,
-    ): Result<Any?>? {
+    ): LinkReply {
         val previous = uncertain[key]
-        val attempt = Attempt(request, previous?.target ?: primary)
+        // A second tap may time out while it is only reading. The original receipt
+        // can still settle this request, and only the first confirmation should count.
+        val attempt = previous ?: Attempt(request, primary)
         val started = TimeSource.Monotonic.markNow()
         var active = true
-        fun timely() = active && started.elapsedNow().inWholeMilliseconds < 15_000L
-        fun current() = timely() && stillCurrent()
+        fun timely() = active && started.elapsedNow().inWholeMilliseconds < LINK_REPLY_MS
+        fun confirmedEarlier() = previous != null && uncertain[key] !== previous
+        fun current() = timely() && !confirmedEarlier() && stillCurrent()
         fun changed(): Nothing =
             throw HostRpcException("request_changed", YuyuStrings.t("This request changed. Review it and confirm again."))
 
@@ -75,7 +88,6 @@ internal class LinkReplies(private val scope: CoroutineScope) {
                         }
                         changed()
                     }
-                    if (uncertain[key] !== previous) changed()
                     if (target.matches(fallback) && retry != null) return@runCatching send(target, retry)
                 }
                 try {
@@ -86,12 +98,20 @@ internal class LinkReplies(private val scope: CoroutineScope) {
                 }
             }
         }
-        val result = withTimeoutOrNull(15_000L) { receipt.await() }
+        val result = withTimeoutOrNull(LINK_REPLY_MS) { receipt.await() }
         val timedOut = result == null || !timely()
         active = false
-        if (!timedOut && result?.exceptionOrNull()?.let { PendingSend.mayHaveArrived(it) } != true) {
-            if (result?.isSuccess == true) uncertain.remove(key)
-            return result
+        if (confirmedEarlier()) {
+            receipt.cancel()
+            return LinkReply.ConfirmedEarlier
+        }
+        if (!timedOut && result != null) {
+            val error = result.exceptionOrNull()
+            if (error == null) {
+                uncertain.remove(key)
+                return LinkReply.Confirmed(result.getOrNull())
+            }
+            if (!PendingSend.mayHaveArrived(error)) return LinkReply.Failed(error)
         }
 
         uncertain[key] = attempt
@@ -102,6 +122,8 @@ internal class LinkReplies(private val scope: CoroutineScope) {
         }
         scope.launch {
             try {
+                // Publish the timeout before a receipt that became ready on the same turn.
+                yield()
                 val late = withTimeoutOrNull(45_000L) { receipt.await() }
                 if (late?.isSuccess == true && isActive && uncertain[key] === attempt) {
                     uncertain.remove(key)
@@ -112,6 +134,6 @@ internal class LinkReplies(private val scope: CoroutineScope) {
                 receipt.cancel()
             }
         }
-        return null
+        return LinkReply.Unconfirmed
     }
 }

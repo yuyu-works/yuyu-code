@@ -427,7 +427,6 @@ class RequestAnswerer(
             return false
         }
         val key = sessionId to requestId
-        if (!sending.add(key)) return false
         val checkAllow = allows && !skipVerification
         val batchAllow = skipVerification && request is ThreadRequest.Permission
         val link = when (request) {
@@ -435,6 +434,8 @@ class RequestAnswerer(
             is ThreadRequest.BotWorkRequest -> request.entry.permission?.elicitation
             else -> null
         } as? PendingElicitation.Url
+        if (link != null && request != null && of(sessionId).hides(request)) return false
+        if (!sending.add(key)) return false
         val subject = if (checkAllow || grantsFullAccess || batchAllow || link != null) request?.approvalSubject() else null
         val origin = if (link != null) linkOrigin(sessionId) else null
         onAccepted()
@@ -480,6 +481,7 @@ class RequestAnswerer(
                     val targets = change.sshTargets(host.id, host.sshServers) ?: return true
                     return targets != payload["sshTargets"]
                 }
+                if (link != null && request != null && of(sessionId).hides(request)) return@launch
                 // Routine cards must still represent the complete request after authentication.
                 // Other surfaces keep their existing comparison of the approval subject.
                 val changed = changedWhileWaiting()
@@ -508,14 +510,17 @@ class RequestAnswerer(
                             answered(sessionId, requestId)
                         },
                     )
-                    if (receipt?.isSuccess == true) {
-                        val result = receipt.getOrNull()
+                    if (receipt == LinkReply.ConfirmedEarlier) return@launch
+                    if (receipt is LinkReply.Confirmed) {
                         answered(sessionId, requestId)
-                        if (checkAllow && payload["openUrl"] == link.url && isActive && origin()) openLink(link.url)
-                        onAnswered(result)
-                        onAnsweredSuspend(result)
+                        val live = currentRequest(sessionId, requestId)
+                        if (checkAllow && payload["openUrl"] == link.url && isActive && origin() &&
+                            (live == null || live.approvalSubject() == subject)
+                        ) openLink(link.url)
+                        onAnswered(receipt.result)
+                        onAnsweredSuspend(receipt.result)
                     } else {
-                        val error = receipt?.exceptionOrNull()
+                        val error = (receipt as? LinkReply.Failed)?.error
                         if (error is HostRpcException && error.code == "not_found") {
                             onGone()
                             return@launch
