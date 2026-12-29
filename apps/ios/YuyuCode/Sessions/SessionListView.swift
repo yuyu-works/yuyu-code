@@ -17,7 +17,7 @@ struct SessionListView: View {
     var children: [HomeChild] { node.children }
 
     var needsYou: Bool {
-      node.needsYou || summary.attention == .error
+      node.core.needsAttention || summary.attention == .error
     }
 
     var isRunning: Bool {
@@ -50,7 +50,7 @@ struct SessionListView: View {
       switch filter {
       case .all: true
       case .running: entry.isRunning
-      case .waiting: entry.node.needsYou
+      case .waiting: entry.node.core.needsAttention
       }
     }
     .sorted { $0.summary.updatedAt > $1.summary.updatedAt }

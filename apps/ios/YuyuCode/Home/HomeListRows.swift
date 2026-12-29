@@ -136,6 +136,8 @@ struct HomeNodeRow: View {
     let detail: Text =
       if !node.ownWaits && waiting > 0 {
         Text("\(waiting) sub-sessions need you", tableName: "Yuyu").foregroundStyle(Palette.att)
+      } else if !expanded && !node.needsYou && node.core.hasFailedDescendant {
+        Text("Failed").foregroundStyle(Palette.danger)
       } else if !node.ownWaits && !node.ownRuns && running > 0 {
         Text("\(running) sub-sessions running", tableName: "Yuyu").foregroundStyle(Palette.ink)
       } else {

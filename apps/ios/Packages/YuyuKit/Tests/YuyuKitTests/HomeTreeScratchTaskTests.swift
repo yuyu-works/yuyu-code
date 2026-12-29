@@ -768,6 +768,36 @@ private func makeProject(
     #expect(!HomeTreeBuilder.isScratchDirectoryPath(""))
   }
 
+  @Test func descendantErrorsSurfaceTheirParentWithoutAddingAnApproval() throws {
+    let root = try makeSession(id: "root", projectPath: "/work", scratch: false)
+    let child = try makeSession(id: "child", projectPath: "/work", scratch: false, parentId: root.id)
+    let leaf = try makeSession(
+      id: "leaf", projectPath: "/work", scratch: false, status: .failed,
+      attention: .error, parentId: child.id)
+    func tree(_ item: SessionSummary) throws -> HomeTreeNode {
+      let built = HomeTreeBuilder.build(
+        summaries: [root.id: root, child.id: child, item.id: item], tasks: [:], projects: [])
+      return try #require(built.nodes.first { $0.id == root.id })
+    }
+    let failed = try tree(leaf)
+    #expect(failed.needsAttention)
+    #expect(failed.opensByItself)
+    #expect(failed.requests == 0)
+    #expect(failed.askingChild == nil)
+    var changed = leaf
+    changed.attention = .none
+    let cleared = try tree(changed)
+    #expect(!cleared.needsAttention)
+    changed.attention = .permission
+    let waiting = try tree(changed)
+    #expect(waiting.needsAttention)
+    #expect(waiting.requests == 1)
+    changed.attention = .error
+    changed.archivedAt = 5_000
+    let archived = try tree(changed)
+    #expect(!archived.needsAttention)
+  }
+
   @Test func childSessionsBuildTwoLevelTreePropagateNestedSubagentsAndUnreadState() throws {
     let projectPath = "/Users/me/habit-tracker"
     let parent = try makeSession(

@@ -251,6 +251,17 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   /// What waits for the user here or below: what puts the row in Needs you.
   public var needsYou: Bool { ownWaits || askingSubagent != nil || children.contains(where: \.waits) }
 
+  /// Failed descendants belong in Needs you but do not add a permission or a question.
+  public var hasFailedDescendant: Bool {
+    guard !isTask else { return false }
+    return allSubagents.contains { $0.attention == .error }
+      || children.contains { child in
+        child.session?.attention == .error || child.allSubagents.contains { $0.attention == .error }
+      }
+  }
+
+  public var needsAttention: Bool { needsYou || hasFailedDescendant }
+
   /// It runs, or something under it does: a sub-agent can run on after its session's turn ended.
   public var running: Bool {
     ownRuns || allSubagents.contains(where: \.working) || children.contains(where: \.running)
@@ -324,7 +335,7 @@ public struct HomeTreeNode: Identifiable, Equatable, Sendable {
   /// Folded by default, a session opens on its own while something under it runs or waits.
   public var opensByItself: Bool {
     if isTask { return false }
-    return children.contains { $0.running || $0.waits }
+    return children.contains { $0.running || $0.waits } || hasFailedDescendant
   }
 
   /// The session that asks on the parent's row while it is folded: its own, else the first child's.
