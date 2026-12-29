@@ -49,6 +49,7 @@ class ExternalPairingTest {
     private var saved = 0
     private var unlocked = true
     private var session = 0L
+    private var companyProfile: String? = null
 
     private fun CoroutineScope.links(
         redeem: suspend (String) -> Result<PairingCode> = {
@@ -66,7 +67,10 @@ class ExternalPairingTest {
             attached++
             Result.success(KnownHost("test", code.hostKey))
         },
-    ) = ExternalPairing(this, { unlocked }, { session }, redeem, pair, { saved++ }) { host, generation ->
+    ) = ExternalPairing(
+        this, { unlocked }, { session }, redeem, pair, { saved++ },
+        companyOwner = { companyProfile?.let { ExternalPairing.CompanyOwner("office", it) } },
+    ) { host, generation ->
         reviews.add(host to generation)
         null
     }
@@ -525,6 +529,32 @@ class ExternalPairingTest {
         testScheduler.runCurrent()
         assertCalls(0, 0)
         assertNull(links.state.value)
+    }
+
+    @Test
+    fun aCompanyProfileChangeInvalidatesAPromptAndTheNumbersAlreadyOnScreen() = runTest {
+        companyProfile = "alice"
+        val links = links()
+        val prompt = links.openCode(longCode)
+        companyProfile = "bob"
+        links.confirm(prompt)
+        testScheduler.runCurrent()
+        assertTrue(reviews.isEmpty())
+        assertCalls(0, 0)
+
+        val host = AccountHost("relay", key, "Work", "linux", listOf(Relay.MAIN))
+        val request = links.discoveryRequest(listOf(host))
+        links.discover(request)
+        links.confirm(request)
+        assertTrue(links.isCurrent(request))
+        var cancelled = 0
+        request.cancellations += { cancelled++ }
+        companyProfile = "carol"
+        // The tap can precede the UI's status collector, with no new sign-in generation.
+        assertTrue(!links.isCurrent(request))
+        links.invalidateSession()
+        assertEquals(1, cancelled)
+        assertEquals(false, request.accepted.value)
     }
 
     @Test

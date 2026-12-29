@@ -630,8 +630,13 @@ class AppModel(val context: Context) {
                 ?.filter { it.isLetterOrDigit() || it in "@._+-" }?.take(100)
         },
         session = { account.sessionGeneration },
+        companyOwner = {
+            activeScope.instance.takeIf { it.isSelfHosted }?.let {
+                ExternalPairing.CompanyOwner(it.key, currentSignedInAccountId())
+            }
+        },
         redeem = ::redeemShortCode,
-        reviewDaemon = account::reviewDaemon,
+        reviewDaemon = { host, generation -> account.reviewDaemon(host, generation) },
         pair = { code, confirming, work ->
             pairComputer(code, confirming, work.session, work) { work.rollback.value = it }
         },
