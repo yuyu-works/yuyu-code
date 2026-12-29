@@ -11588,7 +11588,8 @@ export class BotManager {
       const workLevel = resolveBotHandoffWorkspaceLevel({
         callerLevel: job.callerLevel,
         targetChatLevel: target.chatLevel,
-        targetConfiguredLevel: this.inheritedAgentStartLevel(target, null) ?? DEFAULT_BOT_CHAT_LEVEL,
+        targetConfiguredLevel:
+          this.inheritedAgentStartLevel(target, null) ?? DEFAULT_BOT_CHAT_LEVEL,
         targetGrants: target.grants,
         targetAgentId: target.agentId,
         levelCap: lowestGrantLevel(params.keptCeiling, this.narrowTurn(params.sessionId)),

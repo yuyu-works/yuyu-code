@@ -199,7 +199,10 @@ export function resolveNativeCallerLevel(input: NativeCallerLevelInput): BotGran
 
   if (harness === 'pi' && !piPermissionModesEnabled(input.settings)) {
     if (hasLiveConfig) {
-      if (liveEffective !== null || input.liveConfig?.some((option) => option.category === 'mode')) {
+      if (
+        liveEffective !== null ||
+        input.liveConfig?.some((option) => option.category === 'mode')
+      ) {
         return null
       }
     } else if (storedMode !== undefined) {

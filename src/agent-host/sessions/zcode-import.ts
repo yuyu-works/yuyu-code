@@ -110,7 +110,11 @@ export function applyImportedZCodeProviderFallback(
 ): boolean {
   if (harnessOf(record.agentId) !== 'zcode') return false
   if (!record.imported || record.provider || record.explicitOfficial) return false
-  const fallback = resolveImportedZCodeProvider(deps, record.agentId, zcodeAttachInitialModel(record))
+  const fallback = resolveImportedZCodeProvider(
+    deps,
+    record.agentId,
+    zcodeAttachInitialModel(record),
+  )
   if (!fallback) return false
   record.provider = fallback
   if (fallback.model) record.model = fallback.model

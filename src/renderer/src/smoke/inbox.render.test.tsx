@@ -473,13 +473,13 @@ describe('Narrow Inbox', () => {
   }
 
   it('marks only the opened sender read and shows the next hand-off after Back', async () => {
-    const markRead = vi.spyOn(useAgentInboxStore.getState(), 'markRead').mockImplementation(
-      async (id, unread = false) => {
+    const markRead = vi
+      .spyOn(useAgentInboxStore.getState(), 'markRead')
+      .mockImplementation(async (id, unread = false) => {
         useAgentInboxStore.setState(({ byId }) => ({
           byId: { ...byId, [id]: { ...byId[id]!, unread } },
         }))
-      },
-    )
+      })
     const pay = { ...ITEMS[3]!, projectPath: '/work/pay' }
     const docs = {
       ...pay,
@@ -685,9 +685,11 @@ describe('Sidebar request bar', () => {
   })
 
   it('keeps a failed request visible and loads its question on Retry', async () => {
-    const load = vi.fn((id: string) => [question(id)]).mockImplementationOnce(() => {
-      throw new Error('Host busy')
-    })
+    const load = vi
+      .fn((id: string) => [question(id)])
+      .mockImplementationOnce(() => {
+        throw new Error('Host busy')
+      })
     await showRequests(load)
     fireEvent.click(bar()!)
     await settle()

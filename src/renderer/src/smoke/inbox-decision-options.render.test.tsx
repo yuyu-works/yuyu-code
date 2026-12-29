@@ -12,7 +12,11 @@ import * as notifications from '@renderer/components/ui/toast'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
 import InboxPage from '@renderer/features/inbox/inbox-page'
 import { InboxSenderList } from '@renderer/features/inbox/inbox-sidebar-list'
-import { inboxUndoQueue, openInboxItem, useInboxUiStore } from '@renderer/features/inbox/inbox-store'
+import {
+  inboxUndoQueue,
+  openInboxItem,
+  useInboxUiStore,
+} from '@renderer/features/inbox/inbox-store'
 import { RequestBar } from '@renderer/features/inbox/request-bar'
 import { buildRoutineFailureRunSpecs } from '@renderer/features/inbox/routine-runs-model'
 import { formatInboxDetailTime, formatInboxTime } from '@renderer/features/inbox/time-format'

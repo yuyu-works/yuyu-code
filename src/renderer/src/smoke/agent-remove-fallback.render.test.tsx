@@ -34,9 +34,7 @@ function makeCustomAgent(): AgentStatus {
 }
 
 let customAgent: AgentStatus
-let removeAgentMock: ReturnType<
-  typeof vi.fn<(agentId: string, trash: boolean) => Promise<void>>
->
+let removeAgentMock: ReturnType<typeof vi.fn<(agentId: string, trash: boolean) => Promise<void>>>
 
 beforeEach(() => {
   applyLanguage('en')
