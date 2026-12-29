@@ -4,13 +4,15 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { isFullAccessMode } from '@shared/agents'
 import {
   botModeAllowedByCeiling,
   isRankedHarness,
   normalizeModeAlias,
+  resolveStepEffectivePermission,
   resolveWorkflowStepPermission,
+  type TaskPermissionPolicy,
 } from '@shared/permission-modes'
 import { askingModeForScope } from '@shared/routines'
 import type { AgentId, ConfigOption, ToolEntry, ToolKind } from '@shared/thread'
@@ -22,7 +24,10 @@ import { ProjectMcpAnswers } from '../project-mcp'
 import type { Projects } from '../projects'
 import type { ScratchFolders } from '../scratch'
 import { SessionManager } from '../sessions'
+import { parseWorkflow } from '../workflow/format'
+import { buildRemoteCreateParams } from '../workflow/remote'
 import type { SessionEvents } from './deps'
+import { lowerStepMode } from './lower-step-mode'
 import { projectHooksFile, projectMcpFile, returnedFile, sessionsFile } from '../storage'
 
 const FULL_CODEBUDDY_MODES = [
@@ -69,16 +74,17 @@ async function setup(modesByAgent: Partial<Record<string, readonly string[]>>) {
       unregister: () => {},
       newSession: async () => {
         const sessionId = `acp-${++seq}`
-        const config: ConfigOption[] = [
-          {
+        const config: ConfigOption[] = []
+        if (offered.length) {
+          config.push({
             id: 'mode',
             name: 'Permission Mode',
             category: 'mode',
             type: 'select',
             value: offered[0]!,
             choices: offered.map((value) => ({ value, name: value })),
-          },
-        ]
+          })
+        }
         configs.set(sessionId, config)
         return { sessionId, config, commands: [] }
       },
@@ -215,7 +221,120 @@ async function currentMode(sessions: SessionManager, sessionId: string): Promise
   return typeof opt?.value === 'string' ? opt.value : null
 }
 
+function startStep(
+  sessions: SessionManager,
+  agentId: AgentId,
+  permission: TaskPermissionPolicy | null,
+) {
+  return sessions.createStep({
+    agentId,
+    projectPath: repo,
+    worktree: null,
+    prepare: false,
+    options: {},
+    permission,
+    prompt: 'Check the file',
+    title: 'Check',
+    task: { taskId: 'task-1', stepId: 'check', roundId: 'round-2', stepName: 'Check' },
+  })
+}
+
 describe('CodeBuddy permission ranking and modes (#11802, #11439)', () => {
+  it('starts a resumed ask step in default mode with a legacy task choice', async () => {
+    const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
+    const permission = resolveStepEffectivePermission(
+      { source: 'explicit', level: null, agentId: 'codebuddy', mode: 'acceptEdits' },
+      null,
+      null,
+      { level: 'ask' },
+    )
+    const step = await startStep(sessions, 'codebuddy', permission)
+    expect(await currentMode(sessions, step.id)).toBe('default')
+  })
+
+  it('lowers a wider step through the session mode picker without remembering it', async () => {
+    const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
+    const step = await startStep(sessions, 'codebuddy', {
+      source: 'explicit',
+      level: 'full-access',
+    })
+    expect(await currentMode(sessions, step.id)).toBe('bypassPermissions')
+    const change = vi.spyOn(sessions, 'setConfigOption')
+    await lowerStepMode(sessions, step.id, 'ask')
+    expect(change).toHaveBeenCalledWith(step.id, 'mode', 'default', { remember: false })
+    expect(await currentMode(sessions, step.id)).toBe('default')
+    expect(sessions.toolRecord(step.id)?.permissionPolicy?.level).toBe('ask')
+    await sessions.setConfigOption(step.id, 'mode', 'acceptEdits', { remember: false })
+    expect(await currentMode(sessions, step.id)).toBe('acceptEdits')
+  })
+
+  it('leaves a step at or below the new task level alone', async () => {
+    const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
+    const step = await startStep(sessions, 'codebuddy', { source: 'explicit', level: 'ask' })
+    const change = vi.spyOn(sessions, 'setConfigOption')
+    await lowerStepMode(sessions, step.id, 'ask')
+    await lowerStepMode(sessions, step.id, 'auto')
+    expect(change).not.toHaveBeenCalled()
+    expect(await currentMode(sessions, step.id)).toBe('default')
+  })
+
+  it.each([
+    ['opencode', ['build', 'plan'], 'build'],
+    ['kimi', ['default', 'yolo', 'auto'], 'default'],
+    ['gemini', [], null],
+  ] as const)(
+    'keeps the native mode of a %s step started from Claude auto',
+    async (agentId, modes, expected) => {
+      const { sessions } = await setup({ [agentId]: modes })
+      const step = await startStep(sessions, agentId, {
+        source: 'explicit',
+        agentId: 'claude-code',
+        mode: 'auto',
+        level: 'auto',
+      })
+      expect(await currentMode(sessions, step.id)).toBe(expected)
+      const change = vi.spyOn(sessions, 'setConfigOption')
+      await lowerStepMode(sessions, step.id, 'ask')
+      expect(change).not.toHaveBeenCalled()
+      expect(await currentMode(sessions, step.id)).toBe(expected)
+    },
+  )
+
+  it('starts a remote step with the saved asking mode on a legacy CodeBuddy', async () => {
+    const { sessions } = await setup({ codebuddy: LEGACY_CODEBUDDY_MODES })
+    const step = parseWorkflow(`format: 2
+name: Check
+steps:
+  - id: check
+    name: Check
+    prompt: Check the file
+    next: done
+    options:
+      permission: accept-edits
+`).workflow!.steps[0]!
+    const params = buildRemoteCreateParams({
+      step,
+      pick: { agentId: 'codebuddy', model: null, effort: null },
+      projectPath: repo,
+      permission: resolveStepEffectivePermission(
+        { source: 'explicit', level: null, agentId: 'codebuddy', mode: 'default' },
+        null,
+        null,
+        { level: 'accept-edits' },
+      ),
+      catalog: null,
+      promptText: step.prompt,
+      title: step.name,
+      selfHostId: 'local',
+      coordinatorName: 'Local',
+      originSessionId: 'origin',
+    })
+    const received = await sessions.create(params)
+    expect(await currentMode(sessions, received.id)).toBe('default')
+    const olderSender = await sessions.create({ ...params, options: {}, permissionMode: 'ask' })
+    expect(await currentMode(sessions, olderSender.id)).toBe('default')
+  })
+
   it('ranks CodeBuddy modes, recognizes fullAccess, and maps scope asking mode', () => {
     expect(isRankedHarness('codebuddy')).toBe(true)
     expect(isFullAccessMode('fullAccess')).toBe(true)
