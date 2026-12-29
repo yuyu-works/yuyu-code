@@ -3776,7 +3776,7 @@ class HostModel(
         return runCatching { link.notifications().choices }
             .onSuccess { notificationChoices = it }
             .onFailure {
-                app?.crashReports?.log("notifications", "Could not read the notification choices: ${it.message}")
+                app?.crashReports?.log("notifications", "Could not read the notification choices (${it.javaClass.simpleName})")
             }
             .getOrDefault(NotificationChoices())
     }
