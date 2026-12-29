@@ -48,7 +48,7 @@ type Fate = 'lost' | 'closed' | 'late' | 'hangs' | 'refused' | 'unreached' | 'dr
 
 async function setup(options?: {
   oldPeer?: boolean
-  confirmsMissing?: boolean
+  confirmsMissing?: boolean | 'rejected'
   switchAgent?: boolean
   running?: boolean
   runningSecond?: boolean
@@ -124,7 +124,11 @@ async function setup(options?: {
         beforeReplacement.push(session.lastTurn?.reason ?? session.status)
       }
     }
-    if (options?.confirmsMissing && method === 'sessions.stepReceipt') return { status: 'missing' }
+    if (options?.confirmsMissing && method === 'sessions.stepReceipt') {
+      return options.confirmsMissing === 'rejected'
+        ? { status: 'missing', rejected: true }
+        : { status: 'missing' }
+    }
     const result = await far.request(method as HostMethod, params as HostParams<HostMethod>)
     if (method !== 'sessions.toolInspect') return result
     inspected++
@@ -774,6 +778,39 @@ describe('a step on a paired computer whose start got no answer (#10431)', () =>
     expect(await h.prompts()).toHaveLength(2)
     expect(h.launches).toHaveLength(2)
   })
+
+  it.each(['busy', 'rejected'] as const)(
+    'uses the new local pin after the original host confirms non-delivery (%s)',
+    async (why) => {
+      const h = await setup({ confirmsMissing: why === 'rejected' ? why : true })
+      const taskId = await h.start()
+      const roundId = await h.asks(taskId)
+      const sessionId = (await h.sessions())[0]!.id
+      h.fates.push('dropped')
+      await h.request().request('tasks.answer', { taskId, roundId, outcome: 'Again' })
+      await h.waits(taskId)
+      const requestId = h.launches[1]!.requestId
+      const text = 'Include the field validation case'
+      await h.request().request('tasks.pin', {
+        taskId,
+        stepId: 'build',
+        pick: { agentId: 'claude-code', model: null, effort: null, host: 'local' },
+      })
+      await h.request().request('tasks.note', { taskId, text })
+      expect(await h.request().request('tasks.sessions', { taskId })).toHaveLength(0)
+      h.online()
+      await vi.waitFor(async () => {
+        expect(h.receipts()).toContainEqual({ sessionId, requestId })
+        if (h.launches.length > 2) return
+        const [next] = await h.request().request('tasks.sessions', { taskId })
+        expect(next).toBeDefined()
+        const local = await h.request().request('sessions.snapshot', { sessionId: next!.id })
+        expect(JSON.stringify(local.entries)).toContain(text)
+      }, WAIT)
+      expect(h.launches).toHaveLength(2)
+      expect(await h.prompts()).toHaveLength(1)
+    },
+  )
 
   it('keeps waiting when the other computer has no record of the request', async () => {
     const h = await setup()

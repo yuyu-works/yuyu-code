@@ -5181,6 +5181,28 @@ export class TaskEngine implements TaskSessionHooks {
         title: () => this.stepFallbackTitle(task, round),
         from: () => this.remoteStepFrom(task),
         active: () => this.isStartingRound(taskId, roundId, task, round),
+        sameTarget: () => {
+          const step = stepOf(task.workflow, round.stepId)!
+          const target = this.resolveStepHost(task, step)
+          if (
+            target.kind !== 'remote' ||
+            target.hostId !== hostId ||
+            target.projectPath !== (round.projectPath ?? null)
+          )
+            return false
+          const pins = this.deps.library.pins(task.workflowId)
+          const pick = task.pins[step.id] ?? effectiveWorkflowPin(task, pins, step.id) ?? round.by
+          const selected = pickRemoteAgent(target.target, task.first.agentId, pick)
+          if ('blocked' in selected) return false
+          const by = selected.pick
+          return (
+            by.agentId === round.by?.agentId &&
+            by.model === round.by.model &&
+            by.effort === round.by.effort &&
+            (by.fast ?? null) === (round.by.fast ?? null) &&
+            (by.serviceTier ?? null) === (round.by.serviceTier ?? null)
+          )
+        },
         locked: (run) => this.locked(run),
         save: () => {
           this.save(task)

@@ -30,6 +30,7 @@ interface Start {
   title(): string | null
   from(): FromSession
   active(): boolean
+  sameTarget(): boolean
   locked<T>(run: () => T): Promise<T>
   save(): Promise<void> | undefined
   call(call: HostBridgeCall): Promise<HostBridgeAnswer>
@@ -83,7 +84,9 @@ export async function startRemoteStep(input: Start): Promise<Started | 'wait' | 
     again.unsent = replace ? 'replace' : 'retry'
   }
 
-  if (again?.retrigger) return redispatch(input)
+  // Only a definitive refusal lets us act on a changed assignment. A busy
+  // session with the same assignment still gets its normal follow-up prompt.
+  if (again && (again.retrigger || !input.sameTarget())) return redispatch(input)
   const step = stepOf(task.workflow, round.stepId)!
   if (sessionId && !replace) {
     const inspect = await call({ kind: 'inspect_session', hostId, sessionId })
