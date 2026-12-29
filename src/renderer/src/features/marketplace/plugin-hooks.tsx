@@ -9,8 +9,13 @@ import { inAppToastDurationMs } from '@shared/attention-toast'
 import { createPluginRetryQueue, type PluginInstallStay } from '@shared/marketplace-computers'
 import type { MarketServer } from '@shared/marketplace'
 import { createPluginInstallCoordinator } from '@shared/plugin-install-queue'
-import type { InstalledYuyuPlugin, PluginPlan, PluginSource } from '@shared/plugins'
-import { pluginItem } from '@shared/plugins'
+import {
+  pluginItem,
+  sameInspectedPackage,
+  type InstalledYuyuPlugin,
+  type PluginPlan,
+  type PluginSource,
+} from '@shared/plugins'
 import type { ToastId } from '@renderer/components/affect/toaster'
 import { dismissToast, eventToast, toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
@@ -237,6 +242,8 @@ export function usePluginRetryHost(): ReactNode {
         <PluginConsent
           key={headKey}
           plan={head.plan}
+          inspectedAt={head.inspectedAt}
+          onRecheck={() => pluginInstallCoordinator.recheck(head, sameInspectedPackage)}
           meta={head.context.meta}
           stay={head.context.stay}
           onInstalled={head.context.onInstalled}

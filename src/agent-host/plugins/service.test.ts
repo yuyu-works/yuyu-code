@@ -367,6 +367,18 @@ describe('inspecting a plugin', () => {
     await expect(h.plugins.install(plan.token)).rejects.toMatchObject({ code: 'not_found' })
   })
 
+  it('identifies the exact package for expired plugin consent, even at the same version', async () => {
+    const h = await host()
+    const folder = path.join(root, 'source')
+    await writeTree(folder, packageFiles())
+    const inspect = () => h.plugins.inspect({ kind: 'local', path: folder })
+    const first = await inspect()
+    expect(first.digest).toBeTruthy()
+    expect((await inspect()).digest).toBe(first.digest)
+    await writeFile(path.join(folder, 'bin/server'), '#!/bin/sh\nexit 0\n')
+    expect((await inspect()).digest).not.toBe(first.digest)
+  })
+
   it('holds four inspected packages, and lets go of only the oldest for a fifth', async () => {
     const h = await host()
     const { folder } = await installFolder(h)
