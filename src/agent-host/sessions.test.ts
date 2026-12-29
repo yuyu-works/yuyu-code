@@ -53296,6 +53296,47 @@ describe('session lifecycle transition serialization (#6331, #6332, #6333)', () 
     },
   )
 
+  it('keeps unread and snoozed inbox items until the agent accepts the archive', async () => {
+    let refuse = true
+    const harness = makeFakeLifecycleHarness({
+      agentId: 'codex',
+      agentName: 'Codex',
+      archiveSessionImpl: async () => {
+        if (refuse) throw new Error('The thread still has an active writer')
+      },
+    })
+    const inbox = new AgentInboxStore({ file: agentInboxFile(dir, log) })
+    cleanups.push(() => inbox.flush())
+    await inbox.load()
+    const { sessions } = manager({}, { agents: harness.agents, agentInbox: inbox })
+    await sessions.load()
+    const parent = await sessions.create({ agentId: 'codex', projectPath: dir })
+    const child = await sessions.create({ agentId: 'codex', projectPath: dir, parentId: parent.id })
+    const post = (sessionId: string, title: string) =>
+      inbox.add({ sessionId, kind: 'hand_off', title, taskTitle: 'Review' })
+    const unread = post(parent.id, 'Check the changes')
+    const later = inbox.later(post(parent.id, 'Review the docs').id)
+    const left = post(child.id, 'Review the tests')
+
+    await expect(sessions.archive(parent.id, false)).rejects.toBeInstanceOf(HostError)
+    expect(sessions.summary(parent.id).archivedAt).toBeNull()
+    await inbox.flush()
+    await inbox.load()
+    expect(inbox.get(unread.id)).toMatchObject({ status: 'open', unread: true })
+    expect(inbox.get(later.id)).toMatchObject({ status: 'open', laterAt: later.laterAt })
+
+    refuse = false
+    await sessions.archive(parent.id, false)
+    await inbox.flush()
+    await inbox.load()
+    for (const item of [unread, later]) {
+      expect(inbox.get(item.id)).toMatchObject({ status: 'done', done: { answer: 'archive' } })
+      expect(inbox.get(item.id)?.laterAt).toBeUndefined()
+    }
+    expect(inbox.get(left.id)).toMatchObject({ status: 'open', unread: true })
+    await sessions.shutdown()
+  })
+
   it('takes messages again after an archive the agent refused (#9258)', async () => {
     const gate = deferred()
     let entered = false

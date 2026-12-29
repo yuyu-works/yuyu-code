@@ -42644,6 +42644,17 @@ export class SessionManager {
         left.flatMap((child) => [child.id, ...this.descendants(child.id).map((item) => item.id)]),
       )
       const all = [...this.descendants(sessionId).filter((item) => !staying.has(item.id)), record]
+      for (const item of all) {
+        this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
+        await this.decisions.withdrawSessionDecisions(item.id)
+        this.projectGate.withdraw(item.id)
+      }
+      await this.closeAll(all, true)
+      try {
+        await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
+      } catch (error) {
+        if (!options?.withoutAgent) throw error
+      }
       this.deps.agentInbox?.resolveOpenForSessions?.(
         all.map((item) => item.id),
         {
@@ -42656,17 +42667,6 @@ export class SessionManager {
         label: AGENT_INBOX_ARCHIVED_LABEL,
         outcome: 'Session archived',
       })
-      for (const item of all) {
-        this.idleReports.flush(item.id, 'cancelled', null, { writeNow: true })
-        await this.decisions.withdrawSessionDecisions(item.id)
-        this.projectGate.withdraw(item.id)
-      }
-      await this.closeAll(all, true)
-      try {
-        await this.syncUpstreamArchive(this.activeArchiveTree(record, staying), true)
-      } catch (error) {
-        if (!options?.withoutAgent) throw error
-      }
       let clearedAnyInterrupted = false
       const clearedDirtyIds: string[] = []
       for (const item of all) {
