@@ -486,64 +486,204 @@ test('an embedded plan without a parent link handler opens on the child computer
 
 
 
-test('#2334: GenUiCard flushes on normal leave, never on remote update or RequestSheet disconnect', (t) => {
+test('#2334: GenUiCard saves sequential edits, keeps typing on own echo, skips remote overwrites, and flushes on leave', (t) => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const genUi = {
-    id: 'form',
+  const twoFieldGenUi = (id = 'form', stateJson = '{}') => ({
+    id,
     title: 'Choose',
     status: 'waiting',
-    stateJson: '{}',
+    stateJson,
     initialStateJson: '{}',
     mode: 'spec',
-    specBody: [{ type: 'input', bind: 'user' }],
-  };
+    specBody: [{ type: 'input', bind: 'first' }, { type: 'input', bind: 'second' }],
+  });
 
-  // 1. Normal leave while online and host state unchanged flushes exactly once.
+  function threadCardHost(initialGenUi, { stalePendingState = '{}' } = {}) {
+    const GenUiCard = interactiveCard();
+    const { StoreThreadEntryView } = load('components/ThreadEntryView.ets', { ...parts, GenUiCard });
+    const saves = [];
+    let connected = true;
+    let row = { id: 'row-1', revision: 0, entries: [{ id: 'entry', kind: 'genui', genUi: initialGenUi }] };
+    const [staleRequest] = kit.waitingOpenRequests([
+      { id: 'entry', kind: 'genui', genUi: { ...initialGenUi, stateJson: stalePendingState } },
+    ]);
+    const store = {
+      textSizeIndex: 2,
+      isHostConnected: () => connected,
+      threads: { 'chat/bot': { entries: row.entries } },
+      pendingAsksBySession: { 'chat/bot': { loading: false, requests: [staleRequest] } },
+      genUiSaveState: async (...args) => { saves.push(args); },
+    };
+    let current = open(StoreThreadEntryView, {
+      ...ui,
+      store,
+      hostId: 'chat',
+      sessionId: 'chat/bot',
+      anchorId: 'transcript:chat%2Fbot:row-1',
+      online: true,
+      row,
+    });
+    textOn(current);
+    const card = () => mountedComponent(current, GenUiCard);
+    const pushHostUpdate = (nextStateObj) => {
+      const nextGenUi = { ...initialGenUi, stateJson: JSON.stringify(nextStateObj) };
+      row = { id: 'row-1', revision: row.revision + 1, entries: [{ id: 'entry', kind: 'genui', genUi: nextGenUi }] };
+      store.threads['chat/bot'] = { entries: row.entries };
+      // Mirror ArkUI ForEach key change: new instance mounts, then old instance unmounts.
+      const prev = current;
+      const prevCard = mountedComponent(prev, GenUiCard);
+      const next = open(StoreThreadEntryView, {
+        ...ui,
+        store,
+        hostId: 'chat',
+        sessionId: 'chat/bot',
+        anchorId: 'transcript:chat%2Fbot:row-1',
+        online: connected,
+        row,
+      });
+      textOn(next);
+      prevCard.aboutToDisappear();
+      current = next;
+    };
+    const leave = () => {
+      mountedComponent(current, GenUiCard).aboutToDisappear();
+    };
+    return {
+      get page() { return current; },
+      card,
+      store,
+      saves,
+      pushHostUpdate,
+      leave,
+      setConnected: (v) => { connected = v; },
+    };
+  }
+
+  // --- Session thread view (store.threads) ---
+  // 1a. Edit first field (saved), then edit second field -> both save even while pendingAsksBySession stays stale.
   {
-    const f = requestPanel(t, { id: 'entry', kind: 'genui', genUi });
-    all(f.page, 'TextInput')[0].onChange[0]('typed fast');
+    const f = threadCardHost(twoFieldGenUi('thread-seq'));
+    all(f.page, 'TextInput')[0].onChange[0]('one');
+    t.mock.timers.tick(350);
+    assert.deepEqual(f.saves, [['chat/bot', 'thread-seq', { first: 'one' }]]);
+    f.pushHostUpdate({ first: 'one' });
+    all(f.page, 'TextInput')[1].onChange[0]('two');
+    t.mock.timers.tick(350);
+    assert.deepEqual(f.saves, [
+      ['chat/bot', 'thread-seq', { first: 'one' }],
+      ['chat/bot', 'thread-seq', { first: 'one', second: 'two' }],
+    ]);
+    f.leave();
+  }
+
+  // 2a. Own earlier save echoes back mid-typing (remounting the card): typing is preserved and complete text saves.
+  {
+    const f = threadCardHost(twoFieldGenUi('thread-echo'));
+    all(f.page, 'TextInput')[0].onChange[0]('hello');
+    t.mock.timers.tick(350);
+    assert.deepEqual(f.saves, [['chat/bot', 'thread-echo', { first: 'hello' }]]);
+    all(f.page, 'TextInput')[0].onChange[0]('hello world');
+    f.pushHostUpdate({ first: 'hello' });
+    assert.deepEqual(JSON.parse(f.card().stateJson), { first: 'hello world' });
+    t.mock.timers.tick(350);
+    assert.deepEqual(f.saves, [
+      ['chat/bot', 'thread-echo', { first: 'hello' }],
+      ['chat/bot', 'thread-echo', { first: 'hello world' }],
+    ]);
+    f.leave();
+  }
+
+  // 3a. Remote edit before leave must NOT overwrite remote state.
+  {
+    const f = threadCardHost(twoFieldGenUi('thread-remote'));
+    all(f.page, 'TextInput')[0].onChange[0]('local');
+    f.store.threads['chat/bot'].entries[0].genUi = twoFieldGenUi('thread-remote', JSON.stringify({ first: 'remote' }));
+    f.leave();
+    t.mock.timers.tick(500);
+    assert.deepEqual(f.saves, []);
+  }
+
+  // 4a. Leave within 350ms flushes once.
+  {
+    const f = threadCardHost(twoFieldGenUi('thread-leave'));
+    all(f.page, 'TextInput')[0].onChange[0]('fast');
     assert.equal(f.saves.length, 0);
-    f.page.onDismiss();
-    textOn(f.page);
-    assert.deepEqual(f.saves, [['chat/bot', 'form', { user: 'typed fast' }]]);
+    f.leave();
+    assert.deepEqual(f.saves, [['chat/bot', 'thread-leave', { first: 'fast' }]]);
     t.mock.timers.tick(500);
     assert.equal(f.saves.length, 1);
   }
 
-  // 2. Remote update before leave (another device saved newer state) must NOT flush stale local state.
+  // --- RequestSheet (store.pendingAsksBySession) ---
+  // 1b. Edit first field (saved), then edit second field -> both save even when store.threads has diverged.
   {
-    const GenUiCard = interactiveCard();
-    const saves = [];
-    const store = {
-      isHostConnected: () => true,
-      threads: {
-        'chat/bot': {
-          entries: [{ id: 'entry', kind: 'genui', genUi: { ...genUi, stateJson: '{}' } }],
-        },
-      },
-      pendingAsksBySession: {},
-    };
-    const card = open(GenUiCard, {
-      store,
-      hostId: 'chat',
-      sessionId: 'chat/bot',
-      entry: { ...genUi, stateJson: '{}' },
-      online: true,
-      palette: {},
-      onSaveState: async (id, state) => { saves.push([id, state]); },
-    });
-    card.writeKey('user', 'local edit');
-    assert.equal(saves.length, 0);
-    // Host pushes remote edit from another device before old card instance unmounts.
-    store.threads['chat/bot'].entries[0].genUi = { ...genUi, stateJson: JSON.stringify({ user: 'remote edit' }) };
-    card.aboutToDisappear();
-    t.mock.timers.tick(500);
-    assert.deepEqual(saves, []);
+    const g = twoFieldGenUi('sheet-seq');
+    const f = requestPanel(t, { id: 'entry', kind: 'genui', genUi: g });
+    f.store.threads['chat/bot'] = { entries: [{ id: 'entry', kind: 'genui', genUi: { ...g, stateJson: '{}' } }] };
+    all(f.page, 'TextInput')[0].onChange[0]('one');
+    t.mock.timers.tick(350);
+    assert.deepEqual(f.saves, [['chat/bot', 'sheet-seq', { first: 'one' }]]);
+    // Host entry.update updates store.threads while pendingAsksBySession still holds '{}'.
+    f.store.threads['chat/bot'].entries[0].genUi = { ...g, stateJson: JSON.stringify({ first: 'one' }) };
+    all(f.page, 'TextInput')[1].onChange[0]('two');
+    t.mock.timers.tick(350);
+    assert.deepEqual(f.saves, [
+      ['chat/bot', 'sheet-seq', { first: 'one' }],
+      ['chat/bot', 'sheet-seq', { first: 'one', second: 'two' }],
+    ]);
+    f.page.onDismiss();
+    textOn(f.page);
   }
 
-  // 3. Disconnect inside RequestSheet unmounts GenUiCard while its @Prop online is still true: must NOT flush.
+  // 2b. Own earlier save echoes back mid-typing via RequestSheet refresh: typing is preserved and complete text saves.
   {
-    const f = requestPanel(t, { id: 'entry', kind: 'genui', genUi });
+    const g = twoFieldGenUi('sheet-echo');
+    const f = requestPanel(t, { id: 'entry', kind: 'genui', genUi: g });
+    all(f.page, 'TextInput')[0].onChange[0]('hello');
+    t.mock.timers.tick(350);
+    assert.deepEqual(f.saves, [['chat/bot', 'sheet-echo', { first: 'hello' }]]);
+    all(f.page, 'TextInput')[0].onChange[0]('hello world');
+    f.refresh({ id: 'entry', kind: 'genui', genUi: { ...g, stateJson: JSON.stringify({ first: 'hello' }) } });
+    textOn(f.page);
+    assert.deepEqual(JSON.parse(mountedComponent(f.page, f.scope.GenUiCard).stateJson), { first: 'hello world' });
+    t.mock.timers.tick(350);
+    assert.deepEqual(f.saves, [
+      ['chat/bot', 'sheet-echo', { first: 'hello' }],
+      ['chat/bot', 'sheet-echo', { first: 'hello world' }],
+    ]);
+    f.page.onDismiss();
+    textOn(f.page);
+  }
+
+  // 3b. Remote edit before leave in RequestSheet must NOT overwrite remote state.
+  {
+    const g = twoFieldGenUi('sheet-remote');
+    const f = requestPanel(t, { id: 'entry', kind: 'genui', genUi: g });
+    all(f.page, 'TextInput')[0].onChange[0]('local');
+    f.refresh({ id: 'entry', kind: 'genui', genUi: { ...g, stateJson: JSON.stringify({ first: 'remote' }) } });
+    f.page.onDismiss();
+    textOn(f.page);
+    t.mock.timers.tick(500);
+    assert.deepEqual(f.saves, []);
+  }
+
+  // 4b. Leave RequestSheet within 350ms flushes once.
+  {
+    const g = twoFieldGenUi('sheet-leave');
+    const f = requestPanel(t, { id: 'entry', kind: 'genui', genUi: g });
+    all(f.page, 'TextInput')[0].onChange[0]('fast');
+    assert.equal(f.saves.length, 0);
+    f.page.onDismiss();
+    textOn(f.page);
+    assert.deepEqual(f.saves, [['chat/bot', 'sheet-leave', { first: 'fast' }]]);
+    t.mock.timers.tick(500);
+    assert.equal(f.saves.length, 1);
+  }
+
+  // 5. Disconnect inside RequestSheet unmounts GenUiCard while its @Prop online is still true: must NOT flush.
+  {
+    const g = twoFieldGenUi('sheet-offline');
+    const f = requestPanel(t, { id: 'entry', kind: 'genui', genUi: g });
     let connected = true;
     f.store.isHostConnected = () => connected;
     all(f.page, 'TextInput')[0].onChange[0]('offline draft');

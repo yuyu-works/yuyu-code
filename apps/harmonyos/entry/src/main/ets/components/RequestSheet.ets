@@ -26,6 +26,7 @@ import type {
   ArtifactSummary,
   DecisionEntry,
   ElicitationFormValue,
+  GenUiEntry,
   GenUiStateMap,
   InboxNeedFilter,
   OpenRequest,
@@ -794,6 +795,9 @@ export struct RequestSheet {
           hostId: item.hostId,
           sessionId: item.sessionId!,
           entry: req.entry.genUi,
+          readLiveEntry: (sessionId: string, entryId: string): GenUiEntry | undefined =>
+            this.store.pendingAsksBySession[sessionId]?.requests.find((r: OpenRequest): boolean =>
+              r.kind === 'genui' && r.entry?.genUi?.id === entryId)?.entry?.genUi,
           onOpenArtifactLink: this.artifactOpener(item),
           online: item.hostOnline,
           palette: this.approvalPalette(),

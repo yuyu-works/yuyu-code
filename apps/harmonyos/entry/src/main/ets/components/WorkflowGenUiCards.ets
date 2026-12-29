@@ -14,8 +14,6 @@ import type {
   GenUiStateScalar,
   GenUiTabItem,
   GenUiTableColumn,
-  OpenRequest,
-  ThreadEntry,
 } from '@yuyu/kit';
 import type { AppStore } from '../state/AppStore';
 import { webview } from '@kit.ArkWeb';
@@ -208,12 +206,80 @@ function chunkGenUiChildren(children: GenUiNode[], cols: number): GenUiNode[][] 
   return rows;
 }
 
+const MAX_INFLIGHT_GENUI_SAVES: number = 8;
+const inflightGenUiSaves: Map<string, string[]> = new Map<string, string[]>();
+
+interface GenUiDraftHandover {
+  id: number;
+  stateJson: () => string;
+  hasPendingSave: () => boolean;
+  takePending: () => boolean;
+}
+
+const activeGenUiCards: Map<string, GenUiDraftHandover> = new Map<string, GenUiDraftHandover>();
+let nextGenUiCardInstanceId: number = 1;
+
+function genUiSaveKey(sessionId: string, entryId: string): string {
+  return `${sessionId}
+${entryId}`;
+}
+
+function genUiCardSlotKey(sessionId: string, entryId: string, anchorPrefix: string): string {
+  return `${sessionId}
+${entryId}
+${anchorPrefix}`;
+}
+
+function recordInflightGenUiSave(sessionId: string, entryId: string, stateJson: string): void {
+  if (entryId.length === 0) return;
+  const key = genUiSaveKey(sessionId, entryId);
+  const list = inflightGenUiSaves.get(key) ?? [];
+  list.push(stateJson);
+  if (list.length > MAX_INFLIGHT_GENUI_SAVES) {
+    list.splice(0, list.length - MAX_INFLIGHT_GENUI_SAVES);
+  }
+  inflightGenUiSaves.set(key, list);
+}
+
+function hasInflightGenUiSave(sessionId: string, entryId: string, stateJson: string): boolean {
+  if (entryId.length === 0) return false;
+  const list = inflightGenUiSaves.get(genUiSaveKey(sessionId, entryId));
+  return list !== undefined && list.includes(stateJson);
+}
+
+function consumeInflightGenUiSave(sessionId: string, entryId: string, stateJson: string): boolean {
+  if (entryId.length === 0) return false;
+  const key = genUiSaveKey(sessionId, entryId);
+  const list = inflightGenUiSaves.get(key);
+  if (list === undefined) return false;
+  const idx = list.indexOf(stateJson);
+  if (idx < 0) return false;
+  if (idx + 1 >= list.length) {
+    inflightGenUiSaves.delete(key);
+  } else {
+    inflightGenUiSaves.set(key, list.slice(idx + 1));
+  }
+  return true;
+}
+
+function latestInflightGenUiSave(sessionId: string, entryId: string): string | undefined {
+  if (entryId.length === 0) return undefined;
+  const list = inflightGenUiSaves.get(genUiSaveKey(sessionId, entryId));
+  return list !== undefined && list.length > 0 ? list[list.length - 1] : undefined;
+}
+
+function clearInflightGenUiSaves(sessionId: string, entryId: string): void {
+  if (entryId.length === 0) return;
+  inflightGenUiSaves.delete(genUiSaveKey(sessionId, entryId));
+}
+
 @Component
 export struct GenUiCard {
   store?: AppStore;
   @Prop hostId: string = '';
   @Prop sessionId: string = '';
   @Prop @Watch('syncFromEntry') entry: GenUiEntry;
+  readLiveEntry?: (sessionId: string, entryId: string) => GenUiEntry | undefined;
   onOpenArtifactLink?: (url: string) => void;
   @Prop online: boolean = true;
   @Prop palette: ThemePalette;
@@ -230,6 +296,8 @@ export struct GenUiCard {
   private hasPendingSave: boolean = false;
   private boundEntryId: string = '';
   private baseStateJson: string = '{}';
+  private instanceId: number = nextGenUiCardInstanceId++;
+  private activeSlotKey: string = '';
   private pendingActions: PendingActionTracker = new PendingActionTracker((): void => {
     this.pendingTick++;
   });
@@ -259,37 +327,57 @@ export struct GenUiCard {
     this.hasPendingSave = false;
   }
 
+  private registerActiveCard(): void {
+    const entryId = this.entry?.id ?? '';
+    if (entryId.length === 0) return;
+    const nextKey = genUiCardSlotKey(this.sessionId, entryId, this.fieldAnchorPrefix);
+    if (this.activeSlotKey.length > 0 && this.activeSlotKey !== nextKey) {
+      this.unregisterActiveCard();
+    }
+    this.activeSlotKey = nextKey;
+    const handle: GenUiDraftHandover = {
+      id: this.instanceId,
+      stateJson: (): string => this.stateJson,
+      hasPendingSave: (): boolean => this.hasPendingSave,
+      takePending: (): boolean => {
+        const had = this.hasPendingSave;
+        this.cancelPendingSave();
+        return had;
+      },
+    };
+    activeGenUiCards.set(nextKey, handle);
+  }
+
+  private unregisterActiveCard(): void {
+    if (this.activeSlotKey.length === 0) return;
+    const cur = activeGenUiCards.get(this.activeSlotKey);
+    if (cur !== undefined && cur.id === this.instanceId) {
+      activeGenUiCards.delete(this.activeSlotKey);
+    }
+    this.activeSlotKey = '';
+  }
+
   private canFlushPendingSave(): boolean {
     const store = this.store;
     const hostId = this.hostId.length > 0 ? this.hostId : this.sessionId.split('/')[0];
-    if (store === undefined || hostId.length === 0 || this.sessionId.length === 0) return false;
+    if (store === undefined || hostId.length === 0 || this.sessionId.length === 0 || this.readLiveEntry === undefined) {
+      return false;
+    }
     if (!store.isHostConnected(hostId)) return false;
-    let matched = false;
-    const thread = store.threads[this.sessionId];
-    if (thread !== undefined) {
-      const liveEntry = thread.entries.find((e: ThreadEntry): boolean =>
-        e.kind === 'genui' && e.genUi?.id === this.entry.id);
-      if (liveEntry?.genUi !== undefined) {
-        const g = liveEntry.genUi;
-        if ((g.status !== 'waiting' && g.status !== 'active') || g.stateJson !== this.baseStateJson) {
-          return false;
-        }
-        matched = true;
-      }
-    }
-    const asks = store.pendingAsksBySession[this.sessionId];
-    if (asks !== undefined) {
-      const req = asks.requests.find((r: OpenRequest): boolean =>
-        r.kind === 'genui' && r.entry?.genUi?.id === this.entry.id);
-      if (req?.entry?.genUi !== undefined) {
-        const g = req.entry.genUi;
-        if ((g.status !== 'waiting' && g.status !== 'active') || g.stateJson !== this.baseStateJson) {
-          return false;
-        }
-        matched = true;
-      }
-    }
-    return matched;
+    const entryId = this.entry?.id ?? '';
+    if (entryId.length === 0) return false;
+    const live = this.readLiveEntry(this.sessionId, entryId);
+    if (live === undefined) return false;
+    if (live.status !== 'waiting' && live.status !== 'active') return false;
+    return live.stateJson === this.baseStateJson ||
+      hasInflightGenUiSave(this.sessionId, entryId, live.stateJson);
+  }
+
+  private sendSaveState(): void {
+    const entryId = this.entry?.id ?? '';
+    const state = parseGenUiStateJson(this.stateJson);
+    recordInflightGenUiSave(this.sessionId, entryId, JSON.stringify(state));
+    void this.onSaveState(entryId, state);
   }
 
   private scheduleSave(delayMs: number): void {
@@ -301,7 +389,7 @@ export struct GenUiCard {
       if (!this.hasPendingSave) return;
       this.hasPendingSave = false;
       if (this.canSaveState() && (this.store === undefined || this.canFlushPendingSave())) {
-        void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
+        this.sendSaveState();
       }
     }, delayMs);
   }
@@ -310,18 +398,41 @@ export struct GenUiCard {
     if (!this.hasPendingSave) return;
     this.cancelPendingSave();
     if (!this.canSaveState() || !this.canFlushPendingSave()) return;
-    void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
+    this.sendSaveState();
   }
 
   aboutToAppear(): void {
-    this.boundEntryId = this.entry.id;
+    const entryId = this.entry?.id ?? '';
+    this.boundEntryId = entryId;
     this.baseStateJson = this.entry.stateJson;
-    this.stateJson = this.entry.stateJson;
     this.promotedId = this.entry.artifactId ?? '';
+    if (this.entry.status !== 'waiting' && this.entry.status !== 'active') {
+      clearInflightGenUiSaves(this.sessionId, entryId);
+      this.stateJson = this.entry.stateJson;
+      this.registerActiveCard();
+      return;
+    }
+    const slotKey = entryId.length > 0 ? genUiCardSlotKey(this.sessionId, entryId, this.fieldAnchorPrefix) : '';
+    const prev = slotKey.length > 0 ? activeGenUiCards.get(slotKey) : undefined;
+    if (consumeInflightGenUiSave(this.sessionId, entryId, this.entry.stateJson)) {
+      if (prev !== undefined && prev.id !== this.instanceId && prev.hasPendingSave()) {
+        const carriedState = prev.stateJson();
+        prev.takePending();
+        this.stateJson = carriedState;
+        this.scheduleSave(this.entry.mode === 'html' ? 300 : 350);
+      } else {
+        const newer = latestInflightGenUiSave(this.sessionId, entryId);
+        this.stateJson = newer !== undefined ? newer : this.entry.stateJson;
+      }
+    } else {
+      this.stateJson = this.entry.stateJson;
+    }
+    this.registerActiveCard();
   }
 
   aboutToDisappear(): void {
     this.flushPendingSave();
+    this.unregisterActiveCard();
     this.pendingActions.dispose();
     if (this.hostPort !== null) {
       try { this.hostPort.close(); } catch { /* ignore */ }
@@ -342,24 +453,33 @@ export struct GenUiCard {
   }
 
   syncFromEntry(): void {
-    if (this.boundEntryId.length > 0 && this.entry.id !== this.boundEntryId) {
+    const entryId = this.entry?.id ?? '';
+    if (this.boundEntryId.length > 0 && entryId !== this.boundEntryId) {
       this.cancelPendingSave();
-      this.boundEntryId = this.entry.id;
+      this.boundEntryId = entryId;
       this.baseStateJson = this.entry.stateJson;
       this.stateJson = this.entry.stateJson;
       this.promotedId = this.entry.artifactId ?? '';
+      if (this.entry.status !== 'waiting' && this.entry.status !== 'active') {
+        clearInflightGenUiSaves(this.sessionId, entryId);
+      }
+      this.registerActiveCard();
       return;
     }
-    this.boundEntryId = this.entry.id;
+    this.boundEntryId = entryId;
     if (this.entry.status !== 'waiting' && this.entry.status !== 'active') {
       this.cancelPendingSave();
+      clearInflightGenUiSaves(this.sessionId, entryId);
       this.baseStateJson = this.entry.stateJson;
       this.stateJson = this.entry.stateJson;
     } else if (this.entry.stateJson !== this.baseStateJson) {
-      if (this.entry.stateJson === this.stateJson) {
+      if (consumeInflightGenUiSave(this.sessionId, entryId, this.entry.stateJson)) {
+        this.baseStateJson = this.entry.stateJson;
+      } else if (this.entry.stateJson === this.stateJson) {
         this.baseStateJson = this.entry.stateJson;
       } else {
         this.cancelPendingSave();
+        clearInflightGenUiSaves(this.sessionId, entryId);
         this.baseStateJson = this.entry.stateJson;
         this.stateJson = this.entry.stateJson;
       }
@@ -578,6 +698,7 @@ export struct GenUiCard {
       `genui:submit:${action}`,
       async (): Promise<void> => {
         await this.onSubmitAction(this.entry.id, action, this.stateMap(), label, summary);
+        clearInflightGenUiSaves(this.sessionId, this.entry.id);
       },
       {
         groupKey: 'genui',
@@ -595,6 +716,7 @@ export struct GenUiCard {
       'genui:dismiss',
       async (): Promise<void> => {
         await this.onDismiss(this.entry.id);
+        clearInflightGenUiSaves(this.sessionId, this.entry.id);
       },
       {
         groupKey: 'genui',
@@ -627,7 +749,7 @@ export struct GenUiCard {
     this.cancelPendingSave();
     this.stateJson = this.entry.initialStateJson;
     if (this.online) {
-      void this.onSaveState(this.entry.id, parseGenUiStateJson(this.stateJson));
+      this.sendSaveState();
     }
   }
 

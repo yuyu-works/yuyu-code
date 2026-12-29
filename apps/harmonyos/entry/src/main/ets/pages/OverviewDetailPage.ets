@@ -70,6 +70,7 @@ import type {
   DecisionEntry,
   DiffFile,
   ElicitationFormValue,
+  GenUiEntry,
   GenUiStateMap,
   HomeMessagePrimaryResolution,
   OpenRequest,
@@ -1824,6 +1825,9 @@ export struct OverviewDetailPage {
         hostId: need.hostId,
         sessionId: need.sessionId!,
         entry: req.entry.genUi,
+        readLiveEntry: (sessionId: string, entryId: string): GenUiEntry | undefined =>
+          this.store.pendingAsksBySession[sessionId]?.requests.find((r: OpenRequest): boolean =>
+            r.kind === 'genui' && r.entry?.genUi?.id === entryId)?.entry?.genUi,
         onOpenArtifactLink: this.onOpenArtifactLink !== undefined && need.hostId.length > 0
           ? (url: string): void => this.onOpenArtifactLink?.(url, need.hostId) : undefined,
         online: need.hostOnline,
