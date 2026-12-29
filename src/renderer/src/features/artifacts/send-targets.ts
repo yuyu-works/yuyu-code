@@ -181,7 +181,6 @@ export async function sendToSession(
     return 'drafted'
   }
   const content: UserContent[] = [{ type: 'text', text }, ...images]
-<<<<<<< e5e10cdfbbde5cd8f5dec85f4668087b2ed37854
   await sendSessionMessage({
     sessionId: target,
     content,
@@ -189,31 +188,12 @@ export async function sendToSession(
     method: options?.commentBatch ? 'queue-current' : 'queue',
     place: 'to-session',
     sent: content,
-    ...(options?.commentBatch ? { queueExtra: { commentBatch: options.commentBatch } } : {}),
+    ...(options?.commentBatch
+      ? { queueExtra: { commentBatch: options.commentBatch, commentScopes: options.commentScopes } }
+      : {}),
     ...(options?.requestId !== undefined ? { requestId: options.requestId } : {}),
     onArrived: options?.onArrived,
   })
-=======
-  const send = (requestId: string) =>
-    host('sessions.queue', {
-      sessionId: target,
-      content,
-      ...(options?.commentBatch ? { commentBatch: options.commentBatch } : {}),
-      ...(options?.commentScopes ? { commentScopes: options.commentScopes } : {}),
-      requestId,
-    })
-  if (options?.requestId) await send(options.requestId)
-  else {
-    await sendOnce({
-      place: 'to-session',
-      hostId: sessionHost(target),
-      scope: target,
-      sent: content,
-      send,
-      onArrived: options?.onArrived,
-    })
-  }
->>>>>>> 0d113b23f128529960540b58ce485cc4b19c3cac
   return 'sent'
 }
 

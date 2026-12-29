@@ -3,7 +3,7 @@
 // before clearing the staged switch, falling back to `sessions.prompt` or `sessions.queue`.
 
 import type { RetrySwitchAgentParams } from '@shared/agent-host'
-import type { CommentBatchMessage } from '@shared/artifact-comments'
+import type { CommentBatchMessage, SentThreadScope } from '@shared/artifact-comments'
 import { fingerprint } from '@shared/pending-send'
 import { providerHandoffTarget, resolveEffectiveProvider } from '@shared/provider-switch-policy'
 import type { QueuedComments, UserContent } from '@shared/thread'
@@ -227,6 +227,7 @@ export interface SendSessionMessageOptions {
   queueExtra?: {
     comments?: QueuedComments
     commentBatch?: CommentBatchMessage
+    commentScopes?: SentThreadScope[]
   }
   /** Pre-allocated idempotency key; skips `sendOnce` wrapper when supplied. */
   requestId?: string
@@ -319,6 +320,7 @@ export async function sendSessionMessage(
           content,
           ...(queueExtra?.comments ? { comments: queueExtra.comments } : {}),
           ...(queueExtra?.commentBatch ? { commentBatch: queueExtra.commentBatch } : {}),
+          ...(queueExtra?.commentScopes ? { commentScopes: queueExtra.commentScopes } : {}),
           unarchive: true,
           requestId: reqId,
         }),
@@ -328,6 +330,7 @@ export async function sendSessionMessage(
           content,
           ...(queueExtra?.comments ? { comments: queueExtra.comments } : {}),
           ...(queueExtra?.commentBatch ? { commentBatch: queueExtra.commentBatch } : {}),
+          ...(queueExtra?.commentScopes ? { commentScopes: queueExtra.commentScopes } : {}),
           requestId: reqId,
         }),
     )

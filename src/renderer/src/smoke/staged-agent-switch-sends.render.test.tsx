@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { OWNER, type CommentThread } from '@shared/artifact-comments'
 import type { AgentId, SessionProviderView, SessionView } from '@shared/thread'
 import { TooltipProvider } from '@renderer/components/ui/tooltip'
+import * as artifactHost from '@renderer/features/artifacts/artifact-host'
 import { sendThreads } from '@renderer/features/artifacts/comment-send'
 import { sendToSession } from '@renderer/features/artifacts/send-targets'
 import { DiffAskBar } from '@renderer/features/files/diff-ask-bar'
@@ -267,7 +268,7 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
   )
 
   describe.each([2000, 7000])('after a %i ms turn', (duration) => {
-    it.each(['agent', 'role', 'provider', 'queue', 'late'])(
+    it.each(['agent', 'role', 'provider', 'queue', 'late', 'legacy'])(
       'delivers one comment snapshot without leaving an unbound batch (%s)',
       async (route) => {
         vi.useFakeTimers()
@@ -278,6 +279,15 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
           setPendingSwitch(SESSION, { agentId: CODEX, values: {}, summarize: false })
         if (route === 'provider') stageProvider()
         if (route === 'agent') stageAgent()
+        if (route === 'late' || route === 'legacy') {
+          // A host with separate batch calls can receive a switch while start is in flight.
+          const records = vi
+            .spyOn(artifactHost, 'hasArtifactRecordNow')
+            .mockImplementation((_, record) => route === 'late' && record === 'commentBatches')
+          onTestFinished(() => {
+            records.mockRestore()
+          })
+        }
         if (route === 'role') {
           setPendingSwitch(SESSION, {
             agentId: CLAUDE,
@@ -331,25 +341,40 @@ describe('#12509 user-message triggers honor staged agent switches and provider 
         await vi.advanceTimersByTimeAsync(duration)
         await expect(sent).resolves.toBe('sent')
         const requests = (method: string) => calls.filter((c) => c.method === method)
-        const queued = route === 'queue' || route === 'late'
+        const queued = route === 'queue' || route === 'late' || route === 'legacy'
         expect(requests('sessions.switchAgent')).toHaveLength(queued ? 0 : 1)
         expect(requests('sessions.queue')).toHaveLength(queued ? 1 : 0)
         const starts = requests('artifacts.startCommentBatch')
-        if (queued) {
+        const scopes = [
+          { threadId: thread.id, comments: [{ n: 0, createdAt: 100, body: 'Please revise' }] },
+        ]
+        if (route === 'queue') {
+          expect(starts).toHaveLength(0)
+          expect(requests('sessions.queue')[0]!.params).toMatchObject({
+            requestId: expect.any(String),
+            commentBatch: { batchId: expect.any(String), artifactId: artifact.id },
+            commentScopes: scopes,
+          })
+          expect(requests('artifacts.markSent')).toHaveLength(0)
+        } else if (route === 'late') {
           expect(starts).toHaveLength(1)
           const { batchId } = starts[0]!.params as { batchId: string }
           expect(requests('sessions.queue')[0]!.params).toMatchObject({
             commentBatch: { batchId, artifactId: artifact.id },
           })
+          expect(requests('sessions.queue')[0]!.params).not.toHaveProperty('commentScopes')
           expect(requests('artifacts.markSent')).toHaveLength(0)
-          if (route === 'late') expect(useAgentSwitchStore.getState().pending[SESSION]).toBeTruthy()
+          expect(useAgentSwitchStore.getState().pending[SESSION]).toBeTruthy()
         } else {
           expect(starts).toHaveLength(0)
+          const message = requests(queued ? 'sessions.queue' : 'sessions.switchAgent')[0]!
+          expect(message.params).not.toHaveProperty('commentBatch')
+          expect(message.params).not.toHaveProperty('commentScopes')
           expect(requests('artifacts.markSent')).toMatchObject([
             {
               params: {
                 sessionId: SESSION,
-                sentComments: [{ threadId: thread.id, comments: [{ n: 0, createdAt: 100 }] }],
+                sentComments: scopes,
               },
             },
           ])
