@@ -124,6 +124,7 @@ import com.anzhiyu.yuyucode.android.ui.common.view
 import com.anzhiyu.yuyucode.android.ui.hosts.HostBanner
 import com.anzhiyu.yuyucode.android.ui.routines.RoutineChangeRequestBody
 import com.anzhiyu.yuyucode.android.ui.routines.routineChangeActionTitle
+import com.anzhiyu.yuyucode.android.ui.session.McpCall
 import com.anzhiyu.yuyucode.android.ui.session.McpChangeDock
 import com.anzhiyu.yuyucode.android.ui.session.SshAccessDockBody
 import com.anzhiyu.yuyucode.android.ui.session.SshExecDockBody
@@ -175,6 +176,7 @@ import com.anzhiyu.yuyucode.kit.model.WorkflowSuggestion
 import com.anzhiyu.yuyucode.kit.model.describeFileAccessPath
 import com.anzhiyu.yuyucode.kit.model.inferFileAccessHomeDir
 import com.anzhiyu.yuyucode.kit.model.resolvePermissionRisk
+import com.anzhiyu.yuyucode.kit.yuyu.YuyuBrand
 import com.anzhiyu.yuyucode.kit.yuyu.shownDescription
 import com.anzhiyu.yuyucode.kit.yuyu.wordedName
 import kotlin.math.ceil
@@ -1406,7 +1408,7 @@ private fun ElicitationRequestBody(
             }
 
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RequestResourceRow(icon = YuyuIcon.Mcp, title = visibleRequestSingleLine(elicitation.server))
+                RequestResourceRow(icon = YuyuIcon.Mcp, title = visibleRequestSingleLine(displayElicitationServer(elicitation.server)))
                 if (elicitation.message.isNotBlank()) {
                     Text(elicitation.message, style = YuyuType.facts, color = colors.ink2)
                 }
@@ -1621,7 +1623,7 @@ private fun ElicitationRequestBody(
         }
         is PendingElicitation.Url -> {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                RequestResourceRow(icon = YuyuIcon.Globe, title = visibleRequestSingleLine(elicitation.server), subtitle = YuyuStrings.t("Browser sign-in"))
+                RequestResourceRow(icon = YuyuIcon.Globe, title = visibleRequestSingleLine(displayElicitationServer(elicitation.server)), subtitle = YuyuStrings.t("Browser sign-in"))
                 if (elicitation.message.isNotBlank()) {
                     Text(elicitation.message, style = YuyuType.facts, color = colors.ink2)
                 }
@@ -3916,6 +3918,10 @@ private fun setupStepLabel(step: HostRequestEntry.SetupStep): String = when (ste
     HostRequestEntry.SetupStep.SCREEN_RECORDING -> YuyuStrings.t("Screen recording permission")
 }
 
+/** Display-only MCP server label for elicitation cards: renames only the exact built-in server id. */
+internal fun displayElicitationServer(server: String): String =
+    if (server == McpCall.KETTU) YuyuBrand.shownName(YuyuStrings.isChinese()) else server
+
 internal fun requestHeadline(
     request: ThreadRequest,
     computerName: String? = null,
@@ -3926,8 +3932,8 @@ internal fun requestHeadline(
         ?: YuyuStrings.t("Questions")
     is ThreadRequest.PlanApproval -> YuyuStrings.t("Plan ready")
     is ThreadRequest.Elicitation -> when (val e = request.elicitation) {
-        is PendingElicitation.Form -> visibleRequestSingleLine(e.server)
-        is PendingElicitation.Url -> visibleRequestSingleLine(e.server)
+        is PendingElicitation.Form -> visibleRequestSingleLine(displayElicitationServer(e.server))
+        is PendingElicitation.Url -> visibleRequestSingleLine(displayElicitationServer(e.server))
         PendingElicitation.Other -> YuyuStrings.t("Input requested")
     }
     is ThreadRequest.DeviceAccess -> YuyuStrings.tf("Use %@", request.entry.deviceName)
@@ -4029,18 +4035,33 @@ internal fun requestHeader(
     (request as? ThreadRequest.BotWorkRequest)?.entry?.askedBy?.let { YuyuStrings.tf("%@ asks you", it.botName) }
         ?: requestHeadline(request, computerName, sessionAgentName)
 
-/** Keeps one button for options that would show the same label and mean the same answer. */
+private val BUILTIN_MCP_OPTION_CODE_SPAN = Regex("""`(mcp__kettu__[A-Za-z0-9_.-]+)`""")
+
+/** Rule 4: on approval button labels, rename only backtick code spans starting with `mcp__kettu__`. */
+private fun displayPermissionOptionCodeSpans(text: String): String =
+    if (!text.contains("`mcp__kettu__")) {
+        text
+    } else {
+        BUILTIN_MCP_OPTION_CODE_SPAN.replace(text) { m ->
+            "`${McpCall.displayTitle(m.groupValues[1], toolKind = ToolEntry.Kind.EXECUTE)}`"
+        }
+    }
+
+/** Keeps one button for options that would show the same raw label and mean the same answer. */
 internal fun distinctPermissionOptionsByLabel(
     options: List<OrderedPermissionOption>,
 ): List<OrderedPermissionOption> =
-    options.distinctBy { localizedPermissionOptionLabel(it.option) to it.option.kind.allows }
+    options.distinctBy { rawPermissionOptionLabel(it.option) to it.option.kind.allows }
 
 private fun localizedPermissionFallback(key: String, zhFallback: String): String {
     val translated = YuyuStrings.t(key)
     return if (YuyuStrings.isChinese() && translated == key) zhFallback else translated
 }
 
-internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String {
+internal fun localizedPermissionOptionLabel(option: PendingPermission.Option): String =
+    displayPermissionOptionCodeSpans(rawPermissionOptionLabel(option))
+
+private fun rawPermissionOptionLabel(option: PendingPermission.Option): String {
     option.wordedName?.let { return visibleRequestSingleLine(it) }
     // Trim only standard ASCII whitespace so control characters like U+0008 stay visible as marks.
     val trimmed = option.name.trim { it == ' ' || it == '\t' || it == '\n' || it == '\r' }
