@@ -163,12 +163,18 @@ class TeamProjectBackfillTest {
     @Test
     fun aNewHeadBeforeDeliveryDefersTheBatchAndHonorsRevocation() = runTest {
         replace()
-        var checks = 0
+        // The initial read is paginated. Only a request beyond the last record checks freshness.
+        val afterLast = "/teams/${team.id}/chain/from/${team.records.seq}"
+        var revoked = false
         world.waits = { _, path ->
-            if (path.startsWith("/teams/${team.id}/chain/from/") && ++checks == 2) team.revoke(replacement.gear)
+            if (path == afterLast && !revoked) {
+                team.revoke(replacement.gear)
+                revoked = true
+            }
         }
         holder.app.refresh()
-        assertEquals(2, checks)
+        assertTrue(revoked)
+        assertTrue(world.asked.none { it.endsWith("/envelopes") })
         holder.restart()
         holder.app.refresh()
         assertTrue(world.asked.none { it.endsWith("/envelopes") })
