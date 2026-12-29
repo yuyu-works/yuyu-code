@@ -212,6 +212,23 @@ struct TeamAskingTests {
     #expect(await owners.team?.wayIn == .recoveryCode)
   }
 
+  @Test func aBusyServerDoesNotEraseThePreviousDecline() async throws {
+    let setting = try Setting()
+    let (world, phone, tang) = (setting.world, setting.phone, setting.tang)
+    let (sync, _) = try await setting.asked()
+    world.change { state in
+      (state.requests[0].status, state.requests[0].declinedBy) = ("declined", tang.id)
+    }
+    await sync.checkRequest(in: world.id)
+    world.change { $0.once["requests"] = .refusal(429, "rate_limited") }
+    await #expect(throws: TeamObstacle.tooOften) { try await sync.ask(world.id) }
+    let next = phone.start()
+    #expect(await next.step == .over(.declined(by: tang.id)))
+    try await next.ask(world.id)
+    let retry = try #require(await next.team?.joining?.request)
+    #expect(retry.followsDecline && !retry.isScannable)
+  }
+
   @Test func oneThatIsOverMakesRoomForAnother() async throws {
     let setting = try Setting()
     let (world, phone, tang) = (setting.world, setting.phone, setting.tang)

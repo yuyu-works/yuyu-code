@@ -87,7 +87,7 @@ struct TeamVault: Sendable {
     /// will do.
     var scan: TeamSecret?
     /// Kept with this request so a restart shows why there is no code to scan.
-    var followsDecline: Bool?
+    var previousDecline: TeamJoining.End?
     var body: Data
     var signature: Data
     var model: String?
