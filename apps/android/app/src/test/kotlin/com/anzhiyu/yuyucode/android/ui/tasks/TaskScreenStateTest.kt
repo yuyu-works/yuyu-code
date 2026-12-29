@@ -109,6 +109,16 @@ class TaskScreenStateTest {
     }
 
     @Test
+    fun `reopening comments refreshes a default until the user makes a choice`() {
+        val store = TaskScreenStateStore(FakeBackend())
+        assertEquals("a", store.commentTarget("host", "doc", "a").sessionId)
+        val reopened = store.commentTarget("host", "doc", "b")
+        assertEquals("b", reopened.sessionId)
+        reopened.sessionId = "b"
+        assertEquals("b", store.commentTarget("host", "doc", "c").sessionId)
+    }
+
+    @Test
     fun `comment destinations belong to a computer and document and leave with the pairing`() {
         val store = TaskScreenStateStore(FakeBackend())
         store.commentTarget("a", "doc", "first").sessionId = "other"

@@ -41,8 +41,12 @@ interface TaskScreenStateBackend {
 internal fun taskStateKey(ref: TaskRef): String = "${ref.hostId}/${ref.taskId}"
 
 /** Keep the chosen ID when a session disappears. Only an explicit pick can change it. */
-internal class TaskCommentTarget(initialId: String) {
-    var sessionId by mutableStateOf(initialId)
+internal class TaskCommentTarget(private val initialId: String) {
+    private var choice by mutableStateOf<String?>(null)
+    val hasChoice get() = choice != null
+    var sessionId: String
+        get() = choice ?: initialId
+        set(value) { choice = value }
 
     fun resolve(sessions: List<SessionSummary>): SessionSummary? =
         sessions.firstOrNull { it.id == sessionId && it.archivedAt == null }
@@ -110,10 +114,10 @@ class TaskScreenStateStore(
         inMemoryStates[taskStateKey(ref)]
     }
 
-    /** The first eligible session is a default only on the first visit to a document. */
+    /** Keep explicit choices across visits. Merely viewing the comments does not select a session. */
     internal fun commentTarget(hostId: String, documentId: String, firstId: String): TaskCommentTarget = synchronized(lock) {
         val key = hostId to documentId
-        val target = commentTargets.remove(key) ?: TaskCommentTarget(firstId)
+        val target = commentTargets.remove(key)?.takeIf { it.hasChoice } ?: TaskCommentTarget(firstId)
         commentTargets[key] = target
         if (commentTargets.size > maxInMemoryStates) commentTargets.remove(commentTargets.keys.first())
         target
