@@ -2608,7 +2608,7 @@ function notificationSettings(width, enabled = true) {
   page.build = () => page.ShellSettings(first);
   textOn(page);
   assert.equal(host.hostId, 'a');
-  assert.equal(settings.splitRole, width === 1366 ? 'detail' : 'full');
+  assert.equal(settings.splitRole, !enabled && width === 1366 ? 'detail' : 'full');
   return { page, settings, first, host };
 }
 
@@ -2635,14 +2635,21 @@ test('system back keeps the actual notification parent even beside the settings 
   }
 });
 
-test('only an explicit settings root hides the detail arrow and shows the sidebar toggle', () => {
-  const { settings, page } = notificationSettings(1366);
+test('wide shell tabs keep the detail arrow and hide the legacy settings sidebar toggle', () => {
+  const { settings, page } = notificationSettings(1366, true);
   page.settingsSubPage = settings.subPage = 'appearance';
   assert.equal(settings.showDetailBackButton(), true);
   assert.equal(page.showsDetailSidebarToggleOverlay(), false);
   page.settingsTrail = settings.trail = ['none'];
-  assert.equal(settings.showDetailBackButton(), false);
-  assert.equal(page.showsDetailSidebarToggleOverlay(), true);
+  assert.equal(settings.showDetailBackButton(), true);
+  assert.equal(page.showsDetailSidebarToggleOverlay(), false);
+  const legacy = notificationSettings(1366, false);
+  legacy.page.settingsSubPage = legacy.settings.subPage = 'appearance';
+  assert.equal(legacy.settings.showDetailBackButton(), false);
+  assert.equal(legacy.page.showsDetailSidebarToggleOverlay(), true);
+  legacy.page.settingsTrail = legacy.settings.trail = ['none', 'appearance'];
+  assert.equal(legacy.settings.showDetailBackButton(), true);
+  assert.equal(legacy.page.showsDetailSidebarToggleOverlay(), false);
 });
 
 test('legacy settings still treat the single step beside the list as its root', () => {
@@ -2886,4 +2893,131 @@ test('a library artifact closes only its own route before opening the owner sess
   assert.equal(page.topRoute()?.sessionId, 'b/job');
   page.popRoute();
   assert.equal(page.topRoute()?.id, list.id);
+});
+
+test('wide settings opened from You or Search keep the top back arrow while legacy split stays unchanged', () => {
+  const { SettingsPage } = load('pages/SettingsPage.ets', {
+    ...kit, ...trail, IOS_PARITY_UI: true, getAppVersionName: () => '1', getAppVersionCode: () => 1, deviceInfo: {},
+  });
+  for (const source of ['you', 'search']) {
+    const settings = Object.assign(Object.create(SettingsPage.struct.prototype), { livePalette: () => ({}) });
+    const { page } = phone(true, {
+      $settingsSubPage: 'none', $settingsTrail: [], $settingsNotifHostId: '',
+      SettingsPage(props) {
+        Object.assign(settings, props);
+        settings.subPage = page.settingsSubPage;
+        settings.trail = page.settingsTrail;
+      },
+    });
+    page.viewportWidth = 1366;
+    page.sidebarOpenWide = true;
+    page.pushShell({ kind: source });
+    const origin = page.topRoute();
+    page.openSettings('appearance');
+    const route = page.topRoute();
+    page.build = () => page.ShellSettings(route);
+    textOn(page);
+    assert.equal(settings.splitRole, 'full', source);
+    assert.deepEqual(page.settingsTrail, []);
+    assert.equal(settings.showDetailBackButton(), true, source);
+    assert.equal(page.showsDetailSidebarToggleOverlay(), false, source);
+    settings.openSub('appIcon');
+    page.settingsSubPage = settings.subPage;
+    page.settingsTrail = settings.trail;
+    assert.equal(settings.showDetailBackButton(), true, source);
+    assert.equal(page.onBackPress(), true);
+    assert.equal(page.topRoute(), route);
+    assert.equal(page.settingsSubPage, 'appearance');
+    assert.deepEqual(page.settingsTrail, []);
+    assert.equal(page.onBackPress(), true);
+    assert.equal(page.topRoute(), origin);
+  }
+  const legacySettings = Object.assign(Object.create(load('pages/SettingsPage.ets', {
+    ...kit, ...trail, IOS_PARITY_UI: false, getAppVersionName: () => '1', getAppVersionCode: () => 1, deviceInfo: {},
+  }).SettingsPage.struct.prototype), { livePalette: () => ({}) });
+  const { page: legacy } = phone(false, {
+    $settingsSubPage: 'none', $settingsTrail: [], $settingsNotifHostId: '',
+    SettingsPage(props) {
+      Object.assign(legacySettings, props);
+      legacySettings.subPage = legacy.settingsSubPage;
+      legacySettings.trail = legacy.settingsTrail;
+    },
+  });
+  legacy.viewportWidth = 1366;
+  legacy.sidebarOpenWide = true;
+  legacy.openSettings('appearance');
+  legacy.build = () => legacy.ShellSettings(legacy.topRoute());
+  textOn(legacy);
+  assert.equal(legacySettings.splitRole, 'detail');
+  assert.equal(legacySettings.showDetailBackButton(), false);
+  assert.equal(legacy.showsDetailSidebarToggleOverlay(), true);
+});
+
+test('routine repair pushes the global create route with full callbacks and keeps detail scroll and expanded cards on Back', async () => {
+  let composerProps;
+  const { page, store } = phone(true, {
+    NewSessionPage(props) { composerProps = props; },
+    YuyuRoutineCardPage(props) { return props; },
+  });
+  store.workflowOwner = () => 'account';
+  page.build = () => page.ShellLayout();
+
+  // From the Routines tab root on both phone and wide tablet, nav.newSession pushes kind: 'create' with projectPath.
+  for (const width of [390, 1366]) {
+    composerProps = undefined;
+    page.viewportWidth = width;
+    page.sidebarOpenWide = true;
+    page.selectShellTab(2);
+    textOn(page);
+    page.shellNav().newSession('a', '/work/app');
+    textOn(page);
+    assert.equal(page.topRoute()?.kind, 'create');
+    assert.equal(page.topRoute()?.hostId, 'a');
+    assert.equal(page.topRoute()?.projectPath, '/work/app');
+    assert.equal(page.topRoute()?.noProject, false);
+    assert.ok(composerProps, 'NewSessionPage must mount in the detail slot');
+    for (const cb of ['onBack', 'onCreated', 'onCreatedTask', 'onOpenWorkflowLibrary', 'onOpenSession',
+      'onOpenWorktreeSettings', 'onOpenManageAgents', 'onOpenArtifact', 'onOpenArtifactsTab', 'onAddComputer']) {
+      assert.equal(typeof composerProps[cb], 'function', cb);
+    }
+    const rootSlot = all(page, 'Column').find(node => node.id?.[0] === 'shell-root');
+    const detailSlot = all(page, 'Column').find(node => node.id?.[0] === 'shell-detail');
+    assert.equal(detailSlot.visibility[0], 'Visibility.Visible');
+    assert.equal(rootSlot.visibility[0], width === 1366 ? 'Visibility.Visible' : 'Visibility.None');
+    composerProps.onOpenManageAgents('a', 'codex');
+    assert.equal(page.topRoute()?.kind, 'host_agent_detail');
+    assert.equal(page.topRoute()?.agentId, 'codex');
+    assert.equal(page.onBackPress(), true);
+    assert.equal(page.topRoute()?.kind, 'create');
+    composerProps.onCreatedTask('a', 'task-1');
+    assert.equal(page.topRoute()?.kind, 'task_detail');
+    assert.equal(page.topRoute()?.taskId, 'task-1');
+    page.clearRoutes();
+  }
+
+  // From routine_detail, pushing create via repair keeps routine_detail mounted underneath so Back preserves state.
+  let detailProps;
+  const { page: detailHost, store: detailStore } = phone(true, {
+    NewSessionPage(props) { composerProps = props; },
+    YuyuRoutineCardPage(props) { detailProps = props; },
+  });
+  detailStore.workflowOwner = () => 'account';
+  detailHost.build = () => detailHost.ShellLayout();
+  detailHost.openRoutine('a', 'daily');
+  const detailRoute = detailHost.topRoute();
+  textOn(detailHost);
+  assert.equal(typeof detailProps.onRepair, 'function');
+  detailProps.onRepair('a', null);
+  const createRoute = detailHost.topRoute();
+  textOn(detailHost);
+  assert.equal(createRoute.kind, 'create');
+  assert.equal(createRoute.hostId, 'a');
+  assert.equal(createRoute.noProject, true);
+  assert.equal(createRoute.projectPath, undefined);
+  assert.deepEqual(detailHost.shellDetails(), [detailRoute, createRoute]);
+  composerProps.onOpenManageAgents('a', 'codex');
+  assert.deepEqual(detailHost.shellDetails(), [detailRoute, detailHost.topRoute()]);
+  assert.equal(detailHost.onBackPress(), true);
+  assert.equal(detailHost.onBackPress(), true);
+  assert.equal(detailHost.topRoute(), detailRoute);
 });
