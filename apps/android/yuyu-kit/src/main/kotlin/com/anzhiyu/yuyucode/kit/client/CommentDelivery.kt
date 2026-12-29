@@ -225,10 +225,19 @@ class CommentDelivery internal constructor(
         return if (added.isEmpty()) null else copy(comments = added)
     }
 
-    private suspend fun mark(document: Document, ids: Set<String>) = document.writing.withLock {
-        if (!document.current()) throw CancellationException()
+    private suspend fun mark(document: Document, ids: Set<String>) {
         val delivered = document.batches.filter { it.received && it.threads.any { thread -> thread.id in ids } }
-        if (delivered.isEmpty()) return@withLock
+        if (delivered.isEmpty()) return
+        // Only a legacy whole-thread mark could include a reply that arrives during the write.
+        if (delivered.any { batch -> batch.threads.any { it.legacyFingerprint != null } }) {
+            document.writing.withLock { markDelivered(document, delivered) }
+        } else {
+            markDelivered(document, delivered)
+        }
+    }
+
+    private suspend fun markDelivered(document: Document, delivered: List<CommentBatch>) {
+        if (!document.current()) throw CancellationException()
         val latest = read(document.id)
         for ((session, batches) in delivered.groupBy { it.send.scope }) {
             val done = mutableSetOf<String>()

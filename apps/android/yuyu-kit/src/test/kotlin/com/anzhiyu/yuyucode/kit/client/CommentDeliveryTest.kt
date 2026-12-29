@@ -108,6 +108,32 @@ class CommentDeliveryTest {
     }
 
     @Test
+    fun `an indexed mark does not delay a new reply on the other sheet`() = runTest {
+        val once = SendOnce(client, backgroundScope)
+        val marking = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        channel.handle("artifacts.markSent") {
+            marking.complete(Unit)
+            release.await()
+            JsonNull
+        }
+        channel.handle("artifacts.reply") { ModelJson.encodeToJsonElement(thread(first, later)) }
+        val sending = async { once.post() }
+        marking.await()
+        val reply = async { once.comments.reply("doc", "t", "later") }
+        testScheduler.runCurrent()
+        try {
+            assertTrue(reply.isCompleted)
+            assertEquals(1, channel.recorded.count { it.method == "artifacts.reply" })
+        } finally {
+            release.complete(Unit)
+        }
+        sending.await()
+        reply.await()
+        assertTrue(marks.single().containsKey("sentComments"))
+    }
+
+    @Test
     fun `the two sheets share one send and a local reply waits for a legacy mark`() = runTest {
         val once = SendOnce(client, backgroundScope)
         live = thread(first.replace("\"n\":4,", ""))
