@@ -839,14 +839,16 @@ private func suggestionFields(answer: JSONValue = ["kind": "waiting"]) -> JSONOb
 
   @Test func sendsDocumentBackWithoutWaitingForLocalComments() async throws {
     let channel = RecordingChannel(["tasks.review": taskView()])
-    let view: TaskView = try taskView().decode()
-    let round = view.rounds[0]
+    let documented: TaskView = try taskView().decode()
+    let view = try noteOnlyReview(note: nil)
+    let bare = view.rounds[1]
+    var round = bare
+    round.document = try #require(documented.rounds[0].document)
     #expect(!round.needsSendBackReason(note: nil))
     _ = try await HostClient(channel: channel).reviewRound(taskId: view.id, roundId: round.id, approve: false, note: nil)
     #expect(channel.requests.count == 1)
     #expect(
       channel.requests.first?.params == ["taskId": .string(view.id), "roundId": .string(round.id), "approve": false])
-    let bare = try noteOnlyReview(note: nil).rounds[1]
     #expect(bare.needsSendBackReason(note: nil))
     #expect(!bare.needsSendBackReason(note: "Fix the example"))
   }
