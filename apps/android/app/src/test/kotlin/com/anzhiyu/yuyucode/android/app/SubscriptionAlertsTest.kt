@@ -44,6 +44,13 @@ class SubscriptionAlertsTest {
                      "soon":{"date":{"day":"2030-01-02","source":"user"},"days":5,"weekKey":"fcaede3c79b0bcf9f50a755c2b0e4918"}}],
            "keys":["7c6e5cc62ff684467c03506d3bfa1951","fcaede3c79b0bcf9f50a755c2b0e4918"]}}""",
     )
+    private val soon = YuyuJson.parseToJsonElement(
+        """{"type":"attention","attention":{"kind":"subscription-expiry","level":"soon",
+           "key":"fcaede3c79b0bcf9f50a755c2b0e4918","agentId":"claude-code",
+           "title":"An agent expires in 5 days","body":"The subscription ends on January 2.",
+           "items":[{"group":"a51e59202f1db2ce0a47d16bfaef2979","agentId":"claude-code","key":"fcaede3c79b0bcf9f50a755c2b0e4918",
+                     "soon":{"date":{"day":"2030-01-02","source":"user"},"days":5,"weekKey":"fcaede3c79b0bcf9f50a755c2b0e4918"}}]}}""",
+    )
     private val first = KnownHost("Studio", ByteArray(32) { 1 }, signingKey = ByteArray(32) { 2 })
     private val second = KnownHost("Studio", ByteArray(32) { 3 }, signingKey = ByteArray(32) { 4 })
     private val paired = PushHosts.fromKnownHosts(listOf(first, second))
@@ -268,10 +275,109 @@ class SubscriptionAlertsTest {
         assertEquals(2, actions.size)
     }
 
+    private var issued = emptySet<String>()
+    private var members: String? = null
+    private fun reopen(writable: Boolean = true) = SubscriptionAlerts(
+        restored = issued,
+        restoredShown = members,
+        save = { tags, shown ->
+            check(writable)
+            issued = tags
+            members = shown
+        },
+        restoredSeen = receipts,
+        saveSeen = {
+            check(writable)
+            receipts = it
+        },
+        epochDay = { today },
+    ) { id, alert -> actions.add(id to alert) }.apply { syncLogin(login) }
+
+    @Test
+    fun `a renewal after restart withdraws the old batch once and invalidates its tap`() = runBlocking {
+        reopen().receive(first.id, batch, { choices }) { paired }
+        val posted = requireNotNull(actions.single().second)
+        val restored = reopen()
+        assertEquals(first.id, restored.target(posted.notice, paired))
+        restored.receive(first.id, soon, { choices }) { paired }
+        val again = reopen()
+        again.receive(first.id, soon, { choices }) { paired }
+        assertEquals(listOf(first.id to posted, first.id to null), actions)
+        assertNull(restored.target(posted.notice, paired))
+        assertNull(again.target(posted.notice, paired))
+        assertNull(members)
+    }
+
+    @Test
+    fun `signing out after restart withdraws even a notice whose receipts have expired`() = runBlocking {
+        reopen().receive(first.id, batch, { choices }) { paired }
+        val posted = requireNotNull(actions.single().second)
+        today += 15
+        val restored = reopen()
+        assertNull(receipts)
+        assertEquals(first.id, restored.target(posted.notice, paired))
+        restored.syncLogin(login.copy(account = null))
+        assertEquals(listOf(first.id to posted, first.id to null), actions)
+        assertNull(reopen().target(posted.notice, paired))
+        assertNull(members)
+    }
+
+    @Test
+    fun `a restored mixed notification keeps only the items actually announced on that computer`() = runBlocking {
+        val receiver = reopen()
+        receiver.receive(first.id, stopped, { choices }) { paired }
+        receiver.receive(second.id, batch, { choices }) { paired }
+        val posted = requireNotNull(actions.last().second)
+        val restored = reopen()
+        restored.receive(second.id, soon, { choices }) { paired }
+        assertEquals(2, actions.size)
+        restored.receive(first.id, soon, { choices }) { paired }
+        assertEquals(first.id to null, actions.last())
+        assertEquals(second.id, reopen().target(posted.notice, paired))
+    }
+
+    @Test
+    fun `unknown or broken membership is not evidence that a notice should be cancelled`() = runBlocking {
+        reopen().receive(first.id, batch, { choices }) { paired }
+        val posted = requireNotNull(actions.single().second)
+        val known = YuyuJson.parseToJsonElement(requireNotNull(members)).jsonObject
+        for (saved in listOf(null, "{", JsonObject(known + jsonObj("version" to 2)).toString())) {
+            members = saved
+            val restored = reopen()
+            restored.receive(first.id, soon, { choices }) { paired }
+            assertEquals(first.id, restored.target(posted.notice, paired))
+        }
+        assertEquals(1, actions.size)
+        reopen().receive(second.id, reminder(1), { choices }) { paired }
+        assertEquals(second.id, actions.last().first)
+    }
+
+    @Test
+    fun `signing out can cancel legacy notices even without a saved tap`() {
+        val receiver = SubscriptionAlerts(pairedHostIds = { previous ->
+            assertEquals(login, previous)
+            listOf(first.id, second.id)
+        }) { id, alert -> actions.add(id to alert) }
+        receiver.syncLogin(login)
+        assertTrue(actions.isEmpty())
+        receiver.syncLogin(login.copy(account = null))
+        assertEquals(listOf(first.id to null, second.id to null), actions)
+    }
+
+    @Test
+    fun `a failed membership write does not interrupt delivery or in-memory withdrawal`() = runBlocking {
+        val receiver = reopen(writable = false)
+        receiver.receive(first.id, batch, { choices }) { paired }
+        val posted = requireNotNull(actions.single().second)
+        receiver.receive(first.id, soon, { choices }) { paired }
+        assertEquals(listOf(first.id to posted, first.id to null), actions)
+        assertNull(receiver.target(posted.notice, paired))
+    }
+
     @Test
     fun `a tap stays with the original pairing and login across a restart`() = runBlocking {
         var saved = emptySet<String>()
-        fun receiver() = SubscriptionAlerts(saved, { saved = it }) { id, alert -> actions.add(id to alert) }
+        fun receiver() = SubscriptionAlerts(saved, { tags, _ -> saved = tags }) { id, alert -> actions.add(id to alert) }
         val original = receiver()
         original.syncLogin(login)
         original.receive(first.id, stopped, { choices }) { paired }
@@ -289,7 +395,7 @@ class SubscriptionAlertsTest {
     @Test
     fun `a restored alert checks the login even when the local pairing did not change`() = runBlocking {
         var saved = emptySet<String>()
-        val original = SubscriptionAlerts(save = { saved = it }) { id, alert -> actions.add(id to alert) }
+        val original = SubscriptionAlerts(save = { tags, _ -> saved = tags }) { id, alert -> actions.add(id to alert) }
         original.syncLogin(login)
         original.receive(first.id, stopped, { choices }) { paired }
         val tap = actions.single().second!!.notice
@@ -459,13 +565,6 @@ class SubscriptionAlertsTest {
 
     @Test
     fun `renewing the stopped account withdraws the batch without alerting again for the remaining account`() = runBlocking {
-        val soon = YuyuJson.parseToJsonElement(
-            """{"type":"attention","attention":{"kind":"subscription-expiry","level":"soon",
-               "key":"fcaede3c79b0bcf9f50a755c2b0e4918","agentId":"claude-code",
-               "title":"An agent expires in 5 days","body":"The subscription ends on January 2.",
-               "items":[{"group":"a51e59202f1db2ce0a47d16bfaef2979","agentId":"claude-code","key":"fcaede3c79b0bcf9f50a755c2b0e4918",
-                         "soon":{"date":{"day":"2030-01-02","source":"user"},"days":5,"weekKey":"fcaede3c79b0bcf9f50a755c2b0e4918"}}]}}""",
-        )
         repeat(2) { alerts.receive(first.id, batch, { choices }) { paired } }
         val shown = requireNotNull(actions.single().second)
         assertTrue(shown.immediate)

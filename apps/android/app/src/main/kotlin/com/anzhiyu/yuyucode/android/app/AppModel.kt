@@ -546,9 +546,19 @@ class AppModel(val context: Context) {
 
     private val botCatchUpJobs = HashMap<String, Job>()
     internal val subscriptionAlerts = if (subscriptionPlansEnabled) SubscriptionAlerts(
-        restored = prefs.getStringSet("subscriptionAlertTags", emptySet()).orEmpty(),
-        save = { prefs.edit().putStringSet("subscriptionAlertTags", it).apply() },
-        restoredSeen = prefs.getString("subscriptionAlertReceipts", null),
+        restored = runCatching { prefs.getStringSet("subscriptionAlertTags", null) }.getOrNull().orEmpty(),
+        restoredShown = runCatching { prefs.getString("subscriptionAlertShown", null) }.getOrNull(),
+        pairedHostIds = { previous ->
+            if (previous.server == activeScope.instance.key) knownHostStore.hostsForAccount(previous.account).map { it.id }
+            else emptyList()
+        },
+        save = { tags, shown ->
+            prefs.edit()
+                .putStringSet("subscriptionAlertTags", tags)
+                .putString("subscriptionAlertShown", shown)
+                .apply()
+        },
+        restoredSeen = runCatching { prefs.getString("subscriptionAlertReceipts", null) }.getOrNull(),
         saveSeen = { prefs.edit().putString("subscriptionAlertReceipts", it).apply() },
         update = notifications::updateSubscription,
     ) else null
